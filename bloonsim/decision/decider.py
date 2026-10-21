@@ -151,6 +151,7 @@ class Decider:
         """The version stamps of every record this Decider's player writes: ``behaviour_hash`` (the behaviour's
         own ``hash``; ``declog.behaviour_hash(compute)`` only for an opaque object without one), ``compute_hash``,
         ``opponent_model_hash`` (as ``declog.versions`` computes them) and ``decider_hash`` (sha over the three)."""
+        from bloonsim.decision.champions import champion_of
         from bloonsim.decision.declog import behaviour_hash, compute_hash, opponent_model_hash, sha
 
         bh = getattr(self.behaviour, "hash", None)
@@ -158,6 +159,8 @@ class Decider:
              "compute_hash": compute_hash(self.compute),
              "opponent_model_hash": opponent_model_hash(self.opponent_model.priors)}
         h["decider_hash"] = sha([h["behaviour_hash"], h["compute_hash"], h["opponent_model_hash"]])
+        # the registered champion this behaviour is (decision/champions.json; None = overlaid or unregistered)
+        h["champion_id"] = champion_of(self.behaviour if bh is not None else h["behaviour_hash"])
         return h
 
     def describe(self) -> dict[str, Any]:

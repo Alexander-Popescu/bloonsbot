@@ -452,10 +452,34 @@ def _run_lattice(state: Any, spec: QuerySpec, gd: Any, logex: _LogExecutor, dl: 
         return LatticeAnswer(None, list(plans)), True, 0, 0, f"{len(plans)} opponent plans", None
     from bloonsim.decision.rushes import lattice_for_state
 
-    lat = lattice_for_state(state, int(p["sender"]), gd, **_pick(p, _LATTICE_KW))
+    base = p.get("derive_from")
+    if base is not None and _derivable(base, p):
+        # act-fast §3: the kill gate's second horizon and the kill curve's levels derive from the first lattice
+        # (same view, catalogue, round, powers, spacings, prior: only the cash / horizon differ: ``Lattice.derive``)
+        lat = base.derive(cash=p.get("cash"), horizon_s=p.get("horizon_s"))
+    else:
+        lat = lattice_for_state(state, int(p["sender"]), gd, **_pick(p, _LATTICE_KW))
     n = p.get("max_plans")
     plans = list(lat.plans(int(n))) if n is not None else []
     return LatticeAnswer(lat, plans), True, 0, 0, f"{len(plans)} plans" if n is not None else "lattice", None
+
+
+def _derivable(base: Any, p: Mapping[str, Any]) -> bool:
+    """The LATTICE query's options other than cash / horizon equal the base lattice's (spacings, pairs, variants,
+    the plan prior, the income): then ``base.derive`` is the fresh build; else the query builds fresh."""
+    from bloonsim.decision.rushes import DEFAULT_SPACINGS, parse_spacings
+
+    _, _, max_variants, max_pairs, _ = base._args
+    if parse_spacings(p.get("spacing_options", DEFAULT_SPACINGS)) != base.spacings:
+        return False
+    if "max_pairs" in p and int(p["max_pairs"]) != int(max_pairs):
+        return False
+    if "max_variants" in p and p["max_variants"] != max_variants:
+        return False
+    if "income" in p and p["income"] is not None and float(p["income"]) != float(base.view.income):
+        return False
+    prior = p.get("prior")
+    return prior is None or prior == base.prior
 
 
 def _run_cash(state: Any, spec: QuerySpec, gd: Any, logex: _LogExecutor, dl: Any) -> tuple:

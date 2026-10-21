@@ -202,6 +202,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: options (ALPHAGO §2b): one row per option start and end (a kill order, a fix need, a pending kill, a
         #: save-for-kill hold) with the gating verdict and the outcome at termination; capped at ``spend_trace_max``
         self.option_log: list[dict[str, Any]] = []
+        #: the decision log's uncapped copies (``declog.DecisionLogger._decision`` reads and drains them; branch
+        #: ``act-candidates``): the latest decision's candidate / choice / hold rows with its tick, and the option
+        #: rows written since the last decision record
+        self._arb_rec: dict[str, Any] | None = None
+        self._option_pending: list[dict[str, Any]] = []
         self._next_threat = 0
         self._next_kill = 0
         self._threat_busy = False
@@ -244,6 +249,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._react_now: tuple[tuple[int, Any], ...] = ()
         #: purchase cost of this decision's reaction actions (I3: the kill think's cash leaves it out)
         self._react_spend = 0.0
+        #: act-fast: consumer -> (the ``_react_now`` it was built with, belief state) during one ``act`` (None outside)
+        self._belief_memo: dict[str, tuple[Any, Any]] | None = None
+        #: act-fast: the signature parts of the current Observation (:meth:`_obs_keys`), keyed on it
+        self._obs_keys_memo: dict[str, Any] | None = None
         #: (tick, cost, kind) of every purchase issued (the last 30 s): the cash a kill think's funding lost by the
         #: time its order is created (I3)
         self._spend_log: list[tuple[int, float, str]] = []
@@ -384,7 +393,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._next_think = min(int(self._next_think), int(obs.tick))
         t0 = self._act_t0 = time.perf_counter()
         self._act_out = ()
-        out = self._act(obs)
+        self._belief_memo = {}  # one belief per consumer for this decision (``_belief``; act-fast)
+        try:
+            out = self._act(obs)
+        finally:
+            self._belief_memo = None
         dt = time.perf_counter() - t0
         if dt > 0.0 or out:
             self.act_wall.append(dt)
@@ -573,26 +586,34 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _record_decision(self, obs: "Observation", cash: float, cands: Candidates, res: Arbitration) -> None:
         """One :attr:`spend_records` row (``DecisionRecord.candidates`` / ``choices`` / ``holds``) for a decision
-        that bought something or held cash (the ``spend_trace`` rule: one record per trace record)."""
+        that bought something or held cash (the ``spend_trace`` rule: one record per trace record). With a decision
+        log the row of every decision is also kept in ``_arb_rec`` (uncapped; the log reads it for the decision of
+        this tick)."""
         bought = [c for c in res.choices if c.action.kind != "collect"]
-        if not bought and not res.held_text and not res.eco_held:
-            return
-        if len(self.spend_records) >= self.scfg.spend_trace_max:
+        keep = bool(bought or res.held_text or res.eco_held) and len(self.spend_records) < self.scfg.spend_trace_max
+        if not keep and self.log is None:
             return
         row = {"tick": int(obs.tick), "round": int(obs.round), "cash": round(float(cash), 2),
                "candidates": cands.rows(obs, self.knowledge), "arbiter": getattr(self.arbiter, "name", "?")}
         row.update(res.rows())
-        self.spend_records.append(row)
+        self._arb_rec = row
+        if keep:
+            self.spend_records.append(row)
 
     def _option_row(self, obs: "Observation", event: str, kind: str, key: str, gate: GateRef | None,
-                    outcome: str = "", cost: float | None = None) -> None:
-        """One :attr:`option_log` row (ALPHAGO §2b): an option's start (with its gating verdict) or end (with the
-        outcome at termination)."""
+                    outcome: str = "", cost: float | None = None, params: dict[str, Any] | None = None) -> None:
+        """One :attr:`option_log` row (ALPHAGO §2b): an option's start (with its gating verdict and ``params``, the
+        option's parameters the row should carry) or end (with the outcome at termination); the decision log gets
+        every row (``_option_pending``, uncapped)."""
+        row = {"tick": int(obs.tick), "round": int(obs.round), "event": event, "kind": kind,
+               "key": key, "gate": gate.as_dict() if gate is not None else None,
+               "outcome": outcome, "cost": None if cost is None else round(float(cost), 2),
+               "params": dict(params) if params else None}
+        if self.log is not None:
+            self._option_pending.append(row)
         if len(self.option_log) >= self.scfg.spend_trace_max:
             return
-        self.option_log.append({"tick": int(obs.tick), "round": int(obs.round), "event": event, "kind": kind,
-                                "key": key, "gate": gate.as_dict() if gate is not None else None,
-                                "outcome": outcome, "cost": None if cost is None else round(float(cost), 2)})
+        self.option_log.append(row)
 
     def _trace_spend(self, obs: "Observation", cash: float, out: Sequence[_Pending], held: Sequence[str],
                      why: str) -> None:
@@ -682,7 +703,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.orders.append(f"t{now} r{obs.round} fix need {cand.label} ${cand.cost:.0f} by t{needed_by} ({source}: "
                            f"{','.join(plans[:3]) or '-'})")
         self._option_row(obs, "start", "fix", f"fix:{cand.label}", self._need.gate,
-                         f"needed by t{needed_by}: {','.join(plans[:3]) or '-'}", cand.cost)
+                         f"needed by t{needed_by}: {','.join(plans[:3]) or '-'}", cand.cost,
+                         params={"needed_by": int(needed_by), "source": source, "plans": list(plans),
+                                 "created": now, "kind_": cand.kind})
 
     def _drop_need(self, obs: "Observation", why: str) -> None:
         need, self._need = self._need, None
@@ -773,8 +796,22 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         with the cash upper bound (I4, :func:`.belief.build_belief`)."""
         from bloonsim.decision.belief import belief_from_match
 
+        # act-fast §3 (one belief per decision cycle): inside ``act`` the belief of a consumer is built once and
+        # shared by every think, the kill curve, the checkpoint schedule and the anytime loop of the decision (the
+        # match state, the model and ``_react_now`` do not change between them; nothing mutates a belief in place:
+        # every forker clones it). Outside ``act`` (warm-up, tools, tests) every call builds its own, as before.
+        memo = self._belief_memo
+        rn = self._react_now
+        if memo is not None:
+            hit = memo.get(consumer)
+            if hit is not None and hit[0] is rn:
+                if self.log is not None:
+                    self.log.note_base(hit[1])  # the same state: the same base_state_hash for the next forks
+                return hit[1]
         ms = belief_from_match(self._match, self._gd_(), self._me, self.model, self.scfg,
-                               own_pending=self._react_now, consumer=consumer)
+                               own_pending=rn, consumer=consumer)
+        if memo is not None:
+            memo[consumer] = (rn, ms)
         if self.log is not None:
             self.log.note_base(ms)  # the fork records' base_state_hash (the belief state, never the match: B4a)
         return ms
@@ -956,7 +993,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         lat_n: Any = first
         for n in range(1, n_max + 1):
             c_n = cash + n * income
-            lat_n = self._lattice(belief, me, obs.tick, cash=c_n, income=income, **kw)
+            lat_n = self._lattice(belief, me, obs.tick, cash=c_n, income=income, derive_from=first, **kw)
             fresh = sorted((p for p in lat_n.plans(cfg.kill_finder_plans)
                             if p.cost > prev + 1e-9 and p.key not in level_of and not gate.known_fail(p)),
                            key=lambda p: (p.cost, p.key))
@@ -1021,19 +1058,67 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if len(self.kill_curve) < cfg.kill_trace_max:
             self.kill_curve.append(rec)
 
+    def _obs_keys(self, obs: "Observation") -> dict[str, Any]:
+        """The parts of this decision's signatures that are functions of the Observation and the belief model alone,
+        computed once per decision and shared by :meth:`_kill_gate_sig`, :meth:`_skip_threat`,
+        :meth:`_kill_signature` and :meth:`_verdict_sigs` (act-fast §3): the two boards' tower tuples, the opponent's
+        lives, their cash bound and its 25 % / 10 % buckets, the activations seen, the regime, our Tower Boost / Bloon
+        Boost readiness, and with a verdict cache its :class:`~.verdicts.ObsKeys`, the opponent's power readiness
+        keys and the leak tolerance. Keyed on the Observation object, its tick and the belief's update counter, so a
+        new Observation or a belief update recomputes everything and every signature equals its per-call value."""
+        m = self.model
+        ver = getattr(m, "_version", None) if m is not None else None
+        memo = self._obs_keys_memo
+        if (memo is not None and memo["obs"] is obs and memo["tick"] == int(obs.tick) and memo["model"] is m
+                and memo["version"] == ver and memo["verdicts"] is self.verdicts):
+            return memo
+        cfg = self.scfg
+        names = self.cfg.power_names
+        # the fields the kill gate's signature never read are optional (tests plant partial observations)
+        powers = getattr(obs.me, "powers", None) or ()
+        tb = next((p for p in powers if p.power == names.tower_boost), None)
+        bb = next((p for p in powers if p.power == names.bloon_boost), None)
+        lives = obs.opponent.lives
+        if lives is None and m is not None:
+            lives = m.lives
+        my_board = getattr(obs, "my_board", None)
+        k: dict[str, Any] = {
+            "obs": obs, "tick": int(obs.tick), "model": m, "version": ver, "verdicts": self.verdicts,
+            "opp_towers": tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ()))),
+            "my_towers": tuple(sorted((t.type_name, t.p1, t.p2)
+                                      for t in ((my_board.towers if my_board is not None else None) or ()))),
+            "opp_lives": lives, "regime": self._regime_kind(),
+            "tb_ready": bool(tb and tb.uses_left > 0 and tb.ready_in <= 0),
+            "bb_ready": bool(bb and bb.uses_left > 0 and bb.ready_in <= 0)}
+        if m is not None:
+            from bloonsim.decision.bounds import live_cash
+
+            ocash = m.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+            k.update(ocash_hi=ocash, ocash_b125=int(math.log(max(ocash, 1.0)) / math.log(1.25)),
+                     ocash_b110=int(math.log(max(ocash, 1.0)) / math.log(1.10)),
+                     acts=tuple(getattr(m, "activations", ())), n_acts=len(getattr(m, "activations", ())),
+                     live_cash=live_cash(m, cfg), oinc=float(getattr(m, "income_est", 0.0) or 0.0))
+        if self.verdicts is not None:
+            from bloonsim.decision.verdicts import ObsKeys, opp_boost_key, opp_powers_key
+
+            b = self.verdicts.buckets
+            acts = k["acts"] if m is not None else ()
+            k.update(obs_keys=ObsKeys.of(obs, opp_activations=acts, bloon_boost=names.bloon_boost, buckets=b),
+                     opp_ready=opp_powers_key(m, obs.tick, b.ready_slack_s),
+                     opp_boost=opp_boost_key(m, obs.tick, names.bloon_boost, b.ready_slack_s),
+                     tolerance=self._tolerance(obs))
+        self._obs_keys_memo = k
+        return k
+
     def _kill_gate_sig(self, obs: "Observation") -> tuple:
         """What invalidates the kill gate's "not a kill" verdicts: the round, the opponent's board and lives, the
         powers they used (visible banners), their cash bound (25 % steps: their sell-and-upgrade reaction) and the
         cash model's regime (``eco`` / ``banking``: the defender's cash in the forks)."""
-        towers = tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ())))
-        lives = obs.opponent.lives
-        if lives is None and self.model is not None:
-            lives = self.model.lives
-        sig: tuple = (obs.round, towers, lives)
+        k = self._obs_keys(obs)
+        sig: tuple = (obs.round, k["opp_towers"], k["opp_lives"])
         if self.model is not None:
-            ocash = self.model.cash_hi(self.scfg.opp_cash_margin, self.scfg.opp_cash_abs)
-            sig += (len(getattr(self.model, "activations", ())), int(math.log(max(ocash, 1.0)) / math.log(1.25)),
-                    self._regime_kind())  # eco -> banking: the defender may hold the worst case, re-fork
+            # eco -> banking: the defender may hold the worst case, re-fork
+            sig += (k["n_acts"], k["ocash_b125"], k["regime"])
         return sig
 
     def _regime_kind(self) -> str:
@@ -1075,7 +1160,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         def lattice_for(c: float) -> Any:
             if c == cash and horizon == cfg.kill_horizon_s:
                 return first
-            return self._lattice(belief, me, obs.tick, cash=c, income=income, horizon_s=horizon, **kw)
+            # the second horizon (and the sell-funded cash) derive from the first lattice: the same sender view,
+            # catalogue and powers, only ``cash_available`` differs (``rushes.Lattice.derive``; act-fast §3)
+            return self._lattice(belief, me, obs.tick, cash=c, income=income, horizon_s=horizon, derive_from=first,
+                                 **kw)
 
         eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
         sells = sell_values(belief, gd, me, eco) if cfg.kill_gate == "cheapest" else []
@@ -1780,11 +1868,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         lives and Tower Boost, the opponent's cash bound in 10% steps, the cash model's regime), at most
         ``threat_skip_max`` times."""
         cfg = self.scfg
-        tb = next((p for p in (obs.me.powers or ()) if p.power == self.cfg.power_names.tower_boost), None)
-        cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
-        sig = (obs.round, tuple(sorted((t.type_name, t.p1, t.p2) for t in self._my_towers(obs))),
-               int(obs.me.lives or 0) // 10, bool(tb and tb.uses_left > 0 and tb.ready_in <= 0),
-               int(math.log(max(cash, 1.0)) / math.log(1.10)), self._regime_kind())
+        k = self._obs_keys(obs)
+        sig = (obs.round, k["my_towers"], int(obs.me.lives or 0) // 10, k["tb_ready"], k["ocash_b110"], k["regime"])
         if sig == self._threat_sig and self._threat_safe and self._threat_skips < cfg.threat_skip_max:
             self._threat_skips += 1
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / self._dt()))
@@ -1796,19 +1881,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     def _kill_signature(self, obs: "Observation", cash: float) -> tuple:
         """Skip a kill check when nothing relevant changed since the last failed one: our cash (in 15% steps), the
         opponent's board and lives, our Bloon Boost readiness, the round."""
-        bb = next((p for p in (obs.me.powers or ()) if p.power == self.cfg.power_names.bloon_boost), None)
-        towers = tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ())))
-        # the HUD value (VisibilityConfig.opponent_lives, EXACT by default); hidden: the last value seen
-        lives = obs.opponent.lives
-        if lives is None and self.model is not None:
-            lives = self.model.lives
-        sig = (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
-               bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
+        k = self._obs_keys(obs)
+        # the opponent's lives: the HUD value (VisibilityConfig.opponent_lives, EXACT by default); hidden: the last
+        # value seen
+        sig = (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), k["opp_towers"], k["opp_lives"],
+               k["bb_ready"])
         if self.scfg.kill_finder and self.model is not None:
             # the finder also models the opponent's reactions: a power they used (visible banner) or their cash
             # bound (what a sell-and-upgrade reaction can buy, 25% steps) changes the answer
-            ocash = self.model.cash_hi(self.scfg.opp_cash_margin, self.scfg.opp_cash_abs)
-            sig += (len(self.model.activations), int(math.log(max(ocash, 1.0)) / math.log(1.25)))
+            sig += (k["n_acts"], k["ocash_b125"])
         return sig
 
     def _apply_due(self, obs: "Observation", *, skip: str | None = None, only: str | None = None) -> None:
@@ -1914,34 +1995,31 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     def _verdict_sigs(self, obs: "Observation") -> dict[str, Any]:
         """The kill and threat dependency signatures of this decision (decision/verdicts.py): Observation and belief
         only (B4a)."""
-        from bloonsim.decision.bounds import live_cash
-        from bloonsim.decision.verdicts import (KILL, THREAT, cash_need, kill_signature, opp_boost_key,
-                                                opp_powers_key, policy_key, threat_signature)
+        from bloonsim.decision.verdicts import KILL, THREAT, cash_need, kill_signature, policy_key, threat_signature
 
         cfg = self.scfg
         m = self.model
-        ocash = live_cash(m, cfg) if m is not None else 0.0
-        oinc = float(getattr(m, "income_est", 0.0) or 0.0) if m is not None else 0.0
-        acts = tuple(getattr(m, "activations", ())) if m is not None else ()
-        lives = obs.opponent.lives
-        if lives is None and m is not None:
-            lives = m.lives
+        k = self._obs_keys(obs)  # the Observation / belief parts, once per decision (act-fast)
+        ocash = k["live_cash"] if m is not None else 0.0
+        oinc = k["oinc"] if m is not None else 0.0
+        acts = k["acts"] if m is not None else ()
         cash = self._own_cash(obs)
         b = self.verdicts.buckets
         # the opponent cash model's regime without its payout count (eco / banking): a switch drops both kinds, as it
         # drops the kill gate's known failures and the threat skip
-        regime = self._regime_kind() if m is not None else ""
-        return {KILL: kill_signature(obs, opp_lives=lives, opp_activations=acts, opp_cash=ocash, own_cash=cash,
-                                     bloon_boost=self.cfg.power_names.bloon_boost, buckets=b,
-                                     opp_ready=opp_powers_key(m, obs.tick, b.ready_slack_s), regime=regime),
+        regime = k["regime"] if m is not None else ""
+        # the policy state, the armed set's cash need, our cash and the last baseline's allowance move within a
+        # decision (a think applies, the policy fires): read per call, as before
+        return {KILL: kill_signature(obs, opp_lives=k["opp_lives"], opp_activations=acts, opp_cash=ocash,
+                                     own_cash=cash, bloon_boost=self.cfg.power_names.bloon_boost, buckets=b,
+                                     opp_ready=k["opp_ready"], regime=regime, keys=k["obs_keys"]),
                 THREAT: threat_signature(obs, opp_activations=acts, opp_cash=ocash, opp_income=oinc, own_cash=cash,
                                          waves_seen=self.verdicts.waves_seen,
                                          policy_state=policy_key(self.reactions, obs.tick),
-                                         tolerance=self._tolerance(obs), allowance=self._last_baseline_lost,
+                                         tolerance=k["tolerance"], allowance=self._last_baseline_lost,
                                          buckets=b, need=cash_need(self.reactions, obs),
-                                         opp_boost=opp_boost_key(m, obs.tick, self.cfg.power_names.bloon_boost,
-                                                                 b.ready_slack_s), regime=regime,
-                                         offsets=cfg.threat_start_offsets)}
+                                         opp_boost=k["opp_boost"], regime=regime,
+                                         offsets=cfg.threat_start_offsets, keys=k["obs_keys"])}
 
     def _fork_params(self, obs: "Observation") -> Any:
         """The forks of this decision, built exactly as the thinks build theirs (``_kill_finder_think``,

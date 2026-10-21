@@ -1,6 +1,10 @@
 """Validation of the adversarial evaluation harness (bloonsim/eval, ROADMAP B5).
 
 Fast: statistics, spec parsing, job determinism, a short meta-vs-easy SPRT run, worker-count independence.
+Branch ``act-eval`` (DESIGN "Harness, registry and analysis table"): the behaviour in the bot spec
+(``search[:preset]@<behaviour>``, ``EvalConfig.behaviour``), the version stamps of every summary and game record,
+``--ablate b:<param>`` pairing, the champion registry round trip, the FEATURE_QUEUE §3 analysis table over every
+fixture log, the behaviour comparison on a position set.
 Slow (``-m slow`` or ``BLOONSIM_RUN_SLOW=1``): self-play Elo interval covers 0, the best-response opponent finds a
 planted weakness.
 """
@@ -8,13 +12,24 @@ planted weakness.
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 import os
+import sys
+from pathlib import Path
 
 import pytest
 
-from bloonsim.eval.harness import EvalConfig, Jitter, bot_score, build_jobs, evaluate, parse_spec, to_markdown
+from bloonsim.eval.harness import (EvalConfig, Jitter, bot_score, build_jobs, evaluate, game_versions, parse_spec,
+                                   split_behaviour, stamp_spec, to_markdown, versions_of, with_behaviour)
 from bloonsim.eval.stats import SPRT, WDL, elo, elo_of, expected_score, quantiles, wilson
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
+FIXTURES = Path(__file__).with_name("fixtures")
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+STAMP_KEYS = {"behaviour_hash", "compute_hash", "opponent_model_hash", "decider_hash", "champion_id"}
 
 
 @pytest.fixture
@@ -93,6 +108,160 @@ def test_parse_spec() -> None:
     assert parse_spec("tests.x:make")[0][1] == {"kind": "factory", "factory": "tests.x:make"}
     with pytest.raises(ValueError):
         parse_spec("nonsense")
+
+
+def test_parse_spec_behaviour_and_b_ablations() -> None:
+    from bloonsim.decision.decider import Decider
+    from bloonsim.eval.harness import variant_spec
+
+    assert parse_spec("search@test_alt") == [("search@test_alt", {"kind": "search",
+                                                                   "preset": "default,behaviour=test_alt"})]
+    assert parse_spec("search:anytime@test_alt")[0][1] == {"kind": "search", "preset": "anytime,behaviour=test_alt"}
+    assert parse_spec("search:default,kill_finder_forks=8@test_alt")[0][1]["preset"] == \
+        "default,kill_finder_forks=8,behaviour=test_alt"
+    assert split_behaviour("search:anytime@test_alt") == ("search:anytime", "test_alt")
+    assert split_behaviour("search") == ("search", None) and split_behaviour("br") == ("br", None)
+    assert with_behaviour("search:anytime", "test_alt") == "search:anytime@test_alt"
+    assert with_behaviour("search", None) == "search"
+    assert EvalConfig(bot="search", behaviour="test_alt").bot_spec == "search@test_alt"
+    assert EvalConfig(bot="search:anytime@test_alt", behaviour="test_alt").bot_spec == "search:anytime@test_alt"
+    with pytest.raises(ValueError):
+        parse_spec("search@no_such_behaviour")
+    with pytest.raises(ValueError):
+        with_behaviour("meta", "test_alt")
+    with pytest.raises(ValueError):
+        with_behaviour("search@default", "test_alt")
+    # --ablate b:<param>: a behaviour parameter (an alias field name resolves to its dotted key), validated now
+    assert variant_spec("search", "b:kill_save_payouts=0") == "search:default,b:spend.kill_save_payouts=0"
+    assert variant_spec("search", "b:spend.kill_save_payouts=0,kill_finder=0") == \
+        "search:default,b:spend.kill_save_payouts=0,kill_finder=0"
+    assert variant_spec("search:off@test_alt", "name=off") == "search:off,name=off@test_alt"
+    with pytest.raises(ValueError):
+        variant_spec("search", "b:nope.x=1")
+    # the b: form and the alias form name the same behaviour (same hash), a different one from the default
+    a = Decider.from_preset(parse_spec(variant_spec("search", "b:kill_save_payouts=0"))[0][1]["preset"])
+    b = Decider.from_preset("default,kill_save_payouts=0")
+    d = Decider.from_preset("default")
+    assert a.hashes["behaviour_hash"] == b.hashes["behaviour_hash"] != d.hashes["behaviour_hash"]
+    assert a.behaviour.params["spend.kill_save_payouts"] == 0 and d.hashes["champion_id"] == 0
+    assert a.hashes["champion_id"] is None
+
+
+def test_version_stamps_and_champion_registry(tmp_path) -> None:
+    from bloonsim.decision import champions as ch
+    from bloonsim.decision.behaviour import load_behaviour
+    from bloonsim.decision.decider import Decider
+
+    d, alt = load_behaviour("default"), load_behaviour("test_alt")
+    s = stamp_spec("search")
+    assert s["behaviour"] == "default" and s["behaviour_hash"] == d.hash and s["champion_id"] == 0
+    assert s["preset"] == "default" and STAMP_KEYS <= set(s)
+    s2 = stamp_spec("search:anytime@test_alt")
+    assert s2["behaviour"] == "test_alt" and s2["behaviour_hash"] == alt.hash and s2["champion_id"] is None
+    assert s2["preset"] == "anytime" and s2["compute_hash"] != s["compute_hash"]
+    assert stamp_spec("br") == {"spec": "br", "kind": "br"} and stamp_spec("exploiters") is None
+    v = versions_of(EvalConfig(bot="search", opponent="br", behaviour="test_alt"))
+    assert v["bot"]["behaviour"] == "test_alt" and v["opponent"]["kind"] == "br"
+    assert v["engine_hash"] and v["code_commit"] and "semantics_v1" in v["engine"]
+    # a game's reaction delay is a compute field: the record's compute hash is that game's, the behaviour's is not
+    gv = game_versions("search", 7)
+    assert set(gv) == STAMP_KEYS and gv["behaviour_hash"] == d.hash and gv["compute_hash"] != s["compute_hash"]
+    assert game_versions("search", 0) == {k: s[k] for k in STAMP_KEYS}
+    assert game_versions("search@test_alt", 3)["behaviour_hash"] == alt.hash
+    assert game_versions("meta", 3) is None
+    # the registry: champion 0 is the default behaviour, bounds and plans of this checkout
+    e0 = ch.lookup(0)
+    assert e0["behaviour"]["hash"] == d.hash and e0["plans"] == dict(d.lines) and e0["bounds"] == ch.bounds_hashes()
+    assert e0["commit"] and e0["weights"] == {} and e0["counter_table"] is None
+    assert ch.lookup(d.hash[:12])["id"] == 0 and ch.lookup("abc") is None and ch.lookup(99) is None
+    assert ch.current()["id"] == 0 and ch.champion_of(d) == 0 and ch.champion_of(d.hash) == 0
+    assert ch.champion_of(alt) is None and ch.current(behaviour="test_alt") is None
+    assert Decider.from_preset("default").hashes["champion_id"] == 0
+    # round trip in a scratch registry
+    reg = tmp_path / "champions.json"
+    e = ch.register(reg, behaviour="test_alt", note="alt", commit="abc1234", date="2026-10-21")
+    assert e["id"] == 0 and e["behaviour"] == {"name": "test_alt", "version": alt.version, "hash": alt.hash}
+    assert set(e["weights"]) == set(alt.fns) and e["date"] == "2026-10-21" and e["commit"] == "abc1234"
+    with pytest.raises(ValueError):
+        ch.register(reg, behaviour="test_alt")  # same data: refused
+    e1 = ch.register(reg, note="the default", commit="abc1234")
+    assert e1["id"] == 1 and ch.lookup(1, reg)["behaviour"]["name"] == "default"
+    assert ch.current(reg)["id"] == 1 and ch.current(reg, "test_alt")["id"] == 0
+    assert ch.champion_of(alt, reg) == 0 and ch.champion_of(d, reg) == 1 and ch.champion_of(alt.hash, reg) == 0
+    saved = json.loads(reg.read_text(encoding="utf-8"))
+    assert saved["schema"] == 1 and [c["note"] for c in saved["champions"]] == ["alt", "the default"]
+    assert ch.load_registry(reg) == saved and ch.champions(reg) == saved["champions"]
+    with pytest.raises(ValueError):
+        ch.register(reg, behaviour="test_alt", champion_id=1, allow_duplicate=True)  # the id is taken
+
+
+def test_analysis_table_renders_every_fixture_decision(tmp_path) -> None:
+    import analysis_table as at
+
+    from bloonsim.decision.declog import read_log
+
+    files = sorted(FIXTURES.glob("decisions_*.jsonl*"))
+    assert len(files) >= 5
+    for path in files:
+        recs = read_log(path)
+        decs = [r for r in recs if r["type"] == "decision"]
+        table = at.rows(recs)
+        assert len(table) == len(decs) >= 1, path.name
+        assert [r["decision_id"] for r in table] == [d["ids"]["decision_id"] for d in decs]
+        for row in table:
+            assert all(k in row and str(row[k]) for k, _ in at.COLUMNS), (path.name, row)
+        md = at.render(table, "md", header=recs[0])
+        assert md.count("\n") == len(table) + 3 and md.splitlines()[2].startswith("| t | r | kill head |")
+        txt = at.render(table, "text", width=40)
+        assert len(txt.splitlines()) == len(table) + 2 and txt.splitlines()[0].startswith("t ")
+        assert len(json.loads(at.render(table, "json"))) == len(table)
+    # the fixhold log: the fix hold with its deadline and reason, then the purchase (FEATURE_QUEUE §3 rows)
+    table = at.rows(read_log(FIXTURES / "decisions_spend_fixhold.jsonl"))
+    assert "hold fix new:Bloonchi $600 until t200" in table[0]["decision"] and "eco held: fix" in table[0]["decision"]
+    assert table[0]["fix"].startswith("new:Bloonchi $600 by t212 (hold, threat)") and "1xBFBGroup1" in table[0]["fix"]
+    assert "PlaceTower" in table[-1]["line"] and table[-1]["fix"] == "-" and table[-1]["decision"].startswith("bought")
+    assert table[0]["powers"] == "TB3(15s) BB3(15s) RHS3" and table[0]["cash"].endswith("us $650 income $300 lives 150")
+    # the B3 board: the heads carry the latest think forward with its age, the cash estimate is the belief's
+    table = at.rows(read_log(FIXTURES / "decisions_b3_base.jsonl.gz"))
+    assert any(r["thinks"].startswith(("kill", "threat")) for r in table)
+    assert any("think: " in r["kill"] and "ago)" in r["kill"] for r in table)
+    assert any(r["threat"].startswith("unsafe") and "think: armed" in r["threat"] for r in table)
+    assert any(r["cash"].startswith("them $") and "banking" in r["cash"] and "(interval)" in r["cash"] for r in table)
+    assert all(r["powers"].startswith("TB") for r in table) and all(r["round"] == 10 for r in table)
+    out = tmp_path / "table.md"
+    assert at.main([str(FIXTURES / "decisions_b3_base.jsonl.gz"), "--last", "5", "--every", "2", "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8").count("\n") == 5 + 3 + 1
+
+
+@pytest.mark.needs_game_data
+def test_compare_behaviours_on_a_position_set(gd) -> None:
+    import replay_decisions as rd
+
+    from bloonsim.decision.behaviour import load_behaviour
+
+    cmp = rd.compare_behaviours("default", "test_alt", ["spend:fixhold", "spend:dropped"], gd)
+    assert cmp["hashes"] == {"a": load_behaviour("default").hash, "b": load_behaviour("test_alt").hash}
+    c = cmp["counts"]
+    # test_alt's eco choice ranks the cheapest send first: a candidate diff on every decision; one choice diff (the
+    # eco is held for the fix on every decision but spend:dropped's last, where the fix is dropped and the eco send
+    # goes out: Pink vs Red; visible since act-candidates names the emitted MacroAction, not just SendBloons), no
+    # verdict and no think diff (no fork on the planted boards)
+    assert c["candidates"] == 5 and c["choices"] == 1 and c["verdicts"] == 0 and c["thinks"] == 0
+    assert c["only_a"] == 0 and c["only_b"] == 0 and c["status"] == 0
+    assert all("eco:PinkGroup1" in d and "eco:RedGroup1" in d for p in cmp["positions"] for d in p["candidates"])
+    assert [p["decisions_a"] for p in cmp["positions"]] == [3, 2]
+    assert [p["diverged_at"] for p in cmp["positions"]] == [None, "t270"]
+    assert "eco:PinkGroup1" in cmp["positions"][1]["choices"][0] and "eco:RedGroup1" in cmp["positions"][1]["choices"][0]
+    text = rd.format_comparison(cmp)
+    assert "candidates 5" in text and "[candidates] t0 candidates" in text
+    same = rd.compare_behaviours("default", "default", ["spend:fixhold"], gd)
+    assert all(v == 0 for v in same["counts"].values())
+    # --record --behaviour: the position record names the behaviour and its hash, the records stamp it
+    recs = rd.record("spend:fixhold", gd, behaviour="test_alt", volatile=True)
+    assert recs[0]["position"]["params"]["behaviour"] == "test_alt"
+    assert recs[0]["position"]["behaviour_hash"] == load_behaviour("test_alt").hash
+    assert recs[0]["versions"]["behaviour_hash"] == load_behaviour("test_alt").hash
+    assert recs[0]["match"]["player"] == "search:default@test_alt"
 
 
 def test_key_family() -> None:
@@ -200,10 +369,38 @@ def test_ablation_pairs_identical_games(gd) -> None:
     (ab,) = s["ablations"]
     assert ab["variant"] == "search:off,name=off"
     assert [_key(r) for r in s["records"]] == [_key(r) for r in ab["records"]]
-    s2 = evaluate(dataclasses.replace(cfg, ablate="name=off;kill_save_payouts=0"), gd)
-    assert len(s2["ablations"]) == 2 and [_key(r) for r in s2["records"]] == [_key(r) for r in s["records"]]
+    # a behaviour parameter (b:) pairs the games exactly as a SearchConfig field does (same draws, same games)
+    s2 = evaluate(dataclasses.replace(cfg, ablate="name=off;kill_save_payouts=0;b:kill_save_payouts=0"), gd)
+    assert len(s2["ablations"]) == 3 and [_key(r) for r in s2["records"]] == [_key(r) for r in s["records"]]
     assert ab["pairs"]["d"] == 2 and ab["mean_score_diff"] == 0.0
-    assert "Ablation" in to_markdown(s)
+    ab_b = s2["ablations"][2]
+    assert ab_b["variant"] == "search:off,b:spend.kill_save_payouts=0"
+    assert [_key(r) for r in ab_b["records"]] == [_key(r) for r in s["records"]] and ab_b["pairs"]["d"] == 2
+    md = to_markdown(s)
+    assert "Ablation" in md
+    # version stamps: the summary names the bot's behaviour / compute / opponent model / decider / engine / champion,
+    # every game record carries the hashes of the bot as it played that game
+    v = s["versions"]
+    assert v["bot"]["behaviour"] == "default" and v["bot"]["champion_id"] == 0 and v["bot"]["preset"] == "off"
+    assert STAMP_KEYS <= set(v["bot"]) and v["engine_hash"] and v["code_commit"] and v["opponent"]["kind"] == "scripted"
+    assert "Versions: behaviour `default`" in md and "(champion 0)" in md and f"engine `{v['engine_hash']}`" in md
+    for r in s["records"]:
+        assert set(r["versions"]) == STAMP_KEYS and r["versions"]["behaviour_hash"] == v["bot"]["behaviour_hash"]
+        assert r["versions"]["champion_id"] == 0
+        assert r["versions"]["compute_hash"] == game_versions(cfg.bot_spec, r["jitter"]["bot"][2])["compute_hash"]
+    vb = ab_b["variant_summary"]["versions"]["bot"]
+    assert vb["behaviour_hash"] != v["bot"]["behaviour_hash"] and vb["champion_id"] is None
+    assert vb["behaviour"] == "default+spend.kill_save_payouts=0"
+    assert all(r["versions"]["behaviour_hash"] == vb["behaviour_hash"] for r in ab_b["records"])
+    assert s2["ablations"][1]["variant_summary"]["versions"]["bot"]["behaviour_hash"] == vb["behaviour_hash"]
+    # the behaviour in the spec: the variant keeps it, the summary names it
+    s3 = evaluate(dataclasses.replace(cfg, bot="search:off@test_alt", ablate="name=off"), gd)
+    assert s3["ablations"][0]["variant"] == "search:off,name=off@test_alt"
+    assert s3["versions"]["bot"]["behaviour"] == "test_alt" and s3["config"]["bot_spec"] == "search:off@test_alt"
+    assert all(r["versions"]["behaviour_hash"] == s3["versions"]["bot"]["behaviour_hash"] for r in s3["records"])
+    s4 = evaluate(dataclasses.replace(cfg, ablate=None, behaviour="test_alt"), gd)
+    assert s4["config"]["bot_spec"] == "search:off@test_alt" and s4["versions"]["bot"] == s3["versions"]["bot"]
+    assert [_key(r) for r in s4["records"]] == [_key(r) for r in s3["records"]]
 
 
 @pytest.mark.slow

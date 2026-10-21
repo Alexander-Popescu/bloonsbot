@@ -114,9 +114,11 @@ query_id, verdict)`): a `SendPlanAction` carries the kill think's robust verdict
 held / survives / race mode; a pending kill its think's), a `FixAction` the report whose fix search held
 (`threat@t` / `event@t`, or the unheld checkpoint), a `ReactionAction` the policy's, a `LineStepAction` the line
 (prior, no verdict), an `EcoSendAction` "no hold applies". Every emitted choice and hold goes to
-`SearchPlayer.spend_records` (the `DecisionRecord.candidates` / `choices` / `holds` rows of §2.5) and every option
+`SearchPlayer.spend_records` (the `DecisionRecord.candidates` / `choices` / `holds` rows of §2.5; since
+`act-candidates` also into the persisted `DecisionRecord` of every decision, "Decision and fork logs") and every option
 (kill order, fix need, pending kill, save-for-kill hold) writes a start row with its gate and an end row with the
-outcome to `SearchPlayer.option_log` (ALPHAGO §2b). `KillOrder` and `FixNeed` moved to `decision/actions.py` (the
+outcome to `SearchPlayer.option_log` (ALPHAGO §2b; the same rows are the record's `options`). `KillOrder` and
+`FixNeed` moved to `decision/actions.py` (the
 progress records of the two extended options; re-exported by `player.py`). A later arbiter may reorder only within
 what the gates allow (§2.4); the rungs are no longer the only possible arbiter.
 
@@ -1414,6 +1416,68 @@ remain; a forker adopting the belief would save one of them but the kill and the
 opposite sides of it and the offline check reuses it. Think decisions keep 12-16 ms of Python (the finders' own logic,
 the kill gate's lattices at two horizons, the reaction catalogue). Tests: `tests/decision/test_overhead.py`.
 
+#### As of `act-fast` (2026-10-21, wave 4 of `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §3 / §4)
+
+The four items of scoping §3, each an exact cache (keyed on everything the computation reads; a hit returns what
+the computation would return): the refactor changes no decision. Proof: `tests/decision/test_fast.py` compares every
+cached answer with a fresh computation (the derived lattice at every cash and horizon incl. 1 % bucket boundaries and
+on the reference paths; the plan cache at every decision of moving matches on `base` and Park r22; the catalogue
+after a placement, an upgrade, a sell, a power use, a round, cash, lives and candidate change; the four signatures
+against the per-call code of main `2843d47`; one belief per cycle with identical traces and match digest), the
+replay fixtures of `act-log` are byte-equal on 0 and 8 workers (`test_declog.py`), and the five headless matches of
+`actions_digests.json` (incl. `br` and `planner`) replay digest-, order- and stats-equal.
+
+| Item (scoping §3) | What was built | Measured (per think decision, in-process medians; `tools/bench_decision.py`) |
+|---|---|---|
+| Lattice | `Lattice.derive`: the kill gate's second horizon and the kill curve's levels reuse the first lattice's sender view, catalogue, static part and payout ticks (only `cash_available` differs; filed in the memo under the fresh call's key). The cross-decision plan cache `rushes._PLANS`: the previous enumeration shifted by the tick delta when the count grid (per level and composition), spacings, boost modes, send cap, delivery latency, the plan prior and the receiver's queue pops that can still shape a schedule (pop >= tick + latency) are equal and the guards hold (every dispatch complete inside the window; the dearest attempted plan paid from the cash on hand, so no payout tick entered a schedule; the Bloon Boost readiness on the same side of every boosted plan). The static part shared instead of copied; `first_spawn_ticks` memoised. | One enumeration costs what it did (kill lattice 4.5 ms on `base`, 1.3 ms at Park r22; threat lattice 0.85 / 0.19 ms: `_build` 3.5 ms of which `dispatch` 1.7, `order_plans` 0.5). `derive` saves the second `lattice_for_state` (sender view, memo key, static-part lookup: 0.1-0.3 ms per gate check and per curve level). The plan cache hits when the inputs survive between two enumerations: on the moving-match test 20-50 hits per 12 s board; in the bench matches 0 hits for our kill lattice (the player ecoes every decision: the count grid and our waves in the opponent's queue change between two kill thinks 3 s apart) and 21-51 per run for the opponent's threat lattice and the loop's 5 % re-enumerations. The 5-10 ms the scoping expected did not materialise: a sending player changes exactly the inputs a schedule depends on. A kill think still enumerates once (3-4.6 ms on the B3 boards, 1.1 ms at r22). |
+| Reaction catalogue | `reactions.reaction_catalogue_cached` per exact key (round, lives, cash, the power trackers, the towers incl. total spent and boost reducers, the candidates, the config and game data by identity); the vulnerability finder reads it. | 12-20 hits of 15-23 builds per 10 s run; the build itself is 0.03-0.11 ms on these boards (2-5 towers), so the saving is bounded by that. |
+| Signatures | `verdicts.ObsKeys` (the Observation fields of both signatures) and `SearchPlayer._obs_keys` (board tuples, lives, cash bound and its buckets, activations, regime, power readiness, tolerance), computed once per (Observation, belief version) and shared by `_kill_gate_sig`, `_skip_threat`, `_kill_signature`, `_verdict_sigs`; the per-call parts (own cash, policy state, allowance) stay per call. | With the verdict cache (5-6 signature calls per think decision) 0.36-0.44 -> 0.18-0.22 ms; without it 0.04-0.08 ms either way. |
+| Belief / base | One belief per consumer per `act` (`_belief_memo`: `vuln` for the threat think and the checkpoints, `kill` for the kill think, the curve and the anytime loop); outside `act` every call builds its own as before. | Builds per think decision 2.09 -> 1.73 (`anytime`), unchanged with `default` (the two thinks use different consumers); 0.3-0.4 ms per think decision with the loop. `PoolStats.base_sends` do not fall (16-19 per think decision on 8 workers): every forker ships its own base (the belief clone after its own edits: keep-alive, attacker cash, a candidate's purchase, the fix candidates' sells), so one base per cycle needs a worker-side recipe (ship the belief once, rebuild each forker from (recipe, belief) on the worker: `forkpool` protocol, `KillFinder.__init__` as a pure function of the recipe). Not done here (`forkpool.py` is `act-batch`'s protocol work). |
+
+Measurement notes. `tools/bench_decision.py` plays each board as a short live match (the B3 rushes 4 s after the
+snapshot; a MOAB-class plan at r22; both players' cash >= 2000) and classifies every `act` from the player's records:
+`plain` (no query), `loop` (the ANYTIME query only), `think` (a finder think); the think overhead is the act wall minus
+the forks (in-process `run_job`; on the pool the parent's blocked `wait_s`) minus the forkers' construction. The
+baseline run on `2843d47` attributed no lattice enumeration to the `default` preset's think decisions (0 per decision)
+while attributing 1.3-1.6 to the `anytime` preset's; an A/B on the final code with the act-fast lattice paths disabled
+(the LATTICE runner without `derive_from`, the plan cache off, the belief memo off) gives the same think overhead as
+with them (15.5-15.9 vs 15.8 ms p50 on `base`/`default`, 6 s, same process), so the comparable before/after for the
+lattice item is that A/B, and the per-think overhead of 12-16 ms measured by `dec-overhead` on these boards stands:
+the finders' own Python (5-6 ms: `find_kill` / `find_vulnerabilities` / `fix_with_reactions` outside their forks), the
+kill lattice's enumeration (3-4.6 ms), the forkers' construction (1.5-5.7 ms: one `prepare_fork` clone per forker,
+the fix search's per candidate), the defence candidates (1 ms), the belief (1 ms). On 8 workers the parent adds the
+job pickling and the base sends (16-19 x 40-53 KB per think decision: 5-8 ms), which is where the next real gain is
+(the recipe above, and a C++ `enumerate_sends` for the kill lattice: scoping §3 named it the step after the cache,
+and the cache's miss rate in play makes it the step).
+
+Final numbers against the scoping §2.2 targets (`tools/bench_decision.py`, best of 3, 10 s of game per run; before =
+main `2843d47` at load 7-8, after = `72e7a5b` (act-fast on main `1e92495`); the in-process rows from
+`docs/decision/results/bench_decision.md`, the 8-worker rows from `bench_decision_8w_quiet.md` (rerun at load 2.4-5.5
+because the first run started at load 9.9); p50 / p95 wall ms; `plain` = a decision without a think, `think` = a
+think decision's Python outside the forks, `step` = the anytime loop's decision with the `anytime` preset):
+
+| board | plain 0 w, before -> after | think 0 w | think 8 w | step 8 w | targets met (plain <= 5 / 10, think <= 8 p50, step <= 100 p50 at 8 w) |
+|---|---|---|---|---|---|
+| `base` | 0.12 / 0.29 -> 0.13 / 0.31 | 10.9 -> 15.7 | 18.8 -> 21.5 | 97.1 / 108.5 -> 97.2 / 106.3 | plain yes; think no; step yes (at the edge) |
+| `rhs` | 0.12 / 0.21 -> 0.13 / 0.21 | 8.6 -> 9.9 | 13.5 -> 14.1 | 95.7 / 109.4 -> 94.3 / 108.5 | plain yes; think no; step yes |
+| `farms` | 0.13 / 0.22 -> 0.14 / 0.21 | 15.7 -> 19.5 | 23.9 -> 27.2 | 104.6 / 156.7 -> 103.3 / 156.2 | plain yes; think no; step no (3 % over) |
+| Park r22 | 0.19 / 0.32 -> 0.17 / 0.27 | 5.3 -> 6.2 | 8.2 -> 9.3 | 33.1 / 41.7 -> 32.4 / 40.9 | plain yes; think yes in-process, no on 8 workers; step yes |
+
+The think p95 (215-250 ms before and after on a quiet machine) is the first think of a match (imports, the first
+lattice of a board, the pool's first base). The think p50 differences are within the run-to-run spread of these 9-11
+think samples per run and of the load (the same code measured 15.7 in one run and 15.5-15.9 vs 15.8 ms in the
+in-process A/B); the honest reading is "unchanged": the four items remove 0.5-1 ms of Python from a think decision
+(the second lattice build, the catalogue, half the signature work, a belief build with the loop) out of 10-20 ms, and
+the pool rows are dominated by the base sends the fourth item could not remove without the worker-side recipe. The
+per-query numbers (`tools/bench_queries.py --workers 0 8 --reps 3`, `docs/decision/results/bench_queries_act_fast.md`
+vs `bench_queries.md`) are equal within noise, every kind being engine ticks (KILL 63.4 -> 63.8 ms, THREAT 316.7 ->
+317.5, THREAT_EVENT 228.8 -> 227.6, anytime step 42.6 -> 43.1, no-think act 0.1 / 0.2 on 8 workers). §2.2 status:
+the no-think decision is 30x inside its target (0.12-0.18 ms p50, 0.2-0.3 ms p95, a moving match); the anytime step
+is inside its 0.1 s on three boards and 3 % over on `farms` (as before); the think decision's 8 ms p50 is met only at
+Park r22 in-process; on the B3 boards it needs the finders' own Python (5-6 ms, `act-queries` territory) and the
+kill lattice's enumeration (3-4.6 ms, C++ `enumerate_sends`) to move, and on 8 workers the base sends (5-8 ms, the
+recipe), none of which is an exact cache around today's functions.
+
 ### Decision and fork logs (2026-10-21, branch `act-log`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.5, G2 wave 1)
 
 Every decision and every fork of the decision player is persisted as versioned JSONL training data
@@ -1424,18 +1488,33 @@ were produced, then `summary` (the complete rush-event records, `spend_stats`, `
 
 | Record | Groups (fields) |
 |---|---|
-| `DecisionRecord` (one per decision that thought, held, bought, changed an option or saw a rush event; cheap decisions sampled with `sample_every`) | `ids` (match_id, decision_id `t<tick>`, tick, player, side, map, seed); `versions`; `state` (tick, round, phase, next_round_in, next_income_in; `me`: cash, pending_cost, income, lives, powers [name, uses, ready_in], board [type, p1, p2, x, y, targeting], queue_len; `them`: cash, income, lives, `cash_est` (cash, lo, hi, income, regime, source, preset), powers, board, queue_len; `own_field_sends` of the last 8 s; `waves_recent_classes`); `thinks` (kind, role, query_id `<role>@<tick>`, forks, ticks, max_fork_ticks, wall_ms, complete, stopped_by_deadline, applies_at, answer = the think's outcome line, cash_regime; the curve think's levels); `candidates` (empty until `act-actions`); `choices` (`emitted` [kind, key, cost, actions], `holds` [amount, until, reason fix / save_for_kill / kill_pending / kill_order_rest, source, key], eco_held, held); `options` (below); `status` (threat_status, threat_safe, kill_hot, responding, armed, danger_until, need, kill_hold, kill_pending, counter, kill_order, next_threat, next_kill); `latency` (act_wall_ms; the live rows come with `act-live`); `spend` (the `spend_trace` record, verbatim); `events` (rush events opened on this decision); `orders` (the order lines of this decision) |
+| `DecisionRecord` (one per decision that thought, held, bought, changed an option or saw a rush event; cheap decisions sampled with `sample_every`) | `ids` (match_id, decision_id `t<tick>`, tick, player, side, map, seed); `versions`; `state` (tick, round, phase, next_round_in, next_income_in; `me`: cash, pending_cost, income, lives, powers [name, uses, ready_in], board [type, p1, p2, x, y, targeting], queue_len; `them`: cash, income, lives, `cash_est` (cash, lo, hi, income, regime, source, preset), powers, board, queue_len; `own_field_sends` of the last 8 s; `waves_recent_classes`); `thinks` (kind, role, query_id `<role>@<tick>`, forks, ticks, max_fork_ticks, wall_ms, complete, stopped_by_deadline, applies_at, answer = the think's outcome line, cash_regime; the curve think's levels); `candidates` (since `act-candidates`: the arbiter's rows, `actions.Candidates.rows`: kind, key, cost, source, gate {kind, query_id, verdict}, score = -rung, rank, open; a hold candidate's amount / until / reason); `choices` (`emitted` = `actions.Choice.as_dict`: kind, key, cost, actions, gate; `holds` = the `HoldAction`s applied: amount, until, reason fix / kill / reserve / pending / order / step / need, source, gate; eco_held, held); `options` (below); `status` (threat_status, threat_safe, kill_hot, responding, armed, danger_until, need, kill_hold, kill_pending, counter, kill_order, next_threat, next_kill); `latency` (act_wall_ms; the live rows come with `act-live`); `spend` (the `spend_trace` record, verbatim); `events` (rush events opened on this decision); `orders` (the order lines of this decision) |
 | `ForkRecord` (one per fork of every finder think: kill finder, kill curve, periodic / event / survive threat thinks, race re-forks) | `ids` (fork_id, query_id, decision_id, position_id, role in kill / curve / threat / event / survive / race / fix / checkpoint / loop / batch / spot / line, match_id); `versions` + `base_state_hash` (`Sim.state_hash` of the belief state the think forked); `question` (side, `plan` {key, cost, rbe, level, sends, composition, spacing, boost, fraction, purchase_ticks, first_spawn_tick, boost_tick, eco, prior, tick0}, reaction_set, start_offset, attacker_cash, tolerance, escalated, `defender_model` {delay}, `rng_sample` 0 / `rng_knob` "reference": the RNG perturbation of the fork, so the K-sample vote of "Verdict flip rate" (the `rng_samples` `Query` parameter) is logged per sample); `answer` (verdict, lives_before, lives_taken / lives_lost, leak_tick, death_tick, ticks, bought, rejected, reactions fired, robust, note, defender, eco, offsets, unjudged_offsets, source think / loop / batch, wall_ms, worker); `order` (prior_rank = position within its think, prior_score = the plan's prior, model_hash); `context` (tick, round, think verdict, opp_lives, plans_total, cash_regime; armed, safe, baseline_lost, mode, rush_event). `KILL_MAP` / `VULN_MAP` map every key of today's `kill_trace` / `vuln_trace` records to one field and `to_trace()` rebuilds them exactly; an unmapped key lands in `extra` (none today; `test_declog.py` pins the key sets) |
 | `PositionRecord` (the batch forker's input, the replay tool's position) | kind (`b3`, `spend`, `match`), map, side, params, config, source, tick, spec_hash (the `forker_spec` blob), behaviour_hash |
 
 **Option rows** (`docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §2b): `DecisionRecord.options` has one row per macro
-action start and end, derived from the player's option state between two decisions (fix need, kill order,
-save-for-kill hold, kill pending, counter-rush): `start` carries `gate` = the verdict that licensed it (the latest
-think of the gating role, its query id and outcome line, the failing plans of a fix, `verdict_kind` unsafe /
-robust_kill / verdict_cache / curve_kill) and the option's parameters; `end` carries the `outcome` (fix: bought /
-expired / dropped: *why*; kill order: issued / expired; hold: released / dropped: *why*; pending: sent / dropped;
-counter-rush: sent / dropped) and the order lines of that decision. The spend group (`act-actions`) will emit the rows
-from the `MacroAction` objects themselves; the schema stays.
+action start and end. Since `act-candidates` the rows are the player's own (`SearchPlayer._option_row`, written at the
+exact start / end of a fix need `fix:<label>`, a kill order `send:<label>`, a save-for-kill hold `hold:kill:<plan>`,
+a pending kill `pending:<plan>`; before, the log derived them from the option state between two decisions): `event`,
+`kind` (fix / send_plan / hold / pending), `key`, `tick`, `round`, `gate` = the option's `GateRef` (kind, query_id
+such as `threat@t1200` / `kill@t1234` / `curve@t900`, verdict held / unheld / robust / ..., plus `source` and, for a
+fix, the failing `plans`), `params` (the option's parameters from the logger's state snapshot: cost, deadlines,
+created tick, sends / level / payout tick), `outcome` (the player's text: fix `bought` / `dropped: why` / `replaced
+by X`; kill order `issued: all n sends` / `expired: i of n sends issued`; hold `dropped: why`; pending `sent: cash
+there` / `dropped: why`), `cost`, and the order lines of that decision naming the option. A counter-rush that fires
+is a `send_plan` option with source `counter` (its gate kind `counter`); the counter-rush record itself is in
+`status.counter`.
+
+**Candidates and choices** (`act-candidates`, 2026-10-21): `SearchPlayer._record_decision` keeps the row it builds
+for `spend_records` (candidates = `Candidates.rows`, choices / holds = `Arbitration.rows`) in `_arb_rec` for every
+decision when a log is attached (uncapped; `spend_records` stays the capped in-memory list the tests and
+`replay_decisions` read), `_option_row` appends every option row to `_option_pending`, and `DecisionLogger._decision`
+fills `candidates`, `choices.emitted` (one row per emitted `MacroAction`, with its gate; the collection click is not
+listed), `choices.holds` and `options` from them, draining the option rows into the record. The log derives nothing
+from state transitions any more; a player with its own spend path (`ScriptedBasePlayer`, the `br` opponent) keeps the
+legacy derivation (one emitted row per match action, gate None; holds from the option state). The five fixtures were
+re-recorded: the only paths that moved are `candidates`, `choices.emitted`, `choices.holds` and `options` (record
+counts unchanged: 79 / 318, 56 / 260, 114 / 282, 3, 2).
 
 **Version stamps** in every record: `behaviour_hash` (since `act-behaviour` the player's `Behaviour.hash`, DESIGN
 "Behaviour"; for a bare `SearchConfig` with no behaviour object the placeholder stays: sha256 of the `SearchConfig`
@@ -1475,11 +1554,14 @@ and without a sink); the harness writes the four files of a 2-game `search:off` 
 Measured overhead on `b3:base` (in process, file sink, volatile fields kept): 33 ms of 13.3 s = 0.24 % for 79 decisions
 and 318 forks (825 KB uncompressed), of which the belief-state hash is one native import per belief.
 
-Open (for the later branches): `candidates` is empty and `choices.emitted` has no gate until `act-actions`; the fix
-search's forks (`fix_with_reactions`, today only `fix.table`), the checkpoint judge's and the anytime loop's forks have
-no trace site and are not logged (they come through `QueryResult.fork_records` in `act-queries`, which also fills
-`stopped_by_deadline` / `applies_at`); `rng_sample` is always 0 until `rng_samples` exists; the live `LatencyLog` fields
-come with `act-live`.
+Open (for the later branches): the fix search's forks (`fix_with_reactions`, today only `fix.table`), the checkpoint
+judge's and the anytime loop's forks have no trace site and are not logged (they come through
+`QueryResult.fork_records` in `act-queries`, which also fills `stopped_by_deadline` / `applies_at`); `rng_sample` is
+always 0 until `rng_samples` exists; the live `LatencyLog` fields come with `act-live`; the `ScriptedBasePlayer` log
+has no candidates and no gates on its emitted rows (its spend path has no candidate list); an option row written on
+an act that produced no decision record waits for the next record (its own `tick` says when it happened). Done:
+`candidates`, the gates of `choices.emitted`, the arbiter's `holds` and the player's own option rows
+(`act-candidates`).
 
 ### Queries (2026-10-21, branch `act-queries`)
 
@@ -1859,7 +1941,106 @@ harness player resolves its executor at `reset` as before, the live one has `InP
 unchanged and passes with the warm-up in the loop. Open: the harness driver of the test replays the loop's decision
 schedule (periodic and event ticks) rather than the match runner's fixed cadence, because the runner has no event
 dispatch; a `ReplayFeed`-driven headless match does not exist yet. `act-eval` adds the behaviour to the bot spec and
-the hashes to the summaries.
+the hashes to the summaries (next section).
+
+### Harness, registry and analysis table (2026-10-21, branch `act-eval`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §4 row `act-eval`, §5 goal 6; `docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §4 "Champion registry"; `docs/backlog/FEATURE_QUEUE.md` §3)
+
+The behaviour of `act-behaviour` was selectable only through `preset("default,behaviour=<name>")`; the harness
+summaries carried the commit and nothing that said which behaviour, compute config or opponent model played; nothing
+named a champion; and the FEATURE_QUEUE §3 analysis table had no data source. Four additions, no decision changed
+(the `tests/decision` suites, `fixtures/actions_digests.json` and the declog replay fixtures are unchanged):
+
+**Bot spec.** `search[:<preset>][@<behaviour>]`: the text after the last `@` is the behaviour file
+(`decision/behaviours/<name>.json` or a path); `parse_spec` rewrites it into the preset string
+(`search:anytime@test_alt` -> preset `anytime,behaviour=test_alt`, so `build_inner` and the `Decider` are untouched)
+and refuses an unknown name at parse time, not in a match worker. Overrides go before the `@`
+(`search:default,kill_finder_forks=8@test_alt`). `EvalConfig.behaviour` / `tools/evaluate.py --behaviour`,
+`diagnose_game.py --behaviour`, `diagnose_batch.py --behaviour` set it for a bot spec without its own `@`
+(`EvalConfig.bot_spec` is what is played; a spec with a different `@` and `--behaviour` together is an error).
+`tools/evaluate.py --log-dir` exposes `EvalConfig.log_dir`.
+
+**Ablation of a behaviour parameter.** `--ablate "b:spend.kill_save_payouts=0"` goes through `variant_spec` like a
+`SearchConfig` field: the variant spec is `search:<preset>,b:<param>=<v>[@behaviour]`, every game is played by the
+bot and the variant on identical draws and the SPRT decides on the pairs, exactly as before. An alias field name
+after `b:` (`b:kill_save_payouts=0`) resolves to its dotted parameter (`behaviour.ALIASES`); unknown parameters and
+unknown behaviours are refused before the first game. The `b:` form and the alias form (`kill_save_payouts=0`) give
+the same behaviour hash (both overlay the same parameter on the default behaviour; `test_evaluate.py`).
+
+**Version stamps.** `harness.versions_of(cfg)` is the summary's `versions` block: `bot` = `stamp_spec(bot_spec)`
+(`spec`, `preset`, `behaviour` name and version, `behaviour_hash`, `compute_hash`, `opponent_model_hash`,
+`decider_hash`, `champion_id`: `Decider.from_preset(...).hashes`), `opponent` (the same for a `search` opponent;
+`{spec, kind}` for any other single spec; null for `exploiters`), `engine` (`declog.engine_stamp()`: the C++ build
+stamp + the `semantics-v1` commit), `engine_hash` (sha16 of it) and `code_commit`. Every game record carries
+`versions` = the five hashes of the bot *as it played that game*: the jittered reaction delay is written into the
+preset (`react_stamp_ticks`) and is a compute field, so the record's `compute_hash` equals the one in that game's
+decision log while `behaviour_hash` / `champion_id` are the summary's; `decision_log` names the log file when
+`log_dir` is set. The markdown summary prints one `Versions:` line (behaviour, champion, compute, opponent model,
+decider, engine, commit); ablation variants have their own block (`default+spend.kill_save_payouts=0`, champion
+null).
+
+**Champion registry** (`decision/champions.py`, `decision/champions.json`). One entry per behaviour the bot has
+played as a champion: `id`, `date`, `commit`, `note`, `behaviour` (name, version, hash), `weights` (hook -> model
+hash; `{}` without a weights file), `compute_preset`, `bounds` (`default_preset`, sha16 per preset of `bounds.json`,
+sha16 of `fit`: the opponent cash model), `plans` (map -> sha16 of `decision/plans/<map>.json`), `counter_table`
+(null until one exists). Champion 0 = the default behaviour of main `e3d526a` (hash `d67d84f9…5989`, the decisions of
+main `bf0ade2` before the `act-*` refactor; bounds presets `worst_case` / `lenient` / `exact_now`, plans `park` /
+`the_rift`). API: `register(path, behaviour=, note=, commit=)` (next id; a registration equal in behaviour hash +
+bounds + plans + counter table to an existing entry is refused), `lookup(id | hash prefix)`, `current()` (the entry
+whose data is exactly what this checkout plays with the default behaviour: None when the behaviour file, a bounds
+preset or a plan changed since the last registration), `champion_of(behaviour)` (hash + line hashes -> id or None).
+`Decider.hashes` gained `champion_id` = `champion_of(behaviour)`, so every decision / fork record and every summary
+says which champion played (null for an overlaid, ablated or unregistered behaviour). CLI:
+`python -m bloonsim.decision.champions show | current | stamp | register --note ... [--behaviour B] [--commit C]`.
+
+**Analysis table** (`tools/analysis_table.py`; FEATURE_QUEUE §3). Reads a `DecisionRecord` JSONL (a harness log of
+`--log-dir` or a live log of `run_trace --decision-log`) and renders one row per decision from what the bot computed,
+no simulation: `t` (s), `r` (round), **kill head** (the kill order / pending kill / counter-rush, the latest kill
+think's answer with the tick it came from and its age), **threat head** (threat status, armed set, responding,
+danger window, the latest threat / event / survive think with its age), **cash estimate** (the opponent's cash
+interval, income, regime and source from the belief, or the visible cash; our cash, income, lives, pending cost),
+**line step** (what was bought: line steps, fixes, eco sends, reactions; time to the next round), **powers** (uses
+left per power with the cooldown: `TB3(15s) BB3 RHS3`), **decision and why** (bought, eco held and for what, the
+holds with amounts and deadlines, the threat status), **kill curve** (the save-for-kill hold; per payout level the
+plans judged and the first robust kill, from the curve think), **fix need** (the fix, its cost, deadline, held /
+buying, the failing plans). Formats `md` (default), `text`, `json`; `--from-tick / --to-tick / --last / --every /
+--width / --out`. The heads carry the latest think of their role forward, stamped with its tick, so stale analysis
+is visible (the §3 "timestamps" requirement). Rendered over every fixture log in `test_evaluate.py`. The live
+overlay / simulator UI that would show it refreshed is still open (§3's display part); the data source is this.
+
+**Behaviour comparison without matches** (`tools/replay_decisions.py --compare-behaviours A B --positions ...`).
+Every position (`b3:<board>[:preset[:seconds]]`, `spend:<case>`) is played with behaviour A and with B (the player
+is built with `SearchConfig.behaviour = <name>`; the position record names the behaviour and its hash) and the two
+plays are compared per decision: the arbiter's **candidate list** (kind, key, rank, open; from
+`SearchPlayer.spend_records`, since `DecisionRecord.candidates` is still empty in the log, see open items), the
+**choices** (emitted actions, holds, eco held), the status (threat status, armed set, need, kill hold / order /
+pending, counter), the think answers and the orders; per query the **fork order** (the plans judged, in order) and
+the **verdicts** of the plans both behaviours judged. The verdicts before the plays diverge (`diverged_at`: the
+first decision whose emitted actions or holds differ) must not move: a behaviour reorders and reprices, it does not
+change a verdict; after the divergence the plays are on different boards and their verdict diffs are listed apart
+(`verdicts_after_divergence`); a plan pruned (inferred) by one order and forked by the other is an order effect,
+not a verdict diff. `--record POSITION --behaviour B` records one play. Measured with `test_alt` against `default`:
+`spend:fixhold` + `spend:dropped` -> 5 candidate diffs (the eco candidate: `eco:RedGroup1` for test_alt's
+cheapest-first eco choice vs `eco:PinkGroup1`), 1 choice diff (since `act-candidates` the emitted row names the
+`MacroAction`: on `spend:dropped`'s last decision, t270, the fix is dropped and the eco send goes out, Pink vs Red;
+before, both rows read `SendBloons` and the diff was invisible), 0 status / verdict diffs, 0.4 s; `default` vs `default` -> 0 diffs everywhere; `b3:base` (8 s of play after the bench rush's
+first spawn, in process) -> 79 vs 104 decisions, diverged at t11550 (test_alt's `fix_rank` plan-first order buys the
+line prefix `fix:plan:0+1` where default buys `up:Bloonc#2.1->21`), 114 candidate diffs, 10 choice diffs, 11
+fork-order diffs, **0 verdict diffs before the divergence**, 3 after it (different boards), 30 s.
+`tests/decision/test_evaluate.py` pins the spend positions (the B3 play is the report's number, not a test).
+
+**Tests** (`tests/decision/test_evaluate.py`, 4 new + 1 extended): spec parsing and `b:` variant specs (incl. the
+alias form = the `b:` form hash); stamps and the registry round trip in a scratch file; the analysis table renders
+every fixture decision (row count = decision count, the §3 cells on the fixhold and B3 logs, the CLI); the behaviour
+comparison counts above; the planted 2-game ablation (`search:off` vs `easy`, rounds 6) now with a `b:` variant
+pairing identically, the summary and every record stamped, `search:off@test_alt` and `--behaviour test_alt` giving
+the same games and stamps.
+
+**Open.** ~~`DecisionRecord.candidates` is `[]` in the log~~ (done in `act-candidates`: the record carries the
+arbiter's candidates, gated choices and holds; `--compare-behaviours` reads the candidate list from the records and
+falls back to `spend_records` only for a log recorded before that; the five fixtures re-recorded, see "Decision and
+fork logs"). Opponents other than `search`
+specs are stamped by spec only (a `br` opponent's own `SearchConfig` is built inside the player). The §3 table is a
+file renderer; the corner overlay and the live refresh are the live-UI owner's.
 
 ## 2. Modules
 

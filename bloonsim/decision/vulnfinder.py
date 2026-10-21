@@ -63,7 +63,8 @@ from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
 from bloonsim.decision.killfinder import CHECK_TICKS, KillFinder
 from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
-                                         reaction_catalogue, reaction_set_key, rush_classes, send_rbe)
+                                         reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
+                                         rush_classes, send_rbe)
 from bloonsim.decision.rushes import RushPlan
 
 if TYPE_CHECKING:
@@ -879,7 +880,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
     at = int(state.tick if armed_from is None else armed_from)
     offs = tuple(k for k in start_offsets if k > 0)  # the offsets re-forked after a hold at offset 0
     first_tick = {p.key: p.purchase_ticks[0] for p in plans if p.purchase_ticks}
-    cat_all = [] if live_armed else reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
+    # the catalogue of what we can execute now (cached per exact key: reactions.reaction_catalogue_cached, act-fast)
+    cat_all = [] if live_armed else reaction_catalogue_cached(vf._ms, gd, me, policy.cfg, candidates=candidates)
     # power scarcity (DESIGN "Power scarcity"): sets without a power use first; the reserved uses (before
     # ``reserve_round``) only against a plan that kills us without reactions (``lethal``)
     power_last = float(policy.cfg.power_scarcity) > 0.0

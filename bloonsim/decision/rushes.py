@@ -330,11 +330,19 @@ def _dispatch_linear(view: SenderView, sends: Sequence[SendVariant], *, start_ti
                     complete=(i == n), cash_after=cash, income_after=income)
 
 
+_FIRST_SPAWN: dict[tuple[int, float], int] = {}
+
+
 def first_spawn_ticks(v: SendVariant) -> int:
-    """Ticks from a fresh wave becoming head to its first spawn (``spawning.tick_wave``: timer from -step)."""
-    iv = f32(v.interval)
-    step = f32(f32(float(v.quantity) * iv) / float(v.quantity)) if v.quantity > 0 else f32(0.0)
-    return runtime_ticks(step, f32(-step), 1)
+    """Ticks from a fresh wave becoming head to its first spawn (``spawning.tick_wave``: timer from -step).
+    [perf] A pure function of (quantity, interval): memoised (one float32 recurrence per distinct wave shape)."""
+    k = (int(v.quantity), float(v.interval))
+    out = _FIRST_SPAWN.get(k)
+    if out is None:
+        iv = f32(v.interval)
+        step = f32(f32(float(v.quantity) * iv) / float(v.quantity)) if v.quantity > 0 else f32(0.0)
+        out = _FIRST_SPAWN[k] = runtime_ticks(step, f32(-step), 1)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -456,14 +464,15 @@ def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | 
                                                                                  tuple[float, ...]]]]:
     """(front, by_key, compositions) of :class:`Lattice` for the catalogue ``unlocked`` at round ``rnd``: what the
     lattice builds before it looks at the cash. Cached for a tuple catalogue (the entry holds the tuple, so its id
-    cannot be reused while cached); a new list every call (callers may not mutate the shared ones)."""
+    cannot be reused while cached); the cached objects themselves are returned (read-only by every reader: the
+    lattice, its derived lattices and the cross-decision plan cache, which keys on the compositions' identity)."""
     key = ((id(unlocked), int(rnd), max_variants, int(max_pairs))
            if type(unlocked) is tuple and acore.FAST_PATHS else None)
     hit = _STATIC.get(key) if key is not None else None
     if hit is not None and hit[0] is unlocked:
         _STATIC.move_to_end(key)
         _, front, by_key, comps = hit
-        return list(front), dict(by_key), list(comps)
+        return front, by_key, comps
     vs = [v for v in unlocked if v.unlocked and v.unlock_round <= int(rnd) and v.cost > 0]
     front = list(dominant_variants(vs, max_variants)) if vs else []
     by_key = {v.key: v for v in vs}
@@ -472,9 +481,11 @@ def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | 
         for s in PAIR_SHARES:
             comps.append(((a, b), (s, 1.0 - s)))
     if key is not None:
-        _STATIC[key] = (unlocked, tuple(front), dict(by_key), tuple(comps))
+        entry = (unlocked, tuple(front), by_key, tuple(comps))
+        _STATIC[key] = entry
         while len(_STATIC) > _STATIC_SIZE:
             _STATIC.popitem(last=False)
+        return entry[1], entry[2], entry[3]
     return front, by_key, comps
 
 
@@ -505,6 +516,61 @@ class Lattice:
         self.modes = modes
         #: (max_plans, fractions) -> the ordered plans (the lattice is immutable once built: a second ask is a copy)
         self._plans_memo: dict[tuple, list[RushPlan]] = {}
+        # the construction arguments (:meth:`derive` rebuilds from them on the reference paths) and the memo key
+        # :func:`lattice_for_state` filed this lattice under (None: not memoised)
+        self.horizon_s = float(horizon_s)
+        self._args = (int(round), unlocked, max_variants, max_pairs, tuple(boost_modes))
+        self._memo_key: tuple | None = None
+        # the plan cache's guards, set by ``_build`` during ``plans`` (the dearest attempted plan: above the cash on
+        # hand a purchase may wait for a payout; a dispatch that ran into the window's end)
+        self._max_cost = 0.0
+        self._incomplete = False
+        self._boost_excl = float("-inf")  # the largest relative boost tick (s) the readiness excluded
+        self._boost_incl = float("inf")  # the smallest it included
+
+    def derive(self, *, cash: float | None = None, horizon_s: float | None = None) -> "Lattice":
+        """The lattice of the same sender view (tick, income, income timer, the receiver's queue), catalogue, round,
+        powers, spacings and options with another ``cash`` and / or ``horizon_s``: exactly what ``Lattice(...)``
+        builds for those arguments (the kill gate's second horizon, the kill curve's levels; act-fast §3), without
+        the sender view, the catalogue lookup and the static part again. Only ``cash_available`` depends on the
+        horizon and the view's cash enters only ``view.cash`` and ``avail``; the payout ticks, the Pareto front, the
+        compositions and the boost modes are shared (read-only). A derived lattice is filed in the memo under the key
+        a ``lattice_for_state`` call with those arguments would use, when this one was memoised."""
+        from dataclasses import replace as dc_replace
+
+        c = float(self.view.cash if cash is None else cash)
+        h = float(self.horizon_s if horizon_s is None else horizon_s)
+        if c == self.view.cash and h == self.horizon_s:
+            return self
+        rnd, unlocked, max_variants, max_pairs, boost_modes = self._args
+        if not acore.FAST_PATHS:
+            return Lattice(rnd, c, self.view, unlocked, self.powers, self.spacings, horizon_s=h,
+                           max_variants=max_variants, max_pairs=max_pairs, max_sends=self.max_sends,
+                           boost_modes=boost_modes, prior=self.prior)
+        lat = Lattice.__new__(Lattice)
+        lat.view = self.view if c == self.view.cash else dc_replace(self.view, cash=c)
+        lat.prior = self.prior  # the plan_prior hook (act-behaviour): the same ordering
+        lat.powers, lat.spacings, lat.max_sends = self.powers, self.spacings, self.max_sends
+        lat.front, lat.by_key, lat.comps = self.front, self.by_key, self.comps
+        lat.pays = self.pays
+        lat.avail = cash_available(lat.view, h, self.pays)
+        lat.modes = self.modes
+        lat._plans_memo = {}
+        lat.horizon_s = h
+        lat._args = self._args
+        lat._memo_key = None
+        lat._max_cost, lat._incomplete = 0.0, False
+        lat._boost_excl, lat._boost_incl = float("-inf"), float("inf")
+        LATTICE_STATS["derived"] += 1
+        key = self._memo_key
+        if key is not None:
+            ck, _, krnd, pw, sps, opts = key
+            opts = tuple(sorted({**dict(opts), "horizon_s": h}.items()))
+            lat._memo_key = (ck, lat.view, krnd, pw, sps, opts)
+            gd_hit = _LATTICES.get(key)
+            if gd_hit is not None and lat._memo_key not in _LATTICES:
+                _remember(lat._memo_key, gd_hit[0], lat)
+        return lat
 
     def _build(self, comp: Sequence[SendVariant], counts: Sequence[int], shares: tuple[float, ...],
                frac: float, level: int, spacings: Sequence[tuple[int, SpacingOption]],
@@ -519,6 +585,9 @@ class Lattice:
         seq = [v for v, c in zip(comp, counts) for _ in range(c)]
         pairs = list(zip(comp, counts))
         comp_key = "+".join(f"{n}x{k}" for k, n in ((v.key, c) for v, c in pairs))  # RushPlan.key's prefix
+        total = sum(v.cost * c for v, c in pairs)
+        if total > self._max_cost:
+            self._max_cost = total  # the plan cache's guard: above the cash on hand a purchase may wait for a payout
         out = []
         common: dict | None = None
         for sp_i, sp in spacings:
@@ -528,6 +597,7 @@ class Lattice:
             start = view.tick + secs_to_ticks(sp.start_delay_s)
             d = dispatch(view, seq, start_tick=start, gap_ticks=secs_to_ticks(sp.gap_s), pays=self.pays)
             if not d.complete:
+                self._incomplete = True  # ran into the dispatch window's end (the plan cache's guard)
                 continue
             first = d.wave_starts[0] + first_spawn_ticks(seq[0]) if d.wave_starts else view.tick
             for mode in modes:
@@ -540,9 +610,14 @@ class Lattice:
                     bt = d.purchase_ticks[len(seq) // 2]
                     if bt == d.purchase_ticks[0]:
                         continue  # the same plan as "first"
-                if bt is not None and powers.bloon_boost_ready_in is not None and \
-                        ticks_to_secs(bt - view.tick) + 1e-9 < powers.bloon_boost_ready_in:
-                    continue
+                if bt is not None and powers.bloon_boost_ready_in is not None:
+                    rel = ticks_to_secs(bt - view.tick)
+                    if rel + 1e-9 < powers.bloon_boost_ready_in:
+                        if rel > self._boost_excl:
+                            self._boost_excl = rel  # the plan cache's guard: excluded by the readiness
+                        continue
+                    if rel < self._boost_incl:
+                        self._boost_incl = rel  # included by it
                 if common is None:
                     prior = self.prior
                     score = prior.score(pairs, "none")
@@ -607,6 +682,29 @@ class Lattice:
             return list(hit)
         if not self.front or self.avail < min(v.cost for v in self.front):
             return []
+        grid = self._count_grid(fractions)
+        ckey = self._plans_cache_key(memo_key, grid) if fast else None
+        if ckey is not None:
+            prev = _PLANS.get(ckey)
+            ri = self.powers.bloon_boost_ready_in
+            if (prev is not None and prev[0] is self.comps and prev[3] <= self._end_rel()
+                    and prev[6] <= self.view.cash
+                    and (ri is None or (prev[4] + 1e-9 < ri and not (prev[5] + 1e-9 < ri)))):
+                # the previous enumeration of the same question at another tick (act-fast §3, "The plan cache"):
+                # every plan shifted by the tick delta is what this enumeration builds (the window still reaches
+                # the latest purchase; every attempted plan is paid from the cash on hand, so no payout enters a
+                # schedule; the Bloon Boost readiness still excludes and includes the same boosted plans:
+                # ``_build``'s comparison on both bounds)
+                _PLANS.move_to_end(ckey)
+                LATTICE_STATS["plan_hits"] += 1
+                d = int(self.view.tick) - int(prev[1])
+                out = [_shift(p, d) for p in prev[2]] if d else list(prev[2])
+                self._plans_memo[memo_key] = out
+                return list(out)
+        self._max_cost = 0.0
+        self._incomplete = False
+        self._boost_excl = float("-inf")
+        self._boost_incl = float("inf")
         sps = list(enumerate(self.spacings))
         plans: dict[str, RushPlan] = {}
         # [perf] the order is level first and a level's ranks depend only on its own plans; fraction f makes the
@@ -616,15 +714,9 @@ class Lattice:
         for level, frac in enumerate(fractions):
             if fast and level > 0 and sum(n for lv, n in by_level.items() if lv < level) >= max(0, int(max_plans)):
                 break
-            budget = self.avail * float(frac)
-            for comp, shares in self.comps:
-                counts = [int(math.floor(budget * s / v.cost + 1e-9)) for v, s in zip(comp, shares)]
-                if any(c < 1 for c in counts):
+            for (comp, shares), counts in zip(self.comps, grid[level]):
+                if counts is None:
                     continue
-                tot = sum(counts)
-                if tot > self.max_sends:  # scale down proportionally to the cap
-                    k = self.max_sends / tot
-                    counts = [max(1, int(c * k)) for c in counts]
                 for p in self._build(comp, counts, shares, frac, level, sps, self.modes,
                                      skip=plans if fast else None):
                     if p.key not in plans:
@@ -633,8 +725,58 @@ class Lattice:
         out = order_plans(list(plans.values()))[:max(0, int(max_plans))]
         if fast:
             self._plans_memo[memo_key] = out
+            if ckey is not None:
+                LATTICE_STATS["plan_misses"] += 1
+                if self._max_cost <= self.view.cash and not self._incomplete:
+                    t = int(self.view.tick)
+                    lmax = max((p.purchase_ticks[-1] - t for p in plans.values() if p.purchase_ticks), default=0)
+                    _PLANS[ckey] = (self.comps, t, out, lmax, self._boost_excl, self._boost_incl, self._max_cost)
+                    while len(_PLANS) > _PLANS_SIZE:
+                        _PLANS.popitem(last=False)
             return list(out)
         return out
+
+    def _count_grid(self, fractions: Sequence[float]) -> tuple[tuple[tuple[int, ...] | None, ...], ...]:
+        """Per level (fraction) and composition the send counts :meth:`plans` builds (None: a variant would get no
+        send): ``floor(avail x fraction x share / cost)``, scaled down proportionally to ``max_sends``."""
+        out = []
+        for frac in fractions:
+            budget = self.avail * float(frac)
+            row: list[tuple[int, ...] | None] = []
+            for comp, shares in self.comps:
+                counts = [int(math.floor(budget * s / v.cost + 1e-9)) for v, s in zip(comp, shares)]
+                if any(c < 1 for c in counts):
+                    row.append(None)
+                    continue
+                tot = sum(counts)
+                if tot > self.max_sends:  # scale down proportionally to the cap
+                    k = self.max_sends / tot
+                    counts = [max(1, int(c * k)) for c in counts]
+                row.append(tuple(counts))
+            out.append(tuple(row))
+        return tuple(out)
+
+    def _plans_cache_key(self, memo_key: tuple, grid: tuple) -> tuple | None:
+        """The key of the cross-decision plan cache (:data:`_PLANS`): what :meth:`plans` builds from, except the
+        tick: the compositions by identity, the count grid (the cash enters the plans only through it and through
+        the guard "every attempted plan is paid from the cash on hand", checked on a hit), the delivery latency, the
+        receiver's queue relative to the tick, the spacings, the boost modes, the send cap and the ask. None when the
+        lattice is not cacheable (the compositions are not the static cache's: a list catalogue)."""
+        if not isinstance(self.comps, tuple):
+            return None
+        v = self.view
+        # The income enters a schedule only through a payout a purchase waits for (excluded by the cost guard); the
+        # powers through the boost modes (no use left: no boosted plan) and, for a cooling Bloon Boost, through the
+        # readiness bounds checked on a hit (``_boost_excl`` / ``_boost_incl``). Of the receiver's queue only the waves
+        # still spawning when the first purchase arrives (pop >= tick + latency) enter (``dispatch``: the room by
+        # bisection on the arrival tick, the start after the last pop): earlier pops are left out.
+        arrive = v.tick + v.latency_ticks
+        return (id(self.comps), grid, v.latency_ticks, tuple(p - v.tick for p in v.queue_pops if p >= arrive),
+                self.spacings, tuple(self.modes), self.max_sends, self.prior, memo_key)
+
+    def _end_rel(self) -> int:
+        """The dispatch window's end relative to the tick (``dispatch``'s ``end``: the last payout + 1)."""
+        return (int(self.pays[-1]) + 1 - int(self.view.tick)) if self.pays else secs_to_ticks(DISPATCH_WINDOW_S)
 
     def minimal_plans(self, bloons: Sequence[str] = MINIMAL_BLOONS) -> list[RushPlan]:
         """One send of each of ``bloons`` (the cheapest plain, unlocked variant of that bloon type; on a price tie
@@ -725,6 +867,16 @@ class Lattice:
         return sorted(seen.values(), key=lambda p: (p.cost, p.key))
 
 
+def _shift(p: RushPlan, d: int) -> RushPlan:
+    """``p`` planned ``d`` ticks later: every absolute tick moved by ``d`` (the fields that depend on the tick)."""
+    return RushPlan(sends=p.sends, purchase_ticks=tuple(t + d for t in p.purchase_ticks),
+                    wave_starts=tuple(t + d for t in p.wave_starts), wave_pops=tuple(t + d for t in p.wave_pops),
+                    first_spawn_tick=p.first_spawn_tick + d,
+                    boost_tick=None if p.boost_tick is None else p.boost_tick + d, composition=p.composition,
+                    spacing=p.spacing, boost=p.boost, fraction=p.fraction, level=p.level, cost=p.cost, eco=p.eco,
+                    rbe=p.rbe, prior=p.prior, tick0=p.tick0 + d, family=p.family, tags=p.tags)
+
+
 def enumerate_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash: float | None = None,
                         income: float | None = None, powers: PowerAvail | None = None,
                         spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS,
@@ -775,10 +927,15 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
     LATTICE_STATS["misses"] += 1
     lat = Lattice(rnd, view.cash, view, cat, pw, spacing_options, **kw)  # type: ignore[arg-type]
     if key is not None:
-        _LATTICES[key] = (gd, lat)
-        while len(_LATTICES) > _LATTICES_SIZE:
-            _LATTICES.popitem(last=False)
+        lat._memo_key = key
+        _remember(key, gd, lat)
     return lat
+
+
+def _remember(key: tuple, gd: "GameData", lat: Lattice) -> None:
+    _LATTICES[key] = (gd, lat)
+    while len(_LATTICES) > _LATTICES_SIZE:
+        _LATTICES.popitem(last=False)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -789,8 +946,20 @@ _LATTICES: "OrderedDict[tuple, tuple]" = OrderedDict()  # key -> (gd, Lattice)
 _LATTICES_SIZE = 32
 _CATALOGUES: "OrderedDict[tuple, tuple]" = OrderedDict()
 _CATALOGUES_SIZE = 32
-#: hits / misses of the lattice memo and the catalogue cache (reporting and tests)
-LATTICE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "catalogue_hits": 0, "catalogue_misses": 0}
+#: the cross-decision plan cache (act-fast §3): ``Lattice._plans_cache_key`` -> (compositions (pinned), tick, the
+#: ordered plans, the latest purchase tick relative to that tick, the Bloon Boost readiness bounds, the dearest
+#: attempted plan's cost). An entry is written only by an enumeration in which every dispatch completed inside the
+#: window and the dearest attempted plan was paid from the cash on hand (no purchase waited for a payout, so no
+#: payout tick entered a schedule); it is read when the window at the new tick still reaches that latest purchase,
+#: the dearest plan is still paid from the cash on hand and the readiness still excludes / includes the same
+#: boosted plans. Under those guards a schedule is a function of the sends and of the receiver's queue relative to
+#: the tick alone, so the previous plans shifted by the tick delta are exactly the fresh enumeration
+#: (``tests/decision/test_fast.py`` checks it at every decision of moving matches).
+_PLANS: "OrderedDict[tuple, tuple]" = OrderedDict()
+_PLANS_SIZE = 16
+#: hits / misses of the lattice memo, the catalogue cache, the derived lattices and the plan cache (reporting, tests)
+LATTICE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "catalogue_hits": 0, "catalogue_misses": 0, "derived": 0,
+                                 "plan_hits": 0, "plan_misses": 0}
 #: the rules a send quote reads (``match.sends.quote`` / ``unlock_round`` / ``modifier_unlock_rounds``)
 _QUOTE_RULES = ("can_send_bloons", "bloon_unlock_round_offset", "bloon_unlock_round_multiplier", "camo_unlock_round",
                 "regen_unlock_round", "disable_regen_bloons", "camo_cost_mod", "regen_cost_mod",
@@ -817,10 +986,11 @@ def warm_caches(state: "MatchState", gd: "GameData") -> None:
 
 
 def clear_caches() -> None:
-    """Empty the lattice memo, the catalogue cache and the static-part cache (tests)."""
+    """Empty the lattice memo, the catalogue cache, the static-part cache and the plan cache (tests)."""
     _LATTICES.clear()
     _CATALOGUES.clear()
     _STATIC.clear()
+    _PLANS.clear()
     for k in LATTICE_STATS:
         LATTICE_STATS[k] = 0
 

@@ -105,7 +105,7 @@ class Actuation:
 
 @dataclass(frozen=True, slots=True)
 class Choice:
-    """One emitted action of a decision (``DecisionRecord.choices[]``)."""
+    """One emitted action of a decision (``DecisionRecord.choices.emitted[]``)."""
 
     action: "MacroAction"
     actions: tuple[Any, ...]
@@ -113,8 +113,11 @@ class Choice:
     tick: int
 
     def as_dict(self) -> dict[str, Any]:
+        """The ``choices.emitted`` row: the action's kind, key, cost, the match actions' class names and the
+        action's gate (the verdict that licensed it; None for a collection)."""
+        g = self.action.gate
         return {"kind": self.action.kind, "key": self.action.key, "cost": round(float(self.cost), 2),
-                "actions": [type(a).__name__ for a in self.actions]}
+                "actions": [type(a).__name__ for a in self.actions], "gate": g.as_dict() if g is not None else None}
 
 
 # =====================================================================================================
