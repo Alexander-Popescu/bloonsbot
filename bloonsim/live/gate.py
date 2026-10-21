@@ -17,6 +17,9 @@ container order, which is CONFIRMED identical, ES §10). Each mismatch is attrib
 * **sim**: that section differs between the trace and the replay at that tick (the sim's own divergence, reported by
   ``trace.diff``): not a property of the memory feed;
 * **documented**: a field whose memory value is not the engine's by design (``DOCUMENTED``, with the cause).
+  ``round_phase`` / ``next_round_in`` are documented only on a trace without the v6 round-ended flag
+  (``NO_ROUND_END_DOCUMENTED``); on a v6 trace they are exact, the flag compared with the replay's
+  (:func:`round_end_divergence`).
 
 The fork check (:func:`fork_check`): at sampled ticks, ``Importer.fork()`` exported with the recorder's encoder and
 compared with the trace frame itself (``trace.view.canonical``: the fork must reproduce every recorded field) and with
@@ -54,11 +57,7 @@ DOCUMENTED: dict[str, str] = {
                       "replay's are the results of the trace-derived inputs",
     "my_board.collectables": "collectables are not imported (value / expiry not recorded: recorder gap)",
     "opponent_board.collectables": "same",
-    "round_phase": "ROUND vs BETWEEN needs CGame+0xe17 (recorder gap): approximated from the spawning flag and the "
-                   "natural bloons the importer tracked",
-    "next_round_in": "the round-start timers are recorded but the sim's (trace-derived HostStartRound in spectator "
-                     "mode) are not compared by trace.diff either",
-    "time": "the frame clock (CGameProfile+0x28) vs the sim's profile clock: the spectator replay starts its clock "
+    "time":"the frame clock (CGameProfile+0x28) vs the sim's profile clock: the spectator replay starts its clock "
             "at its own first tick",
     "opponent_board.incoming_sends": "engine: my queued sends on the opponent's field plus the ones in flight "
                                      "(network); memory: the mirror's queue only (a send is on it from its purchase)",
@@ -69,6 +68,19 @@ DOCUMENTED: dict[str, str] = {
     "match_over": "the game's over flags vs the sim's MatchResult (spectator: lives from SetLives)",
     "winner": "same",
 }
+
+#: documented only in a trace without the v6 round-ended flag (``frame.round_end``, CGame+0xe17; format v1-v5). On a
+#: v6 trace both are exact: a mismatch is "sim" where the trace's round record / flag / timers differ from the
+#: replay's (:func:`round_end_divergence`, :func:`field_sections`), else "builder"
+NO_ROUND_END_DOCUMENTED: dict[str, str] = {
+    "round_phase": "ROUND vs BETWEEN needs CGame+0xe17 (not recorded before v6): approximated from the spawning flag "
+                   "and the natural bloons the importer tracked",
+    "next_round_in": "the round-start timers are recorded but the sim's (trace-derived HostStartRound in spectator "
+                     "mode) are not compared by trace.diff either",
+}
+
+#: ``round_phase`` "OVER" (the engine's MatchResult) against the importer's phase: the cause of ``match_over``
+ROUND_PHASE_OVER = "the engine's OVER phase is its MatchResult; the importer builds none (match_over / winner)"
 
 #: documented only when the observer's own slot is a mirror (a spectating trace): the live bot's own slot is local
 MIRROR_DOCUMENTED: dict[str, str] = {
@@ -199,7 +211,13 @@ def field_sections(path: str, player: int) -> list[tuple[int, str]]:
                 "incoming_sends": [(s, "sent_queue")], "collectables": [(s, "projectiles")]}.get(sub, [(s, sub)])
     if head == "next_income_in":
         return [(me, "player.income_timer")]
-    if head in ("round", "round_phase", "next_round_in"):
+    # round_phase: the round records and (v6) their round_end flag; next_round_in: the round-start timers (slot 0
+    # frames only) and the round records. Both are documented on a v1-v5 trace, where these sections never decide
+    if head == "round_phase":
+        return [(0, "round"), (1, "round")]
+    if head == "next_round_in":
+        return [(0, "timers"), (0, "round"), (1, "round")]
+    if head == "round":
         return [(0, "round"), (1, "round"), (me, "bloons")]
     if head == "send_menu":
         return [(me, "round"), (me, "towers"), (op, "round")]
@@ -225,6 +243,20 @@ def diverged_sections(real: dict[int, Any], sim: dict[int, Any], names: Any, sim
         rv = canonical(fr, names, None)
         sv = canonical(sim[s], sim_names, sim_xform)
         out[s] = {d.generic for d in compare(rv, sv, tol=tol)}
+    return out
+
+
+def round_end_divergence(real: dict[int, Any], sim: dict[int, Any]) -> dict[int, set[str]]:
+    """Per slot, ``{"round.round_end"}`` where a v6 trace frame's round-ended flag (CGame+0xe17) differs from the
+    replay's (``sim_export`` writes ``completed_at is not None``); the canonical view (``trace.view``) does not carry
+    the flag. Empty for a frame without it (v1-v5)."""
+    out: dict[int, set[str]] = {}
+    for s, fr in real.items():
+        rv = fr.frame.get("round_end")
+        if rv is None or s not in sim:
+            continue
+        if int(rv) != int(sim[s].frame.get("round_end") or 0):
+            out[s] = {"round.round_end"}
     return out
 
 
@@ -264,6 +296,11 @@ class GateReport:
     skipped_towers: list[str] = field(default_factory=list)
     first_sim_divergence: int | None = None
     net_ages: list[float] = field(default_factory=list)  # opponent cash age (ticks since the last detected net tick)
+    #: v6: the trace's frames carry the round-ended flag (round_phase / next_round_in exact, not documented)
+    round_end_flag: bool = False
+    #: v6 nettick records the importer applied, per mirror slot; observations whose cash age was exact (a hook record)
+    net_records: list[int] = field(default_factory=lambda: [0, 0])
+    net_exact_ages: int = 0
 
     @property
     def builder_mismatches(self) -> int:
@@ -284,6 +321,8 @@ class GateReport:
                 "observation_ms": {"p50": q(self.obs_ms, 0.5), "p90": q(self.obs_ms, 0.9), "max": q(self.obs_ms, 1)},
                 "opponent_cash_age_ticks": {"p50": q(self.net_ages, 0.5), "p90": q(self.net_ages, 0.9),
                                             "max": q(self.net_ages, 1)},
+                "round_end_flag": self.round_end_flag, "net_records": list(self.net_records),
+                "net_exact_ages": self.net_exact_ages,
                 "skipped_towers": self.skipped_towers,
                 "fields": {k: dataclasses.asdict(v) for k, v in sorted(self.fields.items())
                            if v.builder or v.sim or v.documented}}
@@ -294,7 +333,10 @@ class GateReport:
                  f"observations {s['observations']} builder mismatches {s['builder_mismatches']} "
                  f"(first sim divergence at trace tick {s['first_sim_divergence']})",
                  f"   import ms {s['import_ms']}  observation ms {s['observation_ms']}  opponent cash age ticks "
-                 f"{s['opponent_cash_age_ticks']}"]
+                 f"{s['opponent_cash_age_ticks']}"
+                 + (f" (exact on {s['net_exact_ages']} of {len(self.net_ages)}; nettick records {s['net_records']})"
+                    if any(self.net_records) else "")
+                 + ("  [v6 round_end: round_phase / next_round_in exact]" if self.round_end_flag else "")]
         if self.skipped_towers:
             lines.append(f"   skipped towers: {self.skipped_towers}")
         for k, v in sorted(self.fields.items()):
@@ -308,9 +350,9 @@ class GateReport:
         return "\n".join(lines)
 
 
-def _documented(path: str) -> bool:
+def _documented(path: str, table: dict[str, str] = DOCUMENTED) -> bool:
     head = path.split("[")[0]
-    return any(p == k or p.startswith(k + ".") for k in DOCUMENTED for p in (head, path))
+    return any(p == k or p.startswith(k + ".") for k in table for p in (head, path))
 
 
 def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, players: Sequence[int] = (0, 1),
@@ -326,6 +368,7 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
     from bloonsim.match.observation import build_observation
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import diff as D
+    from bloonsim.trace import format as F
     from bloonsim.trace import inputs as I
     from bloonsim.trace.sim_export import SimExporter, sim_frames
     from bloonsim.trace.view import Names
@@ -336,6 +379,9 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
     gd = tc.gd
     vis = memory_visibility()
     rep = GateReport(Path(path).name, tc.mode, tc.spectator, int(tc.offset))
+    # v6: the frames carry CGame+0xe17 (round_phase / next_round_in exact, compared against the replay's flag)
+    round_end = "round_end" in tr.schemas[F.R_FRAME].fields
+    rep.round_end_flag = round_end
     lctx = LiveContext.from_trace_context(tc)
     imp = Importer(lctx)
     match, _rr = D._new_match(tc.config, gd, I.REF_ORDINAL, [a for a in actions if a.late],
@@ -393,6 +439,9 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
         sims = {f.slot: f for f in sim_frames(ex, ms, tuple(sorted(by_slot)))}
         simnames = Names(ex.tower_names, ex.power_names, 0, 1)
         div_now = diverged_sections(by_slot, sims, names, simnames, sim_xform, tol)
+        if round_end:
+            for s, g in round_end_divergence(by_slot, sims).items():
+                div_now.setdefault(s, set()).update(g)
         for s, g in div_now.items():
             window_div.setdefault(s, set()).update(g)
         if rep.first_sim_divergence is None and any(window_div.values()):
@@ -409,6 +458,7 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
             age = imp.net_age(1 - p)
             if age is not None:
                 rep.net_ages.append(age)
+                rep.net_exact_ages += int(imp.net_exact(1 - p))
             since[p] = target
             rep.observations += 1
             diffs = compare_observations(live, eng, tol=tol)
@@ -416,7 +466,9 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
                 rep.fields.setdefault(name, FieldStat()).compared += 1
             for path_, a, b in diffs:
                 fk = rep.fields.setdefault(path_, FieldStat())
-                if (_documented(path_) or (path_ in MIRROR_DOCUMENTED and p != lctx.local_slot)
+                if (_documented(path_) or (not round_end and _documented(path_, NO_ROUND_END_DOCUMENTED))
+                        or (path_ == "round_phase" and "OVER" in (a, b))
+                        or (path_ in MIRROR_DOCUMENTED and p != lctx.local_slot)
                         or (tc.sandbox and path_ in SANDBOX_DOCUMENTED)
                         or (not tr.has_aircraft and path_.startswith(NO_AIRCRAFT_DOCUMENTED))
                         or (path_ == "events.power_activated" and _tracker_only(a, b, tracker_only))):
@@ -430,6 +482,7 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
                     if fk.first_builder is None:
                         fk.first_builder = (int(t), p, _short(a), _short(b))
     rep.skipped_towers = sorted(imp.skipped_towers)
+    rep.net_records = list(imp.net_records)
     return rep
 
 

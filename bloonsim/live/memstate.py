@@ -17,7 +17,9 @@ Two kinds of slot in a live match (ES §1.3):
 
 :data:`FIELD_TABLE` lists every field the importer reads, with its record, source, cadence and latency.
 :data:`RECORDER_GAPS` lists what the importer / Observation would need but the recorder does not capture, with the
-hook that would provide it (a spec for the user or a later agent: this module never changes the dylib).
+hook that would provide it (a spec for the user or a later agent: this module never changes the dylib) and its
+status: recorder v6 (G3 ``live-recorder``) closed the low-latency channel, the wall-clock stamp, the net-tick arrival
+and the round-ended flag (statically checked; the live test is the user's E8 session).
 """
 
 from __future__ import annotations
@@ -57,9 +59,9 @@ class FieldSource:
 
 
 #: latency strings
-L_READER = "reader delay only (file channel: chunk flush, about 0.5-1.5 s; see feed.py)"
+L_READER = "reader delay only (ring: 0-2 ticks; file channel: chunk flush, about 0.5-1.5 s; see feed.py)"
 L_MIRROR = "opponent's network latency + reader delay"
-L_NET = "age of the last net tick (0-2 s) + network latency + reader delay"
+L_NET = "age of the last net tick (0-2 s; exact with v6 nettick records) + network latency + reader delay"
 
 #: Every field the importer reads. "own" = the local slot, "mirror" = the opponent slot; a field marked for both
 #: has the local source for the own slot and the mirror source for the opponent slot.
@@ -83,6 +85,15 @@ FIELD_TABLE: tuple[FieldSource, ...] = (
                 "encrypted doubles, decrypted by the recorder"),
     FieldSource("players[opp].cash, income / synced_opponent_*", "player.cash, player.income (mirror)", NETWORK,
                 NET_TICK, L_NET, "the mirror's value = last net tick + the mirror's own income payouts since"),
+    FieldSource("opponent cash / income age (memobs.ObservationAges)",
+                "nettick.slot, mirror_tick, source (v6); v1-v5: player.cash, income, net_income_timer (mirror)",
+                NETWORK, NET_TICK, L_READER,
+                "v6: one record per CGameNetTickMessage (HandleGameNetTick hook, source 0): age exact "
+                "(opponent_cash_exact); v1-v5: a mirror cash / income change no mirror payout explains (upper bound)"),
+    FieldSource("belief latency_s (Importer.mirror_latency_s)", "nettick.ping, nettick.opp_game_time (v6)", DERIVED,
+                NET_TICK, "-",
+                "median of the last 8 pings (msg+0x64 / 1000), else our clock at arrival - the sender's clock "
+                "(msg+0x58); None without records (the feed's value is used)"),
     FieldSource("players[s].income_multiplier", "player.income_mult", MEMORY, PER_TICK, L_READER),
     FieldSource("players[own].lives", "player.lives", MEMORY, PER_TICK, L_READER),
     FieldSource("players[opp].lives / synced_opponent_lives", "player.lives (mirror)", NETWORK, ON_EVENT, L_MIRROR,
@@ -102,8 +113,9 @@ FIELD_TABLE: tuple[FieldSource, ...] = (
                 L_READER),
     FieldSource("sides[s].round.active", "round.active (+0x40)", MEMORY, PER_TICK, L_READER),
     FieldSource("sides[s].round.spawn_window", "round.window (+0x3c)", MEMORY, PER_TICK, L_READER),
-    FieldSource("sides[s].round.completed_at", "round.spawning, bloons", GAP, PER_TICK, L_READER,
-                "CGame+0xe17 not recorded: approximated (spawning done and no natural bloon left)"),
+    FieldSource("sides[s].round.completed_at", "frame.round_end (v6, CGame+0xe17)", MEMORY, PER_TICK, L_READER,
+                "exact (Observation.round_phase); v1-v5 traces: approximated from round.spawning and the natural "
+                "bloons tracked (spawning done and no natural bloon left)"),
     FieldSource("ms.round.timers", "timer.threshold, timer.elapsed, timer.round (slot 0 frame)", MEMORY, PER_TICK,
                 L_READER, "CGameScreen round-start timers; reason unknown ('recorded')"),
     FieldSource("ms.round.round_rng", "round.rf_rng (CRoundFactory MINSTD)", MEMORY, PER_TICK, L_READER),
@@ -159,13 +171,18 @@ FIELD_TABLE: tuple[FieldSource, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class RecorderGap:
-    """A value the importer needs but the recorder does not capture, and the hook that would provide it."""
+    """A value the importer needs but the recorder does not capture (or did not before format v6), the hook that
+    provides it, the workaround for traces without it, and the gap's ``status`` ("open..." or "closed by ...")."""
 
     name: str
     needed_for: str
     hook: str
     workaround: str
+    status: str = "open"
 
+
+#: status of the gaps recorder v6 closed (branch live-recorder: built and statically checked, never run on the client)
+CLOSED_V6 = "closed by recorder v6, static checks; live test: G3 session E8"
 
 RECORDER_GAPS: tuple[RecorderGap, ...] = (
     RecorderGap(
@@ -174,31 +191,42 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
         "recorder.cpp classify(): a live online match (not spectating, CGameScreen+0x6c4 set, "
         "_g_bSkipGameConnection clear) puts the recorder DORMANT unless BTDB_TRACE_ALLOW_ONLINE=private. A live bot "
         "needs a mode that stays armed in matchmaking (user decision; ban-risk caveats RUNBOOK §0 apply).",
-        "none: offline validation only until the user enables it"),
+        "none: offline validation only until the user enables it",
+        "open: user decision, branch live-armed"),
     RecorderGap(
         "low-latency live channel",
         "Observation age (the decision layer's reaction delay)",
-        "recorder.cpp writer_loop(): the file channel flushes a zlib chunk every >= 1 s (or 1 MiB), waiting on a "
-        "500 ms condition: 0.5-1.5 s of delay. Add a shared-memory ring (shm_open + mmap, one slot per tick: the "
-        "uncompressed records of both slots, a seq counter written last) or flush every tick with zlevel 0.",
-        "MemoryFeed reads the growing file incrementally (complete chunks only)"),
+        "recorder.cpp ring_commit(): every commit_frame buffer also goes into the POSIX shared-memory ring /btdb_live "
+        "(64 x 1 MiB slots, seq 2j+1 / 2j+2, crc32, write_seq last; G3 plan §4.1), read by live.ring.RingReader. "
+        "The file channel (a zlib chunk every >= 1 s after a 500 ms wait: 0.5-1.5 s) stays the fallback.",
+        "MemoryFeed reads the growing file incrementally (complete chunks only); FallbackReader switches to it on a "
+        "ring gap",
+        CLOSED_V6),
     RecorderGap(
         "wall-clock stamp per frame",
         "exact Observation age (t_capture_start of MemoryFeed)",
-        "frame record: append mach_absolute_time() (u64, converted with mach_timebase_info) taken right after the "
-        "slot's FixedProcess returned.",
-        "MemoryFeed anchors the game clock to the best-delivered tick (a lower bound of the delivery delay)"),
+        "frame record v6: wall_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) taken right after the slot's "
+        "FixedProcess returned (also in each ring slot header).",
+        "v1-v5: MemoryFeed anchors the game clock to the best-delivered tick (a lower bound of the delivery delay)",
+        CLOSED_V6),
     RecorderGap(
         "net-tick arrival",
-        "age_ticks of the opponent's cash / income (NET_SYNCED); exact synced value",
-        "hook CGameScreen::HandleGameNetTick (@0x1004dc122, called per CGameNetTickMessage): record the message's "
-        "game_time, cash, income, round, ping and the local tick of arrival (one 'nettick' record per message).",
-        "importer detects a net tick as a mirror cash/income change not explained by a mirror payout"),
+        "age_ticks of the opponent's cash / income (NET_SYNCED); exact synced value; the mirror latency",
+        "v6 'nettick' record, one per CGameNetTickMessage: the CGameScreen INetworkEventDelegate vtable entry "
+        "(thunk of HandleGameNetTick @0x1004dc122) is hooked; after the handler: the slot, both tick counters, "
+        "wall_ns, the mirror profile's cash / income, GS+0x112c, ping (msg+0x64 / 1000) and the sender's clock "
+        "(msg+0x58). Importer._net_records: age exact, mirror_latency_s.",
+        "v1-v5: the importer detects a net tick as a mirror cash/income change not explained by a mirror payout "
+        "(an upper bound of the age)",
+        CLOSED_V6),
     RecorderGap(
         "round-ended flag",
         "Observation.round_phase (ROUND vs BETWEEN), sides[s].round.completed_at",
-        "frame record: add CGame+0xe17 (process_round_end_check's completed flag) as a u8 after over2.",
-        "completed = round active, natural spawning done (round.spawning == 0) and no bloon left on the field"),
+        "frame record v6: round_end = CGame+0xe17 (set by HandleEvent(CRoundEndedEvent), cleared by "
+        "HandleEvent(CRoundStartedEvent), tested by ProcessGame's round-end check). Importer._round_completion: "
+        "exact.",
+        "v1-v5: completed = round active, natural spawning done (round.spawning == 0) and no natural bloon left",
+        CLOSED_V6),
     RecorderGap(
         "natural wave runtimes",
         "fork: natural spawns of the current round",

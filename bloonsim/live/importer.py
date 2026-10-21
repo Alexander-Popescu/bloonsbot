@@ -25,8 +25,12 @@ the finders a clone of the same state (the live fork base).
     a tower first seen with tiers on both paths);
   - **send identity**: a wave's bloonset from its bloon type, its count when first seen and its spacing
     (``trace.inputs._find_send``);
-  - **natural / sent bloons** and the round's completion (approximation until the recorder gap is closed,
-    ``memstate.RECORDER_GAPS``).
+  - **natural / sent bloons**, tracked from the spawns seen;
+  - **the round's completion**: exact from the v6 frame's ``round_end`` (CGame+0xe17); on a v1-v5 trace approximated
+    from the natural bloons tracked (:meth:`Importer._round_completion`);
+  - **net ticks**: the opponent cash / income age per mirror slot, exact from the v6 ``nettick`` records (the
+    recorder's ``HandleGameNetTick`` hook), else detected from the mirror's cash / income changes (an upper bound,
+    :meth:`Importer._net_tick`); :meth:`Importer.mirror_latency_s` from the records' ``ping`` / sender clock.
 
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
 projectiles, statuses other than Camo / Regen, and collectables.
@@ -35,6 +39,8 @@ projectiles, statuses other than Camo / Regen, and collectables.
 from __future__ import annotations
 
 import math
+import statistics
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
@@ -56,6 +62,8 @@ _CAMO = STATUS_FLAGS["Camo"]
 _REGEN = STATUS_FLAGS["Regen"]
 #: distance along the route under which a new bloon counts as freshly spawned (natural or sent), not a child
 SPAWN_DISTANCE = 30.0
+#: :meth:`Importer.mirror_latency_s`: the median over this many most recent net-tick samples
+LATENCY_SAMPLES = 8
 
 
 def _nan(v: Any) -> bool:
@@ -274,6 +282,14 @@ class Importer:
         self.round_start_tick: dict[int, int] = {}
         self.completed: list[int] = [-1, -1]  # round whose completion was seen, per field
         self.net_seen: list[int | None] = [None, None]  # engine tick of the last detected net tick, per mirror slot
+        #: v6 ``nettick`` records: per mirror slot the ``source`` of the last one applied (0 hook, 1 detected by the
+        #: recorder; None: no record, the age is the importer's own detection), the count and the last record
+        self.net_source: list[int | None] = [None, None]
+        self.net_records: list[int] = [0, 0]
+        self.net_last: list[dict[str, Any] | None] = [None, None]
+        self._net_pending: list[dict[str, Any]] = []  # records attached before the frame that shows them
+        self._lat_ping: deque[float] = deque(maxlen=LATENCY_SAMPLES)
+        self._lat_clock: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self.skipped_towers: set[str] = set()
         self.n = 0
         self.tick: int | None = None
@@ -305,6 +321,7 @@ class Importer:
         ms.tick = T
         ctx = StepContext(ms=ms, gd=self.gd, tick=T - 1)
         frames = snap.frames
+        self._net_records(frames, int(snap.tick))
         for s in (0, 1):
             fr = frames.get(s)
             if fr is None:
@@ -386,12 +403,95 @@ class Importer:
                 t.elapsed = f32(float(rec["elapsed"]))
                 t.uses = int(rec["uses"])
 
+    def _net_records(self, frames: dict[int, "Frame"], snap_tick: int) -> None:
+        """v6: apply the ``nettick`` records of this snapshot (``Frame.netticks`` of any slot: a record is attached
+        to the next frame written after it, whatever its slot, and names the mirror slot it updated in ``slot``).
+
+        ``mirror_tick`` is the tick the mirror slot's next frame carries at arrival, so the frame of that tick is
+        the first one holding the handler's state: the record sets the slot's net tick to the step producing that
+        frame (``engine_tick(mirror_tick) - 1``, the numbering of :meth:`_net_tick`), and :meth:`net_age` counts
+        the frames since. A record attached before that frame (the message handled after the slot's frame of the
+        previous tick) waits for it. Records naming our own (local) slot are ignored: the local profile gets no
+        net tick. The latency samples (:meth:`mirror_latency_s`) are taken when a record is first seen, from the
+        local frames around its arrival."""
+        for s in sorted(frames):
+            for r in getattr(frames[s], "netticks", None) or ():
+                ms_ = int(r.get("slot", -1))
+                if ms_ not in (0, 1) or ms_ == self.ctx.local_slot:
+                    continue
+                self._latency_sample(r, frames)
+                self._net_pending.append(r)
+        if not self._net_pending:
+            return
+        keep: list[dict[str, Any]] = []
+        for r in self._net_pending:
+            s = int(r["slot"])
+            fr = frames.get(s)
+            now = int(fr.tick) if fr is not None else int(snap_tick)
+            if int(r["mirror_tick"]) > now:
+                keep.append(r)
+                continue
+            self.net_seen[s] = self.engine_tick(int(r["mirror_tick"])) - 1
+            self.net_source[s] = int(r.get("source", F.NETTICK_HOOK))
+            self.net_records[s] += 1
+            self.net_last[s] = r
+        self._net_pending = keep
+
+    def _latency_sample(self, r: dict[str, Any], frames: dict[int, "Frame"]) -> None:
+        ping = r.get("ping")
+        if not _nan(ping) and float(ping) > 0.0:  # 0: not measured (a real round trip is never 0 ms)
+            self._lat_ping.append(float(ping))
+        og = r.get("opp_game_time")
+        if not _nan(og) and r.get("local_tick") is not None:
+            # local_tick = the tick our slot's next frame carries: at arrival our clock is the end of the one before
+            c = self._local_clock_at(int(r["local_tick"]) - 1, frames)
+            if c is not None:
+                self._lat_clock.append(c - float(og))
+
+    def _local_clock_at(self, tick: int, frames: dict[int, "Frame"]) -> float | None:
+        """Our profile clock (CGameProfile+0x28, the local frame's ``clock``) at the end of local frame tick
+        ``tick``: from the nearest local frame of this snapshot or the previous one, plus ``DT`` per tick between
+        (exact when that frame is the one of ``tick``). None for a spectator (no local slot)."""
+        ls = self.ctx.local_slot
+        if ls not in (0, 1):
+            return None
+        best: tuple[int, float] | None = None
+        for fr in (frames.get(ls), self.prev.get(ls)):
+            if fr is None:
+                continue
+            c = fr.frame.get("clock")
+            if _nan(c):
+                continue
+            d = abs(int(tick) - int(fr.tick))
+            if best is None or d < best[0]:
+                best = (d, float(c) + (int(tick) - int(fr.tick)) * float(DT))
+        return None if best is None else best[1]
+
+    def mirror_latency_s(self) -> float | None:
+        """How late the mirror shows the opponent (the belief's ``latency_s``), from the v6 ``nettick`` records:
+        the median of the last :data:`LATENCY_SAMPLES` ``ping`` values (``float(msg+0x64) / 1000``, the sender's
+        ping) when the records carry one; else the median of ``our profile clock at arrival - the sender's clock at
+        send`` (``opp_game_time``, msg+0x58; it includes any offset between the two match clocks' starts), at least
+        0; None without a record (a v1-v5 trace, Training)."""
+        if self._lat_ping:
+            return max(0.0, float(statistics.median(self._lat_ping)))
+        if self._lat_clock:
+            return max(0.0, float(statistics.median(self._lat_clock)))
+        return None
+
+    def net_exact(self, slot: int) -> bool:
+        """The net-tick age of mirror ``slot`` is exact: its last net tick came from the recorder's hook (a v6
+        ``nettick`` record with ``source`` 0); a detected one (``source`` 1, or the importer's own detection
+        before any record) is an upper bound."""
+        return self.net_seen[slot] is not None and self.net_source[slot] == F.NETTICK_HOOK
+
     def _net_tick(self, s: int, fr: "Frame", pl: dict[str, Any]) -> None:
-        """Mirror slot: a CGameNetTickMessage overwrote cash / income since the previous frame when income changed,
-        or cash changed by anything but the mirror's own payout (its net income timer wrapping: + income x mult).
-        A net tick that carries the values the mirror already holds is invisible (recorder gap 'net-tick
-        arrival'), so the age is an upper bound."""
-        if s == self.ctx.local_slot:
+        """Mirror slot without ``nettick`` records (v1-v5 traces, a recorder without the hook): a
+        CGameNetTickMessage overwrote cash / income since the previous frame when income changed, or cash changed
+        by anything but the mirror's own payout (its net income timer wrapping: + income x mult). A net tick that
+        carries the values the mirror already holds is invisible, so the age is an upper bound. Off for a slot once
+        a record was seen for it (:meth:`_net_records`: exact)."""
+        if s == self.ctx.local_slot or self.net_records[s]:
             return
         pv = self.prev.get(s)
         pp = (pv.player or {}) if pv is not None else {}
@@ -411,7 +511,8 @@ class Importer:
             self.net_seen[s] = self.engine_tick(fr.tick) - 1
 
     def net_age(self, slot: int) -> int | None:
-        """Ticks since the last detected net tick on mirror ``slot`` (None: none seen yet)."""
+        """Ticks since the last net tick on mirror ``slot`` (None: none seen yet): exact from a v6 hook record
+        (:meth:`net_exact`), else since the last detected one (an upper bound)."""
         seen = self.net_seen[slot]
         return None if seen is None or self.tick is None else int(self.tick) - 1 - int(seen)
 
@@ -457,10 +558,28 @@ class Importer:
                                           round=int(t["round"]), reason="recorded") for t in f0.timers]
 
     def _round_completion(self, s: int, fr: "Frame") -> None:
-        """Approximation of CGame+0xe17 (recorder gap): the round completed once its natural spawning is done
+        """``completed_at`` of field ``s`` (the engine's CGame+0xe17: set by the round-end event, cleared by the
+        next round start; ``Observation.round_phase`` reads it).
+
+        v6 frame (``round_end`` recorded): exact. The flag set -> ``completed_at`` = the match time of the frame
+        it was first seen in (``ms.time``, slot 0's profile clock: the engine's ``complete_round`` stamps
+        ``ms.time`` after that tick's PROFILE phase, the same value), kept while the flag stays set; cleared ->
+        None. A match joined with the flag already set gets the first frame's time (the real one is earlier).
+
+        v1-v5 frame (no flag): approximated: the round completed once its natural spawning is done
         (``round.spawning`` 0) and no natural top-level bloon is left; it stays completed until the next round."""
         sr = self.ms.sides[s].round
         sr.natural_alive = len(self.natural_ids[s])
+        flag = fr.frame.get("round_end")
+        if flag is not None:
+            if int(flag):
+                if sr.completed_at is None:
+                    sr.completed_at = self.ms.time
+                self.completed[s] = sr.round
+            else:
+                sr.completed_at = None
+                self.completed[s] = -1
+            return
         if sr.round <= 0 or not sr.active:
             return
         if self.completed[s] == sr.round:
