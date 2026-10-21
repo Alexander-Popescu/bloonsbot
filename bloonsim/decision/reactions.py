@@ -514,7 +514,7 @@ def reaction_catalogue_key(ms: "MatchState", gd: "GameData", side: int, cfg: Rea
                       for c in candidates)
         key = (id(gd), id(cfg), id(ms.config.unknowns), int(side), int(ms.round.current), int(sd.round.round),
                int(pl.lives), float(pl.cash), str(sd.map_name), str(sd.map_side), powers, towers, cands)
-        hash(key)
+        _CATALOGUES.get(key)  # an unhashable field: TypeError, not cacheable
         return key
     except (AttributeError, KeyError, IndexError, TypeError):
         return None

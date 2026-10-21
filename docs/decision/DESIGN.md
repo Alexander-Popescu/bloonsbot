@@ -1414,6 +1414,40 @@ remain; a forker adopting the belief would save one of them but the kill and the
 opposite sides of it and the offline check reuses it. Think decisions keep 12-16 ms of Python (the finders' own logic,
 the kill gate's lattices at two horizons, the reaction catalogue). Tests: `tests/decision/test_overhead.py`.
 
+#### As of `act-fast` (2026-10-21, wave 4 of `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §3 / §4)
+
+The four items of scoping §3, each an exact cache (keyed on everything the computation reads; a hit returns what
+the computation would return): the refactor changes no decision. Proof: `tests/decision/test_fast.py` compares every
+cached answer with a fresh computation (the derived lattice at every cash and horizon incl. 1 % bucket boundaries and
+on the reference paths; the plan cache at every decision of moving matches on `base` and Park r22; the catalogue
+after a placement, an upgrade, a sell, a power use, a round, cash, lives and candidate change; the four signatures
+against the per-call code of main `2843d47`; one belief per cycle with identical traces and match digest), the
+replay fixtures of `act-log` are byte-equal on 0 and 8 workers (`test_declog.py`), and the five headless matches of
+`actions_digests.json` (incl. `br` and `planner`) replay digest-, order- and stats-equal.
+
+| Item (scoping §3) | What was built | Measured (per think decision, in-process medians; `tools/bench_decision.py`) |
+|---|---|---|
+| Lattice | `Lattice.derive`: the kill gate's second horizon and the kill curve's levels reuse the first lattice's sender view, catalogue, static part and payout ticks (only `cash_available` differs; filed in the memo under the fresh call's key). The cross-decision plan cache `rushes._PLANS`: the previous enumeration shifted by the tick delta when the count grid (per level and composition), spacings, boost modes, send cap, delivery latency, the plan prior and the receiver's queue pops that can still shape a schedule (pop >= tick + latency) are equal and the guards hold (every dispatch complete inside the window; the dearest attempted plan paid from the cash on hand, so no payout tick entered a schedule; the Bloon Boost readiness on the same side of every boosted plan). The static part shared instead of copied; `first_spawn_ticks` memoised. | One enumeration costs what it did (kill lattice 4.5 ms on `base`, 1.3 ms at Park r22; threat lattice 0.85 / 0.19 ms: `_build` 3.5 ms of which `dispatch` 1.7, `order_plans` 0.5). `derive` saves the second `lattice_for_state` (sender view, memo key, static-part lookup: 0.1-0.3 ms per gate check and per curve level). The plan cache hits when the inputs survive between two enumerations: on the moving-match test 20-50 hits per 12 s board; in the bench matches 0 hits for our kill lattice (the player ecoes every decision: the count grid and our waves in the opponent's queue change between two kill thinks 3 s apart) and 21-51 per run for the opponent's threat lattice and the loop's 5 % re-enumerations. The 5-10 ms the scoping expected did not materialise: a sending player changes exactly the inputs a schedule depends on. A kill think still enumerates once (3-4.6 ms on the B3 boards, 1.1 ms at r22). |
+| Reaction catalogue | `reactions.reaction_catalogue_cached` per exact key (round, lives, cash, the power trackers, the towers incl. total spent and boost reducers, the candidates, the config and game data by identity); the vulnerability finder reads it. | 12-20 hits of 15-23 builds per 10 s run; the build itself is 0.03-0.11 ms on these boards (2-5 towers), so the saving is bounded by that. |
+| Signatures | `verdicts.ObsKeys` (the Observation fields of both signatures) and `SearchPlayer._obs_keys` (board tuples, lives, cash bound and its buckets, activations, regime, power readiness, tolerance), computed once per (Observation, belief version) and shared by `_kill_gate_sig`, `_skip_threat`, `_kill_signature`, `_verdict_sigs`; the per-call parts (own cash, policy state, allowance) stay per call. | With the verdict cache (5-6 signature calls per think decision) 0.36-0.44 -> 0.18-0.22 ms; without it 0.04-0.08 ms either way. |
+| Belief / base | One belief per consumer per `act` (`_belief_memo`: `vuln` for the threat think and the checkpoints, `kill` for the kill think, the curve and the anytime loop); outside `act` every call builds its own as before. | Builds per think decision 2.09 -> 1.73 (`anytime`), unchanged with `default` (the two thinks use different consumers); 0.3-0.4 ms per think decision with the loop. `PoolStats.base_sends` do not fall (16-19 per think decision on 8 workers): every forker ships its own base (the belief clone after its own edits: keep-alive, attacker cash, a candidate's purchase, the fix candidates' sells), so one base per cycle needs a worker-side recipe (ship the belief once, rebuild each forker from (recipe, belief) on the worker: `forkpool` protocol, `KillFinder.__init__` as a pure function of the recipe). Not done here (`forkpool.py` is `act-batch`'s protocol work). |
+
+Measurement notes. `tools/bench_decision.py` plays each board as a short live match (the B3 rushes 4 s after the
+snapshot; a MOAB-class plan at r22; both players' cash >= 2000) and classifies every `act` from the player's records:
+`plain` (no query), `loop` (the ANYTIME query only), `think` (a finder think); the think overhead is the act wall minus
+the forks (in-process `run_job`; on the pool the parent's blocked `wait_s`) minus the forkers' construction. The
+baseline run on `2843d47` attributed no lattice enumeration to the `default` preset's think decisions (0 per decision)
+while attributing 1.3-1.6 to the `anytime` preset's; an A/B on the final code with the act-fast lattice paths disabled
+(the LATTICE runner without `derive_from`, the plan cache off, the belief memo off) gives the same think overhead as
+with them (15.5-15.9 vs 15.8 ms p50 on `base`/`default`, 6 s, same process), so the comparable before/after for the
+lattice item is that A/B, and the per-think overhead of 12-16 ms measured by `dec-overhead` on these boards stands:
+the finders' own Python (5-6 ms: `find_kill` / `find_vulnerabilities` / `fix_with_reactions` outside their forks), the
+kill lattice's enumeration (3-4.6 ms), the forkers' construction (1.5-5.7 ms: one `prepare_fork` clone per forker,
+the fix search's per candidate), the defence candidates (1 ms), the belief (1 ms). On 8 workers the parent adds the
+job pickling and the base sends (16-19 x 40-53 KB per think decision: 5-8 ms), which is where the next real gain is
+(the recipe above, and a C++ `enumerate_sends` for the kill lattice: scoping §3 named it the step after the cache,
+and the cache's miss rate in play makes it the step).
+
 ### Decision and fork logs (2026-10-21, branch `act-log`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.5, G2 wave 1)
 
 Every decision and every fork of the decision player is persisted as versioned JSONL training data

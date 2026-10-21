@@ -1059,16 +1059,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return memo
         cfg = self.scfg
         names = self.cfg.power_names
-        powers = obs.me.powers or ()
+        # the fields the kill gate's signature never read are optional (tests plant partial observations)
+        powers = getattr(obs.me, "powers", None) or ()
         tb = next((p for p in powers if p.power == names.tower_boost), None)
         bb = next((p for p in powers if p.power == names.bloon_boost), None)
         lives = obs.opponent.lives
         if lives is None and m is not None:
             lives = m.lives
+        my_board = getattr(obs, "my_board", None)
         k: dict[str, Any] = {
             "obs": obs, "tick": int(obs.tick), "model": m, "version": ver, "verdicts": self.verdicts,
             "opp_towers": tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ()))),
-            "my_towers": tuple(sorted((t.type_name, t.p1, t.p2) for t in self._my_towers(obs))),
+            "my_towers": tuple(sorted((t.type_name, t.p1, t.p2)
+                                      for t in ((my_board.towers if my_board is not None else None) or ()))),
             "opp_lives": lives, "regime": self._regime_kind(),
             "tb_ready": bool(tb and tb.uses_left > 0 and tb.ready_in <= 0),
             "bb_ready": bool(bb and bb.uses_left > 0 and bb.ready_in <= 0)}
