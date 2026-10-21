@@ -272,10 +272,10 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   Pursuit step toward the Pink, 17039 Red 4476 → Blue 4479; the 237 pop cases stay step-0 re-picks; Python
   `aircraft.on_bloon_upgraded` + C++ `air_on_bloon_upgraded`, `tests/verify/test_heli_pursuit_regrow.py` with the
   two engines digest-equal, `test_private_park_powers.py`). Goldens unchanged (no golden match has a pursued bloon
-  regrow); `semantics-v1` must move for [p-pursuit] (not moved on the branch). R2 and R7 stay open (top-ups).
+  regrow); `semantics-v1` moved to `1305318` for [p-pursuit] and [p-wave] (coordinator). R2 and R7 stay open (top-ups).
   Also found by P's exact-compare replay and fixed: [p-wave], a sent wave's timer starts at the raw `−Interval`
   (YellowGroup1 one float32 ulp off before; no spawn tick moves; ES §8.3, `tests/verify/test_sent_wave_start_timer.py`,
-  Python + C++ engine and observation); `semantics-v1` must move for it too.
+  Python + C++ engine and observation); `semantics-v1` moved with it.
 
 ## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 

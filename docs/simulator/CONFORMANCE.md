@@ -211,8 +211,8 @@ Traces `sandbox_park_S` (`validation/btdb_20261021_120854_park_Sandbox_m1.btrace
 | trace_real/test_sandbox_farm_table (5 tests; the diff one slow) | rounds 1, 2, 4; withdrawal (6328, 2162); sales (6676, 2400), (6795, 6390); banana values in the data range; diff clean to 7000; writes the ES §6.4 table | ES §6.4 A12 |
 | trace/test_sandbox_power_inputs (3), ws4/test_ws4_abilities_subtowers::test_sentry_outlives_its_engineer_by_one_process, powers/test_track_powers::test_lightning_bolts, trace/test_spectator_inputs::test_track_power_uses_are_late_on_a_mirror | the unit side of [s-powers], [s-bank], [s-sentry], [s-bolt], [s-late] | same |
 
-Engine changes with unchanged goldens (no golden match reaches them): [s-sentry], [s-bolt]. `semantics-v1` must move
-for both (not moved on the branch).
+Engine changes with unchanged goldens (no golden match reaches them): [s-sentry], [s-bolt]. `semantics-v1` moved to
+`286bc6f` for both (coordinator, 2026-10-21).
 
 ### Session P (private match, wattle_resorts, 2026-10-21; branch `sim-p-audit`)
 
@@ -232,8 +232,8 @@ A14 R8. The second match (host-slot swap) was not played: `private_park_P2` stay
 | verify/test_sent_wave_start_timer (4, Python + C++ digest-equal) | [p-wave]: a sent wave's timer starts at the raw `−Interval` (YellowGroup1 −0.05999999866, not −0.05999999493; P 14507); no send's spawn ticks change; the observation's head lookup and the C++ engine use the same start | ES §8.3 |
 
 Engine changes with unchanged goldens: [p-pursuit] (no golden match has a pursued bloon regrow) and [p-wave] (no spawn
-tick moves; only YellowGroup1's carried timer, by one float32 ulp). `semantics-v1` must move for both (not moved on the
-branch). Accepted differences: the game-over frame (the game stops the tick in which the local lives reach 0; the sim
+tick moves; only YellowGroup1's carried timer, by one float32 ulp). `semantics-v1` moved to `1305318` for both
+(coordinator, 2026-10-21). Accepted differences: the game-over frame (the game stops the tick in which the local lives reach 0; the sim
 ends the match in that tick after running it out); projectile positions within the diff's float32 floor
 (`trace.view.POS_ABS_TOL`, [verify1]: the sim integrates projectiles side-local, the game in screen coordinates; P's
 first excess over the floor at a near-exact tolerance is a mirror Super Monkey projectile at 17377, 2.6e-4, inside the
