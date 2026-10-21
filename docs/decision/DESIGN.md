@@ -1724,8 +1724,10 @@ no-rush baseline, phase 2 every (plan, set) job with the baseline's M1 allowance
 horizon ends), as `find_vulnerabilities` builds them, at start offset 0 (`sets_when="broken"` forks the sets only
 where the no-reaction fork does not hold). Units are consumed in order; `window` units (default 2 x workers) are
 opened ahead, their phase-1 batches at the back of the queue, a later phase at the front, so the workers stay busy
-while the consumer waits on the head unit. Output: a `header` (versions: `compute_hash` = the specs' hash,
-`opponent_model_hash`, engine, commit; the specs), one `ForkRecord` per fork (`ids.role` "batch", `position_id`
+while the consumer waits on the head unit. Output: a `header` (versions: `behaviour_hash` = the `Behaviour.hash`
+the in-match finders stamp, `run_forks(behaviour=)`, None = the default behaviour file, whose `plan_prior` also
+orders the kill and opponent lattices as the player's does; `compute_hash` = the specs' hash;
+`opponent_model_hash`, engine, commit; `behaviour.describe()`; the specs), one `ForkRecord` per fork (`ids.role` "batch", `position_id`
 `match:<i>:<round>:p<side>:t<tick>`, `query_id` `batch:<kind>:<level>@<position_id>`; `question` with the plan
 fields, `reaction_set` / `set_name`, `level`, `leak_hint` / `allowance`, `end_tick`, the defender model; `answer` with
 the fork's fields, `raw_verdict`, `source` "batch"; `KILL_MAP` / `VULN_MAP` complete, so `to_trace()` gives the
