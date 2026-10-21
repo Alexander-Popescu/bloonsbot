@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "doc": "The live loop's per-window budgets (docs/UNBEATABLE_ANALYSIS_2026-10-19.md section 2.1, docs/live/G3_PLAN_2026-10-21.md sections 3.5 and 4.5), checked over the latency / decision / actuation logs by bloonsim.live.budgets. rounds: HUD rounds [lo, hi], null = every round. p: the percentile judged, or \"count\" (the sum of the metric over the selected rows). max: the budget (the percentile or the count must not exceed it). min_n: fewer samples than this give n/a. channel: the window applies only to logs of that delivery channel (check --channel).",
+  "model": {
+    "click_to_verified_ms": 171.0,
+    "source": "ROADMAP E2: click-to-verified 171 ms mean on synthetic frames; the modelled effect time of an action without an actuation row (dry run) is its issue time + this"
+  },
+  "windows": [
+    {"id": "loop_act", "rounds": null, "rows": "all", "metric": "think_ms", "p": 95, "max": 100.0, "min_n": 20,
+     "source": "G3 item 1: the 0.1 s decision never blocks (act wall time)"},
+    {"id": "frame_age_ring", "rounds": null, "rows": "all", "metric": "frame_age_ms", "p": 95, "max": 50.0, "min_n": 20,
+     "channel": "ring", "source": "LIVE_MEMORY section 9: per-tick delivery 0-2 ticks on the shared-memory ring"},
+    {"id": "frame_age_file", "rounds": null, "rows": "all", "metric": "frame_age_ms", "p": 95, "max": 1600.0,
+     "min_n": 20, "channel": "file", "source": "the file channel delivers 0.5-1.5 s late"},
+    {"id": "think_late", "rounds": null, "rows": "periodic_thinks", "metric": "late_ticks", "p": 95, "max": 0,
+     "min_n": 20, "source": "the harness's latency_ticks holds live (deferred thinks apply at their ready tick)"},
+    {"id": "event_think_late", "rounds": null, "rows": "event_thinks", "metric": "late_ticks", "p": 95, "max": 6,
+     "min_n": 5, "source": "an event / survive / counter think applies at most one decision (6 ticks) late"},
+    {"id": "r4_reaction", "rounds": [3, 5], "rows": "rush_with_reaction", "metric": "send_to_effect_ms", "p": 95,
+     "max": 500.0, "min_n": 1,
+     "source": "UNBEATABLE 2.1 round 4: reaction on screen <= 0.5 s p95 after the first pink is perceived"},
+    {"id": "r8_13_reaction", "rounds": [8, 13], "rows": "rush_with_reaction", "metric": "send_to_effect_ms", "p": 95,
+     "max": 500.0, "min_n": 1, "source": "UNBEATABLE 2.1 rounds 8-13: the same 0.5 s p95"},
+    {"id": "r8_13_sell_upgrade", "rounds": [8, 13], "rows": "reaction_sell_upgrade", "metric": "send_to_verified_ms",
+     "p": 95, "max": 1500.0, "min_n": 1,
+     "source": "UNBEATABLE 2.1 rounds 8-13: the sell-and-upgrade reaction verified within 1.5 s (its last action)"},
+    {"id": "r18_fix", "rounds": [17, 19], "rows": "event_fix", "metric": "send_to_verified_ms", "p": 95,
+     "max": 3000.0, "min_n": 1, "source": "UNBEATABLE 2.1 round 18: a fix bought on the spawn verified within 3 s"},
+    {"id": "r18_rhs", "rounds": [17, 19], "rows": "event_power:RedHotSpikes", "metric": "send_to_effect_ms", "p": 95,
+     "max": 1000.0, "min_n": 1,
+     "source": "UNBEATABLE 2.1 round 18: Red Hot Spikes at the exit within 1 s of the first ceramic child (approximation: from the send frame; no log carries the first child)"},
+    {"id": "r20_24_cash", "rounds": [20, 24], "rows": "records", "metric": "cash_violations", "p": "count", "max": 0,
+     "min_n": 1,
+     "source": "UNBEATABLE 2.1 rounds 20-24: our cash exact to the dollar before a 9000 $ send (no choice spends more than the cash left)"}
+  ]
+}
