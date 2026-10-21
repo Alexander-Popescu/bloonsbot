@@ -723,8 +723,8 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 
     mirror = is_mirror(ms.config, p)  # [spectator] both fields; [client] the other field of local_slot
     if a.rng_state is not None and not mirror:
-        return reject(RejectReason.UNSUPPORTED,
-                      why="UpgradeTower.rng_state needs a mirror field (MatchConfig.spectator / local_slot)")
+        # (the text is in the digest and in C++ fs_actions.cpp why_rng: unchanged although [client] mirrors accept it)
+        return reject(RejectReason.UNSUPPORTED, why="UpgradeTower.rng_state needs MatchConfig.spectator")
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
     if not price <= ms.players[p].cash and economy.cash_gated(ms, p):  # [sandbox] / mirror: never blocked on cash
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
@@ -928,7 +928,8 @@ def _do_host_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 
     n = int(sa.action.round)
     if not _message_rounds(ms):
-        return reject(RejectReason.UNSUPPORTED, why="HostStartRound needs MatchConfig.spectator or a guest local_slot")
+        # (the rejection texts stay as before [client]: they are part of a headless match's digest)
+        return reject(RejectReason.UNSUPPORTED, why="HostStartRound needs MatchConfig.spectator")
     if n < 1:
         return reject(RejectReason.INVALID_ARGUMENT, why=f"round {n} < 1")
     rounds.spectator_round_timer(ms, ctx, n)
@@ -949,13 +950,12 @@ def _do_host_round_scheduled(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.actions import RejectReason
 
     if not _message_rounds(ms):
-        return reject(RejectReason.UNSUPPORTED,
-                      why="HostRoundScheduled needs MatchConfig.spectator or a guest local_slot")
+        return reject(RejectReason.UNSUPPORTED, why="HostRoundScheduled needs MatchConfig.spectator")
     rounds.spectator_reseed(ms, ctx)
     thr = getattr(sa.action, "threshold", None)
-    kept = None
-    if thr is not None:
-        kept = rounds.message_timer(ms, ctx, int(sa.action.round), float(thr))
+    if thr is None:  # a spectator's message (the result as before [client])
+        return _ok(ctx, sa, round=int(sa.action.round))
+    kept = rounds.message_timer(ms, ctx, int(sa.action.round), float(thr))
     return _ok(ctx, sa, round=int(sa.action.round), timer_kept=kept)
 
 
@@ -965,7 +965,7 @@ def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.client import is_mirror
 
     if not is_mirror(ms.config, sa.player):
-        return reject(RejectReason.UNSUPPORTED, why="SetLives needs a mirror field (MatchConfig.spectator / local_slot)")
+        return reject(RejectReason.UNSUPPORTED, why="SetLives needs MatchConfig.spectator")
     ms.players[sa.player].lives = int(sa.action.lives)
     return _ok(ctx, sa, lives=int(sa.action.lives))
 
@@ -976,7 +976,7 @@ def _do_set_cash(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.client import is_mirror
 
     if not is_mirror(ms.config, sa.player):
-        return reject(RejectReason.UNSUPPORTED, why="SetCash needs a mirror field (MatchConfig.spectator / local_slot)")
+        return reject(RejectReason.UNSUPPORTED, why="SetCash needs MatchConfig.spectator")
     p = ms.players[sa.player]
     p.cash = float(sa.action.cash)
     if sa.action.income is not None:
@@ -993,8 +993,7 @@ def _do_remove_bloon(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.client import is_mirror
 
     if not is_mirror(ms.config, sa.player):
-        return reject(RejectReason.UNSUPPORTED,
-                      why="RemoveBloon needs a mirror field (MatchConfig.spectator / local_slot)")
+        return reject(RejectReason.UNSUPPORTED, why="RemoveBloon needs MatchConfig.spectator")
     side = ms.sides[sa.player]
     b = side.bloons
     order = B.tables(gd).order
