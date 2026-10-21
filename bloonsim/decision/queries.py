@@ -233,6 +233,9 @@ def perturb_rng(state: Any, seed: int) -> Any:
     st.rng = RngStreams(seed=int(g.next_u64() & 0x7FFFFFFFFFFFFFFF))
     if st.round.round_seed:
         st.round.round_seed = st.rng.get("host.round_seed").minstd_seed()
+    from bloonsim.decision.forkpool import note_derived
+
+    note_derived(st, state, ("perturb_rng", int(seed)))  # a forker built on ``st`` ships as (state, this op)
     return st
 
 
@@ -865,7 +868,7 @@ def _vote_fix(fix: Any, spec: QuerySpec, state: Any, me: int, gd: Any, logex: _L
             vf.set_eco_stream(getattr(ref_vf, "_eco", ()))
             vf.allowance = int(report.baseline_lost)
             for a in c.actions:
-                vf.base.submit(me, a)
+                vf.submit_base(me, a)
             js = [replace(j, end_tick=None, escalation=0) for _, j, _ in ref]
             if vf.lookahead:
                 vf.session().prefetch_all(js)
