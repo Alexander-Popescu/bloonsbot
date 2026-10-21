@@ -44,23 +44,62 @@ FACTORY = "bloonsim.eval.players:player"
 
 class Recorder:
     """Forwards everything to the wrapped player and records its own lives per observation: ``leaks`` =
-    ``(tick, round, lives lost since the previous observation)`` (tick granularity = the decision period)."""
+    ``(tick, round, lives lost since the previous observation)`` (tick granularity = the decision period).
 
-    def __init__(self, inner: Any) -> None:
+    ``log_dir`` (``EvalConfig.log_dir``; the ``log_dir`` / ``log_game`` / ``log_seed`` params of the player spec):
+    a decision player (anything with a ``log_sink`` attribute: ``SearchPlayer`` and its best-response subclass)
+    writes its decision / fork log (:mod:`bloonsim.decision.declog`) to ``<log_dir>/<game>.decisions.jsonl``; the
+    file is closed with the ``summary`` record when the pool collects ``eval_report()`` at the end of the match."""
+
+    def __init__(self, inner: Any, *, log_dir: str | None = None, game: str | None = None,
+                 seed: int | None = None) -> None:
         self.inner = inner
         self.name = getattr(inner, "name", type(inner).__name__)
         self._leaks: list[tuple[int, int, int]] = []
         self._last: int | None = None
+        self.log_dir = log_dir
+        self.game = game
+        self.seed = seed
+        self._sink: Any = None
 
     def __getattr__(self, key: str) -> Any:  # only for attributes the recorder does not have (bind_match, cfg, ...)
         if key == "inner":
             raise AttributeError(key)
         return getattr(self.inner, key)
 
+    @property
+    def log_path(self) -> Any:
+        if not self.log_dir:
+            return None
+        from pathlib import Path
+
+        game = str(self.game or self.name)
+        for ch in ":,= /":
+            game = game.replace(ch, "_")
+        return Path(self.log_dir) / f"{game}.decisions.jsonl"
+
     def reset(self, info: "MatchInfo") -> None:
         self._leaks = []
         self._last = None
+        if self.log_dir and hasattr(self.inner, "log_sink"):
+            from bloonsim.decision.declog import FileSink
+
+            self._close_log()
+            self._sink = FileSink(self.log_path)
+            self.inner.log_sink = self._sink
+            self.inner.log_match_id = str(self.game or self.name)
+            self.inner.log_seed = self.seed
         self.inner.reset(info)
+
+    def _close_log(self) -> None:
+        if self._sink is None:
+            return
+        log = getattr(self.inner, "log", None)
+        if log is not None:
+            log.close()  # writes the summary record, closes the sink
+        else:
+            self._sink.close()
+        self._sink = None
 
     def act(self, obs: "Observation") -> Sequence["Action"]:
         lives = obs.me.lives
@@ -71,7 +110,10 @@ class Recorder:
         return self.inner.act(obs)
 
     def eval_report(self) -> dict[str, Any]:
+        self._close_log()
         rep: dict[str, Any] = {"name": self.name, "leaks": list(self._leaks)}
+        if self.log_dir and hasattr(self.inner, "log_sink"):
+            rep["decision_log"] = str(self.log_path)
         inner = getattr(self.inner, "eval_report", None)
         if inner is not None:
             rep.update(inner())
@@ -275,8 +317,15 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
 
 
 def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
-    """The pool factory: :func:`build_inner` wrapped in a :class:`Recorder`."""
-    return Recorder(build_inner(spec, gd))
+    """The pool factory: :func:`build_inner` wrapped in a :class:`Recorder` (the ``log_dir`` / ``log_game`` /
+    ``log_seed`` params are the recorder's, never the player's)."""
+    p = dict(spec.params)
+    log_dir = p.pop("log_dir", None)
+    game = p.pop("log_game", None)
+    seed = p.pop("log_seed", None)
+    if len(p) != len(spec.params):
+        spec = dataclasses.replace(spec, params=tuple(sorted(p.items())))
+    return Recorder(build_inner(spec, gd), log_dir=log_dir, game=game, seed=seed)
 
 
 def loadout(spec: "PlayerSpec", gd: "GameData") -> tuple[str, ...]:

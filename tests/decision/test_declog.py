@@ -1,0 +1,295 @@
+"""Decision and fork logs (``bloonsim/decision/declog.py``, branch ``act-log``; docs/decision/DESIGN.md "Decision and
+fork logs").
+
+* schema round trip (records -> dict -> JSON -> records; plain and gzip JSONL writer / reader; version stamps);
+* every key of the player's in-memory ``kill_trace`` / ``vuln_trace`` / ``spend_trace`` records is a field of the
+  log's records (``ForkRecord.to_trace`` rebuilds the legacy dicts exactly; the key sets pin the maps);
+* the fixtures of ``tests/decision/fixtures`` (the B3 boards with the bench rush, the ``test_spend`` boards), recorded
+  by ``tools/replay_decisions.py --record``, replay byte-equal on 0 fork workers, on 8 fork workers and in a second
+  process (the determinism rule of ACTION_SPACE_SCOPING §2.3);
+* logging changes no decision (orders and traces equal with and without a sink) and costs under 2 % of the planted
+  match's wall time (measured and printed);
+* the evaluation harness writes ``<log_dir>/<game>.decisions.jsonl`` for every decision player when
+  ``EvalConfig.log_dir`` is set.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from bloonsim.decision.config import preset
+from bloonsim.decision.declog import (KILL_MAP, ROLES, VULN_MAP, DecisionRecord, FileSink, ForkRecord, JsonlWriter,
+                                      MemorySink, PositionRecord, canonical_json, clean, diff_records, read_log,
+                                      strip_volatile, typed, versions)
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
+FIXTURES = Path(__file__).with_name("fixtures")
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+import replay_decisions as rd  # noqa: E402  (tools/replay_decisions.py: the positions and the replay)
+
+KILL_SAMPLE = {"tick": 100, "round": 10, "cash": 1200.0, "think": "kill", "opp_lives": 150, "plans_total": 12,
+               "cash_regime": "eco", "plan": "4xZebraGroup1|allout", "cost": 1000.0, "rbe": 400, "level": 1,
+               "verdict": "kill", "lives_before": 150, "lives_taken": 150, "leak_tick": 130, "death_tick": 400,
+               "ticks": 300, "sends": 4, "bought": 4, "rejected": [], "reactions": {"all": "kill"}, "robust": True,
+               "note": "", "escalated": "", "reaction_delay": 72, "defender": [[120, "up"]]}
+VULN_SAMPLE = {"tick": 100, "round": 10, "opp_cash": 2200.5, "armed": "none", "safe": False, "baseline_lost": 2,
+               "tolerance": 15, "cash_regime": "banking:3", "mode": "hold", "rush_event": 90,
+               "plan": "16xPinkGroup1|allout|boost:first", "cost": 1500.0, "rbe": 160, "set": "tower_boost",
+               "verdict": "held", "lives_lost": 3, "leak_tick": 140, "death_tick": None, "ticks": 900, "bought": 16,
+               "rejected": [], "reactions": [[120, "tower_boost"]], "note": "", "escalated": "", "eco": 2,
+               "offset": 6, "offsets": [[0, "held", 1], [6, "held", 3]], "unjudged_offsets": [18, 36]}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# schema
+# ------------------------------------------------------------------------------------------------------------------
+
+def test_fork_record_round_trip_and_legacy_maps():
+    for kind, sample in (("kill", KILL_SAMPLE), ("vuln", VULN_SAMPLE)):
+        fr = ForkRecord.from_trace(kind, sample, ids={"fork_id": 1, "query_id": f"{kind}@100", "decision_id": "t100"},
+                                   versions={"compute_hash": "x", "base_state_hash": 7})
+        assert fr.to_trace() == sample and not fr.extra
+        assert fr.ids["role"] == ("kill" if kind == "kill" else "event") and fr.ids["role"] in ROLES
+        assert fr.question["rng_sample"] == 0 and fr.question["rng_knob"] == "reference"
+        again = ForkRecord.from_dict(json.loads(canonical_json(fr.to_dict())))
+        assert again.to_trace() == sample and again.to_dict() == clean(fr.to_dict())
+    # an unmapped finder key survives in ``extra`` (nothing is lost; the key-set test below pins today's maps)
+    fr = ForkRecord.from_trace("kill", {**KILL_SAMPLE, "new_key": 3})
+    assert fr.extra == {"new_key": 3} and fr.to_trace()["new_key"] == 3
+    assert ForkRecord.role_of("kill", {"think": "curve:none"}) == "curve"
+    assert ForkRecord.role_of("vuln", {"mode": "survive"}) == "survive"
+    assert ForkRecord.role_of("vuln", {"mode": "race"}) == "race"
+    # the fixed field names of §2.5
+    q = ForkRecord.from_trace("vuln", VULN_SAMPLE).question
+    assert q["plan"]["key"] == VULN_SAMPLE["plan"] and q["reaction_set"] == "tower_boost" and q["start_offset"] == 6
+    assert q["attacker_cash"] == 2200.5 and q["tolerance"] == 15
+
+
+def test_decision_and_position_records_round_trip(tmp_path):
+    dec = DecisionRecord(ids={"match_id": "m", "decision_id": "t12", "tick": 12}, versions={"compute_hash": "c"},
+                         state={"tick": 12, "me": {"cash": 1.5}}, thinks=[{"kind": "kill", "wall_ms": 3.0}],
+                         choices={"emitted": [], "holds": []}, options=[{"event": "start", "kind": "fix"}],
+                         status={"threat_status": "safe"}, latency={"act_wall_ms": 4.2}, spend=None)
+    d = json.loads(canonical_json(dec.to_dict()))
+    assert DecisionRecord.from_dict(d).to_dict() == d and d["type"] == "decision"
+    pos = PositionRecord(kind="b3", map="park", side=1, params={"board": "base"}, config={"seed": 1}, tick=100)
+    pd = json.loads(canonical_json(pos.to_dict()))
+    assert PositionRecord.from_dict(pd).to_dict() == pd and pos.name == "b3:base"
+    # writer / reader, plain and gzip; the fixture form nulls the volatile fields and drops per-record versions
+    recs = [{"type": "header", "schema": 1, "versions": {"a": 1}, "match": {"match_id": "m"}}, dec.to_dict(),
+            ForkRecord.from_trace("kill", KILL_SAMPLE, versions={"v": 1}).to_dict()]
+    for name in ("log.jsonl", "log.jsonl.gz"):
+        with JsonlWriter(tmp_path / name) as w:
+            for r in recs:
+                w.write(r)
+        back = read_log(tmp_path / name)
+        assert back == [clean(r) for r in recs]
+        t = typed(back)
+        assert t["header"]["match"] == {"match_id": "m"} and len(t["decisions"]) == 1 and len(t["forks"]) == 1
+    with JsonlWriter(tmp_path / "fix.jsonl", volatile=False) as w:
+        for r in recs:
+            w.write(r)
+    fixed = read_log(tmp_path / "fix.jsonl")
+    assert fixed[0]["versions"] == {"a": 1} and fixed[0]["volatile"] is False
+    assert fixed[1]["versions"] is None and fixed[1]["latency"]["act_wall_ms"] is None
+    assert fixed[1]["thinks"][0]["wall_ms"] is None and fixed[2]["versions"] is None
+    assert strip_volatile({"a": {"wall_ms": 2, "b": [{"worker": 1, "c": 3}]}}) == \
+        {"a": {"wall_ms": None, "b": [{"worker": None, "c": 3}]}}
+    # diffs: volatile and version differences are not differences; a leaf change is
+    other = [dict(recs[0], versions={"a": 2}), dict(recs[1], latency={"act_wall_ms": 9.9}), recs[2]]
+    assert diff_records(recs, other) == []
+    changed = [recs[0], dict(recs[1], status={"threat_status": "unsafe"}), recs[2]]
+    assert any("status.threat_status" in d for d in diff_records(recs, changed))
+
+
+def test_version_stamps():
+    v = versions(preset("default"))
+    assert set(v) >= {"behaviour_hash", "compute_hash", "opponent_model_hash", "engine", "code_commit", "schema"}
+    assert len(v["behaviour_hash"]) == 16 and len(v["compute_hash"]) == 16 and len(v["opponent_model_hash"]) == 16
+    assert "semantics_v1" in v["engine"] and "build" in v["engine"] and isinstance(v["code_commit"], str)
+    assert v == versions(preset("default"))
+    compute_only = versions(preset("default,kill_finder_forks=8"))
+    assert compute_only["compute_hash"] != v["compute_hash"] and compute_only["behaviour_hash"] == v["behaviour_hash"]
+    behaviour = versions(preset("default,kill_save_payouts=3"))
+    assert behaviour["behaviour_hash"] != v["behaviour_hash"] and behaviour["compute_hash"] != v["compute_hash"]
+    assert behaviour["opponent_model_hash"] == v["opponent_model_hash"]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the planted B3 position (module-level: one recorded run shared by the tests below)
+# ------------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def b3_run(gd, tmp_path_factory):
+    """``b3:base`` played once with a file sink (volatile fields kept): (player, records, play wall seconds)."""
+    import test_vulnfinder as tv
+
+    tv.board(gd, "base")  # the board build is not the logged match
+    pos = rd.position_spec("b3:base")
+    path = tmp_path_factory.mktemp("declog") / "b3_base.jsonl"
+    sink = FileSink(path)
+    t0 = time.perf_counter()
+    p = rd.play_position(pos, gd, sink)
+    wall = time.perf_counter() - t0
+    return p, read_log(path), wall
+
+
+@pytest.mark.needs_game_data
+def test_every_legacy_trace_key_is_in_the_records(b3_run):
+    p, records, _ = b3_run
+    t = typed(records)
+    forks = t["forks"]
+    assert p.kill_trace and p.vuln_trace and p.spend_trace and p.thinks, "the position exercises both finders"
+    assert len(forks) == len(p.kill_trace) + len(p.vuln_trace) == p.log.n_forks
+    kills = [f for f in forks if f.kind == "kill"]
+    vulns = [f for f in forks if f.kind == "vuln"]
+    assert [f.to_trace() for f in kills] == clean(p.kill_trace)
+    assert [f.to_trace() for f in vulns] == clean(p.vuln_trace)
+    assert not any(f.extra for f in forks)
+    # the maps cover exactly the finders' keys of today (a new key lands in ``extra`` and fails here)
+    assert {k for r in p.kill_trace for k in r} == set(KILL_MAP)
+    assert {k for r in p.vuln_trace for k in r} == set(VULN_MAP)
+    assert {f.ids["role"] for f in forks} <= set(ROLES) and {"kill", "threat"} <= {f.ids["role"] for f in forks}
+    # every fork carries the version stamps, the belief state's hash, the rng sample and its query / decision ids
+    for f in forks:
+        assert isinstance(f.versions["base_state_hash"], int) and f.versions["compute_hash"]
+        assert f.question["rng_sample"] == 0 and f.ids["query_id"].endswith(f"@{f.context['tick']}")
+        assert f.ids["decision_id"] == f"t{f.context['tick']}" and f.order["prior_rank"] >= 0
+    # the spend decision's records, verbatim, and every think
+    decs = t["decisions"]
+    assert [d.spend for d in decs if d.spend] == clean(p.spend_trace)
+    assert sum(len(d.thinks) for d in decs) == len(p.thinks)
+    think_ids = {th["query_id"] for d in decs for th in d.thinks}
+    assert {f.ids["query_id"] for f in forks} <= think_ids
+    # the state block and the status group
+    d0 = next(d for d in decs if d.thinks)
+    assert d0.state["me"]["board"] and d0.state["them"]["cash_est"]["regime"] and d0.state["round"] == 10
+    assert set(d0.status) >= {"threat_status", "kill_hot", "responding", "danger_until", "need", "kill_hold",
+                              "kill_pending", "counter", "kill_order"}
+    assert records[0]["type"] == "header" and records[-1]["type"] == "summary"
+    assert records[0]["position"]["kind"] == "b3" and records[-1]["spend_stats"] == p.spend_stats
+    # option rows (ALPHAGO §2b): a fix starts with the verdict that gated it and ends with its outcome
+    rows = [o for d in decs for o in d.options]
+    starts = [o for o in rows if o["event"] == "start" and o["kind"] == "fix"]
+    ends = [o for o in rows if o["event"] == "end" and o["kind"] == "fix"]
+    assert starts and ends
+    assert all(o["gate"]["query_id"].startswith(("threat@", "event@")) and o["gate"]["plans"] for o in starts)
+    assert all(o["outcome"] in ("bought", "expired") or o["outcome"].startswith("dropped") for o in ends)
+
+
+@pytest.mark.needs_game_data
+def test_fixtures_replay_byte_equal(gd, b3_run):
+    """Every fixture replays to the same lines (volatile fields nulled, per-record versions dropped)."""
+    _, base_records, _ = b3_run
+    files = sorted(FIXTURES.glob("decisions_*.jsonl*"))
+    assert len(files) >= 5, files
+    for path in files:
+        orig = read_log(path)
+        pos = PositionRecord.from_dict(orig[0]["position"])
+        if pos.name == "b3:base:default:8.0":
+            new = base_records
+        else:
+            sink = MemorySink(volatile=False)
+            rd.play_position(pos, gd, sink)
+            new = sink.records
+        diffs = diff_records(orig, new)
+        assert not diffs, (path.name, diffs[:10])
+        from bloonsim.decision.declog import _fixture_form
+
+        want = [canonical_json(r) for r in orig]
+        got = [canonical_json(_fixture_form(r)) for r in new]
+        # the header's versions / compute are informational (they move with every commit): compared above on
+        # match + position only; every other line is byte-equal
+        assert got[1:] == want[1:], path.name
+
+
+@pytest.mark.needs_game_data
+def test_same_records_on_eight_fork_workers(gd, b3_run):
+    _, records, _ = b3_run
+    sink = MemorySink()
+    p = rd.play_position(rd.position_spec("b3:base"), gd, sink, workers=8)
+    assert p.log.n_forks == typed(records)["forks"].__len__()
+    diffs = diff_records(records, sink.records)
+    assert not diffs, diffs[:10]
+
+
+@pytest.mark.needs_game_data
+def test_same_records_in_a_second_process(gd, b3_run, tmp_path):
+    _, records, _ = b3_run
+    out = tmp_path / "b3_other_process.jsonl"
+    cmd = [sys.executable, str(TOOLS / "replay_decisions.py"), "--record", "b3:base", "--out", str(out)]
+    res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=900)
+    assert res.returncode == 0, res.stderr[-2000:]
+    diffs = diff_records(records, read_log(out))
+    assert not diffs, diffs[:10]
+
+
+@pytest.mark.needs_game_data
+def test_logging_changes_no_decision_and_costs_under_two_percent(gd, b3_run):
+    p_logged, records, wall = b3_run
+    log_wall = p_logged.log.wall_s
+    frac = log_wall / wall
+    print(f"\ndecision log overhead: {log_wall * 1e3:.0f} ms of {wall:.1f} s = {100 * frac:.2f} % "
+          f"({p_logged.log.n_decisions} decisions, {p_logged.log.n_forks} forks, "
+          f"{sum(len(canonical_json(r)) for r in records) / 1024:.0f} KB)")
+    assert frac < 0.02, f"log overhead {100 * frac:.2f} %"
+    plain = rd.play_position(rd.position_spec("b3:base"), gd, None)
+    assert plain.log is None
+    assert plain.orders == p_logged.orders
+    assert plain.kill_trace == p_logged.kill_trace and plain.vuln_trace == p_logged.vuln_trace
+    assert plain.spend_trace == p_logged.spend_trace and plain.spend_stats == p_logged.spend_stats
+    assert [t.outcome for t in plain.thinks] == [t.outcome for t in p_logged.thinks]
+
+
+@pytest.mark.needs_game_data
+def test_spend_positions_log_holds_and_option_outcomes(gd):
+    recs = rd.record("spend:fixhold", gd)
+    decs = typed(recs)["decisions"]
+    # eco is held for the fix on every decision: held money twice, then the purchase (eco still held while buying)
+    assert [d.spend["eco_held"] for d in decs] == ["fix", "fix", "fix"]
+    assert [bool(d.spend["held"]) for d in decs] == [True, True, False]
+    assert decs[0].choices["holds"][0]["reason"] == "fix" and decs[0].choices["holds"][0]["amount"] == 600.0
+    assert decs[-1].choices["emitted"][0]["actions"] == ["PlaceTower"] and decs[-1].choices["holds"] == []
+    rows = [o for d in decs for o in d.options]
+    assert [(o["event"], o["kind"], o["key"]) for o in rows] == [("start", "fix", "new:Bloonchi"),
+                                                                 ("end", "fix", "new:Bloonchi")]
+    assert rows[0]["gate"]["plans"] == ["1xBFBGroup1|allout|boost:first"] and rows[1]["outcome"] == "bought"
+    recs = rd.record("spend:dropped", gd)
+    rows = [o for d in typed(recs)["decisions"] for o in d.options]
+    assert rows[-1]["event"] == "end" and rows[-1]["outcome"].startswith("dropped: the report at t")
+
+
+@pytest.mark.needs_game_data
+def test_harness_writes_decision_logs(gd, tmp_path):
+    import dataclasses
+
+    from bloonsim.eval.harness import EvalConfig, evaluate
+
+    cfg = EvalConfig(bot="search:off", opponent="br:greedy", maps=("park",), seed=5, rounds=4, max_games=2, batch=2,
+                     workers=0, sprt_stop=False, log_dir=str(tmp_path))
+    s = evaluate(cfg, gd)
+    assert len(s["records"]) == 2
+    files = sorted(p.name for p in tmp_path.glob("*.decisions.jsonl"))
+    assert files == ["g0_park_bot0.decisions.jsonl", "g0_park_bot0_opp.decisions.jsonl",
+                     "g1_park_bot1.decisions.jsonl", "g1_park_bot1_opp.decisions.jsonl"], files
+    for name in files:
+        recs = read_log(tmp_path / name)
+        assert recs[0]["type"] == "header" and recs[-1]["type"] == "summary"
+        assert recs[0]["match"]["match_id"] == name.split(".")[0] and recs[0]["match"]["seed"]
+        assert set(recs[0]["versions"]) >= {"behaviour_hash", "compute_hash", "opponent_model_hash", "engine",
+                                            "code_commit"}
+        decs = typed(recs)["decisions"]
+        assert decs and all(d.versions["compute_hash"] == recs[0]["versions"]["compute_hash"] for d in decs)
+        assert all(d.ids["seed"] == recs[0]["match"]["seed"] for d in decs)
+    # the same games without a log directory: identical outcomes (the log changes no decision)
+    s2 = evaluate(dataclasses.replace(cfg, log_dir=None), gd)
+    key = ("winner", "end_tick", "bot_lives", "opp_lives", "state_hash")
+    assert [tuple(r[k] for k in key) for r in s["records"]] == [tuple(r[k] for k in key) for r in s2["records"]]

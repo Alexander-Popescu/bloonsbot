@@ -111,6 +111,10 @@ class EvalConfig:
     #: memory feed, the opponent's cash / income / send queue exact as the client holds them), "hidden" (the screen
     #: view used by every result before 2026-10-19), "full"; stamped in every summary through ``config``
     visibility: str = "memory"
+    #: decision / fork logs (``bloonsim.decision.declog``): every decision player of every game writes
+    #: ``<log_dir>/g<i>_<map>_bot<side>[_v<k>].decisions.jsonl`` (the opponent's ``..._opp.decisions.jsonl`` when it
+    #: is a decision player too; ``_v<k>`` = the k-th ``--ablate`` variant). None = no files
+    log_dir: str | None = None
 
     @property
     def block(self) -> int:
@@ -201,12 +205,17 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
     raise ValueError(f"unknown player spec {text!r}")
 
 
-def player_spec(params: dict[str, Any], period: int, phase: int, delay: int) -> Any:
+def player_spec(params: dict[str, Any], period: int, phase: int, delay: int,
+                log: tuple[str, str, int] | None = None) -> Any:
+    """``log``: ``(log_dir, game, seed)`` -> the ``Recorder`` of ``eval.players`` writes the player's decision log
+    to ``<log_dir>/<game>.decisions.jsonl`` (decision players only)."""
     from bloonsim.match.pool import PlayerSpec
 
     if params.get("kind") == "search" and delay > 0:
         # the decision player knows its own actuation delay (its reaction policy stamps actions that much later)
         params = {**params, "preset": f"{params['preset']},react_stamp_ticks={delay}"}
+    if log is not None:
+        params = {**params, "log_dir": str(log[0]), "log_game": str(log[1]), "log_seed": int(log[2])}
     return PlayerSpec(factory=FACTORY, decision_period_ticks=period, decision_offset_ticks=phase,
                       reaction_delay_ticks=delay, params=tuple(sorted(params.items())))
 
@@ -236,8 +245,9 @@ def _draw_player(rng: np.random.Generator, j: Jitter) -> tuple[int, int, int]:
 
 
 def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
-               _loadouts: dict[str, tuple[str, ...]] | None = None) -> tuple[list[Any], list[GameMeta]]:
-    """Jobs ``start .. start+count-1`` (see the module docstring for the randomisation)."""
+               _loadouts: dict[str, tuple[str, ...]] | None = None, log_tag: str = "") -> tuple[list[Any], list[GameMeta]]:
+    """Jobs ``start .. start+count-1`` (see the module docstring for the randomisation). ``log_tag``: suffix of the
+    decision-log file names (``EvalConfig.log_dir``; the ablation variants' ``v<k>``)."""
     from bloonsim.eval.players import loadout
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.pool import MatchJob, PlayerSpec
@@ -269,8 +279,9 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         lat = float(rng.uniform(lo, hi)) if hi > 0 else 0.0
         k = int(rng.integers(0, len(opps)))
         opp_label, opp_params = opps[k]
-        pb = player_spec(bot_params, *jb)
-        po = player_spec(opp_params, *jo)
+        game = f"g{i}_{map_name}_bot{bot_side}" + (f"_{log_tag}" if log_tag else "")
+        pb = player_spec(bot_params, *jb, log=(cfg.log_dir, game, mseed) if cfg.log_dir else None)
+        po = player_spec(opp_params, *jo, log=(cfg.log_dir, game + "_opp", mseed) if cfg.log_dir else None)
         players = (pb, po) if bot_side == 0 else (po, pb)
         lo0 = Loadout(towers(bot_params if bot_side == 0 else opp_params))
         lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params))
@@ -439,8 +450,8 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
     while len(records) < max_games:
         n = min(batch, max_games - len(records))
         jobs, metas = build_jobs(cfg, gd, len(records), n, loadouts)
-        for cb in cfg_bs:  # the same games (seed, map, side, jitter, opponent) with the flags flipped
-            jobs = jobs + build_jobs(cb, gd, len(records), n, loadouts)[0]
+        for k, cb in enumerate(cfg_bs):  # the same games (seed, map, side, jitter, opponent) with the flags flipped
+            jobs = jobs + build_jobs(cb, gd, len(records), n, loadouts, log_tag=f"v{k + 1}")[0]
         outs = run_matches(jobs, workers=cfg.workers, gd=gd, check_fraction=cfg.check_fraction,
                            timeout=cfg.timeout_s)
         records.extend(make_record(cfg, m, o) for m, o in zip(metas, outs[:n]))

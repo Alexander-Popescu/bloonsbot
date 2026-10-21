@@ -119,13 +119,22 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     need_at_once = False
 
     def __init__(self, scfg: SearchConfig | None = None, *, gd: "GameData | None" = None, executor: Any = None,
-                 name: str | None = None, fork_executor: Any = None) -> None:
+                 name: str | None = None, fork_executor: Any = None, log_sink: Any = None) -> None:
         from bloonsim.decision.arena import strategy_config
 
         self.scfg = scfg or SearchConfig()
         base = replace(strategy_config(self.scfg.base), rushes=(), rush_schedule=())  # no scripted rushes
         super().__init__(base, gd=gd, name=name or f"search:{self.scfg.name}")
         self._executor = executor
+        #: the decision / fork log (decision/declog.py): a ``LogSink`` set before ``reset`` (``eval.players.Recorder``
+        #: with ``EvalConfig.log_dir``, the replay tool) makes ``reset`` build the :class:`.declog.DecisionLogger`
+        #: in ``log``; None = no log (the in-memory traces are kept either way: logging changes no decision)
+        self.log_sink: Any = log_sink
+        self.log: Any = None
+        self.log_match_id: str | None = None  # ids the sink's owner knows (the harness job, a planted position)
+        self.log_seed: int | None = None
+        self.log_position: Any = None
+        self.log_sample_every = 0
         #: the kill / vulnerability finders' fork executor (None: from ``scfg.fork_workers`` at reset)
         self._forks: Any = fork_executor
         self._match: Any = None
@@ -267,6 +276,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
+        self.log = None
+        if self.log_sink is not None:
+            from bloonsim.decision.declog import DecisionLogger
+
+            self.log = DecisionLogger(self.log_sink, self.scfg, priors=self.priors, match_id=self.log_match_id,
+                                      seed=self.log_seed, position=self.log_position,
+                                      sample_every=self.log_sample_every, gd=gd)
+            self.log.begin(info, self)
         if self._forks is None:  # the finders' fork executor (decision/forkpool.py): in-process or the shared pool
             from bloonsim.decision.forkpool import executor_for
 
@@ -347,6 +364,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         rec = self._event_rec
         if rec is not None and rec["tick"] == obs.tick:
             rec["act_wall_ms"] = round(dt * 1000.0, 2)  # reporting only
+        if self.log is not None:
+            self.log.decision(self, obs, out, dt)  # the decision record (declog.py); reads state, changes nothing
         return out
 
     def _act(self, obs: "Observation") -> Sequence["Action"]:
@@ -500,19 +519,35 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _trace_spend(self, obs: "Observation", cash: float, out: Sequence[_Pending], held: Sequence[str],
                      why: str) -> None:
-        """One :attr:`spend_trace` record for a decision that bought something or held cash."""
+        """One :attr:`spend_trace` record for a decision that bought something or held cash (also kept in
+        ``_spend_rec`` for the decision log, uncapped; ``_spend_tick`` marks that a decision ran at this tick)."""
+        self._spend_tick = int(obs.tick)
         bought = [p for p in out if p.kind not in ("collect",)]
         if not bought and not held and not why:
             return
-        if len(self.spend_trace) >= self.scfg.spend_trace_max:
-            return
-        self.spend_trace.append({
+        rec = {
             "tick": int(obs.tick), "round": int(obs.round), "cash": round(float(cash), 2),
             "bought": [f"{p.kind}:{type(p.action).__name__}" + (f":{p.cost:.0f}" if p.cost else "") for p in bought],
             "held": list(held), "eco_held": why,
             "need": (f"{self._need.cand.label} ${self._need.cand.cost:.0f} by t{self._need.needed_by} "
                      f"({self._need.source}: {','.join(self._need.plans[:2])})") if self._need is not None else None,
-            "threat": self._threat_status})
+            "threat": self._threat_status}
+        self._spend_rec = rec
+        if len(self.spend_trace) >= self.scfg.spend_trace_max:
+            return
+        self.spend_trace.append(rec)
+
+    def _trace_append(self, which: str, rec: dict[str, Any], plan: Any = None) -> None:
+        """One finder record: the in-memory trace (``kill_trace`` / ``vuln_trace``, capped at ``kill_trace_max`` /
+        ``vuln_trace_max`` as before) and, uncapped, the decision log's fork record (``plan``: the ``RushPlan`` when
+        the caller has it)."""
+        if which == "kill":
+            if len(self.kill_trace) < self.scfg.kill_trace_max:
+                self.kill_trace.append(rec)
+        elif len(self.vuln_trace) < self.scfg.vuln_trace_max:
+            self.vuln_trace.append(rec)
+        if self.log is not None:
+            self.log.fork_trace(which, rec, plan=plan)
 
     def _payouts_until(self, now: int, tick: int) -> int:
         """Our income payouts in ``(now, tick]`` (the belief's payout schedule; else one per 6 s)."""
@@ -647,8 +682,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         with the cash upper bound (I4, :func:`.belief.build_belief`)."""
         from bloonsim.decision.belief import belief_from_match
 
-        return belief_from_match(self._match, self._gd_(), self._me, self.model, self.scfg,
-                                 own_pending=self._react_now, consumer=consumer)
+        ms = belief_from_match(self._match, self._gd_(), self._me, self.model, self.scfg,
+                               own_pending=self._react_now, consumer=consumer)
+        if self.log is not None:
+            self.log.note_base(ms)  # the fork records' base_state_hash (the belief state, never the match: B4a)
+        return ms
 
     def _audit(self) -> None:
         from bloonsim.decision.belief import audit_from_match
@@ -847,9 +885,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 "opp_lives": res.lives, "plans_total": res.plans_total,
                 "cash_regime": live_regime(self.model, cfg) if self.model is not None else ""}
         for v in res.evaluated:
-            if len(self.kill_trace) >= cfg.kill_trace_max:
-                break
-            self.kill_trace.append({**head, **v.as_dict()})
+            self._trace_append("kill", {**head, **v.as_dict()}, v.plan)
         outcome = (f"curve kill {res.best.plan.key} ${res.best.cost:.0f} in {level_of[res.best.plan.key]} payouts"
                    if res.kill else f"curve {res.verdict} ({len(plans)} plans, {res.forks} forks)")
         self.thinks.append(ThinkRecord(kind="curve", tick=obs.tick, round=obs.round, forks=res.forks, ticks=res.ticks,
@@ -1021,9 +1057,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         head = {"tick": obs.tick, "round": obs.round, "cash": round(cash, 2), "think": res.verdict,
                 "opp_lives": res.lives, "plans_total": res.plans_total, "cash_regime": self._kill_regime}
         for v in res.evaluated:
-            if len(self.kill_trace) >= cfg.kill_trace_max:
-                break
-            self.kill_trace.append({**head, **v.as_dict()})
+            self._trace_append("kill", {**head, **v.as_dict()}, v.plan)
         return res
 
     # ------------------------------------------------------------------ vulnerability finder and reactions (B3)
@@ -1361,9 +1395,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 for _, v in sorted(refine, key=lambda x: (x[0], x[1].plan.key)):
                     o = vf.fork(vf.vuln_job(v.plan, self.reactions.fork_copy(), set_key="race", end_tick=cut,
                                             allowance=0))
-                    if len(self.vuln_trace) < cfg.vuln_trace_max:
-                        self.vuln_trace.append({"tick": obs.tick, "round": obs.round, "mode": "race",
-                                                "plan": v.plan.key, "cost": round(v.plan.cost, 2), **o.as_dict()})
+                    self._trace_append("vuln", {"tick": obs.tick, "round": obs.round, "mode": "race",
+                                                "plan": v.plan.key, "cost": round(v.plan.cost, 2), **o.as_dict()},
+                                       v.plan)
                     if o.verdict == "error":
                         out["why"] = f"{v.plan.key} race fork error"
                         break
@@ -1563,10 +1597,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 "mode": "survive" if survive else "hold" if event is not None else "periodic"}
         if event is not None:
             head["rush_event"] = event.tick
+        plan_of = {v.plan.key: v.plan for v in rep.vulns}
         for rec in rep.trace:
-            if len(self.vuln_trace) >= cfg.vuln_trace_max:
-                break
-            self.vuln_trace.append({**head, **rec})
+            self._trace_append("vuln", {**head, **rec}, plan_of.get(rec.get("plan")))
         if not survive:
             self._threat_safe = rep.safe
         worst = rep.failing[0] if rep.failing else None
