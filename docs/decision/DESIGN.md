@@ -1614,7 +1614,10 @@ to play another file; `SearchPlayer.behaviour` is the object, `behaviour.hooks` 
 whose value differs from the dataclass default plus the `b:<param>=<value>` overrides of `preset()`, so
 `preset("default,kill_save_payouts=0")`, `--ablate kill_save_payouts=0` and `preset("default,b:plan_prior.speed_w=0.5")`
 all produce a derived behaviour (new hash, name `default+spend.kill_save_payouts=0`); `apply_behaviour` writes the
-values back into the fields, so every `cfg.<field>` read in the player sees the behaviour. `config.py`'s docstring now
+values back into the fields, so every `cfg.<field>` read in the player sees the behaviour (the three fields whose
+default is None, `early_defence_round` / `counter_rush_race_margin_ticks` / `leak_tolerance_lives`, stay None and are
+resolved from the behaviour where they are read, `_spend_policy` / `_tolerance`, so a default player's `scfg` equals
+its preset and the compute hash is untouched). `config.py`'s docstring now
 splits compute (budgets, periods, caps, executor, `rng_samples`) from behaviour. The four policy blocks of
 `bounds.json` (`leak_tolerance`, `spend_policy`, `power_policy`, `lattice_policy`) moved into the behaviour file;
 `bounds.json` (version 3) keeps the opponent model only (`presets`, `fit`, `default_preset`) and `bounds.load_bounds()`
@@ -1664,7 +1667,80 @@ change and the kill verdict does not; on the B3 `base` board with a complete thr
 the safe flag are equal under both orders; the reaction catalogue has the same keys with other prices; the planted
 round-18 BFB threat of `test_spend.py` holds the same fix money and buys the same fix at the same tick; the chipper's
 spot moves from the book's to the simulated pick and its targeting mode is set once the tower stands. Not measured in
-matches (AGENT_RULES §1).
+matches (AGENT_RULES §1). `Decider.behaviour` (branch `act-live`, below) is this object: `Decider(...)` resolves None
+to `behaviour_for(compute)` and a name to that file, builds the player with it, and its `hashes["behaviour_hash"]`
+is `Behaviour.hash`.
+
+### One Decider for harness and live (2026-10-21, branch `act-live`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §4 row `act-live`, §5 goal 6)
+
+The decision player had two construction paths: `eval.players.build_inner` (`SearchPlayer(preset(...), gd=gd)`, the
+executor from `SearchConfig.fork_workers` at `reset`) and `live.loop.make_search_player` (its own `ForkPool` behind
+`DeadlineForks`), with nothing that said the two played the same player or stamped the same ids. `decision/decider.py`
+is now the one description of a decision player, immutable for a match, and the only way either path builds one:
+
+```
+Decider(behaviour, compute, opponent_model, executor, log_sink)
+  behaviour       what decides: act-behaviour's versioned object (opaque here: anything with .hash, None allowed)
+  compute         SearchConfig (preset string + overrides: Decider.from_preset("default,kill_finder_forks=8"))
+  opponent_model  OpponentModel(cash_bound = a bounds.json preset name | None = compute's, priors = OpponentPriors)
+  executor        Executor(workers=None | 0 | N, pool=object, shared=True, lookahead): the player's default at reset
+                  (harness), in process, the shared pool, an owned ForkPool (live) or an executor object as is
+  log_sink        declog.LogSink (None = no log)
+  .hashes         behaviour_hash (the behaviour's .hash, else declog.behaviour_hash), compute_hash,
+                  opponent_model_hash (as declog.versions computes them), decider_hash (sha over the three)
+  .build(gd, fork_executor=, log_sink=, match_id=, seed=, position=, sample_every=) -> SearchPlayer
+```
+
+`build` sets `player.decider`, `player.priors`, `player.behaviour` (when given) and `player.log_versions` = the
+hashes; `SearchPlayer.reset` merges `log_versions` into the `DecisionLogger`'s versions before the header, so every
+record of the log (header, decisions, forks) carries `decider_hash` and the real behaviour hash once `act-behaviour`
+lands (today it equals the placeholder). The two call sites:
+
+* **harness**: `build_inner(kind="search")` = `Decider.from_preset(preset).build(gd)`: the executor stays the player's
+  own (`SearchConfig.fork_workers` resolved at `reset`, so a player built in a match worker creates no pool before it
+  plays), the `Recorder` still opens the per-game `FileSink` at `reset` (`EvalConfig.log_dir`);
+* **live**: `make_search_player(gd, index, info, preset_name, workers, clock, overrides, pool, decider=, log_sink=,
+  match_id=, seed=)` = `Decider.from_preset(..., workers=workers, pool=pool, shared=False)` (an owned `ForkPool` or
+  `InProcessExecutor`, closed by `run_trace` with the wrapper), `executor.resolve(..., lazy=False)` behind
+  `DeadlineForks(clock)`, `decider.build(gd, fork_executor=forks, ...)`, then `LivePlayer`. `run_trace(...,
+  decision_log=PATH)` (`--decision-log`) gives the live player a `FileSink`; `LiveLoop.summary()["decider"]` is
+  `Decider.describe()` (preset, cash preset, executor, hashes).
+
+**The live log joins the latency log.** Every `LatencyLog` row carries `decision_id` = `t<tick>` of the decision's
+Observation (the `DecisionRecord.ids.decision_id` the player writes for that act, the same id the harness writes for
+the same frame) and `decision_logged` (a record was written for this act; null without a sink). The record's own
+`latency` group stays `act_wall_ms` only: the live times (frame age, issue delay, send-to-action) live in the latency
+row, keyed by the id, so the record is the same object on both paths.
+
+**`warm_up` before the clock.** `LiveLoop.run(warm_up=True)` calls `LivePlayer.warm_up(obs, fork)` before `t_start`
+and before the first frame: an Observation of the importer's current state and an `Importer.fork()` (with
+`fork_config` applied) as the match view's state, then `SearchPlayer.warm_up` (exact caches only: spot planner
+coverage, the first build steps' spots, `rushes.warm_caches`, our lattice; no think, no fork, no order). `warm_up_ms`
+/ `warm_up_error` are in the summary; a failure never stops the loop. This closes the "warm-up think before the
+match clock starts" item of `docs/io/LIVE_MEMORY.md` §10.1.
+
+**Two fixes on the way** (both in `player.py`, constructor path only): (1) `ScriptedPlayer._note` appends to
+`self.log`, which `act-log` rebound to the decision log (or None) on `SearchPlayer`, so every `_note` of the decision
+player (the `search failed` / `checkpoints failed` / `warm_up` handlers) raised `TypeError` since that merge;
+`SearchPlayer._note` now appends to `player.notes`. (2) `act` logged the tuple `_act` returned, which on the live path
+leaves out the reactions already handed over through `early_submit`: a live decision whose only actions were
+reactions wrote no `DecisionRecord` (the harness wrote one) and `choices.emitted` lacked them; `act` now logs every
+action of the decision (`_act_out`). The harness path is unchanged by both (the fixtures replay byte-equal).
+
+**Test** (`tests/live/test_decider.py`): the synthetic trace of `test_loop.py` (park, round 8, 540 ticks, two
+opponent sends) is played through the loop in the "as fast as possible" mode (in-process forks, `MemorySink`) and
+through the harness path (`eval.players.player` -> `Recorder(build_inner(spec))` with a `log_dir`, bound to a view
+whose state is the importer's fork, `act` at the loop's own decision ticks with the loop's `since`, `urgent` on its
+event decisions). Result: 93 loop decisions replayed, 92 decision records and 21 fork records, `diff_records` empty
+and every record equal after `strip_volatile`; every latency row's `decision_id` is `t<tick>`, the rows flagged
+`decision_logged` are exactly the records' ids; `warm_up` ran once, before `t_start`, before any frame, on a bound
+fork; both players' `decider.hashes` equal, `decider_hash` in the header and in every record of both logs; the
+harness player resolves its executor at `reset` as before, the live one has `InProcessExecutor` behind
+`DeadlineForks`. `tests/live/test_loop.py` (determinism of `DryRunActuator.sequence`, in-process vs 2 workers) is
+unchanged and passes with the warm-up in the loop. Open: the harness driver of the test replays the loop's decision
+schedule (periodic and event ticks) rather than the match runner's fixed cadence, because the runner has no event
+dispatch; a `ReplayFeed`-driven headless match does not exist yet. `act-eval` adds the behaviour to the bot spec and
+the hashes to the summaries.
 
 ## 2. Modules
 

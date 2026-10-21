@@ -25,7 +25,7 @@ import dataclasses
 import re
 from typing import TYPE_CHECKING, Any, Sequence
 
-from bloonsim.decision.player import KillOrder, ScriptedBasePlayer, SearchPlayer
+from bloonsim.decision.player import KillOrder, ScriptedBasePlayer
 from bloonsim.eval.killfinder import GreedyKillFinder, KillFinder, external_finder
 
 if TYPE_CHECKING:
@@ -297,9 +297,12 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
                               build_until_round=p.pop("build_until_round", None), rushes=p.pop("rushes", True))
         return ScriptedPlayer(cfg, gd=gd)
     if kind == "search":
-        from bloonsim.decision.config import preset
+        # the one construction path of the decision player, shared with the live loop (decision/decider.py): the
+        # Decider's default executor is the player's own (``SearchConfig.fork_workers`` at reset), its hashes are
+        # stamped into the records the Recorder's sink receives
+        from bloonsim.decision.decider import Decider
 
-        return SearchPlayer(preset(p.pop("preset", "default")), gd=gd)
+        return Decider.from_preset(p.pop("preset", "default")).build(gd)
     if kind == "br":
         base = p.pop("base", "meta")
         name = p.pop("finder", "killfinder")

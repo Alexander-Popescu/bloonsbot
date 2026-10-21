@@ -535,7 +535,8 @@ class CheapPrior:
 
     def power_value(self, power: str, *, scarcity: float | None = None) -> float:
         """The shadow price of a power use: the catalogue price (power + rank + the scarcity price)."""
-        from bloonsim.analysis._core import RED_HOT_SPIKES, TOWER_BOOST
+        from bloonsim.analysis._core import TOWER_BOOST
+        from bloonsim.decision.reactions import RED_HOT_SPIKES
 
         f = self.reaction_config_fields()
         rank = f["price_power_ranks"][0 if power == TOWER_BOOST else 1 if power == RED_HOT_SPIKES else 2]

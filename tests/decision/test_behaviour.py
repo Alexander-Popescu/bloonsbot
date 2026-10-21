@@ -125,7 +125,7 @@ def test_rank_eco_default_is_the_rule_of_main():
     pos = {o.bloonset: i for i, o in enumerate(menu)}
     want = sorted(options, key=lambda o: (-(o.income_change / know.send_occupancy_s[o.bloonset]), pos[o.bloonset]))
     assert [o.bloonset for o in rank_eco_options(obs, pol, know)] == [o.bloonset for o in want] == \
-        ["Pink", "Red", "Blue", "White"]
+        ["Pink", "Blue", "Red"]  # White (3 / 90 = 0.033) is under the 0.035 ratio; Blue's throughput beats Red's
     lst = SimpleNamespace(choice="list", prefer=("Blue", "Red"), min_eco_per_dollar=0.035, max_sends_per_decision=5)
     assert [o.bloonset for o in rank_eco_options(obs, lst, know)] == ["Blue", "Red"]
     alt = load_behaviour("test_alt")  # cheapest first, ratio 0.03 lets Lead (0.022) stay out, White in
@@ -146,8 +146,8 @@ def test_preset_overrides_and_b_params_reach_the_behaviour():
     assert b.params["spend.kill_save_payouts"] == 0 and b.hash != d.hash and "kill_save_payouts=0" in b.name
     assert apply_behaviour(cfg, b).kill_save_payouts == 0
     # the harness ablation goes through preset(): the same path
-    assert variant_spec("search:default", "kill_save_payouts=0") == "default,kill_save_payouts=0"
-    bb = behaviour_for(preset(variant_spec("search:default", "kill_save_payouts=0")))
+    assert variant_spec("search:default", "kill_save_payouts=0") == "search:default,kill_save_payouts=0"
+    bb = behaviour_for(preset(variant_spec("search:default", "kill_save_payouts=0").split(":", 1)[1]))
     assert bb.hash == b.hash
     # a behaviour parameter without an alias
     cfg2 = preset("default,b:plan_prior.speed_w=0.5,b:eco_choice.choice=cheapest")
@@ -244,8 +244,10 @@ def test_alt_plan_order_changes_fork_order_not_the_kill_verdict(gd):
         assert all(r.versions["behaviour_hash"] == b.hash for r in q.fork_records)
     assert out["default"][0] != out["alt"][0] and set(out["default"][0]) != set()
     assert out["default"][1].answer.verdict == out["alt"][1].answer.verdict
-    # the fork order follows the plan order: the first forked plan is the first of each list
-    first = {k: v[1].fork_records[0].question["plan"]["key"] for k, v in out.items()}
+    # the fork order follows the plan order: the first forked plan (the baseline fork has none) is the first of
+    # each list
+    first = {k: next(r.question["plan"]["key"] for r in v[1].fork_records if r.question.get("plan"))
+             for k, v in out.items()}
     assert first["default"] == out["default"][0][0] and first["alt"] == out["alt"][0][0]
 
 
@@ -260,10 +262,16 @@ def test_alt_threat_order_keeps_every_threat_verdict(gd):
     ms = tv.board(gd, "base")
     me = 1
     d, alt = load_behaviour("default"), load_behaviour("test_alt")
+    kw_lat = dict(cash=1500.0, max_variants=6, max_pairs=4, spacing_options="allout")
+    base_plans = lattice_for_state(ms, 1 - me, gd, prior=d.plan_prior, **kw_lat).plans(12)
+    # the same 12 plans in the alt prior's order (the 12-plan cut of the alt lattice would be another subset: the
+    # truncation follows the order, which is the point of a prior; the verdict question is per plan)
+    alt_rank = {p.key: i for i, p in enumerate(lattice_for_state(ms, 1 - me, gd, prior=alt.plan_prior,
+                                                                 **kw_lat).plans(10000))}
+    lists = {"default": base_plans, "alt": sorted(base_plans, key=lambda p: alt_rank[p.key])}
     reps = {}
     for name, b in (("default", d), ("alt", alt)):
-        plans = lattice_for_state(ms, 1 - me, gd, cash=1500.0, max_variants=6, max_pairs=4, spacing_options="allout",
-                                  prior=b.plan_prior).plans(12)
+        plans = lists[name]
         pol = ReactionPolicy(gd, me, ReactionConfig())
         kw = dict(me=me, plans=plans, policy=pol, opp_cash=1500.0, tolerance=15, sim_s=15.0,
                   next_decision=ms.tick + 6, period=6, stamp_delay=0, strip_attacker=False, escalate=2.0,
@@ -350,12 +358,12 @@ def test_book_targeting_follow_up_sets_the_pick_mode_once(gd):
     META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
     cfg = MatchConfig(map_name="park", loadouts=(Loadout(META), Loadout(META)), seed=1)
     p = SearchPlayer(preset("default,behaviour=test_alt"), gd=gd)
-    side = match_info(build_state(Scenario(config=cfg, round=5, players=(
+    side = match_info(build_state(Scenario(config=cfg, round=5, time_into_round=0.0, players=(
         PlayerSpec(cash=0.0, income=300.0, lives=150), PlayerSpec(cash=0.0, income=300.0, lives=150)),
         natural_waves="none"), gd), gd, 0).my_map_side
     pick = load_book(BOOK_SIM_PATH)["simscore"]["picks"]["park"][side][0]
     x, y = pick["spot"]
-    sc = Scenario(config=cfg, round=5, players=(
+    sc = Scenario(config=cfg, round=5, time_into_round=0.0, players=(
         PlayerSpec(cash=0.0, income=300.0, lives=150, towers=(TowerSpec("Bloonchipper", x, y),)),
         PlayerSpec(cash=0.0, income=300.0, lives=150)), natural_waves="none")
     ms = build_state(sc, gd)
@@ -396,9 +404,9 @@ def test_records_stamp_the_behaviour_hash(gd):
     assert versions(preset("default"), behaviour=d)["compute_hash"] == plain["compute_hash"]
     META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
     cfg = MatchConfig(map_name="park", loadouts=(Loadout(META), Loadout(META)), seed=1)
-    ms = build_state(Scenario(config=cfg, round=5, players=(PlayerSpec(cash=0.0, income=300.0, lives=150),
-                                                           PlayerSpec(cash=0.0, income=300.0, lives=150)),
-                              natural_waves="none"), gd)
+    ms = build_state(Scenario(config=cfg, round=5, time_into_round=0.0,
+                              players=(PlayerSpec(cash=0.0, income=300.0, lives=150),
+                                       PlayerSpec(cash=0.0, income=300.0, lives=150)), natural_waves="none"), gd)
     p = SearchPlayer(preset("default,behaviour=test_alt"), gd=gd)
     p.log_sink = MemorySink()
     p.reset(match_info(ms, gd, 0))

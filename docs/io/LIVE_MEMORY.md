@@ -359,6 +359,19 @@ trace `MatchConfig.sandbox`; the native engine refuses both (`fast.bridge.config
 False on every fork base (`LiveLoop(fork_config=...)`): the forks run as the participant's would. Live, the fork base
 is a normal match and nothing is replaced.
 
+**One Decider for the loop and the harness (2026-10-21, branch `act-live`; DESIGN.md "One Decider for harness and
+live").** `make_search_player` builds its `SearchPlayer` through `decision.decider.Decider` (behaviour, compute =
+`SearchConfig`, opponent model = cash preset + priors, executor, log sink), the same object `eval.players.build_inner`
+builds the harness player with: the loop only adds `DeadlineForks` around the resolved executor (an owned
+`ForkPool` / `InProcessExecutor`, `shared=False`) and the `LivePlayer` hooks. `run_trace(decision_log=PATH)`
+(`--decision-log`) writes the player's decision / fork log (`declog.py`); each `LatencyLog` row carries
+`decision_id` (`t<tick>`, the `DecisionRecord` id of that act: the join key between the two logs) and
+`decision_logged`. The warm-up item of "Hooks the player lacks" is done: `LiveLoop.run` calls
+`LivePlayer.warm_up(obs, fork)` (the importer's current state, a fork with `fork_config`) before `t_start` and the
+first frame (`warm_up_ms` / `warm_up_error` in the summary). `tests/live/test_decider.py` replays one recorded feed
+through the loop and through the harness-built player and requires equal records per frame (93 decisions, 92
+decision records, 21 fork records, 0 differences on the synthetic trace); `test_loop.py` is unchanged.
+
 ### 10.2 Latency log (`LatencyLog`, JSON lines, one row per decision)
 
 `loop.LATENCY_FIELDS` documents every field; the ones the table uses: `frame_age_ms` = act start - the client time
@@ -366,8 +379,9 @@ of the decision's frame (the replay feed's source time is exact; live it is the 
 `think_ms` = act wall time; `issue_delay_ms` = act start -> first action handed to the actuator;
 `send_to_decision_ms` = client time of the first frame that showed the new send -> the event decision complete;
 `send_to_action_ms` = the same frame -> the first action of that decision (a reaction through `early_submit`, or an
-order); `deadline_hit`, `overrun_ms`, `preempted`, `thinks` (kind, forks, ticks, wall ms, stopped, outcome).
-`LiveLoop.summary()` gives p50 / p95 / max of each.
+order); `deadline_hit`, `overrun_ms`, `preempted`, `thinks` (kind, forks, ticks, wall ms, stopped, outcome);
+`decision_id` / `decision_logged` (the decision log's record of this act, `act-live`). `LiveLoop.summary()` gives
+p50 / p95 / max of each.
 
     python -m bloonsim.live.loop replay TRACE --workers 2 [--speed 1 | --fast] --log out.jsonl --summary out.json
 
