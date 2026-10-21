@@ -62,7 +62,7 @@ def effective_powers(gd: "GameData", loadout: "Loadout", sandbox: bool = False) 
         return tuple(powers.effective_powers(gd, loadout, sandbox=sandbox))
     except NotImplementedError:
         r = gd.rules
-        if r.forced_powers:
+        if r.forced_powers and not (sandbox and loadout.powers):  # [sim-bucc-fix] as powers.effective_powers
             return tuple(r.forced_powers)
         chosen = tuple(p for p in loadout.powers if p not in r.banned_powers)
         return chosen[: r.maximum_powers] if (r.maximum_powers > 0 and not sandbox) else chosen
@@ -119,7 +119,9 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
         for t in lo.towers:
             if t not in gd.towers:
                 raise ValueError(f"player {i}: unknown tower {t!r}")
-        if r.forced_powers:
+        # [sim-bucc-fix] a Sandbox loadout that names powers (the recorded trackers) is not held to ForcedPowers:
+        # a Sandbox trace without a recorded ruleset composes the Boosts Only fallback (powers.effective_powers)
+        if r.forced_powers and not (config.sandbox and lo.powers):
             if lo.powers and set(lo.powers) != set(r.forced_powers):
                 raise ValueError(f"player {i}: powers are forced to {r.forced_powers!r}")
         else:
