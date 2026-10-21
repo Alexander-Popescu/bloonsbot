@@ -14,7 +14,10 @@ tracker, sent queue, the bank balance, the local economy and lives). The first a
 frame 17973: the local lives reach 0 in its bloon phase and the game stops the round (``round.active`` 0) and skips
 the rest of the tick (the farm's and the Heli's weapon timers are not advanced, the Heli's weapon targets are
 cleared), while the sim runs the tick to its end and reports ``MatchResult(winner=0, reason="lives")`` for that tick.
-The recording goes on to 18168 with the frozen game; nothing else moves.
+The recording goes on to 18168 with the frozen game; nothing else moves. (The diff's standard tolerance: 1e-5
+relative, positions with the float32 floor ``trace.view.POS_ABS_TOL``. At a near-exact 1e-12 the trace is clean to
+17376 after [p-wave]; the first excess, a mirror Super Monkey projectile's x at 17377 by 2.6e-4, is the [verify1]
+side-local projectile integration; ``test_private_park_economy.py`` runs the near-exact replay through round 15.)
 
 What the diff pins (each fact has its own test in ``test_private_park_economy.py`` / ``test_private_park_powers.py``
 or a unit test): the client mode (``tests/trace/test_client_mode.py``), the local send entering the mirror's queue in

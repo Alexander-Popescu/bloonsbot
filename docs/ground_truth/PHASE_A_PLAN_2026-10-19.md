@@ -94,7 +94,8 @@ The live importer gate (`tests/live/test_memobs_trace.py::test_gate_full_battles
 park; `test_gate_mine_first_3000_ticks` on mine.
 
 A1 status by match type: Tutorial/offline = yes (trace 2; Assault variant only aborted), Sandbox = yes (4, 5, 6),
-Battles TV = yes (7, 8, 9), **private match = missing** (session P).
+Battles TV = yes (7, 8, 9), **private match = missing** (session P). Update 2026-10-21: private match recorded
+(session P, `private_wattle_P1`, the guest client; §6 rows 2-7, 10, 11, 14, 15, 19 for what it closed).
 
 ## 2. Measurements made for this plan (read-only, main `bf0ade2`)
 
@@ -124,7 +125,8 @@ Battles TV = yes (7, 8, 9), **private match = missing** (session P).
 ## 3. Item by item, A0-A14
 
 Legend: **NOW** = closable with the traces on disk; **PART** = partly now, the rest from a listed session;
-**REC** = needs a recording. Tool invocations are from the repo root through `tools/venv_run.py`.
+**REC** = needs a recording. Tool invocations are from the repo root through `tools/venv_run.py`. The statuses below
+are the 2026-10-19 plan; what sessions S and P closed since is in the §6 checklist (and the ROADMAP status lines).
 
 | Item | What it asks | Status | Evidence on disk / what is missing |
 |---|---|---|---|

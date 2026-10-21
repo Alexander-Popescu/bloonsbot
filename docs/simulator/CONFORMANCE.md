@@ -229,10 +229,15 @@ A14 R8. The second match (host-slot swap) was not played: `private_park_P2` stay
 | trace_real/test_private_park_economy (9 tests; the round-15 diff slow) | guest client, host slot 0, 17 round starts equal on both slots; the guest's timers = its `(1, 6.0)` + the host's converted messages; 49 payouts every 360 frames; 27 send costs exact; opponent camo regrow sends in round 12; queue heads at `−Interval + dt`; bank +15 / truncated interest / cap 5000 at 16995; skips: A8 exact lower bound (no local camo send), the withdrawal (never clicked) | ES §2.3, §2.4, §6.4, §8.1, §8.3 |
 | trace_real/test_private_park_powers (7 tests; the diff to 17900 slow) | loadout powers (not Boosts Only); local Monkey Glue 9298 (lock 4.0 − dt in the use frame) and Improved Boost 17461; FollowPlayer span 10049-13860 on the v4 target; 239 pursuit changes = 237 step-0 re-picks + 2 regrow redirects (16809, 17039) with the Pursuit step toward the regrown bloon; skip: Tower Boost / Bloon Boost / RHS twice each (ClassicRules lobby, the opponent pressed nothing) | ES §6.3a [p-pursuit], §9.1 |
 | trace/test_client_mode (9), verify/test_heli_pursuit_regrow (3, Python + C++ digest-equal) | the unit side of [client] (guest timers, mirror inputs, the local send in the purchase tick, the native fallback) and [p-pursuit] | same |
+| verify/test_sent_wave_start_timer (4, Python + C++ digest-equal) | [p-wave]: a sent wave's timer starts at the raw `−Interval` (YellowGroup1 −0.05999999866, not −0.05999999493; P 14507); no send's spawn ticks change; the observation's head lookup and the C++ engine use the same start | ES §8.3 |
 
-Engine change with unchanged goldens (no golden match has a pursued bloon regrow): [p-pursuit]. `semantics-v1` must
-move for it (not moved on the branch). Accepted difference: the game-over frame (the game stops the tick in which the
-local lives reach 0; the sim ends the match in that tick after running it out).
+Engine changes with unchanged goldens: [p-pursuit] (no golden match has a pursued bloon regrow) and [p-wave] (no spawn
+tick moves; only YellowGroup1's carried timer, by one float32 ulp). `semantics-v1` must move for both (not moved on the
+branch). Accepted differences: the game-over frame (the game stops the tick in which the local lives reach 0; the sim
+ends the match in that tick after running it out); projectile positions within the diff's float32 floor
+(`trace.view.POS_ABS_TOL`, [verify1]: the sim integrates projectiles side-local, the game in screen coordinates; P's
+first excess over the floor at a near-exact tolerance is a mirror Super Monkey projectile at 17377, 2.6e-4, inside the
+standard 1e-5 relative tolerance the whole-trace tests use).
 
 ## Gaps (the simulator can differ from the game; no knob or workstream covers it)
 
