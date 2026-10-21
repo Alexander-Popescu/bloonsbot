@@ -130,3 +130,16 @@ line of sight, no projectile geometry, no human/pro reference. This is not good 
   the tower stands (`maps_ai.book.assign_targeting`, `ScriptedPlayer._book_targeting_pending`; tested on
   `behaviours/test_alt.json`). The default behaviour keeps the book, so nothing changes until a behaviour is chosen
   for play (the wave's one evaluation, AGENT_RULES §1). Still open: planner position mutations, the pro reference.
+
+## 6. Opponent cash belief started mid-match (found 2026-10-21, branch `live-predict`)
+
+When the opponent belief starts after tick 0 with the opponent's cash hidden, it reads 0 and every threat fork runs
+with `attacker_cash` 0, so the vulnerability finder under-estimates every threat. Cause, traced tick by tick:
+`decision/belief.py` `OpponentBelief.__init__` starts the ledger at `rules.initial_cash` at tick 0;
+`OpponentBelief._board` then subtracts the price of the board it first sees (the ledger goes negative);
+`OpponentBelief.cash()` returns `hi = max(ledger_hi, 0) = 0`; `decision/bounds.py` `OpponentCashModel.estimate`
+clips to `[max(0, lo), hi]` = 0. From round 1 the belief is right (631 / 631 rows contained, round 8: interval
+[4090, 4975], true 4900), and the live memory feed bypasses the ledger (`NET_SYNCED` opponent cash). Hit by: a
+screen-fallback attach mid-match, and harness or planted scenarios that start mid-match with `opponent_cash` hidden.
+Fix to design: a belief that starts late must know it did (an "unknown history" start whose interval is the
+round-r reachable range, e.g. `analysis/eco.max_cash_at`, never 0), with a planted mid-match test.
