@@ -63,7 +63,7 @@ def export(gd, tmp_path_factory):
 # the two paths
 # ------------------------------------------------------------------------------------------------------------------
 
-def _loop_run(gd, export):
+def _loop_run(gd, export, think_mode="inline"):
     """The live path: (latency rows, summary, LivePlayer, decision records, warm-up calls (t_start, frames))."""
     from bloonsim.decision.declog import MemorySink
     from bloonsim.live.loop import DryRunActuator, LiveLoop, make_search_player
@@ -72,7 +72,7 @@ def _loop_run(gd, export):
     feed, clock = tl._feed(gd, export, fast=True)
     sink = MemorySink()
     lp = make_search_player(gd, 0, match_info(feed.importer.ms, gd, 0), workers=0, clock=clock, overrides=OVERRIDES,
-                            log_sink=sink, match_id=MATCH_ID, seed=SEED)
+                            log_sink=sink, match_id=MATCH_ID, seed=SEED, think_mode=think_mode)
     act = DryRunActuator(clock)
     loop = LiveLoop(feed, lp, act, clock, realtime=False)
     warm_calls = []
@@ -91,7 +91,7 @@ def _loop_run(gd, export):
     return loop.log.rows, summary, lp, sink.records, warm_calls
 
 
-def _harness_run(gd, export, rows, log_dir):
+def _harness_run(gd, export, rows, log_dir, think_mode="inline"):
     """The harness path: the pool factory's player (``Recorder`` around ``build_inner``) driven at the loop's
     decision ticks on the same frames; returns (records, Recorder)."""
     from bloonsim.decision.declog import read_log
@@ -101,7 +101,8 @@ def _harness_run(gd, export, rows, log_dir):
     from bloonsim.match.match import match_info
     from bloonsim.match.observation import build_observation
 
-    preset_text = "default," + ",".join(f"{k}={v}" for k, v in OVERRIDES.items())
+    ov = dict(OVERRIDES, think_mode=think_mode) if think_mode != "inline" else OVERRIDES
+    preset_text = "default," + ",".join(f"{k}={v}" for k, v in ov.items())
     params = parse_spec(f"search:{preset_text}")[0][1]
     spec = player_spec(params, 6, 0, 0, log=(str(log_dir), MATCH_ID, SEED))
     rec = player(spec, gd)
@@ -141,6 +142,39 @@ def both(gd, export, tmp_path_factory):
     rows, summary, lp, live_records, warm_calls = _loop_run(gd, export)
     harness_records, rec = _harness_run(gd, export, rows, tmp_path_factory.mktemp("harnesslog"))
     return rows, summary, lp, live_records, warm_calls, harness_records, rec
+
+
+def test_deferred_loop_equals_deferred_harness(gd, export, tmp_path_factory):
+    """Branch ``live-async`` (G3 plan §3.1 test 5): ``think_mode="deferred"`` on both paths, the loop in lockstep
+    with its ``ThreadRunner`` (the thinks on the think thread, each act waiting for the thinks due by its tick) and
+    the harness with ``InlineRunner(deferred=True)``: equal records, equal ``decider_hash``."""
+    from bloonsim.decision.declog import diff_records, typed
+    from bloonsim.decision.thinks import InlineRunner
+    from bloonsim.live.thinker import ThreadRunner
+
+    rows, summary, lp, live, _warm = _loop_run(gd, export, think_mode="deferred")
+    harness, rec = _harness_run(gd, export, rows, tmp_path_factory.mktemp("harnesslog_deferred"),
+                                think_mode="deferred")
+    assert summary["errors"] == 0, summary.get("first_errors")
+    assert isinstance(lp.player.think_runner, ThreadRunner) and isinstance(rec.inner.think_runner, InlineRunner)
+    assert lp.player.scfg.think_mode == rec.inner.scfg.think_mode == "deferred"
+    live_t = typed(live)
+    assert live_t["forks"] and [d for d in live_t["decisions"] if d.thinks_launched], "the feed exercises the thinks"
+    diffs = diff_records(live, harness)
+    assert not diffs, diffs[:20]
+    assert lp.decider.hashes == rec.inner.decider.hashes
+    assert lp.decider.hashes["compute_hash"] != tl_inline_hash(gd)
+    assert all(r["think_mode"] == "deferred" and r["deadline_ms"] is None for r in rows)
+    fin = [e for r in rows for e in r["thinks_finished"] if not e[11]]
+    assert fin and all(e[5] == 0 for e in fin), "lockstep: every think on time"
+    print(f"\ndeferred: {len(rows)} decisions, {len(live_t['decisions'])} records, {len(live_t['forks'])} fork "
+          f"records, {len(fin)} thinks finished, 0 differences")
+
+
+def tl_inline_hash(gd):
+    from bloonsim.decision.decider import Decider
+
+    return Decider.from_preset("default", overrides=dict(OVERRIDES, think_mode="inline")).hashes["compute_hash"]
 
 
 # ------------------------------------------------------------------------------------------------------------------

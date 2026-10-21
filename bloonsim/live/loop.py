@@ -44,8 +44,17 @@ around its executor and the :class:`LivePlayer` hooks; :meth:`LiveLoop.run` call
 caches, no think) before the clock starts. ``tests/live/test_decider.py`` replays one feed through both paths and
 requires equal records per frame.
 
+**Asynchronous thinks** (branch ``live-async``; docs/io/LIVE_MEMORY.md §10.4; the default ``think_mode="deferred"``):
+the decider thread's act only preps the due thinks and submits them to the player's ``live.thinker.ThreadRunner``
+(one ``LiveLoop-think`` thread; the only user of the fork executor); a think's results (traces, verdicts, its
+``_Due``) apply at the first act at or after its ready tick at which it has finished. No deadline is armed (the act
+never forks: 1-20 ms), a new opponent send dispatches an event decision as soon as the decider is idle, and the event
+act cancels the superseded periodic thinks itself. In lockstep (``realtime=False``) the runner waits for every think
+due by the act's tick, so the replay equals the harness. ``think_mode="inline"`` (``--think-mode inline``) keeps the
+path above: thinks inside the act, the deadlines and the pre-emption.
+
     python -m bloonsim.live.loop replay TRACE [--workers 2] [--speed 1 | --fast] [--log out.jsonl]
-                                       [--decision-log decisions.jsonl]
+                                       [--decision-log decisions.jsonl] [--think-mode deferred|inline]
 """
 
 from __future__ import annotations
@@ -96,6 +105,15 @@ LATENCY_FIELDS: dict[str, str] = {
     "send_seen_to_decision_ms": "event: send frame built by the loop -> act end (the loop's own share)",
     "send_seen_to_action_ms": "event: send frame built by the loop -> first action",
     "error": "an exception out of act (the decision is lost; the loop goes on)",
+    # branch live-async (docs/live/G3_PLAN_2026-10-21.md §4.3)
+    "think_mode": "'inline' (the act runs its thinks, DeadlineForks deadlines) or 'deferred' (the act preps and "
+                  "submits them to the think thread; their results apply at their ready tick)",
+    "round": "the decision Observation's round",
+    "send_t_source": "event: the send frame's source time on the loop clock",
+    "thinks_launched": "deferred: the thinks this act submitted, [query_id, kind, launch_tick, ready_tick]",
+    "thinks_finished": "deferred: the thinks this act finished or cancelled, [query_id, kind, launch_tick, "
+                       "ready_tick, finish_tick, late_ticks, run_ms, wait_ms, forks, ticks, stopped, cancelled]",
+    "pool": "deferred: the fork executor's PoolStats delta of the thinks this act finished (base_sends, ...)",
 }
 
 
@@ -420,28 +438,54 @@ class LivePlayer:
             for v in rec.get("vuln", ()) or ():
                 if isinstance(v.get("forks"), int):
                     v["forks"] %= DEADLINE_MARK
+        # think_mode="deferred" (branch live-async): this act's submitted and finished / cancelled thinks
+        info["thinks_launched"] = [[t.query_id, t.kind, int(t.launch_tick), int(t.ready_tick)]
+                                   for t in (getattr(p, "act_launched", ()) or ())]
+        fin: list[list[Any]] = []
+        pool: dict[str, Any] = {}
+        for t, tm, d in getattr(p, "act_finished", ()) or ():
+            fin.append([t.query_id, t.kind, int(t.launch_tick), int(t.ready_tick), tm.finish_tick, tm.late_ticks,
+                        tm.run_ms, tm.wait_ms, d.get("forks"), d.get("ticks"), bool(tm.stopped), bool(tm.cancelled)])
+            for k, v in (d.get("pool") or {}).items():
+                pool[k] = round(pool.get(k, 0) + v, 4) if isinstance(v, float) else pool.get(k, 0) + v
+        info["thinks_finished"] = fin
+        info["pool"] = pool or None
         return out, info
 
 
 def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "default", workers: int = 2,
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
                        pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
-                       seed: int | None = None) -> LivePlayer:
+                       seed: int | None = None, think_mode: str | None = None) -> LivePlayer:
     """A ``SearchPlayer`` for the loop, built by a ``decision.decider.Decider`` (the same object the evaluation
     harness builds its player with): ``decider`` as given, else ``Decider.from_preset(preset_name, overrides,
     workers=workers, pool=pool, shared=False)`` (forks on ``pool``, else an owned ``ForkPool`` of ``workers`` spawn
     workers; 0 = in-process). The resolved executor goes behind :class:`DeadlineForks` (on ``clock``); ``log_sink``
     (``declog.LogSink``) / ``match_id`` / ``seed`` are the decision log's; the player is reset with ``info``
     (``match.match.match_info`` of the importer's state). ``LiveLoop.run`` warms the player up before its clock
-    starts."""
+    starts. ``think_mode`` (branch ``live-async``): ``SearchConfig.think_mode`` put into the Decider's compute (None:
+    the given decider's, else ``overrides``', else ``"deferred"``, the loop's default); deferred, the player gets a
+    ``live.thinker.ThreadRunner`` on ``clock`` (``LiveLoop`` binds its lockstep flag and tick clock)."""
+    from dataclasses import replace
+
     from bloonsim.decision.decider import Decider
 
     if decider is None:
-        decider = Decider.from_preset(preset_name, overrides=overrides, workers=workers, pool=pool, shared=False,
+        ov = dict(overrides or {})
+        if think_mode is not None or "think_mode" not in ov:
+            ov["think_mode"] = think_mode or "deferred"
+        decider = Decider.from_preset(preset_name, overrides=ov, workers=workers, pool=pool, shared=False,
                                       log_sink=log_sink)
+    elif think_mode is not None and think_mode != decider.compute.think_mode:
+        decider = decider.with_(compute=replace(decider.compute, think_mode=think_mode))
+    runner = None
+    if decider.compute.think_mode == "deferred":
+        from bloonsim.live.thinker import ThreadRunner
+
+        runner = ThreadRunner(clock)
     inner = decider.executor.resolve(gd, decider.compute, lazy=False)
     forks = DeadlineForks(inner, clock)
-    sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed)
+    sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed, think_runner=runner)
     lp = LivePlayer(sp, index, forks)
     lp.reset(info)
     return lp
@@ -488,9 +532,24 @@ class LatencyLog:
                 self._fh = None
 
     def summary(self) -> dict[str, Any]:
+        from bloonsim.decision.thinks import PERIODIC_KINDS
+
         rows = list(self.rows)
         ev = [r for r in rows if r["kind"] == "event"]
         rush = [r for r in ev if r.get("rush_event")]
+        fin = [e for r in rows for e in (r.get("thinks_finished") or ())]
+        done = [e for e in fin if not e[11]]
+        pool: dict[str, Any] = {}
+        for r in rows:
+            for k, v in (r.get("pool") or {}).items():
+                pool[k] = round(pool.get(k, 0) + v, 4) if isinstance(v, float) else pool.get(k, 0) + v
+        deferred = {
+            "think_run_ms": dist([e[6] for e in done if e[6] is not None]),
+            "think_wait_ms": dist([e[7] for e in done if e[7] is not None]),
+            "late_ticks_periodic": dist([e[5] for e in done if e[1] in PERIODIC_KINDS and e[5] is not None]),
+            "late_ticks_event": dist([e[5] for e in done if e[1] not in PERIODIC_KINDS and e[5] is not None]),
+            "thinks_late": sum(1 for e in done if e[5]), "thinks_cancelled": sum(1 for e in fin if e[11]),
+            "pool": pool or None}
         return {
             "decisions": len(rows), "periodic": len(rows) - len(ev), "event": len(ev), "rush_events": len(rush),
             "frame_age_ms": dist([r["frame_age_ms"] for r in rows]),
@@ -511,6 +570,7 @@ class LatencyLog:
             "thinks": sum(len(r.get("thinks") or ()) for r in rows),
             "thinks_stopped": sum(1 for r in rows for t in (r.get("thinks") or ()) if t[4]),
             "actions": sum(r["actions"] for r in rows), "errors": sum(1 for r in rows if r.get("error")),
+            **deferred,
         }
 
 
@@ -532,7 +592,7 @@ class LiveLoop:
                  period_ticks: int = 6, realtime: bool = True, deadline_s: float | None = None,
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
-                 warm_up: bool = True) -> None:
+                 warm_up: bool = True, think_mode: str | None = None) -> None:
         self.feed = feed
         self.player = player
         self.clock = clock or getattr(feed, "clock", time.monotonic)
@@ -556,6 +616,25 @@ class LiveLoop:
         self.forks: DeadlineForks | None = getattr(player, "forks", None)
         if hasattr(player, "issue"):
             player.issue = self._issue_early
+        # think_mode (branch live-async): None = the player's SearchConfig.think_mode, else "deferred"; deferred, no
+        # deadline is armed (the act never forks) and the player's ThreadRunner gets the lockstep flag and the clock
+        sp = getattr(player, "player", None)
+        mode_p = getattr(getattr(sp, "scfg", None), "think_mode", None)
+        if think_mode is None:
+            think_mode = mode_p or "deferred"
+        elif mode_p is not None and think_mode != mode_p:
+            raise ValueError(f"LiveLoop(think_mode={think_mode!r}) but the player's think_mode is {mode_p!r} "
+                             f"(make_search_player(think_mode=...))")
+        if think_mode not in ("inline", "deferred"):
+            raise ValueError(f"think_mode must be 'inline' or 'deferred', got {think_mode!r}")
+        self.think_mode = think_mode
+        self._anchor: tuple[int, float] | None = None  # (tick, source time) of the newest frame: tick_time
+        self.runner: Any = getattr(sp, "think_runner", None)
+        if think_mode == "deferred" and self.runner is not None and hasattr(self.runner, "lockstep"):
+            self.runner.lockstep = not self.realtime
+            self.runner.clock = self.clock
+            if getattr(self.runner, "tick_time", None) is None:
+                self.runner.tick_time = self._tick_time
         self._q: queue.Queue = queue.Queue()
         self._idle = threading.Event()
         self._idle.set()
@@ -573,6 +652,13 @@ class LiveLoop:
         self.t_end: float | None = None
         self.first_tick: int | None = None
         self.last_tick: int | None = None
+
+    def _tick_time(self, tick: int) -> float:
+        """An engine tick on the loop clock, from the newest stamped frame (the think runner's time stop)."""
+        a = self._anchor
+        if a is None:
+            return math.inf
+        return a[1] + (int(tick) - a[0]) / (TICKS_PER_SECOND * self.speed)
 
     # ---- decider thread ----
     def _start(self) -> None:
@@ -606,7 +692,8 @@ class LiveLoop:
 
     def _decide(self, req: DecisionRequest) -> None:
         c = self.clock
-        if self.forks is not None:
+        armed = self.forks is not None and self.think_mode == "inline"  # deferred: the act never forks
+        if armed:
             req.token = self.forks.arm(req.deadline)
             if req.preempted:  # a send arrived between dispatch and arming
                 self.forks.cancel(req.token)
@@ -620,8 +707,8 @@ class LiveLoop:
         except Exception as e:  # noqa: BLE001 - reported in the row
             err = f"{type(e).__name__}: {e}"
         finally:
-            stops = self.forks.stops if self.forks is not None else 0
-            if self.forks is not None:
+            stops = self.forks.stops if armed else 0
+            if armed:
                 self.forks.disarm()
         t1 = c()
         if acts:
@@ -642,12 +729,15 @@ class LiveLoop:
             "issue_delay_ms": round(ms * (req.issued[0] - t0), 2) if req.issued else None,
             "issue_age_ms": round(ms * (req.issued[0] - req.t_frame_source), 2) if req.issued else None,
             "thinks": info.get("thinks", []), "rush_event": bool(info.get("rush_event")),
+            "think_mode": self.think_mode, "round": int(getattr(req.obs, "round", 0) or 0),
+            "thinks_launched": info.get("thinks_launched", []), "thinks_finished": info.get("thinks_finished", []),
+            "pool": info.get("pool"),
         }
         if req.preempted:
             row["overrun_ms"] = None  # the deadline was moved to the send: no budget to overrun
         if req.send is not None:
             s = req.send
-            row.update(send_tick=s["tick"], send_waves=s["waves"],
+            row.update(send_tick=s["tick"], send_waves=s["waves"], send_t_source=round(float(s["t_source"]), 6),
                        send_to_decision_ms=round(ms * (t1 - s["t_source"]), 2),
                        send_to_action_ms=round(ms * (req.issued[0] - s["t_source"]), 2) if req.issued else None,
                        send_seen_to_decision_ms=round(ms * (t1 - s["t_built"]), 2),
@@ -678,6 +768,10 @@ class LiveLoop:
         if kind == "event":
             send, self._pending_send = self._pending_send, None
             deadline = None if not self.realtime else send["t_built"] + self.event_deadline_s
+        if self.think_mode == "deferred":
+            deadline = None  # the act never forks: nothing to cut (the think runner has its own late stop)
+        elif kind == "event":
+            pass
         elif not self.realtime:
             deadline = None
         elif self.deadline_s is not None:
@@ -702,6 +796,7 @@ class LiveLoop:
         if self.first_tick is None:
             self.first_tick = tick
         self.last_tick = tick
+        self._anchor = (tick, float(st.t_capture_start))
         self.actuator.observe(st)
         new = [(int(e[0]), str(e[1])) for e in obs.own_field_sends if e[5]]
         if new:
@@ -796,6 +891,8 @@ class LiveLoop:
             if self._thread is not None:
                 self._thread.join(timeout=10.0)
                 self._thread = None
+            if self.think_mode == "deferred" and self.runner is not None and hasattr(self.runner, "lockstep"):
+                self.runner.close()  # the think thread (thinks in flight are cancelled: nothing applies them)
             self.log.close()
         return self.summary()
 
@@ -851,12 +948,15 @@ def replay_feed(path: str, *, player: int | None = None, speed: float = 1.0, fas
 def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = False, preset_name: str = "default",
               overrides: dict[str, Any] | None = None, log_path: str | None = None, max_ticks: int | None = None,
               skip_ticks: int = 0, period_ticks: int = 6, event_deadline_s: float = 0.4,
-              decision_log: str | None = None, decider: Any = None) -> dict[str, Any]:
+              decision_log: str | None = None, decider: Any = None,
+              think_mode: str | None = "deferred") -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
     trace's identity and the machine's load. ``decision_log``: the player's decision / fork log
     (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``; its ``DecisionRecord`` ids are the latency rows'
     ``decision_id``); ``decider``: the ``Decider`` to build the player with (else from ``preset_name`` /
-    ``overrides`` / ``workers``)."""
+    ``overrides`` / ``workers``); ``think_mode``: "deferred" (default since ``live-async``: the act never forks, the
+    thinks run on the think thread) or "inline" (the act runs them under the ``DeadlineForks`` deadlines); None =
+    the decider's."""
     import os
 
     from bloonsim.match.match import match_info
@@ -872,7 +972,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
         sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,
                             workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
-                            match_id=os.path.basename(str(path)))
+                            match_id=os.path.basename(str(path)), think_mode=think_mode)
     load0 = os.getloadavg()
     cfg0 = feed.importer.ctx.config
     # a recording is replayed as a participant would see it: the fork base of a Battles TV (both fields mirrors) or
@@ -890,6 +990,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
     cfg = feed.importer.ctx.config
     out.update(trace=str(path), map=cfg.map_name, mode=str(cfg.mode), player=slot, workers=workers, speed=speed,
                fast=fast, preset=preset_name, fork_config=fork_cfg, decision_log=decision_log,
+               think_mode=lp.player.scfg.think_mode if hasattr(lp.player, "scfg") else None,
                load_avg_before=[round(x, 2) for x in load0], load_avg_after=[round(x, 2) for x in os.getloadavg()],
                player_report={k: v for k, v in lp.player.report().get("thinks", {}).items()})
     return out
@@ -912,11 +1013,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max-ticks", type=int, default=None)
     r.add_argument("--skip-ticks", type=int, default=0)
     r.add_argument("--period", type=int, default=6)
-    r.add_argument("--event-deadline", type=float, default=0.4)
+    r.add_argument("--event-deadline", type=float, default=0.4, help="inline only")
+    r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred",
+                   help="deferred (default): thinks on the think thread, results at their ready tick; inline: thinks "
+                        "inside the act under the deadlines")
     a = ap.parse_args(argv)
     out = run_trace(a.trace, workers=a.workers, speed=a.speed, fast=a.fast, preset_name=a.preset, log_path=a.log,
                     max_ticks=a.max_ticks, skip_ticks=a.skip_ticks, period_ticks=a.period,
-                    event_deadline_s=a.event_deadline, decision_log=a.decision_log)
+                    event_deadline_s=a.event_deadline, decision_log=a.decision_log, think_mode=a.think_mode)
     txt = json.dumps(out, indent=1, default=str)
     if a.summary:
         with open(a.summary, "w", encoding="utf-8") as fh:
