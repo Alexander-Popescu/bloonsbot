@@ -120,6 +120,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.log_seed: int | None = None
         self.log_position: Any = None
         self.log_sample_every = 0
+        #: extra version stamps merged into every record's ``versions`` (``decision/decider.py``: the Decider's
+        #: ``hashes``: the behaviour's own hash once ``act-behaviour`` lands, ``decider_hash``); None = none
+        self.log_versions: dict[str, Any] | None = None
+        #: the ``Decider`` this player was built by (harness and live loop; None when constructed directly)
+        self.decider: Any = None
+        #: the player's notes (``_note``): ``ScriptedPlayer.log`` is the decision log on this class
+        self.notes: list[str] = []
+        self._act_out: tuple[Any, ...] = ()  # every action of the current act, the early-submitted ones included
         #: the kill / vulnerability finders' fork executor (None: from ``scfg.fork_workers`` at reset)
         self._forks: Any = fork_executor
         self._match: Any = None
@@ -282,6 +290,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.log = DecisionLogger(self.log_sink, self.scfg, priors=self.priors, match_id=self.log_match_id,
                                       seed=self.log_seed, position=self.log_position,
                                       sample_every=self.log_sample_every, gd=gd)
+            if self.log_versions:
+                self.log.versions.update(self.log_versions)
             self.log.begin(info, self)
         if self._forks is None:  # the finders' fork executor (decision/forkpool.py): in-process or the shared pool
             from bloonsim.decision.forkpool import executor_for
@@ -312,6 +322,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
             self._gd = load_game_data()
         return self._gd
+
+    def _note(self, msg: str) -> None:
+        """``ScriptedPlayer._note`` appends to ``self.log``, which is the decision log (or None) on this class since
+        ``act-log``; the notes go to :attr:`notes`."""
+        if len(self.notes) < 500:
+            self.notes.append(msg)
 
     @property
     def searching(self) -> bool:
@@ -356,6 +372,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if urgent:
             self._next_think = min(int(self._next_think), int(obs.tick))
         t0 = self._act_t0 = time.perf_counter()
+        self._act_out = ()
         out = self._act(obs)
         dt = time.perf_counter() - t0
         if dt > 0.0 or out:
@@ -364,7 +381,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if rec is not None and rec["tick"] == obs.tick:
             rec["act_wall_ms"] = round(dt * 1000.0, 2)  # reporting only
         if self.log is not None:
-            self.log.decision(self, obs, out, dt)  # the decision record (declog.py); reads state, changes nothing
+            # the decision record (declog.py); reads state, changes nothing. It describes the decision's actions,
+            # the reactions a live runner already took through ``early_submit`` included (the same record on the
+            # harness and the live path: decision/decider.py)
+            self.log.decision(self, obs, self._act_out or out, dt)
         return out
 
     def _act(self, obs: "Observation") -> Sequence["Action"]:
@@ -456,9 +476,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.stats["issued"] += len(out)
         for p in out:
             self.stats["by_kind"][p.kind] = self.stats["by_kind"].get(p.kind, 0) + 1
+        self._act_out = tuple(p.action for p in out)
         if early:  # already handed to the runner (early_submit)
             return tuple(p.action for p in out if p.kind != "react")
-        return tuple(p.action for p in out)
+        return self._act_out
 
     # ------------------------------------------------------------------ the spend decision (one purchase path)
     def _spend(self, obs: "Observation", react: Sequence[Any], react_costs: Sequence[float]) -> list[_Pending]:
