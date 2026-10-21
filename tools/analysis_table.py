@@ -9,10 +9,12 @@ One row per ``DecisionRecord`` (the decisions that thought, held or bought), bui
 threat head (the threat status, the armed set, the latest threat / event / survive think with its age), the cash
 estimate (the opponent's cash interval, income and regime from the belief, or the visible cash; our cash and
 income), the line step (what was bought: line steps, fixes, eco sends, reactions), the powers (uses left and the
-cooldown), the spend decision and why (eco held and for what, the holds with amounts and deadlines), the kill
-curve K(C) (per payout level the plans judged and the first robust kill; the save-for-kill hold) and the fix need
-(the fix, its cost, the deadline, held or buying, the failing plans). Every head carries the tick of the think it
-comes from, so stale analysis is visible (``age`` in seconds).
+cooldown), the spend decision and why (eco held and for what, the holds with amounts and deadlines, and the gate of
+every emitted action: ``why <key> <- <gate kind>@<query id>=<verdict>``), the kill curve K(C) (per payout level the
+plans judged and the first robust kill; the save-for-kill hold) and the fix need (the fix, its cost, the deadline,
+held or buying, the failing plans). Every head carries the tick of the think it comes from, so stale analysis is
+visible (``age`` in seconds). The row dict also carries ``candidates`` (the decision's candidate list in rank order,
+``*`` = open, with each gate; in the ``json`` output, not a table column).
 
 :func:`rows` builds the row dicts, :func:`render` formats them (``md`` = a markdown table, ``text`` = aligned
 columns cut at ``width``, ``json`` = the rows). ``tests/decision/test_evaluate.py`` renders every fixture log.
@@ -148,17 +150,37 @@ def _decision(d: dict[str, Any]) -> str:
     if eco:
         parts.append(f"eco held: {eco}")
     for h in ch.get("holds") or []:
-        parts.append(f"hold {h.get('reason')} {h.get('key') or ''} {_money(h.get('amount')) if h.get('amount') is not None else ''}"
+        parts.append(f"hold {h.get('reason')} {h.get('key') or h.get('source') or ''} "
+                     f"{_money(h.get('amount')) if h.get('amount') is not None else ''}"
                      .rstrip() + (f" until t{h['until']}" if h.get("until") is not None else ""))
     held = [t for t in (sp.get("held") or ch.get("held") or []) if t]
     if held and not ch.get("holds"):
         parts.append("held " + "; ".join(held))
     if sp.get("threat"):
         parts.append(f"threat {sp['threat']}")
+    em = ch.get("emitted") or []
     if not parts:
-        em = ch.get("emitted") or []
         parts.append("spent on " + ", ".join(e.get("key") or "?" for e in em) if em else "nothing to do")
+    why = [f"{e.get('key')} <- {_gate(e.get('gate'))}" for e in em if e.get("gate")]
+    if why:  # the "why" of every emitted action: the gate (the verdict that licensed it)
+        parts.append("why " + ", ".join(why))
     return "; ".join(parts)
+
+
+def _gate(g: dict[str, Any] | None) -> str:
+    """A gate reference as ``kind@query_id=verdict`` (``GateRef.as_dict``)."""
+    if not g:
+        return "-"
+    q = g.get("query_id") or ""
+    return f"{g.get('kind')}" + (f"@{q}" if q else "") + (f"={g.get('verdict')}" if g.get("verdict") else "")
+
+
+def _candidates(d: dict[str, Any]) -> str:
+    """The candidate list of the decision (``DecisionRecord.candidates``): rank order, ``*`` = open on this
+    decision, with the gate; ``-`` when the log has none (a player without the candidate list)."""
+    rows = d.get("candidates") or []
+    return ", ".join(f"{c.get('key') or c.get('kind')}{'*' if c.get('open') else ''} ({_gate(c.get('gate'))})"
+                     for c in rows) or "-"
 
 
 def _curve(d: dict[str, Any], now: int, last: dict[str, Any]) -> str:
@@ -219,7 +241,7 @@ def rows(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         out.append({"tick": now, "t": _s(now), "round": st.get("round"), "decision_id": (r.get("ids") or {}).get("decision_id"),
                     "kill": _kill(r, now, last), "threat": _threat(r, now, last), "cash": _cash(r),
                     "line": _line(r), "powers": _powers(r), "decision": _decision(r), "curve": _curve(r, now, last),
-                    "fix": _fix(r), "thinks": _thinks(r), "phase": st.get("phase")})
+                    "fix": _fix(r), "thinks": _thinks(r), "phase": st.get("phase"), "candidates": _candidates(r)})
     return out
 
 
