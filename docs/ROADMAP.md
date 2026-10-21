@@ -127,7 +127,7 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   tracker, round-timer, sent-wave and round errors; every report prints `battles layer compared: ...`; slot-qualified
   `--ignore s1:...`; the sim runs `UnknownsConfig.round_timer_list = "game"`, the default since branch `sim-a0-cpp`,
   which ported it to `fs_round.cpp` (native, `tests/fast` digest-equal; goldens unchanged, no 600-tick sample falls
-  where the lists differ; `semantics-v1` move pending the coordinator; `"legacy"` stays selectable on the Python fallback); first real
+  where the lists differ; `semantics-v1` moved to `450b757` for it and to `286bc6f` with the session S fixes; `"legacy"` stays selectable on the Python fallback); first real
   evidence `tests/trace_real/test_training_park_economy.py`.) Outside Sandbox the diff already compares `player.cash`, `income`,
   `income_mult`, `lives`, `income_timer`, `global_cd`, the power trackers (`elapsed`, `uses`), `round.round/active/
   window` and the sent queue (`trace/view.py` `canonical`; `diff.py` drops cash, income and powers only when the
@@ -227,7 +227,8 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   (S2's expiring sentries had no target; every Dart stands on land; no pursued bloon regrew); the tests skip with
   the top-up each needs. Both traces diff clean (`test_sandbox_session_s_diff.py`: S through 16351, then only the
   local income timer by one dt at the leave-match transition; S2 all 11 969 ticks). Goldens unchanged by the two
-  engine fixes (no golden match reaches them); **`semantics-v1` must move** for [s-sentry] and [s-bolt].
+  engine fixes (no golden match reaches them); `semantics-v1` moved to `286bc6f` (coordinator, 2026-10-21) for
+  [s-sentry] and [s-bolt].
 
 ## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 
