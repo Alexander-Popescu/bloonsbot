@@ -105,7 +105,9 @@ TOP_UP = {
           "only an accepted one shows (the S Darts all stand on mask 0x0 land)",
     "R8": "a Heli Pilot 2/0 in Pursuit over regrow bloons that survive a layer pop for 3 s (regrow Blues / Greens "
           "spawned in numbers, or a 1/0 Heli): the S trace has one regrow event in 16 381 ticks and no pursued "
-          "bloon regrew (every one of the 70 pursuit changes is a re-pick after a pop)",
+          "bloon regrew (every one of the 70 pursuit changes is a re-pick after a pop). CLOSED by session P "
+          "(private_wattle_P1, frames 16809 and 17039: the pursuit follows the regrown bloon with a non-zero step; "
+          "fixed [p-pursuit], tests/trace_real/test_private_park_powers.py, tests/verify/test_heli_pursuit_regrow.py)",
 }
 
 
@@ -430,7 +432,9 @@ def test_r8_heli_pursuit_of_a_regrown_bloon(key):
             ob, nb = prev_b.get(old), cur_b.get(new)
             if ob is None or nb is None or new in prev_b or old in cur_b:
                 continue
-            if (nb["path_index"] == ob["path_index"] and abs(nb["distance"] - ob["distance"]) < 1e-3
+            # (session P: the regrown bloon holds the old one's distance after its move of that tick, so the new
+            # record is up to one tick of speed ahead of the old one's previous frame)
+            if (nb["path_index"] == ob["path_index"] and 0.0 <= nb["distance"] - ob["distance"] <= 3.0
                     and bloon_name(ob["type"]) in children[bloon_name(nb["type"])]):  # one layer up: a regrow
                 changes += 1
                 moved += math.hypot(a["x"] - pa["x"], a["y"] - pa["y"]) > 0.0

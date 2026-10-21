@@ -548,6 +548,8 @@ def config_reason(config: Any, gd: "GameData") -> FallbackReason | None:
         return FallbackReason("config", "sandbox match")  # [verify1] Sandbox weapon gates / spawning are Python-only
     if getattr(config, "spectator", False):
         return FallbackReason("config", "spectator match")  # [spectator] mirror round flow / lives are Python-only
+    if getattr(config, "local_slot", None) is not None:
+        return FallbackReason("config", "client match (local_slot)")  # [client] mirror field / guest round flow
     return None
 
 

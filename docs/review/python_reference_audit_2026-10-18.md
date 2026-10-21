@@ -19,6 +19,11 @@ the test's skip reasons and below). Both traces diff clean against the sim: S on
 16351 (then only the local income timer, one dt, a leave-match artefact), S2 on all 11 969 ticks
 (`tests/trace_real/test_sandbox_session_s_diff.py`, `test_sandbox_audit_session.py`).
 
+Updates 2026-10-21 (branch `sim-p-audit`, session P recorded: `private_wattle_P1` =
+`validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace`, a live online private match, the recording
+client the guest slot 1, 18 168 frames): **R8 closed** (the pursuit follows a regrown bloon; fixed [p-pursuit],
+item 1 below). The trace diffs clean on both slots through the game-over frame 17973 in the new client mode.
+
 Evidence used:
 - `docs/simulator/engine_semantics.md` (ES), `cpp_resync_b.md`, `research/maps/placement.md`, `docs/simulator/powers/track.md`;
 - new disassembly of `game_data/bin/BTDB-Steam` (6.24, read-only `objdump`), quoted below where it settles a point;
@@ -32,7 +37,7 @@ Verdict scale: **matches game** (binary and/or trace agree with Python on everyt
 
 | # | Item | Verdict | Action |
 |---|---|---|---|
-| 1 | aircraft `_live_row` dead `first_child` map | matches game (trace: 59 of 59 target losses); regrow case **unobserved** (R8, 2026-10-21: S has one regrow event, no pursued bloon regrew; S Heli clean on all 70 pursuit changes) | doc fix (ES §6.3a, docstring); R8 top-up for the regrow case |
+| 1 | aircraft `_live_row` dead `first_child` map | pop case matches game (59 of 59, S 70 of 70, P 237 of 239 target losses are step-0 re-picks); regrow case **probably wrong, confirmed and fixed** (R8, session P 2026-10-21: the pursuit follows the regrown bloon, P 16809 and 17039, non-zero steps toward the new bloon) | fixed [p-pursuit]: `aircraft.on_bloon_upgraded` from `bloons._regrow` (Python + C++), the dead scratch lookup removed; `tests/verify/test_heli_pursuit_regrow.py`, `test_private_park_powers.py`; goldens unchanged, `semantics-v1` must move |
 | 2 | `_process_flying` without `global_range` | matches game | doc fix (B-165, towers.py docstring) |
 | 3 | `flight_path` before first motion freezes the plane | matches game (binary) | optional match-layer rejection |
 | 4 | off-path flight not clamped | matches game (binary) | none |
@@ -110,6 +115,21 @@ one bloon regrew a layer in 16 381 ticks and it was not the pursued one; every o
 is a step-0 re-pick after a pop, and the diff is clean through all of them. Top-up: regrow Blues / Greens spawned in
 numbers (or a 1/0 Heli, which pops slower) so that a pursued bloon survives 3 s after a layer pop and regrows.
 `test_sandbox_audit_session.py::test_r8_heli_pursuit_of_a_regrown_bloon` [S] skips with that reason.
+
+**Status (session P, 2026-10-21): R8 closed, the regrow redirect is real and is now in the engine ([p-pursuit]).**
+The P trace (`private_wattle_P1`, wattle_resorts, a Heli 2/2 then 3/2 in Pursuit over the opponent's regrow sends)
+has 239 pursuit changes: 237 are step-0 re-picks after a pop (the pop case as above), and the two where the pursued
+bloon regrew are redirects: frame 16809 Yellow 4359 → Pink 4429 with the step (0.1136, −1.9968), which is exactly the
+Pursuit step from (367.4485, 296.2026) toward the Pink's position in that frame (331.891, 29.514); frame 17039 Red
+4476 → Blue 4479, step (1.5871, 1.2170). So `SPursuitInfo::HandleEvent(CBloonUpgradedEvent)` reaches the target
+before `UpdateMotion` (the regrown bloon is deleted, never flagged popped, so `CAircraft::Process` has nothing to
+drop), while a popped target is dropped first and the popped event's compare fails. Fix: `engine.aircraft.
+on_bloon_upgraded` called from `bloons._regrow` (C++ `air_on_bloon_upgraded` from `do_regrow`); `_live_row` keeps the
+plain liveness (the dead scratch lookup is gone). Before the fix the sim lost the target at 16809, stood still that
+tick and ran 2 px behind the game from then on (lives 123 vs 119 at 17641). Tests: `tests/verify/
+test_heli_pursuit_regrow.py` (synthetic, Python and the C++ engine digest-equal), `tests/trace_real/
+test_private_park_powers.py::test_pursuit_changes_are_repicks_except_the_two_regrow_redirects`. Goldens unchanged (no
+golden match has a pursued bloon regrow); `semantics-v1` must move.
 
 ### 2. `_process_flying` calls `process_weapon` without `global_range`
 

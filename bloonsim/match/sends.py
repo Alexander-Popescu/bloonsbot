@@ -249,15 +249,33 @@ def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, 
         return reject(RejectReason.MODIFIER_LOCKED)
     if ms.config.unknowns.sender_queue_check not in ("mirror", "queue_plus_in_flight"):
         ctx.report_unknown("sender_queue_check", f"unsupported value {ms.config.unknowns.sender_queue_check!r}")
+    from bloonsim.match.client import is_local, is_mirror
+
     # [spectator] a Battles TV spectator never runs SendBloons: a send reaches it as network event 18
-    # (HandleSentBloonWave, no queue test), already accepted by the real sender's mirror check
-    if not getattr(ms.config, "spectator", False) and queued_against(ms, player, gd) >= SEND_QUEUE_SIZE:
-        return reject(RejectReason.QUEUE_FULL)
+    # (HandleSentBloonWave, no queue test), already accepted by the real sender's mirror check; [client] the same
+    # for the mirror field's owner (the opponent's send arrives as event 18 on the local field)
+    local = is_local(ms.config, player)
+    if not is_mirror(ms.config, player):
+        if local:
+            # [client] the local player's SendBloons tests IsBloonSendQueueFull on its own mirror of the opponent's
+            # field (@0x1004b4bf8), which the sim's other slot is: its queue size as it stands before the tick
+            full = len(ms.sides[1 - player].spawner.send_queue) >= SEND_QUEUE_SIZE
+        else:
+            full = queued_against(ms, player, gd) >= SEND_QUEUE_SIZE
+        if full:
+            return reject(RejectReason.QUEUE_FULL)
     if not economy.spend(ms, ctx, player, q.cost):
         return reject(RejectReason.INSUFFICIENT_CASH, cost=q.cost)
     economy.update_income(ms, gd, ctx, player, q.income_change)
-    network.post(ms, ctx, player, "sent_wave",
-                 {"bloonset": action.bloonset, "camo": bool(action.camo), "regrow": bool(action.regrow)})
+    payload = {"bloonset": action.bloonset, "camo": bool(action.camo), "regrow": bool(action.regrow)}
+    if local:
+        # [client] SendBloonWave(sendNet = 1) @0x1004b4da2 on the local mirror of the opponent's field, in the
+        # purchase tick, before CRoundManager::Process (session P frame 1551: cash 1150 -> 1125, income 251 and the
+        # wave already at timer -Interval + dt on the mirror's queue in the same frame); the real receiver gets event
+        # 18 one latency later, which this sim does not simulate (the other field is that mirror)
+        network.deliver_sent_wave(ms, gd, ctx, player, payload, posted_tick=ctx.tick)
+    else:
+        network.post(ms, ctx, player, "sent_wave", payload)
     st = ms.players[player].stats
     st["sends"] = st.get("sends", 0) + 1
     st["send_cost"] = st.get("send_cost", 0.0) + q.cost

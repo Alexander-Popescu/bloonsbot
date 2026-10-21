@@ -292,7 +292,7 @@ def eco_stream(policy: ReactionPolicy, state: "MatchState", me: int, gd: "GameDa
         return []
     from bloonsim.analysis._core import secs_to_ticks
     from bloonsim.analysis.sends import catalogue, sender_view
-    from bloonsim.match.observation import sent_first_delay, sent_step
+    from bloonsim.match.observation import sent_first_delay, sent_start, sent_step
 
     T = int(state.tick)
     W = max(6, secs_to_ticks(float(cfg.eco_window_s)))
@@ -317,7 +317,8 @@ def eco_stream(policy: ReactionPolicy, state: "MatchState", me: int, gd: "GameDa
         return []
     lat = int(sender_view(state, opp, gd).latency_ticks)
     end = T + secs_to_ticks(float(horizon_s))
-    delay = {b: sent_first_delay(sent_step(int(cat[b].quantity), float(cat[b].interval))) for _, b in rows}
+    delay = {b: sent_first_delay(sent_step(int(cat[b].quantity), float(cat[b].interval)),
+                                 sent_start(float(cat[b].interval))) for _, b in rows}
     out: list[tuple[int, str]] = []
     j = k
     while rows[0][0] + j * W < end:

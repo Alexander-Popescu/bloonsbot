@@ -359,7 +359,8 @@ class Match:
         """[perf] Whether ``step`` goes through the full-tick C++ engine (``MatchConfig.core == "cpp_full"``, the
         extension built, no phase overrides). Each tick still falls back to Python when the state is not supported."""
         cfg = self.state.config
-        if self.phase_overrides or cfg.sandbox or cfg.spectator:  # [sandbox] / [spectator] Python reference only
+        if (self.phase_overrides or cfg.sandbox or cfg.spectator
+                or getattr(cfg, "local_slot", None) is not None):  # [sandbox] / [spectator] / [client] Python only
             return False
         from bloonsim.core import full_tick
 
@@ -668,12 +669,13 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         price = 0.0
     else:
         gate = _sab.ui_gate_price(ms, gd, p, gd.towers[a.tower].base_cost)
-        if gate is not None and not gate <= ms.players[p].cash and economy.cash_gated(ms):
+        if gate is not None and not gate <= ms.players[p].cash and economy.cash_gated(ms, p):
             # [pw-sabotage] Price Gouge: CTowerSelectionScreen::CanAffordTower @0x100576e96 (UITowerCostMult price)
             return reject(RejectReason.INSUFFICIENT_CASH, cost=gate)
         price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
-    # cost is checked before the mask (tower_placement::can_place); [sandbox] / [spectator] never blocked on cash
-    if not price <= ms.players[p].cash and economy.cash_gated(ms):
+    # cost is checked before the mask (tower_placement::can_place); [sandbox] / [spectator] / a [client] mirror:
+    # never blocked on cash
+    if not price <= ms.players[p].cash and economy.cash_gated(ms, p):
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     side = ms.sides[p]
     chk = placement.can_place(side, gd, ms.config.map_name, a.tower, x, y)
@@ -717,13 +719,16 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     tiers[a.path] = tier
     if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
-    spectator = bool(ms.config.spectator)
-    if a.rng_state is not None and not spectator:
+    from bloonsim.match.client import is_mirror
+
+    mirror = is_mirror(ms.config, p)  # [spectator] both fields; [client] the other field of local_slot
+    if a.rng_state is not None and not mirror:
+        # (the text is in the digest and in C++ fs_actions.cpp why_rng: unchanged although [client] mirrors accept it)
         return reject(RejectReason.UNSUPPORTED, why="UpgradeTower.rng_state needs MatchConfig.spectator")
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
-    if not price <= ms.players[p].cash and economy.cash_gated(ms):  # [sandbox] / [spectator] never blocked on cash
+    if not price <= ms.players[p].cash and economy.cash_gated(ms, p):  # [sandbox] / mirror: never blocked on cash
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
-    if spectator:  # [spectator] a mirror's upgrade (network event 17): no RNG step, the owner's RNG from the message
+    if mirror:  # [spectator] a mirror's upgrade (network event 17): no RNG step, the owner's RNG from the message
         towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price, mirror=True, mirror_rng=a.rng_state)
     else:
         towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
@@ -922,7 +927,8 @@ def _do_host_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.actions import RejectReason
 
     n = int(sa.action.round)
-    if not ms.config.spectator:
+    if not _message_rounds(ms):
+        # (the rejection texts stay as before [client]: they are part of a headless match's digest)
         return reject(RejectReason.UNSUPPORTED, why="HostStartRound needs MatchConfig.spectator")
     if n < 1:
         return reject(RejectReason.INVALID_ARGUMENT, why=f"round {n} < 1")
@@ -930,22 +936,35 @@ def _do_host_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, round=n)
 
 
+def _message_rounds(ms) -> bool:  # noqa: ANN001
+    """[spectator] / [client] the round-start messages are inputs: a spectator or a guest client."""
+    from bloonsim.match.client import is_guest
+
+    return bool(ms.config.spectator) or is_guest(ms.config, int(ms.config.unknowns.host_slot))
+
+
 def _do_host_round_scheduled(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
-    """[spectator] SHostStartingARound arrival: ReSeedTowers on both fields (match.rounds.spectator_reseed)."""
+    """[spectator] SHostStartingARound arrival: ReSeedTowers on both fields (match.rounds.spectator_reseed); [client]
+    on a guest also the message's timer (``threshold`` given: match.rounds.message_timer)."""
     from bloonsim.match import rounds
     from bloonsim.match.actions import RejectReason
 
-    if not ms.config.spectator:
+    if not _message_rounds(ms):
         return reject(RejectReason.UNSUPPORTED, why="HostRoundScheduled needs MatchConfig.spectator")
     rounds.spectator_reseed(ms, ctx)
-    return _ok(ctx, sa, round=int(sa.action.round))
+    thr = getattr(sa.action, "threshold", None)
+    if thr is None:  # a spectator's message (the result as before [client])
+        return _ok(ctx, sa, round=int(sa.action.round))
+    kept = rounds.message_timer(ms, ctx, int(sa.action.round), float(thr))
+    return _ok(ctx, sa, round=int(sa.action.round), timer_kept=kept)
 
 
 def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     """[spectator] Network event 9 on the acting player's (mirror) field: lives = value (@0x10021d242)."""
     from bloonsim.match.actions import RejectReason
+    from bloonsim.match.client import is_mirror
 
-    if not ms.config.spectator:
+    if not is_mirror(ms.config, sa.player):
         return reject(RejectReason.UNSUPPORTED, why="SetLives needs MatchConfig.spectator")
     ms.players[sa.player].lives = int(sa.action.lives)
     return _ok(ctx, sa, lives=int(sa.action.lives))
@@ -954,8 +973,9 @@ def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 def _do_set_cash(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     """[spectator] The mirror's cash (and income) as recorded (actions.SetCash)."""
     from bloonsim.match.actions import RejectReason
+    from bloonsim.match.client import is_mirror
 
-    if not ms.config.spectator:
+    if not is_mirror(ms.config, sa.player):
         return reject(RejectReason.UNSUPPORTED, why="SetCash needs MatchConfig.spectator")
     p = ms.players[sa.player]
     p.cash = float(sa.action.cash)
@@ -970,8 +990,9 @@ def _do_remove_bloon(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     yet: the region deletes a popped parent before its children appear, park trace 12106 / 23116)."""
     from bloonsim.engine import bloons as B
     from bloonsim.match.actions import REMOVE_BLOON_TOL, RejectReason
+    from bloonsim.match.client import is_mirror
 
-    if not ms.config.spectator:
+    if not is_mirror(ms.config, sa.player):
         return reject(RejectReason.UNSUPPORTED, why="RemoveBloon needs MatchConfig.spectator")
     side = ms.sides[sa.player]
     b = side.bloons

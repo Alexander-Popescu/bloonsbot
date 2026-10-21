@@ -147,7 +147,13 @@ def is_send_queue_full(side: "SideState") -> bool:
 
 def sent_wave_runtime(gd: "GameData", bloonset: str, *, camo: bool, regrow: bool, sender: int | None,
                       modifiers: list["SpawnModifierInstance"] | None = None) -> WaveRuntime:
-    """[WS2] ``SWaveInfo`` of a send: no time multipliers; ``interval = (Quantity*Interval)/Quantity``."""
+    """[WS2] ``SWaveInfo`` of a send: no time multipliers; ``interval = (Quantity*Interval)/Quantity``.
+
+    [p-wave] The timer starts at the raw ``-Interval`` (``SWaveInfo+0xc``), not at ``-interval``: the two differ by a
+    float32 ulp when the round trip through the duration rounds (YellowGroup1: Quantity 5, Interval 0.06 ->
+    interval 0.059999995). Session P frame 14507: the local YellowGroup1 on the opponent mirror's queue shows
+    ``interval`` 0.059999994933605194 and ``timer`` -0.05999999865889549 (= -f32(0.06)). The spawn ticks do not change
+    (only that set rounds, and its ticks are the same either way); the carried remainder does by an ulp."""
     sd = gd.send(bloonset)
     q = int(sd.quantity)
     iv = f32(sd.interval)
@@ -155,7 +161,7 @@ def sent_wave_runtime(gd: "GameData", bloonset: str, *, camo: bool, regrow: bool
     interval = f32(dur / float(q)) if q > 0 else 0.0
     mods = [WaveModifier(m.id, m.interval_multiplier, f32(m.remaining))
             for m in (modifiers or ()) if m.affects & AFFECTS_PLAYER_SENT]
-    return WaveRuntime(bloon=sd.bloon, remaining_count=q, interval=interval, timer=f32(-interval), camo=camo,
+    return WaveRuntime(bloon=sd.bloon, remaining_count=q, interval=interval, timer=f32(-iv), camo=camo,
                        regrow=regrow, sent=True, modifiers=mods, bloonset=bloonset, sender=sender)
 
 

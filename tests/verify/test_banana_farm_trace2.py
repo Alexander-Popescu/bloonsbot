@@ -263,7 +263,9 @@ def test_derived_hover_collects_pay_at_the_real_ticks(gd):
     hover = _hover_actions(20888, 21480)
     # task records (21163/21178: pulled in within one tick) + the cursor where each pull ended
     assert sorted(hover) == [21035, 21036, 21040, 21041, 21163, 21178, 21458, 21459, 21466, 21467]
-    assert len(hover[21458]) == 2  # two cursor samples in one tick (one claims 635's orphan bunch in the game)
+    # two cursor samples in one tick (one claims 635's orphan bunch in the game), plus [p-hover] (sim-p-audit): one
+    # sample on the step's ray for each of the two pickups pulled a full 10 px step there (the payouts are unchanged)
+    assert len(hover[21458]) == 4
     assert len(hover[21163]) == 2 and len(hover[21178]) == 2
     r = _replay(gd, 634, 20888, 21480, (0, 0, 0, 0, 1, 1), hover=hover)
     assert r["weapon_mismatch"] == []

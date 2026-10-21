@@ -240,14 +240,14 @@ OWN_SEND_LOOKBACK_TICKS = 1800
 
 
 @lru_cache(maxsize=None)
-def sent_first_delay(step: float) -> int:
-    """Ticks from a fresh sent wave's first tick as head (offset 0) to its first spawn: ``timer = f32(-step)``, then
-    ``timer = f32(timer + DT)`` each tick until ``timer >= step`` (``engine.spawning.tick_wave`` without interval
-    modifiers)."""
+def sent_first_delay(step: float, start: float | None = None) -> int:
+    """Ticks from a fresh sent wave's first tick as head (offset 0) to its first spawn: ``timer = start`` (the raw
+    ``f32(-Interval)``, [p-wave]; ``f32(-step)`` when not given), then ``timer = f32(timer + DT)`` each tick until
+    ``timer >= step`` (``engine.spawning.tick_wave`` without interval modifiers)."""
     from bloonsim.constants import DT
     from bloonsim.f32 import f32
 
-    t = f32(-step)
+    t = f32(-step) if start is None else f32(start)
     for k in range(1_000_000):
         t = f32(t + DT)
         if t >= step:
@@ -264,15 +264,23 @@ def sent_step(quantity: int, interval: float) -> float:
     return f32(dur / float(quantity)) if quantity > 0 else 0.0
 
 
+def sent_start(interval: float) -> float:
+    """[p-wave] ``sent_wave_runtime``'s starting timer: the raw ``f32(-f32(Interval))`` (not ``-step``)."""
+    from bloonsim.f32 import f32
+
+    return float(f32(-f32(interval)))
+
+
 @lru_cache(maxsize=256)
-def _head_ticks(step: float, quantity: int) -> dict[tuple[int, float], int]:
+def _head_ticks(step: float, quantity: int, start: float | None = None) -> dict[tuple[int, float], int]:
     """(remaining_count, timer) -> ticks the wave has been head, for every state of a fresh sent wave between its first
-    and last spawn (the float32 recurrence of ``tick_wave`` without interval modifiers)."""
+    and last spawn (the float32 recurrence of ``tick_wave`` without interval modifiers, from ``start`` = the raw
+    ``f32(-Interval)``, [p-wave]; ``f32(-step)`` when not given)."""
     from bloonsim.constants import DT
     from bloonsim.f32 import f32
 
     out: dict[tuple[int, float], int] = {}
-    t, rem, n = f32(-step), int(quantity), 0
+    t, rem, n = (f32(-step) if start is None else f32(start)), int(quantity), 0
     while rem > 0 and n < 10_000_000:
         n += 1
         t = f32(t + DT)
@@ -307,7 +315,7 @@ def own_field_sends(gd: "GameData", tick: int, since_tick: int, starts: list[tup
         except KeyError:
             continue
         q = int(d.quantity)
-        f = int(s) + sent_first_delay(sent_step(q, float(d.interval)))
+        f = int(s) + sent_first_delay(sent_step(q, float(d.interval)), sent_start(float(d.interval)))
         if since_tick <= f < tick:
             out.append((f, bs, str(d.bloon), q, q, True))
     if head is not None:
@@ -320,8 +328,9 @@ def own_field_sends(gd: "GameData", tick: int, since_tick: int, starts: list[tup
             q = int(d.quantity)
             spawned = q - int(rem)
             if spawned >= 1:
-                n = _head_ticks(float(step), q).get((int(rem), float(timer)))
-                f = int(tick) - n + sent_first_delay(float(step)) if n is not None else -1
+                st0 = sent_start(float(d.interval))
+                n = _head_ticks(float(step), q, st0).get((int(rem), float(timer)))
+                f = int(tick) - n + sent_first_delay(float(step), st0) if n is not None else -1
                 out.append((f, bs, str(d.bloon), spawned, q, f >= since_tick and f >= 0))
     return tuple(out)
 

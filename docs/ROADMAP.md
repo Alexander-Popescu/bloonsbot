@@ -135,25 +135,42 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   `trace/sim_export.py`, but not in `canonical`). Done when: `canonical` includes the round-start timers, a
   non-Sandbox sim-vs-sim test shows a planted cash, income-timer, power-tracker and round-timer error as the first
   divergence, and the diff prints which Battles-layer fields were compared. Depends on: H2.
-- [ ] **A1 One trace per match type.** Tutorial/offline, Sandbox, Battles TV (spectating), private match vs own
+- [x] **A1 One trace per match type.** Tutorial/offline, Sandbox, Battles TV (spectating), private match vs own
   second account (`launch_traced.py --allow-private-match`, read-only). Done when: each has a trace that passes
   `--info` (frames for both slots, rounds increasing, `setup` record) and the RUNBOOK checklist row is filled in.
-  Depends on: nothing (the user plays).
-- [ ] **A2 Income timer carry** (ES §2.3). Done when: income payouts match tick-exact over at least 5 rounds in a
-  Tutorial or private-match trace. Depends on: A0, A1.
+  Depends on: nothing (the user plays). Status 2026-10-21 (branch `sim-p-audit`): **the private row is filled**
+  (session P, `private_wattle_P1` = `validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace`, recorder v5,
+  a live online private match recorded as the guest; RUNBOOK §9). Caveat: the lobby ran ClassicRules + Private, not
+  Boosts Only, and the host-slot swap (P2) was not played.
+- [x] **A2 Income timer carry** (ES §2.3). Done when: income payouts match tick-exact over at least 5 rounds in a
+  Tutorial or private-match trace. Depends on: A0, A1. Status 2026-10-21 (branch `sim-p-audit`): **done** on the
+  authoritative client of session P: 49 payouts every 360 frames over 17 rounds, `income_timer`, cash and income
+  exact on every frame (`tests/trace_real/test_private_park_economy.py::test_income_payouts_every_360_frames_over_17_rounds`,
+  the whole-trace diff `test_private_wattle_session_p.py`; ES §2.3).
 - [ ] **A3 Send cost and eco.** Done when: cash and income after every send in a trace match, for at least 10
   distinct send types including camo and regrow variants. Depends on: A0, A1. **Partial (`sim-a-econ`, 2026-10-19):
   eco done**: the income ledger of all six players of the three Battles TV traces balances (635 sends, 27 distinct
   (set, camo, regrow) incl. regrow and camo + regrow, Bananza x2, Dual Eco Boost and bank IncomeChange;
   `tests/trace_real/test_send_eco_ledger.py`, ES §8.1 / §2.3). Remaining: **cost** per send on an authoritative client
-  (P1, `test_private_park_economy.py::test_p1_cash_per_send`).
+  (P1, `test_private_park_economy.py::test_p1_cash_per_send`). Status 2026-10-21 (branch `sim-p-audit`): **cost done**
+  for 27 local sends of 9 distinct sets on session P's authoritative client (every purchase frame's cash drop =
+  `quote().cost`, `test_private_park_economy.py::test_cash_per_send`); the camo / regrow **cost** is still unobserved
+  on an authoritative sender (the local player bought none; the opponent's camo regrow sends only show on the
+  receiver).
 - [x] **A4 Queue head tick (G4).** (`e07945b`, goldens `02d7afa`, `semantics-v1` moved there; head ticks in its
   arrival tick, observed on Battles TV mirrors, A5 to confirm on an authoritative receiver.) Done when: the first
   spawn tick of a send into an empty queue matches (knob `gap:sent_head_first_tick` resolved and removed). Depends
   on: A3.
 - [ ] **A5 Round-start rule and host slot** (ES#7, UNKNOWN 13). Done when: round starts match tick-exact for
   rounds 1-15 in a private match, with which client is host (slot 0) recorded for both accounts. Depends on: A0, A1
-  (private match).
+  (private match). Status 2026-10-21 (branch `sim-p-audit`): **guest half done.** Session P was recorded as the guest
+  (`match.local_slot` 1, the host slot 0): all 17 round starts are tick-exact on both slots in the sim's new client
+  mode (`MatchConfig.local_slot`; the guest keeps its own `(1, 6.0)` timer, schedules nothing, and takes every later
+  timer from the recorded `SHostStartingARound` messages with the converted threshold: the fail-safe copy 1-15
+  frames late, 4.0 − 2 dt at 1258, 2.0 − 8 dt at 14217; `test_private_park_economy.py::
+  test_guest_round_timers_are_the_host_messages`, `tests/trace/test_client_mode.py`, ES §2.4). A4 confirmed on the
+  authoritative receiver for free (heads at `−Interval + dt`). Left: the host half (P2, the second account hosting,
+  not played) and the host-side scheduling ticks with two real clients.
 - [x] **A6 Boost ready tick (G2) and Tower Boost first active tick (G3).** (`9f3c04a`, branch `sim-a-powers`, no
   engine change: the sim already matched. Mine Battles TV trace: the trackers are first ready after **901** float32
   updates, in frame 901, and the earliest use is the next tick. Tower Boost boosts **720** TOWERS phases with **721**
@@ -175,12 +192,22 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 
   Missing: a second full Tower Boost window and Red Hot Spikes on camo bloons. Both wait for recording P1 (or S
   step 2 for camo): `tests/trace_real/test_private_park_powers.py` is pending on `_traces.py` key `private_park_P1`.
+  Status 2026-10-21 (branch `sim-p-audit`): session P ran under **ClassicRules** (the private lobby offered no Boosts
+  Only): the local Monkey Glue (9298: press + global lock 4.0 − dt in the use frame, tasks after the phases) and
+  Improved Bloon Boost (17461) are clean, the opponent pressed none of Tower Boost / Slow / Bloon Boost. RHS on camo
+  is closed by S (R1). Still missing for the letter: the second Tower Boost window and Bloon Boost twice on an
+  authoritative client (a Boosts Only private lobby, or session T); `test_private_park_powers.py` skips with that
+  reason.
 - [ ] **A8 Camo and regrow unlock offset.** Done when: the first round each modifier is purchasable matches the
   sim (`BloonUnlockRoundOffset`). Depends on: A1. **Partial (`sim-a-econ`, 2026-10-19): bounds**: regrow bought in
   round 8 on mine, camo in round 14 on swamp, both allowed by the raw rounds; the mine bound excludes
   `camo_regrow_unlock_offset_applies = True` under offset 2 (`tests/trace_real/test_unlock_round_bounds.py`, ES §8.1).
   Remaining: the exact round from a purchase in the unlock round (P1,
-  `test_private_park_economy.py::test_p1_camo_and_regrow_bought_in_their_unlock_round`).
+  `test_private_park_economy.py::test_p1_camo_and_regrow_bought_in_their_unlock_round`). Status 2026-10-21 (branch
+  `sim-p-audit`): **bound tightened to the sim's value**: the opponent's camo regrow Red (13079) and Blue (13195)
+  arrive on session P's authoritative field in round 12 = `modifier_unlock_rounds` camo 12 (regrow 8); the local
+  player bought no camo / regrow send and the menu state is not recorded, so round 11 is unobserved
+  (`test_private_park_economy.py::test_camo_and_regrow_unlock_round` asserts the bound and skips for the lower one).
 - [x] **A9 Sent-MOAB half health.** (`c472554`; traces 4 / 7 / 8 / 9, `tests/trace_real/test_sent_moab_health.py`, ES
   §8.3 "Verified"; no engine change.) Done when: a sent MOAB before round 30 shows half top-layer health in the trace
   and children at full health, as the sim does (ES §8.3). Depends on: A1 (rounds 18+; Sandbox is enough for the
@@ -192,8 +219,19 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   truncated interest, the click paid the full 2162 (derived from the balance, `inputs` [s-bank]), both sales; diff
   clean to tick 7000 (`tests/trace_real/test_sandbox_farm_table.py`). Left: cash on an authoritative non-Sandbox
   client over 5 rounds (P1, `test_private_park_economy.py`) and the MaxMoney cap.
-- [ ] **A11 Heli under the cursor outside Sandbox.** `SetCursor` (v3 traces) verified in Sandbox; check it in a
-  real match. Done when: a non-Sandbox trace with a FollowPlayer Heli diffs clean. Depends on: A1.
+  Status 2026-10-21 (branch `sim-p-audit`): **non-Sandbox half and the cap done.** Session P's 1/3 bank (0/3 from
+  11924, rounds 11-17 with cash compared every frame): +15 per banana, the truncated interest at every round start
+  (75 → 82, 817 → 898), the **MaxMoney cap 5000** reached by the round-16 interest (4605 → 5000 at 16995) and held
+  with deposits refused; the sim matches every frame (`test_private_park_economy.py::
+  test_bank_balance_deposits_interest_and_cap`, the whole-trace diff). Left: a bank click outside Sandbox (never
+  clicked in P).
+- [x] **A11 Heli under the cursor outside Sandbox.** `SetCursor` (v3 traces) verified in Sandbox; check it in a
+  real match. Done when: a non-Sandbox trace with a FollowPlayer Heli diffs clean. Depends on: A1. Status
+  2026-10-21 (branch `sim-p-audit`): **done.** Session P's Heli (tower 611) in FollowPlayer for 3812 frames
+  (10049-13860) on the recorded v4 movement target (the owner's cursor as the client applied it; the v3
+  `cursor_x/y` holds the cursor only while the mouse button is down), then LockInPlace and Pursuit to the end: exact
+  on every frame (`test_private_park_powers.py::test_heli_follow_player_span_has_the_recorded_target`, the
+  whole-trace diff). The Pursuit over regrow bloons found and fixed the R8 redirect ([p-pursuit], A14).
 - [ ] **A12 Farm vs eco in Sandbox.** Measure farm income against eco-send income over rounds directly in the game.
   Done when: a table of cash per round for farm-first vs eco-first is in `docs/simulator/engine_semantics.md`
   "Verified" section and says which of `meta.json` and the human sources (`research/strategy/build_orders.md`) is
@@ -229,6 +267,15 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   local income timer by one dt at the leave-match transition; S2 all 11 969 ticks). Goldens unchanged by the two
   engine fixes (no golden match reaches them); `semantics-v1` moved to `286bc6f` (coordinator, 2026-10-21) for
   [s-sentry] and [s-bolt].
+  Status 2026-10-21 (branch `sim-p-audit`, session P recorded: `private_wattle_P1`): **R8 confirmed and fixed**
+  [p-pursuit] (a Heli's pursuit target that regrows is followed: P 16809 Yellow 4359 → Pink 4429 with the exact
+  Pursuit step toward the Pink, 17039 Red 4476 → Blue 4479; the 237 pop cases stay step-0 re-picks; Python
+  `aircraft.on_bloon_upgraded` + C++ `air_on_bloon_upgraded`, `tests/verify/test_heli_pursuit_regrow.py` with the
+  two engines digest-equal, `test_private_park_powers.py`). Goldens unchanged (no golden match has a pursued bloon
+  regrow); `semantics-v1` must move for [p-pursuit] (not moved on the branch). R2 and R7 stay open (top-ups).
+  Also found by P's exact-compare replay and fixed: [p-wave], a sent wave's timer starts at the raw `−Interval`
+  (YellowGroup1 one float32 ulp off before; no spawn tick moves; ES §8.3, `tests/verify/test_sent_wave_start_timer.py`,
+  Python + C++ engine and observation); `semantics-v1` must move for it too.
 
 ## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 

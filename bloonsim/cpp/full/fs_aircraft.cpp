@@ -231,13 +231,22 @@ static const FPath* path_of(const AirSt& st) {
 
 // ---- targets ----
 
-// aircraft._live_row (the first-child follow reads a scratch map nothing writes: plain liveness)
+// aircraft._live_row: plain liveness (a popped pursuit target is dropped, not passed to its first child; a regrown one
+// is redirected by air_on_bloon_upgraded)
 static i64 live_row(const Side& side, bool has, i64 bid) {
     if (!has) return -1;
     const Bloons& b = side.bloons;
     i64 r = b.row_of(bid);
     if (r < 0 || !b.alive[r] || b.popped[r]) return -1;
     return r;
+}
+
+// [p-pursuit] aircraft.on_bloon_upgraded (SPursuitInfo::HandleEvent(CBloonUpgradedEvent) @0x1002b07d4): an aircraft
+// pursuing the bloon that regrew follows the new bloon (session P tick 16809)
+void air_on_bloon_upgraded(Side& side, i64 old_id, i64 new_id) {
+    for (auto& t : side.towers)
+        if (t.kind == K2::k_aircraft && t.air.present && t.air.has_pursuit && t.air.pursuit == old_id)
+            t.air.pursuit = new_id;
 }
 
 // [fix-air] targeting.scan_strength_grid (CBloonManager::GetStrongestBloon() @0x100109400): the strength-sorted

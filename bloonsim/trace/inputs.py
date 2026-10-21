@@ -172,7 +172,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
                    sandbox: bool = False, xform: Any = None,
                    classes: Any = None, local_slot: int | None = None,
-                   spectator: bool = False, underground: Any = None) -> tuple[list[TimedAction], list[str]]:
+                   spectator: bool = False, underground: Any = None, client: bool = False,
+                   host_slot: int = 0) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -278,6 +279,17 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * [fix-air] the same records' flight state -> ``TowerCommand`` (:class:`_AircraftCommands`): a new flight mode ->
       ``flight_mode`` at ``t``; a new LockInPlace movement target (the AircraftPathScreen click) -> ``move_target``;
       new Patrol points -> ``patrol``; a new FollowPath path index -> ``flight_path``.
+    * [client] ``client`` (an online player's recording, ``MatchConfig.local_slot`` = ``local_slot``: the local field
+      is authoritative, field ``1 - local_slot`` is its mirror of the opponent): the mirror field gets the
+      spectator's mirror inputs (``SetLives``, ``SetCash``, ``UpgradeTower.rng_state``, ``CollectAt``,
+      ``RemoveBloon``), the local field none of them; a wave first seen on the mirror's queue is the local player's
+      purchase **in that frame** (``SendBloons`` at ``t``, not ``t - send_latency_ticks``: the local client puts it
+      on its mirror in the purchase tick, session P frame 1551), a wave on the local field is the opponent's send
+      delivered at ``t`` (stamped ``t - send_latency_ticks``). When ``local_slot != host_slot`` the client is the
+      guest: every ``SHostStartingARound`` found by :class:`SpectatorMessageScan` becomes
+      ``HostRoundScheduled(round, threshold)`` with the recorded timer's threshold (``AddTimer`` + ReSeedTowers on
+      the sim), and no ``HostStartRound`` is derived: the rounds start when those timers fire. A host client
+      (``local_slot == host_slot``) keeps the sim's own scheduler (its timers are its own).
     [spec-waves] Sent waves are told apart by their wave ``id`` (the game reuses a finished wave's memory, so the
     pointer is not an identity: Battles TV trace btdb_20261017_163720 tick 3021, wave 109 at wave 103's address).
     Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight state: only from v4
@@ -323,7 +335,15 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
 
     cash_seen: list[tuple[float, float] | None] = [None, None]
     sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
-    mirror = _MirrorDeriver(gd, xform, add, local_slot, underground) if spectator else None
+    # [client] the one mirror field of a player's recording; a spectator's fields are both mirrors
+    client = bool(client) and local_slot in (0, 1) and not spectator and not sandbox
+    mirror_of = (1 - int(local_slot)) if client else None
+    guest = client and int(local_slot) != int(host_slot)
+
+    def is_mirror_field(s: int) -> bool:
+        return spectator or s == mirror_of
+
+    mirror = _MirrorDeriver(gd, xform, add, local_slot, underground) if (spectator or client) else None
     sandbox_powers = _SandboxPowers(gd, xform, add, notes, late_power) if (sandbox and gd is not None) else None
     air = _AircraftCursor(xform, add, local_slot)
     air_cmd = _AircraftCommands(xform, add, local_slot)
@@ -341,7 +361,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
 
     hover_seen: list[dict[int, bool]] = [{}, {}]  # CCollectCollectableTask pointer -> dead, previous frame
     pick_seen: list[dict[int, bool]] = [{}, {}]  # CCollectableTask pointer -> dead, previous frame
-    msg_scan = SpectatorMessageScan() if spectator else None
+    pick_pos: list[dict[int, tuple[float, float]]] = [{}, {}]  # CCollectableTask pointer -> (x, y), previous frame
+    from bloonsim.constants import DT
+
+    hover_full_step = 600.0 * float(DT)  # [p-hover] a cursor pull's step per tick (HOVER_PULL_SPEED)
+    msg_scan = SpectatorMessageScan() if (spectator or guest) else None
     lives_seen: list[int | None] = [None, None]
 
     for fr in frames:
@@ -378,10 +402,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 bought = False
                 # [spectator] a mirror's upgrade takes the owner's tower RNG from the SOpponentUpgradedATower message
                 # (event 17 @0x10021ce6c): the frame's RNG is that value, assuming nothing draws after the upgrade in
-                # the same tick (A.UpgradeTower.rng_state)
-                up_rng = int(tw["rng"]) if spectator else None
+                # the same tick (A.UpgradeTower.rng_state); [client] the mirror field only
+                mirror_field = is_mirror_field(s)
+                up_rng = int(tw["rng"]) if mirror_field else None
                 # [park] the tower also fired in this frame: its frame RNG is past the draws made after the upgrade
-                fired = spectator and any(
+                fired = mirror_field and any(
                     (p := (manual_shots[s].get((tid, int(wp["slot"]))) if wp.get("manual")
                            else tr.shots.get(int(wp["slot"])))) is not None and int(wp["shots"]) > p
                     for wp in tw.get("weapons") or ())
@@ -474,7 +499,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 # flags +0x184 on the local player's field only, 0x1004847b9-0x1004847cb; [fix-place] ES §6.1e), which
                 # the SellTower input reproduces, so in spectator mode the sell IS the removal.
                 if t <= sacrifice_until[s]:
-                    if not spectator:
+                    if not is_mirror_field(s):
                         notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
                         continue
                     notes.append(f"tick {t}: tower {tid} on field {s} sacrificed; the owner's sold event removes it "
@@ -504,12 +529,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             if rk[1] and (pr is None or not pr[1] or pr[0] != rk[0]):
                 add(t, s, A.SandboxStartRound(rk[0]) if sandbox else A.HostStartRound(rk[0]))
             round_seen[s] = rk
-        if spectator and fr.player is not None and fr.player.get("lives") is not None:
+        if is_mirror_field(s) and fr.player is not None and fr.player.get("lives") is not None:
             lv = int(fr.player["lives"])
             if lives_seen[s] is not None and lv != lives_seen[s]:
                 add(t, s, A.SetLives(lv))  # [spectator] network event 9 (the owner's ApplyPlayerDamage)
             lives_seen[s] = lv
-        if spectator and fr.player is not None and fr.player.get("cash") is not None:
+        if is_mirror_field(s) and fr.player is not None and fr.player.get("cash") is not None:
             # [spec-cash] the mirror's cash / income entering tick t + 1
             ck = (float(fr.player["cash"]), float(fr.player.get("income", 0.0)))
             if ck != cash_seen[s]:
@@ -531,11 +556,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         if classes:
             cur_hover: dict[int, bool] = {}
             cur_pick: dict[int, bool] = {}
+            cur_pos: dict[int, tuple[float, float]] = {}
             ended = 0
+            cursor_pull = False
             for k in fr.tasks:
                 cname = classes.get(k["vtable"], "")
                 if cname.endswith("CCollectCollectableTask"):
                     cur_hover[k["ptr"]] = bool(k["dead"])
+                    cursor_pull = cursor_pull or (not k.get("owner_tower_id"))
                     # (a pull that reaches its cursor in its first tick is first seen dead: trace 030424 t21163)
                     if k["ptr"] not in hover_seen[s]:
                         hx, hy = _xy(xform, s, k)
@@ -544,6 +572,24 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         ended += 1
                 elif cname.endswith("CCollectableTask"):
                     cur_pick[k["ptr"]] = bool(k["dead"])
+                    cur_pos[k["ptr"]] = _xy(xform, s, k)
+            # [p-hover] A pickup pulled a full step (600 px/s * dt, MoveTarget 0x1003b7bbe) by a cursor pull went toward
+            # the cursor of this tick's Process, which is not the sample that made the task and is not recorded
+            # (session P 9355: the task's sample (428.95, 35.73), the step direction (0.994, -0.109); 9356: the cursor
+            # moved on, direction (0.119, -0.993); collected at 9357). One more HoverCollect on the step's ray, two
+            # steps out: the same step, not arrived, no other pickup claimed from there than from the real cursor's
+            # ray point (the claim radius is 20).
+            if cursor_pull:
+                full = hover_full_step
+                for ptr, (nx, ny) in cur_pos.items():
+                    if cur_pick.get(ptr) or ptr not in pick_pos[s] or pick_seen[s].get(ptr):
+                        continue
+                    px0, py0 = pick_pos[s][ptr]
+                    dx, dy = nx - px0, ny - py0
+                    ln = math.hypot(dx, dy)
+                    if ln <= 0.0 or abs(ln - full) > 0.05:
+                        continue
+                    add(t, s, A.HoverCollect(px0 + dx * 2.0, py0 + dy * 2.0))
             # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
             # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
             # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
@@ -560,6 +606,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     add(t, s, A.HoverCollect(hx, hy))
             hover_seen[s] = cur_hover
             pick_seen[s] = cur_pick
+            pick_pos[s] = cur_pos
         for w in fr.waves:
             # [spec-waves] the wave id, not the reused heap pointer (pointer only for records without an id)
             wkey = ("id", w["id"]) if w.get("id") else ("ptr", w.get("ptr"))
@@ -571,7 +618,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             if send.startswith("?"):
                 notes.append(f"tick {t}: no BloonSetDef for sent wave {bname} x{w['count']} "
                              f"interval {w['raw_interval']:g} on field {s}")
-            add(t - send_latency_ticks, 1 - s, A.SendBloons(send, bool(w["camo"]), bool(w["regen"])))
+            # [client] a wave on the local player's mirror of the opponent is its own purchase in this frame
+            lag = 0 if (client and s == mirror_of) else send_latency_ticks
+            add(t - lag, 1 - s, A.SendBloons(send, bool(w["camo"]), bool(w["regen"])))
         piles: list[tuple[float, float]] | None = None
         for pw in fr.powers:
             powers_of[s].add(nm.power(pw["key"]))
@@ -613,16 +662,29 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     if msg_scan is not None:
         msgs = msg_scan.result()
         for t, r, _how in msgs:
-            add(t, 0, A.HostRoundScheduled(r))
+            if guest:
+                # [client] the guest adds the message's timer (its recorded threshold) and reseeds; its rounds start
+                # when those timers fire (no HostStartRound)
+                add(t, 0, A.HostRoundScheduled(r, msg_scan.timer_thresholds.get(t)))
+            else:
+                add(t, 0, A.HostRoundScheduled(r))
         n_dropped = sum(1 for m in msgs if m[2] == "reseed")
-        notes.append(f"spectator: {len(msgs)} SHostStartingARound arrivals (tower reseeds) from timer records / tower "
+        who = "guest client" if guest else "spectator"
+        notes.append(f"{who}: {len(msgs)} SHostStartingARound arrivals (tower reseeds"
+                     + (" + the recorded timers" if guest else "") + ") from timer records / tower "
                      f"RNG resets ({n_dropped} seen by the reseed only: their timer was dropped by AddTimer)")
     air.finish(notes)
     air_cmd.finish(notes)
     if mirror is not None:
         mirror.finish(notes)
         n_late = sum(1 for e in out if e[3].late)
-        notes.append(f"spectator: {n_late} late power uses (applied after the tick's phases)")
+        notes.append(f"{'client' if client else 'spectator'}: {n_late} late power uses (applied after the tick's "
+                     "phases)")
+    if client:
+        notes.append(f"client: field {local_slot} authoritative (the recording player), field {mirror_of} its "
+                     f"mirror of the opponent (SetCash / SetLives / upgrade RNGs / collections / empty regions from "
+                     f"the trace); {'guest' if guest else 'host'} client: round-start timers "
+                     f"{'from the recorded SHostStartingARound messages' if guest else 'by the sim scheduler'}")
     if sandbox_powers is not None:
         sandbox_powers.finish()
     if every > 1:
@@ -912,6 +974,8 @@ class _MirrorDeriver:
     # ---- per frame ----
     def feed(self, fr: Frame, nm: Any, cmap: dict[int, str], towers: dict[int, _TowerTrack]) -> None:
         s, t = fr.slot, fr.tick
+        if self.local_slot is not None and s == self.local_slot:
+            return  # [client] the local field is authoritative: no mirror inputs (a spectator's local_slot is -1)
         self._collect(fr, s, t, cmap)
         self._empty(fr, s, t, cmap)
         # v1-v3 frames only: the fire-sample solver ([spec-heli], follow_player_cursor) plus heli_gap_plan for long
@@ -1456,6 +1520,8 @@ class SpectatorMessageScan:
         #: tick -> (slot, vector index, tower id) -> rng (the key orders the towers as ReSeedTowers walks them)
         self.rngs: dict[int, dict[tuple[int, int, int], int]] = {}
         self.timer_ticks: dict[int, int] = {}  # tick -> round of a newly added timer
+        #: [client] tick -> threshold of the newly added timer (the guest's converted ``hostTime - myGameTime``)
+        self.timer_thresholds: dict[int, float] = {}
         self.first_tick: int | None = None
         self.levels: dict[tuple[int, int], tuple[int, int]] = {}  # (slot, tower id) -> (ul0, ul1), last frame
         self.upgraded: dict[int, set[tuple[int, int]]] = {}  # tick -> (slot, tower id) upgraded in that frame
@@ -1479,6 +1545,7 @@ class SpectatorMessageScan:
             for tm in fr.timers:
                 if float(tm["elapsed"]) == self.dt:
                     self.timer_ticks[fr.tick] = int(tm["round"])
+                    self.timer_thresholds[fr.tick] = float(tm["threshold"])
 
     def _reset(self, prev: dict[tuple[int, int, int], int], cur: dict[tuple[int, int, int], int],
                skip: set[tuple[int, int]] = frozenset()) -> bool:
