@@ -64,7 +64,7 @@ def send_step(quantity: int, interval: float) -> float:
 def spawn_offsets(quantity: int, interval: float) -> tuple[int, ...]:
     """Tick offsets (0 = the first tick the wave is head) at which each bloon of a fresh sent wave spawns."""
     step = send_step(quantity, interval)
-    t = f32(-step)
+    t = f32(-f32(interval))  # [p-wave] the timer starts at the raw -Interval
     out: list[int] = []
     k = 0
     while len(out) < quantity and k < 1_000_000:
