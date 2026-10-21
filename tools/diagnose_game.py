@@ -146,7 +146,10 @@ def _family(key: str) -> str:
 def make_job(args: argparse.Namespace, gd: Any) -> tuple[Any, Any, str]:
     from bloonsim.eval.harness import EvalConfig, build_jobs, variant_spec
 
-    bot = variant_spec(args.bot, args.variant) if args.variant else args.bot
+    from bloonsim.eval.harness import with_behaviour
+
+    bot = with_behaviour(args.bot, getattr(args, "behaviour", None))
+    bot = variant_spec(bot, args.variant) if args.variant else bot
     cfg = EvalConfig(bot=bot, opponent=args.opponent, maps=tuple(m for m in args.maps.split(",") if m),
                      seed=args.seed, max_minutes=args.max_minutes, visibility=getattr(args, "visibility", "memory"))
     jobs, metas = build_jobs(cfg, gd, args.index, 1)
@@ -811,7 +814,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--bot", default="search")
     ap.add_argument("--opponent", default="br")
-    ap.add_argument("--variant", default=None, help="SearchConfig overrides of the bot, k=v[,k=v]")
+    ap.add_argument("--variant", default=None, help="SearchConfig overrides of the bot, k=v[,k=v] (b:<param>=v for "
+                                                    "a behaviour parameter)")
+    ap.add_argument("--behaviour", default=None, help="behaviour file of the bot (decision/behaviours/<name>.json)")
     ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
                     help="both players' view (default memory, the live feed; hidden = the runs before 2026-10-19)")
     ap.add_argument("--maps", default="park,the_rift,offside,shipwreck,hydro_dam")

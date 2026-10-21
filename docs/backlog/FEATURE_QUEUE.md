@@ -67,6 +67,12 @@ A small, always-on status table in a screen corner showing the bot's live analys
 - Show it in the simulator UI and in the live-play overlay. Keep it small and readable; colour rows by urgency.
 - Data should come from what the bot actually computed (no extra simulation just for the table), with timestamps
   so stale analysis is visible.
+- **Status 2026-10-21 (branch `act-eval`, DESIGN "Harness, registry and analysis table"):** the data side is done.
+  `tools/analysis_table.py LOG [--format md|text|json]` renders every row above from a decision log
+  (`bloonsim/decision/declog.py`: harness `--log-dir` or live `run_trace --decision-log`), one row per decision:
+  kill head, threat head, cash estimate, line step, powers, decision and why, kill curve, fix need, each head
+  stamped with the tick of the think it came from and its age. No extra simulation. Open: the on-screen corner
+  table (simulator UI, live overlay) that refreshes it.
 
 ## 4. Tune bounds.json from real matches (user recordings)
 

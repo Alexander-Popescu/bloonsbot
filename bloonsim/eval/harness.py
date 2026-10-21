@@ -12,7 +12,11 @@ Player specs (bot and opponent, :func:`parse_spec`)
 * ``meta``, ``easy``, ``scripted:<strategy>[,k=v...]`` -- a ``ScriptedPlayer`` (``<strategy>``: ``meta``, ``easy``,
   ``pool:<name>`` for ``tests/ws7/strategies``, or a JSON path; options ``build_until_round``, ``rushes``);
   scripted mirrors are a smoke test, not a yardstick;
-* ``search[:<preset>]`` -- the decision player (``SearchPlayer``), preset string of ``decision.config.preset``;
+* ``search[:<preset>][@<behaviour>]`` -- the decision player (``SearchPlayer``), preset string of
+  ``decision.config.preset`` (``search:anytime,kill_finder_forks=8``), and after the last ``@`` the behaviour file
+  of ``decision/behaviours/<behaviour>.json`` (or a path) the player decides with (``search:anytime@test_alt``;
+  default ``default``); ``behaviour=<name>`` inside the preset means the same. ``EvalConfig.behaviour`` /
+  ``--behaviour`` sets it for a bot spec without its own ``@`` (:attr:`EvalConfig.bot_spec`);
 * ``br[:killfinder|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
   aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
   exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
@@ -36,14 +40,24 @@ Randomisation (per game ``i``, all drawn from ``numpy.random.SeedSequence([seed,
 Outcomes of game ``i`` depend only on ``(seed, i)`` and the specs, never on the batch size or worker count; the
 SPRT is evaluated after each batch, so where it stops depends on ``batch`` (and ``max_games``).
 
-Ablation (``ablate="vuln_finder=0;kill_finder=0"``, ``"belief=ledger"``, ``"checkpoint_reserve=1"``; decision-player
-bots only): every game is played by the bot and by each variant (the bot with that variant's ``SearchConfig``
-overrides; variants separated by ``;``) on identical draws (seed, map, side, jitter, opponent). A pair is a win for the variant when it scored more on that game, a loss when
-less, a draw when equal; the pair Elo, its interval and the SPRT are computed on the pairs (a paired comparison
-through a common opponent, not a direct match), plus the mean score difference with a normal 95% interval.
+Ablation (``ablate="vuln_finder=0;kill_finder=0"``, ``"belief=ledger"``, ``"checkpoint_reserve=1"``,
+``"b:spend.kill_save_payouts=0"``; decision-player bots only): every game is played by the bot and by each variant
+(the bot with that variant's ``SearchConfig`` overrides; a ``b:<param>`` key overrides a behaviour parameter, an
+alias field name after ``b:`` is accepted and resolved to its dotted parameter; variants separated by ``;``) on
+identical draws (seed, map, side, jitter, opponent). A pair is a win for the variant when it scored more on that
+game, a loss when less, a draw when equal; the pair Elo, its interval and the SPRT are computed on the pairs (a
+paired comparison through a common opponent, not a direct match), plus the mean score difference with a normal 95%
+interval.
 
 A game that reaches the round / tick limit is adjudicated (``adjudicate="lives"``: more lives wins, equal lives is a
 draw; ``"draw"``: every limit is a draw).
+
+Version stamps (:func:`versions_of`, :func:`game_versions`): the summary's ``versions`` block names the bot's
+behaviour (name, hash, registered ``champion_id`` of ``decision/champions.json``), its compute and opponent-model
+hashes and ``decider_hash`` (``Decider.hashes``), the engine stamp and the code commit; every game record carries
+the same hashes for the bot as it actually played (its jittered reaction delay is a compute field, so the record's
+``compute_hash`` is the one in that game's decision log). Opponents that are decision players (``search`` specs)
+are stamped too; other kinds name their spec only.
 """
 
 from __future__ import annotations
@@ -115,10 +129,18 @@ class EvalConfig:
     #: ``<log_dir>/g<i>_<map>_bot<side>[_v<k>].decisions.jsonl`` (the opponent's ``..._opp.decisions.jsonl`` when it
     #: is a decision player too; ``_v<k>`` = the k-th ``--ablate`` variant). None = no files
     log_dir: str | None = None
+    #: the behaviour of the evaluated bot (``decision/behaviours/<name>.json`` or a path) when ``bot`` is a
+    #: ``search`` spec without its own ``@<behaviour>``; None = the spec's (default ``default``)
+    behaviour: str | None = None
 
     @property
     def block(self) -> int:
         return 2 * len(self.maps)
+
+    @property
+    def bot_spec(self) -> str:
+        """The bot spec that is played: ``bot`` with :attr:`behaviour` appended as ``@<behaviour>``."""
+        return with_behaviour(self.bot, self.behaviour)
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -157,17 +179,55 @@ def _packaged() -> tuple[str, ...]:
     return available_strategies()
 
 
+def split_behaviour(text: str) -> tuple[str, str | None]:
+    """A ``search`` spec -> (the spec without its ``@<behaviour>`` suffix, the behaviour or None); any other spec
+    is returned as is."""
+    t = text.strip()
+    if not t.startswith("search") or "@" not in t:
+        return t, None
+    head, _, beh = t.rpartition("@")
+    return head, (beh.strip() or None)
+
+
+def with_behaviour(bot: str, behaviour: str | None) -> str:
+    """``bot`` with ``@<behaviour>`` appended (a ``search`` spec without its own ``@``; None = ``bot``)."""
+    if not behaviour:
+        return bot
+    base, own = split_behaviour(bot)
+    if not base.startswith("search"):
+        raise ValueError(f"--behaviour needs a decision-player bot (search[:preset]), not {bot!r}")
+    if own is not None and own != behaviour:
+        raise ValueError(f"bot {bot!r} names behaviour {own!r} and --behaviour names {behaviour!r}: give one")
+    return f"{base}@{behaviour}"
+
+
 def variant_spec(bot: str, ablate: str) -> str:
-    """The bot spec with ``ablate`` (``"key=value[,key=value]"``, ``SearchConfig`` fields) applied: only for the
-    decision player (``search[:preset]``)."""
-    (label, params), = parse_spec(bot)
+    """The bot spec with ``ablate`` (``"key=value[,key=value]"``, ``SearchConfig`` fields; ``b:<param>=<value>`` a
+    behaviour parameter, ``b:<alias field>`` resolved to its dotted parameter) applied: only for the decision player
+    (``search[:preset][@behaviour]``); the keys, values and behaviour parameters are validated now, not in a
+    worker."""
+    base, beh = split_behaviour(bot)
+    (label, params), = parse_spec(base)
     if params["kind"] != "search":
         raise ValueError(f"--ablate needs a decision-player bot (search[:preset]), not {bot!r}")
+    from bloonsim.decision.behaviour import ALIASES, behaviour_for
     from bloonsim.decision.config import preset
 
-    spec = f"{params['preset']},{ablate}"
-    preset(spec)  # validates the keys and values now, not in a worker
-    return f"search:{spec}"
+    parts = []
+    for p in ablate.split(","):
+        k, _, v = p.partition("=")
+        if k.startswith("b:") and k[2:] in ALIASES:
+            k = "b:" + ALIASES[k[2:]]
+        parts.append(f"{k}={v}" if _ else k)
+    spec = f"{params['preset']},{','.join(parts)}"
+    scfg = preset(spec)  # validates the SearchConfig keys and values
+    if beh:
+        scfg = dataclasses.replace(scfg, behaviour=beh)
+    try:
+        behaviour_for(scfg)  # validates the behaviour file and its ``b:`` parameters
+    except KeyError as e:
+        raise ValueError(f"--ablate {ablate!r}: {e.args[0]}") from None
+    return f"search:{spec}" + (f"@{beh}" if beh else "")
 
 
 def load_exploiters(path: str | Path = EXPLOITERS) -> dict[str, str]:
@@ -180,12 +240,20 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
     t = text.strip()
     if t in SCRIPTED_SHORT or ("," not in t and ":" not in t and t in _packaged()):
         return [(t, {"kind": "scripted", "strategy": t})]
+    if t.startswith("search") and (len(t) == 6 or t[6] in ":@"):
+        base, beh = split_behaviour(t)
+        spec = base[len("search"):].lstrip(":") or "default"
+        if beh:
+            from bloonsim.decision.behaviour import available, resolve_path
+
+            if not resolve_path(beh).exists():
+                raise ValueError(f"no behaviour {beh!r} in {t!r} (have {available()})")
+            spec = f"{spec},behaviour={beh}"
+        return [(t, {"kind": "search", "preset": spec})]
     head, _, rest = t.partition(":")
     if head == "scripted":
         strat, *opts = rest.split(",")
         return [(t, {"kind": "scripted", "strategy": strat, **_options(opts)})]
-    if head == "search":
-        return [(t, {"kind": "search", "preset": rest or "default"})]
     if t == "br" or t.startswith(("br:", "br,")):
         name, *opts = t[2:].lstrip(":").split(",")
         return [(t, {"kind": "br", "finder": name or "killfinder", **_options(opts)})]
@@ -253,7 +321,7 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
     from bloonsim.match.pool import MatchJob, PlayerSpec
     from bloonsim.unknowns import UnknownsConfig
 
-    bots = parse_spec(cfg.bot)
+    bots = parse_spec(cfg.bot_spec)
     if len(bots) != 1:
         raise ValueError("the evaluated bot must be one player spec")
     bot_label, bot_params = bots[0]
@@ -321,8 +389,10 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
         "bot_lives": o.lives[b], "opp_lives": o.lives[1 - b], "score": score, "adjudicated": adj,
         "jitter": {"bot": list(m.jitter[b]), "opp": list(m.jitter[1 - b])}, "latency_s": m.latency_s,
         "bot_leaks": rb.get("leaks", []), "state_hash": o.state_hash, "rejected": o.rejected,
-        "visibility": cfg.visibility,
+        "visibility": cfg.visibility, "versions": game_versions(cfg.bot_spec, m.jitter[b][2]),
     }
+    if rb.get("decision_log"):
+        rec["decision_log"] = rb["decision_log"]
     br = ro.get("br")
     if br is not None:
         attempts = br.get("attempts", [])
@@ -359,8 +429,8 @@ def summarize(cfg: EvalConfig, records: Sequence[dict[str, Any]], *, wall_s: flo
         xo = WDL.of([r["score"] for r in records if r["opponent"] == lab])
         by_opp[lab] = {"rate": rate(xo), "elo": elo(xo)}
     out: dict[str, Any] = {
-        "config": _config_dict(cfg), "meta": meta or {}, "games": len(records), "wall_s": wall_s,
-        "games_per_s": len(records) / wall_s if wall_s > 0 else None,
+        "config": _config_dict(cfg), "meta": meta or {}, "versions": versions_of(cfg), "games": len(records),
+        "wall_s": wall_s, "games_per_s": len(records) / wall_s if wall_s > 0 else None,
         "overall": {"rate": rate(x), "elo": elo(x)}, "sprt": cfg.sprt.as_dict(x), "cells": cells, "sides": sides,
         "by_opponent": by_opp, "adjudicated": sum(1 for r in records if r["adjudicated"]),
         "bot": _bot_summary(records), "exploitability": _exploit_summary(records),
@@ -412,7 +482,86 @@ def _exploit_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None
 def _config_dict(cfg: EvalConfig) -> dict[str, Any]:
     d = dataclasses.asdict(cfg)
     d["maps"] = list(cfg.maps)
+    d["bot_spec"] = cfg.bot_spec
     return d
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# version stamps
+# ----------------------------------------------------------------------------------------------------------------
+
+_STAMPS: dict[str, dict[str, Any] | None] = {}
+
+
+def stamp_spec(text: str) -> dict[str, Any] | None:
+    """The version stamp of one player spec: for a ``search`` spec the ``Decider`` it builds (``spec``, ``preset``,
+    ``behaviour`` name and version, ``behaviour_hash``, ``compute_hash``, ``opponent_model_hash``, ``decider_hash``,
+    ``champion_id``); for any other single spec ``{"spec", "kind"}``; None for several candidates (``exploiters``).
+    Cached per spec text."""
+    if text in _STAMPS:
+        return _STAMPS[text]
+    cands = parse_spec(text)
+    out: dict[str, Any] | None
+    if len(cands) != 1:
+        out = None
+    else:
+        label, params = cands[0]
+        if params.get("kind") != "search":
+            out = {"spec": label, "kind": params.get("kind")}
+        else:
+            from bloonsim.decision.decider import Decider
+
+            d = Decider.from_preset(params["preset"])
+            out = {"spec": label, "kind": "search", "preset": d.compute.name,
+                   "behaviour": getattr(d.behaviour, "name", None),
+                   "behaviour_version": getattr(d.behaviour, "version", None), **d.hashes}
+    _STAMPS[text] = out
+    return out
+
+
+def game_versions(bot: str, delay: int = 0) -> dict[str, Any] | None:
+    """The hashes of the bot as it plays one game: ``delay`` is the game's jittered reaction delay, which
+    ``player_spec`` writes into the preset (``react_stamp_ticks``), so these equal the ``versions`` of that game's
+    decision log. None for a bot that is not a decision player."""
+    cands = parse_spec(bot)
+    if len(cands) != 1 or cands[0][1].get("kind") != "search":
+        return None
+    text = bot if delay <= 0 else f"search:{cands[0][1]['preset']},react_stamp_ticks={int(delay)}"
+    s = stamp_spec(text)
+    if not s or s.get("kind") != "search":
+        return None
+    return {k: s[k] for k in ("behaviour_hash", "compute_hash", "opponent_model_hash", "decider_hash",
+                              "champion_id")}
+
+
+def versions_of(cfg: EvalConfig) -> dict[str, Any]:
+    """The summary's ``versions`` block: the bot's and the opponent's :func:`stamp_spec`, the engine stamp (and its
+    sha16) and the code commit."""
+    from bloonsim.decision.declog import engine_stamp, git_ref, sha
+
+    eng = engine_stamp()
+    return {"bot": stamp_spec(cfg.bot_spec), "opponent": stamp_spec(cfg.opponent), "engine": eng,
+            "engine_hash": sha(eng), "code_commit": git_ref("HEAD", short=True)}
+
+
+def fmt_versions(v: dict[str, Any] | None) -> str:
+    """One markdown line of a summary's ``versions`` block."""
+    if not v:
+        return ""
+    b = v.get("bot") or {}
+    parts = []
+    if b.get("kind") == "search":
+        ch = b.get("champion_id")
+        parts.append(f"behaviour `{b.get('behaviour')}` `{str(b.get('behaviour_hash', ''))[:16]}`"
+                     + (f" (champion {ch})" if ch is not None else " (not a registered champion)"))
+        parts.append(f"compute `{b.get('preset')}` `{b.get('compute_hash')}`")
+        parts.append(f"opponent model `{b.get('opponent_model_hash')}`")
+        parts.append(f"decider `{b.get('decider_hash')}`")
+    o = v.get("opponent") or {}
+    if o.get("kind") == "search":
+        parts.append(f"opponent behaviour `{o.get('behaviour')}` `{str(o.get('behaviour_hash', ''))[:16]}`")
+    parts.append(f"engine `{v.get('engine_hash')}`, commit `{v.get('code_commit')}`")
+    return "Versions: " + ", ".join(parts) + "."
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -441,7 +590,8 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
     max_games = max(1, math.ceil(cfg.max_games / block)) * block
     _check_nested(cfg)
     flags = [f.strip() for f in (cfg.ablate or "").split(";") if f.strip()]
-    cfg_bs = [dataclasses.replace(cfg, bot=variant_spec(cfg.bot, f), ablate=None) for f in flags]
+    cfg_bs = [dataclasses.replace(cfg, bot=variant_spec(cfg.bot_spec, f), ablate=None, behaviour=None)
+              for f in flags]
     records: list[dict[str, Any]] = []
     rec_bs: list[list[dict[str, Any]]] = [[] for _ in cfg_bs]
     loadouts: dict[str, tuple[str, ...]] = {}
@@ -505,8 +655,8 @@ def _check_nested(cfg: EvalConfig) -> None:
         return
     from bloonsim.decision.config import preset
 
-    for text in [cfg.bot, cfg.opponent] + [variant_spec(cfg.bot, f) for f in (cfg.ablate or "").split(";")
-                                            if f.strip()]:
+    for text in [cfg.bot_spec, cfg.opponent] + [variant_spec(cfg.bot_spec, f) for f in (cfg.ablate or "").split(";")
+                                                 if f.strip()]:
         for _, params in parse_spec(text):
             if params.get("kind") == "search" and preset(params["preset"]).fork_workers > 0:
                 raise ValueError(f"{text!r} has fork_workers > 0: nested fork pools inside run_matches workers; "
@@ -536,7 +686,7 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
     j = c["jitter"]
     sp = s["sprt"]
     ov = s["overall"]
-    lines = [f"### {title or c['bot'] + ' vs ' + c['opponent']}", "",
+    lines = [f"### {title or c.get('bot_spec', c['bot']) + ' vs ' + c['opponent']}", "",
              f"{m.get('date', '?')}, commit `{m.get('commit', '?')}`, seed {c['seed']}, {s['games']} games "
              f"({len(c['maps'])} maps x 2 sides per block, batch {m.get('batch')}, max {m.get('max_games')}), "
              f"rounds {c['rounds'] or 'unlimited'} / {c['max_minutes']:g} min (adjudication: {c['adjudicate']}, "
@@ -545,6 +695,7 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
              f"{', random phase' if j['phase'] else ''}, reaction delay U{{{j['delay'][0]}..{j['delay'][1]}}} ticks"
              + (f", network latency U[{j['latency_s'][0]:g}, {j['latency_s'][1]:g}] s" if j["latency_s"][1] > 0
                 else ", no network latency") + f". Visibility: {c.get('visibility', 'hidden')}.",
+             fmt_versions(s.get("versions")),
              "",
              f"**Overall: {fmt_rate(ov['rate'])} (W-D-L, score [95% CI]), Elo {fmt_elo(ov['elo'])}.** "
              f"SPRT elo0 {sp['elo0']:g} / elo1 {sp['elo1']:g}, alpha {sp['alpha']:g} beta {sp['beta']:g}: LLR "
