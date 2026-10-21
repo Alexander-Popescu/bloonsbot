@@ -560,7 +560,9 @@ static void fire_track_placed(Ctx& c, int caster, int spec, const PowSpec& ps, d
     for (size_t i = 0; i < w.tasks.size(); i++) {
         const TaskNode& n = w.tasks[i];
         TCtx ct = t;
-        if (n.type == TT_PROJECTILE) ct.has_target = false;  // root_task_context: root projectiles get no bloon
+        // root_task_context: root projectiles get no bloon; [s-bolt] a root FireOverTime (Lightning Bolts' first
+        // bolt) neither (session S trace 9321)
+        if (n.type == TT_PROJECTILE || n.type == TT_PW_FOT) ct.has_target = false;
         // legacy: no reference, every root task runs with path () (exported so: the weapon ref is ()); the internal
         // path keeps the root index so an imported projectile finds its node again
         ct.path.assign(1, (int)i);

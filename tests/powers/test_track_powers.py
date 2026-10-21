@@ -434,8 +434,11 @@ def test_lightning_bolts(sgd, monkeypatch):
     make_ready(m, 0, power)
     b = m.state.sides[0].bloons
     hp = float(b.health[row(m, 0, first)])
+    hp_near = float(b.health[row(m, 0, near)])
     assert activate(m, 0, power, x, y).accepted
-    assert float(b.health[row(m, 0, first)]) == hp - fot.children[0].children[0].params["Amount"]
+    # [s-bolt] the first bolt gets no bloon (session S trace 9321: 13 camo Reds in range, chain target 0, nothing
+    # hurt; the park Monkey Acid blobs record target 0 too): neither MOAB is hurt at activation
+    assert float(b.health[row(m, 0, first)]) == hp and float(b.health[row(m, 0, near)]) == hp_near
     m.step(500)
     # expected bolts: FireAt + every Tick while elapsed < Duration (CFireOverTimeTask::Process, float32)
     timer = elapsed = f32(0.0)
@@ -447,7 +450,7 @@ def test_lightning_bolts(sgd, monkeypatch):
             break
         timer, elapsed = f32(timer + DT), f32(elapsed + DT)
     assert len(shots) == n == 15
-    assert shots[0] == first  # the weapon target: GetFirstBloon
+    assert shots[0] is None  # [s-bolt] FirePowerTasks' GetFirstBloon pick is not passed to the first bolt
     assert set(shots[1:]) == {near}  # then GetClosestBloon from the tower
     assert not live(m, 0, "fireovertime")
 

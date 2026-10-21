@@ -30,9 +30,12 @@ Every track power goes through ``CPowerFactory::FirePowerTasks`` @0x10012b5aa (`
   does not show why (same bloon manager, filter +0x48 reset to the empty +0x50 by every user, bloons active and
   unpopped). The sim models the observation for the root ``Projectile`` / ``RBEProjectile`` / ``Harpoon`` tasks only
   (blobs and bundle piles: Continual collision without terminate tasks, so the target has no effect besides the
-  recorded field). Lightning Bolts' first bolt (FireOverTime FireAt bloon) keeps the GetFirstBloon target: OPEN, lldb
-  check = break at 0x10012b9de after placing Monkey Acid on bloons and read rax (target) and the range xmm0 at
-  0x10012b88e.
+  recorded field). [s-bolt] Lightning Bolts' first bolt (FireOverTime FireAt bloon) gets no bloon either: session S
+  trace (Sandbox park, recorder v5) frame 9321, 13 camo Reds within 80 px of the drop point (range 6250 world), the
+  CChainWeaponTask born with target 0 and no CApplyDamageTask, no bloon hurt; the live task's second bolt (9352,
+  GetClosestBloon) pops Red 457, so the chain itself can hit those camo Reds. Why FirePowerTasks' getter returns
+  null is still not visible statically (lldb check = break at 0x10012b9de after placing Monkey Acid on bloons and
+  read rax (target) and the range xmm0 at 0x10012b88e); the sim models the observation.
 
 ``power_context`` applies these to every track power, Red Hot Spikes included (its pile hits camo bloons;
 :data:`LEGACY_CONTEXT_POWERS` is empty; see docs/simulator/powers/track.md).
@@ -150,14 +153,19 @@ def power_context(ms: "MatchState", gd: "GameData", ctx: "StepContext", pd: "Pow
                                can_hit_camo=weapon_camo(gd, tower, w), extra=extra)
 
 
-#: Root task types fired with no bloon by a track power (module doc, "Root projectiles get no bloon").
-NO_TARGET_ROOT_TYPES: frozenset[str] = frozenset({"Projectile", "RBEProjectile", "Harpoon"})
+#: Root task types fired with no bloon by a track power (module doc, "Root projectiles get no bloon"). [s-bolt]
+#: FireOverTime too: Lightning Bolts' first bolt gets no bloon either (session S trace, Sandbox park, activation
+#: frame 9321: 13 camo Reds 20-80 px from the drop point, the CChainWeaponTask born with target 0, no damage task,
+#: no bloon hurt; the second bolt at 9352, GetClosestBloon from the live task, pops Red 457; use 8690: empty field).
+#: Same null as the park Monkey Acid blobs (audit E2 / R5); the sim used to give the first bolt GetFirstBloon's pick.
+NO_TARGET_ROOT_TYPES: frozenset[str] = frozenset({"Projectile", "RBEProjectile", "Harpoon", "FireOverTime"})
 
 
 def root_task_context(task: "TaskSpec", tctx: TaskContext) -> TaskContext:
     """The context a track power's root ``task`` is fired with: :func:`power_context`'s, without the weapon target
-    for a root projectile (park trace: the Monkey Acid blob's CProjectile+0x2e8 is null, module doc). The direction
-    and heading stay (they only matter for a moving or spreading projectile)."""
+    for a root projectile (park trace: the Monkey Acid blob's CProjectile+0x2e8 is null, module doc) and for a root
+    FireOverTime ([s-bolt]: Lightning Bolts' first bolt, session S trace 9321). The direction and heading stay
+    (they only matter for a moving or spreading projectile)."""
     if task.type in NO_TARGET_ROOT_TYPES and tctx.target_bloon is not None:
         return dataclasses.replace(tctx, target_bloon=None)
     return tctx
