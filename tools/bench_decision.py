@@ -165,8 +165,9 @@ def restore(saved: list[tuple[Any, str, Any]]) -> None:
 # one run
 # ------------------------------------------------------------------------------------------------------------------
 
-def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers: int, seconds: float
-              ) -> dict[str, Any]:
+def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers: int, seconds: float,
+              dump: bool = False) -> dict[str, Any]:
+    from bloonsim.decision import reactions, rushes
     from bloonsim.decision.config import preset
     from bloonsim.decision.forkpool import executor_for, resolve_executor
     from bloonsim.decision.player import SearchPlayer
@@ -175,6 +176,8 @@ def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers:
     from bloonsim.match.runner import PlayerSlot, drive, start_players
     from bloonsim.match.snapshot import clone_state
 
+    rushes.clear_caches()  # per-run counters (the exact caches refill in the first decisions, as in a match)
+    reactions.clear_catalogue_cache()
     probe = Probe()
     m = Match.from_state(clone_state(ms), gd)
     ex = executor_for(workers, gd)
@@ -193,16 +196,21 @@ def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers:
         t0 = time.perf_counter()
         out = orig_act(self, obs)
         wall = time.perf_counter() - t0
-        kinds = {q["kind"] for q in self.queries[nq:]}
-        thought = len(self.thinks) > nt or bool(kinds - {"LATTICE", "CASH_PROJECTION", "ANYTIME"})
+        kinds = [q["kind"] for q in self.queries[nq:]]
+        thought = len(self.thinks) > nt or bool(set(kinds) - {"LATTICE", "CASH_PROJECTION", "ANYTIME"})
         cls = "think" if thought else "loop" if "ANYTIME" in kinds else "plain"
         inside = probe.s["forks"] if not workers else float(getattr(stats, "wait_s", 0.0) or 0.0) - wait0
-        rows.append({"tick": int(obs.tick), "cls": cls, "wall": wall, "inside": inside,
-                     "overhead": wall - inside - probe.s["setup"],
-                     # the finders' own Python: their wall minus the forks and the forkers' construction inside them
-                     "finder_py": max(0.0, probe.s["finders"] - inside - probe.s["setup"]),
-                     "bases": int(getattr(stats, "base_sends", 0) or 0) - bases0,
-                     **{f"{k}_n": probe.n[k] for k in ITEMS}, **{f"{k}_s": probe.s[k] for k in ITEMS}})
+        row = {"tick": int(obs.tick), "cls": cls, "wall": wall, "inside": inside,
+               "overhead": wall - inside - probe.s["setup"],
+               # the finders' own Python: their wall minus the forks and the forkers' construction inside them
+               "finder_py": max(0.0, probe.s["finders"] - inside - probe.s["setup"]),
+               "bases": int(getattr(stats, "base_sends", 0) or 0) - bases0,
+               **{f"{k}_n": probe.n[k] for k in ITEMS}, **{f"{k}_s": probe.s[k] for k in ITEMS}}
+        rows.append(row)
+        if dump and cls != "plain":
+            print(f"    t{obs.tick} {cls} wall {1000 * wall:.1f} inside {1000 * inside:.1f} overhead "
+                  f"{1000 * row['overhead']:.1f} ms; queries {kinds}; thinks {[t.kind for t in self.thinks[nt:]]}; "
+                  + "; ".join(f"{k} {probe.n[k]}/{1000 * probe.s[k]:.2f}ms" for k in ITEMS), flush=True)
         return out
 
     saved = instrument(probe)
@@ -218,9 +226,14 @@ def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers:
     finally:
         SearchPlayer.act = orig_act  # type: ignore[method-assign]
         restore(saved)
+    by_kind: dict[str, int] = {}
+    for t in p.thinks:
+        by_kind[t.kind] = by_kind.get(t.kind, 0) + 1
     return {"rows": rows, "wall_s": round(time.perf_counter() - t0, 1), "orders": len(p.orders),
-            "errors": [o for o in p.orders if "error" in o][:3],
-            "lattice_stats": dict(__import__("bloonsim.decision.rushes", fromlist=["x"]).LATTICE_STATS)}
+            "errors": [o for o in p.orders if "error" in o][:3], "thinks_by_kind": by_kind,
+            "kill_gate": {k: v for k, v in p.kill_gate_stats.items() if k in ("due", "ran", "skipped", "found")},
+            "lattice_stats": dict(rushes.LATTICE_STATS), "catalogue_stats": dict(reactions.CATALOGUE_STATS),
+            "pool": stats.as_dict() if stats is not None else None}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -310,6 +323,7 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=12.0, help="game seconds after the rush's first spawn")
     ap.add_argument("--cash", type=float, default=2000.0, help="both players' cash is raised to at least this")
     ap.add_argument("--out", default="", help="write the JSON here (and the table next to it as .md)")
+    ap.add_argument("--dump", action="store_true", help="print every think / loop decision's row as it happens")
     a = ap.parse_args()
     from bloonsim.data.gamedata import load_game_data
 
@@ -327,7 +341,7 @@ def main() -> None:
             for w in a.workers:
                 reps = []
                 for _ in range(a.reps):
-                    r = run_board(gd, name, ms, plan, pr, w, a.seconds)
+                    r = run_board(gd, name, ms, plan, pr, w, a.seconds, dump=a.dump)
                     r["summary"] = summarize(r.pop("rows"))
                     reps.append(r)
                 best = best_rep(reps)
@@ -336,6 +350,7 @@ def main() -> None:
                 print(f"{name} {pr} workers={w}: n={s['n']} plain {s['plain']['p50']}/{s['plain']['p95']} ms, "
                       f"loop {s['loop']['p50']}/{s['loop']['p95']} ms, think overhead {s['think']['p50']}/"
                       f"{s['think']['p95']} ms ({s['think']['n']}), bases/think {s['think'].get('bases', 0)}, "
+                      f"thinks {best['thinks_by_kind']}, gate {best['kill_gate']}, lattice {best['lattice_stats']}, "
                       f"wall {best['wall_s']} s" + (f", errors {best['errors']}" if best["errors"] else ""),
                       flush=True)
     res["load_after"] = _load()
