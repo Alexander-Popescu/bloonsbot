@@ -62,6 +62,9 @@ class Zoo:
     # [C8-1] "Type@offset@path": UpgradeTower(path) by both players, at the zoo's tick + offset, of every tower of that
     # type on their field (ids read from the zoo's start state)
     upgrades: tuple[str, ...] = ()
+    # [C8-5] each player's start lives (the default keeps every zoo far from a loss; the Chinook zoo uses 100 so the
+    # lives crates' 50-75 and the LimitHealth cap are reached)
+    lives: int = 10**6
 
 
 TOWER_BOOST = "TowerPower_Boost"
@@ -227,6 +230,12 @@ FIXED: dict[str, Zoo] = {
     # x/3 Downdraft (MoveToPath), Ace 4/0 Spectre, carriers (MultiLayerDamage strafes)
     "air_sale": Zoo(("HeliPilot@1/3", "MonkeyAce@4/0", "MonkeyBuccaneer@4/0"), 0, 26, "park",
                     loadout=("HeliPilot", "MonkeyAce", "MonkeyBuccaneer"), ticks=900),
+    # [C8-5] Heli x/4 Support Chinook (the aircraft's slot 8, used in the prelude): a cash crate (1,750) whose collect
+    # sub-task ChangeSubtaskEnabled flips the weapon's runtime disabled set [1] -> [0], so the next use drops a lives
+    # crate (50-75, LimitHealth: capped at 150) and flips it back; lives 100 so both the gain and the cap happen
+    "heli_chinook": Zoo(("HeliPilot@0/4", "HeliPilot@2/4", "HeliPilot@1/4"), 0, 25, "park",
+                        loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("abilities",), ticks=1800,
+                        lives=100),
     # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
     # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
     # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out
@@ -374,7 +383,7 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     if "tower_boost" in zoo.prelude:
         elapsed[TOWER_BOOST] = 1000.0
     sc = Scenario(config=cfg, round=zoo.round, time_into_round=0.0,
-                  players=tuple(PlayerSpec(cash=float(zoo.cash), income=250.0, lives=10**6, towers=specs[i],
+                  players=tuple(PlayerSpec(cash=float(zoo.cash), income=250.0, lives=int(zoo.lives), towers=specs[i],
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
                   incoming_sends=((), ()) if "camo_regrow" in zoo.prelude else (SENDS, SENDS), trust_positions=True)
     st = build_state(sc, gd)

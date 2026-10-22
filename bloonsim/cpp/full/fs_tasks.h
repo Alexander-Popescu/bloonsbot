@@ -17,6 +17,7 @@ enum TaskType3 : int {
     TT_TRAP,             // TrapBloon (Bloon Trap)
     TT_SACRIFICE,        // Sacrifice (Temple of the Monkey God; live "sacrifice")
     TT_SPAWN_EVENT = 45, // BloonSpawnedEvent (Sabotage Supply Lines; live "bloon_spawned_event"; 40 = TT_TOWER_MODIFIER)
+    TT_CHANGE_SUBTASK,   // [C8-5] ChangeSubtaskEnabled (Heli x/4 Support Chinook crates; WeaponSt::disabled_tasks)
 };
 // live-task kinds besides TK_PROJECTILE (engine.tasks.LIVE_PROCESSORS)
 enum TaskKind3 : int {
@@ -64,6 +65,8 @@ struct NodeExt3 {
     i64 fx_loops = 1;
     bool fx_has_stage = false;
     double fx_stage = 0.0, fx_anim_end = 0.0;
+    // [C8-5] ChangeSubtaskEnabled: int(ToEnable), int(ToDisable) (root-task indices of the firing weapon)
+    std::vector<int> to_enable, to_disable;
 };
 
 // ChainState.nodes entry {"timer" (numpy float32), "jumps", "x", "y", "lines"}

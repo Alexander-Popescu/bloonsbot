@@ -564,7 +564,8 @@ static bool x3_from(PyObject* d, NodeExt3* x) {
            dk_i64(d, "fx_loops", &x->fx_loops) && dk_bool(d, "fx_has_stage", &x->fx_has_stage) &&
            dk_f64(d, "fx_stage", &x->fx_stage) && dk_f64(d, "fx_anim_end", &x->fx_anim_end) &&
            dk_f64(d, "ray_range", &x->ray_range) && dk_bool(d, "removes_bloon", &x->removes_bloon) &&
-           dk_i64(d, "rs_bit", &x->rs_bit) && dk_f64(d, "se_duration", &x->se_duration);
+           dk_i64(d, "rs_bit", &x->rs_bit) && dk_f64(d, "se_duration", &x->se_duration) &&
+           dk_ints(d, "to_enable", &x->to_enable) && dk_ints(d, "to_disable", &x->to_disable);  // [C8-5]
 }
 
 static bool node_from(PyObject* d, TaskNode* n) {
@@ -1192,6 +1193,13 @@ static bool tower_from(const Data& d, PyObject* o, Tower& t) {
         if (!val_from_py_deep(q[10], &pv) || pv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "weapon private"); return false; }
         w.priv = std::move(pv.d);
         w.sr_idx = w.rg_idx = -1, w.win.valid = false;  // [C9-2] [C9-3] internal caches start empty
+        // [C8-5] the runtime disabled-task set (engine.weapons.disabled_root_tasks: a None value = the spec's)
+        w.has_disabled = false;
+        w.disabled_tasks.clear();
+        if (const Val* dv = dget(w.priv, K2::disabled_tasks); dv && (dv->t == Val::LIST || dv->t == Val::TUPLE)) {
+            w.has_disabled = true;
+            for (const Val& e : dv->l) w.disabled_tasks.push_back((int)(e.t == Val::INT ? e.i : (i64)e.f));
+        }
     }
     Val fv;
     if (!val_from_py_deep(s[17], &fv) || fv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "tower flags"); return false; }

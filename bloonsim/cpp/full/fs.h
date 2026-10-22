@@ -749,6 +749,11 @@ struct WeaponSt {
     double cd_override = 0.0;
     i64 sequence_pos = 0;
     Dict priv;  // WeaponState.private (stage 2a: rounds_since_shot only)
+    // [C8-5] the runtime CEnabledSubtaskFilter (engine.weapons.disabled_root_tasks): the typed mirror of
+    // priv["disabled_tasks"] (the exported value, a sorted list of ints written by ChangeSubtaskEnabled, fs_tasks.cpp
+    // do_change_subtask; read from priv on import). has_disabled false = the spec's DisabledTasks
+    bool has_disabled = false;
+    std::vector<int> disabled_tasks;
     // [C9-3] dict slot shortcuts (internal, not exported): the index of priv["sprite_rot"] and of the tower's
     // flags["rot_game"] where weapon_sprite_draw last found them, used only after checking the key at that index (a
     // dict never holds a key twice, so the checked slot is the one dget / dset_fl would find)
@@ -1205,6 +1210,7 @@ extern int k_tower, k_subtower, k_aircraft, k_power, Forward;
 extern int Ice, Piercing;
 extern int rot_game, sprite_rot, aim_dir, wpos, fdir;
 extern int sold, gone_tower, weapon_detached;
+extern int disabled_tasks;  // [C8-5] ws.private["disabled_tasks"] (ChangeSubtaskEnabled)
 }  // namespace K2
 
 // engine (fs_*.cpp)

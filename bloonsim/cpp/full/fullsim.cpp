@@ -1506,7 +1506,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // fields and "obj", the live tuples' embedded spec, add_map's shield points (fs_powers.cpp); 16: [package 6+]
     // AirState curves / custom_path, AirSpec duration, node "launch", projectile gone_tower as a shared GoneTower;
     // 17: [C4a] projectile private dict built on export (lazy_priv), weapon aim kept unevaluated (aim_v / aim()),
-    // the hot-loop work of PERFORMANCE.md 10.9
-    PyModule_AddIntConstant(m, "ABI", 17);
+    // the hot-loop work of PERFORMANCE.md 10.9; 18: [C8-5] weapon private "disabled_tasks" carried and read (the
+    // WeaponSt mirror: a build without it would ignore the runtime set), node x3 "to_enable" / "to_disable"
+    PyModule_AddIntConstant(m, "ABI", 18);
     return m;
 }
