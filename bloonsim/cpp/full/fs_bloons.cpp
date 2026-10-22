@@ -121,6 +121,7 @@ FS_SPLIT static void compact(Bloons& b) {
     // [C10-2] every row is live again, in row order
     b.live.resize((size_t)w);
     for (i64 i = 0; i < w; i++) b.live[(size_t)i] = i;
+    b.row_epoch = Bloons::new_row_epoch();  // [C10-3] the row indices changed: the grid's previous order is void
 }
 
 // [C9-1] drop a dead row's sparse entries as BloonTable.compact does (the dicts lose the dead ids); the value reset

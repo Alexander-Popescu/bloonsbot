@@ -58,12 +58,16 @@ void field_origin(const Side& side, float* ox, float* oy) {
 
 // [C10-2 / C10-3] test hook: BLOONSIM_GRID_CHECK=<file> (read once; tests/fast/test_grid_incremental.py). At the end
 // of every BLOONS phase (grid_hook) the bloon table's live-row list is checked against the purge marks (ascending,
-// n - n_purged entries, none purged). The counts are written to <file> at exit as "key=value" lines. Off (one
-// predictable test of a static bool per phase) unless the variable is set
+// n - n_purged entries, none purged); every incremental grid build is followed by a full build of the same table
+// into a scratch grid and compared field by field. "inject:<file>" skips the incremental build's in-cell repair (a
+// planted wrong merge the comparison must catch). The counts are written to <file> at exit as "key=value" lines. Off
+// (one predictable test of a static bool per build / phase) unless the variable is set
 struct GridCheck {
     bool on = false, inject = false;
     std::string path;
     std::atomic<unsigned long long> live_checks{0}, live_bad{0};
+    std::atomic<unsigned long long> inc_builds{0}, full_builds{0}, fb_movers{0}, fb_count{0}, fb_repair{0},
+        fb_packed{0}, checks{0}, bad{0}, bad_rows{0}, bad_keys{0}, bad_cs{0}, bad_rec{0}, bad_rkey{0}, bad_misc{0};
 };
 static GridCheck& grid_check_state() {
     static GridCheck* s = [] {
@@ -81,6 +85,13 @@ static GridCheck& grid_check_state() {
                 GridCheck& q = grid_check_state();
                 if (FILE* f = std::fopen(q.path.c_str(), "w")) {
                     std::fprintf(f, "live_checks=%llu\nlive_bad=%llu\n", q.live_checks.load(), q.live_bad.load());
+                    const std::pair<const char*, const std::atomic<unsigned long long>*> rows[] = {
+                        {"inc_builds", &q.inc_builds}, {"full_builds", &q.full_builds}, {"fb_movers", &q.fb_movers},
+                        {"fb_count", &q.fb_count}, {"fb_repair", &q.fb_repair}, {"fb_packed", &q.fb_packed},
+                        {"checks", &q.checks}, {"bad", &q.bad}, {"bad_rows", &q.bad_rows}, {"bad_keys", &q.bad_keys},
+                        {"bad_cs", &q.bad_cs}, {"bad_rec", &q.bad_rec}, {"bad_rkey", &q.bad_rkey},
+                        {"bad_misc", &q.bad_misc}};
+                    for (const auto& r : rows) std::fprintf(f, "%s=%llu\n", r.first, r.second->load());
                     std::fclose(f);
                 }
             });
@@ -122,12 +133,55 @@ static inline u64 sort_key(float d2e, i64 rk, bool* ok) {
     return ((u64)u << 32) | (u64)(u32)(rk + (i64)0x80000000LL);
 }
 
-void build_grid(const Data& d, Side& side) {
-    FS_PROF(PR_GRID);
+// [C10-3] the incremental build falls back to the full one when the movers (arrivals + purged leavers) exceed a
+// quarter of the rows, or when the in-cell repair shifts more than SHIFT_BUDGET rows per grid row
+static const i64 GRID_INC_SHIFT_BUDGET = 4;
+
+// [C10-3] build_grid_impl's per-row work arrays, per thread, grown and never shrunk or cleared (no zero fill per
+// build). The merge buffers (nr / nk) change hands with the grid's rows / keys at the end of an incremental build;
+// dc is all zero between builds
+struct GridScratch {
+    std::vector<u64> sk, ns;
+    std::vector<i64> keys, rk, arr, nr, nk, lk, dc;
+    std::vector<float> d2e;
+};
+static GridScratch& grid_scratch() {
+    static thread_local GridScratch s;
+    return s;
+}
+template <class T>
+static inline T* grid_grow(std::vector<T>& v, size_t n) {
+    if (v.size() < n) v.resize(n);
+    return v.data();
+}
+
+// One grid build into `g` (the side's grid, or a scratch grid for the BLOONSIM_GRID_CHECK comparison). Returns true
+// when the incremental order ran.
+//
+// [C10-3] Incremental order. The grid order is the strict total order (cell key, packed sort key, row): any
+// permutation of the right row set in which every cell is sorted by (packed key, row) IS the full build's order. The
+// previous build's order (g.rows / g.keys / g.cell_start / g.rkey) is the starting point when it had a cell table over
+// the same row space (g.inc_ok, g.row_epoch == Bloons::row_epoch: compact and the import start a new row space; rows are
+// only appended in between). Per build:
+//  1. the key pass over the live rows (as the full build: d2e changes every tick, so every key is recomputed);
+//  2. inside it, the arrivals = the live rows new since the previous build (>= its row count pn) or whose cell key
+//     changed (the previous rkey); leavers = the previous grid rows that are purged now or whose cell key changed.
+//     Every live row is either a retained row of its old cell (same key) or an arrival, never both: the new cell sets
+//     are exact by construction;
+//  3. the merge: the previous grid walked in order, leavers dropped, the arrivals (sorted by cell key) emitted before
+//     the first previous row of a higher cell, so the rows come grouped by cell in key order; and
+//  4. the repair, fused into it: every emitted row is inserted into its cell's tail by (packed key, row), the strict
+//     total order of the full build (the retained rows' d2e moved on, the arrivals come last). Each cell is then
+//     sorted, hence the order is the full build's;
+//  5. cell_start = the previous table plus, per cell, arrivals minus leavers; rkey of the movers / new rows / newly
+//     purged rows updated in place; the records rewritten for every row (positions change).
+// Fallbacks to the full order: not packed (an -rbe beyond 32 bits), a small field (no cell table), movers above a
+// quarter of the rows, a repair above the shift budget, a row count that does not add up (cannot happen while the
+// invariants hold; a cheap guard). The scan side reads the same fields as before; build_id bumps on every build.
+static bool build_grid_impl(const Data& d, Side& side, Grid& g, bool allow_inc) {
     Bloons& b = side.bloons;
     float gox, goy;
     field_origin(side, &gox, &goy);
-    Grid& g = side.grid;
     g.valid = true;
     g.n = b.n;
     // [C9-8] the moved marks (rmoved / cell_moved / col_moved) are written only by grid_mark_moved, which also sets
@@ -135,8 +189,6 @@ void build_grid(const Data& d, Side& side) {
     const bool had_marks = g.moved;
     g.moved = false;
     g.build_id++;
-    g.cell_start.clear();
-    g.rkey.clear();
     g.max_addon = 0.0f;
     const i64 overflow_key = GRID_COLS * GRID_ROWS;
     i64 n = b.n;  // the row space: per-row arrays (rkey, rmoved, the scans' per-row buffers) have n entries
@@ -144,29 +196,50 @@ void build_grid(const Data& d, Side& side) {
     // holds the m = n - n_purged rows the reference's grid holds (this tick's dead rows included), in the same order
     const bool any_pg = b.n_purged > 0;
     const i64 m = (i64)b.live.size();  // [C10-2] == n - n_purged
-    g.rows.resize((size_t)m);
-    g.keys.resize((size_t)m);
-    if (m == 0) return;
+    // [C10-3] the previous order is the starting point (left untouched until the new one replaces it)
+    const bool inc = allow_inc && g.inc_ok && g.row_epoch == b.row_epoch && m >= GRID_TABLE_MIN &&
+                     (i64)g.rkey.size() <= n && (i64)g.cell_start.size() == overflow_key + 2;
+    g.inc_ok = false;
+    if (!inc) {
+        g.cell_start.clear();
+        g.rkey.clear();
+        g.rows.resize((size_t)m);
+        g.keys.resize((size_t)m);
+        if (m == 0) return false;
+    }
     const std::vector<float>& L = side.ms->lens;
     i64 nl = (i64)L.size();
     const float cmin = std::min(CELL_W, CELL_H);
-    Scratch<i64> keys_s, rk_s, cur_s;
-    Scratch<float> d2e_s;
-    Scratch<u64> sk_s;
-    std::vector<u64>& sk = *sk_s;
-    sk.resize((size_t)n);
+    Scratch<i64> cur_s;
+    // [C10-3] the per-row arrays of the build in per-thread buffers that only grow (no zero fill per build: every
+    // entry read below is written first, by the key pass over the live rows). A build never nests in another one
+    // (the check hook's full build runs after the side's build has finished with them)
+    GridScratch& gs = grid_scratch();
+    std::vector<u64>& sk = gs.sk;
+    std::vector<i64>& keys = gs.keys;
+    std::vector<i64>& rk = gs.rk;
+    std::vector<float>& d2e = gs.d2e;
+    grid_grow(sk, (size_t)n);
+    grid_grow(keys, (size_t)n);
+    grid_grow(rk, (size_t)n);
+    grid_grow(d2e, (size_t)n);
     bool packed = true;  // [C4b] every -rbe fits 32 bits: (d2e, -rbe) packed into one integer sort key
-    std::vector<i64>& keys = *keys_s;
-    std::vector<i64>& rk = *rk_s;
-    std::vector<float>& d2e = *d2e_s;
-    keys.resize((size_t)n);
-    rk.resize((size_t)n);
-    d2e.resize((size_t)n);
     // [C9-1] with purged rows present, every pass walks the list of kept rows, in ascending row order as before;
-    // [C10-2] that list is the bloon table's live-row list (no per-build list any more)
+    // [C10-2] that list is the bloon table's live-row list (no per-build list any more). keys of a purged row are
+    // never read (rkey takes the overflow key for it below)
     const i64* kr = b.live.data();
-    if (any_pg)
-        std::fill(keys.begin(), keys.end(), overflow_key);  // a purged row's key: only rkey reads it (conservative)
+    // [C10-3] the arrivals (step 2) are found by the key pass: rows new since the previous build (>= its row count
+    // pn) or keyed to another cell than its rkey; rkey of every live row is set on the way
+    i64 pn = 0, pm = 0, na = 0, nnew = 0;
+    int* rkp = nullptr;
+    i64* ap = nullptr;
+    if (inc) {
+        pn = (i64)g.rkey.size();
+        pm = (i64)g.rows.size();
+        g.rkey.resize((size_t)n, (int)overflow_key);  // rows appended since: overflow until a live one is keyed
+        rkp = g.rkey.data();
+        ap = grid_grow(gs.arr, (size_t)m);
+    }
     auto each = [&](auto&& f) FS_INLINE {
         if (any_pg) {
             for (i64 t = 0; t < m; t++) f(kr[t]);
@@ -186,6 +259,15 @@ void build_grid(const Data& d, Side& side) {
         i64 k = cx * GRID_ROWS + cy;  // x_major
         if (bt.radius > cmin) k = overflow_key;
         keys[i] = k;
+        if (inc) {  // [C10-3] step 2 (loop-invariant test)
+            const int ki = (int)k;
+            const i64 fresh = i >= pn;
+            const i64 mv = fresh | (i64)(rkp[i] != ki);
+            rkp[i] = ki;
+            ap[na] = i;
+            na += mv;
+            nnew += fresh;
+        }
         i64 r = clip_i(b.route[i], 0, nl - 1);
         d2e[i] = L[r] - b.distance[i];
         rk[i] = -bt.rbe;
@@ -197,19 +279,12 @@ void build_grid(const Data& d, Side& side) {
         }
     });
     g.max_addon = ma_fin ? ma : std::numeric_limits<float>::infinity();
-    // the order of one sort by (key, d2e NaN last, -rbe, row): a strict total order, so any exact sort gives it
-    auto less = [&](i64 a, i64 c) {
-        if (!eq_nan(d2e[a], d2e[c])) return lt_nan_last(d2e[a], d2e[c]);
-        if (rk[a] != rk[c]) return rk[a] < rk[c];
-        return a < c;
-    };
-    i64* rows = g.rows.data();
-    i64* gk = g.keys.data();
-    g.rec.resize((size_t)m);
     auto finish = [&]() {  // [C4a] the scan's comparison keys in grid order; [C4b] + position and hit addon
+        g.rec.resize((size_t)m);
         Grid::Rec* rc = g.rec.data();
+        const i64* rw = g.rows.data();
         for (i64 j = 0; j < m; j++) {
-            const i64 i = rows[j];
+            const i64 i = rw[j];
             rc[j].d2e = d2e[i];
             rc[j].x = b.x[i];
             rc[j].y = b.y[i];
@@ -220,6 +295,162 @@ void build_grid(const Data& d, Side& side) {
             rc[j].radius = bt.radius;  // [C9-4]
         }
     };
+    auto clear_marks = [&]() {  // [C4b] cleared moved marks (grid_mark_moved), sized per row / cell / column
+        if (had_marks) {
+            g.rmoved.assign((size_t)n, 0);
+            g.cell_moved.assign((size_t)overflow_key + 1, 0);
+            g.col_moved.assign((size_t)GRID_COLS, 0);
+        } else {  // [C9-8] every entry is already 0: only the sizes (the new rows' entries are 0)
+            g.rmoved.resize((size_t)n, 0);
+            g.cell_moved.resize((size_t)overflow_key + 1, 0);
+            g.col_moved.resize((size_t)GRID_COLS, 0);
+        }
+    };
+    const bool chk = grid_check_on();
+    if (inc && packed) {
+        GridCheck& q = grid_check_state();
+        const bool inject = chk && q.inject;
+        const i64* kp = keys.data();
+        const u64* skp = sk.data();
+        const i64 gone = pm - (m - nnew);  // previous grid rows purged since (the others are the live rows below pn)
+        bool ok = gone >= 0 && (na + gone) * 4 <= m;
+        if (!ok && chk) q.fb_movers++;
+        if (ok) {
+            // the arrivals in cell-key order (stable: ascending rows inside a cell; the order inside a cell is
+            // established by the insertion below anyway)
+            if (na <= 32) {
+                for (i64 j = 1; j < na; j++) {
+                    const i64 v = ap[j];
+                    const i64 kv = kp[v];
+                    i64 t = j;
+                    while (t > 0 && kv < kp[ap[t - 1]]) {
+                        ap[t] = ap[t - 1];
+                        t--;
+                    }
+                    ap[t] = v;
+                }
+            } else {
+                std::stable_sort(ap, ap + na, [kp](i64 a, i64 c) { return kp[a] < kp[c]; });
+            }
+            // 3 + 4. the merge with the in-cell repair: every emitted row is inserted into its cell's tail by
+            // (packed key, row), the packed keys carried along in grid order (ns) so the comparisons read
+            // sequentially; a cell whose order did not change costs one comparison per row
+            i64* nrp = grid_grow(gs.nr, (size_t)(m + 1));
+            i64* nkp = grid_grow(gs.nk, (size_t)(m + 1));
+            u64* nsp = grid_grow(gs.ns, (size_t)(m + 1));
+            i64* lkp = grid_grow(gs.lk, (size_t)(pm + 1));
+            const i64* prow = g.rows.data();
+            const i64* pkey = g.keys.data();
+            const u8* pg = b.purged.data();
+            const i64 budget = GRID_INC_SHIFT_BUDGET * m;
+            i64 w = 0, ai = 0, nlv = 0, shifts = 0;
+            // the last emitted row (position w - 1) kept in registers: the common in-order case compares against
+            // them instead of reloading what was just stored
+            i64 last_k = -1, last_r = -1;
+            u64 last_s = 0;
+            auto emit = [&](i64 r, i64 k) FS_INLINE {
+                const u64 s = skp[r];
+                if (last_k != k || last_s < s || (last_s == s && last_r < r) || inject) {
+                    // in order (inject: the planted wrong merge of the check hook appends without the repair)
+                    nrp[w] = r;
+                    nsp[w] = s;
+                    nkp[w] = k;
+                    w++;
+                    last_k = k;
+                    last_s = s;
+                    last_r = r;
+                    return;
+                }
+                // overtaken: shift the larger rows of the cell up by one (the cell's last row stays the last)
+                i64 t = w;
+                do {
+                    nrp[t] = nrp[t - 1];
+                    nsp[t] = nsp[t - 1];
+                    nkp[t] = k;
+                    t--;
+                } while (t > 0 && nkp[t - 1] == k && (nsp[t - 1] > s || (nsp[t - 1] == s && nrp[t - 1] > r)));
+                nrp[t] = r;
+                nsp[t] = s;
+                nkp[t] = k;
+                shifts += w - t;
+                w++;
+            };
+            for (i64 j = 0; j < pm && w <= m; j++) {
+                const i64 r = prow[j], k = pkey[j];
+                while (ai < na && kp[ap[ai]] < k && w <= m) {
+                    const i64 a = ap[ai++];
+                    emit(a, kp[a]);
+                }
+                if (w > m) break;  // a count that cannot add up (guard; the buffers hold m + 1 rows)
+                if (pg[r]) {  // purged since: a leaver; the full build's rkey of a purged row
+                    rkp[r] = (int)overflow_key;
+                    lkp[nlv++] = k;
+                } else if (kp[r] != k) {  // keyed to another cell: a leaver here, an arrival there
+                    lkp[nlv++] = k;
+                } else {
+                    emit(r, k);
+                }
+            }
+            while (ai < na && w <= m) {
+                const i64 a = ap[ai++];
+                emit(a, kp[a]);
+            }
+            ok = w == m && ai == na;
+            if (!ok && chk) q.fb_count++;
+            if (ok && shifts > budget) {  // heavy reordering: the counting sort is cheaper next time too
+                ok = false;
+                if (chk) q.fb_repair++;
+            }
+            if (ok) {
+                // 5. cell_start[t] = rows with key < t: the previous value plus the arrivals minus the leavers with key
+                // < t (per-cell differences, then one running sum from the lowest changed cell; the difference table
+                // is left all zero again)
+                i64* cs = g.cell_start.data();
+                i64* dc = grid_grow(gs.dc, (size_t)overflow_key + 1);
+                i64 kmin = overflow_key + 1;
+                for (i64 li = 0; li < nlv; li++) {
+                    dc[lkp[li]]--;
+                    kmin = std::min(kmin, lkp[li]);
+                }
+                for (i64 aj = 0; aj < na; aj++) {
+                    dc[kp[ap[aj]]]++;
+                    kmin = std::min(kmin, kp[ap[aj]]);
+                }
+                i64 run = 0;
+                for (i64 t = kmin + 1; t <= overflow_key + 1; t++) {
+                    run += dc[t - 1];
+                    dc[t - 1] = 0;
+                    cs[t] += run;
+                }
+                // the new order replaces the previous one (the buffers change hands with the scratch)
+                std::swap(g.rows, gs.nr);
+                std::swap(g.keys, gs.nk);
+                g.rows.resize((size_t)m);
+                g.keys.resize((size_t)m);
+                clear_marks();
+                finish();
+                g.inc_ok = true;
+                g.row_epoch = b.row_epoch;
+                if (chk) q.inc_builds++;
+                return true;
+            }
+        }
+    } else if (inc && chk) {
+        grid_check_state().fb_packed++;
+    }
+    if (inc) {  // [C10-3] the full order after all: reset what the incremental path kept
+        g.cell_start.clear();
+        g.rows.resize((size_t)m);
+        g.keys.resize((size_t)m);
+    }
+    // the order of one sort by (key, d2e NaN last, -rbe, row): a strict total order, so any exact sort gives it
+    auto less = [&](i64 a, i64 c) {
+        if (!eq_nan(d2e[a], d2e[c])) return lt_nan_last(d2e[a], d2e[c]);
+        if (rk[a] != rk[c]) return rk[a] < rk[c];
+        return a < c;
+    };
+    i64* rows = g.rows.data();
+    i64* gk = g.keys.data();
     if (m < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
         if (any_pg) std::copy(kr, kr + m, rows);
         else
@@ -239,44 +470,55 @@ void build_grid(const Data& d, Side& side) {
         }
         for (i64 j = 0; j < m; j++) gk[j] = keys[rows[j]];
         finish();
-        return;
+        return false;
     }
     // [C4a] a counting sort by key (rows ascending), then each cell sorted by the rest of the key
     g.cell_start.assign((size_t)overflow_key + 2, 0);
-    // [C4b] per-row cell keys and cleared moved marks (grid_mark_moved)
-    g.rkey.resize((size_t)n);
-    for (i64 i = 0; i < n; i++) g.rkey[(size_t)i] = (int)keys[i];
-    if (had_marks) {
-        g.rmoved.assign((size_t)n, 0);
-        g.cell_moved.assign((size_t)overflow_key + 1, 0);
-        g.col_moved.assign((size_t)GRID_COLS, 0);
-    } else {  // [C9-8] every entry is already 0: only the sizes (the new rows' entries are 0)
-        g.rmoved.resize((size_t)n, 0);
-        g.cell_moved.resize((size_t)overflow_key + 1, 0);
-        g.col_moved.resize((size_t)GRID_COLS, 0);
+    // [C4b] per-row cell keys; [C10-3] a purged row's entry is the overflow key (it is in no cell; conservative)
+    g.rkey.assign((size_t)n, (int)overflow_key);
+    {
+        int* rkp = g.rkey.data();
+        each([&](i64 i) FS_INLINE { rkp[i] = (int)keys[i]; });
     }
+    clear_marks();
     i64* cs = g.cell_start.data();
     std::vector<i64>& cur = *cur_s;
     // [C9-1] the purged rows take no place in the cell lists
     each([&](i64 i) FS_INLINE { cs[keys[i] + 1]++; });
     for (i64 k = 0; k <= overflow_key; k++) cs[k + 1] += cs[k];
     cur.assign(cs, cs + overflow_key + 1);
-    each([&](i64 i) FS_INLINE { rows[cur[(size_t)keys[i]]++] = i; });
+    // [C10-3] the packed keys placed alongside (sks, grid order): the cell insertion sort compares them sequentially
+    u64* sks = grid_grow(gs.ns, (size_t)m);
+    {
+        const u64* skp = sk.data();
+        each([&](i64 i) FS_INLINE {
+            const i64 p = cur[(size_t)keys[i]]++;
+            rows[p] = i;
+            sks[p] = skp[i];
+        });
+    }
     for (i64 lo = 0; lo < m;) {
         i64 k = keys[rows[lo]];
         i64 hi = cs[k + 1];
         if (hi - lo > 1) {
-            if (hi - lo <= 24 && packed) {  // insertion sort (small cells); [C4b] key pointer hoisted (rows stores alias)
-                const u64* skp = sk.data();
+            if (hi - lo <= 24 && packed) {  // insertion sort (small cells), stable: the rows were placed ascending
+                // [C10-3] the cell's largest key so far in a register; only an overtaken row reloads
+                u64 lastk = sks[lo];
                 for (i64 j = lo + 1; j < hi; j++) {
-                    const i64 v = rows[j];
-                    const u64 kv = skp[v];
-                    i64 q = j;
-                    while (q > lo && kv < skp[rows[q - 1]]) {
-                        rows[q] = rows[q - 1];
-                        q--;
+                    const u64 kv = sks[j];
+                    if (kv >= lastk) {
+                        lastk = kv;
+                        continue;
                     }
+                    const i64 v = rows[j];
+                    i64 q = j;
+                    do {
+                        rows[q] = rows[q - 1];
+                        sks[q] = sks[q - 1];
+                        q--;
+                    } while (q > lo && kv < sks[q - 1]);
                     rows[q] = v;
+                    sks[q] = kv;
                 }
             } else if (hi - lo <= 24) {
                 for (i64 j = lo + 1; j < hi; j++) {
@@ -301,6 +543,47 @@ void build_grid(const Data& d, Side& side) {
         lo = hi;
     }
     finish();
+    g.inc_ok = true;  // [C10-3] a cell table over this row space: the next build may start from it
+    g.row_epoch = b.row_epoch;
+    if (chk && allow_inc) grid_check_state().full_builds++;
+    return false;
+}
+
+// [C10-3] BLOONSIM_GRID_CHECK: the incremental build against a full build of the same table into a scratch grid,
+// field by field (floats compared by their bits)
+static void grid_check_build(const Data& d, Side& side) {
+    GridCheck& q = grid_check_state();
+    const Grid& g = side.grid;
+    Grid t;
+    build_grid_impl(d, side, t, false);
+    q.checks++;
+    auto fb = [](float f) {
+        u32 u;
+        std::memcpy(&u, &f, 4);
+        return u;
+    };
+    const bool rows_ok = g.rows == t.rows, keys_ok = g.keys == t.keys, cs_ok = g.cell_start == t.cell_start;
+    const bool rkey_ok = g.rkey == t.rkey;
+    bool rec_ok = g.rec.size() == t.rec.size();
+    for (size_t j = 0; rec_ok && j < g.rec.size(); j++) {
+        const Grid::Rec &a = g.rec[j], &c = t.rec[j];
+        rec_ok = fb(a.d2e) == fb(c.d2e) && fb(a.x) == fb(c.x) && fb(a.y) == fb(c.y) && fb(a.addon) == fb(c.addon) &&
+                 a.rbe == c.rbe && a.row == c.row && fb(a.radius) == fb(c.radius);
+    }
+    const bool misc_ok = fb(g.max_addon) == fb(t.max_addon) && g.n == t.n && g.valid == t.valid;
+    if (!rows_ok) q.bad_rows++;
+    if (!keys_ok) q.bad_keys++;
+    if (!cs_ok) q.bad_cs++;
+    if (!rec_ok) q.bad_rec++;
+    if (!rkey_ok) q.bad_rkey++;
+    if (!misc_ok) q.bad_misc++;
+    if (!(rows_ok && keys_ok && cs_ok && rec_ok && rkey_ok && misc_ok)) q.bad++;
+}
+
+void build_grid(const Data& d, Side& side) {
+    FS_PROF(PR_GRID);
+    const bool inc = build_grid_impl(d, side, side.grid, true);
+    if (inc && grid_check_on()) grid_check_build(d, side);  // [C10-3] test hook only
 }
 
 Grid& get_grid(const Data& d, Side& side) {

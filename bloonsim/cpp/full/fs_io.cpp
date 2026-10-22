@@ -1074,6 +1074,7 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
     b.n_purged = 0;
     b.live.resize((size_t)n);  // [C10-2] every row live, in row order
     for (i64 i = 0; i < n; i++) b.live[(size_t)i] = i;
+    b.row_epoch = Bloons::new_row_epoch();  // [C10-3] a new row space (no previous grid order applies)
     b.gone.clear();  // gone_memo: GoneTower identity -> Bloons::gone index (shared with the side's projectiles)
     ok = sparse_from(t[20], b, b.statuses, [&b, &gone_memo](PyObject* v, std::vector<StatusInst>* out) {
              Seq s(v);
