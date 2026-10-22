@@ -303,6 +303,7 @@ class Importer:
         self._lat_ping: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self._lat_clock: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self.skipped_towers: set[str] = set()
+        self._ev_mark = 0  # index of this update's first event (_emit)
         self.n = 0
         self.tick: int | None = None
 
@@ -350,6 +351,7 @@ class Importer:
             self._round_completion(s, fr)
         self._synced()
         if self.synth_events:
+            self._ev_mark = len(ms.events.events)  # _emit never inserts before this update's first event
             self._events(frames, T)
         self._drop_transient_tasks()
         for s in (0, 1):
@@ -917,9 +919,29 @@ class Importer:
 
     # ---- events ---------------------------------------------------------------------------------------------------
     def _emit(self, kind: str, tick: int, player: int | None, side: int | None, data: dict[str, Any]) -> None:
+        """Add an event keeping the log in nondecreasing tick order, the engine's invariant that
+        ``EventLog.since`` relies on (it scans back to the first older event). A frame's events mostly carry tick
+        ``T - 1``, but a SEND_STARTED of a wave seen queued behind and promoted with one timer increment (or under an
+        interval modifier) carries ``starts_tick - 1 = T - 2``, after the same frame's TOWER_PLACED / ... at ``T - 1``:
+        appended last, it would hide them from ``since(T - 1)``. It is inserted after the last event with a tick <= its
+        own (stable for equal ticks), never before this update's first event (``_ev_mark``: earlier updates' events
+        stay where a reader by position, ``live.actuate``'s cursor, left them; with contiguous frames they carry ticks
+        <= ``T - 2``, so the order holds; an older one is logged in ``ctx.notes``)."""
         from bloonsim.match.events import Event, EventKind
 
-        self.ms.events.append(Event(kind=EventKind(kind), tick=int(tick), player=player, side=side, data=data))
+        e = Event(kind=EventKind(kind), tick=int(tick), player=player, side=side, data=data)
+        ev = self.ms.events.events
+        lo = min(int(self._ev_mark), len(ev))
+        i = len(ev)
+        while i > lo and ev[i - 1].tick > e.tick:
+            i -= 1
+        if i == len(ev):
+            self.ms.events.append(e)
+        else:
+            ev.insert(i, e)
+        if i == lo and lo > 0 and ev[lo - 1].tick > e.tick:
+            self.ctx.notes.append(f"event {kind} at tick {e.tick} older than the previous frame's events "
+                                  f"(tick {ev[lo - 1].tick}): the log is out of order there")
 
     def _events(self, frames: dict[int, "Frame"], T: int) -> None:
         """Engine events from the frame deltas (event tick = T - 1, the step that produced the frame)."""

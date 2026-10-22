@@ -19,7 +19,9 @@ container order, which is CONFIRMED identical, ES §10). Each mismatch is attrib
 * **documented**: a field whose memory value is not the engine's by design (``DOCUMENTED``, with the cause).
   ``round_phase`` / ``next_round_in`` are documented only on a trace without the v6 round-ended flag
   (``NO_ROUND_END_DOCUMENTED``); on a v6 trace they are exact, the flag compared with the replay's
-  (:func:`round_end_divergence`).
+  (:func:`round_end_divergence`). ``opponent.cash`` / ``.income`` are documented unless the observer's mirror has a
+  v6 nettick hook record (``NET_EXACT_FIELDS``); then they are compared, a mismatch "sim" where the trace's last
+  record differs from the replay's synced values (:func:`net_tick_divergence`).
 
 The fork check (:func:`fork_check`): at sampled ticks, ``Importer.fork()`` exported with the recorder's encoder and
 compared with the trace frame itself (``trace.view.canonical``: the fork must reproduce every recorded field) and with
