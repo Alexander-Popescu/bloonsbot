@@ -1577,6 +1577,61 @@ parent time: dispatch, record unpickling) at 7-17 ms against 2.5-5.8 ms in proce
 comparable number; the in-process rows are unchanged (13.2-13.8 ms think overhead on the B3 boards, 7.2 at Park r22;
 the constructors' recipe recording is inside the 1.3-2.1 ms set-up column, as before).
 
+#### Native lattice build (2026-10-21, branch `live-cpp-lattice`; `docs/live/G3_PLAN_2026-10-21.md` §3.11)
+
+**What.** `rushes.Lattice._build` (the plans of one composition and count vector: dispatch per spacing, the boost
+modes, the plan objects, the plan cache's guards) runs in C++: `_cfull.build_plans(lat, comp, counts, shares, frac,
+level, spacings, modes, skip)` in `bloonsim/cpp/full/fs_lattice.cpp` (part of the `_cfull` unity build; registered
+once per process by `rushes._native_build` through `_cfull.lattice_register`: the `RushPlan` / `SendOrder` slots
+dataclasses and their fields, `PlanPrior`, `frozenset().union`, `DT`, the dispatch window, the queue size). `_build`
+calls it when `analysis._core.FAST_PATHS` and `rushes.NATIVE_LATTICE` (default on; `BLOONSIM_NATIVE_LATTICE=0` at
+import or the flag at run time keeps the Python fast path) and the extension has it; `FAST_PATHS = False` still
+selects `_build_ref`. Every caller of `_build` (`plans`, `minimal_plans`, `cheap_plans`, `siblings`, the verdict
+cache's `replan`) gets it. The `_cfull` ABI stays 17: only module functions were added (no pack format change); an
+older build without `build_plans` is detected by `hasattr` and the Python code runs.
+
+**Exactness.** The same plans in the same order, every field of the same type, and the same writes of `_max_cost`,
+`_incomplete`, `_boost_excl`, `_boost_incl`: `dispatch` (bisection on non-decreasing pops, else `_dispatch_linear`'s
+linear count) on doubles where Python uses floats (`cash += income * mult`, the clamp with Python's `max` / `min` tie
+rules), `first_spawn_ticks` / `runtime_ticks` in float32 with a double -> float rounding after every operation,
+`secs_to_ticks` with round-half-even, `PlanPrior.score` in its operation order, and every `sum()` of floats as
+CPython 3.12+ computes it (0 + x0, then Neumaier compensation added at the end when non-zero: equal to the naive sum
+for the one- and two-variant compositions of the lattice, not in general). The plan objects are the dataclasses
+themselves, allocated with `tp_alloc` and their slots written in place (the `fs_obs.cpp` pattern), and they share the
+objects the Python fast path shares (one `sends` / `composition` / cost / prior / tags per call, one tick tuple per
+spacing, `boost_tick` the purchase tuple's own int, a plain variant's key = its `bloonset` string, as `str + "" + ""`
+is in CPython), so even the pickles are byte-equal. Inputs it does not reproduce exactly return None and the Python
+code runs, with no side effect: a prior with a score function (`PlanPrior.fn`) or not a `PlanPrior`, a count that is
+not an exact int (numpy), an empty send list (the reference raises `IndexError` for a boost mode), a fraction of a
+float subclass, a non-float cost / eco / speed, any attribute missing. `_cfull.lattice_stats()` counts calls,
+fallbacks and plans (tests).
+
+**Tests** (`tests/decision/test_lattice_native.py`): native == Python fast == reference (`plans`, `minimal_plans`,
+`cheap_plans`, `siblings`, every field and type, `repr` incl. the tags' order; guards and pickles native == Python) on
+the B3 boards and Park r22, both senders, the kill / threat / delay options, four Bloon Boost readiness states, three
+cash levels (192 lattices, 0 fallbacks); `_build` call by call as `plans` makes them, with and without `skip`, the
+guards after every call; 200 seeded random lattices (catalogue round 1-30 with / without Monkey Town, a random
+subset, perturbed prices, the sender view incl. unsorted queue pops, payout timer, multipliers, latency, readiness incl.
+an int, 1-3 spacings, any boost-mode subset, horizon, variants, pairs, send cap, fractions, the plan prior) with a
+derived lattice and six direct `_build` calls each (1-3 variants, zero counts, duplicate and unknown modes, a `skip`
+dict); the fallbacks; the short `actions_digests.json` match digest-equal with the native build in use. The decision
+fixtures (`test_declog.py`) and the digests replay unchanged; no golden changes.
+
+**Measured** (the test's printout, in process, p50 of 30 fresh enumerations at the bench boards' cash >= 2000; the
+kill think's `plans(kill_finder_plans)` with the memo and the plan cache missing, as in play):
+
+| board | kill lattice (plans) Python -> native ms | threat lattice (12 plans) Python -> native ms |
+|---|---|---|
+| `base` | 4.55 -> 1.63 (256) | 0.86 -> 0.28 |
+| `rhs` | 4.56 -> 1.64 (256) | 0.86 -> 0.28 |
+| `farms` | 4.49 -> 1.63 (256) | 0.86 -> 0.27 |
+| Park r22 | 1.28 -> 0.49 (135) | 0.20 -> 0.09 |
+
+About 2.9 ms per kill think on the B3 boards (0.8 ms at r22) and 0.6 ms per threat think. What is left of the 1.6 ms is
+Python around `_build` in `Lattice.plans` (two `RushPlan.key` property reads per built plan for the de-duplication,
+the count grid) and `order_plans` (one key per plan and four sorts, about 0.4 ms): the next lever, if it is one, is a
+native `order_plans` or the key carried by the plan (outside this branch's files).
+
 ### Decision and fork logs (2026-10-21, branch `act-log`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.5, G2 wave 1)
 
 Every decision and every fork of the decision player is persisted as versioned JSONL training data

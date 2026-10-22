@@ -40,6 +40,7 @@ built with the belief's cash/income (``sender_view(state, opp, cash=..., income=
 from __future__ import annotations
 
 import math
+import os
 from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -582,6 +583,13 @@ class Lattice:
         the boost mode are computed once (the same expressions, so the same values)."""
         if not acore.FAST_PATHS:
             return self._build_ref(comp, counts, shares, frac, level, spacings, modes)
+        nb = _native_build() if NATIVE_LATTICE else None
+        if nb is not None:
+            # [live-cpp-lattice] the same plans and guard writes in C++ (bloonsim/cpp/full/fs_lattice.cpp); None = an
+            # input it does not reproduce exactly (a prior with a score function, a non-int count ...): the code below
+            out = nb(self, comp, counts, shares, frac, level, spacings, modes, skip)
+            if out is not None:
+                return out
         view, powers = self.view, self.powers
         seq = [v for v, c in zip(comp, counts) for _ in range(c)]
         pairs = list(zip(comp, counts))
@@ -866,6 +874,39 @@ class Lattice:
                 if p.cost < plan.cost:
                     seen.setdefault(p.key, p)
         return sorted(seen.values(), key=lambda p: (p.cost, p.key))
+
+
+#: [live-cpp-lattice] ``Lattice._build`` runs natively (``_cfull.build_plans``, ``bloonsim/cpp/full/fs_lattice.cpp``:
+#: the same plans in the same order and the same plan-cache guard writes) when the fast paths are on and the extension
+#: has it; False (``BLOONSIM_NATIVE_LATTICE=0`` in the environment, read at import, or this flag at run time) keeps the
+#: Python fast path. ``FAST_PATHS = False`` still selects the reference ``_build_ref``.
+NATIVE_LATTICE: bool = os.environ.get("BLOONSIM_NATIVE_LATTICE", "") != "0"
+_NATIVE: list = []  # [build_plans or None] once resolved
+
+
+def _native_build():  # noqa: ANN202
+    """``_cfull.build_plans`` after its one-time registration (the plan / order dataclasses and the constants it
+    reproduces), or None: the extension is not built, is an older build without it, or refused the registration."""
+    if _NATIVE:
+        return _NATIVE[0]
+    fn = None
+    try:
+        from dataclasses import fields
+
+        from bloonsim import fast
+
+        lib = fast.lib
+        if lib is not None and hasattr(lib, "build_plans"):
+            lib.lattice_register({
+                "RushPlan": (RushPlan, tuple(f.name for f in fields(RushPlan))),
+                "SendOrder": (SendOrder, tuple(f.name for f in fields(SendOrder))),
+                "PlanPrior": PlanPrior, "union": frozenset().union, "dt": float(DT),
+                "window_ticks": secs_to_ticks(DISPATCH_WINDOW_S), "queue_size": int(SEND_QUEUE_SIZE)})
+            fn = lib.build_plans
+    except (ImportError, ValueError, TypeError, RuntimeError):
+        fn = None
+    _NATIVE.append(fn)
+    return fn
 
 
 def _shift(p: RushPlan, d: int) -> RushPlan:
