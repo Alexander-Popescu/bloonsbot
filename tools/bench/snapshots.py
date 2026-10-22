@@ -126,15 +126,31 @@ def save(snap: Snapshot, cache_dir: Path = DEFAULT_CACHE) -> Path:
     return p
 
 
+def config_is_current(ms: Any) -> bool:
+    """False when a pickled state's config dataclasses predate the current fields.
+
+    A pickle made before a field was added (``UnknownsConfig.round_timer_list``, 2026-10) unpickles without error
+    and fails later, in ``dataclasses.replace``; the loaders treat it as stale and regenerate."""
+    def ok(obj: Any) -> bool:
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            for f in dataclasses.fields(obj):
+                if not hasattr(obj, f.name) or not ok(getattr(obj, f.name)):
+                    return False
+        return True
+    return ok(getattr(ms, "config", None))
+
+
 def load(key: dict[str, Any], cache_dir: Path = DEFAULT_CACHE) -> Snapshot | None:
     p = cache_path(key, cache_dir)
     if not p.is_file():
         return None
     try:
         snap = pickle.loads(p.read_bytes())
+        if not isinstance(snap, Snapshot) or snap.key != key:
+            return None
+        if snap.reached and not config_is_current(snap.state()):
+            return None
     except Exception:  # noqa: BLE001 - a stale pickle (engine classes changed): regenerate
-        return None
-    if not isinstance(snap, Snapshot) or snap.key != key:
         return None
     return snap
 
