@@ -2480,7 +2480,8 @@ tables were not run (the profile rows before: park r20 `process_weapon` 114 ns Ã
 `tests/conformance -m "not slow"` 1,568 passed, 21 xfailed (`golden_digests.json` untouched); `tests/ci` +
 `tests/decision -m "not slow"` 283 passed; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
 known, exit 0; the new `test_tower_boost_shortens_running_cooldown` (Dart cooldown 0.75 s â†’ 0.417 s under the boost,
-exit at tick 91 instead of 111, native = reference every tick).
+exit at tick 91 instead of 111, native = reference every tick); the slow native sweeps `test_sweep_native.py` +
+`test_modifiers_native.py` + `test_scan_cache.py -m slow` 31 passed (3 h 28 min under load).
 
 **Exactness traps.**
 
