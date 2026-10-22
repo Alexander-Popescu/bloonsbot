@@ -91,18 +91,36 @@ def test_reserve_schedule_from_a_live_belief(gd):
 
 @pytest.mark.slow
 @pytest.mark.needs_game_data
-def test_banking_opponent_kills_without_the_reserve_and_not_with_it(gd):
-    """Roadmap B2: the checkpoint banker (eco until 9, banks for a boosted regrow-zebra all-out on 13) kills the
-    base plan on shipwreck; with the checkpoint reserve the same bot keeps the cash for the defence the round-13
-    checkpoint needs, buys it in time and survives."""
+def test_banking_opponent_breaks_the_base_plan_without_the_reserve_and_not_with_it(gd):
+    """Roadmap B2: the checkpoint banker (eco until 9, banks for a boosted regrow-zebra all-out on 13) breaks the
+    base plan on shipwreck; with the checkpoint reserve R(t) the same plan keeps the cash for the defence the
+    checkpoints need, buys it (checkpoint fix needs) before the all-out and loses no life to it.
+
+    The base plan is ``ScriptedBasePlayer`` on preset ``off``: the base script with its power reflexes, a checkpoint
+    need bought at once (the player of the planner's line under evaluation, ``planner.line_player``, with
+    ``checkpoint_reserve``). Until ``dec-inside-out`` (bf0ade2) this test used ``search:off``, which was the same
+    script; since then the decision player has no scripted reflexes and, without the vulnerability finder's reaction
+    policy (preset ``off``: no thinks), no powers at all (DESIGN "The spend decision"), and the boosted all-out kills
+    it on round 14 with or without R(t) (bisected 2026-10-21, branch ``dec-b2-fix``; with the scripted Tower Boost /
+    Red Hot Spikes reflexes added back it survives with R(t)). Measured 2026-10-21: 45 lives left without R(t), 150
+    with it."""
     from bloonsim.decision.arena import make_player
+    from bloonsim.decision.config import preset
+    from bloonsim.decision.player import ScriptedBasePlayer
 
-    base = make_player("search:off", gd)
+    base = ScriptedBasePlayer(preset("off"), gd=gd)
     m0 = _short(gd, base, make_player("checkpoint_banker", gd), map_name="shipwreck", max_round=17)
-    assert m0.result.winner == 1 and m0.result.round <= 15, m0.result
+    lives0 = m0.state.players[0].lives
+    assert m0.result.winner == 1 or lives0 <= 50, (m0.result, lives0)  # the all-out takes 100+ lives (or all)
+    assert not any("checkpoint" in o for o in base.orders)
 
-    guarded = make_player("search:off,checkpoint_reserve=1", gd)
+    guarded = ScriptedBasePlayer(preset("off,checkpoint_reserve=1"), gd=gd)
     m1 = _short(gd, guarded, make_player("checkpoint_banker", gd), map_name="shipwreck", max_round=17)
-    assert m1.result.reason == "limit" and m1.state.players[0].lives > 0, m1.result
-    assert any("defend checkpoint" in o for o in guarded.orders)
-    print("without reserve:", m0.result, "with:", m1.result, m1.state.players[0].lives, guarded.orders[:6])
+    lives1 = m1.state.players[0].lives
+    assert m1.result.reason == "limit" and lives1 >= 140, (m1.result, lives1)
+    # R(t) at work: checkpoint fix needs, bought with the cash eco did not spend
+    bought = [r for r in guarded.option_log if r["kind"] == "fix" and r["key"].startswith("fix:checkpoint:")
+              and r["event"] == "end" and (r["cost"] or 0.0) > 0.0]
+    assert sum(r["cost"] for r in bought if r["round"] <= 13) >= 2000.0, bought  # before the round-14 all-out
+    print("without reserve:", m0.result, lives0, "with:", m1.result, lives1,
+          [(r["tick"], r["key"], r["cost"]) for r in bought])

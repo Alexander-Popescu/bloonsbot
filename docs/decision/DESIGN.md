@@ -391,7 +391,12 @@ the next `checkpoint_max` checkpoints with the base plan's next defence steps; e
 checkpoint not held turns its steps into a defence order (bought as soon as cash allows). Banking-opponent test
 (`checkpoint_banker`: meta opening, eco until 9, banks for a boosted regrow-zebra all-out on 13 and a ZOMG push on
 22): on shipwreck the base plan (`search:off`) dies on round 14; with the reserve it holds round 13 with 150 lives
-and played on to the round-25 limit in a longer run. The schedule is pessimistic (the opponent's bound at a
+and played on to the round-25 limit in a longer run. Since `dec-inside-out` (bf0ade2) `search:off` is no longer the
+base plan: the decision player has no scripted power reflexes and, with preset `off`, no reaction policy, so the
+boosted all-out kills it on round 14 with or without R(t) (bisected 2026-10-21, `dec-b2-fix`; adding the scripted
+reflexes back alone makes it survive). The test now plays the base plan as `ScriptedBasePlayer` (preset `off`, the
+planner's `line_player`): 45 lives left without R(t), 150 with it (checkpoint fix needs bought from round 3).
+The schedule is pessimistic (the opponent's bound at a
 checkpoint 3-6 rounds ahead is several times their real cash), so the reserve costs eco against a non-banking
 opponent: not measured yet (B5).
 
