@@ -90,6 +90,92 @@ def test_tower_boost_live_task_and_expiry(gd, cfull, all_native):
     assert sum(1 for e in st.events.events if e.kind.value == "power_expired") == 2
 
 
+def _cooldown_exit(gd, m, side: int, tid: int, slot: int, limit: int, r=None) -> tuple[int, float, float]:
+    """Step ``m`` (and the Rollout ``r`` in lockstep, digests compared every tick) until weapon ``slot`` of tower
+    ``tid`` leaves COOLDOWN; (exit tick, the timer before the exit tick, the effective cooldown before it)."""
+    from bloonsim.engine.towers import WeaponPhase
+    from bloonsim.engine.weapons import effective_cooldown
+
+    t0 = m.state.sides[side].towers[tid]
+    w = gd.resolved(t0.type_name, tuple(t0.upgrade_seq)).weapons[slot]
+    for _ in range(limit):
+        t = m.state.sides[side].towers[tid]
+        ws = t.weapons[slot]
+        timer, cd = ws.timer, effective_cooldown(t, w, ws)
+        m.step(1)
+        if r is not None:
+            r.step(1)
+            assert r.digest() == m.digest(), m.tick
+        ws = m.state.sides[side].towers[tid].weapons[slot]
+        if ws.phase != WeaponPhase.COOLDOWN or ws.timer < timer:
+            return m.tick, timer, cd
+    raise AssertionError(f"weapon {tid}/{slot} still in COOLDOWN after {limit} ticks")
+
+
+def test_tower_boost_shortens_running_cooldown(gd, cfull, all_native):
+    """[C10-5] Tower Boost cast while a weapon is mid-COOLDOWN shortens that running cooldown at once: the weapon leaves
+    COOLDOWN at the first tick whose timer reaches the boosted cooldown, earlier than without the boost, on both engines
+    (digest-equal every tick, every tick native). Pins the per-tick re-evaluation of effective_cooldown through the
+    tower's stack (fs_weapons.cpp): a cooldown cached across the modifier change would leave at the unboosted tick."""
+    from bloonsim.constants import DT
+    from bloonsim.engine.towers import WeaponPhase
+    from bloonsim.engine.weapons import effective_cooldown
+    from bloonsim.f32 import f32
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.match.snapshot import clone_state
+
+    from .zoos import TOWER_BOOST
+
+    ms = zoo_state(gd, get_zoo(gd, "power_meta", powers=(f"{TOWER_BOOST}@0",)))  # ready Tower Boost trackers
+    m = Match.from_state(clone_state(ms), gd)
+    pick = None
+    for _ in range(600):  # a weapon early in a cooldown of at least 0.5 s, no modifier yet
+        m.step(1)
+        for si, side in enumerate(m.state.sides):
+            for t in side.towers.values():
+                rt = gd.resolved(t.type_name, tuple(t.upgrade_seq))
+                for slot, ws in enumerate(t.weapons):
+                    w = rt.weapons[slot] if slot < len(rt.weapons) else None
+                    if ws is None or w is None or t.modifiers or ws.phase != WeaponPhase.COOLDOWN:
+                        continue
+                    cd = effective_cooldown(t, w, ws)
+                    if cd >= 0.5 and 0.1 * cd <= ws.timer <= 0.3 * cd:
+                        pick = (si, t.id, slot, cd)
+                        break
+                if pick:
+                    break
+            if pick:
+                break
+        if pick:
+            break
+    assert pick, "no weapon early in a cooldown"
+    side, tid, slot, cd0 = pick
+    base = clone_state(m.state)
+
+    control = Match.from_state(clone_state(base), gd)  # no boost
+    exit_ctl, _, cd_ctl = _cooldown_exit(gd, control, side, tid, slot, 600)
+    assert cd_ctl == cd0
+
+    mb = Match.from_state(clone_state(base), gd)
+    r = Rollout(clone_state(base), gd, require_native=True)
+    assert r.is_native, r.fallback_reason
+    mb.submit(side, [ActivatePower(TOWER_BOOST)], at_tick=mb.tick)
+    r.submit(side, ActivatePower(TOWER_BOOST), at_tick=mb.tick)
+    exit_b, timer_b, cd_b = _cooldown_exit(gd, mb, side, tid, slot, 600, r)
+    assert r.python_ticks == 0
+    res = [a for a in mb.state.action_results if isinstance(a.action, ActivatePower)]
+    assert res and all(a.accepted for a in res), [(a.accepted, a.reason) for a in res]
+    assert mb.state.sides[side].towers[tid].modifiers, "the boost did not land on the tower"
+    assert cd_b < cd0, (cd_b, cd0)
+    assert exit_b < exit_ctl, (exit_b, exit_ctl)
+    # the exit tick is the first whose float32 timer reaches the boosted cooldown (the timer before it did not)
+    assert f32(cd_b - timer_b) > 0.0 and f32(cd_b - f32(timer_b + DT)) <= 0.0, (cd_b, timer_b)
+    nat = r.state.sides[side].towers[tid].weapons[slot]
+    ref = mb.state.sides[side].towers[tid].weapons[slot]
+    assert (nat.phase, nat.timer) == (ref.phase, ref.timer)
+
+
 def _inject_sabotage(ms) -> None:
     """Sabotage arrivals (network kind ``sabotage_power``) delivered in the next tick: Knock Out on field 0's first
     Village (an aura source), Team Tower Stun + Slow on field 1."""

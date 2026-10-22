@@ -739,6 +739,10 @@ struct WeaponSt {
     // dict never holds a key twice, so the checked slot is the one dget / dset_fl would find)
     int sr_idx = -1, rg_idx = -1;
     WinCache win;  // [C9-2] this slot's own First / Last scan window (fs_weapons.cpp find_weapon_target)
+    // [C10-5] row hint for `target` (fs_weapons.cpp target_row; internal, not exported): the row where row_of last
+    // found it, used only after checking that the row holds the id and is not purged (ids are unique and ascending,
+    // so that row is the one row_of returns); any value is safe, a stale one only costs the lookup
+    i64 trow = -1;
 };
 
 // engine.towers.TowerState (stage 2a: kind "tower", no modifiers / bank / store / lifetimes)
