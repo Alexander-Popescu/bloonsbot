@@ -25,10 +25,10 @@ Mode map lists containing this map: NoWaterMaps (ruleset Drylands).
 
 Spawn-flagged nodes: [0, 1]. BloonSendPath = 1. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0 | 1045.8 | 0 | 1045.8 | 1008.5 | 14.94 | (-21.4,127.2) | (118.7,335.9) |
-| sent | 1 | 1045.8 | 0 | 1045.8 | 1008.5 | 14.94 | (118.7,335.9) | (-21.4,127.2) |
+| natural | 0 | 1045.8 | 0 | 1045.8 | 1008.5 | 22.13 | (-21.4,127.2) | (118.7,335.9) |
+| sent | 1 | 1045.8 | 0 | 1045.8 | 1008.5 | 22.13 | (118.7,335.9) | (-21.4,127.2) |
 
 Path/mask agreement: 1020/1020 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 
@@ -41,10 +41,10 @@ Path/mask agreement: 1020/1020 on-screen samples along the node polylines (every
 
 Spawn-flagged nodes: [0, 1]. BloonSendPath = 1. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0 | 1045.8 | 0 | 1045.8 | 1008.5 | 14.94 | (261.4,127.2) | (121.3,335.9) |
-| sent | 1 | 1045.8 | 0 | 1045.8 | 1008.5 | 14.94 | (121.3,335.9) | (261.4,127.2) |
+| natural | 0 | 1045.8 | 0 | 1045.8 | 1008.5 | 22.13 | (261.4,127.2) | (121.3,335.9) |
+| sent | 1 | 1045.8 | 0 | 1045.8 | 1008.5 | 22.13 | (121.3,335.9) | (261.4,127.2) |
 
 Path/mask agreement: 1020/1020 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 

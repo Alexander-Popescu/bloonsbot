@@ -25,10 +25,10 @@ Mode map lists containing this map: WaterMaps (ruleset Wetlands).
 
 Spawn-flagged nodes: [0]. BloonSendPath = 0. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0 | 825 | 0 | 825 | 760.8 | 11.79 | (132.2,-34.2) | (113.5,350.1) |
-| sent | 0 | 825 | 0 | 825 | 760.8 | 11.79 | (132.2,-34.2) | (113.5,350.1) |
+| natural | 0 | 825 | 0 | 825 | 760.8 | 17.46 | (132.2,-34.2) | (113.5,350.1) |
+| sent | 0 | 825 | 0 | 825 | 760.8 | 17.46 | (132.2,-34.2) | (113.5,350.1) |
 
 Path/mask agreement: 415/415 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 
@@ -40,10 +40,10 @@ Path/mask agreement: 415/415 on-screen samples along the node polylines (every ~
 
 Spawn-flagged nodes: [0]. BloonSendPath = 0. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0 | 825 | 0 | 825 | 760.8 | 11.79 | (107.8,-34.2) | (126.5,350.1) |
-| sent | 0 | 825 | 0 | 825 | 760.8 | 11.79 | (107.8,-34.2) | (126.5,350.1) |
+| natural | 0 | 825 | 0 | 825 | 760.8 | 17.46 | (107.8,-34.2) | (126.5,350.1) |
+| sent | 0 | 825 | 0 | 825 | 760.8 | 17.46 | (107.8,-34.2) | (126.5,350.1) |
 
 Path/mask agreement: 415/415 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 

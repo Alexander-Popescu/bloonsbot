@@ -15,7 +15,7 @@ Source files: `BloonDefinitions/{Red,Blue,Green,Yellow,Pink,Black,White,Lead,Zeb
 | InitialHealth | hits ("damage points") the layer absorbs before popping into its children | `.bloon` field; Ceramic=10, MOAB=200, etc. Binary `CBloonManager::Add` scales field at bloon+0x300 by 0.5 for sent MOABs → it is the HP value |
 | RBE | Red Bloon Equivalent = total hits to fully destroy incl. all children | `.bloon` field `RBE`; recomputed recursively below (all match) |
 | Lives lost on leak | = the bloon's **file RBE** (static; not reduced by damage taken, not changed by camo/regrow, not changed by health scaling) | Binary `CGame::HandleEvent(CBloonEscapedEvent*)` @0x1002177d4 calls `CBloon::GetRBE()` (@0x100172990 returns `SBloonInfo+0x34`, i.e. the file value) and passes it to `CGame::ApplyPlayerDamage(int, …)` @0x100216e76 → `CGameProfile::AddHealth(-RBE)`. Wiki "Lives" page: "removes … lives (usually equal to its RBE)" — agrees |
-| BaseSpeed / SpeedMultiplier | game distance units per second (pixel-scale of the map; exact unit UNKNOWN) | `.bloon`. All bloons have BaseSpeed 70 |
+| BaseSpeed / SpeedMultiplier | map px per second after the load scale: the game stores BaseSpeed × f32(9/14), so the file's 70 is **45 px/s** (§2) | `.bloon`. All bloons have BaseSpeed 70 in the file. Verified (`[verify1]`): a fresh Sandbox Red moves 45 × 1.05 / 60 = 0.7875 map px per tick |
 | Radius / HitAddon | map distance units (collision radius; HitAddon only on MOAB-class, presumably extra hit radius — UNKNOWN exact use) | `.bloon` |
 | Scale | sprite scale factor (visual) | `.bloon`; absent = UNKNOWN default (probably 1.0) |
 
@@ -61,28 +61,43 @@ Raw values from files. The in-game speed formula found in the binary is
 (`CBloon::GetBloonSpeed()` @0x1001729ea, `CGameRules::GetBloonSpeedModifier(int)` @0x10029cd4c; rule offsets verified in
 `CGameRules::CGameRules(SGameRulesInfo const&)` @0x10029c3cc). For Assault + Boosts Only (same values under ClassicRules; not our scope): DifficultyBloonSpeedRound = 31,
 DifficultyBloonSpeedIncreasePerRound = 0.2 (`Default/Default.mode`), SpeedModifier = 0.05 (`Difficulty/Medium.mode`, which is
-layered into every Assault game — see economy_and_rules.md). **Inference:** info+0x40 = BaseSpeed and info+0x44 = SpeedMultiplier
-(consecutive fields in file order); not proven by reading the bloon parser.
+layered into every Assault game — see economy_and_rules.md). info+0x40 is the **scaled** BaseSpeed:
+`CBloonFactory::Create` @0x100082bb3 sets the JSON reader's scale to f32(9/14) (`mov dword [factory+0x30], 0x3f249249`,
+reset to 1.0 @0x100082bf9) right before reading `BaseSpeed`, so the file's 70 is stored as f32(70 × 9/14) = **45**;
+info+0x44 = SpeedMultiplier (unscaled).
 
-So (inferred) for round index r ≤ 31: speed = 70 × (SpeedMultiplier + 0.05); for r > 31 the additive term grows:
-r=36 → +0.05×2 = +0.10, r=41 → +0.15, etc. The "r" is the round counter (`CRoundManager`+0x28).
+**Engine speed (verified; ROADMAP H9).** `bloonsim/engine/bloons.py` `bloon_speed(gd, type, r)` is this function in float32:
+`f32(base × (SpeedMultiplier + max(1, 1 + (r − 31) × 0.2) × 0.05))`, with `base` from `bloonsim/data/bloons.py`
+`parse_bloon` → `bloonsim/data/units.py` `scale_bloon_speed` (BaseSpeed × `BLOON_SPEED_SCALE` = f32(9/14)) and the three rules
+from `gd.rules` (`difficulty_bloon_speed_round` 31, `difficulty_bloon_speed_increase_per_round` 0.2, `speed_modifier` 0.05).
+For round index r ≤ 31: **speed = 45 × (SpeedMultiplier + 0.05)**, a Red **47.25 px/s** (not 70 or 73.5: the earlier tables
+here and in `maps/_index.md` missed the 9/14 load scale). Verified on the Sandbox trace (`[verify1]`: a fresh Red moves
+45 × 1.05 / 60 = 0.7875 px in its first tick) and by every real-trace diff, which compares bloon distances each tick. For
+r > 31 the additive term grows by 0.2 × 0.05 = 0.01 per round: r = 32 → +0.06, r = 40 → +0.14 (Red 51.3 px/s). The "r" is the
+round counter (`CRoundManager`+0x28). `UpdateMotion` multiplies by `late_speed_factor(r)` = 1 up to round 102. One tick moves a
+bloon `speed / 60` px, so a route of L px takes ⌈L / (speed/60)⌉ ticks ≈ `L / speed` s (red times per map:
+`maps/_index.md`).
 
-| Bloon | BaseSpeed | SpeedMultiplier | BaseSpeed x SpeedMultiplier (raw) | Inferred in-game speed rounds <=31: BaseSpeed x (SpeedMultiplier + 0.05) | Relative to Red (raw) | Radius | Scale | HitAddon | DrawLayer | CanGoUnderground | RotateToPathDirection |
+Columns: file values, then the engine speed (regenerated from `bloon_speed(gd, type, 1)` on the Assault + Boosts Only data).
+
+| Bloon | BaseSpeed (file) | SpeedMultiplier | BaseSpeed x SpeedMultiplier (raw file) | Engine speed rounds <=31 (px/s): 45 x (SpeedMultiplier + 0.05) | Relative to Red (engine) | Radius | Scale | HitAddon | DrawLayer | CanGoUnderground | RotateToPathDirection |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Red | 70 | 1 | 70 | 73.5 | 1 | 10.4 | 0.8 | (absent) | (absent) | (absent) | (absent) |
-| Blue | 70 | 1.4 | 98 | 101.5 | 1.4 | 11.05 | 0.85 | (absent) | (absent) | (absent) | (absent) |
-| Green | 70 | 1.8 | 126 | 129.5 | 1.8 | 11.7 | 0.9 | (absent) | (absent) | (absent) | (absent) |
-| Yellow | 70 | 3.2 | 224 | 227.5 | 3.2 | 12.35 | 0.95 | (absent) | (absent) | (absent) | (absent) |
-| Pink | 70 | 3.5 | 245 | 248.5 | 3.5 | 13 | (absent) | (absent) | (absent) | (absent) | (absent) |
-| Black | 70 | 1.8 | 126 | 129.5 | 1.8 | 9.75 | 0.75 | (absent) | (absent) | (absent) | (absent) |
-| White | 70 | 2.0 | 140 | 143.5 | 2 | 9.75 | 0.75 | (absent) | (absent) | (absent) | (absent) |
-| Lead | 70 | 1.2 | 84 | 87.5 | 1.2 | 10 | 0.9 | (absent) | (absent) | (absent) | (absent) |
-| Zebra | 70 | 1.8 | 126 | 129.5 | 1.8 | 10 | 0.9 | (absent) | (absent) | (absent) | (absent) |
-| Rainbow | 70 | 2.2 | 154 | 157.5 | 2.2 | 13 | (absent) | (absent) | (absent) | (absent) | (absent) |
-| Ceramic | 70 | 2.5 | 175 | 178.5 | 2.5 | 13 | (absent) | (absent) | (absent) | True | (absent) |
-| MOAB | 70 | 1 | 70 | 73.5 | 1 | 30 | (absent) | 45 | Air | False | True |
-| BFB | 70 | 0.25 | 17.5 | 21 | 0.25 | 40 | (absent) | 65 | Air | False | True |
-| ZOMG | 70 | 0.18 | 12.6 | 16.1 | 0.18 | 45 | (absent) | 65 | Air | False | True |
+| Red | 70 | 1 | 70 | 47.25 | 1 | 10.4 | 0.8 | (absent) | (absent) | (absent) | (absent) |
+| Blue | 70 | 1.4 | 98 | 65.25 | 1.381 | 11.05 | 0.85 | (absent) | (absent) | (absent) | (absent) |
+| Green | 70 | 1.8 | 126 | 83.25 | 1.762 | 11.7 | 0.9 | (absent) | (absent) | (absent) | (absent) |
+| Yellow | 70 | 3.2 | 224 | 146.25 | 3.095 | 12.35 | 0.95 | (absent) | (absent) | (absent) | (absent) |
+| Pink | 70 | 3.5 | 245 | 159.75 | 3.381 | 13 | (absent) | (absent) | (absent) | (absent) | (absent) |
+| Black | 70 | 1.8 | 126 | 83.25 | 1.762 | 9.75 | 0.75 | (absent) | (absent) | (absent) | (absent) |
+| White | 70 | 2.0 | 140 | 92.25 | 1.952 | 9.75 | 0.75 | (absent) | (absent) | (absent) | (absent) |
+| Lead | 70 | 1.2 | 84 | 56.25 | 1.19 | 10 | 0.9 | (absent) | (absent) | (absent) | (absent) |
+| Zebra | 70 | 1.8 | 126 | 83.25 | 1.762 | 10 | 0.9 | (absent) | (absent) | (absent) | (absent) |
+| Rainbow | 70 | 2.2 | 154 | 101.25 | 2.143 | 13 | (absent) | (absent) | (absent) | (absent) | (absent) |
+| Ceramic | 70 | 2.5 | 175 | 114.75 | 2.429 | 13 | (absent) | (absent) | (absent) | True | (absent) |
+| MOAB | 70 | 1 | 70 | 47.25 | 1 | 30 | (absent) | 45 | Air | False | True |
+| BFB | 70 | 0.25 | 17.5 | 13.5 | 0.286 | 40 | (absent) | 65 | Air | False | True |
+| ZOMG | 70 | 0.18 | 12.6 | 10.35 | 0.219 | 45 | (absent) | 65 | Air | False | True |
+
+Example (Park's 1046 px sent route, `L / speed`): Red 22.1 s, BFB 77.5 s, ZOMG 101.1 s.
 
 Speed modifiers from powers (Bloon Boost etc.) are documented in `research/powers.md`; they multiply sent-bloon speed via
 `SBloonSpawnModifier` (binary `CRoundManager::SendBloonWave` @0x1001567ae copies spawn modifiers onto each sent wave).
@@ -164,8 +179,10 @@ bloon gets a `CFreeplayStatusEffect` (`CBloonWave::SpawnBloon` @0x10034ac64 comp
 ## Open questions (bloons)
 
 1. Regrow mechanics (regrow interval, which layer it regrows to) — not in JSON; UNKNOWN.
-2. Exact unit of BaseSpeed/Radius (px of the 2D map? map is presumably ~ 480×320-ish logical units) — UNKNOWN.
-3. Speed formula field mapping (info+0x40 = BaseSpeed, info+0x44 = SpeedMultiplier) is inferred from field order, not proven.
+2. ~~Exact unit of BaseSpeed/Radius~~ ANSWERED for speed (ROADMAP H9): map px per second after the f32(9/14) load scale (§2;
+   a side is 240 × 320 map px, `maps/_index.md`). Radius: map px, unscaled (`docs/simulator/engine_semantics.md` §1.5).
+3. ~~Speed formula field mapping~~ ANSWERED: info+0x40 = BaseSpeed × f32(9/14) (`CBloonFactory::Create` @0x100082bb3),
+   info+0x44 = SpeedMultiplier; the engine formula is trace-verified (§2).
 4. Whether children of a *sent* MOAB-class bloon also get the ×0.5 (assumed no) — not traced.
 5. `HitAddon` semantics (extra hitbox radius?) and the effect of `CanGoUnderground` — UNKNOWN.
 6. Effect of `CFreeplayStatusEffect` after round 43 — UNKNOWN.
