@@ -148,7 +148,9 @@ def test_decisions_never_wait_for_thinks(realtime_run):
     # pruned plans, the defender's sub-forks inside a worker)
     threat = [t for t in fin if t[1] == "threat"]
     assert threat and all(t[6] >= 300.0 for t in threat), [(t[0], t[6], t[8]) for t in fin]
-    assert summary["think_run_ms"]["p50"] >= 300.0, summary["think_run_ms"]
+    # the summary covers kill thinks too, which may wait on fewer than 6 slowed forks (and their lattice is native
+    # since live-cpp-lattice), so only its max is bound by the threat thinks' 300 ms
+    assert summary["think_run_ms"]["max"] >= 300.0, summary["think_run_ms"]
     # live-resident: the deferred thinks' forkers ship as recipes over resident beliefs (verified on the workers),
     # never as full bases (the prep stage edits no forker base); the rows' pool deltas add up to the pool's stats
     pool_sum = summary["pool"]
