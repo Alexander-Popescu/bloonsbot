@@ -5,7 +5,9 @@
 //   Data.add_mask(...)            [C3] one map side's placement mask; Data.set_spec_compiler(fn) upgrade specs
 //   Sim(data, state_pack)         a MatchState imported by bloonsim/fast/bridge.py
 //   Sim.step(n, skip_apply, stop) up to n ticks -> (ticks run, code): 0 done, 1 match over, 2 a due action needs
-//                                 Python, 3 a stop condition holds ([C3] StopWhen)
+//                                 Python, 3 a stop condition holds ([C3] StopWhen), 4 [C10-1] a shadow fork became
+//                                 invalid after the last tick run (Sim.shadow_reason)
+//   Sim.record_reference / reference / set_shadow / side_fingerprint   [C10-1] the shadow attacker field (below)
 //   Sim.clone() / Sim.dump()      copy / export pack
 //   Sim.submit(...)               queue a natively applied action (SendBloons, Bloon Boost, [C3] tower actions)
 //   Sim.state_hash(logs=False)    [C5] 64-bit hash of the exported state (fs_hash.cpp), for sampling checks
@@ -389,7 +391,7 @@ static long long run_nogil(State& s, const StopWhen& w, long long budget, int* b
     *busy = 1;  // set and cleared with the GIL held: other threads see it in sim_busy
     Py_BEGIN_ALLOW_THREADS
     while (k < budget) {
-        if (s.result.set) break;
+        if (s.result.set || s.sh_bad) break;  // [C10-1] a shadow_bad tick ends the chunk
         if (w.any && stop_hit(s, w)) break;
         if (action_due(s) || !nogil_field_quick(s)) break;
         if (s.sides[0].round.round > rmax[0] || s.sides[1].round.round > rmax[1]) break;
@@ -452,6 +454,7 @@ static PyObject* sim_step(PySim* self, PyObject* const* args, Py_ssize_t nargs, 
     long long ran = 0;
     int code = 0;
     while (ran < n) {
+        if (s.sh_bad) { code = 4; break; }  // [C10-1] the shadow fork is invalid (Sim.shadow_reason)
         if (s.result.set) { code = 1; break; }
         if (w.any && stop_hit(s, w)) { code = 3; break; }
         bool skip = skip_first && ran == 0;
@@ -466,12 +469,14 @@ static PyObject* sim_step(PySim* self, PyObject* const* args, Py_ssize_t nargs, 
             EngineWrite xl;  // GIL-held tick: may intern, compile a spec, fill the speed memo
             ok = skip || due_actions_native(s);
             if (ok) step_tick(s, skip);
+            else if (s.sh_slot >= 0) s.shadow_mark(SB_PYTHON);  // [C10-1] a shadow fork never runs on Python
         }
-        if (!ok) { code = 2; break; }
+        if (!ok) { code = s.sh_bad ? 4 : 2; break; }
         if (PyErr_Occurred()) return nullptr;
         g_gil_ticks += 1;
         ran++;
     }
+    if (code == 0 && s.sh_bad) code = 4;
     if (code == 0 && s.result.set) code = 1;
     if (code == 0 && w.any && stop_hit(s, w)) code = 3;
     PyObject* r = PyTuple_New(2);
@@ -499,6 +504,10 @@ static PyObject* sim_state_hash(PySim* self, PyObject* args, PyObject* kwargs) {
     int logs = 0;
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|p", (char**)kwlist, &logs)) return nullptr;
     SIM_GUARD(self, nullptr);
+    if (self->s->sh_slot >= 0) {  // [C10-1] the attacker's side is stale by design
+        PyErr_SetString(PyExc_RuntimeError, "state_hash of a shadow fork (its attacker field is not stepped)");
+        return nullptr;
+    }
     u64 h = 0;
     if (!state_hash(*self->s, logs != 0, &h)) return nullptr;
     return PyLong_FromUnsignedLongLong((unsigned long long)h);
@@ -507,6 +516,10 @@ static PyObject* sim_state_hash(PySim* self, PyObject* args, PyObject* kwargs) {
 // [D] fs_obs.cpp: build_observation on the live state (holds the GIL, reads only), the outcome without an export
 static PyObject* sim_observation(PySim* self, PyObject* const* args, Py_ssize_t nargs) {
     SIM_GUARD(self, nullptr);
+    if (self->s->sh_slot >= 0) {  // [C10-1] either player's observation reads the stale attacker field / player
+        PyErr_SetString(PyExc_RuntimeError, "observation of a shadow fork (its attacker field is not stepped)");
+        return nullptr;
+    }
     return obs_build(*self->s, args, nargs);
 }
 static PyObject* sim_outcome(PySim* self, PyObject*) {
@@ -677,9 +690,485 @@ static PyObject* sim_get_next_pending_tick(PySim* self, void*) {
     return PyLong_FromLongLong(self->s->pending.front().tick);
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// [C10-1] shadow attacker field: the reference, the shadow fork, the defender fingerprint
+// ------------------------------------------------------------------------------------------------------------
+//
+// Sim.record_reference(slot)      start recording slot S's reference on this (two-field) fork: base hash, t0
+// Sim.reference() -> tuple        (1, slot, base_hash, t0, t_end, ((round, tick), ...) starts,
+//                                  ((round, tick), ...) completions of S, (S's reseed draws per start, ...), taint);
+//                                  t_end = this Sim's tick (the reference covers [t0, t_end)); taint None, or the
+//                                  reason the reference fork's S field is not every fork's (S_ACTION, L_SEND, L_BOOST)
+// Sim.set_shadow(slot, ref)       make this fresh clone of the base a shadow fork of attacker S (ValueError "<CODE>:
+//                                  why" when refused: STATE, REF, HASH, ALIVE, POWER, ECO, STATIC)
+// Sim.shadow_reason               None while valid (or not a shadow), else the ShadowBad name; Sim.step code 4
+// Sim.shadow_slot / shadow_id0    S (-1 = not a shadow) / next_id at set_shadow
+// Sim.shadow_progress             (off the reference, starts matched, completions replayed, deadline | None,
+//                                  sh_static, sh_cash_exact) (tests)
+// Sim.shadow_mark(name)           set a reason from Python (Rollout.submit's NEW_ID check)
+// Sim.side_fingerprint(slot)      a 64-bit hash of side and player `slot` without ids (tests)
+
+static const char* const SHADOW_REASONS[SB_N] = {nullptr,  "CASH",    "L_SEND", "S_ACTION",  "ROUND", "REF_END",
+                                                  "NEW_ID", "RESEED", "L_BOOST", "L_FOREIGN", "PYTHON"};
+
+static bool sim_slot_arg(PyObject* a, int* out) {
+    long v = PyLong_AsLong(a);
+    if (v == -1 && PyErr_Occurred()) return false;
+    if (v != 0 && v != 1) {
+        PyErr_SetString(PyExc_ValueError, "slot must be 0 or 1");
+        return false;
+    }
+    *out = (int)v;
+    return true;
+}
+
+static PyObject* sim_record_reference(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    int slot;
+    if (!sim_slot_arg(a, &slot)) return nullptr;
+    State& s = *self->s;
+    if (s.sh_slot >= 0) {
+        PyErr_SetString(PyExc_ValueError, "STATE: a shadow fork cannot record a reference");
+        return nullptr;
+    }
+    u64 h = 0;
+    if (!state_hash(s, false, &h)) return nullptr;
+    s.ref_rec = ShadowRef();
+    s.ref_rec.slot = slot;
+    s.ref_rec.base_hash = h;
+    s.ref_rec.t0 = s.tick;
+    s.ref_slot = slot;
+    s.ref_taint = SB_NONE;
+    Py_RETURN_NONE;
+}
+
+static PyObject* pairs_tuple(const std::vector<i64>& a, const std::vector<i64>& b) {
+    PyObject* t = PyTuple_New((Py_ssize_t)a.size());
+    if (!t) return nullptr;
+    for (size_t i = 0; i < a.size(); i++) PyTuple_SET_ITEM(t, (Py_ssize_t)i, Py_BuildValue("(LL)", a[i], b[i]));
+    return t;
+}
+
+static PyObject* sim_reference(PySim* self, PyObject*) {
+    SIM_GUARD(self, nullptr);
+    const State& s = *self->s;
+    if (s.ref_slot < 0) {
+        PyErr_SetString(PyExc_RuntimeError, "this Sim records no reference (record_reference)");
+        return nullptr;
+    }
+    const ShadowRef& R = s.ref_rec;
+    PyObject* draws = PyTuple_New((Py_ssize_t)R.draws.size());
+    if (!draws) return nullptr;
+    for (size_t i = 0; i < R.draws.size(); i++) PyTuple_SET_ITEM(draws, (Py_ssize_t)i, PyLong_FromLongLong(R.draws[i]));
+    PyObject* taint = s.ref_taint > SB_NONE && s.ref_taint < SB_N ? PyUnicode_FromString(SHADOW_REASONS[s.ref_taint])
+                                                                     : (Py_INCREF(Py_None), Py_None);
+    return Py_BuildValue("(iiKLLNNNN)", 1, R.slot, (unsigned long long)R.base_hash, R.t0, s.tick,
+                         pairs_tuple(R.start_round, R.start_tick), pairs_tuple(R.comp_round, R.comp_tick), draws, taint);
+}
+
+static bool ref_pairs_from(PyObject* o, std::vector<i64>* a, std::vector<i64>* b) {
+    Seq t(o);
+    if (!t.ok()) return false;
+    for (Py_ssize_t i = 0; i < t.size(); i++) {
+        Seq p(t[i]);
+        i64 x, y;
+        if (!p.ok() || p.size() != 2 || !as_i64(p[0], &x) || !as_i64(p[1], &y)) return false;
+        a->push_back(x);
+        b->push_back(y);
+    }
+    return true;
+}
+
+static bool ref_from(PyObject* o, ShadowRef* R, bool* tainted) {
+    Seq t(o);
+    i64 ver = 0, slot = -1;
+    if (!t.ok() || t.size() != 9 || !as_i64(t[0], &ver) || ver != 1 || !as_i64(t[1], &slot) || slot < 0 || slot > 1)
+        return false;
+    *tainted = t[8] != Py_None;
+    unsigned long long h = PyLong_AsUnsignedLongLong(t[2]);
+    if (PyErr_Occurred()) return false;
+    R->slot = (int)slot;
+    R->base_hash = (u64)h;
+    if (!as_i64(t[3], &R->t0) || !as_i64(t[4], &R->t_end)) return false;
+    if (!ref_pairs_from(t[5], &R->start_round, &R->start_tick)) return false;
+    if (!ref_pairs_from(t[6], &R->comp_round, &R->comp_tick)) return false;
+    Seq d(t[7]);
+    if (!d.ok() || d.size() != (Py_ssize_t)R->start_tick.size()) return false;
+    for (Py_ssize_t i = 0; i < d.size(); i++) {
+        i64 v;
+        if (!as_i64(d[i], &v)) return false;
+        R->draws.push_back(v);
+    }
+    return true;
+}
+
+// a task tree: no node that adds towers to the field (CreateTower, LaunchAircraft)
+static bool node_static(const TaskNode& n) {
+    if (n.type == TT_CREATE_TOWER || n.launch) return false;
+    for (auto& ch : n.children)
+        if (!node_static(ch)) return false;
+    return true;
+}
+// a task tree: no node that can lower its owner's cash or income (IncomeChange / Collectable ranges below 0)
+static bool node_eco_ok(const TaskNode& n) {
+    const ColNode& cn = n.col;
+    if (n.type == TT_INCOME_CHANGE && (cn.ic_lo * cn.ic_mul < 0.0 || cn.ic_hi * cn.ic_mul < 0.0 || cn.bim < 0.0))
+        return false;
+    if (n.type == TT_COLLECTABLE && (cn.money_lo < 0.0 || cn.money_hi < 0.0 || cn.money_multiplier < 0.0 ||
+                                     cn.income_mul < 0.0 || (cn.has_inc && (cn.inc_lo < 0.0 || cn.inc_hi < 0.0))))
+        return false;
+    for (auto& ch : n.children)
+        if (!node_eco_ok(ch)) return false;
+    return true;
+}
+static const TaskNode* task_node(const Task& k) {
+    if (k.kind == TK_PROJECTILE) return k.p.node;
+    if (k.is_live3()) return k.l.node;
+    if (k.kind == TK_COLLECTABLE || k.kind == TK_HOVER_COLLECT || k.kind == TK_RANDOMFIRE) return k.c.node;
+    if (k.kind >= TK_PW_PROFILE && k.kind <= TK_PW_WIPE && k.pw) return k.pw->node;
+    return nullptr;
+}
+// every task tree S's field can run: its towers' specs and its live tasks' nodes
+template <class F>
+static bool s_trees_all(const State& s, int S, F f) {
+    const Side& side = s.sides[(size_t)S];
+    for (auto& t : side.towers) {
+        if (t.spec < 0 || (size_t)t.spec >= s.data->specs.size()) return false;
+        const TowerSpec& ts = *s.data->specs[(size_t)t.spec];
+        for (auto& w : ts.weapons)
+            if (w)
+                for (auto& n : w->tasks)
+                    if (!f(n)) return false;
+    }
+    for (const std::deque<Task>* q : {&side.tasks, &side.pending_tasks})
+        for (auto& k : *q) {
+            const TaskNode* n = task_node(k);
+            if (n && !f(*n)) return false;
+        }
+    return true;
+}
+// sh_static: S's tower set (kinds, children, lifetimes) cannot change without an action of S, so S's reseed draw
+// count, send_unlock_reducers and owns_monkey_town are those of the frozen field: no aircraft / sub-towers, no
+// children, no lifetimes, no pending joins, no tree that creates towers
+static bool shadow_static(const State& s, int S) {
+    for (auto& t : s.sides[(size_t)S].towers) {
+        if (t.kind != K2::k_tower && t.kind != K2::k_power) return false;
+        if (!t.children.empty() || t.sub.has_life || t.sub.has_rlife || sub_pending(t)) return false;
+    }
+    return s_trees_all(s, S, [](const TaskNode& n) { return node_static(n); });
+}
+
+// what a task tree can do to its owner's cash without an action: an IncomeChange or a Collectable that pays by
+// itself (AutoCollect, GivesCashWhenExpired) pays; a plain Collectable pays only when collected, which without an
+// action only a collector does (CollectCollectables: farmers, Bloonchipper; HoverCollect tasks)
+struct CashFlags {
+    bool pays = false, collectable = false, collector = false;
+};
+static void node_cash(const TaskNode& n, CashFlags* f) {
+    if (n.type == TT_INCOME_CHANGE) f->pays = true;
+    if (n.type == TT_COLLECT_COLLECTABLES) f->collector = true;
+    if (n.type == TT_COLLECTABLE) {
+        f->collectable = true;
+        if (n.col.auto_collect || n.col.gives_cash_when_expired) f->pays = true;
+    }
+    for (auto& ch : n.children) node_cash(ch, f);
+}
+// sh_cash_exact: S's field cannot change S's cash or income without an action of S (Battles pays nothing per pop;
+// the field's money comes from collectables, banks and IncomeChange, PERFORMANCE §10.17 A2), so the shadowed
+// attacker's cash is its two-field cash and a refusal for cash is exact
+static bool shadow_cash_exact(const State& s, int S) {
+    CashFlags f;
+    for (const std::deque<Task>* q : {&s.sides[(size_t)S].tasks, &s.sides[(size_t)S].pending_tasks})
+        for (auto& k : *q) {
+            if (!k.alive) continue;
+            if (k.kind == TK_HOVER_COLLECT) f.collector = true;
+            if (k.kind == TK_COLLECTABLE) {
+                f.collectable = true;
+                if (k.c.gives_cash_when_expired && k.c.uncollected) f.pays = true;
+            }
+        }
+    const bool walked = s_trees_all(s, S, [&](const TaskNode& n) {  // false only for a tower without a spec
+        node_cash(n, &f);
+        return true;
+    });
+    return walked && !f.pays && !(f.collectable && f.collector);
+}
+
+static bool shadow_refuse(const char* code, const std::string& why) {
+    PyErr_Format(PyExc_ValueError, "%s: %s", code, why.c_str());
+    return false;
+}
+
+// the guards of set_shadow beyond the hash (C10_PLAN §2.1 table "powers"; PERFORMANCE §10.17 A2 / A3)
+static bool shadow_guards(const State& s, int S, bool st) {
+    static const char* const BOOSTS[] = {"BloonPower_Boost", "TowerPower_Boost", "TrackPower_RedHotSpikes"};
+    auto boost = [](int name) {
+        const std::string n = str_of(name);
+        for (const char* b : BOOSTS)
+            if (n == b) return true;
+        return false;
+    };
+    // Boosts Only: no other power in a loadout, no live power task of another power, no other power's message
+    for (auto& p : s.players)
+        for (auto& tr : p.powers)
+            if (!boost(tr.power)) return shadow_refuse("POWER", "loadout power " + str_of(tr.power));
+    for (auto& sd : s.sides) {
+        for (const std::deque<Task>* q : {&sd.tasks, &sd.pending_tasks})
+            for (auto& k : *q)
+                if (k.kind >= TK_PW_PROFILE && k.kind <= TK_PW_STATUS)
+                    return shadow_refuse("POWER", "a sabotage / economy power task");
+        for (auto& m : sd.spawn_modifiers)
+            if (str_of(m.source) != "BloonPower_Boost")
+                return shadow_refuse("POWER", "spawn modifier of " + str_of(m.source));
+    }
+    for (auto& m : s.network)
+        if (m.kind == K::power_effect || str_of(m.kind) == "opponent_bloon_leaks")
+            return shadow_refuse("POWER", "a power message in flight");
+    // S's purchases read S's spawn modifiers' cost / eco multipliers (fs_powers.cpp pw_send_cost_mult,
+    // pw_send_eco): frozen in shadow, expiring in the two-field fork; exact only without such a key
+    static const char* const COST_KEYS[] = {"BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier",
+                                            "IncomeNegativeMultiplier", "IncomePositiveMultiplier"};
+    for (auto& m : s.sides[(size_t)S].spawn_modifiers)
+        for (const char* k : COST_KEYS)
+            if (dget(m.params, intern(std::string(k))))
+                return shadow_refuse("POWER", std::string("an attacker spawn modifier with ") + k);
+    // the cash argument needs S's field never to lower S's cash or income
+    if (!s_trees_all(s, S, [](const TaskNode& n) { return node_eco_ok(n); }))
+        return shadow_refuse("ECO", "an attacker task can lower its cash or income");
+    for (auto& k : s.sides[(size_t)S].tasks)
+        if (k.kind == TK_COLLECTABLE && k.c.value < 0.0) return shadow_refuse("ECO", "a negative collectable");
+    // S's send_unlock_reducers (a removed BoostReducer tower gives one back) and owns_monkey_town (do_send's eco)
+    // follow S's tower set: frozen in shadow
+    if (!st) {
+        const Data& d = *s.data;
+        for (auto& t : s.sides[(size_t)S].towers) {
+            const Val* v = dget(t.flags, KS::bloon_round_reducer);
+            if (v && v->truthy()) return shadow_refuse("STATIC", "a BoostReducer tower on a changing field");
+            if (t.type_name == d.mt_type) return shadow_refuse("STATIC", "a Monkey Town candidate on a changing field");
+        }
+        bool mt = !s_trees_all(s, S, [&](const TaskNode& n) {
+            std::vector<const TaskNode*> st2{&n};
+            while (!st2.empty()) {
+                const TaskNode* x = st2.back();
+                st2.pop_back();
+                if (x->type == TT_CREATE_TOWER && x->sub.tower_type == d.mt_type) return false;
+                for (auto& ch : x->children) st2.push_back(&ch);
+            }
+            return true;
+        });
+        if (mt) return shadow_refuse("STATIC", "a tree creating Monkey Town candidates");
+    }
+    return true;
+}
+
+static PyObject* sim_set_shadow(PySim* self, PyObject* args) {
+    int slot;
+    PyObject* ref;
+    if (!PyArg_ParseTuple(args, "iO", &slot, &ref)) return nullptr;
+    SIM_GUARD(self, nullptr);
+    if (slot != 0 && slot != 1) {
+        PyErr_SetString(PyExc_ValueError, "STATE: slot must be 0 or 1");
+        return nullptr;
+    }
+    State& s = *self->s;
+    auto R = std::make_shared<ShadowRef>();
+    bool tainted = false;
+    if (!ref_from(ref, R.get(), &tainted)) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "STATE: not a Sim.reference() tuple");
+        return nullptr;
+    }
+    if (R->slot != slot) return shadow_refuse("STATE", "the reference is of the other slot"), nullptr;
+    if (tainted) return shadow_refuse("REF", "the reference fork had an attacker action or a defender send"), nullptr;
+    if (s.sh_slot >= 0) return shadow_refuse("STATE", "already a shadow fork"), nullptr;
+    if (s.ref_slot >= 0) return shadow_refuse("STATE", "a recording fork cannot be a shadow fork"), nullptr;
+    if (s.result.set) return shadow_refuse("STATE", "the match is over"), nullptr;
+    if (s.tick != R->t0) return shadow_refuse("HASH", "the fork is not at the reference's base tick"), nullptr;
+    u64 h = 0;
+    if (!state_hash(s, false, &h)) return nullptr;
+    if (h != R->base_hash) return shadow_refuse("HASH", "the fork is not the reference's base"), nullptr;
+    if (s.players[(size_t)slot].lives < 100000000)
+        return shadow_refuse("ALIVE", "the attacker is not kept alive"), nullptr;
+    bool st = shadow_static(s, slot);
+    if (!shadow_guards(s, slot, st)) return nullptr;
+    s.sh_ref = std::move(R);
+    s.sh_slot = slot;
+    s.sh_bad = SB_NONE;
+    s.sh_off = false;
+    s.sh_k = 0;
+    s.sh_ci = 0;
+    s.sh_cur = -1;
+    s.sh_deadline = INT64_MAX;
+    s.sh_id0 = s.next_id;
+    s.sh_static = st;
+    s.sh_cash_exact = shadow_cash_exact(s, slot);
+    Py_RETURN_NONE;
+}
+
+static PyObject* sim_shadow_mark(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    const char* name = PyUnicode_AsUTF8(a);
+    if (!name) return nullptr;
+    State& s = *self->s;
+    if (s.sh_slot < 0) {
+        PyErr_SetString(PyExc_RuntimeError, "not a shadow fork");
+        return nullptr;
+    }
+    for (int i = 1; i < SB_N; i++)
+        if (std::strcmp(name, SHADOW_REASONS[i]) == 0) {
+            s.shadow_mark(i);
+            Py_RETURN_NONE;
+        }
+    PyErr_Format(PyExc_ValueError, "unknown shadow reason %s", name);
+    return nullptr;
+}
+
+static PyObject* sim_get_shadow_reason(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    const State& s = *self->s;
+    if (s.sh_bad <= SB_NONE || s.sh_bad >= SB_N) Py_RETURN_NONE;
+    return PyUnicode_FromString(SHADOW_REASONS[s.sh_bad]);
+}
+static PyObject* sim_get_shadow_slot(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromLong(self->s->sh_slot);
+}
+static PyObject* sim_get_shadow_id0(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    if (self->s->sh_slot < 0) Py_RETURN_NONE;
+    return PyLong_FromLongLong(self->s->sh_id0);
+}
+static PyObject* sim_get_shadow_progress(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    const State& s = *self->s;
+    if (s.sh_slot < 0) Py_RETURN_NONE;
+    PyObject* dl = s.sh_off && s.sh_deadline != INT64_MAX ? PyLong_FromLongLong(s.sh_deadline)
+                                                         : (Py_INCREF(Py_None), Py_None);
+    return Py_BuildValue("(ONnNOO)", s.sh_off ? Py_True : Py_False, PyLong_FromSize_t(s.sh_k), (Py_ssize_t)s.sh_ci,
+                         dl, s.sh_static ? Py_True : Py_False, s.sh_cash_exact ? Py_True : Py_False);
+}
+
+// side_fingerprint: a hash of side `slot` and player `slot` that leaves out every id (a shadow fork relabels them):
+// bloon rows in row order, towers in vector order (targets as row indices), live tasks in order, the spawner, the
+// spawn modifiers, the round slot, the player, the shared round state, the slot's named RNG streams and the network
+// messages (without seq; without the attacker-leak `lives` messages and net_tick payloads, which a shadow fork does
+// not reproduce: observation only)
+static inline void hf(Hash64& H, double v) {
+    u64 w;
+    std::memcpy(&w, &v, 8);
+    H.u(w);
+}
+static u64 side_fingerprint(const State& s, int slot) {
+    Hash64 H(0x5ad0f1e1d0c10a1ull);
+    const Side& sd = s.sides[(size_t)slot];
+    const Player& p = s.players[(size_t)slot];
+    const Bloons& b = sd.bloons;
+    auto row = [&](bool has, i64 id) -> i64 { return has ? b.row_of(id) : -2; };
+    H.tag('B');
+    H.u((u64)b.live_rows());
+    for (i64 i = 0; i < b.n; i++) {
+        if (b.purged[(size_t)i]) continue;
+        H.u((u64)i);
+        H.u(b.alive[i]); H.u(b.popped[i]); H.u((u64)b.type_idx[i]); H.u((u64)b.spawned_type_idx[i]);
+        hf(H, b.health[i]); hf(H, b.max_health[i]); H.u((u64)b.route[i]); hf(H, b.distance[i]);
+        hf(H, b.x[i]); hf(H, b.y[i]); H.u(b.camo[i]); H.u(b.regrow[i]); hf(H, b.regrow_timer[i]);
+        H.u(b.sent[i]); H.u(b.natural[i]); H.u(b.underground[i]); H.u((u64)b.spawn_round[i]); H.u(b.freeplay[i]);
+        if (b.statuses.any && (size_t)i < b.statuses.st.size() && b.statuses.st[(size_t)i])
+            for (auto& si : b.statuses.v[(size_t)i]) {
+                H.u(si.bit); hf(H, si.remaining); H.u((u64)si.layers_left); hf(H, si.speed_scale);
+                hf(H, si.damage_rate); hf(H, si.dot_timer); H.u(si.permanent); hf(H, si.duration); H.u(si.kind);
+                H.u(si.has_src_player); H.u((u64)si.source_player);
+            }
+    }
+    H.tag('T');
+    H.u((u64)sd.towers.size());
+    for (auto& t : sd.towers) {
+        H.u((u64)t.type_name); hf(H, t.x); hf(H, t.y);
+        for (i64 u : t.upgrade_seq) H.u((u64)u);
+        H.u((u64)t.kind); H.u((u64)t.owner); H.u((u64)t.placed_tick); hf(H, t.total_spent); H.u((u64)t.targeting);
+        H.u((u64)t.rng_state); H.u(t.enabled); H.u((u64)t.children.size()); H.u((u64)t.mods.size());
+        H.u(t.bank.present); hf(H, t.bank.balance); H.u(t.sub.has_life); hf(H, t.sub.life);
+        for (auto& ws : t.weapons) {
+            H.u(ws.present); H.u((u64)ws.slot); H.u((u64)ws.phase); hf(H, ws.timer); H.u((u64)row(ws.has_target, ws.target));
+            H.u(ws.enabled); H.u(ws.has_ammo); H.u((u64)ws.ammo); H.u((u64)ws.shots_this_round);
+            H.u(ws.has_cd_override); hf(H, ws.cd_override); H.u((u64)ws.sequence_pos);
+        }
+    }
+    H.tag('K');
+    for (const std::deque<Task>* q : {&sd.tasks, &sd.pending_tasks}) {
+        H.u((u64)q->size());
+        for (auto& k : *q) {
+            H.u((u64)k.kind); H.u(k.alive);
+            if (k.kind == TK_PROJECTILE) {
+                const Projectile& pr = k.p;
+                hf(H, pr.x); hf(H, pr.y); hf(H, pr.heading); hf(H, pr.speed); hf(H, pr.travelled); hf(H, pr.elapsed);
+                H.u((u64)pr.pierce_left); H.u(pr.landed); H.u((u64)row(pr.has_target, pr.target_bloon));
+            } else if (k.is_live3()) {
+                hf(H, k.l.ox); hf(H, k.l.oy); hf(H, k.l.elapsed); hf(H, k.l.delay);
+                H.u((u64)row(k.l.has_target, k.l.target_bloon));
+            } else if (k.kind == TK_COLLECTABLE || k.kind == TK_HOVER_COLLECT || k.kind == TK_RANDOMFIRE) {
+                hf(H, k.c.x); hf(H, k.c.y); hf(H, k.c.value); hf(H, k.c.elapsed);
+            }
+        }
+    }
+    H.tag('S');
+    for (const std::vector<WaveRuntime>* q : {&sd.spawner.natural_waves, &sd.spawner.send_queue}) {
+        H.u((u64)q->size());
+        for (auto& w : *q) {
+            H.u((u64)w.bloon); H.u((u64)w.remaining_count); hf(H, w.interval); hf(H, w.timer); H.u(w.camo);
+            H.u(w.regrow); H.u(w.sent); H.u((u64)w.bloonset); H.u(w.has_sender); H.u((u64)w.sender);
+            H.u((u64)w.queued_tick);
+            for (auto& m : w.modifiers) { hf(H, m.interval_multiplier); hf(H, m.remaining); }
+        }
+    }
+    H.u((u64)sd.spawner.spawn_counter);
+    for (auto& m : sd.spawn_modifiers) {
+        H.u((u64)m.source); H.u((u64)m.owner_player); hf(H, m.remaining); H.u((u64)m.affects);
+        hf(H, m.speed_multiplier); hf(H, m.interval_multiplier); hf(H, m.health_multiplier); H.u((u64)m.persists);
+    }
+    H.tag('R');
+    const RoundSlot& rs = sd.round;
+    H.u((u64)rs.round); H.u(rs.active); H.u((u64)rs.natural_alive); H.u(rs.has_completed_at); hf(H, rs.completed_at);
+    hf(H, rs.spawn_window); H.u((u64)rs.pattern_round); H.u((u64)rs.pattern_pos);
+    H.tag('P');
+    hf(H, p.cash); hf(H, p.income); H.u((u64)p.lives); hf(H, p.income_timer); hf(H, p.income_multiplier);
+    hf(H, p.game_time);
+    for (auto& tr : p.powers) { H.u((u64)tr.power); H.u((u64)tr.uses); H.u((u64)tr.max_uses); hf(H, tr.elapsed); }
+    hf(H, p.global_power_lock); H.u((u64)p.send_unlock_reducers); H.u(p.game_over); hf(H, p.net_tick_timer);
+    H.u(p.has_cursor); hf(H, p.cursor_x); hf(H, p.cursor_y);
+    H.tag('G');
+    const RoundState& g = s.round;
+    H.u((u64)g.current); H.u((u64)g.round_seed); H.u((u64)g.round_rng); H.u(g.has_host_completed);
+    H.u(g.has_guest_completed); hf(H, g.host_completed_at); hf(H, g.guest_completed_at); hf(H, g.round_started_at);
+    for (auto& t : g.timers) { hf(H, t.threshold); hf(H, t.elapsed); H.u((u64)t.round); H.u((u64)t.reason); }
+    const std::string pre = "side" + std::to_string(slot) + ".";
+    for (auto& st : s.streams)
+        if (str_of(st.first).compare(0, pre.size(), pre) == 0) { H.u((u64)st.first); H.u(st.second); }
+    H.tag('N');
+    for (auto& m : s.network) {
+        if (m.sender != slot && m.kind == K::lives) continue;  // the other side's leaks (absent in a shadow fork)
+        hf(H, m.deliver_at); H.u((u64)m.sender); H.u((u64)m.kind); H.u((u64)m.posted_tick);
+        if (m.kind == K::sent_wave || m.kind == K::bloon_boost || m.kind == K::round_complete)
+            for (auto& kv : m.payload) {
+                H.u((u64)kv.k);
+                if (kv.v.t == Val::INT) H.u((u64)kv.v.i);
+                else if (kv.v.t == Val::STR) H.u((u64)kv.v.s);
+                else if (kv.v.t == Val::BOOL) H.u(kv.v.b);
+            }
+    }
+    return H.h;
+}
+
+static PyObject* sim_side_fingerprint(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    int slot;
+    if (!sim_slot_arg(a, &slot)) return nullptr;
+    return PyLong_FromUnsignedLongLong((unsigned long long)side_fingerprint(*self->s, slot));
+}
+
 static PyMethodDef SIM_METHODS[] = {
     {"step", (PyCFunction)(void (*)(void))sim_step, METH_FASTCALL | METH_KEYWORDS,
-     "step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 needs Python, 3 stopped."},
+     "step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 needs Python, 3 stopped, "
+     "4 [C10-1] the shadow fork became invalid (shadow_reason)."},
     {"state_hash", (PyCFunction)(void (*)(void))sim_state_hash, METH_VARARGS | METH_KEYWORDS,
      "[C5] state_hash(logs=False) -> 64-bit hash of the exported state (fs_hash.cpp; not the Python state_digest)."},
     {"observation", (PyCFunction)(void (*)(void))sim_observation, METH_FASTCALL,
@@ -703,6 +1192,15 @@ static PyMethodDef SIM_METHODS[] = {
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},
     {"results_since", (PyCFunction)sim_results_since, METH_O, ""},
     {"apply_status", (PyCFunction)sim_apply_status, METH_VARARGS, "engine.status.apply_status (tests)."},
+    {"record_reference", (PyCFunction)sim_record_reference, METH_O,
+     "[C10-1] record_reference(slot): record slot S's round flow on this two-field fork (the shadow reference)."},
+    {"reference", (PyCFunction)sim_reference, METH_NOARGS,
+     "[C10-1] (1, slot, base_hash, t0, t_end, starts, completions, draws): the reference recorded so far."},
+    {"set_shadow", (PyCFunction)sim_set_shadow, METH_VARARGS,
+     "[C10-1] set_shadow(slot, ref): do not step slot S's field (ValueError 'CODE: why' when refused)."},
+    {"shadow_mark", (PyCFunction)sim_shadow_mark, METH_O, "[C10-1] shadow_mark(reason): invalidate the shadow fork."},
+    {"side_fingerprint", (PyCFunction)sim_side_fingerprint, METH_O,
+     "[C10-1] side_fingerprint(slot) -> 64-bit hash of side / player slot without ids (tests)."},
     {nullptr, nullptr, 0, nullptr}};
 
 static PyGetSetDef SIM_GETSET[] = {
@@ -712,6 +1210,10 @@ static PyGetSetDef SIM_GETSET[] = {
     {"n_results", (getter)sim_get_n_results, nullptr, nullptr, nullptr},
     {"n_pending", (getter)sim_get_n_pending, nullptr, nullptr, nullptr},
     {"next_pending_tick", (getter)sim_get_next_pending_tick, nullptr, nullptr, nullptr},
+    {"shadow_reason", (getter)sim_get_shadow_reason, nullptr, nullptr, nullptr},  // [C10-1]
+    {"shadow_slot", (getter)sim_get_shadow_slot, nullptr, nullptr, nullptr},
+    {"shadow_id0", (getter)sim_get_shadow_id0, nullptr, nullptr, nullptr},
+    {"shadow_progress", (getter)sim_get_shadow_progress, nullptr, nullptr, nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
 
 // [C5] module functions
@@ -744,6 +1246,7 @@ static PyObject* mod_prof_reset(PyObject*, PyObject*);  // [C4a] FS_PROFILE time
 static PyObject* mod_prof_table(PyObject*, PyObject*);
 static PyObject* mod_prof_sample(PyObject*, PyObject*);  // [C4b] FS_PROFILE sampler
 static PyObject* mod_prof_samples(PyObject*, PyObject*);
+static PyObject* mod_prof_slots(PyObject*, PyObject*);  // [C10-1] per-slot accumulators (defined below)
 
 static PyMethodDef MODULE_METHODS[] = {
     {"prof_sample", (PyCFunction)mod_prof_sample, METH_O, "[C4b] start (hz > 0) / stop (0) the SIGPROF sampler"},
@@ -757,6 +1260,9 @@ static PyMethodDef MODULE_METHODS[] = {
     {"reset_gil_stats", (PyCFunction)mod_reset_gil_stats, METH_NOARGS, "[C5] Zero the gil_stats counters."},
     {"obs_register", (PyCFunction)mod_obs_register, METH_O,
      "[D] Register the Observation dataclasses for Sim.observation (bloonsim/fast/obs.py)."},
+    {"prof_slots", (PyCFunction)mod_prof_slots, METH_NOARGS,
+     "[C10-1] (ticks, tick_ns, (field_ns0, rest_ns0), (field_ns1, rest_ns1)) per-slot step_tick time (None without "
+     "FS_PROFILE)"},
     {nullptr, nullptr, 0, nullptr}};
 
 }  // namespace fs
@@ -871,6 +1377,15 @@ static PyObject* mod_prof_samples(PyObject*, PyObject*) {
     }
     g_samp_n = 0;
     return Py_BuildValue("(KN)", (unsigned long long)(uintptr_t)di.dli_fbase, lst);
+#else
+    Py_RETURN_NONE;
+#endif
+}
+static PyObject* mod_prof_slots(PyObject*, PyObject*) {
+#ifdef FS_PROFILE
+    const fs::ProfAcc& a = fs::g_prof;
+    return Py_BuildValue("(Kd(dd)(dd))", (unsigned long long)a.ticks, a.tick_ns, a.slot_field_ns[0],
+                         a.slot_rest_ns[0], a.slot_field_ns[1], a.slot_rest_ns[1]);
 #else
     Py_RETURN_NONE;
 #endif
