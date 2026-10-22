@@ -20,7 +20,7 @@ the finders a clone of the same state (the live fork base).
     ``starts_tick`` for a wave that arrived into an empty queue, ``starts_tick - 1`` for one seen queued behind a
     head before. ``T`` = the frame's engine tick. SEND_QUEUED when a new wave id appears in a queue, TOWER_PLACED /
     UPGRADED / SOLD, TARGETING_CHANGED, POWER_ACTIVATED (tracker ``uses`` rising), ROUND_STARTED (round number
-    rising), LIVES_LOST (own lives falling). Event tick = ``T - 1``, the step that produced the frame;
+    rising), LIVES_LOST (lives falling on a field that is not a mirror: ``match.client.is_mirror``). Event tick = ``T - 1``, the step that produced the frame;
   - **upgrade order**: tiers rise one at a time between frames, so the purchase sequence is known (path 0 first for
     a tower first seen with tiers on both paths);
   - **send identity**: a wave's bloonset from its bloon type, its count when first seen and its spacing
@@ -30,7 +30,11 @@ the finders a clone of the same state (the live fork base).
     from the natural bloons tracked (:meth:`Importer._round_completion`);
   - **net ticks**: the opponent cash / income age per mirror slot, exact from the v6 ``nettick`` records (the
     recorder's ``HandleGameNetTick`` hook), else detected from the mirror's cash / income changes (an upper bound,
-    :meth:`Importer._net_tick`); :meth:`Importer.mirror_latency_s` from the records' ``ping`` / sender clock.
+    :meth:`Importer._net_tick`); :meth:`Importer.mirror_latency_s` from the records' ``ping`` / sender clock. The
+    Observation's opponent cash / income (``synced_opponent_*``, NET_SYNCED) are the last net tick's raw values
+    (:attr:`Importer.net_synced`: the record's, or the mirror's in the frame of the detected net tick), not the
+    mirror's current values: the decision layer adds the payouts since the value changed, which the mirror's own
+    income timer already paid (counted twice otherwise).
 
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
 projectiles, statuses other than Camo / Regen, and collectables.
@@ -82,7 +86,9 @@ class LiveContext:
     ``t`` -> engine tick ``t - offset + 1`` (None: estimated by :class:`TickAligner`). ``rects``: the CMap rects
     ``(x0, x1, y0, y1)`` per slot (None or degenerate: coordinates are already side-local, e.g. a sim export).
     ``path_index_is_route``: the frames' ``bloon.path_index`` is the route's start node (sim exports) rather than the
-    recorder's order of first sight (real traces)."""
+    recorder's order of first sight (real traces). ``net_hook``: the recorder hooks ``HandleGameNetTick`` (format v6:
+    every net tick is a ``nettick`` record), so a mirror's net ticks come from the records only and the importer's own
+    detection (:meth:`Importer._net_tick`) is off from the first frame."""
 
     gd: "GameData"
     config: "MatchConfig"
@@ -92,6 +98,7 @@ class LiveContext:
     rects: list[tuple[float, float, float, float]] | None = None
     path_index_is_route: bool = False
     notes: list[str] = field(default_factory=list)
+    net_hook: bool = False
 
     @property
     def spectator(self) -> bool:
@@ -121,7 +128,8 @@ class LiveContext:
         ls = int(m.get("local_slot", -1)) if local_slot is None else int(local_slot)
         src = str((tr.header.get("match") or {}).get("source", ""))
         return cls(gd=tc.gd, config=tc.config, names=Names.of_trace(tr), local_slot=ls, offset=int(tc.offset),
-                   rects=rects, path_index_is_route=(src == "bloonsim"), notes=list(tc.notes))
+                   rects=rects, path_index_is_route=(src == "bloonsim"), notes=list(tc.notes),
+                   net_hook=int(getattr(tr, "version", 1)) >= 6)
 
 
 class TickAligner:
@@ -287,10 +295,15 @@ class Importer:
         self.net_source: list[int | None] = [None, None]
         self.net_records: list[int] = [0, 0]
         self.net_last: list[dict[str, Any] | None] = [None, None]
+        #: per mirror slot, ``(cash, income)`` of its last net tick: the raw ``CGameNetTickMessage`` values (the
+        #: engine's ``PlayerState.synced_opponent_cash / income``, NET_SYNCED), from the record (v6) or the mirror's
+        #: values in the frame of the detected net tick (v1-v5); None before the first one
+        self.net_synced: list[tuple[float, float] | None] = [None, None]
         self._net_pending: list[dict[str, Any]] = []  # records attached before the frame that shows them
         self._lat_ping: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self._lat_clock: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self.skipped_towers: set[str] = set()
+        self._ev_mark = 0  # index of this update's first event (_emit)
         self.n = 0
         self.tick: int | None = None
 
@@ -338,6 +351,7 @@ class Importer:
             self._round_completion(s, fr)
         self._synced()
         if self.synth_events:
+            self._ev_mark = len(ms.events.events)  # _emit never inserts before this update's first event
             self._events(frames, T)
         self._drop_transient_tasks()
         for s in (0, 1):
@@ -435,6 +449,9 @@ class Importer:
             self.net_source[s] = int(r.get("source", F.NETTICK_HOOK))
             self.net_records[s] += 1
             self.net_last[s] = r
+            c, i = r.get("cash"), r.get("income")
+            if not _nan(c) and not _nan(i):  # a decoded record always carries both (hand-built ones may not)
+                self.net_synced[s] = (float(c), float(i))
         self._net_pending = keep
 
     def _latency_sample(self, r: dict[str, Any], frames: dict[int, "Frame"]) -> None:
@@ -490,8 +507,13 @@ class Importer:
         CGameNetTickMessage overwrote cash / income since the previous frame when income changed, or cash changed
         by anything but the mirror's own payout (its net income timer wrapping: + income x mult). A net tick that
         carries the values the mirror already holds is invisible, so the age is an upper bound. Off for a slot once
-        a record was seen for it (:meth:`_net_records`: exact)."""
-        if s == self.ctx.local_slot or self.net_records[s]:
+        a record was seen for it (:meth:`_net_records`: exact), and from the start on a trace whose recorder hooks the
+        net tick (``LiveContext.net_hook``: v6).
+
+        The synced value (:attr:`net_synced`) is the mirror's cash / income in the frame of the detected net tick:
+        the net-tick values as the engine's NET_SYNCED holds them (not the mirror's later payouts); approximate only
+        where a mirror payout falls in the same tick (the order of the two inside the tick is not recorded)."""
+        if s == self.ctx.local_slot or self.net_records[s] or self.ctx.net_hook:
             return
         pv = self.prev.get(s)
         pp = (pv.player or {}) if pv is not None else {}
@@ -499,16 +521,16 @@ class Importer:
             return
         dc = float(pl["cash"]) - float(pp["cash"])
         di = float(pl["income"]) - float(pp["income"])
-        if di != 0.0:
-            self.net_seen[s] = self.engine_tick(fr.tick) - 1
-            return
-        if dc == 0.0:
-            return
-        t0, t1 = pp.get("net_income_timer"), pl.get("net_income_timer")
-        wrapped = not _nan(t0) and not _nan(t1) and float(t1) < float(t0)
-        payout = float(pp["income"]) * float(f32(pp["income_mult"]))
-        if not (wrapped and abs(dc - payout) < 1e-6):
-            self.net_seen[s] = self.engine_tick(fr.tick) - 1
+        if di == 0.0:
+            if dc == 0.0:
+                return
+            t0, t1 = pp.get("net_income_timer"), pl.get("net_income_timer")
+            wrapped = not _nan(t0) and not _nan(t1) and float(t1) < float(t0)
+            payout = float(pp["income"]) * float(f32(pp["income_mult"]))
+            if wrapped and abs(dc - payout) < 1e-6:
+                return
+        self.net_seen[s] = self.engine_tick(fr.tick) - 1
+        self.net_synced[s] = (float(pl["cash"]), float(pl["income"]))
 
     def net_age(self, slot: int) -> int | None:
         """Ticks since the last net tick on mirror ``slot`` (None: none seen yet): exact from a v6 hook record
@@ -517,12 +539,22 @@ class Importer:
         return None if seen is None or self.tick is None else int(self.tick) - 1 - int(seen)
 
     def _synced(self) -> None:
-        """What each player's mirror of the other holds (memory: the mirror slot's profile)."""
+        """What each player's mirror of the other holds: ``synced_opponent_cash / income`` = the last net tick's raw
+        values (:attr:`net_synced`, the engine's NET_SYNCED meaning: the decision layer adds the payouts since, so
+        the mirror's own payouts must not be in it; None before the first net tick, as in the engine), lives = the
+        mirror's (event 9). For the opponent's view of our local slot (their mirror of us, not in our memory) our own
+        values stand in."""
         for me in (0, 1):
-            op = self.ms.players[1 - me]
+            o = 1 - me
+            op = self.ms.players[o]
             mp = self.ms.players[me]
-            mp.synced_opponent_cash = float(op.cash)
-            mp.synced_opponent_income = float(op.income)
+            if o == self.ctx.local_slot:
+                mp.synced_opponent_cash = float(op.cash)
+                mp.synced_opponent_income = float(op.income)
+            else:
+                v = self.net_synced[o]
+                mp.synced_opponent_cash = None if v is None else v[0]
+                mp.synced_opponent_income = None if v is None else v[1]
             mp.synced_opponent_lives = int(op.lives)
 
     # ---- round ----------------------------------------------------------------------------------------------------
@@ -598,13 +630,26 @@ class Importer:
         ids = self.tower_ids[s]
         live = [t for t in fr.towers if not t["removed"]]
         present = {int(t["id"]) for t in live}
+        # [s-sentry] a CreateTower sub-tower whose parent was removed is listed one more frame with ``removed`` = 1
+        # (its remove flag +0x184 set, CTowerManager::Process removes it after its next Process): the engine keeps it
+        # in side.towers with flags["sold"] and the parent nulled until then (engine.towers.remove_tower), and its
+        # Observation lists it, so the importer keeps it too (gate: wattle_resorts 030424, Engineer 648 sold at trace
+        # tick 30703 with four sentries, listed removed in that frame and gone in 30704)
+        dying = {int(t["id"]): t for t in fr.towers if t["removed"] and int(t["id"]) in ids
+                 and getattr(side.towers.get(ids[int(t["id"])]), "kind", None) == "subtower"}
         self.removed_ids[s] = {}
-        for gid in [g for g in ids if g not in present]:
+        for gid in [g for g in ids if g not in present and g not in dying]:
             sid = ids.pop(gid)
             if side.towers.get(sid) is not None and side.towers[sid].kind != "subtower":
                 self.removed_ids[s][gid] = sid  # a TOWER_SOLD candidate (sub-towers expire without one)
             if sid in side.towers:
                 TW.remove_tower(side, ctx, sid)
+        for gid, rec in dying.items():
+            t = side.towers[ids[gid]]
+            t.flags["sold"] = True
+            if t.parent_id is not None and t.parent_id not in side.towers:
+                t.parent_id = None  # +0x320 nulled by the parent's CTowerRemovedEvent
+            self._tower_runtime(s, t, rec)  # it ran its Process in this tick (weapons included)
         order: list[int] = []
         for rec in live:
             gid = int(rec["id"])
@@ -874,12 +919,34 @@ class Importer:
 
     # ---- events ---------------------------------------------------------------------------------------------------
     def _emit(self, kind: str, tick: int, player: int | None, side: int | None, data: dict[str, Any]) -> None:
+        """Add an event keeping the log in nondecreasing tick order, the engine's invariant that
+        ``EventLog.since`` relies on (it scans back to the first older event). A frame's events mostly carry tick
+        ``T - 1``, but a SEND_STARTED of a wave seen queued behind and promoted with one timer increment (or under an
+        interval modifier) carries ``starts_tick - 1 = T - 2``, after the same frame's TOWER_PLACED / ... at ``T - 1``:
+        appended last, it would hide them from ``since(T - 1)``. It is inserted after the last event with a tick <= its
+        own (stable for equal ticks), never before this update's first event (``_ev_mark``: earlier updates' events
+        stay where a reader by position, ``live.actuate``'s cursor, left them; with contiguous frames they carry ticks
+        <= ``T - 2``, so the order holds; an older one is logged in ``ctx.notes``)."""
         from bloonsim.match.events import Event, EventKind
 
-        self.ms.events.append(Event(kind=EventKind(kind), tick=int(tick), player=player, side=side, data=data))
+        e = Event(kind=EventKind(kind), tick=int(tick), player=player, side=side, data=data)
+        ev = self.ms.events.events
+        lo = min(int(self._ev_mark), len(ev))
+        i = len(ev)
+        while i > lo and ev[i - 1].tick > e.tick:
+            i -= 1
+        if i == len(ev):
+            self.ms.events.append(e)
+        else:
+            ev.insert(i, e)
+        if i == lo and lo > 0 and ev[lo - 1].tick > e.tick:
+            self.ctx.notes.append(f"event {kind} at tick {e.tick} older than the previous frame's events "
+                                  f"(tick {ev[lo - 1].tick}): the log is out of order there")
 
     def _events(self, frames: dict[int, "Frame"], T: int) -> None:
         """Engine events from the frame deltas (event tick = T - 1, the step that produced the frame)."""
+        from bloonsim.match.client import is_mirror
+
         gd, names = self.gd, self.ctx.names
         et = T - 1
         first = self.n == 0
@@ -946,8 +1013,10 @@ class Importer:
                         self._emit("power_activated", et, s, target, {"power": pname, "category": cat,
                                                                       "uses": int(p["uses"]), "x": None, "y": None})
                 lp, ln = (pv.player or {}).get("lives"), (fr.player or {}).get("lives")
-                # a spectator's lives come from SetLives (event 9): the engine emits no LIVES_LOST on a mirror pair
-                if not self.ctx.spectator and lp is not None and ln is not None and int(ln) < int(lp):
+                # a mirror's lives come from SetLives (event 9): the engine emits no LIVES_LOST on a mirror field
+                # (economy.lose_lives: CGame::ApplyPlayerDamage returns at once on type 1), i.e. on both fields of a
+                # spectator and on the other field of a client config (MatchConfig.local_slot: session P's slot 0)
+                if not is_mirror(self.ctx.config, s) and lp is not None and ln is not None and int(ln) < int(lp):
                     self._emit("lives_lost", et, s, s, {"amount": int(lp) - int(ln), "lives": int(ln)})
             self._send_events(s, fr, T)
 

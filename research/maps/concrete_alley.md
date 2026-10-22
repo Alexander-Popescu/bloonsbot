@@ -25,10 +25,10 @@ Mode map lists containing this map: none.
 
 Spawn-flagged nodes: [0, 1]. BloonSendPath = 1. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0 | 1052 | 0 | 1052 | 1015 | 15.03 | (-13.5,49) | (210,343.5) |
-| sent | 1 | 1053 | 0 | 1053 | 1015 | 15.04 | (210,345.5) | (-12.5,49) |
+| natural | 0 | 1052 | 0 | 1052 | 1015 | 22.26 | (-13.5,49) | (210,343.5) |
+| sent | 1 | 1053 | 0 | 1053 | 1015 | 22.29 | (210,345.5) | (-12.5,49) |
 
 Path/mask agreement: 1030/1030 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 
@@ -41,10 +41,10 @@ Path/mask agreement: 1030/1030 on-screen samples along the node polylines (every
 
 Spawn-flagged nodes: [0, 1]. BloonSendPath = 1. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0 | 1040.5 | 0 | 1040.5 | 1016.5 | 14.86 | (250.5,51) | (26.5,333.5) |
-| sent | 1 | 1040.5 | 0 | 1040.5 | 1016.5 | 14.86 | (26.5,332.5) | (251.5,51) |
+| natural | 0 | 1040.5 | 0 | 1040.5 | 1016.5 | 22.02 | (250.5,51) | (26.5,333.5) |
+| sent | 1 | 1040.5 | 0 | 1040.5 | 1016.5 | 22.02 | (26.5,332.5) | (251.5,51) |
 
 Path/mask agreement: 1031/1031 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 

@@ -71,7 +71,8 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | ms.tick (engine numbering) | frame.tick | derived | tick | R | `frame tick - offset + 1` (section 4) |
 | players[s].game_time | frame.clock (CGameProfile+0x28) | memory | tick | R | |
 | own cash, income, income mult, lives | player.cash, income, income_mult, lives | memory | tick | R | decrypted by the recorder |
-| opponent cash, income (`synced_opponent_*`) | player.cash, income (mirror) | network | 2.0 s | N | last net tick + the mirror's own payouts |
+| opponent cash, income in the state (`players[opp]`, the fork base) | player.cash, income (mirror) | network | 2.0 s | N | last net tick + the mirror's own payouts |
+| Observation opponent cash, income (`synced_opponent_*`, NET_SYNCED) | v6: nettick.cash, income; v1-v5: player.cash, income (mirror) in the frame of the last detected net tick | network | 2.0 s | N | the last net tick's raw values (the engine's meaning: the belief adds the payouts since); None before the first; v6 exact, v1-v5 an invisible net tick keeps the older value (`live-netcash`) |
 | opponent cash / income age (`memobs.ages`) | v6: nettick.slot, mirror_tick, source; v1-v5: mirror cash / income changes | network | 2.0 s | R | v6: exact (the `HandleGameNetTick` hook, `opponent_cash_exact`); v1-v5: detected, an upper bound |
 | belief `latency_s` (`Importer.mirror_latency_s`) | v6: nettick.ping, opp_game_time | derived | 2.0 s | - | median of the last 8 pings, else our clock at arrival - the sender's clock; None without records |
 | opponent lives (`synced_opponent_lives`) | player.lives (mirror) | network | event 9 | M | sent on every change |
@@ -115,7 +116,7 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | `round_phase` | round active + completion: v6 `frame.round_end` (CGame+0xe17, = the engine's `completed_at is not None`); v1-v5: approximated from `round.spawning` and the natural bloons tracked | exact on a v6 trace (the gate compares the trace's flag with the replay's); documented on v1-v5; `OVER` (the engine's MatchResult) documented with `match_over` |
 | `next_income_in` | own income timer (f32, exact); a mirror's is f64 | exact for the local slot; documented for a mirror observer |
 | `me.*` (cash, income, lives, powers, loadout) | own profile | exact |
-| `opponent.cash`, `.income` | the mirror's values (`NET_SYNCED`: last net tick + the mirror's payouts) | documented (engine: raw net-tick value); age beside the Observation |
+| `opponent.cash`, `.income` | `NET_SYNCED`: the last net tick's raw values (`Importer.net_synced`: the v6 record's; v1-v5 the mirror's in the frame of the detected net tick), None before the first, as the engine | exact on a v6 trace once the observer's mirror has a hook record (the gate compares them; a mismatch is "sim" where the trace's last record differs from the replay's synced values: the sim's 2 s cadence); documented on v1-v5 and for the opponent's view of our local slot; age beside the Observation |
 | `opponent.lives`, `.powers`, `.loadout_towers` | the mirror's lives (event 9), trackers, setup | exact (up to network latency) |
 | `my_board.towers` | id (importer's), type, position, tiers, kind, targeting, ability timers, sell value | exact (angle documented: the game's facing vs the engine's heading) |
 | `my_board.bloons` | type, camo, regrow, position, route, distance, health | exact |
@@ -151,8 +152,23 @@ dataclass is the engine's); `memobs.ages(importer, player)` returns it and `Memo
   the frames since the arrival with `opponent_cash_exact = True` and `net_source = 0` (hook; `1` = detected by the
   recorder, an upper bound); once a slot has a record the importer's own detection is off for it. Without records
   (v1-v5, Training: no net ticks) the detection of section 9 stays (an upper bound, `opponent_cash_exact = False`,
-  `net_source = None`). The mirror's cash value itself is unchanged (the mirror's, documented in the gate); the
-  record's value is kept as `Importer.net_last[slot]`.
+  `net_source = None`). The record is kept as `Importer.net_last[slot]`; since `live-netcash` its cash / income are
+  the Observation's `opponent.cash` / `.income` (`Importer.net_synced`, below).
+* the opponent cash / income value (`live-netcash`): `VisibilityConfig.memory()` makes them NET_SYNCED, the engine's
+  last net tick's raw value, to which `OpponentBelief.measured_cash` adds the payouts since; the mirror's current cash
+  already holds them (its own income timer pays between net ticks), so handing it counted them twice. The importer
+  now sets `synced_opponent_cash / income` from `Importer.net_synced`: the last record's (v6), else the mirror's
+  values in the frame of the detected net tick (v1-v5: same meaning, approximate age), None before the first net
+  tick (as the engine); `LiveContext.net_hook` (a v6 trace) turns the detection off, so the values wait for a record.
+  The mirror's own values stay in `players[opp]` (the fork base). The opponent's view of our local slot keeps our own
+  values (their mirror of us is not in our memory; documented). Test (`tests/live/test_netcash.py`): a headless
+  match exported with both slots and a hook record planted at each of the engine's net-tick deliveries: at all 316
+  decision ticks both observers' live `opponent.cash` / `.income` equal the harness Observation's, and
+  `OpponentBelief` fed the live Observations gives the harness belief's cash / income intervals and cash age (latency
+  0 and 0.1 s); the gate compares the two fields there (0 builder, 0 sim). With the old meaning on the same export:
+  66 of 316 Observations differed, and the belief's cash upper bound differed on 143 of 316 ticks (up to $400) at a
+  0.1 s latency. The gate compares the two fields on a v6 trace once the observer's mirror has a hook record: "sim"
+  where the trace's last record differs from the replay's synced values (`gate.net_tick_divergence`), else "builder".
 * `Importer.mirror_latency_s()`: the median of the last 8 record pings (`float(msg+0x64) / 1000`; a ping of 0 counts
   as not measured), else the median of our profile clock at arrival (the local frame before `local_tick`) minus the
   sender's clock (`opp_game_time`, msg+0x58; includes any offset between the two match clocks), at least 0; None
@@ -178,7 +194,14 @@ dataclass is the engine's); `memobs.ages(importer, player)` returns it and `Memo
 * **Other events** (tick = `T - 1`, the step that produced the frame): SEND_QUEUED (a new wave id in a queue),
   TOWER_PLACED / UPGRADED / SOLD (not for CreateTower sub-towers), TARGETING_CHANGED (mode change without a tier
   change), POWER_ACTIVATED (a tracker's `uses` rising; the target side by category), ROUND_STARTED (round rising;
-  per field in Sandbox), LIVES_LOST (lives falling; none on a spectator's mirrors, like the engine).
+  per field in Sandbox), LIVES_LOST (lives falling; none on a mirror field: a spectator's two, a client's other one,
+  like the engine; one event per frame delta, so several leaks in one tick give one event with their sum).
+* **Event order.** The log stays in nondecreasing tick order, the engine's invariant `EventLog.since` relies on (it
+  scans back to the first older event): a SEND_STARTED of a wave seen queued behind and promoted with one timer
+  increment, or under an interval modifier, carries `T - 2`, after the same frame's `T - 1` events. `Importer._emit`
+  inserts by tick (stable), never before the current update's first event (`live.actuate` reads the log by
+  position). On the recorded traces no event was out of order (mine, swamp, park, session P: 0; branch
+  `live-netcash`); the case needs a promotion seen one increment late (`tests/live/test_event_order.py`).
 * **Upgrade order.** Tiers rise one at a time between frames, so the purchase sequence is known (path 0 first for a
   tower first seen with tiers on both paths, i.e. after a cold start).
 * **Send identity.** Bloonset from the bloon type, the count when first seen and the spacing
@@ -205,23 +228,46 @@ replay; counts are field mismatches summed over the compared observations):
 
 | trace | mode | ticks | observations | builder | sim | documented | first sim divergence |
 |---|---|---|---|---|---|---|---|
-| mine 163720 | Arena (Battles TV) | 21249 | 7084 | **0** | 296156 | 36755 | trace tick 370 |
-| park 170603 | Arena (Battles TV) | 23251 | 7752 | **0** | 2499 | 30958 | 368 |
-| swamp 164552 | Arena (Battles TV) | 33627 | 11210 | **0** | 490233 | 462996 | 37 |
-| wattle_resorts 030424 | Sandbox | 36005 | 12002 | **0** | 57236 | 42900 | 1 |
-| bloon_circles 213437 | Sandbox | 4703 | 1568 | **0** | 6272 | 3489 | 1 |
-| park Training 162657 | Training | 643 | 216 | **0** | 1860 | 899 | 1 |
-| park Training 163257 | Training (tick offset 552) | 1818 | 606 | **0** | 1077 | 1069 | 552 |
+| mine 163720 | Arena (Battles TV) | 21249 | 7084 | **0** | 296156 | 39544 | trace tick 1 |
+| park 170603 | Arena (Battles TV) | 23251 | 7752 | **0** | 2499 | 32592 | 1 |
+| swamp 164552 | Arena (Battles TV) | 33627 | 11210 | **0** | 490233 | 462580 | 1 |
+| wattle_resorts 030424 | Sandbox | 36005 | 12002 | **0** | 43696 | 42867 | 1 |
+| bloon_circles 213437 | Sandbox | 4703 | 1568 | **0** | 3756 | 3447 | 1 |
+| park Training 162657 | Training | 643 | 216 | **0** | 1860 | 1037 | 1 |
+| park Training 163257 | Training (tick offset 552) | 1818 | 606 | **0** | 852 | 1315 | 720 |
+| park Sandbox 120854 (session S) | Sandbox | 16381 | 5462 | **0** | 26207 | 14234 | 1 |
+| park Sandbox 135056 | Sandbox | 11969 | 3990 | **0** | 11094 | 9469 | 1 |
+| wattle_resorts Assault 163615 (session P, guest) | Assault, client mode (`local_slot` 1) | 17973 | 5992 | **0** | 165 | 7954 | 721 |
 
-Per field: **zero builder mismatches on every field of every trace**. The exact fields (section 3: `me.*` cash /
+(Re-measured on branch `live-netcash`, 2026-10-21, all ten recorded traces. Before it, main had 37 builder mismatches
+on wattle_resorts 030424 and 76 on the session P trace, both fixed below; the sim column was unchanged by the branch,
+the documented one changed only on `opponent.cash` / `.income` (the NET_SYNCED meaning, section 3), by 20
+`events.lives_lost` on 163615 and by 4 tower angles on 030424.)
+
+Per field: **zero builder mismatches on every field of every trace**. Two builder sets found by `live-hooks` and fixed
+by `live-netcash`:
+
+* wattle_resorts 030424, trace tick 30703 (37 mismatches, all on slot 1's tower list): Engineer 648 (4/2) is sold;
+  its four sentries are listed in that frame with `removed` = 1 (remove flag +0x184) and gone in 30704. The engine
+  keeps them in `side.towers` with `flags["sold"]` and the parent nulled for that tick (`engine.towers.remove_tower`;
+  `sim_export` writes them `removed` = 1, so the tower sections agreed) and its Observation lists them; the importer
+  dropped them. It now keeps a sub-tower listed `removed` = 1 for that frame the same way (placed towers never
+  outlive their removal tick in the engine and are still dropped at once).
+* session P 163615 (76 mismatches on `events.lives_lost`; not `round_started`, which had 0): 56 on the mirror field
+  0, where the engine emits no LIVES_LOST in client mode (`economy.lose_lives` returns on a mirror; `match.client.
+  is_mirror`): the importer now skips any mirror field, not only a spectator's. The other 20, on our field 1, are
+  ticks where several bloons leaked in the same tick (tick 17769: 108 -> 100 in one frame, the engine's 5 + 3): a
+  frame holds the lives total only, so the importer emits one event with the sum. Documented (`gate.MULTI_LEAK`) only
+  when the tick's summed amount and the lives after it equal the engine's; no decision code reads LIVES_LOST. The exact fields (section 3: `me.*` cash /
 income / lives / powers, `round`, `opponent.lives` / powers, towers (type, position, tiers, targeting, weapons),
 bloons (type, health, position, distance, route, camo, regrow), `own_field_sends`, the events TOWER_PLACED /
 UPGRADED / SOLD, SEND_QUEUED / STARTED, POWER_ACTIVATED) match the replay wherever the replay matches the trace.
 The **sim** column is the sim's own divergence from the recording (cash from the first divergence, bloon positions
 and types after a leak or a missed pop; `trace.diff` reports the same ticks): the field the frame is read from
 differs between trace and replay, so the import (which follows the trace) cannot equal the replay there. The
-**documented** column, by field: `opponent.cash` / `income` (net-synced: the mirror's 2 s values, the sim's net
-model differs), `next_income_in` on mirrors, `next_round_in` / `round_phase` (gap "round-ended flag"),
+**documented** column, by field: `opponent.cash` / `income` (both NET_SYNCED, but on these v5 traces the client's
+net tick is detected, not recorded, and the sim posts its own on its own 2 s cadence; exact on v6, section 3),
+`events.lives_lost` of several leaks in one tick (totals equal), `next_income_in` on mirrors, `next_round_in` / `round_phase` (gap "round-ended flag"),
 `action_results` (no action of ours in a recording), collectables (gap), `opponent_board.incoming_sends`,
 tower / aircraft `angle` (engine heading not validated), aircraft (v3 traces carry no aircraft records), and in
 Sandbox `events.lives_lost` / `round_started` / `targeting_changed` (per-field rounds and lives the engine's

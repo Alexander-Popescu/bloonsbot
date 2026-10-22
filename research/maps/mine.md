@@ -53,10 +53,10 @@ Links (Start node end-point → End node start-point):
 
 Spawn-flagged nodes: [0, 1, 12]. BloonSendPath = 1. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0→3→4→5→6→7→8→9→10→11 | 1402.4 | 179 | 1581.5 | 1488.5 | 22.59 | (63,-48) | (133,365) |
-| sent | 1→12→2→3→4→5→6→7→8→9→10→11 | 1288.7 | 209.1 | 1497.8 | 1373.8 | 21.4 | (-79,185) | (133,365) |
+| natural | 0→3→4→5→6→7→8→9→10→11 | 1402.4 | 179 | 1581.5 | 1488.5 | 33.47 | (63,-48) | (133,365) |
+| sent | 1→12→2→3→4→5→6→7→8→9→10→11 | 1288.7 | 209.1 | 1497.8 | 1373.8 | 31.7 | (-79,185) | (133,365) |
 
 Path/mask agreement: 572/698 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (81.9%).
 
@@ -97,10 +97,10 @@ Links (Start node end-point → End node start-point):
 
 Spawn-flagged nodes: [0, 1, 12]. BloonSendPath = 1. Natural spawn: no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md).
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 0→3→4→5→6→7→8→9→10→11 | 1402.4 | 179 | 1581.5 | 1488.5 | 22.59 | (177,368) | (107,-45) |
-| sent | 1→12→2→3→4→5→6→7→8→9→10→11 | 1288.7 | 209.1 | 1497.8 | 1373.8 | 21.4 | (319,135) | (107,-45) |
+| natural | 0→3→4→5→6→7→8→9→10→11 | 1402.4 | 179 | 1581.5 | 1488.5 | 33.47 | (177,368) | (107,-45) |
+| sent | 1→12→2→3→4→5→6→7→8→9→10→11 | 1288.7 | 209.1 | 1497.8 | 1373.8 | 31.7 | (319,135) | (107,-45) |
 
 Path/mask agreement: 570/697 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (81.8%).
 

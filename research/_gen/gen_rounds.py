@@ -157,19 +157,23 @@ w(f"* **MOAB-class health.** `CGameRules::GetBloonInitialHealthModifier(type, ro
   "crypt-var (+0x28), the same counter that indexes `Rounds`.")
 w(f"* **Bloon speed.** `CBloon::GetBloonSpeed` (0x1001729ea) = `BaseSpeed × (SpeedMultiplier + GetBloonSpeedModifier(round))`. Here "
   f"`GetBloonSpeedModifier(r) = max(1, 1 + (r − DifficultyBloonSpeedRound) × DifficultyBloonSpeedIncreasePerRound) × SpeedModifier` "
-  f"(0x10029cd4c). In Default/Assault/ClassicRules, `SpeedModifier = {SPEED_MOD}`, so **natural speed never ramps**: every bloon moves "
-  f"at `BaseSpeed × SpeedMultiplier`. The ramp (`{SPEED_ROUND}`, `{SPEED_INC}`) only matters in modes that set `SpeedModifier` "
-  "(for example `Modes/Speed.mode` and the Difficulty files).")
+  f"(0x10029cd4c). `BaseSpeed` is stored × f32(9/14) (file 70 → 45, `CBloonFactory::Create` @0x100082bb3). Corrected 2026-10-21 "
+  f"(ROADMAP H9): an Assault game layers `Difficulty/Medium.mode`, so `SpeedModifier = 0.05` (`bloons.md` §2; the engine's "
+  f"`gd.rules.speed_modifier`), not {SPEED_MOD} (`Default.mode`): for r ≤ {SPEED_ROUND} every bloon moves at "
+  f"`45 × (SpeedMultiplier + 0.05)` px/s (Red 47.25), and from round {SPEED_ROUND + 1} the term grows by "
+  f"{fmt(SPEED_INC * 0.05, 2)} per round. Engine: `bloonsim/engine/bloons.py` `bloon_speed`, trace-verified (`[verify1]`).")
 w(f"* `DifficultyMOABFullStrengthRound = {rules['DifficultyMOABFullStrengthRound']}` is parsed (`SGameRulesInfo+0x44` → `CGameRules+0x3c`), "
   "but neither function above uses it. Its effect is UNKNOWN; it is possibly a reduced-health rule for early *sent* MOABs.")
 w("")
 w("## 3. Bloon reference used for RBE")
 w("")
-w("| Bloon | RBE (file) | Layer HP | Children | Speed = 70 × mult (units/s) |")
+w("| Bloon | RBE (file) | Layer HP | Children | Engine speed, rounds ≤ 31 = 45 × (mult + 0.05) (px/s) |")
 w("|---|---|---|---|---|")
 for n, b in bloons.items():
     kids = ", ".join(c.replace(".bloon", "") for c in b["ChildBloons"]) or "—"
-    w(f"| {n} | {b['RBE']} | {b['InitialHealth']} | {kids} | {fmt(b['BaseSpeed']*b['SpeedMultiplier'])} ({b['BaseSpeed']}×{b['SpeedMultiplier']}) |")
+    base = b["BaseSpeed"] * 9 / 14  # [H9] the f32(9/14) load scale: 70 -> 45
+    m = b["SpeedMultiplier"] + 0.05
+    w(f"| {n} | {b['RBE']} | {b['InitialHealth']} | {kids} | {base * m:g} ({base:g}×{m:g}) |")
 w("")
 w("RBE = the `.bloon` `RBE` field, which already includes children (e.g. MOAB 616 = 200 + 4×104). Camo and regrow do not change RBE. "
   "*Scaled RBE* applies the MOAB-class health multiplier to every MOAB-class layer (BFB children are MOABs and are scaled too; "

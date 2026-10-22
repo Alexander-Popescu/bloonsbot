@@ -29,11 +29,11 @@ Mode map lists containing this map: WaterMaps (ruleset Wetlands).
 
 Spawn-flagged nodes: [0, 1, 2]. BloonSendPath = 0. Natural spawn: pattern modifier [{"type": "pattern", "pattern": [[1, 2]]}] → spawn-list indices map to nodes [[1, 2]].
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 1 | 420.5 | 0 | 420.5 | 359 | 6.01 | (175.4,-30.8) | (67.2,-30.7) |
-| natural | 2 | 428.6 | 0 | 428.6 | 371.4 | 6.12 | (65.7,348.9) | (174.2,348.2) |
-| sent | 0 | 549.7 | 0 | 549.7 | 490.5 | 7.85 | (35.7,-31) | (206.4,348.2) |
+| natural | 1 | 420.5 | 0 | 420.5 | 359 | 8.9 | (175.4,-30.8) | (67.2,-30.7) |
+| natural | 2 | 428.6 | 0 | 428.6 | 371.4 | 9.07 | (65.7,348.9) | (174.2,348.2) |
+| sent | 0 | 549.7 | 0 | 549.7 | 490.5 | 11.63 | (35.7,-31) | (206.4,348.2) |
 
 Path/mask agreement: 616/616 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 
@@ -47,11 +47,11 @@ Path/mask agreement: 616/616 on-screen samples along the node polylines (every ~
 
 Spawn-flagged nodes: [0, 1, 2]. BloonSendPath = 0. Natural spawn: pattern modifier [{"type": "pattern", "pattern": [[1, 2]]}] → spawn-list indices map to nodes [[1, 2]].
 
-| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |
+| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/47.25 | Spawn point | Exit point |
 |---|---|---|---|---|---|---|---|---|
-| natural | 1 | 420.5 | 0 | 420.5 | 371.1 | 6.01 | (174,344.8) | (65.8,344.6) |
-| natural | 2 | 428.6 | 0 | 428.6 | 360.7 | 6.12 | (64.2,-34.3) | (172.7,-33.6) |
-| sent | 0 | 549.7 | 0 | 549.7 | 490.5 | 7.85 | (33.8,344.7) | (204.6,-34.5) |
+| natural | 1 | 420.5 | 0 | 420.5 | 371.1 | 8.9 | (174,344.8) | (65.8,344.6) |
+| natural | 2 | 428.6 | 0 | 428.6 | 360.7 | 9.07 | (64.2,-34.3) | (172.7,-33.6) |
+| sent | 0 | 549.7 | 0 | 549.7 | 490.5 | 11.63 | (33.8,344.7) | (204.6,-34.5) |
 
 Path/mask agreement: 614/614 on-screen samples along the node polylines (every ~2 px) land on mask pixels with bit 1 (path) set (100%).
 

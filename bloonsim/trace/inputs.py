@@ -292,8 +292,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       (``local_slot == host_slot``) keeps the sim's own scheduler (its timers are its own).
     [spec-waves] Sent waves are told apart by their wave ``id`` (the game reuses a finished wave's memory, so the
     pointer is not an identity: Battles TV trace btdb_20261017_163720 tick 3021, wave 109 at wave 103's address).
-    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight state: only from v4
-    aircraft records).
+    Not derived (the final note): click collection on an authoritative field, bank withdrawal before trace v5, tower
+    commands other than the v4 aircraft flight state (later aircraft of a tower and the Chinook redeploy never),
+    targets of powers that place no power tower.
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -689,10 +690,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         sandbox_powers.finish()
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: click collection, bank withdrawal before trace v5 (v5: WithdrawBank from the recorded "
-                 "balance), tower commands (aircraft flight state only from v4 "
-                 "aircraft records; Chinook redeploy never), aim points of ManualPassive "
-                 "towers, ability tower targets")
+    notes.append("not derived: click collection on an authoritative field (hover pulls are HoverCollect, a mirror "
+                 "field's collections CollectAt), bank withdrawal before trace v5 (v5: WithdrawBank from the recorded "
+                 "balance), tower commands other than the aircraft flight state of v4 aircraft records (none before "
+                 "v4; a tower's later aircraft and the Chinook redeploy never), targets of powers that place no power "
+                 "tower (positions only from a listed power tower, a Track power's spike pile or a Sandbox "
+                 "PlacementMode Tower power's first task)")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
 

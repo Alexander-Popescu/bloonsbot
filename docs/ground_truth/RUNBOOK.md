@@ -156,9 +156,7 @@ python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.bt
 Not derived from traces (listed in the notes): click collection of bananas, bank withdrawal before recorder v5 (v5
 records the bank's `balance`; a drop to 0 while the bank stays becomes `WithdrawBank`, session S), tower commands
 (aircraft flight-mode changes are derived from v4 aircraft records only, see below; the Chinook redeploy never) and
-the target of a power that places no tower. Expect the first divergence there when a match uses them. (The final
-notes line printed by `derive_actions` still also lists ManualPassive aim points and ability targets; that line is
-stale, ROADMAP H7.)
+the target of a power that places no tower. Expect the first divergence there when a match uses them.
 
 Sandbox exclusions: when the mode is Sandbox (recorded, or `--mode Sandbox`), the diff adds `player.cash`,
 `player.income` and `powers` to the ignore list (`SANDBOX_IGNORE`, `bloonsim/trace/diff.py`) because the sim does

@@ -32,7 +32,8 @@ What follows from it (agreed 2026-10-18):
 - **Real-time reaction is a live-play problem.** On the exact C++ engine a fork costs a clone (12 µs median,
   `PERFORMANCE.md` §10.9, branch `cpp-perf`) plus its horizon at the board's speed. A 30 s fork (1,800 ticks at
   60 ticks/s) is about 6 ms per core on a round-5 board, 18 ms at round 20 and 25-40 ms at round 30 (fork + rollout
-  45k-71k ticks/s there); blimp forks are 3-4x longer (a ZOMG crosses Park in 113 s). On the 16-core machine that is
+  45k-71k ticks/s there); blimp forks are 3-4x longer (a ZOMG crosses Park's sent route in 101 s; its fork horizon
+  tail is 113 s). On the 16-core machine that is
   roughly 40-250 forks per 0.1 s decision: enough for a cheapest-first kill and vulnerability check with early stops
   and caching, and C4/C9 and one-field forks widen it. The search keeps up; seeing the board and clicking with a
   known, short latency is the hard part (Phase E).
@@ -51,8 +52,9 @@ How to use this file:
 
 ## Hygiene (now)
 
-Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passed, 0 failed). Open: H4, H7, H8, H9
-(unchanged 2026-10-18).
+Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passed, 0 failed); H4, H7, H9 done
+2026-10-21 (branch `hygiene-h479`). Open: H8 (low priority). Follow-up: a few tests still hardcode a Red speed of 73.5
+(`tests/conformance/test_engine_bloons.py` pending, `test_model_ticks.py`, `tests/ws2/test_bloons.py`).
 
 - [x] **H1 Repository cleanup** (`afb22d7`..`9be7d5a`; 62 worktrees and 61 merged branches removed, `seg-b` reconciled and deleted; three old agent worktrees under `.claude/worktrees/` remain because one is locked by a live pid and two hold untracked files: user decision). Prune merged worktrees and branches (64 worktrees, 66
   branches; only `seg-b` unmerged), git-ignore `.claude/worktrees/`, promote the harness scripts in `scratch/`
@@ -66,7 +68,10 @@ Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passe
   path, the CI script passes on a fresh worktree, and versions are pinned in a checked-in file. Depends on: nothing.
 - [x] **H3 Decision-layer horizon fix and privileged-read removal** (`a5a354b`..`191373d`). Tracked as
   B1 and B4a (Phase B). Done when: B1 and B4a are ticked.
-- [ ] **H4 Golden regeneration policy.** `tests/conformance/golden_digests.json` changes only in its own commit
+- [x] **H4 Golden regeneration policy.** (`32db2f4`, 2026-10-21: the rule and the `semantics-v1` practice in
+  `docs/simulator/CONFORMANCE.md` "Golden regeneration policy"; `tools/ci_local.py` runs `tests/trace_real` with slow
+  tests and `BLOONSIM_REQUIRE_TRACES=1` whenever the goldens differ from `main`, `--golden-gate`;
+  `tests/ci/test_ci_local_golden_gate.py`.) `tests/conformance/golden_digests.json` changes only in its own commit
   that names the engine change and shows the real-trace tests passing (it was regenerated in 16 commits over 8 days,
   5 on 10-17, partly inside merges). Done when: the rule is written in `docs/simulator/CONFORMANCE.md` and the H2 CI
   script runs the real-trace tests whenever the goldens differ from `main`. Depends on: H2.
@@ -75,15 +80,20 @@ Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passe
   Done when: merged to main.
 - [x] **H6 Fix the ClassicRules mentions** (`01d2e58`, merged). No doc calls ClassicRules the target or scope
   (facts labelled "ClassicRules; not our scope" stay). Done when: merged to main.
-- [ ] **H7 Stale note in `bloonsim/trace/inputs.py`.** The final notes line of `derive_actions` (about line 602)
+- [x] **H7 Stale note in `bloonsim/trace/inputs.py`.** (`8ee20e3`, 2026-10-21: the notes line and the docstring list
+  only click collection on an authoritative field, bank withdrawal before v5, tower commands beyond the v4 aircraft
+  state, targets of powers that place no power tower.) The final notes line of `derive_actions` (about line 602)
   still says ManualPassive aim points and ability tower targets are not derived; both are derived now (tv2-dartling,
   recaim, seg-a). Done when: the note lists only click collection, bank withdrawal, tower commands (aircraft flight
   modes) and targets of tower-less powers. Depends on: nothing.
 - [ ] **H8 Rename test folders by behaviour** (`ws1`..`ws9`, `re_*`, `verify`, `trace_real` are branch names).
   Done when: folders are named after what they test and the CI script still passes. Depends on: H2. Low priority.
-- [ ] **H9 Research speed numbers.** The verified engine moves a red at 47.25 px/s, not the 70 px/s that
-  `research/maps/_index.md` ("red travel time = L / 70") and `research/bloons.md` §2 use (found while fixing B1:
-  Park's 1046 px sent route takes a red 22 s, a BFB 87 s, a ZOMG 113 s). Done when: the research tables state the
+- [x] **H9 Research speed numbers.** (`9833556`, 2026-10-21: speed = f32(45 x (SpeedMultiplier + 0.05)) with BaseSpeed
+  70 x f32(9/14) and `speed_modifier` 0.05; 272 route rows of `research/maps/*.md`, `_index.md`, `research/bloons.md`
+  §2, `research/rounds.md` and both generators regenerated. Correction: Park's 1046 px sent route takes a Red 22.1 s,
+  a BFB 77.5 s, a ZOMG 101.1 s; the 87 s / 113 s quoted before were the fork horizon tails, x 1.1 + 2 s.) The verified
+  engine moves a red at 47.25 px/s, not the 70 px/s that
+  `research/maps/_index.md` ("red travel time = L / 70") and `research/bloons.md` §2 used. Done when: the research tables state the
   engine speed and its derivation (cite `engine/bloons.py` `bloon_speed`), and the travel-time columns are regenerated.
   Depends on: nothing.
 

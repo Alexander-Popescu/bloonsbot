@@ -83,8 +83,14 @@ FIELD_TABLE: tuple[FieldSource, ...] = (
     # ---- player (CGameProfile + controller)
     FieldSource("players[own].cash, income", "player.cash, player.income", MEMORY, PER_TICK, L_READER,
                 "encrypted doubles, decrypted by the recorder"),
-    FieldSource("players[opp].cash, income / synced_opponent_*", "player.cash, player.income (mirror)", NETWORK,
-                NET_TICK, L_NET, "the mirror's value = last net tick + the mirror's own income payouts since"),
+    FieldSource("players[opp].cash, income (mirror state, the fork base)", "player.cash, player.income (mirror)",
+                NETWORK, NET_TICK, L_NET, "the mirror's value = last net tick + the mirror's own income payouts since"),
+    FieldSource("players[me].synced_opponent_cash, income (Observation opponent.cash / income, NET_SYNCED)",
+                "v6: nettick.cash, income (the last record of the mirror); v1-v5: player.cash, income (mirror) in the "
+                "frame of the last detected net tick", NETWORK, NET_TICK, L_NET,
+                "the last net tick's raw values, as the engine's NET_SYNCED (the belief adds the payouts since; the "
+                "mirror's own payouts are not in it); None before the first net tick; v6: exact (gate-compared), "
+                "v1-v5: an invisible net tick keeps the older value"),
     FieldSource("opponent cash / income age (memobs.ObservationAges)",
                 "nettick.slot, mirror_tick, source (v6); v1-v5: player.cash, income, net_income_timer (mirror)",
                 NETWORK, NET_TICK, L_READER,
@@ -215,9 +221,10 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
         "v6 'nettick' record, one per CGameNetTickMessage: the CGameScreen INetworkEventDelegate vtable entry "
         "(thunk of HandleGameNetTick @0x1004dc122) is hooked; after the handler: the slot, both tick counters, "
         "wall_ns, the mirror profile's cash / income, GS+0x112c, ping (msg+0x64 / 1000) and the sender's clock "
-        "(msg+0x58). Importer._net_records: age exact, mirror_latency_s.",
+        "(msg+0x58). Importer._net_records: age exact, the synced value (Importer.net_synced: the record's cash / "
+        "income), mirror_latency_s.",
         "v1-v5: the importer detects a net tick as a mirror cash/income change not explained by a mirror payout "
-        "(an upper bound of the age)",
+        "(an upper bound of the age); the synced value is the mirror's in that frame",
         CLOSED_V6),
     RecorderGap(
         "round-ended flag",

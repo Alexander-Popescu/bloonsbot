@@ -46,27 +46,27 @@ No other file in the data defines rounds. I grepped the tree for `.rounds`, `Rou
 ### Late-game scaling that applies to *all* bloons, natural and sent (verified)
 
 * **MOAB-class health.** `CGameRules::GetBloonInitialHealthModifier(type, round)` (0x10029cca4): for types ≥ 0x1000 (MOAB, BFB, ZOMG), `mult = 1 + (round − DifficultyMOABHealthRound) × DifficultyMOABHealthIncreasePerRound` when `round > DifficultyMOABHealthRound`, else 1. Each MOAB-class layer's `InitialHealth` is multiplied by `mult` when the bloon is created (`CBloonFactory::Instantiate` 0x100084024, `CBloonManager::Add` 0x100109e66). The result is then multiplied by the `BloonInitialHealthModifier` map, which is empty in Default. Values: `DifficultyMOABHealthRound = 31`, `DifficultyMOABHealthIncreasePerRound = 0.4`. **round 32 → ×1.4, round 40 → ×4.6, round 43 → ×5.8, round 50 → ×8.6.** `round` is the round manager's current-round crypt-var (+0x28), the same counter that indexes `Rounds`.
-* **Bloon speed.** `CBloon::GetBloonSpeed` (0x1001729ea) = `BaseSpeed × (SpeedMultiplier + GetBloonSpeedModifier(round))`. Here `GetBloonSpeedModifier(r) = max(1, 1 + (r − DifficultyBloonSpeedRound) × DifficultyBloonSpeedIncreasePerRound) × SpeedModifier` (0x10029cd4c). In Default/Assault/ClassicRules, `SpeedModifier = 0.0`, so **natural speed never ramps**: every bloon moves at `BaseSpeed × SpeedMultiplier`. The ramp (`31`, `0.2`) only matters in modes that set `SpeedModifier` (for example `Modes/Speed.mode` and the Difficulty files).
+* **Bloon speed.** `CBloon::GetBloonSpeed` (0x1001729ea) = `BaseSpeed × (SpeedMultiplier + GetBloonSpeedModifier(round))`. Here `GetBloonSpeedModifier(r) = max(1, 1 + (r − DifficultyBloonSpeedRound) × DifficultyBloonSpeedIncreasePerRound) × SpeedModifier` (0x10029cd4c). `BaseSpeed` is stored × f32(9/14) (file 70 → 45, `CBloonFactory::Create` @0x100082bb3). Corrected 2026-10-21 (ROADMAP H9): an Assault game layers `Difficulty/Medium.mode`, so `SpeedModifier = 0.05` (`bloons.md` §2; the engine's `gd.rules.speed_modifier`), not 0.0 (`Default.mode`): for r ≤ 31 every bloon moves at `45 × (SpeedMultiplier + 0.05)` px/s (Red 47.25), and from round 32 the term grows by 0.01 per round. Engine: `bloonsim/engine/bloons.py` `bloon_speed`, trace-verified (`[verify1]`).
 * `DifficultyMOABFullStrengthRound = 30` is parsed (`SGameRulesInfo+0x44` → `CGameRules+0x3c`), but neither function above uses it. Its effect is UNKNOWN; it is possibly a reduced-health rule for early *sent* MOABs.
 
 ## 3. Bloon reference used for RBE
 
-| Bloon | RBE (file) | Layer HP | Children | Speed = 70 × mult (units/s) |
+| Bloon | RBE (file) | Layer HP | Children | Engine speed, rounds ≤ 31 = 45 × (mult + 0.05) (px/s) |
 |---|---|---|---|---|
-| Red | 1 | 1 | — | 70 (70×1) |
-| Blue | 2 | 1 | Red | 98 (70×1.4) |
-| Green | 3 | 1 | Blue | 126 (70×1.8) |
-| Yellow | 4 | 1 | Green | 224 (70×3.2) |
-| Pink | 5 | 1 | Yellow | 245 (70×3.5) |
-| Black | 11 | 1 | Pink, Pink | 126 (70×1.8) |
-| White | 11 | 1 | Pink, Pink | 140 (70×2.0) |
-| Lead | 23 | 1 | Black, Black | 84 (70×1.2) |
-| Zebra | 23 | 1 | Black, White | 126 (70×1.8) |
-| Rainbow | 47 | 1 | Zebra, Zebra | 154 (70×2.2) |
-| Ceramic | 104 | 10 | Rainbow, Rainbow | 175 (70×2.5) |
-| MOAB | 616 | 200 | Ceramic, Ceramic, Ceramic, Ceramic | 70 (70×1) |
-| BFB | 3164 | 700 | MOAB, MOAB, MOAB, MOAB | 17.5 (70×0.25) |
-| ZOMG | 16656 | 4000 | BFB, BFB, BFB, BFB | 12.6 (70×0.18) |
+| Red | 1 | 1 | — | 47.25 (45×1.05) |
+| Blue | 2 | 1 | Red | 65.25 (45×1.45) |
+| Green | 3 | 1 | Blue | 83.25 (45×1.85) |
+| Yellow | 4 | 1 | Green | 146.25 (45×3.25) |
+| Pink | 5 | 1 | Yellow | 159.75 (45×3.55) |
+| Black | 11 | 1 | Pink, Pink | 83.25 (45×1.85) |
+| White | 11 | 1 | Pink, Pink | 92.25 (45×2.05) |
+| Lead | 23 | 1 | Black, Black | 56.25 (45×1.25) |
+| Zebra | 23 | 1 | Black, White | 83.25 (45×1.85) |
+| Rainbow | 47 | 1 | Zebra, Zebra | 101.25 (45×2.25) |
+| Ceramic | 104 | 10 | Rainbow, Rainbow | 114.75 (45×2.55) |
+| MOAB | 616 | 200 | Ceramic, Ceramic, Ceramic, Ceramic | 47.25 (45×1.05) |
+| BFB | 3164 | 700 | MOAB, MOAB, MOAB, MOAB | 13.5 (45×0.3) |
+| ZOMG | 16656 | 4000 | BFB, BFB, BFB, BFB | 10.35 (45×0.23) |
 
 RBE = the `.bloon` `RBE` field, which already includes children (e.g. MOAB 616 = 200 + 4×104). Camo and regrow do not change RBE. *Scaled RBE* applies the MOAB-class health multiplier to every MOAB-class layer (BFB children are MOABs and are scaled too; ceramics are not).
 

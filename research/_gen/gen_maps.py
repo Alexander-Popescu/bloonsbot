@@ -9,7 +9,10 @@ STATS = "/private/tmp/claude-501/-Users-alex-Documents-Programming-Projects-bloo
 
 W, H = 240, 320
 red = json.load(open(J + "/BloonDefinitions/Red.bloon"))
-RED_SPEED = red["BaseSpeed"] * red["SpeedMultiplier"]
+# [H9] the engine speed (bloonsim/engine/bloons.py bloon_speed, rounds <= 31): BaseSpeed x f32(9/14) x (SpeedMultiplier
+# + SpeedModifier 0.05) = 45 x 1.05 = 47.25 px/s, not BaseSpeed x SpeedMultiplier = 70 (research/bloons.md §2)
+RED_BASE = 45.0  # f32(70 x 9/14), CBloonFactory::Create @0x100082bb3
+RED_SPEED = RED_BASE * (red["SpeedMultiplier"] + 0.05)
 
 # ---------- tracklist / mode lists ----------
 tracks = json.load(open(J + "/tracklist.json"))["Tracks"]
@@ -295,7 +298,7 @@ for m in dirs:
             natnote = "no pattern modifier → assumed first spawn-flagged node (UNKNOWN, see _index.md)"
         w(f"Spawn-flagged nodes: {spawn}. BloonSendPath = {send}. Natural spawn: {natnote}.")
         w("")
-        w("| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/70 | Spawn point | Exit point |")
+        w(f"| Role | Route (nodes) | Path length | Link gaps | Total | On-screen | Red time (s) = total/{fmt(RED_SPEED, 2)} | Spawn point | Exit point |")
         w("|---|---|---|---|---|---|---|---|---|")
         rinfo = []
         for role, st in [("natural", n) for n in nat] + [("sent", send)]:
@@ -402,9 +405,9 @@ w("* **Coordinates**: each side (`_left` = player 1 / left half, `_right` = oppo
   "(all maps, both sides). Path spawn/exit points lie just outside 0…240 / 0…320 (e.g. Park left starts at (208,−47)). The right "
   "side is drawn in its own frame, usually a mirror of the left (x→240−x).")
 w(f"* **Path length** = Σ Euclidean polyline lengths of the nodes on the route + straight-line gaps between linked nodes. "
-  f"**Red travel time** `t = L / (BaseSpeed × SpeedMultiplier) = L / ({red['BaseSpeed']} × {red['SpeedMultiplier']}) = L / {fmt(RED_SPEED)}` s "
-  "(`BloonDefinitions/Red.bloon`). The game computes speed as `BaseSpeed × (SpeedMultiplier + speed ramp)` and the ramp is 0 in Assault/ClassicRules "
-  "(see `rounds.md` §2). Speed is assumed to be map px per second. Times include the off-screen lead-in/out; the per-map files also give on-screen length.")
+  f"**Red travel time** `t = L / v`, v = BaseSpeed × 9/14 × (SpeedMultiplier + 0.05) = {fmt(RED_BASE)} × "
+  f"({red['SpeedMultiplier']} + 0.05) = {fmt(RED_SPEED, 2)} px/s for rounds ≤ 31 (`bloonsim/engine/bloons.py` `bloon_speed`; "
+  "derivation in `bloons.md` §2). Times include the off-screen lead-in/out; the per-map files also give on-screen length.")
 w("* **Natural vs sent route**: `.map BloonSendPath` = node index where *sent* bloons spawn (confirmed as a node index: Interchange 9 and "
   "Shapes 6 are node indices, Off Piste's send node 0 is not even spawn-flagged). Natural bloons spawn from \"registered spawn nodes\" "
   "(node `Flags & 1`, editor label *\"Spawn Bloons – Allows bloons to spawn from the start of this node\"*). When a `.map` has a "
