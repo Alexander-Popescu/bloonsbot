@@ -143,3 +143,11 @@ clips to `[max(0, lo), hi]` = 0. From round 1 the belief is right (631 / 631 row
 screen-fallback attach mid-match, and harness or planted scenarios that start mid-match with `opponent_cash` hidden.
 Fix to design: a belief that starts late must know it did (an "unknown history" start whose interval is the
 round-r reachable range, e.g. `analysis/eco.max_cash_at`, never 0), with a planted mid-match test.
+
+**Status (2026-10-21, branch `train-belief-start`, G4_PLAN §3.1): fixed.** A belief first updated at or after the
+first payout tick starts late (`OpponentBelief.late_start`, `late_start_bounds`: cash `[0, reachable max]`, income
+`[min, always-invest max]`, the visible farms and banks credited for the rounds before); earlier starts are
+byte-equal. Pinned by `tests/decision/test_belief_late.py` (four opponent lines attached at rounds 6 / 10 / 14 / 18 /
+22: true cash inside, `hi > 0`, lenient estimate > 0); the B3 fixtures re-recorded (DESIGN "Belief and checkpoints",
+"Late start"). Still open: a `match.scenario` position starts at tick 0 whatever its round (`build_state` sets no
+tick), so a belief bound to one is not detected as late (the spend fixtures avoid it with `p.model = None`).

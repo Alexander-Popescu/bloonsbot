@@ -34,6 +34,11 @@ worst case honestly:
   slots), uses left and the ready time ``[lo, hi]`` from the activation banners and the tracker rules (initial
   ``MaxCooldown x 0.5``, float32 ``elapsed += dt``, reset on use; ``lo`` uses MinCooldown when a Cobra on their
   board may reduce cooldowns).
+* **late start** (G4_PLAN §3.1, FEATURE_QUEUE §6): a belief whose first Observation is at or after the first payout
+  tick (a mid-match attach, a planted position) has not seen the history the ledger needs; it starts at cash
+  ``[0, hi]`` and income ``[min, hi]`` from :func:`late_start_bounds` (the reachable range at that tick), credits
+  the visible farms and banks for the rounds before, and counts the banking statistic from that tick
+  (:meth:`OpponentBelief.payouts_observed`). A belief first updated earlier is unchanged.
 * **staleness**: ``latency_s`` (``UnknownsConfig.network_latency_s``, 0 in the simulator today) is how old our view
   of their board is; with a positive latency ``hi`` also covers towers sold within that window.
 
@@ -291,6 +296,12 @@ class OpponentBelief:
         self.villages = 0
         self.samples: list[tuple[int, float, float, float]] = []  # audit: (tick, lo, hi, true)
         self.errors: list[tuple[int, float, float, float, float]] = []  # OpponentModel-compatible diagnostics
+        # late start (G4_PLAN §3.1): a belief first updated at or after the first payout tick has missed facts the
+        # ledger needs, so it starts from the reachable range at that tick (:meth:`_start_late`)
+        self.late_start = False
+        self.history_from_tick = 0  # the first tick this belief watched (0: from the match start)
+        self._updated = False
+        self._late_board = False  # the first board of a late start credits the rounds before it
 
     @property
     def opp(self) -> int:
@@ -318,6 +329,11 @@ class OpponentBelief:
         if towers is not None:
             self.cobra = any(t.type_name == "CobraMonkey" for t in towers)
             self.villages = sum(1 for t in towers if t.type_name == "MonkeyVillage")
+        # 0. the first update: at or after the first payout tick the history before it is unknown (late start)
+        first = not self._updated
+        self._updated = True
+        if first and self.payouts and obs.tick >= self.payouts[0]:
+            self._start_late(obs)
         # 1. round starts and payouts up to obs.tick (exclusive), in tick order; a round start precedes the
         #    payout of its tick (ROUND_START_TIMERS runs before INCOME)
         self._advance(obs.tick)
@@ -358,8 +374,40 @@ class OpponentBelief:
         if obs.opponent.income is not None:
             self.income_seen = float(obs.opponent.income)
             self.inc_lo = self.inc_hi = self.income_seen
+        if first and self.late_start:
+            self._late_board = False
+            self.ledger_lo = max(self.ledger_lo, 0.0)  # what we saw them pay before we watched came out of [0, hi]
         self.round = int(obs.round)
         self.last_tick = obs.tick
+
+    def _start_late(self, obs: "Observation") -> None:
+        """The start of a belief first updated at ``obs.tick`` >= the first payout tick (G4_PLAN §3.1): the payouts,
+        sends and purchases before it are unknown, so cash ``[0, hi]`` and income ``[min, hi]`` from
+        :func:`late_start_bounds` (the most any eco line can hold at that tick having bought nothing), no
+        retroactive payouts. The first ``_board`` then subtracts the visible board as for any belief and credits
+        the money its farms and banks may have produced before (``_late_board``)."""
+        towers = obs.opponent_board.towers
+        if towers is None:
+            monkey_town = True  # board hidden: the larger eco
+        else:
+            from bloonsim.decision.sendinfer import _monkey_town_upgrade
+
+            tt, path, tier = _monkey_town_upgrade()
+            monkey_town = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier for t in towers)
+        cash_hi, income_hi = late_start_bounds(self.gd, int(obs.tick), int(obs.round), self.payouts,
+                                               monkey_town=monkey_town, max_income=self.max_income)
+        self.late_start = True
+        self.history_from_tick = int(obs.tick)
+        self._paid_until = int(obs.tick)
+        self.ledger_hi = float(cash_hi)
+        self.ledger_lo = 0.0
+        self.inc_lo = self.min_income
+        self.inc_hi = self._clamp(max(float(income_hi), self.min_income))
+        self._late_board = True
+
+    def payouts_observed(self) -> int:
+        """Payouts this belief has watched (since ``history_from_tick``: 0 for a belief that started on time)."""
+        return self._payouts_between(int(self.history_from_tick), int(self.last_tick))
 
     def _advance(self, tick: int) -> None:
         events = sorted(self._round_events)
@@ -405,6 +453,20 @@ class OpponentBelief:
         if e.bank_deposit_hi > t.credited_bank:
             t.x_hi += e.bank_deposit_hi - t.credited_bank
             t.credited_bank = e.bank_deposit_hi
+
+    def _credit_before(self, t: _Tower, round_index: int) -> None:
+        """Late start, first board: what a farm or bank may have produced in the rounds before we watched (upper
+        bounds at this round's values, which only grow with the round): ``banana_round_hi`` per earlier round into
+        ``ledger_hi``, a bank's money produced ``x_hi`` from its cap, and its IncomeChange per earlier round start
+        into the income upper bound. Nothing goes into the lower bounds."""
+        e = t.econ
+        before = max(0, int(round_index))
+        if e.banana_round_hi:
+            self.ledger_hi += e.banana_round_hi * before
+        if e.bank_deposit_hi or e.bank_cap:
+            t.x_hi = max(t.x_hi, e.bank_cap)
+        if e.income_hi:
+            self.inc_hi = self._clamp(self.inc_hi + e.income_hi * before)
 
     def _clamp(self, income: float) -> float:
         income = max(income, self.min_income)
@@ -456,6 +518,8 @@ class OpponentBelief:
                 self.towers[tv.id] = t
                 self.ledger_hi -= lo
                 self.ledger_lo -= hi
+                if self._late_board:
+                    self._credit_before(t, round_index)
                 self._credit_round(t)
                 if e.unmodelled:
                     self.unmodelled_towers.add(tv.type_name)
@@ -739,7 +803,40 @@ class OpponentBelief:
         over = [hi - x for _, _, hi, x in self.samples]
         bad = sum(1 for _, lo, hi, x in self.samples if not lo - 1e-6 <= x <= hi + 1e-6)
         return {"samples": len(w), "width_mean": round(sum(w) / len(w), 1), "width_max": round(max(w), 1),
-                "hi_minus_true_mean": round(sum(over) / len(over), 1), "outside": bad}
+                "hi_minus_true_mean": round(sum(over) / len(over), 1), "outside": bad,
+                "late_start": bool(self.late_start), "history_from_tick": int(self.history_from_tick)}
+
+
+def late_start_bounds(gd: "GameData", tick: int, round_index: int, payouts: Sequence[int], *, monkey_town: bool,
+                      max_income: float) -> tuple[float, float]:
+    """``(cash_hi, income_hi)`` of a player at ``tick`` whose history is unknown (pure; G4_PLAN §3.1):
+
+    * ``cash_hi``: :func:`bloonsim.analysis.eco.max_cash_bound` from the initial cash and income at tick 0, eco at
+      the best eco per dollar unlocked at ``round_index`` (unlocks only grow, so earlier rounds had at most that),
+      no inflows: the most cash any eco line can hold at ``tick`` having bought nothing (every tower bought and every
+      send seen comes off it, as for any belief; the same helpers as ``checkpoints.opponent_bound_at``);
+    * ``income_hi``: every dollar into eco at that ratio the moment it arrives (the initial cash, then each payout),
+      clamped at ``max_income``. The cash bound's own plan stops investing once a dollar no longer pays back by
+      ``tick``, so its income is not an upper bound of the income of a line that kept investing."""
+    from bloonsim.analysis.eco import best_eco_ratio, max_cash_bound
+    from bloonsim.analysis.sends import catalogue_for_round
+
+    r = gd.rules
+    ratio = best_eco_ratio(catalogue_for_round(gd, max(0, int(round_index)), modifiers=((False, False),)),
+                           monkey_town=bool(monkey_town), gd=gd)
+    cash0, inc0 = float(r.initial_cash), float(r.initial_income)
+    b = max_cash_bound(cash0, inc0, 0, int(tick), ratio=ratio, payouts=payouts, inflows=[],
+                       max_income=float(max_income))
+
+    def clamp(x: float) -> float:
+        return min(x, float(max_income)) if max_income > 0 else x
+
+    inc = clamp(inc0 + ratio * cash0)
+    for p in payouts:
+        if p >= int(tick):
+            break
+        inc = clamp(inc + ratio * inc)
+    return float(b.cash), float(max(b.income, inc))
 
 
 def _eco_rule_defaults(min_ratio: float | None, bank_k: float | None, min_round: int | None

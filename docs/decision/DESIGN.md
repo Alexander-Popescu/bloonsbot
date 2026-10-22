@@ -373,6 +373,50 @@ the power windows contain the true trackers. With observations every 6 ticks (ar
 estimated from distance / speed and the upper bound still held in the runs made; the lower bound is then soft (a
 bloon popped between two observations is missed).
 
+**Late start** (2026-10-21, branch `train-belief-start`, G4_PLAN §3.1, FEATURE_QUEUE §6). The ledger above starts at
+`initial_cash` at tick 0; a belief whose first Observation comes mid-match (a screen-fallback attach, a planted
+position that binds a `SearchPlayer`, a stage-3 branch rollout) used to credit every payout since tick 0 at the
+initial income, see none of the eco bought before, subtract the whole visible board and so read a wrong interval
+(`hi = 0` on a big board; meta vs meta on Park at round 8: [1706, 3265] with the true cash 12). Now the first
+`update` at or after the first payout tick (before it no fact the ledger needs can have been missed) calls
+`_start_late`: `late_start = True`, `history_from_tick` = that tick, no retroactive payouts, cash `[0, hi]` and income
+`[min_give_cash_amount, hi]` from the pure `late_start_bounds(gd, tick, round, payouts, monkey_town=, max_income=)`.
+Its cash is `analysis.eco.max_cash_bound` from tick 0 at the best eco per dollar unlocked by that round with no
+inflows (the most any eco line holds at that tick having bought nothing; every tower and seen send then comes off
+it, which keeps it a bound since a dollar spent loses at least its face value in the relaxation). Its income is
+**not** that plan's income (the cash plan stops investing ~1 / ratio payouts before the tick, so its income is below a
+line that kept investing: 365 at round 10 against a meta line's ~500, the initial 250 at round 6) but the
+always-invest bound: every dollar into eco at that ratio the moment it arrives, clamped at `max_give_cash_amount`
+(542 / 984 / 1406 / 2263 / 5207 at the first ticks of rounds 6 / 10 / 14 / 18 / 22; cash 4900 / 9119 / 13033 /
+20981 / 48274 before the board comes off). Monkey Town counts when its upgrade is on
+the first visible board (or when the board is hidden). The first `_board` subtracts the board as for any belief and
+credits, per farm / bank seen, `banana_round_hi x round` to `ledger_hi`, `x_hi` from the bank's `MaxMoney` and its
+IncomeChange `x round` to the income upper bound (this round's values: they only grow); after that first update
+`ledger_lo = max(ledger_lo, 0)`. The banking regime of the cash model (`OpponentCashModel.regime`) counts, before
+any eco send, the payouts the belief watched (`payouts_observed()`, from `history_from_tick`) rather than since tick 0:
+a late start has not watched them bank. `error_summary()` carries `late_start` and `history_from_tick`. Every belief
+first updated before the first payout tick (every harness game: the period jitter is 4-8 ticks and the phase is below
+the period) is byte-equal: `tests/decision/test_belief_late.py` pins sha256 digests of `(cash lo, hi, income lo, hi)`
+at every tick of eight matches recorded on main `9b3696c` before the change. Planted late starts (one observation per
+tick; meta, `eco_greedy_line()`, `pool:greedy_farm` and `bank_farmer` against meta on Park, the last two kept alive by
+the test to reach round 25; attached at rounds 6 / 10 / 14 / 18 / 22, checked for three rounds at every income tick):
+true cash always in `[lo, hi]`, `hi > 0`, the lenient estimate > 0; the first `hi` is 2150 / 3934 / 5159 / 11890 /
+28848 for meta (true 2 / 70 / 144 / 3795 / 921). Not covered: a `match.scenario` position starts at tick 0 whatever
+its round, so a belief bound to one is not detected as late.
+
+The B3 boards bind the player at round 10 with the opponent's cash hidden, so their three decision fixtures were
+re-recorded (`tools/replay_decisions.py --record b3:base`, `b3:rhs:default:6.0`, `b3:farms:default:6.0`). The first
+cash estimate moves from 4041 (interval [2990, 4041], regime `banking:15`: 32 payouts since tick 0 without an eco
+send) to 2312 (interval [0, 4510], regime `eco`, income estimate 503 instead of 261); the first differing record of
+every board is fork 1 of the first threat think (`question.attacker_cash`, `context.cash_regime`), every later diff
+downstream of it:
+
+| board | decisions | forks | threat broken / held | event broken / held | kill held / pruned | fixes bought (orders) |
+|---|---|---|---|---|---|---|
+| base | 79 -> 116 | 318 -> 332 | 27 / 90 -> 38 / 88 | 21 / 54 -> 24 / 60 | 125 / 1 -> 120 / 2 | 3 (Bloonchipper 2.1->21, plan:0, Bloonchipper 1->01) -> 2 (plan:0, plan:1) |
+| rhs | 56 -> 101 | 260 -> 248 | 26 / 90 -> 34 / 88 | 7 / 35 -> 6 / 28 | 99 / 3 -> 91 / 1 | 3 (2.1->21, plan:0, plan:1) -> 2 (plan:0, 2.1->21 on an event) |
+| farms | 114 -> 113 | 282 -> 289 | 39 / 115 -> 55 / 105 | 12 / 29 -> 12 / 29 | 78 / 9 -> 79 / 9 | 3 (Apprentice 1->12, 2.1->21, plan:0) -> 3 (plan:0, 2.1->21, Apprentice 0->22 $1200) |
+
 **Checkpoints** (`checkpoints.py`). `reserve_schedule(belief, bot_plan, state=..., evaluate=...)` lists the rounds
 within the horizon where a send unlocks (bloonset, camo, regrow: `unlock_events`, from the catalogue; it reproduces
 the calendar 4 / 8 / 10 / 12 / 15 / 18 / 20 / 22) or the opponent's bound first affords a different top rush
