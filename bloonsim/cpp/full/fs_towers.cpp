@@ -224,19 +224,38 @@ void reseed_all_towers_impl(State& s) {
     i64 x = 1;
     for (int si : order) {
         Side& side = s.sides[si];
+        if (si == s.sh_slot && !(s.sh_off && s.sh_static)) {
+            // [C10-1] the shadowed slot S: its frozen towers are not S's two-field towers. S guest: its draws come
+            // after the defender's, skip them. S host: advance the sequence by S's draw count, from the reference in
+            // step with it, else (off the reference) only when S's count provably equals the frozen field's
+            // (sh_static: the loop below runs on S's frozen towers), else the defender's seeds are unknown
+            if (si != (int)s.host_slot) continue;
+            i64 n = 0;
+            if (!s.sh_off && s.sh_cur >= 0) n = s.sh_ref->draws[(size_t)s.sh_cur];
+            else if (!s.sides[(size_t)(1 - si)].towers.empty()) s.shadow_mark(SB_RESEED);
+            for (i64 k = 0; k < n; k++) {
+                x = lehmer_next(x);
+                if (x < 2) x = 1;
+            }
+            continue;
+        }
+        i64 draws = 0;  // [C10-1] the reference records S's count
         for (auto& t : side.towers) {
             if (t.kind != K2::k_tower && t.kind != K2::k_subtower) continue;
             x = lehmer_next(x);
             if (x < 2) x = 1;
             t.rng_state = x;
+            draws++;
             for (i64 cid : t.children) {
                 Tower* ch = side.tower(cid);
                 if (ch && ch->kind == K2::k_subtower) continue;
                 x = lehmer_next(x);
                 if (x < 2) x = 1;
                 if (ch && ch->kind != K2::k_tower && ch->kind != K2::k_subtower) ch->rng_state = x;
+                draws++;
             }
         }
+        if (si == s.ref_slot && !s.ref_rec.draws.empty()) s.ref_rec.draws.back() = draws;
     }
 }
 

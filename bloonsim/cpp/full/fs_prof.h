@@ -53,6 +53,12 @@ struct ProfAcc {
     uint64_t calls[PR_N] = {};
     uint64_t allocs[PR_N] = {};  // operator new calls inside the scope (inclusive)
     uint64_t ticks = 0;
+    // [C10-1 step 0] per-slot time of step_tick, read directly (also in the --sample build, which has no scope
+    // timers): slot_field_ns = BLOONS .. CLEAN_TARGETS of the slot, slot_rest_ns = its profile / round end / income;
+    // tick_ns = the whole step_tick. `_cfull.prof_slots()`.
+    double slot_field_ns[2] = {};
+    double slot_rest_ns[2] = {};
+    double tick_ns = 0;
 };
 inline ProfAcc g_prof;
 inline uint64_t prof_now() {

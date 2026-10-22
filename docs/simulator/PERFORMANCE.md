@@ -2564,6 +2564,172 @@ scans (1.5 % at r20 after this branch): it walks the Bloonchipper's store with t
 tick. `sub_pending` / `sub_tap_to_idle` (`fs_subtowers.cpp`) are out-of-line calls per tower / per COOLDOWN slot.
 The remaining slot time is spread over loads of the WeaponSpec, Tower and WeaponSt records (no function above 1.5 %).
 
+### 10.19 C10-1: the shadow attacker field (one-field fork) (2026-10-21, branch `c10-shadow`)
+
+Slow native sweeps (done-when (d), run after the section below was written): `pytest -m slow` on `test_full_tick`,
+`test_core_diff`, `test_sweep_native`, `test_subtowers_native`, `test_aircraft_native`: 80 passed, 46 skipped (the
+core_diff tower-zoo cases, as on main), 0 failed, 4 h 16 min under load.
+
+Item C10-1 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.1 on base main `4531b29`: the engine and the Rollout API of
+the one-field fork. The forkers are not wired (C10-1b, `c10-forks`); without a shadow (the default everywhere) no
+value changes. No pack change, ABI 17, no new flags, FMA scan clean.
+
+**Step 0 (go / no-go).** FS_PROFILE per-slot accumulators (`fs_prof.h` `slot_field_ns` / `slot_rest_ns` / `tick_ns`,
+read directly, so the `--sample` build without scope timers has them; `_cfull.prof_slots()`) and the §1.4 /
+Appendix B fork job in process (Park, 8 positions per round, both default specs, 272 forks per round;
+`forkpool.run_job` wrapped to charge each fork's slot times to its attacker), `--sample` build, load 11.3:
+
+| share of fork wall | round 13 (14.15 ms / fork, 2 223 ticks) | round 26 (38.18 ms / fork, 3 069 ticks) |
+|---|---|---|
+| `step_tick` | 94.7 % | 91.8 % |
+| **attacker field** (BLOONS .. CLEAN_TARGETS of S: what a shadow fork skips) | **36.6 %** (kill 40.9, vuln 35.0) | **41.5 %** (kill 46.0, vuln 38.9) |
+| attacker REST (profile, round end, income: still run) | 0.5 % | 0.3 % |
+| defender field + REST | 56.1 % | 49.3 % |
+| shared phases (APPLY, NETWORK, ROUND_TIMERS, END_CHECK) | 1.4 % | 0.8 % |
+
+Above the 25 % gate: go (the ticks per round, 604 773 / 834 755, reproduce §1.4).
+
+**What changed** (C10_PLAN §2.1 steps 1-6; `fs.h` `ShadowRef`, `ShadowBad`, `State` fields appended):
+
+- *Reference* (`Sim.record_reference(S)` on the no-rush baseline, a two-field fork): base `state_hash`, `t0`; every
+  `start_round` as (round, tick) with S's reseed draw count (`reseed_all_towers_impl` counts it); every
+  `complete_round(S)` as (round, tick); `Sim.reference()` adds `t_end` = the current tick and a `taint` (an action of
+  S other than a send / Bloon Boost, or an accepted send / Bloon Boost of the defender, in the recording fork: its S
+  field is not every fork's; `set_shadow` refuses it, REF). Recording is passive (`test_reference_is_passive`).
+- *Shadow* (`Sim.set_shadow(S, ref)` on a fresh clone of the base): `step_tick` skips BLOONS .. CLEAN_TARGETS of S and
+  keeps its profile, round-end check (now the oracle) and income; `start_round` skips S's round-start hooks,
+  `complete_round` S's round-end hooks (A3). In step with the reference (every start so far equal), the oracle runs
+  `complete_round(S)` at the reference's completion ticks, at the same point of the tick. A start that differs, or a
+  reference start the fork does not make, takes the fork off the reference: after a start S cannot complete before
+  `deadline = start + max over S's fresh natural waves of wave_remaining_ticks`, and the tick `deadline - 1` (the last
+  spawn's tick: AIRCRAFT could pop that bloon in its spawn tick) sets ROUND; a missed start sets ROUND at once unless
+  S had already completed its round. In step, a tick at or past `t_end` sets REF_END.
+- *Reseed* (S host): in step, S's draws come from the reference; off it, from the frozen field when S's tower set
+  cannot change without an action of S (`sh_static`: no aircraft / sub-towers / children / lifetimes / pending joins,
+  no CreateTower or LaunchAircraft in any of S's trees), else RESEED when the defender has towers. S guest: its draws
+  come after the defender's and are skipped.
+- *Marks* (`fs_match.cpp`): CASH (a purchase of S refused for cash, unless `sh_cash_exact`: S's field pays nothing
+  without an action of S: no IncomeChange, no AutoCollect / GivesCashWhenExpired collectable, no collector together
+  with collectables), L_SEND, L_BOOST, S_ACTION (any action of S but SendBloons / a Bloon-category power), NEW_ID (a
+  defender action naming a tower id >= `next_id` at `set_shadow`, at apply and at `Rollout.submit`), L_FOREIGN (a
+  defender action naming a tower of S: its reject reason reads S's tower list), PYTHON (a due action needs Python).
+  `Sim.step` returns code 4 after the tick that set one; `Rollout.stopped = "shadow:<reason>"`, a further `step`
+  raises `ShadowInvalid`.
+- *Refusals* (`set_shadow`, ValueError `"CODE: why"`; `Rollout.shadow` raises `ShadowRefused(.reason)`): STATE,
+  REF, HASH (not the reference's base, or not at `t0`), ALIVE (S's lives < 10^8), POWER (a loadout power outside
+  Bloon Boost / Tower Boost / Red Hot Spikes, a sabotage / economy power task, another power's spawn modifier or
+  message, a cost / eco multiplier key in S's spawn modifiers), ECO (an S tree that can lower S's cash or income: the
+  cash argument needs shadow cash <= two-field cash), STATIC (a BoostReducer or Monkey Town candidate on a field whose
+  tower set can change: `send_unlock_reducers` / `owns_monkey_town` would differ).
+
+**Why the record is exact** (C10_PLAN §2.1 (i)-(iv), with the audits below). L's field is advanced by slot L's phases,
+which read side L, player L, the shared round state, the messages to L, the global id / seq counters and L's RNG
+names; none depends on S's field except through round starts, S's accepted purchases and S's reseed count (A2). S's
+field is a deterministic function of the base and of the round starts (it reads nothing of L but L's sends and Bloon
+Boosts, which are marked; A2), so in step S's completions are the reference's (induction over the starts) and every
+start is exact; off the reference S cannot complete before the deadline. S's purchases are accepted identically
+(shadow cash <= two-field cash, equal under `sh_cash_exact`; queue / lock / readiness read exact state). The match
+cannot end through S (kept alive). Hence every quantity the fork loops read of L is equal at every step boundary, up
+to the relabelling of ids created inside the fork (A1); an action naming such an id is NEW_ID.
+
+**Audit A1 — ids and `net_seq`** (every use in `bloonsim/cpp/full`; a shadow fork allocates no ids or seqs for S's
+field, so L's are a monotone relabelling of the two-field ones):
+
+- equality only: `Side::tower(id)`, `task_by_id`, `Bloons::row_of` (a lower bound over one side's ids, appended in
+  increasing order in both runs), status `source_tower`, `homing` keys, hit rings, `air_on_bloon_upgraded`;
+- order within one side: spotters by (d2, id) (`fs_weapons.cpp` find_weapon_target), modifier stacks by (level, iid)
+  (`fs_modifiers.cpp` insert_mod / aura rebuild), `m.id >= first_id` with `first_id = next_id` at an upgrade's start
+  (`fs_modifiers.cpp`: "created during this action", a relabelling-invariant set), sparse-dict stamps (process-global
+  `g_stamp`, insertion order per side), the network list by (deliver_at, seq) (`fs_match.cpp` post);
+- no arithmetic on ids or seqs (grep of `id [-+*^&|%]`: none), no RNG seeded by an id (tower seeds come from the
+  per-side `side<i>.clock_seed` stream and the Lehmer reseed), no id-keyed hash container;
+- not exact under relabelling, by design: `state_hash` (hashes ids) and the observation's id-indexed vectors
+  (`fs_obs.cpp`); both raise on a shadow fork. `test_fingerprint_sensitivity` steps a copy with `next_id` + 1000:
+  equal `side_fingerprint` at every 100 ticks, different `state_hash`.
+
+**Audit A2 — reads of the other slot from per-slot code** (grep of `1 - `, `sides[0|1]`, `players[0|1]`, loops over
+both sides / players): `do_send` (`queued_against`: L's queue and S's in-flight sends; `owns_monkey_town`,
+`pw_send_cost_mult`, `pw_send_eco`, `send_unlock_reducers`: S's own state, covered by STATIC / POWER), `do_power`
+(S's trackers, exact), `bloon_boost_arrival` (the target side), `deliver_messages` (the receiver's synced cash /
+income / lives: observation only, plus `fs_powers.cpp` `_mirror_income` of a non-Boost power), `find_tower`'s reject
+reason (L_FOREIGN), `check_match_end` (both players' game_over: S never dies), `any_towers` (only gates a reseed that
+touches no defender tower when L has none), `apply_cursor` (per side), `fs_powers.cpp` (non-Boost powers only:
+refused), `fs_obs.cpp` (observation: raises). Nothing in BLOONS / TASKS / TOWERS / SPAWNING / AIRCRAFT reads the other
+side. S's cash comes from field collectables / banks / IncomeChange only (Battles pays nothing per pop; the writers
+of `Player::cash` / `income`: `fs_collectables.cpp`, `fs_actions.cpp` sale, `fs_match.cpp`, `fs_powers.cpp`).
+
+**Audit A3 — the round hooks of S** (`weapons_on_round_start`: bank interest to S's bank balance, `fire_on_round_start`
+on S's side, `reset_for_round`; `tasks_on_round_end`: S's tasks; `reset_pattern_on_round_end`: S's round slot): no
+effect outside side S and player S except ids / seqs (A1) and events; they are skipped for the shadowed slot.
+
+**Tests** (`tests/fast/test_shadow_fork.py`, 11 tests, ~7 s): (1) 48 cases on 12 replayed meta positions (rounds 13 /
+22 / 26, S = host and guest, with and without a defender upgrade; the reference is the no-rush baseline, the truth a
+two-field fork with a seeded attacker stream of 8 sends and a Bloon Boost): every tick `side_fingerprint(L)`, tick,
+over, lives, cash, income, queue, in-flight sends, sent bloons and action results equal: **40 of 48 valid (83 %, 17
+of them off the reference), fallbacks ROUND 6, CASH 2**; (2) planted CASH (a Monkey Farmer board: the two-field fork
+buys the second send, the shadow stops at that tick; a meta board without field cash: no fallback), L_SEND (and
+`ShadowInvalid` after it), S_ACTION, REF_END (601 ticks for a 600-tick reference), NEW_ID at the stamp and at apply,
+RESEED (S host with Heli Pilots off the reference; the static board stays valid), refusals HASH / STATE / REF /
+ALIVE / POWER; (3) the deadline pinned: zoo r25, the defender sells half its towers in the fork, the reference start
+at 2578 is missed (S had completed), the fork's start at 2686 gives `deadline = 2686 + 846`; the shadow stops at
+3531 = deadline - 1 and the two-field attacker completes that round at 3772; (4) a one-ulp distance change changes
+the fingerprint, an id relabelling does not; (5) a clone of a shadow fork stays a shadow fork and equal; digest /
+state_hash / observe (both players) / invalidate raise.
+
+**Speed** (plain build, scratch script on the `scratch/bench_cache_c10-shadow` r30 snapshots, `prepare_fork` with
+both kept alive, 1 800 ticks, best of 5 alternating two-field / shadow, load 6.6): µs per tick two-field / shadowed
+
+| board | S = 0 (host) | S = 1 (guest) |
+|---|---|---|
+| park r30 | 18.02 / 8.79 (x0.488) | 18.03 / 8.69 (x0.482) |
+| mine r30 | 17.34 / 9.24 (x0.533) | 17.34 / 7.50 (x0.432) |
+| interchange r30 | 18.32 / 9.35 (x0.510) | 18.18 / 8.37 (x0.460) |
+
+thread CPU equal to wall within 0.01 µs. `set_shadow` 0.04-0.09 ms (the guard walk over S's trees), a shadow fork's
+`clone` 0.007-0.018 ms (vs 0.012-0.023 two-field: S's field is still copied, its state is just not advanced). These
+are both-meta-board ticks; in a finder fork the defender also carries the rush, so the fork-level ratio follows the
+step-0 share: x0.59-0.63 engine time per valid fork (r13 / r26), x1.3-1.6 forks/s with the valid rate of the forker.
+
+**Gates** (C10_PLAN §3 common done-when, shadow off): (a) 69 zoo names through `tools/diff_engines.py --strict --every
+1 --ticks 1800`: NO DIVERGENCE on all, `group1` rc 3 at tick 0 (the Cobra refusal, as on main); (b) `tests/fast` 348
+passed / 264 skipped, `tests/conformance tests/decision -m "not slow"` 1 458 passed / 21 xfailed, goldens untouched,
+`tools/diff_streams.py --preset fast` exit 0 (8 streams equal, fallbacks all known), `tests/ci` 18 passed; (c)
+`prof_boards.py` (load 7.5-7.9, alternating branch / main build on the same cache, best of 3, every window agreeing):
+
+| board | branch ticks/s | main ticks/s | digest |
+|---|---|---|---|
+| park r30 | 52 265 | 52 692 | `a26dc0b7b4e25879` (= §1.2) |
+| mine r30 | 57 194 | 56 860 | `487d7d1cfa79b59a` (= §1.2) |
+| interchange r30 | 54 551 | 54 042 | `e8fb3f5f095591dc` (= §1.2) |
+| `dense` r28 / zoo r25 | 85 464 / 86 951 | 85 549 / 85 470 | `da425c7344df6b67` / `1fba55a1e67cf784` (= §1.2) |
+| park / mine / interchange r20 | 141 859 / 134 035 / 133 689 | 141 513 / 132 720 / 131 733 | `4ea50972630b6600` / `51790626ce0477ed` / `eaa85d6881602e7c` |
+
+The r20 digests equal main's but not the values recorded in C10_PLAN §1.2 (`864e829e…` / `2b9fee96…` / `f2572ed1…`);
+main regenerating the r20 snapshots into its own fresh cache gives the same `4ea50972…` / `51790626…` / `eaa85d68…`,
+so the §1.2 r20 row does not reproduce on main and is not a change of this branch (the snapshot ticks 22703 / 23469 /
+22469 and tower counts agree). Clone unchanged (0.0125 / 0.0231 / 0.0126 ms r30 both builds). (e) ABI 17,
+`toolchain == "pinned"`, plain build.
+
+**The contract for `c10-forks`** (`bloonsim/fast/rollout.py`): `Rollout.record_reference(slot)` on a fresh clone of the
+base (before any submit; native); `Rollout.reference() -> ShadowRef | None` (a NamedTuple `(version, slot,
+base_hash, t0, t_end, starts, completions, draws, taint)`, picklable; None when the fork left the C++ engine);
+`Rollout.shadow(slot, ref)` on a fresh clone of the same base, raising `ShadowRefused` (a ValueError, `.reason`) when
+refused; then step as usual: `stopped == "shadow:<REASON>"` (`SHADOW_REASONS`) means discard the fork and run it
+again from a fresh clone on both fields, and any further `step` raises `ShadowInvalid`. `clone()` keeps the shadow
+(the kill `income` lookahead sub-forks). A shadow fork's `state` export is valid for the defender's side and player
+only; `outcome()` and `StopWhen` conditions on the attacker's lives are not exact; `digest`, `state_hash`,
+`observe`, `invalidate` raise.
+
+**Exactness traps.**
+
+- A reference is only valid for forks of the same base whose attacker field evolves as the reference's: the recording
+  fork must not have attacker tower actions / powers or defender sends / Bloon Boosts (the `taint`); any later fork
+  that has them stops (S_ACTION, L_SEND, L_BOOST).
+- A new coupling between the fields (a read of the other side from per-slot code, an id used as a number, a new
+  field cash source, a power outside Boosts Only made native) must become a `set_shadow` guard or a ShadowBad reason
+  here, never a silent case; `test_shadow_equals_two_field` (per-tick fingerprint) is the net.
+- `side_fingerprint` leaves ids out on purpose; compare `state_hash` only between two-field forks.
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a

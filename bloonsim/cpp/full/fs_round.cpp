@@ -273,9 +273,98 @@ void on_round_end_hooks(Ctx& c, int slot);    // fs_match.cpp (tasks.on_round_en
 void reseed_all_towers(State& s);             // fs_match.cpp
 bool any_towers(const State& s);
 
+// ------------------------------------------------------------------------------------------------------------
+// [C10-1] shadow attacker field (docs/simulator/C10_PLAN_2026-10-21.md §2.1; PERFORMANCE.md §10.17)
+// ------------------------------------------------------------------------------------------------------------
+//
+// A shadow fork (State::sh_slot = S) does not step S's field. What the defender L's field reads of S is: the round
+// flow (S's completions schedule the next start; with pause_between_rounds a side completes only when its natural
+// waves are spawned and natural_alive == 0), S's accepted purchases (fs_match.cpp do_send / do_power: exact while no
+// CASH refusal), S's reseed draw count when S is host (fs_towers.cpp reseed_all_towers_impl) and the global id / seq
+// counters (a monotone relabelling: audit A1). S's field in the two-field fork is a deterministic function of the
+// base and of the sequence of round starts (it reads nothing else of L: audit A2; L's sends and Bloon Boosts would,
+// and are shadow_bad). So while every start of the fork equals the reference's (in step), S's completions are the
+// reference's and the oracle below replays them at the same point of the tick (S's REST phase). After a start that
+// differs (or a reference start the fork misses), S cannot complete before all the natural waves of its current
+// round have spawned: the deadline (conservatively one tick early, as a fresh bloon might be popped by AIRCRAFT in
+// its spawn tick); a tick reaching it is shadow_bad ROUND. Every shadow_bad tick ends Sim.step with code 4 and the
+// caller re-runs the fork on both fields.
+
+static constexpr i64 SH_NO_DEADLINE = INT64_MAX;
+
+// start_round, first: record the start / match it with the reference
+static void shadow_on_start(Ctx& c, i64 r) {
+    State& s = c.s;
+    if (s.ref_slot >= 0) {
+        s.ref_rec.start_round.push_back(r);
+        s.ref_rec.start_tick.push_back(c.tick);
+        s.ref_rec.draws.push_back(0);  // set by reseed_all_towers_impl
+    }
+    if (s.sh_slot < 0) return;
+    s.sh_cur = -1;
+    if (s.sh_off) return;
+    const ShadowRef& R = *s.sh_ref;
+    if (s.sh_k < R.start_tick.size() && R.start_tick[s.sh_k] == c.tick && R.start_round[s.sh_k] == r) {
+        s.sh_cur = (i64)s.sh_k;
+        s.sh_k++;
+    } else {
+        s.sh_off = true;
+    }
+}
+
+// start_round, after the fresh natural waves are set: off the reference, the earliest tick S can complete
+static void shadow_after_start(Ctx& c) {
+    State& s = c.s;
+    if (s.sh_slot < 0 || !s.sh_off) return;
+    i64 m = 0;
+    for (auto& w : s.sides[(size_t)s.sh_slot].spawner.natural_waves) m = std::max(m, wave_remaining_ticks(w));
+    // tick_wave runs first in this tick's SPAWNING: the last spawn is at tick + m - 1
+    s.sh_deadline = c.tick + m;
+}
+
+// step_tick, after ROUND_START_TIMERS: the reference's end, a reference start the fork did not make
+void shadow_after_timers(Ctx& c) {
+    State& s = c.s;
+    if (s.sh_off) return;
+    const ShadowRef& R = *s.sh_ref;
+    if (c.tick >= R.t_end) {  // S's completions from here on are unknown
+        s.shadow_mark(SB_REF_END);
+        return;
+    }
+    if (s.sh_k < R.start_tick.size() && R.start_tick[s.sh_k] <= c.tick) {
+        // the reference started a round here and the fork did not: S's field now differs from the reference's. S
+        // cannot complete before the next start if it has already completed its current round; else it may
+        s.sh_off = true;
+        if (s.sides[(size_t)s.sh_slot].round.has_completed_at) s.sh_deadline = SH_NO_DEADLINE;
+        else s.shadow_mark(SB_ROUND);
+    }
+}
+
+static void complete_round(Ctx& c, int slot);
+
+// process_round_end_check of the shadowed slot: the oracle
+static void shadow_round_end(Ctx& c) {
+    State& s = c.s;
+    const int slot = c.slot;
+    if (s.sh_off) {
+        if (s.sh_deadline != SH_NO_DEADLINE && c.tick >= s.sh_deadline - 1) s.shadow_mark(SB_ROUND);
+        return;
+    }
+    const ShadowRef& R = *s.sh_ref;
+    if (s.sh_ci >= R.comp_tick.size() || R.comp_tick[s.sh_ci] > c.tick) return;
+    const RoundSlot& sr = s.sides[(size_t)slot].round;
+    if (R.comp_tick[s.sh_ci] != c.tick || R.comp_round[s.sh_ci] != sr.round || sr.has_completed_at || !sr.active) {
+        s.shadow_mark(SB_ROUND);  // defensive: in step, the replay cannot disagree
+        return;
+    }
+    s.sh_ci++;
+    complete_round(c, slot);
+}
+
 static void start_round(Ctx& c, i64 r) {
     State& s = c.s;
     RoundState& rs = s.round;
+    if (s.ref_slot >= 0 || s.sh_slot >= 0) shadow_on_start(c, r);  // [C10-1]
     rs.current = r;
     rs.round_started_at = s.time();
     rs.has_host_completed = false;
@@ -322,10 +411,12 @@ static void start_round(Ctx& c, i64 r) {
         side.round.has_completed_at = false;
         side.spawner.natural_waves = waves;
         side.round.spawn_window = window;
+        if (slot == s.sh_slot) continue;  // [C10-1] the shadowed field is inert (A3: its hooks touch only S)
         c.slot = slot;
         on_round_start_hooks(c, slot);
         c.slot = prev;
     }
+    if (s.sh_slot >= 0) shadow_after_start(c);  // [C10-1]
     double hw = s.sides[host(s)].round.spawn_window;
     schedule(c, r + 1, f32(f32(hw + 10.0) + (double)r), K::failsafe);
     rs.round_seed = next_round_seed(c);
@@ -384,9 +475,13 @@ static void complete_round(Ctx& c, int slot) {
         data.push_back(KV{K::round, Val::in(sr.round)});
         c.emit(K::EV_ROUND_COMPLETED, slot, slot, std::move(data));
     }
+    if (slot == s.ref_slot) {  // [C10-1] the reference records S's completions
+        s.ref_rec.comp_round.push_back(sr.round);
+        s.ref_rec.comp_tick.push_back(c.tick);
+    }
     int prev = c.slot;
     c.slot = slot;
-    on_round_end_hooks(c, slot);
+    if (slot != s.sh_slot) on_round_end_hooks(c, slot);  // [C10-1] the shadowed field's tasks are inert (A3)
     c.slot = prev;
     reset_pattern_on_round_end(side);
     RoundState& rs = s.round;
@@ -404,6 +499,10 @@ static void complete_round(Ctx& c, int slot) {
 
 void process_round_end_check(Ctx& c) {
     int slot = c.slot;
+    if (__builtin_expect(slot == c.s.sh_slot, 0)) {  // [C10-1] the oracle
+        shadow_round_end(c);
+        return;
+    }
     Side& side = c.s.sides[slot];
     RoundSlot& sr = side.round;
     // [fix-farm] CGame+0xe17 (round ended, CGame::ProcessGame 0x100214828) = has_completed_at
