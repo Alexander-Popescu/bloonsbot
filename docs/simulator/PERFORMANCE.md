@@ -2382,6 +2382,123 @@ the next engine items are the incremental grid that also drops dead rows from ev
 fork for the finders (`C8_C9_PLAN_2026-10-19.md` §2.1), taken up only when a training measurement shows the engine,
 not the players, is the limit.
 
+### 10.20 C10 wave: live-row list and incremental grid (2026-10-21, branch `c10-bloons`)
+
+Items C10-2 (with C10-4 folded in) and C10-3 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.3 / §2.4, on base main
+4531b29 (numbered 10.20 after the plan's merge order: towers, shadow, forks, bloons, tasks). Internal state only: no
+pack change, ABI 17, no new flags, FMA scan clean, `bloonsim/cpp/TOOLCHAIN.json` untouched.
+
+**C10-2 live-row list** (bdd5428; `fs.h Bloons::live`, `fs_bloons.cpp`, `fs_targeting.cpp`, `fs_io.cpp`, `fs_obs.cpp`).
+`Bloons::live` holds the ascending indices of the non-purged rows: appended by `fill_row` (every spawn, pop child and
+regrow row goes through it), stable-filtered by `purge_dead` (one branch-free pass over the list writes the rows that
+stay live back in place and the fresh dead rows to a second list), rebuilt by `compact` and by the import. The BLOONS
+pre-move pass, the move, the regrow / todo pass, `build_grid` (its kept-row list), `bloons_to`'s gather and
+`bloon_views` walk it instead of `[0, n)`. **C10-4:** the six per-tick scratch columns (`stop`, `due`, `has_s`,
+`factor`, `rate`, `s_over`) became an ascending list of the status pass's results; the move and the regrow pass take
+them by a two-pointer merge (a row without an entry has the old column defaults: factor 1, no override, stop 0, rate 1),
+and `due` travels with the todo entry. **Threshold:** the real compaction runs past half the table or 256 purged rows
+(C9-1: a quarter or 64). Measured with C10-2 alone (thread CPU, alternating, 4 + 6 runs at load 8-9): quarter / 64,
+half / 64, half / 128 and half / 256 all within +-3 % of each other, 256 best or tied in the second window; with C10-3
+in place half / 64 and half / 256 are indistinguishable again (final A/B below). 256 is kept: a compaction starts a new
+row space, which forces a full grid build, so fewer compactions mean more incremental builds.
+
+**C10-3 incremental grid** (c449e09; `fs.h Grid::inc_ok / row_epoch`, `Bloons::row_epoch`, `fs_targeting.cpp
+build_grid_impl`). The previous build's order (`rows`, `keys`, `cell_start`, `rkey`) is the next build's starting
+point when it had a cell table over the same row space (`Bloons::row_epoch`, a fresh value from a global counter at
+every compaction and import; rows are only appended in between; a clone copies grid and epoch together). The key pass
+also finds the arrivals (rows new since the previous build, rows keyed to another cell); the merge walks the previous
+grid in order, drops the leavers (purged since, moved away) and inserts every emitted row into its cell's tail by
+(packed key, row), the full build's strict total order, keeping the last emitted row in registers and the packed keys
+in grid order so an in-order cell costs one comparison per row; `cell_start` is the previous table plus per-cell
+differences (one running sum from the lowest changed cell); `rkey` is updated in place for the movers, the new rows and
+the newly purged rows (overflow key, as the full build gives a purged row). Fallbacks to the full order: movers above a
+quarter of the rows (about 15 % of the table builds on the r20 / r30 boards, 2.6 % on the zoos), more than 4 shifts per
+row, an unpacked key, a small field (no table), and a count guard that cannot fire while the invariants hold. The full
+path got two exact speedups of its own: its per-row work arrays are per-thread buffers that only grow (no zero fill
+per build), and its small-cell insertion sort compares packed keys placed alongside the rows (sequential loads instead
+of a reload through the row index). Measured on the way (temporary in-function timers, park r30, ns per build):
+the first incremental version (separate arrival, merge, repair and event passes) cost as much as the counting sort it
+replaced (merge 575 + repair / cell_start 758 vs counting sort 386 + cell sorts 950); the fused, register-carried
+version above is what made it pay.
+
+**Self-check** (`BLOONSIM_GRID_CHECK=<file>`, read once; one static-bool test per build in the plain build): every
+incremental build is followed by a full build of the same table into a scratch grid, compared field by field (`rows`,
+`keys`, `cell_start`, `rec` with floats by their bits, `rkey`, `max_addon`, `n`); the live-row list is checked against
+the purge marks at the end of every BLOONS phase. `tests/fast/test_grid_incremental.py`: every named zoo 1,800 ticks
+**121,573 incremental builds, 0 mismatches** (244,800 live-list checks, 0 bad); `dense` + the bench zoo 5,171, 0; the six
+r20 / r30 meta boards (`-m slow`) 4,426, 0, digests equal in check mode; `inject:` (the in-cell repair skipped) **451
+mismatches in 475 builds**, so the comparison is not vacuous. `tests/fast/test_lazy_compaction.py` adds the status-row
+merge on the Ice / Glue / Sub zoos with purged rows (digest-equal to Python every 10 ticks; `ice_viral` interleaves
+moves and status ticks) and the live-list hook run (purged rows past the old quarter rule on some tick).
+
+**Profile build, µs per tick** (FS_PROFILE timers; "off" = the final code with the incremental order switched off, run
+back to back with "on" at load ~11; base = C10 plan §1.3, other session, load 7.3-7.7):
+
+| row | park r30 | mine r30 | inter. r30 | dense | zoo | park r20 | mine r20 | inter. r20 |
+|---|---|---|---|---|---|---|---|---|
+| build_grid, base (§1.3) | 3.32 | 2.23 | 2.28 | | | 0.74 | 0.87 | 0.97 |
+| build_grid, C10-2 only | 3.32 | 2.19 | 2.31 | 2.24 | 2.55 | | | |
+| build_grid, final, incremental off | 3.01 | 2.03 | 2.11 | 2.07 | 2.33 | | | |
+| build_grid, final | **2.65** | **1.85** | **1.97** | **1.82** | **1.95** | **0.63** | **0.73** | **0.85** |
+| BLOONS, base / final | 10.09 / 9.12 | 8.23 / 7.52 | 8.16 / 7.47 | | | 2.58 / 2.27 | 3.15 / 2.78 | 3.32 / 3.00 |
+| bloon compaction, base / final | 0.52 / 0.34 | 0.53 / 0.34 | 0.58 / 0.38 | | | 0.19 / 0.12 | 0.21 / 0.12 | 0.18 / 0.11 |
+| bloon move, base / final | 1.96 / 1.95 | 1.35 / 1.37 | 1.80 / 1.83 | | | 0.28 / 0.27 | 0.38 / 0.39 | 0.54 / 0.52 |
+| untimed BLOONS passes, base / final | 2.01 / 1.84 | 1.80 / 1.58 | 1.52 / 1.29 | | | | | |
+
+The move kernel itself did not change (the status merge costs what the column reads cost); the grid build fell 20 %
+at park r30 (17 % at mine, 14 % at interchange, 12-16 % at r20), the compaction a third, the untimed passes ~0.2 µs.
+
+**Throughput, thread CPU, ticks/s** (alternating subprocesses per copied module, 1,800 ticks per board, best of 3
+windows x 6 runs, load 7.4-7.7; digests equal in every window of every module):
+
+| board | base 4531b29 | C10-2 (bdd5428) | final, threshold 64 | **final (c449e09)** | x |
+|---|---|---|---|---|---|
+| meta r30 park | 52,863 | 53,723 | 55,242 | **55,493** | 1.050 |
+| meta r30 mine | 57,676 | 58,518 | 59,704 | **59,716** | 1.035 |
+| meta r30 interchange | 55,425 | 58,936 | 57,178 | **57,036** | 1.029 |
+| meta r20 park | 150,167 | 154,372 | 148,019 | **156,087** | 1.039 |
+| meta r20 mine | 133,118 | 143,124 | 139,008 | **139,815** | 1.050 |
+| meta r20 interchange | 137,912 | 134,380 | 135,903 | **135,563** | 0.983 |
+| dense (park r28) | 90,079 | 88,101 | 92,051 | **90,284** | 1.002 |
+| zoo (r25) | 90,295 | 90,394 | 95,113 | **94,895** | 1.051 |
+
+Window-to-window noise at this load is +-3 % (an earlier 6-run window measured C10-2 alone at x1.02-1.06 on the same
+boards); the honest reading is **x1.03-1.05 at r30 and on the zoo, about x1.0-1.05 at r20 and on `dense`**, i.e.
+-0.6 to -0.9 µs per tick at park r30, against the plan's -1.8 to -2.7 µs for these two items: the grid build was
+cheaper to begin with than its share suggested (the counting sort and the in-cell sorts are half of it; the key pass and
+the records, which no incremental scheme avoids, are the other half). Wall clock, `bench_sim.py training` one window
+(fresh cache `scratch/bench_cache_c10-bloons`): before (load ~9) r30 park / mine / interchange 53,906 / 56,272 / 54,098,
+r20 139,498 / 131,951 / 130,706, dense 86,024, zoo 86,158; after (load ~6) 56,167 / 60,064 / 57,177, r20 145,840 /
+139,817 / 136,905, dense 91,372, zoo 95,575 (part of it the lower load). `prof_boards.py` plain, after (load 5.6):
+r30 55.9k / 60.8k / 57.7k, dense 91.2k, zoo 96.3k, r20 147.8k / 138.6k / 136.5k; every digest equal to the §1.2 gates
+(r20 `864e829e577902e1` / `2b9fee96070e6849` / `f2572ed1a0c5f08f`, r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` /
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`). `Rollout.clone` unchanged (park r30 0.0123 ->
+0.0115-0.0118 ms, mine 0.0224 -> 0.0223-0.0226, dense 0.0038, zoo 0.0033; the grid copy is the same size).
+
+**Gates** (after each item, on its final code): all 69 named zoos of `tools/diff_engines.py --list-zoos` with
+`--strict --every 1 --ticks 1800`: 68 equal with every tick native, `group1` stops at tick 0 on the Cobra spec refusal
+as on main; `tests/fast` + `tests/conformance -m "not slow"` (`golden_digests.json` untouched), `tests/ci` (18
+passed), `tests/decision -m "not slow"` (265 passed: `test_declog.py` B3 fixtures, `test_resident.py`,
+`test_batch_forks.py`, `test_fast.py`, `test_forkpool.py`), `tools/diff_streams.py --preset fast` exit 0 with only known
+fallbacks (`known_fallbacks.json` unchanged); `test_tasks_native.py -m slow` 41 passed; the grid check on the boards.
+
+**Exactness traps.**
+
+- A row-index change without a new `Bloons::row_epoch` would make the incremental build name the wrong rows: any new
+  code that compacts, reorders or re-imports the bloon table must take a fresh epoch (`Bloons::new_row_epoch()`); rows
+  may only be appended between epochs. The count guard catches a wrong row count, not a wrong row set: the check hook
+  is what pins it, so a change near `compact`, `bloons_from`, `fill_row` or `purge_dead` reruns
+  `test_grid_incremental.py`.
+- Every row append must go through `fill_row` (it pushes the live-row list); a direct write of `b.n` would leave the
+  row out of every BLOONS pass and the grid.
+- The status-row list must stay ascending and hold live rows only: rows are ticked in ascending order, each at most
+  once, always before the move reaches them (also with the ViralFrost interleave); a pass that ticked statuses out of
+  row order would desynchronise the merge.
+- The full path's insertion sort relies on rows placed in ascending row order (stable by the packed key alone), the
+  incremental insertion compares (packed key, row) because its input is in previous-build order.
+- `build_grid_impl`'s per-thread work arrays are not cleared between builds: every entry read must be written first in
+  the same build (the key pass writes every live row's entries; purged rows' entries are never read).
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
