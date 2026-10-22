@@ -71,7 +71,8 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | ms.tick (engine numbering) | frame.tick | derived | tick | R | `frame tick - offset + 1` (section 4) |
 | players[s].game_time | frame.clock (CGameProfile+0x28) | memory | tick | R | |
 | own cash, income, income mult, lives | player.cash, income, income_mult, lives | memory | tick | R | decrypted by the recorder |
-| opponent cash, income (`synced_opponent_*`) | player.cash, income (mirror) | network | 2.0 s | N | last net tick + the mirror's own payouts |
+| opponent cash, income in the state (`players[opp]`, the fork base) | player.cash, income (mirror) | network | 2.0 s | N | last net tick + the mirror's own payouts |
+| Observation opponent cash, income (`synced_opponent_*`, NET_SYNCED) | v6: nettick.cash, income; v1-v5: player.cash, income (mirror) in the frame of the last detected net tick | network | 2.0 s | N | the last net tick's raw values (the engine's meaning: the belief adds the payouts since); None before the first; v6 exact, v1-v5 an invisible net tick keeps the older value (`live-netcash`) |
 | opponent cash / income age (`memobs.ages`) | v6: nettick.slot, mirror_tick, source; v1-v5: mirror cash / income changes | network | 2.0 s | R | v6: exact (the `HandleGameNetTick` hook, `opponent_cash_exact`); v1-v5: detected, an upper bound |
 | belief `latency_s` (`Importer.mirror_latency_s`) | v6: nettick.ping, opp_game_time | derived | 2.0 s | - | median of the last 8 pings, else our clock at arrival - the sender's clock; None without records |
 | opponent lives (`synced_opponent_lives`) | player.lives (mirror) | network | event 9 | M | sent on every change |
@@ -115,7 +116,7 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | `round_phase` | round active + completion: v6 `frame.round_end` (CGame+0xe17, = the engine's `completed_at is not None`); v1-v5: approximated from `round.spawning` and the natural bloons tracked | exact on a v6 trace (the gate compares the trace's flag with the replay's); documented on v1-v5; `OVER` (the engine's MatchResult) documented with `match_over` |
 | `next_income_in` | own income timer (f32, exact); a mirror's is f64 | exact for the local slot; documented for a mirror observer |
 | `me.*` (cash, income, lives, powers, loadout) | own profile | exact |
-| `opponent.cash`, `.income` | the mirror's values (`NET_SYNCED`: last net tick + the mirror's payouts) | documented (engine: raw net-tick value); age beside the Observation |
+| `opponent.cash`, `.income` | `NET_SYNCED`: the last net tick's raw values (`Importer.net_synced`: the v6 record's; v1-v5 the mirror's in the frame of the detected net tick), None before the first, as the engine | exact on a v6 trace once the observer's mirror has a hook record (the gate compares them; a mismatch is "sim" where the trace's last record differs from the replay's synced values: the sim's 2 s cadence); documented on v1-v5 and for the opponent's view of our local slot; age beside the Observation |
 | `opponent.lives`, `.powers`, `.loadout_towers` | the mirror's lives (event 9), trackers, setup | exact (up to network latency) |
 | `my_board.towers` | id (importer's), type, position, tiers, kind, targeting, ability timers, sell value | exact (angle documented: the game's facing vs the engine's heading) |
 | `my_board.bloons` | type, camo, regrow, position, route, distance, health | exact |
