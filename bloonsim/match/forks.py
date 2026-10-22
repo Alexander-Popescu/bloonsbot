@@ -124,6 +124,34 @@ class VulnSpec:
             raise ValueError("sets_when must be 'always' or 'broken'")
 
 
+@dataclass(frozen=True)
+class FixSpec(VulnSpec):
+    """The fix lattice of a position (G4 plan §3.6, ``docs/training/COUNTERS.md``; the counter table's labels): phase
+    1 = :class:`VulnSpec`'s no-rush baseline and every (plan, joint) fork (``sets`` must hold ``"joint"``); phase 2 =
+    for every plan not held under the joint set (``dead`` / ``broken`` / ``unresolved``; ``error`` forks are left
+    out, as ``vulnfinder.fix_with_reactions`` leaves them out), every candidate of
+    ``counters.fix_candidates(max_n=candidates)``: a ``VulnForker`` with ``defender_cash_bonus = cost``, the
+    candidate's actions stamped with ``submit_base`` and the plan forked with the joint set and the arming's trigger
+    (the phase-1 trigger after every joint fork was noted, ``find_vulnerabilities``' live trigger), exactly as
+    ``fix_with_reactions`` builds a candidate's job (the one code path). Records: ``query_id``
+    ``batch:fix:<level>@<position id>``; every record carries ``question.board_family`` / ``plan_family`` /
+    ``round`` / ``round_bucket``; a phase-2 record ``set_name = "fix"``, ``reaction_set = <joint key>|<label>`` and
+    ``question.fix = {label, kind, cost, actions}`` (actions as ``[class, field values...]``)."""
+
+    max_plans: int = 12
+    sets: tuple[str, ...] = ("joint",)
+    candidates: int = 10
+
+    kind = "fix"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if "joint" not in self.sets:
+            raise ValueError("FixSpec sets must include 'joint' (the fixes are judged under the joint set)")
+        if self.sets_when != "always":
+            raise ValueError("FixSpec sets_when must be 'always'")
+
+
 def _check_sets(sets: Sequence[str]) -> None:
     bad = [s for s in sets if s not in SET_NAMES]
     if bad:
@@ -530,13 +558,167 @@ class _VulnUnit(_Unit):
         return out
 
 
+class _FixUnit(_VulnUnit):
+    """:class:`FixSpec`'s unit: the vulnerability unit's phases (baseline, the joint forks), then the fix phase
+    (one ``VulnForker`` per candidate; their sessions behind :class:`_FixUnit.Sessions`)."""
+
+    kind = "fix"
+
+    class Sessions:
+        """The fix phase's executor sessions (one base per candidate) behind the one-session interface of
+        :func:`iter_forks` (``prefetch_batches`` / ``result`` / ``done`` / ``walls``); jobs are routed by key (the
+        set key carries the candidate's label, so keys are unique across the candidates)."""
+
+        def __init__(self, pairs: Sequence[tuple[Any, Any]]) -> None:
+            self.of = {j.key: s for j, s in pairs}
+            self.sessions: list[Any] = []
+            for _, s in pairs:
+                if not any(s is x for x in self.sessions):
+                    self.sessions.append(s)
+
+        @property
+        def done(self) -> Any:
+            if any(getattr(s, "done", None) is None for s in self.sessions):
+                return None  # an in-process session computes on demand
+            return {k for s in self.sessions for k in s.done}
+
+        @property
+        def walls(self) -> dict[tuple, float]:
+            out: dict[tuple, float] = {}
+            for s in self.sessions:
+                out.update(getattr(s, "walls", None) or {})
+            return out
+
+        def prefetch_batches(self, jobs: Sequence[Any], batch: int = BATCH_MAX, *, front: bool = False) -> None:
+            groups: list[tuple[Any, list[Any]]] = []
+            for j in jobs:
+                s = self.of[j.key]
+                g = next((g for g in groups if g[0] is s), None)
+                if g is None:
+                    groups.append((s, [j]))
+                else:
+                    g[1].append(j)
+            for s, js in groups:
+                s.prefetch_batches(js, batch, front=front)
+
+        def result(self, job: Any) -> Any:
+            return self.of[job.key].result(job)
+
+    def start(self) -> list[Any]:
+        from bloonsim.decision.counters import board_family, fix_candidates, towers_of_state
+
+        jobs = super().start()
+        self.family = board_family(towers_of_state(self.ms, self.me), self.gd)
+        self.cands = fix_candidates(self.ms, self.me, self.gd, max_n=int(self.spec.candidates))
+        self.fix_forkers: list[Any] = []
+        self.fix_meta: list[tuple[_Item, Any]] = []  # (phase-2 item, its DefenceCandidate)
+        self.fix_trigger: Any = None
+        return jobs
+
+    def step(self, recs: Sequence[Any]) -> list[Any]:
+        if self.phase == "fix":
+            self._attach(self.pending, recs)
+            self.phase = "done"
+            self.pending = []
+            return []
+        jobs = super().step(recs)
+        if jobs or self.phase != "done":
+            return jobs
+        return self._fix_phase()
+
+    def failing(self) -> list[_Item]:
+        """The phase-1 joint items whose plan the joint set did not hold (``fix_with_reactions``' worst plans:
+        ``VulnReport.failing`` without the error forks), in plan order."""
+        return [it for it in self.items if it.set_name == "joint" and it.plan is not None
+                and it.verdict in ("dead", "broken", "unresolved")]
+
+    def _fix_phase(self) -> list[Any]:
+        from bloonsim.decision.reactions import reaction_set_key
+        from bloonsim.decision.vulnfinder import VulnForker, eco_stream, shift_plan
+
+        ms, me, gd, spec = self.ms, self.me, self.gd, self.spec
+        joint = tuple(self.joint)
+        for it in self.items:  # the arming's trigger after this think's joint forks (find_vulnerabilities' note)
+            if it.set_name == "joint" and it.plan is not None:
+                self.trig.note(it.plan, joint)
+        self.fix_trigger = trig = self.trig.live()
+        worst = self.failing()
+        if not worst or not self.cands or not joint:
+            self.phase = "done"
+            self.pending = []
+            return []
+        akey = reaction_set_key(joint)
+        eco_rows = eco_stream(self.policy, ms, me, gd)  # the same eco stream as the report's forks
+        base_lost = int(self.baseline.rec.lives_lost) if self.baseline is not None else 0
+        leaks = tuple(self.leaks or ())
+        new: list[_Item] = []
+        pairs: list[tuple[Any, Any]] = []
+        for c in self.cands:  # fix_with_reactions' candidate job, line for line
+            vf = VulnForker(ms, me, gd, sim_s=float(spec.sim_s), attacker_cash=self.cash,
+                            tolerance=int(self.forker.tolerance), period=int(spec.period),
+                            stamp_delay=int(spec.stamp_delay), defender_cash_bonus=float(c.cost),
+                            executor=self.executor)
+            vf.set_eco_stream(eco_rows)
+            vf.allowance = base_lost
+            for a in c.actions:
+                vf.submit_base(me, a)
+            self.fix_forkers.append(vf)
+            sess = vf.session()
+            for it in worst:
+                o = it.rec
+                p = shift_plan(it.plan, o.offset if o is not None else 0)
+                allow = None
+                if leaks:
+                    cut = vf.horizon_end(p) - int(ms.tick)
+                    allow = max((int(n) for t, n in leaks if int(t) < cut), default=0)
+                job = vf.vuln_job(p, self.policy.fork_copy(joint, self.at, trig), set_key=akey + "|" + c.label,
+                                  allowance=allow)
+                fi = _Item(p, "fix", akey + "|" + c.label, job)
+                new.append(fi)
+                self.fix_meta.append((fi, c))
+                pairs.append((job, sess))
+        self.sess = _FixUnit.Sessions(pairs)
+        self.phase = "fix"
+        return self._queue(new)
+
+    def close(self) -> None:
+        super().close()
+        for vf in self.fix_forkers:
+            vf.close()
+
+    def records(self, fork_id0: int, versions: dict[str, Any]) -> list[ForkRecord]:
+        from bloonsim.decision.counters import action_row, fix_kind, plan_family, round_bucket
+
+        out = super().records(fork_id0, versions)
+        meta = {id(it): c for it, c in self.fix_meta}
+        rnd = int(self.ms.round.current)
+        pf_of: dict[str, str] = {}
+        for it, fr in zip(self.items, out):
+            q = fr.question
+            q["board_family"] = self.family
+            if it.plan is not None:
+                k = str(it.plan.key)
+                if k not in pf_of:
+                    pf_of[k] = plan_family(it.plan)
+                q["plan_family"] = pf_of[k]
+            else:
+                q["plan_family"] = None
+            q["round"] = rnd
+            q["round_bucket"] = round_bucket(rnd)
+            c = meta.get(id(it))
+            if c is not None:
+                q["fix"] = {"label": c.label, "kind": fix_kind(c.label), "cost": round(float(c.cost), 2),
+                            "actions": [action_row(a) for a in c.actions]}
+        return out
+
+
 def _units(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], gd: "GameData",
            executor: Any, behaviour: Any) -> Iterator[_Unit]:
     for pos, ms in pairs:
         if ms is None:
             continue
         for spec in specs:
-            cls = _KillUnit if spec.kind == "kill" else _VulnUnit
+            cls = _KillUnit if spec.kind == "kill" else _FixUnit if spec.kind == "fix" else _VulnUnit
             for level in spec.levels:
                 yield cls(pos, ms, spec, level, gd, executor, behaviour)
 
@@ -769,4 +951,5 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     return st
 
 
-__all__ = ["BatchStats", "KillSpec", "LEVEL_CASH", "SET_NAMES", "VulnSpec", "iter_forks", "run_forks", "spec_dict"]
+__all__ = ["BatchStats", "FixSpec", "KillSpec", "LEVEL_CASH", "SET_NAMES", "VulnSpec", "iter_forks", "run_forks",
+           "spec_dict"]

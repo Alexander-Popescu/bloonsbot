@@ -603,6 +603,18 @@ struct Bloons {
     // build, the export, the observation, the counts. Per row, n entries; all 0 after an import or a compaction
     std::vector<u8> purged;
     i64 n_purged = 0;
+    // [C10-2] the live-row list: the ascending indices of the rows that are not purged (live.size() == n - n_purged).
+    // Appended by every row append (fill_row), stable-filtered by purge_dead, rebuilt by compact and the import; every
+    // per-row pass of the BLOONS phase and the grid build walks it instead of [0, n). Internal (not exported); a clone
+    // copies it
+    std::vector<i64> live;
+    // [C10-3] the row space's identity: a fresh value whenever the row indices change (compact, the import), so the
+    // grid's incremental build knows that its previous order still names the same rows (rows are only appended between)
+    u64 row_epoch = 0;
+    static u64 new_row_epoch() {
+        static std::atomic<u64> c{0};
+        return c.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
 
     void resize(i64 m);
     i64 row_of(i64 bid) const {  // ids ascending. [C4b] branchless lower bound (the same row)
@@ -739,6 +751,10 @@ struct WeaponSt {
     // dict never holds a key twice, so the checked slot is the one dget / dset_fl would find)
     int sr_idx = -1, rg_idx = -1;
     WinCache win;  // [C9-2] this slot's own First / Last scan window (fs_weapons.cpp find_weapon_target)
+    // [C10-5] row hint for `target` (fs_weapons.cpp target_row; internal, not exported): the row where row_of last
+    // found it, used only after checking that the row holds the id and is not purged (ids are unique and ascending,
+    // so that row is the one row_of returns); any value is safe, a stale one only costs the lookup
+    i64 trow = -1;
 };
 
 // engine.towers.TowerState (stage 2a: kind "tower", no modifiers / bank / store / lifetimes)
@@ -891,6 +907,11 @@ struct Grid {
     std::vector<u8> col_moved;   // per grid column
     float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
     u64 build_id = 0;        // [C4b] bumped by every build (the scan memo's grid identity)
+    // [C10-3] incremental build (fs_targeting.cpp build_grid_impl): rows / keys / cell_start / rkey above are the next
+    // build's starting point when the last build had a cell table (inc_ok) over the same row space (row_epoch ==
+    // Bloons::row_epoch). A clone copies them with the grid
+    bool inc_ok = false;
+    u64 row_epoch = 0;
 };
 
 struct Side {
@@ -1025,6 +1046,34 @@ struct Reported {  // MatchState.reported: {"unimplemented": set, "unknown": set
     std::vector<std::pair<int, std::vector<int>>> sets;
 };
 
+// [C10-1] the shadow attacker field (docs/simulator/C10_PLAN_2026-10-21.md §2.1; the argument and the audits:
+// docs/simulator/PERFORMANCE.md §10.17; code: fs_round.cpp "shadow attacker field", Sim.record_reference / set_shadow
+// in fullsim.cpp). A reference is what a two-field fork of a base B recorded about the attacker slot S: every round
+// start (round, tick), every completion of S (round, tick) and S's Lehmer draw count at each start; it covers the
+// ticks [t0, t_end). Immutable once taken (Sim.reference); shared by the shadow forks that use it.
+struct ShadowRef {
+    int slot = -1;
+    u64 base_hash = 0;  // state_hash(B, logs=False)
+    i64 t0 = 0, t_end = 0;
+    std::vector<i64> start_round, start_tick, draws;  // per start (draws: S's reseed draws, 0 without a reseed)
+    std::vector<i64> comp_round, comp_tick;           // per completion of S
+};
+// why a shadow fork is not the two-field fork (State::sh_bad; the names: fullsim.cpp SHADOW_REASONS)
+enum ShadowBad : int {
+    SB_NONE = 0,
+    SB_CASH,       // a purchase of S refused for cash (S earns no field cash in shadow)
+    SB_L_SEND,     // an accepted SendBloons of L (it would land on S's field)
+    SB_S_ACTION,   // an action of S other than SendBloons / Bloon Boost (S's field is frozen)
+    SB_ROUND,      // off the reference, S may complete a round now (deadline), or the oracle disagrees
+    SB_REF_END,    // a tick at or past the reference's end while in step with it
+    SB_NEW_ID,     // an action of L names a tower id created inside the fork (ids are relabelled in shadow)
+    SB_RESEED,     // off the reference, S host, S's reseed draw count is not provably unchanged
+    SB_L_BOOST,    // an accepted Bloon-category power of L (it would land on S's field)
+    SB_L_FOREIGN,  // an action of L names a tower of S (its reject reason reads S's tower list)
+    SB_PYTHON,     // a due action needs the Python engine (a shadow Sim never leaves C++)
+    SB_N
+};
+
 struct State {
     std::shared_ptr<const Data> data;
     std::vector<Player> players;
@@ -1048,6 +1097,26 @@ struct State {
     bool has_max_round = false, has_max_ticks = false;
     double network_latency = 0.0;
     i64 host_slot = 0;
+    // [C10-1] reference recording (Sim.record_reference): ref_slot >= 0 records S = ref_slot into ref_rec
+    int ref_slot = -1;
+    ShadowRef ref_rec;
+    // [C10-1] shadow (Sim.set_shadow): slot sh_slot's field is not stepped; its round completions come from sh_ref
+    int sh_slot = -1;
+    std::shared_ptr<const ShadowRef> sh_ref;
+    int sh_bad = SB_NONE;      // the first ShadowBad reason (Sim.step stops after its tick: code 4)
+    bool sh_off = false;       // a round start differed from the reference's (or one was missed)
+    size_t sh_k = 0;           // reference starts matched so far
+    size_t sh_ci = 0;          // the next reference completion
+    i64 sh_cur = -1;           // reference index of the start in progress (-1: off the reference)
+    i64 sh_deadline = 0;       // off the reference: S cannot complete a round before this tick (INT64_MAX: none)
+    i64 sh_id0 = 0;            // next_id at set_shadow: tower ids >= it were created inside the fork
+    bool sh_static = false;    // S's tower set cannot change without an action of S (fullsim.cpp shadow_static)
+    // [C10-1] a recording fork whose S field followed something a shadow fork may not have (an action of S other
+    // than a purchase, a send / Bloon Boost of the other player): its reference is refused by set_shadow (REF)
+    int ref_taint = SB_NONE;
+    // [C10-1] S's field cannot change S's cash or income without an action of S: the shadow's cash is exact and a
+    // refusal for cash is no CASH reason (fullsim.cpp shadow_cash_exact)
+    bool sh_cash_exact = false;
 
     State() = default;
     State(const State& o);
@@ -1056,6 +1125,9 @@ struct State {
 
     double time() const { return players[0].game_time; }
     i64 new_id() { return next_id++; }
+    void shadow_mark(int why) {  // [C10-1] the first reason wins
+        if (!sh_bad) sh_bad = why;
+    }
 };
 
 // ------------------------------------------------------------------------------------------------------------

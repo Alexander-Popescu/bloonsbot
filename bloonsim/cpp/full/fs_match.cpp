@@ -560,10 +560,17 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
     if (queued_against(c.s, player) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
     if (!spend(c, player, cost)) {
+        // [C10-1] the shadowed attacker earns no field cash: its cash is at most the two-field cash, so a refusal for
+        // cash may be an acceptance there (an accepted purchase is accepted there too); exact when S's field pays
+        // nothing without S's actions (sh_cash_exact)
+        if (player == c.s.sh_slot && !c.s.sh_cash_exact) c.s.shadow_mark(SB_CASH);
         ActionRes res = make_result(c, a, false, K::R_INSUFFICIENT_CASH);
         res.info.push_back(KV{K::cost, Val::fl(cost)});
         return res;
     }
+    // [C10-1] a send of the defender lands on the attacker's field (shadow: invalid; recording: tainted reference)
+    if (c.s.sh_slot >= 0 && player != c.s.sh_slot) c.s.shadow_mark(SB_L_SEND);
+    else if (c.s.ref_slot >= 0 && player != c.s.ref_slot && !c.s.ref_taint) c.s.ref_taint = SB_L_SEND;
     update_income(c, player, eco);
     Dict pl;
     pl.push_back(KV{K::bloonset, Val::st(a.bloonset)});
@@ -633,6 +640,43 @@ static ActionRes do_power(Ctx& c, const PendingAction& a) {
     return res;
 }
 
+// [C10-1] a power of category Bloon (Bloon Boost: its effect lands on the opponent's field)
+static bool bloon_power(const Data& d, int power) {
+    auto it = d.power_index.find(power);
+    return it != d.power_index.end() && d.powers[it->second].category == K::Bloon;
+}
+
+// [C10-1] the shadow_bad marks of an action about to apply (docs/simulator/C10_PLAN_2026-10-21.md §2.1 step 1).
+// The shadowed attacker S may only buy sends and Bloon Boost (its frozen field cannot apply anything else; a tower
+// action or a Tower / Track power of S would change S's field and with it S's round completions). An action of the
+// defender L naming a tower id created inside the fork names a relabelled id (the record would differ in its text);
+// one naming a tower of S gets a reject reason that reads S's tower list (fs_actions.cpp find_tower).
+// On a recording fork (Sim.record_reference) the same S rule and the L_SEND / L_BOOST marks taint the reference
+// instead: its S field then followed something a shadow fork of the base may not have.
+static void shadow_mark_or_taint(State& s, int why) {
+    if (s.sh_slot >= 0) s.shadow_mark(why);
+    else if (!s.ref_taint) s.ref_taint = why;
+}
+static void shadow_check_action(Ctx& c, const PendingAction& a) {
+    State& s = c.s;
+    const int S = s.sh_slot >= 0 ? s.sh_slot : s.ref_slot;
+    if (a.player == S) {
+        if (!(a.kind == 1 || (a.kind == 2 && bloon_power(c.d, a.power)))) shadow_mark_or_taint(s, SB_S_ACTION);
+        return;
+    }
+    if (s.sh_slot < 0) return;  // the id checks concern a shadow fork's record only
+    // the tower-id kinds (fs_actions.cpp PendingKind): 4 UpgradeTower, 5 SellTower, 6 SetTargeting, 7 SetAimPoint,
+    // 8 UseAbility (+ target_tower), 9 TowerCommand, 11 WithdrawBank
+    const int k = a.kind;
+    if (!(k >= 4 && k <= 9) && k != 11) return;
+    auto check = [&](i64 id) {
+        if (id >= s.sh_id0) s.shadow_mark(SB_NEW_ID);
+        else if (!s.sides[(size_t)a.player].tower(id) && s.sides[(size_t)S].tower(id)) s.shadow_mark(SB_L_FOREIGN);
+    };
+    check(a.tower_id);
+    if (k == 8 && a.has_target_tower) check(a.target_tower);
+}
+
 static void apply_pending_actions(Ctx& c) {
     State& s = c.s;
     size_t n = 0;
@@ -645,9 +689,16 @@ static void apply_pending_actions(Ctx& c) {
     for (auto& a : due) {
         ActionRes res;
         if (s.result.set || s.players[a.player].game_over) res = make_result(c, a, false, K::R_MATCH_OVER);
-        else if (a.kind == 1) res = do_send(c, a);
-        else if (a.kind == 2) res = do_power(c, a);
-        else res = apply_tower_action(c, a);  // [C3] fs_actions.cpp
+        else {
+            const int S = s.sh_slot >= 0 ? s.sh_slot : s.ref_slot;  // [C10-1] shadow / recording fork
+            if (S >= 0) shadow_check_action(c, a);  // before the action applies
+            if (a.kind == 1) res = do_send(c, a);
+            else if (a.kind == 2) res = do_power(c, a);
+            else res = apply_tower_action(c, a);  // [C3] fs_actions.cpp
+            // [C10-1] an accepted Bloon-category power of the defender lands on the attacker's field
+            if (S >= 0 && a.kind == 2 && res.accepted && a.player != S && bloon_power(c.d, a.power))
+                shadow_mark_or_taint(s, SB_L_BOOST);
+        }
         if (!res.accepted) {
             Dict data;
             data.push_back(KV{K::action, Val::st(a.kind == 1 ? K::SendBloons
@@ -668,6 +719,9 @@ static void apply_pending_actions(Ctx& c) {
 
 void step_tick(State& s, bool skip_apply) {
     FS_PROF(PR_TICK);
+#ifdef FS_PROFILE
+    const uint64_t prof_t0 = prof_now();  // [C10-1 step 0] per-slot accumulators (fs_prof.h)
+#endif
     Ctx c(s, s.tick);
     for (auto& sd : s.sides) sd.grid.valid = false;  // StepContext.scratch is per tick
     {
@@ -682,10 +736,24 @@ void step_tick(State& s, bool skip_apply) {
     {
         FS_PROF(PR_ROUND_TIMERS);
         process_round_start_timers(c);
+        if (s.sh_slot >= 0) shadow_after_timers(c);  // [C10-1] a missed reference start, the reference's end
     }
     for (int slot = 0; slot < 2; slot++) {
         if (s.players[slot].game_over) continue;
         c.slot = slot;
+        if (__builtin_expect(slot == s.sh_slot, 0)) {
+            // [C10-1] the shadowed attacker field: BLOONS .. CLEAN_TARGETS are not run (the fork reads only the
+            // defender's field); the profile (power timers, game time), the round-end oracle (fs_round.cpp) and the
+            // income (payouts, net_tick) run as for any slot, at the same point of the tick
+            FS_PROF(PR_REST);
+            process_profile(c);
+            process_round_end_check(c);
+            process_income(c);
+            continue;
+        }
+#ifdef FS_PROFILE
+        const uint64_t prof_s0 = prof_now();
+#endif
         {
             FS_PROF(PR_BLOONS);
             process_bloons(c);
@@ -710,16 +778,24 @@ void step_tick(State& s, bool skip_apply) {
             FS_PROF(PR_CLEAN);
             clean_targets(c);
         }
+#ifdef FS_PROFILE
+        const uint64_t prof_s1 = prof_now();
+        g_prof.slot_field_ns[slot] += (double)(prof_s1 - prof_s0);
+#endif
         FS_PROF(PR_REST);
         process_profile(c);
         process_round_end_check(c);
         process_income(c);
+#ifdef FS_PROFILE
+        g_prof.slot_rest_ns[slot] += (double)(prof_now() - prof_s1);
+#endif
     }
     c.slot = -1;
     check_match_end(c);
     s.tick += 1;
 #ifdef FS_PROFILE
     g_prof.ticks++;
+    g_prof.tick_ns += (double)(prof_now() - prof_t0);
 #endif
 }
 
@@ -732,7 +808,12 @@ State::State(const State& o)
       round(o.round), next_id(o.next_id), pending(o.pending), action_seq(o.action_seq), new_results(o.new_results),
       network(o.network), net_seq(o.net_seq), new_events(o.new_events), result(o.result), reported(o.reported),
       max_round(o.max_round), max_ticks(o.max_ticks), has_max_round(o.has_max_round),
-      has_max_ticks(o.has_max_ticks), network_latency(o.network_latency), host_slot(o.host_slot) {
+      has_max_ticks(o.has_max_ticks), network_latency(o.network_latency), host_slot(o.host_slot),
+      // [C10-1] a clone of a recording fork records on (its own copy); a clone of a shadow fork stays a shadow fork
+      // (the kill `income` lookahead sub-forks) with the same reference and progress
+      ref_slot(o.ref_slot), ref_rec(o.ref_rec), sh_slot(o.sh_slot), sh_ref(o.sh_ref), sh_bad(o.sh_bad),
+      sh_off(o.sh_off), sh_k(o.sh_k), sh_ci(o.sh_ci), sh_cur(o.sh_cur), sh_deadline(o.sh_deadline),
+      sh_id0(o.sh_id0), sh_static(o.sh_static), ref_taint(o.ref_taint), sh_cash_exact(o.sh_cash_exact) {
     for (auto& p : players) Py_XINCREF(p.loadout);
     for (auto& sd : sides) { Py_XINCREF(sd.target_exclude); Py_XINCREF(sd.damage_exclude); }
     for (auto& a : pending) Py_XINCREF(a.obj);

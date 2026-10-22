@@ -38,7 +38,9 @@ Randomisation (per game ``i``, all drawn from ``numpy.random.SeedSequence([seed,
 * map and side by stratification: game ``i`` is cell ``i mod 2M`` of the ``M`` maps x 2 sides, so every complete
   block of ``2M`` games has each map x side once;
 * observation latency ``UnknownsConfig.network_latency_s`` from ``latency_s`` when it is not (0, 0); the C++ pool
-  refuses configurations it cannot run (``PoolError`` "config"), never falls back silently.
+  refuses configurations it cannot run (``PoolError`` "config"), never falls back silently;
+* observation noise (``EvalConfig.obs_noise`` / ``obs_noise_opponent``, off by default; :mod:`bloonsim.eval.noise`):
+  drawn per (match seed, side) inside the player's ``NoisyPlayer``, stamped in the game record's ``noise``.
 
 Outcomes of game ``i`` depend only on ``(seed, i)`` and the specs, never on the batch size or worker count; the
 SPRT is evaluated after each batch, so where it stops depends on ``batch`` (and ``max_games``).
@@ -138,6 +140,11 @@ class EvalConfig:
     #: every job records its action stream (``MatchJob.record_actions``; ``MatchOutcome.action_log``): what
     #: ``evaluate(on_batch=)`` turns into ``decision.positions.Stream`` s (``tools/exploitability.py --streams-out``)
     record_actions: bool = False
+    #: observation noise (``bloonsim.eval.noise.ObsNoiseSpec``, e.g. ``"cash_lag:0-4,cash_sigma:0.05,tower_lag:0-30"``)
+    #: of the evaluated bot's Observations, and of the opponent's: seeded per (match seed, side), stamped in the game
+    #: record's ``noise``; "" = off (byte-equal). Training and robustness runs only (docs/training/NOISE.md)
+    obs_noise: str = ""
+    obs_noise_opponent: str = ""
 
     @property
     def block(self) -> int:
@@ -303,9 +310,10 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 def player_spec(params: dict[str, Any], period: int, phase: int, delay: int,
-                log: tuple[str, str, int] | None = None) -> Any:
+                log: tuple[str, str, int] | None = None, noise: tuple[str, int] | None = None) -> Any:
     """``log``: ``(log_dir, game, seed)`` -> the ``Recorder`` of ``eval.players`` writes the player's decision log
-    to ``<log_dir>/<game>.decisions.jsonl`` (decision players only)."""
+    to ``<log_dir>/<game>.decisions.jsonl`` (decision players only). ``noise``: ``(obs noise spec, match seed)`` ->
+    the player sees its Observations through ``eval.noise.NoisyPlayer`` (an empty spec adds no params)."""
     from bloonsim.match.pool import PlayerSpec
 
     if params.get("kind") == "search" and delay > 0:
@@ -313,6 +321,8 @@ def player_spec(params: dict[str, Any], period: int, phase: int, delay: int,
         params = {**params, "preset": f"{params['preset']},react_stamp_ticks={delay}"}
     if log is not None:
         params = {**params, "log_dir": str(log[0]), "log_game": str(log[1]), "log_seed": int(log[2])}
+    if noise is not None and noise[0]:
+        params = {**params, "obs_noise": str(noise[0]), "obs_noise_seed": int(noise[1])}
     return PlayerSpec(factory=FACTORY, decision_period_ticks=period, decision_offset_ticks=phase,
                       reaction_delay_ticks=delay, params=tuple(sorted(params.items())))
 
@@ -356,6 +366,11 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
     bot_label, bot_params = bots[0]
     opps = parse_spec(cfg.opponent)
     cache = _loadouts if _loadouts is not None else {}
+    noise_b = noise_o = ""
+    if cfg.obs_noise or cfg.obs_noise_opponent:  # validated here (not in a worker), canonical text in the params
+        from bloonsim.eval.noise import ObsNoiseSpec
+
+        noise_b, noise_o = ObsNoiseSpec.parse(cfg.obs_noise).text(), ObsNoiseSpec.parse(cfg.obs_noise_opponent).text()
 
     def towers(params: dict[str, Any]) -> tuple[str, ...]:
         key = json.dumps(params, sort_keys=True, default=str)
@@ -377,8 +392,10 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         k = int(rng.integers(0, len(opps)))
         opp_label, opp_params = opps[k]
         game = f"g{i}_{map_name}_bot{bot_side}" + (f"_{log_tag}" if log_tag else "")
-        pb = player_spec(bot_params, *jb, log=(cfg.log_dir, game, mseed) if cfg.log_dir else None)
-        po = player_spec(opp_params, *jo, log=(cfg.log_dir, game + "_opp", mseed) if cfg.log_dir else None)
+        pb = player_spec(bot_params, *jb, log=(cfg.log_dir, game, mseed) if cfg.log_dir else None,
+                         noise=(noise_b, mseed) if noise_b else None)
+        po = player_spec(opp_params, *jo, log=(cfg.log_dir, game + "_opp", mseed) if cfg.log_dir else None,
+                         noise=(noise_o, mseed) if noise_o else None)
         players = (pb, po) if bot_side == 0 else (po, pb)
         lo0 = Loadout(towers(bot_params if bot_side == 0 else opp_params))
         lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params))
@@ -423,6 +440,9 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
     }
     if rb.get("decision_log"):
         rec["decision_log"] = rb["decision_log"]
+    noise = {k: r["noise"] for k, r in (("bot", rb), ("opp", ro)) if r.get("noise")}
+    if noise:  # observation noise (eval.noise.NoisyPlayer): absent without a spec (records byte-equal)
+        rec["noise"] = noise
     br = ro.get("br")
     if br is not None:
         attempts = br.get("attempts", [])

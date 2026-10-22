@@ -264,7 +264,8 @@ class KillFinder:
                  strip_attacker: bool = False, require_native: bool = True,
                  attacker_cash: float | None = None, executor: Any = None, escalate: float = 0.0,
                  reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
-                 defender_towers: Sequence[str] | None = None) -> None:
+                 defender_towers: Sequence[str] | None = None,
+                 defender_fixes: Sequence[tuple[str, Any]] = ()) -> None:
         from bloonsim.decision.forkpool import Recipe, root_of, seal_recipe
         from bloonsim.fast.rollout import Rollout
 
@@ -277,6 +278,14 @@ class KillFinder:
             strip_attacker=strip_attacker, require_native=require_native, attacker_cash=attacker_cash,
             escalate=escalate, reaction_delay=reaction_delay, places=places, defender_forks=defender_forks,
             defender_towers=None if defender_towers is None else tuple(defender_towers)))
+        #: [train-counter] the counter table's fixes for the defender's board (``counter.defender``; (label, portable
+        #: actions), ``decision/counters.py``): offered to the ``income`` reaction's purchase choice ahead of the
+        #: cheapest upgrade (:meth:`_fix_option`); empty = the defender model before (and no recipe entry)
+        self.defender_fixes: tuple[tuple[str, tuple[Any, ...]], ...] = tuple(
+            (str(lb), tuple(tuple(x) if isinstance(x, (list, tuple)) else x for x in acts))
+            for lb, acts in defender_fixes)
+        if self.defender_fixes:
+            self._recipe.ctor_kwargs["defender_fixes"] = self.defender_fixes
         #: the recipe still describes ``base`` (cleared by an edit of ``_ms`` / ``base`` outside a recorded op:
         #: ``forkpool.recipe_op``; such a forker ships its full base)
         self._recipe_ok = False
@@ -545,6 +554,39 @@ class KillFinder:
                   if t in self.gd.towers and t not in ECO_TOWERS and _tower_range(self.gd, t) > 0.0]
         return min(prices) if prices else None
 
+    # ---- [train-counter] the counter table's fixes in the defender's purchase choice (counter.defender) ----
+    def _fixes_left(self, st: "_KillRun") -> bool:
+        """A table fix not bought in this fork yet (a bought one is in ``st.choices`` as ``fix:<label>``)."""
+        done = {w[4:] for _, w in st.choices if w.startswith("fix:")}
+        return any(lb not in done for lb, _ in self.defender_fixes)
+
+    def _fix_option(self, ms: "MatchState", cash: float, st: "_KillRun") -> tuple[str, list[Any]] | None:
+        """The first table fix (in table order) not bought yet that applies to the defender's board now and that
+        ``cash`` pays (``counters.resolve_fix`` / ``fix_price``): ``(label, actions)``, else None. Bought: in
+        ``st.choices``, or read from the board (an upgrade's source tower moved on, a ``new:<type>`` has more towers
+        of its type than the fork point: a lookahead sub-fork records no choice)."""
+        from bloonsim.decision.counters import fix_price, parse_fix, resolve_fix
+
+        done = {w[4:] for _, w in st.choices if w.startswith("fix:")}
+        for lb, _ in self.defender_fixes:
+            if lb in done:
+                continue
+            try:
+                f = parse_fix(lb)
+                if f["op"] == "new":
+                    typ = f["type"]
+                    n0 = sum(1 for t in self._ms.sides[self.side].towers.values()
+                             if t.kind == "tower" and t.type_name == typ)
+                    if sum(1 for t in ms.sides[self.side].towers.values()
+                           if t.kind == "tower" and t.type_name == typ) > n0:
+                        continue
+                acts = resolve_fix(lb, ms, self.side, self.gd, cash=cash)
+            except ValueError:
+                continue
+            if acts and fix_price(ms, self.side, acts, self.gd) <= cash:
+                return lb, list(acts)
+        return None
+
     def _drive(self, st: "_KillRun", plan: RushPlan | None, end: int) -> None:
         """Step ``st`` to its verdict (the fork loop of :meth:`run`; a lookahead sub-fork runs the same loop on a
         clone of ``st``)."""
@@ -568,8 +610,10 @@ class KillFinder:
                 cash = r.cash(d)
                 up_ok = st.inc_min is not None and cash >= st.inc_min
                 pl_ok = st.place_min is not None and cash >= st.place_min
-                if up_ok or pl_ok:
+                fx_ok = bool(self.defender_fixes) and self._fixes_left(st)  # [train-counter] counter.defender
+                if up_ok or pl_ok or fx_ok:
                     ms = r.state
+                    fx = self._fix_option(ms, cash, st) if fx_ok else None
                     _, ups = sell_buy_actions(ms, self.gd, d, sell=False)
                     pc = None
                     if pl_ok:
@@ -582,6 +626,8 @@ class KillFinder:
                     # its build's next big upgrade: DIAG_BR fix 4), "place" a new tower plus cheap upgrades with
                     # the rest
                     opts: dict[str, list[Any]] = {}
+                    if fx is not None:  # [train-counter] the table's fix ahead of the cheapest upgrade
+                        opts["fix"] = list(fx[1])
                     if ups:
                         opts["up"] = list(ups)
                         bigs = _upgrades_dearest_first(ms, self.gd, d, cash)
@@ -594,6 +640,8 @@ class KillFinder:
                     if len(opts) >= 2:
                         if st.look >= len(opts):  # one lookahead sub-fork per option: the defender takes the best
                             choice = self._lookahead(st, plan, end, opts)
+                        elif "fix" in opts:  # [train-counter] else the table's fix first
+                            choice = "fix"
                         elif "place" in opts:  # else the cheaper of an upgrade and a placement
                             up_price = _cheapest_upgrade(ms, self.gd, d)
                             choice = "place" if pc[0] < (up_price if up_price is not None else math.inf) else "up"
@@ -607,9 +655,11 @@ class KillFinder:
                         st.choices.append((now, "place:" + pc[1].tower))
                     elif choice == "big":
                         st.choices.append((now, "big:" + ",".join(f"{u.tower_id}.{u.path}" for u in acts)))
+                    elif choice == "fix":
+                        st.choices.append((now, "fix:" + fx[0]))
                     # prices only rise; a new tower brings new upgrades (no id yet): check again next time
-                    st.inc_min = 0.0 if choice == "place" else _cheapest_upgrade(ms, self.gd, d, after=acts)
-                    if st.inc_min is None and st.place_min is None:
+                    st.inc_min = 0.0 if choice in ("place", "fix") else _cheapest_upgrade(ms, self.gd, d, after=acts)
+                    if st.inc_min is None and st.place_min is None and not (fx_ok and self._fixes_left(st)):
                         st.inc_next = None  # nothing left to upgrade or place
             nxt = ev[st.ei][0] if st.ei < len(ev) else end
             if st.inc_next is not None:
@@ -813,7 +863,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               expand: Callable[[RushPlan], Sequence[RushPlan]] | None = None,
               finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0,
               reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
-              defender_towers: Sequence[str] | None = None,
+              defender_towers: Sequence[str] | None = None, defender_fixes: Sequence[tuple[str, Any]] = (),
               should_stop: Callable[[], bool] | None = None) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
@@ -834,7 +884,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                               assume_ready=assume_ready, strip_attacker=strip_attacker,
                               require_native=require_native, attacker_cash=attacker_cash, executor=executor,
                               escalate=escalate, reaction_delay=reaction_delay, places=places,
-                              defender_forks=defender_forks, defender_towers=defender_towers)
+                              defender_forks=defender_forks, defender_towers=defender_towers,
+                              defender_fixes=defender_fixes)
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
                      plans_total=len(plans))
 

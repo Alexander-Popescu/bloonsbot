@@ -2382,6 +2382,471 @@ the next engine items are the incremental grid that also drops dead rows from ev
 fork for the finders (`C8_C9_PLAN_2026-10-19.md` §2.1), taken up only when a training measurement shows the engine,
 not the players, is the limit.
 
+### 10.17 C10-7: native head-wave accessor and `tools/prof_forks.py` (2026-10-22, branch `c10-forks` part 1)
+
+Item C10-7 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.7 on base main 416bd66. Read-only accessor: no pack change,
+no state change, ABI 17, no new flags, FMA scan clean. (Sections 10.17-10.21 are numbered in merge order, not by date:
+`c10-forks` part 1, `c10-towers`, then `c10-shadow`, `c10-bloons`, `c10-tasks` as they land.)
+
+**What changed.** `Sim.queue_head(side)` (fullsim.cpp, an appended method) returns `(bloonset, remaining_count,
+quantity, timer, interval, any_interval_modifier)` of the head wave of the side's send queue, or None: `quantity` is
+the send's `SendDef` quantity (None when the bloonset is not a send, as `gd.send` raising `KeyError`), `timer` /
+`interval` the stored float32 values, `any_interval_modifier` true when a wave modifier or one of the side's spawn
+modifiers has `interval_multiplier != 1.0`. `Rollout.queue_head(side)` (bloonsim/fast/rollout.py) calls it while
+native and otherwise reads the same tuple from the Python state (`queue_head_of(ms, side, gd)`, also the reference the
+tests compare against). `VulnForker.run_vuln.head_spawned` (bloonsim/decision/vulnfinder.py) reads the head through it
+instead of exporting the whole state (`r.state`); `_head_state(tuple)` is the old predicate fed from the tuple
+(`_first_spawned`: `remaining_count < quantity`; the prediction: `_ticks_to_first_spawn`'s float32 recurrence on
+`timer` / `interval`, skipped under an interval modifier). The kill fork's `income` reaction keeps its export.
+
+**`tools/prof_forks.py`** (Appendix B of the plan as a tool): per round R, 2 recorded meta-vs-meta Park matches, `--n`
+positions at R (both sides) replayed, then `run_forks(workers=0)` with the default `KillSpec` / `VulnSpec` (72 kill +
+200 vulnerability forks for 8 positions) under exclusive timers. Prints ms per fork (wall and thread CPU), each
+bucket's share, state exports per fork by fork kind, native step calls per fork, ticks per call, native ticks/s, and
+`os.getloadavg()` per run. `--head export|native|ab`: `export` reads the head from the exported state (the pre-C10-7
+cost), `ab` alternates export / native `--reps` times per round under the same load and compares the records field by
+field outside the volatile fields. `--cprofile` adds a cProfile pass of the last round.
+
+**Numbers** (`tools/prof_forks.py --rounds 13,26 --n 8`, plain build, in process; best of 2; wall = thread CPU within
+0.1 ms here):
+
+| | before: base 416bd66 (load 7.3-7.9) | after `--head ab`: export (load 5.3-6.0) | after: native accessor (load 5.4-6.0) |
+|---|---|---|---|
+| r13 ms per fork (272 forks, 2 223 ticks per fork) | 13.79 | 13.74 | **13.42** (-2.7 %) |
+| r13 state exports per fork | 1.56 (424, all vuln) | 1.56 | **0** |
+| r13 `bridge.export_into` share | 2.0 % | 1.9 % | 0 |
+| r26 ms per fork (272 forks, 3 069 ticks per fork) | 37.33 | 37.07 | **34.98** (-6.3 %) |
+| r26 state exports per fork | 7.59 (2 064, all vuln) | 7.59 | **0** |
+| r26 `bridge.export_into` share | 5.3 % | 5.3 % | 0 |
+| r26 native `Sim.step` share | 92.1 % | 92.2 % | 97.8 % |
+
+The saving equals the export's share (0.28 ms at r13, 1.98 ms at r26 per fork, as the plan estimated); the 424 /
+2 064 accessor calls cost 0.001-0.002 ms per fork in total. No kill-fork export occurred on this bench (the plan's 8
+`income` exports per 272 forks came from other positions). Records: `--head ab` reports **records export == native
+at both rounds (272 of 272 equal)**; verdicts r13 held 256 / broken 12 / kill 2 / unresolved 2, r26 held 261 / kill 6 /
+unresolved 4 / broken 1 in every run, as before.
+
+**Equality test** (`tests/decision/test_vulnfinder.py::test_queue_head_accessor_equals_export`): the B3 boards
+(`base`, `rhs`, `farms`: every single reaction and none on each board's named plan, and the no-reaction fork of the
+first 8 lattice plans; 34 forks). At every head read (44: 22 spawned, 22 predicted) and at every step boundary with a
+non-empty queue on either side (1 118, 582 with an unspawned head; each decision tick is a step boundary) the
+accessor's tuple equals `queue_head_of(export)` and `_head_state` equals the pre-C10-7 exported-state predicate; the
+fork outcomes with the accessor equal those reading the head from the export. Not vacuous: planted wrong tuples
+(remaining count on the other side of the quantity; timer two intervals early) disagree at every read, and a planted
+accessor that reports the head never spawned changes fork outcomes.
+
+**Gates.** `tools/build_core.py --only full`: FMA check ok, ABI 17, toolchain pinned. `tests/fast tests/conformance
+tests/decision -m "not slow"`: **1 867 passed, 255 deselected, 21 xfailed** (51 min at load 5-7), including the
+`test_declog.py` B3 fixtures replayed byte-equal; `tests/conformance/golden_digests.json` and `actions_digests.json`
+untouched.
+
+**Exactness traps.**
+
+- The accessor mirrors `queue_head_of` field by field; a new field the head predicate reads (e.g. a new modifier kind
+  that changes the spawn interval) must be added to both, and to `_head_state`.
+- `any_interval_modifier` tests the multipliers as stored (double compare with 1.0), the same test as the Python code
+  on the export (`float(m.interval_multiplier) != 1.0`); the bridge exports the multipliers unchanged.
+### 10.18 C10-5 weapon-slot overhead II (2026-10-21, branch `c10-towers`)
+
+Item C10-5 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.5 on base main 4531b29. Internal state only: no pack change,
+ABI 17, no new flags, FMA scan clean, `fs_io.cpp` / `fs_actions.cpp` / `fs_modifiers.cpp` untouched.
+
+**Step 0: the sample** (`tools/build_core.py --only full --sample`, the SIGPROF sampler of §10.13; macOS delivers
+ITIMER_PROF at ~115 Hz whatever rate is asked, so the sample ran 1,500 × 1,800 ticks at park r20 (2,908 samples)
+and 1,000 × 1,171 ticks at park r30 (3,028 samples); load 9-16). The slot functions were marked `FS_SPLIT` (out of
+line in the sample build only, empty in the release build) so they get their own rows; that inflates their self time
+by the call overhead, so the shares below are upper bounds. Self time of the weapon-slot path outside the scans,
+share of all samples (r20 / r30):
+
+| function (self) | r20 | r30 | where it goes (disassembly of the hot offsets) |
+|---|---|---|---|
+| `process_weapon_inner` | 2.9 % | 1.9 % | about a third is the inlined `row_of(ws.target)` binary search after the scan (and again in `rotate_to_face_target` / `weapon_sprite_draw`); the IDLE branch's `contains(disabled_on_modes)` is a `wmemchr` libc call even on an empty list |
+| `find_weapon_target` | 1.9 % | 0.8 % | loads: the WeaponSpec, the intern-table string of `t.targeting` (default mode) per slot |
+| `store_can_fire` (fs_projectiles.cpp) | 1.8 % | 0.9 % | the Bloonchipper store: two `row_of` per stored bloon per tick; **not in this row** (see "Left") |
+| `select_target` (the memo) | 1.6 % | 0.9 % | the key compare; 12.5 real scans per tick at r20 for 12 towers, 14.8 at r30 for 14 targeting towers |
+| `process_towers` | 1.2 % | 0.8 % | two linear `side.tower(id)` walks over the tower deque (600-byte stride) per tower, the `flags["sold"]` scan |
+| `process_tower` | 1.1 % | 0.9 % | the `flags["facing"]` scan, the slot loop |
+| `Scratch<i64>` leases (all callers) | 0.8 % | 0.3 % | among them one thread-local lease per tower (`process_tower`'s slot list) |
+| `weapon_camo`, `runnable_slots_into`, `rotate_to_face_target`, `weapon_sprite_draw`, `sub_pending`, `weapon_range`, `effective_cooldown` | 0.2-1.1 % each | 0.2-0.5 % each | call overhead of the sample build mostly; `mod_flag` / `mod_value` return at the `empty()` test |
+
+Facts the sample and a state dump of the six meta boards (park / mine / interchange r20 and r30, +600 ticks) showed,
+which decide the plan's list: **every tower's modifier stack is empty** (Wizards, Bloonchippers, Banana Farms, no
+Village, no Tower Boost in the snapshots); tower flags hold **2-4 keys** (`has_aura`, `rot_game`, `rotation_deg`,
+`can_rotate`), not the 10-15 assumed; the scan memo already answers every repeated question inside a tower (about
+one real scan per targeting tower; two towers can never ask the same question since their positions differ).
+
+**Built** (in the order the sample ranks them):
+
+- **Target row hint** (`WeaponSt::trow`, `fs_weapons.cpp target_row`): `row_of(ws.target)` after the scan, in
+  `rotate_to_face_target` and in `weapon_sprite_draw` first checks the row where the slot last found its target
+  (`h < n`, `id[h] == target`, not purged) and only then runs the binary search. Exact: bloon ids are unique and
+  ascending, so a row holding the id is the row the lower bound finds, and `row_of`'s purged test is repeated; a
+  failed check falls back to `row_of`. The hint survives ticks (a target usually keeps its row until a compaction),
+  is copied by a clone and needs no reset at the import (any value is safe). `fire()` keeps its own `row_of` (not in
+  this branch's functions).
+- **One scratch lease per phase** for the runnable slots: `process_towers` leases the buffer once and passes it to
+  `process_tower` (which `runnable_slots_into` clears per tower), instead of a thread-local lease per tower.
+- **Tower position hint** in `process_towers`: the ids were collected in deque order, so the next tower is tried at
+  one past the last one found before the linear search. Exact: tower ids are unique in a side (the reference's dict
+  keys), so the tower at the hinted position with the id is the one `side.tower(id)` returns; after a removal the hint
+  misses and the search runs as before.
+- **`disabled_on_modes` empty test** before `contains` (IDLE begin and the cooldown end): same predicate.
+- **Default targeting mode once per tower** (`TowerReads::targ / mode`): `t.targeting` names a non-empty string or
+  "First", a pure function of `t.targeting`, cached with the value it was computed for.
+
+**Dropped, with the reason:**
+
+- **`Tower::flag_sold`** (the plan's first item): the per-tower `dget(flags, "sold")` scans 2-4 keys (~0.3 % at r20),
+  and `sold` has three writers (`fs_actions.cpp` SellTower, `fs_aircraft.cpp` sub-tower removal, `fs_tasks.cpp`
+  Sacrifice) plus the import, two of them outside this branch's files: a missed writer would keep a sold tower alive.
+  Not worth the risk for ~0.03 µs.
+- **`rotate_to_face_target` slot indices**: after the row hint its self time is 0.2-0.4 %, most of it the two
+  `atan2`; the three dict scans run on 3-4 keys on WINDUP ticks only.
+- **ModList version + per-slot cooldown / delay / range cache**: the stacks are empty on every meta board, so
+  `mod_value` returns `base` after one `empty()` test and the cache would save nothing (the plan's skip condition).
+  The cooldown-under-boost test was written anyway: it pins the per-tick re-evaluation any later cache must keep.
+- **4-entry scan memo**: the 1-entry memo already leaves about one real scan per targeting tower per tick; the
+  questions of different towers never match, so more entries cannot hit.
+
+**Before / after.**
+
+Thread CPU time, alternating A/B (copied `_cfull` modules of the base and the branch, each loaded in its own
+subprocess, 4 alternating rounds × 3 windows of 1,800 ticks, best per build; load 7.7-10.2), ticks/s:
+
+| board | base 4531b29 | c10-towers | × |
+|---|---|---|---|
+| park r30 | 54,729 | 56,020 | 1.024 |
+| mine r30 | 57,715 | 58,334 | 1.011 |
+| interchange r30 | 55,525 | 55,758 | 1.004 |
+| park r20 | 143,545 | 151,946 | 1.059 (one window; the per-round pairs are +1-2 %) |
+| mine r20 | 135,785 | 135,694 | 1.00 |
+| interchange r20 | 133,063 | 134,204 | 1.009 |
+| dense / zoo | 87,458 / 87,806 | 87,570 / 87,277 | 1.00 / 0.99 |
+
+Read per round, the branch is ahead by ~1-2 % on the meta boards in almost every pair, about 0.1-0.3 µs per tick:
+the low end of the plan's -0.4 to -0.8 µs (r20) / -0.5 to -1.0 µs (r30), because the two items with the largest
+estimates (mods cache, sold mirror) have nothing to save on these boards. `tools/prof_boards.py` (plain, best of 3,
+wall = thread CPU) before (load 12.3) / after (load 8.9): park r30 52.1k / 52.7k, mine r30 57.7k / 57.7k,
+interchange r30 54.1k / 55.5k, dense 86.0k / 88.2k, zoo 85.7k / 87.3k; r20 before (load 12.1) 141.0k / 132.5k /
+131.9k. `bench_sim.py training` before (fresh cache `scratch/bench_cache_c10-towers`, load ~10): step r20
+138.1k / 131.6k / 127.6k, r30 51.7k / 55.7k / 53.6k (park / mine / interchange), dense 84.2k, zoo 82.8k.
+`Rollout.clone` unchanged (park r30 0.0122 → 0.0125 ms, mine 0.0250 → 0.0229, dense 0.0037 → 0.0038).
+Sample after (park r20, 2,099 samples): `find_weapon_target` self 1.9 % → 1.2 %, `process_towers` 1.2 % → 1.0 %,
+`Scratch<i64>` 0.8 % → 0.6 %; `process_weapon_inner` 2.9 % → 3.3 % (it now holds the inlined hint; the binary search
+still runs when the target changes). Digests equal in every window of every build: park / mine / interchange r20
+`864e829e577902e1` / `2b9fee96070e6849` / `f2572ed1a0c5f08f`, r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` /
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks. The profile-build "after"
+tables were not run (the profile rows before: park r20 `process_weapon` 114 ns × 40 slots, `find_weapon_target`
+67 ns, 12.47 real scans; park r30 141 ns × 54, 88 ns, 14.82 real scans).
+
+**Gates.** All 69 named zoos of `--list-zoos` (the list has grown from 67) with `--strict --every 1 --ticks 1800`:
+68 equal with every tick native, `group1` stops at tick 0 on the Cobra spec refusal as on main; `tests/fast` +
+`tests/conformance -m "not slow"` 1,568 passed, 21 xfailed (`golden_digests.json` untouched); `tests/ci` +
+`tests/decision -m "not slow"` 283 passed; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
+known, exit 0; the new `test_tower_boost_shortens_running_cooldown` (Dart cooldown 0.75 s → 0.417 s under the boost,
+exit at tick 91 instead of 111, native = reference every tick); the slow native sweeps `test_sweep_native.py` +
+`test_modifiers_native.py` + `test_scan_cache.py -m slow` 31 passed (3 h 28 min under load).
+
+**Exactness traps.**
+
+- A row hint is only a guess: every use must check `id[h] == target` *and* `!purged[h]` (a purged row keeps its id
+  until the real compaction, and `row_of` reports it absent). Never use the hint to skip the alive / popped tests that
+  follow it.
+- The tower position hint relies on unique tower ids per side; a future change that lets two entries of
+  `side.towers` share an id must drop it.
+- The hoisted slot buffer is valid only because `process_tower` is called from the `process_towers` loop alone and
+  nothing in a slot writes it; a new caller of `process_tower` must lease its own.
+- `TowerReads::mode` is keyed by `t.targeting`; reading `tr->mode` without comparing `tr->targ` would miss a
+  targeting change made by a slot of the same tower.
+
+**Left (outside this row).** `store_can_fire` (`fs_projectiles.cpp`) is now the largest single slot cost outside the
+scans (1.5 % at r20 after this branch): it walks the Bloonchipper's store with two `row_of` per stored bloon every
+tick. `sub_pending` / `sub_tap_to_idle` (`fs_subtowers.cpp`) are out-of-line calls per tower / per COOLDOWN slot.
+The remaining slot time is spread over loads of the WeaponSpec, Tower and WeaponSt records (no function above 1.5 %).
+
+### 10.19 C10-1: the shadow attacker field (one-field fork) (2026-10-21, branch `c10-shadow`)
+
+Slow native sweeps (done-when (d), run after the section below was written): `pytest -m slow` on `test_full_tick`,
+`test_core_diff`, `test_sweep_native`, `test_subtowers_native`, `test_aircraft_native`: 80 passed, 46 skipped (the
+core_diff tower-zoo cases, as on main), 0 failed, 4 h 16 min under load.
+
+Item C10-1 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.1 on base main `4531b29`: the engine and the Rollout API of
+the one-field fork. The forkers are not wired (C10-1b, `c10-forks`); without a shadow (the default everywhere) no
+value changes. No pack change, ABI 17, no new flags, FMA scan clean.
+
+**Step 0 (go / no-go).** FS_PROFILE per-slot accumulators (`fs_prof.h` `slot_field_ns` / `slot_rest_ns` / `tick_ns`,
+read directly, so the `--sample` build without scope timers has them; `_cfull.prof_slots()`) and the §1.4 /
+Appendix B fork job in process (Park, 8 positions per round, both default specs, 272 forks per round;
+`forkpool.run_job` wrapped to charge each fork's slot times to its attacker), `--sample` build, load 11.3:
+
+| share of fork wall | round 13 (14.15 ms / fork, 2 223 ticks) | round 26 (38.18 ms / fork, 3 069 ticks) |
+|---|---|---|
+| `step_tick` | 94.7 % | 91.8 % |
+| **attacker field** (BLOONS .. CLEAN_TARGETS of S: what a shadow fork skips) | **36.6 %** (kill 40.9, vuln 35.0) | **41.5 %** (kill 46.0, vuln 38.9) |
+| attacker REST (profile, round end, income: still run) | 0.5 % | 0.3 % |
+| defender field + REST | 56.1 % | 49.3 % |
+| shared phases (APPLY, NETWORK, ROUND_TIMERS, END_CHECK) | 1.4 % | 0.8 % |
+
+Above the 25 % gate: go (the ticks per round, 604 773 / 834 755, reproduce §1.4).
+
+**What changed** (C10_PLAN §2.1 steps 1-6; `fs.h` `ShadowRef`, `ShadowBad`, `State` fields appended):
+
+- *Reference* (`Sim.record_reference(S)` on the no-rush baseline, a two-field fork): base `state_hash`, `t0`; every
+  `start_round` as (round, tick) with S's reseed draw count (`reseed_all_towers_impl` counts it); every
+  `complete_round(S)` as (round, tick); `Sim.reference()` adds `t_end` = the current tick and a `taint` (an action of
+  S other than a send / Bloon Boost, or an accepted send / Bloon Boost of the defender, in the recording fork: its S
+  field is not every fork's; `set_shadow` refuses it, REF). Recording is passive (`test_reference_is_passive`).
+- *Shadow* (`Sim.set_shadow(S, ref)` on a fresh clone of the base): `step_tick` skips BLOONS .. CLEAN_TARGETS of S and
+  keeps its profile, round-end check (now the oracle) and income; `start_round` skips S's round-start hooks,
+  `complete_round` S's round-end hooks (A3). In step with the reference (every start so far equal), the oracle runs
+  `complete_round(S)` at the reference's completion ticks, at the same point of the tick. A start that differs, or a
+  reference start the fork does not make, takes the fork off the reference: after a start S cannot complete before
+  `deadline = start + max over S's fresh natural waves of wave_remaining_ticks`, and the tick `deadline - 1` (the last
+  spawn's tick: AIRCRAFT could pop that bloon in its spawn tick) sets ROUND; a missed start sets ROUND at once unless
+  S had already completed its round. In step, a tick at or past `t_end` sets REF_END.
+- *Reseed* (S host): in step, S's draws come from the reference; off it, from the frozen field when S's tower set
+  cannot change without an action of S (`sh_static`: no aircraft / sub-towers / children / lifetimes / pending joins,
+  no CreateTower or LaunchAircraft in any of S's trees), else RESEED when the defender has towers. S guest: its draws
+  come after the defender's and are skipped.
+- *Marks* (`fs_match.cpp`): CASH (a purchase of S refused for cash, unless `sh_cash_exact`: S's field pays nothing
+  without an action of S: no IncomeChange, no AutoCollect / GivesCashWhenExpired collectable, no collector together
+  with collectables), L_SEND, L_BOOST, S_ACTION (any action of S but SendBloons / a Bloon-category power), NEW_ID (a
+  defender action naming a tower id >= `next_id` at `set_shadow`, at apply and at `Rollout.submit`), L_FOREIGN (a
+  defender action naming a tower of S: its reject reason reads S's tower list), PYTHON (a due action needs Python).
+  `Sim.step` returns code 4 after the tick that set one; `Rollout.stopped = "shadow:<reason>"`, a further `step`
+  raises `ShadowInvalid`.
+- *Refusals* (`set_shadow`, ValueError `"CODE: why"`; `Rollout.shadow` raises `ShadowRefused(.reason)`): STATE,
+  REF, HASH (not the reference's base, or not at `t0`), ALIVE (S's lives < 10^8), POWER (a loadout power outside
+  Bloon Boost / Tower Boost / Red Hot Spikes, a sabotage / economy power task, another power's spawn modifier or
+  message, a cost / eco multiplier key in S's spawn modifiers), ECO (an S tree that can lower S's cash or income: the
+  cash argument needs shadow cash <= two-field cash), STATIC (a BoostReducer or Monkey Town candidate on a field whose
+  tower set can change: `send_unlock_reducers` / `owns_monkey_town` would differ).
+
+**Why the record is exact** (C10_PLAN §2.1 (i)-(iv), with the audits below). L's field is advanced by slot L's phases,
+which read side L, player L, the shared round state, the messages to L, the global id / seq counters and L's RNG
+names; none depends on S's field except through round starts, S's accepted purchases and S's reseed count (A2). S's
+field is a deterministic function of the base and of the round starts (it reads nothing of L but L's sends and Bloon
+Boosts, which are marked; A2), so in step S's completions are the reference's (induction over the starts) and every
+start is exact; off the reference S cannot complete before the deadline. S's purchases are accepted identically
+(shadow cash <= two-field cash, equal under `sh_cash_exact`; queue / lock / readiness read exact state). The match
+cannot end through S (kept alive). Hence every quantity the fork loops read of L is equal at every step boundary, up
+to the relabelling of ids created inside the fork (A1); an action naming such an id is NEW_ID.
+
+**Audit A1 — ids and `net_seq`** (every use in `bloonsim/cpp/full`; a shadow fork allocates no ids or seqs for S's
+field, so L's are a monotone relabelling of the two-field ones):
+
+- equality only: `Side::tower(id)`, `task_by_id`, `Bloons::row_of` (a lower bound over one side's ids, appended in
+  increasing order in both runs), status `source_tower`, `homing` keys, hit rings, `air_on_bloon_upgraded`;
+- order within one side: spotters by (d2, id) (`fs_weapons.cpp` find_weapon_target), modifier stacks by (level, iid)
+  (`fs_modifiers.cpp` insert_mod / aura rebuild), `m.id >= first_id` with `first_id = next_id` at an upgrade's start
+  (`fs_modifiers.cpp`: "created during this action", a relabelling-invariant set), sparse-dict stamps (process-global
+  `g_stamp`, insertion order per side), the network list by (deliver_at, seq) (`fs_match.cpp` post);
+- no arithmetic on ids or seqs (grep of `id [-+*^&|%]`: none), no RNG seeded by an id (tower seeds come from the
+  per-side `side<i>.clock_seed` stream and the Lehmer reseed), no id-keyed hash container;
+- not exact under relabelling, by design: `state_hash` (hashes ids) and the observation's id-indexed vectors
+  (`fs_obs.cpp`); both raise on a shadow fork. `test_fingerprint_sensitivity` steps a copy with `next_id` + 1000:
+  equal `side_fingerprint` at every 100 ticks, different `state_hash`.
+
+**Audit A2 — reads of the other slot from per-slot code** (grep of `1 - `, `sides[0|1]`, `players[0|1]`, loops over
+both sides / players): `do_send` (`queued_against`: L's queue and S's in-flight sends; `owns_monkey_town`,
+`pw_send_cost_mult`, `pw_send_eco`, `send_unlock_reducers`: S's own state, covered by STATIC / POWER), `do_power`
+(S's trackers, exact), `bloon_boost_arrival` (the target side), `deliver_messages` (the receiver's synced cash /
+income / lives: observation only, plus `fs_powers.cpp` `_mirror_income` of a non-Boost power), `find_tower`'s reject
+reason (L_FOREIGN), `check_match_end` (both players' game_over: S never dies), `any_towers` (only gates a reseed that
+touches no defender tower when L has none), `apply_cursor` (per side), `fs_powers.cpp` (non-Boost powers only:
+refused), `fs_obs.cpp` (observation: raises). Nothing in BLOONS / TASKS / TOWERS / SPAWNING / AIRCRAFT reads the other
+side. S's cash comes from field collectables / banks / IncomeChange only (Battles pays nothing per pop; the writers
+of `Player::cash` / `income`: `fs_collectables.cpp`, `fs_actions.cpp` sale, `fs_match.cpp`, `fs_powers.cpp`).
+
+**Audit A3 — the round hooks of S** (`weapons_on_round_start`: bank interest to S's bank balance, `fire_on_round_start`
+on S's side, `reset_for_round`; `tasks_on_round_end`: S's tasks; `reset_pattern_on_round_end`: S's round slot): no
+effect outside side S and player S except ids / seqs (A1) and events; they are skipped for the shadowed slot.
+
+**Tests** (`tests/fast/test_shadow_fork.py`, 11 tests, ~7 s): (1) 48 cases on 12 replayed meta positions (rounds 13 /
+22 / 26, S = host and guest, with and without a defender upgrade; the reference is the no-rush baseline, the truth a
+two-field fork with a seeded attacker stream of 8 sends and a Bloon Boost): every tick `side_fingerprint(L)`, tick,
+over, lives, cash, income, queue, in-flight sends, sent bloons and action results equal: **40 of 48 valid (83 %, 17
+of them off the reference), fallbacks ROUND 6, CASH 2**; (2) planted CASH (a Monkey Farmer board: the two-field fork
+buys the second send, the shadow stops at that tick; a meta board without field cash: no fallback), L_SEND (and
+`ShadowInvalid` after it), S_ACTION, REF_END (601 ticks for a 600-tick reference), NEW_ID at the stamp and at apply,
+RESEED (S host with Heli Pilots off the reference; the static board stays valid), refusals HASH / STATE / REF /
+ALIVE / POWER; (3) the deadline pinned: zoo r25, the defender sells half its towers in the fork, the reference start
+at 2578 is missed (S had completed), the fork's start at 2686 gives `deadline = 2686 + 846`; the shadow stops at
+3531 = deadline - 1 and the two-field attacker completes that round at 3772; (4) a one-ulp distance change changes
+the fingerprint, an id relabelling does not; (5) a clone of a shadow fork stays a shadow fork and equal; digest /
+state_hash / observe (both players) / invalidate raise.
+
+**Speed** (plain build, scratch script on the `scratch/bench_cache_c10-shadow` r30 snapshots, `prepare_fork` with
+both kept alive, 1 800 ticks, best of 5 alternating two-field / shadow, load 6.6): µs per tick two-field / shadowed
+
+| board | S = 0 (host) | S = 1 (guest) |
+|---|---|---|
+| park r30 | 18.02 / 8.79 (x0.488) | 18.03 / 8.69 (x0.482) |
+| mine r30 | 17.34 / 9.24 (x0.533) | 17.34 / 7.50 (x0.432) |
+| interchange r30 | 18.32 / 9.35 (x0.510) | 18.18 / 8.37 (x0.460) |
+
+thread CPU equal to wall within 0.01 µs. `set_shadow` 0.04-0.09 ms (the guard walk over S's trees), a shadow fork's
+`clone` 0.007-0.018 ms (vs 0.012-0.023 two-field: S's field is still copied, its state is just not advanced). These
+are both-meta-board ticks; in a finder fork the defender also carries the rush, so the fork-level ratio follows the
+step-0 share: x0.59-0.63 engine time per valid fork (r13 / r26), x1.3-1.6 forks/s with the valid rate of the forker.
+
+**Gates** (C10_PLAN §3 common done-when, shadow off): (a) 69 zoo names through `tools/diff_engines.py --strict --every
+1 --ticks 1800`: NO DIVERGENCE on all, `group1` rc 3 at tick 0 (the Cobra refusal, as on main); (b) `tests/fast` 348
+passed / 264 skipped, `tests/conformance tests/decision -m "not slow"` 1 458 passed / 21 xfailed, goldens untouched,
+`tools/diff_streams.py --preset fast` exit 0 (8 streams equal, fallbacks all known), `tests/ci` 18 passed; (c)
+`prof_boards.py` (load 7.5-7.9, alternating branch / main build on the same cache, best of 3, every window agreeing):
+
+| board | branch ticks/s | main ticks/s | digest |
+|---|---|---|---|
+| park r30 | 52 265 | 52 692 | `a26dc0b7b4e25879` (= §1.2) |
+| mine r30 | 57 194 | 56 860 | `487d7d1cfa79b59a` (= §1.2) |
+| interchange r30 | 54 551 | 54 042 | `e8fb3f5f095591dc` (= §1.2) |
+| `dense` r28 / zoo r25 | 85 464 / 86 951 | 85 549 / 85 470 | `da425c7344df6b67` / `1fba55a1e67cf784` (= §1.2) |
+| park / mine / interchange r20 | 141 859 / 134 035 / 133 689 | 141 513 / 132 720 / 131 733 | `4ea50972630b6600` / `51790626ce0477ed` / `eaa85d6881602e7c` |
+
+The r20 digests equal main's but not the values recorded in C10_PLAN §1.2 (`864e829e…` / `2b9fee96…` / `f2572ed1…`);
+main regenerating the r20 snapshots into its own fresh cache gives the same `4ea50972…` / `51790626…` / `eaa85d68…`,
+so the §1.2 r20 row does not reproduce on main and is not a change of this branch (the snapshot ticks 22703 / 23469 /
+22469 and tower counts agree). Clone unchanged (0.0125 / 0.0231 / 0.0126 ms r30 both builds). (e) ABI 17,
+`toolchain == "pinned"`, plain build.
+
+**The contract for `c10-forks`** (`bloonsim/fast/rollout.py`): `Rollout.record_reference(slot)` on a fresh clone of the
+base (before any submit; native); `Rollout.reference() -> ShadowRef | None` (a NamedTuple `(version, slot,
+base_hash, t0, t_end, starts, completions, draws, taint)`, picklable; None when the fork left the C++ engine);
+`Rollout.shadow(slot, ref)` on a fresh clone of the same base, raising `ShadowRefused` (a ValueError, `.reason`) when
+refused; then step as usual: `stopped == "shadow:<REASON>"` (`SHADOW_REASONS`) means discard the fork and run it
+again from a fresh clone on both fields, and any further `step` raises `ShadowInvalid`. `clone()` keeps the shadow
+(the kill `income` lookahead sub-forks). A shadow fork's `state` export is valid for the defender's side and player
+only; `outcome()` and `StopWhen` conditions on the attacker's lives are not exact; `digest`, `state_hash`,
+`observe`, `invalidate` raise.
+
+**Exactness traps.**
+
+- A reference is only valid for forks of the same base whose attacker field evolves as the reference's: the recording
+  fork must not have attacker tower actions / powers or defender sends / Bloon Boosts (the `taint`); any later fork
+  that has them stops (S_ACTION, L_SEND, L_BOOST).
+- A new coupling between the fields (a read of the other side from per-slot code, an id used as a number, a new
+  field cash source, a power outside Boosts Only made native) must become a `set_shadow` guard or a ShadowBad reason
+  here, never a silent case; `test_shadow_equals_two_field` (per-tick fingerprint) is the net.
+- `side_fingerprint` leaves ids out on purpose; compare `state_hash` only between two-field forks.
+
+### 10.20 C10 wave: live-row list and incremental grid (2026-10-21, branch `c10-bloons`)
+
+Items C10-2 (with C10-4 folded in) and C10-3 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.3 / §2.4, on base main
+4531b29 (numbered 10.20 after the plan's merge order: towers, shadow, forks, bloons, tasks). Internal state only: no
+pack change, ABI 17, no new flags, FMA scan clean, `bloonsim/cpp/TOOLCHAIN.json` untouched.
+
+**C10-2 live-row list** (bdd5428; `fs.h Bloons::live`, `fs_bloons.cpp`, `fs_targeting.cpp`, `fs_io.cpp`, `fs_obs.cpp`).
+`Bloons::live` holds the ascending indices of the non-purged rows: appended by `fill_row` (every spawn, pop child and
+regrow row goes through it), stable-filtered by `purge_dead` (one branch-free pass over the list writes the rows that
+stay live back in place and the fresh dead rows to a second list), rebuilt by `compact` and by the import. The BLOONS
+pre-move pass, the move, the regrow / todo pass, `build_grid` (its kept-row list), `bloons_to`'s gather and
+`bloon_views` walk it instead of `[0, n)`. **C10-4:** the six per-tick scratch columns (`stop`, `due`, `has_s`,
+`factor`, `rate`, `s_over`) became an ascending list of the status pass's results; the move and the regrow pass take
+them by a two-pointer merge (a row without an entry has the old column defaults: factor 1, no override, stop 0, rate 1),
+and `due` travels with the todo entry. **Threshold:** the real compaction runs past half the table or 256 purged rows
+(C9-1: a quarter or 64). Measured with C10-2 alone (thread CPU, alternating, 4 + 6 runs at load 8-9): quarter / 64,
+half / 64, half / 128 and half / 256 all within +-3 % of each other, 256 best or tied in the second window; with C10-3
+in place half / 64 and half / 256 are indistinguishable again (final A/B below). 256 is kept: a compaction starts a new
+row space, which forces a full grid build, so fewer compactions mean more incremental builds.
+
+**C10-3 incremental grid** (c449e09; `fs.h Grid::inc_ok / row_epoch`, `Bloons::row_epoch`, `fs_targeting.cpp
+build_grid_impl`). The previous build's order (`rows`, `keys`, `cell_start`, `rkey`) is the next build's starting
+point when it had a cell table over the same row space (`Bloons::row_epoch`, a fresh value from a global counter at
+every compaction and import; rows are only appended in between; a clone copies grid and epoch together). The key pass
+also finds the arrivals (rows new since the previous build, rows keyed to another cell); the merge walks the previous
+grid in order, drops the leavers (purged since, moved away) and inserts every emitted row into its cell's tail by
+(packed key, row), the full build's strict total order, keeping the last emitted row in registers and the packed keys
+in grid order so an in-order cell costs one comparison per row; `cell_start` is the previous table plus per-cell
+differences (one running sum from the lowest changed cell); `rkey` is updated in place for the movers, the new rows and
+the newly purged rows (overflow key, as the full build gives a purged row). Fallbacks to the full order: movers above a
+quarter of the rows (about 15 % of the table builds on the r20 / r30 boards, 2.6 % on the zoos), more than 4 shifts per
+row, an unpacked key, a small field (no table), and a count guard that cannot fire while the invariants hold. The full
+path got two exact speedups of its own: its per-row work arrays are per-thread buffers that only grow (no zero fill
+per build), and its small-cell insertion sort compares packed keys placed alongside the rows (sequential loads instead
+of a reload through the row index). Measured on the way (temporary in-function timers, park r30, ns per build):
+the first incremental version (separate arrival, merge, repair and event passes) cost as much as the counting sort it
+replaced (merge 575 + repair / cell_start 758 vs counting sort 386 + cell sorts 950); the fused, register-carried
+version above is what made it pay.
+
+**Self-check** (`BLOONSIM_GRID_CHECK=<file>`, read once; one static-bool test per build in the plain build): every
+incremental build is followed by a full build of the same table into a scratch grid, compared field by field (`rows`,
+`keys`, `cell_start`, `rec` with floats by their bits, `rkey`, `max_addon`, `n`); the live-row list is checked against
+the purge marks at the end of every BLOONS phase. `tests/fast/test_grid_incremental.py`: every named zoo 1,800 ticks
+**121,573 incremental builds, 0 mismatches** (244,800 live-list checks, 0 bad); `dense` + the bench zoo 5,171, 0; the six
+r20 / r30 meta boards (`-m slow`) 4,426, 0, digests equal in check mode; `inject:` (the in-cell repair skipped) **451
+mismatches in 475 builds**, so the comparison is not vacuous. `tests/fast/test_lazy_compaction.py` adds the status-row
+merge on the Ice / Glue / Sub zoos with purged rows (digest-equal to Python every 10 ticks; `ice_viral` interleaves
+moves and status ticks) and the live-list hook run (purged rows past the old quarter rule on some tick).
+
+**Profile build, µs per tick** (FS_PROFILE timers; "off" = the final code with the incremental order switched off, run
+back to back with "on" at load ~11; base = C10 plan §1.3, other session, load 7.3-7.7):
+
+| row | park r30 | mine r30 | inter. r30 | dense | zoo | park r20 | mine r20 | inter. r20 |
+|---|---|---|---|---|---|---|---|---|
+| build_grid, base (§1.3) | 3.32 | 2.23 | 2.28 | | | 0.74 | 0.87 | 0.97 |
+| build_grid, C10-2 only | 3.32 | 2.19 | 2.31 | 2.24 | 2.55 | | | |
+| build_grid, final, incremental off | 3.01 | 2.03 | 2.11 | 2.07 | 2.33 | | | |
+| build_grid, final | **2.65** | **1.85** | **1.97** | **1.82** | **1.95** | **0.63** | **0.73** | **0.85** |
+| BLOONS, base / final | 10.09 / 9.12 | 8.23 / 7.52 | 8.16 / 7.47 | | | 2.58 / 2.27 | 3.15 / 2.78 | 3.32 / 3.00 |
+| bloon compaction, base / final | 0.52 / 0.34 | 0.53 / 0.34 | 0.58 / 0.38 | | | 0.19 / 0.12 | 0.21 / 0.12 | 0.18 / 0.11 |
+| bloon move, base / final | 1.96 / 1.95 | 1.35 / 1.37 | 1.80 / 1.83 | | | 0.28 / 0.27 | 0.38 / 0.39 | 0.54 / 0.52 |
+| untimed BLOONS passes, base / final | 2.01 / 1.84 | 1.80 / 1.58 | 1.52 / 1.29 | | | | | |
+
+The move kernel itself did not change (the status merge costs what the column reads cost); the grid build fell 20 %
+at park r30 (17 % at mine, 14 % at interchange, 12-16 % at r20), the compaction a third, the untimed passes ~0.2 µs.
+
+**Throughput, thread CPU, ticks/s** (alternating subprocesses per copied module, 1,800 ticks per board, best of 3
+windows x 6 runs, load 7.4-7.7; digests equal in every window of every module):
+
+| board | base 4531b29 | C10-2 (bdd5428) | final, threshold 64 | **final (c449e09)** | x |
+|---|---|---|---|---|---|
+| meta r30 park | 52,863 | 53,723 | 55,242 | **55,493** | 1.050 |
+| meta r30 mine | 57,676 | 58,518 | 59,704 | **59,716** | 1.035 |
+| meta r30 interchange | 55,425 | 58,936 | 57,178 | **57,036** | 1.029 |
+| meta r20 park | 150,167 | 154,372 | 148,019 | **156,087** | 1.039 |
+| meta r20 mine | 133,118 | 143,124 | 139,008 | **139,815** | 1.050 |
+| meta r20 interchange | 137,912 | 134,380 | 135,903 | **135,563** | 0.983 |
+| dense (park r28) | 90,079 | 88,101 | 92,051 | **90,284** | 1.002 |
+| zoo (r25) | 90,295 | 90,394 | 95,113 | **94,895** | 1.051 |
+
+Window-to-window noise at this load is +-3 % (an earlier 6-run window measured C10-2 alone at x1.02-1.06 on the same
+boards); the honest reading is **x1.03-1.05 at r30 and on the zoo, about x1.0-1.05 at r20 and on `dense`**, i.e.
+-0.6 to -0.9 µs per tick at park r30, against the plan's -1.8 to -2.7 µs for these two items: the grid build was
+cheaper to begin with than its share suggested (the counting sort and the in-cell sorts are half of it; the key pass and
+the records, which no incremental scheme avoids, are the other half). Wall clock, `bench_sim.py training` one window
+(fresh cache `scratch/bench_cache_c10-bloons`): before (load ~9) r30 park / mine / interchange 53,906 / 56,272 / 54,098,
+r20 139,498 / 131,951 / 130,706, dense 86,024, zoo 86,158; after (load ~6) 56,167 / 60,064 / 57,177, r20 145,840 /
+139,817 / 136,905, dense 91,372, zoo 95,575 (part of it the lower load). `prof_boards.py` plain, after (load 5.6):
+r30 55.9k / 60.8k / 57.7k, dense 91.2k, zoo 96.3k, r20 147.8k / 138.6k / 136.5k; every digest equal to the §1.2 gates
+(r20 `864e829e577902e1` / `2b9fee96070e6849` / `f2572ed1a0c5f08f`, r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` /
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`). `Rollout.clone` unchanged (park r30 0.0123 ->
+0.0115-0.0118 ms, mine 0.0224 -> 0.0223-0.0226, dense 0.0038, zoo 0.0033; the grid copy is the same size).
+
+**Gates** (after each item, on its final code): all 69 named zoos of `tools/diff_engines.py --list-zoos` with
+`--strict --every 1 --ticks 1800`: 68 equal with every tick native, `group1` stops at tick 0 on the Cobra spec refusal
+as on main; `tests/fast` + `tests/conformance -m "not slow"` (`golden_digests.json` untouched), `tests/ci` (18
+passed), `tests/decision -m "not slow"` (265 passed: `test_declog.py` B3 fixtures, `test_resident.py`,
+`test_batch_forks.py`, `test_fast.py`, `test_forkpool.py`), `tools/diff_streams.py --preset fast` exit 0 with only known
+fallbacks (`known_fallbacks.json` unchanged); `test_tasks_native.py -m slow` 41 passed; the grid check on the boards.
+
+**Exactness traps.**
+
+- A row-index change without a new `Bloons::row_epoch` would make the incremental build name the wrong rows: any new
+  code that compacts, reorders or re-imports the bloon table must take a fresh epoch (`Bloons::new_row_epoch()`); rows
+  may only be appended between epochs. The count guard catches a wrong row count, not a wrong row set: the check hook
+  is what pins it, so a change near `compact`, `bloons_from`, `fill_row` or `purge_dead` reruns
+  `test_grid_incremental.py`.
+- Every row append must go through `fill_row` (it pushes the live-row list); a direct write of `b.n` would leave the
+  row out of every BLOONS pass and the grid.
+- The status-row list must stay ascending and hold live rows only: rows are ticked in ascending order, each at most
+  once, always before the move reaches them (also with the ViralFrost interleave); a pass that ticked statuses out of
+  row order would desynchronise the merge.
+- The full path's insertion sort relies on rows placed in ascending row order (stable by the packed key alone), the
+  incremental insertion compares (packed key, row) because its input is in previous-build order.
+- `build_grid_impl`'s per-thread work arrays are not cleared between builds: every entry read must be written first in
+  the same build (the key pass writes every live row's entries; purged rows' entries are never read).
+
 ### 10.21 C10-6: Task record split and collision allocations (2026-10-22, branch `c10-tasks`)
 
 Item C10-6 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.6 on base main 6c7dbdd (numbered 10.21: `c10-shadow` and
@@ -2474,6 +2939,7 @@ known, `known_fallbacks.json` unchanged; `tests/decision -m "not slow"` 299 pass
 - A moved-from `Task` has null boxes (CLEAN_TARGETS' shift, the pending-list splice): never read a task after moving it.
 - `LentBuffer` relies on the Scratch pool's LIFO order: declare it after the vector's owner in the same scope, never
   hold it across a scope that outlives a later lease.
+
 
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 

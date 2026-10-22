@@ -24,6 +24,21 @@ Fallback accounting [C2/C5]: every tick run on Python is counted in ``fallback_c
 also ``bloonsim.fast.FALLBACK_TICKS`` by kind, process-wide). ``require_native=True`` (default:
 ``BLOONSIM_REQUIRE_NATIVE``) raises :class:`~bloonsim.fast.NativeRequired` instead of running such a tick (the state
 is left exported and consistent at the tick that would have run on Python).
+
+[C10-1] Shadow attacker field (``docs/simulator/C10_PLAN_2026-10-21.md`` §2.1, ``PERFORMANCE.md`` §10.17): a fork
+that reads only the defender's field need not step the attacker's. The no-rush baseline of a base records a
+reference, every other fork of the same base may then run with the attacker's field frozen::
+
+    b = base.clone(); b.record_reference(a)      # the two-field baseline (its record is unchanged)
+    ...; ref = b.reference()                     # ShadowRef (picklable; covers ticks [ref.t0, ref.t_end))
+    r = base.clone(); r.shadow(a, ref)           # ShadowRefused (a ValueError) when the guards fail: run it two-field
+    ...; r.step(n)                               # r.stopped == "shadow:<REASON>": discard the fork, re-run it two-field
+
+While no reason was set, everything the fork loops read of the defender (lives, cash, income, queue, in-flight sends,
+sent bloons, action results, the exported side and player) equals the two-field fork's, up to a relabelling of the ids
+created inside the fork (an action naming such a tower id sets NEW_ID). A shadow Rollout's ``digest``, ``state_hash``,
+``observe`` and ``invalidate`` raise RuntimeError (its attacker side is stale by design); a ``step`` after the one that
+reported the reason raises :class:`ShadowInvalid`; ``clone`` keeps the shadow.
 """
 
 from __future__ import annotations
@@ -31,7 +46,7 @@ from __future__ import annotations
 from bisect import insort
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bloonsim.fast import FALLBACK_TICKS, FallbackReason, NativeRequired, Unsupported, available, bridge
 from bloonsim.fast import extension_problem, strict_default
@@ -44,6 +59,29 @@ if TYPE_CHECKING:
 
 def _sa_key(sa: "StampedAction") -> tuple[int, int, int]:
     return (sa.tick, sa.player, sa.seq)
+
+
+#: [C10-7] the head wave of a send queue: (bloonset, remaining_count, quantity, timer, interval, any_interval_modifier)
+QueueHead = tuple  # tuple[str | None, int, int | None, float, float, bool]
+
+
+def queue_head_of(ms: "MatchState", side: int, gd: "GameData") -> "QueueHead | None":
+    """[C10-7] :meth:`Rollout.queue_head` read from a ``MatchState`` (the Python engine's state or an export).
+    ``quantity``: ``gd.send(bloonset).quantity`` (None when the bloonset is not a send); ``any_interval_modifier``: a
+    wave modifier or one of the side's spawn modifiers has ``interval_multiplier != 1.0``. ``Sim.queue_head``
+    (fullsim.cpp) returns the same tuple from the native state."""
+    sd = ms.sides[side]
+    q = sd.spawner.send_queue
+    if not q:
+        return None
+    w = q[0]
+    try:
+        qty: int | None = int(gd.send(w.bloonset).quantity)
+    except KeyError:
+        qty = None
+    mod = any(float(m.interval_multiplier) != 1.0 for m in w.modifiers) or \
+        any(float(m.interval_multiplier) != 1.0 for m in sd.spawn_modifiers)
+    return (w.bloonset, int(w.remaining_count), qty, float(w.timer), float(w.interval), bool(mod))
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +117,43 @@ class StopWhen:
         return None
 
 
+class ShadowRef(NamedTuple):
+    """[C10-1] ``Sim.reference()``: what a two-field fork recorded about the attacker ``slot`` from its base (state
+    hash ``base_hash`` at tick ``t0``) to tick ``t_end`` (exclusive): every round start ``(round, tick)``, every round
+    completion of the attacker ``(round, tick)`` and the attacker's reseed draw count per start. A tuple of ints;
+    ``taint`` is None, or why the recording fork's attacker field is not every fork's (``S_ACTION``: an action of the
+    attacker other than a purchase; ``L_SEND`` / ``L_BOOST``: a send or Bloon Boost of the defender): such a
+    reference is refused by :meth:`Rollout.shadow` (``REF``)."""
+
+    version: int
+    slot: int
+    base_hash: int
+    t0: int
+    t_end: int
+    starts: tuple[tuple[int, int], ...]
+    completions: tuple[tuple[int, int], ...]
+    draws: tuple[int, ...]
+    taint: str | None
+
+
+class ShadowRefused(ValueError):
+    """[C10-1] :meth:`Rollout.shadow` refused (``reason``: STATE, REF, HASH, ALIVE, POWER, ECO, STATIC): run the fork
+    on both fields."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class ShadowInvalid(RuntimeError):
+    """[C10-1] :meth:`Rollout.step` on a shadow fork that already reported ``stopped == "shadow:<reason>"``."""
+
+
+#: [C10-1] the reasons a shadow fork stops (``Rollout.stopped == "shadow:" + reason``; fs.h ShadowBad)
+SHADOW_REASONS = ("CASH", "L_SEND", "S_ACTION", "ROUND", "REF_END", "NEW_ID", "RESEED", "L_BOOST", "L_FOREIGN",
+                  "PYTHON")
+
+
 @dataclass(frozen=True, slots=True)
 class RolloutOutcome:
     """[D] :meth:`Rollout.outcome`: what a learner reads at the end of a match (or at any tick), without an export.
@@ -101,7 +176,7 @@ class Rollout:
 
     __slots__ = ("gd", "_ms_v", "_tmpl", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i",
                  "_sim_i", "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack",
-                 "obs_fallbacks")
+                 "obs_fallbacks", "_shadow", "_shadow_hit")
 
     # [C4a] a native clone's Python mirror is built on first use: ``_tmpl`` holds bridge.template_spec (the logs as of
     # the clone) until then, so a clone that is only stepped and read through the Sim accessors never builds it
@@ -143,6 +218,9 @@ class Rollout:
         self.stopped: str | None = None
         self._stop: StopWhen | None = None  # [C5] the last StopWhen and its packed tuple (reused while identical)
         self._stop_pack: tuple | None = None
+        #: [C10-1] (attacker slot, Sim.shadow_id0) of a shadow fork, else None; the reason it stopped (then None)
+        self._shadow: tuple[int, int] | None = None
+        self._shadow_hit: str | None = None
         if not native:
             self._why = FallbackReason("disabled", "Rollout(native=False)")
         elif not available():
@@ -201,6 +279,7 @@ class Rollout:
 
     def invalidate(self) -> None:
         """Call after editing :attr:`state` in place: the C++ copy is rebuilt from it."""
+        self._no_shadow("invalidate")
         self._sync()
         self._sim = None
         self._attach()
@@ -243,6 +322,8 @@ class Rollout:
         r._match = None
         r._py_i = self._py_i
         r._sim_i = self._sim_i
+        r._shadow = self._shadow  # [C10-1] the Sim copy keeps the shadow (and its reference)
+        r._shadow_hit = self._shadow_hit
         if self._sim is not None:
             # the Python mirror is only a template for exports (every simulated field is overwritten by the next
             # export; the logs are copied as of the last export, the Sim holds the rest)
@@ -278,6 +359,12 @@ class Rollout:
             sim.submit(*bridge.pending_pack(sa, self.gd))
             sim.action_seq = sa.seq + 1
             self._dirty = True
+            sh = self._shadow
+            if sh is not None and player != sh[0]:  # [C10-1] NEW_ID at the stamp (an action applied too late counts)
+                for name in ("tower_id", "target_tower_id"):
+                    v = getattr(action, name, None)
+                    if v is not None and int(v) >= sh[1]:
+                        sim.shadow_mark("NEW_ID")
             return sa
         ms = self._ms
         sa = StampedAction(tick=tick, player=player, seq=ms.action_seq, action=action)
@@ -288,7 +375,10 @@ class Rollout:
     # ---- stepping ----
     def step(self, n: int = 1, *, stop: StopWhen | None = None) -> int:
         """Run up to ``n`` ticks (stops when the match ends, or [C3] when a ``stop`` condition holds before a tick:
-        :attr:`stopped` then names it); returns the ticks run."""
+        :attr:`stopped` then names it); returns the ticks run. [C10-1] A shadow fork that became invalid stops after
+        that tick with ``stopped == "shadow:<reason>"``; stepping it again raises :class:`ShadowInvalid`."""
+        if self._shadow_hit is not None:
+            raise ShadowInvalid(f"shadow fork invalid ({self._shadow_hit}): re-run it on both fields")
         self.stopped = None
         if stop is None:
             sp = None
@@ -307,6 +397,10 @@ class Rollout:
                 return done
             if code == 3:
                 self.stopped = self._hit_native(stop) if stop is not None else None
+                return done
+            if code == 4:  # [C10-1]
+                self._shadow_hit = sim.shadow_reason
+                self.stopped = "shadow:" + self._shadow_hit
                 return done
             # code 2 (a due action needs the Python engine): the loop below runs that tick
         while done < n:
@@ -328,6 +422,10 @@ class Rollout:
                 break
             if code == 3:  # a stop condition holds (native check)
                 self.stopped = self._hit_native(stop) if stop is not None else None
+                break
+            if code == 4:  # [C10-1] (a shadow Sim never asks for Python: its code-2 cases are code 4)
+                self._shadow_hit = self._sim.shadow_reason
+                self.stopped = "shadow:" + self._shadow_hit
                 break
             if code == 2:  # a due action needs the Python engine: run that tick there
                 self._detach()
@@ -354,6 +452,48 @@ class Rollout:
         if s is not None and sim.queue_len(s) == 0 and sim.inflight_sends(1 - s) == 0:
             return "queue"
         return None
+
+    # ---- [C10-1] the shadow attacker field (module docstring) ----
+    def record_reference(self, slot: int) -> None:
+        """Record attacker ``slot``'s round flow on this (two-field, native) fork from now on: call it on a fresh
+        clone of the base, then :meth:`reference` when the fork is done. Passive: the fork's record is unchanged."""
+        if self._sim is None:
+            raise RuntimeError("record_reference needs a native Rollout")
+        self._sim.record_reference(int(slot))
+
+    def reference(self) -> ShadowRef | None:
+        """The reference recorded since :meth:`record_reference` (it covers the ticks up to the current one,
+        exclusive); None when there is none (never recorded, or the fork ran a tick on Python meanwhile: its Sim was
+        rebuilt)."""
+        sim = self._sim
+        if sim is None:
+            return None
+        try:
+            return ShadowRef(*sim.reference())
+        except RuntimeError:
+            return None
+
+    def shadow(self, slot: int, ref: ShadowRef | tuple) -> None:
+        """Make this fresh clone of the reference's base a shadow fork of attacker ``slot`` (before any submit).
+        Raises :class:`ShadowRefused` (``.reason``) when the base differs or a guard fails; then fork on both fields."""
+        if self._sim is None:
+            raise ShadowRefused("STATE", "STATE: shadow needs a native Rollout")
+        try:
+            self._sim.set_shadow(int(slot), tuple(ref))
+        except ValueError as e:
+            msg = str(e)
+            raise ShadowRefused(msg.split(":", 1)[0], msg) from None
+        self._shadow = (int(slot), int(self._sim.shadow_id0))
+        self._shadow_hit = None
+
+    @property
+    def shadow_slot(self) -> int | None:
+        """The shadowed attacker slot (None: both fields are stepped)."""
+        return self._shadow[0] if self._shadow is not None else None
+
+    def _no_shadow(self, what: str) -> None:
+        if self._shadow is not None:
+            raise RuntimeError(f"{what} of a shadow fork (its attacker field is not stepped)")
 
     # ---- accessors ----
     @property
@@ -398,6 +538,14 @@ class Rollout:
 
     def queue_len(self, side: int) -> int:
         return self._sim.queue_len(side) if self._sim is not None else len(self._ms.sides[side].spawner.send_queue)
+
+    def queue_head(self, side: int) -> "QueueHead | None":
+        """[C10-7] ``(bloonset, remaining_count, quantity, timer, interval, any_interval_modifier)`` of the head wave
+        of ``side``'s send queue, or None when the queue is empty (:func:`queue_head_of`); read natively without an
+        export while native, else from the Python state."""
+        if self._sim is not None:
+            return self._sim.queue_head(side)
+        return queue_head_of(self._ms, side, self.gd)
 
     def inflight_sends(self, sender: int) -> int:
         if self._sim is not None:
@@ -452,6 +600,7 @@ class Rollout:
         uses the Python builder (no fallback is counted)."""
         from bloonsim.fast import obs
 
+        self._no_shadow("observe")  # [C10-1] either player's observation reads the attacker's stale side / player
         vis = visibility if visibility is not None else self.config.visibility[player]
         if obs.NATIVE_OBSERVATION if native is None else native:
             sim = self._sim
@@ -495,12 +644,14 @@ class Rollout:
     def digest(self, **kw: Any) -> str:
         from bloonsim.match.snapshot import state_digest
 
+        self._no_shadow("digest")
         return state_digest(self.state, **kw)
 
     def state_hash(self, *, logs: bool = False) -> int:
         """[C5] ``Sim.state_hash``: a 64-bit hash of the C++ state computed natively (no export, ~30 µs), for
         sampling checks. Not the Python ``state_digest``; stable across runs and processes, equal across clones. On a
         Rollout running on Python the state is imported into a temporary Sim (:func:`bloonsim.fast.state_hash`)."""
+        self._no_shadow("state_hash")
         if self._sim is not None:
             return self._sim.state_hash(logs=logs)
         from bloonsim.fast import state_hash
