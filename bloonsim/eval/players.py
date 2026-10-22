@@ -137,19 +137,35 @@ class BestResponsePlayer(ScriptedBasePlayer):
       (``kill_finder_forks``, ``kill_period_s``, ...; ``kill_save_payouts=2`` gives it save-for-kill);
     * a :class:`bloonsim.eval.killfinder.KillFinder` object (the greedy **fallback stub**, or a finder another agent
       plugs in): asked at every decision while no rush is in progress; a plan becomes a ``KillOrder`` (the decision
-      player's machinery) and an attempt."""
+      player's machinery) and an attempt.
+
+    The exploiter class v0 (killfinder mode only; :mod:`bloonsim.eval.exploit`, ``docs/training/EXPLOITERS.md``):
+    ``genome`` (an :class:`~bloonsim.eval.exploit.ExploiterGenome`: its line attached with ``set_line`` before
+    ``reset``, its base, bank, trigger and kill settings), ``bank`` (:class:`~bloonsim.eval.exploit.BankSchedule`)
+    and ``trigger`` (:class:`~bloonsim.eval.exploit.TriggerSpec`) override the genome's; explicit ``overrides`` win
+    over the genome's kill settings. Without any of them the player is the plain ``br`` (byte-equal)."""
 
     name = "br"
 
-    def __init__(self, finder: KillFinder | str, *, gd: "GameData | None" = None, base: str = "meta",
-                 overrides: dict[str, Any] | None = None) -> None:
+    def __init__(self, finder: KillFinder | str, *, gd: "GameData | None" = None, base: str | None = None,
+                 overrides: dict[str, Any] | None = None, genome: Any = None, bank: Any = None,
+                 trigger: Any = None) -> None:
         from bloonsim.decision.config import preset
 
         mode = finder if isinstance(finder, str) else None
         if mode not in (None, "killfinder"):
             raise ValueError(f"unknown best-response mode {finder!r}")
+        if not mode and (genome is not None or bank is not None or trigger is not None):
+            raise ValueError("genome / bank / trigger need the exact kill finder (br:killfinder)")
         self.finder: KillFinder | None = None if mode else finder  # type: ignore[assignment]
         self.mode = mode or self.finder.name  # type: ignore[union-attr]
+        self.genome = genome
+        self.bank = bank if bank is not None else (genome.bank if genome is not None else None)
+        self.trigger_spec = trigger if trigger is not None else (genome.trigger if genome is not None else None)
+        if base is None:
+            base = genome.base if genome is not None else "meta"
+        if genome is not None and genome.kill:
+            overrides = {**dict(genome.kill), **dict(overrides or {})}
         scfg = preset("attack_only" if mode else "off")
         # no threat checks: the scripted power reflexes of the base strategy defend (vuln_finder off; with it on
         # they would be replaced by a reaction policy that only threat thinks arm)
@@ -159,14 +175,92 @@ class BestResponsePlayer(ScriptedBasePlayer):
         scfg = dataclasses.replace(scfg, **kw)
         super().__init__(scfg, gd=gd, name=f"br:{self.mode}")
         self.attempts: list[dict[str, Any]] = []
+        if genome is not None and genome.line is not None:
+            from bloonsim.decision.lines import line_from_dict
+
+            self.set_line(line_from_dict(genome.line))
+            self.cfg = dataclasses.replace(self.cfg, rushes=(), rush_schedule=())  # kills are the kill finder's
+            self._init_state()
+        self._exploit_init()
+
+    @property
+    def exploiting(self) -> bool:
+        """A genome, a bank schedule or a trigger is set (the stage-1 exploiter knobs)."""
+        return self.genome is not None or self.bank is not None or self.trigger_spec is not None
+
+    def _exploit_init(self) -> None:
+        self.trigger = self.trigger_spec.build() if self.trigger_spec is not None else None
+        #: the bank's decisions: eco skipped, build steps paused, the forced kill think at ``until_round``
+        self.bank_log: dict[str, Any] = {"eco_held": 0, "builds_paused": 0, "forced": []}
+        self._bank_released = False
+        #: every forced kill think: (tick, round, reason)
+        self.forced: list[tuple[int, int, str]] = []
 
     def reset(self, info: "MatchInfo") -> None:
         super().reset(info)
         self.attempts = []
         if self.finder is not None:
             self.finder.reset(info)
+        self._exploit_init()
+
+    def _force_kill(self, obs: "Observation", why: str) -> None:
+        """A kill think at this decision (the release path of ``SearchPlayer._save_for_kill``): due now, the skip
+        signature cleared; a kill think already running finishes first (its result is applied, then this one runs)."""
+        self._next_kill = int(obs.tick)
+        self._kill_sig = None
+        self.forced.append((int(obs.tick), int(obs.round), why))
+
+    def _exploit_pre(self, obs: "Observation") -> None:
+        """The bank's forced think at the first decision of ``until_round`` and the trigger's observation (every
+        decision, before the thinks)."""
+        b = self.bank
+        if b is not None and not self._bank_released and int(obs.round) >= int(b.until_round):
+            self._bank_released = True
+            self.bank_log["forced"].append([int(obs.tick), int(obs.round)])
+            self._force_kill(obs, "bank")
+        t = self.trigger
+        if t is not None and t.observe(obs, self):
+            self._force_kill(obs, t.kind)
+
+    def _kill_step(self, obs: "Observation", event: Any = None) -> None:
+        t = self.trigger
+        if t is not None and self._kill is None and t.bait_due(obs):
+            self._bait(obs, t)
+        super()._kill_step(obs, event)
+
+    def _bait(self, obs: "Observation", t: Any) -> None:
+        """``bait``: the cheapest plan of our kill lattice whose cost <= ``frac`` x our free cash, sent as a kill
+        order with gate ``GateRef("exploit", "bait", "none")`` (no kill verdict: a bait, not a kill)."""
+        from bloonsim.decision.actions import GateRef
+
+        cfg = self.scfg
+        cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending) - self._react_spend
+        cap = float(t.params["frac"]) * cash
+        belief = self._belief("kill")
+        lat = self._lattice(belief, obs.player, obs.tick, cash=cash, income=float(obs.me.income or 0.0),
+                            horizon_s=cfg.kill_horizon_s, spacing_options=cfg.kill_finder_spacings,
+                            max_pairs=cfg.kill_finder_pairs)
+        fits = [p for p in lat.plans(cfg.kill_finder_plans) if float(p.cost) <= cap + 1e-9]
+        if not fits:
+            return
+        plan = min(fits, key=lambda p: (float(p.cost), p.key))
+        self._kill = self._order_from_plan(plan, obs.tick, gate=GateRef("exploit", "bait", "none"), source="bait",
+                                           obs=obs)
+        self.orders.append(f"t{obs.tick} r{obs.round} bait {plan.key} ${float(plan.cost):.0f}")
+        t.bait_sent(obs, plan.key, float(plan.cost), cash)
+
+    def _build(self, obs: "Observation", budget: Any, out: list) -> None:
+        b = self.bank
+        if b is not None and b.builds == "pause" and b.active(obs.round) and not self._alerted(obs):
+            i = self._next_step(obs)
+            if i is not None and i < len(self.cfg.build) and obs.round < self.cfg.build[i].deadline():
+                self.bank_log["builds_paused"] += 1
+                return
+        super()._build(obs, budget, out)
 
     def _act(self, obs: "Observation") -> Sequence["Action"]:
+        if self.exploiting and self.info is not None and not obs.match_over:
+            self._exploit_pre(obs)
         if (self.finder is not None and self.info is not None and not obs.match_over
                 and obs.tick >= self._next_think and self._kill is None):
             plan = self.finder.find(obs, self)
@@ -183,7 +277,24 @@ class BestResponsePlayer(ScriptedBasePlayer):
     def _eco(self, obs: "Observation", budget: Any, out: list) -> None:
         if self.finder is not None and self.finder.saving(obs, self):
             return
+        b = self.bank
+        if b is not None and b.active(obs.round):
+            self.bank_log["eco_held"] += 1
+            return
         super()._eco(obs, budget, out)
+
+    def _exploit_report(self) -> dict[str, Any]:
+        """The exploiter rows of ``eval_report()["br"]`` (only when :attr:`exploiting`)."""
+        from bloonsim.eval.exploit import genome_sha16
+
+        g = self.genome
+        rep: dict[str, Any] = {"genome": {"name": g.name, "sha16": genome_sha16(g)} if g is not None else None,
+                               "bank": ({**self.bank.to_dict(), **{k: (list(v) if isinstance(v, list) else v)
+                                                                    for k, v in self.bank_log.items()}}
+                                        if self.bank is not None else None),
+                               "trigger": self.trigger.row() if self.trigger is not None else None,
+                               "forced": [list(f) for f in self.forced]}
+        return rep
 
     def eval_report(self) -> dict[str, Any]:
         if self.finder is not None:
@@ -202,10 +313,13 @@ class BestResponsePlayer(ScriptedBasePlayer):
                                  "label": key, "cost": float(parts[4].lstrip("$")) if len(parts) > 4 else 0.0,
                                  "lethal": True, "target_lives": None})
         kills = [t for t in self.thinks if t.kind == "kill"]
-        return {"br": {"finder": self.mode, "verified": True, "attempts": attempts,
-                       "lethal_found": any(t.outcome.startswith("lethal") for t in kills),
-                       "kill_thinks": len(kills), "kill_forks": sum(t.forks for t in kills),
-                       "first_lethal_round": next((t.round for t in kills if t.outcome.startswith("lethal")), None)}}
+        out = {"finder": self.mode, "verified": True, "attempts": attempts,
+               "lethal_found": any(t.outcome.startswith("lethal") for t in kills),
+               "kill_thinks": len(kills), "kill_forks": sum(t.forks for t in kills),
+               "first_lethal_round": next((t.round for t in kills if t.outcome.startswith("lethal")), None)}
+        if self.exploiting:
+            out.update(self._exploit_report())
+        return {"br": out}
 
 
 _NUM = re.compile(r"\d+")
@@ -304,12 +418,17 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
 
         return Decider.from_preset(p.pop("preset", "default")).build(gd)
     if kind == "br":
-        base = p.pop("base", "meta")
+        from bloonsim.eval.exploit import pop_exploit_params
+
+        base = p.pop("base", None)
         name = p.pop("finder", "killfinder")
+        ex = pop_exploit_params(p)  # genome, bank_until / bank_from / bank_builds, trigger (+ trigger.<param>)
         finder = make_finder(name, p)
         if isinstance(finder, str):  # killfinder: the remaining options are SearchConfig overrides
-            return BestResponsePlayer(finder, gd=gd, base=base, overrides=p)
-        return BestResponsePlayer(finder, gd=gd, base=base)
+            return BestResponsePlayer(finder, gd=gd, base=base, overrides=p, **ex)
+        if ex:
+            raise ValueError(f"{sorted(ex)} need the exact kill finder (br:killfinder), not {name!r}")
+        return BestResponsePlayer(finder, gd=gd, base=base or "meta")
     if kind == "factory":
         from bloonsim.engine.phases import resolve
 

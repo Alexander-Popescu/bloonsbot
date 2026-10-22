@@ -533,10 +533,15 @@ def line_player(line: Line, ecfg: "EvalConfig", gd: "GameData") -> Any:
     return p
 
 
-def _opponent(line: Line, kind: str, ecfg: EvalConfig, gd: "GameData") -> Any:
+def _opponent(line: Line, kind: str, ecfg: EvalConfig, gd: "GameData", factory: Any = None) -> Any:
+    """The opponent of a trajectory; ``factory`` (kind ``adversary`` only): ``factory()`` instead of the scripted
+    ``ecfg.opponent`` (a decision or exploiter player, bound with ``bind_match`` like any player that has it; the
+    caller supplies it: ``decision/`` never imports ``bloonsim.eval``)."""
     from bloonsim.players.scripted import ScriptedPlayer, load_strategy
 
     if kind == "adversary":
+        if factory is not None:
+            return factory()
         return ScriptedPlayer(load_strategy(ecfg.opponent), gd=gd)
     if kind == "mirror":
         return LinePlayer(line, gd=gd, name="line:mirror")
@@ -546,9 +551,11 @@ def _opponent(line: Line, kind: str, ecfg: EvalConfig, gd: "GameData") -> Any:
 
 
 def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: "GameData", *,
-                    record: list | None = None) -> TrajResult:
+                    record: list | None = None, opponent: Any = None) -> TrajResult:
     """One trajectory of the evaluation (see the module docstring) on the strict C++ engine. ``record``: append
-    ``(tick, player, action)`` of every submitted action (the same stream ``match.pool`` records)."""
+    ``(tick, player, action)`` of every submitted action (the same stream ``match.pool`` records). ``opponent``:
+    a ``Callable[[], Player]`` building the ``adversary`` kind's opponent (an exploiter, a decision player) in
+    place of the scripted ``ecfg.opponent`` (None: today's trajectory, byte-equal)."""
     from bloonsim.fast import NativeRequired, Rollout
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import match_info, new_state
@@ -559,7 +566,7 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
     t0 = time.perf_counter()
     me = int(ecfg.side)
     mine = line_player(line, ecfg, gd)
-    other = _opponent(line, kind, ecfg, gd)
+    other = _opponent(line, kind, ecfg, gd, opponent)
     players = [mine, other] if me == 0 else [other, mine]
     loadouts = tuple(Loadout(tuple(p.cfg.towers)) for p in players)
     cfg = MatchConfig(map_name=map_name, loadouts=loadouts, seed=int(ecfg.seed), max_round=int(ecfg.max_round),
