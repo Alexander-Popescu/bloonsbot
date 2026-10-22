@@ -1072,6 +1072,9 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
     b.resize(n);
     b.purged.assign((size_t)n, 0);  // [C9-1] an imported table holds no purged rows
     b.n_purged = 0;
+    b.live.resize((size_t)n);  // [C10-2] every row live, in row order
+    for (i64 i = 0; i < n; i++) b.live[(size_t)i] = i;
+    b.row_epoch = Bloons::new_row_epoch();  // [C10-3] a new row space (no previous grid order applies)
     b.gone.clear();  // gone_memo: GoneTower identity -> Bloons::gone index (shared with the side's projectiles)
     ok = sparse_from(t[20], b, b.statuses, [&b, &gone_memo](PyObject* v, std::vector<StatusInst>* out) {
              Seq s(v);
@@ -1108,11 +1111,8 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ldt = sparse_to(b, b.last_damage_type, [](int v) { PyObject* o = pystr(v); Py_INCREF(o); return o; });
     PyObject* ef = sparse_to(b, b.engine_flags, [](i64 v) { return PyLong_FromLongLong(v); });
     PyObject* hist = sparse_to(b, b.regrow_history, [](const std::vector<i64>& v) { return ints_to_tuple(v); });
-    if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only)
-        std::vector<i64> keep;
-        keep.reserve((size_t)b.live_rows());
-        for (i64 i = 0; i < b.n; i++)
-            if (!b.purged[(size_t)i]) keep.push_back(i);
+    if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only); [C10-2] the live-row list
+        const std::vector<i64>& keep = b.live;
         const i64 m = (i64)keep.size();
         auto g = [&](const auto& v) {
             using T = typename std::decay<decltype(v[0])>::type;

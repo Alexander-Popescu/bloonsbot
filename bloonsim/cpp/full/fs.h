@@ -603,6 +603,18 @@ struct Bloons {
     // build, the export, the observation, the counts. Per row, n entries; all 0 after an import or a compaction
     std::vector<u8> purged;
     i64 n_purged = 0;
+    // [C10-2] the live-row list: the ascending indices of the rows that are not purged (live.size() == n - n_purged).
+    // Appended by every row append (fill_row), stable-filtered by purge_dead, rebuilt by compact and the import; every
+    // per-row pass of the BLOONS phase and the grid build walks it instead of [0, n). Internal (not exported); a clone
+    // copies it
+    std::vector<i64> live;
+    // [C10-3] the row space's identity: a fresh value whenever the row indices change (compact, the import), so the
+    // grid's incremental build knows that its previous order still names the same rows (rows are only appended between)
+    u64 row_epoch = 0;
+    static u64 new_row_epoch() {
+        static std::atomic<u64> c{0};
+        return c.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
 
     void resize(i64 m);
     i64 row_of(i64 bid) const {  // ids ascending. [C4b] branchless lower bound (the same row)
@@ -886,6 +898,11 @@ struct Grid {
     std::vector<u8> col_moved;   // per grid column
     float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
     u64 build_id = 0;        // [C4b] bumped by every build (the scan memo's grid identity)
+    // [C10-3] incremental build (fs_targeting.cpp build_grid_impl): rows / keys / cell_start / rkey above are the next
+    // build's starting point when the last build had a cell table (inc_ok) over the same row space (row_epoch ==
+    // Bloons::row_epoch). A clone copies them with the grid
+    bool inc_ok = false;
+    u64 row_epoch = 0;
 };
 
 struct Side {
