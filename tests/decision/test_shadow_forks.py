@@ -150,7 +150,7 @@ def test_income_reaction_never_upgrades_into_a_refused_tier(gd):
     assert 1 not in ng._upgrades(bigs, h3), bigs  # never 0/3 -> 0/4
     assert ng._upgrades(bigs, h3) and ng._upgrades(bigs, dart), bigs  # the native tiers are still bought
     heli_04 = float(gd.towers["HeliPilot"].upgrade_prices[1][3]) * float(gd.rules.price_modifier)
-    only = ng._board(gd, theirs=(("HeliPilot", (1, 1, 1, 0, 0, 0)),), cash=(4000.0, 30000.0))  # 3/3: only 3/4 left
+    only = ng._board(gd, theirs=(("HeliPilot", (1, 1, 1, 0, 0)),), cash=(4000.0, 30000.0))  # 2/3: only 2/4 left
     assert _cheapest_upgrade(only, gd, 1) is None, heli_04
     kf = KillFinder(ms, 1, gd, reactions=("income",), attacker_cash=4000.0)
     plan = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2).plans(1)[0]
