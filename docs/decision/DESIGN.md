@@ -2017,8 +2017,8 @@ the same frame) and `decision_logged` (a record was written for this act; null w
 row, keyed by the id, so the record is the same object on both paths.
 
 **`warm_up` before the clock.** `LiveLoop.run(warm_up=True)` calls `LivePlayer.warm_up(obs, fork)` before `t_start`
-and before the first frame: an Observation of the importer's current state and an `Importer.fork()` (with
-`fork_config` applied) as the match view's state, then `SearchPlayer.warm_up` (exact caches only: spot planner
+and before the first frame: an Observation of the importer's current state and a fork base (`loop.fork_base`:
+`Importer.fork()` as a plain match, spectator / sandbox / local_slot cleared) as the match view's state, then `SearchPlayer.warm_up` (exact caches only: spot planner
 coverage, the first build steps' spots, `rushes.warm_caches`, our lattice; no think, no fork, no order). `warm_up_ms`
 / `warm_up_error` are in the summary; a failure never stops the loop. This closes the "warm-up think before the
 match clock starts" item of `docs/io/LIVE_MEMORY.md` §10.1.

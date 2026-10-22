@@ -478,10 +478,16 @@ a deadline on `act` (or a `should_stop` callback in `KillBudget` / `VulnBudget`'
 fork count is not marked; `act(obs, urgent=True)` instead of setting `_next_think`; a per-candidate budget check in
 `fix_with_reactions`; a warm-up think before the match clock starts (the first think's cold caches).
 
-**Replays as a participant.** A Battles TV trace has both fields as mirrors (`MatchConfig.spectator`) and a Sandbox
-trace `MatchConfig.sandbox`; the native engine refuses both (`fast.bridge.config_reason`), so `run_trace` sets them
-False on every fork base (`LiveLoop(fork_config=...)`): the forks run as the participant's would. Live, the fork base
-is a normal match and nothing is replaced.
+**Fork bases are plain matches (branch `live-powerready`).** The importer models what our client sees: a Battles TV
+trace has both fields as mirrors (`MatchConfig.spectator`), a Sandbox trace `MatchConfig.sandbox`, and an offline
+Training match or an online guest is a client config (`MatchConfig.local_slot`: our field authoritative, the other a
+mirror). A think's fork simulates both fields authoritatively from the belief state, and the native engine refuses all
+three configs (`fast.bridge.config_reason`: `NativeRequired: ... client match (local_slot)`), so `loop.fork_base` (the
+one place the live layer derives a fork base: `LiveLoop` dispatch and warm-up, for `run_trace`, `run.py replay` and
+`run.py live` alike) clears them (`loop.CLIENT_ONLY_FIELDS`: spectator / sandbox False, local_slot None); the
+importer and the Observation stay in client mode. Before, only the replay commands cleared spectator / sandbox and the
+`live` command nothing: on the Training trace the pool warm-up failed and every forking think would have raised
+(`tests/live/test_fork_config.py`). `LiveLoop(fork_config=...)` now only adds extra fields after that rule.
 
 **One Decider for the loop and the harness (2026-10-21, branch `act-live`; DESIGN.md "One Decider for harness and
 live").** `make_search_player` builds its `SearchPlayer` through `decision.decider.Decider` (behaviour, compute =
@@ -491,7 +497,7 @@ builds the harness player with: the loop only adds `DeadlineForks` around the re
 (`--decision-log`) writes the player's decision / fork log (`declog.py`); each `LatencyLog` row carries
 `decision_id` (`t<tick>`, the `DecisionRecord` id of that act: the join key between the two logs) and
 `decision_logged`. The warm-up item of "Hooks the player lacks" is done: `LiveLoop.run` calls
-`LivePlayer.warm_up(obs, fork)` (the importer's current state, a fork with `fork_config`) before `t_start` and the
+`LivePlayer.warm_up(obs, fork)` (the importer's current state, a fork base from `loop.fork_base`) before `t_start` and the
 first frame (`warm_up_ms` / `warm_up_error` in the summary). `tests/live/test_decider.py` replays one recorded feed
 through the loop and through the harness-built player and requires equal records per frame (93 decisions, 92
 decision records, 21 fork records, 0 differences on the synthetic trace); `test_loop.py` is unchanged.

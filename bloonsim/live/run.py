@@ -586,8 +586,8 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
                             think_mode=a.think_mode)
-    fork_cfg = {k: False for k in ("spectator", "sandbox") if getattr(cfg, k, False)}
-    loop = LiveLoop(feed, lp, act, clock, realtime=not a.fast, log_path=a.latency_log, fork_config=fork_cfg)
+    # the fork bases are plain matches (spectator / sandbox / local_slot cleared: loop.fork_base)
+    loop = LiveLoop(feed, lp, act, clock, realtime=not a.fast, log_path=a.latency_log)
     try:
         summary = loop.run(max_ticks=a.max_ticks)
     finally:

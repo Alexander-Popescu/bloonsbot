@@ -9,7 +9,8 @@ Threads (one process, plus the fork pool's worker processes):
   stamped frame to the actuator (verification), detects new opponent sends on our track (``own_field_sends``
   entries flagged new) and dispatches decisions. It is the only thread that touches the importer: a decision gets
   its own Observation (built with ``since_tick`` = the previous decision's tick, so the player sees every event and
-  wave once) and its own fork base (``Importer.fork()``), both taken on the loop thread at dispatch.
+  wave once) and its own fork base (:func:`fork_base`: ``Importer.fork()`` as a plain match, the client-only
+  config fields cleared), both taken on the loop thread at dispatch.
 * **decider thread**: runs ``player.act(observation)`` for one :class:`DecisionRequest` at a time. The player's fork
   executor is wrapped in :class:`DeadlineForks`: a periodic decision must return by the next decision frame's
   expected arrival (``period_ticks`` later), a send-triggered decision by ``event_deadline_s``; at the deadline the
@@ -577,6 +578,31 @@ class LatencyLog:
 # ------------------------------------------------------------------------------------------------------------------
 # the loop
 # ------------------------------------------------------------------------------------------------------------------
+#: ``MatchConfig`` fields a fork base must not inherit from the importer's config, and the value they get: the
+#: importer models what our client sees (a guest's view: ``local_slot``; a Battles TV spectator: ``spectator``; a
+#: Sandbox lobby: ``sandbox``), but a think's fork simulates both fields authoritatively from the belief state, as a
+#: plain lockstep match (and the native engine refuses all three configs: ``Match._full_tick``, ``fast.rollout``).
+CLIENT_ONLY_FIELDS: dict[str, Any] = {"spectator": False, "sandbox": False, "local_slot": None}
+
+
+def fork_overrides(config: Any) -> dict[str, Any]:
+    """The ``MatchConfig`` replacements that make ``config`` a fork base's config (:data:`CLIENT_ONLY_FIELDS` that
+    differ from their plain-match value; empty for a plain match)."""
+    return {k: v for k, v in CLIENT_ONLY_FIELDS.items() if hasattr(config, k) and getattr(config, k) != v}
+
+
+def fork_base(importer: Any, extra: dict[str, Any] | None = None) -> Any:
+    """``importer.fork()`` with the plain-match config (:func:`fork_overrides`, then ``extra``): the one place the
+    live layer derives a think's fork base (dispatch and warm-up)."""
+    fork = importer.fork()
+    over = {**fork_overrides(fork.config), **(extra or {})}
+    if over:
+        from dataclasses import replace
+
+        fork.config = replace(fork.config, **over)
+    return fork
+
+
 class LiveLoop:
     """The real-time loop (module docstring). ``feed``: a ``MemoryFeed`` / ``ReplayFeed`` (``step``, ``importer``,
     ``player``); ``player``: a :class:`LivePlayer` (or anything with ``decide(req) -> (actions, info)``);
@@ -611,8 +637,8 @@ class LiveLoop:
         self.warm_player_ms: float | None = None  # live-warm: the player's part, then the fork pool's
         self.warm_pool_ms: float | None = None
         self.warm_pool_workers_ms: list[float] | None = None
-        #: ``MatchConfig`` fields replaced on every fork base: a recorded Battles TV / Sandbox trace is replayed as a
-        #: participant (``spectator`` / ``sandbox`` False: the native engine refuses both); empty live
+        #: extra ``MatchConfig`` fields replaced on every fork base, after :func:`fork_overrides` (which always clears
+        #: ``spectator`` / ``sandbox`` / ``local_slot``: :func:`fork_base`); usually empty
         self.fork_config = dict(fork_config or {})
         self.log = LatencyLog(log_path)
         self.speed = float(getattr(feed, "speed", 1.0) or 1.0)
@@ -761,11 +787,7 @@ class LiveLoop:
         since = self._last_tick if self._last_tick is not None else max(0, tick - 1)
         t0 = c()
         obs = build_observation(imp.ms, imp.gd, int(self.feed.player), memory_visibility(), int(since))
-        fork = imp.fork()
-        if self.fork_config:
-            from dataclasses import replace
-
-            fork.config = replace(fork.config, **self.fork_config)
+        fork = fork_base(imp, self.fork_config)
         t1 = c()
         send = None
         if kind == "event":
@@ -849,11 +871,7 @@ class LiveLoop:
             ms = imp.ms
             tick = int(ms.tick)
             obs = build_observation(ms, imp.gd, int(self.feed.player), memory_visibility(), max(0, tick - 1))
-            fork = imp.fork()
-            if self.fork_config:
-                from dataclasses import replace
-
-                fork.config = replace(fork.config, **self.fork_config)
+            fork = fork_base(imp, self.fork_config)
             w(obs, fork)
         except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the loop
             self.warm_up_error = f"{type(e).__name__}: {e}"
@@ -997,13 +1015,12 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
                             workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
                             match_id=os.path.basename(str(path)), think_mode=think_mode)
     load0 = os.getloadavg()
-    cfg0 = feed.importer.ctx.config
-    # a recording is replayed as a participant would see it: the fork base of a Battles TV (both fields mirrors) or
-    # Sandbox trace runs as a normal match (the native engine refuses both configs; latency measurement only)
-    fork_cfg = {k: False for k in ("spectator", "sandbox") if getattr(cfg0, k, False)}
+    # the fork base of a Battles TV (both fields mirrors), Sandbox or guest (local_slot) trace runs as a plain match
+    # (LiveLoop does it: fork_base); reported
+    fork_cfg = fork_overrides(feed.importer.ctx.config)
     try:
         loop = LiveLoop(feed, lp, DryRunActuator(clock), clock, period_ticks=period_ticks, realtime=not fast,
-                        event_deadline_s=event_deadline_s, log_path=log_path, fork_config=fork_cfg)
+                        event_deadline_s=event_deadline_s, log_path=log_path)
         out = loop.run(max_ticks=max_ticks)
     finally:
         if lp.forks is not None:

@@ -60,7 +60,7 @@ def window():
         if tick > WINDOW[-1]:
             break
         obs = build_observation(imp.ms, imp.gd, 0, memory_visibility(), tick - 1)
-        fork = imp.fork()  # the replay's think forks: a TV trace is played as a match (LiveLoop fork_config)
+        fork = imp.fork()  # a think's fork base: a TV trace's fork is a plain match (loop.fork_base)
         fork.config = dataclasses.replace(fork.config, spectator=False)
         m = Match.from_state(fork, imp.gd)
         at = m.tick
