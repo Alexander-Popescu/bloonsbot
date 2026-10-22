@@ -423,19 +423,36 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         lazily (game data, the spot planner's coverage tables for every loadout tower the fix candidates place, the
         first build steps' spots, :func:`rushes.warm_caches` on the match state, our rush lattice on the belief state
         when a match view is bound), so the first decision's latency is not spent on caches. Exact caches only: no
-        think, no fork, no order, no belief update; the decision state (timers, reports, orders) is left as it was."""
+        think, no fork, no order, no belief update; the decision state (timers, reports, orders) is left as it was.
+
+        Branch ``live-warm`` (G3 plan §3.8) adds what the first threat think builds: the spot planner's mask-valid
+        and score tables for every loadout tower and every place step's spot policy; on the ``vuln`` belief the
+        opponent's cash projection and threat lattice exactly as ``_prep_threat`` asks for them (CASH_PROJECTION,
+        LATTICE ``opponent=True``: the send catalogue, the lattice's static part), our defence candidates and our
+        reaction catalogue for them (``reactions.reaction_catalogue_cached``). The queries run through
+        ``thinks.run_query`` without an executor (no fork; no light note), ``_defence_candidates`` sees the build
+        refs resolved on ``obs`` as the first act's ``_ingest`` resolves them, and the step state it reads
+        (``_refs``, ``_dead_refs``, ``notes``) and the decision log's noted base hash are put back afterwards."""
         from bloonsim.decision.rushes import lattice_for_state, warm_caches
 
         gd = self._gd_()
-        if self.planner is not None:
+        planner = self.planner
+        if planner is not None:
             if self.knowledge is not None and self.info is not None:
-                self.planner.min_dist()
+                planner.min_dist()
                 for tower in self.info.my_towers:
-                    self.planner.coverage(self.knowledge.tower_range.get(tower, 0.0), "coverage")
+                    planner.valid(tower)  # the mask-valid table of choose (``_defence_candidates`` step 3)
+                    planner.coverage(self.knowledge.tower_range.get(tower, 0.0), "coverage")
+                for s in self.cfg.build:  # every place step's (tower, spot policy) tables of ``_choose_spot``
+                    if s.kind == "place":
+                        planner.valid(s.tower)
+                        planner.score(s.spot, self.knowledge.tower_range.get(s.tower, 0.0))
             for s in self.cfg.build[:4]:
                 if s.kind == "place":
                     self._choose_spot(obs, s)
         if self._match is not None and getattr(self._match, "state", None) is not None and self.model is not None:
+            log = self.log
+            base_hash = getattr(log, "_base_hash", None)
             try:
                 belief = self._belief("kill")  # the scrubbed belief state (B4a: never the match's own state)
                 warm_caches(belief, gd)
@@ -443,8 +460,41 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                   income=float(obs.me.income or 0.0), spacing_options=self.scfg.kill_finder_spacings,
                                   horizon_s=self.scfg.kill_horizon_s, max_pairs=self.scfg.kill_finder_pairs,
                                   prior=self.behaviour.plan_prior).plans(self.scfg.kill_finder_plans)
+                if self.scfg.defence and self.scfg.vuln_finder:
+                    from bloonsim.decision.bounds import boost_mode
+                    from bloonsim.decision.reactions import reaction_catalogue_cached
+                    from bloonsim.decision.thinks import ThinkContext, run_query
+
+                    cfg = self.scfg
+                    me = obs.player
+                    vb = self._belief()  # the threat think's belief (consumer "vuln")
+                    ctx = ThinkContext(gd=gd, behaviour=self.behaviour, forks=None,
+                                       rng_samples=int(self.rng_samples))
+                    cp = run_query(ctx, "CASH_PROJECTION", vb, dict(model=self.model, cfg=cfg),
+                                   tick=obs.tick).answer
+                    run_query(ctx, "LATTICE", vb, dict(
+                        opponent=True, me=me, cash=cp.cash, income=cp.income_hi, belief=self.model,
+                        spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans, max_variants=cfg.vuln_variants,
+                        max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
+                        minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4))),
+                        tick=obs.tick)
+                    refs, dead, notes = dict(self._refs), dict(self._dead_refs), list(self.notes)
+                    try:
+                        self._resolve_refs(obs)  # as the first act's _ingest: the plan steps already standing
+                        cands = self._defence_candidates(obs, vb)
+                    finally:
+                        self._refs.clear()
+                        self._refs.update(refs)
+                        self._dead_refs.clear()
+                        self._dead_refs.update(dead)
+                        self.notes[:] = notes
+                    if self.reactions is not None:
+                        reaction_catalogue_cached(vb, gd, me, self.reactions.cfg, candidates=cands)
             except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the match
                 self._note(f"warm_up: {type(e).__name__}: {e}")
+            finally:
+                if log is not None:
+                    log._base_hash = base_hash  # the warm-up's beliefs are not the next fork rows' base
 
     def act(self, obs: "Observation", urgent: bool = False) -> Sequence["Action"]:
         """One decision. ``urgent`` (a live runner on a frame with a new opponent send): decide on this frame
