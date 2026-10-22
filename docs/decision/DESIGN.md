@@ -652,7 +652,30 @@ CPU, not budget (`PoolStats.speculative_wasted`).
 worker), `init`, `crash` (a worker died: the pool is unusable), `error` (a job raised; worker traceback), `native`
 (a fork needed the Python engine: verdict `error` with `NativeRequired`; the pool is strict by default, the
 in-process executor keeps the old `error` verdict unless `strict=True`). A failure of a speculative job is raised
-only if the search consumes it. `SearchPlayer` re-raises `ForkPoolError` instead of falling back to its base plan.
+only if the search consumes it. `SearchPlayer` re-raises `ForkPoolError` instead of falling back to its base plan,
+with the one exception below.
+
+**Refused native specs** (2026-10-22, branch `dec-native-guard`; `docs/simulator/NATIVE_GAPS_2026-10-22.md` §5 / §6).
+The C++ engine refuses two tower families today (Heli Pilot x/4: its Support Chinook aircraft; Cobra 2/x and x/2:
+player-level tasks), so a strict fork on a board holding one dies at its first step. There is no Python fallback in
+the pool (a Python fork is 180-250x slower: minutes per think). Three Python-only guards instead: (1) **candidate
+filter**: `bridge.upgrade_native(gd, type, seq, path)` (= not `_upgrade_refused`, memoised) keeps every upgrade *we*
+generate out of a refused tier: `reactions.sell_buy_actions` (also the kill finder's defender `income` reaction),
+the catalogue's `buy:` reactions (`reactions.upgrades_native` over the candidate's actions), `counters.fix_candidates`
+`up` / `up2`, `resolve_fix`, `_sell_up`, and `SearchPlayer._defence_candidates`; on boards without those towers
+nothing is filtered (byte-equal). (2) **`unsupported` think**: before any prep, grant or fork, `_native_refusal`
+runs one `bridge.check_supported` on the think's belief (memoised per belief within the act) plus a walk of its
+pending UpgradeTowers; a `spec` reason (or a refused pending upgrade, kind `action`) makes the threat / event /
+survive / kill / counter think (and the anytime loop's tick) `unsupported`: no fork, no budget, no `_Due`, the
+previous verdict stands, the think's timer advances as if it had run, and one order line is written per distinct
+reason per match (`think_unsupported` per kind; `report()["thinks"]["unsupported"]`). Every other reason kind is
+left to the forks. (3) **soft think error**: in `_collect` (deferred) and the inline `act` handler, a
+`ForkPoolError` of kind `native` whose reason is `spec: ...` or `action: UpgradeTower ...` (`thinks.soft_native_error`)
+is counted (`think_soft_errors`), logged once per reason and dropped (the think's busy flag reset as for any think
+error); the act goes on. Every other kind (`crash`, `extension`, `recipe`, `error`, a `tower_state` / `task` native
+reason) stays hard. Left: the kill finder's defender "big" upgrade (`killfinder._upgrades_dearest_first`, owned by
+`c10-forks`) can still fork an opponent Heli into x/4; that case is a soft error. The ports (`sim-lives-native`,
+`sim-heli-chinook`, `sim-cobra`) remove the refusals; the guards then filter nothing.
 
 **Escalation** (`SearchConfig.fork_escalate`, default 2.0; 0 = off; `KillFinder.fork`): an `unresolved` record is
 re-run once with the horizon x 2 from the fork point when the think's budget has room for the whole re-run (one more

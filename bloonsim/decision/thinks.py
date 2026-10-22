@@ -30,10 +30,10 @@ import bisect
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-__all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "PERIODIC_KINDS", "PRIORITY", "ROLE", "THINK_MODES",
-           "ThinkContext", "ThinkInput", "ThinkOutput", "ThinkRunner", "ThinkTicket", "ThinkTiming", "early_defence",
-           "pool_delta", "pool_snapshot", "prefer_plan_step", "race_deaths", "race_kill_tick", "run_curve", "run_kill",
-           "run_loop", "run_query", "run_threat", "ticket"]
+__all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "PERIODIC_KINDS", "PRIORITY", "ROLE", "SOFT_NATIVE_PREFIXES",
+           "THINK_MODES", "ThinkContext", "ThinkInput", "ThinkOutput", "ThinkRunner", "ThinkTicket", "ThinkTiming",
+           "early_defence", "pool_delta", "pool_snapshot", "prefer_plan_step", "race_deaths", "race_kill_tick",
+           "run_curve", "run_kill", "run_loop", "run_query", "run_threat", "soft_native_error", "ticket"]
 
 THINK_MODES = ("inline", "deferred")
 #: think kinds (a ticket's ``kind``)
@@ -203,6 +203,27 @@ def run_query(ctx: ThinkContext, kind: str, state: Any, params: Mapping[str, Any
     if notes is not None:
         notes.append({"tick": int(tick), **q.note()})
     return q
+
+
+#: [dec-native-guard] the NativeRequired reasons of a fork that only a refused tower spec or a refused upgrade caused
+#: (docs/simulator/NATIVE_GAPS_2026-10-22.md §5 (B) / §6b): the think is lost, not the act
+SOFT_NATIVE_PREFIXES = ("spec:", "action: UpgradeTower")
+
+
+def soft_native_error(exc: Any) -> str | None:
+    """[dec-native-guard] The reason label (``"spec: ..."`` / ``"action: UpgradeTower ..."``) when ``exc`` is a
+    ``ForkPoolError`` of kind ``native`` raised by a refused spec or a refused UpgradeTower (a soft think error: the
+    think has no verdict, the act goes on); None for every other error (``crash``, ``extension``, ``recipe``,
+    ``error``, a ``tower_state`` / ``task`` / ... native reason: hard, re-raised). The fork's note is
+    ``"NativeRequired: native C++ engine required at tick T, but <kind>: <detail>"``."""
+    if getattr(exc, "kind", None) != "native" or not hasattr(exc, "message"):
+        return None
+    msg = str(exc.message or "")
+    i = msg.find(", but ")
+    label = msg[i + 6:] if i >= 0 else msg
+    if label.startswith("NativeRequired: "):
+        label = label[len("NativeRequired: "):]
+    return label if label.startswith(SOFT_NATIVE_PREFIXES) else None
 
 
 def pool_snapshot(executor: Any) -> dict[str, Any] | None:

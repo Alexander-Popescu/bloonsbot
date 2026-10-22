@@ -286,7 +286,21 @@ Reference `engine/tasks/special.py:368-467` and the three player-level couplings
 | `sim-lives-native` | `fs_match.cpp` (give_lives, EV_LIVES_GAINED), `fs_collectables.cpp` (do_collect), `fs_decl.h` (TCtx override) | `static.py` `_c_collectable`, `bridge._col_task_reason`, `tests/fast/test_collect_native.py` | 0.5-1 d | 17 | main |
 | `sim-heli-chinook` | `fs.h` (WeaponSt), `fs_io.cpp` (weapon tuple), `fs_weapons.cpp` (fire, fire_from_bloon), `fs_tasks.h` / `fs_tasks.cpp` (node + run case) | `static.py` node compiler + `NATIVE_WEAPON_PRIVATE`, `bridge.py` `_WPRIV_KEYS`, `zoos.py` `heli_chinook`, `test_aircraft_native.py`, `sweep_verdicts.json`, PERFORMANCE.md §9.15 | 1.5 d | 18 | lives |
 | `sim-cobra` | `fs_tasks.h` / `fs_tasks.cpp` (3 nodes + report), `fs_round.cpp` (tick_wave), `fs_match.cpp` (cooldown_of, player_damage handler), `fs_io.cpp` (flags, Player field, NetMsg kind), `fs.h` (Player) | `static.py` 3 compilers, `bridge.py` flags / `_NET_KINDS`, `zoos.py` `cobra`, `test_tasks_native.py`, the test rewiring of §4.2, `known_fallbacks.json`, `sweep_verdicts.json`, PERFORMANCE.md §9.16 | 2.5 d | 19 | heli |
-| `dec-native-guard` (§6a) | none | `reactions.py`, `counters.py`, `bridge.py` (one public helper), `tests/decision` | 0.5 d | - | main (disjoint from `c10-forks` part 2) |
+| `dec-native-guard` (§6a) **[x] landed 2026-10-22** | none | `reactions.py`, `counters.py`, `bridge.py` (one public helper), `tests/decision` | 0.5 d | - | main (disjoint from `c10-forks` part 2) |
+
+**`dec-native-guard`, what landed** (DESIGN.md "Refused native specs"): `bridge.upgrade_native(gd, type, seq, path)`
+and the candidate filter (`reactions.sell_buy_actions`, the catalogue's `buy:` reactions via
+`reactions.upgrades_native`, `counters.fix_candidates` / `resolve_fix` / `_sell_up`, `player._defence_candidates`);
+the think-level `unsupported` outcome (§5 (B): one `check_supported` plus a pending-upgrade walk on the belief before
+prep, in `_vuln_think`, `_kill_step` and the anytime loop's prep; no fork, no budget, previous verdict kept, one order
+line per distinct reason, `report()["thinks"]["unsupported"]`); and §6b's soft think error (`thinks.soft_native_error`
+in `_collect` and the inline `act` handler; every other pool error stays hard). Not done here: the kill finder's
+defender model (`killfinder._upgrades_dearest_first`, `c10-forks`' file) can still upgrade an opponent Heli into x/4
+inside a kill fork; that think is now a soft error, not a lost act. Swamp replay (`bloonsim.live.loop replay ...swamp...
+--fast --workers 2 --think-mode deferred --max-ticks 9000`, lockstep; every one of the 19 errors of §3 lies before
+t8000): **errors 0** (was 19 on the W1 real-time run), 56 thinks finished, **23 thinks `unsupported`** (threat 10,
+kill 11, event 1, counter 1; one reason: `spec: HeliPilot(1, 1, 1, 1) aircraft: task:ChangeSubtaskEnabled`), 0 soft
+errors (the t3515 UpgradeTower is no longer generated).
 
 Overlaps to know: `sim-heli-chinook` and `sim-cobra` both append to `fs_tasks.h TaskType3`, the `fs_tasks.cpp run_task`
 switch, `static.NODE_COMPILERS` and `static.WAVE2_TASK_TYPES`, and both bump the ABI, so they merge in that order and
