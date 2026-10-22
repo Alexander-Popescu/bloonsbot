@@ -279,7 +279,7 @@ PyObject* bloon_views(const State& s, int side_idx, bool show_health) {
     const Data& d = *s.data;
     const std::vector<float>* lens = sd.ms ? &sd.ms->lens : nullptr;
     std::vector<PyObject*> out;
-    for (i64 i = 0; i < b.n; i++) {
+    for (const i64 i : b.live) {  // [C10-2] the live-row list (purged rows are dead: skipped by `alive` before)
         if (!b.alive[(size_t)i]) continue;
         i64 route = b.route[(size_t)i];
         double rl = 0.0;  // lengths.get(route, 0.0)
@@ -297,7 +297,7 @@ PyObject* collectable_views(const State& s, int side_idx) {
     std::vector<PyObject*> out;
     for (auto& t : s.sides[(size_t)side_idx].tasks) {
         if (t.kind != TK_COLLECTABLE || !t.alive) continue;
-        const ColTask& k = t.c;
+        const ColTask& k = *t.c;  // [C10-6] a collectable owns its box
         out.push_back(mk(OC_COLL, {o_i(k.id), o_f(k.x), o_f(k.y), o_f(k.value), o_f(py_max0(k.duration - k.elapsed))}));
     }
     return tup(out);

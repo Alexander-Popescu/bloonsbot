@@ -504,7 +504,7 @@ state they leave is native.
 **Still on Python.** The CollectAt / HoverCollect / WithdrawBank actions (the C++ entry points `col_collect_at`,
 `col_hover_collect`, `bank_withdraw` are written, declared in `fs_decl.h`, not wired: package 0b), a pending
 RandomFire of a sold tower (`user_tower`), RandomFire OnlyTargetPathLocations / OnlyTargetPlacementLocations (package
-3), Collectables with LivesRange (`give_lives` not ported), the Economy-power IncomeChange (MoneyPerRound /
+3), Collectables with LivesRange (`give_lives` not ported; native since `sim-lives-native`, §9.15), the Economy-power IncomeChange (MoneyPerRound /
 CopyOpponentsEco, package 8). Bloonchipper still refuses on UseBloonStore (its CollectCollectables slot compiles).
 
 **Tests** (`tests/fast/test_collect_native.py`): `Rollout(require_native=True)` digest-equal to Python on farm path 1
@@ -1300,6 +1300,60 @@ them; plan §3 "usage evidence"; schedule them when a recorded human line (D5 / 
 
 `tests/ci/known_fallbacks.json` keeps the Cobra spec entries for that reason; the Engineer was in no stream loadout,
 so the allowlist is unchanged.
+
+### 9.15 sim-lives-native: collectable lives through `give_lives` (2026-10-22, branch `sim-lives-native`)
+
+Branch 1 of `docs/simulator/NATIVE_GAPS_2026-10-22.md` §4.1 (the lives side both tower ports need; §9.16 / §9.17 are
+the `sim-heli-chinook` / `sim-cobra` sections). ABI 17 unchanged (no state-tuple change: `ColTask` already carried
+`gives_lives` / `lives` / `lives_multiplier` / `limit_health`; the `TCtx` field is internal), FMA check clean.
+
+- `fs_match.cpp` **`i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health)`** (declared in `fs.h` next to
+  `lose_lives`) = `match/economy.py give_lives`: nothing once `game_over` (a mirror field is refused earlier by
+  `bridge.config_reason`); with the limit, `u32(lives + n) > u32(HealthLimit)` -> `n = HealthLimit - lives` (negative
+  when already above the cap); `n >= 0x3E9 -> -2`; `lives += n`; `EV_LIVES_GAINED` (`"lives_gained"`, data `amount`,
+  `lives`, player = side = the player; interned in fs_match.cpp only); the `lives` network post as `lose_lives`.
+  No stats bump (the reference has none). Returns `n`.
+- Pack: `static.RULE_INTS += health_limit`, `RULE_BOOLS += use_single_life` (`fs.h Rules`, read in `fs_io.cpp`), so
+  the cap and `collected_lives`' health gain (0 under UseSingleLife) are the rules' values, not constants.
+- `fs_collectables.cpp do_collect`: `if (k.lives != 0)` after the cash, before the collected event:
+  `n = trunc(f32(f32(lives_multiplier * f32(lives)) * gain))` (`collectables.collected_lives`), then
+  `give_lives(c, owner_player, n, limit_health)`. `fire_collectable` reads **`TCtx.has_lives_range_override` /
+  `lives_range_override_lo` / `_hi`** (appended to `fs_decl.h TCtx`; `extra["lives_range_override"]`, f32'd) before the
+  compiled `LivesRange`; nobody sets it yet (`sim-cobra`'s PlayerDamage node will, on its child's context).
+- Python: `static._c_collectable` no longer raises `Collectable.LivesRange` (nor its UseSingleLife variant; the
+  `WAVE2_TASK_TYPES` entry is gone); `bridge._col_task_reason` refuses only an embedded `children` tuple
+  (`collectable children`), not `gives_lives` / `lives`.
+
+Nothing in the catalogue reaches the new path natively yet: the only LivesRange crates are the Heli x/4 Chinook's
+(behind `ChangeSubtaskEnabled`, §9.16) and the Cobra x/2's (behind `PlayerDamage`, §9.17); the Heli / Cobra verdicts of
+`sweep_verdicts.json` keep their first reason and do not move.
+
+**Evidence** (`tests/fast/test_collect_native.py`, new section, all digest-equal every tick, `require_native`,
+0 Python ticks):
+
+| test | what | result |
+|---|---|---|
+| `test_imported_lives_crate_native` | `lives_crate_scenario`: farms run on Python until both fields hold a pickup; field 0's gets lives 60 + LimitHealth with player 0 at 140, field 1's lives 2000 without the limit; imported (`check_supported` None) and clicked (CollectAt) | `[(+10, 150)]` for player 0 (the cap), `[-2]` for player 1 (anti-cheat) |
+| `test_lives_range_compiles` | the real Chinook lives crate (LivesRange [50, 75]) grafted on a private GameData's Dart Monkey 0/0 weapon | compiles |
+| `test_chinook_lives_crate_clicked_native` | the grafted crate fired natively (u2 draw), player 0 clicks each field-0 crate, field-1 crates expire unpaid | gains in [50, 75], several distinct values; none for player 1 |
+| `test_lives_crate_limit_health_native` | + LimitHealth, AutoCollect; players at 140 / 400 | first gains (+10 -> 150) and (-250 -> 150); every later total <= 150 |
+| `test_lives_crate_anticheat_native` | LivesRange [1500, 1500], AutoCollect | every gain -2 |
+
+`tools/diff_engines.py --scenario tests.fast.test_collect_native:lives_crate_scenario --strict --every 1 --ticks 600`:
+337 ticks (player 0 at 140 lives with no defence dies at t573 and the match ends), all native, no divergence. All 69
+named zoos `--strict --every 1 --ticks 1800`: 68 equal with every tick native, `group1` stops at tick 0 on the Cobra
+refusal (`task:BoostReducer`, as on main). `tools/diff_streams.py --preset fast`: 8 / 8 equal, every fallback known,
+allowlist unchanged. Board digests (`tools/prof_boards.py`, fresh cache `scratch/bench_cache_lives`): park / mine /
+interchange r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` / `e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo
+`1fba55a1e67cf784` (= §10.21); r20 `4ea50972630b6600` / `51790626ce0477ed` / `eaa85d6881602e7c`, identical with
+main's built `_cfull` on the same snapshots (the r20 values of §10.21 were taken on its own `bench_cache_c10-tasks`
+snapshots, generated by `bench_sim.py --snap-rounds 20,30`; these come from `prof_boards`' `ensure`).
+Gates: `tests/fast tests/conformance tests/ci tests/decision tests/live -m "not slow"` 2,095 passed, 37 skipped, 21
+xfailed (conformance goldens untouched); `tests/fast -m slow -k collect` 5 passed.
+
+**Exactness traps.** `give_lives`' cap compare is unsigned on the low 32 bits of `lives + n` and `n = cap - lives`
+uses the masked cap; a caller passes the *collected* amount (`collected_lives`), not the crate's raw `lives`; the
+`lives_range_override` pair is f32'd at the read, as `_values_at_fire` does.
 
 ## 10. Benchmarks and baseline 2026-10-17
 
@@ -2729,6 +2783,228 @@ only; `outcome()` and `StopWhen` conditions on the attacker's lives are not exac
   field cash source, a power outside Boosts Only made native) must become a `set_shadow` guard or a ShadowBad reason
   here, never a silent case; `test_shadow_equals_two_field` (per-tick fingerprint) is the net.
 - `side_fingerprint` leaves ids out on purpose; compare `state_hash` only between two-field forks.
+
+### 10.20 C10 wave: live-row list and incremental grid (2026-10-21, branch `c10-bloons`)
+
+Items C10-2 (with C10-4 folded in) and C10-3 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.3 / §2.4, on base main
+4531b29 (numbered 10.20 after the plan's merge order: towers, shadow, forks, bloons, tasks). Internal state only: no
+pack change, ABI 17, no new flags, FMA scan clean, `bloonsim/cpp/TOOLCHAIN.json` untouched.
+
+**C10-2 live-row list** (bdd5428; `fs.h Bloons::live`, `fs_bloons.cpp`, `fs_targeting.cpp`, `fs_io.cpp`, `fs_obs.cpp`).
+`Bloons::live` holds the ascending indices of the non-purged rows: appended by `fill_row` (every spawn, pop child and
+regrow row goes through it), stable-filtered by `purge_dead` (one branch-free pass over the list writes the rows that
+stay live back in place and the fresh dead rows to a second list), rebuilt by `compact` and by the import. The BLOONS
+pre-move pass, the move, the regrow / todo pass, `build_grid` (its kept-row list), `bloons_to`'s gather and
+`bloon_views` walk it instead of `[0, n)`. **C10-4:** the six per-tick scratch columns (`stop`, `due`, `has_s`,
+`factor`, `rate`, `s_over`) became an ascending list of the status pass's results; the move and the regrow pass take
+them by a two-pointer merge (a row without an entry has the old column defaults: factor 1, no override, stop 0, rate 1),
+and `due` travels with the todo entry. **Threshold:** the real compaction runs past half the table or 256 purged rows
+(C9-1: a quarter or 64). Measured with C10-2 alone (thread CPU, alternating, 4 + 6 runs at load 8-9): quarter / 64,
+half / 64, half / 128 and half / 256 all within +-3 % of each other, 256 best or tied in the second window; with C10-3
+in place half / 64 and half / 256 are indistinguishable again (final A/B below). 256 is kept: a compaction starts a new
+row space, which forces a full grid build, so fewer compactions mean more incremental builds.
+
+**C10-3 incremental grid** (c449e09; `fs.h Grid::inc_ok / row_epoch`, `Bloons::row_epoch`, `fs_targeting.cpp
+build_grid_impl`). The previous build's order (`rows`, `keys`, `cell_start`, `rkey`) is the next build's starting
+point when it had a cell table over the same row space (`Bloons::row_epoch`, a fresh value from a global counter at
+every compaction and import; rows are only appended in between; a clone copies grid and epoch together). The key pass
+also finds the arrivals (rows new since the previous build, rows keyed to another cell); the merge walks the previous
+grid in order, drops the leavers (purged since, moved away) and inserts every emitted row into its cell's tail by
+(packed key, row), the full build's strict total order, keeping the last emitted row in registers and the packed keys
+in grid order so an in-order cell costs one comparison per row; `cell_start` is the previous table plus per-cell
+differences (one running sum from the lowest changed cell); `rkey` is updated in place for the movers, the new rows and
+the newly purged rows (overflow key, as the full build gives a purged row). Fallbacks to the full order: movers above a
+quarter of the rows (about 15 % of the table builds on the r20 / r30 boards, 2.6 % on the zoos), more than 4 shifts per
+row, an unpacked key, a small field (no table), and a count guard that cannot fire while the invariants hold. The full
+path got two exact speedups of its own: its per-row work arrays are per-thread buffers that only grow (no zero fill
+per build), and its small-cell insertion sort compares packed keys placed alongside the rows (sequential loads instead
+of a reload through the row index). Measured on the way (temporary in-function timers, park r30, ns per build):
+the first incremental version (separate arrival, merge, repair and event passes) cost as much as the counting sort it
+replaced (merge 575 + repair / cell_start 758 vs counting sort 386 + cell sorts 950); the fused, register-carried
+version above is what made it pay.
+
+**Self-check** (`BLOONSIM_GRID_CHECK=<file>`, read once; one static-bool test per build in the plain build): every
+incremental build is followed by a full build of the same table into a scratch grid, compared field by field (`rows`,
+`keys`, `cell_start`, `rec` with floats by their bits, `rkey`, `max_addon`, `n`); the live-row list is checked against
+the purge marks at the end of every BLOONS phase. `tests/fast/test_grid_incremental.py`: every named zoo 1,800 ticks
+**121,573 incremental builds, 0 mismatches** (244,800 live-list checks, 0 bad); `dense` + the bench zoo 5,171, 0; the six
+r20 / r30 meta boards (`-m slow`) 4,426, 0, digests equal in check mode; `inject:` (the in-cell repair skipped) **451
+mismatches in 475 builds**, so the comparison is not vacuous. `tests/fast/test_lazy_compaction.py` adds the status-row
+merge on the Ice / Glue / Sub zoos with purged rows (digest-equal to Python every 10 ticks; `ice_viral` interleaves
+moves and status ticks) and the live-list hook run (purged rows past the old quarter rule on some tick).
+
+**Profile build, µs per tick** (FS_PROFILE timers; "off" = the final code with the incremental order switched off, run
+back to back with "on" at load ~11; base = C10 plan §1.3, other session, load 7.3-7.7):
+
+| row | park r30 | mine r30 | inter. r30 | dense | zoo | park r20 | mine r20 | inter. r20 |
+|---|---|---|---|---|---|---|---|---|
+| build_grid, base (§1.3) | 3.32 | 2.23 | 2.28 | | | 0.74 | 0.87 | 0.97 |
+| build_grid, C10-2 only | 3.32 | 2.19 | 2.31 | 2.24 | 2.55 | | | |
+| build_grid, final, incremental off | 3.01 | 2.03 | 2.11 | 2.07 | 2.33 | | | |
+| build_grid, final | **2.65** | **1.85** | **1.97** | **1.82** | **1.95** | **0.63** | **0.73** | **0.85** |
+| BLOONS, base / final | 10.09 / 9.12 | 8.23 / 7.52 | 8.16 / 7.47 | | | 2.58 / 2.27 | 3.15 / 2.78 | 3.32 / 3.00 |
+| bloon compaction, base / final | 0.52 / 0.34 | 0.53 / 0.34 | 0.58 / 0.38 | | | 0.19 / 0.12 | 0.21 / 0.12 | 0.18 / 0.11 |
+| bloon move, base / final | 1.96 / 1.95 | 1.35 / 1.37 | 1.80 / 1.83 | | | 0.28 / 0.27 | 0.38 / 0.39 | 0.54 / 0.52 |
+| untimed BLOONS passes, base / final | 2.01 / 1.84 | 1.80 / 1.58 | 1.52 / 1.29 | | | | | |
+
+The move kernel itself did not change (the status merge costs what the column reads cost); the grid build fell 20 %
+at park r30 (17 % at mine, 14 % at interchange, 12-16 % at r20), the compaction a third, the untimed passes ~0.2 µs.
+
+**Throughput, thread CPU, ticks/s** (alternating subprocesses per copied module, 1,800 ticks per board, best of 3
+windows x 6 runs, load 7.4-7.7; digests equal in every window of every module):
+
+| board | base 4531b29 | C10-2 (bdd5428) | final, threshold 64 | **final (c449e09)** | x |
+|---|---|---|---|---|---|
+| meta r30 park | 52,863 | 53,723 | 55,242 | **55,493** | 1.050 |
+| meta r30 mine | 57,676 | 58,518 | 59,704 | **59,716** | 1.035 |
+| meta r30 interchange | 55,425 | 58,936 | 57,178 | **57,036** | 1.029 |
+| meta r20 park | 150,167 | 154,372 | 148,019 | **156,087** | 1.039 |
+| meta r20 mine | 133,118 | 143,124 | 139,008 | **139,815** | 1.050 |
+| meta r20 interchange | 137,912 | 134,380 | 135,903 | **135,563** | 0.983 |
+| dense (park r28) | 90,079 | 88,101 | 92,051 | **90,284** | 1.002 |
+| zoo (r25) | 90,295 | 90,394 | 95,113 | **94,895** | 1.051 |
+
+Window-to-window noise at this load is +-3 % (an earlier 6-run window measured C10-2 alone at x1.02-1.06 on the same
+boards); the honest reading is **x1.03-1.05 at r30 and on the zoo, about x1.0-1.05 at r20 and on `dense`**, i.e.
+-0.6 to -0.9 µs per tick at park r30, against the plan's -1.8 to -2.7 µs for these two items: the grid build was
+cheaper to begin with than its share suggested (the counting sort and the in-cell sorts are half of it; the key pass and
+the records, which no incremental scheme avoids, are the other half). Wall clock, `bench_sim.py training` one window
+(fresh cache `scratch/bench_cache_c10-bloons`): before (load ~9) r30 park / mine / interchange 53,906 / 56,272 / 54,098,
+r20 139,498 / 131,951 / 130,706, dense 86,024, zoo 86,158; after (load ~6) 56,167 / 60,064 / 57,177, r20 145,840 /
+139,817 / 136,905, dense 91,372, zoo 95,575 (part of it the lower load). `prof_boards.py` plain, after (load 5.6):
+r30 55.9k / 60.8k / 57.7k, dense 91.2k, zoo 96.3k, r20 147.8k / 138.6k / 136.5k; every digest equal to the §1.2 gates
+(r20 `864e829e577902e1` / `2b9fee96070e6849` / `f2572ed1a0c5f08f`, r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` /
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`). `Rollout.clone` unchanged (park r30 0.0123 ->
+0.0115-0.0118 ms, mine 0.0224 -> 0.0223-0.0226, dense 0.0038, zoo 0.0033; the grid copy is the same size).
+
+**Gates** (after each item, on its final code): all 69 named zoos of `tools/diff_engines.py --list-zoos` with
+`--strict --every 1 --ticks 1800`: 68 equal with every tick native, `group1` stops at tick 0 on the Cobra spec refusal
+as on main; `tests/fast` + `tests/conformance -m "not slow"` (`golden_digests.json` untouched), `tests/ci` (18
+passed), `tests/decision -m "not slow"` (265 passed: `test_declog.py` B3 fixtures, `test_resident.py`,
+`test_batch_forks.py`, `test_fast.py`, `test_forkpool.py`), `tools/diff_streams.py --preset fast` exit 0 with only known
+fallbacks (`known_fallbacks.json` unchanged); `test_tasks_native.py -m slow` 41 passed; the grid check on the boards.
+
+**Exactness traps.**
+
+- A row-index change without a new `Bloons::row_epoch` would make the incremental build name the wrong rows: any new
+  code that compacts, reorders or re-imports the bloon table must take a fresh epoch (`Bloons::new_row_epoch()`); rows
+  may only be appended between epochs. The count guard catches a wrong row count, not a wrong row set: the check hook
+  is what pins it, so a change near `compact`, `bloons_from`, `fill_row` or `purge_dead` reruns
+  `test_grid_incremental.py`.
+- Every row append must go through `fill_row` (it pushes the live-row list); a direct write of `b.n` would leave the
+  row out of every BLOONS pass and the grid.
+- The status-row list must stay ascending and hold live rows only: rows are ticked in ascending order, each at most
+  once, always before the move reaches them (also with the ViralFrost interleave); a pass that ticked statuses out of
+  row order would desynchronise the merge.
+- The full path's insertion sort relies on rows placed in ascending row order (stable by the packed key alone), the
+  incremental insertion compares (packed key, row) because its input is in previous-build order.
+- `build_grid_impl`'s per-thread work arrays are not cleared between builds: every entry read must be written first in
+  the same build (the key pass writes every live row's entries; purged rows' entries are never read).
+
+### 10.21 C10-6: Task record split and collision allocations (2026-10-22, branch `c10-tasks`)
+
+Item C10-6 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.6 on base main 6c7dbdd (numbered 10.21: `c10-shadow` and
+`c10-towers` hold 10.17 / 10.20 on their trees). Layout and allocation only: no pack change, ABI 17, no new flags,
+FMA scan clean, the same reads and writes in the same order.
+
+**Task split.** `Task::l` (`LiveTask`, 552 bytes) and `Task::c` (`ColTask`, 392 bytes) moved behind the existing
+`Box<T>` (fs_modifiers.h, null until `make()`, deep copy on clone), as `m`, `rd`, `pw` already were. **sizeof Task
+1,632 -> 704 bytes** (Projectile 656 unchanged); a projectile, the bulk of the tasks, no longer default-constructs,
+moves (CLEAN_TARGETS' in-place shift) and copies (clone) ~950 bytes of unused inline state. Every builder of a kind
+that owns a box calls `make()` where it builds the task (fs_tasks.cpp `do_aoe`, `make_timer`, `do_chain`,
+`do_spawn_event`, `do_sacrifice`; fs_collectables.cpp `make_hover`, `fire_collectable`, `random_fire`; the imports
+`live_from`, `col_task_from`); the rest is the mechanical `.` -> `->` rename (fs_tasks, fs_collectables, fs_io,
+fs_match `fix` lambda, fs_actions' RandomFire user-tower loop, fs_obs `collectable_views`). The power kinds mirrored
+their id into `c.id` so `Task::id()` found it; `id()` now reads `pw->id` for `TK_PW_*` (every builder set `c.id =
+pw->id` and nothing rewrites `pw->id`), so the mirror writes are gone and a power task owns no ColTask.
+`col_on_round_end`, also called for the power kinds, tests the box first (the inline default was false).
+
+**Collision allocations, step 0.** Counting scopes (`FS_PROF_ALLOC`, fs_prof.h: calls and operator-new calls,
+no clock read, so they add no timer overhead to the timed rows) on `on_collision`, `hit_moabs` growth, `ring_add`,
+`apply_damage_f`'s stats, `do_status_task` and `run_proj_children`. Park r30, per tick: `on_collision` 3.8 calls /
+10.4 allocations, of which `run_proj_children` (the hit / terminate sub-tasks) 10.65; `ring_add` 0.12 (C9-4 already
+reserves), status task 0.34, stats 0, `hit_moabs` growth 0. So the plan's `SmallVec` for `hit_moabs` would change
+nothing; the allocations were the sub-task contexts' `TCtx::path` buffers: one per `run_proj_children` call (its first
+child), one per `run_children` call (which `aoe_apply` makes once per bloon per child) and `aoe_apply`'s
+one-element index vector per child.
+
+**Collision allocations, the change.** `LentBuffer<int>` (fs_scratch.h, appended): a guard that lends a `Scratch<int>`
+lease's buffer to a vector for a scope and takes it back at the end; `run_children`'s and `run_proj_children`'s
+`TCtx` paths use it, `aoe_apply`'s index list is a lease. Only the storage moves; the path contents are written as
+before. Collide allocations 9.85 -> 0.52 per tick at park r30.
+
+**Profile rows (profile builds alternating in subprocesses, best window of 3 x 2 runs, load 9.5; µs per tick |
+allocations per tick).**
+
+| row | park r30 base | branch | mine r30 base | branch | inter. r30 base | branch | park r20 base | branch |
+|---|---|---|---|---|---|---|---|---|
+| tick | 24.13 \| 27.4 | 22.84 \| 15.4 | 23.41 \| 26.9 | 22.30 \| 14.9 | 23.34 \| 32.0 | 22.96 \| 18.3 | 10.78 \| 10.0 | 10.63 \| 5.9 |
+| TASKS | 4.12 \| 14.4 | 3.81 \| 2.8 | 4.48 \| 14.8 | 4.18 \| 3.1 | 4.83 \| 16.7 | 4.63 \| 3.5 | 2.11 \| 5.4 | 2.03 \| 1.5 |
+| · projectile collide | 1.81 \| 9.8 | 1.63 \| 0.5 | 2.11 \| 10.3 | 1.92 \| 0.6 | 2.27 \| 11.3 | 2.13 \| 0.7 | 0.94 \| 3.1 | 0.88 \| 0.2 |
+| · spawn_projectile | 0.21 \| 1.8 | 0.15 \| 1.3 | 0.24 \| 1.8 | 0.17 \| 1.4 | 0.26 \| 2.2 | 0.19 \| 1.7 | 0.12 \| 1.1 | 0.08 \| 0.8 |
+| CLEAN_TARGETS | 0.27 | 0.20 | 0.41 | 0.29 | 0.38 | 0.28 | 0.13 | 0.11 |
+| operator new per tick | 27.6 | 15.6 | 27.0 | 14.9 | 32.1 | 18.4 | 10.1 | 6.0 |
+
+(mine r20 / interchange r20: operator new 9.8 -> 6.3 / 8.9 -> 6.0, TASKS 1.97 -> 1.91 / 1.41 -> 1.31.) The tick rows
+under load mix in noise; the alternating plain build below is the comparison.
+
+**Throughput, plain builds, thread CPU (ticks/s, one core; each build a copied `_cfull` loaded in its own
+subprocess, alternating, 1,800 ticks per board, best window).** Run 1: 4 runs x 3 windows, load 9.2-9.3; run 2: 8 runs
+x 5 windows, load 9.7-10.0 (the slow sweeps and other agents' jobs were running; no quieter window).
+
+| board | base run 1 | branch run 1 | × | base run 2 | branch run 2 | × |
+|---|---|---|---|---|---|---|
+| meta r30 park | 54,010 | 55,275 | 1.023 | 54,503 | 55,073 | 1.010 |
+| meta r30 mine | 57,411 | 59,811 | 1.042 | 59,681 | 60,534 | 1.014 |
+| meta r30 interchange | 56,853 | 57,322 | 1.008 | 56,897 | 58,006 | 1.019 |
+| meta r20 park | 148,072 | 150,471 | 1.016 | 148,052 | 150,354 | 1.016 |
+| meta r20 mine | 137,814 | 139,768 | 1.014 | 139,031 | 140,973 | 1.014 |
+| meta r20 interchange | 137,274 | 138,190 | 1.007 | 135,708 | 138,188 | 1.018 |
+| dense (park r28) | 89,720 | 89,792 | 1.001 | 87,660 | 89,855 | 1.025 |
+| zoo (r25) | 89,489 | 90,279 | 1.009 | 89,873 | 90,394 | 1.006 |
+
+**×1.01-1.02** (about -0.2 to -0.4 µs at r30, -0.1 µs at r20), at the low end of the plan's *est.* -0.4 to -0.7 /
+-0.2 to -0.4 µs: allocations were cheap on this allocator, and the per-row passes over tasks are a small part of TASKS
+(CLEAN_TARGETS -0.07 to -0.12 µs). Digests equal in every window of both builds: park / mine / interchange r30
+`a26dc0b7b4e25879` / `487d7d1cfa79b59a` / `e8fb3f5f095591dc`, r20 `864e829e577902e1` / `2b9fee96070e6849` /
+`f2572ed1a0c5f08f` (fresh cache `scratch/bench_cache_c10-tasks`, generated with `--snap-rounds 20,30`: the C10 plan
+§1.2 rows), `dense` `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks. **`Rollout.clone` unchanged**
+(ms, run 2 minimum: 0.0119 -> 0.0119 / 0.0223 -> 0.0214 / 0.0125 -> 0.0125 / 0.0140 -> 0.0141 / 0.0123 -> 0.0125 /
+0.0116 -> 0.0115 / 0.0039 -> 0.0038 / 0.0033 -> 0.0033): the boxes allocate only for the timers / collectables a board
+holds, and the smaller copy of every projectile offsets them. Wall clock, `bench_sim.py training` (one window each,
+before load ~6, after load ~9.5-11): step r20 141.4k / 131.3k / 132.2k -> 141.2k / 133.4k / 132.5k, r30 52.8k / 57.2k /
+55.7k -> 52.8k / 57.9k / 54.8k (park / mine / interchange), dense 86.6k -> 85.0k, zoo 86.8k -> 87.4k: within the load
+noise, which is why the thread-CPU alternation above is the comparison.
+
+**Gates.** All 69 named zoos of `tools/diff_engines.py --list-zoos`, `--strict --every 1 --ticks 1800`: 68 equal with
+every tick native, `group1` stops at tick 0 on the Cobra spec refusal (`task:BoostReducer`, as on main).
+`tests/fast` 374 passed, 227 skipped; `tests/conformance -m "not slow"` 1,193 passed, 21 xfailed (golden digests
+untouched); `tests/ci` 18 passed, 24 skipped; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
+known, `known_fallbacks.json` unchanged; `tests/decision -m "not slow"` 299 passed (B3 fixtures byte-equal). Slow sweeps
+(`tests/fast -m slow`: `test_full_tick`, `test_core_diff`, `test_sweep_native`, `test_subtowers_native`,
+`test_aircraft_native`, `test_tasks_native`): run on the merged result 8835703 (below), **167 passed, 0 failed**.
+
+**After the merge of main 20c1144** (c10-forks part 1, c10-towers, c10-shadow, c10-bloons; 29a3150): c10-shadow's
+`fullsim.cpp` readers (`task_node`, `shadow_cash_exact`, `shadow_guards`, the side fingerprint) renamed to `->`
+(each guarded by a kind that owns its box); rebuilt, ABI 17, FMA clean. 69 zoos strict every tick 1,800 ticks: 68
+equal, every tick native, `group1` the Cobra refusal at tick 0; `tests/fast` 392 passed, 228 skipped;
+`tests/conformance -m "not slow"` 1,193 passed, 21 xfailed; `tests/ci` 18 passed, 24 skipped; `diff_streams --preset
+fast` 8 streams equal, fallbacks all known; `tests/decision -m "not slow"` 333 passed. Board digests on
+`scratch/bench_cache_c10-tasks` unchanged (the eight above, load 10.1). Slow native sweep on 8835703 (`tests/fast -m
+slow`, 167 tests): `test_full_tick` 27 + `test_core_diff` 46 passed in one serial run, then (no pytest-xdist; the sweep
+tests are single-threaded, ~5-15 min each) parallel runs: `test_sweep_native` all 21 towers passed, `test_subtowers_native`
+17, `test_aircraft_native` 15, `test_tasks_native` 41 passed; 0 failed.
+
+**Exactness traps.**
+
+- A `Task` kind that owns `l` or `c` must `make()` it where the task is built, including any new import path; a
+  reader that can meet any kind (`Task::id()`, `target_bloon()`, `col_on_round_end`) must test the box, and return
+  the old inline default when it is null.
+- `Task::id()` of a power kind is `pw->id`: a power task built elsewhere must set `pw->id` (there is no `c.id` mirror).
+- A moved-from `Task` has null boxes (CLEAN_TARGETS' shift, the pending-list splice): never read a task after moving it.
+- `LentBuffer` relies on the Scratch pool's LIFO order: declare it after the vector's owner in the same scope, never
+  hold it across a scope that outlives a later lease.
+
 
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 

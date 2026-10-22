@@ -221,14 +221,21 @@ static void run_collect_subtasks(Ctx& c, Side& side, ColTask& k) {
 
 // returns the cash paid (CCollectableTask::Collect @0x1003b6650)
 static double do_collect(Ctx& c, Side& side, Task& task) {
-    ColTask& k = task.c;
+    ColTask& k = *task.c;
     if (!task.alive) return 0.0;
     task.alive = false;
     if (k.bonus_manual > 0.0 && !(k.duration < k.elapsed)) k.money_multiplier = f32(f32(k.money_multiplier) + k.bonus_manual);
     Tower* tw = side.tower(k.owner_tower);
     double amount = collect_amount(tw, k.value, k.money_multiplier);
     if (amount != 0.0) add_cash_source(c, k.owner_player, amount, KC().src_collectable);
-    // lives != 0: refused by static.py (LivesRange); the reference calls economy.give_lives here
+    if (k.lives != 0) {
+        // [sim-lives-native] CGiveLivesEvent: collectables.collected_lives (GetLives, 0x1003b675c-0x1003b6799:
+        // trunc(f32(f32(LivesMultiplier * lives) * health_gain)), gain 0 under UseSingleLife), then
+        // economy.give_lives with LimitHealth (fs_match.cpp)
+        const double gain = c.d.rules.use_single_life ? 0.0 : 1.0;
+        const i64 n = (i64)std::trunc(f32(f32(k.lives_multiplier * f32((double)k.lives)) * gain));
+        give_lives(c, (int)k.owner_player, n, k.limit_health);
+    }
     Dict data;
     data.push_back(KV{K::id, Val::in(k.id)});
     data.push_back(KV{K::amount, Val::fl(amount)});
@@ -249,9 +256,9 @@ static Task* task_by_id(Side& side, i64 id) {  // side.tasks.get(id) (not the pe
 static void collectables_of(Side& side, i64 player, std::vector<Task*>* out) {
     out->clear();
     for (auto& t : side.tasks)
-        if (t.kind == TK_COLLECTABLE && t.alive && (player < 0 || t.c.owner_player == player)) out->push_back(&t);
+        if (t.kind == TK_COLLECTABLE && t.alive && (player < 0 || t.c->owner_player == player)) out->push_back(&t);
     for (auto& t : side.pending_tasks)
-        if (t.kind == TK_COLLECTABLE && t.alive && (player < 0 || t.c.owner_player == player)) out->push_back(&t);
+        if (t.kind == TK_COLLECTABLE && t.alive && (player < 0 || t.c->owner_player == player)) out->push_back(&t);
 }
 
 double col_collect_at(Ctx& c, i64 player, double x, double y) {
@@ -262,7 +269,7 @@ double col_collect_at(Ctx& c, i64 player, double x, double y) {
     std::vector<Task*> cs;
     collectables_of(side, player, &cs);
     for (Task* t : cs) {
-        ColTask& k = t->c;
+        ColTask& k = *t->c;
         if (!k.uncollected) continue;
         double dx = f32(k.x - px), dy = f32(k.y - py);
         if (f32(f32(dx * dx) + f32(dy * dy)) <= r2) total += do_collect(c, side, *t);
@@ -273,7 +280,8 @@ double col_collect_at(Ctx& c, i64 player, double x, double y) {
 static Task make_hover(Ctx& c, i64 player, i64 target, double cx, double cy) {
     Task task;
     task.kind = TK_HOVER_COLLECT;
-    ColTask& h = task.c;
+    task.c.make();  // [C10-6]
+    ColTask& h = *task.c;
     h.id = c.s.new_id();
     h.owner_player = player;
     h.target = target;
@@ -292,15 +300,15 @@ bool col_hover_collect(Ctx& c, i64 player, double x, double y) {
     double px = f32(x), py = f32(y);
     for (auto* dq : {&side.tasks, &side.pending_tasks})
         for (auto& t : *dq)
-            if (t.kind == TK_HOVER_COLLECT && t.alive && t.c.owner_player == player && t.c.follows_cursor) {
-                t.c.cx = px;
-                t.c.cy = py;
+            if (t.kind == TK_HOVER_COLLECT && t.alive && t.c->owner_player == player && t.c->follows_cursor) {
+                t.c->cx = px;
+                t.c->cy = py;
             }
     double r2 = f32(f32(HOVER_CLAIM_RANGE) * f32(HOVER_CLAIM_RANGE));
     for (size_t i = 0; i < side.tasks.size(); i++) {
         Task& t = side.tasks[i];
         if (t.kind != TK_COLLECTABLE) continue;
-        ColTask& k = t.c;
+        ColTask& k = *t.c;
         if (!t.alive || !k.uncollected || k.owner_player != player) continue;
         double dx = f32(k.x - px), dy = f32(k.y - py);
         if (f32(f32(dx * dx) + f32(dy * dy)) <= r2) {
@@ -347,7 +355,12 @@ static void fire_collectable(Ctx& c, const TaskNode& n, TCtx& t) {
         c.report(K::unimplemented, KC().no_tower);
     }
     double value = std::trunc(f32(lerp_range(lo, hi, u1) * cn.income_mul));
-    i64 lives = (i64)std::trunc(lerp_range(cn.lives_lo, cn.lives_hi, u2));
+    double llo = cn.lives_lo, lhi = cn.lives_hi;  // f32(LivesRange)
+    if (t.has_lives_range_override) {  // [sim-lives-native] PlayerDamage's (a, a), read before LivesRange
+        llo = f32(t.lives_range_override_lo);
+        lhi = f32(t.lives_range_override_hi);
+    }
+    i64 lives = (i64)std::trunc(lerp_range(llo, lhi, u2));
     if (lives < 0) lives = 0;
     if (cn.bank) {
         // FireAt 0x1003b644c-0x1003b6497: AddFunds(Mod.CollectableMoney(money)) (no MoneyMultiplier), Terminate
@@ -382,7 +395,8 @@ static void fire_collectable(Ctx& c, const TaskNode& n, TCtx& t) {
     double heading = (ux != 0.0 || uy != 0.0) ? f32(std::atan2(uy, ux)) : 0.0;
     Task task;
     task.kind = TK_COLLECTABLE;
-    ColTask& k = task.c;
+    task.c.make();  // [C10-6]
+    ColTask& k = *task.c;
     k.id = c.s.new_id();
     k.owner_tower = tw ? tw->id : 0;
     k.owner_player = t.owner_player;
@@ -460,16 +474,16 @@ static void collect_collectables(Ctx& c, const TaskNode& n, TCtx& t) {
     std::vector<Task*> cs;
     collectables_of(side, -1, &cs);
     for (Task* tp : cs) {
-        ColTask& k = tp->c;
+        ColTask& k = *tp->c;
         if (!k.uncollected || k.click_only) continue;
         double dx = f32(k.x - px), dy = f32(k.y - py);
         if (f32(f32(dx * dx) + f32(dy * dy)) <= r2) {
             k.uncollected = false;
             Task h = make_hover(c, t.owner_player, k.id, px, py);
-            h.c.delay = cn.cc_delay;
-            h.c.owner_tower = tw->id;
-            h.c.speed = cn.cc_speed;
-            h.c.follows_cursor = false;
+            h.c->delay = cn.cc_delay;
+            h.c->owner_tower = tw->id;
+            h.c->speed = cn.cc_speed;
+            h.c->follows_cursor = false;
             add_live_task(c, side, std::move(h));
             return;
         }
@@ -566,7 +580,8 @@ static void random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
     }
     Task task;
     task.kind = TK_RANDOMFIRE;
-    ColTask& k = task.c;
+    task.c.make();  // [C10-6]
+    ColTask& k = *task.c;
     k = st;
     k.id = c.s.new_id();
     Tower* tw = tctx_tower(t);
@@ -611,7 +626,7 @@ static inline void reflect(double* v, double* d, double hi, double lo) {
 
 // engine.collectables.process_collectable (CCollectableTask::Process @0x1003b67f8)
 static void process_collectable(Ctx& c, Side& side, Task& task) {
-    ColTask& k = task.c;
+    ColTask& k = *task.c;
     if (!task.alive) return;
     if (k.duration > 0.0) {
         k.elapsed = f32(k.elapsed + DT);
@@ -670,7 +685,7 @@ static bool move_target(ColTask& st, ColTask& k) {
 
 // engine.collectables.process_hover_collect (CCollectCollectableTask::Process @0x1003b7afa)
 static void process_hover(Ctx& c, Side& side, Task& task) {
-    ColTask& st = task.c;
+    ColTask& st = *task.c;
     if (!task.alive) return;
     Task* ct = task_by_id(side, st.target);
     if (!ct || !ct->alive) {
@@ -679,7 +694,7 @@ static void process_hover(Ctx& c, Side& side, Task& task) {
     }
     st.elapsed = f32(st.elapsed + DT);
     if (st.elapsed < st.delay) return;
-    ColTask& k = ct->c;
+    ColTask& k = *ct->c;
     k.moving = false;
     if (move_target(st, k)) {
         do_collect(c, side, *ct);
@@ -689,7 +704,7 @@ static void process_hover(Ctx& c, Side& side, Task& task) {
 
 // core.live_random_fire (CRandomFireTask::Process @0x10041c562)
 static void process_random_fire(Ctx& c, Side& side, Task& task) {
-    ColTask& st = task.c;
+    ColTask& st = *task.c;
     if (f32(st.wait) > 0.0) {
         st.wait = f32(f32(st.wait) - DT);
         if (0.0 >= f32(st.wait)) {
@@ -735,7 +750,8 @@ void col_process_live(Ctx& c, Side& side, Task& task) {
 }
 
 void col_on_round_end(Task& task) {
-    if (task.c.remove_on_round_end) task.alive = false;
+    // [C10-6] also called for the TK_PW_* kinds, which own no ColTask (inline, its default was false)
+    if (task.c && task.c->remove_on_round_end) task.alive = false;
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -858,7 +874,8 @@ static bool ref_node(const Data& d, ColTask& k, int want) {
 bool col_task_from(const Data& d, PyObject* o, Task& task) {
     Seq s(o);
     int kind = intern(s[0]);
-    ColTask& k = task.c;
+    task.c.make();  // [C10-6] (an unknown kind raises below; the task is then discarded)
+    ColTask& k = *task.c;
     const ColKeys& kc = KC();
     if (kind == kc.k_collectable) {
         if (s.size() != 31) { PyErr_SetString(PyExc_ValueError, "collectable tuple"); return false; }
@@ -921,7 +938,7 @@ static PyObject* ints_tuple(const std::vector<int>& p) {
 }
 
 PyObject* col_task_to(const Data& d, const Task& task) {
-    const ColTask& k = task.c;
+    const ColTask& k = *task.c;
     const ColKeys& kc = KC();
     auto B = [](bool b) { PyObject* o = b ? Py_True : Py_False; Py_INCREF(o); return o; };
     if (task.kind == TK_COLLECTABLE) {

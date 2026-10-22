@@ -863,8 +863,8 @@ static bool node_eco_ok(const TaskNode& n) {
 }
 static const TaskNode* task_node(const Task& k) {
     if (k.kind == TK_PROJECTILE) return k.p.node;
-    if (k.is_live3()) return k.l.node;
-    if (k.kind == TK_COLLECTABLE || k.kind == TK_HOVER_COLLECT || k.kind == TK_RANDOMFIRE) return k.c.node;
+    if (k.is_live3()) return k.l->node;  // [C10-6] the kinds that own the box
+    if (k.kind == TK_COLLECTABLE || k.kind == TK_HOVER_COLLECT || k.kind == TK_RANDOMFIRE) return k.c->node;
     if (k.kind >= TK_PW_PROFILE && k.kind <= TK_PW_WIPE && k.pw) return k.pw->node;
     return nullptr;
 }
@@ -924,7 +924,7 @@ static bool shadow_cash_exact(const State& s, int S) {
             if (k.kind == TK_HOVER_COLLECT) f.collector = true;
             if (k.kind == TK_COLLECTABLE) {
                 f.collectable = true;
-                if (k.c.gives_cash_when_expired && k.c.uncollected) f.pays = true;
+                if (k.c->gives_cash_when_expired && k.c->uncollected) f.pays = true;
             }
         }
     const bool walked = s_trees_all(s, S, [&](const TaskNode& n) {  // false only for a tower without a spec
@@ -976,7 +976,7 @@ static bool shadow_guards(const State& s, int S, bool st) {
     if (!s_trees_all(s, S, [](const TaskNode& n) { return node_eco_ok(n); }))
         return shadow_refuse("ECO", "an attacker task can lower its cash or income");
     for (auto& k : s.sides[(size_t)S].tasks)
-        if (k.kind == TK_COLLECTABLE && k.c.value < 0.0) return shadow_refuse("ECO", "a negative collectable");
+        if (k.kind == TK_COLLECTABLE && k.c->value < 0.0) return shadow_refuse("ECO", "a negative collectable");
     // S's send_unlock_reducers (a removed BoostReducer tower gives one back) and owns_monkey_town (do_send's eco)
     // follow S's tower set: frozen in shadow
     if (!st) {
@@ -1143,10 +1143,10 @@ static u64 side_fingerprint(const State& s, int slot) {
                 hf(H, pr.x); hf(H, pr.y); hf(H, pr.heading); hf(H, pr.speed); hf(H, pr.travelled); hf(H, pr.elapsed);
                 H.u((u64)pr.pierce_left); H.u(pr.landed); H.u((u64)row(pr.has_target, pr.target_bloon));
             } else if (k.is_live3()) {
-                hf(H, k.l.ox); hf(H, k.l.oy); hf(H, k.l.elapsed); hf(H, k.l.delay);
-                H.u((u64)row(k.l.has_target, k.l.target_bloon));
+                hf(H, k.l->ox); hf(H, k.l->oy); hf(H, k.l->elapsed); hf(H, k.l->delay);  // [C10-6] boxed
+                H.u((u64)row(k.l->has_target, k.l->target_bloon));
             } else if (k.kind == TK_COLLECTABLE || k.kind == TK_HOVER_COLLECT || k.kind == TK_RANDOMFIRE) {
-                hf(H, k.c.x); hf(H, k.c.y); hf(H, k.c.value); hf(H, k.c.elapsed);
+                hf(H, k.c->x); hf(H, k.c->y); hf(H, k.c->value); hf(H, k.c->elapsed);
             }
         }
     }
@@ -1350,7 +1350,9 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
         "AIRCRAFT", "CLEAN_TARGETS", "rest (profile/round end/income)", "  build_grid", "  select_target",
         "  rows_in_range", "  filter", "  find_target", "  scan_distance_grid", "  process_weapon", "  fire",
         "  process_projectile", "  projectile move", "  projectile collide", "  apply_damage", "  tick_statuses",
-        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  find_weapon_target", "  # scan cells", "  # scan rows", "  # eligibility tests", "  # operator new"};
+        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  find_weapon_target", "  # scan cells", "  # scan rows", "  # eligibility tests", "  # operator new",
+        "  (count) on_collision", "  (count) hit_moabs growth", "  (count) ring_add", "  (count) apply_damage stats",
+        "  (count) status task", "  (count) projectile sub-tasks"};
     const fs::ProfAcc& a = fs::g_prof;
     double ticks = a.ticks ? (double)a.ticks : 1.0;
     std::string out;
@@ -1364,9 +1366,10 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
                       (double)a.calls[i] / ticks, a.ns[i] / (double)a.calls[i], (double)a.allocs[i] / ticks);
         out += line;
     }
-    std::snprintf(line, sizeof line, "ticks: %llu (sizeof Task %zu, Projectile %zu, Tower %zu, Val %zu)\n",
-                  (unsigned long long)a.ticks, sizeof(fs::Task), sizeof(fs::Projectile), sizeof(fs::Tower),
-                  sizeof(fs::Val));
+    std::snprintf(line, sizeof line,
+                  "ticks: %llu (sizeof Task %zu, Projectile %zu, LiveTask %zu, ColTask %zu, Tower %zu, Val %zu)\n",
+                  (unsigned long long)a.ticks, sizeof(fs::Task), sizeof(fs::Projectile), sizeof(fs::LiveTask),
+                  sizeof(fs::ColTask), sizeof(fs::Tower), sizeof(fs::Val));
     out += line;
     return PyUnicode_FromString(out.c_str());
 #else

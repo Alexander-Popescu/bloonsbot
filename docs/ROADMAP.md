@@ -1021,10 +1021,21 @@ the last net tick) instead of perceived spending.
   per frame in actuator calls and holds 9.99 Hz during 20 actions. Click-to-screen 43 ms mean (p95 109),
   click-to-verified 171 ms mean (p95 234). Real numbers come with E1 (`live --latency-log`). Open: the planner's
   cash checks allow one income payout of slack, so a refused send can pass verification.
+  Status 2026-10-22 (G3, `live-inputs` / `live-powerready`): the open item is closed. On the memory feed no check
+  reads cash: every action is verified by the importer's event in the next frames (`live/actuate.py`, LIVE_CALIBRATION
+  §7b), a send's camo / regrow flags included; a power the engine would refuse (no use left, cooling down) is refused
+  before any click and handed back to the policy as the engine's reject. Dry runs on the recorded traces: 0 plan
+  errors (mine 156 / 158 + 2 rejected by design, swamp 219 / 219).
 - [~] **E6 End-to-end observation latency** (synthetic half merged from `live-e`). `screen/live.py` timestamps
   capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
   delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
   real distributions are measured in E1 and fed into the B4b view latency and the B11 modelled latency.
+  Status 2026-10-22 (G3 W1, `docs/live/results/g3_w1w2_2026-10-22.md`): on the memory feed replayed in real time
+  (ring channel, 8 workers, no game running) a frame is 7-9 ms old p50 / 15-16 ms p95 when read and an act takes
+  0.5 ms p50 / 6-7 ms p95; the think results are the slow part: periodic thinks land 42-122 ticks (p95) after the
+  modelled `latency_ticks` 30, rush thinks 18-49 after `rush_latency_ticks` 12. The real click-to-verified numbers
+  come from the armed Training run (E4); the modelled latencies move to the measured ones after C10 (plan doc "G3
+  status").
 - [~] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
   and the opponent's visible spending (replaces `screen/estimator.py` `OpponentEconomy`, whose `eco()` and `refund()`
   are never called today, so its bounds only widen). Done when: on a recorded real match the cash interval contains
@@ -1041,11 +1052,26 @@ the last net tick) instead of perceived spending.
   decider thread with wall-clock deadlines (partial verdicts), rush pre-emption, dry-run actuator, latency log;
   measured on the 7 recorded traces in real time with 2 fork workers: frame age 4-5 ms p50, send -> event decision
   p95 426 / 425 ms (mine / park), 1203 ms (swamp, late-game forks); most thinks are cut by the deadline at 2 workers.
+  Status 2026-10-22 (G3, `live-async` / `live-resident` / `live-warm`; results doc above): deferred thinks on a
+  think thread, the act never forks (0 deadline hits); one decision per 6-tick frame on all four recorded feeds;
+  threat think wall 0.66-0.77 s mean (max 1.3-2.1 s), kill 0.10 s (swamp 1.13 s). Verdict-vs-sim equality on a
+  recorded position is the W1 determinism step (0 differences, lockstep). Open: the think latency against the model
+  (E6 status) and the refused native specs (Heli 1-1-1-1, some upgrades: 20 lost thinks of 9252 decisions;
+  `sim-native-gaps`).
 - [ ] **E4 First inputs offline (user).** Tutorial / solo, never online first (`LIVE_CALIBRATION.md` step 7). Done
   when: the bot completes an offline match with every action verified by perception. Depends on: E2, E7.
+  Status 2026-10-22: tools ready (`python3 -I tools/venv_run.py . -m bloonsim.live.run live --calib
+  screen_calibration/calib.json --armed --workers 8 ...`, G3 plan §5.3; verification is by memory, not perception).
+  User decision 2026-10-22: this run is also the E8 / E1 / E6 validation (no separate sessions). Blocked on the
+  calibration: no `screen_calibration/` exists; the user's screenshots of a Training match (shot1 mandatory) come
+  first, an agent builds the layout from them.
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.
+  Status 2026-10-22: the diff tool is `bloonsim.live.predict` (`--guest <B trace>` for an exact belief check through
+  the match layer's client mode); the self-check on a spectated trace is informational only (1 clean row of 74: the
+  real players' actions disturb every fork window). Waits on E4 and the user's §7 answers (E5 mode, account B's
+  recorder, the recorder in matchmaking).
 - [~] **E8 Memory feed** (branch `live-memory`, offline half done; `docs/io/LIVE_MEMORY.md`). One importer
   (`bloonsim/live/importer.py`: recorder snapshot -> engine `MatchState`, with synthesised SEND_STARTED and other
   events, tick renumbering, upgrade order) and the engine's own `build_observation` on it under
@@ -1059,6 +1085,11 @@ the last net tick) instead of perceived spending.
   passes on a Training match, and the recorder gaps that block live play are closed by the user's decision: the
   recorder staying armed in matchmaking (dormant today), a low-latency channel (shared-memory ring), the net-tick
   and round-ended hooks. Depends on: the user's session; B4b for `latency_s` (measured mirror lag).
+  Status 2026-10-22 (G3): the agent side is done: shared-memory ring `/btdb_live` (64 x 1 MiB, reader + writer,
+  `feed watch --channel ring`), frame v6 with `round_end`, `wall_ns` and the net-tick record from a real vtable hook
+  (377/377 static checks), importer exact on v6, opponent cash = the raw `NET_SYNCED` value (316/316 ticks equal to
+  the harness). Still dormant in matchmaking (user decision §7 Q1 of the G3 plan). The ring has never run against the
+  live game: the armed Training run (E4) is its validation (user decision 2026-10-22, no separate session).
 
 ## Why this order
 

@@ -344,8 +344,10 @@ def dense_state(gd: Any, dense_round: int, cache_dir: Path = S.DEFAULT_CACHE) ->
     path = Path(cache_dir) / f"dense_{key['fingerprint'][:12]}_{tag}.pkl"
     if path.is_file():
         try:
-            return pickle.loads(path.read_bytes())
-        except Exception:  # noqa: BLE001
+            ms = pickle.loads(path.read_bytes())
+            if S.config_is_current(ms):
+                return ms
+        except Exception:  # noqa: BLE001 - a stale pickle: regenerate
             pass
     m, slots = S.meta_match(gd, "park", 15, core="cpp")
     while m.result is None:

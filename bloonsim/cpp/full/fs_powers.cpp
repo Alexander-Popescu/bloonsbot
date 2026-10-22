@@ -833,7 +833,6 @@ void pw_run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     task.pw.make();
     PwTask& s = *task.pw;
     s.id = c.s.new_id();
-    task.c.id = s.id;
     s.task_type = n.task_type;
     s.player = side.index;
     s.power = t.power >= 0 ? t.power : K::empty;  // str(tctx.extra.get("power", ""))
@@ -1026,7 +1025,6 @@ static Task new_pw_task(Ctx& c, int kind, const TCtx& t) {
     task.pw.make();
     PwTask& s = *task.pw;
     s.id = c.s.new_id();
-    task.c.id = s.id;
     s.player = t.owner_player;
     s.power = t.power >= 0 ? t.power : K::empty;  // str(tctx.extra.get("power", ""))
     return task;
@@ -1671,7 +1669,6 @@ static bool status_task_from(PyObject* o, Task& task) {
         t.spec_obj = Val::ob(s[4]);
         t.power = intern(s[5]);
         t.spec = (int)spec;
-        task.c.id = t.id;
     }
     if (!ok && !PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "status_on_spawn tuple");
     return ok;
@@ -1716,7 +1713,6 @@ static bool eco_task_from(PyObject* o, int kind, Task& task) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "power live-task tuple");
         return false;
     }
-    task.c.id = t.id;
     return true;
 }
 
@@ -1755,7 +1751,6 @@ bool pw_task_from(PyObject* o, Task& task) {
     if (!ok) return false;
     t.task_type = intern(s[2]);
     t.power = intern(s[4]);
-    task.c.id = t.id;
     return true;
 }
 
@@ -1802,7 +1797,6 @@ static Task track_task(Ctx& c, int kind, const TaskNode& node, TCtx& t) {
     task.pw.make();
     PwTask& s = *task.pw;
     s.id = c.s.new_id();
-    task.c.id = s.id;
     Tower* tw = tctx_tower(t);
     s.owner_tower = tw ? tw->id : 0;
     s.player = t.owner_player;
@@ -2146,7 +2140,6 @@ bool pw_live_from(const Data& d, PyObject* o, Task& task) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "track live-task tuple");
         return false;
     }
-    task.c.id = t.id;
     return true;
 }
 

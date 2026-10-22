@@ -45,7 +45,7 @@ from bloonsim.decision.config import SearchConfig
 from bloonsim.decision.lines import LineMixin
 from bloonsim.decision.thinks import (KINDS, THINK_MODES, InlineRunner, ThinkContext, ThinkInput, ThinkTiming,
                                       early_defence, pool_delta, pool_snapshot, prefer_plan_step, race_kill_tick,
-                                      run_curve, run_kill, run_loop, run_query, run_threat, ticket)
+                                      run_curve, run_kill, run_loop, run_query, run_threat, soft_native_error, ticket)
 from bloonsim.match.actions import PlaceTower, UpgradeTower
 from bloonsim.players.scripted import ScriptedPlayer, _Budget, _Pending
 
@@ -334,6 +334,16 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.act_finished: list[tuple[Any, Any, dict[str, Any]]] = []
         self.think_cancelled: list[Any] = []
         self._loop_ft: tuple[int, int] = (0, 0)  # the anytime loop's (forks, ticks) finished in this act
+        #: [dec-native-guard] refused native specs (docs/decision/DESIGN.md "Refused native specs"): per think kind,
+        #: the thinks not launched because their belief holds a tower spec or a pending upgrade the C++ engine
+        #: refuses (``unsupported``: no fork, no budget, the previous verdict kept) and the thinks lost to a fork's
+        #: refused spec / UpgradeTower (soft errors: the act goes on); the reasons logged (once per distinct reason
+        #: per match); the act's check per belief object
+        self.think_unsupported: dict[str, int] = {}
+        self.think_soft_errors: dict[str, int] = {}
+        self._native_logged: set[tuple[str, str]] = set()
+        self._native_memo: dict[int, tuple[Any, Any]] = {}
+        self._checked_belief: Any = None  # _vuln_think -> _prep_threat: the belief it checked
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -504,6 +514,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         t0 = self._act_t0 = time.perf_counter()
         self._act_out = ()
         self._belief_memo = {}  # one belief per consumer for this decision (``_belief``; act-fast)
+        self._native_memo = {}  # the native check per belief of this decision (``_native_refusal``)
+        self._checked_belief = None
         self.act_launched = []
         self.act_finished = []
         self._act_ident = threading.get_ident()
@@ -598,9 +610,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 from bloonsim.decision.forkpool import ForkPoolError
 
                 if isinstance(e, ForkPoolError):
-                    raise  # hard failure: a fork needed the Python engine, a worker died, a stale build
-                self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
-                self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
+                    why = soft_native_error(e)
+                    if why is None:
+                        raise  # hard failure: a fork needed the Python engine, a worker died, a stale build
+                    # [dec-native-guard] a fork met a refused spec / UpgradeTower: this decision's thinks are lost,
+                    # the act goes on (the deferred twin is in _collect)
+                    self._think_soft_error(obs, "inline", why)
+                else:
+                    self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
+                    self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
         if self.scfg.checkpoint_reserve and self._match is not None:
             try:
                 self._checkpoint_think(obs)
@@ -1041,7 +1059,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             tm.late_ticks = max(0, now - self._think_first_due.pop(t.query_id, now))
             if tm.error is not None:
                 if isinstance(out, ForkPoolError):
-                    hard = hard or out
+                    why = soft_native_error(out)
+                    if why is None:
+                        hard = hard or out
+                    else:  # [dec-native-guard] a refused spec / UpgradeTower: the think is lost, not the act
+                        self._think_soft_error(obs, t.kind, why)
                 self._think_error(obs, t, out)
                 self.act_finished.append((t, tm, {"forks": None, "ticks": None, "pool": None}))
                 continue
@@ -1067,6 +1089,77 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         self._note(f"tick {obs.tick}: search failed: think {tk.query_id}: {type(exc).__name__}: {exc}")
         self.orders.append(f"t{obs.tick} search_error {type(exc).__name__}")
+
+    # ------------------------------------------------------------------ refused native specs (dec-native-guard)
+    def _native_refusal(self, belief: Any) -> Any:
+        """Why no fork of a think on ``belief`` can run natively, decided before any fork (one ``check_supported``
+        walk of the belief's towers and tasks plus its pending upgrades; docs/simulator/NATIVE_GAPS_2026-10-22.md
+        §5 (B)): a ``spec`` reason (a tower whose spec, or whose list aircraft's spec, the C++ engine refuses: Heli
+        Pilot x/4, Cobra 2/x and x/2) or an ``action`` reason (a pending UpgradeTower into such a tier). None = the
+        forks may run; every other reason kind is left to the forks (a ``NativeRequired`` there stays a hard error).
+        Memoised per belief object within one act; None without the extension."""
+        from bloonsim.fast import FallbackReason, available
+
+        if belief is None or not available():
+            return None
+        memo = self._native_memo
+        hit = memo.get(id(belief))
+        if hit is not None and hit[0] is belief:
+            return hit[1]
+        from bloonsim.fast.bridge import check_supported, upgrade_native
+
+        gd = self._gd_()
+        try:
+            r = check_supported(belief, gd)
+        except Exception:  # noqa: BLE001 - robustness: the forks decide (as before this check)
+            r = None
+        why = r if r is not None and getattr(r, "kind", "") == "spec" else None
+        if why is None:
+            after: dict[tuple[int, int], tuple[str, tuple[int, ...]]] = {}
+            for sa in sorted(getattr(belief, "pending_actions", ()) or (), key=lambda x: int(x.tick)):
+                a = sa.action
+                if not isinstance(a, UpgradeTower):
+                    continue
+                key = (int(sa.player) & 1, int(a.tower_id))
+                cur = after.get(key)
+                if cur is None:
+                    t = belief.sides[key[0]].towers.get(key[1])
+                    if t is None:
+                        continue
+                    cur = (str(t.type_name), tuple(t.upgrade_seq))
+                if not upgrade_native(gd, cur[0], cur[1], int(a.path)):
+                    why = FallbackReason("action", f"UpgradeTower {cur[0]}{cur[1]} path {int(a.path)} pending (the "
+                                                   "upgraded spec does not compile or its lifecycle is not native)",
+                                         key[1])
+                    break
+                after[key] = (cur[0], cur[1] + (int(a.path),))
+        memo[id(belief)] = (belief, why)
+        return why
+
+    def _native_log(self, obs: "Observation", what: str, label: str) -> None:
+        """One order line (and note) per distinct (what, reason) per match; tower ids are left out of the key."""
+        import re
+
+        key = (what, re.sub(r" \(tower \d+\)", "", str(label)))
+        if key in self._native_logged:
+            return
+        self._native_logged.add(key)
+        msg = f"t{obs.tick} r{obs.round} {what}: {label}"
+        self.orders.append(msg)
+        self._note(msg)
+
+    def _think_unsupported(self, obs: "Observation", kind: str, why: Any) -> None:
+        """A think of ``kind`` not launched: its belief is refused natively (:meth:`_native_refusal`). No fork, no
+        budget, no ``_Due``: the previous verdict stands; the think's timer advances as if it had run."""
+        self.think_unsupported[kind] = self.think_unsupported.get(kind, 0) + 1
+        self._native_log(obs, "think unsupported (no fork, previous verdict kept)",
+                         why.label if hasattr(why, "label") else str(why))
+
+    def _think_soft_error(self, obs: "Observation", kind: str, why: str) -> None:
+        """A think of ``kind`` lost to a fork's refused spec / UpgradeTower (``thinks.soft_native_error``): counted
+        and logged; the act goes on."""
+        self.think_soft_errors[kind] = self.think_soft_errors.get(kind, 0) + 1
+        self._native_log(obs, "think lost to a refused native spec (soft error)", why)
 
     def _cancel_thinks(self, kinds: set[str]) -> None:
         """Deferred: drop the queued / running / finished-not-applied thinks of ``kinds`` (a rush event supersedes
@@ -1119,7 +1212,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             # a counter-rush waits for a verdict that we survive: the survival re-check of the field, first in the
             # cycle (at once, then at most every latency_ticks)
             c["checking"], c["checked_at"] = True, obs.tick
-            self._vuln_think(obs, c["event"], survive=True)
+            if self._vuln_think(obs, c["event"], survive=True) is False:
+                c["checking"] = False  # unsupported natively: re-checked after latency_ticks
         for kind in think_order(cfg.fork_priority, kill_hot=self._kill_hot, at_risk=at_risk,
                                 rush_event=event is not None):
             if kind == "threat":
@@ -1141,14 +1235,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if cfg.vuln_finder and (self._cycle.exhausted or self._stopped()):
             return  # the cycle's budget (or the live deadline) went: the threat think runs at the next act
         if event is not None and cfg.defence and cfg.vuln_finder and not self._threat_busy:
-            self._vuln_think(obs, event)  # the re-check against the wave on the field, now
-            self._threat_busy = True
+            # the re-check against the wave on the field, now (not busy when unsupported natively: nothing launched)
+            self._threat_busy = self._vuln_think(obs, event) is not False
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
             return
         if (cfg.defence and cfg.vuln_finder and not self._threat_busy and obs.round >= cfg.threat_from_round
                 and obs.tick >= self._next_threat and not self._skip_threat(obs)):
-            self._vuln_think(obs)
-            self._threat_busy = True
+            self._threat_busy = self._vuln_think(obs) is not False
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
 
     def _kill_step(self, obs: "Observation", event: Any = None) -> None:
@@ -1169,6 +1262,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             st = self.kill_gate_stats
             st["due"] += 1
             belief = self._belief("kill")
+            why = self._native_refusal(belief)
+            if why is not None:
+                # [dec-native-guard] refused natively: no gate, no think, no curve, no budget; the previous verdict
+                # stands and the timer advances as if the think had run
+                self._think_unsupported(obs, ("counter" if cfg.counter_rush else "kill") if ev else "kill", why)
+                self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
+                return
             if cfg.kill_gate == "cheapest":  # DESIGN.md "Kill gate"
                 gate = self._kill_gate_check(obs, belief, cash)
                 run = gate.run
@@ -2000,19 +2100,32 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         with that margin (a death or an unresolved fork still fails); no fix search, and the result neither arms
         nor buys anything: it only clears the counter-rush.
 
-        Stages (decision/thinks.py): :meth:`_prep_threat`, ``thinks.run_threat``, :meth:`_finish_threat`."""
+        Stages (decision/thinks.py): :meth:`_prep_threat`, ``thinks.run_threat``, :meth:`_finish_threat`.
+
+        Returns False (nothing prepped, granted or launched) when the belief is refused natively
+        (:meth:`_native_refusal`: the think's outcome is ``unsupported``, the previous verdict stands), else True."""
+        belief = self._belief()
+        why = self._native_refusal(belief)
+        if why is not None:
+            self._think_unsupported(obs, "survive" if survive else "event" if event is not None else "threat", why)
+            return False
+        self._checked_belief = belief  # taken by _prep_threat (one belief build / base hash per think)
         tk, inp = self._prep_threat(obs, event, survive)
         self._launch(obs, tk, inp, run_threat, self._finish_threat)
+        return True
 
     def _prep_threat(self, obs: "Observation", event: Any = None, survive: bool = False) -> tuple[Any, ThinkInput]:
-        """The threat think's prep: the belief, the opponent cash projection and lattice, the defence candidates,
-        the tolerance, the grants, the trigger, a think copy of the policy, the early-rule and race inputs."""
+        """The threat think's prep: the belief (the one :meth:`_vuln_think` just checked natively, else built), the
+        opponent cash projection and lattice, the defence candidates, the tolerance, the grants, the trigger, a think
+        copy of the policy, the early-rule and race inputs."""
         from bloonsim.decision.queries import Budget
 
         cfg = self.scfg
         me = obs.player
         t0 = time.perf_counter()
-        belief = self._belief()
+        belief, self._checked_belief = self._checked_belief, None
+        if belief is None:
+            belief = self._belief()
         self._audit()
         from bloonsim.decision.bounds import boost_mode
 
@@ -2531,6 +2644,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             # I4: the opponent (the kill forks' defender) on the cash upper bound; the threat forks and the threat
             # lattice set the opponent's (attacker's) cash explicitly to the estimate
             belief = self._belief("kill")
+            why = self._native_refusal(belief)
+            if why is not None:  # [dec-native-guard] no loop forks on a refused belief (as an exhausted cycle)
+                self._think_unsupported(obs, "loop", why)
+                return st, dropped, None
             if st.kill_ok:
                 st.kill_lat, st.kill_plans = self._vc_kill_lattice(obs, belief, cash)
                 st.kill_ok = bool(st.kill_plans)  # nothing affordable: no kill question
@@ -2876,6 +2993,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     # ------------------------------------------------------------------ defence candidates
     def _defence_candidates(self, obs: "Observation", belief: Any) -> list["DefenceCandidate"]:
         from bloonsim.analysis.eco import step_cost
+        from bloonsim.decision.reactions import upgrades_native
         from bloonsim.decision.search import DefenceCandidate
 
         gd = self._gd_()
@@ -2897,6 +3015,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 return
             if cost > cap:
                 return
+            if not upgrades_native(belief, gd, me, actions):
+                return  # [dec-native-guard] an upgrade into a tier the C++ engine refuses: no fork could run it
             seen.add(key)
             out.append(DefenceCandidate(actions=actions, cost=cost, label=label, kind=kind, steps=steps))
 
@@ -3101,6 +3221,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                  "deadline": sum(1 for x in self.queries if x["kind"] == k
                                                  and x["stopped_by_deadline"])}
                              for k, v in sorted(qs.items())}
+        if self.think_unsupported or self.think_soft_errors:
+            # [dec-native-guard] thinks refused natively before any fork / lost to a fork's refused spec, by kind
+            by["unsupported"] = {"n": sum(self.think_unsupported.values()),
+                                 "by_kind": dict(sorted(self.think_unsupported.items())),
+                                 "soft_errors": sum(self.think_soft_errors.values()),
+                                 "soft_by_kind": dict(sorted(self.think_soft_errors.items())),
+                                 "reasons": sorted({r for _w, r in self._native_logged})[:20]}
         if self.rush_events:
             by["rush"] = {"events": len(self.rush_events),
                           "reacted": sum(1 for r in self.rush_events if r.get("reaction_tick") is not None),

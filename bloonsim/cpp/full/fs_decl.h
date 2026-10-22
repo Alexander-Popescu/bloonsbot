@@ -184,6 +184,11 @@ struct TCtx {
     // gets MoneyRange = (cur, cur) before FireAt; collectables._values_at_fire)
     bool has_rbe_money = false;
     double rbe_money = 0;
+    // [sim-lives-native] extra["lives_range_override"] = (lo, hi) (CApplyPlayerDamageTask sets the child
+    // Collectable's LivesRange +0x248/+0x254 = (a, a) before FireAt; collectables._values_at_fire reads it before
+    // LivesRange). Set by nobody yet: sim-cobra's PlayerDamage node sets it on the child's context.
+    bool has_lives_range_override = false;
+    double lives_range_override_lo = 0, lives_range_override_hi = 0;
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit

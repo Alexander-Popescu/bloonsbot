@@ -168,6 +168,49 @@ ROADMAP: B11's logging requirement ticked as met (status line under B11); Phase 
 D4 re-subjected, D11 / D12 added). Next: G3 (live chain) when the user's recordings exist; G1 (a) economy diffs on
 the same recordings.
 
+## G3 status (2026-10-22, coordinator)
+
+Design `docs/live/G3_PLAN_2026-10-21.md`; every agent-side branch merged on main by dd47972: wave 1 `live-ring`,
+`live-budgets`, `live-resident`, `live-recorder`, `live-predict`, `live-async`; wave 2 `live-hooks`, `live-warm`,
+`live-inputs`; follow-ups `live-netcash`, `live-powerready` (power refusal before the click; one `fork_base()` for
+every live fork), `live-cpp-lattice` (native `Lattice._build`). The coordinator measurement is
+`docs/live/results/g3_w1w2_2026-10-22.md`.
+
+- **Live chain (agent side).** Shared-memory ring `/btdb_live` (64 x 1 MiB) + frame v6 (`round_end`, `wall_ns`, the
+  net-tick record from a real vtable hook; recorder static checks 377/377); importer exact on v6 with the raw
+  `NET_SYNCED` opponent cash (= the harness's meaning, 316/316 ticks); deferred thinks on a think thread (the act
+  never forks; inline stays byte-equal and the default); resident beliefs and recipes (bases per think 16 -> 0);
+  warm-up before the clock (first think prep 205 -> 2.4 ms); memory-verified input layer (`live/actuate.py`:
+  OfflineGuard = Training only, rate caps, STOP file, dry run by default; `live/run.py live | probe | replay`);
+  budgets as regression checks on the logs (`live/budgets.py`); the E5 diff (`live/predict.py`, `--guest` through
+  the match layer's client mode). Dry runs: mine 156 of 158 actions planned + 2 rejected `power_not_ready` (by
+  design), swamp 219 / 219, 0 plan errors. Done.
+- **Measurement (W1 + W2).** The loop holds its budgets on the four recorded feeds in real time (act p95 6-7 ms,
+  frame age p95 15-16 ms, 0 deadline hits, 0 cash-bound violations); determinism 549 decisions / 1468 forks / 0
+  differences; the farms anytime step 83 ms (the G2 gap closed). **Two findings:** (1) think results land 2-4x
+  later than the harness models (`latency_ticks` 30 / `rush_latency_ticks` 12): periodic p95 42-122 ticks late,
+  event p95 18-49 against a budget of 6, so `think_late` / `event_think_late` FAIL on every Battles TV trace; (2) a
+  fork with a spec the C++ engine refuses (Heli Pilot 1-1-1-1 `ChangeSubtaskEnabled`, some upgrades; the Cobra tasks
+  would too) loses the whole think: 19 of 5657 swamp decisions, 1 of 3600 mine. Decisions: `c10-forks` part 2 and the
+  rest of C10 first, re-measure, then set the modelled latencies to the measured live values with the paired
+  evaluation (Q4 after that); `sim-native-gaps` enumerates the refused specs and proposes the port and the live
+  mitigation.
+- **User sessions (user decision 2026-10-22: one integrated run).** The feed watchers (E8) and the dry run + probe
+  (E1 / E6) are not run separately: the armed Training run (E4) validates the chain, its latency log covers the ring
+  feed and timing, its actuation log every click verified against memory. Before it: screenshots
+  `screen_calibration/shot1..4.png` from a Training match (shot1 mandatory), from which an agent builds the real
+  client's HUD layout and `calib.json` (there is no calibration today; the bot cannot infer button positions from a
+  failed click). Then E5 (private match) with the three §7 decisions (recorder in matchmaking, E5 mode, account B's
+  recorder). **Not done: these need the user.**
+- **Gate on the final main.** `tests/fast tests/conformance tests/decision tests/live tests/train -m "not slow"`:
+  2136 passed, 21 xfailed, one failure from a stale bench cache (`scratch/bench_cache` pickles from 10-18 predate
+  `UnknownsConfig.round_timer_list`), fixed in dd47972 (the loaders regenerate a pickle whose config lacks a current
+  field).
+
+ROADMAP: Phase E statuses appended (E2's cash-slack item closed, E6 / E7 measured on the recorded feeds, E8's agent
+side done, E1 / E4 / E5 waiting on the user). Next: the user's screenshots and the armed Training run; meanwhile C10
+(`c10-forks` part 2, `c10-tasks`) and the native-gap port; G4 stage-1 run after the user's §7 answers.
+
 ## Sequencing
 
 | Order | Work | Who | Gate |

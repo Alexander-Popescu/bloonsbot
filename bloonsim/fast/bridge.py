@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import weakref
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -430,8 +432,10 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return None
     if kind == "collectable":
         ref, path = task.ref, task.path
-        if task.children or task.gives_lives or task.lives:
-            return FallbackReason("task", "collectable children / lives", owner)
+        # [sim-lives-native] gives_lives / lives are native (do_collect -> give_lives, fs_match.cpp); an embedded
+        # children tuple (no ref) is not
+        if task.children:
+            return FallbackReason("task", "collectable children", owner)
     else:
         ref, path = task.task_ref
         rf = task.rf
@@ -671,6 +675,30 @@ def _upgrade_refused(gd: "GameData", t: Any, path: Any) -> bool:
     except (SpecUnsupported, LookupError, ValueError, TypeError):
         return True
     return bool((pack.get("life") or {}).get("reason"))
+
+
+#: [dec-native-guard] gd -> {(type, seq, path): native} (:func:`upgrade_native`)
+_UPGRADE_NATIVE: "weakref.WeakKeyDictionary[Any, dict[tuple, bool]]" = weakref.WeakKeyDictionary()
+
+
+def upgrade_native(gd: "GameData", type_name: str, seq: Any, path: Any) -> bool:
+    """[dec-native-guard] Whether an UpgradeTower of a ``type_name`` tower bought in purchase order ``seq`` on
+    ``path`` leaves a tower the C++ engine runs: False exactly when fs_actions.cpp's precheck refuses it (the next
+    purchase is legal and its spec does not compile or its lifecycle is not native: ``_upgrade_refused``; today Heli
+    Pilot x/3 -> x/4 and Cobra 1/x -> 2/x, x/1 -> x/2, docs/simulator/NATIVE_GAPS_2026-10-22.md §2.2 class C). An
+    illegal upgrade is True (rejected natively, not refused). Memoised per (gd, type, seq, path); True without the
+    extension (nothing forks natively then, so nothing is filtered)."""
+    memo = _UPGRADE_NATIVE.get(gd)
+    if memo is None:
+        memo = _UPGRADE_NATIVE.setdefault(gd, {})
+    key = (type_name, seq if type(seq) is tuple else tuple(seq), path)
+    hit = memo.get(key)
+    if hit is None:
+        from bloonsim.fast import available
+
+        t = SimpleNamespace(type_name=str(type_name), upgrade_seq=tuple(int(p) for p in seq))
+        hit = memo[key] = (not available()) or not _upgrade_refused(gd, t, int(path))
+    return hit
 
 
 def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:

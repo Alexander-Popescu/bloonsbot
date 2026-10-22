@@ -120,6 +120,7 @@ def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: 
     ``cash``, plus the sell values), cheapest legal upgrade first (repeatedly, over every attack tower).
     ``sell=False``: no sells, the upgrades the cash alone buys (the kill finder's ``income`` reaction)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.fast.bridge import upgrade_native
     from bloonsim.match.actions import SellTower, UpgradeTower
 
     eco = {t for t in eco_types if t in gd.towers}
@@ -132,6 +133,7 @@ def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: 
     pm = float(gd.rules.price_modifier)
     tiers = {t.id: list(tiers_of(tuple(t.upgrade_seq))) for t in towers if t.type_name not in eco}
     types = {t.id: t.type_name for t in towers}
+    seqs = {t.id: tuple(t.upgrade_seq) for t in towers}  # [dec-native-guard] purchase orders (upgrade_native)
     ups = []
     while True:
         best = None
@@ -143,15 +145,43 @@ def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: 
                 if tier >= len(prices) or not is_legal_combo(gd, types[tid], n1, n2):
                     continue
                 c = float(prices[tier]) * pm
-                if c <= total and (best is None or (c, tid, path) < best[:3]):
-                    best = (c, tid, path)
+                if (c <= total and (best is None or (c, tid, path) < best[:3])
+                        and upgrade_native(gd, types[tid], seqs[tid], path)):
+                    best = (c, tid, path)  # never an upgrade the C++ engine refuses (NATIVE_GAPS §6a)
         if best is None:
             break
         c, tid, path = best
         total -= c
         tiers[tid][path] += 1
+        seqs[tid] = seqs[tid] + (path,)
         ups.append(UpgradeTower(tid, path))
     return sells, ups
+
+
+def upgrades_native(ms: "MatchState", gd: "GameData", side: int, actions: Iterable[Any]) -> bool:
+    """[dec-native-guard] Whether every UpgradeTower of ``actions``, applied in order to ``side``'s towers in
+    ``ms``, upgrades into a tier the C++ engine runs (``bridge.upgrade_native``; a fork carrying a refused one dies at
+    its first step: docs/simulator/NATIVE_GAPS_2026-10-22.md §3). Other actions, and upgrades of a tower id not on
+    the board, pass."""
+    from bloonsim.fast.bridge import upgrade_native
+    from bloonsim.match.actions import UpgradeTower
+
+    towers = ms.sides[int(side)].towers
+    after: dict[int, tuple[str, tuple[int, ...]]] = {}
+    for a in actions:
+        if not isinstance(a, UpgradeTower):
+            continue
+        tid = int(a.tower_id)
+        cur = after.get(tid)
+        if cur is None:
+            t = towers.get(tid)
+            if t is None:
+                continue
+            cur = (str(t.type_name), tuple(t.upgrade_seq))
+        if not upgrade_native(gd, cur[0], cur[1], int(a.path)):
+            return False
+        after[tid] = (cur[0], cur[1] + (int(a.path),))
+    return True
 
 
 _PLACE_PLANNERS: dict[tuple[str, str, tuple[str, ...], float], Any] = {}
@@ -476,6 +506,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                 have += v
             if have < cost:
                 continue
+            if not upgrades_native(ms, gd, side, c.actions):
+                continue  # [dec-native-guard] an upgrade the C++ engine refuses: no fork could run it
             out.append(Reaction(key=f"buy:{c.label}", kind="buy", actions=tuple(sells_needed) + tuple(c.actions),
                                 price=float(cfg.price_buy) + cost / float(cfg.price_buy_cost_div)
                                 + float(cfg.price_buy_per_sell) * len(sells_needed), cost=cost,

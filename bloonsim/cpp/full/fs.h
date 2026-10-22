@@ -358,6 +358,9 @@ struct Rules {
     i64 camo_unlock_round = 12, regen_unlock_round = 8;
     double camo_cost_mod = 2.2, regen_cost_mod = 1.8;
     double power_energy_cost = 0, power_global_cooldown = 0;
+    // [sim-lives-native] economy.give_lives (HealthLimit) and collectables.collected_lives (UseSingleLife: gain 0)
+    i64 health_limit = 150;
+    bool use_single_life = false;
 };
 
 #include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
@@ -603,6 +606,18 @@ struct Bloons {
     // build, the export, the observation, the counts. Per row, n entries; all 0 after an import or a compaction
     std::vector<u8> purged;
     i64 n_purged = 0;
+    // [C10-2] the live-row list: the ascending indices of the rows that are not purged (live.size() == n - n_purged).
+    // Appended by every row append (fill_row), stable-filtered by purge_dead, rebuilt by compact and the import; every
+    // per-row pass of the BLOONS phase and the grid build walks it instead of [0, n). Internal (not exported); a clone
+    // copies it
+    std::vector<i64> live;
+    // [C10-3] the row space's identity: a fresh value whenever the row indices change (compact, the import), so the
+    // grid's incremental build knows that its previous order still names the same rows (rows are only appended between)
+    u64 row_epoch = 0;
+    static u64 new_row_epoch() {
+        static std::atomic<u64> c{0};
+        return c.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
 
     void resize(i64 m);
     i64 row_of(i64 bid) const {  // ids ascending. [C4b] branchless lower bound (the same row)
@@ -831,30 +846,39 @@ struct Task {
     int kind = TK_PROJECTILE;
     bool alive = true;
     Projectile p;
-    LiveTask l;  // package 3 kinds: TK_TIMER / TK_TIMERFIRE / TK_EFFECT / TK_AOE / TK_CHAIN (fs_tasks.h)
+    // [C10-6] the package-3 and collectable payloads are boxed like m / rd / pw (null until make(); a copy deep-copies
+    // them): a projectile, the bulk of the tasks, no longer carries ~1 KB of unused inline state through every spawn,
+    // move and CLEAN_TARGETS shift. The kinds that own a box make it where the task is built (the run-time builders and
+    // the import); a reader of a box whose kind may not own it goes through the null-safe accessors below, which return
+    // the values the inline default-constructed member had (id 0, remove_on_round_end false, ...).
+    Box<LiveTask> l;  // package 3 kinds: TK_TIMER / TK_TIMERFIRE / TK_EFFECT / TK_AOE / TK_CHAIN / ... (fs_tasks.h)
     Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
-    ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
-    Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; the id is mirrored in c.id)
+    Box<ColTask> c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
+    Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; id() reads pw->id, which c.id mirrored before)
     bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SPAWN_EVENT; }
+    bool is_pw() const { return kind >= TK_PW_PROFILE && kind <= TK_PW_WIPE; }
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;
-        if (is_live3()) return l.id;
+        if (is_live3()) return l ? l->id : 0;
         if (kind == TK_TOWER_MODIFIER) return m->id;
         if (kind == TK_ROUND_DURATION) return rd->id;
-        return c.id;
+        if (is_pw()) return pw->id;  // [C10-6] every TK_PW_* builder set c.id = pw->id; pw->id is never rewritten
+        return c ? c->id : 0;
     }
     // the live task's target_bloon (engine.tasks.clean_targets): nullptr when the kind has none
     bool* has_target_bloon() {
         if (kind == TK_PROJECTILE) return &p.has_target;
-        if (kind == TK_RANDOMFIRE) return &c.has_target;
-        if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) return &l.has_target;  // TimerState
+        if (kind == TK_RANDOMFIRE) return &c->has_target;
+        if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) return &l->has_target;  // TimerState
         if (kind == TK_PW_FOT) return &pw->has_target;  // [B-147] FireOverTimeState
         return nullptr;
     }
     i64 target_bloon() const {
         if (kind == TK_PW_FOT) return pw->target_bloon;
-        return kind == TK_PROJECTILE ? p.target_bloon : (is_live3() ? l.target_bloon : c.target_bloon);
+        if (kind == TK_PROJECTILE) return p.target_bloon;
+        if (is_live3()) return l ? l->target_bloon : 0;
+        return c ? c->target_bloon : 0;
     }
 };
 
@@ -886,6 +910,11 @@ struct Grid {
     std::vector<u8> col_moved;   // per grid column
     float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
     u64 build_id = 0;        // [C4b] bumped by every build (the scan memo's grid identity)
+    // [C10-3] incremental build (fs_targeting.cpp build_grid_impl): rows / keys / cell_start / rkey above are the next
+    // build's starting point when the last build had a cell table (inc_ok) over the same row space (row_epoch ==
+    // Bloons::row_epoch). A clone copies them with the grid
+    bool inc_ok = false;
+    u64 row_epoch = 0;
 };
 
 struct Side {
@@ -1220,6 +1249,8 @@ i64 queued_against(const State& s, int sender);  // match.sends.queued_against (
 // match level
 void post(Ctx& c, i64 sender, int kind, Dict payload);
 void lose_lives(Ctx& c, i64 player, i64 amount);
+// [sim-lives-native] match.economy.give_lives (LimitHealth cap, n >= 1001 -> -2, LIVES_GAINED, event 9); returns n
+i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health);
 u64 stream_next_u64(State& s, int name);
 i64 stream_minstd_seed(State& s, int name);
 

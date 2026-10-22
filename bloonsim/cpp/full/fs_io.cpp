@@ -369,6 +369,7 @@ bool data_from_pack(PyObject* pack, Data* D) {
         RB(disable_regen_bloons); RB(can_send_bloons); RI(bloon_unlock_round_offset);
         RF(bloon_unlock_round_multiplier); RI(camo_unlock_round); RI(regen_unlock_round); RF(camo_cost_mod);
         RF(regen_cost_mod); RF(power_energy_cost); RF(power_global_cooldown);
+        RI(health_limit); RB(use_single_life);  // [sim-lives-native]
         PyObject* fc = getk(rules, "bloons_forced_camo");
         if (!fc) return false;
         Seq s(fc);
@@ -1072,6 +1073,9 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
     b.resize(n);
     b.purged.assign((size_t)n, 0);  // [C9-1] an imported table holds no purged rows
     b.n_purged = 0;
+    b.live.resize((size_t)n);  // [C10-2] every row live, in row order
+    for (i64 i = 0; i < n; i++) b.live[(size_t)i] = i;
+    b.row_epoch = Bloons::new_row_epoch();  // [C10-3] a new row space (no previous grid order applies)
     b.gone.clear();  // gone_memo: GoneTower identity -> Bloons::gone index (shared with the side's projectiles)
     ok = sparse_from(t[20], b, b.statuses, [&b, &gone_memo](PyObject* v, std::vector<StatusInst>* out) {
              Seq s(v);
@@ -1108,11 +1112,8 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ldt = sparse_to(b, b.last_damage_type, [](int v) { PyObject* o = pystr(v); Py_INCREF(o); return o; });
     PyObject* ef = sparse_to(b, b.engine_flags, [](i64 v) { return PyLong_FromLongLong(v); });
     PyObject* hist = sparse_to(b, b.regrow_history, [](const std::vector<i64>& v) { return ints_to_tuple(v); });
-    if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only)
-        std::vector<i64> keep;
-        keep.reserve((size_t)b.live_rows());
-        for (i64 i = 0; i < b.n; i++)
-            if (!b.purged[(size_t)i]) keep.push_back(i);
+    if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only); [C10-2] the live-row list
+        const std::vector<i64>& keep = b.live;
         const i64 m = (i64)keep.size();
         auto g = [&](const auto& v) {
             using T = typename std::decay<decltype(v[0])>::type;
@@ -1278,7 +1279,8 @@ static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vec
 
 static bool live_from(const Data& d, const Seq& s, Task& task) {
     PyObject* tag = s[0];
-    LiveTask& l = task.l;
+    task.l.make();  // [C10-6] (a refused tuple raises; the task is then discarded)
+    LiveTask& l = *task.l;
     int kind;
     Py_ssize_t want;
     if (PyUnicode_CompareWithASCIIString(tag, "sacrifice") == 0) {
@@ -1391,7 +1393,7 @@ static bool is_live3_tag(PyObject* tag) {
 }
 
 static PyObject* live_to(const Data& d, const Task& task) {
-    const LiveTask& l = task.l;
+    const LiveTask& l = *task.l;
     if (task.kind == TK_SACRIFICE)
         return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
                              l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
@@ -1622,10 +1624,10 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
         // hands every one the same object): one shared Tower per id
         std::vector<std::shared_ptr<Tower>> shared;
         auto share = [&](Task& k) {
-            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
+            if (k.kind != TK_RANDOMFIRE || !k.c->user_tower) return;
             for (auto& u : shared)
-                if (u->id == k.c.user_tower->id) { k.c.user_tower = u; return; }
-            shared.push_back(k.c.user_tower);
+                if (u->id == k.c->user_tower->id) { k.c->user_tower = u; return; }
+            shared.push_back(k.c->user_tower);
         };
         for (auto& k : sd.tasks) share(k);
         for (auto& k : sd.pending_tasks) share(k);

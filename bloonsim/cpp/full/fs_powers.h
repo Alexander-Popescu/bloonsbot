@@ -39,7 +39,7 @@ struct StatusSpec;
 struct Tower;
 struct TaskNode;
 struct SmCache;  // fs_powers.cpp: SpawnModifier::cache (powers_bloon.apply_at_spawn's reads of the params)
-// live-task kinds of this package (fs.h TaskKind; the id is mirrored in Task::c.id so Task::id() finds it)
+// live-task kinds of this package (fs.h TaskKind; [C10-6] Task::id() reads Task::pw->id for these kinds)
 enum PwTaskKind : int {
     TK_PW_PROFILE = 80,  // "sabotage_profile"
     TK_PW_IOT = 81,      // "income_over_time"

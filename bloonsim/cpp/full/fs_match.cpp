@@ -17,6 +17,7 @@ int spawned, pops, children, leaks, leaked_rbe, regrows, cash_income, spent, inc
 int EV_ROUND_STARTED, EV_ROUND_COMPLETED, EV_ROUND_SCHEDULED, EV_INCOME_PAID, EV_INCOME_CHANGED, EV_CASH_CHANGED,
     EV_SEND_QUEUED, EV_SEND_STARTED, EV_BLOON_LEAKED, EV_LIVES_LOST, EV_POWER_ACTIVATED, EV_ACTION_REJECTED,
     EV_MATCH_ENDED, EV_SEND_PURCHASED, EV_UNKNOWN_FALLBACK, EV_UNIMPLEMENTED;
+int EV_LIVES_GAINED;  // [sim-lives-native] economy.give_lives (only fs_match.cpp emits it: no extern in fs.h)
 int sent_wave, bloon_boost, round_complete, host_start_round, net_tick, power_effect;
 int initial, host_complete, guest_complete, both_host_last, failsafe;
 int Tower, Bloon, Track, Ceramic, MOAB, ZOMG, BFB, Red, empty, both_dead, lives_reason, limit, unimplemented, unknown,
@@ -44,7 +45,8 @@ void init_keys() {
     I(EV_ROUND_STARTED, "round_started") I(EV_ROUND_COMPLETED, "round_completed")
     I(EV_ROUND_SCHEDULED, "round_scheduled") I(EV_INCOME_PAID, "income_paid") I(EV_INCOME_CHANGED, "income_changed")
     I(EV_CASH_CHANGED, "cash_changed") I(EV_SEND_QUEUED, "send_queued") I(EV_SEND_STARTED, "send_started")
-    I(EV_BLOON_LEAKED, "bloon_leaked") I(EV_LIVES_LOST, "lives_lost") I(EV_POWER_ACTIVATED, "power_activated")
+    I(EV_BLOON_LEAKED, "bloon_leaked") I(EV_LIVES_LOST, "lives_lost") I(EV_LIVES_GAINED, "lives_gained")
+    I(EV_POWER_ACTIVATED, "power_activated")
     I(EV_ACTION_REJECTED, "action_rejected") I(EV_MATCH_ENDED, "match_ended") I(EV_SEND_PURCHASED, "send_purchased")
     I(EV_UNKNOWN_FALLBACK, "unknown_fallback") I(EV_UNIMPLEMENTED, "unimplemented")
     I(sent_wave, "sent_wave") I(bloon_boost, "bloon_boost") I(round_complete, "round_complete")
@@ -391,6 +393,30 @@ void lose_lives(Ctx& c, i64 player, i64 amount) {
     Dict pl;
     pl.push_back(KV{K::lives, Val::in(p.lives)});
     post(c, player, K::lives, std::move(pl));
+}
+
+// [sim-lives-native] economy.give_lives (CGame::HandleEvent(CGiveLivesEvent*) @0x100217dd0): nothing once the game
+// is over (a mirror field is refused by bridge.config_reason); with `limit_health` (Collectable LimitHealth) and
+// u32(lives + n) > u32(HealthLimit), n = HealthLimit - lives (negative when already above the cap); AddHealth turns
+// n >= 1001 into -2 (anti-cheat); then LIVES_GAINED and network event 9 with the new total, as lose_lives. Returns n.
+i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health) {
+    Player& p = c.s.players[(size_t)player];
+    if (p.game_over) return 0;
+    i64 n = amount;
+    if (limit_health) {
+        const i64 cap = (i64)((u64)c.d.rules.health_limit & 0xFFFFFFFFull);
+        if ((i64)((u64)(p.lives + n) & 0xFFFFFFFFull) > cap) n = cap - p.lives;
+    }
+    if (n >= 0x3E9) n = -2;
+    p.lives += n;
+    Dict data;
+    data.push_back(KV{K::amount, Val::in(n)});
+    data.push_back(KV{K::lives, Val::in(p.lives)});
+    c.emit(K::EV_LIVES_GAINED, player, player, std::move(data));
+    Dict pl;
+    pl.push_back(KV{K::lives, Val::in(p.lives)});
+    post(c, player, K::lives, std::move(pl));
+    return n;
 }
 
 static void process_income(Ctx& c) {
@@ -827,13 +853,13 @@ State::State(const State& o)
                 k.pw->user_tower = std::make_shared<Tower>(*k.pw->user_tower);
                 return;
             }
-            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
-            const Tower* old = k.c.user_tower.get();
+            if (k.kind != TK_RANDOMFIRE || !k.c->user_tower) return;  // [C10-6] a RandomFire owns its box
+            const Tower* old = k.c->user_tower.get();
             for (auto& p : m)
-                if (p.first == old) { k.c.user_tower = p.second; return; }
+                if (p.first == old) { k.c->user_tower = p.second; return; }
             auto n = std::make_shared<Tower>(*old);
             m.emplace_back(old, n);
-            k.c.user_tower = n;
+            k.c->user_tower = n;
         };
         for (auto& k : sd.tasks) fix(k);
         for (auto& k : sd.pending_tasks) fix(k);

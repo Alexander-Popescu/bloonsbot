@@ -246,7 +246,7 @@ def fix_price(ms: "MatchState", side: int, actions: Sequence[Any], gd: "GameData
 
 def _sell_up(ms: "MatchState", side: int, gd: "GameData", cash: float | None) -> tuple[Any, ...] | None:
     from bloonsim.decision.killfinder import _upgrades_dearest_first
-    from bloonsim.decision.reactions import sell_values
+    from bloonsim.decision.reactions import sell_values, upgrades_native
     from bloonsim.match.actions import SellTower
 
     sells = sell_values(ms, gd, int(side))
@@ -254,8 +254,8 @@ def _sell_up(ms: "MatchState", side: int, gd: "GameData", cash: float | None) ->
         return None
     total = (float(ms.players[int(side)].cash) if cash is None else float(cash)) + sum(v for _, v in sells)
     ups = _upgrades_dearest_first(ms, gd, int(side), total)[:1]
-    if not ups:
-        return None
+    if not ups or not upgrades_native(ms, gd, int(side), ups):
+        return None  # [dec-native-guard] none, or the dearest is a tier the C++ engine refuses
     return tuple(SellTower(tid) for tid, _ in sells) + tuple(ups)
 
 
@@ -281,9 +281,13 @@ def resolve_fix(label: str, ms: "MatchState", side: int, gd: "GameData", *,
     if not _legal_steps(gd, typ, a, b, path, n):
         return None
     sd = ms.sides[int(side)]
+    from bloonsim.decision.reactions import upgrades_native
+
     for t in sorted(sd.towers.values(), key=lambda x: x.id):
         if t.kind == "tower" and t.type_name == typ and int(t.p1) == a and int(t.p2) == b:
-            return tuple(UpgradeTower(int(t.id), path) for _ in range(n))
+            acts = tuple(UpgradeTower(int(t.id), path) for _ in range(n))
+            # [dec-native-guard] not into a tier the C++ engine refuses (no fork could run it)
+            return acts if upgrades_native(ms, gd, int(side), acts) else None
     return None
 
 
@@ -302,6 +306,7 @@ def fix_applicable(label: str, towers: Iterable[Sequence[Any]] | None) -> bool:
 def fix_candidates(ms: "MatchState", side: int, gd: "GameData", *, max_n: int = 10) -> list[Any]:
     """The fix candidates of a position (module docstring "Fixes"): ``DefenceCandidate``s with portable labels,
     cut to ``max_n`` by (cost, label). Pure on the state (no belief, no player)."""
+    from bloonsim.decision.reactions import upgrades_native
     from bloonsim.decision.search import DefenceCandidate
 
     side = int(side)
@@ -328,7 +333,9 @@ def fix_candidates(ms: "MatchState", side: int, gd: "GameData", *, max_n: int = 
                 if label not in seen and _legal_steps(gd, t.type_name, int(t.p1), int(t.p2), path, n):
                     from bloonsim.match.actions import UpgradeTower
 
-                    add(label, tuple(UpgradeTower(int(t.id), path) for _ in range(n)))
+                    acts = tuple(UpgradeTower(int(t.id), path) for _ in range(n))
+                    if upgrades_native(ms, gd, side, acts):  # [dec-native-guard] no tier the C++ engine refuses
+                        add(label, acts)
     for typ in dict.fromkeys(ms.players[side].loadout.towers):
         if typ in ECO_TYPES or typ not in gd.towers:
             continue
