@@ -402,7 +402,8 @@ def _pick(params: Mapping[str, Any], names: Iterable[str]) -> dict[str, Any]:
 # ------------------------------------------------------------------------------------------------------------------
 
 _KILL_KW = ("sim_s", "lives_margin", "reactions", "assume_ready", "strip_attacker", "require_native", "attacker_cash",
-            "expand", "finder", "escalate", "reaction_delay", "places", "defender_forks", "defender_towers")
+            "expand", "finder", "escalate", "reaction_delay", "places", "defender_forks", "defender_towers",
+            "defender_fixes")
 _VULN_KW = ("opp_cash", "tolerance", "sim_s", "armed_from", "next_decision", "period", "stamp_delay", "candidates",
             "strip_attacker", "require_native", "default_armed", "gate_frac", "escalate", "trigger",
             "trigger_classes", "trigger_exclude", "trigger_price", "baseline_leaks", "start_offsets")
@@ -554,7 +555,7 @@ def _vote_kill(res: Any, spec: QuerySpec, state: Any, gd: Any, logex: _LogExecut
     side = int(spec.params["side"])
     fkw = {k: kw[k] for k in ("sim_s", "lives_margin", "reactions", "assume_ready", "strip_attacker", "require_native",
                               "attacker_cash", "escalate", "reaction_delay", "places", "defender_forks",
-                              "defender_towers") if k in kw}
+                              "defender_towers", "defender_fixes") if k in kw}
     finders: list[tuple[int, Any]] = []
     for s in range(1, K):
         kf = KillFinder(perturb_rng(state, s), side, gd, executor=logex, **fkw)
