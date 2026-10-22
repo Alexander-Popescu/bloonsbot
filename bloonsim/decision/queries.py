@@ -328,8 +328,8 @@ def _plain(v: Any) -> Any:
         return {str(k): _plain(x) for k, x in v.items()}
     if isinstance(v, frozenset):
         return sorted(str(x) for x in v)
-    if dataclasses.is_dataclass(v) and not isinstance(v, type):
-        return {f.name: _plain(getattr(v, f.name)) for f in dataclasses.fields(v)}
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):  # [C10-1b] fields marked record=False stay out
+        return {f.name: _plain(getattr(v, f.name)) for f in dataclasses.fields(v) if f.metadata.get("record", True)}
     if isinstance(v, (int, float, str, bool)) or v is None:
         return v
     return repr(v)
@@ -403,10 +403,10 @@ def _pick(params: Mapping[str, Any], names: Iterable[str]) -> dict[str, Any]:
 
 _KILL_KW = ("sim_s", "lives_margin", "reactions", "assume_ready", "strip_attacker", "require_native", "attacker_cash",
             "expand", "finder", "escalate", "reaction_delay", "places", "defender_forks", "defender_towers",
-            "defender_fixes")
+            "defender_fixes", "shadow")
 _VULN_KW = ("opp_cash", "tolerance", "sim_s", "armed_from", "next_decision", "period", "stamp_delay", "candidates",
             "strip_attacker", "require_native", "default_armed", "gate_frac", "escalate", "trigger",
-            "trigger_classes", "trigger_exclude", "trigger_price", "baseline_leaks", "start_offsets")
+            "trigger_classes", "trigger_exclude", "trigger_price", "baseline_leaks", "start_offsets", "shadow")
 _FIX_KW = ("opp_cash", "threats", "sim_s", "armed_from", "next_decision", "period", "stamp_delay", "plan_discount",
            "strip_attacker")
 _JUDGE_KW = ("belief", "max_forks", "max_plans", "tolerance_frac", "sim_s", "period", "spacing_options",

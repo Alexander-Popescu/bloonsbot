@@ -15,8 +15,14 @@ per read, as before C10-7), ``ab`` (alternate export / native ``--reps`` times p
 compare the records field by field outside the volatile fields). On a tree without ``Rollout.queue_head`` (the branch
 base) the mode is ``base`` whatever is asked.
 
+``--shadow`` [c10-forks C10-1b]: ``run_forks(shadow=)`` off (default), on, or ``both`` (each repetition runs off then
+on: same load; the records are compared field by field). With the shadow on it also prints the forks that asked for
+a shadow, the valid ones (%), the fallbacks by reason (``PoolStats.shadow_fallbacks``) and the ticks run shadowed.
+Every mode runs once per ``--reps`` repetition, alternating.
+
 Usage (from the worktree root, through tools/venv_run.py; plain build; seconds-long):
-  tools/prof_forks.py [--rounds 13,26] [--n 8] [--head native|export|ab] [--reps 1] [--cprofile] [--json out.json]
+  tools/prof_forks.py [--rounds 13,26] [--n 8] [--head native|export|ab] [--shadow off|on|both] [--reps 1]
+                      [--cprofile] [--json out.json]
 """
 
 from __future__ import annotations
@@ -50,6 +56,8 @@ def _args() -> argparse.Namespace:
     ap.add_argument("--n", type=int, default=8, help="positions per round")
     ap.add_argument("--map", default="park")
     ap.add_argument("--head", default="native", choices=("native", "export", "ab"))
+    ap.add_argument("--shadow", default="off", choices=("off", "on", "both"),
+                    help="[C10-1b] run_forks(shadow=): off, on, or both (alternated, records compared)")
     ap.add_argument("--reps", type=int, default=1, help="run_forks repetitions per round (and per mode with ab)")
     ap.add_argument("--cprofile", action="store_true", help="a cProfile pass of the last round (after the timers)")
     ap.add_argument("--json", default=None)
@@ -105,6 +113,19 @@ def _install(head: str) -> str:
         kind = "vuln" if "vuln_fork_python" in STACK else "kill" if "kill_fork_python" in STACK else "other"
         C[f"exports:{kind}"] += 1
         return _export(*a, **k)
+
+    from bloonsim.decision import forkpool as FP
+
+    _note = getattr(FP.PoolStats, "note_shadow", None)
+    if _note is not None:  # [C10-1b] valid shadowed ticks vs the discarded attempts' ticks
+        def note_shadow(self, rec):  # noqa: ANN001, ANN202
+            s = str(getattr(rec, "shadow", "") or "")
+            if s == "on":
+                C["shadow_valid_ticks"] += int(rec.shadow_ticks)
+            elif s.startswith("fallback:"):
+                C["shadow_wasted_ticks"] += int(rec.shadow_ticks)
+            return _note(self, rec)
+        FP.PoolStats.note_shadow = note_shadow
 
     Rollout.step = step
     Rollout.clone = _timed("clone", Rollout.clone)
@@ -181,8 +202,9 @@ def _specs() -> list:
             VulnSpec(levels=("cash",), max_plans=8, sets=("none", "joint", "single"))]
 
 
-def _run(gd, pos, pairs) -> tuple:  # noqa: ANN001
-    """One timed run_forks: (stats, wall s, thread CPU s, records outside the volatile fields)."""
+def _run(gd, pos, pairs, shadow: bool | None = False) -> tuple:  # noqa: ANN001
+    """One timed run_forks: (stats, wall s, thread CPU s, records outside the volatile fields, load, timers,
+    counters). ``shadow`` None: the branch base's ``run_forks`` (no such argument)."""
     from bloonsim.decision.declog import MemorySink
     from bloonsim.match.forks import run_forks
 
@@ -190,9 +212,10 @@ def _run(gd, pos, pairs) -> tuple:  # noqa: ANN001
     C.clear()
     sink = MemorySink(volatile=False)
     load = os.getloadavg()
+    kw = {} if shadow is None else {"shadow": bool(shadow)}
     c0 = time.thread_time()
     t0 = time.perf_counter()
-    st = run_forks(pos, _specs(), workers=0, gd=gd, states=pairs, sink=sink)
+    st = run_forks(pos, _specs(), workers=0, gd=gd, states=pairs, sink=sink, **kw)
     wall = time.perf_counter() - t0
     cpu = time.thread_time() - c0
     recs = [r for r in sink.records if r.get("type") not in ("header", "summary")]
@@ -205,7 +228,7 @@ def _report(R: int, mode: str, st, wall: float, cpu: float, load, t: dict, c: co
     exports = {k.split(":", 1)[1]: v for k, v in c.items() if k.startswith("exports:")}
     n_exp = sum(exports.values())
     tps = c["ticks_stepped"] / max(1e-9, t.get("native_step", 0.0))
-    print(f"\n== round {R} [head {mode}] load {tuple(round(x, 2) for x in load)}: {st.forks} forks, {st.ticks} ticks "
+    print(f"\n== round {R} [{mode}] load {tuple(round(x, 2) for x in load)}: {st.forks} forks, {st.ticks} ticks "
           f"({st.ticks / nf:.0f} per fork), wall {wall:.2f} s = {1e3 * wall / nf:.2f} ms per fork, thread CPU "
           f"{1e3 * cpu / nf:.2f} ms per fork, inside forks {1e3 * inside / nf:.2f} ms per fork; verdicts {st.by_verdict}")
     for k, v in sorted(t.items(), key=lambda kv: -kv[1]):
@@ -216,7 +239,21 @@ def _report(R: int, mode: str, st, wall: float, cpu: float, load, t: dict, c: co
           f"{c['ticks_stepped'] / max(1, c['native_step']):.1f}")
     print(f"  {'native ticks/s inside forks':48s} {tps:8.0f}")
     print(f"  {'kill forks / vuln forks':48s} {c['kill_fork_python']} / {c['vuln_fork_python']}")
-    return dict(round=R, head=mode, load=list(load), forks=st.forks, ticks=st.ticks, wall_s=round(wall, 4),
+    pool = st.pool or {}
+    fb = dict(pool.get("shadow_fallbacks") or {})
+    asked = int(pool.get("shadow_forks", 0) or 0) + sum(fb.values())
+    sh = {}
+    if asked:
+        sh = dict(asked=asked, valid=int(pool.get("shadow_forks", 0)),
+                  valid_pct=round(100.0 * int(pool.get("shadow_forks", 0)) / asked, 1), fallbacks=fb,
+                  shadow_ticks=int(pool.get("shadow_ticks", 0)), valid_ticks=int(c["shadow_valid_ticks"]),
+                  wasted_ticks=int(c["shadow_wasted_ticks"]),
+                  valid_tick_share_pct=round(100.0 * int(c["shadow_valid_ticks"]) / max(1, st.ticks), 1))
+        print(f"  {'shadow: asked / valid (%), fallbacks by reason':48s} {asked} / {sh['valid']} "
+              f"({sh['valid_pct']} %), {fb}")
+        print(f"  {'shadow ticks: valid (share of records) / wasted':48s} {sh['valid_ticks']} "
+              f"({sh['valid_tick_share_pct']} %) / {sh['wasted_ticks']} (discarded attempts)")
+    return dict(round=R, head=mode, load=list(load), forks=st.forks, ticks=st.ticks, wall_s=round(wall, 4), shadow=sh,
                 cpu_s=round(cpu, 4), ms_per_fork=round(1e3 * wall / nf, 3), cpu_ms_per_fork=round(1e3 * cpu / nf, 3),
                 exports_per_fork=round(n_exp / nf, 3), exports=exports, verdicts=dict(st.by_verdict),
                 buckets_ms_per_fork={k: round(1e3 * v / nf, 4) for k, v in t.items()},
@@ -235,32 +272,42 @@ def main() -> None:
         print("Rollout.queue_head absent (branch base): the head wave is read from the exported state")
     print(f"load {os.getloadavg()} cpus {os.cpu_count()}", flush=True)
     sets = _prepare(gd, rounds, a.n, a.map)
+    heads = ["export", "native"] if (a.head == "ab" and mode != "base") else [mode]
+    shadows = {"off": [False], "on": [True], "both": [False, True]}[a.shadow]
+    if mode == "base" and a.shadow != "off":
+        print("(the branch base has no shadow wiring: --shadow ignored)")
+        shadows = [False]
+    combos = [(h, s) for h in heads for s in shadows]
     out = []
     for R in rounds:
         pos, pairs = sets[R]
-        modes = ["export", "native"] * max(1, a.reps) if (a.head == "ab" and mode != "base") else \
-            [mode] * max(1, a.reps)
         recs_by_mode: dict[str, list] = {}
-        for m in modes:
-            if a.head == "ab" and mode != "base":
-                _set_head(m)
-            st, wall, cpu, recs, load, t, c = _run(gd, pos, pairs)
-            out.append(_report(R, m, st, wall, cpu, load, t, c))
-            prev = recs_by_mode.setdefault(m, recs)
-            if prev != recs:
-                print(f"  !! round {R} [head {m}]: records differ between repetitions")
+        for _rep in range(max(1, a.reps)):  # alternating: every mode once per repetition (same load)
+            for h, s in combos:
+                m = f"{h}/shadow {'on' if s else 'off'}"
+                if len(heads) > 1:
+                    _set_head(h)
+                st, wall, cpu, recs, load, t, c = _run(gd, pos, pairs, s if mode != "base" else None)
+                out.append(_report(R, m, st, wall, cpu, load, t, c))
+                prev = recs_by_mode.setdefault(m, recs)
+                if prev != recs:
+                    print(f"  !! round {R} [{m}]: records differ between repetitions")
         if len(recs_by_mode) > 1:
-            a_, b_ = recs_by_mode["export"], recs_by_mode["native"]
-            same = a_ == b_
-            ndiff = sum(1 for x, y in zip(a_, b_) if x != y) + abs(len(a_) - len(b_))
-            print(f"\n  round {R}: records export == native: {same} ({len(a_)} records, {ndiff} differ)")
-            out.append(dict(round=R, records_equal=same, records=len(a_), differ=ndiff))
-        if len(modes) > 1:
-            for m in sorted(set(modes)):
+            names = list(recs_by_mode)
+            a_ = recs_by_mode[names[0]]
+            for nm in names[1:]:
+                b_ = recs_by_mode[nm]
+                same = a_ == b_
+                ndiff = sum(1 for x, y in zip(a_, b_) if x != y) + abs(len(a_) - len(b_))
+                print(f"\n  round {R}: records [{names[0]}] == [{nm}]: {same} ({len(a_)} records, {ndiff} differ)")
+                out.append(dict(round=R, records_equal=same, records=len(a_), differ=ndiff, a=names[0], b=nm))
+        if len(combos) > 1 or a.reps > 1:
+            for m in recs_by_mode:
                 rows = [o for o in out if o.get("round") == R and o.get("head") == m]
-                print(f"  round {R} [head {m}] best of {len(rows)}: wall {min(o['ms_per_fork'] for o in rows):.2f} "
+                print(f"  round {R} [{m}] best of {len(rows)}: wall {min(o['ms_per_fork'] for o in rows):.2f} "
                       f"ms per fork, thread CPU {min(o['cpu_ms_per_fork'] for o in rows):.2f} ms per fork, "
-                      f"exports per fork {rows[0]['exports_per_fork']:.2f}")
+                      f"exports per fork {rows[0]['exports_per_fork']:.2f}, shadow valid "
+                      f"{rows[0]['shadow'].get('valid_pct')} % fallbacks {rows[0]['shadow'].get('fallbacks')}")
     if a.cprofile:
         import cProfile
         import io
@@ -270,7 +317,7 @@ def main() -> None:
         pos, pairs = sets[R]
         pr = cProfile.Profile()
         pr.enable()
-        st, wall, *_ = _run(gd, pos, pairs)
+        st, wall, *_ = _run(gd, pos, pairs, (a.shadow == "on") if mode != "base" else None)
         pr.disable()
         print(f"\n== cProfile round {R}: {st.forks} forks in {wall:.2f} s (profiled)")
         s = io.StringIO()
