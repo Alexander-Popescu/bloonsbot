@@ -29,6 +29,41 @@ Golden digests (`golden_digests.json`): three scripted matches (WS7 `ScriptedPla
 A change of that set (a feature lands) gives a new key and the test skips with "regenerate"; otherwise any digest
 change fails. Regenerate with `BLOONSIM_REGEN_GOLDEN=1` and review.
 
+### Golden regeneration policy (ROADMAP H4)
+
+The goldens were regenerated in 16 commits over 8 days (5 on 2026-10-17), several of them inside merges (e.g.
+`5321be1`, `cef9361`) or mixed with code (`5d9e7d1`, `e0f849e`), so a digest change could not be traced to the engine
+change that caused it. From 2026-10-21:
+
+1. **Own commit.** `tests/conformance/golden_digests.json` changes only in a commit that touches nothing else: no
+   code, no test, no doc, and never inside a merge commit. It comes right after the engine commit that causes it, on
+   the same branch.
+2. **The message names the engine change and the evidence**, as in `4327d0b`: subject "Regenerate golden digests
+   after <engine change>"; body = the justifying engine commit(s) and the rule they changed, the changed keys (match,
+   number of changed digests, first changed tick) and the unchanged ones, the GameData fingerprint, why the change is
+   expected, and that the **real-trace tests pass on the same tree**: `tests/trace_real` with the slow tests
+   (`BLOONSIM_REQUIRE_TRACES=1`, the pass/fail/skip counts) and `tests/fast` (`test_golden_digests_both_cores`, Python
+   == C++).
+3. **Merges.** A merge that conflicts in the goldens takes either side; the digests are then regenerated on the merged
+   tree in a commit of their own after the merge (rule 2, naming the engine commits of both sides).
+4. **No change, said so.** An engine change that leaves the goldens equal says it in its own message ("goldens
+   unchanged: no golden match reaches it"), as `fb22a8d` ([s-sentry]) and `ed581a0` ([s-bolt]) did.
+5. **CI.** `tools/ci_local.py` compares the checkout's goldens with `main` (`git diff --quiet main --
+   tests/conformance/golden_digests.json`, working tree included). When they differ it runs `tests/trace_real` as a
+   second pass with every test, slow ones included, and `BLOONSIM_REQUIRE_TRACES=1` (a missing trace fails, it does
+   not skip); the first pass then leaves `tests/trace_real` out. `--golden-gate always|never` forces the pass on or
+   off, `--golden-base REF` compares with another ref; a git error counts as "differ". Unit test:
+   `tests/ci/test_ci_local_golden_gate.py`.
+
+**`semantics-v1`** (the branch pointer the C++ engine targets: ROADMAP C1, `PERFORMANCE.md` §9 item 1) moves only when
+a trace-verified engine change is merged into `main`, and only the coordinator moves it, after that merge: to a `main`
+commit that holds the fix and its golden commit (the merge, as `a21011e` for the Red Hot Spikes camo fix and
+`1305318` for [p-pursuit] / [p-wave]; or the branch's last commit once merged, as `286bc6f` for [s-sentry] / [s-bolt]
+and `450b757` for the round-start timer list; with a golden regeneration, at or after it, as `02d7afa` and `917d368` +
+`3af14c5`). The engine branch's commit message says "semantics-v1 must move"; implementer branches never move the
+pointer. The coordinator records each move in a docs commit: the move list in `PERFORMANCE.md` §9 item 1, the session
+section of this file, the ROADMAP item (`615fc96`, `514d847`, `1abcabb`).
+
 Results on main (fdba044, WS1-WS7 merged), overlay of this branch's suite: **1182 passed, 27 xfailed (pending),
 2 failed (findings F1, F2 below), 4 slow (all pass with `-m slow`)**. On a checkout without the workstreams the
 suite skips cleanly (419 passed, 811 skipped).
