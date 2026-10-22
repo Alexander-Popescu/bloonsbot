@@ -2382,6 +2382,123 @@ the next engine items are the incremental grid that also drops dead rows from ev
 fork for the finders (`C8_C9_PLAN_2026-10-19.md` §2.1), taken up only when a training measurement shows the engine,
 not the players, is the limit.
 
+### 10.17 C10-5 weapon-slot overhead II (2026-10-21, branch `c10-towers`)
+
+Item C10-5 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.5 on base main 4531b29. Internal state only: no pack change,
+ABI 17, no new flags, FMA scan clean, `fs_io.cpp` / `fs_actions.cpp` / `fs_modifiers.cpp` untouched.
+
+**Step 0: the sample** (`tools/build_core.py --only full --sample`, the SIGPROF sampler of §10.13; macOS delivers
+ITIMER_PROF at ~115 Hz whatever rate is asked, so the sample ran 1,500 × 1,800 ticks at park r20 (2,908 samples)
+and 1,000 × 1,171 ticks at park r30 (3,028 samples); load 9-16). The slot functions were marked `FS_SPLIT` (out of
+line in the sample build only, empty in the release build) so they get their own rows; that inflates their self time
+by the call overhead, so the shares below are upper bounds. Self time of the weapon-slot path outside the scans,
+share of all samples (r20 / r30):
+
+| function (self) | r20 | r30 | where it goes (disassembly of the hot offsets) |
+|---|---|---|---|
+| `process_weapon_inner` | 2.9 % | 1.9 % | about a third is the inlined `row_of(ws.target)` binary search after the scan (and again in `rotate_to_face_target` / `weapon_sprite_draw`); the IDLE branch's `contains(disabled_on_modes)` is a `wmemchr` libc call even on an empty list |
+| `find_weapon_target` | 1.9 % | 0.8 % | loads: the WeaponSpec, the intern-table string of `t.targeting` (default mode) per slot |
+| `store_can_fire` (fs_projectiles.cpp) | 1.8 % | 0.9 % | the Bloonchipper store: two `row_of` per stored bloon per tick; **not in this row** (see "Left") |
+| `select_target` (the memo) | 1.6 % | 0.9 % | the key compare; 12.5 real scans per tick at r20 for 12 towers, 14.8 at r30 for 14 targeting towers |
+| `process_towers` | 1.2 % | 0.8 % | two linear `side.tower(id)` walks over the tower deque (600-byte stride) per tower, the `flags["sold"]` scan |
+| `process_tower` | 1.1 % | 0.9 % | the `flags["facing"]` scan, the slot loop |
+| `Scratch<i64>` leases (all callers) | 0.8 % | 0.3 % | among them one thread-local lease per tower (`process_tower`'s slot list) |
+| `weapon_camo`, `runnable_slots_into`, `rotate_to_face_target`, `weapon_sprite_draw`, `sub_pending`, `weapon_range`, `effective_cooldown` | 0.2-1.1 % each | 0.2-0.5 % each | call overhead of the sample build mostly; `mod_flag` / `mod_value` return at the `empty()` test |
+
+Facts the sample and a state dump of the six meta boards (park / mine / interchange r20 and r30, +600 ticks) showed,
+which decide the plan's list: **every tower's modifier stack is empty** (Wizards, Bloonchippers, Banana Farms, no
+Village, no Tower Boost in the snapshots); tower flags hold **2-4 keys** (`has_aura`, `rot_game`, `rotation_deg`,
+`can_rotate`), not the 10-15 assumed; the scan memo already answers every repeated question inside a tower (about
+one real scan per targeting tower; two towers can never ask the same question since their positions differ).
+
+**Built** (in the order the sample ranks them):
+
+- **Target row hint** (`WeaponSt::trow`, `fs_weapons.cpp target_row`): `row_of(ws.target)` after the scan, in
+  `rotate_to_face_target` and in `weapon_sprite_draw` first checks the row where the slot last found its target
+  (`h < n`, `id[h] == target`, not purged) and only then runs the binary search. Exact: bloon ids are unique and
+  ascending, so a row holding the id is the row the lower bound finds, and `row_of`'s purged test is repeated; a
+  failed check falls back to `row_of`. The hint survives ticks (a target usually keeps its row until a compaction),
+  is copied by a clone and needs no reset at the import (any value is safe). `fire()` keeps its own `row_of` (not in
+  this branch's functions).
+- **One scratch lease per phase** for the runnable slots: `process_towers` leases the buffer once and passes it to
+  `process_tower` (which `runnable_slots_into` clears per tower), instead of a thread-local lease per tower.
+- **Tower position hint** in `process_towers`: the ids were collected in deque order, so the next tower is tried at
+  one past the last one found before the linear search. Exact: tower ids are unique in a side (the reference's dict
+  keys), so the tower at the hinted position with the id is the one `side.tower(id)` returns; after a removal the hint
+  misses and the search runs as before.
+- **`disabled_on_modes` empty test** before `contains` (IDLE begin and the cooldown end): same predicate.
+- **Default targeting mode once per tower** (`TowerReads::targ / mode`): `t.targeting` names a non-empty string or
+  "First", a pure function of `t.targeting`, cached with the value it was computed for.
+
+**Dropped, with the reason:**
+
+- **`Tower::flag_sold`** (the plan's first item): the per-tower `dget(flags, "sold")` scans 2-4 keys (~0.3 % at r20),
+  and `sold` has three writers (`fs_actions.cpp` SellTower, `fs_aircraft.cpp` sub-tower removal, `fs_tasks.cpp`
+  Sacrifice) plus the import, two of them outside this branch's files: a missed writer would keep a sold tower alive.
+  Not worth the risk for ~0.03 µs.
+- **`rotate_to_face_target` slot indices**: after the row hint its self time is 0.2-0.4 %, most of it the two
+  `atan2`; the three dict scans run on 3-4 keys on WINDUP ticks only.
+- **ModList version + per-slot cooldown / delay / range cache**: the stacks are empty on every meta board, so
+  `mod_value` returns `base` after one `empty()` test and the cache would save nothing (the plan's skip condition).
+  The cooldown-under-boost test was written anyway: it pins the per-tick re-evaluation any later cache must keep.
+- **4-entry scan memo**: the 1-entry memo already leaves about one real scan per targeting tower per tick; the
+  questions of different towers never match, so more entries cannot hit.
+
+**Before / after.**
+
+Thread CPU time, alternating A/B (copied `_cfull` modules of the base and the branch, each loaded in its own
+subprocess, 4 alternating rounds × 3 windows of 1,800 ticks, best per build; load 7.7-10.2), ticks/s:
+
+| board | base 4531b29 | c10-towers | × |
+|---|---|---|---|
+| park r30 | 54,729 | 56,020 | 1.024 |
+| mine r30 | 57,715 | 58,334 | 1.011 |
+| interchange r30 | 55,525 | 55,758 | 1.004 |
+| park r20 | 143,545 | 151,946 | 1.059 (one window; the per-round pairs are +1-2 %) |
+| mine r20 | 135,785 | 135,694 | 1.00 |
+| interchange r20 | 133,063 | 134,204 | 1.009 |
+| dense / zoo | 87,458 / 87,806 | 87,570 / 87,277 | 1.00 / 0.99 |
+
+Read per round, the branch is ahead by ~1-2 % on the meta boards in almost every pair, about 0.1-0.3 µs per tick:
+the low end of the plan's -0.4 to -0.8 µs (r20) / -0.5 to -1.0 µs (r30), because the two items with the largest
+estimates (mods cache, sold mirror) have nothing to save on these boards. `tools/prof_boards.py` (plain, best of 3,
+wall = thread CPU) before (load 12.3) / after (load 8.9): park r30 52.1k / 52.7k, mine r30 57.7k / 57.7k,
+interchange r30 54.1k / 55.5k, dense 86.0k / 88.2k, zoo 85.7k / 87.3k; r20 before (load 12.1) 141.0k / 132.5k /
+131.9k. `bench_sim.py training` before (fresh cache `scratch/bench_cache_c10-towers`, load ~10): step r20
+138.1k / 131.6k / 127.6k, r30 51.7k / 55.7k / 53.6k (park / mine / interchange), dense 84.2k, zoo 82.8k.
+`Rollout.clone` unchanged (park r30 0.0122 → 0.0125 ms, mine 0.0250 → 0.0229, dense 0.0037 → 0.0038).
+Sample after (park r20, 2,099 samples): `find_weapon_target` self 1.9 % → 1.2 %, `process_towers` 1.2 % → 1.0 %,
+`Scratch<i64>` 0.8 % → 0.6 %; `process_weapon_inner` 2.9 % → 3.3 % (it now holds the inlined hint; the binary search
+still runs when the target changes). Digests equal in every window of every build: park / mine / interchange r20
+`864e829e577902e1` / `2b9fee96070e6849` / `f2572ed1a0c5f08f`, r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` /
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks. The profile-build "after"
+tables were not run (the profile rows before: park r20 `process_weapon` 114 ns × 40 slots, `find_weapon_target`
+67 ns, 12.47 real scans; park r30 141 ns × 54, 88 ns, 14.82 real scans).
+
+**Gates.** All 69 named zoos of `--list-zoos` (the list has grown from 67) with `--strict --every 1 --ticks 1800`:
+68 equal with every tick native, `group1` stops at tick 0 on the Cobra spec refusal as on main; `tests/fast` +
+`tests/conformance -m "not slow"` 1,568 passed, 21 xfailed (`golden_digests.json` untouched); `tests/ci` +
+`tests/decision -m "not slow"` 283 passed; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
+known, exit 0; the new `test_tower_boost_shortens_running_cooldown` (Dart cooldown 0.75 s → 0.417 s under the boost,
+exit at tick 91 instead of 111, native = reference every tick).
+
+**Exactness traps.**
+
+- A row hint is only a guess: every use must check `id[h] == target` *and* `!purged[h]` (a purged row keeps its id
+  until the real compaction, and `row_of` reports it absent). Never use the hint to skip the alive / popped tests that
+  follow it.
+- The tower position hint relies on unique tower ids per side; a future change that lets two entries of
+  `side.towers` share an id must drop it.
+- The hoisted slot buffer is valid only because `process_tower` is called from the `process_towers` loop alone and
+  nothing in a slot writes it; a new caller of `process_tower` must lease its own.
+- `TowerReads::mode` is keyed by `t.targeting`; reading `tr->mode` without comparing `tr->targ` would miss a
+  targeting change made by a slot of the same tower.
+
+**Left (outside this row).** `store_can_fire` (`fs_projectiles.cpp`) is now the largest single slot cost outside the
+scans (1.5 % at r20 after this branch): it walks the Bloonchipper's store with two `row_of` per stored bloon every
+tick. `sub_pending` / `sub_tap_to_idle` (`fs_subtowers.cpp`) are out-of-line calls per tower / per COOLDOWN slot.
+The remaining slot time is spread over loads of the WeaponSpec, Tower and WeaponSt records (no function above 1.5 %).
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
