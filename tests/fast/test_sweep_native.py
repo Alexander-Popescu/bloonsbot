@@ -83,8 +83,8 @@ def test_sweep_verified_types_are_native(gd, cfull, tool):
 
 
 def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
-    """A native PlaceTower due in the same tick as a refused UpgradeTower (Cobra 1/0 -> 2/0, BloonAdjustment): the Python
-    tick is attributed to the UpgradeTower, not to the placement (the CI streams' 'PlaceTower <native type>
+    """A native PlaceTower due in the same tick as a refused UpgradeTower (Cobra 1/0 -> 2/0, refused synthetically): the
+    Python tick is attributed to the UpgradeTower, not to the placement (the CI streams' 'PlaceTower <native type>
     (lifecycle not native or no map mask)' entries were such ticks); a placement of a type outside the set is still
     named, and an UpgradeTower of an unknown id is not a refusal."""
     from bloonsim import fast
@@ -92,12 +92,15 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
     from bloonsim.match.actions import PlaceTower, UpgradeTower
     from bloonsim.match.match import Match
 
-    from .helpers import zoo_state
+    from .helpers import private_gd, refuse_tiers, zoo_state
 
     monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
     monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
-    # [package 3] Bomb x/4 (TimerFire) is native now, [package 6+] Apprentice x/4 (LaunchAircraft) too: Cobra 1/0 -> 2/0
-    # (BloonAdjustment, package 3 left it refused) is the refused upgrade
+    # [package 3] Bomb x/4 (TimerFire) is native now, [package 6+] Apprentice x/4 (LaunchAircraft) too, [sim-cobra] the
+    # Cobra 2/x (BloonAdjustment) too: Cobra 1/0 -> 2/0 refused synthetically is the refused upgrade (a private gd: the
+    # C++ precheck would use a 2/0 spec an earlier test compiled)
+    refuse_tiers(monkeypatch, "CobraMonkey", min_tier=2)
+    gd = private_gd()
     ms = zoo_state(gd, "py", ("CobraMonkey", "DartMonkey", "TackTower"), tiers=1)
     bomb = next(t.id for t in ms.sides[0].towers.values()
                 if t.type_name == "CobraMonkey" and tuple(t.upgrade_seq) == (0,))

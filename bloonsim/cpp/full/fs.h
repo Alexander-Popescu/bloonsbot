@@ -1246,6 +1246,8 @@ i64 queued_against(const State& s, int sender);  // match.sends.queued_against (
 // match level
 void post(Ctx& c, i64 sender, int kind, Dict payload);
 void lose_lives(Ctx& c, i64 player, i64 amount);
+// [sim-cobra] the "player_damage" arrival on `victim` (fs_tasks.cpp; special._apply_player_damage)
+void apply_player_damage(Ctx& c, i64 victim, i64 amount, i64 min_health);
 u64 stream_next_u64(State& s, int name);
 i64 stream_minstd_seed(State& s, int name);
 

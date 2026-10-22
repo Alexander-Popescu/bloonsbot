@@ -1192,10 +1192,103 @@ static void live_sacrifice(Ctx& c, Side& side, Task& task) {
     task.alive = false;
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// [sim-cobra] the Cobra's player-level tasks (engine.tasks.special 368-467; docs/simulator/NATIVE_GAPS_2026-10-22.md
+// §4.2). Their effects are read elsewhere: flags["bloon_adjustment"] by fs_round.cpp tick_wave (the opponent's natural
+// spawns), flags["boost_reducer"] by fs_match.cpp cooldown_of / fs_obs.cpp power_cooldown, send_unlock_reducers by
+// fs_match.cpp do_send (given back by fs_subtowers.cpp on removal), the "player_damage" message by fs_match.cpp
+// deliver_messages
+// ------------------------------------------------------------------------------------------------------------
+
+// CApplyBloonAdjustmentTask::FireAt (special.bloon_adjustment): flags["bloon_adjustment"] = int(get(.., 0)) + 1
+static void do_bloon_adjustment(Ctx& c, const TaskNode& n, TCtx& t) {
+    (void)c; (void)n;
+    Tower* tw = tctx_tower(t);
+    if (!tw) return;
+    static const int k_ba = intern("bloon_adjustment");
+    Val* v = dget_mut(tw->flags, k_ba);
+    if (v && v->t == Val::INT) v->i += 1;
+    else if (v) *v = Val::in((v->t == Val::BOOL ? (i64)v->b : 0) + 1);  // (the bridge admits only an int)
+    else tw->flags.push_back(KV{k_ba, Val::in(1)});
+}
+
+// CBoostReducerTask::FireAt (special.boost_reducer): Tower / Bloon -> flags["boost_reducer"][category] = f32(Amount)
+// (a copy of the dict, the key kept in place); BloonRound -> once per tower flags["bloon_round_reducer"] = True and
+// players[tower.owner].send_unlock_reducers += 1
+static void do_boost_reducer(Ctx& c, const TaskNode& n, TCtx& t) {
+    Tower* tw = tctx_tower(t);
+    if (!tw) return;
+    const i64 b = n.x.br_kind;
+    if (b == 1 || b == 2) {
+        static const int k_br = intern("boost_reducer");
+        const int cat = b == 1 ? K::Tower : K::Bloon;
+        Val* r = dget_mut(tw->flags, k_br);
+        if (r && r->t == Val::DICT) {
+            dset(r->d, cat, Val::fl(n.x.br_amount));  // dict(red); red[cat] = ...: an existing key keeps its place
+        } else {
+            Dict d;  // dict(None or {})
+            d.push_back(KV{cat, Val::fl(n.x.br_amount)});
+            if (r) *r = Val::dict(std::move(d));
+            else tw->flags.push_back(KV{k_br, Val::dict(std::move(d))});
+        }
+    } else if (b == 4) {
+        const Val* v = dget(tw->flags, KS::bloon_round_reducer);
+        if (v && v->truthy()) return;
+        dset_bo(tw->flags, KS::bloon_round_reducer, true);
+        c.s.players[(size_t)tw->owner].send_unlock_reducers += 1;
+    }
+}
+
+// special.player_damage_amount: CApplyPlayerDamageTask::FireAt 0x1006979a2-0x1006979e6 (unsigned compares)
+static i64 player_damage_amount(i64 lives, i64 amount, i64 min_health) {
+    const u64 m32 = 0xFFFFFFFFull;
+    if (((u64)lives & m32) <= ((u64)min_health & m32)) return 0;
+    i64 a = (i64)((u64)amount & m32);
+    if (((u64)(lives - a) & m32) < ((u64)min_health & m32)) a = lives - min_health;
+    a = (i64)((u64)a & m32);
+    if (a >= (1LL << 31)) a -= (1LL << 32);
+    return a > 0 ? a : 0;
+}
+
+// the victim's CGame::ApplyPlayerDamage with the amount recomputed from its real lives (special._apply_player_damage;
+// fs_match.cpp deliver_messages, the "player_damage" handler)
+void apply_player_damage(Ctx& c, i64 victim, i64 amount, i64 min_health) {
+    i64 a = player_damage_amount(c.s.players[(size_t)victim].lives, amount, min_health);
+    if (a > 0) lose_lives(c, victim, a);
+}
+
+// CApplyPlayerDamageTask::FireAt (special.player_damage): CanSendBloons -> a = player_damage_amount(the opponent's
+// lives as this client knows them: synced_opponent_lives, else their lives); a > 0: sub-task 0 (the lives crate,
+// LivesRange (a, a)) and the "player_damage" message (UnknownsConfig.player_damage_victim_timing "network", the only
+// value the bridge runs); else sub-task 1 (the cash crate). The child runs through run_task (no DisabledTasks test)
+static void do_player_damage(Ctx& c, const TaskNode& n, TCtx& t) {
+    const i64 amt = n.x.pd_amount, mh = n.x.pd_min_health;
+    size_t idx = 0;
+    TCtx ct = t;
+    if (c.d.rules.can_send_bloons) {
+        const Player& me = c.s.players[(size_t)t.owner_player];
+        const i64 seen = me.has_sync_lives ? me.synced_lives : c.s.players[(size_t)(1 - t.owner_player)].lives;
+        const i64 a = player_damage_amount(seen, amt, mh);
+        idx = a > 0 ? 0 : 1;
+        if (a > 0) {
+            // TODO(sim-lives-native): ct.lives_range_override = (float(a), float(a)) for the lives crate
+            static const int k_pd = intern("player_damage"), k_mh = intern("min_health");
+            Dict pl;
+            pl.push_back(KV{K::amount, Val::in(amt)});
+            pl.push_back(KV{k_mh, Val::in(mh)});
+            post(c, t.owner_player, k_pd, std::move(pl));
+        }
+    }
+    if (idx < n.children.size()) {
+        ct.path.push_back((int)idx);
+        run_task(c, n.children[idx], ct);
+    }
+}
+
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
-// Still refused by static.py: LaunchAircraft (launched aircraft), ChangeSubtaskEnabled, BloonAdjustment /
-// BoostReducer / PlayerDamage (Cobra), TransferGame / RedeployTower (binary_only in the reference).
+// Still refused by static.py: LaunchAircraft (launched aircraft), ChangeSubtaskEnabled. TransferGame / RedeployTower
+// (binary_only in the reference) are TT_AIR_REPORT nodes (a report).
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     c.task_epoch++;  // [C4b] the TOWERS scan memo is stale once any task runs
     switch (node.type) {
@@ -1227,6 +1320,9 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_PW_BURST: case TT_PW_SPAWN: case TT_PW_STATUS:
         case TT_PW_PATHPOINT: case TT_PW_FOT: case TT_PW_WIPE:
             pw_run_task(c, node, t); return;  // package 8 power tasks (fs_powers.cpp)
+        case TT_BLOON_ADJUSTMENT: do_bloon_adjustment(c, node, t); return;  // [sim-cobra]
+        case TT_BOOST_REDUCER: do_boost_reducer(c, node, t); return;
+        case TT_PLAYER_DAMAGE: do_player_damage(c, node, t); return;
         default: return;  // unreachable: refused by the spec compiler
     }
 }

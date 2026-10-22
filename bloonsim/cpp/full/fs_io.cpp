@@ -720,6 +720,11 @@ static bool node_from(PyObject* d, TaskNode* n) {
             PyObject* flt = getk(d, "filter");
             return flt && filter_from(flt, &n->filter);
         }
+        case TT_BLOON_ADJUSTMENT: return true;  // [sim-cobra] no parameters
+        case TT_BOOST_REDUCER:  // [sim-cobra] static.py _c_boost_reducer
+            return dk_i64(d, "br_kind", &n->x.br_kind) && dk_f64(d, "br_amount", &n->x.br_amount);
+        case TT_PLAYER_DAMAGE:  // [sim-cobra] static.py _c_player_damage
+            return dk_i64(d, "pd_amount", &n->x.pd_amount) && dk_i64(d, "pd_min_health", &n->x.pd_min_health);
         default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
 }

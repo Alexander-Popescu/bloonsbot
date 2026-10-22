@@ -44,7 +44,8 @@ _STATUS_BITS = frozenset(STATUS_FLAGS.values())
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
 from bloonsim.fast.powers import NET_KINDS as _PW_NET_KINDS, TASK_KINDS as _PW_TASK_KINDS  # noqa: E402 [package 8]
-_NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
+_NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives",
+                        "player_damage"})  # [sim-cobra] fs_match.cpp deliver_messages -> apply_player_damage
 #: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
 _MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
 
@@ -153,6 +154,19 @@ def spec_reason(gd: "GameData", type_name: str, seq: Any, tower_id: int | None =
     return None
 
 
+def _cobra_flags_reason(flags: dict) -> str | None:
+    """[sim-cobra] The Cobra flags as engine.tasks.special writes them: ``bloon_adjustment`` an int,
+    ``boost_reducer`` a dict of ``"Tower"`` / ``"Bloon"`` -> float, ``bloon_round_reducer`` a bool."""
+    if "bloon_adjustment" in flags and type(flags["bloon_adjustment"]) is not int:
+        return "bloon_adjustment type"
+    red = flags.get("boost_reducer", {})
+    if not (type(red) is dict and all(k in ("Tower", "Bloon") and type(v) is float for k, v in red.items())):
+        return "boost_reducer type"
+    if "bloon_round_reducer" in flags and type(flags["bloon_round_reducer"]) is not bool:
+        return "bloon_round_reducer type"
+    return None
+
+
 def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     """Why the C++ engine cannot run tower ``t`` (None = it can). Sub-objects are gated by their root's type."""
     root = side.towers.get(t.parent_id, t) if t.parent_id is not None else t
@@ -191,6 +205,9 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     at = t.flags.get("ability_target")  # [package 7] an Overclock target waiting for the Fire
     if "ability_target" in t.flags and type(at) is not int:
         return FallbackReason("tower_state", "ability_target type", tid)
+    why = _cobra_flags_reason(t.flags)  # [sim-cobra] fs_tasks.cpp / fs_round.cpp / fs_match.cpp read them typed
+    if why:
+        return FallbackReason("tower_state", why, tid)
     if any(ws is not None and ws.private.get("target_screen", "tap") not in ("tap", "open") for ws in t.weapons):
         return FallbackReason("tower_state", "target_screen value", tid)
     # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is native since the wave-1 re-sync
@@ -622,6 +639,10 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
             why = bloon_power_reason(gd, pd.type_name)  # [package 8] fs_match.cpp bloon_boost_arrival
             if why:
                 return R("power", f"bloon power {why}")
+        if m.kind == "player_damage" and not (  # [sim-cobra] {"amount": u32, "min_health": u32} (special.player_damage)
+                type(m.payload) is dict and tuple(m.payload) == ("amount", "min_health")
+                and all(type(v) is int for v in m.payload.values())):
+            return R("network", "player_damage payload")
     if ms.round.round_seed and not isinstance(ms.round.round_seed, int):
         return R("round", "round seed type")
     return None

@@ -555,3 +555,89 @@ def test_package3_tower_zoo_long(gd, cfull, native_all, tower, period, map_name,
     ms = _tower_zoo(gd, tower, 5, map_name, rnd)
     acts, n = _ability_actions(gd, ms, period, 3600)
     _lockstep(gd, ms, 3600, actions=acts, python_ticks=n)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# [sim-cobra] the Cobra's player-level tasks (docs/simulator/NATIVE_GAPS_2026-10-22.md §4.2): BloonAdjustment,
+# BoostReducer, PlayerDamage, TransferGame
+# ---------------------------------------------------------------------------------------------------------------
+
+_COBRA_LOADOUT = ("CobraMonkey", "NinjaMonkey", "SuperMonkey")
+
+
+def _cobra_state(gd, towers: tuple, rnd: int = 21, layout: str = "cluster", sends: bool = False):
+    from .zoos import Zoo, zoo_state
+
+    z = Zoo(towers, 0, rnd, "park", loadout=_COBRA_LOADOUT, layout=layout, prelude=() if sends else ("no_sends",))
+    return zoo_state(gd, z)
+
+
+def test_cobra_bloon_adjustment_native(gd, cfull, native_all, monkeypatch):
+    """Cobra 2/x BloonAdjustment: six per field (2/0, 2/1, 4/1 twice each: count 6, so the k = 5 branch draws twice)
+    flag their towers once (MaxShots 1) and every natural spawn of the opponent's field runs apply_bloon_adjustments on
+    the spawn counter and the round seed (camo, regrow, rank-ups); the sent waves are not adjusted. Digest-equal every
+    tick, no Python tick; the reference's adjustment changed bloons (else the test tests nothing)."""
+    from bloonsim.engine import spawning
+
+    changed: collections.Counter = collections.Counter()
+    orig = spawning.apply_bloon_adjustments
+
+    def spy(counter, count, seed, bloon, camo, regrow):
+        out = orig(counter, count, seed, bloon, camo, regrow)
+        changed["calls" if count == 6 else f"count{count}"] += 1
+        if out != (bloon, camo, regrow):
+            changed["camo" if out[1] != camo else "regrow" if out[2] != regrow else "rank_up"] += 1
+        return out
+
+    monkeypatch.setattr(spawning, "apply_bloon_adjustments", spy)
+    ms = _cobra_state(gd, ("CobraMonkey@2/0", "CobraMonkey@2/1", "CobraMonkey@4/1"), layout="route", sends=True)
+    _, m = _lockstep(gd, ms, 900)
+    assert all(t.flags.get("bloon_adjustment") == 1 for s in m.state.sides for t in s.towers.values()
+               if t.type_name == "CobraMonkey")
+    assert changed["calls"] > 50 and changed["camo"] and changed["regrow"] and changed["rank_up"], changed
+    assert set(changed) <= {"calls", "camo", "regrow", "rank_up"}, changed  # count 6 from the first spawn on
+
+
+def test_cobra_boost_reducer_tower_cooldown(gd, cfull, native_all):
+    """Cobra 3/x BoostReducer Tower (Amount 5) on a 3/1 and a 4/0: the Tower Boost cooldown is 30 - 5 - 5 = 20 s
+    (powers.cooldown_of, fs_match.cpp cooldown_of): from elapsed 0 the tracker stops just past 20 s and an
+    ActivatePower at 21 s is accepted natively (30 s without the reducers); the Bloon Boost tracker runs on to 30."""
+    from bloonsim.match.actions import ActivatePower
+
+    ms = _cobra_state(gd, ("CobraMonkey@3/1", "CobraMonkey@4/0", "NinjaMonkey@2/2", "SuperMonkey@3/2"))
+    for p in ms.players:
+        for tr in p.powers:
+            tr.elapsed = 0.0
+    acts = [(1260, p, ActivatePower("TowerPower_Boost")) for p in (0, 1)]
+    _, m = _lockstep(gd, ms, 1250)
+    for p in m.state.players:
+        el = {tr.power: tr.elapsed for tr in p.powers}
+        assert 20.0 <= el["TowerPower_Boost"] < 20.02 and el["BloonPower_Boost"] > 20.5, el
+    from bloonsim.match.snapshot import clone_state
+
+    _, m = _lockstep(gd, clone_state(ms), 1300, actions=acts)
+    res = [r for r in m.state.action_results if type(r.action).__name__ == "ActivatePower"]
+    assert len(res) == 2 and all(r.accepted for r in res), res
+
+
+def test_cobra_bloon_round_reducer_and_sale(gd, cfull, native_all):
+    """Cobra 4/x BoostReducer BloonRound: send_unlock_reducers 1 once its slot fired (a send whose unlock round is the
+    next round is accepted natively), 0 after the Cobra's sale (fs_subtowers.cpp; the same send is then send_locked).
+    Digest-equal every tick, no Python tick."""
+    from bloonsim.match import sends as S
+    from bloonsim.match.actions import SellTower, SendBloons
+
+    ms = _cobra_state(gd, ("CobraMonkey@4/1", "NinjaMonkey@2/2", "SuperMonkey@3/2"), rnd=12)
+    for p in ms.players:
+        p.cash = 1e6
+    rnd = ms.sides[0].round.round
+    early = next(d.name for d in gd.sends if S.unlock_round(gd, d) == rnd + 1 and S.unlock_round(gd, d, 1) == rnd)
+    cobras = {p: next(t.id for t in ms.sides[p].towers.values() if t.type_name == "CobraMonkey") for p in (0, 1)}
+    acts = [(30, p, SendBloons(early)) for p in (0, 1)] + [(60, p, SellTower(cobras[p])) for p in (0, 1)] + \
+           [(90, p, SendBloons(early)) for p in (0, 1)]
+    _, m = _lockstep(gd, ms, 120, actions=acts)
+    assert [p.send_unlock_reducers for p in m.state.players] == [0, 0]
+    res = [(r.tick - ms.tick, r.accepted, r.reason) for r in m.state.action_results
+           if type(r.action).__name__ in ("SendBloons", "SellTower")]
+    assert [x[1] for x in res] == [True, True, True, True, False, False], res
+    assert {str(getattr(x[2], "value", x[2])) for x in res[4:]} == {"send_locked"}, res

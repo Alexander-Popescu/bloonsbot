@@ -12,10 +12,12 @@ import pytest
 
 from bloonsim.match.match import Match
 
-from .helpers import zoo_state
+from .helpers import SYNTHETIC_REFUSAL, refuse_tiers, zoo_state
 
 #: the stage 2a towers whose low tiers compile into C++ specs
 STAGE2A = ("DartMonkey", "TackTower", "SuperMonkey")
+# [sim-cobra] every loadout tier but the Heli x/4 compiles since the Cobra port: the "unported tower" of these tests is
+# the Cobra 3/1 and 1/3 of a ``tiers=4`` zoo made refused by helpers.refuse_tiers (a synthetic SpecUnsupported)
 
 
 @pytest.fixture(scope="module")
@@ -112,11 +114,13 @@ def test_unported_spec_is_refused_even_when_listed(gd, cfull, no_env):
     from bloonsim.fast import bridge
 
     no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
-    # (NinjaMonkey 0/0 compiles since package 7: CreateTower; the Ice Tower since package 1+; Cobra 3/1 and 1/3 are
-    # the unported example: BoostReducer, refused after package 3 too)
+    # (NinjaMonkey 0/0 compiles since package 7: CreateTower; the Ice Tower since package 1+; [sim-cobra] the Cobra 3/1
+    # and 1/3 since the Cobra port: the synthetic refusal stands in for an unported task)
     ms = zoo_state(gd, "py", ("CobraMonkey", "DartMonkey", "TackTower"), tiers=4)
+    assert bridge.check_supported(ms, gd) is None or bridge.check_supported(ms, gd).kind == "spec"
+    refuse_tiers(no_env)
     why = bridge.check_supported(ms, gd)
-    assert why.kind == "spec" and why.startswith("CobraMonkey(") and "BoostReducer" in why
+    assert why.kind == "spec" and why.startswith("CobraMonkey(") and SYNTHETIC_REFUSAL in why
     assert ms.sides[0].towers[why.tower_id].type_name == "CobraMonkey"
 
 
@@ -133,17 +137,19 @@ def test_other_reason_kinds(gd, cfull, no_env):
 
 def test_sweep_verified_type_refuses_its_unported_tiers(gd, cfull, no_env):
     """[sweep] A type made native by the coverage sweep (static.PACKAGE9_TOWER_TYPES: the Cobra) runs natively at its
-    compiling tiers; its 2/0 (BloonAdjustment) still falls back per tower with a structured spec reason. [package 3]
-    The Glue Gunner's 3/x RemoveStatusEffect and [package 6+] the Sniper's x/4 Supply Drop (LaunchAircraft) are
-    native."""
+    compiling tiers; a refused tier still falls back per tower with a structured spec reason. [package 3] The Glue
+    Gunner's 3/x RemoveStatusEffect, [package 6+] the Sniper's x/4 Supply Drop (LaunchAircraft) and [sim-cobra] every
+    Cobra tier are native: the refused tier is the synthetic one."""
     from bloonsim.fast import bridge, static
 
     assert {"CobraMonkey", "SniperMonkey"} <= static.PACKAGE9_TOWER_TYPES <= bridge.NATIVE_TOWER_TYPES
     ms = zoo_state(gd, "py", ("SniperMonkey", "GlueGunner", "CobraMonkey"), tiers=1)  # 1/0 each
     assert bridge.check_supported(ms, gd) is None
     ms = zoo_state(gd, "py", ("SniperMonkey", "GlueGunner", "CobraMonkey"), tiers=4)  # 3/1 each
+    assert bridge.spec_reason(gd, "CobraMonkey", (0, 0, 0, 1)) is None  # [sim-cobra] BoostReducer, BloonAdjustment
+    refuse_tiers(no_env)
     why = bridge.check_supported(ms, gd)
-    assert why.kind == "spec" and why.startswith("CobraMonkey(") and ("BloonAdjustment" in why or "BoostReducer" in why)
+    assert why.kind == "spec" and why.startswith("CobraMonkey(") and SYNTHETIC_REFUSAL in why
     t = ms.sides[0].towers[why.tower_id]
     assert t.type_name == "CobraMonkey"
     assert bridge.spec_reason(gd, "SniperMonkey", (1, 1, 1, 1, 0, 0)) is None
@@ -157,8 +163,9 @@ def test_sweep_verified_type_refuses_its_unported_tiers(gd, cfull, no_env):
 def test_rollout_strict_refuses_an_unported_tower(gd, cfull, no_env):
     from bloonsim.fast import NativeRequired, Rollout
 
-    # (Cobra 3/1 and 1/3: BoostReducer; every zoo type is in the native set once package 3 lands, so the unported
-    # tower is a refused tier; the tower_type kind is covered by test_tower_outside_the_set_is_refused_per_tower)
+    # (every zoo type is in the native set once package 3 lands, so the unported tower is a refused tier: [sim-cobra]
+    # the synthetic Cobra 3/1 and 1/3; the tower_type kind is covered by test_tower_outside_the_set_is_refused_per_tower)
+    refuse_tiers(no_env)
     ms = zoo_state(gd, "py", ("DartMonkey", "CobraMonkey", "TackTower"), tiers=4)
     r = Rollout(ms, gd, require_native=True)
     assert not r.is_native and r.fallback_reason.kind == "spec"
@@ -172,8 +179,9 @@ def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
     from bloonsim import fast
     from bloonsim.fast import Rollout
 
-    # Cobra 3/1: BoostReducer (spec) on the first ticks; once the Python engine has run it, the Cobra's BoostReducer /
-    # BloonAdjustment state flags are reported first (tower_state), both counted per reason
+    # the synthetic Cobra 3/1 refusal (spec) every tick; [sim-cobra] the flags the Python ticks give the Cobras
+    # (boost_reducer, bloon_adjustment) are native state now, so no tower_state reason follows
+    refuse_tiers(no_env)
     ms = zoo_state(gd, "py", ("DartMonkey", "CobraMonkey", "TackTower"), tiers=4)
     m = Match.from_state(ms, gd)
     before = {k: fast.FALLBACK_TICKS[k] for k in ("spec", "tower_state")}
@@ -184,9 +192,10 @@ def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
     assert r.python_ticks == 12 and sum(r.fallback_counts.values()) == 12
     kinds: dict[str, int] = {}
     for why, n in r.fallback_counts.items():
-        assert why.startswith("CobraMonkey(") if why.kind == "spec" else "boost_reducer" in why
+        assert why.kind == "spec" and why.startswith("CobraMonkey(") and SYNTHETIC_REFUSAL in why, why
         kinds[why.kind] = kinds.get(why.kind, 0) + n
-    assert set(kinds) <= {"spec", "tower_state"} and kinds.get("spec", 0) >= 1
+    assert set(kinds) == {"spec"}
+    assert any(t.flags.get("boost_reducer") for t in m.state.sides[0].towers.values())
     assert {k: fast.FALLBACK_TICKS[k] - before[k] for k in kinds} == kinds
     assert f"{kinds['spec']} x spec" in fast.format_counts(r.fallback_counts)
     assert r.clone().fallback_counts == {}
@@ -251,7 +260,8 @@ def test_strict_cpp_full_match(gd, cfull, no_env):
     with pytest.raises(NativeRequired) as ei:
         make_strict(_idle(gd, "py"))
     assert ei.value.reason.kind == "disabled"
-    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "CobraMonkey", "TackTower"), tiers=4)  # Cobra 3/1: BoostReducer
+    refuse_tiers(no_env)  # [sim-cobra] the synthetic Cobra 3/1 refusal
+    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "CobraMonkey", "TackTower"), tiers=4)
     z = make_strict(Match.from_state(ms, gd))
     with pytest.raises(NativeRequired) as ei:
         z.step(10)
@@ -288,7 +298,8 @@ def test_training_check(gd, cfull, no_env):
     no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
     cobra = dataclasses.replace(cfg, loadouts=tuple(
         dataclasses.replace(lo, towers=("DartMonkey", "CobraMonkey", "TackTower")) for lo in cfg.loadouts))
-    training_check(cobra, gd)  # the Cobra's base spec compiles; its 3/x and x/3 (BoostReducer) do not
+    training_check(cobra, gd)  # the Cobra's base spec compiles; [sim-cobra] the synthetic 3/x and x/3 refusal
+    refuse_tiers(no_env)
     with pytest.raises(NativeRequired) as ei:
         training_check(cobra, gd, upgrades=True)
     assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("CobraMonkey")
@@ -324,8 +335,9 @@ def test_parallel_require_native(gd, cfull, no_env):
     strict = run_what_ifs([job], workers=0, gd=gd, require_native=True)
     assert strict[0].digest == plain[0].digest and strict[0].end_tick == plain[0].end_tick
     # a state that falls back mid-job (an unported tower on the field) aborts it
-    # (Cobra 3/1 and 1/3: BoostReducer, refused after package 3 too; the Bomb Tower's TowerModifier compiles since
-    # package 4, the Ice Tower since package 1+)
+    # ([sim-cobra] the synthetic Cobra 3/1 and 1/3 refusal; the Bomb Tower's TowerModifier compiles since package 4,
+    # the Ice Tower since package 1+, every Cobra tier since sim-cobra)
+    refuse_tiers(no_env)
     z = zoo_state(gd, "py", ("DartMonkey", "CobraMonkey", "TackTower"), tiers=4)
     zjob = WhatIfJob(state_bytes=to_bytes(z), horizon_ticks=30, tag="zoo")
     no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,CobraMonkey,TackTower")
