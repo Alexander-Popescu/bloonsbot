@@ -296,7 +296,7 @@ evaluation); B6 is retired; B7-B11 are new. Items are listed in dependency order
 new modules: `docs/decision/DESIGN.md` "Design of record (2026-10-18)".
 Audit 2026-10-21 (branch `roadmap-audit`, main `6f6a84d`; per-item table `docs/review/ROADMAP_AUDIT_2026-10-21.md`):
 every `dec-*` branch named above is merged. Done: B1, B3, B4a, B5, B11. Partial: B2 (its banking-opponent test
-fails on main), B4b, B7, B8, B9, B10. Proposed criterion changes (for the coordinator / user): B4b, B7, B9, B10.
+failed on main; obsolete since `dec-inside-out`, restated by `dec-b2-fix`), B4b, B7, B8, B9, B10. Proposed criterion changes (for the coordinator / user): B4b, B7, B9, B10.
 Still waiting on a coordinator evaluation: B10 (planned player vs the meta line).
 
 What one decision tick (0.1 s) does once B11 lands:
@@ -574,6 +574,17 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `6f6a84d`: with `checkpoint_reserve=1` the bot still dies on shipwreck (`MatchResult(winner=1, reason='lives',
   tick=16868, round=14)`). Not bisected (read-only audit); unverified candidates: the per-checkpoint cap of
   `dec-bound` (half the plan's cost, one round of income) and the cash-model changes since 10-18.
+  Status 2026-10-21 (`dec-b2-fix`): **test obsolete, restated; not a reserve bug.** Bisect on main's first-parent
+  history: passes at `c20c0a8`, `66c8245`; first failing commit `bf0ade2` (merge of `dec-inside-out`). Cause: that
+  branch removed the base script's power reflexes from the decision player by design (DESIGN "The spend decision":
+  no powers without the vulnerability finder's reaction policy), and preset `off` runs no thinks, so `search:off` has
+  no Tower Boost / Red Hot Spikes against the boosted all-out. Same match on main: the scripted reflexes added back
+  alone make `search:off,checkpoint_reserve=1` survive (100 lives); buying the checkpoint need at once without
+  them still dies (t16649). R(t) itself works (checkpoint fix needs held and bought). The test is now
+  `test_banking_opponent_breaks_the_base_plan_without_the_reserve_and_not_with_it` with the base plan as
+  `ScriptedBasePlayer` (preset `off`, the planner's `line_player`): 45 lives left without R(t), 150 with it, $7450
+  of checkpoint defence bought by round 13. Open for B2: the decision player's own banking test (with its reaction
+  policy, i.e. a preset with the vulnerability finder; a match per run, coordinator's call).
 - [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
