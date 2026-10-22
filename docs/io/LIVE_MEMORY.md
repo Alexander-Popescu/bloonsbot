@@ -72,6 +72,8 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | players[s].game_time | frame.clock (CGameProfile+0x28) | memory | tick | R | |
 | own cash, income, income mult, lives | player.cash, income, income_mult, lives | memory | tick | R | decrypted by the recorder |
 | opponent cash, income (`synced_opponent_*`) | player.cash, income (mirror) | network | 2.0 s | N | last net tick + the mirror's own payouts |
+| opponent cash / income age (`memobs.ages`) | v6: nettick.slot, mirror_tick, source; v1-v5: mirror cash / income changes | network | 2.0 s | R | v6: exact (the `HandleGameNetTick` hook, `opponent_cash_exact`); v1-v5: detected, an upper bound |
+| belief `latency_s` (`Importer.mirror_latency_s`) | v6: nettick.ping, opp_game_time | derived | 2.0 s | - | median of the last 8 pings, else our clock at arrival - the sender's clock; None without records |
 | opponent lives (`synced_opponent_lives`) | player.lives (mirror) | network | event 9 | M | sent on every change |
 | own income timer | player.income_timer (CPlayerGameController+0x10, f32) | memory | tick | R | exact |
 | opponent income timer | player.net_income_timer (CNetworkGameController+0x268, f64) | mirror | tick | M | rounded to f32 |
@@ -79,7 +81,7 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | power trackers (elapsed, uses) | power.* | memory | tick | R / M | mirror: events 32/33/49/51 |
 | game over / result | frame.over1/2, lives | derived | tick | R | approximation |
 | round, active, spawn window | round.round, active, window | memory | tick | R | |
-| round completed_at | round.spawning + tracked natural bloons | gap | tick | R | CGame+0xe17 not recorded |
+| round completed_at | v6: frame.round_end (CGame+0xe17); v1-v5: round.spawning + tracked natural bloons | memory | tick | R | exact on v6; approximated on v1-v5 traces |
 | round-start timers | timer.* (slot 0 frame) | memory | tick | R | reason recorded as "recorded" |
 | round RNG | round.rf_rng | memory | tick | R | round seed of freeplay rounds: gap |
 | natural wave runtimes | - | gap | - | - | rebuilt for the fork from the round file |
@@ -109,8 +111,8 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 | Observation field | value from memory | equality with the engine |
 |---|---|---|
 | `tick`, `time` | engine numbering (`frame tick - offset + 1`), profile clock | tick exact; `time` documented (spectator replay clock) |
-| `round`, `next_round_in` | round record, CGameScreen round-start timers | round exact; `next_round_in` documented (timers not compared by trace.diff) |
-| `round_phase` | round active + completion (approximated, gap "round-ended flag") | documented |
+| `round`, `next_round_in` | round record, CGameScreen round-start timers | round exact; `next_round_in` exact on a v6 trace (the gate attributes it to the `timers` / `round` sections), documented on v1-v5 (timers not compared by trace.diff) |
+| `round_phase` | round active + completion: v6 `frame.round_end` (CGame+0xe17, = the engine's `completed_at is not None`); v1-v5: approximated from `round.spawning` and the natural bloons tracked | exact on a v6 trace (the gate compares the trace's flag with the replay's); documented on v1-v5; `OVER` (the engine's MatchResult) documented with `match_over` |
 | `next_income_in` | own income timer (f32, exact); a mirror's is f64 | exact for the local slot; documented for a mirror observer |
 | `me.*` (cash, income, lives, powers, loadout) | own profile | exact |
 | `opponent.cash`, `.income` | the mirror's values (`NET_SYNCED`: last net tick + the mirror's payouts) | documented (engine: raw net-tick value); age beside the Observation |
@@ -131,6 +133,30 @@ network latency + R; **N** = the age of the last net tick (0-2 s) + network late
 The opponent's cash and income are as old as the last net tick. Their age in ticks is not an Observation field (the
 dataclass is the engine's); `memobs.ages(importer, player)` returns it and `MemoryFeed` stamps it on every step
 (`StampedObservation.estimate.ages`). No interpolation happens in the importer: the belief keeps the intervals.
+
+**Recorder v6 (branch `live-hooks`, G3 §3.7).** On a v6 trace (and the ring), two values become exact:
+
+* `round_phase` / `completed_at`: `Importer._round_completion` follows the frame's `round_end` flag (CGame+0xe17):
+  set -> `completed_at` = the match time of the first frame showing it (slot 0's profile clock, the value the
+  engine's `complete_round` stamps), cleared -> None. The equality gate then compares `round_phase` and
+  `next_round_in` instead of documenting them (`gate.NO_ROUND_END_DOCUMENTED` applies to v1-v5 only), and a
+  mismatch is "sim" only where the trace's flag differs from the replay's (`gate.round_end_divergence`). On a
+  synthetic v6 export (fresh park match, two round ends and a round start, `tests/live/test_hooks.py`): 0 builder,
+  0 documented, 0 sim on both fields, and the imported `completed_at` equals the engine's at every tick (the same
+  frames without the flag: the approximation disagrees with the engine on > 100 ticks; on that export it gave 992
+  documented `round_phase` mismatches out of 1334).
+* the opponent cash / income age: every `nettick` record (`Frame.netticks`, attached to the next frame of any slot;
+  `slot` = the mirror it updated, `mirror_tick` = the tick of the first frame showing the handler's state) sets that
+  mirror's net tick to the step producing that frame; a record attached before it waits for it. `ages()` then gives
+  the frames since the arrival with `opponent_cash_exact = True` and `net_source = 0` (hook; `1` = detected by the
+  recorder, an upper bound); once a slot has a record the importer's own detection is off for it. Without records
+  (v1-v5, Training: no net ticks) the detection of section 9 stays (an upper bound, `opponent_cash_exact = False`,
+  `net_source = None`). The mirror's cash value itself is unchanged (the mirror's, documented in the gate); the
+  record's value is kept as `Importer.net_last[slot]`.
+* `Importer.mirror_latency_s()`: the median of the last 8 record pings (`float(msg+0x64) / 1000`; a ping of 0 counts
+  as not measured), else the median of our profile clock at arrival (the local frame before `local_tick`) minus the
+  sender's clock (`opp_game_time`, msg+0x58; includes any offset between the two match clocks), at least 0; None
+  without records. `MemoryFeed.decision_kwargs()` hands it to the belief as `latency_s` when it is not None.
 
 ## 4. History the importer keeps
 
@@ -157,7 +183,8 @@ dataclass is the engine's); `memobs.ages(importer, player)` returns it and `Memo
   tower first seen with tiers on both paths, i.e. after a cold start).
 * **Send identity.** Bloonset from the bloon type, the count when first seen and the spacing
   (`trace.inputs._find_send`).
-* **Natural / sent bloons, round completion** (approximations until the recorder gaps close).
+* **Natural / sent bloons** (an approximation until the recorder gap closes); **round completion** exact from the
+  v6 flag, approximated from the natural bloons on v1-v5 traces (section 3).
 * **Natural waves for the fork.** Rebuilt from the round file and advanced by the exact recurrence
   (`engine.spawning.fast_forward_natural_waves`) for the ticks since the round start seen; equal to the engine's on
   the synthetic test.
@@ -264,23 +291,26 @@ decision (ban-risk caveats, RUNBOOK §0).
    bloonsim.live.gate <trace>`) then validates the importer on that trace offline, the latency log gives the real
    delivery delay.
 
-## 8. Recorder gaps and the hooks that would close them
+## 8. Recorder gaps and the hooks that closed / would close them
 
-Not changed by this work (spec for the user or a later agent; `memstate.RECORDER_GAPS`):
+`memstate.RECORDER_GAPS` (each with a `status`). Recorder v6 (G3 `live-recorder`: built, `N/N` static checks, never
+run on the client) closed four of them; the importer consumes them since `live-hooks` (section 3). Their live test
+is the user's G3 session E8 (`docs/live/G3_PLAN_2026-10-21.md` §5.1). The rest is a spec for the user or a later
+agent:
 
-| gap | needed for | hook (spec) | workaround today |
-|---|---|---|---|
-| live online recording | everything (the bot plays matchmaking) | `recorder.cpp` `classify()`: a live online match (not spectating, CGameScreen+0x6c4 set, `_g_bSkipGameConnection` clear) makes the recorder DORMANT unless `BTDB_TRACE_ALLOW_ONLINE=private`. A live bot needs a mode that stays armed in matchmaking (the user's decision; RUNBOOK §0 ban-risk caveats) | none: offline validation only |
-| low-latency live channel | Observation age (the reaction delay) | `writer_loop()` flushes a zlib chunk every >= 1 s (or 1 MiB) after a 500 ms wait: 0.5-1.5 s of delay. Add a shared-memory ring (`shm_open` + `mmap`, one slot per tick holding the uncompressed records of both slots, a sequence counter written last), or flush every tick at zlevel 0 | `GrowingTraceReader` reads complete chunks of the growing file |
-| wall-clock stamp per frame | exact Observation age | frame record: append `mach_absolute_time()` (u64) taken after the slot's `FixedProcess` returned | the game clock anchored to the best-delivered tick (a lower bound) |
-| net-tick arrival | the opponent cash / income age; the exact synced value | hook `CGameScreen::HandleGameNetTick` (@0x1004dc122): one `nettick` record per message (game_time, cash, income, round, ping, local tick of arrival) | a net tick = a mirror cash / income change not explained by a mirror payout (an upper bound of the age) |
-| round-ended flag | `round_phase`, `completed_at` | frame record: CGame+0xe17 (`process_round_end_check`'s flag) as a u8 after over2 | completed = active, natural spawning done, no natural top-level bloon left |
-| natural wave runtimes | the fork's natural spawns | each CBloonWave of the current CRound of the CRoundManager (count, interval, timer; offset to locate with `gen_layout.py`) | rebuilt from the round file at the round's age |
-| bloon natural / sent flag, regrow state | the fork's round completion and regrows | bloon record: natural-list membership, spawned type (CRegenStatusEffect), regrow timer | tracked: sent = spawned while a sent head decremented; regrow target = current type |
-| status-effect parameters | the fork's slows, glue, stun, DoT | status record: the effect's parameters (speed multiplier, damage per tick, owner tower) | dropped in the fork (the Observation does not expose them) |
-| projectile state | the fork's projectiles in flight | task record of CProjectile-derived tasks: direction / speed, damage, damage type, task-tree reference | dropped in the fork |
-| collectable value and expiry | Observation collectables | task record of CCollectableTask: value, lifetime, elapsed | not imported |
-| sent-wave modifiers | the fork and `own_field_sends` under a Bloon Boost | wave record: each (IntervalMult, RemainingTime, id) of the wave's +0x38 list | count only; `first_tick -1` as the engine |
+| gap | needed for | hook | status | workaround (traces without it) |
+|---|---|---|---|---|
+| live online recording | everything (the bot plays matchmaking) | `recorder.cpp` `classify()`: a live online match (not spectating, CGameScreen+0x6c4 set, `_g_bSkipGameConnection` clear) makes the recorder DORMANT unless `BTDB_TRACE_ALLOW_ONLINE=private`. A live bot needs a mode that stays armed in matchmaking (the user's decision; RUNBOOK §0 ban-risk caveats) | open: user decision, branch `live-armed` | none: offline validation only |
+| low-latency live channel | Observation age (the reaction delay) | `ring_commit()`: every `commit_frame` buffer also goes into the shared-memory ring `/btdb_live` (64 x 1 MiB, G3 §4.1), read by `live.ring.RingReader` (section 1); the file channel (0.5-1.5 s) stays the fallback | closed by recorder v6, static checks; live test: G3 session E8 | `GrowingTraceReader` reads complete chunks of the growing file |
+| wall-clock stamp per frame | exact Observation age | frame v6 `wall_ns` = `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` right after the slot's `FixedProcess` returned (also each ring slot's) | closed by recorder v6, static checks; live test: G3 session E8 | the game clock anchored to the best-delivered tick (a lower bound) |
+| net-tick arrival | the opponent cash / income age; the exact synced value; the mirror latency | v6 `nettick` record per `CGameNetTickMessage`: CGameScreen's `INetworkEventDelegate` vtable entry (the thunk of `HandleGameNetTick` @0x1004dc122) hooked; after the handler: slot, both tick counters, `wall_ns`, the mirror profile's cash / income, GS+0x112c, ping (msg+0x64 / 1000), the sender's clock (msg+0x58) | closed by recorder v6, static checks; live test: G3 session E8 | a net tick = a mirror cash / income change not explained by a mirror payout (an upper bound of the age) |
+| round-ended flag | `round_phase`, `completed_at` | frame v6 `round_end` = CGame+0xe17 (set by `HandleEvent(CRoundEndedEvent)`, cleared by `HandleEvent(CRoundStartedEvent)`) | closed by recorder v6, static checks; live test: G3 session E8 | completed = active, natural spawning done, no natural top-level bloon left |
+| natural wave runtimes | the fork's natural spawns | each CBloonWave of the current CRound of the CRoundManager (count, interval, timer; offset to locate with `gen_layout.py`) | open | rebuilt from the round file at the round's age |
+| bloon natural / sent flag, regrow state | the fork's round completion (when the fork's own round ends; the current state is the v6 flag) and regrows | bloon record: natural-list membership, spawned type (CRegenStatusEffect), regrow timer | open | tracked: sent = spawned while a sent head decremented; regrow target = current type |
+| status-effect parameters | the fork's slows, glue, stun, DoT | status record: the effect's parameters (speed multiplier, damage per tick, owner tower) | open | dropped in the fork (the Observation does not expose them) |
+| projectile state | the fork's projectiles in flight | task record of CProjectile-derived tasks: direction / speed, damage, damage type, task-tree reference | open | dropped in the fork |
+| collectable value and expiry | Observation collectables | task record of CCollectableTask: value, lifetime, elapsed | open | not imported |
+| sent-wave modifiers | the fork and `own_field_sends` under a Bloon Boost | wave record: each (IntervalMult, RemainingTime, id) of the wave's +0x38 list | open | count only; `first_tick -1` as the engine |
 
 ## 9. Feed latency
 

@@ -7,8 +7,8 @@ frozen dataclass the headless engine and the native builder return (equal field 
 
 Values the client holds only at the 2 s net-tick cadence (the opponent's cash and income) come as the mirror holds
 them; their age is not part of the ``Observation`` (the dataclass is the engine's, unchanged): :func:`ages` returns
-it beside the Observation (``MemoryFeed`` stamps it on each step). No interpolation happens here: the belief layer
-keeps the intervals.
+it beside the Observation (``MemoryFeed`` stamps it on each step), exact on a v6 trace whose recorder hooked the net
+tick (``ObservationAges.opponent_cash_exact``). No interpolation happens here: the belief layer keeps the intervals.
 """
 
 from __future__ import annotations
@@ -66,13 +66,22 @@ def build_observation_from_snapshot(snapshot: "LiveSnapshot", player: int, since
 @dataclass(frozen=True, slots=True)
 class ObservationAges:
     """Ages in ticks of the values a player sees at a coarser cadence than the tick: the opponent's cash and income
-    (last detected net tick on the mirror; None before the first one; an upper bound, see
-    ``Importer._net_tick``)."""
+    (ticks since the last net tick on the mirror; None before the first one).
+
+    ``opponent_cash_exact``: the age is exact (the last net tick is a v6 ``nettick`` record from the recorder's
+    ``HandleGameNetTick`` hook); False: an upper bound (detected from the mirror's cash / income changes,
+    ``Importer._net_tick``, or a record with ``source`` 1). ``net_source``: the last record's ``source`` (0 hook,
+    1 detected by the recorder), None without records (v1-v5 traces, Training)."""
 
     opponent_cash_age_ticks: int | None
     opponent_income_age_ticks: int | None
+    opponent_cash_exact: bool = False
+    net_source: int | None = None
 
 
 def ages(importer: "Importer", player: int) -> ObservationAges:
-    a = importer.net_age(1 - int(player))
-    return ObservationAges(a, a)
+    s = 1 - int(player)
+    a = importer.net_age(s)
+    src = (getattr(importer, "net_source", None) or [None, None])[s]
+    exact = getattr(importer, "net_exact", None)
+    return ObservationAges(a, a, opponent_cash_exact=bool(exact(s)) if callable(exact) else False, net_source=src)
