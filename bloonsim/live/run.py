@@ -25,8 +25,9 @@ only after :meth:`actuate.OfflineGuard.check` passed for the match being played.
 * ``replay``: the whole chain on a recorded trace with ``DryRunBackend`` and the memory planner (``--fast``: the
   trace's tick clock, lockstep, every action planned on the caller's thread at submit): every action the bot issues
   is planned and plan errors are counted by kind (exit 1 when there is one); the verifier is not judged (a recording
-  does not contain our actions). ``--calib synthetic``: the bloonsim UI layout (``screen.layout.sim_ui_layout``) on
-  the trace's map, our side.
+  does not contain our actions). An action the game itself would refuse on the plan's Observation (a power still
+  cooling down: ``actuate.power_refusal``) is a rejection (``rejected`` by reason), not a plan error. ``--calib
+  synthetic``: the bloonsim UI layout (``screen.layout.sim_ui_layout``) on the trace's map, our side.
 
 Exit codes: 0 done, 1 replay plan errors, 2 no feed / bad calibration file, 3 refused (guard, confirmation,
 calibration or window mismatch, stop file present).
@@ -595,13 +596,14 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     asum = act.summary()
     rep = {"trace": str(a.trace), "map": cfg.map_name, "mode": str(cfg.mode), "player": slot, "fast": a.fast,
            "guard": {"ok": guard.ok, "reason": guard.reason}, "calibration_problems": problems,
-           "actions": asum["rows"], "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"],
+           "actions": asum["rows"],
+           "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"] - asum["rejected_total"],
            "plan_errors": asum["plan_errors"], "plan_error_total": asum["plan_error_total"],
            "plan_error_reasons": asum["plan_error_reasons"], "by_kind": asum["by_kind"], "refused": asum["refused"],
-           "actuator": asum, "loop": summary}
+           "rejected": asum["rejected"], "actuator": asum, "loop": summary}
     _write_json(a.summary, rep)
     out(json.dumps({k: rep[k] for k in ("trace", "actions", "planned", "plan_errors", "plan_error_reasons",
-                                        "by_kind", "refused")}, indent=1, default=str))
+                                        "by_kind", "refused", "rejected")}, indent=1, default=str))
     return EXIT_PLAN_ERRORS if asum["plan_error_total"] else EXIT_OK
 
 

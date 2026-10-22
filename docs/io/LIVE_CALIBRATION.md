@@ -338,8 +338,12 @@ No check reads cash any more (the E2 cash slack is gone); the selection step's "
 `python -m bloonsim.live.budgets check --actuation ...`): `seq`, `decision` (the latency row's `seq`),
 `decision_id`, `tick`, `early`, `kind`, `action`, `t_submit`, `t_first_input`, `t_last_input`, `t_verified`,
 `verify_tick`, `verify_source_t`, `ok`, `reason`, `attempts`, `dry_run`, plus `t_frame_source` (the decision frame's
-source time), `frame_to_input_ms`, `frame_to_verified_ms`, `plan_error` and `effect` (what memory saw). Times are
-seconds on the loop clock.
+source time), `frame_to_input_ms`, `frame_to_verified_ms`, `plan_error`, `rejected` and `effect` (what memory saw).
+Times are seconds on the loop clock. `rejected` is the engine's reject reason when the game would refuse the action
+on the Observation it was planned from (today: an `ActivatePower` whose power has no use left or is still cooling
+down, `actuate.power_refusal`, the engine's own checks); nothing is clicked, the row is not a plan error, and an armed
+run hands the rejection back to the bot as the engine would, so the reaction policy retries the power as it does in a
+headless match.
 
 **Assumptions only your session confirms** (G3 plan §7 Q6). Each is a parameter with this default; tell us which
 held:
@@ -391,7 +395,8 @@ held:
 **Offline check of the chain** (no game; what the coordinator runs before these sessions):
 `python3 -I tools/venv_run.py . -m bloonsim.live.run replay <trace> --calib synthetic --fast` plays a recorded trace
 through the decision player, the memory planner and `DryRunBackend` and counts the plan errors by kind (exit 1 when
-there is one; `--calib synthetic` is the bloonsim UI layout on the trace's map, or pass a real calibration file).
+there is one; game rule refusals are counted apart under `rejected`; `--calib synthetic` is the bloonsim UI layout
+on the trace's map, or pass a real calibration file).
 
 ## 8. What to report back
 
