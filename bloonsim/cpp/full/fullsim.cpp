@@ -12,6 +12,7 @@
 //   Sim.observation(...) / Sim.outcome()  [D] build_observation / the match outcome without an export (fs_obs.cpp)
 //   accessors for rollouts: tick, lives(p), game_over(p), cash(p), result(), queue_len(side), ...
 //   gil_stats() / set_release_gil(on) / PREWARMED   [C5] GIL-free stepping (see "GIL and threads" below)
+//   lattice_register(spec) / build_plans(...)       [live-cpp-lattice] rushes.Lattice._build (fs_lattice.cpp)
 #include "fs.h"
 
 #include <atomic>
@@ -44,6 +45,7 @@
 #include "fs_powers.cpp"    // package 8: powers
 #include "fs_hash.cpp"  // [C5] Sim.state_hash
 #include "fs_obs.cpp"   // [D] Sim.observation / Sim.outcome (native observation path)
+#include "fs_lattice.cpp"  // [live-cpp-lattice] build_plans: rushes.Lattice._build (no engine state)
 
 namespace fs {
 
@@ -757,6 +759,15 @@ static PyMethodDef MODULE_METHODS[] = {
     {"reset_gil_stats", (PyCFunction)mod_reset_gil_stats, METH_NOARGS, "[C5] Zero the gil_stats counters."},
     {"obs_register", (PyCFunction)mod_obs_register, METH_O,
      "[D] Register the Observation dataclasses for Sim.observation (bloonsim/fast/obs.py)."},
+    {"lattice_register", (PyCFunction)fslat::mod_lattice_register, METH_O,
+     "[live-cpp-lattice] Register RushPlan / SendOrder / PlanPrior for build_plans (bloonsim/decision/rushes.py)."},
+    {"build_plans", (PyCFunction)(void (*)(void))fslat::mod_build_plans, METH_FASTCALL,
+     "[live-cpp-lattice] build_plans(lat, comp, counts, shares, frac, level, spacings, modes, skip) -> "
+     "rushes.Lattice._build's plans (fs_lattice.cpp), or None: run the Python code."},
+    {"lattice_stats", (PyCFunction)fslat::mod_lattice_stats, METH_NOARGS,
+     "[live-cpp-lattice] {calls, fallbacks, plans} of build_plans since the last reset."},
+    {"lattice_reset_stats", (PyCFunction)fslat::mod_lattice_reset_stats, METH_NOARGS,
+     "[live-cpp-lattice] Zero the build_plans counters."},
     {nullptr, nullptr, 0, nullptr}};
 
 }  // namespace fs
