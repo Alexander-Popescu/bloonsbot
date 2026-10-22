@@ -46,6 +46,29 @@ def _sa_key(sa: "StampedAction") -> tuple[int, int, int]:
     return (sa.tick, sa.player, sa.seq)
 
 
+#: [C10-7] the head wave of a send queue: (bloonset, remaining_count, quantity, timer, interval, any_interval_modifier)
+QueueHead = tuple  # tuple[str | None, int, int | None, float, float, bool]
+
+
+def queue_head_of(ms: "MatchState", side: int, gd: "GameData") -> "QueueHead | None":
+    """[C10-7] :meth:`Rollout.queue_head` read from a ``MatchState`` (the Python engine's state or an export).
+    ``quantity``: ``gd.send(bloonset).quantity`` (None when the bloonset is not a send); ``any_interval_modifier``: a
+    wave modifier or one of the side's spawn modifiers has ``interval_multiplier != 1.0``. ``Sim.queue_head``
+    (fullsim.cpp) returns the same tuple from the native state."""
+    sd = ms.sides[side]
+    q = sd.spawner.send_queue
+    if not q:
+        return None
+    w = q[0]
+    try:
+        qty: int | None = int(gd.send(w.bloonset).quantity)
+    except KeyError:
+        qty = None
+    mod = any(float(m.interval_multiplier) != 1.0 for m in w.modifiers) or \
+        any(float(m.interval_multiplier) != 1.0 for m in sd.spawn_modifiers)
+    return (w.bloonset, int(w.remaining_count), qty, float(w.timer), float(w.interval), bool(mod))
+
+
 @dataclass(frozen=True, slots=True)
 class StopWhen:
     """[C3] Stop conditions of :meth:`Rollout.step` (checked before every tick, the first one included; the tick
@@ -398,6 +421,14 @@ class Rollout:
 
     def queue_len(self, side: int) -> int:
         return self._sim.queue_len(side) if self._sim is not None else len(self._ms.sides[side].spawner.send_queue)
+
+    def queue_head(self, side: int) -> "QueueHead | None":
+        """[C10-7] ``(bloonset, remaining_count, quantity, timer, interval, any_interval_modifier)`` of the head wave
+        of ``side``'s send queue, or None when the queue is empty (:func:`queue_head_of`); read natively without an
+        export while native, else from the Python state."""
+        if self._sim is not None:
+            return self._sim.queue_head(side)
+        return queue_head_of(self._ms, side, self.gd)
 
     def inflight_sends(self, sender: int) -> int:
         if self._sim is not None:
