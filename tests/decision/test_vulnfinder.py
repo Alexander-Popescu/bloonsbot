@@ -291,6 +291,122 @@ def test_fork_equals_played_match_rhs_and_sell_buy(gd):
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# [C10-7] the native head-wave accessor (Rollout.queue_head) against the exported state
+# ------------------------------------------------------------------------------------------------------------------
+
+def _export_head_pred(gd, ms, side):
+    """The head-wave predicate as run_vuln.head_spawned computed it before C10-7, from an exported state: (first
+    bloon spawned, ticks to the first spawn or None)."""
+    from bloonsim.decision.vulnfinder import _first_spawned, _ticks_to_first_spawn
+
+    w = ms.sides[side].spawner.send_queue[0]
+    if _first_spawned(gd, w):
+        return True, None
+    if not any(float(m.interval_multiplier) != 1.0 for m in w.modifiers) and \
+            not any(float(m.interval_multiplier) != 1.0 for m in ms.sides[side].spawn_modifiers):
+        return False, _ticks_to_first_spawn(w)
+    return False, None
+
+
+def _b3_forks(gd):
+    """The B3 boards' forks: every single reaction (and none) on the named plan of each board, and the no-reaction
+    fork of the first 8 lattice plans of each board. Returns [(board, set key, ForkOutcome)]."""
+    named = {"base": (1500.0, "16xPinkGroup1|allout|boost:first", dict(min_rbe=60.0)),
+             "rhs": (1100.0, "6xWhiteSpaced1+r|allout", dict(track_fraction=RHS_TRACK)),
+             "farms": (1100.0, "18xBlackSpaced1|allout|boost:first", {})}
+    out = []
+    for kind, (cash, key, kw) in named.items():
+        ms, pol, vf, cat = setup(gd, kind, cash, **kw)
+        plan, plans = plan_named(gd, ms, cash, key)
+        for k, o in all_singles(vf, pol, plan, cat, ms.tick).items():
+            out.append((kind, f"{plan.key}/{k}", o))
+        for p in plans[:8]:
+            out.append((kind, f"{p.key}/none", vf.run_vuln(p, pol.fork_copy((), ms.tick))))
+    return out
+
+
+def test_queue_head_accessor_equals_export(gd, monkeypatch):
+    """C10-7: at every decision tick of the B3 boards' forks where run_vuln reads the head wave, the accessor's tuple
+    equals the one read from the exported state and its predicate (``_head_state``) equals the exported-state
+    predicate of the code before C10-7; the fork outcomes equal those of forks reading the head from the export. Not
+    vacuous: both predicate values and predicted spawn ticks occur, planted wrong tuples disagree, and a planted wrong
+    accessor changes fork outcomes."""
+    from bloonsim.decision.vulnfinder import _head_state
+    from bloonsim.fast.rollout import Rollout, queue_head_of
+
+    def outcomes(forks):
+        return [(b, k, o.as_dict()) for b, k, o in forks]
+
+    native = Rollout.queue_head
+    got = _b3_forks(gd)  # the accessor as shipped (no export)
+    assert all(o.verdict != "error" for _, _, o in got)
+
+    # the records: forks reading the head from the export (the code before C10-7) give the same outcomes
+    monkeypatch.setattr(Rollout, "queue_head", lambda self, side: queue_head_of(self.state, side, self.gd))
+    assert outcomes(_b3_forks(gd)) == outcomes(got)
+
+    # every head read, and every step boundary of the forks (each decision tick is one) with a non-empty queue on
+    # either side: accessor tuple == exported tuple, accessor predicate == exported-state predicate
+    seen = []  # (accessor tuple, exported-state predicate) at the head reads
+    bounds = [0, 0]  # step boundaries checked, of them with an unspawned head
+
+    def compare(r, side):
+        h = native(r, side)
+        assert r.is_native  # the B3 forks are native: the accessor is the Sim's, not the Python fallback
+        ms = r.state
+        assert h == queue_head_of(ms, side, r.gd), (h, queue_head_of(ms, side, r.gd))
+        old = _export_head_pred(gd, ms, side)
+        assert _head_state(h) == old, (h, old)
+        return h, old
+
+    def checked(self, side):
+        h, old = compare(self, side)
+        seen.append((h, old))
+        return h
+
+    step = Rollout.step
+
+    def checked_step(self, n=1, *, stop=None):
+        done = step(self, n, stop=stop)
+        for side in (0, 1):
+            if self.is_native and self.queue_len(side):
+                _, old = compare(self, side)
+                bounds[0] += 1
+                bounds[1] += not old[0]
+        return done
+
+    monkeypatch.setattr(Rollout, "queue_head", checked)
+    monkeypatch.setattr(Rollout, "step", checked_step)
+    assert outcomes(_b3_forks(gd)) == outcomes(got)
+    monkeypatch.setattr(Rollout, "step", step)
+    n_spawned = sum(1 for _, old in seen if old[0])
+    n_pred = sum(1 for _, old in seen if old[1] is not None)
+    assert n_spawned and n_pred and len(seen) > n_spawned, (len(seen), n_spawned, n_pred)
+    assert bounds[0] > len(seen) and bounds[1], bounds
+    print(f"C10-7: {len(got)} forks, {len(seen)} head reads ({n_spawned} spawned, {n_pred} predicted), "
+          f"{bounds[0]} step boundaries with a queue ({bounds[1]} unspawned heads): all equal")
+
+    # planted wrong tuples: the remaining count on the wrong side of the quantity, or a timer one interval early
+    assert all(h[2] is not None for h, _ in seen)  # every head is a send (quantity known)
+    for h, old in seen:
+        bs, rem, q, timer, iv, mod = h
+        wrong = (bs, q if old[0] else q - 1, q, timer, iv, mod)
+        assert _head_state(wrong) != old, (h, wrong)
+        if old[1] is not None and iv > 0:
+            assert _head_state((bs, rem, q, timer - 2 * iv, iv, mod)) != old, h
+
+    # a planted wrong accessor (the head never spawned, no prediction) changes what the forks' policies see
+    def never_spawned(self, side):
+        h = native(self, side)
+        return None if h is None else (h[0], h[2], h[2], h[3], h[4], True)
+
+    monkeypatch.setattr(Rollout, "queue_head", never_spawned)
+    bad = _b3_forks(gd)
+    diff = [k for (_, k, o), (_, _, p) in zip(got, bad) if o.as_dict() != p.as_dict()]
+    assert diff, "a wrong head accessor changed no fork outcome: the equality above would be vacuous"
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # the finder on a real board: native forks, report, timing
 # ------------------------------------------------------------------------------------------------------------------
 

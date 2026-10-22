@@ -2382,6 +2382,71 @@ the next engine items are the incremental grid that also drops dead rows from ev
 fork for the finders (`C8_C9_PLAN_2026-10-19.md` §2.1), taken up only when a training measurement shows the engine,
 not the players, is the limit.
 
+### 10.17 C10-7: native head-wave accessor and `tools/prof_forks.py` (2026-10-22, branch `c10-forks` part 1)
+
+Item C10-7 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.7 on base main 416bd66. Read-only accessor: no pack change,
+no state change, ABI 17, no new flags, FMA scan clean. (Numbered 10.17 on this tree; `c10-towers` and `c10-shadow`
+also add a 10.17 and `c10-bloons` a 10.20 on their branches: renumber at the merge.)
+
+**What changed.** `Sim.queue_head(side)` (fullsim.cpp, an appended method) returns `(bloonset, remaining_count,
+quantity, timer, interval, any_interval_modifier)` of the head wave of the side's send queue, or None: `quantity` is
+the send's `SendDef` quantity (None when the bloonset is not a send, as `gd.send` raising `KeyError`), `timer` /
+`interval` the stored float32 values, `any_interval_modifier` true when a wave modifier or one of the side's spawn
+modifiers has `interval_multiplier != 1.0`. `Rollout.queue_head(side)` (bloonsim/fast/rollout.py) calls it while
+native and otherwise reads the same tuple from the Python state (`queue_head_of(ms, side, gd)`, also the reference the
+tests compare against). `VulnForker.run_vuln.head_spawned` (bloonsim/decision/vulnfinder.py) reads the head through it
+instead of exporting the whole state (`r.state`); `_head_state(tuple)` is the old predicate fed from the tuple
+(`_first_spawned`: `remaining_count < quantity`; the prediction: `_ticks_to_first_spawn`'s float32 recurrence on
+`timer` / `interval`, skipped under an interval modifier). The kill fork's `income` reaction keeps its export.
+
+**`tools/prof_forks.py`** (Appendix B of the plan as a tool): per round R, 2 recorded meta-vs-meta Park matches, `--n`
+positions at R (both sides) replayed, then `run_forks(workers=0)` with the default `KillSpec` / `VulnSpec` (72 kill +
+200 vulnerability forks for 8 positions) under exclusive timers. Prints ms per fork (wall and thread CPU), each
+bucket's share, state exports per fork by fork kind, native step calls per fork, ticks per call, native ticks/s, and
+`os.getloadavg()` per run. `--head export|native|ab`: `export` reads the head from the exported state (the pre-C10-7
+cost), `ab` alternates export / native `--reps` times per round under the same load and compares the records field by
+field outside the volatile fields. `--cprofile` adds a cProfile pass of the last round.
+
+**Numbers** (`tools/prof_forks.py --rounds 13,26 --n 8`, plain build, in process; best of 2; wall = thread CPU within
+0.1 ms here):
+
+| | before: base 416bd66 (load 7.3-7.9) | after `--head ab`: export (load 5.3-6.0) | after: native accessor (load 5.4-6.0) |
+|---|---|---|---|
+| r13 ms per fork (272 forks, 2 223 ticks per fork) | 13.79 | 13.74 | **13.42** (-2.7 %) |
+| r13 state exports per fork | 1.56 (424, all vuln) | 1.56 | **0** |
+| r13 `bridge.export_into` share | 2.0 % | 1.9 % | 0 |
+| r26 ms per fork (272 forks, 3 069 ticks per fork) | 37.33 | 37.07 | **34.98** (-6.3 %) |
+| r26 state exports per fork | 7.59 (2 064, all vuln) | 7.59 | **0** |
+| r26 `bridge.export_into` share | 5.3 % | 5.3 % | 0 |
+| r26 native `Sim.step` share | 92.1 % | 92.2 % | 97.8 % |
+
+The saving equals the export's share (0.28 ms at r13, 1.98 ms at r26 per fork, as the plan estimated); the 424 /
+2 064 accessor calls cost 0.001-0.002 ms per fork in total. No kill-fork export occurred on this bench (the plan's 8
+`income` exports per 272 forks came from other positions). Records: `--head ab` reports **records export == native
+at both rounds (272 of 272 equal)**; verdicts r13 held 256 / broken 12 / kill 2 / unresolved 2, r26 held 261 / kill 6 /
+unresolved 4 / broken 1 in every run, as before.
+
+**Equality test** (`tests/decision/test_vulnfinder.py::test_queue_head_accessor_equals_export`): the B3 boards
+(`base`, `rhs`, `farms`: every single reaction and none on each board's named plan, and the no-reaction fork of the
+first 8 lattice plans; 34 forks). At every head read (44: 22 spawned, 22 predicted) and at every step boundary with a
+non-empty queue on either side (1 118, 582 with an unspawned head; each decision tick is a step boundary) the
+accessor's tuple equals `queue_head_of(export)` and `_head_state` equals the pre-C10-7 exported-state predicate; the
+fork outcomes with the accessor equal those reading the head from the export. Not vacuous: planted wrong tuples
+(remaining count on the other side of the quantity; timer two intervals early) disagree at every read, and a planted
+accessor that reports the head never spawned changes fork outcomes.
+
+**Gates.** `tools/build_core.py --only full`: FMA check ok, ABI 17, toolchain pinned. `tests/fast tests/conformance
+tests/decision -m "not slow"`: **1 867 passed, 255 deselected, 21 xfailed** (51 min at load 5-7), including the
+`test_declog.py` B3 fixtures replayed byte-equal; `tests/conformance/golden_digests.json` and `actions_digests.json`
+untouched.
+
+**Exactness traps.**
+
+- The accessor mirrors `queue_head_of` field by field; a new field the head predicate reads (e.g. a new modifier kind
+  that changes the spawn interval) must be added to both, and to `_head_state`.
+- `any_interval_modifier` tests the multipliers as stored (double compare with 1.0), the same test as the Python code
+  on the export (`float(m.interval_multiplier) != 1.0`); the bridge exports the multipliers unchanged.
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a

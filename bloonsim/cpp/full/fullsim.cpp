@@ -11,6 +11,7 @@
 //   Sim.state_hash(logs=False)    [C5] 64-bit hash of the exported state (fs_hash.cpp), for sampling checks
 //   Sim.observation(...) / Sim.outcome()  [D] build_observation / the match outcome without an export (fs_obs.cpp)
 //   accessors for rollouts: tick, lives(p), game_over(p), cash(p), result(), queue_len(side), ...
+//   Sim.queue_head(side)          [C10-7] the send-queue head wave's spawn fields without an export
 //   gil_stats() / set_release_gil(on) / PREWARMED   [C5] GIL-free stepping (see "GIL and threads" below)
 //   lattice_register(spec) / build_plans(...)       [live-cpp-lattice] rushes.Lattice._build (fs_lattice.cpp)
 #include "fs.h"
@@ -623,6 +624,43 @@ static PyObject* sim_results_since(PySim* self, PyObject* a) {
     return l;
 }
 
+// [C10-7] queue_head(side) -> (bloonset, remaining_count, quantity, timer, interval, any_interval_modifier) | None:
+// the head wave of a side's send queue without an export (decision/vulnfinder.py run_vuln.head_spawned). Read-only.
+// bloonset: the interned name (None when unset); quantity: the send's SendDef quantity (None when the bloonset is not
+// a send, as gd.send raising KeyError); timer / interval: the wave's float32 values as stored; any_interval_modifier:
+// a wave modifier or one of the side's spawn modifiers has interval_multiplier != 1.0.
+static PyObject* sim_queue_head(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    long side = PyLong_AsLong(a);
+    if (side == -1 && PyErr_Occurred()) return nullptr;
+    const State& s = *self->s;
+    const Side& sd = s.sides[side & 1];
+    const auto& q = sd.spawner.send_queue;
+    if (q.empty()) Py_RETURN_NONE;
+    const WaveRuntime& w = q[0];
+    PyObject* bs = w.bloonset >= 0 ? pystr(w.bloonset) : Py_None;
+    PyObject* qty = Py_None;
+    bool own_qty = false;
+    if (w.bloonset >= 0 && s.data) {
+        auto it = s.data->send_index.find(w.bloonset);
+        if (it != s.data->send_index.end()) {
+            qty = PyLong_FromLongLong(s.data->sends[(size_t)it->second].quantity);
+            if (!qty) return nullptr;
+            own_qty = true;
+        }
+    }
+    bool mod = false;
+    for (const auto& m : w.modifiers)
+        if (m.interval_multiplier != 1.0) { mod = true; break; }
+    if (!mod)
+        for (const auto& m : sd.spawn_modifiers)
+            if (m.interval_multiplier != 1.0) { mod = true; break; }
+    PyObject* t = Py_BuildValue("(OLOddO)", bs, (long long)w.remaining_count, qty, w.timer, w.interval,
+                                mod ? Py_True : Py_False);
+    if (own_qty) Py_DECREF(qty);
+    return t;
+}
+
 // [status] apply_status(slot, bloon id, StatusEffect params dict, source tower | None, source player) -> bool:
 // engine.status.apply_status on the native state (tests: tests/fast/test_status_native.py)
 static PyObject* sim_apply_status(PySim* self, PyObject* args) {
@@ -705,6 +743,9 @@ static PyMethodDef SIM_METHODS[] = {
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},
     {"results_since", (PyCFunction)sim_results_since, METH_O, ""},
     {"apply_status", (PyCFunction)sim_apply_status, METH_VARARGS, "engine.status.apply_status (tests)."},
+    {"queue_head", (PyCFunction)sim_queue_head, METH_O,
+     "[C10-7] (bloonset, remaining_count, quantity, timer, interval, any_interval_modifier) of the side's send-queue "
+     "head, or None (no export)."},
     {nullptr, nullptr, 0, nullptr}};
 
 static PyGetSetDef SIM_GETSET[] = {

@@ -345,15 +345,31 @@ def _first_spawned(gd: "GameData", w: Any) -> bool:
 def _ticks_to_first_spawn(w: Any) -> int:
     """Ticks until the head's next spawn, counting the next tick as 1 (``engine.spawning.tick_wave`` without interval
     modifiers)."""
+    return _ticks_to_spawn(float(w.timer), float(w.interval))
+
+
+def _ticks_to_spawn(timer: float, interval: float) -> int:
+    """:func:`_ticks_to_first_spawn` from the wave's ``timer`` and ``interval``."""
     from bloonsim.constants import DT
     from bloonsim.f32 import f32
 
-    t, step = float(w.timer), float(w.interval)
+    t, step = timer, interval
     for j in range(1, 10_000_000):
         t = f32(t + DT)
         if t >= step:
             return j
     return 1
+
+
+def _head_state(h: tuple) -> tuple[bool, int | None]:
+    """[C10-7] The head-wave predicate of :meth:`VulnForker.run_vuln` on a ``Rollout.queue_head`` tuple ``(bloonset,
+    remaining_count, quantity, timer, interval, any_interval_modifier)``: (``_first_spawned``, the ticks until its
+    first spawn by ``_ticks_to_first_spawn`` or None when it has spawned or an interval modifier makes the recurrence
+    inexact)."""
+    _bs, rem, q, timer, interval, mod = h
+    if q is None or int(rem) < q:  # _first_spawned (a bloonset that is not a send counts as spawned)
+        return True, None
+    return False, (None if mod else _ticks_to_spawn(float(timer), float(interval)))
 
 
 class VulnForker(KillFinder):
@@ -518,19 +534,18 @@ class VulnForker(KillFinder):
 
         def head_spawned(idx: int, now: int) -> bool:
             """Whether the head (wave ``idx`` in arrival order) has put its first bloon on our track before tick
-            ``now`` (``Observation.own_field_sends`` at ``now`` lists it). Read from the exported state; when it has
-            not, its first spawn tick is predicted with the float32 recurrence (exact without an interval spawn
-            modifier: none in Boosts Only; with one, every decision reads the state again)."""
+            ``now`` (``Observation.own_field_sends`` at ``now`` lists it). [C10-7] Read through ``Rollout.queue_head``
+            (natively, without an export; from the Python state when the fork is not native); when it has not, its
+            first spawn tick is predicted with the float32 recurrence (exact without an interval spawn modifier: none
+            in Boosts Only; with one, every decision reads the head again)."""
             if head_pred[0] == idx and head_pred[1] >= now:
                 return False
-            ms = r.state
-            w = ms.sides[d].spawner.send_queue[0]
-            if _first_spawned(self.gd, w):
+            spawned, ticks = _head_state(r.queue_head(d))
+            if spawned:
                 return True
             head_pred[0], head_pred[1] = idx, -1
-            if not any(float(m.interval_multiplier) != 1.0 for m in w.modifiers) and \
-                    not any(float(m.interval_multiplier) != 1.0 for m in ms.sides[d].spawn_modifiers):
-                head_pred[1] = now + _ticks_to_first_spawn(w) - 1
+            if ticks is not None:
+                head_pred[1] = now + ticks - 1
             return False
 
         def started_now(now: int) -> list[tuple[int, str]]:
