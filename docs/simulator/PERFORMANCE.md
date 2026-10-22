@@ -2928,7 +2928,16 @@ every tick native, `group1` stops at tick 0 on the Cobra spec refusal (`task:Boo
 untouched); `tests/ci` 18 passed, 24 skipped; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
 known, `known_fallbacks.json` unchanged; `tests/decision -m "not slow"` 299 passed (B3 fixtures byte-equal). Slow sweeps
 (`tests/fast -m slow`: `test_full_tick`, `test_core_diff`, `test_sweep_native`, `test_subtowers_native`,
-`test_aircraft_native`, `test_tasks_native`): running at the time of this commit (see the branch report).
+`test_aircraft_native`, `test_tasks_native`): the run on the branch base passed its first ~85 tests and was
+stopped at the merge of main (sources changed under it); to be run once on the merged result when the machine is free.
+
+**After the merge of main 20c1144** (c10-forks part 1, c10-towers, c10-shadow, c10-bloons; 29a3150): c10-shadow's
+`fullsim.cpp` readers (`task_node`, `shadow_cash_exact`, `shadow_guards`, the side fingerprint) renamed to `->`
+(each guarded by a kind that owns its box); rebuilt, ABI 17, FMA clean. 69 zoos strict every tick 1,800 ticks: 68
+equal, every tick native, `group1` the Cobra refusal at tick 0; `tests/fast` 392 passed, 228 skipped;
+`tests/conformance -m "not slow"` 1,193 passed, 21 xfailed; `tests/ci` 18 passed, 24 skipped; `diff_streams --preset
+fast` 8 streams equal, fallbacks all known; `tests/decision -m "not slow"` 333 passed. Board digests on
+`scratch/bench_cache_c10-tasks` unchanged (the eight above, load 10.1).
 
 **Exactness traps.**
 
