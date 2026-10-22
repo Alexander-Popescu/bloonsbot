@@ -4,6 +4,7 @@
 namespace fs {
 
 void ring_add(Bloons& b, i64 row, i64 hid) {
+    FS_PROF_ALLOC(PR_RING);
     if (!b.hit_ring.has(row)) {
         b.hit_ring.st[row] = stamp();
         b.hit_ring.v[row].clear();
@@ -18,6 +19,18 @@ void ring_add(Bloons& b, i64 row, i64 hid) {
 }
 
 static inline i64 hid_of(const Projectile& p) { return p.has_hid ? p.hid : p.id; }
+
+// [C10-6] p.hit_moabs.push_back(bid); a profile build counts the pushes that grow the vector (PR_HITMOABS)
+static inline void hit_moab_add(Projectile& p, i64 bid) {
+#ifdef FS_PROFILE
+    if (p.hit_moabs.size() == p.hit_moabs.capacity()) {
+        FS_PROF_ALLOC(PR_HITMOABS);
+        p.hit_moabs.push_back(bid);
+        return;
+    }
+#endif
+    p.hit_moabs.push_back(bid);
+}
 
 static bool hit_before(const Data& d, const Bloons& b, const Projectile& p, i64 row) {
     i64 bid = b.id[row];
@@ -42,6 +55,7 @@ static void set_payload_fired(Projectile& p) {
 static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vector<int>& indices, bool has_row,
                               i64 hit_row, double atx, double aty, bool has_inform = false, i64 inform = 0,
                               bool has_rbe_money = false, double rbe_money = 0) {
+    FS_PROF_ALLOC(PR_PROJ_CHILD);
     const TaskNode& task = *p.node;
     Tower* tw = p.owner_tower ? side.tower(p.owner_tower) : nullptr;
     bool has_tb = has_row || p.has_target;
@@ -49,6 +63,7 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
     // copy what the children need: `p` stays valid (tasks live in a deque) but its fields may change. [C4a] each child
     // gets a fresh copy of the same context (fields as read at its turn), its path buffer reused across the loop
     TCtx t;
+    LentBuffer<int> t_path(t.path);  // [C10-6] the buffer from the scratch pool (its first fill allocated per call)
     for (int i : indices) {
         std::vector<int> pbuf = std::move(t.path);  // [C4b] the path buffer kept across the reset (no allocation)
         t = TCtx();
@@ -121,6 +136,7 @@ static inline void movement_on_collision(Ctx& c, Side& side, Projectile& p, Task
 
 // CProjectile::OnCollision @0x10041a932 (engine.projectiles.on_collision)
 static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row) {
+    FS_PROF_ALLOC(PR_ONCOLL);
     const TaskNode& n = *p.node;
     if (n.rbe) {
         rbe_on_collision(c, side, p, task, row);
@@ -138,7 +154,7 @@ static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row)
                 return;
             }
         }
-        if (n.collision == COLL_ONCE && c.d.bloons[b.type_idx[row]].is_moab) p.hit_moabs.push_back(b.id[row]);
+        if (n.collision == COLL_ONCE && c.d.bloons[b.type_idx[row]].is_moab) hit_moab_add(p, b.id[row]);
         return;
     }
     if (n.only_past_cutoff && !p.landed) return;
@@ -152,7 +168,7 @@ static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row)
             return;
         }
     }
-    if (n.collision == COLL_ONCE && c.d.bloons[b.type_idx[row]].is_moab) p.hit_moabs.push_back(b.id[row]);
+    if (n.collision == COLL_ONCE && c.d.bloons[b.type_idx[row]].is_moab) hit_moab_add(p, b.id[row]);
     movement_on_collision(c, side, p, task);
 }
 
@@ -990,7 +1006,7 @@ static void rbe_on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 
         terminate(c, side, p, task);
         return;
     }
-    if (n.collision == COLL_ONCE && c.d.bloons[b.type_idx[row]].is_moab) p.hit_moabs.push_back(b.id[row]);
+    if (n.collision == COLL_ONCE && c.d.bloons[b.type_idx[row]].is_moab) hit_moab_add(p, b.id[row]);
     movement_on_collision(c, side, p, task);
 }
 
@@ -1635,7 +1651,7 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         p.has_hid = true;
         p.hid = t.mark_id;
         pr.push_back(KV{K2::hid, Val::in(t.mark_id)});
-        if (t.has_mark_moab) p.hit_moabs.push_back(t.mark_moab);
+        if (t.has_mark_moab) hit_moab_add(p, t.mark_moab);
     }
     if (!in_place) add_live_task(c, side, std::move(*aside));
 }

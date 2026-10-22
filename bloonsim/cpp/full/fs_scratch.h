@@ -64,4 +64,18 @@ struct SmallVec {
     const T* end() const { return begin() + n; }
 };
 
+// [C10-6] lends a Scratch lease's buffer to a vector for a scope (a per-call TCtx's path): the vector, empty when the
+// guard is built, takes the lease's capacity, and hands its buffer (possibly regrown) back when the guard is destroyed,
+// so the context costs no allocation once the pool is warm. Only the storage moves: the vector's contents are whatever
+// the code writes into it, as before. Declare the guard after the vector's owner, so it is destroyed first.
+template <class T>
+struct LentBuffer {
+    Scratch<T> s;
+    std::vector<T>& v;
+    explicit LentBuffer(std::vector<T>& x) : v(x) { v.swap(*s); }
+    ~LentBuffer() { v.swap(*s); }
+    LentBuffer(const LentBuffer&) = delete;
+    LentBuffer& operator=(const LentBuffer&) = delete;
+};
+
 }  // namespace fs

@@ -803,7 +803,9 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
         "AIRCRAFT", "CLEAN_TARGETS", "rest (profile/round end/income)", "  build_grid", "  select_target",
         "  rows_in_range", "  filter", "  find_target", "  scan_distance_grid", "  process_weapon", "  fire",
         "  process_projectile", "  projectile move", "  projectile collide", "  apply_damage", "  tick_statuses",
-        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  find_weapon_target", "  # scan cells", "  # scan rows", "  # eligibility tests", "  # operator new"};
+        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  find_weapon_target", "  # scan cells", "  # scan rows", "  # eligibility tests", "  # operator new",
+        "  (count) on_collision", "  (count) hit_moabs growth", "  (count) ring_add", "  (count) apply_damage stats",
+        "  (count) status task", "  (count) projectile sub-tasks"};
     const fs::ProfAcc& a = fs::g_prof;
     double ticks = a.ticks ? (double)a.ticks : 1.0;
     std::string out;
@@ -817,9 +819,10 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
                       (double)a.calls[i] / ticks, a.ns[i] / (double)a.calls[i], (double)a.allocs[i] / ticks);
         out += line;
     }
-    std::snprintf(line, sizeof line, "ticks: %llu (sizeof Task %zu, Projectile %zu, Tower %zu, Val %zu)\n",
-                  (unsigned long long)a.ticks, sizeof(fs::Task), sizeof(fs::Projectile), sizeof(fs::Tower),
-                  sizeof(fs::Val));
+    std::snprintf(line, sizeof line,
+                  "ticks: %llu (sizeof Task %zu, Projectile %zu, LiveTask %zu, ColTask %zu, Tower %zu, Val %zu)\n",
+                  (unsigned long long)a.ticks, sizeof(fs::Task), sizeof(fs::Projectile), sizeof(fs::LiveTask),
+                  sizeof(fs::ColTask), sizeof(fs::Tower), sizeof(fs::Val));
     out += line;
     return PyUnicode_FromString(out.c_str());
 #else
