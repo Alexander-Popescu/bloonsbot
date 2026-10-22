@@ -683,7 +683,11 @@ class Lattice:
         return out
 
     def plans(self, max_plans: int = 256, fractions: Sequence[float] = FRACTIONS) -> list[RushPlan]:
-        """The lattice, ordered by the cheap prior (level, prior score, RBE, cost, key), truncated."""
+        """The lattice, ordered by the cheap prior (level, prior score, RBE, cost, key), truncated. [train-prior] A
+        bound ``learned`` prior then reorders the cut list below its coverage floor and a ``shadow`` one only writes
+        its score into ``RushPlan.prior`` (``forkprior.apply_prior``: the plan set is the cheap one); ``formula`` or
+        an unbound prior: exactly the cheap order. The memo and the plan cache hold the final list (their keys carry
+        the prior, its context included)."""
         fast = acore.FAST_PATHS
         memo_key = (int(max_plans), tuple(float(f) for f in fractions))
         hit = self._plans_memo.get(memo_key) if fast else None
@@ -732,6 +736,11 @@ class Lattice:
                         plans[p.key] = p
                         by_level[p.level] = by_level.get(p.level, 0) + 1
         out = order_plans(list(plans.values()))[:max(0, int(max_plans))]
+        pr = self.prior
+        if getattr(pr, "mode", "formula") != "formula" and pr.ctx is not None and pr.net is not None and out:
+            from bloonsim.decision.forkprior import apply_prior
+
+            out = apply_prior(pr, out, self.by_key)  # [train-prior] the learned order under the floor
         if fast:
             self._plans_memo[memo_key] = out
             if ckey is not None:
