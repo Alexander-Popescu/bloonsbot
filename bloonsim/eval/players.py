@@ -440,14 +440,24 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
 
 def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
     """The pool factory: :func:`build_inner` wrapped in a :class:`Recorder` (the ``log_dir`` / ``log_game`` /
-    ``log_seed`` params are the recorder's, never the player's)."""
+    ``log_seed`` params are the recorder's, never the player's). ``obs_noise`` (an
+    :class:`~bloonsim.eval.noise.ObsNoiseSpec` string) with ``obs_noise_seed`` (the match seed): the player sees
+    its Observations through a :class:`~bloonsim.eval.noise.NoisyPlayer` inside the Recorder (no wrapper when the
+    spec is empty)."""
     p = dict(spec.params)
     log_dir = p.pop("log_dir", None)
     game = p.pop("log_game", None)
     seed = p.pop("log_seed", None)
+    obs_noise = p.pop("obs_noise", None)
+    noise_seed = p.pop("obs_noise_seed", None)
     if len(p) != len(spec.params):
         spec = dataclasses.replace(spec, params=tuple(sorted(p.items())))
-    return Recorder(build_inner(spec, gd), log_dir=log_dir, game=game, seed=seed)
+    inner = build_inner(spec, gd)
+    if obs_noise:
+        from bloonsim.eval.noise import wrap
+
+        inner = wrap(inner, str(obs_noise), noise_seed)
+    return Recorder(inner, log_dir=log_dir, game=game, seed=seed)
 
 
 def loadout(spec: "PlayerSpec", gd: "GameData") -> tuple[str, ...]:

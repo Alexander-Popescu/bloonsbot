@@ -140,6 +140,11 @@ class SearchConfig:
     #: "interval": OpponentBelief (true cash / income intervals from the Observation, send inference from the
     #: bloons on our track); "ledger": the old OpponentModel (sends from Observation.own_field_sends)
     belief: str = "interval"
+    #: belief noise (compute; decision/noise.py, docs/training/NOISE.md): the opponent's cash / income in every
+    #: scrubbed fork clone x (1 + u), u ~ U[-s, s] per component, keyed by (match seed, tick, side, consumer);
+    #: e.g. "cash:0.1+income:0.05" ("+" inside a preset string). "" = off (byte-equal). Robustness training and B5
+    #: robustness runs only, never a champion's play preset
+    belief_noise: str = ""
     #: eco keeps the checkpoint reserve R(t) and the plan steps a checkpoint needs are bought by its deadline
     checkpoint_reserve: bool = False
     checkpoint_period_s: float = 10.0  # re-evaluate the checkpoints at most this often (forks)
