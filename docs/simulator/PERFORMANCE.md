@@ -1359,7 +1359,95 @@ uses the masked cap; a caller passes the *collected* amount (`collected_lives`),
 
 ### 9.17 sim-cobra: every Cobra tier native (2026-10-22, branch `sim-cobra`)
 
-Plan: `docs/simulator/NATIVE_GAPS_2026-10-22.md` §4.2 (C8-6). DRAFT, filled in at the end of the branch.
+Plan: `docs/simulator/NATIVE_GAPS_2026-10-22.md` §4.2 (C8-6), on main after `sim-lives-native` (§9.15). **ABI 17 -> 18**
+(new node codes and node fields; no state-tuple change). FMA check clean. **Cobra 5 -> 91 / 91**: every loadout tier
+except the Heli x/4 (§9.16) now compiles.
+
+**What runs natively** (reference `engine/tasks/special.py:368-467`, `engine/spawning.py:290-326`):
+
+| task (code) | C++ | effect read by |
+|---|---|---|
+| `BloonAdjustment` (47) | `fs_tasks.cpp do_bloon_adjustment`: `flags["bloon_adjustment"] += 1` | `fs_round.cpp tick_wave`: the opponent's natural spawns sum the other field's flags (`adjustment_count`) and run `apply_bloon_adjustments` (`counter % 5`, MINSTD seeded `(spawn_counter + round_seed) & 0xFFFFFFFF`, `k // 5 + 1` draws, `state % 3`: camo / regrow (not Red) / `RANK_UP`); sent waves are not adjusted |
+| `BoostReducer` (48) | `do_boost_reducer`: Tower / Bloon -> `flags["boost_reducer"][cat] = f32(Amount)`; BloonRound -> `flags["bloon_round_reducer"]`, `send_unlock_reducers += 1` once per tower | `fs_match.cpp cooldown_of` (process_profile, ActivatePower; it had `red = 0`), `fs_obs.cpp power_cooldown`, `do_send`'s unlock round; the decrement on removal was native already (`fs_subtowers.cpp`) |
+| `PlayerDamage` (49) | `do_player_damage`: `a = player_damage_amount(seen, Amount, MinHealth)` (u32 compares), `seen` = `synced_lives` else the opponent's `lives`; `a > 0`: child 0 with `TCtx.lives_range_override = (a, a)` (the owner's LimitHealth lives crate through §9.15's `give_lives`) and `post(owner, "player_damage", {amount, min_health})`; else child 1 (the cash crate); the child runs through `run_task` (no DisabledTasks test) | `deliver_messages`: `apply_player_damage(1 - sender)` = `lose_lives(player_damage_amount(victim lives))`, one tick later at latency 0 |
+| `TransferGame` | `static._c_report` -> the `TT_AIR_REPORT` node (RedeployTower's): `report_unimplemented("TransferGame")` | the x/4 Misdirection ability |
+
+Python: `static.py` compilers `_c_bloon_adjustment` / `_c_boost_reducer` (`br_kind` = `special._BOOST_FLAGS`,
+`br_amount`) / `_c_player_damage` (`pd_amount`, `pd_min_health` & 0xFFFFFFFF) / `_c_report`; their `WAVE2_TASK_TYPES`
+entries removed; `NATIVE_TOWER_FLAGS` += `bloon_adjustment`, `boost_reducer`, `bloon_round_reducer`
+(`bridge._cobra_flags_reason`: int / dict of "Tower" | "Bloon" -> float / bool). `bridge._NET_KINDS` += `player_damage`
+(payload exactly `{"amount": int, "min_health": int}`). The flags need no `fs_io.cpp` change (the deep `Val`
+conversion keeps int / dict / bool), `synced_opponent_lives` was already Player tuple slot 16, the message payload is a
+generic `Dict`. Internal `Tower::flag_boost_reducer` / `flag_bloon_adjustment` (set by the import and the two
+handlers, like `flag_spotter`) let `cooldown_of` (per tracker per tick) and `adjustment_count` (per natural spawn)
+skip a tower without the key.
+
+**Shadow fork guard** (`fullsim.cpp shadow_guards`, new refusal code `COBRA`): an attacker whose trees hold one of the
+three tasks is refused, because its frozen field would never fire them (the x/2 takes 2 defender lives every 15 s in
+the two-field fork, a 2/x or 3/x+ fires its flag at its first TOWERS phase). The defender's own Cobra is fine (its
+field is stepped; the attacker is kept above 10^8 lives, so `seen` gives the same `a`).
+
+**Zoo `cobra`** (`tests/fast/zoos.py`): `CobraMonkey@3/2`, `@2/4`, `@4/1`, `NinjaMonkey@3/2`, `@2/3`, `SuperMonkey@3/2`,
+`layout="cluster"` (one each per field: Tower Boost 30 -> 20 = 5 + 5, Bloon Boost 30 -> 20 = 10,
+`send_unlock_reducers` 1), round 21, park, new state-only prelude `no_sends` (no queued sends) and new zoo entry
+`abilities=("CobraMonkey@950", "CobraMonkey@1200")` (UseAbility by both players: the Misdirection starts on cooldown, so
+`begin_abilities` cannot wind it up; accepted for player 0 at +950 and player 1 at +1200, the other attempt of each is
+`ability_not_ready`). Not round 25 with the queued sends as planned: the first LimitHealth crate pulls the zoo's 10^6 lives to
+150 (`n = 150 - lives`), and then the sends' MOABs and the camo / regrow greens the opponent's 2/x Cobras make leak:
+both players dead at tick 958-1182 in every round-25 layout tried. Round 21 with Ninja camo detection: no leak, lives
+10^6 -> 150 -> 146 after two hits each. `tools/diff_engines.py --zoo cobra --strict --every 1 --ticks 1800`: all 1800
+ticks native, **no divergence**.
+
+**Tests** (`tests/fast/test_tasks_native.py`, all digest-equal every tick, 0 Python ticks):
+`test_cobra_bloon_adjustment_native` (six adjusters per field, count 6: both draw branches; camo, regrow and rank-ups
+all seen through a spy on the reference), `test_cobra_boost_reducer_tower_cooldown` (3/1 + 4/0: the tracker stops at
+20.0 s, ActivatePower at 21 s accepted), `test_cobra_bloon_round_reducer_and_sale` (a next-round send accepted with
+the 4/1, `send_locked` after its sale, reducers 1 -> 0), `test_cobra_player_damage_native[plain]` (140 lives, the
+synced path: both crates +2 at fire tick T, both victims -2 at T + 1), `[min_health]` (lives 2 / 1, the `None` path:
+player 0 loses 1 = 2 - MinHealth, player 1 is not damaged and player 0's Cobra drops its 50-cash crate),
+`test_cobra_bloon_boost_reducer_and_misdirection` (two x/3: Bloon Boost 30 -> 10; three UseAbility: one
+`UNIMPLEMENTED TransferGame`), `test_cobra_zoo` (900 ticks every 5) and the slow `test_cobra_zoo_every_tick` (1800
+ticks: reducers [1, 1], lives [146, 146], both cooldowns 20 s, the report).
+
+**Rewired "refused example" tests** (no loadout tier but the Heli x/4 is refused now): `tests/fast/helpers.refuse_tiers`
+wraps `static.ensure_spec` with a synthetic `SpecUnsupported("task:SyntheticRefusal")` for the Cobra tiers at a given
+depth (`test_native_gating`, `test_full_tick`, `test_powers_native` Mega Boost pass, `test_sweep_native` precheck);
+`helpers.private_gd()` gives the precheck / Mega Boost cases a fresh GameData, because fs_actions.cpp's precheck
+reuses a spec an earlier test compiled into the shared `Data` and never asks Python. `test_pool` keeps its env
+override; `test_scan_cache.NOT_NATIVE` loses the Cobra; `tests/decision/test_native_guard` (Cobra 1/0 -> 2/0 and 3/0 ->
+4/0 are `upgrade_native`).
+
+**Verification.** `tools/sweep_towers.py --towers CobraMonkey --write-verdicts`: **91 / 91 `eq`** (16 chunks x 2 maps,
+0 Python ticks); `sweep_verdicts.json` moves the Cobra's 86 `task:BloonAdjustment / BoostReducer / PlayerDamage`
+orders to `ok`, nothing else. All 70 named zoos (`--list-zoos`: the 69 + `cobra`) `--strict --every 1 --ticks 1800`:
+equal, every tick native; **`group1` is native now** (Bloonchipper / BombTower / CobraMonkey at 4 tiers: it stopped at
+tick 0 on `task:BoostReducer` before) and runs to its match end at tick 1169. `tools/diff_streams.py --preset fast`
+8 / 8 and `--preset slow` 30 / 30 equal, **100 % native**, `--update-allowlist`: `known_fallbacks.json` drops all 8
+entries (`spec: CobraMonkey(*): task:{BloonAdjustment, BoostReducer, PlayerDamage}`, the four `tower_state: tower flags
+[...]` combinations, and `action: UpgradeTower (the upgraded spec ...)`, whose only cause in the streams was the Cobra);
+the random the_rift seed-5 stream equal and fully native. Board digests unchanged (fresh cache
+`scratch/bench_cache_sim-cobra`): park / mine / interchange r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` /
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784` (= §10.21); r20 `4ea50972630b6600` /
+`51790626ce0477ed` / `eaa85d6881602e7c`, equal to main's build on the same snapshots (§10.21's r20 values come from
+another snapshot set). Speed, plain builds alternating with main's ABI-17 build (4 x 3 windows, thread CPU, r20):
+x0.990 / 0.993 / 0.998 (park / mine / interchange; ~0.03-0.07 µs per tick: the reducer scan per tracker per tick, after
+the per-tower bools); r30 single window 57.1k / 60.8k / 58.7k (§10.21: 55.1k / 60.5k / 58.0k). `tests/conformance`
+goldens untouched. Gate on the merged branch (main with `sim-lives-native`, ABI 18): `tests/fast tests/conformance
+tests/ci tests/decision tests/live -m "not slow"` **2,103 passed, 37 skipped, 21 xfailed, 0 failed**; slow
+`tests/fast/test_tasks_native.py -m slow` 42 passed (the zoo test once more after its ability offsets moved from +905,
+where the Misdirection is still `ability_not_ready`, to +950 / +1200); `test_sweep_native.py -m slow -k Cobra`
+(`test_digest_sweep[CobraMonkey]`) passed.
+
+**Exactness traps.**
+
+- `player_damage_amount` compares unsigned on the low 32 bits and returns a signed 32-bit value clamped at 0; the
+  victim recomputes it from its *real* lives on arrival (the owner used its synced view).
+- The crate's override is `(float(a), float(a))`; `fire_collectable` f32's it at the read (§9.15).
+- `apply_bloon_adjustments` runs only for natural spawns and only when the sum is non-zero; the seed is the round seed
+  at the spawn (`bloon_adjustment_seed` "current"; the bridge runs default knobs only).
+- `bloon_round_reducer` is once per tower (a second fire does not add a reducer); `boost_reducer` replaces the
+  category's value, it does not add.
+- A Cobra on the attacker's side refuses the shadow fork (`COBRA`): the forks of such a base run two-field.
 
 ## 10. Benchmarks and baseline 2026-10-17
 

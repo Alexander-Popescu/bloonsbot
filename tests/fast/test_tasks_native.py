@@ -721,6 +721,8 @@ def test_cobra_zoo_every_tick(gd, cfull, native_all):
     _, m = _lockstep(gd, ms, z.ticks, actions=acts)
     assert [p.send_unlock_reducers for p in m.state.players] == [1, 1]
     assert [p.lives for p in m.state.players] == [146, 146]
+    used = [r.player for r in m.state.action_results if type(r.action).__name__ == "UseAbility" and r.accepted]
+    assert sorted(used) == [0, 1], m.state.action_results  # player 0 at +950, player 1 at +1200
     assert [e.data for e in _events(m, "unimplemented")] == [{"what": "TransferGame"}]
     for p in m.state.players:
         el = {tr.power: tr.elapsed for tr in p.powers}

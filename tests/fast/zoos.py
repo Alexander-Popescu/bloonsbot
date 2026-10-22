@@ -293,11 +293,12 @@ FIXED: dict[str, Zoo] = {
     # detection keeps the round-21 field from leaking), 3/x and x/3 BoostReducer (Tower Boost 30 -> 20: 5 + 5, Bloon
     # Boost 30 -> 20: 10; 4/x BloonRound: send_unlock_reducers 1), x/2 PlayerDamage (every 15 s from placement: the
     # owner's LimitHealth lives crate, 10**6 -> 150, and the "player_damage" message, -2 a tick later), x/4 Misdirection
-    # used after its 15 s start cooldown (TransferGame: the unimplemented report). No queued sends (their MOABs leak
-    # once the crate has capped the lives at 150)
+    # used after its 15 s start cooldown (TransferGame: the unimplemented report; accepted for player 0 at +950, for
+    # player 1 at +1200, the other attempts are ability_not_ready). No queued sends (their MOABs leak once the crate
+    # has capped the lives at 150)
     "cobra": Zoo(("CobraMonkey@3/2", "CobraMonkey@2/4", "CobraMonkey@4/1", "NinjaMonkey@3/2", "NinjaMonkey@2/3",
                   "SuperMonkey@3/2"), 0, 21, "park", loadout=("CobraMonkey", "NinjaMonkey", "SuperMonkey"), ticks=1800,
-                 layout="cluster", prelude=("no_sends",), abilities=("CobraMonkey@905",)),
+                 layout="cluster", prelude=("no_sends",), abilities=("CobraMonkey@950", "CobraMonkey@1200")),
 }
 
 

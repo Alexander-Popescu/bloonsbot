@@ -117,7 +117,7 @@ def test_unported_spec_is_refused_even_when_listed(gd, cfull, no_env):
     # (NinjaMonkey 0/0 compiles since package 7: CreateTower; the Ice Tower since package 1+; [sim-cobra] the Cobra 3/1
     # and 1/3 since the Cobra port: the synthetic refusal stands in for an unported task)
     ms = zoo_state(gd, "py", ("CobraMonkey", "DartMonkey", "TackTower"), tiers=4)
-    assert bridge.check_supported(ms, gd) is None or bridge.check_supported(ms, gd).kind == "spec"
+    assert bridge.check_supported(ms, gd) is None
     refuse_tiers(no_env)
     why = bridge.check_supported(ms, gd)
     assert why.kind == "spec" and why.startswith("CobraMonkey(") and SYNTHETIC_REFUSAL in why
