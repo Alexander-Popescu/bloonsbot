@@ -133,6 +133,11 @@ class ForkOutcome:
     offsets: tuple[tuple[int, str, int], ...] = ()
     #: offsets the budget left unforked after the offset-0 fork held: the plan has no verdict yet (unjudged)
     unjudged_offsets: tuple[int, ...] = ()
+    #: [C10-1b] how the outcome was computed, never part of it (not in :meth:`as_dict` nor in any record; not
+    #: compared): the baseline's ``ShadowRef``, the shadow status and the ticks run shadowed (``killfinder._Fork``)
+    shadow_ref: Any = field(default=None, compare=False, metadata={"record": False})
+    shadow: str = field(default="", compare=False, metadata={"record": False})
+    shadow_ticks: int = field(default=0, compare=False, metadata={"record": False})
 
     @property
     def held(self) -> bool:
@@ -465,24 +470,32 @@ class VulnForker(KillFinder):
         from bloonsim.decision.forkpool import ForkJob
 
         return ForkJob(kind="vuln", plan=plan, policy=policy, set_key=set_key, end_tick=end_tick,
-                       allowance=int(self.allowance if allowance is None else allowance))
+                       allowance=int(self.allowance if allowance is None else allowance), **self._shadow_fields(plan))
 
     def run_vuln(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
-                 end_tick: int | None = None) -> ForkOutcome:
+                 end_tick: int | None = None, reference: bool = False, shadow_ref: Any = None) -> ForkOutcome:
         """Fork the base state, play ``plan`` (None = no rush) with ``policy`` (a fork copy, mutated) deciding at
         the player's decision ticks, and judge it (``end_tick`` overrides the horizon). A fork loses more than the
         tolerance when it loses more than ``tolerance + allowance`` lives (``allowance``: the no-rush baseline's
-        natural leaks)."""
+        natural leaks). [C10-1b] ``reference`` / ``shadow_ref``: :meth:`KillFinder.run` (a baseline that stops early
+        keeps stepping, without its policy, to its horizon so that the reference covers the plans' horizons; its
+        outcome is taken before). A shadow run that is marked invalid is run again on both fields with a copy of
+        ``policy`` taken before the attempt (the caller's ``policy`` object then holds the discarded run's state)."""
         from bloonsim.fast import NativeRequired
         from bloonsim.fast.rollout import StopWhen
         from bloonsim.match.actions import ActivatePower, SendBloons
         from bloonsim.analysis._core import BLOON_BOOST
+        from bloonsim.decision.killfinder import (_ShadowStop, check_shadow, shadow_learned, shadow_note,
+                                                  shadow_rollout)
 
         d, a = self.side, self.attacker
-        r = self.base.clone()
+        end = self.horizon_end(plan) if end_tick is None else int(end_tick)
+        record_ref = bool(reference) and plan is None
+        r, sh = shadow_rollout(self.base, a, end, record_ref, shadow_ref,
+                               shadow_ref is not None and shadow_learned(self, plan))
+        spare = policy.fork_copy() if sh == "on" and policy is not None else None  # for the two-field re-run
         start = r.tick
         lives0 = r.lives(d)
-        end = self.horizon_end(plan) if end_tick is None else int(end_tick)
         tol = self.tolerance + self.allowance
         ev: list[tuple[int, int, Any, Any]] = []  # (tick, order, action, kind)
         if plan is not None:
@@ -599,6 +612,7 @@ class VulnForker(KillFinder):
                     nxt = now + 1  # a refused send (full queue) is retried on the next tick, as a live sender does
                 n = max(1, min(nxt, end) - now)
                 r.step(n, stop=stop)
+                check_shadow(r)  # [C10-1b] a marked shadow fork: re-run on both fields (below)
                 if out_seq:
                     for seq, ok, why in r.poll_results():
                         item = out_seq.pop(seq, None)
@@ -657,13 +671,33 @@ class VulnForker(KillFinder):
                 note = (note + "; " if note else "") + f"send rejected: {','.join(rejected)}"
         except NativeRequired as e:
             verdict, note = "error", f"NativeRequired: {e}"
+        except _ShadowStop as e:  # [C10-1b] discard the shadow run: the same fork on both fields
+            shadow_note(self, plan, False)  # the plan's other forks: two-field
+            o = self.run_vuln(plan, spare, set_key=set_key, end_tick=end_tick)
+            o.shadow, o.shadow_ticks = "fallback:" + e.reason, r.tick - start
+            return o
         lives_end = r.lives(d)
         self.forks += 1
         self.ticks += r.tick - start
-        return ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
-                           lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
-                           ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
-                           note=note, leaks=tuple(leaks), eco=eco_n)
+        out = ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
+                          lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
+                          ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
+                          note=note, leaks=tuple(leaks), eco=eco_n)
+        if sh:
+            out.shadow = sh
+            if sh == "on":
+                out.shadow_ticks = out.ticks
+                shadow_note(self, plan, True)
+        if record_ref and r.shadow_slot is None and r.is_native:
+            # the reference must cover the plans' horizons: a baseline that stopped early ("broken") keeps
+            # stepping to its own horizon (no policy, no actions; its outcome is fixed above)
+            try:
+                if not r.over and r.tick < end:
+                    r.step(end - r.tick)
+                out.shadow_ref = r.reference()  # None when the fork left the C++ engine
+            except NativeRequired:
+                out.shadow_ref = None
+        return out
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -732,7 +766,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          trigger_price: tuple[float, Any] | None = None, live_armed: bool = False,
                          baseline_leaks: Sequence[tuple[int, int]] | None = None,
                          start_offsets: "Sequence[int] | str | None" = (0,),
-                         should_stop: Any = None) -> VulnReport:
+                         should_stop: Any = None, shadow: bool = False) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
 
     ``start_offsets`` (DESIGN.md "Start offsets"): the opponent chooses when a rush starts, so a fork that holds is
@@ -766,7 +800,10 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
     eco); "price" on the window's plain price reaching ``trigger_price = (threshold, {bloonset: price})``.
 
     ``should_stop``: checked at every fork boundary of the budget test (a live deadline): once True the think ends
-    with the verdicts it has (the plans left are unjudged: an incomplete report, never safe, B1)."""
+    with the verdicts it has (the plans left are unjudged: an incomplete report, never safe, B1).
+
+    ``shadow`` [C10-1b]: the forks after the no-rush baseline run with the opponent's field shadowed while valid
+    (``KillFinder.shadow``; the same records)."""
     from bloonsim.analysis._core import get_gd
 
     t0 = time.perf_counter()
@@ -778,6 +815,8 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                               strip_attacker=strip_attacker, require_native=require_native, executor=executor,
                               escalate=escalate)
     vf.should_stop = should_stop
+    if shadow:
+        vf.shadow = True
     if not vf._eco and vf._session is None:  # the opponent's eco stream in every fork (DESIGN "Eco stream in forks")
         vf.set_eco_stream(eco_stream(policy, state, me, gd))
     # one trigger for every fork of this think (and the live arming): the RBE gate is a fraction of the smallest

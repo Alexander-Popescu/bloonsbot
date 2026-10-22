@@ -115,10 +115,18 @@ class ForkJob:
     end_tick: int | None = None  # horizon override (None: the finder's B1 horizon of the plan)
     allowance: int = 0  # vuln: the no-rush baseline's natural leaks allowed on top of the tolerance
     escalation: int = 0  # 0: first run; 1: the re-run of an unresolved fork with a longer horizon
+    #: [C10-1b] a no-rush baseline (plan None) records the attacker's round flow and returns it in its record
+    #: (``shadow_ref``); not in ``key``: the record's fields are the same either way
+    reference: bool = False
+    #: [C10-1b] the baseline's ``ShadowRef``: the fork runs with the attacker's field shadowed when its horizon is
+    #: within the reference, and re-runs on both fields when the shadow is refused or marked (the record is always
+    #: the two-field record); not in ``key``
+    shadow_ref: Any = None
 
     @property
     def key(self) -> tuple:
-        """The job's identity inside one session (records are cached and consumed by key)."""
+        """The job's identity inside one session (records are cached and consumed by key; ``reference`` and
+        ``shadow_ref`` change how a record is computed, never its fields, so they are not part of it)."""
         p = self.plan
         pk = None if p is None else (p.key, p.purchase_ticks, p.boost_tick)
         return (self.kind, pk, self.reactions, self.leak_hint, self.set_key, self.end_tick, self.allowance,
@@ -155,13 +163,16 @@ def escalated_job(job: ForkJob, forker: Any, factor: float) -> ForkJob:
 
 def run_job(forker: Any, job: ForkJob) -> Any:
     """Run one fork on ``forker`` (a KillFinder / VulnForker): the single code path of every executor."""
+    sh = {}
+    if job.reference or job.shadow_ref is not None:  # [C10-1b] (keyword arguments only when used)
+        sh = {"reference": bool(job.reference), "shadow_ref": job.shadow_ref}
     if job.kind == "kill":
-        return forker.run(job.plan, job.reactions, leak_hint=job.leak_hint, end_tick=job.end_tick)
+        return forker.run(job.plan, job.reactions, leak_hint=job.leak_hint, end_tick=job.end_tick, **sh)
     if job.kind == "vuln":
         forker.allowance = int(job.allowance)
         # the fork mutates its policy: run a copy, so the job (e.g. its escalated re-run) stays as built
         pol = job.policy.fork_copy() if job.policy is not None else None
-        return forker.run_vuln(job.plan, pol, set_key=job.set_key, end_tick=job.end_tick)
+        return forker.run_vuln(job.plan, pol, set_key=job.set_key, end_tick=job.end_tick, **sh)
     raise ValueError(f"unknown fork job kind {job.kind!r}")
 
 
@@ -464,9 +475,30 @@ class PoolStats:
     recipe_sends: int = 0  # recipes shipped (one per forker and worker that ran one of its jobs)
     recipe_bytes: int = 0  # bytes of the recipe pickles (per forker)
     recipe_fallbacks: int = 0  # forkers shipped whole because their base was edited outside a recorded op
+    #: [C10-1b] forks whose record came from a valid shadow run (the attacker's field not stepped)
+    shadow_forks: int = 0
+    #: [C10-1b] forks that asked for a shadow and ran on both fields, by reason: a refusal (``refused:<REASON>``,
+    #: ``Rollout.shadow``), a mark during the run (``<REASON>``, ``Rollout.SHADOW_REASONS``: the attempt is discarded
+    #: and the fork re-run) or ``HORIZON`` (the fork's horizon is past the reference)
+    shadow_fallbacks: dict[str, int] = field(default_factory=dict)
+    #: [C10-1b] ticks simulated with the attacker shadowed (valid runs and discarded attempts)
+    shadow_ticks: int = 0
+
+    def note_shadow(self, rec: Any) -> None:
+        """Count a record's shadow status (``_Fork.shadow`` / ``ForkOutcome.shadow``)."""
+        s = str(getattr(rec, "shadow", "") or "")
+        if not s:
+            return
+        self.shadow_ticks += int(getattr(rec, "shadow_ticks", 0) or 0)
+        if s == "on":
+            self.shadow_forks += 1
+        else:
+            why = s.split(":", 1)[1] if s.startswith(("fallback:", "skip:")) else s
+            self.shadow_fallbacks[why] = self.shadow_fallbacks.get(why, 0) + 1
 
     def as_dict(self) -> dict[str, Any]:
-        return {k: (round(getattr(self, k), 4) if isinstance(getattr(self, k), float) else getattr(self, k))
+        return {k: (round(getattr(self, k), 4) if isinstance(getattr(self, k), float)
+                    else dict(getattr(self, k)) if isinstance(getattr(self, k), dict) else getattr(self, k))
                 for k in self.__slots__}  # type: ignore[attr-defined]
 
 
@@ -497,6 +529,7 @@ class _InProcessSession:
         st.consumed += 1
         st.ticks += int(rec.ticks)
         st.fork_s += time.perf_counter() - w0
+        st.note_shadow(rec)
         if self.ex.strict:
             why = _native_failure(rec)
             if why is not None:
@@ -1069,6 +1102,7 @@ class ForkPool:
                         if r[0] == "ok":
                             self.stats.ticks += int(r[1].ticks)
                             self.stats.fork_s += float(r[2])
+                            self.stats.note_shadow(r[1])
                             if not s.closed:
                                 s.done[j.key] = ("ok", r[1])
                                 s.walls[j.key] = float(r[2])
@@ -1078,6 +1112,7 @@ class ForkPool:
                     rec, fork_s = msg[2], msg[3]
                     self.stats.ticks += int(rec.ticks)
                     self.stats.fork_s += float(fork_s)
+                    self.stats.note_shadow(rec)
                     if not s.closed:
                         s.done[job.key] = ("ok", rec)
                         s.walls[job.key] = float(fork_s)

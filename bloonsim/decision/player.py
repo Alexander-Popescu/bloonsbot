@@ -1355,7 +1355,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
             reactions=tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip()),
             assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other, escalate=cfg.fork_escalate,
-            **self._defender_model(obs), attacker_cash=cash + n_max * income)
+            **self._defender_model(obs), attacker_cash=cash + n_max * income, **self._shadow_arg())
         fin = dict(rec=rec, levels=levels, level_of=level_of, plans=plans, pays=tuple(first.pays), cash=cash,
                    income=income, hold_sig=self._kill_pending_sig(obs),
                    regime=live_regime(self.model, cfg) if self.model is not None else "", base=self._base_hash(),
@@ -1547,6 +1547,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         return float(cfg.threat_offset_budget) if len(parse_offsets(cfg.threat_start_offsets)) > 1 else 1.0
 
+    def _shadow_arg(self) -> dict[str, Any]:
+        """[C10-1b] ``SearchConfig.fork_shadow`` for the finders' calls (no key when off: the think inputs as
+        before)."""
+        return {"shadow": True} if self.scfg.fork_shadow else {}
+
     def _defender_model(self, obs: "Observation") -> dict[str, Any]:
         """The kill finder's defender model (DESIGN.md "Defender model"): its reaction delay (the dataset's
         ``kill_defender_delay_q`` quantile, else the hand-set one), placements and lookahead budget, and its loadout
@@ -1656,7 +1661,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin, reactions=reactions,
             assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other, expand=lat.siblings,
             escalate=cfg.fork_escalate, **self._defender_model(obs),
-            attacker_cash=gate.attacker_cash if gate is not None else None)
+            attacker_cash=gate.attacker_cash if gate is not None else None, **self._shadow_arg())
         fin = dict(rec=rec if opp_cash_kill is not None else None, opp_cash_kill=opp_cash_kill, gate=gate, cash=cash,
                    regime=live_regime(self.model, cfg),  # the defender's cash in the forks (reports only)
                    event=event, sig=sig, event_rec=self._event_rec, base=self._base_hash(), t0=time.perf_counter())
@@ -2182,7 +2187,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             gate_frac=cfg.react_gate_frac, escalate=cfg.fork_escalate, live_armed=survive, baseline_leaks=leaks,
             start_offsets=cfg.threat_start_offsets, max_pairs=cfg.vuln_reaction_pairs, baseline=event is None,
             allowance=0 if survive else self._last_baseline_lost,
-            **self._trigger_args(obs, event, plans), **common)
+            **self._trigger_args(obs, event, plans), **common, **self._shadow_arg())
         role = "survive" if survive else "event" if event is not None else "threat"
         tk = ticket(role, int(obs.tick), int(obs.tick) + int(latency))
         cycle = self._cycle

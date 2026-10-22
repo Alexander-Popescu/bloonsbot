@@ -216,6 +216,11 @@ class SearchConfig:
     #: where the finders' forks run: 0 = in the deciding process; N = the shared spawn pool of N workers (same
     #: decisions either way: budgets are counted on the records the search consumes, never on wall time)
     fork_workers: int = 0
+    #: [C10-1b] the kill / threat thinks' forks after their no-rush baseline run with the opponent's field shadowed
+    #: (not stepped) while valid and on both fields otherwise: the same records, less engine time
+    #: (``docs/simulator/C10_PLAN_2026-10-21.md`` §2.2; off by default this wave). A plan forked before its
+    #: baseline's record was consumed (pool speculation) runs on both fields
+    fork_shadow: bool = False
     #: speculative forks in flight per think on the pool (0 = one per worker)
     fork_lookahead: int = 0
     #: an unresolved fork of the kill / vulnerability finder is re-run once with its horizon x this, when the

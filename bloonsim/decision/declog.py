@@ -88,8 +88,8 @@ def clean(obj: Any) -> Any:
         return [clean(v) for v in obj]
     if isinstance(obj, (set, frozenset)):
         return sorted((clean(v) for v in obj), key=repr)
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return {f.name: clean(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):  # [C10-1b] record=False fields stay out
+        return {f.name: clean(getattr(obj, f.name)) for f in dataclasses.fields(obj) if f.metadata.get("record", True)}
     item = getattr(obj, "item", None)  # numpy scalars
     if callable(item):
         try:
