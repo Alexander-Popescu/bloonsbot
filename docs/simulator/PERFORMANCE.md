@@ -2878,6 +2878,19 @@ only; `outcome()` and `StopWhen` conditions on the attacker's lives are not exac
   here, never a silent case; `test_shadow_equals_two_field` (per-tick fingerprint) is the net.
 - `side_fingerprint` leaves ids out on purpose; compare `state_hash` only between two-field forks.
 
+**Live finding (coordinator, 2026-10-22, after `c10-forks` part 2 merged the wiring).** `fork_shadow=1` is inert on
+the worker pool, which is the deployed configuration: the mine real-time replay (8 workers, deferred thinks,
+`--preset default,fork_shadow=1`) reports `pool.shadow_forks` 0 and no fallbacks, i.e. no fork ever asked for a
+shadow; the 4000-tick lockstep check says the same. Cause: with `fork_lookahead` > 0 the vulnerability finder
+prefetches the plans' forks together with the no-rush baseline (`vulnfinder.find_vulnerabilities`, "the plans'
+forks start meanwhile"), so no plan job carries the baseline's `ShadowRef` (records are cached by key, which the
+reference is not part of), and every plan runs on both fields. The part-2 numbers (x0.88 engine time per fork at
+r13, 58 % valid) were measured in process (`tools/prof_forks.py`, `workers=0`), where the baseline's record is
+consumed before the plans fork. Making the baseline its own phase on the pool would serialise one fork (10-40 ms)
+per think for the engine saving above; not done this wave (the option stays off, as merged; `tests/decision/
+test_shadow_forks.py` keeps the pool path byte-equal). The think-latency finding of
+`docs/live/results/g3_w1w2_2026-10-22.md` §5 is therefore closed by the modelled-latency change, not by C10.
+
 ### 10.20 C10 wave: live-row list and incremental grid (2026-10-21, branch `c10-bloons`)
 
 Items C10-2 (with C10-4 folded in) and C10-3 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.3 / §2.4, on base main

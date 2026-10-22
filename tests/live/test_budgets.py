@@ -82,7 +82,7 @@ class Planted:
                    "'TowerPower_Boost', x=None, y=None, target_tower_id=None)", True, 0.25),
                                                                 ("ActivatePower", RHS, True, 0.30)])
         # round 10: the fixture's sell-and-upgrade reaction (4 sells, 6 upgrades), first effect 0.3 s, last 1.2 s
-        farms = _retick(_rec("decisions_b3_farms.jsonl.gz", "t11858"), 2000, 10)
+        farms = _retick(_rec("decisions_b3_farms.jsonl.gz", "t11864"), 2000, 10)
         self.records.append(farms)
         kinds = ["SellTower"] * 4 + ["UpgradeTower"] * 6
         self.event(2000, 10, send_t=300.0, issue_ms=50.0,
@@ -370,8 +370,8 @@ def test_missing_actuation_log_gives_modelled(planted):
 
 
 def test_record_power_without_actuation(planted):
-    # record chosen after the train-belief-start re-record of the B3 fixtures (was farms t12128)
-    rec = _retick(_rec("decisions_b3_base.jsonl.gz", "t11808"), 3000, 18)  # an emitted UpgradeTower reaction
+    # record chosen after the latency re-record of the B3 fixtures (2026-10-22; was base t11808, farms t12128)
+    rec = _retick(_rec("decisions_b3_base.jsonl.gz", "t11856"), 3000, 18)  # an emitted UpgradeTower reaction
     rec["choices"]["emitted"][0]["actions"] = ["ActivatePower"]
     rec["status"]["armed"] = "TrackPower_RedHotSpikes"
     planted.records.append(rec)
@@ -444,11 +444,11 @@ def test_cash_violations_on_the_fixture_records():
             n += bool(B._emitted(d))
     assert n >= 8
     # the farms reaction sells first: its choices are unchecked, not violations
-    d = DecisionRecord.from_dict(_rec("decisions_b3_farms.jsonl.gz", "t11858"))
+    d = DecisionRecord.from_dict(_rec("decisions_b3_farms.jsonl.gz", "t11864"))
     assert B._cash_violations(d) == (0, 1)
     # the literal reading (cost > cash - pending_cost) would flag a purchase that fits
     # record chosen after the train-belief-start re-record of the B3 fixtures (was base t11550)
-    d = DecisionRecord.from_dict(_rec("decisions_b3_base.jsonl.gz", "t11808"))
+    d = DecisionRecord.from_dict(_rec("decisions_b3_base.jsonl.gz", "t11856"))
     me, em = d.state["me"], d.choices["emitted"]
     assert em[0]["cost"] > me["cash"] - me["pending_cost"] and B._cash_violations(d) == (0, 0)
 
