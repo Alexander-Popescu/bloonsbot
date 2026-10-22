@@ -504,7 +504,7 @@ state they leave is native.
 **Still on Python.** The CollectAt / HoverCollect / WithdrawBank actions (the C++ entry points `col_collect_at`,
 `col_hover_collect`, `bank_withdraw` are written, declared in `fs_decl.h`, not wired: package 0b), a pending
 RandomFire of a sold tower (`user_tower`), RandomFire OnlyTargetPathLocations / OnlyTargetPlacementLocations (package
-3), Collectables with LivesRange (`give_lives` not ported), the Economy-power IncomeChange (MoneyPerRound /
+3), Collectables with LivesRange (`give_lives` not ported; native since `sim-lives-native`, §9.15), the Economy-power IncomeChange (MoneyPerRound /
 CopyOpponentsEco, package 8). Bloonchipper still refuses on UseBloonStore (its CollectCollectables slot compiles).
 
 **Tests** (`tests/fast/test_collect_native.py`): `Rollout(require_native=True)` digest-equal to Python on farm path 1
@@ -1300,6 +1300,60 @@ them; plan §3 "usage evidence"; schedule them when a recorded human line (D5 / 
 
 `tests/ci/known_fallbacks.json` keeps the Cobra spec entries for that reason; the Engineer was in no stream loadout,
 so the allowlist is unchanged.
+
+### 9.15 sim-lives-native: collectable lives through `give_lives` (2026-10-22, branch `sim-lives-native`)
+
+Branch 1 of `docs/simulator/NATIVE_GAPS_2026-10-22.md` §4.1 (the lives side both tower ports need; §9.16 / §9.17 are
+the `sim-heli-chinook` / `sim-cobra` sections). ABI 17 unchanged (no state-tuple change: `ColTask` already carried
+`gives_lives` / `lives` / `lives_multiplier` / `limit_health`; the `TCtx` field is internal), FMA check clean.
+
+- `fs_match.cpp` **`i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health)`** (declared in `fs.h` next to
+  `lose_lives`) = `match/economy.py give_lives`: nothing once `game_over` (a mirror field is refused earlier by
+  `bridge.config_reason`); with the limit, `u32(lives + n) > u32(HealthLimit)` -> `n = HealthLimit - lives` (negative
+  when already above the cap); `n >= 0x3E9 -> -2`; `lives += n`; `EV_LIVES_GAINED` (`"lives_gained"`, data `amount`,
+  `lives`, player = side = the player; interned in fs_match.cpp only); the `lives` network post as `lose_lives`.
+  No stats bump (the reference has none). Returns `n`.
+- Pack: `static.RULE_INTS += health_limit`, `RULE_BOOLS += use_single_life` (`fs.h Rules`, read in `fs_io.cpp`), so
+  the cap and `collected_lives`' health gain (0 under UseSingleLife) are the rules' values, not constants.
+- `fs_collectables.cpp do_collect`: `if (k.lives != 0)` after the cash, before the collected event:
+  `n = trunc(f32(f32(lives_multiplier * f32(lives)) * gain))` (`collectables.collected_lives`), then
+  `give_lives(c, owner_player, n, limit_health)`. `fire_collectable` reads **`TCtx.has_lives_range_override` /
+  `lives_range_override_lo` / `_hi`** (appended to `fs_decl.h TCtx`; `extra["lives_range_override"]`, f32'd) before the
+  compiled `LivesRange`; nobody sets it yet (`sim-cobra`'s PlayerDamage node will, on its child's context).
+- Python: `static._c_collectable` no longer raises `Collectable.LivesRange` (nor its UseSingleLife variant; the
+  `WAVE2_TASK_TYPES` entry is gone); `bridge._col_task_reason` refuses only an embedded `children` tuple
+  (`collectable children`), not `gives_lives` / `lives`.
+
+Nothing in the catalogue reaches the new path natively yet: the only LivesRange crates are the Heli x/4 Chinook's
+(behind `ChangeSubtaskEnabled`, §9.16) and the Cobra x/2's (behind `PlayerDamage`, §9.17); the Heli / Cobra verdicts of
+`sweep_verdicts.json` keep their first reason and do not move.
+
+**Evidence** (`tests/fast/test_collect_native.py`, new section, all digest-equal every tick, `require_native`,
+0 Python ticks):
+
+| test | what | result |
+|---|---|---|
+| `test_imported_lives_crate_native` | `lives_crate_scenario`: farms run on Python until both fields hold a pickup; field 0's gets lives 60 + LimitHealth with player 0 at 140, field 1's lives 2000 without the limit; imported (`check_supported` None) and clicked (CollectAt) | `[(+10, 150)]` for player 0 (the cap), `[-2]` for player 1 (anti-cheat) |
+| `test_lives_range_compiles` | the real Chinook lives crate (LivesRange [50, 75]) grafted on a private GameData's Dart Monkey 0/0 weapon | compiles |
+| `test_chinook_lives_crate_clicked_native` | the grafted crate fired natively (u2 draw), player 0 clicks each field-0 crate, field-1 crates expire unpaid | gains in [50, 75], several distinct values; none for player 1 |
+| `test_lives_crate_limit_health_native` | + LimitHealth, AutoCollect; players at 140 / 400 | first gains (+10 -> 150) and (-250 -> 150); every later total <= 150 |
+| `test_lives_crate_anticheat_native` | LivesRange [1500, 1500], AutoCollect | every gain -2 |
+
+`tools/diff_engines.py --scenario tests.fast.test_collect_native:lives_crate_scenario --strict --every 1 --ticks 600`:
+337 ticks (player 0 at 140 lives with no defence dies at t573 and the match ends), all native, no divergence. All 69
+named zoos `--strict --every 1 --ticks 1800`: 68 equal with every tick native, `group1` stops at tick 0 on the Cobra
+refusal (`task:BoostReducer`, as on main). `tools/diff_streams.py --preset fast`: 8 / 8 equal, every fallback known,
+allowlist unchanged. Board digests (`tools/prof_boards.py`, fresh cache `scratch/bench_cache_lives`): park / mine /
+interchange r30 `a26dc0b7b4e25879` / `487d7d1cfa79b59a` / `e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo
+`1fba55a1e67cf784` (= §10.21); r20 `4ea50972630b6600` / `51790626ce0477ed` / `eaa85d6881602e7c`, identical with
+main's built `_cfull` on the same snapshots (the r20 values of §10.21 were taken on its own `bench_cache_c10-tasks`
+snapshots, generated by `bench_sim.py --snap-rounds 20,30`; these come from `prof_boards`' `ensure`).
+Gates: `tests/fast tests/conformance tests/ci tests/decision tests/live -m "not slow"` 2,095 passed, 37 skipped, 21
+xfailed (conformance goldens untouched); `tests/fast -m slow -k collect` 5 passed.
+
+**Exactness traps.** `give_lives`' cap compare is unsigned on the low 32 bits of `lives + n` and `n = cap - lives`
+uses the masked cap; a caller passes the *collected* amount (`collected_lives`), not the crate's raw `lives`; the
+`lives_range_override` pair is f32'd at the read, as `_values_at_fire` does.
 
 ## 10. Benchmarks and baseline 2026-10-17
 

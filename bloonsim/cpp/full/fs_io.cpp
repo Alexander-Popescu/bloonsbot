@@ -369,6 +369,7 @@ bool data_from_pack(PyObject* pack, Data* D) {
         RB(disable_regen_bloons); RB(can_send_bloons); RI(bloon_unlock_round_offset);
         RF(bloon_unlock_round_multiplier); RI(camo_unlock_round); RI(regen_unlock_round); RF(camo_cost_mod);
         RF(regen_cost_mod); RF(power_energy_cost); RF(power_global_cooldown);
+        RI(health_limit); RB(use_single_life);  // [sim-lives-native]
         PyObject* fc = getk(rules, "bloons_forced_camo");
         if (!fc) return false;
         Seq s(fc);

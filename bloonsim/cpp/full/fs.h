@@ -358,6 +358,9 @@ struct Rules {
     i64 camo_unlock_round = 12, regen_unlock_round = 8;
     double camo_cost_mod = 2.2, regen_cost_mod = 1.8;
     double power_energy_cost = 0, power_global_cooldown = 0;
+    // [sim-lives-native] economy.give_lives (HealthLimit) and collectables.collected_lives (UseSingleLife: gain 0)
+    i64 health_limit = 150;
+    bool use_single_life = false;
 };
 
 #include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
@@ -1246,6 +1249,8 @@ i64 queued_against(const State& s, int sender);  // match.sends.queued_against (
 // match level
 void post(Ctx& c, i64 sender, int kind, Dict payload);
 void lose_lives(Ctx& c, i64 player, i64 amount);
+// [sim-lives-native] match.economy.give_lives (LimitHealth cap, n >= 1001 -> -2, LIVES_GAINED, event 9); returns n
+i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health);
 u64 stream_next_u64(State& s, int name);
 i64 stream_minstd_seed(State& s, int name);
 
