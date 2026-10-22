@@ -448,6 +448,14 @@ class Query:
 
 def _run_lattice(state: Any, spec: QuerySpec, gd: Any, logex: _LogExecutor, dl: Any) -> tuple:
     p = spec.params
+    prior = p.get("prior")
+    if prior is not None and getattr(prior, "mode", "formula") != "formula" and state is not None:
+        # [train-prior] a learned / shadow plan prior is bound to the defender's board before the lattice is built
+        # (the opponent for our kill lattice, ``me`` for the threat lattice): ``forkprior.context_features``
+        from bloonsim.decision.forkprior import context_features
+
+        defender = int(p["me"]) if p.get("opponent") else 1 - int(p["sender"])
+        p = {**p, "prior": prior.bind(context_features(state, defender, gd))}
     if p.get("opponent"):
         from bloonsim.decision.vulnfinder import opponent_plans
 

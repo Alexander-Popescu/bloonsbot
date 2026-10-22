@@ -155,12 +155,35 @@ def _fns_from_npz(path: Any) -> tuple[dict[str, Any], bytes]:
 class PlanPrior:
     """The ``plan_prior`` hook as a value: the formula's parameters, or a score function (``fn``; ``fn_hash`` keeps
     two priors with different weights apart in the lattice memo). ``score(pairs, boost)`` is what
-    ``rushes.Lattice`` writes into ``RushPlan.prior``; ``order_plans`` sorts by it under the coverage floor."""
+    ``rushes.Lattice`` writes into ``RushPlan.prior``; ``order_plans`` sorts by it under the coverage floor.
+
+    The learned fork order (``train-prior``, ``decision/forkprior.py``, ``docs/training/PRIOR.md``): ``mode``
+    ``"formula"`` (main's order: the fields below are at their defaults), ``"learned"`` (``Lattice.plans`` reorders
+    the cut list by ``net`` over ``plan_features || ctx`` below the ``floor``) or ``"shadow"`` (the order kept, the
+    learned score logged in ``RushPlan.prior``). ``net`` is the learned score function (``fns["plan_prior"]``, an
+    ``nets.MLPScoreFn``); in those modes ``fn`` is None, so the cheap order is the formula's (and the native lattice
+    build still runs). ``ctx`` is the board context (``forkprior.context_features``) set by :meth:`bind`; it is
+    compared and hashed, so the lattice memo and the plan cache key on it. Unbound (``ctx`` None) = ``formula``."""
 
     speed_w: float = 0.25
     boost_mult: float = 1.15
     fn_hash: str = ""
     fn: Any = field(default=None, compare=False, hash=False, repr=False)
+    mode: str = field(default="formula", repr=False)
+    floor: str = field(default="tags", repr=False)
+    ctx: tuple[float, ...] | None = field(default=None, repr=False)
+    net: Any = field(default=None, compare=False, hash=False, repr=False)
+
+    def bind(self, ctx: Sequence[float] | None) -> "PlanPrior":
+        """This prior with the board context ``ctx`` (a ``formula`` prior is returned as is: nothing reads it)."""
+        if self.mode == "formula":
+            return self
+        c = None if ctx is None else tuple(float(x) for x in ctx)
+        if c == self.ctx:
+            return self
+        from dataclasses import replace
+
+        return replace(self, ctx=c)
 
     def score(self, pairs: Sequence[tuple[Any, int]], boost: str) -> float:
         rbe = sum(v.rbe * n for v, n in pairs)
@@ -483,9 +506,29 @@ class CheapPrior:
     def __init__(self, b: Behaviour) -> None:
         self.b = b
         fn = b.fns.get("plan_prior")
-        self.plan_prior = PlanPrior(float(b.get("plan_prior.speed_w", 0.25)),
-                                    float(b.get("plan_prior.boost_mult", 1.15)),
-                                    fn_hash=getattr(fn, "model_hash", "") if fn is not None else "", fn=fn)
+        mode = str(b.get("plan_prior.mode", "formula"))
+        if mode == "formula":  # main's prior exactly (absent keys: the default behaviour is byte-equal)
+            self.plan_prior = PlanPrior(float(b.get("plan_prior.speed_w", 0.25)),
+                                        float(b.get("plan_prior.boost_mult", 1.15)),
+                                        fn_hash=getattr(fn, "model_hash", "") if fn is not None else "", fn=fn)
+        else:
+            from bloonsim.decision.forkprior import MODES, N_FEATURES, floor_slots
+
+            if mode not in MODES:
+                raise ValueError(f"behaviour {b.name!r}: plan_prior.mode {mode!r} (one of {MODES})")
+            floor = str(b.get("plan_prior.floor", "tags"))
+            floor_slots((), floor)  # validates the spelling
+            net = getattr(fn, "net", None)
+            if fn is None or net is None:
+                raise ValueError(f"behaviour {b.name!r}: plan_prior.mode {mode!r} needs a plan_prior net in its "
+                                 f"weights (an MLPScoreFn over plan_features || context_features)")
+            if int(net.in_dim) != N_FEATURES:
+                raise ValueError(f"behaviour {b.name!r}: the plan_prior net takes {net.in_dim} features, the learned "
+                                 f"order gives {N_FEATURES} (plan_v1 + ctx_v1)")
+            self.plan_prior = PlanPrior(float(b.get("plan_prior.speed_w", 0.25)),
+                                        float(b.get("plan_prior.boost_mult", 1.15)),
+                                        fn_hash=str(getattr(fn, "model_hash", "")), fn=None, mode=mode, floor=floor,
+                                        net=fn)
 
     # ---- threat_prior ----
     def threat_prior(self, plans: Sequence[Any], gd: Any, p_rush: Mapping[str, float] | None) -> list[Any]:
