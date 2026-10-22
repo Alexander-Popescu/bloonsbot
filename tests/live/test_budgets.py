@@ -370,7 +370,8 @@ def test_missing_actuation_log_gives_modelled(planted):
 
 
 def test_record_power_without_actuation(planted):
-    rec = _retick(_rec("decisions_b3_farms.jsonl.gz", "t12128"), 3000, 18)  # an emitted UpgradeTower reaction
+    # record chosen after the train-belief-start re-record of the B3 fixtures (was farms t12128)
+    rec = _retick(_rec("decisions_b3_base.jsonl.gz", "t11808"), 3000, 18)  # an emitted UpgradeTower reaction
     rec["choices"]["emitted"][0]["actions"] = ["ActivatePower"]
     rec["status"]["armed"] = "TrackPower_RedHotSpikes"
     planted.records.append(rec)
@@ -446,7 +447,8 @@ def test_cash_violations_on_the_fixture_records():
     d = DecisionRecord.from_dict(_rec("decisions_b3_farms.jsonl.gz", "t11858"))
     assert B._cash_violations(d) == (0, 1)
     # the literal reading (cost > cash - pending_cost) would flag a purchase that fits
-    d = DecisionRecord.from_dict(_rec("decisions_b3_base.jsonl.gz", "t11550"))
+    # record chosen after the train-belief-start re-record of the B3 fixtures (was base t11550)
+    d = DecisionRecord.from_dict(_rec("decisions_b3_base.jsonl.gz", "t11808"))
     me, em = d.state["me"], d.choices["emitted"]
     assert em[0]["cost"] > me["cash"] - me["pending_cost"] and B._cash_violations(d) == (0, 0)
 

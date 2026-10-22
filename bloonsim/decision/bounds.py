@@ -310,12 +310,14 @@ class OpponentCashModel:
         cash they can hold (``cash_hi / income``: an opponent that spends on towers instead of eco is not banking);
         from ``bank_k`` the regime is ``banking:<payouts>`` and the estimate moves toward the worst case with
         ``weight = (payouts - bank_k) / (bank_k_full - bank_k)`` clipped to [0, 1]. Before round
-        ``bank_min_round`` (no eco sends yet in human play) or with ``banking`` off: ``"eco"``, weight 0."""
+        ``bank_min_round`` (no eco sends yet in human play) or with ``banking`` off: ``"eco"``, weight 0. Before any
+        eco send the count runs from the first tick the belief watched (``belief.payouts_observed``: the match start,
+        or a late start's tick, which has not watched them bank since tick 0)."""
         if not self.banking or int(getattr(belief, "round", 0)) < int(self.bank_min_round):
             return "eco", 0.0, None
         p = belief.payouts_since_eco_send(self.eco_send_min_ratio, self.bank_k, self.bank_min_round)
         if p is None:
-            p = belief._payouts_between(0, int(belief.last_tick))
+            p = belief.payouts_observed()
         p_eff = float(p)
         if income > 0:
             p_eff = min(p_eff, max(0.0, float(cash_hi)) / float(income))
