@@ -2928,8 +2928,7 @@ every tick native, `group1` stops at tick 0 on the Cobra spec refusal (`task:Boo
 untouched); `tests/ci` 18 passed, 24 skipped; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
 known, `known_fallbacks.json` unchanged; `tests/decision -m "not slow"` 299 passed (B3 fixtures byte-equal). Slow sweeps
 (`tests/fast -m slow`: `test_full_tick`, `test_core_diff`, `test_sweep_native`, `test_subtowers_native`,
-`test_aircraft_native`, `test_tasks_native`): the run on the branch base passed its first ~85 tests and was
-stopped at the merge of main (sources changed under it); to be run once on the merged result when the machine is free.
+`test_aircraft_native`, `test_tasks_native`): run on the merged result 8835703 (below), **167 passed, 0 failed**.
 
 **After the merge of main 20c1144** (c10-forks part 1, c10-towers, c10-shadow, c10-bloons; 29a3150): c10-shadow's
 `fullsim.cpp` readers (`task_node`, `shadow_cash_exact`, `shadow_guards`, the side fingerprint) renamed to `->`
@@ -2937,7 +2936,10 @@ stopped at the merge of main (sources changed under it); to be run once on the m
 equal, every tick native, `group1` the Cobra refusal at tick 0; `tests/fast` 392 passed, 228 skipped;
 `tests/conformance -m "not slow"` 1,193 passed, 21 xfailed; `tests/ci` 18 passed, 24 skipped; `diff_streams --preset
 fast` 8 streams equal, fallbacks all known; `tests/decision -m "not slow"` 333 passed. Board digests on
-`scratch/bench_cache_c10-tasks` unchanged (the eight above, load 10.1).
+`scratch/bench_cache_c10-tasks` unchanged (the eight above, load 10.1). Slow native sweep on 8835703 (`tests/fast -m
+slow`, 167 tests): `test_full_tick` 27 + `test_core_diff` 46 passed in one serial run, then (no pytest-xdist; the sweep
+tests are single-threaded, ~5-15 min each) parallel runs: `test_sweep_native` all 21 towers passed, `test_subtowers_native`
+17, `test_aircraft_native` 15, `test_tasks_native` 41 passed; 0 failed.
 
 **Exactness traps.**
 
