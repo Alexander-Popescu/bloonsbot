@@ -1210,6 +1210,7 @@ static void do_bloon_adjustment(Ctx& c, const TaskNode& n, TCtx& t) {
     if (v && v->t == Val::INT) v->i += 1;
     else if (v) *v = Val::in((v->t == Val::BOOL ? (i64)v->b : 0) + 1);  // (the bridge admits only an int)
     else tw->flags.push_back(KV{k_ba, Val::in(1)});
+    tw->flag_bloon_adjustment = true;
 }
 
 // CBoostReducerTask::FireAt (special.boost_reducer): Tower / Bloon -> flags["boost_reducer"][category] = f32(Amount)
@@ -1231,6 +1232,7 @@ static void do_boost_reducer(Ctx& c, const TaskNode& n, TCtx& t) {
             if (r) *r = Val::dict(std::move(d));
             else tw->flags.push_back(KV{k_br, Val::dict(std::move(d))});
         }
+        tw->flag_boost_reducer = true;
     } else if (b == 4) {
         const Val* v = dget(tw->flags, KS::bloon_round_reducer);
         if (v && v->truthy()) return;

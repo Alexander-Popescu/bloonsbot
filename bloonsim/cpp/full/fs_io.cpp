@@ -1201,6 +1201,8 @@ static bool tower_from(const Data& d, PyObject* o, Tower& t) {
     if (!val_from_py_deep(s[17], &fv) || fv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "tower flags"); return false; }
     t.flags = std::move(fv.d);
     t.flag_spotter = dget(t.flags, K2::spotter) != nullptr, t.flag_seq_groups = dget(t.flags, K2::seq_groups) != nullptr;  // [C9-3]
+    static const int k_br = intern("boost_reducer"), k_ba = intern("bloon_adjustment");  // [sim-cobra]
+    t.flag_boost_reducer = dget(t.flags, k_br) != nullptr, t.flag_bloon_adjustment = dget(t.flags, k_ba) != nullptr;
     return true;
 }
 

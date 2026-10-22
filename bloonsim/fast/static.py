@@ -295,6 +295,8 @@ PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey", "MonkeyEngineer
 #: placements / upgrades / abilities / targeting / sends, digests every tick, no Python tick): Glue 19 / 91 (3/x, x/3
 #: RemoveStatusEffect refused), Sniper 70 / 91 (x/4 LaunchAircraft), Mortar 91 / 91, Cobra 5 / 91 (BoostReducer,
 #: PlayerDamage, BloonAdjustment: package 3). Their refused tiers fall back per tower (bridge.spec_reason).
+#: [sim-cobra] Cobra 91 / 91: BloonAdjustment / BoostReducer / PlayerDamage / TransferGame are native (fs_tasks.cpp,
+#: PERFORMANCE.md §9.17).
 #: [package 3] RemoveStatusEffect is native: Glue compiles 91 / 91 (every sequence digest-equal with abilities,
 #: test_package3_every_upgrade_sequence; Glue and Mortar are in PACKAGE3_TOWER_TYPES too).
 PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", "MortarTower", "CobraMonkey"})

@@ -434,7 +434,7 @@ static double cooldown_of(const State& s, const Data& d, int player, int pidx) {
     const PowerDef& pd = d.powers[pidx];
     double red = 0.0;
     for (auto& t : s.sides[(size_t)player].towers) {
-        if (t.flags.empty()) continue;
+        if (!t.flag_boost_reducer) continue;  // (the key is absent)
         const Val* r = dget(t.flags, k_boost_reducer);
         if (!r || r->t != Val::DICT) continue;  // `if red:` (a falsy value; a non-dict is refused by the bridge)
         const Val* v = dget(r->d, pd.category);

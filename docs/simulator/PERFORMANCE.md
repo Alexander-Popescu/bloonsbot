@@ -1301,6 +1301,14 @@ them; plan §3 "usage evidence"; schedule them when a recorded human line (D5 / 
 `tests/ci/known_fallbacks.json` keeps the Cobra spec entries for that reason; the Engineer was in no stream loadout,
 so the allowlist is unchanged.
 
+### 9.15 sim-lives-native (placeholder: the branch's own section)
+
+### 9.16 sim-heli-chinook (placeholder: the branch's own section)
+
+### 9.17 sim-cobra: every Cobra tier native (2026-10-22, branch `sim-cobra`)
+
+Plan: `docs/simulator/NATIVE_GAPS_2026-10-22.md` §4.2 (C8-6). DRAFT, filled in at the end of the branch.
+
 ## 10. Benchmarks and baseline 2026-10-17
 
 

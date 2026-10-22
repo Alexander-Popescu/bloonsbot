@@ -22,7 +22,7 @@ static i64 adjustment_count(const State& s, i64 field) {
     static const int k_ba = intern("bloon_adjustment");
     i64 n = 0;
     for (auto& t : s.sides[(size_t)(1 - field)].towers) {
-        if (t.flags.empty()) continue;
+        if (!t.flag_bloon_adjustment) continue;  // (the key is absent)
         const Val* v = dget(t.flags, k_ba);
         if (!v) continue;
         if (v->t == Val::INT) n += v->i;

@@ -704,7 +704,8 @@ def upgrade_native(gd: "GameData", type_name: str, seq: Any, path: Any) -> bool:
     """[dec-native-guard] Whether an UpgradeTower of a ``type_name`` tower bought in purchase order ``seq`` on
     ``path`` leaves a tower the C++ engine runs: False exactly when fs_actions.cpp's precheck refuses it (the next
     purchase is legal and its spec does not compile or its lifecycle is not native: ``_upgrade_refused``; today Heli
-    Pilot x/3 -> x/4 and Cobra 1/x -> 2/x, x/1 -> x/2, docs/simulator/NATIVE_GAPS_2026-10-22.md §2.2 class C). An
+    Pilot x/3 -> x/4 ([sim-cobra] the Cobra 1/x -> 2/x, x/1 -> x/2 are native), docs/simulator/NATIVE_GAPS_2026-10-22.md
+    §2.2 class C). An
     illegal upgrade is True (rejected natively, not refused). Memoised per (gd, type, seq, path); True without the
     extension (nothing forks natively then, so nothing is filtered)."""
     memo = _UPGRADE_NATIVE.get(gd)
