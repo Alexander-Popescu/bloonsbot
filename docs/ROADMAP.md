@@ -294,6 +294,10 @@ branches are in flight (`dec-kill`, `dec-vuln`, `dec-belief`, `dec-plan`, `dec-e
 keep their subject (B3 unchanged, B2/B4b widened, B5 changed from scripted-configuration tables to best-response
 evaluation); B6 is retired; B7-B11 are new. Items are listed in dependency order, not id order. Contracts of the
 new modules: `docs/decision/DESIGN.md` "Design of record (2026-10-18)".
+Audit 2026-10-21 (branch `roadmap-audit`, main `6f6a84d`; per-item table `docs/review/ROADMAP_AUDIT_2026-10-21.md`):
+every `dec-*` branch named above is merged. Done: B1, B3, B4a, B5, B11. Partial: B2 (its banking-opponent test
+fails on main), B4b, B7, B8, B9, B10. Proposed criterion changes (for the coordinator / user): B4b, B7, B9, B10.
+Still waiting on a coordinator evaluation: B10 (planned player vs the meta line).
 
 What one decision tick (0.1 s) does once B11 lands:
 
@@ -306,12 +310,24 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
 -> a robust kill: send it now | a hole: close it (reaction or buy) | else: the line's next step
 ```
 
-- [ ] **B7 Rush enumeration** (branch `dec-kill`; `bloonsim/decision/rushes.py` `enumerate_sends`). Every send plan
+- [~] **B7 Rush enumeration** (branch `dec-kill`; `bloonsim/decision/rushes.py` `enumerate_sends`). Every send plan
   a sender can afford: bloon type x count, camo / regrow, mixed waves, spacing (back to back or timed), Bloon Boost
   and the offensive powers of the loadout, from a cash amount or interval and the sender's unlock round; cheapest
   first. Replaces the homogeneous rushes of `analysis/sends.py` `affordable_rushes` (line 592: one variant x n,
   optional boost). Done when: a test lists, for fixed cash and round, every affordable plan (none missing, none
   unaffordable, prices from the send quote), and the time per call is measured. Depends on: nothing.
+  Audit 2026-10-21 (`roadmap-audit`): **all clauses met except "none missing"; criterion change proposed.**
+  Merged in `15aa43d` (lattice + kill finder). What passes (`tests/decision/test_killfinder.py` +
+  `test_lattice_coverage.py`, 13 passed on main `6f6a84d`): fixed cash and round, every plan affordable, variants and
+  unlock rounds from the send catalogue (the engine quote), all-out purchase ticks equal `plan_dispatch`, spacing and
+  delay kept, calendar gate, Bloon Boost modes only when ready; the minimal MOAB-class and the 4 cheapest
+  single-class plans are always added (`97652bc`, `59fb682`). Time per call: DESIGN "Per-decision overhead" (kill
+  lattice of 256 plans 14.8 -> 4.0 ms) and "As of act-fast" (4.5 ms `base`, 1.3 ms Park r22; threat lattice 0.85 /
+  0.19 ms). "None missing" does not hold by design: the lattice is bounded (Pareto front of 8 variants, 8 pairs,
+  5 cash fractions, at most 40 sends, 960 plans cut to `kill_finder_plans` 256), and the order is level first (full
+  cash first), not cheapest first. Proposed: "every plan of the bounded lattice is affordable, priced by the quote and
+  dispatched exactly; the minimal MOAB-class and cheapest single-class plans are always in it; the time per call is
+  measured". Ticks once that wording is accepted.
 - [x] **B3 Full reaction set and one policy** (subject unchanged; branch `dec-vuln`, `018075e`..`a77ee13`). The defender's reactions inside
   a fork: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes,
   abilities. ONE policy object is shared by the fork and the live player, so the fork's defender does exactly what
@@ -329,7 +345,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   rush and a sell-and-upgrade rush. The kill finder calls the shared helpers; its model of the *opponent's*
   reactions keeps its own timing rules (Tower Boost at first spawn, Red Hot Spikes timed to the leak), which is a
   model of them, not our policy.
-- [ ] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). Forks each B7 plan on the
+  Audit 2026-10-21 (`roadmap-audit`): still done. `test_vulnfinder.py` (fork == played match for the boost-dependent,
+  Red Hot Spikes and sell-and-upgrade rushes) passes on main `6f6a84d` (with `test_robust`, `test_forkpool`,
+  `test_spend`: 40 passed).
+- [~] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). Forks each B7 plan on the
   exact engine against the opponent's board from the belief; verdict kill / not kill / unresolved. Robust to the
   opponent's reactions: the B3 policy on their side, with emergency buys and sells up to the belief's cash upper
   bound. An unresolved fork escalates to a longer fork and never counts as a kill. Runs every decision tick within a
@@ -368,7 +387,19 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   the eco sell; the defender reacts after the dataset's p10 reaction delay (hand-set 72 ticks), recorded per verdict.
   On replays of the DIAG_BR games all 3 sent kills that cost br nothing (and all 7 robust kill thinks) are fragile
   under the model; a planted lone-BFB board flips robust -> fragile only with the lookahead's placement.
-- [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
+  Audit 2026-10-21 (`roadmap-audit`): **partial; two test clauses missing.** Met: a known lethal rush is found and
+  confirmed by an exhaustive run (`test_killfinder.py::test_finds_known_lethal_rush`, park / offside r13 / r22,
+  `15aa43d`, `dd62f80`); a rush that a reacting opponent holds is rejected as fragile
+  (`test_reactions_can_save_the_defender`, `test_defender_cash_decides_robustness`,
+  `test_robust.py::test_placements_make_the_lone_bfb_fragile`, `decdcfa`); a kill is a death only, an unresolved
+  fork is never a kill and escalates once (`test_forkpool.py::test_unresolved_fork_escalates_once_within_budget`,
+  `test_frozen_defender_cap`); forks and wall time per decision on the pool are in DESIGN "Fork executor and
+  budgets" (`6b54082`). Missing: a test that asserts a **blimp kill** (the only one pinned is the lone boosted BFB
+  under the old frozen model, which the default defender model makes fragile; the park r22 BFB kill is DESIGN prose)
+  and a test of a kill that **needs Bloon Boost** (kill with the boost, none without). Outside the done-when and
+  still open: the kill think runs on the 3 s timer plus rush events, not every 0.1 s tick (the anytime loop,
+  `verdict_cache`, is off by default).
+- [~] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
   activations (already derived, B4a); queued opponent sends kept and paid (today removed and unpaid,
@@ -393,7 +424,18 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   slack, cap or banking regime; the belief takes `queue_visible` from the Observation (DESIGN 9.0). The interval /
   eco rule / banking regime remain for the hidden path only (screen fallback), legacy; the planned banking rework
   for it (DIAG_BR fix 3: estimate 1.3-25x the truth late) was dropped.
-- [ ] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). The opponent's affordable rushes (B7 over the
+  Audit 2026-10-21 (`roadmap-audit`): **partial; criterion change proposed.** Met: the true-bound test
+  (`tests/decision/test_belief.py::test_true_cash_inside_the_interval`, slow; `01ca7b0`, `c20c0a8`: a bank user
+  (park `bank_farmer` to r19), a farm user (offside `pool:greedy_farm` to r12), a pure eco sender (the_rift `meta` to
+  r16); every per-tick sample inside, widths printed); sends inferred from our track and paid in the cash bound
+  (`decision/sendinfer.py`), the queue read from the Observation under the memory view (`59fb682`).
+  Missing: a heavy-sender opponent and full-length matches (the runs stop at r12-19); the sim's observation of the
+  opponent field does not lag (`UnknownsConfig.network_latency_s` delays commands, not the view; the belief's
+  `latency_s` is 0 in the sim and comes from `Importer.mirror_latency_s` only live). Since `dec-bank` (user decision
+  2026-10-19) the visible path is the design of record and the interval is the hidden-path fallback. Proposed: keep
+  the interval clause for the hidden path (add a heavy sender), and replace the lag clause by "the visible cash is the
+  shown value aged by the measured mirror lag (E8 importer), with a sim test that samples that lag".
+- [~] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). The opponent's affordable rushes (B7 over the
   belief's cash upper bound and their powers) forked against the bot's board with the bot's B3 reactions; verdict
   held / not held, with the reaction that holds; a hole is closed by a reaction, a buy, or by dropping the line step
   that opened it. Replaces the 30 % lives tolerance (`decision/config.py` `threat_tolerance_frac = 0.30`): a leak is
@@ -487,7 +529,19 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   base-plan step is preferred; a report with every failing plan skipped buys nothing and pauses no eco; each skip is
   logged. Unit-tested only (no match evaluation: user rule 2026-10-19). Open: in the `banking` regime the estimate
   ramps to the worst case (DIAG_BR fix 3 status: 24 of 24 losses plan with 1.3-25x br's true cash), which blunts it.
-- [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
+  Audit 2026-10-21 (`roadmap-audit`): **partial; two criterion changes proposed.** Met: holes found and closed by a
+  reaction, with fork == play (`test_vulnfinder.py`: Red Hot Spikes only, farm sell + upgrades only, nothing holds;
+  `a77ee13`); a Tower Boost-dependent hole (16 x Pink + boost: broken without Tower Boost, held with it,
+  `test_fork_equals_played_match_boost_dependent`); B8 and B9 on one executor with one shared, measured cycle budget
+  (`6b54082`, DESIGN "Fork executor and budgets"; `fork_cycle_forks` 0 = no cap by default). Missing: (1) no test
+  forks and closes a **blimp hole** (`test_spend.py`'s round-18 BFB is a planted report; `test_lattice_coverage.py`
+  only enumerates the MOAB-class plans); (2) "the tolerance is gone from `SearchConfig`": `threat_tolerance_frac`
+  0.30 (checkpoint schedule without a judge) and `vuln_tolerance_frac` 0.10 (the `""` legacy rule) remain, and the
+  live rule is the per-round `bounds.json` table (user decision 2026-10-19, `dec-bound`); (3) "two consecutive leaks
+  cannot both pass": no test, and under the per-round table two leaks inside it both pass by design. Proposed:
+  (2) -> "the leak tolerance is the `bounds.json` per-round table with one parser; the fraction fields are legacy
+  presets only"; (3) dropped, or made cumulative over a round window (needs the user).
+- [~] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
   and `latest_safe_buy` (line 505). Done when: B9 and B10 consume R(t), and a test with a banking opponent no longer
@@ -511,6 +565,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   hidden-cash interval estimate. The checkpoint estimate is worst case exactly when the opponent is visibly banking:
   from round 6, 2 payouts without an eco send start `banking:<p>`, linear to the worst case at 6
   (checkpoint_banker's round-22 bank: estimate 5512 at true 4498, the lenient model alone 1366).
+  Audit 2026-10-21 (`roadmap-audit`): **partial, and the held test fails on main.** Consumers: the planner searches
+  with R(t) (`respect_reserve`, the stored lines of `dec-plansearch`; preset `planner` turns `checkpoint_reserve` on);
+  the spend decision keeps eco above R(t) and turns an unheld checkpoint into a `FixNeed` (`d50b461`); the
+  vulnerability finder judges every checkpoint (`checkpoint_judge`, `a77ee13`). R(t) is 0 by default
+  (`SearchConfig.checkpoint_reserve` False). **Regression:** `tests/decision/test_checkpoints.py::
+  test_banking_opponent_kills_without_the_reserve_and_not_with_it` (slow, unchanged since `c20c0a8`) fails on main
+  `6f6a84d`: with `checkpoint_reserve=1` the bot still dies on shipwreck (`MatchResult(winner=1, reason='lives',
+  tick=16868, round=14)`). Not bisected (read-only audit); unverified candidates: the per-checkpoint cap of
+  `dec-bound` (half the plan's cost, one round of income) and the cash-model changes since 10-18.
 - [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
@@ -553,7 +616,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   (stopped under docs/AGENT_RULES.md; meta there: 6-7 broken). Open: judge with the live start offsets
   ("0,6,18,36") in `EvalConfig` after a budget measurement, then re-search; longer wide searches (still improving at
   generation 6-7); the other three maps, one at a time; income with / without R(t) of the stored lines (DESIGN §9.5).
-- [ ] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
+  Audit 2026-10-21 (`roadmap-audit`): **stays partial; one coordinator evaluation and one criterion change.** Met:
+  the constraint is checked at every checkpoint of a stored line (`tests/decision/test_planner.py::
+  test_stored_lines_pass_the_regression_gate`, slow; `test_incomplete_checkpoint_is_not_held`). Open: lines exist for
+  park and the_rift only (`decision/plans/`; offside, shipwreck, hydro_dam fall back to meta) and neither is
+  feasible (2 broken each); "the player re-plans in match" no longer holds: `Planner.on_unsafe` was removed on
+  2026-10-19 (`d50b461`, the spend decision buys the fixes, the line is a prior); **the B5 comparison of the planned
+  player with the meta script was never run (coordinator evaluation).** Proposed: replace "re-plans in match" by "the
+  spend decision closes every hole the line leaves (`FixNeed`)", or move in-match re-planning to D4 (G4 stage 3).
+- [x] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
   `dec-plan` for in-match re-planning). Every decision tick runs belief, kill finder, vulnerability finder and the
   planner step, in that priority (kill, then close a hole, then the line); budgets counted in forks; results apply
   after a modelled latency so decisions do not depend on wall time (as `decision/player.py` `latency_ticks` does
@@ -611,7 +682,16 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   object (`decision/behaviours/default.json`), harness and live loop build one `Decider`. Still open for the tick:
   the think overhead (9-27 ms p50 on the B3 boards with 8 workers, `docs/decision/results/bench_decision_8w_quiet.md`) and the
   verdict vote (`rng_samples` = 5 in the `pool` preset, 1 by default until the wave evaluation).
-- [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
+  Audit 2026-10-21 (`roadmap-audit`): **done as written.** (1) No decision from `ScriptedPlayer`: since
+  `d50b461` / merge `bf0ade2` it is actuation only for the search player (no scripted rushes, power reflexes, alert
+  or eco gate; the base strategy is only the line prior; `ScriptedBasePlayer` keeps the script for `br` and the
+  line player). (2) Every decision logs which finders ran, the gated candidates and why the choice was made
+  (`e0980cf` act-log, `70ff179` act-candidates; `tests/decision/test_declog.py` 11 passed on `6f6a84d`). (3) The
+  FEATURE_QUEUE §3 table from the log with no extra simulation (`tools/analysis_table.py`, `1e92495`). Not in the
+  done-when and still open (the coordinator may want them as a new clause): the per-tick cadence (thinks on the
+  3-4 s timers plus rush events; the anytime loop `verdict_cache` off by default), the think overhead (accepted
+  2026-10-21) and the verdict vote default.
+- [x] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.
   Randomisation: map, side, seeds, decision jitter, reaction delay, belief noise. Statistics: Wilson intervals, Elo
@@ -639,6 +719,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `diagnose_*.py --visibility memory|hidden|full`, `arena.MatchJob.visibility`), stamped in every summary and game
   record. Every result before this date is a hidden-view result and is not comparable with the next wave's numbers.
   The planner's trajectories (stored-lines gate) still play hidden.
+  Audit 2026-10-21 (`roadmap-audit`): **done as written** (`df4c299`, `013a848`, `9504b45`, `6abd85d`; act-eval
+  `1e92495` adds version stamps). One command (`tools/evaluate.py`) reports Wilson and Elo 95 % intervals per map and
+  side (`eval/harness.py` `summarize`: `cells`, `sides`), the exploitability summary, and stops by SPRT at batch
+  boundaries (`sprt_stop`); DESIGN §5 holds its output. Not in the done-when and still open: belief noise and
+  observation latency are not randomised, reaction delay and decision period are drawn once per match, the best
+  response is one fixed finder configuration (exploiter search is D3), human replay opponents wait for D5 / D9.
 - [x] **B1 Horizon from bloon speed** (`a5a354b`, `c82bde5`, tests in `tests/decision/test_decision_horizon.py`;
   review 2 §2.1). `decision/search.py` `_breaks` read only `dead` and `lives_lost`, so a fork that ended before the
   rush resolved counted as held (threat) or not lethal (kill). Fixed: horizon from the slowest rush bloon's remaining
@@ -686,10 +772,16 @@ Speed (branch `cpp-perf`, §10.9, about to merge; one core, both fields, no play
 ticks/s, round 12 227k-263k, round 20 91k-105k, round 30 33k-39k, `dense` 57.5k, against the Python engine's
 300-1,400 ticks/s on the same boards. Decided: exact to the game; the Python engine is the spec; no libm work;
 float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loop kernels.
+Audit 2026-10-21 (branch `roadmap-audit`, main `6f6a84d`): `cpp-perf` (C4a, `fca035b`..`d175e85`) and `cpp-perf2`
+(merge `319989b`) are on main, as are `sim-c8-*` and `sim-c9-*`. Done: C1-C3, C5-C9. C4 stays partial with a
+criterion change proposed (its 100k target was re-decided under C9). Speeds of record: `PERFORMANCE` §10.16.
 
 - [x] **C1 Freeze a semantics snapshot.** Branch pointer `semantics-v1`; the rule (moves only when a trace-verified
   engine change lands, every engine commit gated on `tests/fast`) is in `PERFORMANCE.md` §9 item 1 with each move
   (latest: Red Hot Spikes camo, `a21011e`); `tools/ci_local.py` runs `tests/fast`.
+  Audit 2026-10-21 (`roadmap-audit`): still done. The pointer is now at `1305318` ([p-pursuit], [p-wave]), after
+  `450b757` (A0) and `286bc6f` (session S). `PERFORMANCE.md` §9 item 1 lists moves only up to `450b757`; the two later
+  moves are recorded in `CONFORMANCE.md` and in A0 / A14 above (doc gap, not an engine gap).
 - [x] **C2 Per-tower native set.** `bridge.NATIVE_TOWER_TYPES` (cpp-core `05e801f` and the package merges) replaced
   the global flag; the pool and the training entry point refuse a loadout with an unported tower up front
   (`fast.training_check`). Ported towers are digest-equal in `tests/fast` and the sweep.
@@ -700,13 +792,24 @@ float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loo
   jumping and range pruning in the scans, scratch leases; ABI 17, no result changed). Done when: 100k ticks/s on a
   busy field (bench zoo with meta loadouts: 79.2k on the branch; round-20 meta boards 91k-105k) with digests
   unchanged, and the branch is merged. Depends on: C2.
+  Audit 2026-10-21 (`roadmap-audit`): **merged and digest-equal; the 100k clause is not met; criterion change
+  proposed.** `cpp-perf` and `cpp-perf2` (`319989b`, §10.13) and C9 wave 1 (`b414472`, `9637679`) are on main with
+  digests unchanged. After them (§10.16, one core): zoo 88.6k, `dense` 88.8k, round-20 meta boards 91k-105k, round-30
+  53.9k-59.2k ticks/s. So 100k on a busy field is not reached. The user re-decided the speed target on 2026-10-20
+  (G1 (b), C9: >= 90k at round 20 and >= 50k at round 30, both met, and >= 15 matches/s to round 30 on 16 workers,
+  measured at 22.0). Proposed: close C4 at C9's re-decided criterion (the same speed decision covers both items).
 - [x] **C5 Process parallelism, no silent fallback.** `bloonsim/match/pool.py` `run_matches`; `PoolError` on any
   Python tick, crash or failed check; near-linear to 4 workers, 6.4 matches/s with players and 72 replay matches/s
   on 16 workers (round-8 matches, §10.10).
 - [x] **C6 Differential tests on bot-generated streams.** `tools/diff_streams.py` streams in `tests/ci` with the
   allowlist (§12.1); the pool re-runs 1 % of matches on Python (`check_fraction=0.01`).
+  Audit 2026-10-21 (`roadmap-audit`): still done. The 1 % sample is a parameter: `run_matches` and
+  `EvalConfig.check_fraction` default to 0.0, so the G4 training runner has to pass 0.01 (`PERFORMANCE` §9 items
+  6-7: "waits for the training loop").
 - [x] **C7 Pinned C++ toolchain.** `bloonsim/cpp/TOOLCHAIN.json`, stamped into `_cfull.BUILD_INFO`; a stale or
   mismatched build is a `FallbackReason("extension", ...)`; this machine is the reference platform (§12.2).
+  Audit 2026-10-21 (`roadmap-audit`): still done. A fresh `tools/build_core.py --only full` in this worktree printed
+  `pin ok` (Apple clang 17, Python 3.14.6, numpy 2.5.3), `FMA check ok`, ABI 17.
 - [x] **C8 Remaining refusals** (2026-10-20, `docs/simulator/C8_C9_PLAN_2026-10-19.md` §3; branches `sim-c8-sales`
   `e70909c`, `sim-c8-towers` `fe2c4e3`). Native: the Temple crosspath upgrade after a sacrifice (`removed_slots`),
   Engineer 4/x Bloon Trap cash (Engineer 91 / 91, incl. a sold Engineer's trap), the Sniper x/4 sale with a Supply
@@ -735,7 +838,11 @@ retired (its content is stage 2's ordering surrogate); D3 is stage 4; D4 is stag
 D9, D10 kept; D11 and D12 added. Stage 0 (instrumentation) landed with G2 (`act-*`): decision and fork logs, the
 position dataset and the pool-level batch forker, the champion registry.
 The data pipeline (`data-replays`, D5) and the native observation path (`cpp-obs`, D6) are in; the rest
-is not started. The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
+is not started. Audit 2026-10-21 (branch `roadmap-audit`, main `6f6a84d`; table in
+`docs/review/ROADMAP_AUDIT_2026-10-21.md`): done D6; partial D5, D10, D12 (stage 0 only); not started D3, D4, D9,
+D11 (`train-human` exists with no commits; no other `train-*` branch). D10's open clause needs a coordinator
+evaluation (paired B5).
+The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
 `PlayerSpec`s or a recorded action stream, outcomes in job order independent of the worker count, strict C++ with
 `PoolError` on any Python tick, a 1 % Python digest sample, `tools/train_smoke.py` for matches/s (§10.10).
 
@@ -763,6 +870,14 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   Assault / Boosts Only match, so the numbers are plumbing, not evidence. Needs about 10 default-rules matches per
   competitive map and private Assault / Boosts Only matches (user, RUNBOOK §10). Nothing in `bloonsim/decision/`
   reads the priors yet.
+  Audit 2026-10-21 (`roadmap-audit`): **stays partial.** Met: the builder writes the four outputs plus priors as
+  versioned files (`tools/build_dataset.py`; `tests/trace_real/test_dataset_real.py`, slow). Now read by: the kill
+  finder's defender reaction delay (`SearchPlayer.priors` through `Decider.opponent_model.priors`,
+  `killfinder.defender_delay`, `test_robust.py::test_fastest_reaction_delay_rule`) and `python -m
+  bloonsim.decision.bounds fit` (from `priors.json`), so "nothing reads the priors" is out of date. Missing: "every
+  extracted rush event replays in the sim with its recorded outcome": only the park inputs' first 3000 ticks are
+  replayed (`test_park_stored_inputs_replay_in_spectator_mode`), not each rush event; the data are still 3 Battles TV
+  matches, none Assault / Boosts Only (session P was a ClassicRules private match).
 - [x] **D6 Native observation and reward path** (merged from `cpp-obs`, §10.12). `Sim.observation` builds the
   Observation on the live C++ state (~12 µs per decision, 30x the export + Python builder), `Sim.outcome` the reward
   fields; field-by-field equality with the Python builder on meta mirrors, all zoos and random streams
@@ -774,7 +889,11 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
   and B9 agree with the replayed outcome on every position the sim reproduces, and the disagreements are listed with
   their cause. Depends on: D5, B8, B9.
-- [ ] **D10 Tower placements tuned correctly** (user request 2026-10-19, `docs/backlog/FEATURE_QUEUE.md` §5).
+  Audit 2026-10-21 (`roadmap-audit`): **not started on main.** No test set or builder (branch `train-human`
+  exists with no commits beyond main). Related tooling that a builder can reuse: the E5 prediction diff
+  (`bloonsim/live/predict.py`, `tests/live/test_predict.py`: field verdicts against a recorded trace, rush
+  coverage).
+- [~] **D10 Tower placements tuned correctly** (user request 2026-10-19, `docs/backlog/FEATURE_QUEUE.md` §5).
   Placements are "extremely important in high level play due to tower specific behaviors such as piercing bloons
   into the direction of the track in parallel". Today's spots are a path-coverage heuristic (`maps_ai/spots.py`
   book). Spots are to be scored by simulated damage per tower type, upgrade path and targeting mode against the
@@ -792,6 +911,12 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   camo / lead probes. Chip1's book spot is behind on 19/20 rows (mean +0.17 / +0.12; Strong beats First on all
   0-0 rows, +0.075 from the mode alone); wiz1-3 within ~0.02. Open: players applying the targeting mode, planner
   position mutations, the paired B5 evaluation.
+  Audit 2026-10-21 (`roadmap-audit`): **partial (marked `[~]`).** Since `act-behaviour` (`137ea8b`) the
+  `book_sim.json` spots and their targeting modes reach play through the `spot_rank` hook (`spot_rank.book =
+  "simscore"`, `targeting` true: `behaviours/test_alt.json`); the default behaviour keeps `book`. Open: planner
+  position mutations (spots searched as positions, not book slots); **the paired B5 evaluation of searched vs book
+  spots on every competitive map was never run (coordinator evaluation)**; the pro-placement comparison needs D5
+  Assault data.
 - [ ] **D3 League of exploiters** (G4 stage 4; subject changed 2026-10-21: a PSRO loop with a search oracle and a
   distilled champion, over the full decision player). Exploiter oracles searched or trained against the current
   champion (lines, send timing, power use that beat it); the champion re-planned against the meta-solver's mixture of
@@ -800,6 +925,10 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   `exploiters.json` entries with champion id; the baseline exploitability of champion 0 with intervals). Done when:
   the best exploiter's upper bound falls over 5 generations on held-out maps and the champion's Elo against the
   generation-0 pool rises with an interval excluding zero. Depends on: B11, B5, D6, D12.
+  Audit 2026-10-21 (`roadmap-audit`): **not started.** What exists: the static exploiter pool
+  (`bloonsim/eval/exploiters.json`, `exploiters[:name]` in `tools/evaluate.py`), `br`, the champion registry
+  (`decision/champions.py`, champion 0). Stage 1 (exploiter class v0, baseline exploitability of champion 0) has no
+  branch yet.
 - [ ] **D4 Learned policy and value over macro actions** (G4 stage 3; subject changed 2026-10-21: was "orders and
   prunes, never overrides"). A value head (P(win), lives at +60 s) and a policy head over the enumerated
   `MacroAction` candidates, trained by thinks-off self-play (semi-MDP over options, sparse event forks, jitter and seed
@@ -809,6 +938,8 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   on held-out maps, deaths at rounds 19-23 at least halved, no death to a rush the finder judged held. Stop rule: if
   after two training cycles the value's held-out ranking of options does not beat the planner key, keep the planner
   and record why. Depends on: D11, D12, D6; D3's stage-1 pool.
+  Audit 2026-10-21 (`roadmap-audit`): **not started.** The hooks it will fill exist but no decision path reads
+  `hold_value` / `line_proposal` (`decision/behaviour.py`: "declared", "offline").
 - [ ] **D11 Strategic value and macro-action policy by fast self-play** (added 2026-10-21; G4 stage 3's
   infrastructure, branches `train-macro`, `train-value`, `train-noise`). The option interface over the action layer
   (initiation, termination, query binding), the semi-MDP environment stepping the pool between option boundaries, the
@@ -817,7 +948,10 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   self-play match replays to the same decisions on 0 and 16 workers and in two processes, the gate refuses a planted
   unsafe option, and the value ranks eco-now vs save-for-kill on planted economy positions as the fork curve does.
   Depends on: G2 (`act-*`), D6.
-- [ ] **D12 Decision log and champion distillation** (added 2026-10-21; G4 stage 0 and 4). The decision log, fork
+  Audit 2026-10-21 (`roadmap-audit`): **not started** (no option interface, semi-MDP environment, thinks-off player,
+  trainer or noise hook on main; no `train-macro` / `train-value` / `train-noise` branch). Inputs in place: the
+  `MacroAction` candidates and gates (`decision/actions.py`), the logs and the batch forker (G2).
+- [~] **D12 Decision log and champion distillation** (added 2026-10-21; G4 stage 0 and 4). The decision log, fork
   log, position dataset, batch forker and champion registry are **done with G2** (`decision/declog.py`,
   `decision/positions.py`, `match/forks.py`, `decision/champions.py`; `docs/decision/DESIGN.md` "Decision and fork
   logs", "Batch forker", "Harness, registry and analysis table"). Open: champion distillation (behaviour cloning of
@@ -826,6 +960,12 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   numpy inference, determinism test). Done when: the distilled policy agrees with the champion on >= 95 % of logged
   decisions on held-out games, and the counter table covers >= 95 % of positions sampled from stage-1 games with no
   verdict change. Depends on: G2; D3's stage-1 games.
+  Audit 2026-10-21 (`roadmap-audit`): **partial (marked `[~]`): stage 0 done, the done-when not started.** On main:
+  `declog.py` (`e0980cf`, `70ff179`), `positions.py` + `match/forks.py` (`ac2e882`..`07e11af`; 534 forks/s on 16
+  workers), `champions.py` (`1e92495`), and the `plan_prior` hook with its coverage floor and a numpy float32 score
+  function
+  (`137ea8b`; `test_alt.npz`). Missing: the distilled policy and its agreement metric, the counter table, the trained
+  ordering surrogate (no `train-distil` / `train-counter` / `train-prior` branch).
 - **D1 Hold-table surrogate: retired 2026-10-21.** Its content (a learned ordering of plans and reactions that saves
   forks) is the stage-2 ordering surrogate under D12; a hold table that replaces forks is not built (the decision
   overhead measured in G2 is Python set-up, not fork count: `docs/decision/results/bench_decision.md`).
