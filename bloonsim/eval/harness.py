@@ -21,8 +21,11 @@ Player specs (bot and opponent, :func:`parse_spec`)
   aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
   exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
   ``greedy`` the no-simulation fallback stub;
-* ``exploiters`` / ``exploiters:<name>`` -- a saved opponent configuration from ``bloonsim/eval/exploiters.json``
-  (all members: one drawn per game from the game's seed);
+* ``exploiters`` / ``exploiters:<name>`` / ``exploiters:@<tag>`` -- a saved opponent configuration from
+  ``bloonsim/eval/exploiters.json`` (schema 2: rows with ``spec``, ``tags``, ``champion_id``, ``stats``; all
+  members, or the members of a tag in name order: one drawn per game from the game's seed; the summary's
+  ``versions.opponent`` names the member list and its sha16). ``br`` specs also take the exploiter params of
+  :mod:`bloonsim.eval.exploit` (``genome=``, ``bank_until=``, ``trigger=`` ...);
 * ``replay:<path>`` -- replay-driven opponent (interface stub, ``players.ReplayPlayer``);
 * ``<module>:<function>`` -- any ``PlayerSpec`` factory ``fn(spec, gd)`` (its player needs ``cfg.towers``).
 
@@ -132,6 +135,9 @@ class EvalConfig:
     #: the behaviour of the evaluated bot (``decision/behaviours/<name>.json`` or a path) when ``bot`` is a
     #: ``search`` spec without its own ``@<behaviour>``; None = the spec's (default ``default``)
     behaviour: str | None = None
+    #: every job records its action stream (``MatchJob.record_actions``; ``MatchOutcome.action_log``): what
+    #: ``evaluate(on_batch=)`` turns into ``decision.positions.Stream`` s (``tools/exploitability.py --streams-out``)
+    record_actions: bool = False
 
     @property
     def block(self) -> int:
@@ -230,9 +236,36 @@ def variant_spec(bot: str, ablate: str) -> str:
     return f"search:{spec}" + (f"@{beh}" if beh else "")
 
 
-def load_exploiters(path: str | Path = EXPLOITERS) -> dict[str, str]:
-    with open(path, encoding="utf-8") as fh:
-        return dict(json.load(fh)["members"])
+def load_exploiter_entries(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """The pool's full rows (``exploiters.json`` schema 2: ``{"spec", "tags", "champion_id", "stats", ...}``; a
+    schema-1 string member reads as ``{"spec": <string>, "tags": []}``), by name. ``path`` None = the module's
+    :data:`EXPLOITERS` (read at call time)."""
+    with open(path if path is not None else EXPLOITERS, encoding="utf-8") as fh:
+        members = json.load(fh)["members"]
+    return {str(k): ({"spec": v, "tags": []} if isinstance(v, str) else dict(v)) for k, v in members.items()}
+
+
+def load_exploiters(path: str | Path | None = None) -> dict[str, str]:
+    """``name -> spec`` of the pool (a dict row gives its ``spec``)."""
+    return {k: str(v["spec"]) for k, v in load_exploiter_entries(path).items()}
+
+
+def exploiter_names(selector: str, path: str | Path | None = None, *, allow_empty: bool = False) -> list[str]:
+    """The members ``selector`` names: ``""`` = all, ``@<tag>`` = the members with that tag, else the one name;
+    sorted by name (a name that matches nothing raises; so does a tag unless ``allow_empty``)."""
+    rows = load_exploiter_entries(path)
+    if not selector:
+        return sorted(rows)
+    if selector.startswith("@"):
+        tag = selector[1:]
+        names = sorted(k for k, v in rows.items() if tag in (v.get("tags") or ()))
+        if not names and not allow_empty:
+            tags = sorted({t for v in rows.values() for t in (v.get("tags") or ())})
+            raise ValueError(f"no exploiter has tag {tag!r} (tags {tags})")
+        return names
+    if selector not in rows:
+        raise ValueError(f"no exploiter {selector!r} (have {sorted(rows)})")
+    return [selector]
 
 
 def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -257,13 +290,9 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
     if t == "br" or t.startswith(("br:", "br,")):
         name, *opts = t[2:].lstrip(":").split(",")
         return [(t, {"kind": "br", "finder": name or "killfinder", **_options(opts)})]
-    if head == "exploiters":
+    if head == "exploiters":  # all members, one (``exploiters:<name>``) or a tag (``exploiters:@<tag>``)
         members = load_exploiters()
-        if rest:
-            if rest not in members:
-                raise ValueError(f"no exploiter {rest!r} (have {sorted(members)})")
-            return [(f"exploiters:{rest}", parse_spec(members[rest])[0][1])]
-        return [(f"exploiters:{k}", parse_spec(v)[0][1]) for k, v in sorted(members.items())]
+        return [(f"exploiters:{k}", parse_spec(members[k])[0][1]) for k in exploiter_names(rest)]
     if head == "replay":
         return [(t, {"kind": "replay", "path": rest})]
     if rest and "." in head:
@@ -358,7 +387,8 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
                          max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full",
                          visibility=visibility_preset(cfg.visibility))
         jit = (jb, jo) if bot_side == 0 else (jo, jb)
-        jobs.append(MatchJob(config=mc, players=players, tag=f"g{i}:{map_name}:bot{bot_side}:{opp_label}"))
+        jobs.append(MatchJob(config=mc, players=players, tag=f"g{i}:{map_name}:bot{bot_side}:{opp_label}",
+                             record_actions=bool(cfg.record_actions)))
         metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
                               jitter=jit, latency_s=lat))
     return jobs, metas
@@ -407,6 +437,9 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
                      "lethal_found": bool(br.get("lethal_found")), "killed_by": killer,
                      "first_lethal_round": br.get("first_lethal_round"), "kill_thinks": br.get("kill_thinks"),
                      "kill_forks": br.get("kill_forks"), "checkpoints": br.get("checkpoints", [])}
+        for k in ("genome", "bank", "trigger", "forced"):  # the exploiter rows (eval.exploit; absent for plain br)
+            if k in br:
+                rec["br"][k] = br[k]
     return rec
 
 
@@ -540,7 +573,13 @@ def versions_of(cfg: EvalConfig) -> dict[str, Any]:
     from bloonsim.decision.declog import engine_stamp, git_ref, sha
 
     eng = engine_stamp()
-    return {"bot": stamp_spec(cfg.bot_spec), "opponent": stamp_spec(cfg.opponent), "engine": eng,
+    opp = stamp_spec(cfg.opponent)
+    if opp is None and cfg.opponent.strip().startswith("exploiters"):
+        # a pool draw: the member list (labels and the params each parses to) and its sha16
+        cands = parse_spec(cfg.opponent)
+        opp = {"spec": cfg.opponent, "kind": "exploiters", "members": [lab for lab, _ in cands],
+               "members_sha16": sha([[lab, params] for lab, params in cands])}
+    return {"bot": stamp_spec(cfg.bot_spec), "opponent": opp, "engine": eng,
             "engine_hash": sha(eng), "code_commit": git_ref("HEAD", short=True)}
 
 
@@ -577,8 +616,16 @@ def git_commit(root: str | Path | None = None) -> str:
         return "unknown"
 
 
-def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """Run the evaluation (see the module docstring); returns :func:`summarize` plus ``records``."""
+def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | None = None, *,
+             on_batch: Callable[[list[Any], list[Any]], None] | None = None,
+             resume: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run the evaluation (see the module docstring); returns :func:`summarize` plus ``records``.
+
+    ``on_batch(jobs, outcomes)``: called after every batch with the bot's games of that batch (the ``MatchJob`` s
+    and their ``MatchOutcome`` s, in game order; ablation variants left out), e.g. to keep the action streams of
+    ``record_actions``. ``resume``: an earlier summary of the same configuration (its ``records``; no ablation):
+    its games are kept and the run continues at the next game index up to ``max_games`` (game ``i`` depends only
+    on ``(seed, i)``, so the result equals one run to ``max_games``)."""
     from bloonsim.match.pool import run_matches
 
     if gd is None:
@@ -594,6 +641,12 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
               for f in flags]
     records: list[dict[str, Any]] = []
     rec_bs: list[list[dict[str, Any]]] = [[] for _ in cfg_bs]
+    if resume is not None:
+        if cfg_bs:
+            raise ValueError("evaluate(resume=) does not continue ablation runs")
+        records = [dict(r) for r in resume.get("records") or ()]
+        if [r["index"] for r in records] != list(range(len(records))):
+            raise ValueError("evaluate(resume=): the summary's records are not games 0..n-1")
     loadouts: dict[str, tuple[str, ...]] = {}
     t0 = time.perf_counter()
     decision = None
@@ -605,6 +658,8 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
         outs = run_matches(jobs, workers=cfg.workers, gd=gd, check_fraction=cfg.check_fraction,
                            timeout=cfg.timeout_s)
         records.extend(make_record(cfg, m, o) for m, o in zip(metas, outs[:n]))
+        if on_batch is not None:
+            on_batch(list(jobs[:n]), list(outs[:n]))
         for k, cb in enumerate(cfg_bs):
             rec_bs[k].extend(make_record(cb, m, o) for m, o in zip(metas, outs[n * (k + 1):n * (k + 2)]))
         if cfg_bs:  # SPRT per variant on its pairs; stop when every variant is decided
