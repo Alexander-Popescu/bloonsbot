@@ -895,8 +895,11 @@ class _KillRun:
 
 def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: float) -> list[Any]:
     """The upgrades ``cash`` buys on ``side``'s attack towers, the dearest affordable legal upgrade first,
-    repeatedly (the ``income`` reaction's "big" option: one big upgrade instead of many cheap tiers)."""
+    repeatedly (the ``income`` reaction's "big" option: one big upgrade instead of many cheap tiers). Never an
+    upgrade the C++ engine refuses (``bridge.upgrade_native``, as ``reactions.sell_buy_actions``: an opponent Heli
+    x/3 would otherwise be upgraded to x/4 inside a kill fork, which then dies at its next step; NATIVE_GAPS §4.3)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.fast.bridge import upgrade_native
     from bloonsim.match.actions import UpgradeTower
 
     pm = float(gd.rules.price_modifier)
@@ -904,6 +907,7 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
               if t.kind == "tower" and t.type_name in gd.towers and t.type_name not in ECO_TOWERS]
     tiers = {t.id: list(tiers_of(tuple(t.upgrade_seq))) for t in towers}
     types = {t.id: t.type_name for t in towers}
+    seqs = {t.id: tuple(t.upgrade_seq) for t in towers}  # purchase orders (upgrade_native)
     total = float(cash)
     out = []
     while True:
@@ -918,25 +922,31 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
                 if p[path] >= len(prices) or not is_legal_combo(gd, types[tid], n[0], n[1]):
                     continue
                 c = float(prices[p[path]]) * pm
-                if c <= total and (best is None or (-c, tid, path) < (-best[0], best[1], best[2])):
+                if (c <= total and (best is None or (-c, tid, path) < (-best[0], best[1], best[2]))
+                        and upgrade_native(gd, types[tid], seqs[tid], path)):
                     best = (c, tid, path)
         if best is None:
             return out
         c, tid, path = best
         total -= c
         tiers[tid][path] += 1
+        seqs[tid] = seqs[tid] + (path,)
         out.append(UpgradeTower(tid, path))
 
 
 def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequence[Any] = ()) -> float | None:
     """Price of ``side``'s cheapest legal next upgrade on a non-eco tower (after the upgrades ``after`` are bought),
-    None when every tower is maxed: the ``income`` reaction's gate (no export while the cash is below it)."""
+    None when every tower is maxed: the ``income`` reaction's gate (no export while the cash is below it). Upgrades
+    the C++ engine refuses are not counted (``bridge.upgrade_native``; the options never contain them)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.fast.bridge import upgrade_native
 
     pm = float(gd.rules.price_modifier)
     bought: dict[int, list[int]] = {}
+    seq_after: dict[int, tuple[int, ...]] = {}
     for u in after:
         bought.setdefault(int(u.tower_id), [0, 0])[int(u.path)] += 1
+        seq_after[int(u.tower_id)] = seq_after.get(int(u.tower_id), ()) + (int(u.path),)
     best: float | None = None
     for t in ms.sides[side].towers.values():
         if t.kind != "tower" or t.type_name not in gd.towers or t.type_name in ECO_TOWERS:
@@ -945,6 +955,7 @@ def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequen
         extra = bought.get(int(t.id), [0, 0])
         p = [p[0] + extra[0], p[1] + extra[1]]
         td = gd.towers[t.type_name]
+        seq = tuple(t.upgrade_seq) + seq_after.get(int(t.id), ())
         for path in (0, 1):
             prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
             n = [p[0], p[1]]
@@ -952,7 +963,7 @@ def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequen
             if p[path] >= len(prices) or not is_legal_combo(gd, t.type_name, n[0], n[1]):
                 continue
             c = float(prices[p[path]]) * pm
-            if best is None or c < best:
+            if (best is None or c < best) and upgrade_native(gd, t.type_name, seq, path):
                 best = c
     return best
 

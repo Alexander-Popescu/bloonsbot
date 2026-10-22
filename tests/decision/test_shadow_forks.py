@@ -134,6 +134,30 @@ def test_planted_fallbacks_give_the_two_field_record(gd, monkeypatch):
     assert kgot.choices == kwant.choices and kgot.subforks == kwant.subforks
 
 
+def test_income_reaction_never_upgrades_into_a_refused_tier(gd):
+    """The kill finder's ``income`` reaction on an opponent Heli 0/3 with the cash for 0/4 (NATIVE_GAPS §4.3): its
+    "big" option (``_upgrades_dearest_first``) and its gate (``_cheapest_upgrade``) skip 0/3 -> 0/4, which the C++
+    engine refuses; the native tiers stay; a kill fork with the reaction runs natively (no ``error``)."""
+    import test_native_guard as ng
+
+    from bloonsim.decision.killfinder import KillFinder, _cheapest_upgrade, _upgrades_dearest_first
+    from bloonsim.decision.rushes import lattice_for_state
+
+    ms = ng._board(gd, theirs=(("HeliPilot", (1, 1, 1)), ("DartMonkey", ())), cash=(4000.0, 30000.0))
+    h3 = ng._ids(ms, 1, "HeliPilot")[0]
+    dart = ng._ids(ms, 1, "DartMonkey")[0]
+    bigs = _upgrades_dearest_first(ms, gd, 1, 30000.0)
+    assert 1 not in ng._upgrades(bigs, h3), bigs  # never 0/3 -> 0/4
+    assert ng._upgrades(bigs, h3) and ng._upgrades(bigs, dart), bigs  # the native tiers are still bought
+    heli_04 = float(gd.towers["HeliPilot"].upgrade_prices[1][3]) * float(gd.rules.price_modifier)
+    only = ng._board(gd, theirs=(("HeliPilot", (1, 1, 1, 0, 0, 0)),), cash=(4000.0, 30000.0))  # 3/3: only 3/4 left
+    assert _cheapest_upgrade(only, gd, 1) is None, heli_04
+    kf = KillFinder(ms, 1, gd, reactions=("income",), attacker_cash=4000.0)
+    plan = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2).plans(1)[0]
+    f = kf.run(plan, kf.reactions)
+    assert f.verdict != "error", f.note
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # the batch forker and the in-match finders
 # ------------------------------------------------------------------------------------------------------------------
