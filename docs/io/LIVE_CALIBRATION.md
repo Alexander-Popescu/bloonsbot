@@ -283,6 +283,116 @@ Expected: the result has `ok=True` and the tower appears where intended. If veri
 upgrade (both paths), targeting, sell, a send, a power. In the notes, write down which hotkeys work, how long the
 client needs between clicks (`Timing` in `actuator.py`), and whether Escape deselects.
 
+## 7b. First inputs on the memory feed (E1 / E6, E4)
+
+With the recorder running (docs/io/LIVE_MEMORY.md §7, G3 plan §5.1) the bot reads the match from game memory and
+verifies every action it clicks against the next frames in memory, not against the screen. The tool is
+`bloonsim/live/run.py` (G3 plan §3.9); its building blocks are in `bloonsim/live/actuate.py`. Run every command from
+the repository root (`python3 -I tools/venv_run.py . -m bloonsim.live.run ...`).
+
+**Safety.** These rules hold for every command below; the tests pin them (`tests/live/test_actuate.py`,
+`tests/live/test_run.py`).
+
+* **A dry run is the default.** Without `--armed` the input backend is `DryRunBackend`: it prints every click and
+  key, and nothing reaches the game.
+* **The offline guard** (`OfflineGuard.check`) reads the trace header (`match.live_online`, `match.spectating`,
+  `match.local_slot`), the `match` record (`online_flag`, `skip_connection`, `spectating`), the recorder's note and
+  every setup record's game mode. `--armed` exits with code 3 and prints the reason, **before any input backend
+  exists**, unless the match is offline, not spectated, ours (slot 0 or 1) and a **Training** match (`--allow-mode`
+  adds a mode; Sandbox and online modes are refused by default). On the recorded traces: the two Training traces
+  are accepted; the three Battles TV traces (spectating), the four Sandbox traces, the two version-1 traces (no
+  setup record) and the private Assault match (live online) are refused.
+* `--allow-private` is E5 option b only (G3 plan §7 Q2): it also accepts a live online match whose recorder note
+  says `live online private match` and whose setups carry `Modes/Private.mode`, and it asks for the typed line
+  `private match against my own second account`. It never widens the modes: that match is Assault, so option b also
+  needs `--allow-mode Assault`. `Modes/Private.mode` alone is not a refusal: the offline Training practice lobby
+  carries it too.
+* **Stopping.** Ctrl-C disarms the actuator first (no further input event), then stops. From another terminal,
+  `touch game_data/traces/STOP` disarms it at the next input event and ends the run (an armed run refuses to start
+  while that file exists: delete it first). More than 4 actions per second on average over 5 s (`--max-rate`) or
+  more than 400 actions in a match (`--max-actions`) also disarm it. The run ends at the end of the match, after 30 s
+  without a frame (`--idle-s`) or when the match header changes; `--matches N` plays N matches, each guarded again.
+* **Calibration check.** Armed, the calibration must name the match's map and our map side (`my_map_side` = the
+  side our towers are on, from memory), and the game window must still have the calibrated size: otherwise exit 3
+  ("recalibrate"). The window position is re-read at start.
+* **No retry.** An action that is not verified within `--verify-timeout` (1 s after its last input) is reported as
+  failed and never repeated by the actuator: it may have happened; the next decision sees the truth in memory.
+
+**What "verified" means** (memory-exact; the event is the importer's, from the frames after the action was planned):
+
+| Action | Verified when |
+|---|---|
+| PlaceTower | `tower_placed` of that tower on our field, within 2 units of the point (the row gets the tower id and cost) |
+| UpgradeTower | `tower_upgraded` of that tower to the next tier of that path |
+| SellTower | `tower_sold` of that tower |
+| SetTargeting | `targeting_changed` of that tower to the mode (already in the mode: nothing to click, verified at once) |
+| SendBloons | `send_queued` of that bloonset by us on the opponent's field (the mirror queue holds our sends from purchase); its camo / regrow flags must be the wanted ones, else the row fails with "modifiers ..." and the toggle tracker is corrected |
+| ActivatePower | `power_activated` of that power by us |
+| UseAbility | the tower's ability timer rises (memory has no ability event) |
+| CollectAt, WithdrawBank | not verified (no effect in memory) |
+
+No check reads cash any more (the E2 cash slack is gone); the selection step's "upgrade panel open" check is a fixed
+0.15 s wait (memory cannot see the panel).
+
+**Actuation log** (`--actuation-log`, JSON lines, one row per action; G3 plan §4.4, read by
+`python -m bloonsim.live.budgets check --actuation ...`): `seq`, `decision` (the latency row's `seq`),
+`decision_id`, `tick`, `early`, `kind`, `action`, `t_submit`, `t_first_input`, `t_last_input`, `t_verified`,
+`verify_tick`, `verify_source_t`, `ok`, `reason`, `attempts`, `dry_run`, plus `t_frame_source` (the decision frame's
+source time), `frame_to_input_ms`, `frame_to_verified_ms`, `plan_error` and `effect` (what memory saw). Times are
+seconds on the loop clock.
+
+**Assumptions only your session confirms** (G3 plan §7 Q6). Each is a parameter with this default; tell us which
+held:
+
+| Assumption | Default | Change with |
+|---|---|---|
+| the send menu's camo and regrow toggles are off at match start | off | `--toggles-start off\|on\|unknown` |
+| the hotkeys work: `1`-`4` shop, `5`-`7` powers, `,` `.` upgrade paths, Backspace sell, Tab targeting (`screen.actuator.HOTKEYS`) | the layout's `use_hotkeys` | `--hotkeys layout\|on\|off` |
+| Escape deselects a tower without opening the pause menu | the layout's `deselect` (`escape` in the planner when the layout says nothing) | `--deselect layout\|escape\|click_empty\|none` |
+| the toggles stay as last clicked between sends | the toggle tracker flips on our clicks only | (corrected from our waves' flags) |
+| the shop buttons are in the loadout's tower order, the power buttons (`5`-`7`) in the order of the match's power trackers | - | the layout's buttons |
+| a click lands within 1 s of verification time in memory | 1 s (+ 0.5 s ring, 2 s file channel delivery) | `--verify-timeout` |
+
+### E1 / E6 session (after the calibration of §2-§4; G3 plan §5.2)
+
+1. Dry run on the live memory feed while you play a Training match by hand (nothing is sent; it prints the clicks it
+   would make):
+   ```
+   python3 -I tools/venv_run.py . -m bloonsim.live.run live --calib screen_calibration/calib.json --dry-run --workers 8 \
+       --latency-log screen_calibration/e6_dry_lat.jsonl --decision-log screen_calibration/e6_dry_dec.jsonl.gz \
+       --actuation-log screen_calibration/e6_dry_act.jsonl --summary screen_calibration/e6_dry_sum.json
+   ```
+   Hover a few printed points: they must land on the intended button or field spot. Ctrl-C.
+2. Leave and start a new **Training** match; wait before round 1 with the game window in front, a hand on the mouse.
+3. The probe (moves the mouse; Training only; about 30 s): a cheap loadout tower on the first legal book spot, a
+   targeting change on it, its sale, one action every 2 s, 10 actions:
+   ```
+   python3 -I tools/venv_run.py . -m bloonsim.live.run probe --calib screen_calibration/calib.json --armed --count 10 \
+       --actuation-log screen_calibration/e6_probe_<map>.jsonl --latency-log screen_calibration/e6_probe_lat_<map>.jsonl \
+       --summary screen_calibration/e6_probe_sum_<map>.json
+   ```
+4. Send back `calib.json`, `layout_live.json`, the dry-run and probe logs, the trace name and your notes: which
+   hotkeys worked, whether Escape deselects, whether the toggles started off, whether a click was ever off target.
+
+### E4 session: the bot plays an offline match (after E1 / E6; G3 plan §5.3)
+
+1. Start a **Training** match; game window in front.
+2. Armed run (stop with Ctrl-C or `touch game_data/traces/STOP`):
+   ```
+   python3 -I tools/venv_run.py . -m bloonsim.live.run live --calib screen_calibration/calib.json --armed --workers 8 \
+       --latency-log game_data/traces/e4_lat.jsonl --decision-log game_data/traces/e4_dec.jsonl.gz \
+       --actuation-log game_data/traces/e4_act.jsonl --summary game_data/traces/e4_sum.json
+   ```
+   It refuses (exit 3, the reason printed) anywhere but an offline Training match.
+3. Let it play to the end of the match; do not touch the mouse unless you stop it.
+4. Send back the trace name, the four files, and anything that looked wrong (a misclick, a stuck panel, a repeated
+   action).
+
+**Offline check of the chain** (no game; what the coordinator runs before these sessions):
+`python3 -I tools/venv_run.py . -m bloonsim.live.run replay <trace> --calib synthetic --fast` plays a recorded trace
+through the decision player, the memory planner and `DryRunBackend` and counts the plan errors by kind (exit 1 when
+there is one; `--calib synthetic` is the bloonsim UI layout on the trace's map, or pass a real calibration file).
+
 ## 8. What to report back
 
 * Whether `CGWindowListCreateImage` works or only `--cli` does.
