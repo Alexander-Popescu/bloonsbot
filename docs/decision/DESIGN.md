@@ -2611,6 +2611,53 @@ rushes were held with no life lost; none killed. Rush size: median 2.4 x the sen
 the tables are plumbing until more matches are recorded (RUNBOOK §10); no Assault / Boosts Only match is recorded
 yet.
 
+### Human positions (D9) (2026-10-21, branch `train-human`; ALPHAGO §2f, §3 stage 6, §4 "D9 builder")
+
+Human matches are a **test set** for the finders, never policy training data. `bloonsim/trace/humanpos.py` builds,
+from every recorded human trace, a position just before each D5 rush event and before each leak episode (lives drops
+less than 10 s apart that do not start inside a rush's lives window; the position 5 s before the first lost life),
+with the recorded plan (the attacker's `SendBloons` at their stamps, the receiver's queue head / end ticks, a Bloon
+Boost fired inside it), the recorded outcome over the D5 window (lives before / after / lost, died, leak and death
+ticks, the lives timeline) and the defender's recorded reaction and its delay. Every tick of a position is an engine
+tick (trace frame - `tick_offset`). `tools/d9_positions.py run` builds, labels and reports; `report` re-reports from
+the stored files.
+
+- **Re-sync rule.** The positions are replayed from the trace's derived actions alongside the trace with the diff's
+  comparison and the D5 validation's ignores (`replay_snapshots`, the loop of `trace.diff.run_diff` with a state
+  clone at each position tick). A divergence at or before a position's last frame makes it *not reproducible*
+  (recorded: frame, slot, field, real / sim); a divergence inside its outcome window is recorded and becomes the
+  cause of any disagreement there. The fork base is the replayed state with a participant's configuration
+  (`spectator` / `local_slot` / `sandbox` cleared, as the live loop's `fork_config`); a base the native engine
+  refuses is recorded and not labelled.
+- **Labels** come from the batch forker (`run_forks`): `HumanKillSpec` (baseline, no reaction, the joint robustness
+  sets, the first reaction alone) from the attacker's side and `HumanVulnSpec` (baseline, no reaction, joint, single)
+  from the defender's, with the recorded plan in place of the lattice (two unit subclasses installed for the call:
+  `forks.py` has no plan hook; a `plans=` field on `KillSpec` / `VulnSpec` would remove the shim). The records are
+  `ForkRecord`s with `role = "batch"` and equal a direct `find_kill` / `find_vulnerabilities` call
+  (`tests/decision/test_d9_humanpos.py`, on a planted headless match exported with `sim_export`).
+- **Judgement.** Kill: lethal iff the no-reaction fork kills and every joint set still kills, vs the defender dying in
+  the window. Vuln: held iff some set held (`held_by`), vs the recorded loss against the fork's tolerance + allowance.
+  Leak (leak positions): the no-reaction or baseline fork loses a life. Unresolved deciding forks are unjudged. A
+  disagreement's cause is the first of `unreproducible` (divergence in the window), `plan` (a refused send, a sender
+  power the plan cannot express, other attacker sends in the window), `horizon` (inside the fork's own window the
+  recorded lives agree), `reaction` (the human's response differs from the finder's sets), `belief` (reserved: the
+  labels are on the exact state a spectator sees), `other`; the rest that apply are listed in `also`.
+- **Files.** `tests/decision/fixtures/d9_human_positions.jsonl` (header with the traces' sha256 and the rebuild
+  command, then `PositionRecord` lines of kind `human` with their `human` group; positions + outcomes only, the
+  traces stay git-ignored), `tests/decision/fixtures/d9_human_forks.jsonl.gz` (the fork records),
+  `docs/decision/results/d9_agreement.{json,md}`.
+
+**First run (2026-10-21, the four human traces, 4 minutes).** 50 positions (41 rushes, 9 leaks): mine 15 (9
+reproducible; first divergence frame 12637), park 15 (8; 16158), swamp Speed Bananza 12 (2; 2973), session P wattle
+8 (8; the game-over frame 17973). 27 labelled positions, none refused by the native engine. No recorded human rush
+was lethal; the kill finder agrees on every judged one (the no-reaction fork "kills" twice -- park round 6, swamp round
+2 -- but the joint reactions hold: fragile, and the human survived by reacting). The vulnerability finder disagrees
+mostly where it holds with reactions the human did not use (Tower Boost, selling farms) or where the sim diverged
+inside the window; see the report for the list and causes. Recorded reaction delays (41 rushes, 5 without a
+response): median 290 ticks (4.8 s), p10 71, p90 912; default rules alone 296 / 72 / 905 (the D5 numbers), Speed
+Bananza 202 / 66 / 446: the B8 opponent reaction-delay input (`killfinder.defender_delay` reads the same quantity from
+`OpponentPriors`). Four matches: the agreement rates are plumbing until the user records more (RUNBOOK §10).
+
 ## 8. Planner (2026-10-18, branch `dec-plan`)
 
 No scripted play between threats. The bot checks (a) whether an affordable rush kills the opponent now (kill
