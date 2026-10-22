@@ -2382,6 +2382,99 @@ the next engine items are the incremental grid that also drops dead rows from ev
 fork for the finders (`C8_C9_PLAN_2026-10-19.md` §2.1), taken up only when a training measurement shows the engine,
 not the players, is the limit.
 
+### 10.21 C10-6: Task record split and collision allocations (2026-10-22, branch `c10-tasks`)
+
+Item C10-6 of `docs/simulator/C10_PLAN_2026-10-21.md` §2.6 on base main 6c7dbdd (numbered 10.21: `c10-shadow` and
+`c10-towers` hold 10.17 / 10.20 on their trees). Layout and allocation only: no pack change, ABI 17, no new flags,
+FMA scan clean, the same reads and writes in the same order.
+
+**Task split.** `Task::l` (`LiveTask`, 552 bytes) and `Task::c` (`ColTask`, 392 bytes) moved behind the existing
+`Box<T>` (fs_modifiers.h, null until `make()`, deep copy on clone), as `m`, `rd`, `pw` already were. **sizeof Task
+1,632 -> 704 bytes** (Projectile 656 unchanged); a projectile, the bulk of the tasks, no longer default-constructs,
+moves (CLEAN_TARGETS' in-place shift) and copies (clone) ~950 bytes of unused inline state. Every builder of a kind
+that owns a box calls `make()` where it builds the task (fs_tasks.cpp `do_aoe`, `make_timer`, `do_chain`,
+`do_spawn_event`, `do_sacrifice`; fs_collectables.cpp `make_hover`, `fire_collectable`, `random_fire`; the imports
+`live_from`, `col_task_from`); the rest is the mechanical `.` -> `->` rename (fs_tasks, fs_collectables, fs_io,
+fs_match `fix` lambda, fs_actions' RandomFire user-tower loop, fs_obs `collectable_views`). The power kinds mirrored
+their id into `c.id` so `Task::id()` found it; `id()` now reads `pw->id` for `TK_PW_*` (every builder set `c.id =
+pw->id` and nothing rewrites `pw->id`), so the mirror writes are gone and a power task owns no ColTask.
+`col_on_round_end`, also called for the power kinds, tests the box first (the inline default was false).
+
+**Collision allocations, step 0.** Counting scopes (`FS_PROF_ALLOC`, fs_prof.h: calls and operator-new calls,
+no clock read, so they add no timer overhead to the timed rows) on `on_collision`, `hit_moabs` growth, `ring_add`,
+`apply_damage_f`'s stats, `do_status_task` and `run_proj_children`. Park r30, per tick: `on_collision` 3.8 calls /
+10.4 allocations, of which `run_proj_children` (the hit / terminate sub-tasks) 10.65; `ring_add` 0.12 (C9-4 already
+reserves), status task 0.34, stats 0, `hit_moabs` growth 0. So the plan's `SmallVec` for `hit_moabs` would change
+nothing; the allocations were the sub-task contexts' `TCtx::path` buffers: one per `run_proj_children` call (its first
+child), one per `run_children` call (which `aoe_apply` makes once per bloon per child) and `aoe_apply`'s
+one-element index vector per child.
+
+**Collision allocations, the change.** `LentBuffer<int>` (fs_scratch.h, appended): a guard that lends a `Scratch<int>`
+lease's buffer to a vector for a scope and takes it back at the end; `run_children`'s and `run_proj_children`'s
+`TCtx` paths use it, `aoe_apply`'s index list is a lease. Only the storage moves; the path contents are written as
+before. Collide allocations 9.85 -> 0.52 per tick at park r30.
+
+**Profile rows (profile builds alternating in subprocesses, best window of 3 x 2 runs, load 9.5; µs per tick |
+allocations per tick).**
+
+| row | park r30 base | branch | mine r30 base | branch | inter. r30 base | branch | park r20 base | branch |
+|---|---|---|---|---|---|---|---|---|
+| tick | 24.13 \| 27.4 | 22.84 \| 15.4 | 23.41 \| 26.9 | 22.30 \| 14.9 | 23.34 \| 32.0 | 22.96 \| 18.3 | 10.78 \| 10.0 | 10.63 \| 5.9 |
+| TASKS | 4.12 \| 14.4 | 3.81 \| 2.8 | 4.48 \| 14.8 | 4.18 \| 3.1 | 4.83 \| 16.7 | 4.63 \| 3.5 | 2.11 \| 5.4 | 2.03 \| 1.5 |
+| · projectile collide | 1.81 \| 9.8 | 1.63 \| 0.5 | 2.11 \| 10.3 | 1.92 \| 0.6 | 2.27 \| 11.3 | 2.13 \| 0.7 | 0.94 \| 3.1 | 0.88 \| 0.2 |
+| · spawn_projectile | 0.21 \| 1.8 | 0.15 \| 1.3 | 0.24 \| 1.8 | 0.17 \| 1.4 | 0.26 \| 2.2 | 0.19 \| 1.7 | 0.12 \| 1.1 | 0.08 \| 0.8 |
+| CLEAN_TARGETS | 0.27 | 0.20 | 0.41 | 0.29 | 0.38 | 0.28 | 0.13 | 0.11 |
+| operator new per tick | 27.6 | 15.6 | 27.0 | 14.9 | 32.1 | 18.4 | 10.1 | 6.0 |
+
+(mine r20 / interchange r20: operator new 9.8 -> 6.3 / 8.9 -> 6.0, TASKS 1.97 -> 1.91 / 1.41 -> 1.31.) The tick rows
+under load mix in noise; the alternating plain build below is the comparison.
+
+**Throughput, plain builds, thread CPU (ticks/s, one core; each build a copied `_cfull` loaded in its own
+subprocess, alternating, 1,800 ticks per board, best window).** Run 1: 4 runs x 3 windows, load 9.2-9.3; run 2: 8 runs
+x 5 windows, load 9.7-10.0 (the slow sweeps and other agents' jobs were running; no quieter window).
+
+| board | base run 1 | branch run 1 | × | base run 2 | branch run 2 | × |
+|---|---|---|---|---|---|---|
+| meta r30 park | 54,010 | 55,275 | 1.023 | 54,503 | 55,073 | 1.010 |
+| meta r30 mine | 57,411 | 59,811 | 1.042 | 59,681 | 60,534 | 1.014 |
+| meta r30 interchange | 56,853 | 57,322 | 1.008 | 56,897 | 58,006 | 1.019 |
+| meta r20 park | 148,072 | 150,471 | 1.016 | 148,052 | 150,354 | 1.016 |
+| meta r20 mine | 137,814 | 139,768 | 1.014 | 139,031 | 140,973 | 1.014 |
+| meta r20 interchange | 137,274 | 138,190 | 1.007 | 135,708 | 138,188 | 1.018 |
+| dense (park r28) | 89,720 | 89,792 | 1.001 | 87,660 | 89,855 | 1.025 |
+| zoo (r25) | 89,489 | 90,279 | 1.009 | 89,873 | 90,394 | 1.006 |
+
+**×1.01-1.02** (about -0.2 to -0.4 µs at r30, -0.1 µs at r20), at the low end of the plan's *est.* -0.4 to -0.7 /
+-0.2 to -0.4 µs: allocations were cheap on this allocator, and the per-row passes over tasks are a small part of TASKS
+(CLEAN_TARGETS -0.07 to -0.12 µs). Digests equal in every window of both builds: park / mine / interchange r30
+`a26dc0b7b4e25879` / `487d7d1cfa79b59a` / `e8fb3f5f095591dc`, r20 `864e829e577902e1` / `2b9fee96070e6849` /
+`f2572ed1a0c5f08f` (fresh cache `scratch/bench_cache_c10-tasks`, generated with `--snap-rounds 20,30`: the C10 plan
+§1.2 rows), `dense` `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks. **`Rollout.clone` unchanged**
+(ms, run 2 minimum: 0.0119 -> 0.0119 / 0.0223 -> 0.0214 / 0.0125 -> 0.0125 / 0.0140 -> 0.0141 / 0.0123 -> 0.0125 /
+0.0116 -> 0.0115 / 0.0039 -> 0.0038 / 0.0033 -> 0.0033): the boxes allocate only for the timers / collectables a board
+holds, and the smaller copy of every projectile offsets them. Wall clock, `bench_sim.py training` (one window each,
+before load ~6, after load ~9.5-11): step r20 141.4k / 131.3k / 132.2k -> 141.2k / 133.4k / 132.5k, r30 52.8k / 57.2k /
+55.7k -> 52.8k / 57.9k / 54.8k (park / mine / interchange), dense 86.6k -> 85.0k, zoo 86.8k -> 87.4k: within the load
+noise, which is why the thread-CPU alternation above is the comparison.
+
+**Gates.** All 69 named zoos of `tools/diff_engines.py --list-zoos`, `--strict --every 1 --ticks 1800`: 68 equal with
+every tick native, `group1` stops at tick 0 on the Cobra spec refusal (`task:BoostReducer`, as on main).
+`tests/fast` 374 passed, 227 skipped; `tests/conformance -m "not slow"` 1,193 passed, 21 xfailed (golden digests
+untouched); `tests/ci` 18 passed, 24 skipped; `tools/diff_streams.py --preset fast` 8 streams equal, every fallback
+known, `known_fallbacks.json` unchanged; `tests/decision -m "not slow"` 299 passed (B3 fixtures byte-equal). Slow sweeps
+(`tests/fast -m slow`: `test_full_tick`, `test_core_diff`, `test_sweep_native`, `test_subtowers_native`,
+`test_aircraft_native`, `test_tasks_native`): running at the time of this commit (see the branch report).
+
+**Exactness traps.**
+
+- A `Task` kind that owns `l` or `c` must `make()` it where the task is built, including any new import path; a
+  reader that can meet any kind (`Task::id()`, `target_bloon()`, `col_on_round_end`) must test the box, and return
+  the old inline default when it is null.
+- `Task::id()` of a power kind is `pw->id`: a power task built elsewhere must set `pw->id` (there is no `c.id` mirror).
+- A moved-from `Task` has null boxes (CLEAN_TARGETS' shift, the pending-list splice): never read a task after moving it.
+- `LentBuffer` relies on the Scratch pool's LIFO order: declare it after the vector's owner in the same scope, never
+  hold it across a scope that outlives a later lease.
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
