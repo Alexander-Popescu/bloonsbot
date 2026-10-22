@@ -137,18 +137,20 @@ void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
     }
 }
 
-static void process_tower(Ctx& c, Side& side, Tower& t) {
+// [C10-5] `slots`: process_towers' buffer for the runnable slots (one scratch lease per phase instead of one per tower;
+// runnable_slots_into clears it, and nothing but this call writes it while the slots run: process_tower is called only
+// from the process_towers loop, and nested scratch users lease their own vectors)
+FS_SPLIT static void process_tower(Ctx& c, Side& side, Tower& t, std::vector<i64>& slots) {
     if (!sub_tick_lifetime(c, side, t)) return;  // package 7 tick_lifetime (fs_subtowers.cpp): removed, `t` is gone
     if (!t.enabled) return;
     recombine_if_dirty(c, side, t);  // fs_modifiers.cpp (Village auras)
     // [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
     if (!t.mods.empty() && !functionally_enabled(t)) return;
     const TowerSpec& ts = spec_of(c.s, t);
-    Scratch<i64> slots_s;  // [C4a]
-    runnable_slots_into(t, ts, *slots_s);
+    runnable_slots_into(t, ts, slots);  // [C4a]
     TowerReads tr;  // [C9-3] flags["facing"] once per tower (fs_weapons.cpp TowerReads: no slot writes it)
     tr.facing = val_num(dget(t.flags, K2::facing), 0.0);
-    for (i64 slot : *slots_s) {
+    for (i64 slot : slots) {
         if (slot < 0 || slot >= (i64)t.weapons.size()) continue;
         WeaponSt& ws = t.weapons[(size_t)slot];
         const WeaponSpec* w = ts.weapon(slot);
@@ -174,14 +176,32 @@ void process_towers(Ctx& c) {
     Scratch<i64> ids_s;  // [C4a] reused buffer
     std::vector<i64>& ids = *ids_s;
     for (auto& t : side.towers) ids.push_back(t.id);
+    Scratch<i64> slots_s;  // [C10-5] process_tower's runnable-slot buffer, one lease for the phase
+    // [C10-5] side.tower(id) through a position hint: tower ids are unique in a side (the reference's dict keys), so
+    // the tower at the hinted position with that id is the one the linear search returns; the ids were collected in
+    // deque order, so the next tower sits one past the last one found unless the deque changed (then the search)
+    size_t pos = 0;
+    auto tower_at = [&](i64 id) -> Tower* {
+        if (pos < side.towers.size() && side.towers[pos].id == id) return &side.towers[pos];
+        for (size_t k = 0; k < side.towers.size(); k++)
+            if (side.towers[k].id == id) {
+                pos = k;
+                return &side.towers[k];
+            }
+        return nullptr;
+    };
     for (i64 id : ids) {
-        Tower* t = side.tower(id);
+        Tower* t = tower_at(id);
         if (!t) continue;
-        if (t->kind == K2::k_aircraft || t->kind == K2::k_power || sub_pending(*t)) continue;  // [pkg7] pending_add
-        process_tower(c, side, *t);
+        if (t->kind == K2::k_aircraft || t->kind == K2::k_power || sub_pending(*t)) {  // [pkg7] pending_add
+            pos++;
+            continue;
+        }
+        process_tower(c, side, *t, *slots_s);
         // [verify2] CTowerManager::Process 0x10016dede: a tower flagged for removal (SellTower: flags["sold"]) still
         // ran its Process this tick, then CTowerRemovedEvent and removal ([C3] fs_actions.cpp remove_tower)
-        t = side.tower(id);
+        t = tower_at(id);
+        pos++;
         if (t) {
             const Val* sold = dget(t->flags, K2::sold);
             if (sold && sold->truthy()) remove_tower(c, side, id);

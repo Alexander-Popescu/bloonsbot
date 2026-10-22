@@ -12,12 +12,26 @@ static bool round_active(const Side& side) { return side.round.active; }
 // writers in fs_aircraft.cpp set them on aircraft, which process_tower never runs), so one read per tower per tick
 // equals the per-slot reads. `camo` is read at the first slot that needs it (-1: not yet), so the truthiness test
 // runs only when a slot would have run it
+// [C10-5] `mode`: find_weapon_target's default mode (t.targeting when it names a non-empty string, else "First"), a pure
+// function of t.targeting (interned strings never change), kept with the value it was computed for (`targ`)
 struct TowerReads {
     double facing = 0.0;
     int camo = -1;
+    int targ = std::numeric_limits<int>::min(), mode = -1;
 };
 
-static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w, TowerReads* tr = nullptr) {
+// [C10-5] b.row_of(ws.target) through the slot's row hint (fs.h WeaponSt::trow): bloon ids are unique and ascending,
+// so a row h < n with id[h] == target that is not purged is exactly the row row_of returns; any other hint falls back
+// to row_of (which returns -1 for a purged or absent id) and keeps the row found. Pure: the same row, fewer lookups
+static inline i64 target_row(const Bloons& b, WeaponSt& ws) {
+    const i64 h = ws.trow;
+    if (h >= 0 && h < b.n && b.id[(size_t)h] == ws.target && !b.purged[(size_t)h]) return h;
+    const i64 r = b.row_of(ws.target);
+    if (r >= 0) ws.trow = r;
+    return r;
+}
+
+FS_SPLIT static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w, TowerReads* tr = nullptr) {
     if (w.has_self_camo) return w.self_camo;
     if (ts.can_target_camo) return mod_flag(t.mods, KM::CanTargetCamo, true);
     bool fl;
@@ -32,13 +46,13 @@ static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w
 
 // weapons.weapon_range / effective_fire_delay / effective_cooldown: the base values through the tower's stack
 // (re-evaluated every tick: a Tower Boost shortens a running cooldown at once)
-static inline double weapon_range(const Tower& t, const WeaponSpec& w) {
+FS_SPLIT static inline double weapon_range(const Tower& t, const WeaponSpec& w) {
     return f32(mod_value(t.mods, KM::TargetRange, w.target_range));
 }
-static inline double effective_fire_delay(const Tower& t, const WeaponSpec& w) {
+FS_SPLIT static inline double effective_fire_delay(const Tower& t, const WeaponSpec& w) {
     return f32(mod_value(t.mods, KM::FireDelay, w.base_fire_delay));
 }
-static inline double effective_cooldown(const Tower& t, const WeaponSt& ws, const WeaponSpec& w) {
+FS_SPLIT static inline double effective_cooldown(const Tower& t, const WeaponSt& ws, const WeaponSpec& w) {
     double base = ws.has_cd_override ? ws.cd_override : w.base_cooldown;
     return f32(mod_value(t.mods, w.manually_fired ? KM::AbilityCooldown : KM::Cooldown, base));
 }
@@ -86,7 +100,7 @@ static inline void field_origin_d(const Side& side, double* ox, double* oy) {
 // [WS9] CWeapon::RotateToFaceTarget @0x10036cee6 (engine.weapons._rotate_to_face_target): flags["rotation_deg"] (sim
 // heading in degrees) and [verify1] flags["rot_game"] (the game's +0xbc); [tv-super] a TargetsIndependently weapon
 // never turns the tower
-static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+FS_SPLIT static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     if (!ws.has_target) return;
     const Val* cr = dget(t.flags, K2::can_rotate);
     if (cr && !cr->truthy()) return;
@@ -98,7 +112,7 @@ static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const Weap
         if (rt && !rt->truthy()) return;
     }
     const Bloons& b = side.bloons;
-    i64 r = b.row_of(ws.target);
+    i64 r = target_row(b, ws);  // [C10-5] = b.row_of(ws.target)
     if (r < 0 || !b.alive[r] || b.popped[r]) return;
     double bx = (double)b.x[r], by = (double)b.y[r];
     if (air) {  // [RE-AIR] the f32 game angle only (aircraft.set_rotation): fs_aircraft.cpp
@@ -111,11 +125,11 @@ static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const Weap
 }
 
 // [tv-super] engine.weapons.weapon_sprite_draw (CWeapon::Draw @0x10036d4ae, modelled before the weapon's FindTarget)
-static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+FS_SPLIT static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     if (!w.sprite_draw) return;
     bool live = false;
     if (ws.has_target) {
-        i64 r = side.bloons.row_of(ws.target);
+        i64 r = target_row(side.bloons, ws);  // [C10-5] = row_of(ws.target)
         live = r >= 0 && side.bloons.alive[r] && !side.bloons.popped[r];
     }
     double rot;
@@ -172,10 +186,18 @@ static void enter_cooldown(WeaponSt& ws) {
 }
 
 // CBaseTower::ProcessWeapon steps 1-3 + spotting (engine.weapons.find_weapon_target)
-static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const WeaponSpec& w,
+FS_SPLIT static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const WeaponSpec& w,
                               WeaponSt& ws, TowerReads* tr) {
-    int mode = w.self_target_mode >= 0 ? w.self_target_mode
-                                       : (t.targeting >= 0 && !str_of(t.targeting).empty() ? t.targeting : K2::First);
+    int mode;
+    if (w.self_target_mode >= 0) mode = w.self_target_mode;
+    else if (tr && tr->targ == t.targeting) mode = tr->mode;  // [C10-5] the tower's default mode, read once
+    else {
+        mode = t.targeting >= 0 && !str_of(t.targeting).empty() ? t.targeting : K2::First;
+        if (tr) {
+            tr->targ = t.targeting;
+            tr->mode = mode;
+        }
+    }
     if (is_no_target_mode(mode)) return -1;
     bool camo = weapon_camo(t, ts, w, tr);
     bool ug = w.can_target_underground;
@@ -414,7 +436,8 @@ bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_st
 // the state machine (engine.weapons.process_weapon / _process_weapon)
 // ------------------------------------------------------------------------------------------------------------
 
-static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, TowerReads* tr) {
+FS_SPLIT static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
+                                          TowerReads* tr) {
     const TowerSpec& ts = spec_of(c.s, t);
     // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
     // event: IDLE never begins firing (0x10036d0ab), a cooldown end goes IDLE even after BeginFiring (0x10036d1d7)
@@ -430,7 +453,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
     if (ws.has_target) {
-        i64 r = side.bloons.row_of(ws.target);
+        i64 r = target_row(side.bloons, ws);  // [C10-5] = row_of(ws.target); the hint usually holds from last tick
         // [C4a] unevaluated until read (Fire, export): the same heading_to on the same values
         if (r >= 0) ws.set_aim_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
     }
@@ -463,8 +486,9 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
         ws.timer = f32(ws.timer + DT);
         if (sub_tap_to_idle(ws)) return;  // [pkg7] [seg-a] a tower-targeted ability's tap: IDLE, screen open
         if (f32(effective_cooldown(t, ws, w) - ws.timer) <= 0.0) {
-            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w) ||
-                round_start_only) {
+            // [C10-5] the empty-list test first: std::find on an int vector is a wmemchr call even when empty
+            if (manual || !ws.enabled || (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) ||
+                !begin_firing(side, t, ws, w) || round_start_only) {
                 ws.phase = WP_IDLE;
                 ws.timer = 0.0;
             }
@@ -472,7 +496,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
         return;
     }
     if (manual || !ws.enabled || round_start_only) return;
-    if (contains(w.disabled_on_modes, t.targeting)) return;
+    if (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) return;  // [C10-5] as above
     if (!can_store) return;  // CBloonStore::Process: IDLE begins firing only while CanFire
     begin_firing(side, t, ws, w);
 }
