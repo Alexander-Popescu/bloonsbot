@@ -27,6 +27,12 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
 * :class:`MemEstimateShim`: what ``ActionPlanner.plan`` and the verify predicates read: ``.observation``, ``.hud``
   (``toggles`` from the tracker, ``powers`` from the Observation's power readiness, ``upgrade`` None) and
   ``.events`` (the event log).
+* :func:`power_refusal`: the engine's activation checks (``match.powers.activate_power``) on our Observation. An
+  ``ActivatePower`` the engine would refuse is not clicked: :class:`MemoryActionPlanner` raises :class:`GameRefusal`
+  and the actuation row is a *rejection* (``rejected`` = the engine's ``RejectReason`` value, not a plan error),
+  noted to the feed when armed as the harness would note it (``ActionResult(accepted=False, reason=...)``), so the
+  reaction policy's retry of a power still cooling down (``ReactionConfig.ready_slack_s`` / ``retries``,
+  ``RETRY_REASONS``) works live exactly as in a headless match.
 * :class:`ScreenActuator`: ``loop.Actuator`` over a ``screen.actuator.AsyncExecutor``. ``submit`` -> the executor
   (or, ``synchronous``, planned and run on the caller's thread: the lockstep replay); ``observe(stamped)`` -> the
   event log, the shim to the executor, finished tickets -> actuation rows (§4.4) and, armed, ``feed.note_results``
@@ -44,8 +50,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, SellTower, SendBloons,
-                                    SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
+from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, RejectReason, SellTower,
+                                    SendBloons, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.actuator import ActionPlanner, ActionTicket, DryRunBackend, PlanError, Step
 
 #: the guard's defaults (§3.9)
@@ -81,7 +87,9 @@ ACTUATION_EXTRA: dict[str, str] = {
     "t_frame_source": "loop clock s: source time of the decision's frame (E1 / E6: frame -> input -> verified)",
     "frame_to_input_ms": "t_first_input - t_frame_source",
     "frame_to_verified_ms": "verify_source_t - t_frame_source",
-    "plan_error": "the planner refused the action (PlanError)",
+    "plan_error": "the planner could not plan the action (PlanError; not a game rule refusal)",
+    "rejected": "the engine's RejectReason value when the game would refuse the action on the plan's Observation "
+                "(power_refusal: nothing clicked; null otherwise)",
     "effect": "what memory saw: the event kind and its data (tower id, cost, modifiers), or the ability timer",
 }
 
@@ -283,6 +291,39 @@ class ToggleTracker:
             self._state = dict(self.initial)
 
 
+#: the prefix of a :class:`GameRefusal`'s message (the executor's reason is ``"plan: " + message``)
+REFUSED_PREFIX = "refused by the game rule: "
+
+
+class GameRefusal(PlanError):
+    """The game would refuse the action on the plan's Observation (``reject``: the engine's :class:`RejectReason`):
+    nothing is clicked and the row is a rejection, not a plan error."""
+
+    def __init__(self, reject: RejectReason, detail: str) -> None:
+        super().__init__(f"{REFUSED_PREFIX}{reject.value}: {detail}")
+        self.reject = reject
+
+
+def power_refusal(obs: Any, power: str) -> RejectReason | None:
+    """What the engine's ``activate_power`` would refuse ``ActivatePower(power)`` with when submitted on ``obs`` (our
+    Observation), in its order: not one of our trackers -> ``NOT_IN_LOADOUT``; ``uses >= Count`` -> ``POWER_NO_USES``;
+    ``elapsed < cooldown`` -> ``POWER_NOT_READY``. None: accepted. The use is applied in the step after ``obs``,
+    before that step's tracker update (ES §9.1; ``tests/trace_real/test_boost_ready_tick_mine.py``), so the tracker
+    the engine checks is the one ``obs`` shows: ``PowerView.ready_in = max(0, cooldown - elapsed)`` (both float32)
+    is > 0 exactly when ``elapsed < cooldown``, and ``uses_left = max(0, Count - uses)``.
+
+    Not checked (the Observation carries neither): the global power lock (``PowerGlobalCooldown``, 0 in Boosts Only:
+    the lock is never set; trace ``global_cd`` 0.0) and the Power Lock sabotage (no Sabotage power in Boosts Only)."""
+    pv = next((p for p in (obs.me.powers or ()) if p.power == power), None)
+    if pv is None:
+        return RejectReason.NOT_IN_LOADOUT
+    if int(pv.uses_left) <= 0:
+        return RejectReason.POWER_NO_USES
+    if float(pv.ready_in) > 0.0:
+        return RejectReason.POWER_NOT_READY
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class PowerReadiness:
     """``screen.readers.hud.PowerRead``'s fields from the Observation (memory: exact)."""
@@ -343,7 +384,7 @@ class MemEstimateShim:
                 pd = self.gd.powers.get(pv.power) if hasattr(self.gd.powers, "get") else None
                 mc = float(getattr(pd, "max_cooldown", 0.0) or 0.0) if pd is not None else 0.0
                 cd = min(1.0, max(0.0, float(pv.ready_in) / mc)) if mc > 0 else (0.0 if pv.ready_in <= 0 else 1.0)
-            out.append(PowerReadiness(i, bool(pv.uses_left > 0 and pv.ready_in <= 1e-9), cd, int(pv.uses_left),
+            out.append(PowerReadiness(i, power_refusal(self.observation, pv.power) is None, cd, int(pv.uses_left),
                                       pv.power))
         return tuple(out)
 
@@ -453,6 +494,13 @@ class MemoryActionPlanner(ActionPlanner):
     _DESELECTED = (UpgradeTower, SetTargeting, UseAbility, WithdrawBank)
 
     def plan(self, action: Any, est: Any) -> list[Step]:
+        if isinstance(action, ActivatePower):  # the engine's own checks first: a refused power is not clicked
+            why = power_refusal(est.observation, action.power)
+            if why is not None:
+                pv = next((p for p in (est.observation.me.powers or ()) if p.power == action.power), None)
+                detail = action.power if pv is None else \
+                    f"{action.power} uses left {int(pv.uses_left)}, ready in {float(pv.ready_in):.3f} s"
+                raise GameRefusal(why, f"{detail} at tick {int(est.observation.tick)}")
         steps = list(super().plan(action, est))
         check = self.memory_check(action, est)
         out: list[Step] = []
@@ -727,6 +775,8 @@ class ScreenActuator:
         self.notes: list[str] = []
         self.plan_errors: dict[str, int] = {}
         self.plan_error_reasons: dict[str, int] = {}
+        #: game rule refusals (:class:`GameRefusal`) by RejectReason value
+        self.rejected: dict[str, int] = {}
 
     # ---- arming ----
     def disarm(self, reason: str) -> None:
@@ -868,8 +918,9 @@ class ScreenActuator:
         for k in ("tower_id", "cost", "value"):
             if k in eff:
                 info[k] = eff[k]
+        rej = row.get("rejected")
         return ActionResult(tick=int(tick), player=int(getattr(obs, "player", 0)), seq=int(t.seq), action=t.action,
-                            accepted=bool(row["ok"]), reason=None, info=info)
+                            accepted=bool(row["ok"]), reason=RejectReason(rej) if rej else None, info=info)
 
     @staticmethod
     def _check_of(t: ActionTicket) -> MemCheck | None:
@@ -888,8 +939,14 @@ class ScreenActuator:
         verified = (not self.dry_run) and chk is not None and chk.passed and t.t_verified is not None
         if ok and chk is not None and chk.mismatch:
             ok, reason = False, chk.mismatch
+        rejected = None
+        if reason.startswith("plan: " + REFUSED_PREFIX):  # GameRefusal: the engine's rejection, nothing clicked
+            reason = reason[len("plan: "):]
+            rejected = reason[len(REFUSED_PREFIX):].split(":", 1)[0]
         plan_error = reason.startswith("plan:")
         kind = type(t.action).__name__
+        if rejected is not None:
+            self.rejected[rejected] = self.rejected.get(rejected, 0) + 1
         if plan_error:
             self.plan_errors[kind] = self.plan_errors.get(kind, 0) + 1
             self.plan_error_reasons[reason] = self.plan_error_reasons.get(reason, 0) + 1
@@ -909,7 +966,8 @@ class ScreenActuator:
             "t_frame_source": _r(fsrc),
             "frame_to_input_ms": None if fsrc is None or first is None else round(1000.0 * (first - fsrc), 2),
             "frame_to_verified_ms": None if fsrc is None or vsrc is None else round(1000.0 * (vsrc - fsrc), 2),
-            "plan_error": plan_error, "effect": chk.effect() if (chk is not None and verified) else None,
+            "plan_error": plan_error, "rejected": rejected,
+            "effect": chk.effect() if (chk is not None and verified) else None,
         }
         if self.echo is not None:
             self.echo(f"action {row['seq']} d{row['decision']} t{row['tick']} {row['action']}: "
@@ -922,7 +980,7 @@ class ScreenActuator:
                 "t_first_input": None, "t_last_input": None, "t_verified": None, "verify_tick": None,
                 "verify_source_t": None, "ok": False, "reason": reason, "attempts": 0, "dry_run": self.dry_run,
                 "t_frame_source": _r(meta.t_frame_source), "frame_to_input_ms": None, "frame_to_verified_ms": None,
-                "plan_error": False, "effect": None}
+                "plan_error": False, "rejected": None, "effect": None}
 
     def _write(self, row: dict[str, Any]) -> None:
         with self._lock:
@@ -946,6 +1004,7 @@ class ScreenActuator:
             "ok": sum(1 for r in rows if r["ok"]), "failed": sum(1 for r in rows if not r["ok"]),
             "refused": self.refused, "plan_errors": dict(self.plan_errors),
             "plan_error_total": sum(self.plan_errors.values()), "plan_error_reasons": dict(self.plan_error_reasons),
+            "rejected": dict(self.rejected), "rejected_total": sum(self.rejected.values()),
             "by_kind": _count(r["kind"] for r in rows),
             "verify_failed": sum(1 for r in rows if str(r["reason"]).startswith("verify failed")),
             "frame_to_input_ms": dist([r["frame_to_input_ms"] for r in rows if r["frame_to_input_ms"] is not None]),
@@ -996,6 +1055,7 @@ def read_actuation(path: str | Path) -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "DEFAULT_ALLOW_MODES", "Disarmed", "EventLog", "GuardResult",
-           "InputGate", "MemCheck", "MemEstimateShim", "MemoryActionPlanner", "OfflineGuard", "PRIVATE_NOTE",
-           "PRIVATE_RULE", "PowerReadiness", "ScreenActuator", "ToggleTracker", "read_actuation"]
+__all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "DEFAULT_ALLOW_MODES", "Disarmed", "EventLog", "GameRefusal",
+           "GuardResult", "InputGate", "MemCheck", "MemEstimateShim", "MemoryActionPlanner", "OfflineGuard",
+           "PRIVATE_NOTE", "PRIVATE_RULE", "PowerReadiness", "REFUSED_PREFIX", "ScreenActuator", "ToggleTracker",
+           "power_refusal", "read_actuation"]
