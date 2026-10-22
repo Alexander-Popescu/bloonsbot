@@ -449,8 +449,10 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return None
     if kind == "collectable":
         ref, path = task.ref, task.path
-        if task.children or task.gives_lives or task.lives:
-            return FallbackReason("task", "collectable children / lives", owner)
+        # [sim-lives-native] gives_lives / lives are native (do_collect -> give_lives, fs_match.cpp); an embedded
+        # children tuple (no ref) is not
+        if task.children:
+            return FallbackReason("task", "collectable children", owner)
     else:
         ref, path = task.task_ref
         rf = task.rf

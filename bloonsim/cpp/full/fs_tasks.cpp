@@ -1273,7 +1273,10 @@ static void do_player_damage(Ctx& c, const TaskNode& n, TCtx& t) {
         const i64 a = player_damage_amount(seen, amt, mh);
         idx = a > 0 ? 0 : 1;
         if (a > 0) {
-            // TODO(sim-lives-native): ct.lives_range_override = (float(a), float(a)) for the lives crate
+            // extra["lives_range_override"] = (float(a), float(a)): the lives crate's LivesRange (fs_collectables.cpp
+            // fire_collectable f32's it at the read; sim-lives-native)
+            ct.has_lives_range_override = true;
+            ct.lives_range_override_lo = ct.lives_range_override_hi = (double)a;
             static const int k_pd = intern("player_damage"), k_mh = intern("min_health");
             Dict pl;
             pl.push_back(KV{K::amount, Val::in(amt)});

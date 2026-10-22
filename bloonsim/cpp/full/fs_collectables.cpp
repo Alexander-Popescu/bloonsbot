@@ -228,7 +228,14 @@ static double do_collect(Ctx& c, Side& side, Task& task) {
     Tower* tw = side.tower(k.owner_tower);
     double amount = collect_amount(tw, k.value, k.money_multiplier);
     if (amount != 0.0) add_cash_source(c, k.owner_player, amount, KC().src_collectable);
-    // lives != 0: refused by static.py (LivesRange); the reference calls economy.give_lives here
+    if (k.lives != 0) {
+        // [sim-lives-native] CGiveLivesEvent: collectables.collected_lives (GetLives, 0x1003b675c-0x1003b6799:
+        // trunc(f32(f32(LivesMultiplier * lives) * health_gain)), gain 0 under UseSingleLife), then
+        // economy.give_lives with LimitHealth (fs_match.cpp)
+        const double gain = c.d.rules.use_single_life ? 0.0 : 1.0;
+        const i64 n = (i64)std::trunc(f32(f32(k.lives_multiplier * f32((double)k.lives)) * gain));
+        give_lives(c, (int)k.owner_player, n, k.limit_health);
+    }
     Dict data;
     data.push_back(KV{K::id, Val::in(k.id)});
     data.push_back(KV{K::amount, Val::fl(amount)});
@@ -348,7 +355,12 @@ static void fire_collectable(Ctx& c, const TaskNode& n, TCtx& t) {
         c.report(K::unimplemented, KC().no_tower);
     }
     double value = std::trunc(f32(lerp_range(lo, hi, u1) * cn.income_mul));
-    i64 lives = (i64)std::trunc(lerp_range(cn.lives_lo, cn.lives_hi, u2));
+    double llo = cn.lives_lo, lhi = cn.lives_hi;  // f32(LivesRange)
+    if (t.has_lives_range_override) {  // [sim-lives-native] PlayerDamage's (a, a), read before LivesRange
+        llo = f32(t.lives_range_override_lo);
+        lhi = f32(t.lives_range_override_hi);
+    }
+    i64 lives = (i64)std::trunc(lerp_range(llo, lhi, u2));
     if (lives < 0) lives = 0;
     if (cn.bank) {
         // FireAt 0x1003b644c-0x1003b6497: AddFunds(Mod.CollectableMoney(money)) (no MoneyMultiplier), Terminate

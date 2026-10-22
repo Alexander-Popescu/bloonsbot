@@ -43,29 +43,12 @@ def _state(gd, seqs, rnd=12, map_name="park", farmer=False, bank_balance=None, e
     """Farms with upgrade sequences ``seqs`` (plus ``extra`` (type, seq) towers) along both tracks, natural round
     ``rnd`` with a full send queue; ``farmer``: a farmer placed next to each field's first farm (PlaceTower, one
     Python tick); ``bank_balance``: preset balance of every bank."""
-    from bloonsim.engine.paths import side_routes
     from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
-    from bloonsim.unknowns import UnknownsConfig
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
 
     types = tuple(dict.fromkeys(("BananaFarm",) + tuple(t for t, _ in extra) + ("DartMonkey", "TackTower")))[:3]
     cfg = MatchConfig(map_name=map_name, loadouts=(Loadout(types),) * 2, seed=5, core="py")
-    placed = [("BananaFarm", s) for s in seqs] + list(extra)
-    specs = []
-    for side in cfg.map_sides:
-        r = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
-        r = r[min(r)]
-        n = len(r.xs)
-        out = []
-        for k, (name, seq) in enumerate(placed):
-            j = int((k + 1) * (n - 1) / (len(placed) + 1))
-            j2 = min(j + 1, n - 1)
-            dx, dy = float(r.xs[j2] - r.xs[j]), float(r.ys[j2] - r.ys[j])
-            norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
-            off = 30.0 if k % 2 == 0 else -30.0
-            out.append(TowerSpec(name, min(max(float(r.xs[j]) - dy / norm * off, 8.0), 232.0),
-                                 min(max(float(r.ys[j]) + dx / norm * off, 8.0), 312.0), tuple(seq)))
-        specs.append(tuple(out))
+    specs = _track_specs(gd, cfg, [("BananaFarm", s) for s in seqs] + list(extra))
     ms = build_state(Scenario(config=cfg, round=rnd, time_into_round=0.0, players=tuple(
         PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i], power_elapsed={BLOON_BOOST: 1000.0})
         for i in (0, 1)), incoming_sends=(SENDS, SENDS), trust_positions=True), gd)
@@ -81,6 +64,30 @@ def _state(gd, seqs, rnd=12, map_name="park", farmer=False, bank_balance=None, e
                     t.bank = BankState(balance=float(bank_balance), max_money=float(p["MaxMoney"]),
                                        interest_multiplier=float(p.get("InterestMultiplier", 1.0)))
     return ms
+
+
+def _track_specs(gd, cfg, placed):
+    """Per field, the ``placed`` (type, seq) towers spread along the first route, 30 px off the track."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.match.scenario import TowerSpec
+    from bloonsim.unknowns import UnknownsConfig
+
+    specs = []
+    for side in cfg.map_sides:
+        r = side_routes(gd, cfg.map_name, side, UnknownsConfig().link_flag_underground_bit)
+        r = r[min(r)]
+        n = len(r.xs)
+        out = []
+        for k, (name, seq) in enumerate(placed):
+            j = int((k + 1) * (n - 1) / (len(placed) + 1))
+            j2 = min(j + 1, n - 1)
+            dx, dy = float(r.xs[j2] - r.xs[j]), float(r.ys[j2] - r.ys[j])
+            norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+            off = 30.0 if k % 2 == 0 else -30.0
+            out.append(TowerSpec(name, min(max(float(r.xs[j]) - dy / norm * off, 8.0), 232.0),
+                                 min(max(float(r.ys[j]) + dx / norm * off, 8.0), 312.0), tuple(seq)))
+        specs.append(tuple(out))
+    return specs
 
 
 def _farmer_spot(gd, ms, side):
@@ -292,6 +299,165 @@ def test_engineer_trap_sold_engineer_native(gd, cfull):
     assert 1 not in m.state.sides[0].towers and 6 not in m.state.sides[0].towers
     assert pops.get(1, 0) > 100, pops  # 8 at the sale; the GoneTower trap kills afterwards
     assert any(s == 0 and owner == 0 and v >= max_rbe for s, owner, v in cols.values()), cols
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# [sim-lives-native] lives crates: LivesRange compiles, do_collect -> give_lives (fs_match.cpp), imported crates
+# with lives are native (bridge._col_task_reason)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _lives_events(m, player, since=0):
+    from bloonsim.match.events import EventKind
+
+    return [e for e in m.state.events.events[since:] if e.kind is EventKind.LIVES_GAINED and e.player == player]
+
+
+def lives_crate_scenario(gd):
+    """A Python-built state holding two live lives crates, for ``tools/diff_engines.py --scenario
+    tests.fast.test_collect_native:lives_crate_scenario --strict --every 1``: farms run on the Python engine until
+    both fields hold an uncollected pickup; field 0's gets ``lives 60, LimitHealth`` with player 0 at 140 lives (the
+    cap: +10 -> 150), field 1's ``lives 2000`` without the limit (AddHealth: n >= 1001 -> -2). Both players click
+    their crate at the start tick (CollectAt). Returns (state, [(submit tick, StampedAction)])."""
+    from bloonsim.match.actions import CollectAt, StampedAction
+    from bloonsim.match.snapshot import clone_state
+
+    m = Match.from_state(_state(gd, [(0, 0), (1, 1), (0,)], rnd=14), gd)
+    crates = {}
+    for _ in range(900):
+        m.step()
+        crates = {s.index: c for s in m.state.sides for c in s.tasks.values()
+                  if c.kind == "collectable" and c.alive and c.uncollected and c.owner_player == s.index}
+        if len(crates) == 2:
+            break
+    assert len(crates) == 2, "no pickup on both fields"
+    ms = clone_state(m.state)
+    for p, (lives, crate_lives, limit) in enumerate(((140, 60, True), (10**6, 2000, False))):
+        c = next(t for t in ms.sides[p].tasks.values() if t.id == crates[p].id)
+        c.lives, c.limit_health = crate_lives, limit
+        ms.players[p].lives = lives
+    acts = [(ms.tick, StampedAction(tick=ms.tick, player=p, seq=-1, action=CollectAt(float(crates[p].x),
+                                                                                     float(crates[p].y))))
+            for p in (0, 1)]
+    return ms, acts
+
+
+def test_imported_lives_crate_native(gd, cfull, native):
+    """Crates with lives fired on Python, imported (no `collectable children / lives` refusal any more) and
+    collected natively: LimitHealth 140 + 60 -> 150 (+10), 2000 lives -> -2; digest-equal every tick."""
+    from bloonsim.fast import Rollout, bridge
+    from bloonsim.match.snapshot import clone_state
+
+    ms, acts = lives_crate_scenario(gd)
+    assert bridge.check_supported(ms, gd) is None
+    m = Match.from_state(clone_state(ms), gd)
+    r = Rollout(clone_state(ms), gd, require_native=True)
+    assert r.is_native, r.fallback_reason
+    for _, sa in acts:
+        m.submit(sa.player, [sa.action], at_tick=sa.tick)
+        r.submit(sa.player, sa.action, at_tick=sa.tick)
+    n0 = len(m.state.events.events)
+    for _ in range(120):
+        m.step()
+        r.step()
+        assert r.digest() == m.digest(), m.tick
+    assert r.python_ticks == 0
+    assert [(e.data["amount"], e.data["lives"]) for e in _lives_events(m, 0, n0)] == [(10, 150)]
+    assert [e.data["amount"] for e in _lives_events(m, 1, n0)] == [-2]
+
+
+def _lives_gd(**params):
+    """A private GameData (the memoized one stays clean) whose Dart Monkey 0/0 weapon (slot 0) fires the Heli x/4
+    Support Chinook's lives crate before its dart: the real node (LivesRange [50, 75], Duration 10, Forward 156.25
+    KeepOnScreen, TextEffect child) with ``params`` overrides and its ChangeSubtaskEnabled child dropped (ported by
+    sim-heli-chinook)."""
+    import dataclasses
+
+    from bloonsim.data.gamedata import build_game_data
+    from bloonsim.data.locate import find_game_data_root
+    from bloonsim.data.upgrades import ResolutionPolicy
+
+    sgd = build_game_data(find_game_data_root(None))
+    air = sgd.resolved("HeliPilot", (1, 1, 1, 1)).aircraft
+    crate = next(t for t in air.weapons[8].tasks if t.type == "Collectable" and t.params.get("LivesRange"))
+    crate = dataclasses.replace(crate, params={**crate.params, **params},
+                                children=tuple(c for c in crate.children if c.type != "ChangeSubtaskEnabled"))
+    rt = sgd.resolved("DartMonkey", ())
+    w = rt.weapons[0]
+    weapons = (dataclasses.replace(w, tasks=(crate,) + tuple(w.tasks)),) + tuple(rt.weapons[1:])
+    sgd._resolved[(("DartMonkey", ()), ResolutionPolicy())] = dataclasses.replace(rt, weapons=weapons)
+    return sgd
+
+
+def _lives_lockstep(sgd, lives, ticks, click=False, rnd=8):
+    """Four grafted Dart Monkeys per field (park, natural round ``rnd``, no sends), players at ``lives``: a Python
+    Match and a require_native Rollout digest-equal every tick; ``click``: player 0 clicks (CollectAt) each new
+    field-0 crate the tick after it appears. Returns the Match."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import CollectAt
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
+    from bloonsim.match.snapshot import clone_state
+
+    cfg = MatchConfig(map_name="park", loadouts=(Loadout(("DartMonkey", "TackTower", "BananaFarm")),) * 2, seed=5,
+                      core="py")
+    specs = _track_specs(sgd, cfg, [("DartMonkey", ())] * 4)
+    ms = build_state(Scenario(config=cfg, round=rnd, time_into_round=0.0, players=tuple(
+        PlayerSpec(cash=0.0, income=250.0, lives=lives[i], towers=specs[i]) for i in (0, 1)),
+        incoming_sends=((), ()), trust_positions=True), sgd)
+    m = Match.from_state(clone_state(ms), sgd)
+    r = Rollout(clone_state(ms), sgd, require_native=True)
+    assert r.is_native, r.fallback_reason
+    seen: set[int] = set()
+    for _ in range(ticks):
+        m.step()
+        r.step()
+        assert r.digest() == m.digest(), m.tick
+        if click:
+            for c in list(m.state.sides[0].tasks.values()):
+                if c.kind == "collectable" and c.alive and c.id not in seen:
+                    seen.add(c.id)
+                    a = CollectAt(float(c.x), float(c.y))
+                    m.submit(0, [a], at_tick=m.tick + 1)
+                    r.submit(0, a, at_tick=m.tick + 1)
+    assert r.python_ticks == 0
+    return m
+
+
+def test_lives_range_compiles(cfull):
+    """The Chinook's lives crate (LivesRange [50, 75]) compiles: no `Collectable.LivesRange` refusal."""
+    from bloonsim.fast import static
+
+    static.compile_spec(_lives_gd(), "DartMonkey", ())
+
+
+def test_chinook_lives_crate_clicked_native(cfull):
+    """The real lives crate fired natively (u2 draw over [50, 75]), player 0 clicks each of its crates (no limit:
+    100 + n), player 1's expire unpaid (no GivesCashWhenExpired)."""
+    m = _lives_lockstep(_lives_gd(), (100, 100), 900, click=True)
+    g0 = _lives_events(m, 0)
+    assert g0 and all(50 <= e.data["amount"] <= 75 for e in g0), g0
+    assert len({e.data["amount"] for e in g0}) > 1  # the tower-RNG draw, not a constant
+    assert not _lives_events(m, 1)
+
+
+def test_lives_crate_limit_health_native(cfull):
+    """LimitHealth (AutoCollect: collected at fire): player 0 at 140 gets +10 -> 150, player 1 at 400 gets
+    150 - 400 = -250 -> 150 (the unsigned compare's negative n); every later crate stays at the cap."""
+    m = _lives_lockstep(_lives_gd(LimitHealth=True, AutoCollect=True), (140, 400), 900)
+    g0, g1 = _lives_events(m, 0), _lives_events(m, 1)
+    assert len(g0) > 1 and len(g1) > 1
+    assert (g0[0].data["amount"], g0[0].data["lives"]) == (10, 150)
+    assert (g1[0].data["amount"], g1[0].data["lives"]) == (-250, 150)
+    assert all(e.data["lives"] <= 150 for e in g0 + g1)
+
+
+def test_lives_crate_anticheat_native(cfull):
+    """AddHealth's anti-cheat: a crate of 1500 lives (n >= 1001) gives -2."""
+    m = _lives_lockstep(_lives_gd(LivesRange=[1500, 1500], AutoCollect=True), (10**6, 10**6), 600)
+    for p in (0, 1):
+        g = _lives_events(m, p)
+        assert g and all(e.data["amount"] == -2 for e in g), g
 
 
 # ---------------------------------------------------------------------------------------------------------------

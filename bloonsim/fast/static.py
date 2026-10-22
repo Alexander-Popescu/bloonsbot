@@ -28,8 +28,9 @@ RULE_FLOATS = ("start_cash", "give_cash_amount", "give_cash_timer", "give_cash_a
                "power_global_cooldown")
 RULE_INTS = ("target_round", "difficulty_bloon_speed_round", "difficulty_moab_health_round",
              "difficulty_moab_full_strength_round", "bloon_unlock_round_offset", "camo_unlock_round",
-             "regen_unlock_round")
-RULE_BOOLS = ("pause_between_rounds", "disable_regen_bloons", "can_send_bloons")
+             "regen_unlock_round", "health_limit")  # [sim-lives-native] health_limit: economy.give_lives
+#: [sim-lives-native] use_single_life: collectables.collected_lives (health gain 0)
+RULE_BOOLS = ("pause_between_rounds", "disable_regen_bloons", "can_send_bloons", "use_single_life")
 
 
 def _scene(gd: "GameData", name: str, scene: str | None) -> tuple[str, Any]:
@@ -333,7 +334,6 @@ NATIVE_MV_TYPES: frozenset[Any] = frozenset({None, "Forward", "Target", "GoToTar
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
-    "Collectable.LivesRange": "fs_collectables.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
@@ -711,13 +711,11 @@ def _pair_f32(v: Any) -> tuple[float, float]:
 
 
 def _c_collectable(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """engine.collectables.fire_collectable / _values_at_fire / _spawn_motion (default knobs)."""
+    """engine.collectables.fire_collectable / _values_at_fire / _spawn_motion (default knobs). [sim-lives-native]
+    LivesRange is native: the crate's lives go through economy.give_lives at collection (fs_match.cpp; UseSingleLife's
+    health gain 0 and the LimitHealth cap read the pack's rules)."""
     p = task.params
     lr = p.get("LivesRange") or (0, 0)
-    if float(lr[0]) != 0.0 or float(lr[1]) != 0.0:
-        raise SpecUnsupported("Collectable.LivesRange")  # TODO(package 5+): economy.give_lives in C++
-    if getattr(gd.rules, "use_single_life", False) and p.get("LivesRange"):
-        raise SpecUnsupported("Collectable.LivesRange")
     mv = p.get("Movement") or {}
     inc = p.get("MoneyRangeIncreasePerRound")
     mvd = mv.get("Direction")
