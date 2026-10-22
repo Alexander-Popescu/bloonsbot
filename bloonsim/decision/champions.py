@@ -95,11 +95,22 @@ def stamp(behaviour: Any = None, *, commit: str | None = None, compute_preset: s
     from bloonsim.decision.declog import git_ref
 
     b = behaviour_source(behaviour)
+    # [train-counter] the counter table the behaviour names ({name, sha16}; ``counter.table``, default v1 when a
+    # counter hook is on); None when it names none (champion 0)
+    table = b.get("counter.table")
+    if table is None and any(b.get(f"counter.{k}", False) for k in ("seed_fixes", "reserve", "defender")):
+        table = "v1"
+    if table is not None:
+        from bloonsim.decision.counters import table_stamp
+
+        counter = table_stamp(str(table))
+    else:
+        counter = None
     return {"commit": commit or git_ref("HEAD", short=True),
             "behaviour": {"name": b.name, "version": int(b.version), "hash": b.hash},
             "weights": {k: getattr(v, "model_hash", "") for k, v in sorted(b.fns.items())},
             "compute_preset": compute_preset, "bounds": bounds_hashes(),
-            "plans": dict(b.lines) if b.lines else line_hashes(), "counter_table": None}
+            "plans": dict(b.lines) if b.lines else line_hashes(), "counter_table": counter}
 
 
 def commit_date(ref: str = "HEAD") -> str:
@@ -171,12 +182,16 @@ def register(path: str | Path = REGISTRY, *, behaviour: Any = None, note: str = 
     """Append the champion of ``behaviour`` in this checkout to the registry at ``path`` and return the entry.
     ``champion_id`` None = the next id; ``date`` None = the commit date of ``HEAD`` (:func:`commit_date`); a
     registration equal in data to an existing entry is refused unless ``allow_duplicate`` (``ValueError`` names the
-    entry)."""
+    entry). ``counter_table``: a table name overriding the one the behaviour names (``{name, sha16}`` is
+    recorded; None = the behaviour's, :func:`stamp`)."""
     p = Path(path)
     data = load_registry(p)
     entries = list(data["champions"])
     body = stamp(behaviour, commit=commit, compute_preset=compute_preset)
-    body["counter_table"] = counter_table
+    if counter_table is not None:  # [train-counter]
+        from bloonsim.decision.counters import table_stamp
+
+        body["counter_table"] = table_stamp(str(counter_table))
     dup = next((e for e in entries if _same_data(e, body)), None)
     if dup is not None and not allow_duplicate:
         raise ValueError(f"champion {dup['id']} already has this behaviour / bounds / plans ({dup.get('note', '')!r})")

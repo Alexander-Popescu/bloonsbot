@@ -687,6 +687,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if r > 0.0:
                 reserves.append(HoldAction(amount=r, until=int(kp["expires"]), reason="pending",
                                            source=str(kp["plan"].key), gate=kp.get("gate")))
+        if self.behaviour.get("counter.reserve", False):  # [train-counter] the counter table's reserve
+            h = self._counter_reserve(obs)
+            if h is not None:
+                reserves.append(h)
         c.reserves = tuple(reserves)
         c.eco = self._eco_candidate(obs)
         if self.cfg.collect_bananas:
@@ -1456,8 +1460,50 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         towers = obs.opponent.loadout_towers
         if towers is None:
             towers = tuple(sorted({t.type_name for t in (obs.opponent_board.towers or ())}))
-        return dict(reaction_delay=int(delay), places=bool(cfg.kill_defender_places),
-                    defender_forks=int(cfg.kill_defender_forks), defender_towers=tuple(towers))
+        out = dict(reaction_delay=int(delay), places=bool(cfg.kill_defender_places),
+                   defender_forks=int(cfg.kill_defender_forks), defender_towers=tuple(towers))
+        if self.behaviour.get("counter.defender", False):
+            # [train-counter] counter.defender: the table's top-3 fixes for the opponent's board family at the round
+            # bucket, offered to the kill finder's defender purchase choice (an opponent-model change: off by default)
+            from bloonsim.decision.counters import board_family, round_bucket, towers_of_obs
+
+            theirs = towers_of_obs(obs, opponent=True)
+            if theirs is not None:
+                fixes = self._counter_table().top_fixes(board_family(theirs, self._gd_()), round_bucket(obs.round), 3)
+                if fixes:
+                    out["defender_fixes"] = fixes
+        return out
+
+    def _counter_table(self) -> Any:
+        """[train-counter] The behaviour's counter table (``counter.table``, default ``v1``;
+        ``decision/counters.py``), loaded once per file; ``FileNotFoundError`` when a hook is on and the table is
+        missing (a hook never runs silently without its table)."""
+        from bloonsim.decision.counters import CounterTable
+
+        return CounterTable.load(str(self.behaviour.get("counter.table", "v1")))
+
+    def _counter_reserve(self, obs: "Observation") -> HoldAction | None:
+        """[train-counter] ``counter.reserve``: from ``counter.reserve_window_s`` (default 20) before the start of
+        the next round when that round is a calendar round R until it starts, a hold of the cheapest table fix
+        covering the plan families that break our board family at R (the table's rows of (our family, R); no
+        fork). It ends when R starts, and when the fix is bought (our family changes, so other rows apply, or an
+        upgrade's source tower is gone). Eco then stays above it (the reserve rung)."""
+        from bloonsim.decision.counters import (board_family, cover_fix, fix_applicable, next_calendar_round,
+                                                towers_of_obs)
+
+        R = next_calendar_round(int(obs.round))
+        if R is None or R != int(obs.round) + 1 or obs.next_round_in is None:
+            return None
+        if float(obs.next_round_in) > float(self.behaviour.get("counter.reserve_window_s", 20.0)):
+            return None
+        towers = towers_of_obs(obs)
+        table = self._counter_table()
+        fix = cover_fix(table.rows_for(board_family(towers or (), self._gd_()), R))
+        if fix is None or fix[1] <= 0.0 or not fix_applicable(fix[0], towers):
+            return None
+        until = int(obs.tick) + int(round(float(obs.next_round_in) / float(self._dt())))
+        return HoldAction(amount=float(fix[1]), until=until, reason="reserve", source=f"counter:{fix[0]}",
+                          gate=GateRef("fix", f"counter@{table.name or 'table'}:r{R}", "table"))
 
     def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float, gate: Any = None) -> Any:
         """The kill check on the rush lattice and the exact kill finder (``SearchConfig.kill_finder``): every
@@ -1987,6 +2033,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             plans = [field, *plans]
             cash_now = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
             cands = [c for c in cands if c.cost <= cash_now]
+        if self.behaviour.get("counter.seed_fixes", False):
+            # [train-counter] counter.seed_fixes: the table's fix of every plan family of the prepared plans ahead of
+            # the defence candidates (affordable under the fix_cash_payouts cap; on an event, under the cash now)
+            from bloonsim.decision.counters import board_family, seed_fixes, towers_of_obs
+
+            cap = float(obs.me.cash or 0.0) + cfg.fix_cash_payouts * float(obs.me.income or 0.0)
+            if event is not None:
+                cap = min(cap, cash_now)
+            gd = self._gd_()
+            cands = seed_fixes(self._counter_table(), board_family(towers_of_obs(obs) or (), gd), int(obs.round),
+                               plans, belief, me, gd, cap=cap, base=cands, max_n=int(cfg.fix_candidates))
         common = dict(opp_cash=opp_cash, sim_s=sim_s, armed_from=obs.tick + latency,
                       next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
                       strip_attacker=cfg.strip_other)
