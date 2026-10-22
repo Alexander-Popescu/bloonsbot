@@ -608,6 +608,9 @@ class LiveLoop:
         self.warm_up = bool(warm_up)
         self.warm_up_ms: float | None = None
         self.warm_up_error: str | None = None
+        self.warm_player_ms: float | None = None  # live-warm: the player's part, then the fork pool's
+        self.warm_pool_ms: float | None = None
+        self.warm_pool_workers_ms: list[float] | None = None
         #: ``MatchConfig`` fields replaced on every fork base: a recorded Battles TV / Sandbox trace is replayed as a
         #: participant (``spectator`` / ``sandbox`` False: the native engine refuses both); empty live
         self.fork_config = dict(fork_config or {})
@@ -826,12 +829,19 @@ class LiveLoop:
     def _warm_up(self) -> None:
         """Before the clock: the player's ``warm_up`` on the importer's current state (an Observation built as a
         decision's would be, a fork with ``fork_config`` applied). Nothing a decision reads changes (the player's
-        contract); a failure is kept in ``warm_up_error`` and the loop goes on."""
+        contract); a failure is kept in ``warm_up_error`` and the loop goes on.
+
+        Then (branch ``live-warm``, G3 plan §3.8) the fork executor's workers: ``ForkPool.warm(fork, ticks=60)`` on
+        the resolved executor behind :class:`DeadlineForks` when it has ``warm`` (each worker builds a strict
+        ``Rollout`` of the fork and steps it: the map's static tables are compiled in every worker before the clock,
+        not in the first think's first fork). ``warm_player_ms`` / ``warm_pool_ms`` (None: not run) and
+        ``warm_pool_workers_ms`` (each worker's answer, in worker order); ``warm_up_ms`` is their sum."""
         imp = getattr(self.feed, "importer", None)
         w = getattr(self.player, "warm_up", None)
         if imp is None or w is None:
             return
         t0 = time.perf_counter()
+        fork = None
         try:
             from bloonsim.live.memobs import memory_visibility
             from bloonsim.match.observation import build_observation
@@ -847,7 +857,18 @@ class LiveLoop:
             w(obs, fork)
         except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the loop
             self.warm_up_error = f"{type(e).__name__}: {e}"
-        self.warm_up_ms = round(1000.0 * (time.perf_counter() - t0), 2)
+        t1 = time.perf_counter()
+        self.warm_player_ms = round(1000.0 * (t1 - t0), 2)
+        inner = getattr(self.forks, "inner", None)
+        warm = getattr(inner, "warm", None)
+        if fork is not None and callable(warm):
+            try:
+                self.warm_pool_workers_ms = [round(float(x), 2) for x in warm(fork, ticks=60)]
+            except Exception as e:  # noqa: BLE001 - a cold pool is slower, not wrong
+                if self.warm_up_error is None:
+                    self.warm_up_error = f"pool: {type(e).__name__}: {e}"
+            self.warm_pool_ms = round(1000.0 * (time.perf_counter() - t1), 2)
+        self.warm_up_ms = round(self.warm_player_ms + (self.warm_pool_ms or 0.0), 2)
 
     def run(self, *, max_ticks: int | None = None, seconds: float | None = None) -> dict[str, Any]:
         """Run until the feed ends (``ReplayFeed.done``), ``max_ticks`` engine ticks after the first frame or
@@ -904,7 +925,9 @@ class LiveLoop:
         out = {"frames": self.frames, "ticks": ticks, "wall_s": round(wall, 2), "trace_s": round(trace_s, 2),
                "behind_real_time": bool(self.realtime and wall > trace_s + 2.0),
                "sends_seen": self.sends_seen, "loop_frame_ms": dist(self.frame_ms),
-               "warm_up_ms": self.warm_up_ms, "warm_up_error": self.warm_up_error, **self.log.summary()}
+               "warm_up_ms": self.warm_up_ms, "warm_up_error": self.warm_up_error,
+               "warm_player_ms": self.warm_player_ms, "warm_pool_ms": self.warm_pool_ms,
+               "warm_pool_workers_ms": self.warm_pool_workers_ms, **self.log.summary()}
         dec = getattr(self.player, "decider", None)
         if dec is not None:
             out["decider"] = dec.describe()

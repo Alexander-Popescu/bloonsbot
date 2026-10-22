@@ -1,0 +1,689 @@
+"""The live bot on the real client, offline: ``live`` (E4), ``probe`` (E1 / E6) and ``replay`` (the dry-run chain).  [IO]
+
+docs/live/G3_PLAN_2026-10-21.md §3.9 is the design, docs/io/LIVE_CALIBRATION.md §7b the user's steps. **This is the
+only module that constructs an armed input backend** (``QuartzBackend(armed=True)``, in :func:`_input_backend`), and
+only after :meth:`actuate.OfflineGuard.check` passed for the match being played. A dry run is the default: the
+``DryRunBackend`` prints every click and nothing reaches the game.
+
+    python -m bloonsim.live.run live --calib CALIB [--dry-run | --armed] [--channel auto] [--workers 8]
+        [--preset default] --latency-log L --decision-log D --actuation-log A --summary S
+        [--allow-mode Training] [--allow-private]
+    python -m bloonsim.live.run probe --calib CALIB [--armed] [--count 10] [--actions place,sell,target]
+        --actuation-log A --latency-log L
+    python -m bloonsim.live.run replay TRACE --calib CALIB|synthetic [--fast] [--workers 0]
+
+* ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
+  -> ``LiveLoop(feed, player, ScreenActuator(...))``. ``--armed`` exits 3 with the guard's reason unless the guard
+  passes (and, with ``--allow-private``, unless the typed line ``private match against my own second account`` is
+  entered); the calibration must name the trace's map and our map side, and the game window must still have the
+  calibrated size. The run ends at the end of the match (ring flag), after ``--idle-s`` without a frame, on the stop
+  file (``<trace dir>/STOP``), on Ctrl-C (which first disarms the actuator) or when the match header changes.
+* ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
+  tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
+  ``--count`` actions; each actuation row holds the decision frame's source time, the input times and the verifying
+  frame's source time (frame -> input -> verified effect).
+* ``replay``: the whole chain on a recorded trace with ``DryRunBackend`` and the memory planner (``--fast``: the
+  trace's tick clock, lockstep, every action planned on the caller's thread at submit): every action the bot issues
+  is planned and plan errors are counted by kind (exit 1 when there is one); the verifier is not judged (a recording
+  does not contain our actions). ``--calib synthetic``: the bloonsim UI layout (``screen.layout.sim_ui_layout``) on
+  the trace's map, our side.
+
+Exit codes: 0 done, 1 replay plan errors, 2 no feed / bad calibration file, 3 refused (guard, confirmation,
+calibration or window mismatch, stop file present).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import signal
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from bloonsim.live.actuate import (DEFAULT_ALLOW_MODES, GuardResult, MemoryActionPlanner, OfflineGuard,
+                                   ScreenActuator, ToggleTracker)
+from bloonsim.screen.actuator import AsyncExecutor, DryRunBackend, Timing
+from bloonsim.screen.backends import QuartzBackend
+
+#: the typed confirmation of ``--armed --allow-private`` (E5 option b, §7 Q2)
+PRIVATE_CONFIRM = "private match against my own second account"
+DEFAULT_TRACE_DIR = "game_data/traces"
+EXIT_OK, EXIT_PLAN_ERRORS, EXIT_NO_FEED, EXIT_REFUSED = 0, 1, 2, 3
+#: verification waits for frames published up to this long after the timeout (the file channel delivers 0.5-1.5 s
+#: late; the ring 0-2 ticks)
+PUBLISH_SLACK_S = {"ring": 0.5, "ring>file": 2.0, "file": 2.0}
+
+
+class Refused(RuntimeError):
+    """An armed run that must not start (the reason is printed, exit 3)."""
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the guard for a live reader
+# ------------------------------------------------------------------------------------------------------------------
+def guard_reader(reader: Any, *, allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False,
+                 retries: int = 10, wait_s: float = 0.5) -> GuardResult:
+    """``OfflineGuard.check`` for the match ``reader`` (``open_live``'s) delivers: the live header (ring or file)
+    and the trace file's match record, notes and setup records (re-read a few times: the file is being written)."""
+    path = getattr(reader, "path", None)
+    if path is None:
+        return GuardResult(False, "the feed has no trace file: the match records cannot be read")
+    header = getattr(reader, "header", None)
+    res = OfflineGuard.check_trace(path, header=header, allow_modes=allow_modes, allow_private=allow_private)
+    k = 0
+    while not res.ok and res.reason.startswith("cannot read") and k < retries:
+        time.sleep(wait_s)
+        k += 1
+        res = OfflineGuard.check_trace(path, header=header, allow_modes=allow_modes, allow_private=allow_private)
+    return res
+
+
+def _input_backend(armed: bool, guard: GuardResult | None, *, echo: bool = True) -> Any:
+    """The input backend: ``DryRunBackend`` unless ``armed``; armed only for a match whose ``OfflineGuard.check``
+    passed (the only ``QuartzBackend(armed=True)`` of ``bloonsim/live``)."""
+    if not armed:
+        return DryRunBackend(echo=echo)
+    if guard is None or not guard.ok:
+        raise Refused(f"refusing --armed: {guard.reason if guard is not None else 'no guard result'}")
+    return QuartzBackend(armed=True)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# calibration and window
+# ------------------------------------------------------------------------------------------------------------------
+def load_calibration(spec: str, *, map_name: str, my_side: str, hotkeys: str = "layout",
+                     deselect: str = "layout") -> Any:
+    """``spec``: a calibration file (``screen.calibrate.Calibration``) or ``synthetic`` (the bloonsim UI layout and
+    geometry on ``map_name``, our side ``my_side``: the replay's stand-in). ``hotkeys`` (``layout`` | ``on`` |
+    ``off``) / ``deselect`` (``layout`` | ``escape`` | ``click_empty`` | ``none``) override the layout's client
+    options (§7 Q6: unconfirmed until the user's session)."""
+    from dataclasses import replace
+
+    from bloonsim.screen.calibrate import Calibration
+
+    if spec == "synthetic":
+        from bloonsim.screen.geometry import sim_ui_geometry
+        from bloonsim.screen.layout import sim_ui_layout
+
+        cal = Calibration(sim_ui_geometry(), sim_ui_layout(), map_name, my_side)
+    else:
+        cal = Calibration.load(spec)
+    opts = dict(cal.layout.options)
+    if hotkeys != "layout":
+        opts["use_hotkeys"] = hotkeys == "on"
+    if deselect != "layout":
+        opts["deselect"] = deselect
+    if opts != dict(cal.layout.options):
+        cal.layout = replace(cal.layout, options=opts)
+    return cal
+
+
+def check_calibration(cal: Any, *, map_name: str, my_side: str) -> list[str]:
+    """What does not match between the calibration and the match (empty: fine)."""
+    out = []
+    if str(cal.map_name) != str(map_name):
+        out.append(f"calibration map {cal.map_name!r} != the match's map {map_name!r}")
+    if str(cal.my_map_side) != str(my_side):
+        out.append(f"calibration side {cal.my_map_side!r} != our field's map side {my_side!r}")
+    return out
+
+
+def refresh_window(cal: Any, finder: Callable[[], Any] | None) -> str | None:
+    """Move the calibration's window to where the game window is now (``finder``: ``backends.find_game_window``).
+    Returns a problem (None: fine): no window, or a size other than the calibrated one (recalibrate)."""
+    from bloonsim.screen.geometry import WindowInfo
+
+    if finder is None:
+        return "no window finder"
+    try:
+        win = finder()
+    except Exception as e:  # noqa: BLE001 - reported
+        return f"window lookup failed: {type(e).__name__}: {e}"
+    if not win:
+        return "the game window was not found"
+    old = cal.geometry.window
+    if old.w_pt and old.h_pt and (abs(float(win["w"]) - old.w_pt) > 1.0 or abs(float(win["h"]) - old.h_pt) > 1.0):
+        return (f"the game window is {win['w']:.0f}x{win['h']:.0f} pt, calibrated at {old.w_pt:.0f}x{old.h_pt:.0f}: "
+                f"recalibrate")
+    nw = WindowInfo(float(win["x"]), float(win["y"]), float(win["w"]), float(win["h"]), old.backing_scale,
+                    win.get("id"), str(win.get("owner", "")), str(win.get("title", "")))
+    cal.geometry = cal.geometry.with_window(nw)
+    return None
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# building the actuator
+# ------------------------------------------------------------------------------------------------------------------
+def planner_for(cal: Any, gd: Any, importer: Any, slot: int, *, verify_timeout_s: float = 1.0,
+                toggles_start: str = "off") -> MemoryActionPlanner:
+    """The memory planner for our slot: the shop order = our loadout's tower order, the power buttons = our power
+    trackers' order (both assumed to be the HUD's order: §7b)."""
+    cfg = importer.ctx.config
+    loadout = tuple(cfg.loadouts[slot].towers)
+    powers = tuple(t.power for t in importer.ms.players[slot].powers)
+    return MemoryActionPlanner(cal, gd, loadout, powers, Timing(), tracker=ToggleTracker(toggles_start),
+                               verify_timeout_s=verify_timeout_s)
+
+
+def build_actuator(feed: Any, planner: MemoryActionPlanner, backend: Any, *, dry_run: bool,
+                   guard: GuardResult | None, log_path: str | None, stop_file: str | Path | None, clock: Callable[[], float],
+                   max_rate_s: float | None = 4.0, max_actions: int | None = 400, synchronous: bool = False,
+                   verify: bool = True, sleep: Callable[[float], None] = time.sleep, publish_slack: float = 1.0,
+                   echo: Callable[[str], None] | None = None) -> ScreenActuator:
+    """``AsyncExecutor`` (no retry: an unverified action may have happened; the next decision sees the truth) on
+    ``backend`` behind the actuator's input gate."""
+    ex = AsyncExecutor(backend, planner, retries=0, clock=clock, sleep=sleep, verify=verify,
+                       start=not synchronous, publish_slack=publish_slack)
+    return ScreenActuator(feed, ex, log_path=log_path, max_rate_s=max_rate_s, max_actions=max_actions,
+                          stop_file=stop_file, dry_run=dry_run, guard=guard, clock=clock, synchronous=synchronous,
+                          echo=echo)
+
+
+class RunFeed:
+    """The feed as ``LiveLoop`` sees it, plus ``done``: the stop file, the ring's match-ended flag, a changed match
+    header (the actuator is disarmed), ``idle_s`` without a frame, or ``until()`` (the probe is through)."""
+
+    def __init__(self, feed: Any, *, stop_file: Path | None = None, idle_s: float = 30.0,
+                 actuator: ScreenActuator | None = None, until: Callable[[], bool] | None = None) -> None:
+        self.feed = feed
+        self.stop_file = stop_file
+        self.idle_s = float(idle_s)
+        self.actuator = actuator
+        self.until = until
+        self.reader = getattr(feed, "reader", None)
+        h = getattr(self.reader, "header", None)
+        self.match_header = (h or {}).get("match") if isinstance(h, dict) else None
+        self.t_last = feed.clock()
+        self.ended: str | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "feed":
+            raise AttributeError(name)
+        return getattr(self.feed, name)
+
+    def _end(self, why: str) -> bool:
+        if self.ended is None:
+            self.ended = why
+            if self.actuator is not None and why != "probe done":
+                self.actuator.disarm(why)
+        return True
+
+    @property
+    def done(self) -> bool:
+        if self.ended is not None:
+            return True
+        if self.stop_file is not None and self.stop_file.exists():
+            return self._end(f"stop file {self.stop_file}")
+        if self.reader is not None and getattr(self.reader, "ended", False):
+            return self._end("match ended")
+        h = getattr(self.reader, "header", None)
+        if self.match_header is not None and isinstance(h, dict) and h.get("match") != self.match_header:
+            return self._end("the match header changed")
+        if self.until is not None and self.until():
+            return self._end("probe done")
+        if self.feed.clock() - self.t_last > self.idle_s:
+            return self._end(f"no frame for {self.idle_s:g} s")
+        return bool(getattr(self.feed, "done", False))
+
+    def step(self, timeout: float = 5.0) -> Any:
+        st = self.feed.step(timeout=min(float(timeout), max(0.05, self.idle_s)))
+        self.t_last = self.feed.clock()
+        return st
+
+
+class _SigintDisarm:
+    """Ctrl-C disarms the actuator before anything else runs (then raises KeyboardInterrupt as usual)."""
+
+    def __init__(self, actuator: ScreenActuator) -> None:
+        self.actuator = actuator
+        self.old: Any = None
+
+    def __enter__(self) -> "_SigintDisarm":
+        if threading.current_thread() is threading.main_thread():
+            self.old = signal.getsignal(signal.SIGINT)
+
+            def handler(signum: int, frame: Any) -> None:
+                self.actuator.disarm("Ctrl-C")
+                raise KeyboardInterrupt
+
+            signal.signal(signal.SIGINT, handler)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.old is not None:
+            signal.signal(signal.SIGINT, self.old)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the probe player
+# ------------------------------------------------------------------------------------------------------------------
+class ProbePlayer:
+    """E1 / E6 latency probe (§3.9): instead of the decision player, one scripted action every ``interval_ticks``:
+    ``place`` (the cheapest loadout tower on the first legal book spot of our side, else of a grid), ``target`` (the
+    next targeting mode of the probe tower) and ``sell`` (the probe tower), in that cycle, restricted to ``kinds``;
+    ``count`` actions in all. It decides from the request's Observation and its fork (the importer's state: the
+    placement check); actions wait while the placed tower is not yet in our board (unverified)."""
+
+    ORDER = ("place", "target", "sell")
+
+    def __init__(self, gd: Any, slot: int, *, kinds: Sequence[str] = ORDER, count: int = 10,
+                 interval_ticks: int = 120, tol: float = 2.0) -> None:
+        bad = [k for k in kinds if k not in self.ORDER]
+        if bad:
+            raise ValueError(f"probe actions {bad}: one of {self.ORDER}")
+        self.gd = gd
+        self.slot = int(slot)
+        self.kinds = [k for k in self.ORDER if k in kinds]
+        self.count = int(count)
+        self.interval = int(interval_ticks)
+        self.tol = float(tol)
+        self.issued: list[tuple[int, str, Any]] = []
+        self.next_tick: int | None = None
+        self.k = 0
+        self.tower_id: int | None = None
+        self.placed: tuple[str, float, float] | None = None
+        self.issue: Any = None  # LiveLoop sets it (early actions); the probe has none
+        self.forks = None
+        self.waits = 0
+
+    @property
+    def finished(self) -> bool:
+        return len(self.issued) >= self.count
+
+    def reset(self, info: Any) -> None:
+        return None
+
+    def _own(self, obs: Any) -> list[Any]:
+        return list(obs.my_board.towers or ())
+
+    def _spot(self, obs: Any, fork: Any, tower: str) -> tuple[float, float] | None:
+        from bloonsim.engine.placement import can_place
+        from bloonsim.maps_ai.book import load_book, side_spots
+
+        side = fork.sides[self.slot]
+        map_name = fork.config.map_name
+        spots = side_spots(load_book(), map_name, side.map_side)
+        cands = list(spots.get(tower, ())) + [p for t, ps in spots.items() if t != tower for p in ps]
+        cands += [(float(x), float(y)) for y in range(20, 320, 12) for x in range(16, 240, 12)]
+        for x, y in cands:
+            try:
+                if can_place(side, self.gd, map_name, tower, x, y).ok:
+                    return float(x), float(y)
+            except Exception:  # noqa: BLE001 - a bad spot is skipped
+                continue
+        return None
+
+    def _next_mode(self, tv: Any) -> str | None:
+        from bloonsim.ui.catalog import DEFAULT_CYCLE_MODES
+
+        modes = list(DEFAULT_CYCLE_MODES)
+        for m in self.gd.towers[tv.type_name].available_target_modes or ():
+            if m not in modes:
+                modes.append(m)
+        cur = tv.targeting if tv.targeting in modes else modes[0]
+        return modes[(modes.index(cur) + 1) % len(modes)] if len(modes) > 1 else None
+
+    def _action(self, kind: str, obs: Any, fork: Any) -> Any:
+        from bloonsim.match.actions import PlaceTower, SellTower, SetTargeting
+
+        own = self._own(obs)
+        if self.placed is not None and self.tower_id is None:
+            name, x, y = self.placed
+            hit = [t for t in own if t.type_name == name and math.hypot(t.x - x, t.y - y) <= self.tol]
+            if hit:
+                self.tower_id = int(hit[0].id)
+        if self.tower_id is not None and not any(t.id == self.tower_id for t in own):
+            self.tower_id, self.placed = None, None  # sold (or never placed)
+        if kind == "place":
+            if self.tower_id is not None or self.placed is not None:
+                return "skip"
+            loadout = [t for t in (obs.me.loadout_towers or ()) if t in self.gd.towers]
+            if not loadout:
+                return None
+            pm = float(self.gd.rules.price_modifier)
+            tower = min(loadout, key=lambda t: float(self.gd.towers[t].base_cost))
+            if (obs.me.cash or 0.0) < float(self.gd.towers[tower].base_cost) * pm:
+                return None
+            spot = self._spot(obs, fork, tower)
+            if spot is None:
+                return None
+            self.placed = (tower, spot[0], spot[1])
+            return PlaceTower(tower, spot[0], spot[1])
+        target = None
+        if self.tower_id is not None:
+            target = next((t for t in own if t.id == self.tower_id), None)
+        elif "place" not in self.kinds and own:
+            target = own[0]
+        if target is None:
+            return "skip" if "place" not in self.kinds and not own else None
+        if kind == "target":
+            mode = self._next_mode(target)
+            return SetTargeting(int(target.id), mode) if mode is not None else "skip"
+        if kind == "sell":
+            if "place" not in self.kinds:
+                return "skip"  # never sell a tower the probe did not place
+            return SellTower(int(target.id))
+        return None
+
+    def decide(self, req: Any) -> tuple[list[Any], dict[str, Any]]:
+        obs = req.obs
+        tick = int(obs.tick)
+        info = {"thinks": [], "rush_event": False, "decision_id": f"t{tick}", "decision_logged": None}
+        if self.finished or (self.next_tick is not None and tick < self.next_tick):
+            return [], info
+        for _ in range(len(self.kinds)):
+            kind = self.kinds[self.k % len(self.kinds)]
+            a = self._action(kind, obs, req.fork)
+            if a == "skip":
+                self.k += 1
+                continue
+            if a is None:
+                self.waits += 1
+                return [], info
+            self.k += 1
+            self.issued.append((tick, kind, a))
+            self.next_tick = tick + self.interval
+            return [a], info
+        return [], info
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# commands
+# ------------------------------------------------------------------------------------------------------------------
+def _write_json(path: str | None, obj: Any) -> None:
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(obj, indent=1, default=str) + "\n", encoding="utf-8")
+
+
+def _close_player(lp: Any) -> None:
+    forks = getattr(lp, "forks", None)
+    if forks is not None:
+        forks.close()
+    log = getattr(getattr(lp, "player", None), "log", None)
+    if log is not None:
+        log.close()
+
+
+def _open(a: Any, opener: Callable[..., Any] | None, out: Callable[[str], None]) -> tuple[Any, Any, int] | None:
+    from bloonsim.live.feed import open_live
+    from bloonsim.live.ring import RingError
+
+    fn = opener or open_live
+    try:
+        return fn(a.trace, channel=a.channel, ring_name=a.ring_name, wait_s=a.wait_s, trace_dir=a.trace_dir)
+    except (FileNotFoundError, TimeoutError, ValueError, OSError, RingError) as e:
+        out(f"cannot open the live feed: {type(e).__name__}: {e}")
+        return None
+
+
+def _session(a: Any, *, probe: bool, opener: Callable[..., Any] | None, confirm: Callable[[str], str],
+             out: Callable[[str], None], window_finder: Callable[[], Any] | None) -> int:
+    """``live`` / ``probe``: one match after another (``--matches``), each guarded again."""
+    armed = bool(a.armed)
+    allow_modes = tuple(a.allow_mode or DEFAULT_ALLOW_MODES)
+    stop_file = Path(a.stop_file) if a.stop_file else Path(a.trace_dir) / "STOP"
+    if armed and stop_file.exists():
+        out(f"refusing --armed: the stop file {stop_file} exists (remove it to arm)")
+        return EXIT_REFUSED
+    if armed and getattr(a, "allow_private", False):
+        try:
+            line = confirm(f"armed in a live online private match: type '{PRIVATE_CONFIRM}' to go on: ")
+        except EOFError:
+            line = ""
+        if str(line).strip() != PRIVATE_CONFIRM:
+            out("refusing --armed --allow-private: the confirmation line was not typed")
+            return EXIT_REFUSED
+    out(f"{'ARMED: real input' if armed else 'dry run: no input reaches the game'}; stop: Ctrl-C or touch {stop_file}")
+    summaries = []
+    rc = EXIT_OK
+    for k in range(max(1, int(a.matches))):
+        opened = _open(a, opener, out)
+        if opened is None:
+            return EXIT_NO_FEED
+        reader, imp, slot = opened
+        try:
+            rc, summ = _one_match(a, reader, imp, slot, armed=armed, probe=probe, allow_modes=allow_modes,
+                                  stop_file=stop_file, out=out, window_finder=window_finder)
+        finally:
+            close = getattr(reader, "close", None)
+            if close is not None:
+                close()
+        summaries.append(summ)
+        if rc != EXIT_OK or summ.get("ended") in ("interrupted",) or stop_file.exists():
+            break
+    _write_json(a.summary, summaries[0] if len(summaries) == 1 else {"matches": summaries})
+    return rc
+
+
+def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: bool, allow_modes: Sequence[str],
+               stop_file: Path, out: Callable[[str], None],
+               window_finder: Callable[[], Any] | None) -> tuple[int, dict[str, Any]]:
+    from bloonsim.live.feed import MemoryFeed
+    from bloonsim.live.loop import LiveLoop, make_search_player
+    from bloonsim.live.ring import RingGap
+    from bloonsim.match.match import match_info
+    from bloonsim.screen.live import FreshnessLog
+
+    guard = guard_reader(reader, allow_modes=allow_modes, allow_private=bool(getattr(a, "allow_private", False)))
+    out(guard.line())
+    summ: dict[str, Any] = {"guard": {"ok": guard.ok, "reason": guard.reason, "facts": dict(guard.facts)},
+                            "armed": armed, "trace": str(getattr(reader, "path", None))}
+    if armed and not guard.ok:
+        out(f"refusing --armed: {guard.reason}")
+        summ["ended"] = "refused"
+        return EXIT_REFUSED, summ
+    cfg = imp.ctx.config
+    my_side = imp.ms.sides[slot].map_side
+    try:
+        cal = load_calibration(a.calib, map_name=cfg.map_name, my_side=my_side, hotkeys=a.hotkeys,
+                               deselect=a.deselect)
+    except (OSError, ValueError, KeyError) as e:
+        out(f"cannot load the calibration {a.calib}: {type(e).__name__}: {e}")
+        summ["ended"] = "no calibration"
+        return EXIT_NO_FEED, summ
+    problems = check_calibration(cal, map_name=cfg.map_name, my_side=my_side)
+    if a.calib != "synthetic":
+        if window_finder is None:
+            from bloonsim.screen.backends import find_game_window as window_finder
+        w = refresh_window(cal, window_finder)
+        if w is not None:
+            problems.append(w)
+    for p in problems:
+        out(f"calibration: {p}")
+    summ["calibration_problems"] = problems
+    if armed and problems:
+        out("refusing --armed: the calibration does not fit this match / window")
+        summ["ended"] = "refused"
+        return EXIT_REFUSED, summ
+    try:
+        backend = _input_backend(armed, guard, echo=not armed and not a.quiet)
+    except Refused as e:
+        out(str(e))
+        summ["ended"] = "refused"
+        return EXIT_REFUSED, summ
+    feed = MemoryFeed(reader, imp, slot, freshness=FreshnessLog(every=0))
+    gd = imp.gd
+    planner = planner_for(cal, gd, imp, slot, verify_timeout_s=a.verify_timeout, toggles_start=a.toggles_start)
+    slack = PUBLISH_SLACK_S.get(str(feed.channel), 2.0)
+    act = build_actuator(feed, planner, backend, dry_run=not armed, guard=guard if armed else None,
+                         log_path=a.actuation_log, stop_file=stop_file, clock=feed.clock,
+                         max_rate_s=a.max_rate or None, max_actions=a.max_actions or None, verify=armed,
+                         publish_slack=slack, echo=None if a.quiet else out)
+    sink = None
+    if probe:
+        lp: Any = ProbePlayer(gd, slot, kinds=[k.strip() for k in a.actions.split(",") if k.strip()],
+                              count=a.count, interval_ticks=int(round(a.interval_s * 60)))
+    else:
+        if a.decision_log:
+            from bloonsim.decision.declog import FileSink
+
+            sink = FileSink(a.decision_log)
+        ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
+        lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
+                                clock=feed.clock, overrides=ov, log_sink=sink,
+                                match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode)
+    until = (lambda: lp.finished and act.idle()) if probe else None
+    rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
+    loop = LiveLoop(rfeed, lp, act, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe)
+    t0 = time.monotonic()
+    ended = None
+    try:
+        with _SigintDisarm(act):
+            loop.run(seconds=a.seconds)
+    except RingGap as g:
+        ended = f"new match on the ring ({g.detail})"
+    except KeyboardInterrupt:
+        ended = "interrupted"
+    finally:
+        act.disarm("run over")
+        if probe:  # the probe's last action: wait (bounded) for its verification
+            t_end = time.monotonic() + 3.0
+            while not act.idle() and time.monotonic() < t_end:
+                time.sleep(0.05)
+        act.close()
+        if not probe:
+            _close_player(lp)
+    summ.update(ended=ended or rfeed.ended or "time", wall_s=round(time.monotonic() - t0, 2), loop=loop.summary(),
+                actuator=act.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind))
+    if probe:
+        summ["probe"] = {"issued": [(t, k, repr(x)) for t, k, x in lp.issued], "waits": lp.waits}
+    out(f"ended: {summ['ended']}; actions {act.summary()['rows']} (ok {act.summary()['ok']}), "
+        f"disarmed: {act.disarmed}")
+    return EXIT_OK, summ
+
+
+def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
+    """The dry-run chain on a recorded trace (module docstring)."""
+    from bloonsim.live.loop import LiveLoop, make_search_player, replay_feed
+    from bloonsim.match.match import match_info
+
+    feed, clock, slot = replay_feed(a.trace, speed=a.speed, fast=a.fast, skip_ticks=a.skip_ticks)
+    imp = feed.importer
+    gd = imp.gd
+    cfg = imp.ctx.config
+    my_side = imp.ms.sides[slot].map_side
+    guard = OfflineGuard.check_trace(a.trace)
+    out(guard.line() + " (reported only: a replay never sends input)")
+    cal = load_calibration(a.calib, map_name=cfg.map_name, my_side=my_side, hotkeys=a.hotkeys, deselect=a.deselect)
+    problems = check_calibration(cal, map_name=cfg.map_name, my_side=my_side)
+    for p in problems:
+        out(f"calibration: {p}")
+    planner = planner_for(cal, gd, imp, slot, toggles_start=a.toggles_start)
+    act = build_actuator(feed, planner, DryRunBackend(echo=a.echo), dry_run=True, guard=None,
+                         log_path=a.actuation_log, stop_file=None, clock=clock, max_rate_s=a.max_rate or None,
+                         max_actions=a.max_actions or None, synchronous=a.fast, verify=False,
+                         sleep=(lambda s: None) if a.fast else time.sleep)
+    sink = None
+    if a.decision_log:
+        from bloonsim.decision.declog import FileSink
+
+        sink = FileSink(a.decision_log)
+    ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
+    lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
+                            clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
+                            think_mode=a.think_mode)
+    fork_cfg = {k: False for k in ("spectator", "sandbox") if getattr(cfg, k, False)}
+    loop = LiveLoop(feed, lp, act, clock, realtime=not a.fast, log_path=a.latency_log, fork_config=fork_cfg)
+    try:
+        summary = loop.run(max_ticks=a.max_ticks)
+    finally:
+        act.close()
+        _close_player(lp)
+    asum = act.summary()
+    rep = {"trace": str(a.trace), "map": cfg.map_name, "mode": str(cfg.mode), "player": slot, "fast": a.fast,
+           "guard": {"ok": guard.ok, "reason": guard.reason}, "calibration_problems": problems,
+           "actions": asum["rows"], "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"],
+           "plan_errors": asum["plan_errors"], "plan_error_total": asum["plan_error_total"],
+           "plan_error_reasons": asum["plan_error_reasons"], "by_kind": asum["by_kind"], "refused": asum["refused"],
+           "actuator": asum, "loop": summary}
+    _write_json(a.summary, rep)
+    out(json.dumps({k: rep[k] for k in ("trace", "actions", "planned", "plan_errors", "plan_error_reasons",
+                                        "by_kind", "refused")}, indent=1, default=str))
+    return EXIT_PLAN_ERRORS if asum["plan_error_total"] else EXIT_OK
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# CLI
+# ------------------------------------------------------------------------------------------------------------------
+def _common(p: Any) -> None:
+    p.add_argument("--calib", required=True, help="calibration JSON (screen.calibrate), or 'synthetic'")
+    p.add_argument("--hotkeys", choices=("layout", "on", "off"), default="layout",
+                   help="override the layout's use_hotkeys (unconfirmed client behaviour, §7b)")
+    p.add_argument("--deselect", choices=("layout", "escape", "click_empty", "none"), default="layout",
+                   help="override the layout's deselect option (Escape must not open the pause menu, §7b)")
+    p.add_argument("--toggles-start", choices=("off", "on", "unknown"), default="off",
+                   help="the send menu's camo / regrow toggles at match start (assumed off, §7b)")
+    p.add_argument("--actuation-log", default=None, help="actuation rows (JSON lines, §4.4)")
+    p.add_argument("--latency-log", default=None, help="the loop's latency rows (JSON lines)")
+    p.add_argument("--max-rate", type=float, default=4.0, help="actions per second (5 s average) that disarm; 0 off")
+    p.add_argument("--max-actions", type=int, default=400, help="actions per match that disarm; 0 off")
+
+
+def _session_args(p: Any, *, probe: bool) -> None:
+    _common(p)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--dry-run", action="store_true", help="the default: print the clicks, send nothing")
+    g.add_argument("--armed", action="store_true", help="post real input (offline Training matches only)")
+    p.add_argument("--channel", choices=("auto", "ring", "file"), default="auto")
+    p.add_argument("--trace", default=None, help="the trace file being recorded (default: the newest)")
+    p.add_argument("--trace-dir", default=DEFAULT_TRACE_DIR)
+    p.add_argument("--ring-name", default="btdb_live")
+    p.add_argument("--wait-s", type=float, default=120.0, help="wait this long for the recorder's match")
+    p.add_argument("--stop-file", default=None, help="default <trace dir>/STOP")
+    p.add_argument("--allow-mode", action="append", default=None, help="game modes accepted (default Training)")
+    p.add_argument("--idle-s", type=float, default=30.0, help="end the run after this long without a frame")
+    p.add_argument("--seconds", type=float, default=None, help="end the run after this long")
+    p.add_argument("--matches", type=int, default=1, help="matches to play in a row (each guarded again)")
+    p.add_argument("--verify-timeout", type=float, default=1.0, help="s after the last input to see the effect")
+    p.add_argument("--summary", default=None)
+    p.add_argument("--quiet", action="store_true", help="do not print every click / action")
+    if probe:
+        p.add_argument("--count", type=int, default=10)
+        p.add_argument("--actions", default="place,sell,target", help="of place, target, sell (cycle order "
+                                                                      "place -> target -> sell)")
+        p.add_argument("--interval-s", type=float, default=2.0)
+        p.set_defaults(workers=0, preset="default", think_mode=None, decision_log=None, allow_private=False)
+    else:
+        p.add_argument("--workers", type=int, default=8)
+        p.add_argument("--preset", default="default")
+        p.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
+        p.add_argument("--decision-log", default=None, help="the player's decision / fork log (.jsonl[.gz])")
+        p.add_argument("--allow-private", action="store_true",
+                       help="E5 option b only: also accept a live online private match (asks for a typed line)")
+
+
+def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,
+         confirm: Callable[[str], str] = input, out: Callable[[str], None] = print,
+         window_finder: Callable[[], Any] | None = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="the live bot on the real client (offline only; dry run by default)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    _session_args(sub.add_parser("live", help="E4: the bot plays the current match (dry run unless --armed)"),
+                  probe=False)
+    _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
+    r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
+    r.add_argument("trace")
+    _common(r)
+    r.add_argument("--fast", action="store_true", help="the trace's tick clock, lockstep")
+    r.add_argument("--speed", type=float, default=1.0)
+    r.add_argument("--workers", type=int, default=0)
+    r.add_argument("--preset", default="default")
+    r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
+    r.add_argument("--decision-log", default=None)
+    r.add_argument("--summary", default=None)
+    r.add_argument("--max-ticks", type=int, default=None)
+    r.add_argument("--skip-ticks", type=int, default=0)
+    r.add_argument("--echo", action="store_true", help="print every planned click")
+    r.set_defaults(max_rate=0.0, max_actions=0)
+    a = ap.parse_args(argv)
+    if a.cmd == "replay":
+        return cmd_replay(a, out=out)
+    return _session(a, probe=a.cmd == "probe", opener=opener, confirm=confirm, out=out, window_finder=window_finder)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

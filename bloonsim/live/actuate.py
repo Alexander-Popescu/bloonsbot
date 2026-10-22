@@ -1,0 +1,1001 @@
+"""Input on the memory feed: the offline guard, memory-exact verification, the toggle tracker, the screen actuator.  [IO]
+
+docs/live/G3_PLAN_2026-10-21.md §3.9 (branch ``live-inputs``) is the design; docs/io/LIVE_CALIBRATION.md §7b the user's
+steps. ``bloonsim.live.run`` is the only module that builds an armed input backend, and only after
+:meth:`OfflineGuard.check` passed; nothing here posts an event by itself.
+
+* :class:`OfflineGuard`: ``check(header, setups, ...) -> GuardResult``. A match is accepted only when the trace header
+  says ``match.live_online`` false and ``match.spectating`` false, the ``match`` record (when given) agrees
+  (``spectating`` 0, ``local_slot`` 0 / 1, not ``online_flag`` without ``skip_connection``) and every setup record's
+  ``game_mode_name`` is in ``allow_modes`` (default Training). ``allow_private`` (E5 option b, §7 Q2) additionally
+  accepts a live online match whose recorder note says ``live online private match`` and whose setups carry
+  ``Modes/Private.mode``; never anything else. ``Modes/Private.mode`` alone is not a refusal: the offline Training
+  practice lobby carries it too (``btdb_20261017_163257_park_Training``; ``trace.setup``: a lobby-only rule).
+* :class:`MemoryActionPlanner`: ``screen.actuator.ActionPlanner``'s click steps with every ``verify`` replaced by a
+  memory-exact predicate (:class:`MemCheck`) over the importer's synthesised events of the frames after the plan
+  (each event seen once: :class:`EventLog`): PlaceTower -> ``tower_placed`` of that type within ``place_tol`` units
+  on our side; UpgradeTower -> ``tower_upgraded`` to the wanted tier; SellTower -> ``tower_sold``; SetTargeting ->
+  ``targeting_changed`` to the mode; SendBloons -> ``send_queued`` of the bloonset by us on the opponent's field
+  (the mirror queue holds our sends from purchase; its camo / regrow flags verify the toggles); ActivatePower ->
+  ``power_activated``; UseAbility -> the tower's ability timer rising (the importer synthesises no
+  ``ability_used``); CollectAt / WithdrawBank -> none. The select step's "upgrade panel open" check becomes a fixed
+  wait (memory cannot see the panel) unless a screen estimator is given. No predicate reads cash: the events are
+  exact, so the E2 one-payout cash slack is gone (the event's cost is logged).
+* :class:`ToggleTracker`: the send menu's camo / regrow toggle state (assumed off at match start, §7 Q6), flipped by
+  our own clicks on the toggle buttons (seen by the input gate, on the executor thread) and corrected from the flags
+  of our wave in the mirror queue (an XOR correction, so later clicks keep it).
+* :class:`MemEstimateShim`: what ``ActionPlanner.plan`` and the verify predicates read: ``.observation``, ``.hud``
+  (``toggles`` from the tracker, ``powers`` from the Observation's power readiness, ``upgrade`` None) and
+  ``.events`` (the event log).
+* :class:`ScreenActuator`: ``loop.Actuator`` over a ``screen.actuator.AsyncExecutor``. ``submit`` -> the executor
+  (or, ``synchronous``, planned and run on the caller's thread: the lockstep replay); ``observe(stamped)`` -> the
+  event log, the shim to the executor, finished tickets -> actuation rows (§4.4) and, armed, ``feed.note_results``
+  (``Observation.action_results``). Every input event passes the gate (:class:`InputGate`): once the actuator is
+  disarmed (the stop file, the rate caps, a calibration mismatch, Ctrl-C, ``close``) no event reaches the backend.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+from collections import deque
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, SellTower, SendBloons,
+                                    SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
+from bloonsim.screen.actuator import ActionPlanner, ActionTicket, DryRunBackend, PlanError, Step
+
+#: the guard's defaults (§3.9)
+DEFAULT_ALLOW_MODES: tuple[str, ...] = ("Training",)
+#: the recorder's note for a live online private match (tools/trace/recorder.cpp ``begin_match``)
+PRIVATE_NOTE = "live online private match"
+#: the setup rule of a private lobby (offline Training / Sandbox lobbies carry it too)
+PRIVATE_RULE = "Modes/Private.mode"
+#: ``setup.game_mode`` names (``trace.format.GAME_MODES``)
+KNOWN_MODES = ("Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox")
+#: actuation row fields (docs/live/G3_PLAN_2026-10-21.md §4.4; ``live.budgets`` reads them)
+ACTUATION_FIELDS: dict[str, str] = {
+    "seq": "action number (the executor ticket's seq, 1, 2, ...)",
+    "decision": "the latency row's seq of the decision that issued it",
+    "decision_id": "the DecisionRecord id of that decision ('t<tick>')",
+    "tick": "the decision's engine tick",
+    "early": "issued before the thinks (the reaction policy, SearchPlayer.early_submit)",
+    "kind": "the action class (PlaceTower, SendBloons, ...)",
+    "action": "repr of the action",
+    "t_submit": "loop clock s: handed to the actuator",
+    "t_first_input": "loop clock s: the first input event posted for it (null: none)",
+    "t_last_input": "loop clock s: the last input event posted for it (null: none)",
+    "t_verified": "loop clock s: the verifying frame's Observation was ready (null: not verified)",
+    "verify_tick": "engine tick of the verifying frame (null: not verified)",
+    "verify_source_t": "loop clock s: the verifying frame's source time (the client produced the tick)",
+    "ok": "planned, run and (armed) verified by memory",
+    "reason": "why not ok: 'plan: ...', 'verify failed: ...', 'disarmed: ...', 'error: ...', a modifier mismatch",
+    "attempts": "input attempts (1: no retry; the live actuator never retries an unverified action)",
+    "dry_run": "no input reached the game (DryRunBackend; the verifier is not judged)",
+}
+#: extra fields (not read by ``live.budgets``)
+ACTUATION_EXTRA: dict[str, str] = {
+    "t_frame_source": "loop clock s: source time of the decision's frame (E1 / E6: frame -> input -> verified)",
+    "frame_to_input_ms": "t_first_input - t_frame_source",
+    "frame_to_verified_ms": "verify_source_t - t_frame_source",
+    "plan_error": "the planner refused the action (PlanError)",
+    "effect": "what memory saw: the event kind and its data (tower id, cost, modifiers), or the ability timer",
+}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the offline guard
+# ------------------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class GuardResult:
+    ok: bool
+    reason: str
+    mode: str | None = None
+    private: bool = False
+    #: what the guard read (printed and written to the summary)
+    facts: Mapping[str, Any] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def line(self) -> str:
+        return f"offline guard: {'OK' if self.ok else 'REFUSED'}: {self.reason}"
+
+
+class OfflineGuard:
+    """The input tools' safety check of one match (module docstring). Stateless; every new match header is checked
+    again (``live.run`` checks each match it opens, and stops when the header changes)."""
+
+    @staticmethod
+    def check(header: Mapping[str, Any] | None, setups: Sequence[Mapping[str, Any]] | None, *,
+              allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False,
+              match: Mapping[str, Any] | None = None, notes: Sequence[str] = ()) -> GuardResult:
+        """``header``: the trace header JSON (file or ring); ``setups``: the setup records (``trace.reader``
+        dicts, any slot); ``match``: the ``match`` record when read; ``notes``: the recorder's notes."""
+        hm = (header or {}).get("match") if isinstance(header, Mapping) else None
+        modes = sorted({str(s.get("game_mode_name")) for s in (setups or ())})
+        rules = [list(s.get("rules") or ()) for s in (setups or ())]
+        facts: dict[str, Any] = {"header_match": dict(hm) if isinstance(hm, Mapping) else None,
+                                 "match_record": None if match is None else {
+                                     k: match.get(k) for k in ("local_slot", "spectating", "online_flag",
+                                                               "skip_connection")},
+                                 "modes": modes, "private_rule": bool(rules) and all(PRIVATE_RULE in r for r in rules),
+                                 "notes": [str(n) for n in notes][:4], "allow_modes": list(allow_modes),
+                                 "allow_private": bool(allow_private)}
+
+        def refuse(why: str, **kw: Any) -> GuardResult:
+            return GuardResult(False, why, facts=facts, **kw)
+
+        if not isinstance(hm, Mapping):
+            return refuse("the trace header has no match block (not a recorder trace of a match)")
+        if hm.get("spectating") is not False:
+            return refuse(f"spectating (header match.spectating = {hm.get('spectating')!r}): no input when watching")
+        slot = hm.get("local_slot")
+        if match is not None:
+            if int(match.get("spectating") or 0) != 0:
+                return refuse("spectating (match record)")
+            slot = match.get("local_slot", slot)
+        if slot not in (0, 1):
+            return refuse(f"local slot {slot!r}: not a player of this match")
+        if "live_online" not in hm and match is None:
+            return refuse("online state unknown (no match.live_online in the header, no match record)")
+        online = bool(hm.get("live_online"))
+        if match is not None and int(match.get("online_flag") or 0) and not int(match.get("skip_connection") or 0):
+            online = True  # the recorder's own classification (begin_match): online flag without skip-connection
+        private = False
+        if online:
+            if not allow_private:
+                return refuse("live online match: input automation is offline only")
+            if not any(PRIVATE_NOTE in str(n) for n in notes):
+                return refuse(f"live online match whose recorder note does not say '{PRIVATE_NOTE}'")
+            if not facts["private_rule"]:
+                return refuse(f"live online match without {PRIVATE_RULE} in every setup")
+            private = True
+        if not setups:
+            return refuse("no setup record: the game mode is unknown")
+        if len(modes) != 1 or modes[0] not in KNOWN_MODES:
+            return refuse(f"game mode unknown or inconsistent: {modes}")
+        mode = modes[0]
+        if mode not in tuple(allow_modes):
+            return refuse(f"game mode {mode} not in {list(allow_modes)}", mode=mode, private=private)
+        what = "live online private match (allow_private)" if private else "offline match"
+        return GuardResult(True, f"{what}, mode {mode}, local slot {slot}", mode=mode, private=private, facts=facts)
+
+    @classmethod
+    def check_trace(cls, path: str | Path, *, header: Mapping[str, Any] | None = None,
+                    allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False) -> GuardResult:
+        """:meth:`check` on a trace file's records (``header``: e.g. the ring's; default the file's)."""
+        from bloonsim.trace.reader import Trace
+
+        try:
+            tr = Trace.open(path)
+            setups = [s for ss in tr.setups.values() for s in ss]
+            return cls.check(header if header is not None else tr.header, setups, allow_modes=allow_modes,
+                             allow_private=allow_private, match=tr.match, notes=tr.notes)
+        except Exception as e:  # noqa: BLE001 - an unreadable trace is refused, never accepted
+            return GuardResult(False, f"cannot read the match records of {path}: {type(e).__name__}: {e}")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# events, toggles, the estimate shim
+# ------------------------------------------------------------------------------------------------------------------
+class EventLog:
+    """The importer's events in arrival order, each once (``ScreenActuator.observe`` appends the events every new
+    frame produced); the verify predicates scan it and *claim* the event that verified an action, so two equal
+    actions in a row need two events."""
+
+    def __init__(self, keep: int = 8192) -> None:
+        self._lock = threading.Lock()
+        self._items: deque[tuple[int, Any]] = deque(maxlen=keep)
+        self._claimed: set[int] = set()
+        self._n = 0
+
+    def extend(self, events: Iterable[Any]) -> int:
+        with self._lock:
+            k = 0
+            for e in events:
+                self._items.append((self._n, e))
+                self._n += 1
+                k += 1
+            return k
+
+    def after(self, tick: int) -> list[tuple[int, Any]]:
+        """(key, event) of the events with ``tick >= tick`` (arrival order)."""
+        with self._lock:
+            return [(k, e) for k, e in self._items if int(e.tick) >= tick]
+
+    def claim(self, key: int) -> bool:
+        with self._lock:
+            if key in self._claimed:
+                return False
+            self._claimed.add(key)
+            return True
+
+    def __len__(self) -> int:
+        return self._n
+
+
+_TOGGLE_KEYS = ("camo", "regrow")
+
+
+class ToggleTracker:
+    """The send menu's camo / regrow toggles as the bot believes them. ``initial``: "off" (default, §7 Q6), "on",
+    "unknown" (None: the planner then clicks a toggle only to turn it on) or a dict. Thread-safe; flipped by
+    :meth:`clicked` (the input gate saw a click on the toggle's button) and corrected by :meth:`correct` (our wave's
+    flags in the mirror queue: the error found is XORed into the state, so clicks made since stay counted)."""
+
+    def __init__(self, initial: str | Mapping[str, bool | None] = "off") -> None:
+        if isinstance(initial, str):
+            v = {"off": False, "on": True, "unknown": None}[initial]
+            initial = {k: v for k in _TOGGLE_KEYS}
+        self.initial = {k: initial.get(k) for k in _TOGGLE_KEYS}
+        self._state: dict[str, bool | None] = dict(self.initial)
+        self._lock = threading.Lock()
+        self.clicks = 0
+        self.corrections: list[dict[str, Any]] = []
+
+    def toggles(self) -> dict[str, bool | None]:
+        with self._lock:
+            return dict(self._state)
+
+    def clicked(self, key: str) -> None:
+        with self._lock:
+            v = self._state.get(key)
+            self._state[key] = None if v is None else (not v)
+            self.clicks += 1
+
+    @staticmethod
+    def believed_after(have: Mapping[str, bool | None], camo: bool, regrow: bool) -> dict[str, bool | None]:
+        """The state the send's plan leaves (``ActionPlanner.plan``: a toggle is clicked when its state is known and
+        differs, or unknown and wanted on)."""
+        out: dict[str, bool | None] = {}
+        for k, want in (("camo", camo), ("regrow", regrow)):
+            out[k] = None if (have.get(k) is None and not want) else bool(want)
+        return out
+
+    def correct(self, believed: Mapping[str, bool | None], actual: Mapping[str, bool]) -> bool:
+        """Our wave showed ``actual`` flags where the bot believed ``believed``: fix the state. True if it changed."""
+        changed = False
+        with self._lock:
+            for k in _TOGGLE_KEYS:
+                b, a = believed.get(k), actual.get(k)
+                if a is None:
+                    continue
+                cur = self._state.get(k)
+                if b is None:
+                    new = bool(a) if cur is None else cur
+                elif bool(a) != bool(b):
+                    new = (not cur) if cur is not None else bool(a)
+                else:
+                    continue
+                if new != cur:
+                    self._state[k] = new
+                    changed = True
+            if changed:
+                self.corrections.append({"believed": dict(believed), "actual": dict(actual), "now": dict(self._state)})
+        return changed
+
+    def reset(self) -> None:
+        with self._lock:
+            self._state = dict(self.initial)
+
+
+@dataclass(frozen=True, slots=True)
+class PowerReadiness:
+    """``screen.readers.hud.PowerRead``'s fields from the Observation (memory: exact)."""
+
+    index: int
+    enabled: bool | None
+    cooldown_frac: float | None
+    uses_left: int | None
+    power: str = ""
+
+
+class _ShimHud:
+    __slots__ = ("_shim",)
+
+    def __init__(self, shim: "MemEstimateShim") -> None:
+        self._shim = shim
+
+    @property
+    def toggles(self) -> dict[str, bool | None]:
+        t = self._shim.tracker
+        return t.toggles() if t is not None else {}
+
+    @property
+    def powers(self) -> tuple[PowerReadiness, ...]:
+        return self._shim.power_readiness()
+
+    @property
+    def upgrade(self) -> Any:
+        f = self._shim.screen_hud
+        if f is None:
+            return None
+        hud = f()
+        return getattr(hud, "upgrade", None) if hud is not None else None
+
+    numbers: dict = {}
+    sends: tuple = ()
+
+
+class MemEstimateShim:
+    """The memory estimate as ``ActionPlanner.plan`` / the verify predicates read it (module docstring)."""
+
+    def __init__(self, stamped: Any, tracker: ToggleTracker | None, events: EventLog | None = None, *,
+                 gd: Any = None, screen_hud: Callable[[], Any] | None = None) -> None:
+        self.stamped = stamped
+        self.estimate = getattr(stamped, "estimate", stamped)
+        self.observation = getattr(self.estimate, "observation", None) or stamped.observation
+        self.tracker = tracker
+        self.events = events
+        self.gd = gd
+        self.screen_hud = screen_hud
+        self.hud = _ShimHud(self)
+
+    def power_readiness(self) -> tuple[PowerReadiness, ...]:
+        out = []
+        for i, pv in enumerate(self.observation.me.powers or ()):
+            cd = None
+            if self.gd is not None:
+                pd = self.gd.powers.get(pv.power) if hasattr(self.gd.powers, "get") else None
+                mc = float(getattr(pd, "max_cooldown", 0.0) or 0.0) if pd is not None else 0.0
+                cd = min(1.0, max(0.0, float(pv.ready_in) / mc)) if mc > 0 else (0.0 if pv.ready_in <= 0 else 1.0)
+            out.append(PowerReadiness(i, bool(pv.uses_left > 0 and pv.ready_in <= 1e-9), cd, int(pv.uses_left),
+                                      pv.power))
+        return tuple(out)
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("estimate", "stamped"):
+            raise AttributeError(name)
+        return getattr(self.estimate, name)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# memory-exact verification
+# ------------------------------------------------------------------------------------------------------------------
+def _ev_kind(e: Any) -> str:
+    k = getattr(e, "kind", "")
+    return str(getattr(k, "value", k))
+
+
+class MemCheck:
+    """One ``verify`` step's predicate (``Step.check``) on a :class:`MemEstimateShim`: the effect of one action in
+    the frames after its plan's frame (``since_tick``: events with ``tick >= since_tick``, i.e. produced by a later
+    step). Either an event ``match`` (the first unclaimed matching event is claimed) or a ``state`` predicate on
+    the Observation. Once true it stays true; ``event`` / ``frame_tick`` / ``info`` / ``mismatch`` say what memory
+    saw (the actuation row's ``effect``)."""
+
+    def __init__(self, kind: str, note: str, since_tick: int, *, match: Callable[[Any], bool] | None = None,
+                 state: Callable[[Any], bool] | None = None,
+                 after: Callable[["MemCheck", Any], None] | None = None) -> None:
+        self.kind = kind
+        self.note = note
+        self.since_tick = int(since_tick)
+        self._match = match
+        self._state = state
+        self._after = after
+        self.event: Any = None
+        self.frame_tick: int | None = None
+        self.info: dict[str, Any] = {}
+        self.mismatch: str | None = None
+        self.checks = 0
+
+    @property
+    def passed(self) -> bool:
+        return self.frame_tick is not None
+
+    def __call__(self, est: Any) -> bool:
+        if self.frame_tick is not None:
+            return True
+        self.checks += 1
+        obs = est.observation
+        if self._match is not None:
+            log = getattr(est, "events", None)
+            if log is not None:
+                entries = log.after(self.since_tick)
+            else:
+                entries = [(None, e) for e in (obs.events or ()) if int(e.tick) >= self.since_tick]
+            for key, ev in entries:
+                if not self._match(ev):
+                    continue
+                if key is not None and not log.claim(key):
+                    continue
+                self.event = ev
+                self.frame_tick = int(obs.tick)
+                self.info = {"event": _ev_kind(ev), "event_tick": int(ev.tick), **dict(getattr(ev, "data", {}) or {})}
+                if self._after is not None:
+                    self._after(self, ev)
+                return True
+            return False
+        if self._state is not None and self._state(obs):
+            self.frame_tick = int(obs.tick)
+            return True
+        return False
+
+    def effect(self) -> dict[str, Any] | None:
+        if not self.passed:
+            return None
+        out = {k: v for k, v in self.info.items() if isinstance(v, (int, float, str, bool)) or v is None}
+        if self.mismatch:
+            out["mismatch"] = self.mismatch
+        return out
+
+
+def _ability_left(tv: Any, slot: int | None) -> float | None:
+    rows = tuple(getattr(tv, "ability_ready", None) or ())
+    if not rows:
+        return None
+    for s, left in rows:
+        if slot is None or int(s) == int(slot):
+            return float(left)
+    return None
+
+
+@dataclass
+class MemoryActionPlanner(ActionPlanner):
+    """``ActionPlanner`` with memory-exact verification (module docstring). ``tracker`` / ``events``: set by
+    :class:`ScreenActuator` when None. ``screen_estimator``: a screen estimate source; when given, the "upgrade
+    panel open" check of the select step is kept (the shim's ``hud.upgrade`` reads it), else it becomes a fixed
+    ``panel_wait_s`` wait."""
+
+    tracker: ToggleTracker | None = None
+    events: EventLog | None = None
+    screen_estimator: Any = None
+    panel_wait_s: float = 0.15
+    verify_timeout_s: float = 1.0
+    place_tol: float = 2.0
+    #: UseAbility: the ability timer must rise by this many seconds over its value at plan time
+    ability_rise_s: float = 0.5
+
+    _DESELECTED = (UpgradeTower, SetTargeting, UseAbility, WithdrawBank)
+
+    def plan(self, action: Any, est: Any) -> list[Step]:
+        steps = list(super().plan(action, est))
+        check = self.memory_check(action, est)
+        out: list[Step] = []
+        at: int | None = None
+        for s in steps:
+            if s.kind != "verify":
+                out.append(s)
+                continue
+            if s.note == "upgrade panel open":
+                if self.screen_estimator is not None:
+                    out.append(s)
+                else:
+                    out.append(Step("wait", seconds=self.panel_wait_s, note="panel open (fixed wait: memory cannot "
+                                                                             "see the panel)"))
+                continue
+            if at is None:
+                at = len(out)  # the screen predicate's place: replaced by the memory predicate
+        if check is not None:
+            if at is None:
+                tail = len(self._deselect()) if isinstance(action, self._DESELECTED) else 0
+                at = len(out) - tail
+            out.insert(at, Step("verify", note=check.note, timeout=self.verify_timeout_s, check=check))
+        return out
+
+    def memory_check(self, action: Any, est: Any) -> MemCheck | None:
+        """The memory predicate of ``action`` planned on ``est`` (None: nothing in memory shows its effect)."""
+        obs = est.observation
+        me = int(obs.player)
+        opp = 1 - me
+        t0 = int(obs.tick)
+        if isinstance(action, PlaceTower):
+            ax, ay, tol, tower = float(action.x), float(action.y), float(self.place_tol), action.tower
+
+            def m_place(e: Any) -> bool:
+                d = e.data or {}
+                return (_ev_kind(e) == "tower_placed" and e.player == me and e.side == me and d.get("type") == tower
+                        and d.get("x") is not None and math.hypot(float(d["x"]) - ax, float(d["y"]) - ay) <= tol)
+
+            return MemCheck("place", f"tower_placed {tower} at {ax:.1f},{ay:.1f}", t0, match=m_place)
+        if isinstance(action, UpgradeTower):
+            tv = self._tower(est, action.tower_id)
+            tier = (tv.p1, tv.p2)[action.path] + 1
+            tid, path = int(action.tower_id), int(action.path)
+
+            def m_up(e: Any) -> bool:
+                d = e.data or {}
+                return (_ev_kind(e) == "tower_upgraded" and e.player == me and int(d.get("tower_id", -1)) == tid
+                        and int(d.get("path", -1)) == path and int(d.get("tier", -1)) == tier)
+
+            return MemCheck("upgrade", f"tower_upgraded {tid} path {path + 1} tier {tier}", t0, match=m_up)
+        if isinstance(action, SellTower):
+            tid = int(action.tower_id)
+            self._tower(est, tid)
+
+            def m_sell(e: Any) -> bool:
+                return _ev_kind(e) == "tower_sold" and e.player == me and int((e.data or {}).get("tower_id", -1)) == tid
+
+            return MemCheck("sell", f"tower_sold {tid}", t0, match=m_sell)
+        if isinstance(action, SetTargeting):
+            tv = self._tower(est, action.tower_id)
+            tid, mode = int(action.tower_id), action.mode
+            if tv.targeting == mode:
+                return MemCheck("target", f"targeting already {mode}", t0, state=lambda o: True)
+
+            def m_target(e: Any) -> bool:
+                d = e.data or {}
+                return (_ev_kind(e) == "targeting_changed" and e.player == me and int(d.get("tower_id", -1)) == tid
+                        and d.get("mode") == mode)
+
+            return MemCheck("target", f"targeting_changed {tid} -> {mode}", t0, match=m_target)
+        if isinstance(action, SendBloons):
+            bs = action.bloonset
+            want = {"camo": bool(action.camo), "regrow": bool(action.regrow)}
+            have = est.hud.toggles if getattr(est, "hud", None) is not None else {}
+            believed = ToggleTracker.believed_after(have, want["camo"], want["regrow"])
+            tracker = self.tracker
+            moab = self._moab_class(bs)
+
+            def m_send(e: Any) -> bool:
+                return (_ev_kind(e) == "send_queued" and e.player == me and e.side == opp
+                        and (e.data or {}).get("bloonset") == bs)
+
+            def after_send(chk: MemCheck, e: Any) -> None:
+                d = e.data or {}
+                actual = {"camo": bool(d.get("camo")), "regrow": bool(d.get("regrow"))}
+                chk.info["believed"] = dict(believed)
+                if moab:  # a MOAB-class send accepts the toggles but carries no modifier: nothing to compare
+                    return
+                if actual != want:
+                    chk.mismatch = f"modifiers camo={actual['camo']} regrow={actual['regrow']}, wanted " \
+                                   f"camo={want['camo']} regrow={want['regrow']}"
+                if tracker is not None:
+                    tracker.correct(believed, actual)
+
+            return MemCheck("send", f"send_queued {bs} on the opponent's field", t0, match=m_send, after=after_send)
+        if isinstance(action, ActivatePower):
+            pw = action.power
+
+            def m_power(e: Any) -> bool:
+                return _ev_kind(e) == "power_activated" and e.player == me and (e.data or {}).get("power") == pw
+
+            return MemCheck("power", f"power_activated {pw}", t0, match=m_power)
+        if isinstance(action, UseAbility):
+            tv = self._tower(est, action.tower_id)
+            tid, slot = int(action.tower_id), action.slot
+            left0 = _ability_left(tv, slot) or 0.0
+            rise = float(self.ability_rise_s)
+
+            def s_ability(o: Any) -> bool:
+                t = next((x for x in (o.my_board.towers or ()) if x.id == tid), None)
+                left = _ability_left(t, slot) if t is not None else None
+                return left is not None and left > left0 + rise
+
+            return MemCheck("ability", f"ability timer of {tid} rises above {left0 + rise:.1f} s", t0, state=s_ability)
+        if isinstance(action, (CollectAt, WithdrawBank)):
+            return None
+        return None
+
+    def _moab_class(self, bloonset: str) -> bool:
+        try:
+            from bloonsim.match.sends import is_moab_class
+
+            return bool(is_moab_class(self.gd, self.gd.send(bloonset).bloon))
+        except Exception:  # noqa: BLE001 - unknown send: compared as a normal one
+            return False
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the input gate and the actuator
+# ------------------------------------------------------------------------------------------------------------------
+class Disarmed(RuntimeError):
+    """An input event after the actuator was disarmed (never reaches the backend)."""
+
+
+class InputGate:
+    """The executor's backend: every event is refused once the actuator is disarmed (checked before each event,
+    the stop file included), clicks on the toggle buttons flip the :class:`ToggleTracker`, and the time of every
+    posted event is kept (the actuation rows' ``t_first_input``)."""
+
+    def __init__(self, inner: Any, owner: "ScreenActuator") -> None:
+        self.inner = inner
+        self.owner = owner
+        self.toggle_pts: dict[str, tuple[float, float]] = {}
+        self.posted: list[float] = []
+        self._lock = threading.Lock()
+
+    def _gate(self) -> None:
+        why = self.owner.disarm_reason()
+        if why is not None:
+            raise Disarmed(why)
+
+    def _stamp(self) -> None:
+        with self._lock:
+            self.posted.append(self.owner.clock())
+
+    def first_input(self, t0: float | None, t1: float | None) -> float | None:
+        if t0 is None:
+            return None
+        with self._lock:
+            for t in self.posted:
+                if t >= t0 and (t1 is None or t <= t1 + 1e-9):
+                    return t
+        return None
+
+    def move(self, x: float, y: float) -> None:
+        self._gate()
+        self.inner.move(x, y)
+
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self._gate()
+        self.inner.click(x, y, button)
+        self._stamp()
+        for key, (px, py) in self.toggle_pts.items():
+            if abs(px - x) < 1e-6 and abs(py - y) < 1e-6:
+                self.owner.tracker.clicked(key)
+
+    def down(self, x: float, y: float) -> None:
+        self._gate()
+        self.inner.down(x, y)
+        self._stamp()
+
+    def up(self, x: float, y: float) -> None:
+        self._gate()
+        self.inner.up(x, y)
+        self._stamp()
+
+    def key(self, name: str) -> None:
+        self._gate()
+        self.inner.key(name)
+        self._stamp()
+
+    def sleep(self, seconds: float) -> None:
+        self.inner.sleep(seconds)
+
+
+@dataclass
+class _Meta:
+    decision: int
+    tick: int
+    early: bool
+    t_frame_source: float | None
+
+
+class ScreenActuator:
+    """``loop.Actuator`` on the screen, verified by memory (module docstring).
+
+    ``feed``: the live feed (``note_results``, ``importer``); ``executor``: an ``AsyncExecutor`` whose planner is a
+    :class:`MemoryActionPlanner` (its backend is wrapped in :class:`InputGate` here). ``dry_run``: the backend must
+    be a ``DryRunBackend`` (checked) and no result is noted to the feed (the actions did not happen); armed
+    (``dry_run=False``) needs ``guard`` = an :class:`OfflineGuard` result that passed (else ``ValueError``).
+    Caps: more than ``max_rate_s`` actions per second on average over ``rate_window_s`` (default 5 s: bursts of 20)
+    or more than ``max_actions`` in all disarm the actuator (0 / None = no cap), as does ``stop_file`` appearing.
+    ``synchronous``: plan and run each action on the caller's thread at submit (the lockstep replay; the executor
+    is then not started and must have ``verify=False``)."""
+
+    def __init__(self, feed: Any, executor: Any, *, log_path: str | Path | None = None, max_rate_s: float | None = 4.0,
+                 max_actions: int | None = 400, stop_file: str | Path | None = None, dry_run: bool = True,
+                 guard: GuardResult | None = None, tracker: ToggleTracker | None = None,
+                 clock: Callable[[], float] | None = None, synchronous: bool = False, rate_window_s: float = 5.0,
+                 echo: Callable[[str], None] | None = None, screen_hud: Callable[[], Any] | None = None) -> None:
+        inner = executor.backend
+        if dry_run and not isinstance(inner, DryRunBackend):
+            raise ValueError("ScreenActuator(dry_run=True) needs a DryRunBackend")
+        if not dry_run and (guard is None or not guard.ok):
+            raise ValueError(f"ScreenActuator: refusing to arm: {guard.reason if guard is not None else 'no guard'}")
+        if synchronous and getattr(executor, "verify", False):
+            raise ValueError("ScreenActuator(synchronous=True) needs an executor with verify=False (a verification "
+                             "would wait for frames on the caller's own thread)")
+        self.feed = feed
+        self.executor = executor
+        self.planner = executor.planner
+        self.dry_run = bool(dry_run)
+        self.guard = guard
+        self.clock = clock or executor.clock
+        if tracker is None:
+            tracker = getattr(self.planner, "tracker", None)
+        self.tracker = tracker if tracker is not None else ToggleTracker()
+        self.events = EventLog()  # the actuator is the log's only writer (observe): each event once
+        if isinstance(self.planner, MemoryActionPlanner):
+            self.planner.tracker = self.tracker
+            self.planner.events = self.events
+        self.gate = InputGate(inner, self)
+        for key in _TOGGLE_KEYS:
+            try:
+                self.gate.toggle_pts[key] = self.planner.button_pt(f"toggle:{key}")
+            except (PlanError, KeyError, AttributeError):
+                pass
+        executor.backend = self.gate
+        self.max_rate_s = max_rate_s
+        self.max_actions = max_actions
+        self.rate_window_s = float(rate_window_s)
+        self.stop_file = Path(stop_file) if stop_file else None
+        self.synchronous = bool(synchronous)
+        self.echo = echo
+        self.screen_hud = screen_hud
+        self.disarmed: str | None = None
+        self.rows: list[dict[str, Any]] = []
+        self._fh: Any = None
+        if log_path:
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            self._fh = open(log_path, "w", encoding="utf-8")
+        self._lock = threading.Lock()
+        self._meta: dict[int, _Meta] = {}
+        self._tickets: list[ActionTicket] = []
+        self._submits: deque[float] = deque()
+        self._src: dict[int, float] = {}
+        self._last: Any = None
+        self._first = True
+        self._ev_cursor = 0
+        self.submitted = 0
+        self.refused = 0
+        self.notes: list[str] = []
+        self.plan_errors: dict[str, int] = {}
+        self.plan_error_reasons: dict[str, int] = {}
+
+    # ---- arming ----
+    def disarm(self, reason: str) -> None:
+        with self._lock:
+            if self.disarmed is None:
+                self.disarmed = reason
+                self.notes.append(f"disarmed: {reason}")
+        if self.echo is not None:
+            self.echo(f"actuator disarmed: {reason}")
+
+    def disarm_reason(self) -> str | None:
+        if self.disarmed is None and self.stop_file is not None and self.stop_file.exists():
+            self.disarm(f"stop file {self.stop_file}")
+        return self.disarmed
+
+    def _rate_ok(self, now: float) -> str | None:
+        self._submits.append(now)
+        while self._submits and now - self._submits[0] > self.rate_window_s:
+            self._submits.popleft()
+        if self.max_rate_s and len(self._submits) > self.max_rate_s * self.rate_window_s:
+            return f"rate cap: {len(self._submits)} actions in {self.rate_window_s:g} s (> {self.max_rate_s:g}/s)"
+        if self.max_actions and self.submitted > self.max_actions:
+            return f"action cap: more than {self.max_actions} actions"
+        return None
+
+    # ---- loop.Actuator ----
+    def submit(self, action: Any, *, decision: int, tick: int, early: bool) -> ActionTicket | None:
+        now = self.clock()
+        meta = _Meta(int(decision), int(tick), bool(early), self._src.get(int(tick)))
+        self.submitted += 1
+        why = self.disarm_reason()
+        if why is None:
+            cap = self._rate_ok(now)
+            if cap is not None:
+                self.disarm(cap)
+                why = self.disarmed
+        if why is not None:
+            self.refused += 1
+            self._write(self._row_refused(action, meta, now, f"disarmed: {why}"))
+            return None
+        ex = self.executor
+        if self.synchronous:
+            if self._last is None:  # nothing to plan from (the executor would wait for a frame on the caller's clock)
+                self.refused += 1
+                self._write(self._row_refused(action, meta, now, "no observation to plan from"))
+                return None
+            ex._seq += 1
+            t = ActionTicket(action, ex._seq, now)
+            self._meta[t.seq] = meta
+            self._tickets.append(t)
+            ex._run_ticket(t)
+            if self._last is not None:
+                self._drain(ex.observe(self._last))
+            return t
+        t = ex.submit(action)
+        with self._lock:
+            self._meta[t.seq] = meta
+            self._tickets.append(t)
+        return t
+
+    def observe(self, stamped: Any) -> list[ActionTicket]:
+        obs = stamped.observation
+        tick = int(obs.tick)
+        self._src[tick] = float(stamped.t_capture_start)
+        if len(self._src) > 4096:
+            for k in sorted(self._src)[:1024]:
+                del self._src[k]
+        self.events.extend(self._new_events(obs))
+        if self._first:
+            self._first = False
+            self._check_calibration(obs)
+        self.disarm_reason()
+        shim = MemEstimateShim(stamped, self.tracker, self.events, gd=getattr(self.planner, "gd", None),
+                               screen_hud=self.screen_hud)
+        try:
+            st = replace(stamped, estimate=shim)
+        except TypeError:
+            st = _Stamped(stamped, shim)
+        self._last = st
+        fin = self.executor.observe(st)
+        self._drain(fin)
+        return fin
+
+    def close(self) -> None:
+        self.disarm("closed")
+        if not self.synchronous:
+            self.executor.close()
+        if self._last is not None:
+            self._drain(self.executor.observe(self._last))
+        with self._lock:
+            if self._fh is not None:
+                self._fh.close()
+                self._fh = None
+
+    def idle(self) -> bool:
+        return self.synchronous or self.executor.idle()
+
+    # ---- internals ----
+    def _new_events(self, obs: Any) -> list[Any]:
+        """The importer's events since the last frame (its own append-only log: exact and each once); without an
+        importer, the Observation's events (built with ``since`` = the previous frame)."""
+        ms = getattr(getattr(self.feed, "importer", None), "ms", None)
+        evs = getattr(getattr(ms, "events", None), "events", None)
+        if isinstance(evs, list):
+            if self._ev_cursor > len(evs):
+                self._ev_cursor = 0
+            out = evs[self._ev_cursor:]
+            self._ev_cursor = len(evs)
+            return list(out)
+        return list(obs.events or ())
+
+    def _check_calibration(self, obs: Any) -> None:
+        calib = getattr(self.planner, "calib", None)
+        side = getattr(getattr(obs, "my_board", None), "map_side", None)
+        if calib is None or side is None or calib.my_map_side == side:
+            return
+        msg = f"calibration side {calib.my_map_side!r} != our field's map side {side!r}"
+        self.notes.append(msg)
+        if not self.dry_run:
+            self.disarm(msg)
+
+    def _drain(self, finished: Sequence[ActionTicket]) -> None:
+        results = []
+        for t in finished:
+            row = self._row(t)
+            self._write(row)
+            if not self.dry_run and not row["plan_error"]:
+                results.append(self._result(t, row))
+        if results:
+            note = getattr(self.feed, "note_results", None)
+            if note is not None:
+                note(results)
+
+    def _result(self, t: ActionTicket, row: dict[str, Any]) -> ActionResult:
+        obs = getattr(self._last, "observation", None)
+        tick = row["verify_tick"] if row["verify_tick"] is not None else int(getattr(obs, "tick", row["tick"]))
+        info: dict[str, Any] = {"live": row["reason"] or "verified"}
+        eff = row.get("effect") or {}
+        for k in ("tower_id", "cost", "value"):
+            if k in eff:
+                info[k] = eff[k]
+        return ActionResult(tick=int(tick), player=int(getattr(obs, "player", 0)), seq=int(t.seq), action=t.action,
+                            accepted=bool(row["ok"]), reason=None, info=info)
+
+    @staticmethod
+    def _check_of(t: ActionTicket) -> MemCheck | None:
+        res = t.result
+        for s in (res.steps if res is not None else ()):
+            if s.kind == "verify" and isinstance(s.check, MemCheck):
+                return s.check
+        return None
+
+    def _row(self, t: ActionTicket) -> dict[str, Any]:
+        meta = self._meta.pop(t.seq, None) or _Meta(-1, -1, False, None)
+        res = t.result
+        reason = res.reason if res is not None else "no result"
+        ok = bool(res is not None and res.ok)
+        chk = self._check_of(t)
+        verified = (not self.dry_run) and chk is not None and chk.passed and t.t_verified is not None
+        if ok and chk is not None and chk.mismatch:
+            ok, reason = False, chk.mismatch
+        plan_error = reason.startswith("plan:")
+        kind = type(t.action).__name__
+        if plan_error:
+            self.plan_errors[kind] = self.plan_errors.get(kind, 0) + 1
+            self.plan_error_reasons[reason] = self.plan_error_reasons.get(reason, 0) + 1
+        if ok and not self.dry_run and chk is None:
+            reason = "no memory predicate (not verified)"
+        first = self.gate.first_input(t.t_start, t.t_last_input)
+        fsrc = meta.t_frame_source
+        vsrc = t.t_effect_capture if verified else None
+        row = {
+            "seq": int(t.seq), "decision": meta.decision, "decision_id": f"t{meta.tick}", "tick": meta.tick,
+            "early": meta.early, "kind": kind, "action": repr(t.action), "t_submit": _r(t.t_submit),
+            "t_first_input": _r(first), "t_last_input": _r(t.t_last_input),
+            "t_verified": _r(t.t_verified) if verified else None,
+            "verify_tick": chk.frame_tick if verified else None, "verify_source_t": _r(vsrc),
+            "ok": ok, "reason": reason, "attempts": int(res.attempts) if res is not None else 0,
+            "dry_run": self.dry_run,
+            "t_frame_source": _r(fsrc),
+            "frame_to_input_ms": None if fsrc is None or first is None else round(1000.0 * (first - fsrc), 2),
+            "frame_to_verified_ms": None if fsrc is None or vsrc is None else round(1000.0 * (vsrc - fsrc), 2),
+            "plan_error": plan_error, "effect": chk.effect() if (chk is not None and verified) else None,
+        }
+        if self.echo is not None:
+            self.echo(f"action {row['seq']} d{row['decision']} t{row['tick']} {row['action']}: "
+                      f"{'ok' if ok else 'FAILED'}{(' (' + reason + ')') if reason else ''}")
+        return row
+
+    def _row_refused(self, action: Any, meta: _Meta, now: float, reason: str) -> dict[str, Any]:
+        return {"seq": None, "decision": meta.decision, "decision_id": f"t{meta.tick}", "tick": meta.tick,
+                "early": meta.early, "kind": type(action).__name__, "action": repr(action), "t_submit": _r(now),
+                "t_first_input": None, "t_last_input": None, "t_verified": None, "verify_tick": None,
+                "verify_source_t": None, "ok": False, "reason": reason, "attempts": 0, "dry_run": self.dry_run,
+                "t_frame_source": _r(meta.t_frame_source), "frame_to_input_ms": None, "frame_to_verified_ms": None,
+                "plan_error": False, "effect": None}
+
+    def _write(self, row: dict[str, Any]) -> None:
+        with self._lock:
+            self.rows.append(row)
+            if self._fh is not None:
+                self._fh.write(json.dumps(row, default=str) + "\n")
+                self._fh.flush()
+
+    # ---- reporting ----
+    def summary(self) -> dict[str, Any]:
+        rows = list(self.rows)
+
+        def dist(xs: list[float]) -> dict[str, Any]:
+            from bloonsim.live.loop import dist as _dist
+
+            return _dist(xs)
+
+        ver = [r for r in rows if r["verify_source_t"] is not None]
+        return {
+            "dry_run": self.dry_run, "submitted": self.submitted, "rows": len(rows),
+            "ok": sum(1 for r in rows if r["ok"]), "failed": sum(1 for r in rows if not r["ok"]),
+            "refused": self.refused, "plan_errors": dict(self.plan_errors),
+            "plan_error_total": sum(self.plan_errors.values()), "plan_error_reasons": dict(self.plan_error_reasons),
+            "by_kind": _count(r["kind"] for r in rows),
+            "verify_failed": sum(1 for r in rows if str(r["reason"]).startswith("verify failed")),
+            "frame_to_input_ms": dist([r["frame_to_input_ms"] for r in rows if r["frame_to_input_ms"] is not None]),
+            "frame_to_verified_ms": dist([r["frame_to_verified_ms"] for r in ver
+                                          if r["frame_to_verified_ms"] is not None]),
+            "input_to_verified_ms": dist([1000.0 * (r["verify_source_t"] - r["t_last_input"]) for r in ver
+                                          if r["t_last_input"] is not None]),
+            "toggles": self.tracker.toggles(), "toggle_clicks": self.tracker.clicks,
+            "toggle_corrections": list(self.tracker.corrections), "disarmed": self.disarmed, "notes": list(self.notes),
+            "guard": None if self.guard is None else {"ok": self.guard.ok, "reason": self.guard.reason},
+        }
+
+
+class _Stamped:
+    """A stamped observation with another estimate (when ``dataclasses.replace`` does not apply)."""
+
+    def __init__(self, base: Any, estimate: Any) -> None:
+        self._base = base
+        self.estimate = estimate
+
+    @property
+    def observation(self) -> Any:
+        return self.estimate.observation
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def _r(v: float | None) -> float | None:
+    return None if v is None else round(float(v), 6)
+
+
+def _count(xs: Iterable[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for x in xs:
+        out[x] = out.get(x, 0) + 1
+    return out
+
+
+def read_actuation(path: str | Path) -> list[dict[str, Any]]:
+    """The rows of an actuation log (JSON lines)."""
+    out = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                out.append(json.loads(line))
+    return out
+
+
+__all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "DEFAULT_ALLOW_MODES", "Disarmed", "EventLog", "GuardResult",
+           "InputGate", "MemCheck", "MemEstimateShim", "MemoryActionPlanner", "OfflineGuard", "PRIVATE_NOTE",
+           "PRIVATE_RULE", "PowerReadiness", "ScreenActuator", "ToggleTracker", "read_actuation"]
