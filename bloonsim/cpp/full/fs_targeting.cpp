@@ -56,6 +56,57 @@ void field_origin(const Side& side, float* ox, float* oy) {
     }
 }
 
+// [C10-2 / C10-3] test hook: BLOONSIM_GRID_CHECK=<file> (read once; tests/fast/test_grid_incremental.py). At the end
+// of every BLOONS phase (grid_hook) the bloon table's live-row list is checked against the purge marks (ascending,
+// n - n_purged entries, none purged). The counts are written to <file> at exit as "key=value" lines. Off (one
+// predictable test of a static bool per phase) unless the variable is set
+struct GridCheck {
+    bool on = false, inject = false;
+    std::string path;
+    std::atomic<unsigned long long> live_checks{0}, live_bad{0};
+};
+static GridCheck& grid_check_state() {
+    static GridCheck* s = [] {
+        GridCheck* p = new GridCheck();
+        const char* e = std::getenv("BLOONSIM_GRID_CHECK");
+        if (e && *e) {
+            std::string v(e);
+            if (v.rfind("inject:", 0) == 0) {
+                p->inject = true;
+                v = v.substr(7);
+            }
+            p->path = v;
+            p->on = true;
+            std::atexit([] {
+                GridCheck& q = grid_check_state();
+                if (FILE* f = std::fopen(q.path.c_str(), "w")) {
+                    std::fprintf(f, "live_checks=%llu\nlive_bad=%llu\n", q.live_checks.load(), q.live_bad.load());
+                    std::fclose(f);
+                }
+            });
+        }
+        return p;
+    }();
+    return *s;
+}
+static inline bool grid_check_on() {
+    static const bool on = grid_check_state().on;
+    return on;
+}
+// the live-row list equals the rows without a purge mark, ascending
+static void grid_check_live(const Bloons& b) {
+    GridCheck& q = grid_check_state();
+    q.live_checks++;
+    bool ok = (i64)b.live.size() == b.n - b.n_purged && (i64)b.purged.size() >= b.n;
+    i64 prev = -1;
+    for (size_t t = 0; ok && t < b.live.size(); t++) {
+        const i64 r = b.live[t];
+        ok = r > prev && r < b.n && !b.purged[(size_t)r];
+        prev = r;
+    }
+    if (!ok) q.live_bad++;
+}
+
 // [C4b] (d2e NaN last, -rbe) as one unsigned key: d2e mapped to an order-preserving 32-bit pattern (-0 as +0, every
 // NaN equal and above +inf, as eq_nan / lt_nan_last order them), -rbe offset by 2^31 below it. Comparing the keys,
 // then the row, is the comparator `less` of build_grid; *ok is cleared when an -rbe does not fit 32 bits
@@ -91,9 +142,8 @@ void build_grid(const Data& d, Side& side) {
     i64 n = b.n;  // the row space: per-row arrays (rkey, rmoved, the scans' per-row buffers) have n entries
     // [C9-1] purged rows (fs_bloons.cpp purge_dead) are not in the reference's table and are not binned: the grid
     // holds the m = n - n_purged rows the reference's grid holds (this tick's dead rows included), in the same order
-    const u8* pg = b.purged.data();
     const bool any_pg = b.n_purged > 0;
-    const i64 m = n - b.n_purged;
+    const i64 m = (i64)b.live.size();  // [C10-2] == n - n_purged
     g.rows.resize((size_t)m);
     g.keys.resize((size_t)m);
     if (m == 0) return;
@@ -112,24 +162,14 @@ void build_grid(const Data& d, Side& side) {
     keys.resize((size_t)n);
     rk.resize((size_t)n);
     d2e.resize((size_t)n);
-    // [C9-1] with purged rows present, every pass walks the list of kept rows (built without a branch per row: the
-    // purged rows lie scattered between live ones and a test per row mispredicts), in ascending row order as before
-    Scratch<i64> kr_s;
-    std::vector<i64>& kr = *kr_s;
-    if (any_pg) {
-        kr.resize((size_t)n);
-        i64* kp = kr.data();
-        i64 j = 0;
-        for (i64 i = 0; i < n; i++) {
-            kp[j] = i;
-            j += pg[i] ^ 1;
-        }
+    // [C9-1] with purged rows present, every pass walks the list of kept rows, in ascending row order as before;
+    // [C10-2] that list is the bloon table's live-row list (no per-build list any more)
+    const i64* kr = b.live.data();
+    if (any_pg)
         std::fill(keys.begin(), keys.end(), overflow_key);  // a purged row's key: only rkey reads it (conservative)
-    }
     auto each = [&](auto&& f) FS_INLINE {
         if (any_pg) {
-            const i64* kp = kr.data();
-            for (i64 t = 0; t < m; t++) f(kp[t]);
+            for (i64 t = 0; t < m; t++) f(kr[t]);
         } else {
             for (i64 i = 0; i < n; i++) f(i);
         }
@@ -181,7 +221,7 @@ void build_grid(const Data& d, Side& side) {
         }
     };
     if (m < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
-        if (any_pg) std::copy(kr.begin(), kr.begin() + m, rows);
+        if (any_pg) std::copy(kr, kr + m, rows);
         else
             for (i64 i = 0; i < n; i++) rows[i] = i;
         if (packed) {
@@ -270,6 +310,7 @@ Grid& get_grid(const Data& d, Side& side) {
 
 // end of the BLOONS phase (engine.bloons._grid_hook)
 void grid_hook(Ctx& c, Side& side) {
+    if (grid_check_on()) grid_check_live(side.bloons);  // [C10-2] test hook only
     side.grid.valid = false;
     if (!side.towers.empty() || !side.tasks.empty()) build_grid(c.d, side);
 }

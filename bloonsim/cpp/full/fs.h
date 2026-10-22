@@ -603,6 +603,11 @@ struct Bloons {
     // build, the export, the observation, the counts. Per row, n entries; all 0 after an import or a compaction
     std::vector<u8> purged;
     i64 n_purged = 0;
+    // [C10-2] the live-row list: the ascending indices of the rows that are not purged (live.size() == n - n_purged).
+    // Appended by every row append (fill_row), stable-filtered by purge_dead, rebuilt by compact and the import; every
+    // per-row pass of the BLOONS phase and the grid build walks it instead of [0, n). Internal (not exported); a clone
+    // copies it
+    std::vector<i64> live;
 
     void resize(i64 m);
     i64 row_of(i64 bid) const {  // ids ascending. [C4b] branchless lower bound (the same row)

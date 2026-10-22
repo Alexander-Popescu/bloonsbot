@@ -118,6 +118,9 @@ FS_SPLIT static void compact(Bloons& b) {
     // [C9-1] every dead row is gone: the purge marks with them
     if (w > 0) std::memset(b.purged.data(), 0, (size_t)w);
     b.n_purged = 0;
+    // [C10-2] every row is live again, in row order
+    b.live.resize((size_t)w);
+    for (i64 i = 0; i < w; i++) b.live[(size_t)i] = i;
 }
 
 // [C9-1] drop a dead row's sparse entries as BloonTable.compact does (the dicts lose the dead ids); the value reset
@@ -130,39 +133,48 @@ FS_INLINE static inline void sp_drop(Sparse<T>& s, i64 i) {
     }
 }
 
+// [C10-2] the real compaction runs when the purged rows pass half the table or this many rows (C9-1: a quarter or
+// 64; the purged rows no longer cost the per-row passes, only the row space of the per-row scratch arrays).
+// Measured 64 / 128 / 256 (PERFORMANCE 10.17)
+static const i64 COMPACT_ROWS = 256;
+
 // [C9-1] lazy compaction, at the point where BloonTable.compact runs (the start of the side's BLOONS phase). The
 // dead rows not yet purged are marked purged and lose their sparse entries: from here on no reader sees them (row_of,
 // the grid build, the export, the observation, the counts), which is the reference's table after its compaction.
-// The column move (compact above) runs only when the purged rows reach a quarter of the table or 64 rows. Why the
+// The column move (compact above) runs only when the purged rows reach half the table or COMPACT_ROWS rows. Why the
 // digest cannot change: the reference's compaction is a stable filter, and every C++ comparison between rows is
 // relative (the grid's row tie-break, append order, row_of by ascending id), never on an absolute index
 FS_SPLIT static void purge_dead(Bloons& b) {
     const i64 n = b.n;
-    if (n == 0) return;
+    const i64 nl = (i64)b.live.size();
+    if (nl == 0) return;
     const u8* alv = b.alive.data();
     u8* pg = b.purged.data();
-    // the dead rows not yet purged (alive | purged == 0), 8 rows per step: alive and purged are 0 / 1 bytes, so a
-    // word of (alive | purged) equal to 0x0101.. holds none
+    // [C10-2] the dead rows not yet purged are the dead rows of the live-row list; one branch-free pass splits it into
+    // the rows that stay live (written back in place, ascending) and the fresh dead rows (ascending)
     Scratch<i64> fresh_s;
     std::vector<i64>& fresh = *fresh_s;
-    i64 i0 = 0;
-    for (; i0 + 8 <= n; i0 += 8) {
-        u64 wa, wp;
-        std::memcpy(&wa, alv + i0, 8);
-        std::memcpy(&wp, pg + i0, 8);
-        if ((wa | wp) == 0x0101010101010101ull) continue;
-        for (i64 i = i0; i < i0 + 8; i++)
-            if ((alv[i] | pg[i]) == 0) fresh.push_back(i);
+    fresh.resize((size_t)nl);
+    i64* lv = b.live.data();
+    i64* fr = fresh.data();
+    i64 w = 0, f = 0;
+    for (i64 t = 0; t < nl; t++) {
+        const i64 r = lv[t];
+        const i64 a = alv[r] != 0;
+        lv[w] = r;
+        fr[f] = r;
+        w += a;
+        f += a ^ 1;
     }
-    for (i64 i = i0; i < n; i++)
-        if ((alv[i] | pg[i]) == 0) fresh.push_back(i);
-    if (fresh.empty()) return;
+    if (f == 0) return;  // nothing written: w == t at every step
+    fresh.resize((size_t)f);
     FS_PROF(PR_COMPACT);
-    const i64 np = b.n_purged + (i64)fresh.size();
-    if (np * 4 > n || np > 64) {
-        compact(b);
+    const i64 np = b.n_purged + f;
+    if (np * 2 > n || np > COMPACT_ROWS) {
+        compact(b);  // rebuilds the live-row list
         return;
     }
+    b.live.resize((size_t)w);
     const bool st_any = b.statuses.any, hr_any = b.hit_ring.any, ma_any = b.moab_ancestors.any;
     const bool ov_any = b.overflow.any, ld_any = b.last_damage_type.any, ef_any = b.engine_flags.any;
     const bool rh_any = b.regrow_history.any;
@@ -205,6 +217,7 @@ struct NewRow {
 static void fill_row(Bloons& b, NewRow& r) {
     i64 i = b.n;
     b.n = i + 1;
+    b.live.push_back(i);  // [C10-2] a new row is live (the highest index: the list stays ascending)
     b.id[i] = r.id; b.alive[i] = r.alive; b.popped[i] = r.popped; b.type_idx[i] = r.type_idx;
     b.spawned_type_idx[i] = r.spawned; b.health[i] = r.health; b.max_health[i] = r.max_health; b.route[i] = r.route;
     b.distance[i] = r.distance; b.x[i] = r.x; b.y[i] = r.y; b.camo[i] = r.camo; b.regrow[i] = r.regrow;
@@ -785,29 +798,33 @@ void process_bloons(Ctx& c) {
     upkeep_spawn_modifiers(side);
     purge_dead(b);  // [C9-1] BloonTable.compact (lazy: purge marks, the column move only past a threshold)
     i64 n0 = b.n;
-    if (n0) {
+    // [C10-2] the passes below walk the live-row list (ascending, the purged rows left out: they are dead, so every
+    // pass skipped them by `alive` / `active` before) up to its length at the start of the phase; rows appended during
+    // the phase (pops, regrows) sit at n0 and beyond, as before. The list may grow (and move) while statuses tick, so
+    // it is read through b.live.data() at the start of each pass
+    const i64 nl0 = (i64)b.live.size();
+    if (nl0) {
         const Data& d = c.d;
         const MapSide& ms = *side.ms;
         i64 rnd = side.round.round;
-        // [C4a] per-tick columns in reused scratch buffers
-        Scratch<u8> leak_s, active_s, stop_s, due_s, has_s_s;
-        Scratch<float> factor_s, rate_s, s_over_s;
+        // [C4a] per-tick columns in reused scratch buffers; [C10-2] leak / active per row, written for the live rows
+        // only (every reader below visits live rows only)
+        Scratch<u8> leak_s, active_s;
         std::vector<u8>& leak = *leak_s;
         std::vector<u8>& active = *active_s;
-        std::vector<u8>& stop = *stop_s;
-        std::vector<u8>& due = *due_s;
-        std::vector<u8>& has_s = *has_s_s;
-        std::vector<float>& factor = *factor_s;
-        std::vector<float>& rate = *rate_s;
-        std::vector<float>& s_over = *s_over_s;
         leak.resize((size_t)n0);
         active.resize((size_t)n0);
-        stop.assign((size_t)n0, 0);
-        due.assign((size_t)n0, 0);
-        has_s.assign((size_t)n0, 0);
-        factor.assign((size_t)n0, 1.0f);
-        rate.assign((size_t)n0, 1.0f);
-        s_over.assign((size_t)n0, 0.0f);
+        // [C10-4] the per-row results of the status pass (factor, the scaled-speed override, stop, the regrow rate)
+        // as a list in ascending row order instead of six per-tick columns over [0, n0): the move and the regrow pass
+        // take them by a two-pointer merge; a row without an entry has the columns' old defaults (factor 1, no
+        // override, stop 0, rate 1)
+        struct SRow {
+            i64 row;
+            float factor, s_over, rate;
+            u8 has_s, stop;
+        };
+        Scratch<SRow> sv_s;
+        std::vector<SRow>& sv = *sv_s;
         // [C9-7] one pre-move pass: leak / active (defined on the pre-move distance), the status row list
         // (status.iter_status_ids: rows with a statuses entry or engine flags, in vector order) and any_regrow. A row's
         // regrow flag is only ever cleared after this point (new rows sit at n0 and beyond), so any_regrow taken here
@@ -817,6 +834,7 @@ void process_bloons(Ctx& c) {
         std::vector<i64>& rows = *rows_s;
         bool any_regrow = false;
         {
+            const i64* lvp = b.live.data();
             const i64* rtp = b.route.data();
             const u8* alp = b.alive.data();
             const float* dsp = b.distance.data();
@@ -828,7 +846,8 @@ void process_bloons(Ctx& c) {
             u8* lkp = leak.data();
             u8* acp = active.data();
             u8 anyr = 0;
-            for (i64 i = 0; i < n0; i++) {
+            for (i64 t = 0; t < nl0; t++) {
+                const i64 i = lvp[t];
                 const i64 node = rtp[i];
                 const float L = (node >= 0 && node < nl) ? lut[node] : std::numeric_limits<float>::quiet_NaN();
                 const u8 lk = alp[i] && (dsp[i] >= L);
@@ -841,11 +860,15 @@ void process_bloons(Ctx& c) {
         }
         const std::vector<float>& stab = d.speed_table(rnd);
         float late = F(late_speed_factor(rnd));
-        // speed (float32): base * statuses (or the chain), ZOMG floor, late ramp, Euler step, rows lo..hi-1
-        auto move = [&](i64 lo, i64 hi) FS_INLINE_SPLIT {
+        // speed (float32): base * statuses (or the chain), ZOMG floor, late ramp, Euler step. [C10-2] moves the live
+        // rows from the cursor `lp` up to (not including) row `hi`, in ascending order; `sp` is the status list cursor
+        i64 lp = 0;
+        size_t sp = 0;
+        auto move = [&](i64 hi) FS_INLINE_SPLIT {
             FS_PROF(PR_BMOVE);
             // [C4b] the columns as local pointers: the u8 stores (underground) may alias anything, so member
             // vectors would be reloaded after every store
+            const i64* lvp = b.live.data();
             const i64* tip = b.type_idx.data();
             const i64* rtp = b.route.data();
             float* dist = b.distance.data();
@@ -853,21 +876,29 @@ void process_bloons(Ctx& c) {
             float* by = b.y.data();
             u8* ugp = b.underground.data();
             const float* st = stab.data();
-            const u8* hsp = has_s.data();
-            const float* sop = s_over.data();
-            const float* fcp = factor.data();
+            const SRow* svp = sv.data();
+            const size_t ns = sv.size();
             const u8* act = active.data();
-            const u8* stopp = stop.data();
             const i64 zi = d.zomg_idx;
             const BloonType* bts = d.bloons.data();
-            for (i64 i = lo; i < hi; i++) {
+            for (; lp < nl0; lp++) {
+                const i64 i = lvp[lp];
+                if (i >= hi) break;
                 i64 ti = tip[i];
                 float base = st[ti];
-                float s = hsp[i] ? sop[i] : base * fcp[i];
+                float s;
+                u8 stop_i = 0;
+                if (sp < ns && svp[sp].row == i) {  // the status pass ticked this row (entries ascending, all live)
+                    const SRow& q = svp[sp++];
+                    s = q.has_s ? q.s_over : base * q.factor;
+                    stop_i = q.stop;
+                } else {
+                    s = base * 1.0f;  // the old default factor column
+                }
                 if (zi >= 0 && ti == zi) s = np_max(s, base * 0.5f);
                 float ls = late * s;
                 float stp = ls * DT_F;
-                if (act[i] && !stopp[i]) {
+                if (act[i] && !stop_i) {
                     const float nd = dist[i] + stp;
                     dist[i] = nd;
                     const Route* r = ms.route(rtp[i]);
@@ -901,7 +932,7 @@ void process_bloons(Ctx& c) {
                 if (!st_ok && !ef_ok) continue;
                 if (!active[i]) continue;
                 if (interleave && i > front) {
-                    move(front, i);
+                    move(i);  // [C10-2] the rows [front, i) (the cursor stands at front)
                     front = i;
                 }
                 bool had = b.statuses.st[i] != 0;
@@ -922,46 +953,71 @@ void process_bloons(Ctx& c) {
                         }
                     }
                 }
-                factor[i] = F(st.factor);
+                // [C10-4] the row's entry (rows are ticked in ascending order and each at most once, always before
+                // the move reaches them, so the list stays ascending)
+                SRow q;
+                q.row = i;
+                q.factor = F(st.factor);
+                q.has_s = 0;
+                q.s_over = 0.0f;
                 if (st.scales.size() > 1) {
-                    has_s[i] = 1;
+                    q.has_s = 1;
                     double s = (double)stab[b.type_idx[i]];
                     for (double k : st.scales) s = f32(s * k);
-                    s_over[i] = F(s);
+                    q.s_over = F(s);
                 }
-                stop[i] = st.stop;
-                if (b.regrow[i]) rate[i] = regrow_rate(side, i);
+                q.stop = st.stop;
+                q.rate = b.regrow[i] ? regrow_rate(side, i) : 1.0f;
+                sv.push_back(q);
             }
         }
-        move(front, n0);
-        // (any_regrow: the pre-move pass, C9-7) the regrow timers and the todo order are defined after the move
+        move(n0);
+        // (any_regrow: the pre-move pass, C9-7) the regrow timers and the todo order are defined after the move.
+        // [C10-4] `due` travels with the todo entry (tdue) instead of a per-row column
         Scratch<i64> todo_s;
         std::vector<i64>& todo = *todo_s;
-        for (i64 i = 0; i < n0; i++) {
-            if (any_regrow && active[i] && b.regrow[i]) {
-                float inc = rate[i] * DT_F;
-                b.regrow_timer[i] = b.regrow_timer[i] + inc;
-                if (b.regrow_timer[i] >= REGROW_INTERVAL) {
-                    b.regrow_timer[i] = b.regrow_timer[i] - REGROW_INTERVAL;
-                    due[i] = 1;
+        Scratch<u8> tdue_s;
+        std::vector<u8>& tdue = *tdue_s;
+        {
+            const i64* lvp = b.live.data();
+            const SRow* svp = sv.data();
+            const size_t ns = sv.size();
+            size_t rp = 0;
+            for (i64 t = 0; t < nl0; t++) {
+                const i64 i = lvp[t];
+                float rate_i = 1.0f;
+                if (rp < ns && svp[rp].row == i) rate_i = svp[rp++].rate;
+                u8 due_i = 0;
+                if (any_regrow && active[i] && b.regrow[i]) {
+                    float inc = rate_i * DT_F;
+                    b.regrow_timer[i] = b.regrow_timer[i] + inc;
+                    if (b.regrow_timer[i] >= REGROW_INTERVAL) {
+                        b.regrow_timer[i] = b.regrow_timer[i] - REGROW_INTERVAL;
+                        due_i = 1;
+                    }
+                }
+                if (leak[i] || (active[i] && b.popped[i]) || due_i) {
+                    todo.push_back(i);
+                    tdue.push_back(due_i);
                 }
             }
-            if (leak[i] || (active[i] && b.popped[i]) || due[i]) todo.push_back(i);
         }
         if (!todo.empty()) {
             FS_PROF(PR_POP);
             Scratch<NewRow> pending_s;  // [C4a] reused buffer
             std::vector<NewRow>& pending = *pending_s;
-            for (i64 i : todo) {
+            for (size_t k = 0; k < todo.size(); k++) {
+                const i64 i = todo[k];
+                const bool due_i = tdue[k] != 0;
                 if (leak[i]) do_leak(c, side, i);
                 else if (b.popped[i]) {
                     // [fix-regen] engine.bloons._regen_pop_back: CRegenStatusEffect::UpgradeBloon @0x1001eac20 pops
                     // the history back in CBloon::Process; PopBloon then copies the shortened history to the children
-                    if (due[i] && b.regrow_history.st[i] && b.regrow_history.v[i].size() >= 2)
+                    if (due_i && b.regrow_history.st[i] && b.regrow_history.v[i].size() >= 2)
                         b.regrow_history.v[i].pop_back();
                     pop_recursive(c, side, i, pending);
                 }
-                else if (due[i]) do_regrow(c, side, i, pending);
+                else if (due_i) do_regrow(c, side, i, pending);
             }
             flush(b, pending);
         }
