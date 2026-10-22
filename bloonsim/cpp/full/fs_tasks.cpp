@@ -72,6 +72,7 @@ static void run_children(Ctx& c, const TaskNode& task, const TCtx& t, const std:
     // [C4b] one context reused across the children: copy-assigning `t` keeps the path buffer's capacity, so a child
     // costs no allocation (each child still starts from a fresh copy of `t`)
     TCtx ct;
+    LentBuffer<int> ct_path(ct.path);  // [C10-6] the path buffer from the scratch pool (one allocation per call before)
     ct.path.reserve(t.path.size() + 1);
     auto one = [&](int i) {
         if (contains(task.disabled, i) || i < 0 || i >= (int)task.children.size()) return;
@@ -166,9 +167,11 @@ static void aoe_apply(Ctx& c, const TaskNode& n, TCtx& t, double cx, double cy) 
     Scratch<i64> ids_s;  // [C4b] a lease (the children may lease their own)
     std::vector<i64>& ids = *ids_s;
     for (i64 r : rows) ids.push_back(b.id[r]);
+    Scratch<int> one_s;  // [C10-6] a lease: the one-index list without an allocation per child index
+    std::vector<int>& one = *one_s;
     for (int j = 0; j < (int)n.children.size(); j++) {
         if (contains(n.disabled, j)) continue;
-        const std::vector<int> one{j};  // [C4b] one per child index, not per bloon
+        one.assign(1, j);  // [C4b] one per child index, not per bloon
         for (i64 bid : ids) {
             i64 r = side.bloons.row_of(bid);
             if (r < 0) continue;
@@ -209,7 +212,8 @@ static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
     if (n.x.duration > 0.0) {
         Task task;
         task.kind = TK_AOE;
-        LiveTask& l = task.l;
+        task.l.make();  // [C10-6]
+        LiveTask& l = *task.l;
         live_head(c, t, l, n);
         l.ox = cx;
         l.oy = cy;
@@ -227,7 +231,8 @@ static Task make_timer(Ctx& c, const TaskNode& n, TCtx& t, int kind, double dela
                        double elapsed) {
     Task task;
     task.kind = kind;
-    LiveTask& l = task.l;
+    task.l.make();  // [C10-6]
+    LiveTask& l = *task.l;
     // hit_bloon is read before the id is drawn in Python, but neither draws anything else: same order of effects
     live_head(c, t, l, n);
     l.delay = f32(delay);
@@ -259,7 +264,7 @@ static void run_timer_children(Ctx& c, Side& side, LiveTask& l);
 // then re-arms TimeDelay while loops are left
 static void timerfire_step(Ctx& c, Side& side, Task& task, double dt) {
     if (!task.alive) return;
-    LiveTask& l = task.l;
+    LiveTask& l = *task.l;
     l.elapsed = f32(l.elapsed - f32(dt));
     if (!(0.0 >= l.elapsed)) return;
     l.elapsed = 0.0;
@@ -301,7 +306,7 @@ static void do_effect(Ctx& c, const TaskNode& n, TCtx& t) {
     std::vector<int> all;
     for (int i = 0; i < (int)n.children.size(); i++) all.push_back(i);
     Task task = make_timer(c, n, t, TK_EFFECT, d, std::move(all), px, py, true, h, true, px, py, 1, d);
-    LiveTask& l = task.l;
+    LiveTask& l = *task.l;
     l.has_child_dir = true;
     l.cdx = vx;
     l.cdy = vy;
@@ -515,7 +520,7 @@ static void chain_path(Ctx& c, LiveTask& st, const TaskNode& n, TCtx& t, i64 row
 
 // Attack @0x1003a0dcc under the firing weapon's filter (engine.tasks.core._chain_weapon_filter)
 static void chain_attack(Ctx& c, Task& task, const TaskNode& n, TCtx& t, size_t node) {
-    LiveTask& st = task.l;
+    LiveTask& st = *task.l;
     if (!st.owner_tower) {
         task.alive = false;
         return;
@@ -559,7 +564,8 @@ static void do_chain(Ctx& c, const TaskNode& n, TCtx& t) {
     if (row < 0 || !b.alive[row]) return;
     Task task;
     task.kind = TK_CHAIN;
-    LiveTask& st = task.l;
+    task.l.make();  // [C10-6]
+    LiveTask& st = *task.l;
     live_head(c, t, st, n);  // id = new_id()
     st.ox = f32(t.ox);
     st.oy = f32(t.oy);
@@ -572,7 +578,7 @@ static void do_chain(Ctx& c, const TaskNode& n, TCtx& t) {
 }
 
 static void live_chain(Ctx& c, Side& side, Task& task) {
-    LiveTask& st = task.l;
+    LiveTask& st = *task.l;
     if (st.cstate == 1) {
         st.linger = (double)F(F((float)st.linger) - F(DT_F));
         if (0.0f >= F((float)st.linger)) task.alive = false;
@@ -912,7 +918,8 @@ static void do_remove_status(Ctx& c, const TaskNode& n, TCtx& t) {
 static void do_spawn_event(Ctx& c, const TaskNode& n, TCtx& t) {
     Task task;
     task.kind = TK_SPAWN_EVENT;
-    LiveTask& l = task.l;
+    task.l.make();  // [C10-6]
+    LiveTask& l = *task.l;
     live_head(c, t, l, n);
     l.remaining = f32(n.x.se_duration);
     l.count = -1;
@@ -924,7 +931,7 @@ static void do_spawn_event(Ctx& c, const TaskNode& n, TCtx& t) {
 
 // CBloonSpawnedEventWeaponTask::Process @0x1003a0286
 static void live_spawn_event(Task& task) {
-    LiveTask& l = task.l;
+    LiveTask& l = *task.l;
     l.remaining = f32(l.remaining - DT);
     if (0.0 >= l.remaining) task.alive = false;
 }
@@ -966,7 +973,7 @@ void on_bloon_spawned(Ctx& c, Side& side, i64 bid) {
             pw_status_on_spawn(c, side, *tp, bid);
             continue;
         }
-        LiveTask& l = tp->l;
+        LiveTask& l = *tp->l;
         l.count -= 1;
         i64 row = side.bloons.row_of(bid);
         const TaskNode& n = *l.node;
@@ -1160,7 +1167,8 @@ static void do_sacrifice(Ctx& c, const TaskNode& n, TCtx& t) {
     }
     Task task;
     task.kind = TK_SACRIFICE;
-    LiveTask& st = task.l;
+    task.l.make();  // [C10-6]
+    LiveTask& st = *task.l;
     st.id = c.s.new_id();
     st.owner_tower = self;
     st.owner_player = t.owner_player;
@@ -1172,7 +1180,7 @@ static void do_sacrifice(Ctx& c, const TaskNode& n, TCtx& t) {
 
 // CSacrificeTask::Process @0x100484bca
 static void live_sacrifice(Ctx& c, Side& side, Task& task) {
-    LiveTask& st = task.l;
+    LiveTask& st = *task.l;
     Tower* tw = side.tower(st.owner_tower);
     if (!tw) {
         task.alive = false;
@@ -1278,7 +1286,7 @@ static void run_timer_children(Ctx& c, Side& side, LiveTask& l) {
 
 // engine.tasks.core.live_timer (MultiFire ShotDelay): count up, fire at elapsed >= delay
 FS_SPLIT static void live_timer(Ctx& c, Side& side, Task& task) {
-    LiveTask& l = task.l;
+    LiveTask& l = *task.l;
     l.elapsed = f32(l.elapsed + DT);
     if (l.elapsed < l.delay) return;
     run_timer_children(c, side, l);
@@ -1293,7 +1301,7 @@ FS_SPLIT static void live_timer(Ctx& c, Side& side, Task& task) {
 // engine.tasks.core.live_effect (CEffectTask::Process)
 FS_SPLIT static void live_effect(Ctx& c, Side& side, Task& task) {
     if (!task.alive) return;
-    LiveTask& l = task.l;
+    LiveTask& l = *task.l;
     if (l.e_has_anim_end && l.e_loops > 0) {
         l.e_anim_t = f32(l.e_anim_t + f32(f32(DT) * 1.0));
         if (l.e_anim_t >= l.e_anim_end) {
@@ -1313,7 +1321,7 @@ FS_SPLIT static void live_effect(Ctx& c, Side& side, Task& task) {
 
 // engine.tasks.core.live_aoe: AreaOfEffect Duration > 0 refires every tick until its duration ends
 FS_SPLIT static void live_aoe(Ctx& c, Side& side, Task& task) {
-    LiveTask& l = task.l;
+    LiveTask& l = *task.l;
     l.elapsed = f32(l.elapsed + DT);
     if (l.elapsed >= l.duration) {
         task.alive = false;
@@ -1420,7 +1428,7 @@ void clean_targets(Ctx& c) {
 
 // engine.tasks.on_round_end for a non-projectile live task: remove_on_round_end -> silent removal
 static void live_on_round_end(Task& t) {
-    if (t.l.remove_on_round_end) t.alive = false;
+    if (t.l->remove_on_round_end) t.alive = false;  // [C10-6] every live3 kind owns its box
 }
 
 void tasks_on_round_end(Ctx& c, int slot) {

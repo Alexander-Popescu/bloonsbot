@@ -44,6 +44,14 @@ enum ProfId : int {
     PR_CNT_ROWS,
     PR_CNT_ELIG,
     PR_CNT_ALLOC,  // operator new calls inside the module (FS_PROFILE builds replace operator new to count them)
+    // [C10-6] collision allocation attribution: counting scopes (FS_PROF_ALLOC: calls and allocations, no clock read,
+    // so the timed rows around them keep their overhead); us/tick stays 0 for these rows
+    PR_ONCOLL,       // on_collision (fs_projectiles.cpp), inclusive of its sub-tasks
+    PR_HITMOABS,     // a hit_moabs push_back that grows the vector
+    PR_RING,         // ring_add (fs_projectiles.cpp)
+    PR_DMG_STATS,    // apply_damage_f's damage_by_tower / pops_by_tower stats (fs_status.cpp)
+    PR_STATUS_TASK,  // do_status_task (fs_status.cpp), the status applied on a hit
+    PR_PROJ_CHILD,   // run_proj_children (fs_projectiles.cpp): the sub-tasks of a hit / terminate
     PR_N
 };
 
@@ -76,6 +84,16 @@ struct ProfScope {
         g_prof.allocs[id] += g_prof.calls[PR_CNT_ALLOC] - a0;
     }
 };
+// [C10-6] a counting scope: calls and the operator new calls inside it (inclusive), no timer
+struct ProfAllocScope {
+    int id;
+    uint64_t a0;
+    explicit ProfAllocScope(int i) : id(i), a0(g_prof.calls[PR_CNT_ALLOC]) {}
+    ~ProfAllocScope() {
+        g_prof.calls[id]++;
+        g_prof.allocs[id] += g_prof.calls[PR_CNT_ALLOC] - a0;
+    }
+};
 // [C4b] SIGPROF sampler (profile builds): the interrupted pc and the frame-pointer chain of return addresses
 constexpr size_t SAMP_CAP = 1 << 18, SAMP_DEPTH = 12;
 inline uintptr_t g_samp[SAMP_CAP][SAMP_DEPTH];
@@ -89,9 +107,11 @@ inline volatile int g_samp_on = 0;
 #define FS_PROF(id) ::fs::ProfScope FS_PROF_CAT(fs_prof_, __LINE__)(id)
 #endif
 #define FS_COUNT(id, n) (::fs::g_prof.calls[id] += (uint64_t)(n))
+#define FS_PROF_ALLOC(id) ::fs::ProfAllocScope FS_PROF_CAT(fs_profa_, __LINE__)(id)
 #else
 #define FS_PROF(id) ((void)0)
 #define FS_COUNT(id, n) ((void)0)
+#define FS_PROF_ALLOC(id) ((void)0)
 #endif
 
 }  // namespace fs

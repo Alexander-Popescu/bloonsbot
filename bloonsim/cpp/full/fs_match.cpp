@@ -827,13 +827,13 @@ State::State(const State& o)
                 k.pw->user_tower = std::make_shared<Tower>(*k.pw->user_tower);
                 return;
             }
-            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
-            const Tower* old = k.c.user_tower.get();
+            if (k.kind != TK_RANDOMFIRE || !k.c->user_tower) return;  // [C10-6] a RandomFire owns its box
+            const Tower* old = k.c->user_tower.get();
             for (auto& p : m)
-                if (p.first == old) { k.c.user_tower = p.second; return; }
+                if (p.first == old) { k.c->user_tower = p.second; return; }
             auto n = std::make_shared<Tower>(*old);
             m.emplace_back(old, n);
-            k.c.user_tower = n;
+            k.c->user_tower = n;
         };
         for (auto& k : sd.tasks) fix(k);
         for (auto& k : sd.pending_tasks) fix(k);

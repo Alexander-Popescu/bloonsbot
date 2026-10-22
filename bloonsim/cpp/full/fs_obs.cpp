@@ -297,7 +297,7 @@ PyObject* collectable_views(const State& s, int side_idx) {
     std::vector<PyObject*> out;
     for (auto& t : s.sides[(size_t)side_idx].tasks) {
         if (t.kind != TK_COLLECTABLE || !t.alive) continue;
-        const ColTask& k = t.c;
+        const ColTask& k = *t.c;  // [C10-6] a collectable owns its box
         out.push_back(mk(OC_COLL, {o_i(k.id), o_f(k.x), o_f(k.y), o_f(k.value), o_f(py_max0(k.duration - k.elapsed))}));
     }
     return tup(out);

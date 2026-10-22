@@ -205,6 +205,7 @@ HitResult apply_damage_f(Ctx& c, Side& side, i64 row, double amount, int dtype, 
     if (b.health[row] <= 0) b.popped[row] = 1;
     bool marked = new_health <= 0.0;
     if (has_src) {
+        FS_PROF_ALLOC(PR_DMG_STATS);  // [C10-6]
         side.stats.map_add(K2::damage_by_tower, src, Val::fl(dd));
         if (marked && !was_popped) side.stats.map_add(K2::pops_by_tower, src, Val::in(1));
     }
@@ -1387,6 +1388,7 @@ bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool hs, i6
 // engine.tasks.core.status_effect (run_task TT_STATUS); the TargetAll / ApplyOnSpawn / ApplyForDuration branches
 // are refused by the spec compiler
 void do_status_task(Ctx& c, const TaskNode& node, TCtx& t) {
+    FS_PROF_ALLOC(PR_STATUS_TASK);  // [C10-6]
     if (!node.status || !t.has_row) return;
     Side& side = *t.side;
     if (!side.bloons.alive[t.hit_row]) return;

@@ -1278,7 +1278,8 @@ static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vec
 
 static bool live_from(const Data& d, const Seq& s, Task& task) {
     PyObject* tag = s[0];
-    LiveTask& l = task.l;
+    task.l.make();  // [C10-6] (a refused tuple raises; the task is then discarded)
+    LiveTask& l = *task.l;
     int kind;
     Py_ssize_t want;
     if (PyUnicode_CompareWithASCIIString(tag, "sacrifice") == 0) {
@@ -1391,7 +1392,7 @@ static bool is_live3_tag(PyObject* tag) {
 }
 
 static PyObject* live_to(const Data& d, const Task& task) {
-    const LiveTask& l = task.l;
+    const LiveTask& l = *task.l;
     if (task.kind == TK_SACRIFICE)
         return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
                              l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
@@ -1622,10 +1623,10 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
         // hands every one the same object): one shared Tower per id
         std::vector<std::shared_ptr<Tower>> shared;
         auto share = [&](Task& k) {
-            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
+            if (k.kind != TK_RANDOMFIRE || !k.c->user_tower) return;
             for (auto& u : shared)
-                if (u->id == k.c.user_tower->id) { k.c.user_tower = u; return; }
-            shared.push_back(k.c.user_tower);
+                if (u->id == k.c->user_tower->id) { k.c->user_tower = u; return; }
+            shared.push_back(k.c->user_tower);
         };
         for (auto& k : sd.tasks) share(k);
         for (auto& k : sd.pending_tasks) share(k);

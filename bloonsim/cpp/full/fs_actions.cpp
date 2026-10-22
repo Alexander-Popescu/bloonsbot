@@ -841,9 +841,9 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     auto visit = [&](Task& task) {
         // [tv2-farm] a pending RandomFire keeps a counted reference to its user tower (task.user_tower = t)
         if (task.kind == TK_RANDOMFIRE) {
-            if (task.c.owner_tower == tower_id && task.alive) {
+            if (task.c->owner_tower == tower_id && task.alive) {  // [C10-6] a RandomFire owns its box
                 if (!ut) ut = std::make_shared<Tower>(t);
-                task.c.user_tower = ut;
+                task.c->user_tower = ut;
             }
             return;
         }
