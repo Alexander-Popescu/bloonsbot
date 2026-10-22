@@ -19,7 +19,9 @@ container order, which is CONFIRMED identical, ES §10). Each mismatch is attrib
 * **documented**: a field whose memory value is not the engine's by design (``DOCUMENTED``, with the cause).
   ``round_phase`` / ``next_round_in`` are documented only on a trace without the v6 round-ended flag
   (``NO_ROUND_END_DOCUMENTED``); on a v6 trace they are exact, the flag compared with the replay's
-  (:func:`round_end_divergence`).
+  (:func:`round_end_divergence`). ``opponent.cash`` / ``.income`` are documented unless the observer's mirror has a
+  v6 nettick hook record (``NET_EXACT_FIELDS``); then they are compared, a mismatch "sim" where the trace's last
+  record differs from the replay's synced values (:func:`net_tick_divergence`).
 
 The fork check (:func:`fork_check`): at sampled ticks, ``Importer.fork()`` exported with the recorder's encoder and
 compared with the trace frame itself (``trace.view.canonical``: the fork must reproduce every recorded field) and with
@@ -49,10 +51,12 @@ if TYPE_CHECKING:
 
 #: fields whose memory value differs from the engine's by design: field -> cause
 DOCUMENTED: dict[str, str] = {
-    "opponent.cash": "memory = the mirror's cash (last net tick + the mirror's own payouts since); engine NET_SYNCED = "
-                     "the last net-tick value only (PlayerState.synced_opponent_cash)",
-    "opponent.income": "memory = the mirror's income (last net tick); engine NET_SYNCED = the sim's last net tick, "
-                       "posted on the sim's own 2 s cadence (phase differs from the client's)",
+    # documented only where the observer's opponent slot has no v6 nettick hook record yet (NET_EXACT_FIELDS)
+    "opponent.cash": "both NET_SYNCED (the last net tick's raw value), but without the v6 hook record the client's "
+                     "net tick is detected from the mirror's cash / income changes (an invisible one keeps the older "
+                     "value), and the sim posts its own net ticks on its own 2 s cadence (phase differs from the "
+                     "client's); the opponent's view of our local slot (their mirror of us) is not in our memory",
+    "opponent.income": "same as opponent.cash",
     "action_results": "own action results come from the live executor (MemoryFeed.note_results), not from memory; the "
                       "replay's are the results of the trace-derived inputs",
     "my_board.collectables": "collectables are not imported (value / expiry not recorded: recorder gap)",
@@ -78,6 +82,18 @@ NO_ROUND_END_DOCUMENTED: dict[str, str] = {
     "next_round_in": "the round-start timers are recorded but the sim's (trace-derived HostStartRound in spectator "
                      "mode) are not compared by trace.diff either",
 }
+
+#: exact (not documented) for an observer whose opponent slot's last net tick is a v6 hook record
+#: (``Importer.net_exact``): compared against the replay's synced values, attributed to the ``net_tick`` section (the
+#: trace's last record of that slot vs the replay's ``synced_opponent_cash / income``: :func:`net_tick_divergence`)
+NET_EXACT_FIELDS = ("opponent.cash", "opponent.income")
+
+#: ``events.lives_lost`` where the tick's totals agree: the engine emits one LIVES_LOST per leaked bloon
+#: (``economy.lose_lives``), a frame holds the lives total only, so the importer emits one event with the tick's sum
+#: (trace btdb_20261021_163615 slot 1, tick 17769: 108 -> 100 in one frame, the engine's 5 + 3). Documented when, per
+#: (tick, player), the summed amounts and the lives after them are equal (:func:`_lives_totals`)
+MULTI_LEAK = ("several leaks in one tick: the frame holds the lives total, the engine emits one LIVES_LOST per leaked "
+              "bloon; the tick's summed amount and the lives after it are equal")
 
 #: ``round_phase`` "OVER" (the engine's MatchResult) against the importer's phase: the cause of ``match_over``
 ROUND_PHASE_OVER = "the engine's OVER phase is its MatchResult; the importer builds none (match_over / winner)"
@@ -192,11 +208,14 @@ def _cmp(a: Any, b: Any, path: str, out: list, tol: float, pos_tol: float) -> No
 # ------------------------------------------------------------------------------------------------------------------
 # attribution: which trace sections back each Observation field
 # ------------------------------------------------------------------------------------------------------------------
-def field_sections(path: str, player: int) -> list[tuple[int, str]]:
-    """``(slot, canonical section prefix)`` the Observation field ``path`` is computed from."""
+def field_sections(path: str, player: int, net_exact: bool = False) -> list[tuple[int, str]]:
+    """``(slot, canonical section prefix)`` the Observation field ``path`` is computed from. ``net_exact``: the
+    observer's opponent cash / income come from a v6 nettick record (section ``net_tick`` of the opponent slot)."""
     me, op = player, 1 - player
     head = path.split(".")[0].split("[")[0]
     rest = path[len(head):].lstrip(".")
+    if net_exact and path in NET_EXACT_FIELDS:
+        return [(op, "net_tick")]
     if head in ("me", "opponent"):
         s = me if head == "me" else op
         sub = rest.split(".")[0]
@@ -260,8 +279,46 @@ def round_end_divergence(real: dict[int, Any], sim: dict[int, Any]) -> dict[int,
     return out
 
 
-def _attributed(path: str, player: int, div: dict[int, set[str]]) -> bool:
-    for s, sec in field_sections(path, player):
+class TraceNetTicks:
+    """The trace's own view of each mirror's last net tick, kept apart from the importer (the gate's reference):
+    a v6 ``nettick`` record of mirror ``slot`` holds from the frame of its ``mirror_tick`` on (``(cash, income)``,
+    the handler's values); records naming the local slot are not net ticks of a mirror."""
+
+    def __init__(self, local_slot: int) -> None:
+        self.local_slot = int(local_slot)
+        self.last: dict[int, tuple[float, float]] = {}
+        self._pending: list[dict[str, Any]] = []
+
+    def update(self, by_slot: dict[int, Any]) -> None:
+        for s in sorted(by_slot):
+            for r in getattr(by_slot[s], "netticks", None) or ():
+                if int(r.get("slot", -1)) in (0, 1) and int(r["slot"]) != self.local_slot:
+                    self._pending.append(r)
+        keep = []
+        for r in self._pending:
+            fr = by_slot.get(int(r["slot"]))
+            if fr is None or int(r["mirror_tick"]) > int(fr.tick):
+                keep.append(r)
+                continue
+            self.last[int(r["slot"])] = (float(r["cash"]), float(r["income"]))
+        self._pending = keep
+
+
+def net_tick_divergence(net: TraceNetTicks, ms: Any) -> dict[int, set[str]]:
+    """Per mirror slot with a record, ``{"net_tick"}`` where the trace's last record (cash, income) differs from the
+    replay's synced values of the observer (``players[1 - slot].synced_opponent_cash / income``): the sim's net model
+    (its own 2 s cadence) against the client's."""
+    out: dict[int, set[str]] = {}
+    for s, v in net.last.items():
+        p = ms.players[1 - s]
+        rv = (p.synced_opponent_cash, p.synced_opponent_income)
+        if rv[0] is None or rv[1] is None or (float(rv[0]), float(rv[1])) != v:
+            out[s] = {"net_tick"}
+    return out
+
+
+def _attributed(path: str, player: int, div: dict[int, set[str]], net_exact: bool = False) -> bool:
+    for s, sec in field_sections(path, player, net_exact):
         for g in div.get(s, ()):
             if g == sec or g.startswith(sec + ".") or g.startswith(sec + "*"):
                 return True
@@ -384,6 +441,7 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
     rep.round_end_flag = round_end
     lctx = LiveContext.from_trace_context(tc)
     imp = Importer(lctx)
+    tnet = TraceNetTicks(lctx.local_slot)
     match, _rr = D._new_match(tc.config, gd, I.REF_ORDINAL, [a for a in actions if a.late],
                               [a for a in actions if a.rng_after])
     ms = match.state
@@ -429,6 +487,7 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
         t0 = time.perf_counter()
         imp.update(snap)
         rep.import_ms.append(1000 * (time.perf_counter() - t0))
+        tnet.update(by_slot)
         rep.ticks += 1
         if on_tick is not None:
             on_tick(int(t), imp, ms)
@@ -442,6 +501,8 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
         if round_end:
             for s, g in round_end_divergence(by_slot, sims).items():
                 div_now.setdefault(s, set()).update(g)
+        for s, g in net_tick_divergence(tnet, ms).items():
+            div_now.setdefault(s, set()).update(g)
         for s, g in div_now.items():
             window_div.setdefault(s, set()).update(g)
         if rep.first_sim_divergence is None and any(window_div.values()):
@@ -464,16 +525,19 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
             diffs = compare_observations(live, eng, tol=tol)
             for name in _field_names(live):
                 rep.fields.setdefault(name, FieldStat()).compared += 1
+            net_ex = imp.net_exact(1 - p)
             for path_, a, b in diffs:
                 fk = rep.fields.setdefault(path_, FieldStat())
-                if (_documented(path_) or (not round_end and _documented(path_, NO_ROUND_END_DOCUMENTED))
+                if ((_documented(path_) and not (net_ex and path_ in NET_EXACT_FIELDS))
+                        or (not round_end and _documented(path_, NO_ROUND_END_DOCUMENTED))
                         or (path_ == "round_phase" and "OVER" in (a, b))
                         or (path_ in MIRROR_DOCUMENTED and p != lctx.local_slot)
                         or (tc.sandbox and path_ in SANDBOX_DOCUMENTED)
                         or (not tr.has_aircraft and path_.startswith(NO_AIRCRAFT_DOCUMENTED))
-                        or (path_ == "events.power_activated" and _tracker_only(a, b, tracker_only))):
+                        or (path_ == "events.power_activated" and _tracker_only(a, b, tracker_only))
+                        or (path_ == "events.lives_lost" and _multi_leak(a, b, live, eng))):
                     fk.documented += 1
-                elif _attributed(path_, p, div_win if path_.startswith("events") else div_now):
+                elif _attributed(path_, p, div_win if path_.startswith("events") else div_now, net_ex):
                     fk.sim += 1
                     if fk.first_sim is None:
                         fk.first_sim = (int(t), p, _short(a), _short(b))
@@ -484,6 +548,29 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
     rep.skipped_towers = sorted(imp.skipped_towers)
     rep.net_records = list(imp.net_records)
     return rep
+
+
+def _lives_totals(o: "Observation") -> dict[tuple[int, Any], tuple[int, int]]:
+    """Per (tick, player) of the LIVES_LOST events: (summed amount, lives after the last one)."""
+    out: dict[tuple[int, Any], tuple[int, int]] = {}
+    for e in o.events:
+        if e.kind.value != "lives_lost":
+            continue
+        k = (int(e.tick), e.player)
+        amt, _lv = out.get(k, (0, 0))
+        out[k] = (amt + int(e.data.get("amount", 0)), int(e.data.get("lives", 0)))
+    return out
+
+
+def _multi_leak(a: Any, b: Any, live: "Observation", eng: "Observation") -> bool:
+    """A ``events.lives_lost`` mismatch whose (tick, player) totals agree between the two Observations
+    (:data:`MULTI_LEAK`)."""
+    k = a[0] if isinstance(a, tuple) else None
+    if not k or len(k) < 3:
+        return False
+    key = (int(k[1]), k[2])
+    tl, te = _lives_totals(live), _lives_totals(eng)
+    return key in tl and tl.get(key) == te.get(key)
 
 
 def _tracker_only(a: Any, b: Any, keys: set[tuple[int, int, str]]) -> bool:
