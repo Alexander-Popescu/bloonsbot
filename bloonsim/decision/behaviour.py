@@ -4,7 +4,9 @@ DESIGN.md "Behaviour").
 
     b = load_behaviour("default")            # decision/behaviours/default.json (+ default.npz weights when present)
     b.params["plan_prior.speed_w"]           # every block of the file flattened to dotted keys -> scalar
-    b.fns.get("plan_prior")                  # a ScoreFn (numpy float32) when the weights file has one, else absent
+    b.fns.get("plan_prior")                  # a ScoreFn (numpy float32) when the weights file has one, else absent:
+                                             # LinearScoreFn (<hook>.w/.b), nets.MLPScoreFn / nets.NetBundle
+                                             # (<hook>/<net>/l<i>.w|b + <hook>/__spec__; docs/training/INFERENCE.md)
     b.hash                                   # sha256 of the canonical JSON (doc / note keys dropped) + weight bytes
     b.hooks.fix_rank(candidates)             # the nine hooks (CheapPrior): today's rules unless a param / fn says else
     b.lines                                  # map -> hash of decision/plans/<map>.json (stamped, not in b.hash)
@@ -120,26 +122,29 @@ class LinearScoreFn:
         return (x @ self.w + np.float32(self.b)).astype(np.float32)
 
 
-def _fns_from_npz(path: Path) -> tuple[dict[str, LinearScoreFn], bytes]:
-    """The score functions of a weights file and the bytes hashed for them (name + float32 data, sorted by name)."""
-    with np.load(path) as z:
+def _fns_from_npz(path: Any) -> tuple[dict[str, Any], bytes]:
+    """The score functions of a weights file (a path or a binary file object) and the bytes hashed for them (every
+    array sorted by name: name + float32 data, a ``<hook>/__spec__`` array as its uint8 bytes). Legacy ``<hook>.w`` /
+    ``<hook>.b`` keys build a :class:`LinearScoreFn`; ``<hook>/<net>/l<i>.w|b`` + ``<hook>/__spec__`` build an
+    ``nets.MLPScoreFn`` (kind ``score``) or an ``nets.NetBundle`` (any other kind; ``decision/nets.py``)."""
+    from bloonsim.decision.nets import net_fns_from_arrays, weights_digest
+
+    source = Path(path).name if isinstance(path, (str, Path)) else str(getattr(path, "name", "<weights>"))
+    with np.load(path, allow_pickle=False) as z:
         arrays = {str(k): np.asarray(z[k]) for k in z.files}
-    h = hashlib.sha256()
-    for name in sorted(arrays):
-        h.update(name.encode("utf-8"))
-        h.update(arrays[name].astype(np.float32).tobytes())
-    out: dict[str, LinearScoreFn] = {}
+    digest = weights_digest(arrays)
+    out: dict[str, Any] = dict(net_fns_from_arrays(arrays, HOOKS, source=source))
     for name, arr in arrays.items():
-        if not name.endswith(".w"):
+        if "/" in name or not name.endswith(".w"):
             continue
         hook = name[:-2]
         if hook not in HOOKS:
-            raise ValueError(f"{path.name}: weights for unknown hook {hook!r}")
+            raise ValueError(f"{source}: weights for unknown hook {hook!r}")
         w = np.asarray(arr, dtype=np.float32).reshape(-1)
         b = float(np.asarray(arrays.get(hook + ".b", 0.0), dtype=np.float32).reshape(-1)[0])
         mh = hashlib.sha256(w.tobytes() + np.float32(b).tobytes()).hexdigest()[:16]
         out[hook] = LinearScoreFn(w=w, b=b, model_hash=mh)
-    return out, h.digest()
+    return out, digest
 
 
 # ------------------------------------------------------------------------------------------------------------------
