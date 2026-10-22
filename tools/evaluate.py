@@ -8,6 +8,12 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
                     [--behaviour NAME] [--log-dir DIR]
+                    [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
+
+--obs-noise / --obs-noise-opponent / --belief-noise (training and robustness runs only; docs/training/NOISE.md):
+observation noise of the bot's / the opponent's Observations (bloonsim/eval/noise.py, stamped in every game
+record's "noise") and belief noise of a search bot's fork clones (bloonsim/decision/noise.py, put into the bot's
+preset as belief_noise=..., so it is in the compute hash). Empty = off.
 
 --visibility: what both players' Observations show (default memory: the live bot's memory feed, the opponent's
 cash / income / send queue exact; hidden = the screen view of the results before 2026-10-19). Stamped in the
@@ -42,6 +48,21 @@ def _pair(text: str, conv: type) -> tuple:
     return (a, b)
 
 
+def belief_noise_bot(bot: str, behaviour: str | None, belief_noise: str) -> tuple[str, str | None]:
+    """``--belief-noise``: the bot spec with ``belief_noise=<canonical spec>`` in its preset (a decision-player bot
+    only; the behaviour folded into the spec), so ablation variants and the version stamps carry it. Empty = the
+    arguments unchanged."""
+    if not belief_noise:
+        return bot, behaviour
+    from bloonsim.decision.noise import canonical
+    from bloonsim.eval.harness import variant_spec, with_behaviour
+
+    text = canonical(belief_noise)
+    if not text:
+        return bot, behaviour
+    return variant_spec(with_behaviour(bot, behaviour), f"belief_noise={text}"), None
+
+
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bot", default="search")
@@ -74,6 +95,11 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--behaviour", default=None,
                     help="behaviour file of the bot (decision/behaviours/<name>.json) when the spec has no @")
     ap.add_argument("--log-dir", default=None, help="write every decision player's decision / fork log here")
+    ap.add_argument("--obs-noise", default="", help="observation noise of the bot (eval/noise.py), e.g. "
+                                                    "cash_lag:0-4,cash_sigma:0.05,income_sigma:0.05,tower_lag:0-30")
+    ap.add_argument("--obs-noise-opponent", default="", help="observation noise of the opponent (same grammar)")
+    ap.add_argument("--belief-noise", default="", help="belief noise of a search bot (decision/noise.py), e.g. "
+                                                       "cash:0.10,income:0.05 (SearchConfig.belief_noise)")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -86,14 +112,16 @@ def main(argv: list[str] | None = None) -> int:
     from bloonsim.eval.stats import SPRT
     from bloonsim.match.pool import PoolError
 
+    bot, behaviour = belief_noise_bot(A.bot, A.behaviour, A.belief_noise)
     cfg = EvalConfig(
-        bot=A.bot, opponent=A.opponent, maps=tuple(m.strip() for m in A.maps.split(",") if m.strip()), seed=A.seed,
+        bot=bot, opponent=A.opponent, maps=tuple(m.strip() for m in A.maps.split(",") if m.strip()), seed=A.seed,
         rounds=A.rounds, max_minutes=A.max_minutes, max_games=A.max_games, batch=A.batch, workers=A.workers,
         sprt=SPRT(A.elo0, A.elo1, A.alpha, A.beta), sprt_stop=not A.no_sprt_stop, adjudicate=A.adjudicate,
         jitter=Jitter(period=_pair(A.period, int), phase=not A.no_phase, delay=_pair(A.delay, int),
                       latency_s=_pair(A.latency, float)),
         check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
-        visibility=A.visibility, behaviour=A.behaviour, log_dir=A.log_dir)
+        visibility=A.visibility, behaviour=behaviour, log_dir=A.log_dir, obs_noise=A.obs_noise,
+        obs_noise_opponent=A.obs_noise_opponent)
     print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
           f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
           flush=True)
