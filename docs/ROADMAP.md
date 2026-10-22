@@ -584,7 +584,9 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `test_banking_opponent_breaks_the_base_plan_without_the_reserve_and_not_with_it` with the base plan as
   `ScriptedBasePlayer` (preset `off`, the planner's `line_player`): 45 lives left without R(t), 150 with it, $7450
   of checkpoint defence bought by round 13. Open for B2: the decision player's own banking test (with its reaction
-  policy, i.e. a preset with the vulnerability finder; a match per run, coordinator's call).
+  policy, i.e. a preset with the vulnerability finder; a match per run, coordinator's call). One diagnostic match
+  (main + this branch, seed 1): `search:default,checkpoint_reserve=1` reaches the round-17 limit with 146 lives, its
+  fixes mostly from the vulnerability finder; the run without R(t) was not played, so R(t)'s share is not separated.
 - [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
