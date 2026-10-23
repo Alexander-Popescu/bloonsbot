@@ -472,4 +472,11 @@ def test_behaviour_code_has_no_nondeterministic_imports_or_hash_calls():
         b = load_behaviour(name)
         assert all(isinstance(v, (int, float, str, bool, tuple)) or v is None for v in b.params.values()), name
         for fn in b.fns.values():
-            assert fn.w.dtype.name == "float32"
+            # a linear score function has `w`; a net bundle (train-value's margin_v1, train-optype's classify)
+            # holds nets of layers
+            if hasattr(fn, "w"):
+                ws = [fn.w]
+            else:
+                nets = fn.nets.values() if hasattr(fn, "nets") else [fn.net]
+                ws = [layer.w for n in nets for layer in n.layers]
+            assert ws and all(w.dtype.name == "float32" for w in ws), name
