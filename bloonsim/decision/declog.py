@@ -377,6 +377,10 @@ class DecisionRecord:
     #: [train-macro] the margin arbiter's boundary decision (G4 plan §4.4: mode, policy, boundary, options, choice,
     #: priority_choice, value, refused, running); None (and absent from the dict) on every other record
     margin: dict[str, Any] | None = None
+    #: [train-optype-hooks] the opponent-type posterior of a behaviour with ``optype.enabled`` (``SearchPlayer.
+    #: _optype_record``: p, type, floor_types, consumers, overrides, kill_grant, cash typed / untyped); None (and
+    #: absent from the dict) otherwise
+    optype: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {"type": "decision", "ids": self.ids, "versions": self.versions, "state": self.state,
@@ -387,6 +391,8 @@ class DecisionRecord:
             d["thinks_launched"] = self.thinks_launched
         if self.margin is not None:
             d["margin"] = self.margin
+        if self.optype is not None:
+            d["optype"] = self.optype
         return d
 
     @classmethod
@@ -791,7 +797,7 @@ class DecisionLogger:
                              status=self._status(p, obs), latency={"act_wall_ms": round(dt * 1000.0, 3)},
                              spend=dict(spend) if spend is not None else None, events=events, orders=orders,
                              thinks_launched=[t.query_id for t in launched] if launched else None,
-                             margin=margin)
+                             margin=margin, optype=arb.get("optype") if arb is not None else None)
         self.n_decisions += 1
         self.sink.write(rec.to_dict())
 

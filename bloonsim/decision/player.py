@@ -352,6 +352,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._last_vuln_report: Any = None
         self._gate_cache: dict[tuple, Any] = {}
         self._threat_cp_round: int | None = None
+        #: [train-optype-hooks] the opponent-type posterior (behaviour ``optype.enabled``: ``optype.TypePosterior``,
+        #: updated once per threat think), its per-match ``TypeTracker`` (every observation) and the kill grant of
+        #: the latest typed kill think; None = off, every consumer is today's (plan §3.5)
+        self.optype: Any = None
+        self._optype_tracker: Any = None
+        self._optype_grant: dict[str, Any] | None = None
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -398,6 +404,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.model = OpponentBelief(gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
         else:
             self.model = OpponentModel(gd, info.player)
+        post = self.behaviour.hooks.optype(info.map_name)  # [train-optype-hooks] None unless optype.enabled
+        if post is not None and self.scfg.belief == "interval":
+            from bloonsim.decision.optype import TypeTracker
+
+            self.optype = post
+            self._optype_tracker = TypeTracker(info.player)
         self.reactions = self._make_reaction_policy(info.player) if self.scfg.vuln_finder else None
         if self.scfg.rush_trigger != "off":
             from bloonsim.decision.reactions import RushDetector
@@ -559,6 +571,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                               int(pay(int(self.model.last_tick), int(obs.tick))) if pay is not None else -1)
         if self.model is not None:
             self.model.update(obs)
+            if self._optype_tracker is not None:  # [train-optype-hooks] right after the belief (optype.TypeTracker)
+                self._optype_tracker.observe(self.model, obs)
         if self.reactions is not None:
             self.reactions.observe(obs)  # every observation: the waves seen on our track (own_field_sends)
         if self.rush is not None:
@@ -743,6 +757,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         row = {"tick": int(obs.tick), "round": int(obs.round), "cash": round(float(cash), 2),
                "candidates": cands.rows(obs, self.knowledge), "arbiter": getattr(self.arbiter, "name", "?")}
         row.update(res.rows())
+        if self.optype is not None:  # [train-optype-hooks] the decision record's optype group (declog)
+            row["optype"] = self._optype_record()
         self._arb_rec = row
         if keep:
             self.spend_records.append(row)
@@ -1311,7 +1327,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 # [dec-native-guard] refused natively: no gate, no think, no curve, no budget; the previous verdict
                 # stands and the timer advances as if the think had run
                 self._think_unsupported(obs, ("counter" if cfg.counter_rush else "kill") if ev else "kill", why)
-                self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
+                self._next_kill = obs.tick + int(round(self._kill_period_s() / dt))
                 return
             if cfg.kill_gate == "cheapest":  # DESIGN.md "Kill gate"
                 gate = self._kill_gate_check(obs, belief, cash)
@@ -1336,7 +1352,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             elif not ev and gate is not None:
                 # nothing we afford now is a kill not already known to fail: the kill curve (save for a kill)
                 self._kill_curve_step(obs, belief, cash)
-            self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
+            self._next_kill = obs.tick + int(round(self._kill_period_s() / dt))
 
     def _kill_curve_step(self, obs: "Observation", belief: Any, cash: float) -> None:
         """The kill curve K(C) (``kill_save_payouts`` N > 0): the plans our cash affords only after 1 .. N more
@@ -1356,6 +1372,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         cfg = self.scfg
         n_max = int(cfg.kill_save_payouts)
+        ctype, over = self._optype_compute()
+        if "kill_save_payouts" in over:  # [train-optype-hooks] the typed curve looks further (never less far)
+            n_max = max(n_max, int(over["kill_save_payouts"]))
         income = float(obs.me.income or 0.0)
         gate = self._kill_gate
         if (n_max <= 0 or income <= 0.0 or gate is None or self._kill_hold is not None or self._kill is not None
@@ -1385,6 +1404,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             prev = float(lat_n.avail)
         rec: dict[str, Any] = {"tick": int(obs.tick), "round": int(obs.round), "cash": round(cash, 2),
                                "income": round(income, 2), "levels": levels, "kill": None, "forks": 0}
+        if over:  # [train-optype-hooks] only a typed curve carries the key (default rows unchanged)
+            rec["optype"] = {"type": ctype, "levels": n_max, **over}
         if not plans:
             if len(self.kill_curve) < cfg.kill_trace_max:
                 self.kill_curve.append(rec)
@@ -1694,8 +1715,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                 spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
                                 max_pairs=cfg.kill_finder_pairs)
             plans = lat.plans(cfg.kill_finder_plans)
-        forks, ticks = self._cycle.grant(max(1, cfg.kill_finder_forks),
-                                         cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None)
+        want_f = max(1, cfg.kill_finder_forks)
+        want_t = cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None
+        ctype, over = self._optype_compute()
+        mult = over.get("kill_finder_forks_mult")
+        if mult:  # [train-optype-hooks] a greedy opponent: the kill think forks deeper (its ticks cap follows)
+            want_f = max(1, int(round(want_f * float(mult))))
+            want_t = int(round(want_t * float(mult))) if want_t is not None else None
+        forks, ticks = self._cycle.grant(want_f, want_t)
+        if self.optype is not None:
+            self._optype_grant = {"tick": int(obs.tick), "type": ctype, "want_forks": int(want_f),
+                                  "forks": int(forks), "ticks": ticks}
         self._reserve("kill", forks, ticks)
         reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
         ev = self._event_rec is not None and self._event_rec.get("tick") == obs.tick
@@ -2173,6 +2203,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._audit()
         from bloonsim.decision.bounds import boost_mode
 
+        # [train-optype-hooks] the type posterior's one update of this think (before the cash projection reads it)
+        typed = self._optype_update(obs)
         # the opponent's cash the plans are built for (SearchConfig.cash_bound, decision/bounds.py) and its regime
         # (reports only: eco / banking:<payouts>, measured: prefix), one CASH_PROJECTION query
         cp = self._query("CASH_PROJECTION", belief, dict(model=self.model, cfg=cfg), tick=obs.tick).answer
@@ -2181,7 +2213,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             opponent=True, me=me, cash=opp_cash, income=cp.income_hi, belief=self.model,
             spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans, max_variants=cfg.vuln_variants,
             max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
-            minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4))),
+            minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4)), **typed),
             tick=obs.tick).answer.plans  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
         cands = self._defence_candidates(obs, belief)
         tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
@@ -3352,7 +3384,81 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         if self.scfg.cash_bound == "worst_case" or not isinstance(self.model, OpponentBelief):
             return None
+        view = getattr(self.model, "type_view", None)
+        if view is not None:  # [train-optype-hooks] optype.bounds: the checkpoints' projection ahead is typed
+            from bloonsim.decision.bounds import TypedCashModel
+
+            return TypedCashModel(model_for(self.scfg.cash_bound), view)
         return model_for(self.scfg.cash_bound)
+
+    # ------------------------------------------------------------------ the opponent-type posterior
+    def _optype_update(self, obs: "Observation") -> dict[str, Any]:
+        """[train-optype-hooks] One posterior update (``optype.type_features`` of the belief and ``obs`` with the
+        tracker; plan §3.5), once per threat think from :meth:`_prep_threat`; with ``optype.bounds`` the belief's
+        ``type_view`` (what ``bounds.live_estimate`` and :meth:`_cash_model` read). Returns the threat LATTICE
+        query's extra parameters: ``{"prior": <typed PlanPrior>}`` with ``optype.order``, else {} (today's
+        query). Off (no posterior): {} and nothing changes."""
+        post = self.optype
+        if post is None or self.model is None:
+            return {}
+        from bloonsim.decision.optype import type_features
+
+        post.update(type_features(self.model, obs, obs.player, gd=self._gd_(), tracker=self._optype_tracker))
+        hooks = self.behaviour.hooks
+        view = hooks.optype_view(post)
+        if view is not None:
+            self.model.type_view = view
+        tp = hooks.typed_prior(post)
+        return {"prior": tp} if tp is not None else {}
+
+    def _optype_compute(self) -> tuple[str | None, dict[str, float]]:
+        """[train-optype-hooks] ``(type, overrides)`` of ``optype.compute`` for the current posterior: the top
+        type's entry when it holds ``>= optype.act_floor`` (``optype_hooks.compute_overrides``), else (None, {})."""
+        post = self.optype
+        if post is None:
+            return None, {}
+        table = self.behaviour.hooks.optype_compute_table()
+        if not table:
+            return None, {}
+        from bloonsim.decision.optype_hooks import compute_overrides
+
+        return compute_overrides(table, post.p, float(self.behaviour.get("optype.act_floor", 0.6)))
+
+    def _kill_period_s(self) -> float:
+        """``kill_period_s``, times ``optype.compute``'s ``kill_period_s_mult`` above the act floor (more often)."""
+        _, over = self._optype_compute()
+        m = over.get("kill_period_s_mult")
+        return float(self.scfg.kill_period_s) * float(m) if m else self.scfg.kill_period_s
+
+    def _optype_record(self) -> dict[str, Any] | None:
+        """The decision record's ``optype`` group (``DecisionRecord.optype``; None when off): the posterior row
+        (``p``, ``type``, ``updates``, ``alpha``, ``model_hash``), the plausible types under ``optype.floor``, the
+        consumers on, the compute overrides above ``optype.act_floor``, the latest typed kill grant and, with
+        ``optype.bounds``, the live estimate typed vs untyped (the stop rule's "changes no decision" check)."""
+        post = self.optype
+        if post is None:
+            return None
+        from bloonsim.decision.optype_hooks import view_of
+
+        hooks = self.behaviour.hooks
+        row = dict(post.row())
+        row["floor_types"] = list(view_of(post, hooks.optype_floor()).plausible())
+        row["consumers"] = {k: hooks.optype_on(k) for k in ("bounds", "order", "features")}
+        ctype, over = self._optype_compute()
+        row["overrides"] = {"type": ctype, **over} if over else {}
+        row["kill_grant"] = dict(self._optype_grant) if self._optype_grant is not None else None
+        cash = None
+        m = self.model
+        if row["consumers"]["bounds"] and m is not None and getattr(m, "type_view", None) is not None:
+            from bloonsim.decision.bounds import live_estimate, model_for
+
+            e = live_estimate(m, self.scfg)
+            if e is not None:
+                u = model_for(self.scfg.cash_bound).estimate(m)
+                cash = {"typed": round(float(e.cash), 2), "untyped": round(float(u.cash), 2), "type": e.type,
+                        "regime": e.regime}
+        row["cash"] = cash
+        return row
 
     # ------------------------------------------------------------------ reporting
     def report(self) -> dict[str, Any]:
