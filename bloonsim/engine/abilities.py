@@ -36,16 +36,74 @@ def ability_slots(gd: "GameData", tower_type: str, p1: int, p2: int) -> tuple[in
 
 
 def tower_ability_slots(gd: "GameData", tower: "TowerState") -> tuple[int, ...]:
-    """Ability slots of a placed tower (its actual purchase sequence)."""
-    return _ability_slots_of(gd.resolved(tower.type_name, tower.upgrade_seq).weapons)
+    """Ability slots of a placed tower (its actual purchase sequence; an aircraft: its parent's ``.aircraft`` spec)."""
+    from bloonsim.engine.towers import spec
+
+    return _ability_slots_of(spec(gd, tower).weapons)
+
+
+def _redeploy(w: "WeaponSpec") -> bool:
+    return any(t.type == "RedeployTower" for t in w.tasks)
+
+
+def aircraft_ability_slots(gd: "GameData", aircraft: "TowerState") -> tuple[int, ...]:
+    """[sim-chinook-ability] The ManuallyFired slots of an aircraft that ``UseAbility`` on its parent reaches
+    (docs/simulator/CHINOOK_ABILITY_2026-10-23.md). A weapon with a ``RedeployTower`` root (the Chinook's Redeploy) is
+    left out: the mirror's ``CNetworkGameController::HandleEvent<25>`` @0x10021d51e skips weapon types 0xcd / 0xd6,
+    the Redeploy and the Overclock, which travel as their own messages 29 / 30 (``TowerCommand``)."""
+    from bloonsim.engine.towers import spec
+
+    ws = spec(gd, aircraft).weapons
+    return tuple(i for i, w in enumerate(ws)
+                 if w is not None and bool(w.params.get("ManuallyFired", False)) and not _redeploy(w))
+
+
+def aircraft_user(side, gd: "GameData", tower: "TowerState",  # noqa: ANN001
+                  slot: int | None) -> "tuple[TowerState, int] | None":
+    """[sim-chinook-ability] The aircraft whose ability ``UseAbility(tower, slot)`` fires when the tower's own spec has
+    none: the tower's live aircraft in ``children`` order that list ``slot`` (None: each aircraft's first) among
+    :func:`aircraft_ability_slots`; the first whose slot is ready, else the first such aircraft (then not ready).
+    ``CAbilityButton::FireNextWeapon`` @0x10033c15e fires the first IDLE weapon of its button and sends event 25 with
+    the weapon's user tower (the aircraft), the slot index in it and the aircraft flag (user tower +0x100)."""
+    first = None
+    for cid in tower.children:
+        c = side.towers.get(cid)
+        if c is None or c.kind != "aircraft":
+            continue
+        aslots = aircraft_ability_slots(gd, c)
+        if not aslots:
+            continue
+        s = aslots[0] if slot is None else slot
+        if s not in aslots:
+            continue
+        if c.enabled and ability_ready(c, s):
+            return c, s
+        if first is None:
+            first = (c, s)
+    return first
+
+
+def usable_ability_slots(side, gd: "GameData", tower: "TowerState") -> tuple[int, ...]:  # noqa: ANN001
+    """The slots ``UseAbility(tower.id, slot)`` accepts on a placed tower: its own ability slots, else (the aircraft
+    route) the abilities of its live aircraft (union, in order)."""
+    own = tower_ability_slots(gd, tower)
+    if own or tower.kind != "tower":
+        return own
+    out: list[int] = []
+    for cid in tower.children:
+        c = side.towers.get(cid)
+        if c is not None and c.kind == "aircraft":
+            out.extend(s for s in aircraft_ability_slots(gd, c) if s not in out)
+    return tuple(out)
 
 
 def ability_cooldown(gd: "GameData", tower: "TowerState", slot: int) -> float:
     """``Mod.AbilityCooldown(CooldownTime)`` of an ability slot (float32)."""
     from bloonsim.engine.modifiers import effective_value
+    from bloonsim.engine.towers import spec
     from bloonsim.f32 import f32
 
-    w = gd.resolved(tower.type_name, tower.upgrade_seq).weapons[slot]
+    w = spec(gd, tower).weapons[slot]
     assert w is not None
     return effective_value(tower, "AbilityCooldown", f32(float(w.params.get("CooldownTime", 0.0))))
 
@@ -87,8 +145,19 @@ def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: in
         return RejectReason.NO_SUCH_TOWER
     if tower.owner != player:
         return RejectReason.NOT_OWNER
-    spec = gd.resolved(tower.type_name, tower.upgrade_seq)
+    from bloonsim.engine.towers import spec as _spec
+
+    spec = _spec(gd, tower)
     slots = _ability_slots_of(spec.weapons)
+    if not slots and tower.kind == "tower":
+        # [sim-chinook-ability] the aircraft route: the ability lives on the tower's aircraft (Heli x/4 Vital Supplies
+        # slot 8, Ace Ground Zero); the aircraft is the user tower from here on
+        user = aircraft_user(side, gd, tower, slot)
+        if user is None:
+            return RejectReason.NO_ABILITY
+        tower, slot = user
+        spec = _spec(gd, tower)
+        slots = (slot,)
     if not slots:
         return RejectReason.NO_ABILITY
     if slot is None:
