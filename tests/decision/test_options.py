@@ -224,6 +224,120 @@ def test_margin_shadow_and_act_digest_equal_short(gd):
     assert rows and {r["event"] for r in rows} <= {"start", "end"}
 
 
+@pytest.mark.needs_game_data
+def test_gate_refuses_a_planted_unsafe_build(gd):
+    """The B3 ``rhs`` board (``test_vulnfinder``): 6 x regrow White Spaced is held only with Red Hot Spikes armed.
+    A report that holds it with that set: the GATE query with no purchase holds (ok); with a planted option that
+    sells our defence at the fork point (the post-option state cannot hold the plan) it refuses with the plan's
+    verdict, within the fork budget."""
+    import importlib.util
+    import pathlib
+
+    from bloonsim.decision.queries import Budget, Query, QuerySpec
+    from bloonsim.decision.vulnfinder import ForkOutcome, RushVuln, VulnReport
+    from bloonsim.match.actions import SellTower
+
+    path = pathlib.Path(__file__).with_name("test_vulnfinder.py")
+    spec = importlib.util.spec_from_file_location("_test_vf_helpers", path)
+    vf_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vf_mod)
+    ms, pol, vf, cat = vf_mod.setup(gd, "rhs", 1100.0, track_fraction=vf_mod.RHS_TRACK)
+    vf.close()
+    me = vf_mod.ME
+    plan, _ = vf_mod.plan_named(gd, ms, 1100.0, "6xWhiteSpaced1+r|allout")
+    rs = (cat["RedHotSpikes"],)
+    held = RushVuln(plan=plan, outcome=ForkOutcome(verdict="held", set_key="RedHotSpikes"), held_by="RedHotSpikes",
+                    verdict="held")
+    rep = VulnReport(tick=int(ms.tick), me=me, tolerance=0, armed=rs, vulns=[held], plans_total=1,
+                     opp_cash=1100.0, gate_rbe=float(pol.cfg.min_rbe))
+    assert rep.complete and rep.safe
+
+    def gate(actions):
+        params = dict(me=me, report=rep, policy=pol, actions=tuple(actions), plans=[plan], opp_cash=1100.0,
+                      next_decision=int(ms.tick), period=vf_mod.PERIOD, armed_from=int(ms.tick))
+        return Query.run(ms, QuerySpec("GATE", params, Budget(4, None), query_id=f"GATE@{ms.tick}"), gd=gd)
+
+    ok = gate(())
+    assert ok.answer.ok and ok.complete and ok.answer.rows[0][:2] == (plan.key, "held") and ok.forks == 1
+    defence = [t.id for t in ms.sides[me].towers.values() if t.kind == "tower" and t.type_name == "Bloonchipper"]
+    assert defence
+    bad = gate([SellTower(i) for i in defence])
+    assert not bad.answer.ok and bad.answer.rows[0][0] == plan.key and bad.answer.rows[0][1] != "held"
+    assert bad.answer.reason.startswith(plan.key) and bad.forks == 1 and bad.fork_records[0].ids["role"] == "gate"
+
+
+@pytest.mark.needs_game_data
+def test_margin_refusal_takes_the_next_option(gd, monkeypatch):
+    """A planted policy that prefers ``build:*``: the gate refuses it (planted verdict), the refusal is in the
+    margin record with its gate row (query id, reason), the next valid option is taken, and the option row starts."""
+    from bloonsim.decision.actions import MarginArbiter
+    from bloonsim.decision.options import GateVerdict, Option
+
+    p, ms, obs = _A._setup(gd, 10, 2000.0)
+    p.arbiter = MarginArbiter()
+    p.behaviour = p.behaviour.with_params({"arbiter.kind": "margin", "arbiter.margin_mode": "act"})
+    p._threat_status = "safe"
+    build = Option(kind="build", key="build:up:test", cost=100.0, actions=("x",), label="up:test")
+    monkeypatch.setattr(p, "_margin_builds", lambda o: [build])
+    monkeypatch.setattr(p, "_gate_check", lambda o, opt: GateVerdict(False, "planted: 6xWhite broken", "GATE@1", 2))
+
+    class PreferBuild:
+        name, model_hash = "planted", "h"
+
+        def score(self, x, ox, mask):
+            from bloonsim.decision.options import KIND_INDEX
+
+            lg = np.where(mask, 0.0, -np.inf).astype(np.float32)
+            lg[(ox[:, KIND_INDEX["build"]] > 0.5) & mask] = 5.0
+            lg[(ox[:, KIND_INDEX["bank"]] > 0.5) & mask] = 1.0
+            return lg, None
+
+    p.arbiter.set_policy(PreferBuild())
+    p._spend(obs, [], [])
+    mg = p.last_arbitration.margin
+    assert mg is not None and mg["refused"] == ["build:up:test"] and mg["choice"] == "bank:1"
+    row = next(o for o in mg["options"] if o["key"] == "build:up:test")
+    assert row["gate"] == {"ok": False, "reason": "planted: 6xWhite broken", "query_id": "GATE@1", "forks": 2}
+    assert mg["policy"] == {"name": "planted", "model_hash": "h"}
+    starts = [r for r in p.option_log if r["kind"] == "margin" and r["event"] == "start"]
+    assert starts and starts[-1]["key"] == "bank:1"
+    # bank holds the free cash: nothing bought
+    assert not [x for x in p.last_arbitration.choices if x.action.kind != "collect"]
+
+
+@pytest.mark.needs_game_data
+def test_feature_names_pinned_and_values(gd):
+    from bloonsim.decision.features import (F, FEATURES_VERSION, G, OPTION_FEATURE_NAMES, OPTION_FEATURES_VERSION,
+                                            STATE_FEATURE_NAMES, TOWER_TYPES_V1, option_features, state_features)
+
+    assert (FEATURES_VERSION, OPTION_FEATURES_VERSION, F, G) == ("s1", "o1", 206, 24)
+    assert len(set(STATE_FEATURE_NAMES)) == F and STATE_FEATURE_NAMES[:3] == ("round", "phase_pre_game", "phase_round")
+    assert STATE_FEATURE_NAMES[-3:] == ("kill_hold", "counter_hit_me", "counter_hit_opp") and len(TOWER_TYPES_V1) == 23
+    assert OPTION_FEATURE_NAMES[:6] == ("kind_line_eco", "kind_eco", "kind_line", "kind_build", "kind_bank",
+                                        "kind_save")
+    import hashlib
+
+    assert hashlib.sha256(",".join(STATE_FEATURE_NAMES + OPTION_FEATURE_NAMES).encode()).hexdigest()[:16] == \
+        PINNED_NAMES_SHA
+    p, ms, obs = _A._setup(gd, 10, 2000.0)
+    x = state_features(obs, None, map_name="park", side=0, threat_status="unsafe", kill_hold=True)
+    v = dict(zip(STATE_FEATURE_NAMES, x.tolist()))
+    assert x.dtype == np.float32 and x.shape == (F,)
+    assert v["round"] == pytest.approx(10 / 30) and v["me_cash_lin"] == pytest.approx(0.2)
+    assert v["me_cash_log"] == pytest.approx(np.log1p(2000.0) / 10, rel=1e-6)
+    assert v["me_income"] == pytest.approx(0.3) and v["me_lives"] == pytest.approx(1.0)
+    assert v["opp_cash_lin"] == 0.0  # the scenario's default visibility hides the opponent's cash (None -> 0)
+    assert v["opp_lives"] == pytest.approx(1.0) and v["map_park"] == 1.0 and v["map_other"] == 0.0
+    assert v["threat_unheld"] == 1.0 and v["threat_safe"] == 0.0 and v["kill_hold"] == 1.0 and v["side"] == 0.0
+    o = option_features(Option(kind="eco", key="eco:x", cost=50.0, income=2.0, occupancy_s=3.0), obs)
+    assert o[1] == 1.0 and o[6] == pytest.approx(50 / 2000) and o[8] == pytest.approx(0.02)
+    assert o[9] == pytest.approx(0.4) and o[10] == pytest.approx(0.3) and o.sum() == pytest.approx(
+        1 + 50 / 2000 + 0.05 + 0.02 + 0.4 + 0.3)
+
+
+PINNED_NAMES_SHA = "fe3c3c87e7f2eb9d"  # s1 + o1 names; a change is a new FEATURES_VERSION / OPTION_FEATURES_VERSION
+
+
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("p0,p1", [("search:default,attack=0", "meta"), ("search:default", "meta"),
