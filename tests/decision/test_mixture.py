@@ -414,14 +414,22 @@ def test_pool_maintenance_history_and_stream_dedupe(tmp_path) -> None:
     assert read_pool(p)["members"] == committed["members"]  # the committed schema 3 = this migration
     assert read_pool(p)["schema"] == 3
     acts = ((60, 0, "x"),)
-    streams = [Stream(config=None, tag=f"{m}|g{i}:park:bot{i % 2}:spec", actions=acts if m != "br_bank13" else (),
-                      end_tick=500 + i, end_round=9) for m in ("br_10x", "xs_g1_8", "br_bank13") for i in range(12)]
+    # br_bank15 differs from br_10x in one game of 12 (the stage-1 xs_g1_8 / br_10x case: 59 of 60 streams equal)
+    streams = [Stream(config=None, tag=f"{m}|g{i}:park:bot{i % 2}:spec",
+                      actions=() if m == "br_bank13" or (m == "br_bank15" and i == 5) else acts,
+                      end_tick=500 + i, end_round=9) for m in ("br_10x", "xs_g1_8", "br_bank13", "br_bank15")
+               for i in range(12)]
     sp = write_streams(tmp_path / "t.streams.pkl", streams)
     out = ex.run(ex._args(["--dedupe", "--dedupe-streams", str(sp), "--pool", str(p)]), say=lambda _m: None)
     assert out["duplicates"] == {"xs_g1_8": "br_10x"}
+    assert {(x["a"], x["b"], x["same"]) for x in out["near_duplicates"]} >= {("br_10x", "br_bank15", 11)}
     rows = read_pool(p)["members"]
     assert rows["xs_g1_8"]["duplicate_of"] == "br_10x" and rows["br_10x"]["duplicate_of"] is None
-    assert rows["br_bank13"]["duplicate_of"] is None
+    assert rows["br_bank13"]["duplicate_of"] is None and rows["br_bank15"]["duplicate_of"] is None
+    out = ex.run(ex._args(["--dedupe", "--dedupe-streams", str(sp), "--dedupe-frac", "0.9", "--pool", str(p)]),
+                 say=lambda _m: None)
+    assert out["duplicates"] == {"br_bank15": "br_10x", "xs_g1_8": "br_10x"}
+    assert read_pool(p)["members"]["br_bank15"]["duplicate_of"] == "br_10x"
     with pytest.raises(SystemExit):
         ex._args(["--dedupe"])  # without --members it needs --dedupe-streams
 
