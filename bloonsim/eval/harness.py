@@ -26,6 +26,11 @@ Player specs (bot and opponent, :func:`parse_spec`)
   members, or the members of a tag in name order: one drawn per game from the game's seed; the summary's
   ``versions.opponent`` names the member list and its sha16). ``br`` specs also take the exploiter params of
   :mod:`bloonsim.eval.exploit` (``genome=``, ``bank_until=``, ``trigger=`` ...);
+* ``mixture:<name>`` / ``mixture:<path>`` -- a weighted pool draw (``bloonsim/eval/mixtures/<name>.json``,
+  :mod:`bloonsim.eval.mixture`): its members in sorted name order, member ``k`` of game ``i`` drawn by one extra
+  ``rng.random()`` after the draws of the ``exploiters`` path against the cumulative weights of the game's map
+  (map, side, seed and jitter equal the ``exploiters`` game of the same index); ``versions.opponent`` names the
+  mixture file's sha16 and the member list's;
 * ``replay:<path>`` -- replay-driven opponent (interface stub, ``players.ReplayPlayer``);
 * ``<module>:<function>`` -- any ``PlayerSpec`` factory ``fn(spec, gd)`` (its player needs ``cfg.towers``).
 
@@ -248,7 +253,10 @@ def load_exploiter_entries(path: str | Path | None = None) -> dict[str, dict[str
     schema-1 string member reads as ``{"spec": <string>, "tags": []}``), by name. ``path`` None = the module's
     :data:`EXPLOITERS` (read at call time)."""
     with open(path if path is not None else EXPLOITERS, encoding="utf-8") as fh:
-        members = json.load(fh)["members"]
+        doc = json.load(fh)
+    if int(doc.get("schema", 1)) > 3:
+        raise ValueError(f"exploiters.json schema {doc.get('schema')!r} (this code reads 1-3)")
+    members = doc["members"]
     return {str(k): ({"spec": v, "tags": []} if isinstance(v, str) else dict(v)) for k, v in members.items()}
 
 
@@ -300,6 +308,15 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
     if head == "exploiters":  # all members, one (``exploiters:<name>``) or a tag (``exploiters:@<tag>``)
         members = load_exploiters()
         return [(f"exploiters:{k}", parse_spec(members[k])[0][1]) for k in exploiter_names(rest)]
+    if head == "mixture":  # a weighted pool draw (eval.mixture): its members in sorted name order
+        from bloonsim.eval.mixture import load_mixture
+
+        mix = load_mixture(rest)
+        members = load_exploiters()
+        bad = [k for k in mix.members if k not in members]
+        if bad:
+            raise ValueError(f"mixture {rest!r} names {bad}, not pool members")
+        return [(f"exploiters:{k}", parse_spec(members[k])[0][1]) for k in mix.members]
     if head == "replay":
         return [(t, {"kind": "replay", "path": rest})]
     if rest and "." in head:
@@ -365,6 +382,11 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         raise ValueError("the evaluated bot must be one player spec")
     bot_label, bot_params = bots[0]
     opps = parse_spec(cfg.opponent)
+    mix = None
+    if cfg.opponent.strip().startswith("mixture:"):  # the weighted draw: one extra rng.random() after today's draws
+        from bloonsim.eval.mixture import load_mixture
+
+        mix = load_mixture(cfg.opponent.strip()[len("mixture:"):])
     cache = _loadouts if _loadouts is not None else {}
     noise_b = noise_o = ""
     if cfg.obs_noise or cfg.obs_noise_opponent:  # validated here (not in a worker), canonical text in the params
@@ -390,6 +412,8 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         lo, hi = cfg.jitter.latency_s
         lat = float(rng.uniform(lo, hi)) if hi > 0 else 0.0
         k = int(rng.integers(0, len(opps)))
+        if mix is not None:
+            k = mix.draw(map_name, float(rng.random()))
         opp_label, opp_params = opps[k]
         game = f"g{i}_{map_name}_bot{bot_side}" + (f"_{log_tag}" if log_tag else "")
         pb = player_spec(bot_params, *jb, log=(cfg.log_dir, game, mseed) if cfg.log_dir else None,
@@ -593,6 +617,17 @@ def versions_of(cfg: EvalConfig) -> dict[str, Any]:
     from bloonsim.decision.declog import engine_stamp, git_ref, sha
 
     eng = engine_stamp()
+    if cfg.opponent.strip().startswith("mixture:"):
+        # a weighted pool draw: the mixture file's sha16 and its member list (labels and params) with its sha16
+        from bloonsim.eval.mixture import file_sha16, load_mixture
+
+        mix = load_mixture(cfg.opponent.strip()[len("mixture:"):])
+        cands = parse_spec(cfg.opponent)
+        opp = {"spec": cfg.opponent, "kind": "mixture", "name": mix.name, "mixture_sha16": file_sha16(mix),
+               "champion_id": mix.champion_id, "members": [lab for lab, _ in cands],
+               "members_sha16": sha([[lab, params] for lab, params in cands])}
+        return {"bot": stamp_spec(cfg.bot_spec), "opponent": opp, "engine": eng,
+                "engine_hash": sha(eng), "code_commit": git_ref("HEAD", short=True)}
     opp = stamp_spec(cfg.opponent)
     if opp is None and cfg.opponent.strip().startswith("exploiters"):
         # a pool draw: the member list (labels and the params each parses to) and its sha16
