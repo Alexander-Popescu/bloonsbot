@@ -34,7 +34,7 @@ tables; no wall time, no randomness.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Sequence
 
 from bloonsim.match.actions import PlaceTower, SellTower, SendBloons, UpgradeTower
@@ -736,6 +736,8 @@ class Arbitration:
     fix: str = ""  # "" | "hold" | "buy"
     holding: bool = False  # a kill order is out
     responding: bool = False  # the reaction policy responds to a rush
+    #: [train-macro] the ``DecisionRecord.margin`` group of a boundary decision (G4 plan §4.4; None otherwise)
+    margin: dict[str, Any] | None = None
 
     @property
     def held_text(self) -> list[str]:
@@ -743,12 +745,118 @@ class Arbitration:
         return [h.text for h in self.holds if h.text]
 
     def rows(self) -> dict[str, Any]:
-        """``DecisionRecord.choices`` (emitted actions) and ``holds`` rows (scoping §2.5)."""
-        return {"choices": [c.as_dict() for c in self.choices],
-                "holds": [{"amount": round(float(h.amount), 2), "until": h.until, "reason": h.reason,
-                           "source": h.source, "gate": h.gate.as_dict() if h.gate is not None else None}
-                          for h in self.holds],
-                "eco_held": self.eco_held}
+        """``DecisionRecord.choices`` (emitted actions) and ``holds`` rows (scoping §2.5); ``margin`` only on a
+        boundary decision of the margin arbiter."""
+        d = {"choices": [c.as_dict() for c in self.choices],
+             "holds": [{"amount": round(float(h.amount), 2), "until": h.until, "reason": h.reason,
+                        "source": h.source, "gate": h.gate.as_dict() if h.gate is not None else None}
+                       for h in self.holds],
+             "eco_held": self.eco_held}
+        if self.margin is not None:
+            d["margin"] = self.margin
+        return d
+
+
+@dataclass(frozen=True, slots=True)
+class Exact:
+    """What the exact rungs of a decision did (:meth:`PriorityArbiter._exact`): the rush response, the fix rung's
+    outcome ("" | "hold" | "buy"), a kill order out, the offered save-for-kill hold (checked, not applied), the
+    no-fix danger pause."""
+
+    responding: bool
+    fix: str
+    holding: bool
+    save: HoldAction | None
+    danger: bool
+
+    @property
+    def at_margin(self) -> bool:
+        """No exact rung holds or spends this decision's free cash (the ``why == ""`` path, or a save offered)."""
+        return not self.holding and not self.responding and not self.fix and not self.danger
+
+
+@dataclass(frozen=True, slots=True)
+class BuildAction(MacroAction):
+    """[train-macro] A margin ``build:<label>`` option's internal policy: its ``actions`` one per decision (each
+    after the previous purchase's result, as :class:`FixAction`'s ``extra`` path), the cost left held until bought.
+    ``progress``: the option's mutable ``{"done": n, "spent": $}`` (the running option's record). Not in
+    :data:`ACTIONS` (the registry of the priority arbiter's candidate kinds; the build option exists only at the
+    margin). Gate: the ``GATE`` query's verdict."""
+
+    kind: ClassVar[str] = "build"
+    label: str
+    actions: tuple[Any, ...]
+    total: float
+    progress: dict[str, Any] = field(compare=False)
+    source: str = "margin"
+    gate: GateRef | None = None
+
+    @property
+    def key(self) -> str:
+        return f"build:{self.label}"
+
+    def cost(self, obs: "Observation", knowledge: Any) -> float | None:
+        return max(0.0, float(self.total) - float(self.progress.get("spent", 0.0)))
+
+    def terminated(self, obs: "Observation") -> bool:
+        return int(self.progress.get("done", 0)) >= len(self.actions)
+
+    def emit(self, obs: "Observation", act: Actuation) -> list["Action"]:
+        p = act.player
+        out = act.out
+        budget = act.budget
+        n_out = len(out)
+        prog = self.progress
+        if any(q.kind in ("place", "upgrade") for q in p._pending):
+            left = self.cost(obs, None) or 0.0
+            if left > 0:
+                act.hold(HoldAction(amount=left, until=None, reason="margin", source=self.key, gate=self.gate))
+            return []
+        towers = {t.id: t for t in p._my_towers(obs)}
+        while int(prog.get("done", 0)) < len(self.actions):
+            a = self.actions[int(prog.get("done", 0))]
+            cost = p._action_cost(obs, a, towers)
+            if cost is None:
+                prog["done"] = int(prog.get("done", 0)) + 1
+                continue
+            if cost > budget.free:
+                act.hold(HoldAction(amount=float(cost), until=None, reason="margin", source=self.key, gate=self.gate))
+                break
+            kind = "place" if isinstance(a, PlaceTower) else "upgrade"
+            out.append(_Pending(a, int(obs.tick), kind, cost=cost))
+            budget.spend(cost)
+            prog["done"] = int(prog.get("done", 0)) + 1
+            break
+        prog["spent"] = float(prog.get("spent", 0.0)) + sum(q.cost for q in out[n_out:])
+        return [q.action for q in out[n_out:]]
+
+
+@dataclass(frozen=True, slots=True)
+class EcoOneAction(EcoSendAction):
+    """[train-macro] A margin ``eco:<bloonset>`` option's internal policy: the eco window's sends of that one
+    bloonset (``bloonsets[0]``), up to the window's per-decision limit, above the eco reserve. Not in
+    :data:`ACTIONS` (its kind is ``eco_send``)."""
+
+    def emit(self, obs: "Observation", act: Actuation) -> list["Action"]:
+        from bloonsim.decision.behaviour import eco_sends_limit
+
+        p = act.player
+        out = act.out
+        n = len(out)
+        p._apply_window(obs)
+        pol = p.cfg.eco
+        opt = next((o for o in obs.send_menu if o.bloonset == self.bloonsets[0]), None)
+        if opt is None or not opt.unlocked:
+            return []
+        cap = p._queue_capacity(obs)
+        limit = eco_sends_limit(pol, getattr(p, "behaviour", None))
+        sent = 0
+        while cap > 0 and sent < limit and opt.cost <= act.budget.free - p.cfg.eco_reserve:
+            p._issue_send(obs, opt, False, False, opt.cost, out)
+            act.budget.spend(opt.cost)
+            cap -= 1
+            sent += 1
+        return [q.action for q in out[n:]]
 
 
 class PriorityArbiter:
@@ -772,6 +880,11 @@ class PriorityArbiter:
     name = "priority"
 
     def run(self, obs: "Observation", c: Candidates, act: Actuation) -> Arbitration:
+        return self._margin(obs, c, act, self._exact(obs, c, act))
+
+    def _exact(self, obs: "Observation", c: Candidates, act: Actuation) -> Exact:
+        """[train-macro] Rungs 1-3 (reaction, fix hold / buy, kill order in progress) and the save-for-kill
+        conditions (the hold offered, not applied: :meth:`_margin` applies it)."""
         p = act.player
         now = int(obs.tick)
         if c.reaction is not None and c.reaction.initiation(obs):
@@ -779,12 +892,19 @@ class PriorityArbiter:
         responding = bool(p._responding(now))
         fix = p._fix_step(obs, act)
         holding = p._kill_orders(obs, act)
-        save = None if holding else p._save_for_kill(obs, act)  # a fix need drops it (no survival verdict)
-        danger = now <= p._danger_until
-        if not holding and not responding and fix != "buy" and c.line is not None:
+        # a fix need drops it (no survival verdict)
+        save = None if holding else p._save_for_kill(obs, act, apply=False)
+        return Exact(responding=responding, fix=fix, holding=holding, save=save, danger=now <= p._danger_until)
+
+    def _margin(self, obs: "Observation", c: Candidates, act: Actuation, ex: Exact) -> Arbitration:
+        """[train-macro] Rungs 4-6 (save-for-kill applied, the line step, eco above R(t)) and bananas: the walk
+        before the split, unchanged."""
+        p = act.player
+        save = p._hold_for_kill(obs, act) if ex.save is not None else None
+        if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None:
             act.emit(obs, c.line)
-        why = ("order" if holding else "response" if responding else "fix" if fix else "kill" if save is not None
-               else "danger" if danger else "")
+        why = ("order" if ex.holding else "response" if ex.responding else "fix" if ex.fix else "kill"
+               if save is not None else "danger" if ex.danger else "")
         if why:
             p.spend_stats[f"eco_held_{why}"] += 1
         else:
@@ -794,12 +914,265 @@ class PriorityArbiter:
                 act.emit(obs, c.eco)
         if c.collect is not None:
             act.emit(obs, c.collect)
-        return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=fix, holding=holding,
-                           responding=responding)
+        return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
+                           responding=ex.responding)
 
 
-ARBITERS: dict[str, type] = {PriorityArbiter.name: PriorityArbiter}
+class MarginArbiter(PriorityArbiter):
+    """[train-macro] The margin arbiter (G4 plan §3.7; :mod:`.options`): the exact rungs as the priority arbiter's
+    (:meth:`PriorityArbiter._exact`); at the margin an option governs rungs 4-6. At a **boundary** (no running
+    option, its termination, an exact rung pre-empting it, a rush event, a save-for-kill hold appearing / ending, a
+    new threat status) it enumerates the options, masks them, scores them with :attr:`policy` (the behaviour's
+    ``hooks.margin_policy()`` when the hook exists, else :class:`~.options.PriorityPolicy`; replaceable after
+    build), gates the chosen ``build:*`` option (``SearchPlayer._gate_check``; a refusal takes the next-best valid
+    option, finally ``line_eco``) and records the boundary (``Arbitration.margin``, §4.4). Between boundaries the
+    running option emits.
 
-__all__ = ["ACTIONS", "ARBITERS", "Actuation", "Arbitration", "Candidates", "Choice", "CollectAction",
-           "EcoSendAction", "FixAction", "FixNeed", "GateRef", "HoldAction", "KillOrder", "LineStepAction",
-           "MacroAction", "PriorityArbiter", "ReactionAction", "SendPlanAction", "eco_options"]
+    Modes (behaviour param ``arbiter.margin_mode``, default ``shadow``): ``shadow`` scores and logs, and emits the
+    priority path (:meth:`PriorityArbiter._margin`); ``act`` emits the chosen option. ``line_eco`` and ``save`` emit
+    exactly the priority walk (without / with the hold), so ``act`` with the priority policy is the priority path.
+
+    A trajectory sink on the player (``SearchPlayer.margin_sink``, self-play) receives every boundary with >= 2
+    valid options (``add(x=, ox=, mask=, choice=, logp=, prior_choice=, refused=, tick=, round=, cash=, lives_me=,
+    lives_opp=)``)."""
+
+    name = "margin"
+
+    def __init__(self) -> None:
+        from bloonsim.decision.options import MarginState
+
+        self.state = MarginState()
+        self.policy: Any = None
+        self._policy_of: Any = None  # the behaviour the policy was resolved from
+
+    def reset(self) -> None:
+        from bloonsim.decision.options import MarginState
+
+        self.state = MarginState()
+
+    def get_policy(self, p: Any) -> Any:
+        if self.policy is not None and self._policy_of is None:
+            return self.policy  # set from outside (self-play's sampling wrapper)
+        b = p.behaviour
+        if self.policy is None or self._policy_of is not b:
+            from bloonsim.decision.options import PriorityPolicy
+
+            fn = getattr(getattr(b, "hooks", None), "margin_policy", None)
+            self.policy = fn() if fn is not None else PriorityPolicy()
+            self._policy_of = b
+        return self.policy
+
+    def set_policy(self, policy: Any) -> None:
+        """Replace the policy (self-play's sampling wrapper); kept until the next call."""
+        self.policy = policy
+        self._policy_of = None
+
+    # ---- the walk ----
+    def run(self, obs: "Observation", c: Candidates, act: Actuation) -> Arbitration:
+        p = act.player
+        ex = self._exact(obs, c, act)
+        mode = str(p.behaviour.get("arbiter.margin_mode", "shadow"))
+        if mode not in ("shadow", "act"):
+            raise ValueError(f"arbiter.margin_mode must be 'shadow' or 'act', got {mode!r}")
+        st = self.state
+        st.decisions += 1
+        if not ex.at_margin:
+            if st.running is not None:
+                self._end(p, obs, "preempted", mode)
+            return self._margin(obs, c, act, ex)
+        why = self._boundary(p, obs, c, ex)
+        rec = self._decide(p, obs, c, act, ex, why, mode) if why else None
+        res = self._emit(obs, c, act, ex) if mode == "act" else self._margin(obs, c, act, ex)
+        res.margin = rec
+        return res
+
+    def _boundary(self, p: Any, obs: "Observation", c: Candidates, ex: Exact) -> str:
+        """The boundary reason of this margin decision ("" = the running option goes on)."""
+        st = self.state
+        o = st.running
+        now = int(obs.tick)
+        hold_key = ex.save.source if ex.save is not None else None
+        if o is None:
+            return "start"
+        ev = getattr(p, "_event_rec", None)
+        if ev is not None and ev.get("tick") == now and st.started != now:
+            return "rush_event"
+        if hold_key != st.hold_key:
+            return "kill_hold"
+        if str(getattr(p, "_threat_status", "")) != st.status:
+            return "threat_status"
+        if o.kind == "save":
+            return "" if ex.save is not None else "terminated"
+        if st.ends is not None and now >= st.ends:
+            return "terminated"
+        if o.kind == "line" and (c.line is None or c.line.index != st.line_index):
+            return "terminated"  # the step was bought
+        if o.kind == "build" and int(st.done.get("done", 0)) >= len(o.actions):
+            return "terminated"
+        if o.kind == "eco" and not self._eco_licence(p):
+            return "invalid"
+        return ""
+
+    @staticmethod
+    def _eco_licence(p: Any) -> bool:
+        """The ``eco:*`` licence (§3.7): no exact hold (true at the margin), the threat status safe / accept, or no
+        report yet where none is expected (defence off, or the ``checkpoints`` threat schedule of self-play)."""
+        s = str(getattr(p, "_threat_status", ""))
+        if s in ("safe", "accept"):
+            return True
+        cfg = p.scfg
+        return s == "" and (not cfg.defence or not cfg.vuln_finder or cfg.threat_schedule == "checkpoints")
+
+    def _end(self, p: Any, obs: "Observation", outcome: str, mode: str) -> None:
+        st = self.state
+        o = st.running
+        if o is not None and mode == "act":
+            p._option_row(obs, "end", "margin", o.key, None, outcome, float(st.done.get("spent", 0.0)) or None)
+        st.running = None
+        st.ends = None
+
+    def _decide(self, p: Any, obs: "Observation", c: Candidates, act: Actuation, ex: Exact, why: str,
+                mode: str) -> dict[str, Any]:
+        import numpy as np
+
+        from bloonsim.decision.features import option_matrix, state_features
+        from bloonsim.decision.options import (MarginInputs, argmax_choice, enumerate_options, log_softmax,
+                                               option_end, option_mask, priority_index)
+
+        st = self.state
+        if st.running is not None:
+            self._end(p, obs, why, mode)
+        now = int(obs.tick)
+        builds = p._margin_builds(obs) if hasattr(p, "_margin_builds") else []
+        line = c.line
+        steps = len(getattr(p.cfg, "build", ()) or ())
+        defence = False
+        if line is not None and 0 <= line.index < steps:
+            s = p.cfg.build[line.index]
+            econ = set(getattr(p.cfg.defence, "economy_towers", ()) or ())
+            twr = s.tower or (p._ref_tower_type(s.ref) if s.ref else "")
+            defence = bool(twr) and twr not in econ
+        opts = enumerate_options(obs, c, save=ex.save, builds=builds, knowledge=p.knowledge, n_steps=steps,
+                                 defence_step=defence)
+        free = float(act.budget.free)
+        reserves = sum(float(h.amount) for h in c.reserves)
+        eco_free = free - reserves - float(getattr(p.cfg, "eco_reserve", 0.0) or 0.0)
+        cap = int(p._queue_capacity(obs))
+        mask = option_mask(opts, MarginInputs(free=free, eco_free=eco_free, queue_cap=cap,
+                                              eco_licence=self._eco_licence(p),
+                                              eco_open=bool(c.eco is not None and c.eco.open),
+                                              line_open=bool(line is not None and line.open)))
+        status = str(getattr(p, "_threat_status", ""))
+        x = state_features(obs, p.model, map_name=getattr(p.info, "map_name", "") if p.info is not None else "",
+                           side=int(obs.player), threat_status=status, kill_hold=ex.save is not None)
+        ox = option_matrix(opts, obs, p.knowledge)
+        policy = self.get_policy(p)
+        logits, value = policy.score(x, ox, mask)
+        prio = priority_index(ox, mask)
+        valid = mask.copy()
+        refused: list[str] = []
+        gates: dict[str, dict[str, Any]] = {}
+        choose = getattr(policy, "choose", None)
+        idx, logp = 0, 0.0
+        for attempt in range(len(opts) + 1):
+            if choose is not None:
+                idx, logp = choose(logits, valid, key=(now, int(st.boundaries), attempt))
+            else:
+                idx = argmax_choice(logits, valid)
+                logp = float(log_softmax(logits, valid)[idx]) if valid.any() else 0.0
+            o = opts[idx]
+            if not o.gated or not valid[idx]:
+                break
+            gv = p._gate_check(obs, o)
+            gates[o.key] = gv.as_dict()
+            if gv.ok:
+                break
+            refused.append(o.key)
+            valid[idx] = False
+            if not valid.any():
+                valid[0] = True
+        chosen = opts[idx] if valid[idx] else opts[0]
+        if not valid[idx]:
+            idx = 0
+        st.boundaries += 1
+        st.running = chosen
+        st.started = now
+        st.ends = option_end(chosen, getattr(p.model, "payouts", ()) or (), now)
+        st.reason = why
+        st.status = status
+        st.hold_key = ex.save.source if ex.save is not None else None
+        st.line_index = line.index if line is not None else None
+        st.done = {"done": 0, "spent": 0.0}
+        if mode == "act":
+            p._option_row(obs, "start", "margin", chosen.key,
+                          GateRef("gate", gates[chosen.key]["query_id"], "held") if chosen.key in gates else None,
+                          f"boundary {why}", chosen.cost)
+        sink = getattr(p, "margin_sink", None)
+        if sink is not None and int(mask.sum()) >= 2:
+            ref = next((i for i, o in enumerate(opts) if o.key in refused), -1)
+            sink.add(x=x, ox=ox, mask=mask, choice=idx, logp=logp, prior_choice=prio, refused=ref, tick=now,
+                     round=int(obs.round), cash=float(obs.me.cash or 0.0), lives_me=int(obs.me.lives or 0),
+                     lives_opp=int(obs.opponent.lives or 0))
+        pol_hash = str(getattr(policy, "model_hash", "") or "")
+        return {"mode": mode, "policy": {"name": str(getattr(policy, "name", type(policy).__name__)),
+                                         "model_hash": pol_hash},
+                "boundary": why,
+                "options": [o.row(bool(mask[i]), float(logits[i]), gates.get(o.key)) for i, o in enumerate(opts)],
+                "choice": chosen.key, "priority_choice": opts[prio].key,
+                "value": None if value is None else [round(float(v), 4) for v in np.asarray(value).ravel()[:2]],
+                "refused": refused, "running": {"key": chosen.key, "started": now}}
+
+    def _emit(self, obs: "Observation", c: Candidates, act: Actuation, ex: Exact) -> Arbitration:
+        """``act`` mode: the running option's internal policy (``line_eco`` / ``save``: the priority walk without /
+        with the hold)."""
+        st = self.state
+        o = st.running
+        if o is None or o.kind == "line_eco":
+            return self._margin(obs, c, act, replace(ex, save=None))
+        if o.kind == "save":
+            return self._margin(obs, c, act, ex)
+        p = act.player
+        why = f"margin:{o.kind}"
+        if o.kind == "line":
+            if c.line is not None:
+                act.emit(obs, c.line)
+            self._hold_rest(obs, act, o.key, st.ends)
+        elif o.kind == "bank":
+            self._hold_rest(obs, act, o.key, st.ends)
+        elif o.kind == "eco":
+            for h in c.reserves:
+                act.emit(obs, h)
+            menu = {m.bloonset: m for m in obs.send_menu}
+            if o.bloonset in menu and c.eco is not None:
+                act.emit(obs, EcoOneAction(bloonsets=(o.bloonset,), choice="one", reserve=c.eco.reserve,
+                                           max_sends=c.eco.max_sends, open=c.eco.open, gate=c.eco.gate))
+        elif o.kind == "build":
+            ba = BuildAction(label=o.label, actions=tuple(o.actions), total=float(o.cost), progress=st.done,
+                             gate=GateRef("gate", f"gate@t{st.started}", "held"))
+            act.emit(obs, ba)
+            left = ba.cost(obs, None) or 0.0
+            if left > 0 and not any(h.source == ba.key for h in act.holds):
+                act.hold(HoldAction(amount=left, until=st.ends, reason="margin", source=ba.key, gate=ba.gate))
+            for h in c.reserves:
+                act.emit(obs, h)
+            if c.eco is not None:
+                act.emit(obs, c.eco)
+        if c.collect is not None:
+            act.emit(obs, c.collect)
+        _ = p
+        return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
+                           responding=ex.responding)
+
+    @staticmethod
+    def _hold_rest(obs: "Observation", act: Actuation, key: str, until: int | None) -> None:
+        free = float(act.budget.free)
+        if free > 0:
+            act.hold(HoldAction(amount=free, until=until, reason="margin", source=key))
+
+
+ARBITERS: dict[str, type] = {PriorityArbiter.name: PriorityArbiter, MarginArbiter.name: MarginArbiter}
+
+__all__ = ["ACTIONS", "ARBITERS", "Actuation", "Arbitration", "BuildAction", "Candidates", "Choice", "CollectAction",
+           "EcoOneAction", "EcoSendAction", "Exact", "FixAction", "FixNeed", "GateRef", "HoldAction", "KillOrder",
+           "LineStepAction", "MacroAction", "MarginArbiter", "PriorityArbiter", "ReactionAction", "SendPlanAction",
+           "eco_options"]

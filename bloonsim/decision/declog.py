@@ -374,6 +374,9 @@ class DecisionRecord:
     #: ``think_mode="deferred"`` only (branch ``live-async``): the query ids of the thinks this act launched (their
     #: ``thinks`` entries are in the record of the act that finishes them); None (and absent from the dict) inline
     thinks_launched: list[str] | None = None
+    #: [train-macro] the margin arbiter's boundary decision (G4 plan §4.4: mode, policy, boundary, options, choice,
+    #: priority_choice, value, refused, running); None (and absent from the dict) on every other record
+    margin: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {"type": "decision", "ids": self.ids, "versions": self.versions, "state": self.state,
@@ -382,6 +385,8 @@ class DecisionRecord:
              "events": self.events, "orders": self.orders}
         if self.thinks_launched is not None:
             d["thinks_launched"] = self.thinks_launched
+        if self.margin is not None:
+            d["margin"] = self.margin
         return d
 
     @classmethod
@@ -769,7 +774,8 @@ class DecisionLogger:
             arb = None
         pending = getattr(p, "_option_pending", None)
         options = self._options(p, orders, list(pending or ()))
-        worth = bool(thinks or spend or events or options or launched or cancelled
+        margin = arb.get("margin") if arb is not None else None  # [train-macro] boundary decisions only
+        worth = bool(thinks or spend or events or options or launched or cancelled or margin is not None
                      or (decided and any(getattr(x, "kind", "") != "collect" for x in out)))
         if not decided or (not worth and not (self.sample_every and self.n_acts % self.sample_every == 0)):
             return
@@ -784,7 +790,8 @@ class DecisionLogger:
                              choices=self._choices(p, obs, out, spend, arb), options=options,
                              status=self._status(p, obs), latency={"act_wall_ms": round(dt * 1000.0, 3)},
                              spend=dict(spend) if spend is not None else None, events=events, orders=orders,
-                             thinks_launched=[t.query_id for t in launched] if launched else None)
+                             thinks_launched=[t.query_id for t in launched] if launched else None,
+                             margin=margin)
         self.n_decisions += 1
         self.sink.write(rec.to_dict())
 

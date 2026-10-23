@@ -311,6 +311,17 @@ class SearchConfig:
     #: ``planner.Planner``; False = the base strategy's build order and eco policy
     planner: bool = False
 
+    # ---- the margin and thinks-off self-play (branch train-macro; docs/training/MACRO.md, G4 plan §3.7) ----
+    #: when periodic threat thinks run: "periodic" (``threat_period_s``, the skip rule: today's), "checkpoints"
+    #: (only at the first decision of every round in ``checkpoint_rounds``, plus the rush events' re-checks as
+    #: today: the thinks-off self-play player)
+    threat_schedule: str = "periodic"
+    checkpoint_rounds: str = "4,8,10,12,13,15,18,20,22,25,30"
+    #: the margin arbiter's GATE query (decision/queries.py): forks per gate and the report's tightest held plans
+    #: forked on top of its failing ones
+    gate_forks: int = 6
+    gate_plans: int = 4
+
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
 
@@ -328,6 +339,11 @@ PRESETS: dict[str, SearchConfig] = {
     "planner": SearchConfig(name="planner", planner=True, checkpoint_reserve=True),
     #: the verdict cache and the anytime loop on (decision/verdicts.py): a kill and a threat verdict every tick
     "anytime": SearchConfig(name="anytime", verdict_cache=True),
+    #: [train-macro] the thinks-off self-play player (G4 plan §3.7): threat thinks only at the calendar rounds and
+    #: on rush events, small kill / curve budgets, one start offset, no verdict cache, in-process forks
+    "selfplay": SearchConfig(name="selfplay", threat_schedule="checkpoints", vuln_forks=12, threat_start_offsets="0",
+                             threat_offset_budget=1.0, kill_period_s=6.0, kill_finder_forks=8, kill_curve_forks=2,
+                             rng_samples=1, verdict_cache=False, fork_workers=0, gate_forks=4),
 }
 
 

@@ -92,7 +92,7 @@ if TYPE_CHECKING:
     from bloonsim.match.state import MatchState
 
 KINDS: tuple[str, ...] = ("LATTICE", "KILL", "KILL_CURVE", "THREAT", "THREAT_EVENT", "SURVIVE", "RACE", "FIX",
-                          "CHECKPOINT", "CASH_PROJECTION", "SPOT_SCORE", "LINE_EVAL", "ANYTIME")
+                          "CHECKPOINT", "CASH_PROJECTION", "SPOT_SCORE", "LINE_EVAL", "ANYTIME", "GATE")
 #: kinds whose answer is a gate verdict (a kill that is sent, a hold that is accepted, a fix bought because it
 #: holds): the ``rng_samples`` vote applies to these only
 GATE_KINDS: frozenset[str] = frozenset({"KILL", "KILL_CURVE", "THREAT", "THREAT_EVENT", "SURVIVE", "FIX"})
@@ -100,7 +100,7 @@ GATE_KINDS: frozenset[str] = frozenset({"KILL", "KILL_CURVE", "THREAT", "THREAT_
 ROLES: dict[str, str] = {"KILL": "kill", "KILL_CURVE": "curve", "THREAT": "threat", "THREAT_EVENT": "event",
                          "SURVIVE": "survive", "RACE": "race", "FIX": "fix", "CHECKPOINT": "checkpoint",
                          "ANYTIME": "loop", "SPOT_SCORE": "spot", "LINE_EVAL": "line", "LATTICE": "lattice",
-                         "CASH_PROJECTION": "cash"}
+                         "CASH_PROJECTION": "cash", "GATE": "gate"}
 HELD = "held"
 
 
@@ -1005,11 +1005,78 @@ def _run_line(state: Any, spec: QuerySpec, gd: Any, logex: _LogExecutor, dl: Any
     return list(evals), True, 0, 0, f"{len(evals)} lines", None
 
 
+# ---- the margin option gate (train-macro) ----
+
+@dataclass(slots=True)
+class GateAnswer:
+    """``GATE``: ``ok`` iff every gate plan held (within the report's tolerance plus its natural-leak allowance)
+    with the option's actions bought at the fork point; ``rows`` = (plan key, verdict, lives lost) per fork in
+    order (the first failure ends the query); ``reason`` says why not ok."""
+
+    ok: bool
+    reason: str
+    rows: list[tuple[str, str, int]]
+    forks: int
+    ticks: int
+
+
+def _run_gate(state: Any, spec: QuerySpec, gd: Any, logex: _LogExecutor, dl: Any) -> tuple:
+    """A margin ``build:*`` option's gate (G4 plan §3.7 "Mask and gate"): a ``VulnForker`` on the belief state with
+    the option's ``actions`` submitted at the fork point (``submit_base``; no cash bonus: the post-option state, so
+    an armed ``buy`` reaction the option's spend makes unaffordable is unaffordable in the fork), the report's eco
+    stream, tolerance and natural-leak allowance (M1 per plan), the report's armed reaction set from
+    ``armed_from``; ``plans`` (the caller's: the report's failing plans and its tightest held ones, already at
+    their outcome's start offset) shifted by the ticks since the report so that each starts at the same offset from
+    the fork point; at most ``budget.forks`` forks (a cut is incomplete: never ok)."""
+    from bloonsim.decision.vulnfinder import VulnForker, eco_stream, shift_plan
+
+    p = spec.params
+    me = int(p["me"])
+    rep = p["report"]
+    policy = p["policy"]
+    vf = VulnForker(state, me, gd, sim_s=float(p.get("sim_s", 15.0)), attacker_cash=p.get("opp_cash"),
+                    tolerance=int(rep.tolerance), next_decision=p.get("next_decision"),
+                    period=int(p.get("period", 6)), stamp_delay=int(p.get("stamp_delay", 0)),
+                    strip_attacker=bool(p.get("strip_attacker", False)), executor=logex)
+    vf.set_eco_stream(eco_stream(policy, state, me, gd))
+    vf.allowance = int(rep.baseline_lost)
+    for a in p.get("actions", ()):
+        vf.submit_base(me, a)
+    shift = max(0, int(state.tick) - int(rep.tick))
+    plans = [shift_plan(x, shift) if shift else x for x in p["plans"]]
+    cap = int(spec.budget.forks) if spec.budget.forks is not None else len(plans)
+    at = int(p.get("armed_from", state.tick))
+    trig = rep.trigger if rep.trigger is not None else rep.gate_rbe
+    rows: list[tuple[str, str, int]] = []
+    ok, reason = True, "held"
+    try:
+        for plan in plans:
+            if len(rows) >= cap or (dl is not None and dl()):
+                ok, reason = False, f"budget: {len(rows)} of {len(plans)} plans forked"
+                break
+            allow = None
+            if rep.baseline_leaks:
+                allow = _allow_from(rep.baseline_leaks, vf, plan)
+            o = vf.fork(vf.vuln_job(plan, policy.fork_copy(rep.armed, at, trig), set_key=rep.armed_key + "|gate",
+                                    allowance=allow))
+            rows.append((str(plan.key), str(o.verdict), int(o.lives_lost)))
+            if o.verdict != HELD:
+                ok, reason = False, f"{plan.key}: {o.verdict} ({o.lives_lost} lives)"
+                break
+    finally:
+        forks, ticks = vf.forks, vf.ticks
+        vf.close()
+    ans = GateAnswer(ok=ok, reason=reason if rows or not ok else "no plans", rows=rows, forks=forks, ticks=ticks)
+    complete = ok or not reason.startswith("budget")
+    return ans, complete, forks, ticks, f"gate {'ok' if ok else 'refused'}: {ans.reason}", None
+
+
 _RUNNERS: dict[str, Callable[..., tuple]] = {
     "LATTICE": _run_lattice, "CASH_PROJECTION": _run_cash, "KILL": _run_kill, "KILL_CURVE": _run_kill,
     "THREAT": _run_threat, "THREAT_EVENT": _run_threat, "SURVIVE": _run_threat, "FIX": _run_fix, "RACE": _run_race,
-    "CHECKPOINT": _run_checkpoint, "ANYTIME": _run_anytime, "SPOT_SCORE": _run_spot, "LINE_EVAL": _run_line}
+    "CHECKPOINT": _run_checkpoint, "ANYTIME": _run_anytime, "SPOT_SCORE": _run_spot, "LINE_EVAL": _run_line,
+    "GATE": _run_gate}
 
 
-__all__ = ["Budget", "CashAnswer", "ForkRecord", "GATE_KINDS", "KINDS", "LatticeAnswer", "Query", "QueryResult",
-           "QuerySpec", "RaceAnswer", "ROLES", "perturb_rng", "plan_dict"]
+__all__ = ["Budget", "CashAnswer", "ForkRecord", "GATE_KINDS", "GateAnswer", "KINDS", "LatticeAnswer", "Query",
+           "QueryResult", "QuerySpec", "RaceAnswer", "ROLES", "perturb_rng", "plan_dict"]

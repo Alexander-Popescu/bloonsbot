@@ -204,6 +204,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: the spend decision's arbiter over the candidate list (decision/actions.py; the behaviour's
         #: ``arbiter.kind``; v1 ``priority``: today's seven rungs)
         self.arbiter: Any = self.behaviour.arbiter()
+        #: [train-macro] the margin arbiter's trajectory sink (``train.traj.TrajectoryWriter``; self-play): None = none
+        self.margin_sink: Any = None
         self._init_search_state()
 
     # ------------------------------------------------------------------ lifecycle
@@ -344,6 +346,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._native_logged: set[tuple[str, str]] = set()
         self._native_memo: dict[int, tuple[Any, Any]] = {}
         self._checked_belief: Any = None  # _vuln_think -> _prep_threat: the belief it checked
+        #: [train-macro] the latest applied vulnerability report (the GATE query's plans and armed set), the gate
+        #: verdicts of its report period (option key, report tick, our board), the calendar round of the last
+        #: ``threat_schedule="checkpoints"`` think
+        self._last_vuln_report: Any = None
+        self._gate_cache: dict[tuple, Any] = {}
+        self._threat_cp_round: int | None = None
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -361,6 +369,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.opponent import OpponentModel
 
         self._init_search_state()
+        if hasattr(self.arbiter, "reset"):  # [train-macro] the margin arbiter's running option
+            self.arbiter.reset()
         if self.think_runner is None or isinstance(self.think_runner, InlineRunner):
             self.think_runner = InlineRunner(deferred=self._deferred)
         else:  # a live runner kept across matches: nothing of the last match is applied
@@ -884,16 +894,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return True
         return self._threat_status in ("safe", "accept")
 
-    def _save_for_kill(self, obs: "Observation", act: Actuation) -> HoldAction | None:
+    def _save_for_kill(self, obs: "Observation", act: Actuation, apply: bool = True) -> HoldAction | None:
         """The save-for-kill hold (rung 4): None (none, or dropped now) or the :class:`HoldAction` applied. While
         held its cost is reserved (no eco, no line step from that cash); once our free cash pays it the kill think
         runs at once with the held plan first (:meth:`_kill_gate_check`), and the hold ends with that think's
-        result."""
+        result.
+
+        [train-macro] ``apply=False``: the conditions only (the option's start row, the drops); the hold is offered
+        (returned, not applied) and :meth:`_hold_for_kill` applies it (the release, the statistics, the budget
+        hold). ``apply=True`` is both back to back: the call before the split."""
         h = self._kill_hold
         if h is None:
             return None
         now = int(obs.tick)
-        budget = act.budget
         if not h.get("opt"):  # the option's start row (the hold is created by the kill curve think)
             h["opt"] = True
             h.setdefault("gate", GateRef("curve", f"curve@t{h['created']}", "robust"))
@@ -911,7 +924,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if why:
             self._drop_kill_hold(obs, why)
             return None
-        free = budget.free
+        if not apply:
+            return self._kill_hold_action(h)
+        return self._hold_for_kill(obs, act)
+
+    def _hold_for_kill(self, obs: "Observation", act: Actuation) -> HoldAction | None:
+        """Apply the offered save-for-kill hold (:meth:`_save_for_kill` checked it on this decision): the release
+        once our free cash pays it, the statistics, the :class:`HoldAction` on the budget."""
+        h = self._kill_hold
+        if h is None:
+            return None
+        now = int(obs.tick)
+        free = act.budget.free
         if not h.get("released") and free >= float(h["cost"]) - 1e-9:
             h["released"] = now
             self._next_kill = now  # the kill think on the next decision, the held plan first
@@ -1239,10 +1263,30 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._threat_busy = self._vuln_think(obs, event) is not False
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
             return
+        if cfg.threat_schedule == "checkpoints":
+            # [train-macro] the thinks-off schedule: one periodic think at the first decision of every calendar round
+            # (the first one the think is not busy at), none between them; rush events above as today
+            rnd = int(obs.round)
+            if (cfg.defence and cfg.vuln_finder and not self._threat_busy and rnd >= cfg.threat_from_round
+                    and rnd != self._threat_cp_round and rnd in self._checkpoint_rounds()):
+                self._threat_cp_round = rnd
+                self._threat_busy = self._vuln_think(obs) is not False
+            return
+        if cfg.threat_schedule != "periodic":
+            raise ValueError(f"threat_schedule must be 'periodic' or 'checkpoints', got {cfg.threat_schedule!r}")
         if (cfg.defence and cfg.vuln_finder and not self._threat_busy and obs.round >= cfg.threat_from_round
                 and obs.tick >= self._next_threat and not self._skip_threat(obs)):
             self._threat_busy = self._vuln_think(obs) is not False
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
+
+    def _checkpoint_rounds(self) -> frozenset[int]:
+        """``SearchConfig.checkpoint_rounds`` as a set of rounds."""
+        spec = str(self.scfg.checkpoint_rounds)
+        memo = getattr(self, "_cp_rounds_memo", None)
+        if memo is None or memo[0] != spec:
+            memo = (spec, frozenset(int(x) for x in spec.replace(";", ",").split(",") if x.strip()))
+            self._cp_rounds_memo = memo
+        return memo[1]
 
     def _kill_step(self, obs: "Observation", event: Any = None) -> None:
         cfg = self.scfg
@@ -2406,6 +2450,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if d.kind == "threat":
                 self._threat_busy = False
                 rep, fix, early_accept, needed_by, event = (*d.payload, False, None, None)[:5]
+                self._last_vuln_report = rep  # [train-macro] the GATE query's report (read only by the gate)
+                self._gate_cache = {}
                 if rep.safe or early_accept:
                     # early_accept: before early_defence_round every failing plan is unaffordable to the opponent's
                     # estimate within a payout or not shown beyond the leak tolerance: no fix, no eco pause. A fix
@@ -2989,6 +3035,125 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 return None
             return k.upgrade_cost(t.type_name, a.path, t.p1 if a.path == 0 else t.p2)
         return None
+
+    # ------------------------------------------------------------------ the margin's build options (train-macro)
+    def _margin_builds(self, obs: "Observation") -> list[Any]:
+        """The margin arbiter's ``build:<label>`` options (G4 plan §3.7): the counter table's rows for the next
+        calendar round (a behaviour with ``counter.table`` and ``counter.seed_fixes`` / ``counter.reserve``), then
+        the affordable action-kind ``_defence_candidates`` (the line's own prefixes are the ``line`` option), at most
+        ``options.BUILD_OPTIONS``. Empty when the search is not bound or the defence is off."""
+        from bloonsim.decision.options import BUILD_OPTIONS, Option
+
+        cfg = self.scfg
+        if not (self.searching and cfg.defence and cfg.vuln_finder) or self.model is None:
+            return []
+        try:
+            belief = self._belief()
+        except Exception as e:  # noqa: BLE001 - no belief, no build option (the margin keeps its other options)
+            self._note(f"tick {obs.tick}: margin builds: {type(e).__name__}: {e}")
+            return []
+        cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        towers = {t.id: t for t in self._my_towers(obs)}
+        out: list[Any] = []
+        seen: set[str] = set()
+
+        def add(label: str, actions: tuple[Any, ...], cost: float, counter: bool, margin: float = 0.0) -> None:
+            if not actions or label in seen or cost > cash + 1e-9 or len(out) >= BUILD_OPTIONS:
+                return
+            seen.add(label)
+            up = all(isinstance(a, UpgradeTower) for a in actions)
+            tier = 0
+            if up:
+                a = actions[-1]
+                t = towers.get(a.tower_id)
+                if t is not None:
+                    n = sum(1 for x in actions if x.tower_id == a.tower_id and x.path == a.path)
+                    tier = (t.p1 if a.path == 0 else t.p2) + n
+            out.append(Option(kind="build", key=f"build:{label}", cost=float(cost), actions=tuple(actions),
+                              label=label, counter=counter, is_upgrade=up, tier_after=int(tier),
+                              lives_margin=float(margin)))
+
+        b = self.behaviour
+        if b.get("counter.table") and (b.get("counter.seed_fixes", False) or b.get("counter.reserve", False)):
+            try:
+                from bloonsim.decision.counters import (board_family, fix_price, next_calendar_round, resolve_fix,
+                                                        towers_of_obs)
+
+                gd = self._gd_()
+                rnd = next_calendar_round(int(obs.round))
+                if rnd is not None:
+                    fam = board_family(towers_of_obs(obs) or (), gd)
+                    for row in sorted(self._counter_table().rows_for(fam, rnd), key=lambda r: (r.cost, r.label)):
+                        acts = resolve_fix(row.label, belief, obs.player, gd, cash=cash)
+                        if acts:
+                            add(f"counter:{row.label}", tuple(acts), float(fix_price(belief, obs.player, acts, gd)),
+                                True, float(getattr(row, "lives_lost_max", 0) or 0))
+            except Exception as e:  # noqa: BLE001 - no table, no counter options
+                self._note(f"tick {obs.tick}: margin counter builds: {type(e).__name__}: {e}")
+        for c in self._defence_candidates(obs, belief):
+            if c.kind != "plan":
+                add(str(c.label), tuple(c.actions), float(c.cost), False)
+        return out
+
+    def _gate_check(self, obs: "Observation", opt: Any) -> Any:
+        """[train-macro] The ``GATE`` verdict of a margin option (G4 plan §3.7): a ``VulnForker`` on the belief state
+        with ``opt.actions`` bought at the fork point (no cash bonus), the last applied report's failing plans plus
+        its ``gate_plans`` tightest held plans (most lives lost, earliest leak), each at its outcome's start offset,
+        the report's armed set, ``gate_forks`` forks. ``ok`` iff the report is complete and every plan holds.
+        Inline thinks only (a deferred player refuses: no fork on the decider thread). Cached per (option, report,
+        our board) for the report's period; every verdict is an order line (``gate``)."""
+        from bloonsim.decision.options import GateVerdict
+        from bloonsim.decision.queries import Budget
+        from bloonsim.decision.vulnfinder import shift_plan
+
+        cfg = self.scfg
+        rep = self._last_vuln_report
+
+        def done(gv: GateVerdict) -> GateVerdict:
+            self.orders.append(f"t{obs.tick} r{obs.round} gate {opt.key} {'ok' if gv.ok else 'refused'}: {gv.reason}"
+                               + (f" ({gv.query_id}, {gv.forks} forks)" if gv.query_id else ""))
+            return gv
+
+        if self._deferred:
+            return done(GateVerdict(False, "deferred think mode: the gate forks run inline only"))
+        if self.reactions is None or not self.searching or not (cfg.defence and cfg.vuln_finder):
+            return done(GateVerdict(False, "no vulnerability finder"))
+        if rep is None:
+            return done(GateVerdict(False, "no report yet"))
+        if not rep.complete:
+            return done(GateVerdict(False, f"the report at t{rep.tick} is incomplete"))
+        key = (str(opt.key), int(rep.tick), self._obs_keys(obs)["my_towers"])
+        hit = self._gate_cache.get(key)
+        if hit is not None:
+            return done(replace(hit, cached=True))
+        belief = self._belief()
+        why = self._native_refusal(belief)
+        if why is not None:
+            return done(GateVerdict(False, "the belief is refused natively"))
+
+        def at_offset(v: Any) -> Any:
+            o = v.outcome or v.base
+            return shift_plan(v.plan, int(o.offset)) if o is not None and int(o.offset) else v.plan
+
+        failing = [v for v in rep.failing if v.verdict != "error"]
+        held = [v for v in rep.vulns if v.verdict == "held" and (v.outcome or v.base) is not None
+                and v.plan.spacing != "seen"]
+        held.sort(key=lambda v: (-int((v.outcome or v.base).lives_lost),
+                                 (v.outcome or v.base).leak_tick if (v.outcome or v.base).leak_tick is not None
+                                 else 1 << 60, -float(v.plan.cost), v.plan.key))
+        plans = [at_offset(v) for v in failing + held[: max(0, int(cfg.gate_plans))]]
+        period = max(1, int(self._dec_period))
+        q = self._query("GATE", belief, dict(
+            me=obs.player, report=rep, policy=self._think_policy(), actions=tuple(opt.actions), plans=plans,
+            opp_cash=float(rep.opp_cash), sim_s=cfg.threat_sim_s, next_decision=int(obs.tick) + period, period=period,
+            stamp_delay=int(cfg.react_stamp_ticks), strip_attacker=bool(cfg.strip_other), armed_from=int(obs.tick)),
+            Budget(max(1, int(cfg.gate_forks)), None), tick=int(obs.tick), applies_at=int(obs.tick))
+        ans = q.answer
+        gv = GateVerdict(ok=bool(ans.ok and q.complete), reason=str(ans.reason),
+                         query_id=q.query_id or f"gate@t{obs.tick}", forks=int(q.forks),
+                         plans=tuple(str(p.key) for p in plans))
+        self._gate_cache[key] = gv
+        return done(gv)
 
     # ------------------------------------------------------------------ defence candidates
     def _defence_candidates(self, obs: "Observation", belief: Any) -> list["DefenceCandidate"]:
