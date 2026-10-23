@@ -818,6 +818,23 @@ OPS_SMALL = ("reserve", "reserve", "eco_start", "eco_toggle", "timing", "timing"
 #: the widened search adds block shifts: a run of consecutive steps earlier / later by one round (steps are bought
 #: strictly in order, so moving one late step alone rarely changes the board)
 OPS_WIDE = OPS_SMALL + ("block", "block", "block")
+#: every op ``mutate`` knows (a behaviour's ``line_proposal.ops`` may name only these)
+KNOWN_OPS: frozenset[str] = frozenset(OPS_WIDE)
+
+
+def line_ops(behaviour: Any, ops: Sequence[str] = OPS_SMALL) -> tuple[str, ...]:
+    """The mutation op distribution of a search: ``behaviour.hooks.line_proposal()`` when a behaviour is given and
+    its list is non-empty, else ``ops`` (train-value; the ``line_proposal`` hook). Unknown op names raise (``mutate``
+    would treat them as ``slot``)."""
+    if behaviour is None:
+        return tuple(ops)
+    from bloonsim.decision.behaviour import behaviour_source
+
+    prop = tuple(behaviour_source(behaviour).hooks.line_proposal())
+    bad = sorted(set(prop) - KNOWN_OPS)
+    if bad:
+        raise ValueError(f"line_proposal.ops names unknown mutation ops {bad} (known: {sorted(KNOWN_OPS)})")
+    return prop or tuple(ops)
 
 
 class SearchRng:
@@ -902,10 +919,13 @@ class SearchLog:
 def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = None,
                  ecfg: EvalConfig | None = None, generations: int = 4, pop: int = 8, n_steps: int | None = 3,
                  ops: Sequence[str] = OPS_SMALL, seed: int = 1, workers: int | None = 8,
-                 gd: "GameData | None" = None, log: Any = print) -> dict[str, SearchLog]:
+                 gd: "GameData | None" = None, log: Any = print, behaviour: Any = None) -> dict[str, SearchLog]:
     """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes; a dict gives a start
     per map). One pool batch per generation covers all maps. Deterministic for a seed (``SearchRng(seed)``;
-    no ``hash()``)."""
+    no ``hash()``). ``behaviour`` (a ``Behaviour``, name or path; train-value): the mutation ops are its
+    ``hooks.line_proposal()`` (``line_proposal.ops``; empty = ``ops``); ``default.json``'s list is ``OPS_SMALL``
+    element by element, so a default search is byte-equal (tested)."""
+    ops = line_ops(behaviour, ops)
     ecfg = ecfg or EvalConfig()
     meta_line = strategy_line("meta", rushes=False)
     starts = {m: (start.get(m, meta_line) if isinstance(start, dict) else start or meta_line) for m in maps}
@@ -1107,6 +1127,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
     s.add_argument("--plans-dir", default=None, help="where to save the lines (default decision/plans)")
     s.add_argument("--no-save", action="store_true")
     s.add_argument("--out", default=None, help="write the search logs as JSON here")
+    s.add_argument("--behaviour", default=None, help="take the mutation ops from this behaviour's line_proposal hook "
+                                                     "(train-value; empty list = the --wide / default ops)")
     e = sub.add_parser("eval", help="evaluate the meta line and the stored line per map")
     e.add_argument("maps")
     e.add_argument("--workers", type=int, default=8)
@@ -1153,7 +1175,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             start = {m: ln for m in maps if (ln := stored_line(m, a.start_from)) is not None}
         logs = search_lines(maps, start=start, ecfg=ecfg, generations=a.generations, pop=a.pop,
                             n_steps=None if a.wide else a.n_steps, ops=OPS_WIDE if a.wide else OPS_SMALL,
-                            seed=a.seed, workers=a.workers, log=lambda x: print(x, flush=True))
+                            seed=a.seed, workers=a.workers, log=lambda x: print(x, flush=True),
+                            behaviour=a.behaviour)
         rep = {}
         for m, lg in logs.items():
             rep[m] = {"start": lg.start.summary(), "best": lg.best.summary(), "line": lg.best_line.describe(),
