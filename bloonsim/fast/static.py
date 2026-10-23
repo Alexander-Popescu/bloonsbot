@@ -299,6 +299,8 @@ PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey", "MonkeyEngineer
 #: placements / upgrades / abilities / targeting / sends, digests every tick, no Python tick): Glue 19 / 91 (3/x, x/3
 #: RemoveStatusEffect refused), Sniper 70 / 91 (x/4 LaunchAircraft), Mortar 91 / 91, Cobra 5 / 91 (BoostReducer,
 #: PlayerDamage, BloonAdjustment: package 3). Their refused tiers fall back per tower (bridge.spec_reason).
+#: [sim-cobra] Cobra 91 / 91: BloonAdjustment / BoostReducer / PlayerDamage / TransferGame are native (fs_tasks.cpp,
+#: PERFORMANCE.md §9.17).
 #: [package 3] RemoveStatusEffect is native: Glue compiles 91 / 91 (every sequence digest-equal with abilities,
 #: test_package3_every_upgrade_sequence; Glue and Mortar are in PACKAGE3_TOWER_TYPES too).
 PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", "MortarTower", "CobraMonkey"})
@@ -307,6 +309,9 @@ PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", 
 #: PERFORMANCE.md §9.12) and tests/fast/test_ice_native.py
 PACKAGE10_TOWER_TYPES: frozenset[str] = frozenset({"IceTower"})
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
+#: [sim-cobra] the Cobra's flags (fs_tasks.cpp BloonAdjustment / BoostReducer): bloon_adjustment (int), boost_reducer
+#: ({"Tower" | "Bloon": float}), bloon_round_reducer (bool); bridge._tower_reason checks their types
+NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"bloon_adjustment", "boost_reducer", "bloon_round_reducer"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
@@ -334,10 +339,9 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "Movement MoveToTouch": "fs_projectiles.cpp",
-    # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
-    # the Cobra tasks BloonAdjustment / BoostReducer / PlayerDamage (player-level counters and the PlayerDamage
-    # network message). [C8-5] ChangeSubtaskEnabled (Heli x/4) is native (TT3_CHANGE_SUBTASK).
-    "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp", "PlayerDamage": "fs_tasks.cpp",
+    # [package 3] the fs_tasks.cpp ones are all native now: [sim-cobra] the Cobra tasks BloonAdjustment /
+    # BoostReducer / PlayerDamage (and TransferGame, a report); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
+    # runtime disabled_tasks, TT3_CHANGE_SUBTASK)
 }
 
 
@@ -986,6 +990,47 @@ def _c_air_report(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
 
 
 NODE_COMPILERS.update({"LaunchAircraft": _c_launch_aircraft, "RedeployTower": _c_air_report})
+
+# ---- [sim-cobra] the Cobra's player-level tasks (fs_tasks.cpp; codes = fs_tasks.h TaskType3) --------------------
+TT3_BLOON_ADJUSTMENT, TT3_BOOST_REDUCER, TT3_PLAYER_DAMAGE = 47, 48, 49
+
+
+def _c_bloon_adjustment(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.bloon_adjustment: flags["bloon_adjustment"] += 1 (read by fs_round.cpp tick_wave on the
+    opponent's natural spawns, UnknownsConfig.bloon_adjustment_seed "current"); its children are not run."""
+    d["children"] = []
+    d["code"] = TT3_BLOON_ADJUSTMENT
+
+
+def _c_boost_reducer(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.boost_reducer: Boost Tower / Bloon -> flags["boost_reducer"][category] = f32(Amount)
+    (fs_match.cpp cooldown_of), BloonRound -> flags["bloon_round_reducer"] and send_unlock_reducers += 1; its children
+    are not run."""
+    from bloonsim.engine.tasks import special as S
+
+    p = task.params
+    d["children"] = []
+    d.update(code=TT3_BOOST_REDUCER, br_kind=int(S._BOOST_FLAGS.get(str(p.get("Boost", "Tower")), 0)),
+             br_amount=f32(float(p.get("Amount", 0.0))))
+
+
+def _c_player_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.player_damage (UnknownsConfig.player_damage_victim_timing "network": the bridge runs the
+    default knobs only): child 0 (the lives crate) or child 1 (the cash crate), the "player_damage" message."""
+    p = task.params
+    d.update(code=TT3_PLAYER_DAMAGE, pd_amount=int(p.get("Amount", 0)) & 0xFFFFFFFF,
+             pd_min_health=int(p.get("MinHealth", 0)) & 0xFFFFFFFF)
+
+
+def _c_report(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """tasks.special.binary_only for TransferGame (Cobra x/4 Misdirection): ``report_unimplemented(task.type)``, the
+    RedeployTower report node (fs_aircraft.cpp TT_AIR_REPORT reads only the node's type name)."""
+    d["children"] = []
+    d["code"] = TT_AIR_REPORT
+
+
+NODE_COMPILERS.update({"BloonAdjustment": _c_bloon_adjustment, "BoostReducer": _c_boost_reducer,
+                       "PlayerDamage": _c_player_damage, "TransferGame": _c_report})
 _LAUNCHED: "weakref.WeakKeyDictionary[Any, dict[str, frozenset[str]]]" = weakref.WeakKeyDictionary()
 
 

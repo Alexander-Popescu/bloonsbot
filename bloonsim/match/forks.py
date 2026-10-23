@@ -207,6 +207,8 @@ class _Unit:
         self.plans: list[Any] = []
         self.cash = 0.0
         self.baseline: _Item | None = None
+        #: [C10-1b] the forks after the baseline run with the attacker's field shadowed while valid (``run_forks``)
+        self.shadow = False
 
     # ---- phases ----
     def start(self) -> list[Any]:
@@ -268,6 +270,7 @@ class _KillUnit(_Unit):
         kf = KillFinder(ms, 1 - me, self.gd, sim_s=float(spec.sim_s), reactions=reactions, attacker_cash=self.cash,
                         executor=self.executor, reaction_delay=int(spec.reaction_delay), places=bool(spec.places),
                         defender_forks=dforks)
+        kf.shadow = bool(self.shadow)
         self.forker = kf
         lat = lattice_for_state(ms, me, self.gd, cash=self.cash, prior=self.behaviour.plan_prior,
                                 **dict(spec.lattice))
@@ -278,6 +281,9 @@ class _KillUnit(_Unit):
             bjob = kf.kill_job(None, end_tick=max(hz, kf.horizon_end(None)))
             self.baseline = _Item(None, "baseline", "baseline", bjob)
             new.append(self.baseline)
+            if kf.shadow:  # [C10-1b] the baseline first, alone: its reference goes to every later job
+                self.phase = "baseline"
+                return self._queue(new)
         new.extend(_Item(p, "none", "none", kf.kill_job(p)) for p in self.plans)
         self.phase = "none"
         return self._queue(new)
@@ -309,6 +315,11 @@ class _KillUnit(_Unit):
 
     def step(self, recs: Sequence[Any]) -> list[Any]:
         self._attach(self.pending, recs)
+        if self.phase == "baseline":  # [C10-1b] the reference, then the plans' no-reaction forks
+            kf = self.forker
+            kf.shadow_ref = getattr(self.baseline.rec, "shadow_ref", None)  # type: ignore[union-attr]
+            self.phase = "none"
+            return self._queue([_Item(p, "none", "none", kf.kill_job(p)) for p in self.plans])
         natural = self.baseline.rec.leak_tick if self.baseline is not None else None
         for it in self.pending:
             if it is not self.baseline:
@@ -415,6 +426,7 @@ class _VulnUnit(_Unit):
         vf = VulnForker(ms, me, gd, sim_s=float(spec.sim_s), attacker_cash=self.cash, tolerance=tol,
                         period=int(spec.period), stamp_delay=int(spec.stamp_delay), executor=self.executor)
         vf.set_eco_stream(eco_stream(pol, ms, me, gd))
+        vf.shadow = bool(self.shadow)  # [C10-1b] the baseline records the reference (its phase comes first)
         self.forker = vf
         self.plans = list(opponent_plans(ms, me, gd, cash=self.cash, max_plans=int(spec.max_plans),
                                          prior=self.behaviour.plan_prior, **dict(spec.opponent)))
@@ -499,6 +511,8 @@ class _VulnUnit(_Unit):
         self._attach(self.pending, recs)
         if self.phase == "baseline":
             self.leaks = tuple(self.baseline.rec.leaks)  # type: ignore[union-attr]
+            if self.forker.shadow:  # [C10-1b] every later job carries the baseline's reference
+                self.forker.shadow_ref = getattr(self.baseline.rec, "shadow_ref", None)  # type: ignore[union-attr]
             return self._after_baseline()
         if self.phase == "none":  # "broken": the reaction sets only where the no-reaction fork did not hold
             broken = {str(it.plan.key) for it in self.pending if it.rec.verdict != HELD}
@@ -723,6 +737,14 @@ def _units(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], gd
                 yield cls(pos, ms, spec, level, gd, executor, behaviour)
 
 
+def _shadowed(units: Iterable[_Unit], shadow: bool) -> Iterator[_Unit]:
+    """[C10-1b] ``units`` with their ``shadow`` setting (``_units`` keeps its signature: ``trace/humanpos.py``
+    replaces it)."""
+    for u in units:
+        u.shadow = bool(shadow)
+        yield u
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # the run
 # ------------------------------------------------------------------------------------------------------------------
@@ -782,10 +804,13 @@ def _loadavg() -> tuple[float, float, float]:
 
 def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], *, executor: Any, gd: "GameData",
                batch: int = BATCH_MAX, window: int | None = None, stats: BatchStats | None = None,
-               behaviour: Any = None) -> Iterator[tuple[_Unit, list[ForkRecord]]]:
+               behaviour: Any = None, shadow: bool = False) -> Iterator[tuple[_Unit, list[ForkRecord]]]:
     """The units of ``pairs`` x ``specs`` labelled on ``executor`` (module docstring "Scheduling"), yielding each
     unit with its records as it completes, in order. ``behaviour``: None = the default behaviour (its ``plan_prior``
-    orders the lattices, its ``hash`` is stamped), a name / path or a ``Behaviour``."""
+    orders the lattices, its ``hash`` is stamped), a name / path or a ``Behaviour``. ``shadow`` [C10-1b]: each unit's
+    no-rush baseline runs first and alone and records the attacker's round flow; the unit's later forks run with
+    the attacker's field shadowed while valid and on both fields otherwise (the same records; the kill unit gains
+    one phase)."""
     st = stats if stats is not None else BatchStats()
     workers = int(getattr(executor, "workers", 0) or 0)
     win = max(1, int(window if window is not None else max(1, 2 * workers)))
@@ -857,7 +882,7 @@ def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any]
 
     # the event loop: keep ``win`` units with work in flight, advance any unit whose phase has arrived (so the phases
     # of different units overlap on the workers), emit in order from the head; block only when nothing can move
-    units = _units(_count(pairs, st), specs, gd, executor, b)
+    units = _shadowed(_units(_count(pairs, st), specs, gd, executor, b), shadow)
     exhausted = False
     while True:
         while not exhausted and sum(1 for u in inflight if u.jobs) < win and len(inflight) < 4 * win:
@@ -894,7 +919,7 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
               gd: "GameData | None" = None, streams: Sequence[Any] | None = None,
               states: Iterable[tuple[PositionRecord, Any]] | None = None, out: str | Path | None = None,
               sink: Any = None, executor: Any = None, window: int | None = None, replay_workers: int | None = None,
-              behaviour: Any = None, progress: Any = None) -> BatchStats:
+              behaviour: Any = None, progress: Any = None, shadow: bool = True) -> BatchStats:
     """Label ``positions`` with ``specs`` on ``workers`` fork workers (0 = in-process) in batches of ``batch`` jobs,
     writing ``ForkRecord`` JSONL to ``out`` (``.gz`` compressed) or to ``sink`` (a ``declog`` sink; e.g.
     ``MemorySink``). The states come from ``states`` (``(position, MatchState)`` pairs, e.g. planted boards) or are
@@ -903,7 +928,9 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     closed here). The file starts with a ``header`` (versions, specs, counts) and ends with a ``summary`` (the
     :class:`BatchStats`). ``behaviour``: the ``Behaviour`` (None = the default file; a name / path; the object) whose
     ``plan_prior`` orders every lattice and whose ``hash`` every record carries, as the in-match finders'
-    records do. ``progress``: ``fn(stats)`` after every unit."""
+    records do. ``progress``: ``fn(stats)`` after every unit. ``shadow`` [C10-1b, default on]: :func:`iter_forks`
+    (the records are the two-field records either way; ``BatchStats.pool`` counts the shadow forks, fallbacks by
+    reason and shadowed ticks)."""
     from bloonsim.analysis._core import get_gd
     from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
     from bloonsim.decision.positions import replay_positions
@@ -934,7 +961,7 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     t0 = time.perf_counter()
     try:
         for _u, recs in iter_forks(pairs, specs, executor=ex, gd=gd, batch=batch, window=window, stats=st,
-                                   behaviour=b):
+                                   behaviour=b, shadow=shadow):
             for fr in recs:
                 sink.write(fr.to_dict())
             if progress is not None:

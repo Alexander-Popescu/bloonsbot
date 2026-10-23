@@ -352,9 +352,11 @@ def test_headless_match_digests_equal_to_main(gd, p0, p1):
 @pytest.mark.needs_game_data
 def test_planted_counter_rush_board_equal_to_main(gd, monkeypatch):
     """The planted counter-rush board of test_rush_reactions (``_counter_run``): the one board of the suite where a
-    kill order is emitted. On main ``80455c9`` the 10 x Black boosted counter-rush is found at t450 and sent from
-    t468; the match digest at t930 was ``06b0f111...``; the ``SendPlanAction`` reproduces it, its option row carries
-    the counter-rush gate (``kill@t438``, ``survives``) and every send choice is the kill order's."""
+    kill order is emitted. On main ``80455c9`` the 10 x Black boosted counter-rush was found at t450 and sent from
+    t468 (match digest at t930 ``06b0f111...``); since the 2026-10-22 latency change (``rush_latency_ticks`` 60,
+    ``latency_ticks`` 84) the event think of t438 lands at t498 and the kill is sent at t564 after the survive
+    verdict (digest ``7ba53710...``); the ``SendPlanAction`` reproduces it, its option row carries the counter-rush
+    gate (``kill@t438``, ``survives``) and every send choice is the kill order's."""
     import importlib.util
 
     import bloonsim.decision.reactions as rx
@@ -366,19 +368,20 @@ def test_planted_counter_rush_board_equal_to_main(gd, monkeypatch):
     spec.loader.exec_module(rr)
     p, plan = rr._counter_run(gd)
     m = p._match  # the test reads the match; the player does not (B4a)
-    assert m.digest() == "06b0f111418acd180b0d3e9c42ad244e7df2a2452d99b0c5dc756bb5d885461d" and int(m.tick) == 930
-    assert dict(p.stats["by_kind"]) == {"upgrade": 2, "react": 1, "power": 1, "send": 7} and len(p.orders) == 14
+    assert m.digest() == "7ba537101ff907090de22aa6fd40543a3801218467c785aed94aacd388f2b377" and int(m.tick) == 930
+    assert dict(p.stats["by_kind"]) == {"upgrade": 3, "react": 1, "power": 1, "send": 6} and len(p.orders) == 16
     sent = [o for o in p.orders if " kill " in o and "counter-rush after" in o]
-    assert sent and sent[0].startswith("t468 ") and "10xBlackSpaced1|allout|boost:first" in sent[0]
+    assert sent and sent[0].startswith("t564 ") and "10xBlackSpaced1|allout|boost:first" in sent[0]
     rows = [r for r in p.option_log if r["kind"] == "send_plan"]
-    assert len(rows) == 1 and rows[0]["event"] == "start" and rows[0]["tick"] == 468
+    assert len(rows) == 1 and rows[0]["event"] == "start" and rows[0]["tick"] == 564
     assert rows[0]["gate"] == {"kind": "counter", "query_id": "kill@t438", "verdict": "survives"}
     choices = [c for r in p.spend_records for c in r["choices"] if c["kind"] == "send_plan"]
-    assert len(choices) == 7 and choices[0]["actions"] == ["ActivatePower", "SendBloons"]
+    assert len(choices) == 6 and choices[0]["actions"] == ["ActivatePower", "SendBloons"]
     assert all(c["key"] == "send:10xBlackSpaced1|allout|boost:first" for c in choices)
     fixes = [r for r in p.option_log if r["kind"] == "fix"]
-    assert [(r["event"], r["gate"]["query_id"]) for r in fixes] == [("start", "threat@t30"), ("end", "threat@t30"),
-                                                                     ("start", "event@t450"), ("end", "event@t450")]
+    assert [(r["event"], r["gate"]["query_id"]) for r in fixes] == [("start", "threat@t84"), ("end", "threat@t84"),
+                                                                     ("start", "event@t498"), ("end", "event@t498"),
+                                                                     ("start", "threat@t762"), ("end", "threat@t762")]
 
 
 @pytest.mark.needs_game_data

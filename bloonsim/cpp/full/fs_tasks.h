@@ -17,7 +17,11 @@ enum TaskType3 : int {
     TT_TRAP,             // TrapBloon (Bloon Trap)
     TT_SACRIFICE,        // Sacrifice (Temple of the Monkey God; live "sacrifice")
     TT_SPAWN_EVENT = 45, // BloonSpawnedEvent (Sabotage Supply Lines; live "bloon_spawned_event"; 40 = TT_TOWER_MODIFIER)
-    TT_CHANGE_SUBTASK,   // [C8-5] ChangeSubtaskEnabled (Heli x/4 Support Chinook crates; WeaponSt::disabled_tasks)
+    TT_CHANGE_SUBTASK = 46,    // [C8-5] ChangeSubtaskEnabled (Heli x/4 Support Chinook crates; WeaponSt::disabled_tasks)
+    // [sim-cobra] the Cobra's player-level tasks (engine.tasks.special)
+    TT_BLOON_ADJUSTMENT = 47,  // BloonAdjustment (flags["bloon_adjustment"] += 1: the opponent's natural spawns)
+    TT_BOOST_REDUCER = 48,     // BoostReducer (flags["boost_reducer"] / ["bloon_round_reducer"]: power cooldowns, sends)
+    TT_PLAYER_DAMAGE = 49,     // PlayerDamage (the lives / cash crate and the "player_damage" net message)
 };
 // live-task kinds besides TK_PROJECTILE (engine.tasks.LIVE_PROCESSORS)
 enum TaskKind3 : int {
@@ -67,6 +71,11 @@ struct NodeExt3 {
     double fx_stage = 0.0, fx_anim_end = 0.0;
     // [C8-5] ChangeSubtaskEnabled: int(ToEnable), int(ToDisable) (root-task indices of the firing weapon)
     std::vector<int> to_enable, to_disable;
+    // [sim-cobra] BoostReducer: special._BOOST_FLAGS[Boost] (1 Tower, 2 Bloon, 4 BloonRound, 0 other), f32(Amount);
+    // PlayerDamage: Amount, MinHealth (& 0xFFFFFFFF). Read by fs_io.cpp node_from for those codes only
+    i64 br_kind = 0;
+    double br_amount = 0.0;
+    i64 pd_amount = 0, pd_min_health = 0;
 };
 
 // ChainState.nodes entry {"timer" (numpy float32), "jumps", "x", "y", "lines"}

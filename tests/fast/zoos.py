@@ -17,6 +17,8 @@ Boost for ``boost`` zoos). Names:
   the Ninja's Shadow Double, wound up in the state: no Python tick; its first TOWERS phase builds the shadows).
 * C8-1: ``temple_crosspath`` (``layout="cluster"`` + ``upgrades``): the Temple sacrifice by UpgradeTower, then the
   crosspath upgrades of the Temple whose sacrifice removed weapon slots.
+* sim-cobra: ``cobra`` (``layout="cluster"``, prelude ``no_sends`` = no queued sends, ``abilities``): the Cobra's
+  BloonAdjustment / BoostReducer / PlayerDamage / TransferGame.
 
 A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
 first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
@@ -62,6 +64,9 @@ class Zoo:
     # [C8-1] "Type@offset@path": UpgradeTower(path) by both players, at the zoo's tick + offset, of every tower of that
     # type on their field (ids read from the zoo's start state)
     upgrades: tuple[str, ...] = ()
+    # [sim-cobra] "Type@offset": UseAbility by both players, at the zoo's tick + offset, of every tower of that type on
+    # their field that has an ability slot (an ability that starts on cooldown cannot be begun in the start state)
+    abilities: tuple[str, ...] = ()
     # [C8-5] each player's start lives (the default keeps every zoo far from a loss; the Chinook zoo uses 100 so the
     # lives crates' 50-75 and the LimitHealth cap are reached)
     lives: int = 10**6
@@ -292,6 +297,17 @@ FIXED: dict[str, Zoo] = {
                             "interchange", loadout=("SuperMonkey", "DartMonkey", "TackTower"), ticks=900,
                             cash=300000.0, layout="cluster",
                             upgrades=("SuperMonkey@5@0", "SuperMonkey@150@1", "SuperMonkey@300@1")),
+    # [sim-cobra] the Cobra's player-level tasks (fs_tasks.cpp), one of each crosspath per field (cluster): 2/x
+    # BloonAdjustment (the opponent's natural spawns rank up / turn camo / regrow on the adjusted counters: Ninja camo
+    # detection keeps the round-21 field from leaking), 3/x and x/3 BoostReducer (Tower Boost 30 -> 20: 5 + 5, Bloon
+    # Boost 30 -> 20: 10; 4/x BloonRound: send_unlock_reducers 1), x/2 PlayerDamage (every 15 s from placement: the
+    # owner's LimitHealth lives crate, 10**6 -> 150, and the "player_damage" message, -2 a tick later), x/4 Misdirection
+    # used after its 15 s start cooldown (TransferGame: the unimplemented report; accepted for player 0 at +950, for
+    # player 1 at +1200, the other attempts are ability_not_ready). No queued sends (their MOABs leak once the crate
+    # has capped the lives at 150)
+    "cobra": Zoo(("CobraMonkey@3/2", "CobraMonkey@2/4", "CobraMonkey@4/1", "NinjaMonkey@3/2", "NinjaMonkey@2/3",
+                  "SuperMonkey@3/2"), 0, 21, "park", loadout=("CobraMonkey", "NinjaMonkey", "SuperMonkey"), ticks=1800,
+                 layout="cluster", prelude=("no_sends",), abilities=("CobraMonkey@950", "CobraMonkey@1200")),
 }
 
 
@@ -385,7 +401,8 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     sc = Scenario(config=cfg, round=zoo.round, time_into_round=0.0,
                   players=tuple(PlayerSpec(cash=float(zoo.cash), income=250.0, lives=int(zoo.lives), towers=specs[i],
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
-                  incoming_sends=((), ()) if "camo_regrow" in zoo.prelude else (SENDS, SENDS), trust_positions=True)
+                  incoming_sends=((), ()) if {"camo_regrow", "no_sends"} & set(zoo.prelude) else (SENDS, SENDS),
+                  trust_positions=True)
     st = build_state(sc, gd)
     if zoo.powers:
         _ready_powers(gd, st, zoo.powers)
@@ -395,7 +412,7 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
         _begin_abilities(gd, st, inactive=True)
     if "camo_regrow" in zoo.prelude:
         _camo_regrow_sends(gd, st)
-    state_only = {"begin_abilities", "begin_shadow", "camo_regrow"}
+    state_only = {"begin_abilities", "begin_shadow", "camo_regrow", "no_sends"}
     return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - state_only else st
 
 
@@ -586,9 +603,28 @@ def upgrade_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
     return out
 
 
+def ability_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[sim-cobra] ``(submit tick, StampedAction)`` of the zoo's ``abilities`` entries (both players; the towers of the
+    named type with an ability slot in the zoo's start state, in id order)."""
+    from bloonsim.engine.abilities import tower_ability_slots
+    from bloonsim.match.actions import StampedAction, UseAbility
+
+    st = zoo_state(gd, zoo)
+    out = []
+    for e in zoo.abilities:
+        name, off = e.split("@")
+        at = tick + int(off)
+        for p in (0, 1):
+            for t in sorted(st.sides[p].towers.values(), key=lambda t: t.id):
+                if t.type_name == name and t.kind == "tower" and tower_ability_slots(gd, t):
+                    out.append((at, StampedAction(tick=at, player=p, seq=-1, action=UseAbility(t.id))))
+    return out
+
+
 def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
     """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields; [package 8] the
-    ``powers`` entries, which need ``gd``; [C8-1] the ``upgrades`` entries, which need ``gd``)."""
+    ``powers`` entries, which need ``gd``; [C8-1] the ``upgrades`` and [sim-cobra] ``abilities`` entries, which need
+    ``gd``)."""
     from bloonsim.match.actions import ActivatePower, StampedAction
 
     out = []
@@ -600,4 +636,6 @@ def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
         out = sorted(out + send_actions(zoo, tick), key=lambda a: a[0])
     if zoo.upgrades:
         out = sorted(out + upgrade_actions(gd, zoo, tick), key=lambda a: a[0])
+    if zoo.abilities:
+        out = sorted(out + ability_actions(gd, zoo, tick), key=lambda a: a[0])
     return out

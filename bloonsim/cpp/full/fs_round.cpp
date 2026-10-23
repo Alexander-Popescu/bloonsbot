@@ -14,6 +14,53 @@ static void emit_started(Ctx& c, Side& side, const WaveRuntime& w, i64 starts_ti
     c.emit(K::EV_SEND_STARTED, w.has_sender ? (int)w.sender : -1, (int)side.index, std::move(data));
 }
 
+// [sim-cobra] engine.spawning.adjustment_count: CBloonManager+0x314c of field `field` = the opponent's live Cobra
+// BloonAdjustment tasks, kept as their towers' flags["bloon_adjustment"] (fs_tasks.cpp do_bloon_adjustment; a removed
+// tower takes its flag with it)
+static i64 adjustment_count(const State& s, i64 field) {
+    if (s.sides.size() < 2) return 0;
+    static const int k_ba = intern("bloon_adjustment");
+    i64 n = 0;
+    for (auto& t : s.sides[(size_t)(1 - field)].towers) {
+        if (!t.flag_bloon_adjustment) continue;  // (the key is absent)
+        const Val* v = dget(t.flags, k_ba);
+        if (!v) continue;
+        if (v->t == Val::INT) n += v->i;
+        else if (v->t == Val::BOOL) n += v->b;  // (the bridge admits only an int)
+    }
+    return n;
+}
+
+// engine.spawning.RANK_UP (apply_rank_increase @0x100b12210): interned name -> its rank-up, -1 = unchanged
+static int rank_up(int bloon) {
+    static const std::pair<int, int> T[] = {
+        {intern("Red"), intern("Blue")},       {intern("Blue"), intern("Green")},   {intern("Green"), intern("Yellow")},
+        {intern("Yellow"), intern("Pink")},    {intern("Pink"), intern("Black")},   {intern("Black"), intern("Zebra")},
+        {intern("White"), intern("Zebra")},    {intern("Lead"), intern("Rainbow")}, {intern("Zebra"), intern("Rainbow")},
+        {intern("Rainbow"), intern("Ceramic")}};
+    for (auto& p : T)
+        if (p.first == bloon) return p.second;
+    return bloon;
+}
+
+// engine.spawning.apply_bloon_adjustments (CBloonManager::ApplyBloonAdjustments @0x10010d2ea): m = counter % 5; per
+// k < count with m == ((5 - k) mod 2^32) % 5: MINSTD seeded (counter + seed) mod 2^32, k // 5 + 1 draws, state % 3
+// picks camo / (Red ? rank-up : regrow) / rank-up
+static void apply_bloon_adjustments(i64 counter, i64 count, i64 seed, int* bloon, bool* camo, bool* regrow) {
+    const i64 m = counter % 5;  // counter is masked to 32 bits (non-negative)
+    for (i64 k = 0; k < count; k++) {
+        if (m != ((5 - k) & 0xFFFFFFFFLL) % 5) continue;
+        i64 st = minstd_seeded((counter + seed) & 0xFFFFFFFFLL);
+        for (i64 j = 0; j < k / 5 + 1; j++) {
+            st = minstd_next(st);
+            const i64 pick = st % 3;
+            if (pick == 0) *camo = true;
+            else if (pick == 1 && *bloon != K::Red) *regrow = true;
+            else *bloon = rank_up(*bloon);
+        }
+    }
+}
+
 // engine.spawning.tick_wave
 static void tick_wave(Ctx& c, Side& side, WaveRuntime& w) {
     w.timer = f32(w.timer + DT);
@@ -37,7 +84,10 @@ static void tick_wave(Ctx& c, Side& side, WaveRuntime& w) {
         if (!w.sent) {
             Spawner& sp = side.spawner;
             sp.spawn_counter = (sp.spawn_counter + 1) & 0xFFFFFFFFLL;
-            // adjustment_count: the opponent's live Cobra BloonAdjustment tasks (towers stage) -> 0 here
+            // [sim-cobra] the opponent's Cobra 2/x adjustments (UnknownsConfig.bloon_adjustment_seed "current": the
+            // round seed; the bridge runs the default knobs only)
+            const i64 cnt = adjustment_count(c.s, side.index);
+            if (cnt) apply_bloon_adjustments(sp.spawn_counter, cnt, c.s.round.round_seed, &bloon, &camo, &regrow);
         }
         add_bloon(c, side, bloon, w.sent, camo, regrow);
     }

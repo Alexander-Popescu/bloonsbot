@@ -27,6 +27,8 @@ int R_MATCH_OVER, R_UNKNOWN_SEND, R_SEND_LOCKED, R_MODIFIER_LOCKED, R_QUEUE_FULL
 }  // namespace K
 // [package 8] Mega Boost's hard-coded modifier (powers_bloon.apply_mega_boost)
 static int k_mega_boost, k_upgrade_bloon;
+// [sim-cobra] the Cobra x/2 message kind (fs_tasks.cpp do_player_damage) and the tower flag of power cooldowns
+static int k_player_damage, k_boost_reducer;
 
 void init_keys() {
     using namespace K;
@@ -65,6 +67,8 @@ void init_keys() {
 #undef I
     k_mega_boost = intern("BloonPower_MegaBoost");
     k_upgrade_bloon = intern("UpgradeBloon");
+    k_player_damage = intern("player_damage");
+    k_boost_reducer = intern("boost_reducer");
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -326,6 +330,9 @@ static void deliver_messages(Ctx& c) {
             handle_round_complete(c, m);
         } else if (m.kind == K::host_start_round) {
             // no effect (synced clocks)
+        } else if (m.kind == k_player_damage) {  // [sim-cobra] special._on_player_damage: the victim is 1 - sender
+            static const int k_mh = intern("min_health");
+            apply_player_damage(c, 1 - m.sender, payload_int(m.payload, K::amount, 0), payload_int(m.payload, k_mh, 0));
         } else if (pw_on_message(c, m)) {  // [package 8] sabotage_power / power_effect (fs_powers.cpp)
         } else {
             c.report(K::unimplemented, intern("net:" + str_of(m.kind)));
@@ -446,10 +453,22 @@ static void process_income(Ctx& c) {
 // powers (match.powers)
 // ------------------------------------------------------------------------------------------------------------
 
+// powers.cooldown_of: f32(max(MaxCooldown - sum of the player's towers' boost_reducer[category], MinCooldown));
+// [sim-cobra] the reducers are the Cobra 3/x (Tower 5) and x/3 (Bloon 10) BoostReducer flags (fs_tasks.cpp; the
+// bridge admits only a str-keyed dict of floats; fs_obs.cpp power_cooldown is the same sum)
 static double cooldown_of(const State& s, const Data& d, int player, int pidx) {
     const PowerDef& pd = d.powers[pidx];
-    double red = 0.0;  // towers' boost_reducer flags (none without towers)
-    (void)s; (void)player;
+    double red = 0.0;
+    for (auto& t : s.sides[(size_t)player].towers) {
+        if (!t.flag_boost_reducer) continue;  // (the key is absent)
+        const Val* r = dget(t.flags, k_boost_reducer);
+        if (!r || r->t != Val::DICT) continue;  // `if red:` (a falsy value; a non-dict is refused by the bridge)
+        const Val* v = dget(r->d, pd.category);
+        if (!v) continue;  // red.get(category, 0.0)
+        if (v->t == Val::FLT) red += v->f;
+        else if (v->t == Val::INT) red += (double)v->i;
+        else if (v->t == Val::BOOL) red += v->b ? 1.0 : 0.0;
+    }
     double a = pd.max_cooldown - red, b = pd.min_cooldown;
     return f32(a >= b ? a : b);
 }

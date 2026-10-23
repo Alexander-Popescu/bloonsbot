@@ -12,6 +12,7 @@ bloonsim/maps_ai/cache/
 # G4 training data (streams, positions, fork labels) and run shards: never committed (docs/AGENT_RULES.md §1,
 # docs/training/G4_PLAN_2026-10-21.md §4.8)
 docs/training/data/
+docs/training/runs/
 docs/training/runs/**/shards/
 
 # C++ core build artifacts (tools/build_core.py)

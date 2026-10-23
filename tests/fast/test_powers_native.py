@@ -307,14 +307,17 @@ def _refused_body(gd):
     assert "action" in reasons, r.fallback_counts
 
 
-def test_mega_boost_pass(gd, cfull, nset):
+def test_mega_boost_pass(gd, cfull, nset, monkeypatch):
     """[B-145] Tower Mega Boost's free upgrade pass runs natively when every upgrade of the pass has a native spec
     (TOWER_UPGRADED events with "mega_boost", the seed's unknown report); a pass that reaches a refused spec
-    (Cobra 2/1 or 1/2; [C8-4] Engineer 4/0 is native now) or a tower action of the caster in the same tick runs that
-    tick on Python with the precise reason, and the engines stay digest-equal."""
+    (a synthetic Cobra 2/1 / 1/2 refusal: [C8-4] the Engineer 4/0 and [sim-cobra] every Cobra tier are native now) or a
+    tower action of the caster in the same tick runs that tick on Python with the precise reason, and the engines stay
+    digest-equal."""
     from bloonsim.fast import NativeRequired, Rollout
     from bloonsim.match.actions import ActivatePower, SetTargeting
     from bloonsim.match.snapshot import clone_state
+
+    from .helpers import private_gd, refuse_tiers
 
     z, st, acts = _zoo(gd, "power_mega")
     m, r = _pair(gd, st)
@@ -323,17 +326,19 @@ def test_mega_boost_pass(gd, cfull, nset):
     assert r.python_ticks == 0
     ups = [e for e in m.state.events.events if e.kind.value == "tower_upgraded" and e.data.get("mega_boost")]
     assert {e.player for e in ups} == {0, 1} and len(ups) >= 12, ups
-    # a pass reaching a refused spec: Cobra 1/1's next tier (2/1 or 1/2: BoostReducer / BloonAdjustment, refused on
-    # purpose, PERFORMANCE §9) ([C8-4] the Engineer 4/0 used here before compiles now)
-    z2, st2, acts2 = _zoo(gd, "power_mega", towers=("DartMonkey@2/2", "SuperMonkey@3/0", "CobraMonkey@1/1",
-                                                    "DartMonkey@1/0", "SuperMonkey@2/1", "CobraMonkey@1/1"))
-    strict = Rollout(clone_state(st2), gd, require_native=True)
+    # a pass reaching a refused spec: Cobra 1/1's next tier (2/1 or 1/2, refused synthetically since sim-cobra ported
+    # BoostReducer / BloonAdjustment / PlayerDamage) ([C8-4] the Engineer 4/0 used here before compiles now)
+    refuse_tiers(monkeypatch, "CobraMonkey", min_tier=2)
+    pgd = private_gd()  # (the C++ pass would use a Cobra 2/1 spec an earlier test compiled)
+    z2, st2, acts2 = _zoo(pgd, "power_mega", towers=("DartMonkey@2/2", "SuperMonkey@3/0", "CobraMonkey@1/1",
+                                                     "DartMonkey@1/0", "SuperMonkey@2/1", "CobraMonkey@1/1"))
+    strict = Rollout(clone_state(st2), pgd, require_native=True)
     for _, sa in acts2[:2]:
         strict.submit(sa.player, sa.action, at_tick=sa.tick)
     with pytest.raises(NativeRequired) as ei:
         strict.step(2)
     assert "TowerPower_MegaBoost" in ei.value.reason and "CobraMonkey" in ei.value.reason, ei.value.reason
-    m2, r2 = _pair(gd, st2, strict=False)
+    m2, r2 = _pair(pgd, st2, strict=False)
     _submit(m2, r2, acts2[:2])
     _lockstep(m2, r2, 60, 1)
     assert r2.python_ticks >= 1

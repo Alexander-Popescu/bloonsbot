@@ -166,7 +166,7 @@ the `meta` `ScriptedPlayer` plan (reflex layer and fallback) steered by fork-rol
    |   plan prefixes, single upgrades,   |
    |   new towers vs worst 2 rushes      |
    +------------------+------------------+
-                      | results apply latency_ticks (0.5 s) later
+                      | results apply latency_ticks (1.4 s, the live p95) later
               orders: defence order (buy ASAP, eco paused)
                       kill order (send rush + Bloon Boost, hold cash)
                       danger (no fix: eco paused until the next check)
@@ -805,7 +805,7 @@ at most one decision period, 6 ticks, later):
    periodic baseline's allowance is kept); the reaction catalogue's `buy` (with eco sells) and `sell_buy` reactions
    plus defence candidates the cash we hold now pays (pulled-forward plan steps, single upgrades, a new tower); a
    failing report runs `fix_with_reactions` on those. Result (arming, defence order or line change, the field
-   verdict) after `rush_latency_ticks` = 12 ticks;
+   verdict) after `rush_latency_ticks` = 60 ticks (1.0 s, the live p95 since 2026-10-22; 12 before);
 6. **the kill think** on the same decision with the opponent's cash after the send (`build_belief` takes
    `bounds.live_cash`: the lenient estimate by default since the `dec-bound` merge, `cash_hi` with
    `cash_bound="worst_case"`; the record keeps the upper bound before the wave, after it, and the cash the plans were

@@ -942,6 +942,12 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   (`bloonsim/eval/exploiters.json`, `exploiters[:name]` in `tools/evaluate.py`), `br`, the champion registry
   (`decision/champions.py`, champion 0). Stage 1 (exploiter class v0, baseline exploitability of champion 0) has no
   branch yet.
+  Status 2026-10-23 (coordinator): **stage 1 done** (`train-exploiters` merged; `docs/training/results/stage1_search.md`
+  and `stage1_exploitability.md`, reduced sizes: 4 generations x 8 mutants, 20 games per member, top 2 to 60, 8
+  workers). Champion 0's exploitability: worst member `br_10x` 57 % [44, 68] over 60 games on 5 maps; the rest at or
+  below 55 %; hydro_dam the weak map (11-1 for `br_10x`, kills at rounds 19-21 by boosted spaced Zebra + MOAB / BFB),
+  offside the strong one; no kill in the round-4 / 12-13 windows. The searched genomes did not generalise
+  (`xs_g1_8` plays identically to `br_10x`; `xs_g3_8` 55 % on 20). Stage 2 next.
 - [ ] **D4 Learned policy and value over macro actions** (G4 stage 3; subject changed 2026-10-21: was "orders and
   prunes, never overrides"). A value head (P(win), lives at +60 s) and a policy head over the enumerated
   `MacroAction` candidates, trained by thinks-off self-play (semi-MDP over options, sparse event forks, jitter and seed

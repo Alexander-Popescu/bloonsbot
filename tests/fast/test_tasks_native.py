@@ -555,3 +555,175 @@ def test_package3_tower_zoo_long(gd, cfull, native_all, tower, period, map_name,
     ms = _tower_zoo(gd, tower, 5, map_name, rnd)
     acts, n = _ability_actions(gd, ms, period, 3600)
     _lockstep(gd, ms, 3600, actions=acts, python_ticks=n)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# [sim-cobra] the Cobra's player-level tasks (docs/simulator/NATIVE_GAPS_2026-10-22.md §4.2): BloonAdjustment,
+# BoostReducer, PlayerDamage, TransferGame
+# ---------------------------------------------------------------------------------------------------------------
+
+_COBRA_LOADOUT = ("CobraMonkey", "NinjaMonkey", "SuperMonkey")
+
+
+def _cobra_state(gd, towers: tuple, rnd: int = 21, layout: str = "cluster", sends: bool = False):
+    from .zoos import Zoo, zoo_state
+
+    z = Zoo(towers, 0, rnd, "park", loadout=_COBRA_LOADOUT, layout=layout, prelude=() if sends else ("no_sends",))
+    return zoo_state(gd, z)
+
+
+def test_cobra_bloon_adjustment_native(gd, cfull, native_all, monkeypatch):
+    """Cobra 2/x BloonAdjustment: six per field (2/0, 2/1, 4/1 twice each: count 6, so the k = 5 branch draws twice)
+    flag their towers once (MaxShots 1) and every natural spawn of the opponent's field runs apply_bloon_adjustments on
+    the spawn counter and the round seed (camo, regrow, rank-ups); the sent waves are not adjusted. Digest-equal every
+    tick, no Python tick; the reference's adjustment changed bloons (else the test tests nothing)."""
+    from bloonsim.engine import spawning
+
+    changed: collections.Counter = collections.Counter()
+    orig = spawning.apply_bloon_adjustments
+
+    def spy(counter, count, seed, bloon, camo, regrow):
+        out = orig(counter, count, seed, bloon, camo, regrow)
+        changed["calls" if count == 6 else f"count{count}"] += 1
+        if out != (bloon, camo, regrow):
+            changed["camo" if out[1] != camo else "regrow" if out[2] != regrow else "rank_up"] += 1
+        return out
+
+    monkeypatch.setattr(spawning, "apply_bloon_adjustments", spy)
+    ms = _cobra_state(gd, ("CobraMonkey@2/0", "CobraMonkey@2/1", "CobraMonkey@4/1"), layout="route", sends=True)
+    _, m = _lockstep(gd, ms, 900)
+    assert all(t.flags.get("bloon_adjustment") == 1 for s in m.state.sides for t in s.towers.values()
+               if t.type_name == "CobraMonkey")
+    assert changed["calls"] > 50 and changed["camo"] and changed["regrow"] and changed["rank_up"], changed
+    assert set(changed) <= {"calls", "camo", "regrow", "rank_up"}, changed  # count 6 from the first spawn on
+
+
+def test_cobra_boost_reducer_tower_cooldown(gd, cfull, native_all):
+    """Cobra 3/x BoostReducer Tower (Amount 5) on a 3/1 and a 4/0: the Tower Boost cooldown is 30 - 5 - 5 = 20 s
+    (powers.cooldown_of, fs_match.cpp cooldown_of): from elapsed 0 the tracker stops just past 20 s and an
+    ActivatePower at 21 s is accepted natively (30 s without the reducers); the Bloon Boost tracker runs on to 30."""
+    from bloonsim.match.actions import ActivatePower
+
+    ms = _cobra_state(gd, ("CobraMonkey@3/1", "CobraMonkey@4/0", "NinjaMonkey@2/2", "SuperMonkey@3/2"))
+    for p in ms.players:
+        for tr in p.powers:
+            tr.elapsed = 0.0
+    acts = [(1260, p, ActivatePower("TowerPower_Boost")) for p in (0, 1)]
+    _, m = _lockstep(gd, ms, 1250)
+    for p in m.state.players:
+        el = {tr.power: tr.elapsed for tr in p.powers}
+        assert 20.0 <= el["TowerPower_Boost"] < 20.02 and el["BloonPower_Boost"] > 20.5, el
+    from bloonsim.match.snapshot import clone_state
+
+    _, m = _lockstep(gd, clone_state(ms), 1300, actions=acts)
+    res = [r for r in m.state.action_results if type(r.action).__name__ == "ActivatePower"]
+    assert len(res) == 2 and all(r.accepted for r in res), res
+
+
+def test_cobra_bloon_round_reducer_and_sale(gd, cfull, native_all):
+    """Cobra 4/x BoostReducer BloonRound: send_unlock_reducers 1 once its slot fired (a send whose unlock round is the
+    next round is accepted natively), 0 after the Cobra's sale (fs_subtowers.cpp; the same send is then send_locked).
+    Digest-equal every tick, no Python tick."""
+    from bloonsim.match import sends as S
+    from bloonsim.match.actions import SellTower, SendBloons
+
+    ms = _cobra_state(gd, ("CobraMonkey@4/1", "NinjaMonkey@2/2", "SuperMonkey@3/2"), rnd=12)
+    for p in ms.players:
+        p.cash = 1e6
+    rnd = ms.sides[0].round.round
+    early = next(d.name for d in gd.sends if S.unlock_round(gd, d) == rnd + 1 and S.unlock_round(gd, d, 1) == rnd)
+    cobras = {p: next(t.id for t in ms.sides[p].towers.values() if t.type_name == "CobraMonkey") for p in (0, 1)}
+    acts = [(30, p, SendBloons(early)) for p in (0, 1)] + [(60, p, SellTower(cobras[p])) for p in (0, 1)] + \
+           [(90, p, SendBloons(early)) for p in (0, 1)]
+    _, m = _lockstep(gd, ms, 120, actions=acts)
+    assert [p.send_unlock_reducers for p in m.state.players] == [0, 0]
+    res = [(r.tick - ms.tick, r.accepted, r.reason) for r in m.state.action_results
+           if type(r.action).__name__ in ("SendBloons", "SellTower")]
+    assert [x[1] for x in res] == [True, True, True, True, False, False], res
+    assert {str(getattr(x[2], "value", x[2])) for x in res[4:]} == {"send_locked"}, res
+
+
+def _events(m, kind: str) -> list:
+    return [e for e in m.state.events.events if e.kind.value == kind]
+
+
+@pytest.mark.parametrize("lives", [(140, 140), (2, 1)], ids=["plain", "min_health"])
+def test_cobra_player_damage_native(gd, cfull, native_all, lives):
+    """Cobra x/2 PlayerDamage (Amount 2, MinHealth 1, every 15 s from placement): with the opponent's lives as the
+    owner knows them (synced_opponent_lives, else their lives) a = player_damage_amount (unsigned compares): a > 0 -> the
+    lives crate for the owner (LivesRange (a, a), LimitHealth: sim-lives-native's give_lives) and the "player_damage"
+    message, whose arrival a tick later takes player_damage_amount(victim lives) from the victim; a = 0 -> the cash
+    crate, no message. ``min_health``: player 0 at 2 lives loses 1 (clamped to lives - MinHealth), player 1 at 1 life
+    is not damaged (player 0's Cobra drops its 50-cash crate). Digest-equal every tick, no Python tick."""
+    ms = _cobra_state(gd, ("CobraMonkey@0/2", "NinjaMonkey@2/2", "SuperMonkey@3/2"))
+    for i, p in enumerate(ms.players):
+        p.lives = lives[i]
+        # plain: the owner's synced view of the opponent; min_health: none yet (the opponent's lives are read)
+        p.synced_opponent_lives = lives[1 - i] if lives == (140, 140) else None
+    _, m = _lockstep(gd, ms, 1000)
+    lost = {(e.tick, e.player, e.data["amount"]) for e in _events(m, "lives_lost")}
+    gained = [(e.tick, e.player, e.data["amount"]) for e in _events(m, "lives_gained")]
+    fired = sorted({e.tick for e in _events(m, "collectable_spawned")})
+    assert fired and fired[0] - ms.tick >= 899, fired  # StartsOnCooldown, CooldownTime 15
+    if lives == (140, 140):
+        assert {(t, p) for t, p, _ in lost} == {(fired[0] + 1, 0), (fired[0] + 1, 1)} and {a for *_, a in lost} == {2}
+        assert sorted(p for _, p, a in gained if a == 2) == [0, 1], gained
+        assert [p.lives for p in m.state.players] == [140, 140]
+    else:
+        assert lost == {(fired[0] + 1, 0, 1)}, lost  # player 1's crate: a = 2 - 1
+        assert [(p, a) for _, p, a in gained] == [(1, 1)], gained
+        assert [p.lives for p in m.state.players] == [1, 2]
+        cash = [e for e in _events(m, "collected") if e.data.get("amount") == 50.0]
+        assert len(cash) == 1, _events(m, "collected")  # player 0's Cobra: the cash crate (a = 0)
+
+
+def test_cobra_bloon_boost_reducer_and_misdirection(gd, cfull, native_all):
+    """Cobra x/3 BoostReducer Bloon (Amount 10): Bloon Boost 30 -> 20 s, Tower Boost unchanged; Cobra x/4 Misdirection
+    (UseAbility after its 15 s start cooldown): AreaOfEffect > TransferGame, the reference's binary_only report
+    (UNIMPLEMENTED "TransferGame" once) natively."""
+    from bloonsim.match.actions import UseAbility
+
+    ms = _cobra_state(gd, ("CobraMonkey@1/3", "CobraMonkey@2/4", "NinjaMonkey@2/2", "SuperMonkey@3/2"))
+    for p in ms.players:
+        for tr in p.powers:
+            tr.elapsed = 0.0
+    cobra4 = {p: next(t.id for t in ms.sides[p].towers.values() if tuple(t.upgrade_seq).count(1) == 4) for p in (0, 1)}
+    acts = [(905 + 60 * k, p, UseAbility(cobra4[p])) for k in range(3) for p in (0, 1)]
+    _, m = _lockstep(gd, ms, 1300, actions=acts)
+    for p in m.state.players:
+        el = {tr.power: tr.elapsed for tr in p.powers}
+        assert 10.0 <= el["BloonPower_Boost"] < 10.02 and el["TowerPower_Boost"] > 21.0, el  # two x/3: 30 - 20
+    used = [r for r in m.state.action_results if type(r.action).__name__ == "UseAbility" and r.accepted]
+    assert {r.player for r in used} == {0, 1}, m.state.action_results
+    assert [e.data for e in _events(m, "unimplemented")] == [{"what": "TransferGame"}]
+
+
+def test_cobra_zoo(gd, cfull, native_all):
+    """The zoo ``cobra`` (tests/fast/zoos.py): every coupling at once, digests every 5 ticks for 900 ticks."""
+    from .zoos import get_zoo, zoo_actions, zoo_state
+
+    z = get_zoo(gd, "cobra")
+    ms = zoo_state(gd, z)
+    acts = [(at - ms.tick, sa.player, sa.action) for at, sa in zoo_actions(z, ms.tick, gd)]
+    _lockstep(gd, ms, 900, actions=acts, every=5)
+
+
+@pytest.mark.slow
+def test_cobra_zoo_every_tick(gd, cfull, native_all):
+    """The zoo ``cobra`` for its 1800 ticks, digests every tick: the adjusted spawns, the 20 s Tower / Bloon Boost
+    cooldowns, send_unlock_reducers 1, the lives crates (10**6 -> 150 under LimitHealth) and the player_damage hits,
+    the Misdirection report."""
+    from .zoos import get_zoo, zoo_actions, zoo_state
+
+    z = get_zoo(gd, "cobra")
+    ms = zoo_state(gd, z)
+    acts = [(at - ms.tick, sa.player, sa.action) for at, sa in zoo_actions(z, ms.tick, gd)]
+    _, m = _lockstep(gd, ms, z.ticks, actions=acts)
+    assert [p.send_unlock_reducers for p in m.state.players] == [1, 1]
+    assert [p.lives for p in m.state.players] == [146, 146]
+    used = [r.player for r in m.state.action_results if type(r.action).__name__ == "UseAbility" and r.accepted]
+    assert sorted(used) == [0, 1], m.state.action_results  # player 0 at +950, player 1 at +1200
+    assert [e.data for e in _events(m, "unimplemented")] == [{"what": "TransferGame"}]
+    for p in m.state.players:
+        el = {tr.power: tr.elapsed for tr in p.powers}
+        assert 20.0 <= el["TowerPower_Boost"] < 20.02 and 20.0 <= el["BloonPower_Boost"] < 20.02, el

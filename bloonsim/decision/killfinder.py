@@ -250,6 +250,82 @@ class _Fork:
     sub_ticks: int = 0  # their simulated ticks
     delay: int = 0  # the defender's reaction delay in this fork (ticks after the first rush spawn)
     choices: tuple[tuple[int, str], ...] = ()  # the defender's placements and lookahead choices (tick, what)
+    #: [C10-1b] how the record was computed, never part of it (no ``declog`` field reads these; not compared): the
+    #: baseline's recorded ``ShadowRef`` (``ForkJob.reference``), the shadow status ("" not asked, "on" valid shadow
+    #: run, "refused:<R>" / "fallback:<R>" / "skip:HORIZON": run on both fields) and the ticks run shadowed
+    shadow_ref: Any = field(default=None, compare=False, metadata={"record": False})
+    shadow: str = field(default="", compare=False, metadata={"record": False})
+    shadow_ticks: int = field(default=0, compare=False, metadata={"record": False})
+
+
+class _ShadowStop(Exception):
+    """[C10-1b] A shadow fork was marked invalid (``Rollout.stopped == "shadow:<reason>"``): the fork loop unwinds
+    (lookahead sub-forks included) and the fork is run again on both fields from a fresh clone."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _plan_id(plan: RushPlan | None) -> str | None:
+    """The key of the "learned" shadow fallbacks: the plan's key (its start offsets share it)."""
+    return None if plan is None else str(plan.key)
+
+
+def shadow_learned(forker: Any, plan: RushPlan | None) -> bool:
+    """[C10-1b] Whether ``forker`` skips the shadow for ``plan`` (engine time only, never a record): a fork of the
+    same plan fell back on this forker, or its fallbacks outnumber its valid shadow runs (at least 2): a fallback
+    costs the attempt plus the two-field run, so trying pays only while most attempts are valid."""
+    d = forker.__dict__
+    if _plan_id(plan) in d.get("_shadow_fail", ()):
+        return True
+    ok, bad = d.get("_shadow_stat", (0, 0))
+    return bad >= 2 and bad > ok
+
+
+def shadow_note(forker: Any, plan: RushPlan | None, valid: bool) -> None:
+    """[C10-1b] Count a shadow attempt of ``forker`` (:func:`shadow_learned`)."""
+    d = forker.__dict__
+    ok, bad = d.get("_shadow_stat", (0, 0))
+    d["_shadow_stat"] = (ok + 1, bad) if valid else (ok, bad + 1)
+    if not valid:
+        d.setdefault("_shadow_fail", set()).add(_plan_id(plan))
+
+
+def shadow_rollout(base: Any, attacker: int, end: int, reference: bool, shadow_ref: Any,
+                   learned: bool = False) -> tuple[Any, str]:
+    """[C10-1b] A fresh clone of ``base`` for one fork and its shadow status: with ``reference`` (a no-rush
+    baseline) it records the attacker's round flow (``Rollout.record_reference``; passive); with ``shadow_ref`` it
+    runs with the attacker's field shadowed when the fork's horizon ``end`` is within the reference ("on"), else on
+    both fields ("skip:HORIZON"; "skip:LEARNED" when ``learned``: a fork of the same plan on this forker already fell
+    back; or "refused:<REASON>" when ``Rollout.shadow`` refuses: a fresh clone then). Which one never changes the
+    record, only the engine time."""
+    from bloonsim.fast.rollout import ShadowRefused
+
+    r = base.clone()
+    if reference and r.is_native:
+        r.record_reference(attacker)
+        return r, ""
+    if shadow_ref is None or not r.is_native:
+        return r, ""
+    if int(end) > int(shadow_ref.t_end):  # (attempting them anyway: all marked ROUND / REF_END at r26, measured)
+        return r, "skip:HORIZON"
+    if learned:
+        return r, "skip:LEARNED"
+    try:
+        r.shadow(attacker, shadow_ref)
+    except ShadowRefused as e:
+        return base.clone(), "refused:" + str(e.reason)
+    return r, "on"
+
+
+def check_shadow(r: Any) -> None:
+    """[C10-1b] Raise :class:`_ShadowStop` when the last ``step`` of ``r`` stopped on a shadow mark. (Abandoning a
+    fork as soon as it leaves the reference with a deadline before its horizon was measured worse: many such forks
+    reach their verdict before the deadline; 54 / 47 % valid instead of 68 / 65 % at r13 / r26.)"""
+    s = r.stopped
+    if s is not None and s.startswith("shadow:"):
+        raise _ShadowStop(s[7:])
 
 
 class KillFinder:
@@ -257,7 +333,16 @@ class KillFinder:
 
     Fork execution (:mod:`.forkpool`): ``executor`` runs the forks (None: ``forkpool.resolve_executor``, in-process
     unless a default pool is set); ``escalate`` > 0 re-runs an unresolved fork once with its horizon x ``escalate``
-    when ``room(forks, ticks)`` (set by the search from its budget) allows it (:meth:`fork`)."""
+    when ``room(forks, ticks)`` (set by the search from its budget) allows it (:meth:`fork`).
+
+    [C10-1b] ``shadow`` (``SearchConfig.fork_shadow``, ``run_forks(shadow=)``): the no-rush baseline's jobs record
+    the attacker's round flow (``ForkJob.reference``) and every job made after its record was consumed carries the
+    reference (``shadow_ref``): such a fork runs with the attacker's field not stepped while valid, and re-runs on
+    both fields otherwise, so every record is the two-field record (C10_PLAN §2.1 / §2.2)."""
+
+    #: [C10-1b] (parent-side settings: the jobs carry what a worker needs)
+    shadow: bool = False
+    shadow_ref: Any = None
 
     def __init__(self, state: "MatchState", side: int, gd: "GameData", *, sim_s: float = 30.0,
                  lives_margin: float = 0.0, reactions: Iterable[str] = REACTIONS, assume_ready: bool = False,
@@ -449,16 +534,29 @@ class KillFinder:
                  end_tick: int | None = None) -> Any:
         from bloonsim.decision.forkpool import ForkJob
 
-        return ForkJob(kind="kill", plan=plan, reactions=tuple(reactions), leak_hint=leak_hint, end_tick=end_tick)
+        return ForkJob(kind="kill", plan=plan, reactions=tuple(reactions), leak_hint=leak_hint, end_tick=end_tick,
+                       **self._shadow_fields(plan))
+
+    def _shadow_fields(self, plan: RushPlan | None) -> dict[str, Any]:
+        """[C10-1b] The ``ForkJob`` shadow fields of a new job (none unless ``shadow``): a baseline records the
+        reference, a plan carries the consumed baseline's reference."""
+        if not self.shadow:
+            return {}
+        if plan is None:
+            return {"reference": True}
+        return {"shadow_ref": self.shadow_ref} if self.shadow_ref is not None else {}
 
     def fork(self, job: Any) -> Any:
         """The record of ``job`` from the executor, counted in this finder's budget (``forks`` / ``ticks``). An
         ``unresolved`` record is re-run once with the horizon x ``escalate`` when ``room`` allows it; the record
-        then says so (``escalated``; both runs are counted)."""
+        then says so (``escalated``; both runs are counted). [C10-1b] A baseline's reference is kept for the jobs
+        made after it (``shadow``)."""
         from bloonsim.decision.forkpool import escalated_job
 
         s = self.session()
         rec = s.result(job)
+        if self.shadow and job.reference and getattr(rec, "shadow_ref", None) is not None:
+            self.shadow_ref = rec.shadow_ref
         self.forks += 1 + int(getattr(rec, "subforks", 0))
         self.ticks += int(rec.ticks) + int(getattr(rec, "sub_ticks", 0))
         if rec.verdict == "unresolved" and self.escalate > 0 and job.escalation == 0:
@@ -476,20 +574,23 @@ class KillFinder:
 
     # ---- one fork ----
     def run(self, plan: RushPlan | None, reactions: Sequence[str] = (), *, leak_hint: int | None = None,
-            end_tick: int | None = None) -> _Fork:
+            end_tick: int | None = None, reference: bool = False, shadow_ref: Any = None) -> _Fork:
         """Fork the base state, play ``plan`` (None = no rush) with the defender's ``reactions``, and judge it
         (``end_tick`` overrides the horizon). The defender's reactions start ``reaction_delay`` ticks after the first
-        rush spawn (module docstring "Defender model")."""
+        rush spawn (module docstring "Defender model"). [C10-1b] ``reference``: record the attacker's round flow
+        (returned in ``_Fork.shadow_ref``); ``shadow_ref``: run with the attacker's field shadowed while valid, else
+        run again on both fields (:func:`shadow_rollout`; the record is the two-field one either way)."""
         from bloonsim.fast import NativeRequired
         from bloonsim.fast.rollout import StopWhen
         from bloonsim.match.actions import ActivatePower, SendBloons
 
         d, a = self.side, self.attacker
-        r = self.base.clone()
+        end = self.horizon_end(plan) if end_tick is None else int(end_tick)
+        r, sh = shadow_rollout(self.base, a, end, reference and plan is None, shadow_ref,
+                               shadow_ref is not None and shadow_learned(self, plan))
         start = r.tick
         lives0 = r.lives(d)
-        end = self.horizon_end(plan) if end_tick is None else int(end_tick)
-        delay = max(0, int(self.reaction_delay)) if reactions else 0
+        delay =max(0, int(self.reaction_delay)) if reactions else 0
         # events: (tick, order, player, action, kind) -- kind "send" (index) / "power" / "react"
         ev: list[tuple[int, int, int, Any, Any]] = []
         k = 0
@@ -537,13 +638,26 @@ class KillFinder:
             self._drive(st, plan, end)
         except NativeRequired as e:
             st.verdict, st.note = "error", f"NativeRequired: {e}"
+        except _ShadowStop as e:  # [C10-1b] discard the shadow run: the same fork on both fields
+            shadow_note(self, plan, False)  # the plan's other forks: two-field
+            f = self.run(plan, reactions, leak_hint=leak_hint, end_tick=end_tick)
+            f.shadow, f.shadow_ticks = "fallback:" + e.reason, st.r.tick - start + st.sub_ticks
+            return f
         lives_end = st.r.lives(d)
         self.forks += 1
         self.ticks += st.r.tick - start
-        return _Fork(verdict=st.verdict, lives_before=lives0, lives_taken=max(0, lives0 - lives_end),
-                     leak_tick=st.leak, death_tick=st.death, end_tick=st.r.tick, ticks=st.r.tick - start,
-                     bought=st.bought, rejected=tuple(st.rejected), note=st.note, subforks=st.subforks,
-                     sub_ticks=st.sub_ticks, delay=delay, choices=tuple(st.choices))
+        f = _Fork(verdict=st.verdict, lives_before=lives0, lives_taken=max(0, lives0 - lives_end),
+                  leak_tick=st.leak, death_tick=st.death, end_tick=st.r.tick, ticks=st.r.tick - start,
+                  bought=st.bought, rejected=tuple(st.rejected), note=st.note, subforks=st.subforks,
+                  sub_ticks=st.sub_ticks, delay=delay, choices=tuple(st.choices))
+        if sh:
+            f.shadow = sh
+            if sh == "on":
+                f.shadow_ticks = f.ticks + f.sub_ticks
+                shadow_note(self, plan, True)
+        if reference and plan is None and st.r.shadow_slot is None:
+            f.shadow_ref = st.r.reference()  # None when the fork left the C++ engine
+        return f
 
     def _place_min(self) -> float | None:
         """Price of the cheapest useful tower of the defender's loadout (the placement gate), None without one."""
@@ -670,6 +784,7 @@ class KillFinder:
                 n = min(n, CHECK_TICKS)
             n = max(1, n)
             r.step(n, stop=st.stop)
+            check_shadow(r)  # [C10-1b] a marked shadow fork (or sub-fork) unwinds to run(): re-run on both fields
             if st.out_seq:
                 for seq, ok, why in r.poll_results():
                     item = st.out_seq.pop(seq, None)
@@ -780,8 +895,11 @@ class _KillRun:
 
 def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: float) -> list[Any]:
     """The upgrades ``cash`` buys on ``side``'s attack towers, the dearest affordable legal upgrade first,
-    repeatedly (the ``income`` reaction's "big" option: one big upgrade instead of many cheap tiers)."""
+    repeatedly (the ``income`` reaction's "big" option: one big upgrade instead of many cheap tiers). Never an
+    upgrade the C++ engine refuses (``bridge.upgrade_native``, as ``reactions.sell_buy_actions``: an opponent Heli
+    x/3 would otherwise be upgraded to x/4 inside a kill fork, which then dies at its next step; NATIVE_GAPS §4.3)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.fast.bridge import upgrade_native
     from bloonsim.match.actions import UpgradeTower
 
     pm = float(gd.rules.price_modifier)
@@ -789,6 +907,7 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
               if t.kind == "tower" and t.type_name in gd.towers and t.type_name not in ECO_TOWERS]
     tiers = {t.id: list(tiers_of(tuple(t.upgrade_seq))) for t in towers}
     types = {t.id: t.type_name for t in towers}
+    seqs = {t.id: tuple(t.upgrade_seq) for t in towers}  # purchase orders (upgrade_native)
     total = float(cash)
     out = []
     while True:
@@ -803,25 +922,31 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
                 if p[path] >= len(prices) or not is_legal_combo(gd, types[tid], n[0], n[1]):
                     continue
                 c = float(prices[p[path]]) * pm
-                if c <= total and (best is None or (-c, tid, path) < (-best[0], best[1], best[2])):
+                if (c <= total and (best is None or (-c, tid, path) < (-best[0], best[1], best[2]))
+                        and upgrade_native(gd, types[tid], seqs[tid], path)):
                     best = (c, tid, path)
         if best is None:
             return out
         c, tid, path = best
         total -= c
         tiers[tid][path] += 1
+        seqs[tid] = seqs[tid] + (path,)
         out.append(UpgradeTower(tid, path))
 
 
 def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequence[Any] = ()) -> float | None:
     """Price of ``side``'s cheapest legal next upgrade on a non-eco tower (after the upgrades ``after`` are bought),
-    None when every tower is maxed: the ``income`` reaction's gate (no export while the cash is below it)."""
+    None when every tower is maxed: the ``income`` reaction's gate (no export while the cash is below it). Upgrades
+    the C++ engine refuses are not counted (``bridge.upgrade_native``; the options never contain them)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.fast.bridge import upgrade_native
 
     pm = float(gd.rules.price_modifier)
     bought: dict[int, list[int]] = {}
+    seq_after: dict[int, tuple[int, ...]] = {}
     for u in after:
         bought.setdefault(int(u.tower_id), [0, 0])[int(u.path)] += 1
+        seq_after[int(u.tower_id)] = seq_after.get(int(u.tower_id), ()) + (int(u.path),)
     best: float | None = None
     for t in ms.sides[side].towers.values():
         if t.kind != "tower" or t.type_name not in gd.towers or t.type_name in ECO_TOWERS:
@@ -830,6 +955,7 @@ def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequen
         extra = bought.get(int(t.id), [0, 0])
         p = [p[0] + extra[0], p[1] + extra[1]]
         td = gd.towers[t.type_name]
+        seq = tuple(t.upgrade_seq) + seq_after.get(int(t.id), ())
         for path in (0, 1):
             prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
             n = [p[0], p[1]]
@@ -837,7 +963,7 @@ def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequen
             if p[path] >= len(prices) or not is_legal_combo(gd, t.type_name, n[0], n[1]):
                 continue
             c = float(prices[p[path]]) * pm
-            if best is None or c < best:
+            if (best is None or c < best) and upgrade_native(gd, t.type_name, seq, path):
                 best = c
     return best
 
@@ -864,7 +990,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0,
               reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
               defender_towers: Sequence[str] | None = None, defender_fixes: Sequence[tuple[str, Any]] = (),
-              should_stop: Callable[[], bool] | None = None) -> KillResult:
+              should_stop: Callable[[], bool] | None = None, shadow: bool = False) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -873,7 +999,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
     / ``places`` / ``defender_forks`` / ``defender_towers``: the defender model (:class:`KillFinder`; module
     docstring "Defender model"); a direct call reacts at the first spawn (delay 0, stricter than the player's p10).
     ``should_stop``: checked at every fork boundary of the budget test (a live deadline): once it returns True the
-    search ends with the verdicts it has (``exhausted``; true fork counts)."""
+    search ends with the verdicts it has (``exhausted``; true fork counts). ``shadow`` [C10-1b]: the forks after the
+    no-rush baseline run with the attacker's field shadowed while valid (``KillFinder.shadow``; the same records)."""
     from bloonsim.analysis._core import get_gd
 
     t_start = time.perf_counter()
@@ -886,6 +1013,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                               escalate=escalate, reaction_delay=reaction_delay, places=places,
                               defender_forks=defender_forks, defender_towers=defender_towers,
                               defender_fixes=defender_fixes)
+    if shadow:
+        kf.shadow = True
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
                      plans_total=len(plans))
 

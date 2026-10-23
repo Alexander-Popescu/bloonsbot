@@ -794,6 +794,10 @@ struct Tower {
     // written (fs_weapons.cpp find_weapon_target, fs_towers.cpp runnable_slots_into, the import), cleared where it is
     // popped; false guarantees the key is absent, so the per-slot / per-tower pops skip the dict scan
     bool flag_spotter = false, flag_seq_groups = false;
+    // [sim-cobra] flags["boost_reducer"] / flags["bloon_adjustment"] may be present (internal, not exported): set by the
+    // import and by fs_tasks.cpp do_boost_reducer / do_bloon_adjustment (nothing pops them), read by fs_match.cpp
+    // cooldown_of and fs_round.cpp adjustment_count, which skip a tower without one (no dict scan per tick)
+    bool flag_boost_reducer = false, flag_bloon_adjustment = false;
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
@@ -1257,6 +1261,8 @@ void post(Ctx& c, i64 sender, int kind, Dict payload);
 void lose_lives(Ctx& c, i64 player, i64 amount);
 // [sim-lives-native] match.economy.give_lives (LimitHealth cap, n >= 1001 -> -2, LIVES_GAINED, event 9); returns n
 i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health);
+// [sim-cobra] the "player_damage" arrival on `victim` (fs_tasks.cpp; special._apply_player_damage)
+void apply_player_damage(Ctx& c, i64 victim, i64 amount, i64 min_health);
 u64 stream_next_u64(State& s, int name);
 i64 stream_minstd_seed(State& s, int name);
 

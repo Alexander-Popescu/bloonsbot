@@ -522,8 +522,10 @@ def _race_run(gd, extra=""):
 
     fix_lead_ticks=600 buys the threat fix at the first think (t510) instead of at the latest safe moment: the
     belief's estimate of the opponent's first purchase is later than the planted plan's first send, so the held fix
-    would come too late for this board (D 1870 < K 1931). With the fix in place the first kill (10 x Black, t702) is
-    race-lost (1734 vs 1787) and the re-found kill is sent (1931 vs 2009)."""
+    would come too late for this board (D 1870 < K 1931). Before the 2026-10-22 latency change the first kill
+    (10 x Black, t702) was race-lost (1734 vs 1787) and the re-found kill sent (1931 vs 2009); with
+    ``rush_latency_ticks`` 60 the event's kill lands at t738, after the fix, and wins the race outright (K 1830 <
+    D 1936 - 60, D a lower bound from the failing plans' break ticks: no re-fork)."""
     ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=2, defended=False, opp_board="chip+wiz",
                 my_lives=150)
     plan = _plan(gd, ms, 900.0, delay_s=10)
@@ -547,12 +549,9 @@ def test_counter_rush_race_sends_when_the_kill_lands_first(gd):
     m = re.search(r"they die at (\d+), we die at (\d+)", sent[0])
     assert m and int(m.group(1)) < int(m.group(2)) - 60, sent[0]
     assert rec["counter_mode"] == "race" and rec["counter_race"]["K"] == int(m.group(1)), rec
-    assert p.spend_stats["race_sent"] == 1 and p.spend_stats["race_forks"] > 0, p.spend_stats
-    lost = [o for o in p.orders if "counter-rush race lost" in o]  # the first try lands inside the margin
-    assert lost, [o for o in p.orders if "counter" in o]
-    for o in lost:
-        k, d = re.search(r"they die at (\d+), we die at (\d+)", o).groups()
-        assert int(k) >= int(d) - 60, o
+    assert p.spend_stats["race_sent"] == 1 and p.spend_stats["race_checks"] == 1, p.spend_stats
+    assert p.spend_stats["race_won"] == 1 and p.spend_stats["race_lost"] == 0, p.spend_stats
+    assert not rec["counter_race"]["exact"]  # D from the break ticks: the lost path is the check below
     # the same board with a margin no kill clears: K > D - margin, nothing sent
     q, _ = _race_run(gd, ",counter_rush_race_margin_ticks=100000")
     assert not [o for o in q.orders if o.split()[2:3] == ["kill"]], [o for o in q.orders if "kill" in o]

@@ -146,6 +146,9 @@ static const char* const PREWARM[] = {
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
     // [D] fs_obs.cpp (powers.cooldown_of reducers)
     "boost_reducer",
+    // [sim-cobra] fs_tasks.cpp / fs_round.cpp / fs_match.cpp (the Cobra tasks, RANK_UP)
+    "bloon_adjustment", "player_damage", "min_health", "Blue", "Green", "Yellow", "Pink", "Black", "White", "Zebra",
+    "Lead",
 };
 
 static bool val_has_obj(const Val& v) {
@@ -977,6 +980,21 @@ static bool shadow_guards(const State& s, int S, bool st) {
         return shadow_refuse("ECO", "an attacker task can lower its cash or income");
     for (auto& k : s.sides[(size_t)S].tasks)
         if (k.kind == TK_COLLECTABLE && k.c->value < 0.0) return shadow_refuse("ECO", "a negative collectable");
+    // [sim-cobra] an attacker Cobra's tasks reach the defender (PlayerDamage: its lives every 15 s; BloonAdjustment:
+    // its natural spawns) and the attacker's power cooldowns / send unlocks (BoostReducer) when they fire, which the
+    // frozen field never does
+    if (!s_trees_all(s, S, [](const TaskNode& n) {
+            std::vector<const TaskNode*> st2{&n};
+            while (!st2.empty()) {
+                const TaskNode* x = st2.back();
+                st2.pop_back();
+                if (x->type == TT_PLAYER_DAMAGE || x->type == TT_BLOON_ADJUSTMENT || x->type == TT_BOOST_REDUCER)
+                    return false;
+                for (auto& ch : x->children) st2.push_back(&ch);
+            }
+            return true;
+        }))
+        return shadow_refuse("COBRA", "an attacker tree with PlayerDamage / BloonAdjustment / BoostReducer");
     // S's send_unlock_reducers (a removed BoostReducer tower gives one back) and owns_monkey_town (do_send's eco)
     // follow S's tower set: frozen in shadow
     if (!st) {
@@ -1506,8 +1524,11 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // fields and "obj", the live tuples' embedded spec, add_map's shield points (fs_powers.cpp); 16: [package 6+]
     // AirState curves / custom_path, AirSpec duration, node "launch", projectile gone_tower as a shared GoneTower;
     // 17: [C4a] projectile private dict built on export (lazy_priv), weapon aim kept unevaluated (aim_v / aim()),
-    // the hot-loop work of PERFORMANCE.md 10.9; 18: [C8-5] weapon private "disabled_tasks" carried and read (the
-    // WeaponSt mirror: a build without it would ignore the runtime set), node x3 "to_enable" / "to_disable"
-    PyModule_AddIntConstant(m, "ABI", 18);
+    // the hot-loop work of PERFORMANCE.md 10.9; 18: [sim-cobra] node codes 47-49 (BloonAdjustment / BoostReducer /
+    // PlayerDamage: "br_kind" / "br_amount" / "pd_amount" / "pd_min_health"), TransferGame as TT_AIR_REPORT, the tower
+    // flags bloon_adjustment / boost_reducer / bloon_round_reducer and the "player_damage" message run natively;
+    // 19: [C8-5] weapon private "disabled_tasks" carried and read (the WeaponSt mirror: a build without it would
+    // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
+    PyModule_AddIntConstant(m, "ABI", 19);
     return m;
 }

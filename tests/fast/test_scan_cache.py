@@ -28,8 +28,9 @@ ROOT = Path(__file__).resolve().parents[2]
 MAPS = ("park", "hydro_dam", "mine", "interchange", "swamp", "the_rift")
 MODES = ("First", "Last", "First", "Last", "Close", "Strong")
 SENDS = ("CeramicGroup1", "RainbowGroup1", "MOABSpaced1", "ZebraGroup1", "LeadGroup1", "BFBGroup1")
-#: towers with tiers that are not native (PERFORMANCE section 9): a fallback tick runs no C++ scan
-NOT_NATIVE = {"CobraMonkey", "HeliPilot", "MonkeyEngineer"}
+#: towers with tiers that are not native (PERFORMANCE section 9): a fallback tick runs no C++ scan ([sim-cobra] every
+#: Cobra tier is native, PERFORMANCE §9.17)
+NOT_NATIVE = {"HeliPilot", "MonkeyEngineer"}
 
 
 def random_boards(gd: Any, n: int, seed: int) -> Iterator[Any]:

@@ -105,6 +105,40 @@ def zoo_state(gd: Any, core: str, towers: tuple[str, str, str], round_index: int
     return build_state(sc, gd)
 
 
+#: [sim-cobra] the reason of the synthetic refused tier (:func:`refuse_tiers`)
+SYNTHETIC_REFUSAL = "task:SyntheticRefusal"
+
+
+def refuse_tiers(monkeypatch: Any, type_name: str = "CobraMonkey", min_tier: int = 3) -> str:
+    """[sim-cobra] A refused loadout tier for the gating tests: since ``sim-cobra`` every loadout tier but the Heli x/4
+    compiles, so the tests that need "a tower whose spec the C++ engine refuses" make one. Every spec of
+    ``type_name`` with ``min_tier`` or more tiers on one path raises ``SpecUnsupported(SYNTHETIC_REFUSAL)`` in
+    ``static.ensure_spec`` (before its memo: an already compiled spec is refused too) for the rest of the test; the
+    C++ engine's own upgrade callback goes through it as well. Returns the reason string."""
+    from bloonsim.fast import static
+
+    orig = static.ensure_spec
+
+    def ensure_spec(gd: Any, data: Any, tn: str, seq: Any) -> int:
+        s = tuple(int(x) for x in seq)
+        if tn == type_name and max(s.count(0), s.count(1)) >= min_tier:
+            raise static.SpecUnsupported(SYNTHETIC_REFUSAL)
+        return orig(gd, data, tn, seq)
+
+    monkeypatch.setattr(static, "ensure_spec", ensure_spec)
+    return SYNTHETIC_REFUSAL
+
+
+def private_gd() -> Any:
+    """[sim-cobra] A private GameData (never the memoized ``load_game_data`` one): its compiled ``_cfull.Data`` starts
+    with no spec, so fs_actions.cpp's upgrade precheck asks ``static.ensure_spec`` (and :func:`refuse_tiers`) for every
+    spec instead of using one an earlier test compiled."""
+    from bloonsim.data.gamedata import build_game_data
+    from bloonsim.data.locate import find_game_data_root
+
+    return build_game_data(find_game_data_root(None))
+
+
 def step_digests(m: Any, ticks: int, every: int) -> dict[int, str]:
     out = {}
     for k in range(ticks):

@@ -38,8 +38,11 @@ class SearchConfig:
     behaviour: str = "default"
     #: ``preset("default,b:<param>=<value>")`` overrides of behaviour parameters without an alias field
     behaviour_overrides: tuple[tuple[str, str], ...] = ()
-    #: think results are applied this many ticks after the think started (virtual latency of the async search)
-    latency_ticks: int = 30
+    #: think results are applied this many ticks after the think started (virtual latency of the async search).
+    #: 84 ticks = 1.4 s: the live p95 of a periodic think's result on the real-time replays (8 workers, no game
+    #: running; ``docs/live/results/g3_w1w2_2026-10-22.md`` §3: 30 modelled + 48-54 late at p95; was 30 until
+    #: 2026-10-22, which the harness could not deliver live)
+    latency_ticks: int = 84
     #: forks remove the towers of the field not under test (2.4x faster forks, measured; see executor.Rollout.strip).
     #: Off by default: the win rates in docs/decision/DESIGN.md were measured without it.
     strip_other: bool = False
@@ -216,6 +219,11 @@ class SearchConfig:
     #: where the finders' forks run: 0 = in the deciding process; N = the shared spawn pool of N workers (same
     #: decisions either way: budgets are counted on the records the search consumes, never on wall time)
     fork_workers: int = 0
+    #: [C10-1b] the kill / threat thinks' forks after their no-rush baseline run with the opponent's field shadowed
+    #: (not stepped) while valid and on both fields otherwise: the same records, less engine time
+    #: (``docs/simulator/C10_PLAN_2026-10-21.md`` §2.2; off by default this wave). A plan forked before its
+    #: baseline's record was consumed (pool speculation) runs on both fields
+    fork_shadow: bool = False
     #: speculative forks in flight per think on the pool (0 = one per worker)
     fork_lookahead: int = 0
     #: an unresolved fork of the kill / vulnerability finder is re-run once with its horizon x this, when the
@@ -248,9 +256,11 @@ class SearchConfig:
     rush_income_mult: float = 1.0  # = dataset_tables.RUSH_INCOME_MULT
     rush_gap_ticks: int = 180  # = dataset_tables.RUSH_GAP_TICKS
     #: modelled latency of an event think (its result applies this many ticks after the event decision); the
-    #: periodic thinks keep ``latency_ticks``. 12 ticks = 0.2 s: the event thinks measured on the 15-worker pool
-    #: (DESIGN.md "Rush events and reaction cadence"); never a wall-clock wait
-    rush_latency_ticks: int = 12
+    #: periodic thinks keep ``latency_ticks``. 60 ticks = 1.0 s: the live p95 of an event think's result on the
+    #: real-time replays (``docs/live/results/g3_w1w2_2026-10-22.md`` §3: 12 modelled + 48-49 late at p95; was 12
+    #: = 0.2 s, the event thinks measured on the 15-worker pool, DESIGN.md "Rush events and reaction cadence");
+    #: never a wall-clock wait
+    rush_latency_ticks: int = 60
     #: a kill the event's kill think finds is sent as a counter-rush once our defence against the wave on the field
     #: is verified held (never before); it waits at most ``counter_rush_wait_s`` for that verdict
     counter_rush: bool = True

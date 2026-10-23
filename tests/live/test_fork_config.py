@@ -37,8 +37,9 @@ TRAINING = trace_path("validation/btdb_20261017_163257_park_Training_m1.btrace")
 GUEST = trace_path("validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace")
 #: the Training trace's one kill think runs at t1644 with the cash gate (round 2, our cash 590)
 KILL_NOW = "default,kill_gate=cash,kill_min_cash=0"
-#: snapshot tick to skip to (engine tick ~1590: the trace's offset is ~550) and the window
-TRAINING_SKIP, TRAINING_TICKS = 2140, 100
+#: snapshot tick to skip to (engine tick ~1590: the trace's offset is ~550) and the window: the kill think launched
+#: at t1644 is logged with the act that applies it, ``latency_ticks`` (84) later, so the window covers t1728
+TRAINING_SKIP, TRAINING_TICKS = 2140, 200
 
 pytestmark = pytest.mark.needs_game_data
 

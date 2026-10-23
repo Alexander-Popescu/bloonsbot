@@ -1,8 +1,8 @@
 """Refused native specs (branch ``dec-native-guard``; docs/simulator/NATIVE_GAPS_2026-10-22.md §5 / §6a, DESIGN.md
 "Refused native specs").
 
-The fork pool runs only the C++ engine, which refuses two tower families today: Heli Pilot x/4 (its Support Chinook
-aircraft) and Cobra 2/x, x/2. Three Python-only guards keep a think from dying on them:
+The fork pool runs only the C++ engine, which refused two tower families: Heli Pilot x/4 (its Support Chinook
+aircraft) and Cobra 2/x, x/2 (native since ``sim-cobra``). Three Python-only guards keep a think from dying on them:
 
 1. our own upgrade candidates never step into a refused tier (``bridge.upgrade_native``: the reaction catalogue's
    ``buy:`` / ``sell_buy`` steps, ``counters.fix_candidates``, the player's defence candidates);
@@ -88,15 +88,16 @@ def _upgrades(actions, tid):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_upgrade_native_matches_the_refused_tiers(gd):
-    """``bridge.upgrade_native``: False exactly into the refused tiers (Heli x/3 -> x/4, Cobra 1/x -> 2/x), True for a
-    native tier and for an illegal upgrade (rejected natively, not refused)."""
+    """``bridge.upgrade_native``: False exactly into the refused tiers (Heli x/3 -> x/4; [sim-cobra] every Cobra tier is
+    native), True for a native tier and for an illegal upgrade (rejected natively, not refused)."""
     from bloonsim.fast.bridge import upgrade_native
 
     assert upgrade_native(gd, "HeliPilot", (1, 1, 1), 1) is False  # 0/3 -> 0/4
     assert upgrade_native(gd, "HeliPilot", (0, 1, 1, 1), 1) is False  # 1/3 -> 1/4
     assert upgrade_native(gd, "HeliPilot", (1, 1), 1) is True  # 0/2 -> 0/3
     assert upgrade_native(gd, "HeliPilot", (1, 1, 1), 0) is True  # 0/3 -> 1/3
-    assert upgrade_native(gd, "CobraMonkey", (0,), 0) is False  # 1/0 -> 2/0 (task:BloonAdjustment)
+    assert upgrade_native(gd, "CobraMonkey", (0,), 0) is True  # 1/0 -> 2/0 ([sim-cobra] BloonAdjustment native)
+    assert upgrade_native(gd, "CobraMonkey", (0, 0, 0), 0) is True  # 3/0 -> 4/0 (BoostReducer BloonRound)
     assert upgrade_native(gd, "CobraMonkey", (0,), 1) is True  # 1/0 -> 1/1
     assert upgrade_native(gd, "DartMonkey", (0, 0, 0), 0) is True
     assert upgrade_native(gd, "DartMonkey", (0, 0, 1, 1), 1) is True  # 2/2 -> 2/3: illegal, not refused

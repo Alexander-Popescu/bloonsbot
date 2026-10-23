@@ -95,13 +95,14 @@ def test_cpp_full_core_value(cfull):
     assert core.full_tick("cpp_full") and not core.full_tick("cpp") and not core.full_tick("py")
 
 
-def test_unsupported_states_are_detected(gd, cfull):
+def test_unsupported_states_are_detected(gd, cfull, monkeypatch):
     from bloonsim.fast import Unsupported, bridge
 
-    from .helpers import zoo_state
+    from .helpers import refuse_tiers, zoo_state
 
-    # (Ninja is native since package 7, the Ice Tower since package 1+; Cobra 3/1 and 1/3: BoostReducer, refused
-    # after package 3 too)
+    # (Ninja is native since package 7, the Ice Tower since package 1+, every Cobra tier since sim-cobra: the Cobra 3/1
+    # and 1/3 are refused synthetically, helpers.refuse_tiers)
+    refuse_tiers(monkeypatch)
     ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "CobraMonkey"))
     why = bridge.check_supported(ms, gd)
     # towers are routed to Python while bridge.NATIVE_TOWERS is off (C++ towers predate the 2026-10-17 trace fixes)
@@ -565,7 +566,7 @@ def test_analysis_fork_fast_equals_python(gd, cfull, monkeypatch, towers):
         assert a.sends_bought > 0
 
 
-def test_rollout_python_fallback(gd, cfull):
+def test_rollout_python_fallback(gd, cfull, monkeypatch):
     """A PlaceTower in a Rollout: [C3] applied natively for a native tower type; with the native set empty that tick
     (and every later tick with a tower) runs on Python. Results identical."""
     from bloonsim.fast import Rollout
@@ -584,9 +585,10 @@ def test_rollout_python_fallback(gd, cfull):
     assert (r.python_ticks == 0) == _native_towers() and r.is_native == _native_towers()
     assert len(r.state.sides[0].towers) == 1
     # a field with an unsupported tower runs on Python, tick by tick
-    from .helpers import zoo_state
+    from .helpers import refuse_tiers, zoo_state
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "CobraMonkey", "TackTower"), round_index=15)  # Cobra 3/1: BoostReducer
+    refuse_tiers(monkeypatch)  # [sim-cobra] the Cobra 3/1 compiles since the port: refused synthetically
+    ms = zoo_state(gd, "py", ("DartMonkey", "CobraMonkey", "TackTower"), round_index=15)
     m2 = Match.from_state(ms, gd)
     r2 = Rollout(ms, gd)
     m2.step(120)

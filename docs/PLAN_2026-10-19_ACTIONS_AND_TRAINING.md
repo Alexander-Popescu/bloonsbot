@@ -211,6 +211,33 @@ ROADMAP: Phase E statuses appended (E2's cash-slack item closed, E6 / E7 measure
 side done, E1 / E4 / E5 waiting on the user). Next: the user's screenshots and the armed Training run; meanwhile C10
 (`c10-forks` part 2, `c10-tasks`) and the native-gap port; G4 stage-1 run after the user's §7 answers.
 
+## G4 status (2026-10-23, coordinator)
+
+Design `docs/training/G4_PLAN_2026-10-21.md`; waves 1 and 2 merged on main (`train-belief-start`, `train-infer`,
+`train-exploiters`, `train-noise`, `train-prior`, `train-counter`, plus `train-human`); the modelled think latencies
+set to the live p95 first (ce56a32; the realistic baseline is 15-0-15 vs `br`, `docs/decision/results/latency_eval_2026-10-22.md`).
+
+- **Stage 1 (exploiter class v0 + baseline exploitability of champion 0): done 2026-10-23.** Reduced from §5.1 at
+  the user's time cap and run on 8 workers (half the cores): the search 4 generations x 8 mutants on park + the_rift
+  with the top 2 confirmed on 12 games (`docs/training/results/stage1_search.md`, about 3.6 h); the measurement 15
+  members x 5 maps x 20 games, the top 2 replayed to 60 (`docs/training/results/stage1_exploitability.md`, about
+  11 h, commit 9d87cf1, seed 7). Champion 0's exploitability: the worst member is the 10x-budget kill finder
+  (`br_10x`) at 57 % [44, 68] over 60 games; every other member is at or below 55 % on 20 games, the scripted
+  checkpoint banker 0-20. Map and side matter more than the member: hydro_dam is the weak map (`br_10x` 11-1
+  there, 6-0 on side 1, kills at rounds 19-21 by boosted spaced Zebra + MOAB and boosted spaced BFB) and park side 1
+  falls to the trigger-on-boost rusher 4-0; offside is the strong map (most members 0-4). No kill fell in the
+  round-4 or round-12-13 windows: every first lethal round is 11-23 (median 18-23) and the kills land in rounds
+  19-32. The two searched genomes did not generalise: `xs_g1_8` (`br_10x` with 2 instead of 4 payouts in the kill
+  curve) played all 60 games identically to `br_10x` (the reserve never changed a decision; the pool carries a
+  duplicate, excluded from the stage-2 mixture) and `xs_g3_8` (bank rounds 11-13 with its own line) is 55 % [34,
+  74] on 20 games with 0-4 on offside. Done-when met: the table exists on the 2 search + 3 held-out maps and every
+  measured member carries `champion_id` 0 (`exploiters.json` stats committed). Training data for stage 2:
+  `docs/training/data/stage1/stage1.{positions.jsonl,streams.pkl}` (94 MB, git-ignored). No champion change.
+- **Stage 2 (counter table + ordering surrogate, §5.2): next**, on 8 workers as an overnight job.
+
+ROADMAP: D3's status line (stage 1 done, numbers above). Next: stage 2, then the §3.7 / §3.8 spec check before the
+`train-macro` / `train-value` branches.
+
 ## Sequencing
 
 | Order | Work | Who | Gate |

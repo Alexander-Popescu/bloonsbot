@@ -101,7 +101,7 @@ def run_zoos(gd: Any, ticks: int, names: list[str] | None) -> None:
         z = get_zoo(gd, name)
         st = zoo_state(gd, z)
         r = Rollout(st, gd, copy=False)
-        if not r.is_native:  # group1: the Cobra spec refusal (every tick would run on Python, no grid build)
+        if not r.is_native:  # a refused spec (every tick would run on Python, no grid build; [sim-cobra] group1 is native)
             print(f"{name}: not native ({r.fallback_reason})", flush=True)
             continue
         _step_with_actions(r, zoo_actions(z, st.tick, gd), st.tick + ticks)
