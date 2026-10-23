@@ -944,6 +944,8 @@ class MarginArbiter(PriorityArbiter):
         self.state = MarginState()
         self.policy: Any = None
         self._policy_of: Any = None  # the behaviour the policy was resolved from
+        #: an option key the next boundary takes when it is valid (``train.env.MacroEnv.branch``); cleared when used
+        self.force_next: str | None = None
 
     def reset(self) -> None:
         from bloonsim.decision.options import MarginState
@@ -1074,7 +1076,13 @@ class MarginArbiter(PriorityArbiter):
         gates: dict[str, dict[str, Any]] = {}
         choose = getattr(policy, "choose", None)
         idx, logp = 0, 0.0
+        forced = self.force_next
+        self.force_next = None
+        fidx = next((i for i, o in enumerate(opts) if o.key == forced and mask[i]), None) if forced else None
         for attempt in range(len(opts) + 1):
+            if fidx is not None and attempt == 0:
+                idx, logp = fidx, 0.0  # forced (the branch environment): not gated, not sampled
+                break
             if choose is not None:
                 idx, logp = choose(logits, valid, key=(now, int(st.boundaries), attempt))
             else:
@@ -1120,7 +1128,8 @@ class MarginArbiter(PriorityArbiter):
                 "options": [o.row(bool(mask[i]), float(logits[i]), gates.get(o.key)) for i, o in enumerate(opts)],
                 "choice": chosen.key, "priority_choice": opts[prio].key,
                 "value": None if value is None else [round(float(v), 4) for v in np.asarray(value).ravel()[:2]],
-                "refused": refused, "running": {"key": chosen.key, "started": now}}
+                "refused": refused, "running": {"key": chosen.key, "started": now},
+                **({"forced": chosen.key} if fidx is not None else {})}
 
     def _emit(self, obs: "Observation", c: Candidates, act: Actuation, ex: Exact) -> Arbitration:
         """``act`` mode: the running option's internal policy (``line_eco`` / ``save``: the priority walk without /
