@@ -134,15 +134,24 @@ def test_planted_fallbacks_give_the_two_field_record(gd, monkeypatch):
     assert kgot.choices == kwant.choices and kgot.subforks == kwant.subforks
 
 
-def test_income_reaction_never_upgrades_into_a_refused_tier(gd):
+def test_income_reaction_never_upgrades_into_a_refused_tier(gd, monkeypatch):
     """The kill finder's ``income`` reaction on an opponent Heli 0/3 with the cash for 0/4 (NATIVE_GAPS §4.3): its
     "big" option (``_upgrades_dearest_first``) and its gate (``_cheapest_upgrade``) skip 0/3 -> 0/4, which the C++
-    engine refuses; the native tiers stay; a kill fork with the reaction runs natively (no ``error``)."""
+    engine refuses; the native tiers stay; a kill fork with the reaction runs natively (no ``error``).
+    [sim-heli-chinook] Heli x/4 is native now, so the refusal is planted as in ``test_native_guard``
+    (``tests/fast/helpers.refuse_tiers``), with the ``upgrade_native`` memo swapped for an empty one for this test
+    only (monkeypatch restores the untouched original afterwards, so no verdict leaks in or out)."""
+    import weakref
+
     import test_native_guard as ng
 
     from bloonsim.decision.killfinder import KillFinder, _cheapest_upgrade, _upgrades_dearest_first
     from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.fast import bridge
+    from tests.fast.helpers import refuse_tiers
 
+    monkeypatch.setattr(bridge, "_UPGRADE_NATIVE", weakref.WeakKeyDictionary())
+    refuse_tiers(monkeypatch, "HeliPilot", min_tier=4)
     ms = ng._board(gd, theirs=(("HeliPilot", (1, 1, 1)), ("DartMonkey", ())), cash=(4000.0, 30000.0))
     h3 = ng._ids(ms, 1, "HeliPilot")[0]
     dart = ng._ids(ms, 1, "DartMonkey")[0]
