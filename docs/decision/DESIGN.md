@@ -3381,3 +3381,33 @@ The worst-case row reproduces 8.2 exactly (eco frozen from round 8). With the le
 park and 55 at the_rift's round 13 (the_rift r22 is lower with the cap than without: one seed, not analysed). The
 freeze test (meta vs eco-greedy, park, to round
 16) sees no eco freeze at all with the default and 3636 ticks (more than a round) with the worst case.
+
+### 9.6 Typed estimate: the opponent-type prior (2026-10-23, branch `train-optype-hooks`)
+
+(The plan, `docs/training/G4_STAGES45_PLAN_2026-10-23.md` §3.5 (a) / §4.6, calls this "§9.5"; 9.5 was already the
+planner results, so it is 9.6.) The worst-case threat model buys defence that a constantly ecoing opponent never
+tests (§6, the latency evaluation). With a behaviour's `optype.enabled` + `optype.bounds`, the cash model's estimate
+takes the opponent-type posterior (`decision/optype.py`, `docs/training/OPTYPE.md`): `OpponentCashModel.estimate(...,
+type_posterior=)` computes the estimate once per **plausible** type (`p_t >= optype.floor`, 0.15; the top type when
+none; plus `eco_rusher`, today's preset, when the plausible types hold less than `1 - floor`) under `bounds.json`
+`by_type.lenient[t]` (version 4: `rush_income_mult`, `bank_frac`, `bank_k`, `bank_k_full`) and returns the
+**maximum**: the most cash any plausible opponent holds.
+
+* **Visible cash (§9.0, the design of record) is kept.** Measured "now" is the shown value for every type (the live
+  finders' cash never moves); ahead of a checkpoint a type's projection is its `bank_frac` x every payout until then,
+  at most every payout (today's measured projection), so the prior can only lower the projection ahead, and only when
+  every plausible type banks less than all of it.
+* **Hidden cash** (the interval side): the whole estimate under the type's overrides (rush cap, banked share,
+  banking regime); a rusher type may raise it, never above the worst case.
+* **Invariants** (`tests/decision/test_optype_hooks.py`): never below the belief's `lo` nor the measured cash, never
+  above the worst case; a uniform posterior or `floor = 0` on the measured path, and any posterior when every
+  `by_type` entry is today's, give today's estimate exactly (today's object is returned whenever the maximum equals
+  it; else `CashEstimate.type` names the type, `parts` gains `type_floor`; `regime` is untouched, so the signatures
+  that parse it are unchanged).
+* **Wiring**: the player updates the posterior once per threat think and sets `belief.type_view`; `live_estimate`
+  (memo key + the view) serves every live consumer the same typed number; the checkpoint schedule gets a
+  `bounds.TypedCashModel`. `by_type` lives beside `presets`, so the preset hashes (champion 0, the decision log's
+  `opponent_model_hash`) are those of version 3; a typed run is identified by its behaviour hash (the `optype.*`
+  params) and the decision record's `optype` group (typed vs untyped cash per record).
+* **Gate**: held-deaths of the typed candidate `t1` = 0 against `br` (plan §5.2 step 6); the alternative arm without
+  `optype.bounds` (order and compute only) answers the plan's §8 Q3 if the user prefers it.

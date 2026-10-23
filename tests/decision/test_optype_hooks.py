@@ -41,8 +41,10 @@ def planted_arrays() -> dict[str, np.ndarray]:
     w1 = np.zeros((2, K), dtype=np.float32)
     w1[0, TYPES.index("farmer")] = np.float32(FARMER_GAIN)
     b1 = np.zeros(K, dtype=np.float32)
-    fams = {"farmer": {"BFBGroup|boost": 0.6, "MOABGroup": 0.4}, "banker": {"ZebraGroup+CeramicGroup|boost": 1.0},
-            "early_rusher": {"ZebraGroup": 1.0}, "trigger_rusher": {"CeramicGroup": 1.0},
+    # families of the round-10 b3 threat lattice (``BlackSpaced+LeadSpaced|boost``, ``PinkSpaced|boost``) so the typed
+    # order moves real plans there, and later families
+    fams = {"farmer": {"BFBGroup|boost": 0.6, "MOABGroup": 0.4}, "banker": {"BlackSpaced+LeadSpaced|boost": 1.0},
+            "early_rusher": {"PinkSpaced|boost": 1.0}, "trigger_rusher": {"CeramicGroup": 1.0},
             "eco_rusher": {"RainbowGroup": 1.0}, "heavy_rusher": {"MOABGroup|boost": 1.0}}
     tables = {"schema": 1, "types": {t: {"all": {"rushes": 3, "p_rush": {"1": 0.1, "3": 0.2 + 0.1 * i, "6": 0.9},
                                                  "cost_over_income": {"p50": 1.0 + i, "p75": 2.0 + i},
@@ -510,6 +512,7 @@ def test_order_only_changes_no_verdict_before_divergence(gd, tmp_path):
     cmp = rd.compare_behaviours("default", str(path), ["b3:base"], gd)
     assert cmp["counts"]["verdicts"] == 0, rd.format_comparison(cmp)  # the verdicts before the plays diverge
     assert cmp["hashes"]["a"] != cmp["hashes"]["b"]
+    assert cmp["counts"]["fork_order"] > 0, rd.format_comparison(cmp)  # the typed order did reorder the forks
 
 
 # ------------------------------------------------------------------------------------------------------------------
