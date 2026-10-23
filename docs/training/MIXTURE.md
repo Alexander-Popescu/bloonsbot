@@ -132,5 +132,12 @@ test therefore leaves `xs_g1_8` active and flags it as a near duplicate (59/60).
    latter only.
 6. `uniform` has no yardstick floor (`1 / n` exactly, as §3.2 writes it), so `lg0`'s yardstick share is `1 / n`
    (0.143 over 7 members).
-7. The four tests of `tests/decision/test_exploiters.py` that pin the pre-measurement pool fail on main `337ecc5` too
-   (`champion_id` null, 21 members, `@stage1-search` empty). They are not edited here.
+7. Four tests of `tests/decision/test_exploiters.py` pinned the pool from before stage 1 (`champion_id` null, 21
+   members, `@stage1-search` empty) and failed on main `337ecc5`. This branch re-points them to the current pool and
+   schema 3; each still tests what it tested:
+   * `test_stage1_specs_parse_and_build`: the stage-1 and search members parse and build, measured against
+     champion 0 with one history row;
+   * `test_pool_schema2_and_v0_draws_like_main`: `@v0` still draws main's jobs, and plain `exploiters` names all 25
+     members;
+   * `test_exploitability_dry_run`: the two search genomes are now members, and the history row is appended;
+   * `test_section_5_1_commands_parse`: `@stage1-search` now resolves to the two genomes.
