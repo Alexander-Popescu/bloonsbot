@@ -34,6 +34,7 @@ rule exactly, so the default behaviour changes no decision):
 | ``power_value`` | ``reactions.power_price`` | the catalogue price (keep-last / reserve stay gates) |
 | ``spot_rank`` | ``scripted._choose_spot`` (+ ``spot_rank.book`` picks the book file, ``spot_rank.targeting`` the mode) | the first legal candidate: explicit, book, SpotPlanner |
 | ``line_proposal`` | offline: ``planner.search_lines(behaviour=)`` (``planner.mutate``'s ops; empty = the ``ops`` argument) | ``OPS_SMALL`` |
+| ``optype`` | ``SearchPlayer`` (train-optype-hooks: the type posterior, ``optype.*`` params; ``optype_hooks``) | off (``optype.enabled`` absent) |
 
 plus ``arbitrate``: :meth:`Behaviour.arbiter` builds the arbiter of ``arbiter.kind`` (``actions.ARBITERS``; v1
 ``priority``).
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
 BEHAVIOURS_DIR = Path(__file__).with_name("behaviours")
 PLANS_DIR = Path(__file__).with_name("plans")
 HOOKS: tuple[str, ...] = ("plan_prior", "threat_prior", "reaction_price", "fix_rank", "eco_choice", "hold_value",
-                          "power_value", "spot_rank", "line_proposal")
+                          "power_value", "spot_rank", "line_proposal", "optype")
 #: keys of the JSON that are documentation, not behaviour (dropped from the hash)
 DOC_KEYS: frozenset[str] = frozenset({"doc", "note", "notes"})
 #: the round from which the leak tolerance must be 0 (scoping §2.4: a MOAB-class leak is a loss; never learnable)
@@ -134,6 +135,10 @@ def _fns_from_npz(path: Any) -> tuple[dict[str, Any], bytes]:
         arrays = {str(k): np.asarray(z[k]) for k in z.files}
     digest = weights_digest(arrays)
     out: dict[str, Any] = dict(net_fns_from_arrays(arrays, HOOKS, source=source))
+    if "optype" in out:  # [train-optype-hooks] the classify bundle as the posterior's ClassifyFn (plan §4.5)
+        from bloonsim.decision.optype import ClassifyFn
+
+        out["optype"] = ClassifyFn.from_bundle(out["optype"])
     for name, arr in arrays.items():
         if "/" in name or not name.endswith(".w"):
             continue
@@ -163,7 +168,13 @@ class PlanPrior:
     learned score logged in ``RushPlan.prior``). ``net`` is the learned score function (``fns["plan_prior"]``, an
     ``nets.MLPScoreFn``); in those modes ``fn`` is None, so the cheap order is the formula's (and the native lattice
     build still runs). ``ctx`` is the board context (``forkprior.context_features``) set by :meth:`bind`; it is
-    compared and hashed, so the lattice memo and the plan cache key on it. Unbound (``ctx`` None) = ``formula``."""
+    compared and hashed, so the lattice memo and the plan cache key on it. Unbound (``ctx`` None) = ``formula``.
+
+    [train-optype-hooks] ``mode`` ``"typed"`` (the threat lattice only, ``optype.order``; :meth:`CheapPrior.
+    typed_prior`): ``net`` is an ``optype_hooks.TypedOrder`` (the per-type rush family tables mixed by the posterior),
+    ``ctx`` the posterior's top type and ``p`` rounded to 2 decimals (set at construction: :meth:`bind` keeps it),
+    ``fn_hash`` the tables' sha16; the formula fields are main's, so the cheap order and the cut list are the
+    untyped ones and ``Lattice.plans`` reorders the cut list under ``floor``."""
 
     speed_w: float = 0.25
     boost_mult: float = 1.15
@@ -175,8 +186,9 @@ class PlanPrior:
     net: Any = field(default=None, compare=False, hash=False, repr=False)
 
     def bind(self, ctx: Sequence[float] | None) -> "PlanPrior":
-        """This prior with the board context ``ctx`` (a ``formula`` prior is returned as is: nothing reads it)."""
-        if self.mode == "formula":
+        """This prior with the board context ``ctx`` (a ``formula`` prior is returned as is: nothing reads it; a
+        ``typed`` one too: its ``ctx`` is the posterior's, not the board's)."""
+        if self.mode in ("formula", "typed"):
             return self
         c = None if ctx is None else tuple(float(x) for x in ctx)
         if c == self.ctx:
@@ -652,6 +664,57 @@ class CheapPrior:
         """The planner's mutation op distribution (offline)."""
         ops = str(self.b.get("line_proposal.ops", ""))
         return tuple(o.strip() for o in ops.split(",") if o.strip())
+
+    # ---- optype (train-optype-hooks; plan §3.5, decision/optype_hooks.py) ----
+    def optype(self, map_name: str | None = None) -> Any:
+        """The opponent-type posterior of this behaviour (None when ``optype.enabled`` is off)."""
+        if not bool(self.b.get("optype.enabled", False)):
+            return None
+        from bloonsim.decision.optype import TypePosterior, optype_fn_of
+
+        return TypePosterior(optype_fn_of(self.b.fns), alpha=float(self.b.get("optype.alpha", 0.3)),
+                             map_name=map_name)
+
+    def optype_on(self, consumer: str) -> bool:
+        """``optype.enabled`` and ``optype.<consumer>`` (``bounds`` / ``order`` / ``features``; ``compute`` is a
+        table: :meth:`optype_compute_table`)."""
+        return bool(self.b.get("optype.enabled", False)) and bool(self.b.get(f"optype.{consumer}", False))
+
+    def optype_floor(self) -> float:
+        return float(self.b.get("optype.floor", 0.15))
+
+    def optype_view(self, posterior: Any) -> Any:
+        """The cash model's view of ``posterior`` (``optype_hooks.TypeView``) when ``optype.bounds`` is on, else
+        None (the untyped estimate)."""
+        if posterior is None or not self.optype_on("bounds"):
+            return None
+        from bloonsim.decision.optype_hooks import view_of
+
+        return view_of(posterior, self.optype_floor())
+
+    def typed_prior(self, posterior: Any) -> "PlanPrior | None":
+        """The threat lattice's ``typed`` plan prior for ``posterior`` when ``optype.order`` is on, else None
+        (the lattice's default prior, as today). The formula fields are main's (the threat lattice never took the
+        behaviour's ``plan_prior``), so the cut list is the untyped one."""
+        if posterior is None or not self.optype_on("order"):
+            return None
+        from bloonsim.decision.forkprior import floor_slots
+        from bloonsim.decision.optype_hooks import TypedOrder, tables_sha, typed_ctx
+
+        floor = str(self.b.get("optype.order_floor", "tags"))
+        floor_slots((), floor)  # validates the spelling
+        ctx = typed_ctx(posterior.p)
+        tables = dict(getattr(posterior, "tables", None) or {})
+        return PlanPrior(fn_hash=f"typed:{tables_sha(tables)}", fn=None, mode="typed", floor=floor, ctx=ctx,
+                         net=TypedOrder(p=tuple(ctx[1:]), tables=tables))
+
+    def optype_compute_table(self) -> dict[str, dict[str, float]]:
+        """``optype.compute`` as a table (``optype_hooks.compute_table``; {} when off)."""
+        if not bool(self.b.get("optype.enabled", False)):
+            return {}
+        from bloonsim.decision.optype_hooks import compute_table
+
+        return compute_table(self.b.get("optype.compute"), self.b.block("optype.compute"))
 
 
 # ------------------------------------------------------------------------------------------------------------------

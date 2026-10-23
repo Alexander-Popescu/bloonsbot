@@ -36,6 +36,10 @@ The bot reacts in real time to a rush (upgrades, towers, powers, a counter rush)
      eco send seen, at most ``cash_hi / i``; from ``bank_k`` the estimate moves linearly toward the worst case,
      reaching it at ``bank_k_full``; the regime (``eco`` / ``banking:<p>``; ``exact`` on the measured path) is in
      every :class:`CashEstimate`.
+  6. [train-optype-hooks] with an opponent-type posterior (``estimate(type_posterior=)``; the player's
+     ``belief.type_view`` for the live estimate, :class:`TypedCashModel` for the checkpoint schedule; behaviour
+     ``optype.bounds``): the maximum over the plausible types of the estimate under ``bounds.json`` ``by_type``
+     (version 4; :func:`by_type`, :meth:`OpponentCashModel.typed_estimate`, DESIGN §9.5). Absent: steps 1-5 exactly.
 
 * ``powers``: ``"earliest"`` gives the opponent its Bloon Boost at the belief's earliest ready time (worst case);
   ``"certain"`` only once it is surely off cooldown (uses left, latest ready time).
@@ -63,7 +67,7 @@ Decision code: reads only the belief (built from the Observation).
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
@@ -131,9 +135,15 @@ class CashEstimate:
     #: where "now" came from: "measured" (the opponent's cash shown in the Observation, e.g. the live memory
     #: reader) or "interval" (hidden cash: the belief's interval and the lenient caps)
     source: str = "interval"
+    #: [train-optype-hooks] the opponent type whose ``by_type`` preset set a typed estimate ("" = untyped, or the
+    #: typed maximum equalled the untyped estimate, which is then returned as is). Not in ``regime`` (the
+    #: signatures parse that string) and not serialised by ``declog.clean`` (``record=False``): the decision
+    #: record's ``optype`` group carries it
+    type: str = field(default="", metadata={"record": False})
 
     def describe(self) -> str:
-        return (f"{self.preset} [{self.source}, {self.regime}]: ${self.cash:.0f} in [{self.lo:.0f}, {self.hi:.0f}] "
+        return (f"{self.preset} [{self.source}, {self.regime}{'|type:' + self.type if self.type else ''}]: "
+                f"${self.cash:.0f} in [{self.lo:.0f}, {self.hi:.0f}] "
                 f"inc {self.income:.0f} " + " ".join(f"{k}={v:.0f}" for k, v in self.parts))
 
 
@@ -227,9 +237,78 @@ class OpponentCashModel:
     # ---- the estimate ----
     def estimate(self, belief: "OpponentBelief", end_tick: int | None = None,
                  starts: Mapping[int, tuple[int, int]] | None = None, *,
-                 monkey_town: bool | None = None) -> CashEstimate:
+                 monkey_town: bool | None = None, type_posterior: Any = None) -> CashEstimate:
         """The opponent's cash for a rush at ``end_tick`` (default: the belief's last tick). A tick ahead needs
-        ``starts`` (``checkpoints.round_start_ticks``) for the worst case and the projection."""
+        ``starts`` (``checkpoints.round_start_ticks``) for the worst case and the projection.
+
+        [train-optype-hooks] ``type_posterior`` (an ``optype_hooks.TypeView``, a ``TypePosterior`` or K floats;
+        None = today's estimate exactly): in ``estimate`` mode with a ``by_type`` table for this preset
+        (:func:`by_type`), the estimate under every plausible type's overrides and the **maximum** of them (the
+        most cash any plausible opponent holds; DESIGN §9.5): :meth:`typed_estimate`."""
+        base = self._estimate(belief, end_tick, starts, monkey_town=monkey_town)
+        if type_posterior is None or self.mode != "estimate":
+            return base
+        return self.typed_estimate(belief, end_tick, starts, monkey_town=monkey_town, type_posterior=type_posterior,
+                                   base=base)
+
+    def typed_estimate(self, belief: "OpponentBelief", end_tick: int | None = None,
+                       starts: Mapping[int, tuple[int, int]] | None = None, *, monkey_town: bool | None = None,
+                       type_posterior: Any, base: CashEstimate | None = None) -> CashEstimate:
+        """The typed estimate (plan §3.5 (a), §4.6). For every plausible type ``t`` (``TypeView.plausible``: ``p_t
+        >= floor``, plus the untyped preset when those hold less than ``1 - floor``) the estimate with
+        ``by_type[t]``'s overrides of ``rush_income_mult`` / ``bank_frac`` / ``bank_k`` / ``bank_k_full`` (hidden
+        cash: the whole estimate moves; measured cash: "now" is the shown value, only the projection ahead moves:
+        ``bank_frac`` x every payout until then, at most every payout, today's measured projection); the result is
+        their maximum. Invariants (``tests/decision/test_optype_hooks.py``): never below the belief's ``lo`` nor the
+        measured cash, never above the worst case (every per-type estimate is clipped as today's), a uniform
+        posterior or ``floor = 0`` on the measured path = today's, ``eco_rusher`` (an empty entry) = today's. When
+        the maximum equals today's estimate, today's object is returned (no type tag); else the result carries
+        ``type`` and ``parts`` ``type_floor``."""
+        from bloonsim.decision.optype_hooks import view_of
+
+        if base is None:
+            base = self._estimate(belief, end_tick, starts, monkey_town=monkey_town)
+        table = by_type(self.name)
+        if not table or self.mode != "estimate":
+            return base
+        view = view_of(type_posterior)
+        best: CashEstimate | None = None
+        best_t = ""
+        for t in view.plausible():
+            over = table.get(t) or {}
+            m = self._typed_model(over)
+            scale = over.get("bank_frac")
+            if m is self and scale is None:
+                e = base
+            else:
+                e = m._estimate(belief, end_tick, starts, monkey_town=monkey_town,
+                                measured_frac=None if scale is None else min(1.0, max(0.0, float(scale))))
+            if best is None or e.cash > best.cash:
+                best, best_t = e, t
+        if best is None or best.cash == base.cash:
+            return base
+        return replace(best, parts=best.parts + (("type_floor", float(view.floor)),), type=best_t)
+
+    def _typed_model(self, over: Mapping[str, Any]) -> "OpponentCashModel":
+        """This model with a ``by_type`` entry's overrides (``bank_k_full`` moves with ``bank_k`` when the entry
+        leaves it below, as :meth:`from_priors`); ``self`` for an empty entry. ``horizon_rounds`` is the planner's
+        (not read by the estimate)."""
+        kw: dict[str, Any] = {}
+        for k in ("rush_income_mult", "bank_frac", "bank_k", "bank_k_full", "horizon_rounds"):
+            if k in over:
+                kw[k] = int(over[k]) if k == "horizon_rounds" else float(over[k])
+        if not kw:
+            return self
+        bk = kw.get("bank_k", self.bank_k)
+        if "bank_k_full" not in kw and self.bank_k_full <= bk:
+            kw["bank_k_full"] = bk + (self.bank_k_full - self.bank_k)
+        return replace(self, **kw)
+
+    def _estimate(self, belief: "OpponentBelief", end_tick: int | None = None,
+                  starts: Mapping[int, tuple[int, int]] | None = None, *,
+                  monkey_town: bool | None = None, measured_frac: float | None = None) -> CashEstimate:
+        """Today's estimate (the module docstring); ``measured_frac`` (typed only): the share of every payout until
+        ``end_tick`` the measured projection adds (None = all of it, today's)."""
         from bloonsim.decision.checkpoints import opponent_bound_at
 
         now = int(belief.last_tick)
@@ -282,6 +361,8 @@ class OpponentCashModel:
                 # the design of record (DESIGN 9 "Visible cash"): the exact value plus every payout of the exact
                 # income until then (and the visible farms' bananas): what they hold if they spend nothing
                 proj = i_est * n + banana
+                if measured_frac is not None:  # [train-optype-hooks] a typed estimate: that type's banked share
+                    proj = proj * float(measured_frac)
                 parts.append(("projected", proj))
             else:
                 proj = float(self.bank_frac) * (i_est * n + banana)
@@ -336,17 +417,17 @@ class OpponentCashModel:
             return None
         return max(0.0, income) * (k + 1)
 
-    def estimate_at_round(self, belief: "OpponentBelief", rnd: int) -> CashEstimate:
+    def estimate_at_round(self, belief: "OpponentBelief", rnd: int, *, type_posterior: Any = None) -> CashEstimate:
         """At the latest start of round ``rnd`` (the convention of the checkpoint schedule); ``rnd`` <= the belief's
         round: now."""
         from bloonsim.decision.checkpoints import round_start_ticks
 
         now_round = max(int(belief.round), 0)
         if rnd <= now_round:
-            return self.estimate(belief)
+            return self.estimate(belief, type_posterior=type_posterior)
         starts = round_start_ticks(belief.gd, belief.last_tick, now_round,
                                    belief.sends.round_starts.get(now_round), rnd)
-        return self.estimate(belief, starts[rnd][1], starts)
+        return self.estimate(belief, starts[rnd][1], starts, type_posterior=type_posterior)
 
     # ---- the reserve cap ----
     def reserve_cap(self, plan_cost: float, income: float, round_payouts: float) -> float | None:
@@ -357,6 +438,45 @@ class OpponentCashModel:
         if self.reserve_cap_rounds is not None:
             caps.append(float(self.reserve_cap_rounds) * max(0.0, float(income)) * max(1.0, float(round_payouts)))
         return min(caps) if caps else None
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [train-optype-hooks] the per-type presets (bounds.json version 4, plan §4.6)
+# ------------------------------------------------------------------------------------------------------------------
+
+def by_type(preset: str | None = None, path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """``bounds.json`` ``by_type[<preset>]`` (the preset's base name: ``"lenient:slack_frac=0.3"`` -> ``lenient``):
+    type -> overrides of :data:`optype_hooks.BY_TYPE_KEYS`; {} for a preset without one (``worst_case``,
+    ``exact_now``). The block sits beside ``presets`` (not inside a preset) so the presets' hashes (``champions.json``
+    champion 0, ``declog.opponent_model_hash``) are those of version 3."""
+    d = load_bounds(path)
+    base = str(preset or d.get("default_preset", "lenient")).split(":")[0]
+    table = (d.get("by_type") or {}).get(base) or {}
+    return {str(t): {k: v for k, v in dict(v).items() if k not in ("doc", "note")} for t, v in table.items()
+            if not str(t).startswith(("doc", "note"))}
+
+
+@dataclass(frozen=True, slots=True)
+class TypedCashModel:
+    """An :class:`OpponentCashModel` bound to a type view (``optype_hooks.TypeView``): what the player hands the
+    checkpoint schedule (``reserve_schedule(cash_model=)``) when ``optype.bounds`` is on. ``estimate`` /
+    ``estimate_at_round`` pass the view; every other attribute is the model's."""
+
+    model: OpponentCashModel
+    view: Any
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.model, name)
+
+    def estimate(self, belief: "OpponentBelief", end_tick: int | None = None,
+                 starts: Mapping[int, tuple[int, int]] | None = None, *, monkey_town: bool | None = None,
+                 type_posterior: Any = None) -> CashEstimate:
+        return self.model.estimate(belief, end_tick, starts, monkey_town=monkey_town,
+                                   type_posterior=self.view if type_posterior is None else type_posterior)
+
+    def estimate_at_round(self, belief: "OpponentBelief", rnd: int, *, type_posterior: Any = None) -> CashEstimate:
+        return self.model.estimate_at_round(belief, rnd,
+                                            type_posterior=self.view if type_posterior is None else type_posterior)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -401,15 +521,20 @@ def live_estimate(model: Any, cfg: Any) -> CashEstimate | None:
     if name == "worst_case" or not isinstance(model, OpponentBelief):
         return None
     cm = model_for(name)
+    # [train-optype-hooks] the player's type view (``SearchPlayer`` sets ``belief.type_view`` once per threat think
+    # when ``optype.bounds`` is on; absent = today's estimate): every live consumer reads the same typed estimate
+    view = getattr(model, "type_view", None)
     if not _core.FAST_PATHS:
-        return cm.estimate(model)
+        return cm.estimate(model) if view is None else cm.estimate(model, type_posterior=view)
     # [dec-overhead] one estimate per belief update (6-7 calls per decision read the same one): the belief changes
     # only in ``OpponentBelief.update`` (its ``_version``), the estimate is a function of the belief and the model
     key = (getattr(model, "_version", None), int(model.last_tick), cm)
+    if view is not None:
+        key = key + (view,)
     memo = getattr(model, "_live_memo", None)
     if key[0] is not None and memo is not None and memo[0] == key:
         return memo[1]
-    est = cm.estimate(model)
+    est = cm.estimate(model) if view is None else cm.estimate(model, type_posterior=view)
     model._live_memo = (key, est)
     return est
 
