@@ -486,6 +486,66 @@ def test_chinook_zoo_every_tick(gd, cfull, airset):
     assert sum(len(ups[i]) == 5 for i in kept1) == 2 and sum(len(ups[i]) == 6 for i in kept1) == 2
 
 
+def _ability_results(state, t0: int) -> list[tuple[int, int, int, bool, str | None]]:
+    from bloonsim.match.actions import UseAbility
+
+    return [(r.tick - t0, r.player, r.action.tower_id, bool(r.accepted), r.reason.value if r.reason else None)
+            for r in state.action_results if isinstance(r.action, UseAbility)]
+
+
+def test_chinook_ability_zoo_every_tick(gd, cfull, airset):
+    """[sim-chinook-ability] The chinook_ability zoo: UseAbility on the parent Heli / Ace fires its aircraft's ability
+    (docs/simulator/CHINOOK_ABILITY_2026-10-23.md), digest-equal every tick for 520 ticks with no Python tick, the
+    same accept / reject pattern on both engines: a fresh aircraft's Vital Supplies and Ground Zero are ready, the
+    planted 2/4 cooldown and a used ability are not, a sold Heli is no_such_tower, a re-bought one is ready again; the
+    crate of every accepted Heli use is a 1,750 cash crate owned by the aircraft."""
+    from bloonsim.fast import Rollout
+    from tests.fast.zoos import get_zoo, zoo_actions, zoo_state
+
+    z = get_zoo(gd, "chinook_ability")
+    st = zoo_state(gd, z)
+    t0 = st.tick
+    heli = {p: sorted(t.id for t in st.sides[p].towers.values() if t.type_name == "HeliPilot") for p in (0, 1)}
+    ace = {p: sorted(t.id for t in st.sides[p].towers.values() if t.type_name == "MonkeyAce") for p in (0, 1)}
+    seq = {p: [t.upgrade_seq for t in sorted(st.sides[p].towers.values(), key=lambda t: t.id)
+               if t.type_name == "HeliPilot"] for p in (0, 1)}
+    m = Match.from_state(st, gd)
+    r = Rollout(m.state, gd, require_native=True)
+    assert r.is_native, r.fallback_counts
+    for at, sa in zoo_actions(z, t0, gd):
+        m.submit(sa.player, [sa.action], at_tick=at)
+        r.submit(sa.player, sa.action, at_tick=at)
+    crates_at_6 = None
+    for k in range(1, 521):
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest(), m.tick
+        if k == 6:
+            rs = r.state
+            air = {t.id for s in rs.sides for t in s.towers.values() if t.kind == "aircraft"}
+            crates_at_6 = [c for s in rs.sides for c in s.tasks.values() if getattr(c, "kind", None) == "collectable"]
+            assert {c.owner_tower for c in crates_at_6} <= air
+    assert r.python_ticks == 0, r.fallback_counts
+    # 0/4 x 2 per field: one cash crate each at +5 (the 2/4s are still cooling down)
+    assert sorted((c.value, c.lives) for c in crates_at_6) == [(1750.0, 0)] * 4
+    res = _ability_results(m.state, t0)
+    by = {(dt, tid): (ok, why) for dt, _p, tid, ok, why in res}
+    for p in (0, 1):
+        for tid, s in zip(heli[p], seq[p]):
+            fresh = len(s) == 4
+            assert by[(5, tid)] == ((True, None) if fresh else (False, "ability_not_ready"))
+            assert by[(90, tid)] == (False, "ability_not_ready")
+            if fresh and p == 0:
+                assert by[(420, tid)] == (False, "no_such_tower")  # sold at +120
+            else:
+                assert by[(420, tid)] == ((False, "ability_not_ready") if fresh else (True, None))
+        assert [by[(5, tid)] for tid in ace[p]] == [(True, None)] * 2  # Ground Zero on the Ace's aircraft
+    rebought = [(dt, ok) for dt, p, tid, ok, why in res if dt == 146]
+    assert rebought == [(146, True), (146, True)]
+    # the C++ engine's own results agree
+    assert _ability_results(r.state, t0) == [x for x in res if x[0] <= 520]
+
+
 def test_chinook_placed_and_upgraded_native(gd, cfull, airset):
     """[C8-5] A Heli placed through PlaceTower and upgraded to 0/4 and on to 2/4 inside the run stays native (the
     x/3 -> x/4 UpgradeTower is no longer refused: the aircraft spec compiles, ``_attach_aircraft`` drops

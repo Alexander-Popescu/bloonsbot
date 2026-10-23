@@ -477,11 +477,12 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             if acts:
                 out.append(Reaction(key=f"target:{mode}", kind="target", actions=acts, price=float(cfg.price_target)))
     if cfg.abilities and attack:
-        from bloonsim.engine.abilities import tower_ability_slots
+        from bloonsim.engine.abilities import usable_ability_slots
 
         acts = []
         for t in attack:
-            for slot in tower_ability_slots(gd, t):
+            # [sim-chinook-ability] own abilities, else the aircraft's (Heli x/4 Vital Supplies slot 8, Ace Ground Zero)
+            for slot in usable_ability_slots(sd, gd, t):
                 acts.append(UseAbility(t.id, slot))
         if acts:
             out.append(Reaction(key="abilities", kind="ability", actions=tuple(acts), price=float(cfg.price_ability)))

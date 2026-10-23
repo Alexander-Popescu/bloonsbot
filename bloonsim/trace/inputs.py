@@ -211,6 +211,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it at
       APPLY_ACTIONS as the button's BeginFiring and TOWERS fires it: frame ``t`` already shows the weapon in cooldown
       with timer 0 and the new tasks unmoved).
+    * [sim-chinook-ability] a new ``CCollectableTask`` owned by the aircraft of a placed tower without abilities of its
+      own (v1-v3: owner = parent id + 1; v4: the aircraft record's ``parent_id``) whose aircraft has a crate ability
+      (:func:`aircraft_crate_slot`, the Heli x/4 Vital Supplies slot 8) -> ``UseAbility(parent, slot)`` at ``t`` (the
+      aircraft route of ``engine.abilities.use_ability``; docs/simulator/CHINOOK_ABILITY_2026-10-23.md). Needs ``gd``
+      and the class map.
     * [tv2-mortar] a ManualActive tower (Mortar) whose weapon fires -> ``SetAimPoint`` at ``t`` when the target its
       shot implies (explosion - RandomFire offset, :data:`AIM_DERIVERS`) moved; needs ``gd``. ``classes`` (the
       trace's vtable -> class name map, or a callable returning it) picks the explosion task (CAreaOfEffectTask);
@@ -354,6 +359,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     round_seen: list[tuple[int, bool] | None] = [None, None]
     cursor_seen: list[tuple[float, float] | None] = [None, None]
     prev_ptrs: list[set[Any]] = [set(), set()]  # task pointers of the field's previous frame
+    prev_crates: list[set[tuple[Any, int]]] = [set(), set()]  # [sim-chinook-ability] (pointer, owner) of its crates
     get_classes = classes if callable(classes) else (lambda: classes)
 
     def cls_of(vt: int) -> str | None:
@@ -659,6 +665,35 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
         if sandbox_powers is not None:
             sandbox_powers.feed(fr, s, t, nm, cls_of, prev_ptrs[s])  # [s-powers] uses without a tracker count
+        if gd is not None and get_classes():
+            # [sim-chinook-ability] an aircraft's ability (Heli x/4 Vital Supplies): v1-v3 traces record no aircraft
+            # weapons, so the use is read from its crate, the new CCollectableTask its aircraft owns (owner = the
+            # parent's id + 1 in v1-v3, the aircraft record's parent_id in v4) -> UseAbility(parent, aircraft slot)
+            air_parent = ({int(a["id"]): int(a["parent_id"]) for a in fr.aircraft if a.get("parent_id") is not None}
+                          if fr.aircraft is not None else None)
+            used_now: set[tuple[int, int]] = set()
+            crates_now: set[tuple[Any, int]] = set()
+            for k in fr.tasks:
+                if not (cls_of(k.get("vtable")) or "").endswith("CCollectableTask"):
+                    continue
+                own = int(k.get("owner_tower_id", -1))
+                # keyed by (pointer, owner): a freed task's memory is reused (swamp 8393: the new crate of aircraft
+                # 952 sits at the address of aircraft 943's CEffectTask of frame 8392)
+                crates_now.add((k.get("ptr"), own))
+                if (k.get("ptr"), own) in prev_crates[s] or k.get("dead"):
+                    continue
+                if own in cur_towers:
+                    continue
+                pid = air_parent.get(own) if air_parent is not None else own - 1
+                ptw, ptk = cur_towers.get(pid), towers[s].get(pid)
+                if ptw is None or ptk is None or ptk.ref is None:
+                    continue
+                aslot = aircraft_crate_slot(gd, nm.tower(ptw["type"]), ptk.seq)
+                if aslot is None or (pid, aslot) in used_now:
+                    continue
+                used_now.add((pid, aslot))
+                add(t, s, A.UseAbility(ptk.ref, aslot))
+            prev_crates[s] = crates_now
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
     if msg_scan is not None:
         msgs = msg_scan.result()
@@ -1996,6 +2031,25 @@ def _created_by_tower(name: str, tw: dict[str, Any], gd: "GameData | None") -> b
 #: Towers a player places without a loadout slot: the lobby-declared Monkey Farmer (LobbyRules.ShouldAllowMonkeyFarmer,
 #: ``match.farmer_refusal``); trace btdb_20261017_164552 tick 250, field 1
 LOBBY_TOWERS: frozenset[str] = frozenset({"MonkeyFarmer"})
+
+
+def aircraft_crate_slot(gd: "GameData", tower: str, seq: Iterable[int]) -> int | None:
+    """[sim-chinook-ability] The aircraft ability slot whose use drops a crate (a ManuallyFired weapon with a
+    ``Collectable`` root task: Heli x/4 Vital Supplies, slot 8) of a tower with no ability of its own, else None
+    (the tower's own abilities are derived from its recorded shot counts)."""
+    from bloonsim.engine.abilities import _ability_slots_of, _redeploy
+
+    try:
+        rt = gd.resolved(tower, tuple(seq))
+    except Exception:  # noqa: BLE001  (an unknown type / sequence: nothing to derive)
+        return None
+    if _ability_slots_of(rt.weapons) or rt.aircraft is None:
+        return None
+    for i, w in enumerate(rt.aircraft.weapons):
+        if (w is not None and w.params.get("ManuallyFired") and not _redeploy(w)
+                and any(tk.type == "Collectable" for tk in w.tasks)):
+            return i
+    return None
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",
