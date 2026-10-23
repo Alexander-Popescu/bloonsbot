@@ -272,11 +272,18 @@ def test_build_mixture_on_the_stage1_rows() -> None:
     from bloonsim.eval.harness import load_exploiter_entries
     from bloonsim.eval.mixture import build_mixture
 
+    from bloonsim.eval.mixture import load_mixture
+
     rows = load_exploiter_entries()
-    m0 = build_mixture(rows, 0, name="t")
-    assert "xs_g1_8" in m0.weights  # no duplicate_of yet: the signature run (coordinator, §5.1 step 0) writes it
-    dd = copy.deepcopy(rows)
-    dd["xs_g1_8"]["duplicate_of"] = "br_10x"
+    # §5.1 step 0 (the coordinator's --dedupe --dedupe-frac 0.95 on the stage-1 streams, 59 of 60 games equal)
+    assert rows["xs_g1_8"]["duplicate_of"] == "br_10x" and rows["br_10x"]["duplicate_of"] is None
+    assert all(r["duplicate_of"] is None for n, r in rows.items() if n != "xs_g1_8")
+    # without the mark the duplicate would be weighted twice; with it (the committed pool) it is excluded
+    nd = copy.deepcopy(rows)
+    nd["xs_g1_8"]["duplicate_of"] = None
+    assert "xs_g1_8" in build_mixture(nd, 0, name="t").weights
+    assert "xs_g1_8" in build_mixture(rows, 0, name="t", exclude_duplicates=False).weights
+    dd = rows
     m = build_mixture(dd, 0, name="lg_t")
     active = ["br_10x", "br_bank18", "br_bank22", "br_killfinder", "br_killfinder_deep", "br_trig_tb", "xs_g3_8"]
     assert m.members == active and m.built["active"] == active and m.built["excluded_duplicates"] == ["xs_g1_8"]
@@ -299,6 +306,11 @@ def test_build_mixture_on_the_stage1_rows() -> None:
     lg0 = build_mixture(dd, 0, name="lg0", meta="uniform")
     assert lg0.members == active and all(abs(w - 1 / 7) <= 1e-6 for w in lg0.weights.values())
     assert round(sum(lg0.weights.values()), 6) == 1.0 and lg0.by_map == {}
+    # the committed generation-0 reference mixture is that one: 7 members, uniform, the duplicate excluded
+    c = load_mixture("lg0")
+    assert c.name == "lg0" and c.meta == "uniform" and c.champion_id == 0 and len(c.members) == 7
+    assert c.members == active and c.weights == lg0.weights and c.by_map == {}
+    assert c.built["excluded_duplicates"] == ["xs_g1_8"] and c.built["active"] == active
     # include: the newest members whatever their bound (br_4x has no row yet)
     mi = build_mixture(dd, 0, name="ti", include=("br_4x",))
     assert "br_4x" in mi.members and mi.weights["br_4x"] == min(mi.weights.values())
@@ -411,7 +423,15 @@ def test_pool_maintenance_history_and_stream_dedupe(tmp_path) -> None:
     committed = read_pool(harness.EXPLOITERS)
     p = write_pool(tmp_path / "pool.json", {**_schema2(committed), "_doc": committed["_doc"]})
     ex.run(ex._args(["--history", "--measured-commit", "9d87cf1", "--pool", str(p)]), say=lambda _m: None)
-    assert read_pool(p)["members"] == committed["members"]  # the committed schema 3 = this migration
+    # the committed schema 3 = this migration, but for duplicate_of (written after it by the coordinator's
+    # --dedupe --dedupe-streams on the stage-1 streams, which the test does not have)
+    def no_dup(members: dict) -> dict:
+        return {k: {a: b for a, b in v.items() if a != "duplicate_of"} for k, v in members.items()}
+
+    migrated = read_pool(p)["members"]
+    assert no_dup(migrated) == no_dup(committed["members"])
+    assert all(v["duplicate_of"] is None for v in migrated.values())
+    assert [k for k, v in committed["members"].items() if v.get("duplicate_of")] == ["xs_g1_8"]
     assert read_pool(p)["schema"] == 3
     acts = ((60, 0, "x"),)
     # br_bank15 differs from br_10x in one game of 12 (the stage-1 xs_g1_8 / br_10x case: 59 of 60 streams equal)
