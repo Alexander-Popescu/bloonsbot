@@ -2,7 +2,10 @@
 "Refused native specs").
 
 The fork pool runs only the C++ engine, which refused two tower families: Heli Pilot x/4 (its Support Chinook
-aircraft) and Cobra 2/x, x/2 (native since ``sim-cobra``). Three Python-only guards keep a think from dying on them:
+aircraft, native since ``sim-heli-chinook``) and Cobra 2/x, x/2 (native since ``sim-cobra``). No loadout tier is refused
+any more, so these tests refuse the Heli x/4 synthetically (``tests/fast/helpers.refuse_tiers``: its tower spec raises
+``SpecUnsupported`` in ``static.ensure_spec``), the shape the guards keep for the next unported tier. Three
+Python-only guards keep a think from dying on a refused tier:
 
 1. our own upgrade candidates never step into a refused tier (``bridge.upgrade_native``: the reaction catalogue's
    ``buy:`` / ``sell_buy`` steps, ``counters.fix_candidates``, the player's defence candidates);
@@ -27,6 +30,19 @@ pytestmark = [pytest.mark.needs_game_data,
 ME = 0
 LOADOUT = ("HeliPilot", "DartMonkey", "BananaFarm")
 HELI_04 = (1, 1, 1, 1)  # purchase order: four path-2 tiers (0/4, the Support Chinook)
+
+
+@pytest.fixture(autouse=True)
+def refused_heli_x4(monkeypatch):
+    """[sim-heli-chinook] Heli x/4 refused synthetically for each test (the ``upgrade_native`` memo emptied, so no
+    verdict of another test leaks in or out)."""
+    import weakref
+
+    from bloonsim.fast import bridge
+    from tests.fast.helpers import refuse_tiers
+
+    monkeypatch.setattr(bridge, "_UPGRADE_NATIVE", weakref.WeakKeyDictionary())
+    return refuse_tiers(monkeypatch, "HeliPilot", min_tier=4)
 
 
 def _spots(gd, map_side: str, types, n: int):
@@ -88,8 +104,9 @@ def _upgrades(actions, tid):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_upgrade_native_matches_the_refused_tiers(gd):
-    """``bridge.upgrade_native``: False exactly into the refused tiers (Heli x/3 -> x/4; [sim-cobra] every Cobra tier is
-    native), True for a native tier and for an illegal upgrade (rejected natively, not refused)."""
+    """``bridge.upgrade_native``: False exactly into the refused tiers (Heli x/3 -> x/4, refused synthetically here;
+    [sim-cobra] every Cobra tier is native), True for a native tier and for an illegal upgrade (rejected natively, not
+    refused)."""
     from bloonsim.fast.bridge import upgrade_native
 
     assert upgrade_native(gd, "HeliPilot", (1, 1, 1), 1) is False  # 0/3 -> 0/4

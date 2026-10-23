@@ -110,8 +110,8 @@ SYNTHETIC_REFUSAL = "task:SyntheticRefusal"
 
 
 def refuse_tiers(monkeypatch: Any, type_name: str = "CobraMonkey", min_tier: int = 3) -> str:
-    """[sim-cobra] A refused loadout tier for the gating tests: since ``sim-cobra`` every loadout tier but the Heli x/4
-    compiles, so the tests that need "a tower whose spec the C++ engine refuses" make one. Every spec of
+    """[sim-cobra] A refused loadout tier for the gating tests: since ``sim-cobra`` and ``sim-heli-chinook`` every
+    loadout tier compiles, so the tests that need "a tower whose spec the C++ engine refuses" make one. Every spec of
     ``type_name`` with ``min_tier`` or more tiers on one path raises ``SpecUnsupported(SYNTHETIC_REFUSAL)`` in
     ``static.ensure_spec`` (before its memo: an already compiled spec is refused too) for the rest of the test; the
     C++ engine's own upgrade callback goes through it as well. Returns the reason string."""
