@@ -70,8 +70,8 @@ class Zoo:
     # [sim-cobra] "Type@offset": UseAbility by both players, at the zoo's tick + offset, of every tower of that type on
     # their field that has an ability slot (an ability that starts on cooldown cannot be begun in the start state)
     abilities: tuple[str, ...] = ()
-    # [C8-5] each player's start lives (the default keeps every zoo far from a loss; the Chinook zoo uses 100 so the
-    # lives crates' 50-75 show in the lives)
+    # [C8-5] each player's start lives (the default keeps every zoo far from a loss; the Chinook zoo uses 1,000 so the
+    # lives crates' 50-75 show in the lives and the sends' leaks do not end the match)
     lives: int = 10**6
     # [C8-5] "offset[@player]": CollectAt clicks by that player (default both) at the zoo's tick + offset on a grid
     # covering the whole field (every pickup of the player within the 50 px click radius of some point is collected)
@@ -728,7 +728,7 @@ def _sold(st: Any, entry: str) -> tuple[str, tuple[int, ...], int, tuple[int, ..
 
 def sell_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
     """[C8-5] SellTower of the ``sells`` and ``rebuys`` towers, and the ``rebuys`` placements 2 ticks later (same type,
-    same spot)."""
+    :func:`rebuy_spots`)."""
     from bloonsim.match.actions import PlaceTower, SellTower, StampedAction
 
     if not (zoo.sells or zoo.rebuys):
@@ -748,12 +748,12 @@ def sell_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
 def rebuy_spots(gd: Any, zoo: Zoo, entry: str) -> list[tuple[float, float]]:
     """[C8-5] Where a ``rebuys`` entry places its towers again: the sold tower's spot when it is a legal placement
     (zoo towers are planted with ``trust_positions``), else the nearest legal point of a 4 px grid over the field,
-    with every sold tower of the zoo gone and the earlier re-placements standing."""
+    with every sold tower of the zoo gone and the entry's earlier re-placements standing (two entries of one player
+    are not checked against each other)."""
     from bloonsim import constants as C
     from bloonsim.engine.placement import can_place
 
     grid = [(float(x), float(y)) for y in range(2, int(C.SIDE_HEIGHT), 4) for x in range(2, int(C.SIDE_WIDTH), 4)]
-
     st = zoo_state(gd, zoo)
     gone = {t.id for e in zoo.sells + zoo.rebuys for t in _sold(st, e)[4]}
     for side in st.sides:

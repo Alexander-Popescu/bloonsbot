@@ -284,9 +284,16 @@ Reference `engine/tasks/special.py:368-467` and the three player-level couplings
 | branch | files (C++ `bloonsim/cpp/full/*`) | Python | est. | ABI | after |
 |---|---|---|---|---|---|
 | `sim-lives-native` **[x] landed 2026-10-22** (PERFORMANCE.md §9.15) | `fs_match.cpp` (give_lives, EV_LIVES_GAINED), `fs_collectables.cpp` (do_collect), `fs_decl.h` (TCtx override) | `static.py` `_c_collectable`, `bridge._col_task_reason`, `tests/fast/test_collect_native.py` | 0.5-1 d | 17 | main |
-| `sim-heli-chinook` | `fs.h` (WeaponSt), `fs_io.cpp` (weapon tuple), `fs_weapons.cpp` (fire, fire_from_bloon), `fs_tasks.h` / `fs_tasks.cpp` (node + run case) | `static.py` node compiler + `NATIVE_WEAPON_PRIVATE`, `bridge.py` `_WPRIV_KEYS`, `zoos.py` `heli_chinook`, `test_aircraft_native.py`, `sweep_verdicts.json`, PERFORMANCE.md §9.16 | 1.5 d | 18 | lives |
+| `sim-heli-chinook` **[x] 2026-10-23, PERFORMANCE.md §9.16 (Heli and HeliPilotAircraft 91 / 91, ABI 19 after the cobra merge)** | `fs.h` (WeaponSt), `fs_io.cpp` (weapon tuple), `fs_weapons.cpp` (fire, fire_from_bloon), `fs_tasks.h` / `fs_tasks.cpp` (node + run case) | `static.py` node compiler + `NATIVE_WEAPON_PRIVATE`, `bridge.py` `_WPRIV_KEYS`, `zoos.py` `heli_chinook`, `test_aircraft_native.py`, `sweep_verdicts.json`, `tests/decision/test_native_guard.py` (synthetic refusal), PERFORMANCE.md §9.16 | 1.5 d | 18 | lives |
 | `sim-cobra` **[x] 2026-10-22, PERFORMANCE.md §9.17 (Cobra 91 / 91, ABI 18 before the heli merge)** | `fs_tasks.h` / `fs_tasks.cpp` (3 nodes + report), `fs_round.cpp` (tick_wave), `fs_match.cpp` (cooldown_of, player_damage handler), `fs_io.cpp` (flags, Player field, NetMsg kind), `fs.h` (Player) | `static.py` 3 compilers, `bridge.py` flags / `_NET_KINDS`, `zoos.py` `cobra`, `test_tasks_native.py`, the test rewiring of §4.2, `known_fallbacks.json`, `sweep_verdicts.json`, PERFORMANCE.md §9.17 | 2.5 d | 19 | heli |
 | `dec-native-guard` (§6a) **[x] landed 2026-10-22** | none | `reactions.py`, `counters.py`, `bridge.py` (one public helper), `tests/decision` | 0.5 d | - | main (disjoint from `c10-forks` part 2) |
+
+**`sim-heli-chinook`, what is still open** (PERFORMANCE.md §9.16): the Chinook's crates and `ChangeSubtaskEnabled`
+run natively and exactly, but no action fires the Chinook in either engine: `UseAbility` on the Heli is `NO_ABILITY`
+(the parent's spec has no weapons, the ability is the aircraft's slot 8) and an aircraft id is `NO_SUCH_TOWER`, so a
+recorded Chinook use (the swamp human's 43) mapped to either `UseAbility` is rejected (not checked on the swamp replay
+here). A Python-reference route for aircraft abilities (with its RE
+evidence) is the follow-up; the zoo begins the slot in its start state instead.
 
 **`dec-native-guard`, what landed** (DESIGN.md "Refused native specs"): `bridge.upgrade_native(gd, type, seq, path)`
 and the candidate filter (`reactions.sell_buy_actions`, the catalogue's `buy:` reactions via
