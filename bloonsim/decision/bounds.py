@@ -272,17 +272,29 @@ class OpponentCashModel:
         if not table or self.mode != "estimate":
             return base
         view = view_of(type_posterior)
+        parts = dict(base.parts)
+        if base.source == "measured" and "projected" not in parts:
+            return base  # measured "now": the shown value, no prior moves it
         best: CashEstimate | None = None
         best_t = ""
         for t in view.plausible():
             over = table.get(t) or {}
-            m = self._typed_model(over)
             scale = over.get("bank_frac")
-            if m is self and scale is None:
-                e = base
+            frac = None if scale is None else min(1.0, max(0.0, float(scale)))
+            if base.source == "measured":
+                # the measured path differs per type only in the projection's share (what ``_estimate`` with
+                # ``measured_frac`` computes, the same float operations): no second estimate
+                if frac is None:
+                    e = base
+                else:
+                    proj = parts["projected"] * float(frac)
+                    cash = max(base.lo, min(parts["now"] + proj, base.hi))
+                    e = replace(base, cash=float(cash),
+                                parts=tuple((k, proj if k == "projected" else v) for k, v in base.parts))
             else:
-                e = m._estimate(belief, end_tick, starts, monkey_town=monkey_town,
-                                measured_frac=None if scale is None else min(1.0, max(0.0, float(scale))))
+                m = self._typed_model(over)
+                e = base if (m is self and frac is None) else m._estimate(belief, end_tick, starts,
+                                                                          monkey_town=monkey_town, measured_frac=frac)
             if best is None or e.cash > best.cash:
                 best, best_t = e, t
         if best is None or best.cash == base.cash:

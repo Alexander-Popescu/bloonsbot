@@ -208,6 +208,13 @@ def test_typed_estimate_invariants(gd):
                 if measured and ahead:
                     assert ef.cash < today.cash and ef.type == "farmer"
                     seen_lower += 1
+                    # the measured fast path equals the full estimate with the farmer's banked share
+                    from bloonsim.decision.checkpoints import round_start_ticks
+
+                    r0 = max(int(b.round), 0)
+                    starts = round_start_ticks(b.gd, b.last_tick, r0, b.sends.round_starts.get(r0), r0 + 2)
+                    ref = cm._estimate(b, starts[r0 + 2][1], starts, measured_frac=0.4)
+                    assert ef.cash == ref.cash and dict(ef.parts)["projected"] == dict(ref.parts)["projected"]
     assert seen_lower >= 2, "p(farmer) = 0.9 lowers the measured projection ahead"
     assert seen_higher >= 1, "p(banker) = 0.9 raises the hidden-cash estimate (to at most the worst case)"
 
@@ -501,16 +508,8 @@ def test_order_only_changes_no_verdict_before_divergence(gd, tmp_path):
                            overrides={"optype.bounds": False, "optype.compute": False},
                            doc="test: the typed order alone")
     cmp = rd.compare_behaviours("default", str(path), ["b3:base"], gd)
-    pos = cmp["positions"]["b3:base"] if "positions" in cmp else cmp
-    assert _verdict_diffs(pos) == 0, rd.format_comparison(cmp)
-
-
-def _verdict_diffs(pos) -> int:
-    for k in ("verdict_diffs_before", "verdict_diffs", "verdicts_before_divergence"):
-        if k in pos:
-            v = pos[k]
-            return len(v) if isinstance(v, (list, dict)) else int(v)
-    raise AssertionError(f"compare report keys: {sorted(pos)}")
+    assert cmp["counts"]["verdicts"] == 0, rd.format_comparison(cmp)  # the verdicts before the plays diverge
+    assert cmp["hashes"]["a"] != cmp["hashes"]["b"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
