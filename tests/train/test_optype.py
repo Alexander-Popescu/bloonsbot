@@ -1,13 +1,18 @@
 """The opponent-type prior, data side (branch ``train-optype-data``; G4_STAGES45_PLAN §3.4, docs/training/OPTYPE.md).
 
-Step 1: the ``t1`` features (names pinned, values hand-checked on a planted belief), the tracker's triggers and the
-smoothed posterior (convergence on planted sequences, the base rates without weights).
+The ``t1`` features (names pinned, values hand-checked on a planted belief), the tracker's triggers and the smoothed
+posterior (convergence on planted sequences, the base rates without weights); the trainer: labels, rows from two
+planted streams (equal on 0 / 2 workers and in a second process), the files, the tables, the fit (identical bytes
+twice), the evaluation (hand-computed), the hook through ``load_behaviour``, the human path on a planted ReplayLog.
 """
 
 from __future__ import annotations
 
 import ast
 import math
+import pickle
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -252,3 +257,252 @@ def test_classify_fn_validates():
         ot.ClassifyFn(net=fn.net, model_hash="x", spec={**fn.spec, "features": "t0"})
     with pytest.raises(ValueError):
         ot.ClassifyFn(net=fn.net, model_hash="x", spec={**fn.spec, "types": list(reversed(ot.TYPES))})
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the trainer: labels
+# ------------------------------------------------------------------------------------------------------------------
+
+def test_member_types():
+    from bloonsim.train import optype as to
+
+    assert to.type_of_member("greedy_farm") == "farmer" and to.type_of_member("bank_farmer") == "farmer"
+    assert to.type_of_member("br_bank13") == "banker" and to.type_of_member("br_10x_bank18") == "banker"
+    assert to.type_of_member("checkpoint_banker") == "banker" and to.type_of_member("xs_g3_8") == "banker"
+    assert to.type_of_member("early_rush") == "early_rusher" and to.type_of_member("br_greedy_early") == "early_rusher"
+    assert to.type_of_member("br_trig_tb") == "trigger_rusher"
+    assert to.type_of_member("br_killfinder") == "eco_rusher" and to.type_of_member("br_4x") == "eco_rusher"
+    assert to.type_of_member("br_10x") == "heavy_rusher" and to.type_of_member("xs_g1_8") == "heavy_rusher"
+    assert to.type_of_member("league-g1-x") is None
+    assert to.type_of_member("lg", {"genome": {"bank": {"until": 15}, "trigger": None, "kill": {}}}) == "banker"
+    assert to.type_of_member("lg", {"genome": {"bank": None, "trigger": {"kind": "tb_used"}}}) == "trigger_rusher"
+    assert to.type_of_member("lg", {"genome": {"kill": {"kill_finder_forks": 120}}}) == "heavy_rusher"
+    assert to.type_of_member("lg", {"genome": {"kill": {"kill_finder_forks": 48}}}) == "eco_rusher"
+    assert to.type_of_member("lg", {"spec": "br:killfinder,kill_finder_forks=240"}) == "heavy_rusher"
+    assert to.bot_side_of_tag("br_10x|g3:the_rift:bot1:br:killfinder,x=1") == 1
+    assert to.member_of_tag("br_10x|g3:the_rift:bot1:br") == "br_10x"
+    # every committed pool member has a type
+    from bloonsim.eval.harness import load_exploiter_entries
+
+    rows = load_exploiter_entries()
+    assert {n: to.type_of_member(n, r) for n, r in rows.items() if to.type_of_member(n, r) is None} == {}
+    fam = to.family_key("ZebraGroup+c+CeramicGroup|allout|boost")
+    assert fam == "ZebraGroup+CeramicGroup|boost" and to.family_key("CeramicGroup|spaced") == "CeramicGroup"
+    assert to._family(["CeramicGroup1", "CeramicGroup2", "MOAB1"], True) == "CeramicGroup+MOAB|boost"
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the trainer: rows from two planted streams (a greedy_farm and a br:killfinder game to round 8; seconds)
+# ------------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def gd():
+    from bloonsim.data.gamedata import load_game_data
+
+    return load_game_data()
+
+
+@pytest.fixture(scope="module")
+def planted(tmp_path_factory, gd):
+    from bloonsim.decision.positions import Stream, write_streams
+    from bloonsim.eval.harness import EvalConfig, build_jobs
+    from bloonsim.match.pool import run_matches
+
+    streams = []
+    for member, spec in (("greedy_farm", "scripted:pool:greedy_farm"), ("br_killfinder", "br:killfinder")):
+        cfg = EvalConfig(bot="scripted:pool:meta_v0", opponent=spec, maps=("park",), seed=3, rounds=8, max_games=2,
+                         batch=2, workers=0, sprt_stop=False, record_actions=True)
+        jobs, _ = build_jobs(cfg, gd, 1, 1)  # game 1: the bot on side 1
+        out = run_matches(jobs, workers=0, gd=gd)[0]
+        streams.append(Stream(config=jobs[0].config, tag=f"{member}|{jobs[0].tag}", actions=tuple(out.action_log),
+                              end_tick=int(out.end_tick), end_round=int(out.end_round)))
+    path = tmp_path_factory.mktemp("optype") / "planted.streams.pkl"
+    write_streams(path, streams)
+    return path, streams
+
+
+def test_rows_on_planted_streams(planted, gd, tmp_path):
+    from bloonsim.train import optype as to
+
+    path, streams = planted
+    ds = to.rows(streams, workers=0, gd=gd)
+    assert [m["type"] for m in ds.matches] == ["farmer", "eco_rusher"]
+    assert [m["side"] for m in ds.matches] == [1, 1]
+    assert ds.n > 20 and ds.x.dtype == np.float32 and ds.x.shape[1] == ot.T
+    assert int(ds.round.min()) >= 2
+    assert set(ds.y.tolist()) == {0, 4}
+    # rows every 4 s (240 ticks) or more within a match, ticks increasing
+    for mi in range(2):
+        t = ds.tick[ds.match == mi]
+        assert np.all(np.diff(t) >= 240)
+    # the eco rusher's rows see waves, the farmer's rows see farms
+    f = ot.FEATURE_INDEX
+    assert ds.x[ds.match == 1, f["waves_seen"]].max() > 0
+    assert ds.x[ds.match == 0, f["farms"]].max() > 0
+    # 2 workers: the same rows
+    ds2 = to.rows(streams, workers=2, gd=gd)
+    assert ds2.digest() == ds.digest()
+    # save / load round trip with deterministic bytes
+    p1 = to.save_rows(tmp_path / "a.npz", ds)
+    p2 = to.save_rows(tmp_path / "b.npz", ds2)
+    assert p1.read_bytes() == p2.read_bytes()
+    back = to.load_rows(p1)
+    assert back.digest() == ds.digest() and back.counts() == ds.counts()
+    # a second process: the same digest
+    code = ("import sys; from bloonsim.decision.positions import read_streams; from bloonsim.train import optype as to;"
+            f"print(to.rows(read_streams({str(path)!r}), workers=0).digest())")
+    res = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True,
+                         env={"PYTHONPATH": str(ROOT) + ":" + ":".join(p for p in sys.path if "site-packages" in p),
+                              "PATH": "/usr/bin:/bin"})
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().splitlines()[-1] == ds.digest()
+
+
+def test_tables_and_split(planted, gd):
+    from bloonsim.train import optype as to
+
+    _, streams = planted
+    ds = to.rows(streams, workers=0, gd=gd)
+    tab = to.fit_tables(ds)
+    assert tab["schema"] == 1 and set(tab["types"]) == {"farmer", "eco_rusher"}
+    a = tab["types"]["eco_rusher"]["all"]
+    assert a["rows"] == int(np.sum(ds.y == 4))
+    assert 0.0 <= a["p_rush"]["1"] <= a["p_rush"]["3"] <= a["p_rush"]["6"] <= 1.0
+    # p_rush hand-computed from rush_next
+    rn = ds.rush_next[ds.y == 4]
+    assert a["p_rush"]["3"] == pytest.approx(float(np.mean((rn >= 0) & (rn < 3))), abs=1e-6)
+    assert a["rushes"] == len(ds.matches[1]["rushes"])
+    json_ok = __import__("json").dumps(tab)
+    assert json_ok
+    tr, ho = to.split_by_match(ds)
+    assert tr.n + ho.n == ds.n and len(tr.matches) + len(ho.matches) == 2
+
+
+def _planted_ds():
+    from bloonsim.train import optype as to
+
+    x = np.zeros((4, ot.T), dtype=np.float32)
+    x[0, ot.FEATURE_INDEX["rushes"]] = 1.0
+    x[:, ot.FEATURE_INDEX["round"]] = 13 / 30
+    return to.Dataset(x=x, y=np.asarray([1, 1, 0, 0], dtype=np.int8), round=np.full(4, 13, dtype=np.int16),
+                      tick=np.asarray([10, 20, 10, 20], dtype=np.int32), match=np.asarray([0, 0, 1, 1], dtype=np.int32),
+                      side=np.zeros(4, dtype=np.int8), rush_next=np.asarray([0, -1, -1, -1], dtype=np.int16),
+                      matches=[{"tag": "a", "type": "banker", "label": 1, "seed": 1, "map": "park", "side": 0,
+                                "rushes": [{"round": 13, "first_tick": 15, "cost": 900.0, "income": 300.0,
+                                            "banked": 3, "family": "CeramicGroup"}]},
+                               {"tag": "b", "type": "farmer", "label": 0, "seed": 2, "map": "park", "side": 0,
+                                "rushes": []}])
+
+
+def test_evaluate_hand_computed():
+    from bloonsim.train import optype as to
+
+    fn = _planted_fn(hot=1)
+    rep = to.evaluate(_planted_ds(), fn, alpha=0.3)
+    raw = rep["raw"]["all"]
+    # raw argmax: row 0 banker (logit 6), rows 1-3 all-zero logits -> farmer (index 0)
+    assert raw["accuracy"] == pytest.approx(0.75)
+    p_hot = math.exp(6) / (math.exp(6) + 5)
+    assert raw["log_loss"] == pytest.approx((-math.log(p_hot) + 3 * math.log(6)) / 4, rel=1e-5)
+    assert raw["log_loss_base"] == pytest.approx((-2 * math.log(0.2) - 2 * math.log(0.1)) / 4, rel=1e-5)
+    assert raw["farmer_vs_rusher"] == pytest.approx(0.75)
+    assert raw["macro_f1"] == pytest.approx((2 / 3 + 0.8) / 2)  # banker 2*1/(2+0+1), farmer 2*2/(4+1+0)
+    assert sum(sum(r) for r in rep["confusion_r13"]) == 4
+    assert rep["top_r13"]["matches"] == 2 and "13" in rep["smoothed"]
+    # the smoothed posterior equals a TypePosterior replay
+    post = ot.TypePosterior(fn, alpha=0.3)
+    p0 = post.update(_planted_ds().x[0])
+    assert rep["smoothed"]["all"]["rows"] == 4 and float(p0[1]) > float(fn.base_rates[1])
+    assert "optype classifier" in to.format_report(rep)
+
+
+def test_tables_hand_computed():
+    from bloonsim.train import optype as to
+
+    tab = to.fit_tables(_planted_ds())
+    b = tab["types"]["banker"]["all"]
+    assert b["p_rush"] == {"1": 0.5, "3": 0.5, "6": 0.5}
+    assert b["cost_over_income"]["p50"] == pytest.approx(3.0) and b["banked_payouts"]["p50"] == 3.0
+    assert b["banked_share"]["p50"] == pytest.approx(1.0) and b["families"] == {"CeramicGroup": 1.0}
+    assert tab["by_type"]["banker"] == {"rush_income_mult": 3.0, "bank_k": 3.0, "bank_frac": 1.0}
+    assert tab["types"]["farmer"]["all"]["rushes"] == 0 and "13" in tab["types"]["farmer"]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the fit, the hook, the export
+# ------------------------------------------------------------------------------------------------------------------
+
+def test_fit_is_deterministic_and_loads(planted, gd, tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from bloonsim.decision import behaviour as bh
+    from bloonsim.train import optype as to
+
+    _, streams = planted
+    ds = to.rows(streams, workers=0, gd=gd)
+    r1 = to.fit(ds, seed=1, threads=1, epochs=40)
+    r2 = to.fit(ds, seed=1, threads=1, epochs=40)
+    a = to.save_fit(tmp_path / "a.npz", r1)
+    b = to.save_fit(tmp_path / "b.npz", r2)
+    assert a.read_bytes() == b.read_bytes()
+    assert r1.losses[-1] < r1.losses[0]
+    fn = ot.load_optype_fn(a)
+    assert isinstance(fn, ot.ClassifyFn) and fn.net.in_dim == ot.T and fn.net.out_dim == ot.K
+    assert fn.spec["kind"] == "classify" and fn.spec["types"] == list(ot.TYPES)
+    assert len(fn.spec["base_rates"]) == ot.K and "eco_rusher" in fn.spec["tables"]["types"]
+    # torch == numpy on the training rows (the standardisation folded into the first layer)
+    from bloonsim.train.torchio import max_abs_diff
+
+    assert max_abs_diff(r1.model, fn.net, ds.x) < 1e-4
+    # the posterior on the farmer match's rows ends on its label
+    post = ot.TypePosterior(fn)
+    for xi in ds.x[ds.match == 1]:
+        post.update(xi)
+    assert post.type() == "eco_rusher"
+    # export refuses until the hook is known to behaviour.py (train-optype-hooks)
+    with pytest.raises(RuntimeError, match="HOOKS"):
+        to.export(a, "optype_tmp", out_dir=tmp_path)
+    # with the one line train-optype-hooks adds, the npz loads through load_behaviour as hook optype
+    monkeypatch.setattr(bh, "HOOKS", bh.HOOKS + ("optype",))
+    jp = to.export(a, "optype_tmp", out_dir=tmp_path)
+    bh.clear_cache()
+    beh = bh.load_behaviour(jp)
+    assert beh.get("optype.enabled") is True
+    cf = ot.optype_fn_of(beh.fns)
+    assert cf.model_hash == fn.model_hash
+    assert np.array_equal(cf.score(ds.x[:5]), fn.score(ds.x[:5]))
+    bh.clear_cache()
+
+
+def test_default_play_does_not_read_the_hook():
+    # nothing under bloonsim/ outside the two optype modules imports them (no decision path reads the hook)
+    hits = []
+    for p in (ROOT / "bloonsim").rglob("*.py"):
+        if p.name == "optype.py":
+            continue
+        src = p.read_text(encoding="utf-8")
+        if "optype" in src:
+            hits.append(str(p.relative_to(ROOT)))
+    assert hits == []
+
+
+def test_human_rows_on_a_planted_replaylog(planted, gd, tmp_path):
+    from bloonsim.match.actions import StampedAction
+    from bloonsim.players.replay import ReplayLog
+    from bloonsim.train import optype as to
+
+    _, streams = planted
+    s = streams[0]
+    acts = [StampedAction(tick=int(t), player=int(p), seq=i, action=a) for i, (t, p, a) in enumerate(s.actions)]
+    d = tmp_path / "human"
+    d.mkdir()
+    ReplayLog(config=s.config, data_fingerprint=gd.fingerprint, actions=acts, submit_ticks=[a.tick for a in acts],
+              end_tick=s.end_tick).save(d / "rec1.json")
+    hs = to.human_streams(d)
+    assert len(hs) == 1 and hs[0].tag == "human:rec1.json" and hs[0].actions == s.actions
+    ds = to.human_rows(d, gd=gd)
+    assert [m["side"] for m in ds.matches] == [0, 1] and set(ds.y.tolist()) == {-1}
+    # the side-1 view equals the labelled stream's rows (the same replay, the same observer)
+    ref = to.rows([s], workers=0, gd=gd)
+    assert np.array_equal(ds.x[ds.match == 1], ref.x)
+    rep = to.evaluate(ds, _planted_fn(), human_labels={"human:rec1.json": "farmer"})
+    assert rep["unknown"]["rows"] == ds.n and rep["unknown"]["human_agreement"]["labelled"] == 2
