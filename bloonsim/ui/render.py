@@ -216,6 +216,8 @@ class Renderer:
         self.catalog = catalog
         self.map_name = map_name
         self.layout = layout or Layout()
+        #: the field banners (own side, other side): a spectator shows whose side it is
+        self.side_labels: tuple[str, str] = ("YOU", "OPPONENT")
         self._last_pos: dict[tuple[str, int], tuple[float, float, float]] = {}  # bloon heading (UI-only)
         self._ground_cache: dict[str, Any] = {}
 
@@ -330,8 +332,8 @@ class Renderer:
         import pygame
 
         x, y, w, _h = self.layout.field_rect(side)
-        label = "YOU" if own else "OPPONENT"
-        tw = 90 if own else 130
+        label = self.side_labels[0] if own else self.side_labels[1]
+        tw = max(90, 14 * len(label) + 20)
         box = pygame.Surface((tw, 26), pygame.SRCALPHA)
         pygame.draw.rect(box, (20, 60, 140, 170) if own else (140, 30, 30, 170), box.get_rect(), border_radius=10)
         self.surface.blit(box, (x + w // 2 - tw // 2, y + 4))

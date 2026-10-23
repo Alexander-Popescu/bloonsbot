@@ -10,6 +10,14 @@ once, then ``drive(match, slots, pacer.ticks_due(frame_dt))`` every frame; the s
 ``ReplayLog.from_match(match).save(path)``. Phases another workstream has not implemented yet are reported once
 (``UNIMPLEMENTED``) and skipped by the Match. Without game data (WS1), ``main`` falls back to
 ``bloonsim.ui.dev.FakeDriver`` (a toy preview, clearly bannered). ``--dev`` forces the preview.
+
+Spectator modes (the window plays no side): ``--bot search [--bot-side 0|1] --opponent scripted|br [--workers N]``
+watches the decision player (``bloonsim.ui.botgame``: the match on a sim thread, so a think never stalls a frame),
+with the players' cursors and clicks (``overlay.CursorOverlay``, key ``c``) and the bot's analysis table
+(``table.TableOverlay``, key ``t``, fed by the bot's decision log; with ``--record`` it is also saved as
+``<name>.decisions.jsonl`` beside the replay). ``--replay FILE [--stream K] [--side 0|1] [--decisions LOG]``
+watches a saved ``ReplayLog`` or a positions ``Stream`` re-simulated (``bloonsim.ui.replay``: pause / speed / seek by
+round).
 """
 
 from __future__ import annotations
@@ -19,7 +27,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from bloonsim.constants import DT
 
@@ -132,23 +140,29 @@ def _letterbox(win: tuple[int, int], canvas: tuple[int, int]) -> tuple[float, in
     return k, int((win[0] - canvas[0] * k) / 2), int((win[1] - canvas[1] * k) / 2)
 
 
-def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: UiOptions | None = None, *,
+def run_ui(config: "MatchConfig", opponent: "Player | None", gd: "GameData", options: UiOptions | None = None, *,
            driver: Any = None, catalog: "UiCatalog | None" = None, max_frames: int | None = None,
            screenshot: str | None = None, script: Callable[[int, Any], None] | None = None,
-           match_options: Mapping[str, Any] | None = None) -> Any:
+           match_options: Mapping[str, Any] | None = None, overlays: "Sequence[Any] | None" = None) -> Any:
     """Play ``config`` against ``opponent`` in a window.
 
     Test hooks: ``driver`` (e.g. a ``FakeDriver``), ``max_frames`` (stop after N frames, each a fixed 1/60 s of
     wall time so runs are reproducible), ``screenshot`` (save the last frame as PNG), ``script(frame, app)`` (called
     every frame before input is polled, e.g. to post synthetic events), ``match_options`` (passed to ``Match.new``,
-    e.g. phase overrides). Returns the final ``UiState``; ``ui.driver`` is not kept, use ``app`` in ``script``."""
+    e.g. phase overrides). Returns the final ``UiState``; ``ui.driver`` is not kept, use ``app`` in ``script``.
+
+    A driver with ``spectator = True`` (``botgame.BotMatchDriver``, ``replay.ReplayDriver``) gets a
+    :class:`~bloonsim.ui.human.Spectator` seat (no action reaches the match); one with ``start`` / ``close`` (the
+    threaded drivers) is started before the first frame and closed before the replay is saved. ``overlays``: objects
+    drawn after the HUD every frame (``draw(canvas, app)``), offered every key first (``key(name, app) -> bool``,
+    True = consumed)."""
     import pygame
 
     from bloonsim.match.runner import RealtimePacer
     from bloonsim.ui.assets import make_asset_store
     from bloonsim.ui.catalog import make_catalog
     from bloonsim.ui.hud import Hud, UiState
-    from bloonsim.ui.human import HumanPlayer
+    from bloonsim.ui.human import HumanPlayer, Spectator
     from bloonsim.ui.render import Layout, Renderer
 
     options = options or UiOptions()
@@ -159,6 +173,8 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
         players = (human, opponent) if h == 0 else (opponent, human)
         driver = MatchDriver(config, gd, players, human_index=h, record=options.record_replay is not None,
                              match_options=match_options)
+    elif getattr(driver, "spectator", False):
+        human = Spectator()
     else:
         human = _find_human(driver) or human
 
@@ -176,11 +192,18 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
     hud = Hud(assets, catalog, layout)
     hud.pricer = getattr(driver, "price", None)  # charged prices (village discount etc.); dev preview: list prices
     renderer = Renderer(canvas, assets, layout.transform(), catalog=catalog, map_name=map_name, layout=layout)
+    labels = getattr(driver, "side_labels", None)
+    if labels:
+        renderer.side_labels = tuple(labels)
     ui = UiState(speed=options.speed, debug=options.debug_overlay)
     pacer = RealtimePacer(dt=DT, speed=options.speed)
     clock = pygame.time.Clock()
     app = _App(window, canvas, hud, renderer, ui, human, driver, (cw, ch))
+    app.overlays = list(overlays or ())
     frame = 0
+    start = getattr(driver, "start", None)
+    if start is not None:
+        start()
     try:
         while not ui.quit:
             wall_dt = clock.tick(options.fps) / 1000.0 if max_frames is None else 1.0 / 60.0
@@ -200,6 +223,9 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
             Path(screenshot).parent.mkdir(parents=True, exist_ok=True)
             pygame.image.save(canvas, screenshot)
     finally:
+        close = getattr(driver, "close", None)
+        if close is not None:
+            close()  # a threaded driver's sim thread stops before its match is read
         if options.record_replay:
             saved = save_replay(driver, Path(options.record_replay))
             if saved is not None:
@@ -225,6 +251,16 @@ class _App:
                  canvas_size: tuple[int, int]) -> None:
         self.window, self.canvas, self.hud, self.renderer = window, canvas, hud, renderer
         self.ui, self.human, self.driver, self.canvas_size = ui, human, driver, canvas_size
+        #: drawn after the HUD, offered every key first (``run_ui(overlays=...)``)
+        self.overlays: list[Any] = []
+
+    def key(self, name: str) -> bool:
+        """Offer a key (``pygame.key.name``) to the overlays; True when one consumed it."""
+        for o in self.overlays:
+            fn = getattr(o, "key", None)
+            if fn is not None and fn(name, self):
+                return True
+        return False
 
     def to_canvas(self, pos: tuple[int, int]) -> tuple[int, int]:
         k, ox, oy = _letterbox(self.window.get_size(), self.canvas_size)
@@ -246,6 +282,8 @@ class _App:
                 for a in self.hud.handle_click(self.to_canvas(ev.pos), obs, self.ui, button=ev.button):
                     self.human.push(a)
             elif ev.type == pygame.KEYDOWN:
+                if self.key(pygame.key.name(ev.key).lower()):
+                    continue
                 shift = bool(ev.mod & pygame.KMOD_SHIFT)
                 for a in self.hud.handle_key(pygame.key.name(ev.key), obs, self.ui, shift=shift):
                     self.human.push(a)
@@ -267,6 +305,8 @@ class _App:
             draw_text(self.canvas, self.hud.assets, "DEV PREVIEW - toy driver, not the simulator",
                       (self.hud.geo.centre[0] + self.hud.geo.centre[2] // 2, self.hud.geo.lower[1] - 30),
                       font="oetztype_22_black_stroke", size=0.75, colour=(255, 220, 80), anchor="center")
+        for o in self.overlays:
+            o.draw(self.canvas, self)
         win = self.window
         if win.get_size() == self.canvas_size:
             win.blit(self.canvas, (0, 0))
@@ -284,9 +324,20 @@ class _App:
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m bloonsim.ui", description="Play bloonsim in a window.")
+    p = argparse.ArgumentParser(prog="python -m bloonsim.ui", description="Play bloonsim in a window, watch a bot "
+                                "play (--bot) or watch a recorded game (--replay).")
     p.add_argument("--map", default="park", help="LevelDefinitions map name (default park)")
-    p.add_argument("--opponent", default="idle", choices=("idle", "scripted"), help="opponent player")
+    p.add_argument("--opponent", default="idle", choices=("idle", "scripted", "br"),
+                   help="opponent player (br: the best-response rusher, --bot only)")
+    p.add_argument("--bot", default=None, choices=("search",),
+                   help="watch the decision player play (the window is a spectator)")
+    p.add_argument("--bot-side", type=int, default=0, choices=(0, 1), help="the bot's player index (--bot)")
+    p.add_argument("--workers", type=int, default=4, help="fork workers of the bot's thinks (--bot; 0 = in process)")
+    p.add_argument("--replay", default=None,
+                   help="watch a recorded game: a ReplayLog (.json, the --record output) or a positions Stream pickle")
+    p.add_argument("--stream", type=int, default=0, help="which stream of a Stream pickle (--replay)")
+    p.add_argument("--decisions", default=None,
+                   help="decision log shown in the analysis table during --replay (default <name>.decisions.jsonl)")
     p.add_argument("--towers", default=",".join(DEFAULT_TOWERS), help="your loadout, comma separated")
     p.add_argument("--opponent-towers", default=None, help="opponent loadout (default: same as yours)")
     p.add_argument("--seed", type=int, default=0)
@@ -340,6 +391,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.screenshot and args.frames is not None:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    if args.replay:
+        return _main_replay(args)
+    if args.bot:
+        return _main_bot(args)
+    if args.opponent == "br":
+        print("--opponent br needs --bot (its thinks would stall a human game's frame loop)", file=sys.stderr)
+        return 2
     towers = tuple(t for t in args.towers.split(",") if t)
     if args.opponent_towers:
         opp_towers = tuple(t for t in args.opponent_towers.split(",") if t)
@@ -392,6 +450,124 @@ def main(argv: list[str] | None = None) -> int:
     driver = FakeDriver(catalog, args.map, players, (loadouts[0].towers, loadouts[1].towers), human_index=h)
     run_ui(config, opp, gd, options, driver=driver, catalog=catalog, max_frames=args.frames,
            screenshot=args.screenshot)
+    return 0
+
+
+def _check_map(catalog: "UiCatalog", map_name: str) -> bool:
+    if not catalog.available:
+        print("game_data/Assets/JSON not found (set BLOONSIM_GAME_DATA)", file=sys.stderr)
+        return False
+    if map_name not in catalog.map_names():
+        print(f"unknown map {map_name!r}; maps: {', '.join(catalog.map_names())}", file=sys.stderr)
+        return False
+    return True
+
+
+def spectator_overlays(driver: Any, title: str = "", table_source: Any = None) -> list[Any]:
+    """The overlays of a watched game: the players' cursors and clicks (``c`` toggles), the status line and, with a
+    decision log source (``table.LiveSource`` / ``table.TimelineSource``), the analysis table (``t`` toggles)."""
+    from bloonsim.ui.overlay import CursorOverlay, StatusOverlay
+
+    out: list[Any] = [CursorOverlay((0, 1)), StatusOverlay(title)]
+    if table_source is not None:
+        from bloonsim.ui.table import TableOverlay
+
+        out.append(TableOverlay(table_source))
+    return out
+
+
+def decisions_path(record: str | Path) -> Path:
+    """The decision log written next to a ``--record`` replay: ``<name>.decisions.jsonl``."""
+    p = Path(record)
+    return p.with_name(p.stem + ".decisions.jsonl")
+
+
+def _main_bot(args: argparse.Namespace) -> int:
+    """``--bot search``: the decision player against ``--opponent`` (scripted | br), watched (``botgame``)."""
+    from bloonsim.ui.botgame import bot_match
+    from bloonsim.ui.catalog import make_catalog
+
+    gd = _load_gd()
+    if gd is None:
+        print("--bot needs the game data (WS1) and the engine", file=sys.stderr)
+        return 2
+    catalog = make_catalog(gd)
+    if not _check_map(catalog, args.map):
+        return 2
+    opponent = args.opponent
+    if opponent == "idle":
+        print("--bot: the opponent is the scripted meta player (--opponent scripted | br)", file=sys.stderr)
+        opponent = "scripted"
+    record = None if args.no_record else (args.record or str(Path.home() / ".bloonsim" / "replays" /
+                                                             f"{args.map}-seed{args.seed}-{args.bot}.json"))
+    if args.workers > 0:
+        print(f"starting {args.workers} fork workers ...", file=sys.stderr)
+    from bloonsim.ui.table import LiveSource, UiLogSink
+
+    # the bot's decision log feeds the analysis table (and, with --record, <name>.decisions.jsonl beside the replay)
+    if record is not None:
+        Path(record).parent.mkdir(parents=True, exist_ok=True)
+    sink = UiLogSink(decisions_path(record) if record is not None else None)
+    driver = bot_match(gd, map_name=args.map, seed=args.seed, bot=args.bot, bot_side=args.bot_side,
+                       opponent=opponent, workers=args.workers, record=record is not None, log_sink=sink)
+    me, other = driver.names[args.bot_side], driver.names[1 - args.bot_side]
+    driver.side_labels = (f"BOT {me}", other)
+    options = UiOptions(scale=args.scale, speed=args.speed, human_player=args.bot_side, debug_overlay=args.debug,
+                        record_replay=record)
+    title = f"{me} (p{args.bot_side}) vs {other}"
+    run_ui(driver.match.state.config, None, gd, options, driver=driver, catalog=catalog, max_frames=args.frames,
+           screenshot=args.screenshot, overlays=spectator_overlays(driver, title, LiveSource(sink)))
+    if record is not None and sink.path is not None:
+        print(f"decision log saved to {sink.path}", file=sys.stderr)
+    if driver.error:
+        print(driver.error, file=sys.stderr)
+        return 1
+    return 0
+
+
+def _main_replay(args: argparse.Namespace) -> int:
+    """``--replay FILE``: a saved ReplayLog or a positions Stream, re-simulated and watched (``replay``)."""
+    from bloonsim.ui.catalog import make_catalog
+    from bloonsim.ui.replay import ReplayControls, ReplayDriver, load_replay
+
+    gd = _load_gd()
+    if gd is None:
+        print("--replay needs the game data (WS1) and the engine", file=sys.stderr)
+        return 2
+    import pickle
+
+    try:
+        src = load_replay(args.replay, stream=args.stream)
+    except (OSError, ValueError, pickle.UnpicklingError) as e:
+        print(f"cannot read replay {args.replay}: {e}", file=sys.stderr)
+        return 2
+    if src.fingerprint and gd.fingerprint and src.fingerprint != gd.fingerprint:
+        print("warning: the replay was recorded with different game data; it may diverge", file=sys.stderr)
+    catalog = make_catalog(gd)
+    if not _check_map(catalog, src.config.map_name):
+        return 2
+    table = None
+    dec = Path(args.decisions) if args.decisions else decisions_path(args.replay)
+    if args.decisions or dec.exists():
+        from bloonsim.ui.table import TimelineSource
+
+        try:
+            table = TimelineSource.load(dec)
+        except (OSError, ValueError) as e:
+            print(f"cannot read decision log {dec}: {e}", file=sys.stderr)
+            return 2
+    driver = ReplayDriver(src, gd, view_index=args.side)
+    driver.side_labels = (f"REPLAY p{args.side}", f"p{1 - args.side}")
+    options = UiOptions(scale=args.scale, speed=args.speed, human_player=args.side, debug_overlay=args.debug,
+                        record_replay=None)
+    end = f"{src.end_tick / 60.0:.0f}s" if src.end_tick else "?"
+    title = f"REPLAY {src.name} ({len(src.entries)} actions, {end})  [left/right] round [home] restart"
+    overlays = spectator_overlays(driver, title, table) + [ReplayControls()]
+    run_ui(src.config, None, gd, options, driver=driver, catalog=catalog, max_frames=args.frames,
+           screenshot=args.screenshot, overlays=overlays)
+    if driver.error:
+        print(driver.error, file=sys.stderr)
+        return 1
     return 0
 
 
