@@ -15,7 +15,9 @@ Spectator modes (the window plays no side): ``--bot search [--bot-side 0|1] --op
 watches the decision player (``bloonsim.ui.botgame``: the match on a sim thread, so a think never stalls a frame),
 with the players' cursors and clicks (``overlay.CursorOverlay``, key ``c``) and the bot's analysis table
 (``table.TableOverlay``, key ``t``, fed by the bot's decision log; with ``--record`` it is also saved as
-``<name>.decisions.jsonl`` beside the replay).
+``<name>.decisions.jsonl`` beside the replay). ``--replay FILE [--stream K] [--side 0|1] [--decisions LOG]``
+watches a saved ``ReplayLog`` or a positions ``Stream`` re-simulated (``bloonsim.ui.replay``: pause / speed / seek by
+round).
 """
 
 from __future__ import annotations
@@ -331,6 +333,11 @@ def _parser() -> argparse.ArgumentParser:
                    help="watch the decision player play (the window is a spectator)")
     p.add_argument("--bot-side", type=int, default=0, choices=(0, 1), help="the bot's player index (--bot)")
     p.add_argument("--workers", type=int, default=4, help="fork workers of the bot's thinks (--bot; 0 = in process)")
+    p.add_argument("--replay", default=None,
+                   help="watch a recorded game: a ReplayLog (.json, the --record output) or a positions Stream pickle")
+    p.add_argument("--stream", type=int, default=0, help="which stream of a Stream pickle (--replay)")
+    p.add_argument("--decisions", default=None,
+                   help="decision log shown in the analysis table during --replay (default <name>.decisions.jsonl)")
     p.add_argument("--towers", default=",".join(DEFAULT_TOWERS), help="your loadout, comma separated")
     p.add_argument("--opponent-towers", default=None, help="opponent loadout (default: same as yours)")
     p.add_argument("--seed", type=int, default=0)
@@ -384,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.screenshot and args.frames is not None:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    if args.replay:
+        return _main_replay(args)
     if args.bot:
         return _main_bot(args)
     if args.opponent == "br":
@@ -510,6 +519,52 @@ def _main_bot(args: argparse.Namespace) -> int:
            screenshot=args.screenshot, overlays=spectator_overlays(driver, title, LiveSource(sink)))
     if record is not None and sink.path is not None:
         print(f"decision log saved to {sink.path}", file=sys.stderr)
+    if driver.error:
+        print(driver.error, file=sys.stderr)
+        return 1
+    return 0
+
+
+def _main_replay(args: argparse.Namespace) -> int:
+    """``--replay FILE``: a saved ReplayLog or a positions Stream, re-simulated and watched (``replay``)."""
+    from bloonsim.ui.catalog import make_catalog
+    from bloonsim.ui.replay import ReplayControls, ReplayDriver, load_replay
+
+    gd = _load_gd()
+    if gd is None:
+        print("--replay needs the game data (WS1) and the engine", file=sys.stderr)
+        return 2
+    import pickle
+
+    try:
+        src = load_replay(args.replay, stream=args.stream)
+    except (OSError, ValueError, pickle.UnpicklingError) as e:
+        print(f"cannot read replay {args.replay}: {e}", file=sys.stderr)
+        return 2
+    if src.fingerprint and gd.fingerprint and src.fingerprint != gd.fingerprint:
+        print("warning: the replay was recorded with different game data; it may diverge", file=sys.stderr)
+    catalog = make_catalog(gd)
+    if not _check_map(catalog, src.config.map_name):
+        return 2
+    table = None
+    dec = Path(args.decisions) if args.decisions else decisions_path(args.replay)
+    if args.decisions or dec.exists():
+        from bloonsim.ui.table import TimelineSource
+
+        try:
+            table = TimelineSource.load(dec)
+        except (OSError, ValueError) as e:
+            print(f"cannot read decision log {dec}: {e}", file=sys.stderr)
+            return 2
+    driver = ReplayDriver(src, gd, view_index=args.side)
+    driver.side_labels = (f"REPLAY p{args.side}", f"p{1 - args.side}")
+    options = UiOptions(scale=args.scale, speed=args.speed, human_player=args.side, debug_overlay=args.debug,
+                        record_replay=None)
+    end = f"{src.end_tick / 60.0:.0f}s" if src.end_tick else "?"
+    title = f"REPLAY {src.name} ({len(src.entries)} actions, {end})  [left/right] round [home] restart"
+    overlays = spectator_overlays(driver, title, table) + [ReplayControls()]
+    run_ui(src.config, None, gd, options, driver=driver, catalog=catalog, max_frames=args.frames,
+           screenshot=args.screenshot, overlays=overlays)
     if driver.error:
         print(driver.error, file=sys.stderr)
         return 1
