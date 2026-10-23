@@ -222,6 +222,7 @@ TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_
  TT3_DAMAGE_SPREAD, TT3_TRAP, TT3_SACRIFICE) = range(30, 40)
 TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 TT3_SPAWN_EVENT = 45  # [package 3] BloonSpawnedEvent (fs_tasks.h TaskType3)
+TT3_CHANGE_SUBTASK = 46  # [C8-5] ChangeSubtaskEnabled (fs_tasks.h TaskType3, fs_tasks.cpp do_change_subtask)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
@@ -282,7 +283,9 @@ NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_
                                                    "target_screen",  # [package 7] Overclock tap / pick
                                                    # [package 3] the Temple's per-fire modifier (fs_tasks.cpp
                                                    # with_fire_modifiers) and its bonus
-                                                   "fire_modifiers", "sacrifice_bonus"})
+                                                   "fire_modifiers", "sacrifice_bonus",
+                                                   # [C8-5] ChangeSubtaskEnabled's runtime set (WeaponSt mirror)
+                                                   "disabled_tasks"})
 #: [package 7] (fs_subtowers.cpp) tower types made native by the sub-tower / ability port (PERFORMANCE.md §9.8); a
 #: CreateTower sub-tower is gated by its parent's type; the Overclock target waits in flags["ability_target"]
 #: Ninja: every sequence (91 / 91; [package 3] x/4 BloonSpawnedEvent) digest-equal with its Shadow Doubles created
@@ -336,10 +339,9 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "Movement MoveToTouch": "fs_projectiles.cpp",
-    # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
-    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft). [sim-cobra] the Cobra tasks BloonAdjustment /
-    # BoostReducer / PlayerDamage (and TransferGame, a report) are native (fs_tasks.cpp)
-    "ChangeSubtaskEnabled": "fs_tasks.cpp",
+    # [package 3] the fs_tasks.cpp ones are all native now: [sim-cobra] the Cobra tasks BloonAdjustment /
+    # BoostReducer / PlayerDamage (and TransferGame, a report); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
+    # runtime disabled_tasks, TT3_CHANGE_SUBTASK)
 }
 
 
@@ -439,7 +441,7 @@ _X3_DEFAULTS: dict[str, Any] = {
     "chain_cutoff": 0.0, "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
     "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
     "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0, "removes_bloon": False,
-    "rs_bit": 0, "se_duration": 0.0,
+    "rs_bit": 0, "se_duration": 0.0, "to_enable": (), "to_disable": (),
 }
 
 
@@ -586,6 +588,16 @@ def _c_sacrifice(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
         raise SpecUnsupported("Sacrifice constants changed (fs_tasks.cpp SAC_TH / sac_till)")
     d["x3"] = _x3()
     d.update(code=TT3_SACRIFICE, sac_cats=[(str(k), int(v)) for k, v in S.SACRIFICE_CATEGORY.items()])
+
+
+def _c_change_subtask(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """[C8-5] engine.tasks.special.change_subtask_enabled: on the firing tower's firing slot, the runtime
+    disabled-task set (weapons.disabled_root_tasks) minus ToEnable plus ToDisable, stored sorted in
+    ``ws.private["disabled_tasks"]`` (fs_tasks.cpp do_change_subtask; WeaponSt::disabled_tasks)."""
+    p = task.params
+    d["x3"] = _x3(to_enable=[int(i) for i in (p.get("ToEnable") or ())],
+                  to_disable=[int(i) for i in (p.get("ToDisable") or ())])
+    d["code"] = TT3_CHANGE_SUBTASK
 
 
 def _effect_sub(task: Any, d: dict[str, Any]) -> None:
@@ -780,7 +792,8 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
 NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
                        "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
                        "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice,
-                       "RemoveStatusEffect": _c_remove_status, "BloonSpawnedEvent": _c_spawn_event})
+                       "RemoveStatusEffect": _c_remove_status, "BloonSpawnedEvent": _c_spawn_event,
+                       "ChangeSubtaskEnabled": _c_change_subtask})  # [C8-5]
 
 # ---- wave 2 package 8 (bloonsim/cpp/full/fs_powers.cpp; codes = fs_powers.h PwTaskType) --------------------------
 TT_PW_PROFILE, TT_PW_INCOME, TT_PW_MONEY, TT_PW_IOT, TT_PW_CPP, TT_PW_CFL, TT_PW_BURST, TT_PW_SPAWN, TT_PW_STATUS = \

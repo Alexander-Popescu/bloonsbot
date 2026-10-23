@@ -1526,7 +1526,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 17: [C4a] projectile private dict built on export (lazy_priv), weapon aim kept unevaluated (aim_v / aim()),
     // the hot-loop work of PERFORMANCE.md 10.9; 18: [sim-cobra] node codes 47-49 (BloonAdjustment / BoostReducer /
     // PlayerDamage: "br_kind" / "br_amount" / "pd_amount" / "pd_min_health"), TransferGame as TT_AIR_REPORT, the tower
-    // flags bloon_adjustment / boost_reducer / bloon_round_reducer and the "player_damage" message run natively
-    PyModule_AddIntConstant(m, "ABI", 18);
+    // flags bloon_adjustment / boost_reducer / bloon_round_reducer and the "player_damage" message run natively;
+    // 19: [C8-5] weapon private "disabled_tasks" carried and read (the WeaponSt mirror: a build without it would
+    // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
+    PyModule_AddIntConstant(m, "ABI", 19);
     return m;
 }

@@ -418,4 +418,91 @@ def test_compile_verdicts(gd, cfull):
     # [package 3] TimerFire compiles: every Ace sequence (x/1+ bombs / Ground Zero) is native
     assert all(ok("MonkeyAce", s) for s in [(1,), (1, 1, 1), (1, 1, 1, 1), (0, 0, 1, 1), (1, 1, 1, 0, 0)])
     assert all(ok("HeliPilot", s) for s in [(), (0, 0, 0), (1, 1, 1), (0, 0, 0, 1, 1), (1, 1, 1, 0, 0), (0, 0, 0, 0)])
-    assert not ok("HeliPilot", (1, 1, 1, 1))  # RedeployTower / ChangeSubtaskEnabled / Collectable LivesRange
+    # [C8-5] the x/4 Support Chinook (ChangeSubtaskEnabled, the lives crate, RedeployTower's report) compiles
+    assert all(ok("HeliPilot", s) for s in [(1, 1, 1, 1), (1, 1, 1, 1, 0), (1, 1, 1, 1, 0, 0), (0, 1, 1, 1, 1, 0)])
+
+
+# ---- [C8-5] Heli x/4 Support Chinook: ChangeSubtaskEnabled and the runtime disabled-task set ---------------------
+
+def _chinook_sets(state) -> dict[int, object]:
+    """aircraft id -> its Chinook slot's ``private["disabled_tasks"]`` (None = the spec's DisabledTasks)."""
+    return {t.id: t.weapons[8].private.get("disabled_tasks") for s in state.sides for t in s.towers.values()
+            if t.kind == "aircraft" and len(t.weapons) > 8 and t.weapons[8] is not None}
+
+
+def test_chinook_zoo_every_tick(gd, cfull, airset):
+    """The heli_chinook zoo (tests/fast/zoos.py) with its actions, digest-equal every tick for 420 ticks, no Python
+    tick, and the behaviour happened on the C++ side (its exported state): the first fire drops a cash crate from the
+    spec's set [1] and a lives crate from the planted runtime set [0]; player 0's collection flips [1] -> [0] and
+    [0] -> [1] (+1750 cash and +50..75 lives each); player 1's sale with crates pending, its collection after the
+    sale (no flip: the aircraft is gone), the re-bought Helis' fresh aircraft (no runtime set) and the path-1
+    upgrade of a Chinook carrying its runtime set."""
+    from bloonsim.fast import Rollout
+    from tests.fast.zoos import get_zoo, zoo_actions, zoo_state
+
+    z = get_zoo(gd, "heli_chinook")
+    st = zoo_state(gd, z)
+    t0 = st.tick
+    start = _chinook_sets(st)
+    p0 = {t.id for t in st.sides[0].towers.values() if t.kind == "aircraft"}
+    p1 = {t.id for t in st.sides[1].towers.values() if t.kind == "aircraft"}
+    m = Match.from_state(st, gd)
+    r = Rollout(m.state, gd, require_native=True)
+    assert r.is_native, r.fallback_counts
+    acts = zoo_actions(z, t0, gd)
+    for at, sa in acts:
+        m.submit(sa.player, [sa.action], at_tick=at)
+        r.submit(sa.player, sa.action, at_tick=at)
+    seen: dict[int, dict[int, object]] = {}
+    lives: dict[int, list[int]] = {}
+    for k in range(1, 421):
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest(), m.tick
+        if k in (1, 61, 131, 241, 301):
+            rs = r.state  # the C++ engine's export
+            seen[k] = _chinook_sets(rs)
+            lives[k] = [p.lives for p in rs.players]
+            if k == 1:
+                crates = [c for s in rs.sides for c in s.tasks.values() if getattr(c, "kind", None) == "collectable"]
+                assert sorted({(c.value, c.lives > 0) for c in crates}) == [(0.0, True), (1750.0, False)]
+                assert len(crates) == 12
+    assert r.python_ticks == 0, r.fallback_counts
+    assert sorted(map(str, start.values())) == ["None"] * 8 + ["[0]"] * 4
+    # player 0 collected at +60: every runtime set flipped
+    assert all(seen[61][i] == ([1] if start[i] == [0] else [0]) for i in p0)
+    assert all(seen[61][i] == start[i] for i in p1)
+    assert lives[61][0] >= 1000 + 2 * 50 and lives[61][1] == 1000
+    # +131: player 0's 0/4 and player 1's 2/4 sold and bought back (fresh aircraft, no runtime set)
+    fresh = set(seen[131]) - p0 - p1
+    assert len(fresh) == 4 and all(seen[131][i] is None for i in fresh)
+    # player 1 collected at +240: its surviving 0/4 flip to [0], its 1/4 back to [1]; the sold ones are gone
+    kept1 = p1 & set(seen[241])
+    assert len(kept1) == 4 and all(seen[241][i] == ([1] if start[i] == [0] else [0]) for i in kept1)
+    assert lives[241][1] >= 1000 + 2 * 50
+    # +300: the path-1 upgrades keep the aircraft and its runtime set (0/4 -> 1/4, 1/4 -> 2/4)
+    assert all(seen[301][i] == seen[241][i] for i in kept1 | (p0 & set(seen[241])))
+    ups = {t.id: t.upgrade_seq for s in r.state.sides for t in s.towers.values() if t.kind == "aircraft"}
+    assert sum(len(ups[i]) == 5 for i in kept1) == 2 and sum(len(ups[i]) == 6 for i in kept1) == 2
+
+
+def test_chinook_placed_and_upgraded_native(gd, cfull, airset):
+    """[C8-5] A Heli placed through PlaceTower and upgraded to 0/4 and on to 2/4 inside the run stays native (the
+    x/3 -> x/4 UpgradeTower is no longer refused: the aircraft spec compiles, ``_attach_aircraft`` drops
+    AircraftList); digest-equal every tick."""
+    from bloonsim.fast import Rollout, bridge
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+    assert bridge.upgrade_native(gd, "HeliPilot", (1, 1, 1), 1)
+    assert bridge.upgrade_native(gd, "HeliPilot", (1, 1, 1, 1, 0), 0)
+    m = _idle(gd)
+    r = Rollout(m.state, gd, require_native=True)
+    a0, = _spots(gd, m, 0, 1, "HeliPilot")
+    _run(m, r, {1: [(0, PlaceTower("HeliPilot", *a0))]}, 10)
+    heli = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "HeliPilot")
+    _run(m, r, {1 + 5 * k: [(0, UpgradeTower(heli, path))] for k, path in enumerate((1, 1, 1, 1, 0, 0))}, 240)
+    assert r.python_ticks == 0, r.fallback_counts
+    side = r.state.sides[0]
+    assert side.towers[heli].upgrade_seq == (1, 1, 1, 1, 0, 0)
+    plane = side.towers[side.towers[heli].children[0]]
+    assert plane.weapons[8] is not None and plane.weapons[8].private.get("disabled_tasks") is None

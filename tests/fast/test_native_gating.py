@@ -16,7 +16,8 @@ from .helpers import SYNTHETIC_REFUSAL, refuse_tiers, zoo_state
 
 #: the stage 2a towers whose low tiers compile into C++ specs
 STAGE2A = ("DartMonkey", "TackTower", "SuperMonkey")
-# [sim-cobra] every loadout tier but the Heli x/4 compiles since the Cobra port: the "unported tower" of these tests is
+# [sim-cobra] every loadout tier compiles since the Cobra port ([sim-heli-chinook] and the Heli x/4 port since): the
+# "unported tower" of these tests is
 # the Cobra 3/1 and 1/3 of a ``tiers=4`` zoo made refused by helpers.refuse_tiers (a synthetic SpecUnsupported)
 
 

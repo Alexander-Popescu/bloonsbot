@@ -74,3 +74,17 @@ class HumanPlayer:
                 self.push(action)
                 return action
         return None
+
+
+class Spectator(HumanPlayer):
+    """The window's seat when programme players play both sides (``--bot``, ``--replay``): clicks still select
+    towers and the speed keys work, but no action is kept (it is not a player of the match)."""
+
+    name = "spectator"
+
+    def push(self, action: "Action") -> None:
+        return None
+
+    def take_results(self) -> None:  # type: ignore[override]
+        """None: the HUD reads the results of the observation it draws (``Hud.observe``)."""
+        return None

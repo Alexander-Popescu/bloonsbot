@@ -22,6 +22,7 @@ int k_tower, k_subtower, k_aircraft, k_power, Forward;
 int Ice, Piercing;
 int rot_game, sprite_rot, aim_dir, wpos, fdir;
 int sold, gone_tower, weapon_detached;
+int disabled_tasks;
 }  // namespace K2
 
 void init_keys2() {
@@ -47,6 +48,7 @@ void init_keys2() {
     I(Ice, "Ice") I(Piercing, "Piercing")
     I(rot_game, "rot_game") I(sprite_rot, "sprite_rot") I(aim_dir, "aim_dir") I(wpos, "wpos") I(fdir, "fdir")
     I(sold, "sold") I(gone_tower, "gone_tower") I(weapon_detached, "weapon_detached")
+    I(disabled_tasks, "disabled_tasks")
 #undef I
 }
 

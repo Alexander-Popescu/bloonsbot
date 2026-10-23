@@ -356,10 +356,14 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
         base.dir_x = f32(tpx - ox); base.dir_y = f32(tpy - oy); base.dir_h = aim;
     }
     i64 tid = t.id, slot = ws.slot;
-    // disabled_root_tasks: the spec's DisabledTasks (a runtime private["disabled_tasks"] is refused)
+    // disabled_root_tasks, taken once before the loop (weapons.fire): [C8-5] the runtime set when present, else the
+    // spec's DisabledTasks; a root task that changes the runtime set does not change this fire's
+    std::vector<int> rt_dis;
+    if (ws.has_disabled) rt_dis = ws.disabled_tasks;
+    const std::vector<int>& dis = ws.has_disabled ? rt_dis : w.disabled_tasks;
     TCtx sub;  // [C4b] reused across the root tasks (the path buffer keeps its capacity)
     for (int i = 0; i < (int)w.tasks.size(); i++) {
-        if (contains(w.disabled_tasks, i)) continue;
+        if (contains(dis, i)) continue;
         sub = base;
         sub.path.assign(1, i);
         run_task(c, w.tasks[i], sub);
@@ -375,8 +379,8 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
 // [pkg1+] engine.weapons.fire_from_bloon (CWeaponStatusEffect::FireWeapon @0x1001f918a, CViralFrostStatusEffect::
 // FireWeapon @0x1001f84ab): the status effect's clone of weapon `slot` fires at bloon `row`: the root tasks start at the
 // bloon, direction = bloon - CBaseTower::GetLaunchPosition (summed with no field origin, as the reference calls
-// launch_position(gd, tower)), the fire-time snapshot only (no per-fire modifiers), the spec's DisabledTasks (a
-// runtime private["disabled_tasks"] is refused by the support check). The tower's weapon state is untouched. With
+// launch_position(gd, tower)), the fire-time snapshot only (no per-fire modifiers), disabled_root_tasks of the tower's
+// weapon state ([C8-5] the runtime set, else the spec's DisabledTasks). The tower's weapon state is untouched. With
 // `src_status` the live tasks the fire created get private["wse_src"] = (bloon id, status bit). False: no such slot.
 bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_status) {
     const TowerSpec& ts = spec_of(c.s, t);
@@ -411,8 +415,16 @@ bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_st
     base.dir_x = f32(f32(bx) - f32(lx)); base.dir_y = f32(f32(by) - f32(ly)); base.dir_h = heading;
     base.snap = take_snapshot(t);
     size_t n0 = side.tasks.size(), np0 = side.pending_tasks.size();
+    // [C8-5] disabled_root_tasks of the tower's weapon state when it has one (the runtime set, else the spec's)
+    std::vector<int> rt_dis;
+    const std::vector<int>* dis = &w->disabled_tasks;
+    if (slot >= 0 && slot < (i64)t.weapons.size() && t.weapons[(size_t)slot].present &&
+        t.weapons[(size_t)slot].has_disabled) {
+        rt_dis = t.weapons[(size_t)slot].disabled_tasks;
+        dis = &rt_dis;
+    }
     for (int i = 0; i < (int)w->tasks.size(); i++) {
-        if (contains(w->disabled_tasks, i)) continue;
+        if (contains(*dis, i)) continue;
         TCtx sub = base;
         sub.path.assign(1, i);
         run_task(c, w->tasks[i], sub);

@@ -1355,7 +1355,82 @@ xfailed (conformance goldens untouched); `tests/fast -m slow -k collect` 5 passe
 uses the masked cap; a caller passes the *collected* amount (`collected_lives`), not the crate's raw `lives`; the
 `lives_range_override` pair is f32'd at the read, as `_values_at_fire` does.
 
-### 9.16 sim-heli-chinook (placeholder: the branch's own section)
+### 9.16 sim-heli-chinook: the Heli x/4 Support Chinook native (2026-10-23, branch `sim-heli-chinook`)
+
+Plan: `docs/simulator/NATIVE_GAPS_2026-10-22.md` §4.1 branch 2 (C8-5), on main after `sim-cobra` (§9.17) took ABI 18
+and node codes 47-49. **ABI 18 -> 19** (the weapon tuple's private dict now carries a key the C++ engine reads; a
+build without it would ignore the runtime set). FMA check clean. **Heli 70 -> 91 / 91, HeliPilotAircraft 70 -> 91 /
+91**: every loadout tier of every tower compiles now; the 21 refused purchase orders (0/4, 1/4, 2/4) pass
+`bridge.check_supported` on a planted single-tower state (NATIVE_GAPS §1 method: 91 / 91, `upgrade_native` refuses 0
+of the 91 steps).
+
+**What runs natively** (reference `engine/tasks/special.py:280-303`, `engine/weapons.py:670 / 717 / 737`):
+
+| piece | C++ | Python |
+|---|---|---|
+| `ChangeSubtaskEnabled` (code 46) | `fs_tasks.cpp do_change_subtask`: on the firing tower's firing slot (`TCtx.tower_id` / `weapon_slot`; none, out of range or an empty slot: nothing), `cur` = the runtime set when present else the spec's `DisabledTasks`, minus `ToEnable`, plus `ToDisable`, sorted and deduplicated, written to `priv["disabled_tasks"]` (a list of ints) and to the typed mirror | `static._c_change_subtask` (x3 `to_enable` / `to_disable`); the `WAVE2_TASK_TYPES` entry removed (the dict holds no `fs_tasks.cpp` entry any more) |
+| the runtime set | `fs.h WeaponSt::has_disabled` / `disabled_tasks` (mirror of `priv["disabled_tasks"]`; import reads a list / tuple, `None` = the spec's); `fs_weapons.cpp fire` and `fire_from_bloon` read it once before the root-task loop (a root task that changes it does not change the current fire) | `static.NATIVE_WEAPON_PRIVATE` (= `bridge._WPRIV_KEYS`) += `disabled_tasks` |
+
+The task only runs as the collect sub-task of a Chinook crate (aircraft slot 8: root 0 the cash crate 1,750 with
+`ToEnable [1], ToDisable [0]`, root 1 the lives crate 50-75 with the reverse, spec `DisabledTasks [1]`); its context
+is the crate's owner tower and weapon slot (`run_collect_subtasks`). A crate collected after its aircraft was sold
+runs the sub-task with no tower: no flip (the cash and lives are paid, `collectables._collect`). An upgrade of the
+parent moves the aircraft's weapon (mirror included, `air_on_parent_upgraded`); a new weapon starts without the set.
+
+**Not reachable through an action, in either engine.** `UseAbility` on the Heli is `NO_ABILITY` (the parent's own spec
+has no weapons; the Chinook is the aircraft's slot 8) and an aircraft id is `NO_SUCH_TOWER` (`_find_tower` accepts
+only `kind == "tower"`); the replay mapping's `UseAbility(parent, ability_index)` of a recorded Chinook use is therefore
+rejected on both engines. The Python reference has no aircraft-ability route; adding one is an engine change with its
+own RE evidence (out of this branch). Until then the Chinook fires in the sim only from a state whose aircraft weapon
+was begun (the zoo prelude below, or an imported live state with the weapon in WINDUP).
+
+**Zoo `heli_chinook`** (`tests/fast/zoos.py`): `HeliPilot@0/4`, `@2/4`, `@1/4`, two of each per field, round 25,
+park, lives 1,000, cash 50,000, 1800 ticks. New zoo pieces: prelude `chinook` (state only: BeginFiring on every list
+aircraft's ManuallyFired slot with a Collectable root, what the ability button does; fired by the first native TOWERS
+phase), prelude `chinook_lives@1/4` (the 1/4 aircraft start with the runtime set `[0]`, as after a collected cash
+crate: their fire drops lives crates, and the import path is exercised), `collects` (CollectAt on a 4 x 7 grid covering
+the field), `sells` / `rebuys` (SellTower of a crosspath's towers, PlaceTower at the nearest legal spot 2 ticks later,
+the crosspath bought back one tier per tick; the new ids come from a Python run of the zoo up to the placement,
+`rebuy_actions`). Timeline: t0 12 crates (8 cash, 4 lives); +60 player 0 collects (cash +7,000, lives +50..75 per lives crate, sets
+`[1] -> [0]` and `[0] -> [1]`); +120 player 0 sells its 0/4 (sets `[0]`), player 1 its 2/4 with their crates pending,
+both buy them back to the same crosspath (fresh aircraft, no set); +240 player 1 collects (the sold aircraft's crates
+paid, no flip; the survivors flip); +300 every start Heli upgraded on path 1 (0/4 -> 1/4 and 1/4 -> 2/4 keep their
+sets, 2/4 -> 3/4 and the sold ids rejected); round 25 bloons and the zoo sends to the end. `tools/diff_engines.py
+--zoo heli_chinook --strict --every 1 --ticks 1800`: **all 1800 ticks native, no divergence** (lives 100 as planned
+ended the match at t1619 on the sends' leaks: 1,000 runs the full length; the lives crate has no `LimitHealth`, so
+there is no cap to reach). `--zoo heli` the same: all 1800 ticks native, no divergence.
+
+**Tests** (`tests/fast/test_aircraft_native.py`, digest-equal every tick, `require_native`, 0 Python ticks):
+`test_chinook_zoo_every_tick` (420 ticks of the zoo with its actions; on the C++ export: 12 crates of the two kinds at
+t1, the flips of both players, the fresh aircraft of the re-bought Helis, the sets kept through the upgrades, two 1/4
+and two 2/4 after them), `test_chinook_placed_and_upgraded_native` (a Heli placed by PlaceTower and upgraded to 0/4 then
+2/4 inside the run: no refused UpgradeTower, `upgrade_native` True for 0/3 -> 0/4 and 1/4 -> 2/4),
+`test_compile_verdicts` (0/4, 1/4, 2/4 aircraft compile). `test_aircraft_launched.test_compile_verdicts_6p` now
+expects the x/4 aircraft to compile.
+
+**Rewired "refused example" tests**: `tests/decision/test_native_guard.py` used the Heli x/4 as the refused tier; an
+autouse fixture now refuses it synthetically (`helpers.refuse_tiers(monkeypatch, "HeliPilot", min_tier=4)`, the
+`bridge.upgrade_native` memo emptied per test), so the three guards stay pinned for the next unported tier.
+`tests/ci/known_fallbacks.json` stays empty (no stream fires the Chinook).
+
+**Verification.** `tools/sweep_towers.py --towers HeliPilot --verdicts-only --write-verdicts`: `sweep_verdicts.json`
+moves the 21 `spec: aircraft: task:ChangeSubtaskEnabled` orders of HeliPilot and HeliPilotAircraft to `ok`, nothing
+else; `tools/sweep_towers.py --towers HeliPilot` (engine runs): **91 / 91 `eq`** (16 chunks x 2 maps, 1200 ticks
+every tick, 0 Python ticks; these chunks do not fire the Chinook, the zoo does). Strict every-tick 1800-tick zoo diffs:
+`heli_chinook`, `heli`, `heli_pursuit`, `air_sale`, `air_target`, `cobra` all native, no divergence. Gate
+`tests/fast tests/conformance tests/ci -m "not slow"`: **1,582 passed, 37 skipped, 21 xfailed, 0 failed**
+(conformance goldens untouched); `tests/decision/test_native_guard.py` 8 passed. Not run here: the full 71-zoo list,
+`tools/diff_streams.py`, the board digests and a speed comparison (the only hot-path change is one `has_disabled` test
+per fire).
+
+**Exactness traps.**
+
+- The reference stores `sorted(set)`: the C++ side sorts and deduplicates (a `ToEnable` index also in `ToDisable` ends
+  disabled in both).
+- `fire` takes the disabled set once before the root-task loop; the Chinook's crates flip the set only when collected,
+  never inside the fire.
+- A crate's sub-task context is its *owner* (the aircraft) and its weapon slot; after a sale the owner is gone and the
+  task does nothing (no "gone tower" fallback, unlike projectiles).
 
 ### 9.17 sim-cobra: every Cobra tier native (2026-10-22, branch `sim-cobra`)
 

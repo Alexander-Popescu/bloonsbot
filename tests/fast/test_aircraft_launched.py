@@ -199,14 +199,13 @@ def test_redeploy_flight_mode_native(gd, cfull, airset):
 
 
 def test_compile_verdicts_6p(gd, cfull):
-    """LaunchAircraft compiles (Apprentice x/4, Sniper x/4, Buccaneer 4/x); Heli x/4's Redeploy task compiles and the
-    aircraft now waits only on VitalSupplies (ChangeSubtaskEnabled, package 3)."""
+    """LaunchAircraft compiles (Apprentice x/4, Sniper x/4, Buccaneer 4/x); Heli x/4's Redeploy task compiles and,
+    [sim-heli-chinook] with VitalSupplies' ChangeSubtaskEnabled, so does the whole x/4 aircraft."""
     from bloonsim.fast import bridge
-    from bloonsim.fast.static import SpecUnsupported, compile_aircraft_spec
+    from bloonsim.fast.static import compile_aircraft_spec
 
     for t, seq in [("MonkeyApprentice", (1, 1, 1, 1)), ("MonkeyApprentice", (1, 1, 1, 1, 0)),
                    ("SniperMonkey", (1, 1, 1, 1)), ("MonkeyBuccaneer", (0, 0, 0, 0)),
                    ("MonkeyBuccaneer", (0, 0, 0, 0, 1, 1))]:
         assert bridge.spec_reason(gd, t, seq) is None, (t, seq)
-    with pytest.raises(SpecUnsupported, match="ChangeSubtaskEnabled"):
-        compile_aircraft_spec(gd, "HeliPilot", (1, 1, 1, 1))
+    assert compile_aircraft_spec(gd, "HeliPilot", (1, 1, 1, 1))["weapons"][8] is not None

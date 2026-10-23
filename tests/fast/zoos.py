@@ -19,6 +19,9 @@ Boost for ``boost`` zoos). Names:
   crosspath upgrades of the Temple whose sacrifice removed weapon slots.
 * sim-cobra: ``cobra`` (``layout="cluster"``, prelude ``no_sends`` = no queued sends, ``abilities``): the Cobra's
   BloonAdjustment / BoostReducer / PlayerDamage / TransferGame.
+* C8-5: ``heli_chinook`` (preludes ``chinook`` = the aircraft's Support Chinook begun in the start state and
+  ``chinook_lives@a/b`` = a planted runtime disabled-task set, ``collects``, ``rebuys``, ``upgrades``): the Heli x/4
+  crates and ChangeSubtaskEnabled.
 
 A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
 first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
@@ -67,6 +70,18 @@ class Zoo:
     # [sim-cobra] "Type@offset": UseAbility by both players, at the zoo's tick + offset, of every tower of that type on
     # their field that has an ability slot (an ability that starts on cooldown cannot be begun in the start state)
     abilities: tuple[str, ...] = ()
+    # [C8-5] each player's start lives (the default keeps every zoo far from a loss; the Chinook zoo uses 1,000 so the
+    # lives crates' 50-75 show in the lives and the sends' leaks do not end the match)
+    lives: int = 10**6
+    # [C8-5] "offset[@player]": CollectAt clicks by that player (default both) at the zoo's tick + offset on a grid
+    # covering the whole field (every pickup of the player within the 50 px click radius of some point is collected)
+    collects: tuple[str, ...] = ()
+    # [C8-5] "Type@a/b@offset@player": SellTower at the zoo's tick + offset of that player's towers of that crosspath
+    # (ids from the start state); "rebuys" entries also place the same type at the same spots 2 ticks later and buy the
+    # crosspath back one tier per tick (the new ids come from a Python run of the zoo up to the placement:
+    # :func:`rebuy_actions`)
+    sells: tuple[str, ...] = ()
+    rebuys: tuple[str, ...] = ()
 
 
 TOWER_BOOST = "TowerPower_Boost"
@@ -232,6 +247,20 @@ FIXED: dict[str, Zoo] = {
     # x/3 Downdraft (MoveToPath), Ace 4/0 Spectre, carriers (MultiLayerDamage strafes)
     "air_sale": Zoo(("HeliPilot@1/3", "MonkeyAce@4/0", "MonkeyBuccaneer@4/0"), 0, 26, "park",
                     loadout=("HeliPilot", "MonkeyAce", "MonkeyBuccaneer"), ticks=900),
+    # [C8-5] Heli x/4 Support Chinook (the list aircraft's ManuallyFired slot 8, begun in the start state: prelude
+    # "chinook"; no action reaches an aircraft's ability, see _begin_chinook). Root task 0 is a cash crate (1,750)
+    # whose collect sub-task ChangeSubtaskEnabled flips the weapon's runtime disabled set [1] -> [0]; root task 1 a
+    # lives crate (50-75) flipping it back. "chinook_lives@1/4": the 1/4 aircraft start with the runtime set [0] (as
+    # after a collected cash crate), so they drop lives crates. Player 0 collects at +60 (cash and lives, both flips),
+    # sells its 0/4 Helis (runtime set [0]) at +120 and buys them back (fresh aircraft: the spec's DisabledTasks);
+    # player 1 sells its 2/4 Helis at +120 with their crates pending, buys them back, and collects at +240 (crates of a
+    # removed aircraft: paid, no flip; its 1/4 lives crates: flip). At +300 every start-state Heli is upgraded on
+    # path 1 (0/4 -> 1/4 and 1/4 -> 2/4 carry their aircraft's runtime set through the weapon sync; 2/4 -> 3/4 and the
+    # sold ids are rejected). Round 25 bloons and the zoo sends to the end
+    "heli_chinook": Zoo(("HeliPilot@0/4", "HeliPilot@2/4", "HeliPilot@1/4"), 0, 25, "park",
+                        loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("chinook", "chinook_lives@1/4"),
+                        ticks=1800, lives=1000, cash=50000.0, collects=("60@0", "240@1"),
+                        rebuys=("HeliPilot@0/4@120@0", "HeliPilot@2/4@120@1"), upgrades=("HeliPilot@300@0",)),
     # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
     # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
     # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out
@@ -390,7 +419,7 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     if "tower_boost" in zoo.prelude:
         elapsed[TOWER_BOOST] = 1000.0
     sc = Scenario(config=cfg, round=zoo.round, time_into_round=0.0,
-                  players=tuple(PlayerSpec(cash=float(zoo.cash), income=250.0, lives=10**6, towers=specs[i],
+                  players=tuple(PlayerSpec(cash=float(zoo.cash), income=250.0, lives=int(zoo.lives), towers=specs[i],
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
                   incoming_sends=((), ()) if {"camo_regrow", "no_sends"} & set(zoo.prelude) else (SENDS, SENDS),
                   trust_positions=True)
@@ -403,8 +432,61 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
         _begin_abilities(gd, st, inactive=True)
     if "camo_regrow" in zoo.prelude:
         _camo_regrow_sends(gd, st)
-    state_only = {"begin_abilities", "begin_shadow", "camo_regrow", "no_sends"}
-    return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - state_only else st
+    lives_combos = [x.split("@", 1)[1] for x in zoo.prelude if x.startswith("chinook_lives@")]
+    if lives_combos:
+        _chinook_lives(gd, st, lives_combos)
+    if "chinook" in zoo.prelude:
+        _begin_chinook(gd, st)
+    state_only = {"begin_abilities", "begin_shadow", "camo_regrow", "no_sends", "chinook"}
+    rest = {x for x in zoo.prelude if not x.startswith("chinook_lives@")} - state_only
+    return run_prelude(gd, st, zoo.prelude) if rest else st
+
+
+def _combo_seq(combo: str) -> tuple[int, ...]:
+    """"a/b" -> the purchase order zoo_state uses (the higher path bought first)."""
+    a, b = (int(x) for x in combo.split("/"))
+    hi, lo_ = (0, 1) if a >= b else (1, 0)
+    return (hi,) * max(a, b) + (lo_,) * min(a, b)
+
+
+def _chinook_slots(gd: Any, plane: Any) -> list[int]:
+    """[C8-5] The Support Chinook slots of a list aircraft: ManuallyFired weapons with a Collectable root task."""
+    from bloonsim.engine.towers import spec as tower_spec
+
+    ws = tower_spec(gd, plane).weapons
+    return [i for i, w in enumerate(ws) if w is not None and w.params.get("ManuallyFired")
+            and any(t.type == "Collectable" for t in w.tasks)]
+
+
+def _begin_chinook(gd: Any, state: Any) -> None:
+    """[C8-5] BeginFiring on every list aircraft's Support Chinook slot (what the ability button does: the first
+    TOWERS phase fires it). UseAbility cannot do it in either engine: the parent Heli's own spec has no weapons
+    (NO_ABILITY) and an aircraft is not a tower an action can name (NO_SUCH_TOWER)."""
+    from bloonsim.engine.towers import spec as tower_spec
+    from bloonsim.engine.weapons import begin_firing
+
+    for side in state.sides:
+        for t in side.towers.values():
+            if t.kind != "aircraft":
+                continue
+            specs = tower_spec(gd, t).weapons
+            for slot in _chinook_slots(gd, t):
+                assert begin_firing(side, t, t.weapons[slot], specs[slot])
+
+
+def _chinook_lives(gd: Any, state: Any, combos: list[str]) -> None:
+    """[C8-5] The Chinook slot of the aircraft of every tower of these crosspaths gets the runtime disabled set [0]
+    (``WeaponState.private["disabled_tasks"]``, as ChangeSubtaskEnabled leaves it after a collected cash crate)."""
+    seqs = {_combo_seq(c) for c in combos}
+    for side in state.sides:
+        for t in side.towers.values():
+            if t.kind != "tower" or tuple(t.upgrade_seq) not in seqs:
+                continue
+            for cid in t.children:
+                plane = side.towers.get(cid)
+                if plane is not None and plane.kind == "aircraft":
+                    for slot in _chinook_slots(gd, plane):
+                        plane.weapons[slot].private["disabled_tasks"] = [0]
 
 
 #: [pkg1+] camo / regrow sent waves queued on both fields by the ``camo_regrow`` prelude (state only, no Python tick)
@@ -612,10 +694,124 @@ def ability_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
     return out
 
 
+#: [C8-5] the ``collects`` click grid (side-local; 60 x 50 px cells, so every point of the 240 x 320 field is within
+#: sqrt(30**2 + 25**2) < 50 = CLICK_COLLECT_RADIUS of one of them)
+COLLECT_GRID = tuple((float(x), float(y)) for y in range(25, 345, 50) for x in range(30, 240, 60))
+
+
+def _players(spec: str | None) -> tuple[int, ...]:
+    return (0, 1) if spec in (None, "", "*") else (int(spec),)
+
+
+def collect_actions(zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[C8-5] ``(submit tick, StampedAction)`` of the zoo's ``collects`` entries (CollectAt on :data:`COLLECT_GRID`)."""
+    from bloonsim.match.actions import CollectAt, StampedAction
+
+    out = []
+    for e in zoo.collects:
+        parts = e.split("@")
+        at = tick + int(parts[0])
+        for p in _players(parts[1] if len(parts) > 1 else None):
+            out += [(at, StampedAction(tick=at, player=p, seq=-1, action=CollectAt(x, y))) for x, y in COLLECT_GRID]
+    return out
+
+
+def _sold(st: Any, entry: str) -> tuple[str, tuple[int, ...], int, tuple[int, ...], list[Any]]:
+    """A ``sells`` / ``rebuys`` entry: (type, purchase order, offset, players, the start state's towers to sell)."""
+    name, combo, off, who = (entry.split("@") + [""])[:4]
+    seq = _combo_seq(combo)
+    players = _players(who)
+    towers = [t for p in players for t in sorted(st.sides[p].towers.values(), key=lambda t: t.id)
+              if t.type_name == name and t.kind == "tower" and tuple(t.upgrade_seq) == seq]
+    return name, seq, int(off), players, towers
+
+
+def sell_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[C8-5] SellTower of the ``sells`` and ``rebuys`` towers, and the ``rebuys`` placements 2 ticks later (same type,
+    :func:`rebuy_spots`)."""
+    from bloonsim.match.actions import PlaceTower, SellTower, StampedAction
+
+    if not (zoo.sells or zoo.rebuys):
+        return []
+    st = zoo_state(gd, zoo)
+    out = []
+    for e in zoo.sells + zoo.rebuys:
+        name, _seq, off, _players_, towers = _sold(st, e)
+        at = tick + off
+        out += [(at, StampedAction(tick=at, player=t.owner, seq=-1, action=SellTower(t.id))) for t in towers]
+        if e in zoo.rebuys:
+            out += [(at + 2, StampedAction(tick=at + 2, player=t.owner, seq=-1, action=PlaceTower(name, x, y)))
+                    for t, (x, y) in zip(towers, rebuy_spots(gd, zoo, e))]
+    return out
+
+
+def rebuy_spots(gd: Any, zoo: Zoo, entry: str) -> list[tuple[float, float]]:
+    """[C8-5] Where a ``rebuys`` entry places its towers again: the sold tower's spot when it is a legal placement
+    (zoo towers are planted with ``trust_positions``), else the nearest legal point of a 4 px grid over the field,
+    with every sold tower of the zoo gone and the entry's earlier re-placements standing (two entries of one player
+    are not checked against each other)."""
+    from bloonsim import constants as C
+    from bloonsim.engine.placement import can_place
+
+    grid = [(float(x), float(y)) for y in range(2, int(C.SIDE_HEIGHT), 4) for x in range(2, int(C.SIDE_WIDTH), 4)]
+    st = zoo_state(gd, zoo)
+    gone = {t.id for e in zoo.sells + zoo.rebuys for t in _sold(st, e)[4]}
+    for side in st.sides:
+        for t in list(side.towers.values()):
+            if t.id in gone or t.parent_id in gone:
+                del side.towers[t.id]
+    out = []
+    for t in _sold(zoo_state(gd, zoo), entry)[4]:
+        side = st.sides[t.owner]
+        pts = [(t.x, t.y)] + sorted(grid, key=lambda p: ((p[0] - t.x) ** 2 + (p[1] - t.y) ** 2, p))
+        x, y = next(p for p in pts if can_place(side, gd, zoo.map, t.type_name, *p).ok)
+        t.x, t.y = x, y  # (a scratch state: the re-placed tower blocks the later ones)
+        side.towers[t.id] = t
+        out.append((float(x), float(y)))
+    return out
+
+
+def rebuy_actions(gd: Any, zoo: Zoo, tick: int, base: list[tuple[int, Any]]) -> list[tuple[int, Any]]:
+    """[C8-5] The UpgradeTower steps of the ``rebuys`` towers (one tier per tick from 3 ticks after the sale, in the
+    crosspath's purchase order). The placed towers' ids are read from a Python run of the zoo with the ``base``
+    actions up to the last placement (ids are shared by every task, so they are known only by running)."""
+    from bloonsim.match.actions import PlaceTower, StampedAction, UpgradeTower
+    from bloonsim.match.match import Match
+
+    if not zoo.rebuys:
+        return []
+    m = Match.from_state(zoo_state(gd, zoo), gd)
+    last = max(tick + _sold(m.state, e)[2] + 2 for e in zoo.rebuys)
+    acts = sorted(base, key=lambda a: a[0])
+    i = 0
+    n0 = len(m.state.action_results)
+    while m.tick <= last:
+        while i < len(acts) and acts[i][0] <= m.tick:
+            sa = acts[i][1]
+            m.submit(sa.player, [sa.action], at_tick=sa.tick)
+            i += 1
+        nxt = acts[i][0] if i < len(acts) else last + 1
+        m.step(max(1, min(last + 1, nxt) - m.tick))
+    placed = {(r.player, float(r.action.x), float(r.action.y)): r.info.get("tower_id")
+              for r in m.state.action_results[n0:] if isinstance(r.action, PlaceTower) and r.accepted}
+    st = zoo_state(gd, zoo)
+    out = []
+    for e in zoo.rebuys:
+        _name, seq, off, _players_, towers = _sold(st, e)
+        for t, (x, y) in zip(towers, rebuy_spots(gd, zoo, e)):
+            tid = placed.get((t.owner, x, y))
+            assert tid is not None, f"rebuy {e}: the placement at ({x}, {y}) was rejected: " + str(
+                [(r.tick, r.action, r.reason) for r in m.state.action_results[n0:] if isinstance(r.action, PlaceTower)])
+            for k, path in enumerate(seq):
+                at = tick + off + 3 + k
+                out.append((at, StampedAction(tick=at, player=t.owner, seq=-1, action=UpgradeTower(int(tid), path))))
+    return out
+
+
 def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
     """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields; [package 8] the
     ``powers`` entries, which need ``gd``; [C8-1] the ``upgrades`` and [sim-cobra] ``abilities`` entries, which need
-    ``gd``)."""
+    ``gd``; [C8-5] ``collects``, ``sells`` and ``rebuys``)."""
     from bloonsim.match.actions import ActivatePower, StampedAction
 
     out = []
@@ -629,4 +825,10 @@ def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
         out = sorted(out + upgrade_actions(gd, zoo, tick), key=lambda a: a[0])
     if zoo.abilities:
         out = sorted(out + ability_actions(gd, zoo, tick), key=lambda a: a[0])
+    if zoo.collects:
+        out = sorted(out + collect_actions(zoo, tick), key=lambda a: a[0])
+    if zoo.sells or zoo.rebuys:
+        out = sorted(out + sell_actions(gd, zoo, tick), key=lambda a: a[0])
+    if zoo.rebuys:
+        out = sorted(out + rebuy_actions(gd, zoo, tick, out), key=lambda a: a[0])
     return out

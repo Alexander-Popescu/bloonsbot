@@ -25,6 +25,15 @@ Show, live, what the bot is doing with the mouse, so a human watching can follow
     that shows the planned and executed cursor positions and click times from the actuator, next to what the
     screen reader saw. Must never send input itself; display only.
 - Optional: a click timeline strip (last ~10 s) with action labels.
+- **Status 2026-10-23 (branch `ui-overlay`): simulator part done** (commits eb5a71f watch-the-bot driver, 8e56e01
+  cursor and clicks, 13654a5 replay viewer). `python -m bloonsim.ui --bot search [--bot-side 0|1] --opponent
+  scripted|br [--workers 4]` runs the decision player on a sim thread (`bloonsim/ui/botgame.py`) and
+  `bloonsim/ui/overlay.py` `CursorOverlay` draws one cursor per programme player (`CursorModel`: 1500 canvas px per
+  sim second, leaves early to click at the action's tick when it is known ahead, e.g. a `--replay`), its trail and
+  a fading ring with the label (place / upgrade / sell / target / send / power / collect / aim, plus ability / bank)
+  at every action of `Match.action_log`; `c` toggles. Display only. Still open: the **live-play overlay**
+  (`bloonsim/screen/`, planned vs executed cursor from the actuator), drag paths beyond the trail, the click
+  timeline strip.
 
 ## 2. Remove hiding of one side's bloons / towers
 
@@ -73,6 +82,16 @@ A small, always-on status table in a screen corner showing the bot's live analys
   kill head, threat head, cash estimate, line step, powers, decision and why, kill curve, fix need, each head
   stamped with the tick of the think it came from and its age. No extra simulation. Open: the on-screen corner
   table (simulator UI, live overlay) that refreshes it.
+- **Status 2026-10-23 (branch `ui-overlay`, commit 65f8d99): simulator corner table done.** `bloonsim/ui/table.py`
+  `TableOverlay` (over the opponent's field, `t` toggles) refreshes from the bot's own decision log as it thinks
+  (`UiLogSink` as the player's `log_sink`; fork records counted, not kept) with the cells of
+  `tools/analysis_table.py` (pinned equal on every fixture log by `tests/ui/test_ui_table.py`): kill head (with
+  "affordable / saving, ready in N s"), threat head, opponent cash interval and income, reserve to the next
+  checkpoint ("off" in presets without `checkpoint_reserve`), line step and next eco send, powers, decision and
+  why, kill curve, fix need; each row stamped with its source tick and its age on the sim clock, coloured by urgency,
+  dimmed after 15 s. `--bot --record` also writes `<name>.decisions.jsonl`, and `--replay` shows it against the
+  replay's clock (`TimelineSource`, or `--decisions LOG` for any harness log). Still open: the **live-play overlay**
+  table.
 
 ## 4. Tune bounds.json from real matches (user recordings)
 

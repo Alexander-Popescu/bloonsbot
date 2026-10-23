@@ -799,6 +799,30 @@ static void do_enable_slot(Ctx& c, const TaskNode& n, TCtx& t) {
         tw->weapons[(size_t)slot].enabled = n.x.enable;
 }
 
+// [C8-5] engine.tasks.special.change_subtask_enabled (CChangeSubtaskEnabledTask::FireAt @0x1003b1440): on the firing
+// tower's firing slot (the Support Chinook: the aircraft's slot 8, run as a crate's collect sub-task), cur =
+// disabled_root_tasks(ws, spec slot), discard ToEnable, add ToDisable, ws.private["disabled_tasks"] = sorted(cur)
+static void do_change_subtask(Ctx& c, const TaskNode& n, TCtx& t) {
+    Tower* tw = tctx_tower(t);
+    if (!tw || !t.has_slot || t.weapon_slot < 0 || t.weapon_slot >= (i64)tw->weapons.size() ||
+        !tw->weapons[(size_t)t.weapon_slot].present)
+        return;
+    const WeaponSpec* w = spec_of(c.s, *tw).weapon(t.weapon_slot);
+    if (!w) return;
+    WeaponSt& ws = tw->weapons[(size_t)t.weapon_slot];
+    std::vector<int> cur = ws.has_disabled ? ws.disabled_tasks : w->disabled_tasks;
+    for (int i : n.x.to_enable) cur.erase(std::remove(cur.begin(), cur.end(), i), cur.end());
+    for (int i : n.x.to_disable) cur.push_back(i);
+    std::sort(cur.begin(), cur.end());
+    cur.erase(std::unique(cur.begin(), cur.end()), cur.end());
+    std::vector<Val> vs;
+    vs.reserve(cur.size());
+    for (int i : cur) vs.push_back(Val::in(i));
+    dset(ws.priv, K2::disabled_tasks, Val::list(std::move(vs)));
+    ws.disabled_tasks = std::move(cur);
+    ws.has_disabled = true;
+}
+
 static i64 ammo_cap(Ctx& c, const Tower& tw, size_t slot) {
     const WeaponSpec* w = spec_of(c.s, tw).weapon((i64)slot);
     return (w && w->has_total_ammo) ? w->total_ammo : -1;
@@ -1292,8 +1316,8 @@ static void do_player_damage(Ctx& c, const TaskNode& n, TCtx& t) {
 
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
-// Still refused by static.py: LaunchAircraft (launched aircraft), ChangeSubtaskEnabled. TransferGame / RedeployTower
-// (binary_only in the reference) are TT_AIR_REPORT nodes (a report).
+// Still refused by static.py: LaunchAircraft (launched aircraft). TransferGame / RedeployTower (binary_only in the
+// reference) are TT_AIR_REPORT nodes (a report). [C8-5] ChangeSubtaskEnabled: TT_CHANGE_SUBTASK.
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     c.task_epoch++;  // [C4b] the TOWERS scan memo is stale once any task runs
     switch (node.type) {
@@ -1319,6 +1343,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_SACRIFICE: do_sacrifice(c, node, t); return;
         case TT_REMOVE_STATUS: do_remove_status(c, node, t); return;
         case TT_SPAWN_EVENT: do_spawn_event(c, node, t); return;
+        case TT_CHANGE_SUBTASK: do_change_subtask(c, node, t); return;  // [C8-5]
         case TT_CREATE_TOWER: case TT_OVERCLOCK: sub_run_task(c, node, t); return;  // package 7 (fs_subtowers.cpp)
         case TT_LAUNCH_AIRCRAFT: case TT_AIR_REPORT: air_run_task(c, node, t); return;  // package 6+ (fs_aircraft.cpp)
         case TT_PW_PROFILE: case TT_PW_INCOME: case TT_PW_MONEY: case TT_PW_IOT: case TT_PW_CPP: case TT_PW_CFL:
