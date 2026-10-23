@@ -946,6 +946,7 @@ class MarginArbiter(PriorityArbiter):
         self._policy_of: Any = None  # the behaviour the policy was resolved from
         #: an option key the next boundary takes when it is valid (``train.env.MacroEnv.branch``); cleared when used
         self.force_next: str | None = None
+        self.forced_taken: tuple[int, str] | None = None  # (tick, key) of the last forced choice
 
     def reset(self) -> None:
         from bloonsim.decision.options import MarginState
@@ -1082,6 +1083,7 @@ class MarginArbiter(PriorityArbiter):
         for attempt in range(len(opts) + 1):
             if fidx is not None and attempt == 0:
                 idx, logp = fidx, 0.0  # forced (the branch environment): not gated, not sampled
+                self.forced_taken = (now, opts[fidx].key)
                 break
             if choose is not None:
                 idx, logp = choose(logits, valid, key=(now, int(st.boundaries), attempt))
