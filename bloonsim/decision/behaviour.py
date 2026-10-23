@@ -30,10 +30,10 @@ rule exactly, so the default behaviour changes no decision):
 | ``reaction_price`` | ``reactions.reaction_catalogue`` through the ``ReactionConfig`` price fields | 10 + rank + scarcity / 1 / 2 / 50 + n / 20 + cost / 100 + 10 n |
 | ``fix_rank`` | ``player._defence_candidates`` | (cost, label) |
 | ``eco_choice`` | ``scripted._eco_sends``, ``actions.eco_options`` | the line's ``EcoPolicy`` (throughput, 0.035, 5 per decision) |
-| ``hold_value`` | declared (the priority arbiter *is* the rung order; a later arbiter reads it) | the rung numbers |
+| ``hold_value`` | ``margin_policy()``: ``actions.MarginArbiter.get_policy`` (train-value: a :class:`NetPolicy` over the ``margin_v1`` bundle; the priority arbiter *is* the rung order) | the rung numbers (``PriorityPolicy``) |
 | ``power_value`` | ``reactions.power_price`` | the catalogue price (keep-last / reserve stay gates) |
 | ``spot_rank`` | ``scripted._choose_spot`` (+ ``spot_rank.book`` picks the book file, ``spot_rank.targeting`` the mode) | the first legal candidate: explicit, book, SpotPlanner |
-| ``line_proposal`` | offline (``planner.mutate``'s ops; not wired on this branch) | ``OPS_SMALL`` |
+| ``line_proposal`` | offline: ``planner.search_lines(behaviour=)`` (``planner.mutate``'s ops; empty = the ``ops`` argument) | ``OPS_SMALL`` |
 
 plus ``arbitrate``: :meth:`Behaviour.arbiter` builds the arbiter of ``arbiter.kind`` (``actions.ARBITERS``; v1
 ``priority``).
@@ -612,6 +612,27 @@ class CheapPrior:
         """The value of holding cash for ``reason`` (fix / order / kill / danger / reserve / pending) against eco."""
         return float(self.b.get(f"hold_value.{reason}", 0.0))
 
+    def margin_policy(self) -> Any:
+        """[train-value] The margin arbiter's policy (G4 plan §4.5 ``MarginPolicy``; ``actions.MarginArbiter.
+        get_policy`` calls this): a :class:`NetPolicy` over ``fns["hold_value"]`` when the behaviour's weights
+        carry the ``margin_v1`` bundle, else ``options.PriorityPolicy`` (the ``hold_value.*`` rung numbers' order:
+        the priority-equivalent option first). One object per behaviour (stateless; cached)."""
+        pol = getattr(self, "_margin_policy", None)
+        if pol is not None:
+            return pol
+        fn = self.b.fns.get("hold_value")
+        if fn is None:
+            from bloonsim.decision.options import PriorityPolicy
+
+            pol = PriorityPolicy()
+        elif getattr(fn, "kind", None) == "margin_v1":
+            pol = NetPolicy(fn)
+        else:
+            raise ValueError(f"behaviour {self.b.name!r}: hold_value weights of kind "
+                             f"{getattr(fn, 'kind', type(fn).__name__)!r}; the margin policy needs a margin_v1 bundle")
+        self._margin_policy = pol
+        return pol
+
     # ---- spot_rank ----
     def spot_rank(self, step: Any, candidates: Sequence[tuple[str, tuple[float, float]]]) -> tuple[float, float] | None:
         """The spot of a place step among the legal candidates ``(source, point)`` in today's order (explicit,
@@ -631,6 +652,54 @@ class CheapPrior:
         """The planner's mutation op distribution (offline)."""
         ops = str(self.b.get("line_proposal.ops", ""))
         return tuple(o.strip() for o in ops.split(",") if o.strip())
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the margin policy over a margin_v1 bundle (train-value; G4 plan §3.8, §4.5)
+# ------------------------------------------------------------------------------------------------------------------
+
+class NetPolicy:
+    """The learned margin policy (``options.MarginPolicy``) over a ``margin_v1`` ``nets.NetBundle`` (hook
+    ``hold_value``; features ``s1/o1``): ``h = relu(state(x))``, ``e_k = relu(option(ox_k))``, logit_k =
+    ``joint([h || e_k])`` for all K options in one batch call, ``-inf`` off the mask; value = ``(v_win(h),
+    v_lives(h))`` (P(win), lives lost in the next 60 s / 150). numpy float32; the torch twin is
+    ``train.model.MarginNet`` (equal within 1e-5, tested)."""
+
+    name = "net"
+
+    def __init__(self, bundle: Any) -> None:
+        from bloonsim.decision.features import F, FEATURES_VERSION, G, OPTION_FEATURES_VERSION
+
+        want = f"{FEATURES_VERSION}/{OPTION_FEATURES_VERSION}"
+        feats = str(getattr(bundle, "features", ""))
+        if feats != want:
+            raise ValueError(f"hold_value bundle built on features {feats!r}; this player computes {want!r}")
+        if bundle["state"].in_dim != F or bundle["option"].in_dim != G:
+            raise ValueError(f"hold_value bundle takes F={bundle['state'].in_dim}, G={bundle['option'].in_dim}; "
+                             f"the features give F={F}, G={G}")
+        self.bundle = bundle
+        self.model_hash = str(bundle.model_hash)
+        self._state, self._option, self._joint = bundle["state"], bundle["option"], bundle["joint"]
+        self._win, self._lives = bundle["v_win"], bundle["v_lives"]
+
+    def _embed(self, x: np.ndarray) -> np.ndarray:
+        return np.maximum(self._state(np.asarray(x, dtype=np.float32).reshape(-1, self._state.in_dim)),
+                          np.float32(0.0))
+
+    def score(self, x: np.ndarray, ox: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        h = self._embed(x)                                                     # [1, 128]
+        o = np.asarray(ox, dtype=np.float32)
+        e = np.maximum(self._option(o), np.float32(0.0))                       # [K, 64]
+        j = np.concatenate([np.repeat(h, o.shape[0], axis=0), e], axis=1)      # [K, 192]
+        raw = self._joint(j)[:, 0]
+        m = np.asarray(mask, dtype=bool)
+        logits = np.where(m, raw, np.float32(-np.inf)).astype(np.float32)
+        value = np.array([self._win(h)[0, 0], self._lives(h)[0, 0]], dtype=np.float32)
+        return logits, value
+
+    def win_prob(self, x: np.ndarray) -> np.ndarray:
+        """P(win) of each row of ``x`` float32[n, F]."""
+        return self._win(self._embed(x))[:, 0].astype(np.float32)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -684,6 +753,6 @@ def eco_sends_limit(pol: Any, behaviour: Behaviour | None = None) -> int:
 
 
 __all__ = ["ALIASES", "BEHAVIOURS_DIR", "Behaviour", "CheapPrior", "DOC_KEYS", "HOOKS", "LinearScoreFn",
-           "POLICY_BLOCKS", "PlanPrior", "ScoreFn", "TOLERANCE_ZERO_FROM_ROUND", "apply_behaviour", "available",
+           "NetPolicy", "POLICY_BLOCKS", "PlanPrior", "ScoreFn", "TOLERANCE_ZERO_FROM_ROUND", "apply_behaviour", "available",
            "behaviour_for", "behaviour_source", "canonical_json", "clear_cache", "eco_features", "eco_sends_limit",
            "line_hashes", "load_behaviour", "plan_features", "rank_eco_options", "resolve_path", "threat_features"]
