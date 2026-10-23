@@ -102,8 +102,10 @@ class ToolRunner(Runner):
         from bloonsim.eval.harness import git_commit
 
         b = load_behaviour(behaviour)
-        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not slow", *G1_TESTS]
-        self.log(f"G1: {' '.join(cmd[1:])} (candidate {b.name} {b.hash[:16]})")
+        # through venv_run: this interpreter sees the venv's packages only on its sys.path, a child would not
+        cmd = [sys.executable, "-I", str(ROOT / "tools" / "venv_run.py"), str(ROOT), "-m", "pytest", "-q", "-p",
+               "no:cacheprovider", "-m", "not slow", *G1_TESTS]
+        self.log(f"G1: {' '.join(cmd[3:])} (candidate {b.name} {b.hash[:16]})")
         r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
         tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
         return {"passed": r.returncode == 0, "commit": git_commit(), "tests": list(G1_TESTS),
