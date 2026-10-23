@@ -277,6 +277,9 @@ void air_on_bloon_upgraded(Side& side, i64 old_id, i64 new_id);
 // ------------------------------------------------------------------------------------------------------------
 
 void init_keys_actions();
+// [sim-chinook-ability] abilities.aircraft_ability_slots (fs_actions.cpp): an aircraft's ManuallyFired slots that
+// UseAbility on its parent reaches (no RedeployTower root)
+void aircraft_ability_slots(const TowerSpec& ts, std::vector<i64>& out);
 int spec_for(const Data& d, int type_name, const std::vector<i64>& seq);  // static._spec_compiler, -1 = unsupported
 void fire_placement_sequence(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const std::vector<i64>& seq);
 

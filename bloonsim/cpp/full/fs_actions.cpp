@@ -1093,8 +1093,8 @@ static bool stat_truthy(Stats& st, int key) {
 // tap / pick / target branches in fs_subtowers.cpp sub_use_ability (package 7)
 // [sim-chinook-ability] abilities.aircraft_ability_slots: the ManuallyFired slots of an aircraft that UseAbility on its
 // parent reaches; a weapon with a RedeployTower root is left out (CNetworkGameController::HandleEvent<25> @0x10021d51e
-// skips weapon types 0xcd / 0xd6: the Redeploy and Overclock have their own messages 29 / 30)
-static void aircraft_ability_slots(const TowerSpec& ts, std::vector<i64>& out) {
+// skips weapon types 0xcd / 0xd6: the Redeploy and Overclock have their own messages 29 / 30); fs_obs.cpp reads it too
+void aircraft_ability_slots(const TowerSpec& ts, std::vector<i64>& out) {
     out.clear();
     for (size_t i = 0; i < ts.weapons.size(); i++) {
         const WeaponSpec* w = ts.weapons[i].get();

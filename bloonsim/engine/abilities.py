@@ -240,13 +240,22 @@ def ability_status(ms: "MatchState", gd: "GameData", tower: "TowerState") -> lis
 
     if tower.kind != "tower":
         return []
+    users: list[tuple["TowerState", int]] = [(tower, s) for s in tower_ability_slots(gd, tower)]
+    if not users:
+        # [sim-chinook-ability] the aircraft route: the abilities UseAbility(tower) reaches on its aircraft (the first
+        # aircraft in children order listing a slot reports it)
+        side = ms.sides[tower.owner]
+        for cid in tower.children:
+            c = side.towers.get(cid)
+            if c is not None and c.kind == "aircraft":
+                users += [(c, s) for s in aircraft_ability_slots(gd, c) if all(s != u[1] for u in users)]
     out = []
-    for slot in tower_ability_slots(gd, tower):
-        ws = tower.weapons[slot] if slot < len(tower.weapons) else None
+    for user, slot in users:
+        ws = user.weapons[slot] if slot < len(user.weapons) else None
         if ws is None:
             continue
         left = 0.0
         if ws.phase == WeaponPhase.COOLDOWN:
-            left = max(0.0, f32(ability_cooldown(gd, tower, slot) - ws.timer))
+            left = max(0.0, f32(ability_cooldown(gd, user, slot) - ws.timer))
         out.append((slot, float(left)))
     return out
