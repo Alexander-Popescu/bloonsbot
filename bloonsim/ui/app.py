@@ -12,7 +12,10 @@ once, then ``drive(match, slots, pacer.ticks_due(frame_dt))`` every frame; the s
 ``bloonsim.ui.dev.FakeDriver`` (a toy preview, clearly bannered). ``--dev`` forces the preview.
 
 Spectator modes (the window plays no side): ``--bot search [--bot-side 0|1] --opponent scripted|br [--workers N]``
-watches the decision player (``bloonsim.ui.botgame``: the match on a sim thread, so a think never stalls a frame).
+watches the decision player (``bloonsim.ui.botgame``: the match on a sim thread, so a think never stalls a frame),
+with the players' cursors and clicks (``overlay.CursorOverlay``, key ``c``) and the bot's analysis table
+(``table.TableOverlay``, key ``t``, fed by the bot's decision log; with ``--record`` it is also saved as
+``<name>.decisions.jsonl`` beside the replay).
 """
 
 from __future__ import annotations
@@ -451,11 +454,23 @@ def _check_map(catalog: "UiCatalog", map_name: str) -> bool:
     return True
 
 
-def spectator_overlays(driver: Any, title: str = "") -> list[Any]:
-    """The overlays of a watched game: the status line, the players' cursors and clicks (``c`` toggles)."""
+def spectator_overlays(driver: Any, title: str = "", table_source: Any = None) -> list[Any]:
+    """The overlays of a watched game: the players' cursors and clicks (``c`` toggles), the status line and, with a
+    decision log source (``table.LiveSource`` / ``table.TimelineSource``), the analysis table (``t`` toggles)."""
     from bloonsim.ui.overlay import CursorOverlay, StatusOverlay
 
-    return [CursorOverlay((0, 1)), StatusOverlay(title)]
+    out: list[Any] = [CursorOverlay((0, 1)), StatusOverlay(title)]
+    if table_source is not None:
+        from bloonsim.ui.table import TableOverlay
+
+        out.append(TableOverlay(table_source))
+    return out
+
+
+def decisions_path(record: str | Path) -> Path:
+    """The decision log written next to a ``--record`` replay: ``<name>.decisions.jsonl``."""
+    p = Path(record)
+    return p.with_name(p.stem + ".decisions.jsonl")
 
 
 def _main_bot(args: argparse.Namespace) -> int:
@@ -478,15 +493,23 @@ def _main_bot(args: argparse.Namespace) -> int:
                                                              f"{args.map}-seed{args.seed}-{args.bot}.json"))
     if args.workers > 0:
         print(f"starting {args.workers} fork workers ...", file=sys.stderr)
+    from bloonsim.ui.table import LiveSource, UiLogSink
+
+    # the bot's decision log feeds the analysis table (and, with --record, <name>.decisions.jsonl beside the replay)
+    if record is not None:
+        Path(record).parent.mkdir(parents=True, exist_ok=True)
+    sink = UiLogSink(decisions_path(record) if record is not None else None)
     driver = bot_match(gd, map_name=args.map, seed=args.seed, bot=args.bot, bot_side=args.bot_side,
-                       opponent=opponent, workers=args.workers, record=record is not None)
+                       opponent=opponent, workers=args.workers, record=record is not None, log_sink=sink)
     me, other = driver.names[args.bot_side], driver.names[1 - args.bot_side]
     driver.side_labels = (f"BOT {me}", other)
     options = UiOptions(scale=args.scale, speed=args.speed, human_player=args.bot_side, debug_overlay=args.debug,
                         record_replay=record)
     title = f"{me} (p{args.bot_side}) vs {other}"
     run_ui(driver.match.state.config, None, gd, options, driver=driver, catalog=catalog, max_frames=args.frames,
-           screenshot=args.screenshot, overlays=spectator_overlays(driver, title))
+           screenshot=args.screenshot, overlays=spectator_overlays(driver, title, LiveSource(sink)))
+    if record is not None and sink.path is not None:
+        print(f"decision log saved to {sink.path}", file=sys.stderr)
     if driver.error:
         print(driver.error, file=sys.stderr)
         return 1
