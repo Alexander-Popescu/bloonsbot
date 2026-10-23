@@ -1377,12 +1377,26 @@ is the crate's owner tower and weapon slot (`run_collect_subtasks`). A crate col
 runs the sub-task with no tower: no flip (the cash and lives are paid, `collectables._collect`). An upgrade of the
 parent moves the aircraft's weapon (mirror included, `air_on_parent_upgraded`); a new weapon starts without the set.
 
-**Not reachable through an action, in either engine.** `UseAbility` on the Heli is `NO_ABILITY` (the parent's own spec
-has no weapons; the Chinook is the aircraft's slot 8) and an aircraft id is `NO_SUCH_TOWER` (`_find_tower` accepts
-only `kind == "tower"`); the replay mapping's `UseAbility(parent, ability_index)` of a recorded Chinook use is therefore
-rejected on both engines. The Python reference has no aircraft-ability route; adding one is an engine change with its
-own RE evidence (out of this branch). Until then the Chinook fires in the sim only from a state whose aircraft weapon
-was begun (the zoo prelude below, or an imported live state with the weapon in WINDUP).
+**Reachable through UseAbility since `sim-chinook-ability` (2026-10-23, `docs/simulator/CHINOOK_ABILITY_2026-10-23.md`).**
+When this branch landed, `UseAbility` on the Heli was `NO_ABILITY` (the parent's own spec has no weapons; the Chinook
+is the aircraft's slot 8) and an aircraft id was `NO_SUCH_TOWER`, so the Chinook fired only from a state whose
+aircraft weapon was begun (the zoo prelude below). Now a tower whose own spec has no ability fires its live
+aircraft's (the aircraft route, both engines): `engine.abilities.aircraft_user` / `use_ability` and
+`fs_actions.cpp do_ability` (`aircraft_user`, `aircraft_ability_slots`: ManuallyFired slots without a RedeployTower
+root, so slot 7 Redeploy stays `no_ability`). The aircraft is the user tower for the readiness checks and
+`begin_firing`. The evidence is the button (`CAbilityButton::FireNextWeapon` @0x10033c15e sends event 25 with the
+weapon's own tower, the aircraft, and its slot index) and the mirror handler (@0x10021d4b6: aircraft manager, slot
+`ability_index`, `BeginFiring`; weapon types 0xcd / 0xd6, Redeploy / Overclock, skipped). An aircraft id is still
+`no_such_tower`: the action names the parent, as the replay mapping does. `TowerView.ability_ready` of the parent
+lists the aircraft's slot (`abilities.ability_status`, `fs_obs.cpp ability_ready`). The reaction catalogue reads
+`abilities.usable_ability_slots`. ABI unchanged (19). Zoo `chinook_ability` (use at +5, refused in cooldown at
++90, sell in cooldown and re-buy at +120, the fresh aircraft used at +146, the planted 2/4 cooldown over at +420,
+Ace Ground Zero through the same route): `tools/diff_engines.py --zoo chinook_ability --strict --every 1 --ticks
+1800` all native, no divergence (`test_aircraft_native.py::test_chinook_ability_zoo_every_tick`). Swamp trace: the
+43 recorded Chinook uses are derived from their crates (`trace/inputs.py`, a new `CCollectableTask` of a list aircraft
+keyed by pointer and owner -> `UseAbility(parent, 8)`). All 43 are accepted. The sim fires each crate in its
+recorded frame, and each collection pays 3,500, the recorded cash step. The remaining differences are crate
+positions and collection ticks (-32..+23): a v3 trace records no aircraft position (CHINOOK_ABILITY §3).
 
 **Zoo `heli_chinook`** (`tests/fast/zoos.py`): `HeliPilot@0/4`, `@2/4`, `@1/4`, two of each per field, round 25,
 park, lives 1,000, cash 50,000, 1800 ticks. New zoo pieces: prelude `chinook` (state only: BeginFiring on every list

@@ -22,6 +22,9 @@ Boost for ``boost`` zoos). Names:
 * C8-5: ``heli_chinook`` (preludes ``chinook`` = the aircraft's Support Chinook begun in the start state and
   ``chinook_lives@a/b`` = a planted runtime disabled-task set, ``collects``, ``rebuys``, ``upgrades``): the Heli x/4
   crates and ChangeSubtaskEnabled.
+* sim-chinook-ability: ``chinook_ability`` (prelude ``chinook_cooldown@a/b:S`` = the aircraft's Chinook planted S s into
+  its cooldown; ``abilities`` naming the parent Heli / Ace; a ``rebuys`` entry's fifth part = a UseAbility on the
+  re-bought tower): aircraft abilities used through the action.
 
 A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
 first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
@@ -248,7 +251,7 @@ FIXED: dict[str, Zoo] = {
     "air_sale": Zoo(("HeliPilot@1/3", "MonkeyAce@4/0", "MonkeyBuccaneer@4/0"), 0, 26, "park",
                     loadout=("HeliPilot", "MonkeyAce", "MonkeyBuccaneer"), ticks=900),
     # [C8-5] Heli x/4 Support Chinook (the list aircraft's ManuallyFired slot 8, begun in the start state: prelude
-    # "chinook"; no action reaches an aircraft's ability, see _begin_chinook). Root task 0 is a cash crate (1,750)
+    # "chinook"; the action route is zoo chinook_ability, see _begin_chinook). Root task 0 is a cash crate (1,750)
     # whose collect sub-task ChangeSubtaskEnabled flips the weapon's runtime disabled set [1] -> [0]; root task 1 a
     # lives crate (50-75) flipping it back. "chinook_lives@1/4": the 1/4 aircraft start with the runtime set [0] (as
     # after a collected cash crate), so they drop lives crates. Player 0 collects at +60 (cash and lives, both flips),
@@ -478,8 +481,8 @@ def _chinook_slots(gd: Any, plane: Any) -> list[int]:
 
 def _begin_chinook(gd: Any, state: Any) -> None:
     """[C8-5] BeginFiring on every list aircraft's Support Chinook slot (what the ability button does: the first
-    TOWERS phase fires it). UseAbility cannot do it in either engine: the parent Heli's own spec has no weapons
-    (NO_ABILITY) and an aircraft is not a tower an action can name (NO_SUCH_TOWER)."""
+    TOWERS phase fires it), as a start state. [sim-chinook-ability] UseAbility on the parent Heli does the same
+    through the aircraft route since then (zoo ``chinook_ability``)."""
     from bloonsim.engine.towers import spec as tower_spec
     from bloonsim.engine.weapons import begin_firing
 
