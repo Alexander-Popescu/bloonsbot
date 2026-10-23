@@ -1,0 +1,42 @@
+{
+ "built": {
+  "active": [
+   "br_10x",
+   "br_bank18",
+   "br_bank22",
+   "br_killfinder",
+   "br_killfinder_deep",
+   "br_trig_tb",
+   "xs_g3_8"
+  ],
+  "commit": "0fffe1f",
+  "date": "2026-10-23",
+  "eps": 0.2,
+  "excluded_duplicates": [
+   "xs_g1_8"
+  ],
+  "floor_lb": 0.2,
+  "include": [],
+  "min_cell_games": 12,
+  "per_map": true,
+  "pool_sha16": "ac8fb525d66a875e",
+  "yardstick": [
+   "br_killfinder",
+   0.15
+  ]
+ },
+ "by_map": {},
+ "champion_id": 0,
+ "meta": "uniform",
+ "name": "lg0",
+ "schema": 1,
+ "weights": {
+  "br_10x": 0.142858,
+  "br_bank18": 0.142857,
+  "br_bank22": 0.142857,
+  "br_killfinder": 0.142857,
+  "br_killfinder_deep": 0.142857,
+  "br_trig_tb": 0.142857,
+  "xs_g3_8": 0.142857
+ }
+}

@@ -30,7 +30,7 @@ int R_INVALID_PLACEMENT, R_NO_SUCH_TOWER, R_NOT_OWNER, R_MAX_TIER, R_ILLEGAL_CRO
 int mask, bounds, overlap, why_path, why_rng, claimed, MonkeyFarmer, BananaFarm, farmer_no_data, farmer_lobby,
     farmer_farm;
 int PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, WithdrawBank,
-    HoverCollect;
+    HoverCollect, RedeployTower;
 }  // namespace KA
 
 void init_keys_actions() {
@@ -51,7 +51,8 @@ void init_keys_actions() {
     I(PlaceTower, "PlaceTower") I(UpgradeTower, "UpgradeTower") I(SellTower, "SellTower")
     I(SetTargeting, "SetTargeting") I(SetAimPoint, "SetAimPoint") I(UseAbility, "UseAbility")
     I(TowerCommand, "TowerCommand") I(CollectAt, "CollectAt") I(WithdrawBank, "WithdrawBank")
-    I(HoverCollect, "HoverCollect") I(claimed, "claimed") I(MonkeyFarmer, "MonkeyFarmer") I(BananaFarm, "BananaFarm")
+    I(HoverCollect, "HoverCollect") I(RedeployTower, "RedeployTower")
+    I(claimed, "claimed") I(MonkeyFarmer, "MonkeyFarmer") I(BananaFarm, "BananaFarm")
     I(farmer_no_data, "MonkeyFarmer: not in the game data")
     I(farmer_lobby, "MonkeyFarmer: LobbyRules.ShouldAllowMonkeyFarmer is false")
     I(farmer_farm, "MonkeyFarmer: needs a BananaFarm in the loadout")
@@ -1090,19 +1091,69 @@ static bool stat_truthy(Stats& st, int key) {
 
 // match.match._do_ability -> engine.abilities.use_ability(begin=True); tower-targeted (OverclockTask) abilities: the
 // tap / pick / target branches in fs_subtowers.cpp sub_use_ability (package 7)
+// [sim-chinook-ability] abilities.aircraft_ability_slots: the ManuallyFired slots of an aircraft that UseAbility on its
+// parent reaches; a weapon with a RedeployTower root is left out (CNetworkGameController::HandleEvent<25> @0x10021d51e
+// skips weapon types 0xcd / 0xd6: the Redeploy and Overclock have their own messages 29 / 30); fs_obs.cpp reads it too
+void aircraft_ability_slots(const TowerSpec& ts, std::vector<i64>& out) {
+    out.clear();
+    for (size_t i = 0; i < ts.weapons.size(); i++) {
+        const WeaponSpec* w = ts.weapons[i].get();
+        if (!w || !w->manually_fired) continue;
+        bool redeploy = false;
+        for (const TaskNode& n : w->tasks)
+            if (n.type_name == KA::RedeployTower) { redeploy = true; break; }
+        if (!redeploy) out.push_back((i64)i);
+    }
+}
+
+static bool ability_ready_c(const Tower& t, i64 slot) {
+    return slot >= 0 && slot < (i64)t.weapons.size() && t.weapons[(size_t)slot].present &&
+           t.weapons[(size_t)slot].phase == WP_IDLE && t.weapons[(size_t)slot].enabled;
+}
+
+// [sim-chinook-ability] abilities.aircraft_user: a tower whose own spec has no ability fires the ability of its live
+// aircraft (children order); the first aircraft whose slot is ready, else the first that has the slot; nullptr = none
+static Tower* aircraft_user(Ctx& c, const Tower& t, bool has_slot, i64 want, i64* slot_out) {
+    Side& side = c.s.sides[(size_t)t.owner];
+    Tower* first = nullptr;
+    i64 first_slot = -1;
+    std::vector<i64> aslots;
+    for (i64 cid : t.children) {
+        Tower* ch = side.tower(cid);
+        if (!ch || ch->kind != K2::k_aircraft) continue;
+        aircraft_ability_slots(spec_of(c.s, *ch), aslots);
+        if (aslots.empty()) continue;
+        i64 s = has_slot ? want : aslots[0];
+        if (!contains_l(aslots, s)) continue;
+        if (ch->enabled && ability_ready_c(*ch, s)) { *slot_out = s; return ch; }
+        if (!first) { first = ch; first_slot = s; }
+    }
+    *slot_out = first_slot;
+    return first;
+}
+
 static ActionRes do_ability(Ctx& c, const PendingAction& a) {
     int p = (int)a.player;
     int reason;
     Tower* t = find_tower(c, p, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
     if (pw_ui_disabled(c.s, p, PWF_ABILITIES)) return reject(c, a, KA::R_ABILITIES_BLOCKED);  // [pkg8] Deactivated Abilities
-    const TowerSpec& ts = spec_of(c.s, *t);
+    const TowerSpec* tsp = &spec_of(c.s, *t);
     std::vector<i64> slots;
-    for (size_t i = 0; i < ts.weapons.size(); i++)
-        if (ts.weapons[i] && ts.weapons[i]->manually_fired) slots.push_back((i64)i);
-    if (slots.empty()) return reject(c, a, KA::R_NO_ABILITY);
-    i64 slot = a.has_slot ? a.slot : slots[0];
-    if (!contains_l(slots, slot)) return reject(c, a, KA::R_NO_ABILITY);
+    for (size_t i = 0; i < tsp->weapons.size(); i++)
+        if (tsp->weapons[i] && tsp->weapons[i]->manually_fired) slots.push_back((i64)i);
+    i64 slot;
+    if (slots.empty()) {
+        // [sim-chinook-ability] the aircraft's ability (Heli x/4 Vital Supplies, Ace Ground Zero): the user is the aircraft
+        Tower* air = aircraft_user(c, *t, a.has_slot, a.slot, &slot);
+        if (!air) return reject(c, a, KA::R_NO_ABILITY);
+        t = air;
+        tsp = &spec_of(c.s, *t);
+    } else {
+        slot = a.has_slot ? a.slot : slots[0];
+        if (!contains_l(slots, slot)) return reject(c, a, KA::R_NO_ABILITY);
+    }
+    const TowerSpec& ts = *tsp;
     if (stat_truthy(c.s.players[p].stats, KA::abilities_blocked)) return reject(c, a, KA::R_ABILITIES_BLOCKED);
     bool ready = slot >= 0 && slot < (i64)t->weapons.size() && t->weapons[(size_t)slot].present &&
                  t->weapons[(size_t)slot].phase == WP_IDLE && t->weapons[(size_t)slot].enabled;

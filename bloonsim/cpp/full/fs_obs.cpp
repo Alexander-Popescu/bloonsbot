@@ -193,16 +193,35 @@ PyObject* loadout_towers(const Player& p) {
     return t;
 }
 
-// abilities.ability_status: (slot, seconds left) per ManuallyFired slot of a "tower"
+// abilities.ability_status: (slot, seconds left) per ManuallyFired slot of a "tower"; [sim-chinook-ability] a tower
+// without one reports its aircraft's (abilities.aircraft_ability_slots; the first aircraft listing a slot)
 PyObject* ability_ready(const State& s, const Tower& t, std::string* why) {
     std::vector<PyObject*> out;
     if (t.kind != K2::k_tower || t.spec < 0) return tup(out);
-    const TowerSpec& ts = *s.data->specs[(size_t)t.spec];
-    for (size_t slot = 0; slot < ts.weapons.size(); slot++) {
-        const WeaponSpec* w = ts.weapons[slot].get();
-        if (!w || !w->manually_fired) continue;
-        if (slot >= t.weapons.size() || !t.weapons[slot].present) continue;
-        const WeaponSt& ws = t.weapons[slot];
+    std::vector<std::pair<const Tower*, size_t>> users;
+    const TowerSpec& own = *s.data->specs[(size_t)t.spec];
+    for (size_t slot = 0; slot < own.weapons.size(); slot++)
+        if (own.weapons[slot] && own.weapons[slot]->manually_fired) users.push_back({&t, slot});
+    if (users.empty()) {
+        Side& side = const_cast<Side&>(s.sides[(size_t)t.owner]);  // Side::tower is a non-const lookup; nothing written
+        std::vector<i64> aslots;
+        for (i64 cid : t.children) {
+            const Tower* ch = side.tower(cid);
+            if (!ch || ch->kind != K2::k_aircraft || ch->spec < 0) continue;
+            aircraft_ability_slots(*s.data->specs[(size_t)ch->spec], aslots);
+            for (i64 a : aslots) {
+                bool dup = false;
+                for (auto& u : users) dup = dup || (i64)u.second == a;
+                if (!dup) users.push_back({ch, (size_t)a});
+            }
+        }
+    }
+    for (auto& u : users) {
+        const Tower& ut = *u.first;
+        size_t slot = u.second;
+        const WeaponSpec* w = s.data->specs[(size_t)ut.spec]->weapons[slot].get();
+        if (slot >= ut.weapons.size() || !ut.weapons[slot].present) continue;
+        const WeaponSt& ws = ut.weapons[slot];
         double left = 0.0;
         if (ws.phase == WP_COOLDOWN) {
             if (!w->has_cooldown_time) {
@@ -210,7 +229,7 @@ PyObject* ability_ready(const State& s, const Tower& t, std::string* why) {
                 for (PyObject* o : out) Py_XDECREF(o);
                 return nullptr;
             }
-            double cd = mod_value(t.mods, KM::AbilityCooldown, w->cooldown_time);
+            double cd = mod_value(ut.mods, KM::AbilityCooldown, w->cooldown_time);
             left = py_max0(f32(cd - ws.timer));
         }
         PyObject* pair = PyTuple_New(2);

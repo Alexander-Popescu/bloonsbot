@@ -22,6 +22,9 @@ Boost for ``boost`` zoos). Names:
 * C8-5: ``heli_chinook`` (preludes ``chinook`` = the aircraft's Support Chinook begun in the start state and
   ``chinook_lives@a/b`` = a planted runtime disabled-task set, ``collects``, ``rebuys``, ``upgrades``): the Heli x/4
   crates and ChangeSubtaskEnabled.
+* sim-chinook-ability: ``chinook_ability`` (prelude ``chinook_cooldown@a/b:S`` = the aircraft's Chinook planted S s into
+  its cooldown; ``abilities`` naming the parent Heli / Ace; a ``rebuys`` entry's fifth part = a UseAbility on the
+  re-bought tower): aircraft abilities used through the action.
 
 A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
 first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
@@ -248,7 +251,7 @@ FIXED: dict[str, Zoo] = {
     "air_sale": Zoo(("HeliPilot@1/3", "MonkeyAce@4/0", "MonkeyBuccaneer@4/0"), 0, 26, "park",
                     loadout=("HeliPilot", "MonkeyAce", "MonkeyBuccaneer"), ticks=900),
     # [C8-5] Heli x/4 Support Chinook (the list aircraft's ManuallyFired slot 8, begun in the start state: prelude
-    # "chinook"; no action reaches an aircraft's ability, see _begin_chinook). Root task 0 is a cash crate (1,750)
+    # "chinook"; the action route is zoo chinook_ability, see _begin_chinook). Root task 0 is a cash crate (1,750)
     # whose collect sub-task ChangeSubtaskEnabled flips the weapon's runtime disabled set [1] -> [0]; root task 1 a
     # lives crate (50-75) flipping it back. "chinook_lives@1/4": the 1/4 aircraft start with the runtime set [0] (as
     # after a collected cash crate), so they drop lives crates. Player 0 collects at +60 (cash and lives, both flips),
@@ -261,6 +264,21 @@ FIXED: dict[str, Zoo] = {
                         loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("chinook", "chinook_lives@1/4"),
                         ticks=1800, lives=1000, cash=50000.0, collects=("60@0", "240@1"),
                         rebuys=("HeliPilot@0/4@120@0", "HeliPilot@2/4@120@1"), upgrades=("HeliPilot@300@0",)),
+    # [sim-chinook-ability] the aircraft abilities used through the action (UseAbility(parent): the aircraft route of
+    # engine.abilities.use_ability / fs_actions.cpp do_ability, docs/simulator/CHINOOK_ABILITY_2026-10-23.md): Heli 0/4
+    # and 2/4 Vital Supplies (aircraft slot 8) and Ace x/4 Ground Zero (aircraft slot 5), two of each per field.
+    # Prelude "chinook_cooldown@2/4:55": the 2/4 aircraft start 55 s into their 60 s cooldown. +5: every 0/4 and Ace
+    # accepted (a fresh aircraft's ability is ready), every 2/4 ability_not_ready; +60 both players collect (cash
+    # crates, sets [1] -> [0]); +90 every Heli ability_not_ready (cooldown); +120 player 0 sells its 0/4s in cooldown
+    # with their crates collected, buys them back (+122 .. +126) and uses the fresh aircraft at +146 (accepted: the
+    # buy / use / sell loop of the swamp trace); +300 player 0 collects; +420 the 2/4s accepted (cooldown over), player
+    # 1's 0/4s not ready, player 0's sold ids no_such_tower; +500 both collect; +600 the Aces not ready (45 s)
+    "chinook_ability": Zoo(("HeliPilot@0/4", "HeliPilot@2/4", "MonkeyAce@2/4"), 0, 25, "park",
+                           loadout=("HeliPilot", "MonkeyAce", "DartMonkey"), prelude=("chinook_cooldown@2/4:55",),
+                           ticks=1800, lives=1000, cash=50000.0, collects=("60", "300@0", "500"),
+                           rebuys=("HeliPilot@0/4@120@0@20",),
+                           abilities=("HeliPilot@5", "MonkeyAce@5", "HeliPilot@90", "HeliPilot@420",
+                                      "MonkeyAce@600")),
     # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
     # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
     # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out
@@ -435,10 +453,13 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     lives_combos = [x.split("@", 1)[1] for x in zoo.prelude if x.startswith("chinook_lives@")]
     if lives_combos:
         _chinook_lives(gd, st, lives_combos)
+    cool = [x.split("@", 1)[1] for x in zoo.prelude if x.startswith("chinook_cooldown@")]
+    if cool:
+        _chinook_cooldown(gd, st, cool)
     if "chinook" in zoo.prelude:
         _begin_chinook(gd, st)
     state_only = {"begin_abilities", "begin_shadow", "camo_regrow", "no_sends", "chinook"}
-    rest = {x for x in zoo.prelude if not x.startswith("chinook_lives@")} - state_only
+    rest = {x for x in zoo.prelude if not x.startswith(("chinook_lives@", "chinook_cooldown@"))} - state_only
     return run_prelude(gd, st, zoo.prelude) if rest else st
 
 
@@ -460,8 +481,8 @@ def _chinook_slots(gd: Any, plane: Any) -> list[int]:
 
 def _begin_chinook(gd: Any, state: Any) -> None:
     """[C8-5] BeginFiring on every list aircraft's Support Chinook slot (what the ability button does: the first
-    TOWERS phase fires it). UseAbility cannot do it in either engine: the parent Heli's own spec has no weapons
-    (NO_ABILITY) and an aircraft is not a tower an action can name (NO_SUCH_TOWER)."""
+    TOWERS phase fires it), as a start state. [sim-chinook-ability] UseAbility on the parent Heli does the same
+    through the aircraft route since then (zoo ``chinook_ability``)."""
     from bloonsim.engine.towers import spec as tower_spec
     from bloonsim.engine.weapons import begin_firing
 
@@ -487,6 +508,27 @@ def _chinook_lives(gd: Any, state: Any, combos: list[str]) -> None:
                 if plane is not None and plane.kind == "aircraft":
                     for slot in _chinook_slots(gd, plane):
                         plane.weapons[slot].private["disabled_tasks"] = [0]
+
+
+def _chinook_cooldown(gd: Any, state: Any, entries: list[str]) -> None:
+    """[sim-chinook-ability] ``"a/b:S"``: the Chinook slot of the aircraft of every tower of crosspath ``a/b`` is in
+    COOLDOWN with ``S`` seconds already elapsed (as S seconds after a use), so it is ready ``60 - S`` s into the zoo."""
+    from bloonsim.engine.towers import WeaponPhase
+    from bloonsim.f32 import f32
+
+    for e in entries:
+        combo, secs = e.split(":")
+        seq = _combo_seq(combo)
+        for side in state.sides:
+            for t in side.towers.values():
+                if t.kind != "tower" or tuple(t.upgrade_seq) != seq:
+                    continue
+                for cid in t.children:
+                    plane = side.towers.get(cid)
+                    if plane is not None and plane.kind == "aircraft":
+                        for slot in _chinook_slots(gd, plane):
+                            plane.weapons[slot].phase = WeaponPhase.COOLDOWN
+                            plane.weapons[slot].timer = f32(float(secs))
 
 
 #: [pkg1+] camo / regrow sent waves queued on both fields by the ``camo_regrow`` prelude (state only, no Python tick)
@@ -678,8 +720,9 @@ def upgrade_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
 
 def ability_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
     """[sim-cobra] ``(submit tick, StampedAction)`` of the zoo's ``abilities`` entries (both players; the towers of the
-    named type with an ability slot in the zoo's start state, in id order)."""
-    from bloonsim.engine.abilities import tower_ability_slots
+    named type with an ability slot in the zoo's start state, in id order; [sim-chinook-ability] an aircraft's
+    ability counts: ``abilities.usable_ability_slots``)."""
+    from bloonsim.engine.abilities import usable_ability_slots
     from bloonsim.match.actions import StampedAction, UseAbility
 
     st = zoo_state(gd, zoo)
@@ -689,7 +732,7 @@ def ability_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
         at = tick + int(off)
         for p in (0, 1):
             for t in sorted(st.sides[p].towers.values(), key=lambda t: t.id):
-                if t.type_name == name and t.kind == "tower" and tower_ability_slots(gd, t):
+                if t.type_name == name and t.kind == "tower" and usable_ability_slots(st.sides[p], gd, t):
                     out.append((at, StampedAction(tick=at, player=p, seq=-1, action=UseAbility(t.id))))
     return out
 
@@ -774,8 +817,9 @@ def rebuy_spots(gd: Any, zoo: Zoo, entry: str) -> list[tuple[float, float]]:
 def rebuy_actions(gd: Any, zoo: Zoo, tick: int, base: list[tuple[int, Any]]) -> list[tuple[int, Any]]:
     """[C8-5] The UpgradeTower steps of the ``rebuys`` towers (one tier per tick from 3 ticks after the sale, in the
     crosspath's purchase order). The placed towers' ids are read from a Python run of the zoo with the ``base``
-    actions up to the last placement (ids are shared by every task, so they are known only by running)."""
-    from bloonsim.match.actions import PlaceTower, StampedAction, UpgradeTower
+    actions up to the last placement (ids are shared by every task, so they are known only by running).
+    [sim-chinook-ability] A fifth entry part ``N``: UseAbility on each re-bought tower N ticks after its last upgrade."""
+    from bloonsim.match.actions import PlaceTower, StampedAction, UpgradeTower, UseAbility
     from bloonsim.match.match import Match
 
     if not zoo.rebuys:
@@ -805,6 +849,10 @@ def rebuy_actions(gd: Any, zoo: Zoo, tick: int, base: list[tuple[int, Any]]) -> 
             for k, path in enumerate(seq):
                 at = tick + off + 3 + k
                 out.append((at, StampedAction(tick=at, player=t.owner, seq=-1, action=UpgradeTower(int(tid), path))))
+            parts = e.split("@")
+            if len(parts) > 4 and parts[4]:
+                at = tick + off + 2 + len(seq) + int(parts[4])
+                out.append((at, StampedAction(tick=at, player=t.owner, seq=-1, action=UseAbility(int(tid)))))
     return out
 
 

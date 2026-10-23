@@ -288,12 +288,16 @@ Reference `engine/tasks/special.py:368-467` and the three player-level couplings
 | `sim-cobra` **[x] 2026-10-22, PERFORMANCE.md §9.17 (Cobra 91 / 91, ABI 18 before the heli merge)** | `fs_tasks.h` / `fs_tasks.cpp` (3 nodes + report), `fs_round.cpp` (tick_wave), `fs_match.cpp` (cooldown_of, player_damage handler), `fs_io.cpp` (flags, Player field, NetMsg kind), `fs.h` (Player) | `static.py` 3 compilers, `bridge.py` flags / `_NET_KINDS`, `zoos.py` `cobra`, `test_tasks_native.py`, the test rewiring of §4.2, `known_fallbacks.json`, `sweep_verdicts.json`, PERFORMANCE.md §9.17 | 2.5 d | 19 | heli |
 | `dec-native-guard` (§6a) **[x] landed 2026-10-22** | none | `reactions.py`, `counters.py`, `bridge.py` (one public helper), `tests/decision` | 0.5 d | - | main (disjoint from `c10-forks` part 2) |
 
-**`sim-heli-chinook`, what is still open** (PERFORMANCE.md §9.16): the Chinook's crates and `ChangeSubtaskEnabled`
-run natively and exactly, but no action fires the Chinook in either engine: `UseAbility` on the Heli is `NO_ABILITY`
-(the parent's spec has no weapons, the ability is the aircraft's slot 8) and an aircraft id is `NO_SUCH_TOWER`, so a
-recorded Chinook use (the swamp human's 43) mapped to either `UseAbility` is rejected (not checked on the swamp replay
-here). A Python-reference route for aircraft abilities (with its RE
-evidence) is the follow-up; the zoo begins the slot in its start state instead.
+**`sim-heli-chinook`, what was still open** (PERFORMANCE.md §9.16): the Chinook's crates and `ChangeSubtaskEnabled`
+ran natively and exactly, but no action fired the Chinook in either engine (`UseAbility` on the Heli was
+`NO_ABILITY`, an aircraft id `NO_SUCH_TOWER`). **[x] Closed by `sim-chinook-ability` (2026-10-23,
+`docs/simulator/CHINOOK_ABILITY_2026-10-23.md`).** `UseAbility(parent, slot)` on a tower without abilities fires
+its live aircraft's ability in both engines (the aircraft route; Ace Ground Zero too; the Redeploy slot 7 is left
+out, as the client's event-25 handler does). Zoo `chinook_ability` is strict-exact over 1800 ticks. The swamp
+human's 43 Chinook uses are derived from their crates and all accepted, each crate in its recorded frame, each
+paying the recorded 3,500. The observation and the reaction catalogue list the aircraft's ability on the parent.
+Still open: the Redeploy (`TowerCommand("redeploy")`, RedeployTower `binary_only`), and crate positions on v3 traces
+(no aircraft position recorded).
 
 **`dec-native-guard`, what landed** (DESIGN.md "Refused native specs"): `bridge.upgrade_native(gd, type, seq, path)`
 and the candidate filter (`reactions.sell_buy_actions`, the catalogue's `buy:` reactions via

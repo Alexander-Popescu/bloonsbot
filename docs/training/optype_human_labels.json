@@ -1,0 +1,5 @@
+{
+ "schema": 1,
+ "doc": "Hand labels of human recordings for the opponent-type prior (docs/training/OPTYPE.md, G4_STAGES45_PLAN 3.4): 'labels' maps a rows tag 'human:<recording file>' to one of farmer, banker, early_rusher, trigger_rusher, eco_rusher, heavy_rusher (the labelled player's type). Empty until Assault recordings exist (D5); tools/train_optype.py eval reports the agreement of the posterior's top type at round 13.",
+ "labels": {}
+}
