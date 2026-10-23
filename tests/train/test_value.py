@@ -243,3 +243,189 @@ def test_behaviour_with_bundle_gives_netpolicy(tmp_path):
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=str(ROOT), check=True)
     assert r.stdout.split() == [b.hash, pol.model_hash]
     _ = json
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the death audit (planted summary + log pair)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _fork(tick, plan, verdict, role="threat", rset="joint"):
+    return {"type": "fork", "kind": "vuln", "ids": {"role": role, "query_id": f"{role}@{tick}"},
+            "context": {"tick": tick}, "question": {"plan": {"key": plan}, "reaction_set": rset},
+            "answer": {"verdict": verdict}}
+
+
+def test_death_audit_planted(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import death_audit as da
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def write(name, recs):
+        (logs / f"{name}.decisions.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+
+    # g0: killed by a family the last threat think judged held (both of its plans held under some set): a held-death
+    write("g0_park_bot0", [{"type": "header"},
+                           _fork(900, "4xZebraGroup1+2xRainbowGroup1|allout", "dead"),
+                           _fork(1500, "4xZebraGroup1+2xRainbowGroup1|allout", "dead", rset="none"),
+                           _fork(1500, "4xZebraGroup1+2xRainbowGroup1|allout", "held"),
+                           _fork(1500, "6xZebraGroup1+3xRainbowGroup1|allout", "held"),
+                           _fork(1500, "1xBFBGroup1|allout", "dead"),
+                           _fork(2500, "4xZebraGroup1+2xRainbowGroup1|allout", "dead")])  # after the death: ignored
+    # g1: no br row, the last rush event's family (BFB), last verdict not held
+    write("g1_park_bot1", [{"type": "decision", "events": [{"tick": 700, "waves": ["BFBGroup1"]}]},
+                           _fork(800, "1xBFBGroup1|allout", "dead", role="event")])
+    # g3 (variant 1): matched on the bloon-set part only (the verdict was on the all-out plan, the kill spaced)
+    write("g3_park_bot1_v1", [_fork(400, "8xZebraGroup1|allout", "held")])
+    rec = lambda i, side, score, reason, rnd, tick, br=None: {  # noqa: E731
+        "index": i, "map": "park", "bot_side": side, "score": score, "reason": reason, "end_round": rnd,
+        "end_tick": tick, "opponent": "br", **({"br": {"killed_by": br}} if br is not None else {})}
+    summary = {"config": {"bot": "search", "opponent": "br"},
+               "records": [rec(0, 0, 0.0, "lives", 20, 2000, "ZebraGroup+RainbowGroup"),
+                           rec(1, 1, 0.0, "lives", 21, 1000), rec(2, 0, 1.0, "lives", 25, 9000)],
+               "ablations": [{"flag": "behaviour=s3_x", "records": [rec(0, 0, 1.0, "lives", 25, 9000),
+                                                                   rec(3, 1, 0.0, "lives", 13, 600,
+                                                                       "ZebraGroup spaced:2"),
+                                                                   rec(4, 0, 0.0, "lives", 8, 300, "RedGroup")]}]}
+    (tmp_path / "eval.json").write_text(json.dumps(summary))
+    out = da.audit(summary, logs)
+    base, var = out["arms"]["base"], out["arms"]["v1:behaviour=s3_x"]
+    assert base["deaths"] == 2 and base["late_deaths"] == 2 and base["by_round"] == {20: 1, 21: 1}
+    held = base["held_deaths"]
+    assert [d["index"] for d in held] == [0]
+    v = held[0]["verdict"]
+    assert v["tick"] == 1500 and v["match"] == "exact" and v["held"] and len(v["plans"]) == 2
+    g1 = next(d for d in base["rows"] if d["index"] == 1)
+    assert g1["family"] == "BFBGroup" and g1["family_source"] == "rush event t700" and not g1["held_death"]
+    assert g1["verdict"]["role"] == "event" and not g1["verdict"]["held"]
+    assert var["deaths"] == 2 and var["no_log"] == 1 and var["late_deaths"] == 0
+    assert [d["index"] for d in var["held_deaths"]] == [3] and var["held_deaths"][0]["verdict"]["match"] == "base"
+    md = da.to_md(out)
+    assert "| base | 3 | 2 | 2 | 1 |" in md and "Held-deaths (base)" in md
+    assert da.main(["--eval", str(tmp_path / "eval.json"), "--logs", str(logs), "--out",
+                    str(tmp_path / "audit.md")]) == 0
+    assert json.loads((tmp_path / "audit.json").read_text())["arms"]["base"]["deaths"] == 2
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the loop
+# ------------------------------------------------------------------------------------------------------------------
+
+#: a thinner ``selfplay`` preset for the integration test only (about 6 s per game to round 6 instead of 22 s)
+LIGHT = "selfplay,kill_period_s=60.0,kill_finder_forks=2,vuln_forks=4,gate_forks=2,kill_curve_forks=1"
+
+
+def test_expand_opponents(tmp_path):
+    from bloonsim.train.loop import LoopCfg, behaviour_path, expand_opponents, policy_of
+
+    cfg = LoopCfg(run_dir=str(tmp_path / "r"), name="x")
+    assert expand_opponents("self:0.5,past:0.2,meta:0.3", cfg, 0) == "self:0.5,past:s3_base:0.2,meta:0.3"
+    assert expand_opponents("self:0.5,past:0.2,meta:0.3", cfg, 1) == "self:0.5,past:s3_base:0.2,meta:0.3"
+    g3 = expand_opponents("self:0.5,past:0.3,past:default:0.1", cfg, 3)
+    assert g3 == (f"self:0.5,past:s3_base:0.1,past:{behaviour_path(cfg, 0)}:0.1,past:{behaviour_path(cfg, 1)}:0.1,"
+                  "past:default:0.1")
+    assert policy_of(cfg, 0) == "s3_base" and policy_of(cfg, 2) == str(behaviour_path(cfg, 1))
+    assert behaviour_path(cfg, 2).name == "s3_x_g2.json"
+
+
+def _loop_cfg(run_dir, **kw):
+    from bloonsim.train.loop import LoopCfg
+    from bloonsim.train.ppo import PPOCfg
+
+    base = dict(run_dir=str(run_dir), generations=2, games=2, maps=("park",), holdout_maps=("offside",),
+                opponents="self:0.5,meta:0.5", workers=0, seed=3, max_round=4, batch=2, quick_games=1,
+                holdout_games=1, preset=LIGHT, name="it", ppo=PPOCfg(epochs=1, minibatch=64))
+    base.update(kw)
+    return LoopCfg(**base)
+
+
+@pytest.mark.needs_game_data
+def test_loop_end_to_end_twice_equal(gd, tmp_path):
+    """``loop``: 2 generations of 2 games to round 4 (park; the light preset; quick 1 game, holdout 1 game on
+    offside), inline: every step runs, two behaviours are exported, generation 1 plays generation 0's export, a
+    second run of the same config (another directory) gives the same hashes, and a resumed run plays nothing. The
+    plan's size (4 games to round 6, the ``selfplay`` preset, 1 worker) is the slow test below: 2 runs of 2 x 8
+    games at about 13 s per game measured here would take 3.5 minutes even with the light preset."""
+    pytest.importorskip("torch")
+    import time
+
+    from bloonsim.decision.behaviour import NetPolicy, load_behaviour
+    from bloonsim.train.loop import behaviour_path, digests, loop, policy_hash, read_rows
+
+    t0 = time.perf_counter()
+    cfg_a = _loop_cfg(tmp_path / "a")
+    rows = loop(cfg_a, gd=gd, log=lambda *_: None)
+    wall = time.perf_counter() - t0
+    assert [r["generation"] for r in rows] == [0, 1] and read_rows(tmp_path / "a") == rows
+    for g, r in enumerate(rows):
+        assert r["selfplay"]["games"] == 2 and r["train"]["rows"] > 0 and r["train"]["games"] >= 2
+        assert np.isfinite(r["train"]["after"]["total"])
+        p = behaviour_path(cfg_a, g)
+        assert p.exists() and p.with_suffix(".npz").exists() and (tmp_path / "a" / f"g{g}" / "model.pt").exists()
+        b = load_behaviour(p)
+        assert isinstance(b.hooks.margin_policy(), NetPolicy) and b.hash == r["behaviour"]["hash"]
+        assert r["quick"]["games"] == 1 and r["holdout"]["games"] == 1 and r["holdout"]["rows"] > 0
+        assert 0.0 <= r["holdout"]["brier"] <= 1.0
+    assert rows[0]["policy"]["hash"] == policy_hash("s3_base")
+    assert rows[1]["policy"]["hash"] == rows[0]["behaviour"]["hash"]  # g1 played g0's export
+    assert rows[1]["train"]["data"] != rows[0]["train"]["data"]
+    rows_b = loop(_loop_cfg(tmp_path / "b"), gd=gd, log=lambda *_: None)
+    assert digests(rows_b) == digests(rows)
+    played = []
+    again = loop(cfg_a, gd=gd, log=played.append)
+    assert again == rows and played == []
+    # tools/train_value.py export: the same behaviour (name, data, weights) elsewhere has the same hash
+    sys.path.insert(0, str(ROOT / "tools"))
+    import train_value as tv
+
+    assert tv.main(["export", "--run", str(tmp_path / "a"), "--name", "it", "--generation", "1",
+                    "--out-dir", str(tmp_path / "exp")]) == 0
+    assert load_behaviour(tmp_path / "exp" / "s3_it_g1.json").hash == rows[1]["behaviour"]["hash"]
+    print(f"loop 2 x (2 + 1 + 1) games to round 4, light preset: {wall:.1f} s; digests {digests(rows)}")
+
+
+@pytest.mark.needs_game_data
+def test_branch_ranking_on_a_planted_board(gd):
+    """(b) on one planted board (round 13, $150): the probe finds the first boundary, every valid option is forced
+    and branched (10 s, one seed), the target ranks them, the report gives a tau for the priority ranking; two
+    calls are equal."""
+    from bloonsim.train.econ import branch_position, econ_state, planted_linear_policy, rank_report
+
+    ms = econ_state(gd, 13, 150.0, 250.0)
+    a = branch_position(ms, 0, gd, name="r13", horizon_s=10.0, seeds=(0,), probe_s=6.0)
+    assert a is not None and len(a.target) >= 2 and a.keys[0] == "line_eco"
+    assert all(a.mask[a.keys.index(k)] for k in a.target)
+    assert all(r[0]["forced_taken"] for r in a.results.values())
+    b = branch_position(ms, 0, gd, name="r13", horizon_s=10.0, seeds=(0,), probe_s=6.0)
+    assert a.as_dict() == b.as_dict()
+    rep = rank_report([a], {"priority": "priority", "linear": planted_linear_policy(1.0)}, seed=1)
+    assert rep["positions"] == 1 and set(rep["policies"]) == {"priority", "linear"}
+    print("branch ranking r13:", a.as_dict()["target"], rep["policies"]["priority"]["tau"])
+
+
+@pytest.mark.needs_game_data
+def test_rank_check_cli_planted(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import train_value as tv
+
+    out = tmp_path / "rank.md"
+    assert tv.main(["rank-check", "--behaviour", "s3_base", "--planted", "--out", str(out)]) == 0
+    d = json.loads(out.with_suffix(".json").read_text())
+    assert d["policy"]["name"] == "priority" and d["planted"]["policy"]["positions"] == 6
+    assert d["planted"]["policy"]["accuracy"] == d["planted"]["priority"]["accuracy"]
+    assert "Planted economy set" in out.read_text()
+
+
+@pytest.mark.slow
+@pytest.mark.needs_game_data
+def test_loop_spec_size_twice_equal(gd, tmp_path):
+    """The plan's integration size: 2 generations, 4 games each to round 6, 1 worker, the ``selfplay`` preset
+    (about 6 minutes for the two runs at the measured 22 s per game)."""
+    pytest.importorskip("torch")
+    from bloonsim.train.loop import digests, loop
+
+    kw = dict(games=4, workers=1, preset="selfplay", quick_games=2, holdout_games=2, batch=4, max_round=6)
+    a = loop(_loop_cfg(tmp_path / "a", **kw), gd=gd, log=lambda *_: None)
+    b = loop(_loop_cfg(tmp_path / "b", **kw), gd=gd, log=lambda *_: None)
+    assert digests(a) == digests(b) and len(a) == 2

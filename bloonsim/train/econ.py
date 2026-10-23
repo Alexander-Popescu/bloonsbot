@@ -371,6 +371,36 @@ def branch_position(state: Any, side: int, gd: "GameData", *, name: str = "", ho
                      ox=np.asarray(row["ox"]), mask=mask, target=target, dead=dead, results=results)
 
 
+_JOB_CACHE: dict[str, Any] = {}
+
+
+def branch_job(path: str, index: int, horizon_s: float = 120.0, seeds: Sequence[int] = (1, 2, 3, 4),
+               probe_s: float = 30.0) -> BranchRow | None:
+    """(b) for position ``index`` of a ``positions.write_positions`` file (its streams next to it): replay to the
+    tick, :func:`branch_position`. A process-pool job (``tools/train_value.py rank-check --workers``): the game data
+    and the file are loaded once per process."""
+    from bloonsim.decision.positions import read_positions, replay_to_tick
+
+    if "gd" not in _JOB_CACHE:
+        from bloonsim.data.gamedata import load_game_data
+
+        _JOB_CACHE["gd"] = load_game_data()
+    gd = _JOB_CACHE["gd"]
+    key = f"pos:{path}"
+    if key not in _JOB_CACHE:
+        _JOB_CACHE[key] = read_positions(path)
+    positions, streams = _JOB_CACHE[key]
+    if streams is None:
+        raise FileNotFoundError(f"{path}: no streams file next to the positions")
+    p = positions[int(index)]
+    s = streams[int(p.source["match"])]
+    state = replay_to_tick(s.config, s.actions, int(p.tick), gd)
+    if state is None:
+        return None
+    name = f"{p.map}:m{p.source['match']}:t{p.tick}:s{p.side}"
+    return branch_position(state, int(p.side), gd, name=name, horizon_s=horizon_s, seeds=seeds, probe_s=probe_s)
+
+
 def kendall_tau_b(a: Sequence[float], b: Sequence[float]) -> float | None:
     """Kendall tau-b of two score lists (ties allowed); None when either list is constant."""
     n = len(a)
@@ -432,6 +462,6 @@ def rank_report(rows: Sequence[BranchRow], policies: Mapping[str, Any], *, seed:
 
 
 __all__ = ["BranchRow", "DEFENCES", "ECON_LEVELS", "EconPosition", "KillCurve", "LinearPolicy", "bootstrap",
-           "branch_position", "build_econ_positions", "econ_options", "econ_state", "kendall_tau_b", "kill_curve",
+           "branch_job", "branch_position", "build_econ_positions", "econ_options", "econ_state", "kendall_tau_b", "kill_curve",
            "planted_check", "planted_linear_policy", "position_taus", "priority_scores", "probe_options",
            "rank_report"]
