@@ -57,6 +57,8 @@ COMPETITIVE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam")
 #: the members never dropped from a measured active set (the yardstick, §3.2)
 YARDSTICK = "br_killfinder"
 STAGE4_TAG = "stage4"
+#: the behaviour's counter hooks (``champions.stamp`` / ``player`` read ``counter.<hook>``)
+COUNTER_HOOKS = ("seed_fixes", "reserve", "defender")
 G1_TESTS = ("tests/decision/test_behaviour.py", "tests/decision/test_mixture.py",
             "tests/decision/test_exploiters.py", "tests/train/test_league.py", "tests/conformance")
 
@@ -93,6 +95,9 @@ class LeagueCfg:
     counter_rounds: tuple[int, int] = (10, 30)
     counter_streams0: str = "docs/training/data/stage1/stage1.streams.pkl"
     counter_policy: str = "newer"
+    #: counter hooks the candidate switches on with its table (``counter.<hook> = true``; empty = the champion's own
+    #: hooks: a champion without any, champion 0, plays the table not at all)
+    counter_hooks: tuple[str, ...] = ()
     policy_generations: int = 2
     policy_games: int = 1000
     # measure
@@ -834,6 +839,10 @@ class League:
                 self.save()
             if ct.get("merged"):
                 overrides["counter.table"] = self.loc.table_ref(f"lg{g}")
+                for h in cfg.counter_hooks:
+                    if h not in COUNTER_HOOKS:
+                        raise ValueError(f"counter_hooks: {h!r} is not one of {COUNTER_HOOKS}")
+                    overrides[f"counter.{h}"] = True
         if "policy" in modes:
             pol = rp.get("policy") or {}
             if not pol.get("done"):
@@ -992,8 +1001,16 @@ class League:
                             overrides=dict(overrides), arrays=arrays, doc=doc, out_dir=self.loc.behaviours_dir,
                             overwrite=True)
         b = load_behaviour(p)
+        inert = []
+        if "plans.suffix" in overrides:
+            inert.append("plans.suffix: no decision path reads it yet (the player's Planner takes no plans dir; "
+                         "docs/training/LEAGUE.md open item 1)")
+        if "counter.table" in overrides and not any(b.get(f"counter.{h}", False) for h in COUNTER_HOOKS):
+            inert.append("counter.table: every counter hook is off (counter_hooks empty and none in the champion)")
+        for msg in inert:
+            self.runner.log(f"generation {g}: WARNING candidate override inert: {msg}")
         return {"name": row["candidate"], "hash": b.hash, "overrides": dict(sorted(overrides.items())),
-                "weights": {k: getattr(v, "model_hash", "") for k, v in sorted(b.fns.items())}}
+                "weights": {k: getattr(v, "model_hash", "") for k, v in sorted(b.fns.items())}, "inert": inert}
 
     # -- phase measure --
     def measure_argv(self, row: dict[str, Any], members: Sequence[str]) -> list[str]:
@@ -1292,6 +1309,8 @@ def generation_markdown(state: LeagueState, g: int, *, header: Sequence[str] = (
         c = r.get("candidate")
         if c:
             lines.append(f"Candidate `{c['name']}` hash `{c['hash'][:16]}`, overrides {c['overrides']}.")
+            for msg in c.get("inert") or ():
+                lines.append(f"**Inert override**: {msg}.")
         lines.append("")
     m = ph.get("measure")
     if m:

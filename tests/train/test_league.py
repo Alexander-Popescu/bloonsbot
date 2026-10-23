@@ -270,6 +270,8 @@ def test_two_generations_end_to_end_same_state_twice(tmp_path):
     assert rp["counter_table"]["merged"]["name"] == "lg1" and rp["counter_table"]["base"] is None
     assert rp["candidate"]["overrides"] == {"counter.table": str((root / "counters" / "lg1.json.gz").resolve()),
                                             "plans.suffix": "league_g1"}
+    # champion 0 has no counter hook and no decision path reads plans.suffix yet: both flagged
+    assert [x.split(":")[0] for x in rp["candidate"]["inert"]] == ["plans.suffix", "counter.table"]
     ms = g1["phases"]["measure"]
     assert ms["active"] == ["br_10x", "br_4x", "br_bank18", "br_killfinder", "lg1_xs_g1_1"]  # + unmeasured stage4
     assert ms["candidate_id"] == 1 and len(ms["pairs"]) == 3
@@ -346,6 +348,22 @@ def test_refused_candidate_keeps_the_champion_and_grows_the_pool(tmp_path):
     assert g2["champion_in"] == "default" and g2["candidate_id"] == 2
     assert g2["phases"]["replan"]["modes"] == ["counters"] and "refusal of generation 1" in g2["phases"]["replan"]["rule"]
     assert "plans.suffix" not in g2["phases"]["replan"]["candidate"]["overrides"]
+
+
+def test_counter_hooks_switch_the_table_on(tmp_path):
+    root = tmp_path / "w"
+    loc, cfg = _world(root)
+    lg = L.League(root / "run", Planted(), cfg=cfg.with_(counter_hooks=("seed_fixes",), replan=("counters",)),
+                  loc=loc, start_champion="default", run="t")
+    lg.generation(1, ("oracle", "replan"))
+    c = lg.state.gen(1)["phases"]["replan"]["candidate"]
+    assert c["overrides"]["counter.seed_fixes"] is True and c["inert"] == []
+    from bloonsim.decision.behaviour import load_behaviour
+
+    assert load_behaviour(str(root / "behaviours" / "lg1.json")).get("counter.seed_fixes") is True
+    with pytest.raises(ValueError, match="counter_hooks"):
+        L.League(tmp_path / "run2", Planted(), cfg=cfg.with_(counter_hooks=("everything",), replan=("counters",)),
+                 loc=loc, start_champion="default", run="t2").generation(1, ("oracle", "replan"))
 
 
 # ----------------------------------------------------------------------------------------------------------------
