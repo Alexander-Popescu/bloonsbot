@@ -35,7 +35,7 @@ REGISTRY = Path(__file__).with_name("champions.json")
 SCHEMA = 1
 
 __all__ = ["REGISTRY", "SCHEMA", "bounds_hashes", "champion_of", "champions", "commit_date", "current",
-           "load_registry", "lookup", "register", "stamp"]
+           "lineage", "load_registry", "lookup", "register", "stamp"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -178,12 +178,20 @@ def current(path: str | Path = REGISTRY, behaviour: Any = None) -> dict[str, Any
 
 def register(path: str | Path = REGISTRY, *, behaviour: Any = None, note: str = "", commit: str | None = None,
              compute_preset: str = "default", counter_table: str | None = None, champion_id: int | None = None,
-             date: str | None = None, allow_duplicate: bool = False) -> dict[str, Any]:
+             date: str | None = None, allow_duplicate: bool = False, parent: int | None = None,
+             generation: int | None = None, mixture: str | None = None,
+             acceptance: dict[str, Any] | None = None) -> dict[str, Any]:
     """Append the champion of ``behaviour`` in this checkout to the registry at ``path`` and return the entry.
     ``champion_id`` None = the next id; ``date`` None = the commit date of ``HEAD`` (:func:`commit_date`); a
     registration equal in data to an existing entry is refused unless ``allow_duplicate`` (``ValueError`` names the
     entry). ``counter_table``: a table name overriding the one the behaviour names (``{name, sha16}`` is
-    recorded; None = the behaviour's, :func:`stamp`)."""
+    recorded; None = the behaviour's, :func:`stamp`).
+
+    [train-league] ``parent`` (the champion id it was trained from; it must be registered), ``generation`` (the
+    league generation), ``mixture`` (the opponent mixture it was re-planned against) and ``acceptance`` (the
+    league's gate record) go into the entry's ``lineage`` block, with the league lines' hashes when the behaviour
+    names ``plans.suffix`` (``decision/plans/<suffix>/``); an entry without any of them has no ``lineage`` key (the
+    entries of champions 0 and 1 are unchanged)."""
     p = Path(path)
     data = load_registry(p)
     entries = list(data["champions"])
@@ -199,10 +207,39 @@ def register(path: str | Path = REGISTRY, *, behaviour: Any = None, note: str = 
     if any(int(e["id"]) == cid for e in entries):
         raise ValueError(f"champion id {cid} is taken")
     entry = {"id": cid, "date": date or commit_date(), "note": note, **body}
+    if parent is not None or generation is not None or mixture is not None or acceptance is not None:
+        if parent is not None and not any(int(e["id"]) == int(parent) for e in entries):
+            raise ValueError(f"parent champion {parent} is not registered")
+        lin: dict[str, Any] = {"parent": None if parent is None else int(parent),
+                               "generation": None if generation is None else int(generation),
+                               "mixture": mixture}
+        from bloonsim.decision.behaviour import PLANS_DIR, behaviour_source, line_hashes
+
+        suffix = behaviour_source(behaviour).get("plans.suffix")
+        if suffix:
+            lin["plans_suffix"] = str(suffix)
+            lin["plans"] = line_hashes(PLANS_DIR / str(suffix))
+        if acceptance is not None:
+            lin["acceptance"] = json.loads(json.dumps(acceptance, default=str))
+        entry["lineage"] = lin
     entries.append(entry)
     out = {"schema": SCHEMA, "doc": data.get("doc", _DOC), "champions": entries}
     _write(p, out)
     return entry
+
+
+def lineage(key: int | str, path: str | Path = REGISTRY) -> list[dict[str, Any]]:
+    """[train-league] The champion ``key`` (:func:`lookup`) and its ancestors through ``lineage.parent``, newest
+    first (an entry without a lineage block ends the chain); ``[]`` when ``key`` is not registered."""
+    out: list[dict[str, Any]] = []
+    e = lookup(key, path)
+    seen: set[int] = set()
+    while e is not None and int(e["id"]) not in seen:
+        seen.add(int(e["id"]))
+        out.append(e)
+        p = (e.get("lineage") or {}).get("parent")
+        e = lookup(int(p), path) if p is not None else None
+    return out
 
 
 _DOC = ("Champion registry (bloonsim/decision/champions.py): one entry per behaviour the bot has played as a "

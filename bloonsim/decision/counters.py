@@ -56,6 +56,9 @@ ECO_TYPES: tuple[str, ...] = ("BananaFarm", "MonkeyBank")
 TABLE_DIR = Path(__file__).with_name("counters")
 ROOT = Path(__file__).resolve().parents[2]
 FIX_OPS = ("up", "up2", "new", "sell_up")
+#: [train-league] the policies of :meth:`CounterTable.merge` and the alternatives a merged row keeps
+MERGE_POLICIES = ("newer", "keep", "replace")
+MERGE_MAX_ALTERNATIVES = 3
 _DIGITS = re.compile(r"\d+")
 
 __all__ = ["CALENDAR", "CounterRow", "CounterTable", "FIX_OPS", "SCHEMA", "TABLE_DIR", "action_row", "board_family",
@@ -476,6 +479,51 @@ class CounterTable:
     def to_dict(self) -> dict[str, Any]:
         return {"schema": SCHEMA, "name": self.name, "built": dict(self.built),
                 "rows": [r.to_dict() for r in self.rows]}
+
+    @staticmethod
+    def merge(base: "CounterTable | None", new: "CounterTable", *, name: str, policy: str = "newer",
+              max_alternatives: int = MERGE_MAX_ALTERNATIVES) -> dict[str, Any]:
+        """[train-league] The table dict (§4.7, like :func:`build_table`) of ``new`` merged over ``base`` (the
+        previous champion's table; None = ``new`` alone). Keys only in one table keep their row. On a shared key
+        (family, round bucket, plan family) ``policy`` picks the row: ``"newer"`` = the new row when its ``n`` >=
+        the base row's, else the base row (G4 stages-4/5 plan §3.3 "newer-wins when n_new >= n_base else keep");
+        ``"keep"`` = the base row; ``"replace"`` = the new row. The kept row's ``alternatives`` are its own, then
+        the other row's fix and alternatives (labels not already named, the kept fix's label excluded), cut to
+        ``max_alternatives``: the losing sample's fix stays visible to :func:`cover_fix`. Rows sorted by key;
+        ``built.merge`` names both tables (name, hash), the policy and the counts; ``built.plan_families`` is the
+        union. Only the league calls this (no decision path does)."""
+        if policy not in MERGE_POLICIES:
+            raise ValueError(f"merge policy {policy!r} (one of {MERGE_POLICIES})")
+        b_rows = {(r.family, int(r.round), r.plan_family): r for r in (base.rows if base is not None else ())}
+        n_rows = {(r.family, int(r.round), r.plan_family): r for r in new.rows}
+        counts = {"kept": 0, "replaced": 0, "added": 0, "base_only": 0}
+        out: list[dict[str, Any]] = []
+        for key in sorted(set(b_rows) | set(n_rows)):
+            b, n = b_rows.get(key), n_rows.get(key)
+            if b is None or n is None:
+                counts["added" if b is None else "base_only"] += 1
+                out.append((n or b).to_dict())  # type: ignore[union-attr]
+                continue
+            take_new = policy == "replace" or (policy == "newer" and int(n.n) >= int(b.n))
+            win, lose = (n, b) if take_new else (b, n)
+            counts["replaced" if take_new else "kept"] += 1
+            d = win.to_dict()
+            alts = [dict(a) for a in win.alternatives]
+            seen = {win.label} | {str(a["label"]) for a in alts}
+            for a in [{"label": lose.label, "cost": round(lose.cost, 2), "held_frac": lose.held_frac}] + \
+                    [dict(x) for x in lose.alternatives]:
+                if str(a["label"]) not in seen:
+                    seen.add(str(a["label"]))
+                    alts.append({"label": str(a["label"]), "cost": a["cost"], "held_frac": a["held_frac"]})
+            d["alternatives"] = alts[: max(0, int(max_alternatives))]
+            out.append(d)
+        bb, nb = dict(base.built) if base is not None else {}, dict(new.built)
+        built = {"merge": {"policy": policy,
+                           "base": None if base is None else {"name": base.name, "hash": base.hash},
+                           "new": {"name": new.name, "hash": new.hash}, **counts},
+                 "plan_families": sorted(set(bb.get("plan_families") or ()) | set(nb.get("plan_families") or ())),
+                 "positions": int(bb.get("positions") or 0) + int(nb.get("positions") or 0)}
+        return {"schema": SCHEMA, "name": str(name), "built": built, "rows": out}
 
 
 def cover_fix(rows: Sequence[CounterRow]) -> tuple[str, float] | None:

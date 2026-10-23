@@ -707,9 +707,10 @@ def _run_task(task: tuple[Line, str, str, EvalConfig]) -> tuple[str, Any]:
 
     if "init_error" in _W:
         return ("fail", "init", _W["init_error"], "")
-    line, map_name, kind, ecfg = task
+    line, map_name, kind, ecfg = task[:4]
+    opponent = task[4] if len(task) > 4 else None  # [train-league] evaluate_lines(opponent=)
     try:
-        return ("ok", play_trajectory(line, map_name, kind, ecfg, _W["gd"]))
+        return ("ok", play_trajectory(line, map_name, kind, ecfg, _W["gd"], opponent=opponent))
     except PlanError as e:
         return ("fail", e.kind, e.message, e.detail)
     except BaseException as e:  # noqa: BLE001
@@ -717,10 +718,15 @@ def _run_task(task: tuple[Line, str, str, EvalConfig]) -> tuple[str, Any]:
 
 
 def evaluate_lines(items: Sequence[tuple[Line, str]], ecfg: EvalConfig | None = None, *, workers: int | None = 8,
-                   gd: "GameData | None" = None) -> list[LineEval]:
+                   gd: "GameData | None" = None, opponent: Any = None) -> list[LineEval]:
     """Evaluate ``(line, map)`` pairs: one :class:`LineEval` per pair, in order. ``workers=0`` runs inline; else a
     spawn-start process pool (each worker loads the GameData once and checks its fingerprint). Results do not
-    depend on the worker count. Any failure (a Python tick, a crash) raises :class:`PlanError`."""
+    depend on the worker count. Any failure (a Python tick, a crash) raises :class:`PlanError`.
+
+    ``opponent`` ([train-league]): a picklable ``Callable[[], Player]`` passed to :func:`play_trajectory`'s
+    ``opponent=`` (the ``adversary`` kind's opponent: an exploiter built by the caller, e.g.
+    ``bloonsim.train.league.exploiter_factory``; ``decision/`` never imports ``eval``). None = today's tasks,
+    byte-equal."""
     ecfg = ecfg or EvalConfig()
     if gd is None:
         from bloonsim.data.gamedata import load_game_data
@@ -731,7 +737,9 @@ def evaluate_lines(items: Sequence[tuple[Line, str]], ecfg: EvalConfig | None = 
     why = fast.extension_problem()
     if why is not None:
         raise PlanError("config", f"C++ extension unavailable: {why.label}")
-    tasks = [(line, m, k, ecfg) for line, m in items for k in ecfg.kinds]
+    tasks: list[tuple] = [(line, m, k, ecfg) for line, m in items for k in ecfg.kinds]
+    if opponent is not None:
+        tasks = [t + (opponent,) for t in tasks]
     if not tasks:
         return []
     out: list[Any] = [None] * len(tasks)
@@ -748,7 +756,7 @@ def evaluate_lines(items: Sequence[tuple[Line, str]], ecfg: EvalConfig | None = 
                                  initargs=(gd.fingerprint,)) as ex:
             for i, rec in enumerate(ex.map(_run_task, tasks)):
                 out[i] = rec
-    for (line, m, k, _), rec in zip(tasks, out):
+    for (line, m, k, *_), rec in zip(tasks, out):
         if rec[0] != "ok":
             raise PlanError(rec[1], f"{k} trajectory of {line.name!r} on {m}: {rec[2]}", rec[3])
     nk = len(ecfg.kinds)
@@ -919,13 +927,17 @@ class SearchLog:
 def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = None,
                  ecfg: EvalConfig | None = None, generations: int = 4, pop: int = 8, n_steps: int | None = 3,
                  ops: Sequence[str] = OPS_SMALL, seed: int = 1, workers: int | None = 8,
-                 gd: "GameData | None" = None, log: Any = print, behaviour: Any = None) -> dict[str, SearchLog]:
+                 gd: "GameData | None" = None, log: Any = print, behaviour: Any = None,
+                 opponent: Any = None) -> dict[str, SearchLog]:
     """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes; a dict gives a start
     per map). One pool batch per generation covers all maps. Deterministic for a seed (``SearchRng(seed)``;
     no ``hash()``). ``behaviour`` (a ``Behaviour``, name or path; train-value): the mutation ops are its
     ``hooks.line_proposal()`` (``line_proposal.ops``; empty = ``ops``); ``default.json``'s list is ``OPS_SMALL``
-    element by element, so a default search is byte-equal (tested)."""
+    element by element, so a default search is byte-equal (tested). ``opponent`` ([train-league]): the
+    ``adversary`` trajectories' opponent factory, passed to :func:`evaluate_lines` (None = the scripted
+    ``ecfg.opponent``, today's search byte-equal: tested)."""
     ops = line_ops(behaviour, ops)
+    ev_kw: dict[str, Any] = {} if opponent is None else {"opponent": opponent}
     ecfg = ecfg or EvalConfig()
     meta_line = strategy_line("meta", rushes=False)
     starts = {m: (start.get(m, meta_line) if isinstance(start, dict) else start or meta_line) for m in maps}
@@ -934,7 +946,8 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
 
         gd = load_game_data()
     t0 = time.perf_counter()
-    first = evaluate_lines([(replace(starts[m], map_name=m), m) for m in maps], ecfg, workers=workers, gd=gd)
+    first = evaluate_lines([(replace(starts[m], map_name=m), m) for m in maps], ecfg, workers=workers, gd=gd,
+                           **ev_kw)
     logs = {m: SearchLog(m, e, e, replace(starts[m], map_name=m), evaluated=1) for m, e in zip(maps, first)}
     for m in maps:
         log(f"[{m}] start {logs[m].start.summary()}")
@@ -952,7 +965,7 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
                 seen.append(cand)
                 root = starts[m].name.split("+")[0] or "line"
                 items.append((replace(cand, name=f"{root}+{m}+g{g + 1}", map_name=m), m))
-        evals = evaluate_lines(items, ecfg, workers=workers, gd=gd)
+        evals = evaluate_lines(items, ecfg, workers=workers, gd=gd, **ev_kw)
         for m in maps:
             lg = logs[m]
             mine = [(e, ln) for (ln, mm), e in zip(items, evals) if mm == m]
@@ -974,6 +987,8 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
                        "wall_s": round(wall, 1), "history": lg.generations},
             "eval": {"start": lg.start.summary(), "best": lg.best.summary()},
             "eval_config": eval_config_to_dict(ecfg)})
+        if opponent is not None:  # [train-league] the adversary's factory label (absent by default)
+            lg.best_line.meta["search"]["opponent"] = str(getattr(opponent, "label", None) or type(opponent).__name__)
     return logs
 
 
