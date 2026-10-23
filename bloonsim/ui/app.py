@@ -452,10 +452,10 @@ def _check_map(catalog: "UiCatalog", map_name: str) -> bool:
 
 
 def spectator_overlays(driver: Any, title: str = "") -> list[Any]:
-    """The overlays of a watched game: the status line."""
-    from bloonsim.ui.overlay import StatusOverlay
+    """The overlays of a watched game: the status line, the players' cursors and clicks (``c`` toggles)."""
+    from bloonsim.ui.overlay import CursorOverlay, StatusOverlay
 
-    return [StatusOverlay(title)]
+    return [CursorOverlay((0, 1)), StatusOverlay(title)]
 
 
 def _main_bot(args: argparse.Namespace) -> int:
