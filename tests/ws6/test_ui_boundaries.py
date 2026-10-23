@@ -30,7 +30,10 @@ def _is_type_checking(node: ast.If) -> bool:
 
 
 def _runtime_imports(name: str) -> set[str]:
-    """bloonsim modules imported at runtime by ``name`` (anywhere except ``if TYPE_CHECKING:`` blocks)."""
+    """bloonsim modules imported at import time by ``name``: module-level statements (inside ``if`` / ``try`` too)
+    except ``if TYPE_CHECKING:`` blocks. Imports inside function and class bodies are the package's deliberate lazy
+    links between layers (``bloonsim.fast.__init__``: "importing bloonsim.fast must not pull in the match layer")
+    and run only when called, so they do not count."""
     path = _module_file(name)
     if path is None:
         return set()
@@ -43,6 +46,8 @@ def _runtime_imports(name: str) -> set[str]:
             if isinstance(child, ast.If) and _is_type_checking(child):
                 for sub in child.orelse:
                     visit(sub)
+                continue
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 continue
             if isinstance(child, ast.Import):
                 out.update(a.name for a in child.names if a.name.startswith("bloonsim"))
