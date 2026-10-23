@@ -473,6 +473,28 @@ def test_fit_is_deterministic_and_loads(planted, gd, tmp_path, monkeypatch):
     bh.clear_cache()
 
 
+def test_cli_on_planted_rows(tmp_path, capsys):
+    pytest.importorskip("torch")
+    import importlib.util
+    import json
+
+    from bloonsim.train import optype as to
+
+    spec = importlib.util.spec_from_file_location("train_optype_cli", ROOT / "tools" / "train_optype.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    rows = to.save_rows(tmp_path / "rows.npz", _planted_ds())
+    assert cli.main(["tables", "--rows", str(rows), "--out", str(tmp_path / "t.json")]) == 0
+    tab = json.loads((tmp_path / "t.json").read_text())
+    assert tab["by_type"]["banker"]["bank_k"] == 3.0
+    assert cli.main(["fit", "--rows", str(rows), "--split", "all", "--epochs", "5",
+                     "--out", str(tmp_path / "w.npz")]) == 0
+    assert cli.main(["eval", "--rows", str(rows), "--split", "all", "--npz", str(tmp_path / "w.npz"),
+                     "--json", str(tmp_path / "r.json"), "--md", str(tmp_path / "r.md")]) == 0
+    assert json.loads((tmp_path / "r.json").read_text())["rows"] == 4
+    assert "top type at r13" in capsys.readouterr().out
+
+
 def test_default_play_does_not_read_the_hook():
     # nothing under bloonsim/ outside the two optype modules imports them (no decision path reads the hook)
     hits = []
