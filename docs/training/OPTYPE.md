@@ -139,7 +139,7 @@ optype_compute_table`, `PlanPrior.mode = "typed"`), `bounds.py` + `bounds.json` 
 | `optype.order` | false | (b) the typed threat order |
 | `optype.order_floor` | "tags" | its coverage floor (`forkprior.floor_slots` spelling) |
 | `optype.compute` | false | (d) a table `{type: {kill_save_payouts, kill_finder_forks_mult, kill_period_s_mult}}`, or `true` = `DEFAULT_COMPUTE` (farmer 4 / x2 / x0.5, banker 3) |
-| `optype.features` | false | (c) `s2` for the margin policy (not wired yet: see open items) |
+| `optype.features` | false | (c) `s2` for the margin policy (train-followups: the arbiter feeds `s2`, `NetPolicy` needs an `s2/o1` bundle) |
 
 **Where the posterior is updated.** The tracker observes every observation right after `belief.update(obs)` in
 `SearchPlayer._act`; the posterior is updated once per threat think in `_prep_threat` (`type_features(belief, obs,
@@ -227,9 +227,11 @@ python3 -I tools/venv_run.py . tools/optype_audit.py --eval docs/training/runs/s
 
 Optional third arm (plan §8 Q3): `optype.bounds = false` (order, compute only) as a second `--ablate` behaviour.
 
-**Open.** (1) `s2` is built but not fed to the margin policy: `actions.MarginArbiter` computes `state_features` (s1)
-and `behaviour.NetPolicy` checks `FEATURES_VERSION`; both belong to `train-macro` / `train-value`, so `optype.features
-= true` has no effect yet (the plan keeps it false until a policy is retrained on `s2`; `train/data.py upgrade_s1`
-should call `features.upgrade_s1`). (2) The posterior is updated per threat think only: with `threat_schedule =
+**Open.** (1) `s2` reaches the margin policy since train-followups (`docs/training/VALUE.md` "`s2`"). With
+`optype.features` the arbiter computes `state_features_s2` (the player's posterior). `NetPolicy` accepts only an
+`s2/o1` bundle with F2 = 214, and the self-play shards say `s2`. `train/data.py load_dataset(features="s2",
+base_rates=...)` upgrades `s1` shards with `features.upgrade_s1` and refuses `s2` shards for an `s1` model. Still
+open: the trainer (`loop.py` / `model.py` / `train_value.py`) builds `s1` nets only, so no `s2` bundle can be trained
+yet, and the plan keeps `optype.features` false until one is. (2) The posterior is updated per threat think only: with `threat_schedule =
 "checkpoints"` (thinks-off self-play) it moves once per checkpoint round. (3) The `by_type` numbers are the plan's
 hand-set values until the coordinator copies the fitted tables in.

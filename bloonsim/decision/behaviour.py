@@ -638,7 +638,7 @@ class CheapPrior:
 
             pol = PriorityPolicy()
         elif getattr(fn, "kind", None) == "margin_v1":
-            pol = NetPolicy(fn)
+            pol = NetPolicy(fn, s2=self.optype_on("features"))  # [train-followups] s2 with optype.features
         else:
             raise ValueError(f"behaviour {self.b.name!r}: hold_value weights of kind "
                              f"{getattr(fn, 'kind', type(fn).__name__)!r}; the margin policy needs a margin_v1 bundle")
@@ -726,20 +726,30 @@ class NetPolicy:
     ``hold_value``; features ``s1/o1``): ``h = relu(state(x))``, ``e_k = relu(option(ox_k))``, logit_k =
     ``joint([h || e_k])`` for all K options in one batch call, ``-inf`` off the mask; value = ``(v_win(h),
     v_lives(h))`` (P(win), lives lost in the next 60 s / 150). numpy float32; the torch twin is
-    ``train.model.MarginNet`` (equal within 1e-5, tested)."""
+    ``train.model.MarginNet`` (equal within 1e-5, tested).
+
+    [train-followups] ``s2``: a behaviour with ``optype.enabled`` and ``optype.features`` feeds the ``s2`` state
+    vector (``features.state_features_s2``, F2 = F + 8; ``actions.MarginArbiter``) and builds this with ``s2=True``:
+    the bundle must then be built on ``s2/o1`` with a state input of F2; either flag without the other is refused
+    (an ``s1`` bundle never receives ``s2``, an ``s2`` bundle never ``s1``)."""
 
     name = "net"
 
-    def __init__(self, bundle: Any) -> None:
-        from bloonsim.decision.features import F, FEATURES_VERSION, G, OPTION_FEATURES_VERSION
+    def __init__(self, bundle: Any, *, s2: bool = False) -> None:
+        from bloonsim.decision.features import F, F2, FEATURES_VERSION, FEATURES_VERSION_S2, G, OPTION_FEATURES_VERSION
 
-        want = f"{FEATURES_VERSION}/{OPTION_FEATURES_VERSION}"
+        sv, f = (FEATURES_VERSION_S2, F2) if s2 else (FEATURES_VERSION, F)
+        want = f"{sv}/{OPTION_FEATURES_VERSION}"
         feats = str(getattr(bundle, "features", ""))
         if feats != want:
-            raise ValueError(f"hold_value bundle built on features {feats!r}; this player computes {want!r}")
-        if bundle["state"].in_dim != F or bundle["option"].in_dim != G:
+            flag = "on" if s2 else "off"
+            raise ValueError(f"hold_value bundle built on features {feats!r}; this player computes {want!r} "
+                             f"(behaviour optype.features {flag})")
+        if bundle["state"].in_dim != f or bundle["option"].in_dim != G:
             raise ValueError(f"hold_value bundle takes F={bundle['state'].in_dim}, G={bundle['option'].in_dim}; "
-                             f"the features give F={F}, G={G}")
+                             f"the features give F={f}, G={G}")
+        #: the state features this policy reads (``s1`` / ``s2``)
+        self.features = sv
         self.bundle = bundle
         self.model_hash = str(bundle.model_hash)
         self._state, self._option, self._joint = bundle["state"], bundle["option"], bundle["joint"]

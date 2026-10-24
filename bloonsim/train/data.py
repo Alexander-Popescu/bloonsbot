@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -98,6 +98,8 @@ class Dataset:
     shards: list[str] = field(default_factory=list)
     maps: list[str] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)
+    #: [train-followups] shards upgraded from s1 to s2 (``load_dataset(features="s2")``)
+    upgraded: int = 0
 
     def __len__(self) -> int:
         return int(self.choice.shape[0])
@@ -146,17 +148,41 @@ def empty_dataset(f: int, g: int, k: int) -> Dataset:
                    epsilon=z32, game=np.zeros(0, np.int32))
 
 
+def _s1_tail(base_rates: Any, map_name: str) -> Sequence[float]:
+    """The base rates an ``s1`` row of ``map_name`` is upgraded with: a sequence (every map), or a mapping by map
+    with an optional ``"all"`` entry (``optype`` spec ``base_rates_by_map`` / ``base_rates``)."""
+    if isinstance(base_rates, Mapping):
+        r = base_rates.get(map_name, base_rates.get("all"))
+        if r is None:
+            raise ValueError(f"load_dataset: no base rates for map {map_name!r} (have {sorted(base_rates)})")
+        return r
+    return base_rates
+
+
 def load_dataset(sources: Sequence[str | Path], *, policy_hash: str | None = None, maps: Sequence[str] | None = None,
-                 f: int | None = None, g: int | None = None, k: int | None = None) -> Dataset:
+                 f: int | None = None, g: int | None = None, k: int | None = None, features: str | None = None,
+                 base_rates: Any = None, p_rush3: float = 0.0, cost_over_income: float = 0.0) -> Dataset:
     """The learner transitions of the shards under ``sources`` (directories searched recursively, or shard
     paths), filtered by ``policy_hash`` (None = every shard) and ``maps`` (None = every map). ``f`` / ``g`` / ``k``
     default to ``features.F`` / ``features.G`` / ``options.MAX_OPTIONS``; shards of other sizes are skipped and
-    counted (``skipped``)."""
-    from bloonsim.decision.features import F, G
+    counted (``skipped``).
+
+    [train-followups] ``features``: the state features the model reads, ``"s1"`` (None: the default) or ``"s2"``
+    (``f`` then defaults to ``features.F2``). A shard's own version is its ``meta.features`` (``"s1"`` when absent).
+    An ``s1`` shard for an ``s2`` model is upgraded row by row with ``features.upgrade_s1(x, base_rates, p_rush3,
+    cost_over_income)`` (``base_rates``: 6 floats in ``optype.TYPES`` order, or a mapping by map with an optional
+    ``"all"``; required then) and counted in ``upgraded``; an ``s2`` shard for an ``s1`` model is refused (the
+    type tail would be dropped silently: train on ``s2`` or re-play)."""
+    from bloonsim.decision.features import F, F2, FEATURES_VERSION, FEATURES_VERSION_S2, G, upgrade_s1
     from bloonsim.decision.options import MAX_OPTIONS
     from bloonsim.train.traj import read_shard
 
-    f = F if f is None else int(f)
+    want = FEATURES_VERSION if features is None else str(features)
+    if want not in (FEATURES_VERSION, FEATURES_VERSION_S2):
+        raise ValueError(f"load_dataset: features {want!r} (one of {FEATURES_VERSION!r}, {FEATURES_VERSION_S2!r})")
+    if f is None:
+        f = F2 if want == FEATURES_VERSION_S2 else F
+    f = int(f)
     g = G if g is None else int(g)
     k = MAX_OPTIONS if k is None else int(k)
     cols: dict[str, list[np.ndarray]] = {n: [] for n in ("x", "ox", "mask", "choice", "logp", "z", "lives60",
@@ -166,6 +192,7 @@ def load_dataset(sources: Sequence[str | Path], *, policy_hash: str | None = Non
     mp: list[str] = []
     skipped: dict[str, int] = {}
     n = 0
+    upgraded = 0
 
     def skip(why: str) -> None:
         skipped[why] = skipped.get(why, 0) + 1
@@ -183,14 +210,28 @@ def load_dataset(sources: Sequence[str | Path], *, policy_hash: str | None = Non
         if t == 0:
             skip("empty")
             continue
-        if sh.x.shape[1] != f or sh.ox.shape[1:] != (k, g):
+        sv = str(meta.get("features", FEATURES_VERSION))
+        x = np.asarray(sh.x, np.float32)
+        if sv == FEATURES_VERSION_S2 and want == FEATURES_VERSION:
+            raise ValueError(f"load_dataset: shard {path} holds s2 features and the model reads s1 (an s2 shard "
+                             "is never downgraded for training)")
+        if sv == FEATURES_VERSION and want == FEATURES_VERSION_S2 and x.shape[1] == F:
+            if base_rates is None:
+                raise ValueError(f"load_dataset: shard {path} holds s1 features and the model reads s2: pass "
+                                 "base_rates to upgrade it (features.upgrade_s1)")
+            x = upgrade_s1(x, _s1_tail(base_rates, str(meta.get("map"))), p_rush3, cost_over_income)
+            up = True
+        else:
+            up = False
+        if x.shape[1] != f or sh.ox.shape[1:] != (k, g):
             skip("shape")
             continue
+        upgraded += int(up)
         side = int(meta.get("side", 0))
         z = float(sh.outcome)
         lives_end = int(np.asarray(sh.lives_end).reshape(-1)[side])
         gi = len(bounds)
-        cols["x"].append(np.asarray(sh.x, np.float32))
+        cols["x"].append(x)
         cols["ox"].append(np.asarray(sh.ox, np.float32))
         cols["mask"].append(effective_mask(sh.mask, sh.refused))
         cols["choice"].append(np.asarray(sh.choice, np.int64))
@@ -212,7 +253,7 @@ def load_dataset(sources: Sequence[str | Path], *, policy_hash: str | None = Non
     return Dataset(x=cat["x"], ox=cat["ox"], mask=cat["mask"], choice=cat["choice"], logp=cat["logp"], z=cat["z"],
                    win=((cat["z"] + 1.0) / 2.0).astype(np.float32), lives60=cat["lives60"],
                    temperature=cat["temperature"], epsilon=cat["epsilon"], game=cat["game"], bounds=bounds,
-                   shards=shards, maps=mp, skipped=skipped)
+                   shards=shards, maps=mp, skipped=skipped, upgraded=upgraded)
 
 
 def shard_digest(sources: Sequence[str | Path]) -> str:

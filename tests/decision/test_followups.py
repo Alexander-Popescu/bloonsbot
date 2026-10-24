@@ -4,16 +4,23 @@
   Planner read its lines there (and builds the Planner on a preset with ``planner`` off); a copy of the packaged
   lines plays digest-equal to the packaged planner run, a copy with park's line changed plays the changed line;
   a missing directory is refused at construction.
+* ``s2`` to the margin policy: ``NetPolicy`` accepts an ``s2/o1`` bundle (F2 = 214) exactly when the behaviour sets
+  ``optype.features`` and refuses every mismatch; the planted optype behaviour with ``optype.features`` and an
+  ``s2`` bundle scores through the margin arbiter in a headless self-play match, its rows are F2 wide with the
+  posterior's tail, and the shard's meta says ``s2``.
 """
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+OPTYPE_FIXTURE = FIXTURES / "optype_test.json"
 
 
 def _short_row() -> dict:
@@ -106,3 +113,149 @@ def test_suffix_plays_the_lines_of_its_dir(gd, tmp_path):
 
     assert "Bloonchipper" in types(m0) and "Bloonchipper" not in types(m2), (types(m0), types(m2))
     assert types(m2).count("MonkeyApprentice") > types(m0).count("MonkeyApprentice")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# s2 to the margin policy
+# ------------------------------------------------------------------------------------------------------------------
+
+def _bundle_arrays(seed: int, features: str, f: int) -> dict[str, np.ndarray]:
+    """A ``margin_v1`` bundle (``test_margin_policy._bundle_arrays``'s shapes) on ``features`` with state input
+    ``f``."""
+    from numpy.random import PCG64, Generator
+
+    from bloonsim.decision.features import G
+    from bloonsim.decision.nets import encode_spec
+
+    rng = Generator(PCG64(seed))
+    shapes = {"state": [(f, 256), (256, 128)], "option": [(G, 64)], "joint": [(192, 64), (64, 1)],
+              "v_win": [(128, 64), (64, 1)], "v_lives": [(128, 64), (64, 1)]}
+    out: dict[str, np.ndarray] = {}
+    nets = {}
+    for net, layers in shapes.items():
+        for i, (a, b) in enumerate(layers):
+            out[f"hold_value/{net}/l{i}.w"] = (rng.standard_normal((a, b)) / np.sqrt(a)).astype(np.float32)
+            out[f"hold_value/{net}/l{i}.b"] = (rng.standard_normal(b) * 0.1).astype(np.float32)
+        nets[net] = {"act": "relu", "out_act": "sigmoid" if net == "v_win" else None}
+    out["hold_value/__spec__"] = encode_spec({"kind": "margin_v1", "nets": nets, "features": features,
+                                              "trained": {}})
+    return out
+
+
+def _s2_arrays(seed: int = 7) -> dict[str, np.ndarray]:
+    from bloonsim.decision.features import F2
+
+    return _bundle_arrays(seed, "s2/o1", F2)
+
+
+def _s1_arrays(seed: int = 7) -> dict[str, np.ndarray]:
+    from bloonsim.decision.features import F
+
+    return _bundle_arrays(seed, "s1/o1", F)
+
+
+def _fn(arrays):
+    from bloonsim.decision.behaviour import _fns_from_npz
+
+    buf = io.BytesIO()
+    np.savez(buf, **arrays)
+    buf.seek(0)
+    return _fns_from_npz(buf)[0]["hold_value"]
+
+
+def _write(tmp_path: Path, name: str, *, features: bool, arrays) -> Path:
+    from bloonsim.train.behaviours import write_behaviour
+
+    return write_behaviour(name, base=str(OPTYPE_FIXTURE), out_dir=tmp_path, arrays=arrays,
+                           overrides={"optype.features": features, "arbiter.kind": "margin",
+                                      "arbiter.margin_mode": "act"},
+                           doc="train-followups test: the planted optype behaviour with a margin_v1 bundle")
+
+
+def test_netpolicy_accepts_s2_only_with_the_flag():
+    from bloonsim.decision.behaviour import NetPolicy
+    from bloonsim.decision.features import F, F2, G
+    from bloonsim.decision.options import MAX_OPTIONS
+
+    s2, s1 = _fn(_s2_arrays()), _fn(_s1_arrays())
+    pol = NetPolicy(s2, s2=True)
+    assert pol.features == "s2" and NetPolicy(s1).features == "s1"
+    x = np.linspace(-1.0, 1.0, F2, dtype=np.float32)
+    ox = np.ones((MAX_OPTIONS, G), np.float32)
+    mask = np.zeros(MAX_OPTIONS, bool)
+    mask[:3] = True
+    logits, value = pol.score(x, ox, mask)
+    assert logits.dtype == np.float32 and np.all(np.isfinite(logits[:3])) and np.all(np.isneginf(logits[3:]))
+    assert value.shape == (2,) and pol.win_prob(x[None, :]).shape == (1,)
+    with pytest.raises(ValueError, match="features 's2/o1'.*optype.features off"):
+        NetPolicy(s2)                      # an s2 bundle on an s1 player
+    with pytest.raises(ValueError, match="features 's1/o1'.*optype.features on"):
+        NetPolicy(s1, s2=True)             # an s1 bundle on an s2 player
+    with pytest.raises(ValueError, match=f"F={F}.*F={F2}"):
+        NetPolicy(_fn(_bundle_arrays(3, "s2/o1", F)), s2=True)  # labelled s2, sized s1
+
+
+def test_behaviour_feature_flag_selects_and_refuses(tmp_path):
+    from bloonsim.decision.behaviour import NetPolicy, load_behaviour
+
+    ok = load_behaviour(_write(tmp_path, "s2_on", features=True, arrays=_s2_arrays()))
+    pol = ok.hooks.margin_policy()
+    assert isinstance(pol, NetPolicy) and pol.features == "s2" and ok.hooks.optype_on("features")
+    off = load_behaviour(_write(tmp_path, "s2_off", features=False, arrays=_s2_arrays()))
+    with pytest.raises(ValueError, match="optype.features off"):
+        off.hooks.margin_policy()
+    s1_on = load_behaviour(_write(tmp_path, "s1_on", features=True, arrays=_s1_arrays()))
+    with pytest.raises(ValueError, match="optype.features on"):
+        s1_on.hooks.margin_policy()
+    s1_off = load_behaviour(_write(tmp_path, "s1_off", features=False, arrays=_s1_arrays()))
+    assert s1_off.hooks.margin_policy().features == "s1"
+
+
+@pytest.mark.needs_game_data
+def test_s2_bundle_scores_through_the_arbiter_and_the_shard_says_s2(gd, tmp_path):
+    """The self-play learner (``selfplay.player``: the margin arbiter in ``act``, greedy) with the planted optype
+    behaviour + ``optype.features`` + an ``s2`` bundle, park vs ``meta`` to round 6: every boundary row is F2 wide,
+    its tail is the posterior (p sums to 1), the boundary records name the net policy and its hash, and the shard's
+    meta says ``s2`` / F2 (``load_dataset(features="s2")`` reads it as is, no upgrade)."""
+    from bloonsim.decision.arena import loadout_towers, make_player
+    from bloonsim.decision.features import F, F2
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+    from bloonsim.match.pool import PlayerSpec
+    from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from bloonsim.train import selfplay
+    from bloonsim.train.data import load_dataset
+    from bloonsim.train.traj import read_shard
+
+    path = _write(tmp_path, "s2_play", features=True, arrays=_s2_arrays())
+    shard = tmp_path / "shards" / "g00000_s0.npz"
+    params = {"behaviour": str(path), "shard": str(shard), "sample_seed": 1, "temperature": 0.0, "epsilon": 0.0,
+              "game": 0, "side": 0, "map": "park", "mseed": 11, "opponent": "meta"}
+    rec = selfplay.player(PlayerSpec(factory=selfplay.FACTORY, params=tuple(sorted(params.items()))), gd)
+    assert rec.writer.meta["features"] == "s2" and rec.writer.meta["F"] == F2
+    sp = rec.inner
+    pol = sp.arbiter.get_policy(sp)
+    assert pol.name == "net" and pol.features == "s2"
+    opp = make_player("meta", gd)
+    cfg = MatchConfig(map_name="park", seed=11, core="cpp_full",
+                      loadouts=(Loadout(loadout_towers(sp)), Loadout(loadout_towers(opp))))
+    m = Match.new(cfg, gd)
+    sp.bind_match(m, 0)
+    slots = (PlayerSlot(player=sp, decision_period_ticks=6), PlayerSlot(player=opp, decision_period_ticks=6))
+    start_players(m, slots)
+    while m.result is None and m.state.round.current < 6:
+        drive(m, slots, 600)
+    assert sp.optype is not None
+    margins = [r["margin"] for r in sp.spend_records if r.get("margin")]
+    assert margins and all(mg["policy"] == {"name": "net", "model_hash": pol.model_hash} for mg in margins)
+    xs = rec.writer.rows["x"]
+    assert xs and all(x.shape == (F2,) and x.dtype == np.float32 for x in xs)
+    for x in xs:
+        assert abs(float(x[F:F + 6].sum()) - 1.0) < 1e-4 and np.all(x[F:F + 6] >= 0.0)
+    out = rec.writer.close(0.0, end_tick=int(m.tick), end_round=int(m.state.round.current), lives_end=(150, 150))
+    sh = read_shard(out)
+    assert sh.meta["features"] == "s2" and sh.meta["F"] == F2 and sh.x.shape == (len(xs), F2)
+    ds = load_dataset([out.parent], features="s2")
+    assert ds.games == 1 and ds.upgraded == 0 and np.array_equal(ds.x, sh.x)
+    with pytest.raises(ValueError, match="holds s2 features"):
+        load_dataset([out.parent])  # an s1 model never reads an s2 shard

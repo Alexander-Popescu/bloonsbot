@@ -298,7 +298,7 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Any:
     """The pool factory of a self-play side (``PlayerSpec.params``: behaviour, shard, sample_seed, temperature,
     epsilon, game, side, map, mseed, opponent, sp_preset, belief_noise, react_stamp_ticks via the preset)."""
     from bloonsim.decision.decider import Decider
-    from bloonsim.decision.features import F, FEATURES_VERSION, G, OPTION_FEATURES_VERSION
+    from bloonsim.decision.features import F, F2, FEATURES_VERSION, FEATURES_VERSION_S2, G, OPTION_FEATURES_VERSION
     from bloonsim.decision.options import MAX_OPTIONS
     from bloonsim.train.traj import TrajectoryWriter
 
@@ -319,11 +319,14 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Any:
     if p.get("shard"):
         from bloonsim.decision.declog import engine_stamp
 
+        # [train-followups] the arbiter feeds s2 (F2) with optype.features: the shard says so
+        s2 = bool(b.hooks.optype_on("features"))
         meta = {"game": p.get("game"), "map": p.get("map"), "side": rec.side, "match_seed": p.get("mseed"),
                 "policy": {"behaviour": b.name, "hash": b.hash, "policy": inner_policy.name,
                            "model_hash": getattr(inner_policy, "model_hash", "")},
-                "opponent": p.get("opponent"), "features": FEATURES_VERSION, "option_features": OPTION_FEATURES_VERSION,
-                "max_options": MAX_OPTIONS, "F": F, "G": G, "preset": pre, "commit": p.get("commit", ""),
+                "opponent": p.get("opponent"), "features": FEATURES_VERSION_S2 if s2 else FEATURES_VERSION,
+                "option_features": OPTION_FEATURES_VERSION,
+                "max_options": MAX_OPTIONS, "F": F2 if s2 else F, "G": G, "preset": pre, "commit": p.get("commit", ""),
                 "engine": _stamp(engine_stamp), "champion_id": None,
                 "temperature": t, "epsilon": e, "sample_seed": int(p.get("sample_seed", 0))}
         rec.writer = TrajectoryWriter(str(p["shard"]), meta)

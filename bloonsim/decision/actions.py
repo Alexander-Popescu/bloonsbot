@@ -1066,8 +1066,18 @@ class MarginArbiter(PriorityArbiter):
                                               eco_open=bool(c.eco is not None and c.eco.open),
                                               line_open=bool(line is not None and line.open)))
         status = str(getattr(p, "_threat_status", ""))
-        x = state_features(obs, p.model, map_name=getattr(p.info, "map_name", "") if p.info is not None else "",
-                           side=int(obs.player), threat_status=status, kill_hold=ex.save is not None)
+        skw = {"map_name": getattr(p.info, "map_name", "") if p.info is not None else "", "side": int(obs.player),
+               "threat_status": status, "kill_hold": ex.save is not None}
+        if p.behaviour.hooks.optype_on("features"):  # [train-followups] s2 = s1 || the type posterior's tail
+            from bloonsim.decision.features import state_features_s2
+
+            post = getattr(p, "optype", None)
+            if post is None:
+                raise RuntimeError(f"behaviour {p.behaviour.name!r}: optype.features without a type posterior "
+                                   "(the player builds it at reset)")
+            x = state_features_s2(obs, p.model, posterior=post, **skw)
+        else:
+            x = state_features(obs, p.model, **skw)
         ox = option_matrix(opts, obs, p.knowledge)
         policy = self.get_policy(p)
         logits, value = policy.score(x, ox, mask)
