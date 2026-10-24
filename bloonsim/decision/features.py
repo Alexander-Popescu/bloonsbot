@@ -227,6 +227,26 @@ def downgrade_s2(x: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(a[..., :F])
 
 
+def margin_features_version(behaviour: Any) -> str:
+    """[train-followups] The state features the margin arbiter feeds for ``behaviour``: ``s2`` with
+    ``optype.enabled`` and ``optype.features``, else ``s1`` (:data:`FEATURES_VERSION`)."""
+    on = getattr(getattr(behaviour, "hooks", None), "optype_on", None)
+    return FEATURES_VERSION_S2 if on is not None and on("features") else FEATURES_VERSION
+
+
+def margin_state(player: Any, obs: "Observation", belief: Any = None, **kw: Any) -> np.ndarray:
+    """[train-followups] The margin arbiter's state vector of ``player`` (its behaviour picks the version,
+    :func:`margin_features_version`): :func:`state_features_s2` with the player's type posterior
+    (``player.optype``, built at reset), else :func:`state_features` (``kw`` as there)."""
+    if margin_features_version(getattr(player, "behaviour", None)) != FEATURES_VERSION_S2:
+        return state_features(obs, belief, **kw)
+    post = getattr(player, "optype", None)
+    if post is None:
+        raise RuntimeError(f"behaviour {player.behaviour.name!r}: optype.features without a type posterior (the "
+                           "player builds it at reset)")
+    return state_features_s2(obs, belief, posterior=post, **kw)
+
+
 def option_features(opt: Option, obs: "Observation", knowledge: Any = None) -> np.ndarray:
     """The ``o1`` vector of one option (module docstring)."""
     v = np.zeros(G, dtype=np.float32)
@@ -268,5 +288,5 @@ def option_matrix(opts: Sequence[Option], obs: "Observation", knowledge: Any = N
 
 __all__ = ["F", "F2", "FEATURES_VERSION", "FEATURES_VERSION_S2", "G", "OPTION_FEATURES_VERSION", "OPTION_FEATURE_NAMES",
            "S2_EXTRA_NAMES", "STATE_FEATURE_NAMES", "STATE_FEATURE_NAMES_S2", "TOWER_TYPES_V1", "bloon_rbe",
-           "downgrade_s2", "option_features", "option_matrix", "state_features", "state_features_s2", "type_extension",
+           "downgrade_s2", "margin_features_version", "margin_state", "option_features", "option_matrix", "state_features", "state_features_s2", "type_extension",
            "upgrade_s1"]

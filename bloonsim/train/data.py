@@ -150,7 +150,7 @@ def empty_dataset(f: int, g: int, k: int) -> Dataset:
 
 def _s1_tail(base_rates: Any, map_name: str) -> Sequence[float]:
     """The base rates an ``s1`` row of ``map_name`` is upgraded with: a sequence (every map), or a mapping by map
-    with an optional ``"all"`` entry (``optype`` spec ``base_rates_by_map`` / ``base_rates``)."""
+    with an optional ``"all"`` entry (the type-prior hook spec's ``base_rates_by_map`` / ``base_rates``)."""
     if isinstance(base_rates, Mapping):
         r = base_rates.get(map_name, base_rates.get("all"))
         if r is None:
@@ -170,7 +170,7 @@ def load_dataset(sources: Sequence[str | Path], *, policy_hash: str | None = Non
     [train-followups] ``features``: the state features the model reads, ``"s1"`` (None: the default) or ``"s2"``
     (``f`` then defaults to ``features.F2``). A shard's own version is its ``meta.features`` (``"s1"`` when absent).
     An ``s1`` shard for an ``s2`` model is upgraded row by row with ``features.upgrade_s1(x, base_rates, p_rush3,
-    cost_over_income)`` (``base_rates``: 6 floats in ``optype.TYPES`` order, or a mapping by map with an optional
+    cost_over_income)`` (``base_rates``: 6 floats in the type posterior's ``TYPES`` order, or a mapping by map with an optional
     ``"all"``; required then) and counted in ``upgraded``; an ``s2`` shard for an ``s1`` model is refused (the
     type tail would be dropped silently: train on ``s2`` or re-play)."""
     from bloonsim.decision.features import F, F2, FEATURES_VERSION, FEATURES_VERSION_S2, G, upgrade_s1
