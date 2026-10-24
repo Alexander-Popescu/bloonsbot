@@ -948,6 +948,11 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   below 55 %; hydro_dam the weak map (11-1 for `br_10x`, kills at rounds 19-21 by boosted spaced Zebra + MOAB / BFB),
   offside the strong one; no kill in the round-4 / 12-13 windows. The searched genomes did not generalise
   (`xs_g1_8` plays identically to `br_10x`; `xs_g3_8` 55 % on 20). Stage 2 next.
+  Status 2026-10-23 (later): **stage-4 code done, no generation run.** `train-genome2`, `train-mixture`,
+  `train-league`, `train-distil` merged (`docs/training/G4_STAGES45_PLAN_2026-10-23.md`, `LEAGUE.md`, `MIXTURE.md`,
+  `DISTIL.md`); step 0 done (`xs_g1_8` duplicate of `br_10x`, mixture `lg0`). Generation 1 waits for stage 2's `c1`
+  (from champion 0 the candidate's counter hooks are off); one generation = a day job (~4 h) + a night job (~11 h)
+  at 8 workers.
 - [ ] **D4 Learned policy and value over macro actions** (G4 stage 3; subject changed 2026-10-21: was "orders and
   prunes, never overrides"). A value head (P(win), lives at +60 s) and a policy head over the enumerated
   `MacroAction` candidates, trained by thinks-off self-play (semi-MDP over options, sparse event forks, jitter and seed
@@ -959,6 +964,10 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   and record why. Depends on: D11, D12, D6; D3's stage-1 pool.
   Audit 2026-10-21 (`roadmap-audit`): **not started.** The hooks it will fill exist but no decision path reads
   `hold_value` / `line_proposal` (`decision/behaviour.py`: "declared", "offline").
+  Status 2026-10-23: **code done (`train-macro`, `train-value`, `train-followups` merged), no training run.**
+  `docs/training/MACRO.md`, `VALUE.md`; `s3_base.json` (margin arbiter in act mode, priority policy, no weights).
+  Measured: a thinks-off self-play game about 47 s to round 9 per core, so the §5.3 loop is sized from the bench
+  (about 512 games per generation at 8 workers). Runs pending: bench, loop, rank check, three paired evaluations.
 - [ ] **D11 Strategic value and macro-action policy by fast self-play** (added 2026-10-21; G4 stage 3's
   infrastructure, branches `train-macro`, `train-value`, `train-noise`). The option interface over the action layer
   (initiation, termination, query binding), the semi-MDP environment stepping the pool between option boundaries, the
@@ -970,6 +979,11 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   Audit 2026-10-21 (`roadmap-audit`): **not started** (no option interface, semi-MDP environment, thinks-off player,
   trainer or noise hook on main; no `train-macro` / `train-value` / `train-noise` branch). Inputs in place: the
   `MacroAction` candidates and gates (`decision/actions.py`), the logs and the batch forker (G2).
+  Status 2026-10-23: **done-when met in tests** (`train-macro`, `train-noise`, `train-value` merged): a self-play run
+  gives equal shards on 0 and 2 workers and in a second process; the GATE refuses a planted unsafe option (the B3
+  `rhs` board, the option that sells the defence) and the next option is taken; the planted economy set ranks save
+  above eco exactly when the exact kill curve kills (6 / 6 with a planted linear policy). The trained value's
+  held-out ranking is stage 3's run.
 - [~] **D12 Decision log and champion distillation** (added 2026-10-21; G4 stage 0 and 4). The decision log, fork
   log, position dataset, batch forker and champion registry are **done with G2** (`decision/declog.py`,
   `decision/positions.py`, `match/forks.py`, `decision/champions.py`; `docs/decision/DESIGN.md` "Decision and fork
@@ -985,6 +999,9 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   function
   (`137ea8b`; `test_alt.npz`). Missing: the distilled policy and its agreement metric, the counter table, the trained
   ordering surrogate (no `train-distil` / `train-counter` / `train-prior` branch).
+  Status 2026-10-23: **all three branches merged** (`train-counter`, `train-prior`, `train-distil`;
+  `docs/training/DISTIL.md`). The done-when (distilled agreement >= 95 %, table coverage >= 95 %) needs the stage-2
+  label run (stopped at ~5 100 of 12 000 positions) and the distil data run (300 shadow games, ~10 h at 8 workers).
 - **D1 Hold-table surrogate: retired 2026-10-21.** Its content (a learned ordering of plans and reactions that saves
   forks) is the stage-2 ordering surrogate under D12; a hold table that replaces forks is not built (the decision
   overhead measured in G2 is Python set-up, not fork count: `docs/decision/results/bench_decision.md`).

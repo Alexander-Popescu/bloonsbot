@@ -233,10 +233,34 @@ set to the live p95 first (ce56a32; the realistic baseline is 15-0-15 vs `br`, `
   74] on 20 games with 0-4 on offside. Done-when met: the table exists on the 2 search + 3 held-out maps and every
   measured member carries `champion_id` 0 (`exploiters.json` stats committed). Training data for stage 2:
   `docs/training/data/stage1/stage1.{positions.jsonl,streams.pkl}` (94 MB, git-ignored). No champion change.
-- **Stage 2 (counter table + ordering surrogate, §5.2): next**, on 8 workers as an overnight job.
+- **Stage 2 (counter table + ordering surrogate, §5.2): code done, runs not.** The label run was started on the
+  12 000 stage-1 positions (without the duplicate member's games) and stopped by the user at about 5 100 positions
+  (`docs/training/data/stage1/stage1.forks.jsonl.gz`, partial, git-ignored); the rest of §5.2 (fix labels, table,
+  coverage, prior fit, paired `c0` vs `c1`) are coordinator runs waiting for a go.
+- **Stages 3, 4, 5: all code on main (2026-10-23, one day, eleven branches), no run yet.** `train-macro` (options,
+  margin arbiter, GATE query, thinks-off `selfplay` preset, features s1 / o1, self-play runner, branch
+  environment; `docs/training/MACRO.md`), `train-value` (MarginNet + numpy twin, PPO, `hold_value` /
+  `line_proposal` hooks, `s3_base`, loop, rank check, death audit; `VALUE.md`), the stages 4-5 design
+  `G4_STAGES45_PLAN_2026-10-23.md`, `train-genome2` + `train-mixture` (kill budget as a gene, weighted
+  `mixture:<name>` opponents, pool schema 3 with history, duplicates by played games; `EXPLOITERS.md`, `MIXTURE.md`),
+  `train-optype-data` + `train-optype-hooks` (the opponent-type classifier and its four consumers behind
+  `optype.*` flags; `OPTYPE.md`, DESIGN §9.6), `train-league` (the stage-4 generation loop; `LEAGUE.md`),
+  `train-distil` (`DISTIL.md`), `train-followups` (the `plans.suffix` reader, s2 features to the policy, the
+  paired-run spec refusal). Default play byte-equal throughout: no fixture or digest moved; main gates green.
+  Stage 4 step 0 done: `xs_g1_8` marked a duplicate of `br_10x` (59 / 60 identical games), mixture `lg0`.
+  Measured facts that size the runs: a thinks-off self-play game costs about 47 s to round 9 on one core (the
+  §5.3 loop must be sized from `tools/selfplay.py bench`, about 512 games per generation); champion games about
+  35 / h on 8 workers; a paired evaluation must fit one night (120 pairs) because `evaluate(resume=)` refuses
+  ablation runs; the stage-1 data has no farmer or early-rusher games, so the type classifier's first fit is at
+  base rate (36 % at round 13) until the `s5` mixture games exist. Run order when the user says go: stage 2
+  (labels, table, prior, paired `c1`), then stage 3 (bench, loop, rank check, three paired evaluations), then the
+  league from `c1` (generation 1 from champion 0 would be inert: its counter hooks are off), then stage 5.
+- **Also landed the same day (not training):** the Heli x/4 and Chinook ability ports (every loadout tower tier
+  native, ABI 19; `docs/simulator/CHINOOK_ABILITY_2026-10-23.md`), the simulator UI's bot game / cursor / analysis
+  table / replay viewer (`python -m bloonsim.ui --bot search --opponent br`, `--replay FILE`).
 
-ROADMAP: D3's status line (stage 1 done, numbers above). Next: stage 2, then the §3.7 / §3.8 spec check before the
-`train-macro` / `train-value` branches.
+ROADMAP: D3 / D4 / D11 / D12 status lines (code done, runs pending). Next: the coordinator runs above, each an
+explicit overnight job at 8 workers, and the user's game sessions (G3 screenshots, armed Training run, private match).
 
 ## Sequencing
 
