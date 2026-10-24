@@ -458,11 +458,13 @@ def test_fit_is_deterministic_and_loads(planted, gd, tmp_path, monkeypatch):
     for xi in ds.x[ds.match == 1]:
         post.update(xi)
     assert post.type() == "eco_rusher"
-    # export refuses until the hook is known to behaviour.py (train-optype-hooks)
+    # export refuses while the hook is unknown to behaviour.py (before train-optype-hooks: a monkeypatched HOOKS)
+    monkeypatch.setattr(bh, "HOOKS", tuple(h for h in bh.HOOKS if h != "optype"))
     with pytest.raises(RuntimeError, match="HOOKS"):
         to.export(a, "optype_tmp", out_dir=tmp_path)
-    # with the one line train-optype-hooks adds, the npz loads through load_behaviour as hook optype
-    monkeypatch.setattr(bh, "HOOKS", bh.HOOKS + ("optype",))
+    monkeypatch.undo()
+    # train-optype-hooks put "optype" in behaviour.HOOKS: the npz loads through load_behaviour as hook optype
+    assert "optype" in bh.HOOKS
     jp = to.export(a, "optype_tmp", out_dir=tmp_path)
     bh.clear_cache()
     beh = bh.load_behaviour(jp)
@@ -496,15 +498,24 @@ def test_cli_on_planted_rows(tmp_path, capsys):
 
 
 def test_default_play_does_not_read_the_hook():
-    # nothing under bloonsim/ outside the two optype modules imports them (no decision path reads the hook)
+    # the hook's readers are the train-optype-hooks consumers only (each behind optype.enabled, absent from
+    # default.json: tests/decision/test_optype_hooks.py pins default play byte-equal); nothing else under bloonsim/
+    # reads the optype modules
+    allowed = {"bloonsim/decision/optype_hooks.py", "bloonsim/decision/behaviour.py", "bloonsim/decision/bounds.py",
+               "bloonsim/decision/player.py", "bloonsim/decision/features.py", "bloonsim/decision/declog.py",
+               "bloonsim/decision/rushes.py"}
     hits = []
     for p in (ROOT / "bloonsim").rglob("*.py"):
         if p.name == "optype.py":
             continue
         src = p.read_text(encoding="utf-8")
-        if "optype" in src:
+        if "optype" in src and str(p.relative_to(ROOT)) not in allowed:
             hits.append(str(p.relative_to(ROOT)))
     assert hits == []
+    import json
+
+    default = json.loads((ROOT / "bloonsim" / "decision" / "behaviours" / "default.json").read_text())
+    assert "optype" not in default
 
 
 def test_human_rows_on_a_planted_replaylog(planted, gd, tmp_path):

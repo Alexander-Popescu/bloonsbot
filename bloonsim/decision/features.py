@@ -19,6 +19,10 @@ eco income change / 100, income per dollar x 10, queue occupancy s / 10, bank pa
 is-new, tier after / 5, from-counter-table, the row's lives margin / 150, save: plan cost / 1 000, payouts away / 4,
 RBE / 1 000, line: step index / steps, urgent, is-defence; one reserved zero (§4.3 lists two reserved zeros and
 G = 24, which count 25: the branch keeps G = 24 with one).
+
+``s2`` (branch ``train-optype-hooks``, ``F2 = F + 8``): ``s1`` followed by the opponent-type posterior p (K = 6, the
+order of ``optype.TYPES``), P(a rush within 3 payouts) and the expected rush cost over their income / 4
+(:func:`state_features_s2`, :func:`upgrade_s1`); ``s1``'s names and sha stay pinned, ``o1`` is unchanged.
 """
 
 from __future__ import annotations
@@ -166,6 +170,63 @@ def state_features(obs: "Observation", belief: Any = None, *, map_name: str = ""
     return out
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# [train-optype-hooks] s2 = s1 || the opponent-type posterior (plan §3.5 (c))
+# ------------------------------------------------------------------------------------------------------------------
+
+#: the ``s2`` version string (a behaviour with ``optype.features`` computes ``s2``; every other one ``s1``, which stays
+#: :data:`FEATURES_VERSION`: a ``hold_value`` bundle built on ``s1/o1`` keeps receiving ``s1``)
+FEATURES_VERSION_S2 = "s2"
+#: what ``s2`` appends to ``s1`` (never reorders it): p over ``optype.TYPES`` (K = 6), P(a rush within 3 payouts),
+#: the expected rush cost over their income / 4 (both mixed by p from the hook spec's per-type tables)
+S2_EXTRA_NAMES: tuple[str, ...] = (
+    "optype_p_farmer", "optype_p_banker", "optype_p_early_rusher", "optype_p_trigger_rusher", "optype_p_eco_rusher",
+    "optype_p_heavy_rusher", "optype_p_rush3", "optype_rush_cost_income")
+STATE_FEATURE_NAMES_S2: tuple[str, ...] = STATE_FEATURE_NAMES + S2_EXTRA_NAMES
+F2 = len(STATE_FEATURE_NAMES_S2)
+
+
+def type_extension(posterior: Any) -> np.ndarray:
+    """The ``s2`` tail (float32[8], :data:`S2_EXTRA_NAMES`) of a ``TypePosterior`` (``p``, ``p_rush(3)``,
+    ``expected_rush_cost_over_income()`` / 4)."""
+    p = np.asarray(getattr(posterior, "p"), dtype=np.float32).reshape(-1)
+    tail = [float(posterior.p_rush(3)), float(posterior.expected_rush_cost_over_income()) / 4.0]
+    out = np.concatenate([p, np.asarray(tail, dtype=np.float32)]).astype(np.float32)
+    assert out.shape == (len(S2_EXTRA_NAMES),), out.shape
+    return out
+
+
+def state_features_s2(obs: "Observation", belief: Any = None, *, posterior: Any, **kw: Any) -> np.ndarray:
+    """The ``s2`` vector: :func:`state_features` (``kw`` as there) followed by :func:`type_extension`."""
+    return np.concatenate([state_features(obs, belief, **kw), type_extension(posterior)]).astype(np.float32)
+
+
+def upgrade_s1(x: np.ndarray, base_rates: Sequence[float], p_rush3: float = 0.0,
+               cost_over_income: float = 0.0) -> np.ndarray:
+    """``s1`` rows (float32[F] or [n, F]) as ``s2`` for training: the base rates and the base-rate mixture's
+    ``(p_rush(3), cost / income)`` appended to every row (plan §3.5 (c); ``train/data.py`` calls this, the decision
+    side owns the layout). ``downgrade_s2`` of the result is ``x`` (bytes)."""
+    a = np.asarray(x, dtype=np.float32)
+    one = a.ndim == 1
+    rows = a[None, :] if one else a
+    if rows.shape[1] != F:
+        raise ValueError(f"upgrade_s1: {F} features per row expected, got {rows.shape[1]}")
+    br = np.asarray(base_rates, dtype=np.float32).reshape(-1)
+    if br.shape[0] != len(S2_EXTRA_NAMES) - 2:
+        raise ValueError(f"upgrade_s1: {len(S2_EXTRA_NAMES) - 2} base rates expected, got {br.shape[0]}")
+    tail = np.concatenate([br, np.asarray([p_rush3, cost_over_income / 4.0], dtype=np.float32)])
+    out = np.concatenate([rows, np.repeat(tail[None, :], rows.shape[0], axis=0)], axis=1).astype(np.float32)
+    return out[0] if one else out
+
+
+def downgrade_s2(x: np.ndarray) -> np.ndarray:
+    """``s2`` rows sliced to ``s1`` (a ``hold_value`` bundle on ``s1/o1`` reads ``x[..., :F]``)."""
+    a = np.asarray(x, dtype=np.float32)
+    if a.shape[-1] != F2:
+        raise ValueError(f"downgrade_s2: {F2} features per row expected, got {a.shape[-1]}")
+    return np.ascontiguousarray(a[..., :F])
+
+
 def option_features(opt: Option, obs: "Observation", knowledge: Any = None) -> np.ndarray:
     """The ``o1`` vector of one option (module docstring)."""
     v = np.zeros(G, dtype=np.float32)
@@ -205,5 +266,7 @@ def option_matrix(opts: Sequence[Option], obs: "Observation", knowledge: Any = N
     return ox
 
 
-__all__ = ["F", "FEATURES_VERSION", "G", "OPTION_FEATURES_VERSION", "OPTION_FEATURE_NAMES", "STATE_FEATURE_NAMES",
-           "TOWER_TYPES_V1", "bloon_rbe", "option_features", "option_matrix", "state_features"]
+__all__ = ["F", "F2", "FEATURES_VERSION", "FEATURES_VERSION_S2", "G", "OPTION_FEATURES_VERSION", "OPTION_FEATURE_NAMES",
+           "S2_EXTRA_NAMES", "STATE_FEATURE_NAMES", "STATE_FEATURE_NAMES_S2", "TOWER_TYPES_V1", "bloon_rbe",
+           "downgrade_s2", "option_features", "option_matrix", "state_features", "state_features_s2", "type_extension",
+           "upgrade_s1"]

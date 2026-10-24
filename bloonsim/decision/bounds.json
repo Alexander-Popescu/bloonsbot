@@ -1,5 +1,5 @@
 {
- "version": 3,
+ "version": 4,
  "doc": "Opponent cash model (decision/bounds.py; docs/decision/DESIGN.md section 9): the opponent, fitted from real matches. Refit with `python -m bloonsim.decision.bounds fit` once real matches are recorded (it writes only the 'fitted' parameters below). Our own policy blocks (leak_tolerance, spend_policy, power_policy, lattice_policy) moved to decision/behaviours/default.json on branch act-behaviour (version 3); bounds.load_bounds() still serves them from the default behaviour for readers of the old keys.",
  "default_preset": "lenient",
  "params": {
@@ -7,7 +7,7 @@
   "interval": "income_pos, rush_income_mult (cap now), sends_seen_lower, eco_send_min_ratio, slack_frac: shape 'now' only when the cash is hidden (headless harness default, screen fallback)",
   "behaviour": "rush_income_mult (cap ahead), bank_frac, horizon_rounds, powers, banking, bank_k, bank_k_full, bank_min_round: the prior on what they will hold, applied to the measured value or the interval estimate",
   "policy": "reserve_cap_frac, reserve_cap_rounds: our checkpoint reserve, not the opponent",
-  "fitted": "rush_income_mult (p75 of cash_before / income_before at rushes), bank_k (median payouts between the sender's last eco send and the rush), bank_frac (median share of income banked over those payouts); bank_k_full moves with bank_k",
+  "fitted": "rush_income_mult (p75 of cash_before / income_before at rushes), bank_k (median payouts between the sender's last eco send and the rush), bank_frac (median share of income banked over those payouts); bank_k_full moves with bank_k. by_type (version 4): the same statistics per opponent type, fitted from the pool's games now (tools/train_optype.py tables: p75 rush cost / income -> rush_income_mult, p50 banked payouts -> bank_k, p50 banked share -> bank_frac; source in fit.by_type_source), from recordings later, leave-one-match-out",
   "not_identifiable": "income_pos (a property of our interval, not of humans), slack_frac (manual by design), horizon_rounds, powers, reserve_cap_* (bot policy), eco_send_min_ratio (a definition on the bloonset table), bank_k_full (the ramp shape), bank_min_round (set from send_timing by eye, not fitted): never 'tune' these from matches and call it a fit"
  },
  "presets": {
@@ -60,5 +60,16 @@
  },
  "fit": {
   "source": "defaults (no recorded Assault / Boosts Only match yet)"
+ },
+ "by_type": {
+  "doc": "[train-optype-hooks] version 4 (docs/training/G4_STAGES45_PLAN_2026-10-23.md section 4.6, DESIGN 9.5): per opponent type (decision/optype.py TYPES) the overrides of a preset's rush_income_mult / bank_frac / bank_k / bank_k_full / horizon_rounds, used only by a behaviour with optype.enabled + optype.bounds (OpponentCashModel.typed_estimate: the maximum over the plausible types). Beside 'presets', not inside one, so the preset hashes stay those of version 3. Hand-set starting values; the coordinator copies tools/train_optype.py tables' by_type here. eco_rusher is empty by construction (today's preset).",
+  "lenient": {
+   "farmer": {"rush_income_mult": 2.5, "bank_frac": 0.4, "bank_k": 3.0, "bank_k_full": 8.0},
+   "banker": {"rush_income_mult": 6.0, "bank_frac": 1.0, "bank_k": 1.0, "bank_k_full": 4.0},
+   "early_rusher": {"rush_income_mult": 3.0, "bank_frac": 0.8},
+   "trigger_rusher": {"rush_income_mult": 4.0, "bank_frac": 0.8},
+   "eco_rusher": {},
+   "heavy_rusher": {"rush_income_mult": 6.0, "bank_frac": 1.0, "bank_k": 1.0}
+  }
  }
 }
