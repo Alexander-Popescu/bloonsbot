@@ -213,10 +213,11 @@ therefore never share an id with a later one.
    * `register` records the league lines' hashes in `lineage.plans`.
 2. **The paired bot spec.** `--bot search@<c> --ablate behaviour=<lg>` plays `<c>` in **both** arms:
    `variant_spec` keeps the `@<c>` suffix, `parse_spec` appends `behaviour=<c>` after the ablation's
-   `behaviour=<lg>`, and the preset's last value wins. The test pins this. The league uses
-   `search:default,behaviour=<c>`, or `search` for `default`, and the final uses `--bot search`. The same pitfall
-   applies to the plan's §5.1 step 4 (`search@default`) and §5.2 step 5 (`search@<champion> --ablate
-   behaviour=t1`).
+   `behaviour=<lg>`, and the preset's last value wins. The league uses `search:default,behaviour=<c>`, or `search`
+   for `default`, and the final uses `--bot search`. Since train-followups `variant_spec` **refuses** an
+   `--ablate` with `behaviour=` on a bot spec that has its own `@<behaviour>`, and the error names the pairing form;
+   the tests pin the refusal. The plan's §3.3 measure step 3, §3.3 final, §5.1 step 4, §5.2 step 5 and
+   `OPTYPE.md`'s stage-5 overnights now give the pairing form.
 3. **The oracle runs on a pool copy** (oracle step 2). The league imports the accepted genomes under new names and
    tags `league`, `league-g<g>`; the plan names only `league-g<g>`.
 4. **No `death_audit.py --arm` and no `counter_table.py merge` CLI.** Neither file is in this branch's ownership.

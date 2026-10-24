@@ -513,7 +513,8 @@ def test_pair_bot_spec_plays_the_candidate_in_the_variant():
     assert base == "search:default,behaviour=test_alt" and plays(base) == "test_alt"
     assert plays(variant_spec(base, "behaviour=s3_base")) == "s3_base"
     assert plays(variant_spec("search", "behaviour=s3_base")) == "s3_base"
-    assert plays(variant_spec("search@test_alt", "behaviour=s3_base")) == "test_alt"  # the pitfall
+    with pytest.raises(ValueError, match="both arms"):  # the pitfall, refused since train-followups
+        variant_spec("search@test_alt", "behaviour=s3_base")
     assert L.search_spec("lg1", loc) == "search@lg1" and L.search_spec("default", loc) == "search"
 
 

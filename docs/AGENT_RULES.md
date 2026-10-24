@@ -58,3 +58,8 @@ The bot is never evaluated against its own scripted mirror (the user ruled that 
 the best-response search (a rusher that uses the kill finder against the bot) and, later, real human recordings
 (`docs/ROADMAP.md` B5, D5). That yardstick is run by the coordinator once per wave, with the sample size the
 question needs (200 paired games for a 5-point difference), not by every agent after every edit.
+
+A paired run's base arm names its behaviour inside the preset, `--bot search:default,behaviour=<c>` (plain
+`search` for champion 0), never `--bot search@<c> --ablate behaviour=<x>`: the `@<c>` suffix overrides the
+ablation's `behaviour=`, so both arms would play `<c>` (`eval.harness.variant_spec` refuses that form;
+`docs/training/LEAGUE.md` departure 2).

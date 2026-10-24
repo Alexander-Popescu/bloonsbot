@@ -216,9 +216,11 @@ python3 -I tools/venv_run.py . tools/train_optype.py tables --rows docs/training
 # minutes: the mixture with the farmer-type scripted members (train-mixture's tool)
 python3 -I tools/venv_run.py . tools/mixture.py build --champion <id> --name s5 --meta uniform --include greedy_farm,bank_farmer,checkpoint_banker
 # OVERNIGHT 1 (240 plays, about 7 h): the paired evaluation vs the mixture
-python3 -I tools/venv_run.py . tools/evaluate.py --bot search@<champion> --opponent mixture:s5 --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 51 --log-dir docs/training/runs/stage5/eval_s5 --json docs/training/runs/stage5/eval_s5.json --md docs/training/results/stage5_eval_s5.md
+#   the base arm is search:default,behaviour=<champion> (plain search for champion 0), never search@<champion>:
+#   the @ suffix overrides the ablation's behaviour= and both arms would play the champion (harness refuses it)
+python3 -I tools/venv_run.py . tools/evaluate.py --bot search:default,behaviour=<champion> --opponent mixture:s5 --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 51 --log-dir docs/training/runs/stage5/eval_s5 --json docs/training/runs/stage5/eval_s5.json --md docs/training/results/stage5_eval_s5.md
 # OVERNIGHT 2 (240 plays, about 7 h): the same vs br
-python3 -I tools/venv_run.py . tools/evaluate.py --bot search@<champion> --opponent br --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 52 --log-dir docs/training/runs/stage5/eval_br --json docs/training/runs/stage5/eval_br.json --md docs/training/results/stage5_eval_br.md
+python3 -I tools/venv_run.py . tools/evaluate.py --bot search:default,behaviour=<champion> --opponent br --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 52 --log-dir docs/training/runs/stage5/eval_br --json docs/training/runs/stage5/eval_br.json --md docs/training/results/stage5_eval_br.md
 # minutes: the audits -> stage5_audit.md
 python3 -I tools/venv_run.py . tools/death_audit.py --eval docs/training/runs/stage5/eval_s5.json --logs docs/training/runs/stage5/eval_s5
 python3 -I tools/venv_run.py . tools/optype_audit.py --eval docs/training/runs/stage5/eval_s5.json --logs docs/training/runs/stage5/eval_s5 --out docs/training/results/stage5_audit.md
