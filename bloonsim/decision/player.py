@@ -197,10 +197,24 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: orders the opponent's plans by ``p_rush`` when set (decision/verdicts.py)
         self.priors: Any = None
         self.line_planner: Any = None
-        if self.scfg.planner:
+        #: [train-followups] the behaviour's ``plans.suffix`` (train-league's re-planned lines): the Planner reads
+        #: ``decision/plans/<suffix>/<map>.json`` (an absolute suffix as is) and is built even when the preset's
+        #: ``planner`` is off (a behaviour naming its lines plays them); a map without a file there plays the
+        #: ``fallback`` strategy's line, as without plans. Absent (every packaged behaviour): today's Planner exactly
+        plans_suffix = self.behaviour.get("plans.suffix")
+        if self.scfg.planner or plans_suffix:
             from bloonsim.decision.planner import Planner
 
-            self.line_planner = Planner(fallback=self.scfg.base)
+            if plans_suffix:
+                from bloonsim.decision.lines import PLANS_DIR
+
+                pdir = PLANS_DIR / str(plans_suffix)
+                if not pdir.is_dir():
+                    raise FileNotFoundError(f"behaviour {self.behaviour.name!r}: plans.suffix {plans_suffix!r}: no "
+                                            f"plans directory {pdir}")
+                self.line_planner = Planner(plans_dir=str(pdir), fallback=self.scfg.base)
+            else:
+                self.line_planner = Planner(fallback=self.scfg.base)
         #: the spend decision's arbiter over the candidate list (decision/actions.py; the behaviour's
         #: ``arbiter.kind``; v1 ``priority``: today's seven rungs)
         self.arbiter: Any = self.behaviour.arbiter()

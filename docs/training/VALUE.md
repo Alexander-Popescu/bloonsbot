@@ -9,7 +9,7 @@ Built on `train-macro` (`docs/training/MACRO.md`) and `train-infer` (`docs/train
 | Piece | File | Notes |
 |---|---|---|
 | `MarginNet` (torch), export / import of the bundle | `bloonsim/train/model.py` | `state` F->256->128, `option` G->64, `joint` 192->64->1, `v_win` 128->64->1 sigmoid, `v_lives` 128->64->1; the two embeddings are ReLU'd by the composer; 116 547 parameters at F = 206, G = 24 |
-| Targets: GAE, lives60, the refused-option mask, the dataset | `bloonsim/train/data.py` | `load_dataset(dirs, policy_hash=, maps=)`; `Dataset.digest()` |
+| Targets: GAE, lives60, the refused-option mask, the dataset | `bloonsim/train/data.py` | `load_dataset(dirs, policy_hash=, maps=, features=, base_rates=)`; `Dataset.digest()` |
 | PPO update, Brier | `bloonsim/train/ppo.py` | `PPOCfg`, `fit(ds, cfg, net=)`, `brier(policy, ds)` |
 | `NetPolicy`, `CheapPrior.margin_policy()` | `bloonsim/decision/behaviour.py` | numpy float32, all K options in one batch call |
 | `line_proposal` | `bloonsim/decision/planner.py` | `search_lines(behaviour=)`, `line_ops`, CLI `search --behaviour` |
@@ -24,6 +24,18 @@ Built on `train-macro` (`docs/training/MACRO.md`) and `train-infer` (`docs/train
 `-inf` off the mask; value `(v_win(h), v_lives(h))` = (P(win), lives lost in the next 60 s / 150). The bundle's
 `__spec__.features` must be `s1/o1` and its input sizes F / G of `features.py` (refused otherwise). numpy == torch
 within 1e-5 (tested). Inference: about 40 us per boundary (measured on the synthetic set).
+
+**`s2`** (train-followups). A behaviour with `optype.enabled` and `optype.features` gets `NetPolicy(fn, s2=True)`:
+the bundle must say `s2/o1` with a state input of F2 = 214, and `MarginArbiter` feeds `state_features_s2` (the
+player's type posterior appended). Either side without the other is refused: an `s1/o1` bundle on an
+`optype.features` behaviour, or an `s2/o1` bundle without the flag, raises at the first `margin_policy()`. The
+self-play shard's meta then says `features: "s2"`, `F: 214`. `load_dataset(..., features="s2", base_rates=...)`
+reads `s2` shards as they are and upgrades `s1` shards (`meta.features` `s1` or absent) with `features.upgrade_s1`.
+`base_rates` is six floats in `optype.TYPES` order, or a mapping by map with an optional `"all"`; it is required
+for an upgrade, and `p_rush3` / `cost_over_income` (default 0) fill the tail. `Dataset.upgraded` counts the
+upgraded shards. An `s2` shard loaded for an `s1` model is refused. `loop.py` / `train_value.py` / `model.py` still
+build and train `s1` (F) only. Retraining on `s2` needs three changes: `margin_net(F2, G)`, `model.FEATURES` /
+the export on `"s2/o1"`, and `load_dataset(features="s2")` in `loop.py`. Those files belong to train-value and are not wired in this branch.
 
 `CheapPrior.margin_policy()`: `NetPolicy` when `fns["hold_value"]` is a `margin_v1` bundle, `PriorityPolicy` without
 weights; a `hold_value` weight of another kind (a linear `hold_value.w`) raises. One object per behaviour (cached).

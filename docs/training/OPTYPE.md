@@ -139,7 +139,7 @@ optype_compute_table`, `PlanPrior.mode = "typed"`), `bounds.py` + `bounds.json` 
 | `optype.order` | false | (b) the typed threat order |
 | `optype.order_floor` | "tags" | its coverage floor (`forkprior.floor_slots` spelling) |
 | `optype.compute` | false | (d) a table `{type: {kill_save_payouts, kill_finder_forks_mult, kill_period_s_mult}}`, or `true` = `DEFAULT_COMPUTE` (farmer 4 / x2 / x0.5, banker 3) |
-| `optype.features` | false | (c) `s2` for the margin policy (not wired yet: see open items) |
+| `optype.features` | false | (c) `s2` for the margin policy (train-followups: the arbiter feeds `s2`, `NetPolicy` needs an `s2/o1` bundle) |
 
 **Where the posterior is updated.** The tracker observes every observation right after `belief.update(obs)` in
 `SearchPlayer._act`; the posterior is updated once per threat think in `_prep_threat` (`type_features(belief, obs,
@@ -216,9 +216,11 @@ python3 -I tools/venv_run.py . tools/train_optype.py tables --rows docs/training
 # minutes: the mixture with the farmer-type scripted members (train-mixture's tool)
 python3 -I tools/venv_run.py . tools/mixture.py build --champion <id> --name s5 --meta uniform --include greedy_farm,bank_farmer,checkpoint_banker
 # OVERNIGHT 1 (240 plays, about 7 h): the paired evaluation vs the mixture
-python3 -I tools/venv_run.py . tools/evaluate.py --bot search@<champion> --opponent mixture:s5 --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 51 --log-dir docs/training/runs/stage5/eval_s5 --json docs/training/runs/stage5/eval_s5.json --md docs/training/results/stage5_eval_s5.md
+#   the base arm is search:default,behaviour=<champion> (plain search for champion 0), never search@<champion>:
+#   the @ suffix overrides the ablation's behaviour= and both arms would play the champion (harness refuses it)
+python3 -I tools/venv_run.py . tools/evaluate.py --bot search:default,behaviour=<champion> --opponent mixture:s5 --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 51 --log-dir docs/training/runs/stage5/eval_s5 --json docs/training/runs/stage5/eval_s5.json --md docs/training/results/stage5_eval_s5.md
 # OVERNIGHT 2 (240 plays, about 7 h): the same vs br
-python3 -I tools/venv_run.py . tools/evaluate.py --bot search@<champion> --opponent br --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 52 --log-dir docs/training/runs/stage5/eval_br --json docs/training/runs/stage5/eval_br.json --md docs/training/results/stage5_eval_br.md
+python3 -I tools/venv_run.py . tools/evaluate.py --bot search:default,behaviour=<champion> --opponent br --ablate "behaviour=t1" --max-games 120 --no-sprt-stop --workers 8 --seed 52 --log-dir docs/training/runs/stage5/eval_br --json docs/training/runs/stage5/eval_br.json --md docs/training/results/stage5_eval_br.md
 # minutes: the audits -> stage5_audit.md
 python3 -I tools/venv_run.py . tools/death_audit.py --eval docs/training/runs/stage5/eval_s5.json --logs docs/training/runs/stage5/eval_s5
 python3 -I tools/venv_run.py . tools/optype_audit.py --eval docs/training/runs/stage5/eval_s5.json --logs docs/training/runs/stage5/eval_s5 --out docs/training/results/stage5_audit.md
@@ -227,9 +229,11 @@ python3 -I tools/venv_run.py . tools/optype_audit.py --eval docs/training/runs/s
 
 Optional third arm (plan §8 Q3): `optype.bounds = false` (order, compute only) as a second `--ablate` behaviour.
 
-**Open.** (1) `s2` is built but not fed to the margin policy: `actions.MarginArbiter` computes `state_features` (s1)
-and `behaviour.NetPolicy` checks `FEATURES_VERSION`; both belong to `train-macro` / `train-value`, so `optype.features
-= true` has no effect yet (the plan keeps it false until a policy is retrained on `s2`; `train/data.py upgrade_s1`
-should call `features.upgrade_s1`). (2) The posterior is updated per threat think only: with `threat_schedule =
+**Open.** (1) `s2` reaches the margin policy since train-followups (`docs/training/VALUE.md` "`s2`"). With
+`optype.features` the arbiter computes `state_features_s2` (the player's posterior). `NetPolicy` accepts only an
+`s2/o1` bundle with F2 = 214, and the self-play shards say `s2`. `train/data.py load_dataset(features="s2",
+base_rates=...)` upgrades `s1` shards with `features.upgrade_s1` and refuses `s2` shards for an `s1` model. Still
+open: the trainer (`loop.py` / `model.py` / `train_value.py`) builds `s1` nets only, so no `s2` bundle can be trained
+yet, and the plan keeps `optype.features` false until one is. (2) The posterior is updated per threat think only: with `threat_schedule =
 "checkpoints"` (thinks-off self-play) it moves once per checkpoint round. (3) The `by_type` numbers are the plan's
 hand-set values until the coordinator copies the fitted tables in.

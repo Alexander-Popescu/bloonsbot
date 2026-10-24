@@ -234,6 +234,12 @@ def variant_spec(bot: str, ablate: str) -> str:
     parts = []
     for p in ablate.split(","):
         k, _, v = p.partition("=")
+        if beh and k.strip() == "behaviour":
+            # [train-followups] the @ suffix is appended after the ablation's behaviour= and the preset's last
+            # value wins: the variant would play the base arm's behaviour too (a paired run of one arm twice)
+            raise ValueError(f"--ablate {ablate!r} on {bot!r}: the bot's @{beh} overrides the ablation's "
+                             f"behaviour=, so both arms would play {beh!r}; give the base arm as "
+                             f"'search:{params['preset']},behaviour={beh}' (or plain 'search' for default)")
         if k.startswith("b:") and k[2:] in ALIASES:
             k = "b:" + ALIASES[k[2:]]
         parts.append(f"{k}={v}" if _ else k)

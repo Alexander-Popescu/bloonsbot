@@ -1038,7 +1038,7 @@ class MarginArbiter(PriorityArbiter):
                 mode: str) -> dict[str, Any]:
         import numpy as np
 
-        from bloonsim.decision.features import option_matrix, state_features
+        from bloonsim.decision.features import margin_state, option_matrix
         from bloonsim.decision.options import (MarginInputs, argmax_choice, enumerate_options, log_softmax,
                                                option_end, option_mask, priority_index)
 
@@ -1066,8 +1066,9 @@ class MarginArbiter(PriorityArbiter):
                                               eco_open=bool(c.eco is not None and c.eco.open),
                                               line_open=bool(line is not None and line.open)))
         status = str(getattr(p, "_threat_status", ""))
-        x = state_features(obs, p.model, map_name=getattr(p.info, "map_name", "") if p.info is not None else "",
-                           side=int(obs.player), threat_status=status, kill_hold=ex.save is not None)
+        skw = {"map_name": getattr(p.info, "map_name", "") if p.info is not None else "", "side": int(obs.player),
+               "threat_status": status, "kill_hold": ex.save is not None}
+        x = margin_state(p, obs, p.model, **skw)  # [train-followups] s1, or s2 when the behaviour asks for it
         ox = option_matrix(opts, obs, p.knowledge)
         policy = self.get_policy(p)
         logits, value = policy.score(x, ox, mask)

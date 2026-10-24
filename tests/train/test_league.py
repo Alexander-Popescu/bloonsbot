@@ -270,8 +270,9 @@ def test_two_generations_end_to_end_same_state_twice(tmp_path):
     assert rp["counter_table"]["merged"]["name"] == "lg1" and rp["counter_table"]["base"] is None
     assert rp["candidate"]["overrides"] == {"counter.table": str((root / "counters" / "lg1.json.gz").resolve()),
                                             "plans.suffix": "league_g1"}
-    # champion 0 has no counter hook and no decision path reads plans.suffix yet: both flagged
-    assert [x.split(":")[0] for x in rp["candidate"]["inert"]] == ["plans.suffix", "counter.table"]
+    # champion 0 has no counter hook: counter.table flagged; plans.suffix is read by the player's Planner
+    # (train-followups) and league_g1/ holds the lines: not flagged
+    assert [x.split(":")[0] for x in rp["candidate"]["inert"]] == ["counter.table"]
     ms = g1["phases"]["measure"]
     assert ms["active"] == ["br_10x", "br_4x", "br_bank18", "br_killfinder", "lg1_xs_g1_1"]  # + unmeasured stage4
     assert ms["candidate_id"] == 1 and len(ms["pairs"]) == 3
@@ -512,7 +513,8 @@ def test_pair_bot_spec_plays_the_candidate_in_the_variant():
     assert base == "search:default,behaviour=test_alt" and plays(base) == "test_alt"
     assert plays(variant_spec(base, "behaviour=s3_base")) == "s3_base"
     assert plays(variant_spec("search", "behaviour=s3_base")) == "s3_base"
-    assert plays(variant_spec("search@test_alt", "behaviour=s3_base")) == "test_alt"  # the pitfall
+    with pytest.raises(ValueError, match="both arms"):  # the pitfall, refused since train-followups
+        variant_spec("search@test_alt", "behaviour=s3_base")
     assert L.search_spec("lg1", loc) == "search@lg1" and L.search_spec("default", loc) == "search"
 
 
