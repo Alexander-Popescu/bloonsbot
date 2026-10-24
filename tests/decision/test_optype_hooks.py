@@ -500,8 +500,8 @@ def test_headless_position_feeds_the_tracker_and_logs_the_posterior(typed_b3):
 
 @pytest.mark.needs_game_data
 def test_order_only_changes_no_verdict_before_divergence(gd, tmp_path):
-    """The typed order alone (bounds and compute off) reorders the threat lattice's forks: every verdict both plays
-    judged before they diverge is equal (``replay_decisions.compare_behaviours``)."""
+    """The typed order alone (bounds and compute off) reorders the threat lattice's forks on the three B3 boards:
+    every verdict both plays judged before they diverge is equal (``replay_decisions.compare_behaviours``)."""
     from bloonsim.train.behaviours import write_behaviour
 
     _native_or_skip()
@@ -509,7 +509,7 @@ def test_order_only_changes_no_verdict_before_divergence(gd, tmp_path):
     path = write_behaviour("optype_order_only", base=str(FIXTURE), out_dir=tmp_path,
                            overrides={"optype.bounds": False, "optype.compute": False},
                            doc="test: the typed order alone")
-    cmp = rd.compare_behaviours("default", str(path), ["b3:base"], gd)
+    cmp = rd.compare_behaviours("default", str(path), ["b3:base", "b3:farms", "b3:rhs"], gd)
     assert cmp["counts"]["verdicts"] == 0, rd.format_comparison(cmp)  # the verdicts before the plays diverge
     assert cmp["hashes"]["a"] != cmp["hashes"]["b"]
     assert cmp["counts"]["fork_order"] > 0, rd.format_comparison(cmp)  # the typed order did reorder the forks
