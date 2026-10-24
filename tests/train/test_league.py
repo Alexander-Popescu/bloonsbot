@@ -270,8 +270,9 @@ def test_two_generations_end_to_end_same_state_twice(tmp_path):
     assert rp["counter_table"]["merged"]["name"] == "lg1" and rp["counter_table"]["base"] is None
     assert rp["candidate"]["overrides"] == {"counter.table": str((root / "counters" / "lg1.json.gz").resolve()),
                                             "plans.suffix": "league_g1"}
-    # champion 0 has no counter hook and no decision path reads plans.suffix yet: both flagged
-    assert [x.split(":")[0] for x in rp["candidate"]["inert"]] == ["plans.suffix", "counter.table"]
+    # champion 0 has no counter hook: counter.table flagged; plans.suffix is read by the player's Planner
+    # (train-followups) and league_g1/ holds the lines: not flagged
+    assert [x.split(":")[0] for x in rp["candidate"]["inert"]] == ["counter.table"]
     ms = g1["phases"]["measure"]
     assert ms["active"] == ["br_10x", "br_4x", "br_bank18", "br_killfinder", "lg1_xs_g1_1"]  # + unmeasured stage4
     assert ms["candidate_id"] == 1 and len(ms["pairs"]) == 3

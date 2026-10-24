@@ -1002,9 +1002,11 @@ class League:
                             overwrite=True)
         b = load_behaviour(p)
         inert = []
-        if "plans.suffix" in overrides:
-            inert.append("plans.suffix: no decision path reads it yet (the player's Planner takes no plans dir; "
-                         "docs/training/LEAGUE.md open item 1)")
+        suf = overrides.get("plans.suffix")
+        if suf and not any((self.loc.plans_root() / str(suf)).glob("*.json")):
+            # [train-followups] the player reads plans.suffix (SearchPlayer's Planner, plans_dir = the suffix dir):
+            # inert only when that directory holds no line (every map would play the fallback strategy's line)
+            inert.append(f"plans.suffix: {self.loc.plans_root() / str(suf)} holds no line")
         if "counter.table" in overrides and not any(b.get(f"counter.{h}", False) for h in COUNTER_HOOKS):
             inert.append("counter.table: every counter hook is off (counter_hooks empty and none in the champion)")
         for msg in inert:

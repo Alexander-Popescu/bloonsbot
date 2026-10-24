@@ -75,7 +75,13 @@ below.
      pop=8, opponent=factory)`.
   3. The lines go to `decision/plans/league_g<g>/<map>.json`, each with `meta.previous` (`planner._with_previous`).
      Every other map's line of `c` is copied there, so the candidate plays `c`'s line on those maps.
-  4. The candidate's `plans.suffix` is `league_g<g>`.
+  4. The candidate's `plans.suffix` is `league_g<g>`. `SearchPlayer` reads it (train-followups): its Planner is
+     built with `plans_dir = decision/plans/<suffix>/` (an absolute suffix is used as is), **also on a preset with
+     `planner` off**, which every league bot spec is (`search`, `search@<b>`, `search:default,behaviour=<b>`). A map
+     with no file in that directory plays the fallback strategy's line (`strategy_line(base)`), exactly as a map
+     without a packaged line; there is no fall-through to `decision/plans/<map>.json`. The step-3 copy makes the
+     directory complete for every map that has a packaged line, so nothing is lost. A suffix whose directory does
+     not exist is refused when the player is built.
 * **`counters`**:
   1. Positions come from the previous measurement's streams: `DIR/g<g-1>/measure/streams.streams.pkl`, or for
      g = 1 `counter_streams0` = the stage-1 streams. Rounds 10-30, both sides, one tick per (stream, round), cut to
@@ -89,8 +95,8 @@ below.
     "self:0.35,past:0.10,mixture:lg<g-1>:0.40,meta:0.15" --name lg<g>_policy --resume`;
   * the candidate takes the last generation's arrays.
 * **Candidate**: `write_behaviour("lg<g>", base=c, overrides=..., arrays=...)` in `decision/behaviours/`. The row
-  lists every **inert** override, i.e. one that no decision path reads (see open item 1). `tools/league.py` logs a
-  warning for each.
+  lists every **inert** override, i.e. one that changes no decision: `counter.table` with every counter hook off,
+  and `plans.suffix` only when its directory holds no line. `tools/league.py` logs a warning for each.
 
 **measure.**
 
@@ -198,8 +204,11 @@ therefore never share an id with a later one.
    * The lines go to `decision/plans/league_g<g>/<map>.json`, not `decision/plans/<map>.league_g<g>.json`.
      `behaviour.line_hashes()` globs `decision/plans/*.json`. A sibling file would change every behaviour's line
      stamps, `champions.current()` and `champion_of`, so champion 0 would no longer be recognised.
-   * `plans.suffix` is written, but **no decision path reads it yet**. `player.py` builds `Planner(fallback=...)`
-     without a plans dir, and `player.py` is outside this branch (train-optype-hooks owns it this wave).
+   * `plans.suffix` is read by `SearchPlayer` since train-followups (replan step 4). It also switches the line
+     planner on. Champion 0 and every league bot spec run the `default` preset (`planner` off: the base strategy's
+     build order, no stored line), so a `lines` candidate of champion 0 differs from it by **the planner itself**
+     (stored lines instead of the meta build order) as well as by the re-planned lines. A champion that carries a
+     suffix differs from its `lines` candidate by the lines only.
    * The oracle's screen also uses the main stored lines (`exploit_search.screen_line`, train-mixture's file).
    * `register` records the league lines' hashes in `lineage.plans`.
 2. **The paired bot spec.** `--bot search@<c> --ablate behaviour=<lg>` plays `<c>` in **both** arms:
@@ -235,11 +244,14 @@ therefore never share an id with a later one.
 
 ## Open items
 
-1. **The `plans.suffix` reader.** One line in `player.py`, at the merge or in the next wave: `Planner(plans_dir=
-   PLANS_DIR / b.get("plans.suffix"))` when it is set. Until then a `lines` candidate plays c's lines, and the
-   league flags the override as inert.
-2. **The start champion.** Champion 0 (`default`) has every counter hook off, so its `lg1` would play like
-   champion 0: both overrides are inert. Start from stage 2's `c1` once it is built and registered, or create the
+1. **The `plans.suffix` reader** is built (train-followups; replan step 4; tests
+   `tests/decision/test_followups.py`). Left open: with a custom `Locations.plans_dir` the league writes
+   `<plans_dir>/league_g<g>/` while the player resolves the suffix under the package's `decision/plans/`, so a
+   planted league's candidate would not find its lines (only the tests plant one, and they build no player). The
+   decision records stamp `Behaviour.lines` (the packaged lines' hashes), not the suffix directory's;
+   `champions.register` records the suffix lines in `lineage.plans`.
+2. **The start champion.** Champion 0 (`default`) has every counter hook off, so its `lg1`'s `counter.table` is
+   inert (its `plans.suffix` is not: see departure 1). Start from stage 2's `c1` once it is built and registered, or create the
    run with `--set counter_hooks=seed_fixes,reserve,defender`. Which hooks to use is the coordinator's call.
 3. **The night job's size.** It is 408 plays: up to 10 members x 12, plus 3 x 24 top extras, plus 216 pair plays.
    At about 35 champion games per hour on 8 workers that is about 11.5 h, not 9-10 h; the plan counted 120 + 216
