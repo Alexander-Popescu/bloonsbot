@@ -357,6 +357,38 @@ def test_agreement_planted_pairs_by_hand():
         (1.0, None, None, None, True)
 
 
+def _tool():
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("train_distil_tool", root / "tools" / "train_distil.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_cli_fit_and_agree(syn_dir, tmp_path):
+    _torch()
+    tool = _tool()
+    out = tmp_path / "beh"
+    assert tool.main(["fit", "--data", str(syn_dir), "--champion", "default", "--name", "d_cli", "--out-dir", str(out),
+                      "--epochs", "3", "--minibatch", "64", "--seed", "2"]) == 0
+    fj = json.loads((out / "d_cli.fit.json").read_text())
+    assert fj["games"] == 8 and fj["holdout_games"] == 2 and (out / "d_cli.json").exists()
+    assert (out / f"d_cli{distil.SIDECAR_SUFFIX}").exists()
+    res = tmp_path / "res" / "agree"
+    assert tool.main(["agree", "--data", str(syn_dir), "--behaviour", str(out / "d_cli.json"), "--bench-games", "0",
+                      "--out", str(res)]) == 0
+    rep = json.loads(res.with_suffix(".json").read_text())
+    assert rep["rows"] == 48 and "fix_now" in rep and "kill_now" in rep and "bench" not in rep
+    md = res.with_suffix(".md").read_text()
+    assert "| margin choice | 48 |" in md and "By boundary reason" in md
+    # a second fit to the same name is refused without --overwrite
+    with pytest.raises(FileExistsError):
+        tool.main(["fit", "--data", str(syn_dir), "--champion", "default", "--name", "d_cli", "--out-dir", str(out),
+                   "--epochs", "1"])
+
+
 def test_distilled_player_plays_as_selfplay_spec(exported, gd, tmp_path):
     """``search:selfplay@<json path>`` (the RL oracle's pool member spec, stages 4-5 plan §3.6) builds through the
     harness and plays a headless match with the distilled ``NetPolicy``; games / s on 2 short games printed."""
