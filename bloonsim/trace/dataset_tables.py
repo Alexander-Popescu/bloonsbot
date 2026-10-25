@@ -633,3 +633,90 @@ def coverage(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict[str
     return {"matches": len(recs), "maps": dict(sorted(by_map.items())), "groups": groups,
             "missing_maps": [m for m in COVERAGE_MAPS if m not in by_map],
             "assault_matches": sum(1 for r in recs if r.get("mode") == "Assault")}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [pro-priors] the leave-one-match-out fit (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.2)
+def loo_fit(recs: Sequence[dict[str, Any]], group: str | None = None, *, base: Any = None, fit: Any = None,
+            priors_of: Any = None, tables_kw: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Leave-one-match-out fit of the opponent cash model (DESIGN §9.4; ``decision.bounds.FITTED``).
+
+    For each human match ``m`` of ``group`` (sorted by ``match_id``): the priors of every other match of the group
+    (``priors_of(train) -> group dict | None``; default :func:`build_tables` (with ``tables_kw``) then
+    :func:`build_priors`, that group's entry), the model fitted on them (``fit(group_dict, base) -> model``; default
+    ``OpponentCashModel.from_priors``; a fold without training priors keeps ``base``), and ``m``'s rushes
+    (:func:`rush_events`) scored against it:
+
+    * **covered**: ``cash_before <= rush_income_mult x income_before x (1 + slack_frac)`` (``rush_income_mult``
+      None: covered); rushes without ``cash_before`` / a positive ``income_before`` are not scored;
+    * **bank predicted**: ``payouts_since_eco_send >= bank_k`` implies ``bank_rate >= 0.5 x bank_frac``; scored for
+      rushes with both bank-up columns.
+
+    ``group`` None: the first ``Assault/*`` group of the human matches, else the first (the ``bounds fit`` rule).
+    Returns ``{"group", "matches", "rushes" (scored), "covered", "coverage" (pooled over folds; None without a scored
+    rush), "bank_scored", "bank_predicted", "bank_prediction", "slack_frac", "fit" (the parameters fitted on every
+    match of the group), "spread" ({param: (max - min) / |median| over the folds that had training priors; None
+    with fewer than two such folds or a zero median}), "folds" (per held-out match: its parameters, training rushes,
+    scored / covered counts)}``. Deterministic: no RNG, fold order by match id."""
+    params_ = ("rush_income_mult", "bank_k", "bank_k_full", "bank_frac")  # decision.bounds.FITTED
+    if base is None or fit is None:
+        from bloonsim.decision.bounds import OpponentCashModel
+
+        if base is None:
+            base = OpponentCashModel.preset("lenient")
+        if fit is None:
+            def fit(gp: dict[str, Any], b: Any) -> Any:
+                return OpponentCashModel.from_priors(OpponentPriors(gp, str(group)), b)
+    human = [r for r in recs if r.get("kind") in HUMAN_KINDS]
+    if group is None:
+        names = sorted({group_of(r) for r in human})
+        group = next((g for g in names if g.startswith("Assault")), names[0] if names else None)
+    rs = sorted((r for r in human if group_of(r) == group), key=lambda r: r["match_id"])
+    if priors_of is None:
+        def priors_of(train: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+            if not train:
+                return None
+            t = build_tables(train, **(tables_kw or {}))
+            return build_priors(train, t)["groups"].get(group)
+
+    def values(m: Any) -> dict[str, float | None]:
+        return {k: (None if getattr(m, k) is None else float(getattr(m, k))) for k in params_}
+
+    def train_n(gp: dict[str, Any] | None) -> int:
+        q = ((gp or {}).get("rush_size") or {}).get("cash_over_income") or {}
+        return int(q.get("n", 0) or 0)
+
+    folds: list[dict[str, Any]] = []
+    tot = cov = bank_n = bank_ok = 0
+    slack = float(getattr(base, "slack_frac", 0.0))
+    for m in rs:
+        gp = priors_of([r for r in rs if r["match_id"] != m["match_id"]])
+        model = fit(gp, base) if gp else base
+        mult = getattr(model, "rush_income_mult", None)
+        bank_k, bank_frac = float(model.bank_k), float(model.bank_frac)
+        slack = float(getattr(model, "slack_frac", slack))
+        n = c = bn = bk = 0
+        for e in rush_events(m):
+            cb, inc = e.get("cash_before"), e.get("income_before")
+            if cb is not None and inc:
+                n += 1
+                c += mult is None or float(cb) <= float(mult) * float(inc) * (1.0 + slack)
+            pn, rate = e.get("payouts_since_eco_send"), e.get("bank_rate")
+            if pn is not None and rate is not None:
+                bn += 1
+                bk += float(pn) < bank_k or float(rate) >= 0.5 * bank_frac
+        tot, cov, bank_n, bank_ok = tot + n, cov + c, bank_n + bn, bank_ok + bk
+        folds.append({"match_id": m["match_id"], "params": values(model), "trained": bool(gp),
+                      "train_rushes": train_n(gp), "rushes": n, "covered": c,
+                      "coverage": (c / n) if n else None, "bank_scored": bn, "bank_predicted": bk})
+    spread: dict[str, float | None] = {}
+    for k in params_:
+        xs = [f["params"][k] for f in folds if f["trained"] and f["params"][k] is not None]
+        med = float(np.median(xs)) if xs else 0.0
+        spread[k] = (max(xs) - min(xs)) / abs(med) if len(xs) >= 2 and med != 0.0 else None
+    gp_all = priors_of(rs)
+    full = fit(gp_all, base) if gp_all else base
+    return {"group": group, "matches": len(rs), "rushes": tot, "covered": cov,
+            "coverage": (cov / tot) if tot else None, "bank_scored": bank_n, "bank_predicted": bank_ok,
+            "bank_prediction": (bank_ok / bank_n) if bank_n else None, "slack_frac": slack,
+            "fit": values(full), "fit_rushes": train_n(gp_all), "spread": spread, "folds": folds}

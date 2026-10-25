@@ -51,7 +51,10 @@ The bot reacts in real time to a rush (upgrades, towers, powers, a counter rush)
 Every :class:`CashEstimate` carries the preset that produced it. Presets live in ``bounds.json`` next to this module
 (loaded once; no ``hash()``); :meth:`OpponentCashModel.from_priors` fills ``rush_income_mult``, ``bank_k`` and
 ``bank_frac`` (:data:`FITTED`) from the real-match priors (``bloonsim.trace.dataset_tables.OpponentPriors``), and ``python -m bloonsim.decision.bounds fit``
-writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9).
+writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9). [pro-priors] ``fit --loo`` prints the
+leave-one-match-out table (``dataset_tables.loo_fit``); ``fit --write`` runs it first and writes only for an Assault /
+Boosts Only group with coverage >= :data:`LOO_MIN_COVERAGE` and fold spread <= :data:`LOO_MAX_SPREAD`
+(docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md sections 4.2 and 5).
 
 The leak tolerance (lives a rush may take at a round before a checkpoint counts as broken) is **ours**, not the
 opponent's: since branch ``act-behaviour`` it lives in the behaviour file (``decision/behaviours/default.json``
@@ -620,7 +623,16 @@ def _main(argv: Sequence[str] | None = None) -> int:
     f.add_argument("--dataset", default=None, help="dataset dir (default game_data/datasets/real_matches)")
     f.add_argument("--group", default=None, help="priors group (default: Assault/BoostsOnly if present, else the "
                                                  "first group)")
-    f.add_argument("--write", action="store_true", help="write the fitted values into bounds.json")
+    f.add_argument("--write", action="store_true",
+                   help="write the fitted values into bounds.json (Assault / Boosts Only groups only; runs the "
+                        "--loo check first and refuses below its thresholds)")
+    f.add_argument("--loo", action="store_true",
+                   help="leave-one-match-out fit over matches.jsonl: per-fold table, coverage, fold spread")
+    f.add_argument("--min-coverage", type=float, default=LOO_MIN_COVERAGE,
+                   help=f"--write refuses below this leave-one-out coverage (default {LOO_MIN_COVERAGE})")
+    f.add_argument("--max-spread", type=float, default=LOO_MAX_SPREAD,
+                   help=f"--write refuses when a gated parameter's fold spread exceeds this (default "
+                        f"{LOO_MAX_SPREAD}; gated: {', '.join(LOO_SPREAD_PARAMS)})")
     a = ap.parse_args(argv)
     if a.cmd == "show":
         d = load_bounds()
@@ -632,6 +644,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
     from bloonsim.trace.dataset_tables import OpponentPriors
 
     ds = Path(a.dataset) if a.dataset else default_dataset_dir()
+    if a.loo or a.write:
+        return _fit_loo(ds, a.group, write=a.write, min_coverage=a.min_coverage, max_spread=a.max_spread)
     raw = json.loads((ds / "priors.json").read_text(encoding="utf-8"))
     groups = sorted(raw["groups"])
     group = a.group or next((g for g in groups if g.startswith("Assault")), groups[0])
@@ -639,15 +653,111 @@ def _main(argv: Sequence[str] | None = None) -> int:
     m = OpponentCashModel.from_priors(pri)
     print(f"group {group}: rush_income_mult {m.rush_income_mult} bank_frac {m.bank_frac} bank_k {m.bank_k} "
           f"bank_k_full {m.bank_k_full} (rush_size {json.dumps(pri.data.get('rush_size'))})")
-    if a.write:
-        d = json.loads(BOUNDS_PATH.read_text(encoding="utf-8"))
-        for k in FITTED:
-            d["presets"]["lenient"][k] = getattr(m, k)
-        n = (pri.data.get("rush_size") or {}).get("cash_over_income", {}) or {}
-        d["fit"]["source"] = f"{ds.name}/priors.json group {group}, {n.get('n', 0)} rushes"
-        BOUNDS_PATH.write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8")
-        clear_cache()
-        print("wrote", BOUNDS_PATH)
+    return 0
+
+
+#: [pro-priors] the leave-one-match-out gate of ``bounds fit --write`` (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md
+#: section 4.2): pooled held-out coverage at least this (the ``slack_frac`` rule targets about 90 %)
+LOO_MIN_COVERAGE = 0.85
+#: ... and the fitted parameter's relative spread over the folds ((max - min) / median) at most this
+LOO_MAX_SPREAD = 0.20
+#: the parameters the spread gate reads (``bank_k`` is rounded to 0.1 with a floor of 1 and ``bank_k_full`` moves
+#: with it; ``bank_frac`` is biased by Economy powers on Arena data: reported, not gated)
+LOO_SPREAD_PARAMS = ("rush_income_mult",)
+
+
+def writable_group(group: str | None) -> bool:
+    """The fit is written only from an Assault / Boosts Only group (``<mode>/<ruleset>`` = ``Assault/...BoostsOnly``;
+    section 5 of the pro-data design: Arena data build the book and the opening order, Assault data fit the
+    economy)."""
+    if not group or "/" not in group:
+        return False
+    mode, ruleset = group.split("/", 1)
+    return mode == "Assault" and ruleset.endswith("BoostsOnly")
+
+
+def loo_verdict(res: Mapping[str, Any], *, min_coverage: float = LOO_MIN_COVERAGE,
+                max_spread: float = LOO_MAX_SPREAD) -> list[str]:
+    """Why ``--write`` refuses the leave-one-out result ``res`` (``dataset_tables.loo_fit``); [] = accepted. A
+    missing coverage (no scored rush) or a missing spread of a gated parameter (fewer than two trained folds) is a
+    refusal: the fit is not validated."""
+    why: list[str] = []
+    cov = res.get("coverage")
+    if cov is None:
+        why.append("no held-out rush scored")
+    elif float(cov) < float(min_coverage):
+        why.append(f"coverage {float(cov):.3f} < {float(min_coverage):.3f}")
+    for k in LOO_SPREAD_PARAMS:
+        s = (res.get("spread") or {}).get(k)
+        if s is None:
+            why.append(f"{k} spread unknown (fewer than two trained folds)")
+        elif float(s) > float(max_spread):
+            why.append(f"{k} spread {float(s):.3f} > {float(max_spread):.3f}")
+    return why
+
+
+def _fmt(x: Any, nd: int = 3) -> str:
+    return "-" if x is None else (f"{x:.{nd}f}" if isinstance(x, float) else str(x))
+
+
+def loo_table(res: Mapping[str, Any]) -> str:
+    """The printed leave-one-out table: one line per held-out match, then the pooled summary and the full fit."""
+    cols = ("held-out", "train", "rushes", "covered", "cov", "bank", "rush_income_mult", "bank_k", "bank_frac")
+    rows = [cols]
+    for f in res.get("folds", []):
+        p = f["params"]
+        rows.append((str(f["match_id"]), str(f["train_rushes"]), str(f["rushes"]), str(f["covered"]),
+                     _fmt(f["coverage"]), f"{f['bank_predicted']}/{f['bank_scored']}", _fmt(p["rush_income_mult"]),
+                     _fmt(p["bank_k"], 1), _fmt(p["bank_frac"])))
+    w = [max(len(r[i]) for r in rows) for i in range(len(cols))]
+    lines = ["  ".join(c.ljust(w[i]) for i, c in enumerate(r)) for r in rows]
+    sp = res.get("spread") or {}
+    full = res.get("fit") or {}
+    lines.append(f"group {res.get('group')}: {res.get('matches')} matches, {res.get('rushes')} scored rushes, "
+                 f"coverage {_fmt(res.get('coverage'))} (slack_frac {_fmt(res.get('slack_frac'), 2)}), "
+                 f"bank prediction {_fmt(res.get('bank_prediction'))} ({res.get('bank_predicted')}/"
+                 f"{res.get('bank_scored')})")
+    lines.append("spread " + " ".join(f"{k} {_fmt(v)}" for k, v in sp.items()))
+    lines.append("fit on every match: " + " ".join(f"{k} {_fmt(v)}" for k, v in full.items())
+                 + f" ({res.get('fit_rushes')} rushes)")
+    return "\n".join(lines)
+
+
+def _fit_loo(ds: Path, group: str | None, *, write: bool, min_coverage: float, max_spread: float) -> int:
+    """``bounds fit --loo [--write]``: the leave-one-match-out table over ``matches.jsonl``; with ``--write`` the
+    full fit goes into the ``lenient`` preset only for an Assault / Boosts Only group whose result passes
+    :func:`loo_verdict`, with the thresholds recorded in ``fit.source`` (exit 2 = refused)."""
+    from bloonsim.trace.dataset import load_matches
+    from bloonsim.trace.dataset_tables import loo_fit
+
+    recs = load_matches(ds)
+    res = loo_fit(recs, group)
+    print(loo_table(res))
+    why = loo_verdict(res, min_coverage=min_coverage, max_spread=max_spread)
+    print("loo verdict:", "accepted" if not why else "refused: " + "; ".join(why))
+    if not write:
+        return 0
+    if not writable_group(res.get("group")):
+        print(f"refusing --write: group {res.get('group')} is not an Assault / Boosts Only group "
+              "(Arena data are a report until Assault matches exist)")
+        return 2
+    if why:
+        print("refusing --write: " + "; ".join(why))
+        return 2
+    d = json.loads(BOUNDS_PATH.read_text(encoding="utf-8"))
+    for k in FITTED:
+        v = res["fit"][k]
+        if v is not None:
+            d["presets"]["lenient"][k] = v
+    sp = res["spread"]
+    d["fit"]["source"] = (f"{ds.name}/matches.jsonl group {res['group']}, {res['matches']} matches, "
+                          f"{res['fit_rushes']} rushes; leave-one-match-out coverage {res['coverage']:.3f} "
+                          f"(min {min_coverage:g}), spread "
+                          + ", ".join(f"{k} {sp[k]:.3f}" for k in LOO_SPREAD_PARAMS)
+                          + f" (max {max_spread:g})")
+    BOUNDS_PATH.write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8")
+    clear_cache()
+    print("wrote", BOUNDS_PATH)
     return 0
 
 

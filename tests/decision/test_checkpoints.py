@@ -89,6 +89,156 @@ def test_reserve_schedule_from_a_live_belief(gd):
     assert ev[0].held is not None and ev[0].needs in (0, 1) and ev[0].detail
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# [pro-priors] the recorded rush timing in the schedule (pro-data design section 4.3), behind priors=None
+# ------------------------------------------------------------------------------------------------------------------
+
+FAMS = ("RBG", "YP", "BWZ", "Lead", "Rainbow", "Ceramic", "Blimp")
+
+
+class _HotRound:
+    """A stub OpponentPriors: every rush family's mass on round ``hot`` (``p_rush`` none 0 there), none = 1 on every
+    other round; ``send_timing`` (optional) as in tables.json."""
+
+    def __init__(self, hot=13, fam=None, send_timing=None):
+        self.hot, self.fam, self.calls = hot, fam, []
+        if send_timing is not None:
+            self.send_timing = send_timing
+
+    def p_rush(self, round_, income=None, cash=None):
+        self.calls.append((round_, income, cash))
+        if round_ != self.hot:
+            return {"none": 1.0, **{f: 0.0 for f in FAMS}}
+        if self.fam is not None:
+            return {"none": 0.0, **{f: float(f == self.fam) for f in FAMS}}
+        return {"none": 0.0, **{f: 1.0 / len(FAMS) for f in FAMS}}
+
+
+class _Stub:
+    """An executor that records the fork jobs and reports every rush held."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def run(self, st, gd, rolls):
+        from types import SimpleNamespace
+
+        self.jobs += [r.job for r in rolls]
+        return [SimpleNamespace(dead={0: False, 1: False}, lives_lost={0: 0, 1: 0}, resolved=True) for _ in rolls]
+
+
+def _planted(gd):
+    """The round-8 belief of test_bounds.snapshots (the park line vs meta, native engine)."""
+    from bloonsim import fast
+
+    if fast.extension_problem() is not None:
+        pytest.skip("C++ extension not built")
+    import test_bounds as tb
+
+    rnd, b, _ = tb.snapshots(gd, "park")[1]
+    assert rnd == 8
+    return b
+
+
+def _fresh_state(gd):
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import new_state
+
+    lo = Loadout(("DartMonkey", "TackTower", "BananaFarm"))
+    return new_state(MatchConfig(map_name="park", loadouts=(lo, lo), seed=1), gd)
+
+
+@pytest.mark.needs_game_data
+def test_strongest_rushes_prior_orders_the_first_family(gd):
+    from bloonsim.decision.checkpoints import strongest_rushes
+    from bloonsim.trace.dataset_tables import family_of
+
+    today = strongest_rushes(gd, 13, 3000.0, top=3)
+    assert strongest_rushes(gd, 13, 3000.0, top=3, p_rush=None) == today
+    # equal mass on every family: p x rbe orders as rbe does
+    flat = {"none": 0.2, **{f: 0.1 for f in FAMS}}
+    assert strongest_rushes(gd, 13, 3000.0, top=3, p_rush=flat)[0] == today[0]
+    # every rush of the record is an RBG one: the largest-RBE Red / Blue / Green family leads instead
+    rbg = strongest_rushes(gd, 13, 3000.0, top=1, p_rush={"none": 0.5, "RBG": 0.5})
+    assert rbg[0] != today[0] and rbg[0].rbe <= today[0].rbe
+    from bloonsim.analysis.sends import catalogue_for_round
+
+    bloon = {v.bloonset: v.bloon for v in catalogue_for_round(gd, 13)}
+    assert family_of(bloon[rbg[0].bloonset]) == "RBG" and family_of(bloon[today[0].bloonset]) != "RBG"
+    best = max((min(60, int(3000.0 // v.cost)) * v.rbe, v.key) for v in catalogue_for_round(gd, 13)
+               if v.unlocked and v.cost > 0 and family_of(v.bloon) == "RBG" and int(3000.0 // v.cost) > 0)
+    assert rbg[0].rbe == best[0]
+
+
+@pytest.mark.needs_game_data
+def test_reserve_schedule_without_priors_is_todays_and_a_round13_prior_picks_13_first(gd):
+    """The planted belief (round 8, horizon 6): without priors the schedule is today's (the first candidates in time,
+    a prefix-stable, time-ordered list, identical with priors=None); a prior that puts all rush mass on round 13
+    keeps round 13 alone and first (the other rounds: P(none) = 1 > 0.95, no fork budget) and orders its
+    rushes by p x rbe."""
+    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.decision.checkpoints import PRIOR_NEVER_RUSH, BotPlan, expected_threat, reserve_schedule
+
+    b = _planted(gd)
+    plan = BotPlan(cash=0.0, income=0.0)
+    for cm in (None, OpponentCashModel.preset("lenient")):
+        six = reserve_schedule(b, plan, horizon_rounds=6, max_checkpoints=6, cash_model=cm)
+        assert reserve_schedule(b, plan, horizon_rounds=6, max_checkpoints=6, cash_model=cm, priors=None) == six
+        three = reserve_schedule(b, plan, horizon_rounds=6, max_checkpoints=3, cash_model=cm)
+        assert three == six[:3] and [c.round for c in six] == sorted(c.round for c in six)
+        assert 13 in [c.round for c in six] and six[0].round < 13  # round 13 is a candidate, not the first in time
+        pri = _HotRound(13)
+        hot = reserve_schedule(b, plan, horizon_rounds=6, max_checkpoints=3, cash_model=cm, priors=pri)
+        assert [c.round for c in hot] == [13]
+        ref = next(c for c in six if c.round == 13)
+        assert (hot[0].reasons, hot[0].opp_cash_hi, hot[0].tick, hot[0].earliest_tick) == \
+               (ref.reasons, ref.opp_cash_hi, ref.tick, ref.earliest_tick)
+        assert {r for r, _, _ in pri.calls} == {c.round for c in six}  # every candidate asked, at its own cash
+        assert all(c == ref.opp_cash_hi for r, _, c in pri.calls if r == 13)
+        # all mass on the BWZ family: round 13's first rush is a Black / White / Zebra one
+        bwz = reserve_schedule(b, plan, horizon_rounds=6, max_checkpoints=1, cash_model=cm,
+                               priors=_HotRound(13, fam="BWZ"))
+        assert bwz[0].round == 13 and bwz[0].rush.bloonset.startswith(("Black", "White", "Zebra"))
+        assert expected_threat(gd, 13, ref.opp_cash_hi, {"none": 1.0}) == 0.0
+    assert PRIOR_NEVER_RUSH == 0.95
+
+
+@pytest.mark.needs_game_data
+def test_first_dt_moves_the_fork_send_tick_only_with_priors(gd):
+    """``_evaluate``'s built-in fork sends the rush at the fork's start without priors and p25 of the recorded first
+    send's dt (the map's cell, else "*") after it with them; the deadline stays the earliest round start."""
+    from types import SimpleNamespace
+
+    from bloonsim.decision.checkpoints import BotPlan, Checkpoint, RushFamily, _evaluate, prior_send_delay, \
+        reserve_schedule
+
+    st = _fresh_state(gd)
+    fam = RushFamily("ZebraGroup1", False, False, 4, 400.0, 100, False)
+    cp = Checkpoint(round=13, tick=9000, earliest_tick=8000, reasons=("unlock:ZebraGroup1",), opp_cash_hi=400.0,
+                    opp_income_hi=300.0, rush=fam, rushes=(fam,), buy_by_tick=8000)
+    bel = SimpleNamespace(me=0, gd=gd)
+    for delay in (0, 240):
+        ex = _Stub()
+        out = _evaluate(cp, bel, BotPlan(cash=0.0, income=0.0), st, ex, 0.3, 15.0, send_delay_ticks=delay)
+        assert out.held and [j.start_tick_offset for j in ex.jobs] == [delay] and out.buy_by_tick == 8000
+    table = {"park": {"13": {"first_dt": {"p25": 240.4, "p50": 600.0}}}, "*": {"12": {"first_dt": {"p25": -30.0}},
+                                                                             "14": {"first_dt": {"p25": 90.0}}}}
+    pri = _HotRound(13, send_timing=table)
+    assert prior_send_delay(pri, "park", 13) == 240 and prior_send_delay(pri, "park", 14) == 90
+    assert prior_send_delay(pri, "park", 12) == 0 and prior_send_delay(pri, "park", 15) == 0  # clamped / missing
+    assert prior_send_delay(_HotRound(13), "park", 13) == 0  # no send_timing: today's start
+    assert prior_send_delay(SimpleNamespace(data={"send_timing": table}), "cards", 14) == 90
+    # through the schedule on the planted belief: the same checkpoint, the fork sent 240 ticks in only with priors
+    b = _planted(gd)
+    plan = BotPlan(cash=0.0, income=0.0)
+    ex0, ex1 = _Stub(), _Stub()
+    plain = reserve_schedule(b, plan, state=st, evaluate=True, executor=ex0, max_checkpoints=6)
+    hot = reserve_schedule(b, plan, state=st, evaluate=True, executor=ex1, max_checkpoints=6, priors=pri)
+    assert ex0.jobs and all(j.start_tick_offset == 0 for j in ex0.jobs)
+    assert [c.round for c in hot] == [13] and ex1.jobs and all(j.start_tick_offset == 240 for j in ex1.jobs)
+    assert hot[0].buy_by_tick == next(c for c in plain if c.round == 13).buy_by_tick
+
+
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_banking_opponent_breaks_the_base_plan_without_the_reserve_and_not_with_it(gd):
