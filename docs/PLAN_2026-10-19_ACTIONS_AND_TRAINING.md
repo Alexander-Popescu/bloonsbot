@@ -262,6 +262,31 @@ set to the live p95 first (ce56a32; the realistic baseline is 15-0-15 vs `br`, `
 ROADMAP: D3 / D4 / D11 / D12 status lines (code done, runs pending). Next: the coordinator runs above, each an
 explicit overnight job at 8 workers, and the user's game sessions (G3 screenshots, armed Training run, private match).
 
+**2026-10-25: results and the pivot.** Stages 2, 3 and 5 ran on 2026-10-24/25 with null results: stage 2 coverage 91 %
+(target 95 %), prior saves 1.4 / 3.4 % of forks (bar 30 %), `c1` pair Elo +12 [-50, +73] on 120 pairs
+(`docs/training/results/stage2_counters.md`); stage 3 holdout Brier 0.29 -> 0.20 but branch ranking at chance, tau-b
+-0.007 [-0.088, +0.078], its three paired evaluations stopped unfinished on the user's call (`stage3_value.md`);
+stage 5 classifier `t1` farmer-vs-rusher 96 % at round 13, six-way 36 % (`stage5_optype.md`). Champion 0 unchanged;
+stage 4 not run. The user then redirected the project: the defaults come from top-100 players' Battles TV matches,
+not from training on the hand-built strategy (ROADMAP Decisions log 2026-10-25). Designs:
+`docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md` (recorder, built, never launched) and
+`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` (pipeline, built, no ranked data yet). No further training until
+the base comes from pro data.
+
+## G5: defaults from pro play (2026-10-25)
+
+Goal: champion-candidate defaults (per-map loadout, spot book, opening lines, opponent priors) built from top-100
+leaderboard players' recorded matches, validated on held-out matches, and adopted only through one paired evaluation.
+Code is on main (ROADMAP D5, D10, E9). Run order after the user's go (each step a coordinator command; design §5 of
+the auto-recorder doc for the first five): D0 asset extraction (`tools/extract_assets.py --all-atlases`); D1 / D2 dry
+runs (`-m bloonsim.btv dryrun --phase 0|1`); the user's click-map approval (`"approved": true`); D3 first recorded
+matches (`run --matches 2 --discover --armed --ff-trial`); S4 unattended sessions (`run --hours 3 --armed`, 15-27
+matches per 3 h at 1x); then `tools/build_dataset.py` (+ `--check`), `loadouts build`, `book build --pro`,
+`prolines build`, `evaluate_lines` on `plans/pro`, `bounds fit --loo` (Assault group only), write `pro.json`
+(`write_behaviour`), one paired evaluation
+`search:default,behaviour=pro,loadout=map` vs today's default, and champion registration (`decision/champions.json`)
+if it wins.
+
 ## Sequencing
 
 | Order | Work | Who | Gate |

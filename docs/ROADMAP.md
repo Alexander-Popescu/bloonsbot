@@ -855,6 +855,14 @@ is not started. Audit 2026-10-21 (branch `roadmap-audit`, main `6f6a84d`; table 
 `docs/review/ROADMAP_AUDIT_2026-10-21.md`): done D6; partial D5, D10, D12 (stage 0 only); not started D3, D4, D9,
 D11 (`train-human` exists with no commits; no other `train-*` branch). D10's open clause needs a coordinator
 evaluation (paired B5).
+Status 2026-10-25 (coordinator; D3 / D4 / D11 / D12): stages 2, 3 and 5 ran on 2026-10-24/25 with null results.
+Stage 2 (`docs/training/results/stage2_counters.md`): counter-table coverage 91 % (target 95 %), the plan prior saves
+1.4 / 3.4 % of forks (bar 30 %), `c1` vs champion 0 pair Elo +12 [-50, +73] over 120 pairs, champion unchanged.
+Stage 3 (`stage3_value.md`): holdout Brier 0.29 -> 0.20, but the policy's held-out branch ranking is at chance
+(Kendall tau-b -0.007 [-0.088, +0.078]); its three paired evaluations were stopped unfinished on the user's call.
+Stage 5 (`stage5_optype.md`): classifier `t1` separates farmer from rusher (96 % at round 13) but the six-way type is
+36 %; no paired evaluation. Stage 4 generation 1 was not run. No further training until the base comes from pro data
+(G5 of `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`; Decisions log 2026-10-25).
 The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
 `PlayerSpec`s or a recorded action stream, outcomes in job order independent of the worker count, strict C++ with
 `PoolError` on any Python tick, a 1 % Python digest sample, `tools/train_smoke.py` for matches/s (§10.10).
@@ -891,6 +899,12 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   extracted rush event replays in the sim with its recorded outcome": only the park inputs' first 3000 ticks are
   replayed (`test_park_stored_inputs_replay_in_spectator_mode`), not each rush event; the data are still 3 Battles TV
   matches, none Assault / Boosts Only (session P was a ClassicRules private match).
+  Status 2026-10-25 (`pro-extract`, `5791e06`; design `docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §1, §2.2):
+  the extractor (`bloonsim/trace/dataset.py`, extractor / schema v2) carries `cash_before` / `income_before` on every
+  action and joins each player's top-100 rank from the auto-recorder's sidecar `<trace>.meta.json` / session log
+  (`read_session_log`); `bloonsim/trace/dataset_tables.py` (tables v2) writes the `placements` and `sequences` tables;
+  `tools/build_dataset.py` writes `pro_tables.json` / `pro_priors.json` filtered to rank <= 100 (`--rank-max`) and
+  `--check` reports ranked / unranked matches. No ranked match exists yet, so the pro tables are empty.
 - [x] **D6 Native observation and reward path** (merged from `cpp-obs`, §10.12). `Sim.observation` builds the
   Observation on the live C++ state (~12 µs per decision, 30x the export + Python builder), `Sim.outcome` the reward
   fields; field-by-field equality with the Python builder on meta mirrors, all zoos and random streams
@@ -930,6 +944,16 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   position mutations (spots searched as positions, not book slots); **the paired B5 evaluation of searched vs book
   spots on every competitive map was never run (coordinator evaluation)**; the pro-placement comparison needs D5
   Assault data.
+  Status 2026-10-25 (branches `pro-book`, `pro-loadout`, `pro-priors`, `pro-validate`, `pro-lines`; design
+  `docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`): the pipeline from pro play to defaults is built, nothing is
+  built from data yet. Pro spot book `bloonsim/maps_ai/probook.py` (`book build --pro` -> `book_pro.json`, read with
+  `spot_rank.book = "pro"`); per-map loadout table `bloonsim/decision/loadouts.py` / `loadouts.json` (player spec
+  `loadout=map`; the committed table is the empty build); pro lines `bloonsim/decision/prolines.py`
+  (`plans/pro/<map>/<key>.json`, pooled `plans/pro/_pool/<key>.json`); priors `bounds fit --loo` and
+  `checkpoints.reserve_schedule(priors=)`; validation `tools/pro_holdout.py`. Its plumbing run on the three unranked
+  traces (`docs/strategy/results/pro_holdout_2026-10-25.md`, `--all-ranks`): the current book has no spot of the right
+  tower for 19 of the 34 human placements and a median 61 px distance on the other 15. The `place_sim` paired
+  evaluation (simulated vs path-coverage book) was stopped: without pro placements it answers the wrong question.
 - [ ] **D3 League of exploiters** (G4 stage 4; subject changed 2026-10-21: a PSRO loop with a search oracle and a
   distilled champion, over the full decision player). Exploiter oracles searched or trained against the current
   champion (lines, send timing, power use that beat it); the champion re-planned against the meta-solver's mixture of
@@ -1113,6 +1137,15 @@ the last net tick) instead of perceived spending.
   (377/377 static checks), importer exact on v6, opponent cash = the raw `NET_SYNCED` value (316/316 ticks equal to
   the harness). Still dormant in matchmaking (user decision §7 Q1 of the G3 plan). The ring has never run against the
   live game: the armed Training run (E4) is its validation (user decision 2026-10-22, no separate session).
+- [~] **E9 Battles TV auto-recorder** (added 2026-10-25; design `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`;
+  feeds D5 / D10). Unattended: launch the game with the recorder, read the top-100 leaderboard, open those players'
+  Battles TV matches (never chosen by medals), record each to the end, quit, run `tools/build_dataset.py --check`.
+  Done when: an unattended session (S4) writes finished default-rules traces of top-100 players with rank sidecars
+  that `build_dataset.py --check` counts as ranked. Status 2026-10-25: **built, never launched.** `bloonsim/btv`
+  (branches `btv-process`, `btv-screenstate`, `btv-navigator`, `btv-picker`, `btv-session`, `btv-memscreen`,
+  `btv-seams`), 209 tests with fakes; recorder v6 plus the `players` record and the `/btdb_screen` segment
+  (`tools/trace/gen_layout.py` 450/450 static checks). The gated commands D0-D3 and S4 (design §5, gates §7) wait for
+  the user's go.
 
 ## Why this order
 
@@ -1152,4 +1185,5 @@ Settled decisions only; reopen one only with the user. Dates are when the user d
 | 2026-10-18 | Goal restated: better than any human at BTD Battles 1. No scripted play: the bot constantly checks, from the enemy board and resources, whether any rush (with powers) knocks them out, and checks its own vulnerabilities, as an always-on instant-win condition next to optimal play. The real-time part is a live-play problem (perception and actuation latency), not a search-speed problem. | user |
 | 2026-10-18 | Scripted strategies are demoted to a prior (the planner's initial line) and a smoke-test opponent. Strength is measured against best-response and exploiter opponents and real human play; scripted mirrors are not evidence. Phases B and D rewritten accordingly (B6, D2 retired). | user, in discussion |
 | 2026-10-18 | Red Hot Spikes piles hit camo bloons (binary `CWeapon::Fire`): the one approved engine-rule change; goldens regenerated, `semantics-v1` moved (merge `a21011e`); recording R1 to confirm. | user, after the Python reference audit |
+| 2026-10-25 | Redirect: no more training on the hand-built strategy. The defaults (strategy lines, loadouts, placements) are pulled from the Battles TV matches of top-100 leaderboard players; medals are never used; the loadout is per map and data-driven. No game launch or recording without the user's explicit go. | user; `docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`, `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md` |
 
