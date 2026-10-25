@@ -1,0 +1,13 @@
+{
+ "breaking_cells": 3877,
+ "cells_frac": 0.572866,
+ "cells_with_row": 2221,
+ "covered": 5690,
+ "covered_frac": 0.912005,
+ "hash": "9fd113593048f1b2",
+ "key_covered": 4006,
+ "key_covered_frac": 0.64209,
+ "positions": 6239,
+ "split": "holdout",
+ "table": "v1"
+}

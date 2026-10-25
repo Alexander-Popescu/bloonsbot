@@ -1,0 +1,864 @@
+{
+ "counters": [
+  {
+   "id": "camo_ninja_00",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    0
+   ],
+   "tower": "NinjaMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_dartling_00",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    0
+   ],
+   "tower": "DartlingGun",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_spike_00",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    0
+   ],
+   "tower": "SpikeFactory",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_dart_20",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    2,
+    0
+   ],
+   "tower": "DartMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_bucc_02",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "MonkeyBuccaneer",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_sniper_02",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "SniperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_heli_02",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "HeliPilot",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_ace_02",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "MonkeyAce",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "family": "Bloonchipper:22,Bloonchipper:32x2,MonkeyApprentice:01,MonkeyApprentice:02,MonkeyApprentice:11x2,MonkeyApprentice:21x2,MonkeyApprentice:23x2,F1-2",
+   "id": "camo_apprentice_02",
+   "label": "up:MonkeyApprentice:02.0",
+   "plan_family": "LeadSpaced+c+r|allout",
+   "price": 200.0,
+   "property": [
+    "camo"
+   ],
+   "round": 22,
+   "row_fix": false,
+   "status": "present",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "family": "Bloonchipper:01,Bloonchipper:10,Bloonchipper:21,Bloonchipper:22x2,Bloonchipper:32,Bloonchipper:42,MonkeyApprentice:11,MonkeyApprentice:12x3+,MonkeyApprentice:22x2,MonkeyApprentice:23x3+,F0",
+   "id": "camo_chipper_01",
+   "label": "up:Bloonchipper:01.0",
+   "plan_family": "CeramicSpaced+c+r|allout|boost",
+   "price": 250.0,
+   "property": [
+    "camo"
+   ],
+   "round": 30,
+   "row_fix": true,
+   "status": "present",
+   "tiers": [
+    0,
+    1
+   ],
+   "tower": "Bloonchipper"
+  },
+  {
+   "id": "camo_village_02",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "MonkeyVillage",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_mortar_03",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "MortarTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_engineer_30",
+   "property": [
+    "camo",
+    "regrow"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "MonkeyEngineer",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_sub_30",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "MonkeySub",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_ice_40",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "IceTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_boomerang_40",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "BoomerangThrower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "camo_super_40",
+   "property": [
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "SuperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_bomb_00",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    0
+   ],
+   "tower": "BombTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_mortar_00",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    0
+   ],
+   "tower": "MortarTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "family": "Bloonchipper:00,Bloonchipper:10,Bloonchipper:32x2,Bloonchipper:42,MonkeyApprentice:00,MonkeyApprentice:11x2,MonkeyApprentice:22x3+,MonkeyApprentice:23x3+,MonkeyApprentice:32,F0",
+   "id": "lead_apprentice_00",
+   "label": "up:MonkeyApprentice:00.0",
+   "plan_family": "LeadSpaced+c+r|allout|boost",
+   "price": 200.0,
+   "property": [
+    "lead"
+   ],
+   "round": 30,
+   "row_fix": true,
+   "status": "present",
+   "tiers": [
+    0,
+    0
+   ],
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "id": "lead_sniper_10",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    1,
+    0
+   ],
+   "tower": "SniperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_boomerang_02",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "BoomerangThrower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_spike_20",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    2,
+    0
+   ],
+   "tower": "SpikeFactory",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_ninja_03",
+   "property": [
+    "lead",
+    "camo"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "NinjaMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_bucc_03",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "MonkeyBuccaneer",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_dartling_02",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "DartlingGun",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_dartling_30",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "DartlingGun",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_heli_30",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "HeliPilot",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_dart_40",
+   "property": [
+    "lead",
+    "ceramic"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "DartMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_tack_40",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "TackTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_super_20",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    2,
+    0
+   ],
+   "tower": "SuperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_engineer_30",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "MonkeyEngineer",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "family": "Bloonchipper:00,Bloonchipper:20,Bloonchipper:22x2,Bloonchipper:32,Bloonchipper:42,MonkeyApprentice:01,MonkeyApprentice:12x3+,MonkeyApprentice:21,MonkeyApprentice:22,MonkeyApprentice:23x3+,F0",
+   "id": "lead_chipper_20",
+   "label": "up:Bloonchipper:20.1",
+   "plan_family": "LeadSpaced+c+r|allout",
+   "price": 300.0,
+   "property": [
+    "lead",
+    "ceramic"
+   ],
+   "round": 25,
+   "row_fix": false,
+   "status": "present",
+   "tiers": [
+    2,
+    0
+   ],
+   "tower": "Bloonchipper"
+  },
+  {
+   "id": "lead_village_03",
+   "property": [
+    "lead",
+    "black",
+    "zebra"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "MonkeyVillage",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_ace_01",
+   "property": [
+    "lead"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    1
+   ],
+   "tower": "MonkeyAce",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "lead_sub_03",
+   "property": [
+    "lead",
+    "ceramic"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "MonkeySub",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "ceramic_spike_30",
+   "property": [
+    "ceramic"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "SpikeFactory",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "ceramic_sniper_30",
+   "property": [
+    "ceramic"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "SniperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "ceramic_sniper_23",
+   "property": [
+    "ceramic",
+    "rainbow"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    2,
+    3
+   ],
+   "tower": "SniperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "ceramic_mortar_30",
+   "property": [
+    "ceramic"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "MortarTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "ceramic_ninja_02",
+   "property": [
+    "ceramic"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    2
+   ],
+   "tower": "NinjaMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_bomb_03",
+   "property": [
+    "MOAB",
+    "BFB"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "BombTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_bomb_04",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "BombTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_sniper_40",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "SniperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "family": "Bloonchipper:31,Bloonchipper:32,Bloonchipper:42,MonkeyApprentice:11,MonkeyApprentice:21x2,MonkeyApprentice:22,F0",
+   "id": "moab_chipper_30",
+   "label": "up:Bloonchipper:31.1",
+   "plan_family": "BFBGroup|allout",
+   "price": 450.0,
+   "property": [
+    "MOAB",
+    "BFB"
+   ],
+   "round": 22,
+   "row_fix": false,
+   "status": "present",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "Bloonchipper"
+  },
+  {
+   "id": "moab_chipper_40",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "Bloonchipper",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_spike_03",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "SpikeFactory",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_glue_30",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "GlueGunner",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_glue_03",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "GlueGunner",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_ninja_40",
+   "property": [
+    "MOAB"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "NinjaMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_super_30",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    3,
+    0
+   ],
+   "tower": "SuperMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_sub_04",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "MonkeySub",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_bucc_04",
+   "property": [
+    "MOAB"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "MonkeyBuccaneer",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_mortar_04",
+   "property": [
+    "MOAB",
+    "BFB",
+    "ZOMG"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "MortarTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_ace_04",
+   "property": [
+    "MOAB"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "MonkeyAce",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "family": "Bloonchipper:21,Bloonchipper:22,Bloonchipper:32,MonkeyApprentice:11x2,MonkeyApprentice:22x3+,F0",
+   "id": "moab_apprentice_03",
+   "label": "up:MonkeyApprentice:22.1",
+   "plan_family": "BFBSpaced+LeadSpaced+c+r|allout",
+   "price": 2600.0,
+   "property": [
+    "MOAB",
+    "BFB"
+   ],
+   "round": 20,
+   "row_fix": true,
+   "status": "present",
+   "tiers": [
+    0,
+    3
+   ],
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "id": "moab_cobra_04",
+   "property": [
+    "MOAB",
+    "BFB"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "CobraMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "moab_dart_04",
+   "property": [
+    "MOAB"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    0,
+    4
+   ],
+   "tower": "DartMonkey",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "black_bomb_40",
+   "property": [
+    "black",
+    "zebra"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    4,
+    0
+   ],
+   "tower": "BombTower",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "rainbow_apprentice_22",
+   "property": [
+    "rainbow"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    2,
+    2
+   ],
+   "tower": "MonkeyApprentice",
+   "why": "plans of that property were forked; no row answers with this tower"
+  },
+  {
+   "id": "rainbow_ace_23",
+   "property": [
+    "rainbow"
+   ],
+   "status": "table_gap",
+   "tiers": [
+    2,
+    3
+   ],
+   "tower": "MonkeyAce",
+   "why": "plans of that property were forked; no row answers with this tower"
+  }
+ ],
+ "counts": {
+  "present": 6,
+  "table_gap": 55
+ },
+ "hash": "9fd113593048f1b2",
+ "table": "v1"
+}
