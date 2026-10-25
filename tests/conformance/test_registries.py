@@ -306,7 +306,10 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
 # the memory feed (bloonsim/live) is outside the simulation like screen/: it stamps snapshots and Observations with
 # wall-clock times (latency, freshness log) and paces the replay feed in real time; the MatchState it imports and the
 # Observation it builds are the engine's own (match.observation.build_observation), never clock-dependent
-NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/")
+# the Battles TV auto-recorder (bloonsim/btv) is outside the simulation like live/: it paces clicks and drags on
+# the wall clock, times out stalled menus and matches, randomises click spacing, and stamps its session log and
+# sidecars with wall-clock times; it reads traces through bloonsim.trace and never imports the simulator
+NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/", "btv/")
 
 
 def _py_files():
