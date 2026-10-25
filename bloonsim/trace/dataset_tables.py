@@ -17,6 +17,18 @@ economy and is never pooled with it):
 * ``powers``: per power, uses with round and ticks after the round start; per category.
 * ``eco[map][round]``: income, cash, board value and lives at the round start, sends and eco gained per round.
 * ``farms``: per player farms, tiers, banks, Monkey Farmers, farm sells, collections per round.
+* ``placements``: one row per recorded ``PlaceTower`` (:func:`placements`, the pro spot book's input,
+  ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2.2): position, round, cash before, the tower's tiers
+  at the end of every round it stood, sale, final tiers, targeting modes in order, the player's weight.
+* ``sequences``: one row per player (:func:`sequences`, the pro lines' input, section 3.1): the merged purchase
+  sequence (place / upgrade / sell / target in order, each with round, dt, cash and income before), the purchase key
+  (``T:<tower>`` / ``U:<ordinal>.<path>``, first :data:`SEQUENCE_KEY_N`), the eco sends and sends per round.
+
+Player filter (``build_tables(recs, rank_max=N)``): only players whose leaderboard rank (``players[slot].rank``,
+the auto-recorder's attribution) is at most ``N`` contribute rows (placements, sequences, openings, farms, eco,
+send timing, powers, the rushes they sent and the reactions they made); a match with no such player is left out.
+``rank_max=None`` (the default) keeps every human player. Weight of a player's rows (section 2.2): the winner's
+:data:`WEIGHT_WINNER`, the loser's :data:`WEIGHT_LOSER`, both :data:`WEIGHT_UNKNOWN` when ``result.winner`` is None.
 
 Rush (``RUSH_*``): a cluster of one player's sends with gaps of at most ``RUSH_GAP_TICKS`` whose total cost is at
 least ``max(RUSH_MIN_COST, RUSH_INCOME_MULT x the sender's income before the first send)``. Its ``family`` is the
@@ -49,7 +61,8 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 from numpy.random import Generator  # the caller's seeded generator; this module never creates or seeds one
 
-TABLES_VERSION = 1
+#: 2: placements, sequences, per-group ``slots`` and ``rank_max``
+TABLES_VERSION = 2
 RUSH_GAP_TICKS = 180
 RUSH_MIN_COST = 250.0
 RUSH_INCOME_MULT = 1.0
@@ -80,6 +93,15 @@ COVERAGE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam", "cards
                  "airfield", "mine", "interchange")
 #: player kinds that are real humans
 HUMAN_KINDS = ("battles_tv", "private")
+#: "pro" = a top-100 leaderboard player at recording time (the auto-recorder's rule)
+PRO_RANK_MAX = 100
+#: row weights by the match result (section 2.2 of docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md)
+WEIGHT_WINNER = 1.0
+WEIGHT_LOSER = 0.25
+WEIGHT_UNKNOWN = 0.5
+#: purchases in a sequence's purchase key (section 3.2)
+SEQUENCE_KEY_N = 12
+_STEP_KINDS = {"PlaceTower": "place", "UpgradeTower": "upgrade", "SellTower": "sell", "SetTargeting": "target"}
 
 
 def family_of(bloon: str) -> str:
@@ -140,6 +162,84 @@ def _min_lives(lives: list[list[int]], t0: int, t1: int) -> int | None:
         if t0 < t <= t1:
             v = l if v is None else min(v, l)
     return v
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# players: rank filter, weights, loadouts
+Keep = dict[str, Sequence[int]]
+
+
+def _player(rec: dict[str, Any], slot: int) -> dict[str, Any]:
+    for pl in rec.get("players", []):
+        if pl.get("slot") == slot:
+            return pl
+    return {}
+
+
+def kept_slots(rec: dict[str, Any], rank_max: int | None) -> tuple[int, ...]:
+    """The slots of ``rec`` that pass the rank filter (all when ``rank_max`` is None)."""
+    if rank_max is None:
+        return (0, 1)
+    out = []
+    for s in (0, 1):
+        rk = _player(rec, s).get("rank")
+        if rk is not None and int(rk) <= rank_max:
+            out.append(s)
+    return tuple(out)
+
+
+def _slots(rec: dict[str, Any], keep: Keep | None) -> Sequence[int]:
+    return (0, 1) if keep is None else keep.get(rec["match_id"], ())
+
+
+def weight_of(rec: dict[str, Any], slot: int) -> float:
+    """The weight of a player's rows: winner / loser / no winner (:data:`WEIGHT_WINNER` etc.)."""
+    w = (rec.get("result") or {}).get("winner")
+    if w is None:
+        return WEIGHT_UNKNOWN
+    return WEIGHT_WINNER if int(w) == slot else WEIGHT_LOSER
+
+
+def result_of(rec: dict[str, Any], slot: int) -> str:
+    w = (rec.get("result") or {}).get("winner")
+    return "unknown" if w is None else ("win" if int(w) == slot else "loss")
+
+
+def loadout_of(rec: dict[str, Any], slot: int) -> tuple[list[str], str | None]:
+    """(sorted loadout without the lottery tower, the lottery tower or None). The lottery tower is the player's
+    ``lottery`` field, else the 4th tower when the record says ``lottery_tower``."""
+    pl = _player(rec, slot)
+    towers = list(pl.get("towers", []))
+    lot = pl.get("lottery")
+    if lot is None and rec.get("lottery_tower") and len(towers) > 3:
+        lot = towers[3]
+    if lot is not None and lot in towers:
+        towers.remove(lot)
+    return sorted(towers), lot
+
+
+def loadout_key(towers: Sequence[str]) -> str:
+    """The loadout key the pro lines and the loadout table share: the sorted tower names joined by ``+``."""
+    return "+".join(sorted(towers))
+
+
+def _last_round(rec: dict[str, Any], slot: int) -> int:
+    rs = (rec.get("round_state") or {}).get(str(slot)) or {}
+    if rs:
+        return max(int(r) for r in rs)
+    return int((rec.get("result") or {}).get("final_round") or 0)
+
+
+def _player_cols(rec: dict[str, Any], slot: int) -> dict[str, Any]:
+    pl = _player(rec, slot)
+    lo, lot = loadout_of(rec, slot)
+    return {"match_id": rec["match_id"], "map": rec["map"], "side": rec["sides"][slot], "slot": slot,
+            "name": pl.get("name"), "rank": pl.get("rank"), "loadout": lo, "loadout_key": loadout_key(lo),
+            "lottery": lot, "weight": weight_of(rec, slot), "result": result_of(rec, slot)}
+
+
+def _is_eco_send(s: dict[str, Any]) -> bool:
+    return bool(s.get("cost")) and s.get("eco") is not None and float(s["eco"]) / float(s["cost"]) >= ECO_SEND_MIN_RATIO
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -256,7 +356,7 @@ def baseline_gaps(rec: dict[str, Any], rushes: Sequence[dict[str, Any]]) -> dict
 
 
 # ------------------------------------------------------------------------------------------------------------------
-def send_timing(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def send_timing(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict[str, Any]:
     cells: dict[tuple[str, int], dict[str, Any]] = {}
 
     def cell(m: str, r: int) -> dict[str, Any]:
@@ -271,7 +371,7 @@ def send_timing(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
             by[(s["p"], s["r"])].append(s)
         # round 0 = before round 1 starts (sends allowed from the match start; dt is negative)
         rounds = [0] + [e["round"] for e in rec["rounds"]]
-        for p in (0, 1):
+        for p in _slots(rec, keep):
             for r in rounds:
                 ss = by.get((p, r), [])
                 for m in (rec["map"], "*"):
@@ -304,12 +404,12 @@ def send_timing(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def openings(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def openings(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for rec in recs:
         m = out.setdefault(rec["map"], {"players": [], "keys": Counter(), "first_farm_tick": [],
                                         "farms_by_round": defaultdict(list)})
-        for p in (0, 1):
+        for p in _slots(rec, keep):
             pl = [a for a in rec["actions"] if a["p"] == p and a["type"] == "PlaceTower"]
             first = pl[:OPENING_N]
             ords = {a["tower"] for a in first}
@@ -337,18 +437,21 @@ def openings(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def power_usage(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def power_usage(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict[str, Any]:
     per: dict[str, dict[str, Any]] = {}
     cats: Counter[str] = Counter()
     for rec in recs:
+        slots = _slots(rec, keep)
         for a in rec["actions"]:
-            if a["type"] != "ActivatePower":
+            if a["type"] != "ActivatePower" or a["p"] not in slots:
                 continue
             e = per.setdefault(a["power"], {"category": a.get("category", ""), "uses": [], "loadouts": 0})
             e["uses"].append({"match_id": rec["match_id"], "map": rec["map"], "p": a["p"], "r": a["r"], "dt": a["dt"],
                               "tick": a["tick"], "tracker_only": bool(a.get("tracker_only"))})
             cats[a.get("category", "")] += 1
         for pl in rec["players"]:
+            if pl.get("slot") not in slots:
+                continue
             for pw in pl.get("powers", []):
                 per.setdefault(pw, {"category": "", "uses": [], "loadouts": 0})["loadouts"] += 1
     for name, e in per.items():
@@ -365,10 +468,10 @@ def power_usage(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {"powers": dict(sorted(per.items())), "categories": dict(cats.most_common())}
 
 
-def eco_curves(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def eco_curves(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict[str, Any]:
     cells: dict[tuple[str, int], dict[str, list[float]]] = {}
     for rec in recs:
-        for p in (0, 1):
+        for p in _slots(rec, keep):
             rs = rec["round_state"][str(p)]
             for rk, st in rs.items():
                 r = int(rk)
@@ -389,10 +492,10 @@ def eco_curves(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def farm_usage(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def farm_usage(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict[str, Any]:
     players = []
     for rec in recs:
-        for p in (0, 1):
+        for p in _slots(rec, keep):
             acts = [a for a in rec["actions"] if a["p"] == p]
             farms = {a["tower"] for a in acts if a["type"] == "PlaceTower" and a["tower_type"] == "BananaFarm"}
             tiers: dict[int, list[int]] = {k: [0, 0] for k in farms}
@@ -421,35 +524,196 @@ def farm_usage(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "bank_users": sum(1 for x in players if x["banks"]), "players_n": len(players)}
 
 
-# ------------------------------------------------------------------------------------------------------------------
-def build_tables(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Every table, per ``mode/ruleset`` group, human matches only."""
-    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+#: the columns of one ``placements`` row (B2 ``pro-book`` builds from them)
+PLACEMENT_COLUMNS = ("match_id", "map", "side", "slot", "name", "rank", "loadout", "loadout_key", "lottery", "weight",
+                     "result", "tower", "ordinal", "type_ordinal", "x", "y", "tick", "r", "dt", "cash_before",
+                     "income_before", "stage_tiers_by_round", "final_tiers", "sold_round", "sold_tick", "sacrificed",
+                     "kept", "targeting_modes", "targeting_rounds")
+
+
+def placements(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[dict[str, Any]]:
+    """One row per ``PlaceTower`` (:data:`PLACEMENT_COLUMNS`): ``ordinal`` = the player's placement ordinal (the
+    record's ``tower``), ``type_ordinal`` = 0 for the player's first tower of that type, 1 for the second, ...;
+    ``stage_tiers_by_round`` = ``{round: [tier path 0, tier path 1]}`` at the end of every round from the placement
+    round to the sale round (sold) or the player's last round (kept), from the upgrade history; ``final_tiers`` = the
+    tiers at the sale or at the end; ``targeting_modes`` / ``targeting_rounds`` = every ``SetTargeting`` on the tower
+    in order; ``weight`` = the player's (:func:`weight_of`)."""
+    out: list[dict[str, Any]] = []
     for rec in recs:
-        if rec.get("kind") in HUMAN_KINDS:
+        for p in _slots(rec, keep):
+            cols = _player_cols(rec, p)
+            last = _last_round(rec, p)
+            rows: dict[int, dict[str, Any]] = {}
+            ups: dict[int, list[dict[str, Any]]] = {}
+            per_type: Counter[str] = Counter()
+            for a in rec["actions"]:
+                if a["p"] != p:
+                    continue
+                k = a.get("tower")
+                if a["type"] == "PlaceTower":
+                    t = a["tower_type"]
+                    rows[k] = {**cols, "tower": t, "ordinal": k, "type_ordinal": per_type[t], "x": a["x"],
+                               "y": a["y"], "tick": a["tick"], "r": a["r"], "dt": a["dt"],
+                               "cash_before": a.get("cash_before"), "income_before": a.get("income_before"),
+                               "sold_round": None, "sold_tick": None, "sacrificed": False,
+                               "targeting_modes": [], "targeting_rounds": []}
+                    per_type[t] += 1
+                    ups[k] = []
+                elif k not in rows:
+                    continue
+                elif a["type"] == "UpgradeTower" and rows[k]["sold_round"] is None and a.get("path") in (0, 1):
+                    ups[k].append(a)
+                elif a["type"] == "SellTower" and rows[k]["sold_round"] is None:
+                    rows[k].update(sold_round=a["r"], sold_tick=a["tick"], sacrificed=bool(a.get("sacrificed")))
+                elif a["type"] == "SetTargeting":
+                    rows[k]["targeting_modes"].append(a.get("mode"))
+                    rows[k]["targeting_rounds"].append(a["r"])
+            for k in sorted(rows):
+                row = rows[k]
+                end = row["sold_round"] if row["sold_round"] is not None else max(last, row["r"])
+                tiers = [0, 0]
+                stages: dict[str, list[int]] = {}
+                todo = list(ups[k])
+                for r in range(row["r"], end + 1):
+                    while todo and todo[0]["r"] <= r:
+                        u = todo.pop(0)
+                        if u.get("tiers"):
+                            tiers = [int(u["tiers"][0]), int(u["tiers"][1])]
+                        else:
+                            tiers[int(u["path"])] += 1
+                    stages[str(r)] = list(tiers)
+                for u in todo:  # upgrades after the last listed round (none in a consistent record)
+                    tiers = [int(u["tiers"][0]), int(u["tiers"][1])] if u.get("tiers") else tiers
+                row["stage_tiers_by_round"] = stages
+                row["final_tiers"] = list(tiers)
+                row["kept"] = row["sold_round"] is None
+                out.append({c: row[c] for c in PLACEMENT_COLUMNS})
+    return out
+
+
+#: the columns of one ``sequences`` row and of one of its ``steps`` (B3 ``pro-lines`` builds from them)
+SEQUENCE_COLUMNS = ("match_id", "map", "side", "slot", "name", "rank", "loadout", "loadout_key", "lottery", "weight",
+                    "result", "last_round", "purchase_key", "steps", "eco_sends", "sends_by_round")
+STEP_COLUMNS = ("i", "kind", "key", "tick", "r", "dt", "cash_before", "income_before", "tower", "tower_type", "path",
+                "tier", "upgrade", "mode", "sacrificed")
+ECO_SEND_COLUMNS = ("tick", "r", "dt", "bloonset", "cost", "eco", "cash_before", "income_before")
+
+
+def step_key(step: dict[str, Any]) -> str:
+    """``T:<tower>`` (place), ``U:<ordinal>.<path>`` (upgrade), ``S:<ordinal>`` (sell), ``M:<ordinal>.<mode>``
+    (target); ``?`` for an unresolved ordinal."""
+    k = "?" if step.get("tower") is None else str(step["tower"])
+    kind = step["kind"]
+    if kind == "place":
+        return f"T:{step.get('tower_type')}"
+    if kind == "upgrade":
+        return f"U:{k}.{step.get('path')}"
+    if kind == "sell":
+        return f"S:{k}"
+    return f"M:{k}.{step.get('mode')}"
+
+
+def sequences(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[dict[str, Any]]:
+    """One row per player (:data:`SEQUENCE_COLUMNS`): ``steps`` = every place / upgrade / sell / target action in
+    purchase order (:data:`STEP_COLUMNS`; absent fields None), ``purchase_key`` = the keys of the first
+    :data:`SEQUENCE_KEY_N` place / upgrade steps, ``eco_sends`` = the player's eco sends from the queue scan
+    (:data:`ECO_SEND_COLUMNS`, :data:`ECO_SEND_MIN_RATIO`), ``sends_by_round`` = ``{round: {sends, cost, eco_sends,
+    eco_cost, eco}}`` over all the player's sends."""
+    out: list[dict[str, Any]] = []
+    for rec in recs:
+        for p in _slots(rec, keep):
+            steps: list[dict[str, Any]] = []
+            for a in rec["actions"]:
+                kind = _STEP_KINDS.get(a["type"])
+                if a["p"] != p or kind is None:
+                    continue
+                s = {c: a.get(c) for c in STEP_COLUMNS}
+                s.update(i=len(steps), kind=kind, sacrificed=bool(a.get("sacrificed")) if kind == "sell" else None)
+                s["key"] = step_key(s)
+                steps.append(s)
+            sends = [s for s in rec["sends"] if s["p"] == p]
+            by_round: dict[str, dict[str, Any]] = {}
+            for s in sends:
+                c = by_round.setdefault(str(s["r"]), {"sends": 0, "cost": 0.0, "eco_sends": 0, "eco_cost": 0.0,
+                                                      "eco": 0.0})
+                c["sends"] += 1
+                c["cost"] += float(s.get("cost") or 0.0)
+                c["eco"] += float(s.get("eco") or 0.0)
+                if _is_eco_send(s):
+                    c["eco_sends"] += 1
+                    c["eco_cost"] += float(s["cost"])
+            out.append({**_player_cols(rec, p), "last_round": _last_round(rec, p),
+                        "purchase_key": [s["key"] for s in steps if s["kind"] in ("place", "upgrade")][:SEQUENCE_KEY_N],
+                        "steps": steps,
+                        "eco_sends": [{c: s.get(c) for c in ECO_SEND_COLUMNS} for s in sends if _is_eco_send(s)],
+                        "sends_by_round": dict(sorted(by_round.items(), key=lambda kv: int(kv[0])))})
+    return out
+
+
+def placement_summary(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``{"<map>/<side>/<tower>": {n, kept, weight, matches}}`` (``--check``)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        c = out.setdefault(f"{r['map']}/{r['side']}/{r['tower']}", {"n": 0, "kept": 0, "weight": 0.0, "matches": set()})
+        c["n"] += 1
+        c["kept"] += bool(r["kept"])
+        c["weight"] += float(r["weight"])
+        c["matches"].add(r["match_id"])
+    return {k: {**v, "matches": len(v["matches"])} for k, v in sorted(out.items())}
+
+
+def sequence_summary(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``{"<loadout key>": {players, weight, maps}}`` (``--check``)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        c = out.setdefault(r["loadout_key"], {"players": 0, "weight": 0.0, "maps": Counter()})
+        c["players"] += 1
+        c["weight"] += float(r["weight"])
+        c["maps"][r["map"]] += 1
+    return {k: {**v, "maps": dict(sorted(v["maps"].items()))} for k, v in sorted(out.items())}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None) -> dict[str, Any]:
+    """Every table, per ``mode/ruleset`` group, human matches only; with ``rank_max`` only the players ranked at
+    most ``rank_max`` (module docstring, "Player filter")."""
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    keep: Keep = {}
+    for rec in recs:
+        if rec.get("kind") not in HUMAN_KINDS:
+            continue
+        slots = kept_slots(rec, rank_max)
+        if slots:
+            keep[rec["match_id"]] = slots
             groups[group_of(rec)].append(rec)
-    out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "groups": {}}
+    out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "rank_max": rank_max, "groups": {}}
     for g, rs in sorted(groups.items()):
         rs = sorted(rs, key=lambda r: r["match_id"])
-        rushes = [e for rec in rs for e in rush_events(rec)]
+        every = [e for rec in rs for e in rush_events(rec)]
+        rushes = [e for e in every if e["sender"] in keep[e["match_id"]]]
+        defended = [e for e in every if e["defender"] in keep[e["match_id"]]]
         base: list[int] = []
         for rec in rs:
-            bg = baseline_gaps(rec, [e for e in rushes if e["match_id"] == rec["match_id"]])
-            base += bg[0] + bg[1]
-        delays = [e["reaction_delay"] for e in rushes if e["reaction_delay"] is not None]
-        pdelays = [e["power_delay"] for e in rushes if e["power_delay"] is not None]
+            bg = baseline_gaps(rec, [e for e in every if e["match_id"] == rec["match_id"]])
+            for p in keep[rec["match_id"]]:
+                base += bg[p]
+        delays = [e["reaction_delay"] for e in defended if e["reaction_delay"] is not None]
+        pdelays = [e["power_delay"] for e in defended if e["power_delay"] is not None]
         out["groups"][g] = {
             "matches": [r["match_id"] for r in rs],
-            "send_timing": send_timing(rs),
+            "slots": {r["match_id"]: list(keep[r["match_id"]]) for r in rs},
+            "send_timing": send_timing(rs, keep),
             "rushes": rushes,
             "reaction": {"delay": quantiles(delays), "power_delay": quantiles(pdelays),
                          "baseline_gap": quantiles(base),
-                         "no_response": sum(1 for e in rushes if e["reaction_delay"] is None),
+                         "no_response": sum(1 for e in defended if e["reaction_delay"] is None),
                          "samples": sorted(delays)},
-            "openings": openings(rs),
-            "powers": power_usage(rs),
-            "eco": eco_curves(rs),
-            "farms": farm_usage(rs),
+            "openings": openings(rs, keep),
+            "powers": power_usage(rs, keep),
+            "eco": eco_curves(rs, keep),
+            "farms": farm_usage(rs, keep),
+            "placements": placements(rs, keep),
+            "sequences": sequences(rs, keep),
         }
     return out
 
@@ -461,14 +725,17 @@ def params() -> dict[str, Any]:
             "opening_n": OPENING_N, "opening_rounds": OPENING_ROUNDS, "families": list(FAMILIES),
             "round_buckets": [round_bucket(lo) for lo, _ in ROUND_BUCKETS], "income_edges": list(INCOME_EDGES),
             "cash_edges": list(CASH_EDGES), "defensive_types": list(DEFENSIVE_TYPES),
-            "defensive_power_categories": list(DEFENSIVE_POWER_CATEGORIES)}
+            "defensive_power_categories": list(DEFENSIVE_POWER_CATEGORIES),
+            "weights": {"winner": WEIGHT_WINNER, "loser": WEIGHT_LOSER, "unknown": WEIGHT_UNKNOWN},
+            "sequence_key_n": SEQUENCE_KEY_N}
 
 
 # ------------------------------------------------------------------------------------------------------------------
 # priors
 def build_priors(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict[str, Any]:
     """Opponent priors per group (see the module docstring)."""
-    out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "groups": {}}
+    out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "rank_max": tables.get("rank_max"),
+                           "groups": {}}
     for g, tg in tables["groups"].items():
         rs = [r for r in recs if r["match_id"] in set(tg["matches"])]
         rushes = tg["rushes"]
@@ -488,8 +755,9 @@ def build_priors(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict
             k3 = (e["match_id"], e["sender"], e["round"])
             if k3 not in top or e["cost"] > top[k3]["cost"]:
                 top[k3] = e
+        slots = tg.get("slots") or {}
         for rec in rs:
-            for p in (0, 1):
+            for p in slots.get(rec["match_id"], (0, 1)):
                 for rk, st in rec["round_state"][str(p)].items():
                     r = int(rk)
                     e = top.get((rec["match_id"], p, r))
@@ -629,7 +897,14 @@ def coverage(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict[str
                      "rush_families": dict(Counter(e["family"] for e in rushes).most_common()),
                      "rush_rounds": dict(sorted(Counter(e["round"] for e in rushes).items())),
                      "reaction_samples": len(tg["reaction"]["samples"]),
-                     "sender_rounds": sum(c["sender_rounds"] for r, c in tg["send_timing"].get("*", {}).items())}
+                     "sender_rounds": sum(c["sender_rounds"] for r, c in tg["send_timing"].get("*", {}).items()),
+                     "placements": len(tg.get("placements", [])), "sequences": len(tg.get("sequences", []))}
+    ranks = [(r["match_id"], _player(r, s).get("rank")) for r in recs for s in (0, 1)]
+    ranked = [(m, rk) for m, rk in ranks if rk is not None]
+    pro = [m for m, rk in ranked if int(rk) <= PRO_RANK_MAX]
     return {"matches": len(recs), "maps": dict(sorted(by_map.items())), "groups": groups,
             "missing_maps": [m for m in COVERAGE_MAPS if m not in by_map],
-            "assault_matches": sum(1 for r in recs if r.get("mode") == "Assault")}
+            "assault_matches": sum(1 for r in recs if r.get("mode") == "Assault"),
+            "ranked_matches": len({m for m, _ in ranked}), "unranked_matches": len(recs) - len({m for m, _ in ranked}),
+            "ranked_players": len(ranked), "pro_players": len(pro),
+            "attribution": dict(Counter((r.get("attribution") or {}).get("status", "none") for r in recs).most_common())}
