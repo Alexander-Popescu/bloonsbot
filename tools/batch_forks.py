@@ -11,8 +11,10 @@ and positions").
         re-samples positions from the recorded streams.
     python tools/batch_forks.py label  --positions <name>.positions.jsonl --out <file>.jsonl.gz --workers 16
                                        [--batch 48] [--plans 8] [--sets none,joint,single] [--levels cash]
-                                       [--kinds kill,vuln] [--exhaustive] [--n N] [--summary <file>.json]
+                                       [--kinds kill,vuln] [--exhaustive] [--n N] [--summary <file>.json] [--resume]
         labels the positions: ForkRecord JSONL on the fork pool; prints forks/s and the load average.
+        --resume: an existing --out keeps the positions it already labels (by ids.position_id; the last one is
+        relabelled), the rest are labelled and appended; the summary's "file" block counts the whole file.
         --exhaustive: the kill lattice at the attacker's cash plus the fixed levels 1,000 / 2,000 / 4,000 with every
         reaction set (none, joint, each single) for every plan, and the vulnerability lattice with the no-reaction /
         joint / single reaction sets.
@@ -136,6 +138,17 @@ def cmd_label(a: argparse.Namespace) -> int:
         return 2
     if a.n and len(positions) > a.n:
         positions = [positions[(j * len(positions)) // a.n] for j in range(a.n)]
+    sink = kept = None
+    if a.resume:
+        from bloonsim.match.forks import resume_positions
+
+        if not a.out:
+            print("--resume needs --out", file=sys.stderr)
+            return 2
+        n0 = len(positions)
+        positions, sink, kept = resume_positions(positions, a.out)
+        print(f"resume: {(kept or {}).get('positions', 0)} positions ({(kept or {}).get('records', 0)} rows) kept in "
+              f"{a.out}; {len(positions)} of {n0} to label", flush=True)
     specs = _specs(a)
     print(f"label: {len(positions)} positions, {len(specs)} specs "
           f"({'; '.join(f'{s.kind} levels={list(s.levels)} plans={s.max_plans} sets={list(s.sets)}' for s in specs)}), "
@@ -150,9 +163,15 @@ def cmd_label(a: argparse.Namespace) -> int:
                   f"({st.positions} positions seen, {st.skipped} skipped)", flush=True)
 
     t0 = time.perf_counter()
-    st = run_forks(positions, specs, workers=a.workers, batch=a.batch, gd=gd, streams=streams, out=a.out,
+    st = run_forks(positions, specs, workers=a.workers, batch=a.batch, gd=gd, streams=streams, out=a.out, sink=sink,
                    window=a.window, progress=progress, behaviour=a.behaviour, shadow=a.shadow == "on")
     d = st.as_dict()
+    extra: dict[str, Any] = {}
+    if a.resume:
+        from bloonsim.match.forks import resume_summary
+
+        extra["file"] = resume_summary(a.out, kept)
+        print(f"  file {a.out}: {extra['file']['records']} rows, {extra['file']['positions']} positions", flush=True)
     print(f"  {st.forks} forks on {st.units} units of {st.positions} positions in {st.wall_s:.1f} s = "
           f"{st.forks_per_s:.1f} forks/s ({st.ticks / max(1e-9, st.wall_s):.0f} sim ticks/s); first record after "
           f"{st.first_fork_s:.1f} s; worker fork seconds {st.pool.get('fork_s', 0)} ({100 * float(st.pool.get('fork_s', 0)) / max(1e-9, st.wall_s * max(1, a.workers)):.0f} % busy); "
@@ -160,8 +179,8 @@ def cmd_label(a: argparse.Namespace) -> int:
     if a.summary:
         Path(a.summary).parent.mkdir(parents=True, exist_ok=True)
         with open(a.summary, "w", encoding="utf-8") as fh:
-            json.dump({"args": {k: v for k, v in vars(a).items() if k != "func"}, "stats": d}, fh, indent=1,
-                      default=str)
+            json.dump({"args": {k: v for k, v in vars(a).items() if k != "func" and not (k == "resume" and not v)},
+                       "stats": d, **extra}, fh, indent=1, default=str)
         print(f"  summary -> {a.summary}")
     return 0
 
@@ -247,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
     lb = sub.add_parser("label")
     lb.add_argument("--positions", required=True)
     lb.add_argument("--every", type=float, default=15.0)
+    lb.add_argument("--resume", action="store_true",
+                    help="keep the positions already labelled in an existing --out, label the rest and append them")
     _common_label(lb)
     lb.set_defaults(func=cmd_label)
     b = sub.add_parser("bench")

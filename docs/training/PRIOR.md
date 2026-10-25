@@ -114,6 +114,15 @@ first 1 / 2 / 4 / 8 forks of each order (for kill lattices: the recall of the ex
 spent up to the decisive fork (each plan counts its records in the labels) and the saving. `--floor` evaluates
 another floor. §5.2's 30 % rule reads `fork_saving`.
 
+Resuming an interrupted label run: `tools/batch_forks.py label ... --out <f>.forks.jsonl.gz --resume` keeps the
+existing file instead of overwriting it. It reads the rows already there (through a gzip stream a killed writer cut
+off), keeps every position whose rows are complete (keyed by each row's `ids.position_id`; a position's rows are
+contiguous, so all but the last position in the file are complete and the last one is labelled again), rewrites the
+file to its first header plus those rows, labels the remaining positions and appends them as a new gzip member, which
+`declog.iter_log` (and so `train_prior.py`) reads transparently. The `--summary` JSON gains a `file` block that counts
+the rows and positions of the whole final file (`stats` stays the new run's). Use the same `--positions`, `--n` and
+spec flags as the first run. Without `--resume` the behaviour is unchanged (`tests/train/test_label_resume.py`).
+
 ## Checks (tests)
 
 * `tests/decision/test_forkprior.py`: the default prior is main's (fields, repr, behaviour hash); the behaviour

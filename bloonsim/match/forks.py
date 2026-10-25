@@ -978,5 +978,111 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     return st
 
 
-__all__ = ["BatchStats", "FixSpec", "KillSpec", "LEVEL_CASH", "SET_NAMES", "VulnSpec", "iter_forks", "run_forks",
-           "spec_dict"]
+# ------------------------------------------------------------------------------------------------------------------
+# resuming an interrupted label run (tools/batch_forks.py label --resume, tools/counter_table.py label --resume)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _good_lines(path: str | Path) -> Iterator[str]:
+    """The complete lines of a JSONL(.gz) file, in order, stopping silently at a truncated gzip member (a killed
+    writer) or a cut last line; concatenated gzip members are read through."""
+    import gzip
+    import zlib
+
+    p = Path(path)
+    opener: Any = gzip.open if p.suffix == ".gz" else open
+    try:
+        with opener(p, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                if not line.endswith("\n"):
+                    return
+                yield line
+    except (EOFError, OSError, zlib.error, UnicodeDecodeError):
+        return
+
+
+def scan_fork_file(path: str | Path) -> dict[str, Any]:
+    """One tolerant pass over a fork-record file: ``records`` (fork rows), ``positions`` (distinct
+    ``ids.position_id``), ``ids`` (that set), ``last`` (the position of the last fork row) and the line plan of a
+    resume: ``cut`` (the line where the last position's rows start) and ``drop`` (header lines after the first,
+    summary lines and unparseable lines)."""
+    import json
+
+    ids: set[str] = set()
+    records = before_cut = 0
+    last: str | None = None
+    cut = 0
+    drop: set[int] = set()
+    seen_header = False
+    for i, line in enumerate(_good_lines(path)):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            drop.add(i)
+            continue
+        t = r.get("type")
+        if t == "fork":
+            records += 1
+            pid = (r.get("ids") or {}).get("position_id")
+            if pid is None:  # no stable key: kept, never counted as labelled
+                continue
+            if pid != last:
+                last, cut, before_cut = str(pid), i, records - 1
+            ids.add(str(pid))
+        elif t == "header" and not seen_header:
+            seen_header = True
+        else:
+            drop.add(i)
+    return {"records": records, "positions": len(ids), "ids": ids, "last": last, "cut": cut,
+            "before_cut": before_cut, "drop": drop}
+
+
+def resume_fork_file(path: str | Path) -> tuple[set[str], JsonlWriter | None, dict[str, Any]]:
+    """Prepare ``path`` (an interrupted ``run_forks`` output) for a resumed run. The rows of a position are
+    contiguous (units are emitted in position order), so every position but the last one seen is complete; the last
+    one is relabelled (it may have been cut mid-unit). The file is rewritten in place (atomically, via a temporary
+    file) to its first header plus the complete positions' rows, and an append writer on it is returned with the
+    set of labelled position ids and ``{"records", "positions"}`` of what was kept. A file without fork rows gives
+    ``(set(), None, ...)``: the caller labels from scratch (overwriting)."""
+    import gzip
+
+    p = Path(path)
+    sc = scan_fork_file(p)
+    done = set(sc["ids"]) - ({sc["last"]} if sc["last"] is not None else set())
+    if not done:
+        return set(), None, {"records": 0, "positions": 0}
+    tmp = p.with_name(p.name + ".resume.tmp")
+    fh: Any = gzip.open(tmp, "wt", encoding="utf-8") if p.suffix == ".gz" else open(tmp, "w", encoding="utf-8")
+    with fh:
+        for i, line in enumerate(_good_lines(p)):
+            if i >= sc["cut"]:
+                break
+            if i not in sc["drop"]:
+                fh.write(line)
+    os.replace(tmp, p)
+    return done, JsonlWriter(p, append=True), {"records": sc["before_cut"], "positions": len(done)}
+
+
+def resume_positions(positions: Sequence[PositionRecord], out: str | Path) -> tuple[list[PositionRecord], Any,
+                                                                                      dict[str, Any] | None]:
+    """The label tools' ``--resume``: with an existing ``out``, the positions not yet labelled in it, the append sink
+    for :func:`run_forks` and what was kept (:func:`resume_fork_file`); else ``(positions, None, None)``."""
+    from bloonsim.decision.positions import position_id
+
+    if not Path(out).exists():
+        return list(positions), None, None
+    done, sink, kept = resume_fork_file(out)
+    if sink is None:
+        return list(positions), None, None
+    return [p for p in positions if position_id(p) not in done], sink, kept
+
+
+def resume_summary(out: str | Path, kept: dict[str, Any] | None) -> dict[str, Any]:
+    """The ``file`` block of a resumed run's summary: the fork rows and labelled positions of the whole ``out`` file
+    (``kept`` = what the resume found already there)."""
+    sc = scan_fork_file(out)
+    return {"path": str(out), "records": sc["records"], "positions": sc["positions"],
+            "resumed": kept or {"records": 0, "positions": 0}}
+
+
+__all__ = ["BatchStats", "FixSpec", "KillSpec", "LEVEL_CASH", "SET_NAMES", "VulnSpec", "iter_forks",
+           "resume_fork_file", "resume_positions", "resume_summary", "run_forks", "scan_fork_file", "spec_dict"]

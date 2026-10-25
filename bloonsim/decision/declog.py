@@ -482,14 +482,17 @@ def _fixture_form(rec: dict[str, Any]) -> dict[str, Any]:
 
 
 class JsonlWriter:
-    """Append-only JSONL writer (``.gz`` paths are gzip-compressed); ``volatile=False`` writes the fixture form."""
+    """Append-only JSONL writer (``.gz`` paths are gzip-compressed); ``volatile=False`` writes the fixture form.
+    ``append=True`` keeps an existing file and adds to it (a ``.gz`` file gains a new gzip member, which
+    :func:`iter_log` reads transparently); the default truncates."""
 
-    def __init__(self, path: str | Path, *, volatile: bool = True) -> None:
+    def __init__(self, path: str | Path, *, volatile: bool = True, append: bool = False) -> None:
         self.path = Path(path)
         self.volatile = volatile
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh: Any = gzip.open(self.path, "wt", encoding="utf-8") if self.path.suffix == ".gz" \
-            else open(self.path, "w", encoding="utf-8")
+        mode = "a" if append else "w"
+        self._fh: Any = gzip.open(self.path, mode + "t", encoding="utf-8") if self.path.suffix == ".gz" \
+            else open(self.path, mode, encoding="utf-8")
         self.lines = 0
 
     def write(self, record: dict[str, Any]) -> None:

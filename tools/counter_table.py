@@ -3,8 +3,10 @@ docs/training/COUNTERS.md). The data runs (``label``, ``defender``) are the coor
 
     python tools/counter_table.py label    --positions <set>.positions.jsonl --out <file>.fixforks.jsonl.gz
                                            [--workers 16] [--batch 48] [--plans 12] [--candidates 10] [--levels cash]
-                                           [--n N] [--behaviour B] [--summary <file>.json]
-        fix forks (FixSpec) of the positions on the fork pool: the table's labels.
+                                           [--n N] [--behaviour B] [--summary <file>.json] [--resume]
+        fix forks (FixSpec) of the positions on the fork pool: the table's labels. --resume: an existing --out keeps
+        the positions it already labels (the last one is relabelled), the rest are appended; the summary's "file"
+        block counts the whole file.
     python tools/counter_table.py build    --labels <fixforks>.jsonl.gz[,...] --out bloonsim/decision/counters/<name>.json.gz
                                            [--split train|holdout] [--name NAME]
         the table: per (board family, round bucket, plan family) the cheapest fix that held in every position of the
@@ -80,6 +82,14 @@ def cmd_label(a: argparse.Namespace) -> int:
         return 2
     if a.n and len(positions) > a.n:
         positions = [positions[(j * len(positions)) // a.n] for j in range(a.n)]
+    sink = kept = None
+    if a.resume:
+        from bloonsim.match.forks import resume_positions
+
+        n0 = len(positions)
+        positions, sink, kept = resume_positions(positions, a.out)
+        print(f"resume: {(kept or {}).get('positions', 0)} positions ({(kept or {}).get('records', 0)} rows) kept in "
+              f"{a.out}; {len(positions)} of {n0} to label", flush=True)
     spec = FixSpec(levels=_levels(a.levels), max_plans=a.plans, candidates=a.candidates)
     print(f"label: {len(positions)} positions, FixSpec levels={list(spec.levels)} plans={spec.max_plans} "
           f"candidates={spec.candidates}, {a.workers} workers, batch {a.batch}, load {os.getloadavg()}", flush=True)
@@ -92,12 +102,19 @@ def cmd_label(a: argparse.Namespace) -> int:
             last[0] = now
             print(f"  {st.units} units {st.forks} forks {st.forks / max(1e-9, now - t0):.1f} forks/s", flush=True)
 
-    st = run_forks(positions, [spec], workers=a.workers, batch=a.batch, gd=gd, streams=streams, out=a.out,
+    st = run_forks(positions, [spec], workers=a.workers, batch=a.batch, gd=gd, streams=streams, out=a.out, sink=sink,
                    progress=progress, behaviour=a.behaviour)
     print(f"  {st.forks} forks on {st.units} units in {st.wall_s:.1f} s = {st.forks_per_s:.1f} forks/s; verdicts "
           f"{st.by_verdict}", flush=True)
+    extra: dict[str, Any] = {}
+    if a.resume:
+        from bloonsim.match.forks import resume_summary
+
+        extra["file"] = resume_summary(a.out, kept)
+        print(f"  file {a.out}: {extra['file']['records']} rows, {extra['file']['positions']} positions", flush=True)
     if a.summary:
-        _dump({"args": {k: v for k, v in vars(a).items() if k != "func"}, "stats": st.as_dict()}, a.summary)
+        _dump({"args": {k: v for k, v in vars(a).items() if k != "func" and not (k == "resume" and not v)},
+               "stats": st.as_dict(), **extra}, a.summary)
     return 0
 
 
@@ -280,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
     lb.add_argument("--n", type=int, default=0)
     lb.add_argument("--behaviour", default=None)
     lb.add_argument("--summary", default=None)
+    lb.add_argument("--resume", action="store_true",
+                    help="keep the positions already labelled in an existing --out, label the rest and append them")
     lb.set_defaults(func=cmd_label)
     b = sub.add_parser("build")
     b.add_argument("--labels", required=True)

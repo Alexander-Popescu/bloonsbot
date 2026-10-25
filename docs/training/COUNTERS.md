@@ -114,6 +114,14 @@ python3 -I tools/venv_run.py . tools/counter_table.py show --table v1 [--family 
 python3 -I tools/venv_run.py . tools/counter_table.py defender --table v1 --positions <kill positions> --n 300 --workers 16
 ```
 
+* `label --resume`: an interrupted run's `--out` is kept, not overwritten. The tool reads the rows already there
+  (it reads through a gzip stream a killed writer cut off), keeps every position whose rows are complete (the key is
+  each row's `ids.position_id`; a position's rows are contiguous, so every position but the last one in the file is
+  complete; the last one is labelled again), rewrites the file to its first header plus those rows, labels the
+  remaining positions and appends them as a new gzip member (`declog.iter_log` reads concatenated members). With
+  `--summary`, the `file` block counts the rows and positions of the whole final file (`stats` is the new run only).
+  Pass the same `--positions`, `--n` and spec flags as the first run. Without `--resume` an existing file is
+  overwritten as before (`bloonsim/match/forks.py` `resume_positions`; `tests/train/test_label_resume.py`).
 * `coverage`: the positions whose every breaking plan family has a row of their (family, bucket) (a position nothing
   breaks counts as covered; §5.2 success: >= 95 % of the held-out positions), the key coverage (any row for the
   position's family and bucket) and the breaking cells with a row.
