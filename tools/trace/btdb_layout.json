@@ -21,13 +21,19 @@
   "CCryptStoreXORStaticRandKey<unsigned int>::s_Key": 4307951808,
   "CCryptStoreXORStaticRandKey<unsigned long long>::s_Key": 4307951664,
   "CGlobalVariables::pInstance": 4309070344,
+  "_OBJC_IVAR_$_NSGLView.m_pAppClass": 4307951080,
   "_g_bSkipGameConnection": 4309064968,
   "typeinfo for CAircraft": 4307602664,
+  "typeinfo for CBloonsTD5Game": 4307460112,
   "typeinfo for CGameScreen": 4307746800,
   "typeinfo for CProjectile": 4307694584,
+  "typeinfo for CScreenManager": 4307932768,
   "vtable for CAircraft": 4307602008,
   "vtable for CAircraftManager": 4307505712,
-  "vtable for CGameScreen": 4307744304
+  "vtable for CApp": 4307871656,
+  "vtable for CBloonsTD5Game": 4307457216,
+  "vtable for CGameScreen": 4307744304,
+  "vtable for CScreenManager": 4307932456
  },
  "evidence": [
   {
@@ -1631,9 +1637,298 @@
    "meaning": "CGameNetTickMessage ctor: +0x78 = arg 5 (base income)",
    "name": "net.msg_income",
    "pattern": "movsd\\s+qword ptr \\[rbx \\+ 0x78\\], xmm0"
+  },
+  {
+   "address": "0x1008b8abc",
+   "meaning": "-[NSGLView drawView]: m_pAppClass vtbl+0x30 = DrawView, once per frame between CApp::StartFrame and CApp::EndFrame",
+   "name": "app.drawview_vcall",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x1008b8ab5",
+   "meaning": "-[NSGLView drawView]: rdi = the view's m_pAppClass ivar (the CApp*)",
+   "name": "app.drawview_app",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbx \\+ r14\\]"
+  },
+  {
+   "address": "0x10001b9d7",
+   "meaning": "CBloonsTD5Game ctor: vptr = vtable for CBloonsTD5Game + 0x10 (address point; +0x30 = entry 0x100be9500)",
+   "name": "app.vptr",
+   "pattern": "0x100be94d0 <vtable for CBloonsTD5Game\\+0x10>"
+  },
+  {
+   "address": "0x100021b99",
+   "meaning": "CBloonsTD5Game::DrawView calls CApp::DrawView(this) (non-virtual)",
+   "name": "app.drawview_base",
+   "pattern": "call\\s+0x1007482f0"
+  },
+  {
+   "address": "0x100748311",
+   "meaning": "CApp::DrawView: CApp+0x38 CScreenManager* (this of Tick)",
+   "name": "app.screen_manager_read",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbx \\+ 0x38\\]"
+  },
+  {
+   "address": "0x10074831c",
+   "meaning": "CApp::DrawView calls CScreenManager::Tick (its only caller in the binary)",
+   "name": "app.tick_call",
+   "pattern": "call\\s+0x100930aa6"
+  },
+  {
+   "address": "0x100748ae9",
+   "meaning": "CApp::LoadContent: operator new(0x170) for the CScreenManager",
+   "name": "app.screen_manager_size",
+   "pattern": "mov\\s+edi, 0x170"
+  },
+  {
+   "address": "0x100748afc",
+   "meaning": "CApp::LoadContent: CScreenManager::CScreenManager(IBasePointers*) on it",
+   "name": "app.screen_manager_ctor",
+   "pattern": "call\\s+0x1009309e0"
+  },
+  {
+   "address": "0x100748b01",
+   "meaning": "CApp::LoadContent: CApp+0x38 = the new CScreenManager (null before LoadContent)",
+   "name": "app.screen_manager_store",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x38\\], r12"
+  },
+  {
+   "address": "0x1009309e5",
+   "meaning": "CScreenManager C1 ctor (called by LoadContent) = the C2 ctor 0x100930916",
+   "name": "sm.ctor_c1",
+   "pattern": "jmp\\s+0x100930916"
+  },
+  {
+   "address": "0x100930942",
+   "meaning": "CScreenManager ctor: CBaseScreen::CBaseScreen(name) (the manager is a CBaseScreen)",
+   "name": "sm.ctor_base",
+   "pattern": "call\\s+0x10074be5c"
+  },
+  {
+   "address": "0x100930967",
+   "meaning": "CScreenManager ctor: vptr = vtable for CScreenManager + 0x10",
+   "name": "sm.ctor_vptr",
+   "pattern": "0x100c5d538 <vtable for CScreenManager\\+0x10>"
+  },
+  {
+   "address": "0x100930ad7",
+   "meaning": "CScreenManager::Tick -> CBaseScreen::_ProcessVector (processes the child screens; CGameScreen::Process runs inside)",
+   "name": "sm.tick_children",
+   "pattern": "call\\s+0x10074ce50"
+  },
+  {
+   "address": "0x100930bd7",
+   "meaning": "CScreenManager::GetTopScreenName: child list size +0xf0 == 0 -> empty name",
+   "name": "sm.top_count",
+   "pattern": "cmp\\s+qword ptr \\[rsi \\+ 0xf0\\], 0x0"
+  },
+  {
+   "address": "0x100930be1",
+   "meaning": "GetTopScreenName: list end node +0xe0 .prev = the last child's node (top screen = last child)",
+   "name": "sm.top_last",
+   "pattern": "mov\\s+rax, qword ptr \\[rsi \\+ 0xe0\\]"
+  },
+  {
+   "address": "0x100930be8",
+   "meaning": "GetTopScreenName: list node +0x10 = CBaseScreen*",
+   "name": "sm.top_value",
+   "pattern": "mov\\s+rax, qword ptr \\[rax \\+ 0x10\\]"
+  },
+  {
+   "address": "0x100930bec",
+   "meaning": "GetTopScreenName returns a copy of the top screen's CBaseScreen+0x118 std::string",
+   "name": "sm.top_name",
+   "pattern": "test\\s+byte ptr \\[rax \\+ 0x118\\], 0x1"
+  },
+  {
+   "address": "0x100930c70",
+   "meaning": "GetScreenListDisplayString: first child node = list end node +0xe8 .next",
+   "name": "screen.list_begin",
+   "pattern": "mov\\s+r13, qword ptr \\[r15 \\+ 0xe8\\]"
+  },
+  {
+   "address": "0x100930c77",
+   "meaning": "GetScreenListDisplayString: end = &screen+0xe0 (the end node)",
+   "name": "screen.list_end",
+   "pattern": "add\\s+r15, 0xe0"
+  },
+  {
+   "address": "0x100930c9e",
+   "meaning": "GetScreenListDisplayString: node +0x10 = child CBaseScreen* (its +0x118 name is printed)",
+   "name": "screen.list_value",
+   "pattern": "mov\\s+rdx, qword ptr \\[r13 \\+ 0x10\\]"
+  },
+  {
+   "address": "0x100930d97",
+   "meaning": "GetScreenListDisplayString recurses into each child (the screens form a tree)",
+   "name": "screen.list_recurse",
+   "pattern": "call\\s+0x100930c3c"
+  },
+  {
+   "address": "0x100930ddf",
+   "meaning": "GetScreenListDisplayString: node +0x8 = next",
+   "name": "screen.list_next",
+   "pattern": "mov\\s+r13, qword ptr \\[r13 \\+ 0x8\\]"
+  },
+  {
+   "address": "0x10074be86",
+   "meaning": "CBaseScreen ctor: child std::list end node +0xe0 .prev = itself (empty list)",
+   "name": "screen.ctor_list_prev",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xe0\\], r14"
+  },
+  {
+   "address": "0x10074be8d",
+   "meaning": "CBaseScreen ctor: end node +0xe8 .next = itself",
+   "name": "screen.ctor_list_next",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xe8\\], r14"
+  },
+  {
+   "address": "0x10074be94",
+   "meaning": "CBaseScreen ctor: +0x118 std::string = the name argument",
+   "name": "screen.ctor_name",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x118\\]"
+  },
+  {
+   "address": "0x1004c13b8",
+   "meaning": "CGameScreen::EnterSpectateGame (static): r13 = its SMatchMetadata argument (by invisible reference)",
+   "name": "spectate.meta_arg",
+   "pattern": "mov\\s+r13, rdx"
+  },
+  {
+   "address": "0x1004c15b8",
+   "meaning": "EnterSpectateGame: operator new(0xd28) = sizeof(SGameScreenPacket) (CGame+0xe8 + 0xd28 = CGame+0xe10 simtype)",
+   "name": "spectate.packet_new",
+   "pattern": "mov\\s+edi, 0xd28"
+  },
+  {
+   "address": "0x1004c15c8",
+   "meaning": "EnterSpectateGame: SGameScreenPacket::SGameScreenPacket() on it (r14)",
+   "name": "spectate.packet_ctor",
+   "pattern": "call\\s+0x1002192a0"
+  },
+  {
+   "address": "0x1004c1867",
+   "meaning": "EnterSpectateGame: the packet pointer kept at [rbp-0x98]",
+   "name": "spectate.packet_slot",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0x98\\], r14"
+  },
+  {
+   "address": "0x1004c1f73",
+   "meaning": "EnterSpectateGame: r15 = the packet",
+   "name": "spectate.packet_reload",
+   "pattern": "mov\\s+r15, qword ptr \\[rbp - 0x98\\]"
+  },
+  {
+   "address": "0x1004c1f7a",
+   "meaning": "EnterSpectateGame: packet+0x350 map name (PACKET_MAP_NAME) on the same r15",
+   "name": "spectate.packet_map",
+   "pattern": "lea\\s+rdi, \\[r15 \\+ 0x350\\]"
+  },
+  {
+   "address": "0x1004c20bd",
+   "meaning": "EnterSpectateGame: packet+0xaf8 =",
+   "name": "spectate.meta_dst",
+   "pattern": "lea\\s+rdi, \\[r15 \\+ 0xaf8\\]"
+  },
+  {
+   "address": "0x1004c20c4",
+   "meaning": "EnterSpectateGame: ... its SMatchMetadata argument",
+   "name": "spectate.meta_src",
+   "pattern": "mov\\s+rsi, r13"
+  },
+  {
+   "address": "0x1004c20c7",
+   "meaning": "EnterSpectateGame: SMatchMetadata::operator= (before CBaseScreen::Load hands the packet on)",
+   "name": "spectate.meta_assign",
+   "pattern": "call\\s+0x1004c2768"
+  },
+  {
+   "address": "0x100213cc7",
+   "meaning": "SGameScreenPacket::operator= (CGame::Init's copy into CGame+0xe8): +0xaf8 =",
+   "name": "packet.meta_off",
+   "pattern": "mov\\s+eax, 0xaf8"
+  },
+  {
+   "address": "0x100213cd6",
+   "meaning": "SGameScreenPacket::operator=: SMatchMetadata::operator=(other+0xaf8)",
+   "name": "packet.meta_assign",
+   "pattern": "call\\s+0x1004c2768"
+  },
+  {
+   "address": "0x10017913d",
+   "meaning": "SMatchMetadata(json) ctor: players[2] at +0x160 (each starts with a std::string)",
+   "name": "meta.players",
+   "pattern": "lea\\s+r14, \\[rdi \\+ 0x160\\]"
+  },
+  {
+   "address": "0x100179181",
+   "meaning": "SMatchMetadata ctor: player stride 0x68",
+   "name": "meta.players_stride",
+   "pattern": "add\\s+r14, 0x68"
+  },
+  {
+   "address": "0x100179185",
+   "meaning": "SMatchMetadata ctor: two players",
+   "name": "meta.players_count",
+   "pattern": "cmp\\s+r12, 0x2"
+  },
+  {
+   "address": "0x100179a47",
+   "meaning": "SMatchMetadata ctor: players[i] = +0x160 + 0x68 i (parsed SPlayerMetadata moved in)",
+   "name": "meta.player_index",
+   "pattern": "imul\\s+r14, rbx, 0x68"
+  },
+  {
+   "address": "0x100179a4b",
+   "meaning": "SMatchMetadata ctor: r15 = this+0x160 ([rbp-0x38])",
+   "name": "meta.player_base",
+   "pattern": "lea\\s+rbx, \\[r15 \\+ r14\\]"
+  },
+  {
+   "address": "0x100179a71",
+   "meaning": "SMatchMetadata ctor: players[i]+0 = the SPlayerMetadata's first field (name)",
+   "name": "meta.player_store",
+   "pattern": "movups\\s+xmmword ptr \\[rbx\\], xmm0"
+  },
+  {
+   "address": "0x1004c28a1",
+   "meaning": "SMatchMetadata::operator=: players at +0x160 ...",
+   "name": "meta.copy_players",
+   "pattern": "mov\\s+r13d, 0x160"
+  },
+  {
+   "address": "0x1004c2959",
+   "meaning": "SMatchMetadata::operator=: ... stride 0x68 ...",
+   "name": "meta.copy_stride",
+   "pattern": "add\\s+r12, 0x68"
+  },
+  {
+   "address": "0x1004c295d",
+   "meaning": "SMatchMetadata::operator=: ... two players",
+   "name": "meta.copy_count",
+   "pattern": "cmp\\s+r12, 0xd0"
+  },
+  {
+   "address": "0x100178686",
+   "meaning": "SPlayerMetadata(json) ctor: key \"name\"",
+   "name": "player.name_key",
+   "pattern": "0x100b506fb"
+  },
+  {
+   "address": "0x1001786ae",
+   "meaning": "SPlayerMetadata ctor: destination = this+0",
+   "name": "player.name_dst",
+   "pattern": "mov\\s+rsi, rbx"
+  },
+  {
+   "address": "0x1001786b1",
+   "meaning": "SPlayerMetadata ctor: JSON_PropertyReader::Read<std::string>(this+0, \"name\")",
+   "name": "player.name_read",
+   "pattern": "call\\s+0x100016f70"
   }
  ],
  "functions": {
+  "-[NSGLView drawView]": 4304112278,
   "CAircraft::NetworkTick()": 4297719484,
   "CAircraft::Process(SGameTime const&)": 4297712248,
   "CAircraft::SetFlightMode(unsigned int, bool)": 4297710982,
@@ -1646,10 +1941,14 @@
   "CAircraft::UpdateRotationToTarget(float)": 4297718378,
   "CAircraftManager::Clear()": 4296023484,
   "CAircraftManager::Input(SGameTime const&)": 4296023740,
+  "CApp::DrawView()": 4302602992,
+  "CApp::LoadContent(bool)": 4302604402,
   "CAreaOfEffectTask::FireAt(CBloon*, CVec2, CVec2)": 4298750640,
   "CBasePositionableObject::GetXY() const": 4295963844,
   "CBasePositionableObject::SetAngle(float)": 4295466788,
   "CBasePositionableObject::SetXY(CVec2)": 4295466652,
+  "CBaseScreen::CBaseScreen(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)": 4302618204,
+  "CBaseScreen::_ProcessVector(SGameTime const&)": 4302622288,
   "CBaseTower::AddAircraft(CAircraft*)": 4297801692,
   "CBaseTower::GetLaunchPosition() const": 4297794988,
   "CBaseTower::NetworkTick()": 4297802768,
@@ -1659,6 +1958,7 @@
   "CBloonManager::PopBloon(CBloon*, std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&)": 4296061244,
   "CBloonManager::RebuildGrid()": 4296065520,
   "CBloonStore::CanFire()": 4298465686,
+  "CBloonsTD5Game::DrawView()": 4295105326,
   "CCollectableTask::CheckForCollection()": 4298860710,
   "CGame::HandleEvent(CRoundEndedEvent*, bool&)": 4297161020,
   "CGame::HandleEvent(CRoundStartedEvent*, bool&)": 4297160866,
@@ -1674,6 +1974,7 @@
   "CGameProfile::SetIncome(double)": 4297387330,
   "CGameProfile::SetMoney(double)": 4297387264,
   "CGameProfile::StartGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, eGameType, eGameDifficulty, eGameModes, SGameSetup const&)": 4297384192,
+  "CGameScreen::EnterSpectateGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::shared_ptr<std::__1::array<Replays::CSpectateClient, 2ul>>, SMatchMetadata, std::__1::shared_ptr<Tournament::STournamentPublicData>, CGameSystemPointers*)": 4299953050,
   "CGameScreen::HandleGameNetTick(int, LegacyNet::CGameNetTickMessage const&)": 4300063010,
   "CGameScreen::Process(SGameTime const&)": 4300007166,
   "CGameScreen::ResetGame()": 4299984546,
@@ -1689,6 +1990,10 @@
   "CProjectile::OnCollision(CBloon*)": 4299270450,
   "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
   "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 4299351646,
+  "CScreenManager::CScreenManager(IBasePointers*)": 4304603414,
+  "CScreenManager::GetScreenListDisplayString(CBaseScreen*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>)": 4304604220,
+  "CScreenManager::GetTopScreenName()": 4304604110,
+  "CScreenManager::Tick(SGameTime const&)": 4304603814,
   "CTowerManager::UpgradeTower(CBaseTower*, unsigned int, bool, bool, bool)": 4296468238,
   "CWeapon::AddFunds(unsigned int)": 4298564056,
   "CWeapon::GivePlayerBankedMoney()": 4298564156,
@@ -1698,8 +2003,11 @@
   "LegacyNet::CGameNetTickMessage::CGameNetTickMessage(double, unsigned int, float, unsigned int, double, double)": 4297208844,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
   "PowerUseTracker::IsReady()": 4297353886,
+  "SGameScreenPacket::SGameScreenPacket()": 4297167520,
   "SGameScreenPacket::operator=(SGameScreenPacket const&)": 4297144988,
-  "ToString(eGameModes)": 4297355202
+  "SMatchMetadata::operator=(SMatchMetadata const&)": 4299958120,
+  "ToString(eGameModes)": 4297355202,
+  "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>)": 4295061360
  },
  "game_version": "6.24 (Steam/macOS, x86_64)",
  "image_base": 4294967296,
@@ -1730,6 +2038,9 @@
   },
   "AM": {
    "LIST": 8
+  },
+  "APP": {
+   "SCREEN_MANAGER": 56
   },
   "BINFO": {
    "RADIUS": 56,
@@ -1809,6 +2120,10 @@
    "STATE": 12,
    "STRIDE": 88
   },
+  "LNODE": {
+   "NEXT": 8,
+   "VALUE": 16
+  },
   "MAP": {
    "RECT": 104
   },
@@ -1864,9 +2179,22 @@
    "SPAWNING": 65,
    "WINDOW": 60
   },
+  "SCREEN": {
+   "CHILDREN": 224,
+   "CHILDREN_NEXT": 232,
+   "NAME": 280,
+   "N_CHILDREN": 240
+  },
   "SLOT": {
    "ENABLED": 16,
    "WEAPON": 8
+  },
+  "SMETA": {
+   "IN_PACKET": 2808,
+   "N_PLAYERS": 2,
+   "PLAYERS": 352,
+   "PLAYER_NAME": 0,
+   "PLAYER_STRIDE": 104
   },
   "STATUS": {
    "DURATION": 20,
@@ -1965,6 +2293,7 @@
   }
  },
  "strings": {
+  "0x100b506fb": "name",
   "0x100b581ba": "MaxMoney",
   "0x100b62c6a": "left",
   "0x100b62c6f": "right",
@@ -2006,6 +2335,11 @@
    "entry": 4307746112,
    "function": 4300065016,
    "name": "CGameScreen::HandleGameNetTick_thunk"
+  },
+  {
+   "entry": 4307457280,
+   "function": 4295105326,
+   "name": "CBloonsTD5Game::DrawView"
   }
  ]
 }

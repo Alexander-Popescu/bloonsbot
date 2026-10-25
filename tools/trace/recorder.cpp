@@ -14,6 +14,10 @@
 //   Format version 6: every frame carries the round-ended flag (CGame+0xe17) and a wall-clock stamp
 //   (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) right after the slot's FixedProcess returned), and every net-tick message
 //   (CGameNetTickMessage, event 38) that reaches CGameScreen::HandleGameNetTick writes a `nettick` record.
+//   v7 addition (btv-memscreen; additive, the header still says "version":6 because no existing record changed and
+//   the header declares the new type, see bloonsim/trace/format.py): a `players` record (type 24) next to each `setup`
+//   record, the two player names of the match's SMatchMetadata (CGame+0xe8 packet copy +0xaf8, players[2] +0x160
+//   stride 0x68, name std::string first; filled by CGameScreen::EnterSpectateGame for Battles TV, empty otherwise).
 //   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
 //
 // Channels
@@ -22,6 +26,11 @@
 //     uncompressed records of that commit (the same bytes the file channel compresses), a sequence number per slot and
 //     a commit counter written last (docs/live/G3_PLAN_2026-10-21.md section 4.1 = bloonsim/live/ring.py). The game
 //     thread only copies into it: no lock, no allocation, no wait for a reader.
+//   * screen state (btv-memscreen): a 4 KiB POSIX shared-memory segment (default /btdb_screen) holding the game's
+//     screen tree as CScreenManager keeps it (top screen = the manager's last child, what GetTopScreenName returns):
+//     per screen its name (CBaseScreen+0x118) and class (typeinfo through vptr[-1]), a seqlock-protected snapshot
+//     rewritten only when the tree changes plus a per-frame heartbeat. Reader: bloonsim/btv/memscreen.py. Menus too:
+//     it is the only part of the recorder that runs outside a match.
 //
 // How it hooks (read-only; nothing in the game's behaviour changes)
 //   * vtable slot CGameScreen::Process (vtable entry 0x100c2f6c8, vptr+0x88): records the screen pointer, detects the
@@ -35,6 +44,11 @@
 //     through the controller's delegate (+0x260) with its slot (+0x250). The hook calls the original, then writes a
 //     `nettick` record from the state the handler left (the slot's profile cash / income, CGameScreen+0x112c) and the
 //     message (ping +0x64, sender clock +0x58). Installed and removed together with the FixedProcess hooks.
+//   * (btv-memscreen) vtable slot DrawView of CBloonsTD5Game (entry 0x100be9500, vptr+0x30). CScreenManager::Tick is not
+//     virtual; its only caller is CApp::DrawView, which CBloonsTD5Game::DrawView calls, which -[NSGLView drawView]
+//     calls through this slot once per frame. The hook calls the original (the whole frame: Tick, every screen's
+//     Process including CGameScreen's), then reads CApp+0x38 (the CScreenManager) and its screen tree. Installed at
+//     load (when the screen segment opened), restored by go_dormant like every other hook.
 //   Only data pointers in __DATA,__const are swapped (no code is patched), so Rosetta 2 translation is untouched.
 //   The layout constants come from btdb_layout.h, generated and statically verified by gen_layout.py.
 //
@@ -54,6 +68,8 @@
 //   BTDB_TRACE_RING       shared-memory ring name (default btdb_live, i.e. /btdb_live); "off" = file channel only
 //   BTDB_TRACE_RING_SLOTS ring slot count (default 64)
 //   BTDB_TRACE_RING_SLOT_KB  ring slot size in KiB (default 1024; a larger commit is written as an overflow marker)
+//   BTDB_TRACE_SCREEN     screen-state segment name (default btdb_screen, i.e. /btdb_screen); "off" = no segment and
+//                         no DrawView hook
 
 #include "btdb_layout.h"
 
@@ -116,6 +132,7 @@ enum : uint16_t {
     R_FRAME_END = 21,
     R_AIRCRAFT = 22,
     R_NETTICK = 23,
+    R_PLAYERS = 24,
     R_NOTE = 30,
 };
 
@@ -185,6 +202,11 @@ const Schema kSchemas[] = {
      "slot's next frame carries); wall_ns = CLOCK_UPTIME_RAW after the handler; cash / income = that slot's "
      "CGameProfile after the handler (decrypted); process_mul = CGameScreen+0x112c after; ping = float(msg+0x64) / "
      "1000 s (the sender's ping); opp_game_time = msg+0x58 (the sender's CGameProfile+0x28 clock at send))"},
+    {R_PLAYERS, "players", "<BBH",
+     "slot n_players pad  (then n_players x [u16 len, bytes]; v7 addition, written right after each setup record of "
+     "the slot: the SMatchMetadata player names, CGame+0xe8 packet copy +0xaf8 (SGameScreenPacket::operator= "
+     "@0x100213cc7) +0x160 + 0x68 i, std::string (SPlayerMetadata name, JSON key name); set by "
+     "CGameScreen::EnterSpectateGame @0x1004c139a (Battles TV), empty strings otherwise)"},
     {R_NOTE, "note", "<H", "len  (then bytes)"},
 };
 
@@ -612,6 +634,247 @@ void ring_close() {
     shm_unlink(("/" + g_ring.name).c_str());
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// screen-state segment (btv-memscreen; reader + Python writer mirror: bloonsim/btv/memscreen.py). All little endian,
+// one 4096-byte segment, layout = ScrSeg below:
+//   [0, 16)    magic "BTDBSCR1", version 1, size 4096
+//   16  seq    u64: 2k+1 while snapshot k is written, 2k+2 when complete (release stores; a reader accepts a copy only
+//              when seq is even and unchanged before and after it)
+//   24  frames u64 / 32 frame_wall_ns u64: heartbeat, written after every DrawView (outside the seqlock)
+//   [40, 3328) the snapshot: change_wall_ns, changes, flags, n_children (the manager's list size), n_entries,
+//              top_index, top_ptr, top_name[64], top_class[64], 48 reserved bytes, entries[24] x 128 bytes
+//              (depth, flags, n_children, name[56], class[64]; pre-order walk of the manager's child tree, depth 0 =
+//              the manager's own children in list order, so the last depth-0 entry is the top screen)
+// The snapshot is rebuilt after every frame on the game thread and published only when its content (flags onward)
+// differs from the last published one. Names / classes are NUL-terminated, truncated to fit (entry flag bits).
+constexpr char kScrMagic[9] = "BTDBSCR1";
+constexpr uint32_t kScrVersion = 1;
+constexpr uint32_t kScrSize = 4096;
+constexpr uint32_t kScrMaxEntries = 24;
+constexpr int kScrMaxDepth = 6;
+constexpr uint32_t kScrFlagActive = 1u << 0;     // the DrawView hook is armed
+constexpr uint32_t kScrFlagDormant = 1u << 1;    // go_dormant ran: hook restored, nothing more is written
+constexpr uint32_t kScrFlagNoManager = 1u << 2;  // CApp+0x38 still null (before CApp::LoadContent)
+constexpr uint32_t kScrFlagTruncated = 1u << 3;  // the tree had more than kScrMaxEntries screens
+constexpr uint8_t kScrEntNameCut = 1u << 0;
+constexpr uint8_t kScrEntClassCut = 1u << 1;
+constexpr uint8_t kScrEntDepthCut = 1u << 2;     // children exist below kScrMaxDepth and are not listed
+constexpr uint32_t kScrNoTop = 0xffffffffu;
+
+struct ScrEntry {
+    uint8_t depth;
+    uint8_t flags;
+    uint16_t n_children;
+    uint32_t reserved;
+    char name[56];   // CBaseScreen+0x118
+    char cls[64];    // typeinfo name (Itanium mangled, e.g. 15CMainMenuScreen, N7Replays19CReplaySelectScreenE)
+};
+struct ScrSeg {
+    char magic[8];
+    uint32_t version;
+    uint32_t size;
+    uint64_t seq;
+    uint64_t frames;
+    uint64_t frame_wall_ns;
+    uint64_t change_wall_ns;
+    uint32_t changes;
+    uint32_t flags;
+    uint32_t n_children;
+    uint32_t n_entries;
+    uint32_t top_index;
+    uint32_t pad0;
+    uint64_t top_ptr;
+    char top_name[64];
+    char top_class[64];
+    uint8_t reserved[48];
+    ScrEntry entries[kScrMaxEntries];
+};
+static_assert(sizeof(ScrEntry) == 128, "screen entry is 128 bytes");
+static_assert(offsetof(ScrSeg, seq) == 16 && offsetof(ScrSeg, frames) == 24 && offsetof(ScrSeg, frame_wall_ns) == 32 &&
+                  offsetof(ScrSeg, change_wall_ns) == 40 && offsetof(ScrSeg, changes) == 48 &&
+                  offsetof(ScrSeg, flags) == 52 && offsetof(ScrSeg, n_children) == 56 &&
+                  offsetof(ScrSeg, n_entries) == 60 && offsetof(ScrSeg, top_index) == 64 &&
+                  offsetof(ScrSeg, top_ptr) == 72 && offsetof(ScrSeg, top_name) == 80 &&
+                  offsetof(ScrSeg, top_class) == 144 && offsetof(ScrSeg, entries) == 256,
+              "screen segment layout = bloonsim/btv/memscreen.py");
+static_assert(sizeof(ScrSeg) == 3328 && sizeof(ScrSeg) <= kScrSize, "screen snapshot fits the 4 KiB segment");
+constexpr size_t kScrContentOff = offsetof(ScrSeg, flags);  // compared / published from here to the end
+constexpr size_t kScrContentLen = sizeof(ScrSeg) - kScrContentOff;
+
+struct Screen {
+    ScrSeg* seg = nullptr;   // the mapped segment
+    ScrSeg last{};           // the last published snapshot (content compared from flags onward)
+    bool published = false;
+    uint64_t snapshots = 0;
+    std::string name;        // without the leading '/'
+} g_scr;
+
+// recorder_init: create the segment (a stale one is unlinked first). Never fatal: on failure there is no segment
+// and no DrawView hook.
+bool screen_open() {
+    const char* e = getenv("BTDB_TRACE_SCREEN");
+    std::string name = (e && *e) ? e : "btdb_screen";
+    if (name == "off") {
+        logf("screen segment off (BTDB_TRACE_SCREEN=off): no DrawView hook");
+        return false;
+    }
+    if (name[0] == '/') name.erase(0, 1);
+    if (name.empty() || name.size() > 30 || name.find('/') != std::string::npos) {  // macOS: PSHMNAMLEN 31
+        logf("screen segment name '%s' invalid (1-30 characters, no '/'): screen segment off", name.c_str());
+        return false;
+    }
+    std::string shm = "/" + name;
+    shm_unlink(shm.c_str());
+    int fd = shm_open(shm.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        logf("screen shm_open(%s) failed (errno %d): screen segment off", shm.c_str(), errno);
+        return false;
+    }
+    if (ftruncate(fd, static_cast<off_t>(kScrSize)) != 0) {
+        logf("screen ftruncate failed (errno %d): screen segment off", errno);
+        close(fd);
+        shm_unlink(shm.c_str());
+        return false;
+    }
+    void* p = mmap(nullptr, kScrSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        logf("screen mmap failed (errno %d): screen segment off", errno);
+        shm_unlink(shm.c_str());
+        return false;
+    }
+    g_scr.seg = static_cast<ScrSeg*>(p);  // zero-filled
+    g_scr.name = name;
+    g_scr.seg->version = kScrVersion;
+    g_scr.seg->size = kScrSize;
+    g_scr.seg->top_index = kScrNoTop;
+    uint64_t magic;
+    memcpy(&magic, kScrMagic, 8);
+    __atomic_store_n(reinterpret_cast<uint64_t*>(g_scr.seg->magic), magic, __ATOMIC_RELEASE);  // last
+    return true;
+}
+
+// game thread: publish `s` (content from flags onward) under the seqlock when it differs from the last one
+void screen_publish(const ScrSeg& s, uint64_t wall_ns) {
+    if (!g_scr.seg) return;
+    if (g_scr.published &&
+        memcmp(reinterpret_cast<const uint8_t*>(&s) + kScrContentOff,
+               reinterpret_cast<const uint8_t*>(&g_scr.last) + kScrContentOff, kScrContentLen) == 0)
+        return;
+    ScrSeg* d = g_scr.seg;
+    uint64_t k = g_scr.snapshots;
+    __atomic_store_n(&d->seq, 2 * k + 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    d->change_wall_ns = wall_ns;
+    d->changes = static_cast<uint32_t>(k + 1);
+    memcpy(reinterpret_cast<uint8_t*>(d) + kScrContentOff, reinterpret_cast<const uint8_t*>(&s) + kScrContentOff,
+           kScrContentLen);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&d->seq, 2 * k + 2, __ATOMIC_RELEASE);
+    g_scr.snapshots = k + 1;
+    memcpy(&g_scr.last, &s, sizeof(ScrSeg));
+    g_scr.published = true;
+}
+
+// NUL-terminated copy into a fixed field; true when cut
+bool scr_copy(char* dst, size_t cap, const char* src, size_t n) {
+    bool cut = n > cap - 1;
+    if (cut) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = 0;
+    return cut;
+}
+
+// one screen: name (CBaseScreen+0x118, screen.ctor_name / sm.top_name), class (typeinfo through vptr[-1], as
+// ensure_class), child count (+0xf0, sm.top_count)
+void scr_fill(uintptr_t screen, char* name, size_t name_cap, char* cls, size_t cls_cap, uint8_t* flags,
+              uint16_t* n_children) {
+    std::string nm = read_string(screen + SCREEN_NAME);
+    if (scr_copy(name, name_cap, nm.data(), nm.size()) && flags) *flags |= kScrEntNameCut;
+    uintptr_t vptr = rd<uintptr_t>(screen, 0);
+    uintptr_t ti = vptr ? rd<uintptr_t>(vptr - 8, 0) : 0;
+    uintptr_t np = ti ? (rd<uintptr_t>(ti, 8) & ~(1ULL << 63)) : 0;
+    if (np) {
+        const char* c = reinterpret_cast<const char*>(np);
+        if (scr_copy(cls, cls_cap, c, strnlen(c, 256)) && flags) *flags |= kScrEntClassCut;
+    }
+    if (n_children) {
+        uint64_t n = rd<uint64_t>(screen, SCREEN_N_CHILDREN);
+        *n_children = static_cast<uint16_t>(std::min<uint64_t>(n, 0xffff));
+    }
+}
+
+// pre-order walk of `parent`'s child list (end node +0xe0, first = +0xe8 .next, node +0x8 next / +0x10 value; the
+// order GetScreenListDisplayString prints: screen.list_*)
+void scr_walk(ScrSeg& s, uintptr_t parent, int depth) {
+    uintptr_t end = parent + SCREEN_CHILDREN;
+    uintptr_t node = rd<uintptr_t>(parent, SCREEN_CHILDREN_NEXT);
+    for (int guard = 0; node && node != end && guard < 64; ++guard) {
+        uintptr_t child = rd<uintptr_t>(node, LNODE_VALUE);
+        if (child) {
+            if (s.n_entries >= kScrMaxEntries) {
+                s.flags |= kScrFlagTruncated;
+                return;
+            }
+            uint32_t i = s.n_entries++;
+            ScrEntry& e = s.entries[i];
+            e.depth = static_cast<uint8_t>(depth);
+            scr_fill(child, e.name, sizeof e.name, e.cls, sizeof e.cls, &e.flags, &e.n_children);
+            if (depth == 0 && static_cast<uint64_t>(child) == s.top_ptr) s.top_index = i;
+            if (depth + 1 < kScrMaxDepth)
+                scr_walk(s, child, depth + 1);
+            else if (e.n_children)
+                e.flags |= kScrEntDepthCut;
+        }
+        node = rd<uintptr_t>(node, LNODE_NEXT);
+    }
+}
+
+// after every DrawView (game thread): heartbeat, then the snapshot of CApp+0x38's tree
+void on_screen(uintptr_t app) {
+    ScrSeg* d = g_scr.seg;
+    if (!d || g_dormant) return;
+    uint64_t now = wall_now_ns();
+    __atomic_store_n(&d->frame_wall_ns, now, __ATOMIC_RELEASE);
+    __atomic_store_n(&d->frames, d->frames + 1, __ATOMIC_RELEASE);
+    ScrSeg s;
+    memset(&s, 0, sizeof s);
+    s.flags = kScrFlagActive;
+    s.top_index = kScrNoTop;
+    uintptr_t mgr = rp(app, APP_SCREEN_MANAGER);  // app.screen_manager_read / _store
+    if (!mgr) {
+        s.flags |= kScrFlagNoManager;
+    } else {
+        uint64_t n = rd<uint64_t>(mgr, SCREEN_N_CHILDREN);  // sm.top_count
+        s.n_children = static_cast<uint32_t>(std::min<uint64_t>(n, 0xffffffffu));
+        if (n) {  // GetTopScreenName: end node .prev -> last child node -> +0x10 (sm.top_last / sm.top_value)
+            uintptr_t last = rd<uintptr_t>(mgr, SCREEN_CHILDREN);
+            uintptr_t top = last ? rd<uintptr_t>(last, LNODE_VALUE) : 0;
+            if (top) {
+                s.top_ptr = static_cast<uint64_t>(top);
+                scr_fill(top, s.top_name, sizeof s.top_name, s.top_class, sizeof s.top_class, nullptr, nullptr);
+            }
+        }
+        scr_walk(s, mgr, 0);
+    }
+    screen_publish(s, now);
+}
+
+// go_dormant / process exit: the flags say so (published even when nothing else changed)
+void screen_mark(uint32_t set, uint32_t clear) {
+    if (!g_scr.seg) return;
+    ScrSeg s;
+    memcpy(&s, g_scr.published ? &g_scr.last : g_scr.seg, sizeof s);
+    s.flags = (s.flags & ~clear) | set;
+    screen_publish(s, wall_now_ns());
+}
+
+void screen_close() {
+    if (!g_scr.seg) return;
+    screen_mark(0, kScrFlagActive);
+    shm_unlink(("/" + g_scr.name).c_str());  // the mapping stays (a late DrawView cannot touch unmapped memory)
+}
+
 // frame-local buffer, appended to g_out.pending once per snapshot (and copied into the ring)
 std::string g_frame;
 void emit(uint16_t type, const Rec& r) {
@@ -782,6 +1045,30 @@ std::vector<std::string> read_string_vec(uintptr_t vec, size_t limit = 64) {
 //   rule names    packet+0x320 vector<std::string> (CGame::LoadRules -> CGameRuleFactory::GetInfo)
 //   mode etc.     CGameProfile+0x94 eGameModes, +0x90 eGameType, +0x98 eGameDifficulty (CGameProfile::StartGame)
 //   loadout       CGameProfile+0x188 tower names, +0x1a0 power names (copies of SGameSetup+0x70 / +0x88)
+// v7 addition: each setup record is followed by a `players` record (send_players).
+
+// The match metadata's player names (v7 `players` record): SGameScreenPacket+0xaf8 SMatchMetadata (packet.meta_*,
+// spectate.meta_*), players[2] at +0x160 stride 0x68, name std::string at +0 (meta.*, player.name_*). Read from the
+// slot's CGame+0xe8 packet copy (game.packet_copy), the same copy the setup record's map name comes from.
+void send_players(int slot, uintptr_t game) {
+    uintptr_t meta = game + GAME_PACKET + SMETA_IN_PACKET;
+    std::string names[SMETA_N_PLAYERS];
+    for (uint32_t i = 0; i < SMETA_N_PLAYERS; ++i) {
+        names[i] = read_string(meta + SMETA_PLAYERS + SMETA_PLAYER_STRIDE * i + SMETA_PLAYER_NAME);
+        if (names[i].size() > 255) names[i].resize(255);
+    }
+    Rec r;
+    r.u8(static_cast<uint8_t>(slot));
+    r.u8(static_cast<uint8_t>(SMETA_N_PLAYERS));
+    r.u16(0);
+    for (const std::string& s : names) {
+        r.u16(static_cast<uint16_t>(s.size()));
+        r.bytes(s.data(), s.size());
+    }
+    emit(R_PLAYERS, r);
+    logf("players slot %d: '%s' vs '%s'", slot, names[0].c_str(), names[1].c_str());
+}
+
 void send_setup(int slot, uintptr_t game, uintptr_t prof) {
     if (!game || !prof || g_match.setup_profile[slot] == prof) return;
     g_match.setup_profile[slot] = prof;
@@ -811,6 +1098,7 @@ void send_setup(int slot, uintptr_t game, uintptr_t prof) {
     logf("setup slot %d: map=%s side=%d mode=%d rules=%zu towers=%zu powers=%zu", slot, map.c_str(),
          rd<int32_t>(pk, PACKET_SIDE), rd<int32_t>(prof, PROFILE_GAME_MODE), lists[0].size(), lists[1].size(),
          lists[2].size());
+    send_players(slot, game);  // v7 addition
 }
 
 uint32_t bloon_id(uintptr_t b) { return b ? rd<uint32_t>(b, BLOON_ID) : 0; }
@@ -1219,6 +1507,47 @@ bool write_ptr(uint64_t entry_unslid, uintptr_t value) {
     return *reinterpret_cast<uintptr_t*>(addr) == value;
 }
 
+// btv-memscreen screen hook: CBloonsTD5Game vtable DrawView entry (app.*; CScreenManager::Tick itself is not virtual)
+typedef void (*fn_drawview_t)(void*);
+struct ScreenHook {
+    uint64_t entry;       // unslid vtable entry address
+    uint64_t fn;          // unslid original function
+    fn_drawview_t orig;   // slid original
+    bool installed;
+} g_scr_hook = {VT_CBloonsTD5Game__DrawView, FN_CBloonsTD5Game__DrawView, nullptr, false};
+
+void hk_drawview(void* app) {
+    fn_drawview_t orig = g_scr_hook.orig ? g_scr_hook.orig : reinterpret_cast<fn_drawview_t>(slid(g_scr_hook.fn));
+    orig(app);  // the whole frame: CApp::DrawView -> CScreenManager::Tick -> every screen (CGameScreen::Process too)
+    on_screen(reinterpret_cast<uintptr_t>(app));
+}
+
+void install_screen_hook() {
+    ScreenHook& h = g_scr_hook;
+    if (h.installed || !g_scr.seg) return;
+    uintptr_t cur = rd<uintptr_t>(slid(h.entry), 0);
+    if (cur != slid(h.fn)) {
+        logf("DrawView vtable entry %#llx holds %#lx, expected %#lx: screen hook skipped", (unsigned long long)h.entry,
+             (unsigned long)unslid(cur), (unsigned long)h.fn);
+        return;
+    }
+    h.orig = reinterpret_cast<fn_drawview_t>(slid(h.fn));
+    h.installed = write_ptr(h.entry, reinterpret_cast<uintptr_t>(&hk_drawview));
+    if (h.installed) {
+        screen_mark(kScrFlagActive, 0);
+        logf("screen %s armed (DrawView hook, %u bytes)", g_scr.name.c_str(), kScrSize);
+    } else {
+        logf("could not write the DrawView vtable entry: screen hook off");
+    }
+}
+
+void remove_screen_hook() {
+    if (g_scr_hook.installed) {
+        write_ptr(g_scr_hook.entry, slid(g_scr_hook.fn));
+        g_scr_hook.installed = false;
+    }
+}
+
 template <int I>
 void hk_fixed_n(void* ctrl, const void* gt);
 
@@ -1242,6 +1571,8 @@ void go_dormant(const char* why) {
         write_ptr(VT_CGameScreen__Process, slid(FN_CGameScreen__Process));
         g_gs_hook_installed = false;
     }
+    remove_screen_hook();  // btv-memscreen: the DrawView entry is restored like every other hooked entry
+    screen_mark(kScrFlagDormant, kScrFlagActive);
     g_dormant = true;
     g_match.recording = false;
     g_frame.clear();
@@ -1488,12 +1819,14 @@ void recorder_init() {
     logf("hooks armed: slide=%#lx every=%d zlevel=%d allow_online=%d dir=%s", (unsigned long)g_slide, g_every,
          g_zlevel, g_allow_online, g_dir.c_str());
     ring_open();
+    if (screen_open()) install_screen_hook();  // btv-memscreen: menus run before any match
 }
 
 __attribute__((destructor)) void recorder_fini() {
     if (!g_ok) return;
     out_close();
     ring_close();
+    screen_close();
     logf("recorder unloaded (net ticks off the game thread: %llu)", (unsigned long long)g_net_off_thread);
 }
 

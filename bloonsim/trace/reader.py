@@ -11,6 +11,8 @@ metadata-only scan of the file): ``tr.typenames[0]`` (tower TypeNames, flag ``1 
 Version 4: ``fr.aircraft`` lists the slot's aircraft (each with ``"weapons"``); None for v1-v3 (``tr.has_aircraft``).
 Version 6: ``fr.frame["round_end"]`` / ``["wall_ns"]`` (absent before v6: use ``.get``) and ``fr.netticks``, the
 ``nettick`` records written since the previous frame (empty before v6).
+v7 addition (header still version 6): ``tr.player_names()`` / ``tr.players`` from the ``players`` records (None / empty
+for older traces; ``tr.has_players``).
 """
 
 from __future__ import annotations
@@ -87,6 +89,15 @@ def decode_record(t: int, payload: bytes, schema: F.Schema | None = None,
             d[key] = out
         gm = d["game_mode"]
         d["game_mode_name"] = F.GAME_MODES[gm] if 0 <= gm < len(F.GAME_MODES) else f"?{gm}"
+    elif t == F.R_PLAYERS:  # v7 addition: n_players x [u16 len, bytes]
+        names, off = [], 0
+        for _ in range(d["n_players"]):
+            if off + 2 > len(rest):
+                break
+            (ln,) = struct.unpack_from("<H", rest, off)
+            names.append(rest[off + 2: off + 2 + ln].decode("utf-8", "replace"))
+            off += 2 + ln
+        d["names"] = names
     return d
 
 
@@ -204,8 +215,9 @@ def read_header(fh: BinaryIO) -> dict[str, Any]:
     return hdr
 
 
-#: records that only describe the trace (names, match, setup, notes); :meth:`Trace.load_tables` reads just these
-_META = (F.R_MATCH, F.R_TYPENAMES, F.R_CLASS, F.R_NOTE, F.R_SETUP)
+#: records that only describe the trace (names, match, setup, notes, v7 players); :meth:`Trace.load_tables` reads
+#: just these
+_META = (F.R_MATCH, F.R_TYPENAMES, F.R_CLASS, F.R_NOTE, F.R_SETUP, F.R_PLAYERS)
 
 
 class Trace:
@@ -221,6 +233,8 @@ class Trace:
         self.schemas = F.schema_from_header(self.header)
         #: the trace records aircraft (format v4: the header declares the aircraft record)
         self.has_aircraft = F.R_AIRCRAFT in self.schemas
+        #: the recorder wrote ``players`` records (v7 addition: the header declares type 24)
+        self.has_players = F.R_PLAYERS in self.schemas
         if self.version < 3:  # a type the header does not declare has its old layout
             for t, s in F.LEGACY_V2.items():
                 self.schemas.setdefault(t, s)
@@ -236,6 +250,7 @@ class Trace:
         self._classes: dict[int, str] = {}
         self._notes: list[str] = []
         self._setups: dict[int, list[dict[str, Any]]] = {}
+        self._players: dict[int, list[dict[str, Any]]] = {}
         self._tables_loaded = False
         self.unknown_records = 0
 
@@ -250,19 +265,25 @@ class Trace:
             return
         notes: list[str] = []
         setups: dict[int, list[dict[str, Any]]] = {}
+        players: dict[int, list[dict[str, Any]]] = {}
         try:
             with self.path.open("rb") as fh:
                 read_header(fh)
                 for t, payload in iter_raw_records(fh):
                     if t in _META and t in self.schemas:
-                        self._absorb(t, self.decode(t, payload), notes, setups)
+                        self._absorb(t, self.decode(t, payload), notes, setups, players)
         except TraceFormatError:
             pass
-        self._notes, self._setups = notes, setups
+        self._notes, self._setups, self._players = notes, setups, players
         self._tables_loaded = True
 
     def _absorb(self, t: int, d: dict[str, Any], notes: list[str] | None,
-                setups: dict[int, list[dict[str, Any]]] | None) -> None:
+                setups: dict[int, list[dict[str, Any]]] | None,
+                players: dict[int, list[dict[str, Any]]] | None = None) -> None:
+        if t == F.R_PLAYERS:
+            if players is not None:
+                players.setdefault(d["slot"], []).append(d)
+            return
         if t == F.R_MATCH:
             if self._match is None:
                 self._match = d
@@ -315,6 +336,23 @@ class Trace:
         """The first ``setup`` record of ``slot`` (the configuration the match started with), or None."""
         s = self.setups.get(slot)
         return s[0] if s else None
+
+    @property
+    def players(self) -> dict[int, list[dict[str, Any]]]:
+        """slot -> every v7 ``players`` record of that slot in file order (each with ``names``); empty when the
+        recorder did not write them (traces before the btv-memscreen recorder)."""
+        self.load_tables()
+        return self._players
+
+    def player_names(self, slot: int | None = None) -> list[str] | None:
+        """The match's two player names (SMatchMetadata, metadata slot order) from the first ``players`` record of
+        ``slot`` (default: the lowest slot that has one); None when the trace has no ``players`` record. Names are
+        empty strings outside Battles TV (the metadata is only filled by ``CGameScreen::EnterSpectateGame``)."""
+        p = self.players
+        if slot is None:
+            slot = min(p) if p else None
+        recs = p.get(slot) if slot is not None else None
+        return list(recs[0]["names"]) if recs else None
 
     # ---- decoding ----
     def decode(self, t: int, payload: bytes) -> dict[str, Any]:

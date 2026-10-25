@@ -341,6 +341,62 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("net.msg_ping", 0x100223445, r"mov\s+dword ptr \[rbx \+ 0x64\], r15d", "CGameNetTickMessage ctor: +0x64 = arg 1 (ping ms)"),
     ("net.msg_cash", 0x10022345C, r"movsd\s+qword ptr \[rbx \+ 0x70\], xmm0", "CGameNetTickMessage ctor: +0x70 = arg 4 (cash)"),
     ("net.msg_income", 0x100223466, r"movsd\s+qword ptr \[rbx \+ 0x78\], xmm0", "CGameNetTickMessage ctor: +0x78 = arg 5 (base income)"),
+    # screen state (btv-memscreen, /btdb_screen segment): CScreenManager::Tick is NOT virtual (it is in no vtable: the
+    # CScreenManager vtable holds CBaseScreen's slots + AdStarted/AdEnded only), so the hook is its only caller's
+    # virtual: -[NSGLView drawView] calls m_pAppClass->vtbl+0x30 = CBloonsTD5Game::DrawView (the app is a
+    # CBloonsTD5Game: no class derives from it), which calls CApp::DrawView, which calls CScreenManager::Tick on
+    # CApp+0x38. The recorder swaps that vtable entry (VTABLE_HOOKS) and, after the original returns, reads the tree.
+    ("app.drawview_vcall", 0x1008B8ABC, r"call\s+qword ptr \[rax \+ 0x30\]", "-[NSGLView drawView]: m_pAppClass vtbl+0x30 = DrawView, once per frame between CApp::StartFrame and CApp::EndFrame"),
+    ("app.drawview_app", 0x1008B8AB5, r"mov\s+rdi, qword ptr \[rbx \+ r14\]", "-[NSGLView drawView]: rdi = the view's m_pAppClass ivar (the CApp*)"),
+    ("app.vptr", 0x10001B9D7, r"0x100be94d0 <vtable for CBloonsTD5Game\+0x10>", "CBloonsTD5Game ctor: vptr = vtable for CBloonsTD5Game + 0x10 (address point; +0x30 = entry 0x100be9500)"),
+    ("app.drawview_base", 0x100021B99, r"call\s+0x1007482f0", "CBloonsTD5Game::DrawView calls CApp::DrawView(this) (non-virtual)"),
+    ("app.screen_manager_read", 0x100748311, r"mov\s+rdi, qword ptr \[rbx \+ 0x38\]", "CApp::DrawView: CApp+0x38 CScreenManager* (this of Tick)"),
+    ("app.tick_call", 0x10074831C, r"call\s+0x100930aa6", "CApp::DrawView calls CScreenManager::Tick (its only caller in the binary)"),
+    ("app.screen_manager_size", 0x100748AE9, r"mov\s+edi, 0x170", "CApp::LoadContent: operator new(0x170) for the CScreenManager"),
+    ("app.screen_manager_ctor", 0x100748AFC, r"call\s+0x1009309e0", "CApp::LoadContent: CScreenManager::CScreenManager(IBasePointers*) on it"),
+    ("app.screen_manager_store", 0x100748B01, r"mov\s+qword ptr \[rbx \+ 0x38\], r12", "CApp::LoadContent: CApp+0x38 = the new CScreenManager (null before LoadContent)"),
+    ("sm.ctor_c1", 0x1009309E5, r"jmp\s+0x100930916", "CScreenManager C1 ctor (called by LoadContent) = the C2 ctor 0x100930916"),
+    ("sm.ctor_base", 0x100930942, r"call\s+0x10074be5c", "CScreenManager ctor: CBaseScreen::CBaseScreen(name) (the manager is a CBaseScreen)"),
+    ("sm.ctor_vptr", 0x100930967, r"0x100c5d538 <vtable for CScreenManager\+0x10>", "CScreenManager ctor: vptr = vtable for CScreenManager + 0x10"),
+    ("sm.tick_children", 0x100930AD7, r"call\s+0x10074ce50", "CScreenManager::Tick -> CBaseScreen::_ProcessVector (processes the child screens; CGameScreen::Process runs inside)"),
+    ("sm.top_count", 0x100930BD7, r"cmp\s+qword ptr \[rsi \+ 0xf0\], 0x0", "CScreenManager::GetTopScreenName: child list size +0xf0 == 0 -> empty name"),
+    ("sm.top_last", 0x100930BE1, r"mov\s+rax, qword ptr \[rsi \+ 0xe0\]", "GetTopScreenName: list end node +0xe0 .prev = the last child's node (top screen = last child)"),
+    ("sm.top_value", 0x100930BE8, r"mov\s+rax, qword ptr \[rax \+ 0x10\]", "GetTopScreenName: list node +0x10 = CBaseScreen*"),
+    ("sm.top_name", 0x100930BEC, r"test\s+byte ptr \[rax \+ 0x118\], 0x1", "GetTopScreenName returns a copy of the top screen's CBaseScreen+0x118 std::string"),
+    ("screen.list_begin", 0x100930C70, r"mov\s+r13, qword ptr \[r15 \+ 0xe8\]", "GetScreenListDisplayString: first child node = list end node +0xe8 .next"),
+    ("screen.list_end", 0x100930C77, r"add\s+r15, 0xe0", "GetScreenListDisplayString: end = &screen+0xe0 (the end node)"),
+    ("screen.list_value", 0x100930C9E, r"mov\s+rdx, qword ptr \[r13 \+ 0x10\]", "GetScreenListDisplayString: node +0x10 = child CBaseScreen* (its +0x118 name is printed)"),
+    ("screen.list_recurse", 0x100930D97, r"call\s+0x100930c3c", "GetScreenListDisplayString recurses into each child (the screens form a tree)"),
+    ("screen.list_next", 0x100930DDF, r"mov\s+r13, qword ptr \[r13 \+ 0x8\]", "GetScreenListDisplayString: node +0x8 = next"),
+    ("screen.ctor_list_prev", 0x10074BE86, r"mov\s+qword ptr \[rbx \+ 0xe0\], r14", "CBaseScreen ctor: child std::list end node +0xe0 .prev = itself (empty list)"),
+    ("screen.ctor_list_next", 0x10074BE8D, r"mov\s+qword ptr \[rbx \+ 0xe8\], r14", "CBaseScreen ctor: end node +0xe8 .next = itself"),
+    ("screen.ctor_name", 0x10074BE94, r"lea\s+rdi, \[rbx \+ 0x118\]", "CBaseScreen ctor: +0x118 std::string = the name argument"),
+    # players record (btv-memscreen): SMatchMetadata travels inside SGameScreenPacket (+0xaf8), which CGame::Init copies
+    # to CGame+0xe8 (game.packet_copy), so the names are at CGame+0xe8+0xaf8+0x160+0x68*i (std::string). Not inside
+    # CGameScreen: CGameScreen::EnterSpectateGame is static (rdi = the string, rdx = the SMatchMetadata by reference).
+    ("spectate.meta_arg", 0x1004C13B8, r"mov\s+r13, rdx", "CGameScreen::EnterSpectateGame (static): r13 = its SMatchMetadata argument (by invisible reference)"),
+    ("spectate.packet_new", 0x1004C15B8, r"mov\s+edi, 0xd28", "EnterSpectateGame: operator new(0xd28) = sizeof(SGameScreenPacket) (CGame+0xe8 + 0xd28 = CGame+0xe10 simtype)"),
+    ("spectate.packet_ctor", 0x1004C15C8, r"call\s+0x1002192a0", "EnterSpectateGame: SGameScreenPacket::SGameScreenPacket() on it (r14)"),
+    ("spectate.packet_slot", 0x1004C1867, r"mov\s+qword ptr \[rbp - 0x98\], r14", "EnterSpectateGame: the packet pointer kept at [rbp-0x98]"),
+    ("spectate.packet_reload", 0x1004C1F73, r"mov\s+r15, qword ptr \[rbp - 0x98\]", "EnterSpectateGame: r15 = the packet"),
+    ("spectate.packet_map", 0x1004C1F7A, r"lea\s+rdi, \[r15 \+ 0x350\]", "EnterSpectateGame: packet+0x350 map name (PACKET_MAP_NAME) on the same r15"),
+    ("spectate.meta_dst", 0x1004C20BD, r"lea\s+rdi, \[r15 \+ 0xaf8\]", "EnterSpectateGame: packet+0xaf8 ="),
+    ("spectate.meta_src", 0x1004C20C4, r"mov\s+rsi, r13", "EnterSpectateGame: ... its SMatchMetadata argument"),
+    ("spectate.meta_assign", 0x1004C20C7, r"call\s+0x1004c2768", "EnterSpectateGame: SMatchMetadata::operator= (before CBaseScreen::Load hands the packet on)"),
+    ("packet.meta_off", 0x100213CC7, r"mov\s+eax, 0xaf8", "SGameScreenPacket::operator= (CGame::Init's copy into CGame+0xe8): +0xaf8 ="),
+    ("packet.meta_assign", 0x100213CD6, r"call\s+0x1004c2768", "SGameScreenPacket::operator=: SMatchMetadata::operator=(other+0xaf8)"),
+    ("meta.players", 0x10017913D, r"lea\s+r14, \[rdi \+ 0x160\]", "SMatchMetadata(json) ctor: players[2] at +0x160 (each starts with a std::string)"),
+    ("meta.players_stride", 0x100179181, r"add\s+r14, 0x68", "SMatchMetadata ctor: player stride 0x68"),
+    ("meta.players_count", 0x100179185, r"cmp\s+r12, 0x2", "SMatchMetadata ctor: two players"),
+    ("meta.player_index", 0x100179A47, r"imul\s+r14, rbx, 0x68", "SMatchMetadata ctor: players[i] = +0x160 + 0x68 i (parsed SPlayerMetadata moved in)"),
+    ("meta.player_base", 0x100179A4B, r"lea\s+rbx, \[r15 \+ r14\]", "SMatchMetadata ctor: r15 = this+0x160 ([rbp-0x38])"),
+    ("meta.player_store", 0x100179A71, r"movups\s+xmmword ptr \[rbx\], xmm0", "SMatchMetadata ctor: players[i]+0 = the SPlayerMetadata's first field (name)"),
+    ("meta.copy_players", 0x1004C28A1, r"mov\s+r13d, 0x160", "SMatchMetadata::operator=: players at +0x160 ..."),
+    ("meta.copy_stride", 0x1004C2959, r"add\s+r12, 0x68", "SMatchMetadata::operator=: ... stride 0x68 ..."),
+    ("meta.copy_count", 0x1004C295D, r"cmp\s+r12, 0xd0", "SMatchMetadata::operator=: ... two players"),
+    ("player.name_key", 0x100178686, r"0x100b506fb", "SPlayerMetadata(json) ctor: key \"name\""),
+    ("player.name_dst", 0x1001786AE, r"mov\s+rsi, rbx", "SPlayerMetadata ctor: destination = this+0"),
+    ("player.name_read", 0x1001786B1, r"call\s+0x100016f70", "SPlayerMetadata ctor: JSON_PropertyReader::Read<std::string>(this+0, \"name\")"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -350,6 +406,7 @@ STRINGS: dict[int, str] = {
     0x100B62C6F: "right",
     0x100B581BA: "MaxMoney",
     0x100B73893: "W_M",
+    0x100B506FB: "name",  # player.name_key (SPlayerMetadata)
 }
 
 # Pointer tables of strings: name -> (address, expected strings in index order)
@@ -369,6 +426,10 @@ VTABLE_HOOKS: list[tuple[str, int, int, str]] = [
     # top -0x2d8) +0x48; the only dispatch to it is CNetworkGameController::HandleEvent<38> (net.event_*)
     ("CGameScreen::HandleGameNetTick_thunk", 0x100C2FD40, 0x1004DC8F8,
      "non-virtual thunk to CGameScreen::HandleGameNetTick(int, LegacyNet::CGameNetTickMessage const&)"),
+    # btv-memscreen screen hook: vtable for CBloonsTD5Game (0x100be94c0) address point +0x30 = DrawView, the only
+    # dispatch is -[NSGLView drawView] (app.drawview_vcall); no direct call to 0x100021b2e exists. Installed at load
+    # (menus run before any match), restored by go_dormant like every other hook.
+    ("CBloonsTD5Game::DrawView", 0x100BE9500, 0x100021B2E, "CBloonsTD5Game::DrawView()"),
 ]
 
 # Data symbols the tooling reads (name -> address); verified against nm.
@@ -387,6 +448,13 @@ DATA_SYMBOLS: dict[str, int] = {
     "typeinfo for CAircraft": 0x100C0CCE8,
     "vtable for CAircraftManager": 0x100BF5230,
     "typeinfo for CGameScreen": 0x100C2FFF0,
+    # btv-memscreen
+    "vtable for CBloonsTD5Game": 0x100BE94C0,
+    "typeinfo for CBloonsTD5Game": 0x100BEA010,
+    "vtable for CApp": 0x100C4E7A8,
+    "vtable for CScreenManager": 0x100C5D528,
+    "typeinfo for CScreenManager": 0x100C5D660,
+    "_OBJC_IVAR_$_NSGLView.m_pAppClass": 0x100C61DE8,
 }
 
 # Functions used as lldb breakpoints (name -> address); verified against nm.
@@ -463,6 +531,27 @@ FUNCTIONS: dict[str, int] = {
     "GetPlayerPing()": 0x1000ECA95,
     "CGameProfile::SetMoney(double)": 0x10024ED00,
     "CGameProfile::SetIncome(double)": 0x10024ED42,
+    # btv-memscreen: screen tree and match metadata
+    "-[NSGLView drawView]": 0x1008B8A96,
+    "CBloonsTD5Game::DrawView()": 0x100021B2E,
+    "CApp::DrawView()": 0x1007482F0,
+    "CApp::LoadContent(bool)": 0x100748872,
+    "CScreenManager::CScreenManager(IBasePointers*)": 0x100930916,
+    "CScreenManager::Tick(SGameTime const&)": 0x100930AA6,
+    "CScreenManager::GetTopScreenName()": 0x100930BCE,
+    "CScreenManager::GetScreenListDisplayString(CBaseScreen*, std::__1::basic_string<char, std::__1::char_traits<char>, "
+    "std::__1::allocator<char>>)": 0x100930C3C,
+    "CBaseScreen::CBaseScreen(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> "
+    "const&)": 0x10074BE5C,
+    "CBaseScreen::_ProcessVector(SGameTime const&)": 0x10074CE50,
+    "CGameScreen::EnterSpectateGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> "
+    "const&, std::__1::shared_ptr<std::__1::array<Replays::CSpectateClient, 2ul>>, SMatchMetadata, "
+    "std::__1::shared_ptr<Tournament::STournamentPublicData>, CGameSystemPointers*)": 0x1004C139A,
+    "SGameScreenPacket::SGameScreenPacket()": 0x1002192A0,
+    "SMatchMetadata::operator=(SMatchMetadata const&)": 0x1004C2768,
+    "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>"
+    "(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, "
+    "std::__1::char_traits<char>, std::__1::allocator<char>>)": 0x100016F70,
 }
 
 # Virtual slots the evidence relies on: (name, vtable entry address, expected function address)
@@ -472,6 +561,10 @@ VTABLE_SLOTS: list[tuple[str, int, int]] = [
     ("CAircraft vtbl+0x58 = CBasePositionableObject::SetXY", 0x100C0CA58 + 0x10 + 0x58, 0x100079E9C),
     ("CAircraft vtbl+0x108 = CBasePositionableObject::GetXY", 0x100C0CA58 + 0x10 + 0x108, 0x1000F34C4),
     ("CGameScreen +0x2d8 INetworkEventDelegate vtable: typeinfo for CGameScreen", 0x100C2FCF0, 0x100C2FFF0),
+    # btv-memscreen
+    ("CBloonsTD5Game vtable: typeinfo for CBloonsTD5Game", 0x100BE94C8, 0x100BEA010),
+    ("CApp vtbl+0x30 = CApp::DrawView (the slot CBloonsTD5Game overrides)", 0x100C4E7A8 + 0x10 + 0x30, 0x1007482F0),
+    ("CScreenManager vtable: typeinfo for CScreenManager", 0x100C5D530, 0x100C5D660),
 ]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -549,6 +642,13 @@ LAYOUT: dict[str, dict[str, int]] = {
     "TF": {"CONVERTOR": 0x80},
     "PF": {"CONVERTOR": 0x80},
     "CONV": {"CATEGORIES": 0x8, "NODE_KEY": 0x20, "NODE_VALUE": 0x28, "CAT_MODE": 0x0, "CAT_NAMES": 0x8},
+    # btv-memscreen: CApp+0x38 CScreenManager* (app.*); CBaseScreen child std::list end node at +0xe0 (.prev +0xe0 =
+    # last = top, .next +0xe8 = first), size +0xf0, name std::string +0x118 (sm.*, screen.*); list node {prev, next
+    # +0x8, value +0x10}; SMatchMetadata copy at SGameScreenPacket+0xaf8, players[2] at +0x160 stride 0x68, name +0
+    "APP": {"SCREEN_MANAGER": 0x38},
+    "SCREEN": {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118},
+    "LNODE": {"NEXT": 0x8, "VALUE": 0x10},
+    "SMETA": {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0, "N_PLAYERS": 2},
 }
 
 
