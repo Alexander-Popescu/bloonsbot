@@ -1,0 +1,126 @@
+"""The Battles TV auto-recorder CLI (design ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` sections 1e, 2, 5, 7).
+
+    python -m bloonsim.btv dryrun --phase 0 [--out screen_calibration/btv/dryrun0]       # D1: no recorder, no click
+    python -m bloonsim.btv dryrun --phase 1 [--out screen_calibration/btv/dryrun1] [--no-click]  # D2: menu clicks
+    python -m bloonsim.btv run --matches N | --hours H --armed [--discover] [--ff | --ff-trial] [--board global]
+        [--route auto|B1|B2|C] [--min-round 12] [--rules Default] [--traces game_data/traces] [--log L]
+    python -m bloonsim.btv replay-nav DIR [--log session.jsonl]                              # offline
+    python -m bloonsim.btv selfcheck                                                          # offline
+
+Every command that launches the game is the coordinator's, after the user's approval (Gate 1 for the dry runs,
+Gate 3 for ``run``). ``run`` refuses without ``--armed``, and ``--armed`` refuses without an approved click map
+(``"approved": true`` + ``"approved_by"``). ``touch game_data/traces/STOP`` stops any of them before the next action.
+
+Exit codes: 0 done (also after the stop file), 1 failed, 2 usage, 3 refused (gate, stop file, preconditions),
+4 a human item (sign-in, no window, an unknown first screen), 5 safety abort (we would be a player, a refused click,
+the rate cap).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from bloonsim.btv import session as S
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--traces", type=Path, default=S.DEFAULT_TRACES, help="trace directory (the recorder's --dir)")
+    p.add_argument("--click-map", type=Path, default=S.DEFAULT_CLICK_MAP)
+    p.add_argument("--stop-file", type=Path, default=None, help="default <traces>/STOP")
+    p.add_argument("--ring", default=S.DEFAULT_RING)
+    p.add_argument("--log", type=Path, default=None, help="JSONL session log")
+    p.add_argument("--quiet", action="store_true", help="do not echo log rows")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.btv", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("dryrun", help="D1 (--phase 0: no click) / D2 (--phase 1: menu clicks only); no recorder")
+    d.add_argument("--phase", type=int, choices=(0, 1), required=True)
+    d.add_argument("--out", type=Path, default=None, help="screenshot folder (default screen_calibration/btv/dryrun<P>)")
+    d.add_argument("--board", default="global", choices=("global", "weekly"))
+    d.add_argument("--shots-s", type=float, default=30.0)
+    d.add_argument("--every-s", type=float, default=2.0)
+    d.add_argument("--settle-s", type=float, default=90.0, help="wait this long for the window / main menu")
+    d.add_argument("--no-click", action="store_true", help="phase 1: print the planned points only")
+    _common(d)
+    r = sub.add_parser("run", help="record T100 matches (needs --armed and an approved click map)")
+    r.add_argument("--matches", type=int, default=None, help="stop after N useful matches")
+    r.add_argument("--hours", type=float, default=None, help="stop after H hours")
+    r.add_argument("--max-attempts", type=int, default=None)
+    r.add_argument("--min-round", type=int, default=12)
+    r.add_argument("--rules", default="Default")
+    r.add_argument("--board", default="global", choices=("global", "weekly"))
+    r.add_argument("--route", default="auto", choices=("auto", "B1", "B2", "C"))
+    r.add_argument("--ff", action="store_true", help="fast forward every recorded replay (after D3 measured it)")
+    r.add_argument("--ff-trial", action="store_true", help="D3: the second and later matches with fast forward")
+    r.add_argument("--discover", action="store_true", help="D3: screenshot + discover every new state")
+    r.add_argument("--armed", action="store_true", help="real clicks (refused without an approved click map)")
+    r.add_argument("--no-quit-on-stop", action="store_true", help="leave the game running on the stop file")
+    r.add_argument("--stall-s", type=float, default=20.0)
+    r.add_argument("--max-match-min", type=float, default=40.0)
+    _common(r)
+    n = sub.add_parser("replay-nav", help="a session's screenshots through the detector (offline)")
+    n.add_argument("dir", type=Path)
+    n.add_argument("--log", type=Path, default=None)
+    sub.add_parser("selfcheck", help="import the component modules and list the expected symbols (offline)")
+    return ap
+
+
+def config_from_args(a: argparse.Namespace) -> S.SessionConfig:
+    cfg = S.SessionConfig(traces=a.traces, click_map=a.click_map, stop_file=a.stop_file, ring_name=a.ring,
+                          log_path=a.log)
+    if a.cmd == "dryrun":
+        cfg.dry_out = a.out or (S.DEFAULT_CALIB_DIR / f"dryrun{a.phase}")
+        cfg.board = a.board
+        cfg.shots_s, cfg.shot_every_s, cfg.menu_wait_s = a.shots_s, a.every_s, a.settle_s
+        cfg.no_click = a.no_click
+    else:
+        cfg.matches, cfg.hours, cfg.max_attempts = a.matches, a.hours, a.max_attempts
+        cfg.min_round, cfg.rules, cfg.board, cfg.route = a.min_round, a.rules, a.board, a.route
+        cfg.ff, cfg.ff_trial, cfg.discover, cfg.armed = a.ff, a.ff_trial, a.discover, a.armed
+        cfg.quit_on_stop = not a.no_quit_on_stop
+        cfg.stall_s, cfg.max_match_s = a.stall_s, 60.0 * a.max_match_min
+        if cfg.log_path is None:
+            cfg.log_path = S.DEFAULT_CALIB_DIR / f"session_{time.strftime('%Y%m%d_%H%M%S')}.jsonl"
+    return cfg
+
+
+def main(argv: list[str] | None = None, *, components: S.Components | None = None) -> int:
+    a = build_parser().parse_args(argv)
+    if a.cmd == "selfcheck":
+        print(json.dumps(S.selfcheck(), indent=1))
+        return S.EXIT_OK
+    if a.cmd == "replay-nav":
+        from bloonsim.screen.imaging import load_png
+
+        det = S._LazyFn(S._real_detector)
+        res = S.replay_nav(a.dir, det, lambda p: load_png(str(p)), log_path=a.log)
+        print(json.dumps(res, indent=1))
+        return S.EXIT_OK if not res["mismatches"] else S.EXIT_FAILED
+    if a.cmd == "run" and a.matches is None and a.hours is None:
+        print("run needs --matches N and/or --hours H")
+        return S.EXIT_USAGE
+    cfg = config_from_args(a)
+    echo = None if a.quiet else print
+    comps = components or S.real_components(cfg)
+    if a.cmd == "dryrun":
+        log = S.SessionLog(cfg.log_path, echo=echo) if cfg.log_path is not None else None
+        if log is None:
+            out = Path(cfg.dry_out)
+            log = S.SessionLog(out / f"dryrun{a.phase}_{time.strftime('%Y%m%d_%H%M%S')}.jsonl", echo=echo)
+        res = S.dryrun_phase0(cfg, comps, log=log) if a.phase == 0 else S.dryrun_phase1(cfg, comps, log=log)
+        print(json.dumps({k: v for k, v in res.items() if k != "planned"}, indent=1, default=str))
+        return int(res.get("exit", S.EXIT_OK))
+    sess = S.Session(cfg, comps, log=S.SessionLog(cfg.log_path, echo=echo))
+    summary = sess.run()
+    print(json.dumps(summary, indent=1, default=str))
+    return int(summary.get("exit", S.EXIT_OK))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
