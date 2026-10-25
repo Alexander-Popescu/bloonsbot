@@ -1,0 +1,517 @@
+"""bloonsim.btv.process + tools/trace/launch_traced.launch (design docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md 1a).
+
+Nothing here starts the game: an autouse fixture points ``$BTDB_APP_BIN`` at a missing file, and the tests that
+spawn use a stub (``/bin/sh`` exec-ing a tiny Python script) that dumps its environment, emulates the recorder's
+``recorder.log`` lines, and reacts to SIGTERM as asked. ``/bin/sh`` is SIP-protected, so a ``DYLD_INSERT_LIBRARIES``
+(a dummy file here) never reaches a loader; the env the launcher passes is captured at ``_spawn`` instead.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from bloonsim.btv import process as P
+from tests.conftest import trace_path
+
+ROOT = Path(__file__).resolve().parents[2]
+LAUNCH = ROOT / "tools" / "trace" / "launch_traced.py"
+RECORDER_CPP = ROOT / "tools" / "trace" / "recorder.cpp"
+
+STUB_PY = r'''
+import json, os, signal, sys, time
+mode = os.environ.get("STUB_MODE", "term")
+d = os.environ.get("BTDB_TRACE_DIR")
+emulate = bool(d) and not os.environ.get("BTDB_TRACE_DISABLE") and mode != "silent"
+def logf(msg):
+    with open(os.path.join(d, "recorder.log"), "a") as f:
+        f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg + "\n")
+out = os.environ.get("STUB_OUT")
+if out:
+    with open(out + ".tmp", "w") as f:
+        json.dump({"env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid()}, f)
+    os.replace(out + ".tmp", out)
+if emulate:
+    logf("recorder loaded into pid %d image %s" % (os.getpid(), sys.argv[0]))
+    logf("hooks armed: slide=0x2a53000 every=1 zlevel=1 allow_online=0 dir=%s" % d)
+    logf("ring btdb_test armed (64 x 1024 KiB)")
+def on_term(sig, frame):
+    if emulate:
+        logf("recorder unloaded (net ticks off the game thread: 0)")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "ignore" else on_term)
+ready = os.environ.get("STUB_READY")
+if ready:
+    open(ready, "w").close()
+if mode == "exit":
+    sys.exit(3)
+while True:
+    time.sleep(0.05)
+'''
+
+
+@pytest.fixture(autouse=True)
+def _never_the_game(monkeypatch, tmp_path):
+    """Every test starts with a missing game binary and dylib: an accidental launch raises, it never starts BTDB."""
+    monkeypatch.setenv("BTDB_APP_BIN", str(tmp_path / "no-such-game"))
+    monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "no-such-dylib"))
+    for k in ("STUB_OUT", "STUB_MODE", "STUB_READY", "BTDB_TRACE_DISABLE", "BTDB_TRACE_ALLOW_ONLINE",
+              "DYLD_INSERT_LIBRARIES"):
+        monkeypatch.delenv(k, raising=False)
+
+
+@pytest.fixture
+def lt():
+    return P.launcher()
+
+
+@pytest.fixture
+def stub(tmp_path, monkeypatch):
+    """A fake game binary (and a dummy dylib file) installed through the env overrides; yields the stub dir."""
+    d = tmp_path / "game"
+    d.mkdir()
+    (d / "stub.py").write_text(STUB_PY, encoding="utf-8")
+    binary = d / "BTDB-Steam"
+    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{d / "stub.py"}" "$@"\n', encoding="utf-8")
+    os.chmod(binary, 0o755)
+    dylib = d / "btdb_recorder.dylib"
+    dylib.write_bytes(b"not a dylib")
+    monkeypatch.setenv("BTDB_APP_BIN", str(binary))
+    monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(dylib))
+    return d
+
+
+@pytest.fixture
+def spawned(lt, monkeypatch):
+    """Capture every (argv, cwd, env) the launcher spawns; the real process is still started (the stub) and killed
+    at teardown."""
+    calls = []
+    real = lt._spawn
+
+    def spy(argv, cwd, env):
+        p = real(argv, cwd, env)
+        calls.append({"argv": list(argv), "cwd": cwd, "env": dict(env), "popen": p})
+        return p
+
+    monkeypatch.setattr(lt, "_spawn", spy)
+    yield calls
+    for c in calls:
+        if c["popen"].poll() is None:
+            c["popen"].kill()
+            c["popen"].wait(timeout=5)
+
+
+def wait_file(path: Path, timeout: float = 10.0) -> None:
+    t0 = time.monotonic()
+    while not path.exists():
+        if time.monotonic() - t0 > timeout:
+            raise AssertionError(f"stub never wrote {path}")
+        time.sleep(0.02)
+
+
+def today_env(base: dict, trace_dir: str, every: int, ring: str, recorder: bool, dylib: str) -> dict:
+    """The environment ``launch_traced.main`` built before ``launch()`` was extracted (main at 9a3f7dc, :90-104),
+    transcribed: the reference ``launch()`` must reproduce."""
+    env = dict(base)
+    env["SteamAppId"] = "444640"
+    env["SteamGameId"] = "444640"
+    if recorder:
+        env["DYLD_INSERT_LIBRARIES"] = dylib
+        env["BTDB_TRACE_DIR"] = trace_dir
+        env["BTDB_TRACE_EVERY"] = str(max(1, every))
+        env["BTDB_TRACE_RING"] = ring
+        env.pop("BTDB_TRACE_ALLOW_ONLINE", None)
+    return env
+
+
+def no_dyld(env: dict) -> dict:
+    return {k: v for k, v in env.items() if not k.startswith("DYLD_") and k != "STUB_OUT"}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# launch(): the same environment as main, as today
+
+
+def test_launch_env_matches_main_and_today(lt, stub, spawned, tmp_path, monkeypatch):
+    tdir = str(tmp_path / "traces")
+    monkeypatch.setenv("STUB_OUT", str(tmp_path / "main.json"))
+    assert lt.main(["--dir", tdir, "--every", "2", "--ring", "/btdbt_x"]) == 0
+    wait_file(tmp_path / "main.json")
+    monkeypatch.setenv("STUB_OUT", str(tmp_path / "launch.json"))
+    gp = lt.launch(tdir, 2, "/btdbt_x", True)
+    wait_file(tmp_path / "launch.json")
+    assert isinstance(gp, P.GameProcess) and gp.pid == spawned[1]["popen"].pid and gp.alive()
+
+    main_call, launch_call = spawned
+    binary = os.environ["BTDB_APP_BIN"]
+    for c in spawned:
+        assert c["argv"] == [binary] and c["cwd"] == os.path.dirname(binary)
+    # the env passed: main == launch == the pre-extraction main's env (STUB_OUT differs on purpose)
+    base = dict(os.environ)
+    base.pop("STUB_OUT")
+    ref = today_env(base, tdir, 2, "btdbt_x", True, os.environ["BTDB_RECORDER_DYLIB"])
+    for c in spawned:
+        env = dict(c["env"])
+        env.pop("STUB_OUT")
+        assert env == ref
+    assert main_call["env"]["DYLD_INSERT_LIBRARIES"] == os.environ["BTDB_RECORDER_DYLIB"]
+    # what the process actually received (DYLD_* is stripped by the SIP-protected /bin/sh; everything else arrives)
+    seen_main = json.loads((tmp_path / "main.json").read_text())
+    seen_launch = json.loads((tmp_path / "launch.json").read_text())
+    assert no_dyld(seen_main["env"]) == no_dyld(seen_launch["env"])
+    for k in ("SteamAppId", "SteamGameId", "BTDB_TRACE_DIR", "BTDB_TRACE_EVERY", "BTDB_TRACE_RING"):
+        assert seen_launch["env"][k] == ref[k], k
+    assert "BTDB_TRACE_DISABLE" not in seen_launch["env"]
+    assert os.path.realpath(seen_launch["cwd"]) == os.path.realpath(os.path.dirname(binary))
+    assert os.path.isdir(tdir)  # created by the launch, as main did
+    gp.quit(grace_s=5)
+
+
+def test_allow_private_match_only_when_asked(lt, stub, spawned, tmp_path, monkeypatch, capsys):
+    tdir = str(tmp_path / "traces")
+    monkeypatch.setenv("BTDB_TRACE_ALLOW_ONLINE", "private")  # inherited: never passed on
+    gp = lt.launch(tdir, 1, "btdb_live", True)
+    assert "BTDB_TRACE_ALLOW_ONLINE" not in spawned[-1]["env"]
+    gp.quit(grace_s=5)
+    assert lt.main(["--dir", tdir, "--allow-private-match"]) == 0
+    assert spawned[-1]["env"]["BTDB_TRACE_ALLOW_ONLINE"] == "private"
+    assert "WARNING: live online recording enabled" in capsys.readouterr().out
+    # the auto-recorder's wrapper never passes it unless asked
+    gp = P.launch(tdir, 1, "btdb_live", True)
+    assert "BTDB_TRACE_ALLOW_ONLINE" not in spawned[-1]["env"] and gp.launch_kwargs["allow_private_match"] is False
+    gp.quit(grace_s=5)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# --no-recorder / recorder=False: the dry-run posture
+
+
+def test_no_recorder_posture(lt, stub, spawned, tmp_path, monkeypatch):
+    tdir = tmp_path / "traces"
+    monkeypatch.setenv("DYLD_INSERT_LIBRARIES", "/somewhere/inherited.dylib")  # an inherited one is removed
+    monkeypatch.setenv("STUB_OUT", str(tmp_path / "dry.json"))
+    gp = P.launch(str(tdir), 1, "btdb_live", recorder=False)
+    wait_file(tmp_path / "dry.json")
+    env = spawned[-1]["env"]
+    assert "DYLD_INSERT_LIBRARIES" not in env and env["BTDB_TRACE_DISABLE"] == "1"
+    assert not any(k in env for k in ("BTDB_TRACE_DIR", "BTDB_TRACE_EVERY", "BTDB_TRACE_RING"))
+    assert env["SteamAppId"] == env["SteamGameId"] == "444640"
+    seen = json.loads((tmp_path / "dry.json").read_text())["env"]
+    assert "DYLD_INSERT_LIBRARIES" not in seen and seen["BTDB_TRACE_DISABLE"] == "1"
+    assert gp.log is None and gp.recorder is False
+    assert not gp.wait_recorder_ready(timeout_s=0.1).ok
+    assert not tdir.exists()  # nothing created, nothing recorded
+    gp.quit(grace_s=5)
+    # the CLI flag builds the same env as recorder=False
+    monkeypatch.setenv("STUB_OUT", str(tmp_path / "dry2.json"))
+    assert lt.main(["--dir", str(tdir), "--no-recorder"]) == 0
+    a, b = (dict(c["env"]) for c in spawned[-2:])
+    a.pop("STUB_OUT"), b.pop("STUB_OUT")
+    assert a == b
+
+
+def test_no_recorder_needs_no_dylib(lt, stub, spawned, tmp_path, monkeypatch):
+    monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "missing.dylib"))
+    gp = lt.launch(str(tmp_path / "t"), 1, "btdb_live", False)
+    assert gp.alive()
+    gp.quit(grace_s=5)
+
+
+def test_launch_errors_start_nothing(lt, spawned, tmp_path, capsys, stub, monkeypatch):
+    monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "missing.dylib"))
+    with pytest.raises(P.LaunchError, match="recorder not built"):
+        lt.launch(str(tmp_path / "t"), 1, "btdb_live", True)
+    assert lt.main(["--dir", str(tmp_path / "t")]) == 2
+    assert "recorder not built: run tools/trace/build.py" in capsys.readouterr().out
+    monkeypatch.setenv("BTDB_APP_BIN", str(tmp_path / "no-game"))
+    with pytest.raises(P.LaunchError, match="game binary not found"):
+        P.launch(str(tmp_path / "t"), recorder=False)
+    assert lt.main(["--dir", str(tmp_path / "t"), "--no-recorder"]) == 2
+    assert "game binary not found" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        lt.launch(str(tmp_path / "t"), 1, "a/b", False)
+    assert spawned == []
+
+
+def test_launch_traced_runs_as_plain_script():
+    """``python3 tools/trace/launch_traced.py`` (no venv, no repo on sys.path) still imports bloonsim.btv.process;
+    an invalid ring is refused before anything is launched."""
+    r = subprocess.run([sys.executable, "-I", str(LAUNCH), "--ring", "a/b"], capture_output=True, text=True,
+                       timeout=30, cwd=str(ROOT.parent))
+    assert r.returncode == 2, r.stderr
+    assert "--ring 'a/b'" in r.stdout
+
+
+def test_process_module_is_stdlib_only():
+    src = (ROOT / "bloonsim" / "btv" / "process.py").read_text(encoding="utf-8")
+    mods = set(re.findall(r"^\s*(?:from|import) ([\w.]+)", src, re.M))
+    allowed = {"__future__", "datetime", "importlib.util", "os", "re", "signal", "subprocess", "time", "dataclasses",
+               "typing"}
+    assert mods <= allowed, mods - allowed
+    assert "lldb" not in src  # the auto-recorder's launch never involves a debugger
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# GameProcess: ready, quit (SIGTERM -> SIGKILL), crash, relaunch
+
+
+def test_ready_then_quit_by_sigterm(stub, tmp_path, monkeypatch):
+    tdir = tmp_path / "traces"
+    tdir.mkdir()
+    old = "[2026-10-16 23:41:55] recorder loaded into pid 1 image x\n[2026-10-16 23:41:55] hooks armed: slide=0x1 " \
+          "every=1 zlevel=1 allow_online=0 dir=x\n[2026-10-16 23:42:42] recorder unloaded\n"
+    (tdir / "recorder.log").write_text(old, encoding="utf-8")  # an earlier session: not this launch's
+    monkeypatch.setenv("STUB_READY", str(tmp_path / "ready"))
+    gp = P.launch(str(tdir), 1, "btdb_test", True)
+    r = gp.wait_recorder_ready(timeout_s=15, poll_s=0.05)
+    assert r.ok and r.loaded["pid"] == gp.pid and r.armed.kind == "armed", r.reason
+    assert [e.kind for e in gp.log.events][:2] == ["loaded", "armed"]  # the old lines were skipped
+    wait_file(tmp_path / "ready")
+    assert gp.status() == "running" and not gp.crashed()
+    assert gp.quit(grace_s=10) == "term"
+    assert gp.status() == "quit" and not gp.alive() and gp.returncode == 0
+    assert gp.quit() == "term"  # idempotent
+    assert gp.log.wait_for({"unloaded"}, timeout_s=5, poll_s=0.05) is not None
+
+
+def test_quit_escalates_to_sigkill(stub, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_MODE", "ignore")
+    monkeypatch.setenv("STUB_READY", str(tmp_path / "ready"))
+    gp = P.launch(str(tmp_path / "traces"), 1, "btdb_test", True)
+    wait_file(tmp_path / "ready")  # SIGTERM is ignored from here on
+    t0 = time.monotonic()
+    assert gp.quit(grace_s=0.5) == "kill"
+    assert time.monotonic() - t0 >= 0.45
+    assert gp.returncode == -signal.SIGKILL and gp.status() == "quit"
+
+
+def test_crash_and_relaunch(stub, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_MODE", "exit")
+    gp = P.launch(str(tmp_path / "traces"), 1, "btdb_test", True)
+    gp.wait(timeout=10)
+    assert not gp.alive() and gp.status() == "crashed" and gp.crashed() and gp.returncode == 3
+    assert gp.quit() == "already_exited" and gp.status() == "crashed"  # an exit nobody asked for stays a crash
+    monkeypatch.setenv("STUB_MODE", "term")
+    gp2 = gp.relaunch()
+    assert gp2.pid != gp.pid and gp2.launch_kwargs == gp.launch_kwargs and gp2.alive()
+    assert gp2.wait_recorder_ready(timeout_s=15, poll_s=0.05).ok
+    gp2.quit(grace_s=5)
+
+
+def test_recorder_missing_reported(stub, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_MODE", "silent")  # as when Steam relaunches the game without the dylib
+    gp = P.launch(str(tmp_path / "traces"), 1, "btdb_test", True)
+    r = gp.wait_recorder_ready(timeout_s=0.6, poll_s=0.05)
+    assert not r.ok and r.reason == P.RECORDER_MISSING == "recorder missing (Steam relaunch?)"
+    gp.quit(grace_s=5)
+
+
+def test_ready_fails_fast_on_exit_and_inactive(tmp_path):
+    class FakePopen:
+        def __init__(self, pid, rc=None):
+            self.pid, self.rc = pid, rc
+
+        def poll(self):
+            return self.rc
+
+    log = tmp_path / "recorder.log"
+    log.write_text("[2026-10-25 10:00:00] recorder loaded into pid 42 image /x/BTDB-Steam\n"
+                   "[2026-10-25 10:00:00] main image UUID differs from the verified 6.24 build: recorder inactive "
+                   "(re-run gen_layout.py)\n", encoding="utf-8")
+    gp = P.GameProcess(FakePopen(42), dir=str(tmp_path), log=P.RecorderLog(log))
+    r = gp.wait_recorder_ready(timeout_s=5, sleep=lambda s: None)
+    assert not r.ok and r.reason.startswith("recorder inactive: main image UUID differs")
+    # another pid's lines never count; the game exiting ends the wait at once
+    log.write_text("[2026-10-25 10:00:00] recorder loaded into pid 7 image /x/BTDB-Steam\n"
+                   "[2026-10-25 10:00:00] hooks armed: slide=0x1 every=1 zlevel=1 allow_online=0 dir=d\n",
+                   encoding="utf-8")
+    gp = P.GameProcess(FakePopen(42, rc=0), dir=str(tmp_path), log=P.RecorderLog(log))
+    r = gp.wait_recorder_ready(timeout_s=5, sleep=lambda s: None)
+    assert not r.ok and "game exited during startup (code 0)" in r.reason and P.RECORDER_MISSING in r.reason
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# RecorderLog: every line kind
+
+
+def test_real_recorder_log_sample():
+    path = trace_path("recorder.log")
+    if not path.exists():
+        pytest.skip(f"real recorder.log sample not present: {path}")
+    events = P.parse_log(path.read_text(encoding="utf-8"))
+    assert events and all(e.kind != "other" for e in events), [e.line for e in events if e.kind == "other"]
+    kinds = {e.kind for e in events}
+    assert {"loaded", "armed", "match_detected", "cannot_open", "recording", "setup", "unloaded"} <= kinds
+    first = events[0]
+    assert first.kind == "loaded" and first["pid"] == 95275 and first["image"].endswith("/MacOS/BTDB-Steam")
+    assert first.time == "2026-10-16 23:41:55" and first.when.hour == 23
+    armed = events[1]
+    assert armed.kind == "armed" and armed["slide"] == 0x2A53000 and armed["every"] == 1 and armed["zlevel"] == 1
+    assert armed["allow_online"] is False and armed["dir"].endswith("/game_data/traces")
+    spect = [e for e in events if e.kind == "match_detected" and e["spectating"]]
+    assert len(spect) == 3 and all(e["local_slot"] == -1 and e["online_flag"] for e in spect)
+    btv = [e for e in events if e.kind == "recording" and "/battles_tv/" in e["path"]]
+    assert [os.path.basename(e["path"]).split("_")[3] for e in btv] == ["mine", "swamp", "park"]
+    assert all(e["index"] == 1 for e in btv)
+    setups = [e for e in events if e.kind == "setup" and e["map"] == "swamp"]
+    assert [(e["slot"], e["side"], e["mode"], e["mode_name"], e["rules"], e["towers"], e["powers"])
+            for e in setups] == [(0, 0, 2, "Arena", 6, 3, 3), (1, 1, 2, "Arena", 6, 3, 3)]
+    assert next(e for e in events if e.kind == "cannot_open")["path"] == "/btdb_20261016_234233_p95275_m1.btrace"
+    assert all(e["net_off_thread"] is None for e in events if e.kind == "unloaded")
+    # one session (pid 95360) never logged its unload: a session is "loaded ... [unloaded]", not a strict pair
+    assert sum(e.kind == "loaded" for e in events) == sum(e.kind == "unloaded" for e in events) + 1
+
+
+SYNTHETIC = """\
+[2026-10-25 12:00:00] recorder loaded into pid 5001 image /A/BTDB-Steam.app/Contents/MacOS/BTDB-Steam
+[2026-10-25 12:00:00] hooks armed: slide=0 every=2 zlevel=1 allow_online=1 dir=/tmp/tr aces
+[2026-10-25 12:00:00] ring btdb_live armed (64 x 1024 KiB)
+[2026-10-25 12:00:30] match 1 detected: local_slot=-1 spectating=1 online_flag=1 skip_connection=0 ghost=0
+[2026-10-25 12:00:30] ring: header of match 1 is 70000 bytes (> 65536): this match is recorded to the file only
+[2026-10-25 12:00:30] recording match 1 to /tmp/tr aces/battles_tv/btdb_20261025_120030_park_Arena_m1.btrace
+[2026-10-25 12:00:30] setup slot 1: map=park side=1 mode=0 rules=5 towers=4 powers=3
+[2026-10-25 12:09:00] match 1 ended (game objects changed): ticks slot0=30001 slot1=30002 net_ticks=1500 \
+ring_commits=60003 ring_overflows=12
+[2026-10-25 12:10:00] match 2 detected: local_slot=0 spectating=0 online_flag=1 skip_connection=0 ghost=0
+[2026-10-25 12:10:00] DORMANT: live online match detected (not spectating, CGameScreen+0x6c4 set, no skip-connection \
+flag). The recorder never runs in online matches; set BTDB_TRACE_ALLOW_ONLINE=private only for a private match \
+against your own second account. All hooked vtable entries restored; nothing is recorded until the game restarts.
+[2026-10-25 12:20:00] recorder unloaded (net ticks off the game thread: 4)
+[2026-10-25 12:30:00] ring off (BTDB_TRACE_RING=off): file channel only
+[2026-10-25 12:30:01] something the recorder never wrote
+"""
+
+
+def test_synthetic_log_with_dormant():
+    ev = P.parse_log(SYNTHETIC)
+    assert [e.kind for e in ev] == ["loaded", "armed", "ring_armed", "match_detected", "ring_file_only", "recording",
+                                    "setup", "ended", "match_detected", "dormant", "unloaded", "ring_off", "other"]
+    assert ev[0]["pid"] == 5001
+    assert ev[1].data == {"slide": 0, "every": 2, "zlevel": 1, "allow_online": True, "dir": "/tmp/tr aces"}
+    assert ev[2].data == {"name": "btdb_live", "slots": 64, "kb": 1024}
+    assert ev[3].data == {"index": 1, "local_slot": -1, "spectating": True, "online_flag": True,
+                          "skip_connection": False, "ghost": False}
+    assert ev[4].data == {"index": 1, "header_bytes": 70000, "limit": 65536}
+    assert ev[5].data == {"index": 1, "path": "/tmp/tr aces/battles_tv/btdb_20261025_120030_park_Arena_m1.btrace"}
+    assert ev[6].data == {"slot": 1, "map": "park", "side": 1, "mode": 0, "mode_name": "Assault", "rules": 5,
+                          "towers": 4, "powers": 3}
+    assert ev[7].data == {"index": 1, "why": "game objects changed", "ticks": (30001, 30002), "net_ticks": 1500,
+                          "ring_commits": 60003, "ring_overflows": 12}
+    assert ev[8]["local_slot"] == 0 and ev[8]["spectating"] is False
+    assert ev[9]["reason"].startswith("live online match detected (not spectating") and \
+        ev[9]["reason"].endswith("against your own second account")
+    assert ev[10]["net_off_thread"] == 4
+    assert ev[11]["reason"].startswith("ring off")
+    assert ev[12]["text"] == "something the recorder never wrote"
+    assert P.parse_line("") is None and P.parse_line("   \n") is None
+    assert P.parse_line("no stamp: recorder unloaded").kind == "other"
+    assert P.parse_line("recorder unloaded").kind == "unloaded" and P.parse_line("recorder unloaded").time == ""
+
+
+def _c_formats(src: str) -> list[str]:
+    out = []
+    for m in re.finditer(r'\blogf\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)', src):
+        out.append("".join(re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))))
+    return out
+
+
+def _render(fmt: str) -> str:
+    vals = {"d": "1", "u": "3", "zu": "5", "llu": "7", "lx": "1a", "#lx": "0x1a2b", "#llx": "0x3c4d", "s": "text"}
+    return re.sub(r"%(#?(?:ll|l|z)?[dusx])", lambda m: vals[m.group(1)], fmt)
+
+
+def test_every_recorder_format_string_is_typed():
+    """Each ``logf`` format of tools/trace/recorder.cpp, rendered with sample values, parses to a known kind: a new
+    or changed log line fails here, not in an unattended session."""
+    fmts = _c_formats(RECORDER_CPP.read_text(encoding="utf-8"))
+    assert len(fmts) >= 24, fmts
+    kinds = {}
+    for f in fmts:
+        e = P.parse_line("[2026-10-25 12:00:00] " + _render(f))
+        assert e is not None and e.kind != "other", f
+        kinds[f] = e.kind
+    must = {"loaded", "armed", "ring_armed", "match_detected", "recording", "setup", "ended", "dormant", "unloaded",
+            "inactive", "ring_off", "cannot_open", "ring_file_only", "warning"}
+    assert must <= set(kinds.values()), must - set(kinds.values())
+    assert kinds["recorder loaded into pid %d image %s"] == "loaded"
+    assert sum(k == "inactive" for k in kinds.values()) == 4
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# RecorderLog tailer
+
+
+def test_tailer_offsets_partial_lines_and_truncation(tmp_path):
+    log = tmp_path / "recorder.log"
+    t = P.RecorderLog(log)
+    assert t.poll() == []  # missing file: no events
+    log.write_text("[2026-10-25 12:00:00] old line: recorder unloaded\n", encoding="utf-8")
+    t = P.RecorderLog.at_end(log)
+    assert t.poll() == []
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("[2026-10-25 12:00:01] recorder loaded into pid 9 image /x/BTDB-Steam\n[2026-10-25 12:00:01] hooks ar")
+    assert [e.kind for e in t.poll()] == ["loaded"]  # the partial line waits for its newline
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("med: slide=0x10 every=1 zlevel=1 allow_online=0 dir=/d\n")
+    got = t.poll()
+    assert [e.kind for e in got] == ["armed"] and got[0]["slide"] == 0x10
+    assert t.last("armed") is got[0] and [e.kind for e in t.of_kind("loaded", "armed")] == ["loaded", "armed"]
+    log.write_text("[2026-10-25 13:00:00] recorder unloaded\n", encoding="utf-8")  # replaced by a shorter file
+    assert [e.kind for e in t.poll()] == ["unloaded"]
+
+
+def test_wait_for_with_fake_clock(tmp_path):
+    log = tmp_path / "recorder.log"
+    now = [0.0]
+    t = P.RecorderLog(log)
+
+    def sleep(s):
+        now[0] += s
+        if now[0] >= 1.0 and not log.exists():
+            log.write_text("[2026-10-25 12:00:00] match 4 ended (screen gone): ticks slot0=1 slot1=2 net_ticks=0 "
+                           "ring_commits=3 ring_overflows=0\n", encoding="utf-8")
+
+    e = t.wait_for({"ended"}, timeout_s=5, poll_s=0.5, sleep=sleep, clock=lambda: now[0])
+    assert e is not None and e["index"] == 4 and e["why"] == "screen gone"
+    assert t.wait_for({"dormant"}, timeout_s=1, poll_s=0.5, sleep=sleep, clock=lambda: now[0]) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# preconditions (one ps; text injected here)
+
+PS = """\
+    1 /sbin/launchd
+  612 /Users/alex/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx
+  640 /Users/alex/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamwebhelper
+"""
+PS_GAME = PS + " 7001 /Users/alex/Library/Application Support/Steam/steamapps/common/Bloons TD Battles/" \
+               "BTDB-Steam.app/Contents/MacOS/BTDB-Steam\n"
+
+
+def test_process_listing():
+    assert P.list_processes(PS)[1] == (612, "/Users/alex/Library/Application Support/Steam/Steam.AppBundle/Steam/"
+                                            "Contents/MacOS/steam_osx")
+    assert P.GameProcess.steam_running(PS) and not P.GameProcess.steam_running("    1 /sbin/launchd\n")
+    assert P.GameProcess.game_pids(PS) == [] and P.GameProcess.game_pids(PS_GAME) == [7001]
+
+
+def test_preconditions(stub, tmp_path, monkeypatch):
+    assert P.preconditions(True, ps_text=PS) == []
+    stop = tmp_path / "STOP"
+    stop.write_text("", encoding="utf-8")
+    probs = P.preconditions(True, stop_file=str(stop), ps_text="    1 /sbin/launchd\n" + PS_GAME.split("\n", 3)[3])
+    assert probs == ["Steam is not running", "another BTDB-Steam is running (pid 7001)",
+                     f"stop file present: {stop}"]
+    monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "missing.dylib"))
+    assert P.preconditions(False, ps_text=PS) == []
+    assert P.preconditions(True, ps_text=PS)[0].startswith("recorder not built")
+    monkeypatch.setenv("BTDB_APP_BIN", str(tmp_path / "nope"))
+    assert P.preconditions(False, ps_text=PS) == [f"game binary not found: {tmp_path / 'nope'}"]

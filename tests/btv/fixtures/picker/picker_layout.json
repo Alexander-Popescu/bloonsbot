@@ -1,0 +1,18 @@
+{
+ "note": "placeholder geometry for tests; the real one is fitted on the D2 leaderboard / list screenshots",
+ "leaderboard": {
+  "first_row": [20, 10, 520, 34], "pitch": 36, "rows": 24, "frame_size": [560, 884],
+  "fields": {
+   "rank": {"rect": [0, 0, 80, 34], "font": "oetztype_22_black_stroke", "size": 1.0, "charset": "0123456789"},
+   "name": {"rect": [90, 0, 320, 34], "font": "oetztype_22_black_stroke", "size": 1.0}
+  }
+ },
+ "replay_list": {
+  "first_row": [10, 10, 900, 34], "pitch": 36, "rows": 6,
+  "fields": {
+   "left": {"rect": [0, 0, 280, 34], "font": "oetztype_22_black_stroke", "size": 1.0},
+   "right": {"rect": [300, 0, 280, 34], "font": "oetztype_22_black_stroke", "size": 1.0},
+   "kind": {"rect": [780, 0, 120, 34], "font": "oetztype_22_black_stroke", "size": 1.0, "words": ["LIVE", "REPLAY"]}
+  }
+ }
+}
