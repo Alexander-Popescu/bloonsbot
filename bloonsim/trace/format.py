@@ -45,6 +45,14 @@ export), and adds the ``nettick`` record: one per ``CGameNetTickMessage`` handle
 state, reserved). It is written between frames; :class:`reader.FrameAssembler` attaches it to the next frame
 (``Frame.netticks``; the record carries its slot). A v1-v5 frame has no ``round_end`` / ``wall_ns`` key (consumers use
 ``.get``) and no ``nettick`` records.
+v7 addition (branch ``btv-memscreen``, additive): the ``players`` record (type 24), written by the recorder right after
+each ``setup`` record of a slot: ``slot n_players pad`` then ``n_players`` x ``[u16 len, bytes]``, the player names of
+the match's ``SMatchMetadata`` (the slot's CGame+0xe8 packet copy +0xaf8, players[2] at +0x160 stride 0x68, the
+``name`` std::string first; ``CGameScreen::EnterSpectateGame`` @0x1004c139a fills it for Battles TV, so other matches
+carry empty names). Every address is a static check of ``tools/trace/gen_layout.py`` (``spectate.*``, ``packet.meta_*``,
+``meta.*``, ``player.name_*``). No existing record changed, so the header keeps ``"version": 6`` (every v6 reader and
+the pinned tests read such a trace unchanged); a trace has the record when its header declares type 24
+(:attr:`reader.Trace.has_players`). :meth:`reader.Trace.player_names` returns the names per slot.
 Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
@@ -77,6 +85,7 @@ R_TASK = 20
 R_FRAME_END = 21
 R_AIRCRAFT = 22
 R_NETTICK = 23
+R_PLAYERS = 24  # v7 addition (header version stays 6; see the module docstring)
 R_NOTE = 30
 
 #: ``nettick.source``: 0 = the HandleGameNetTick hook, 1 = detected from the mirror state (no hook)
@@ -146,6 +155,7 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
        "join_y join_dx join_dy rng shots ptr"),
     _s(R_NETTICK, "nettick", "<BBHIIQddffd",
        "slot source pad local_tick mirror_tick wall_ns cash income process_mul ping opp_game_time"),
+    _s(R_PLAYERS, "players", "<BBH", "slot n_players pad"),
     _s(R_NOTE, "note", "<H", "len"),
 )}
 
@@ -190,8 +200,21 @@ FLIGHT_PURSUIT = 0x20
 #: aircraft ``pursuit_id`` / ``curve_target_id``: the pointer was set but is not a bloon of the frame
 BLOON_REF_NOT_LIVE = 0xFFFFFFFF
 
-#: types whose payload continues after the fixed struct
+#: types whose payload continues after the fixed struct (and that :func:`writer.encode_record` can build); the v7
+#: ``players`` record also does, see :data:`VARIABLE_V7` / :func:`encode_players`
 VARIABLE = {R_TYPENAMES, R_CLASS, R_NOTE, R_SETUP}
+#: v7 variable-size types (the recorder writes them; Python builds them with :func:`encode_players`)
+VARIABLE_V7 = {R_PLAYERS}
+
+
+def encode_players(slot: int, names: list[str] | tuple[str, ...]) -> bytes:
+    """One whole ``players`` record (8-byte record header + payload) as the recorder writes it: ``<BBH`` slot,
+    n_players, 0, then per name ``u16 len + utf-8 bytes`` (each name cut to 255 bytes, as ``send_players`` does)."""
+    body = struct.pack("<BBH", slot & 0xFF, len(names) & 0xFF, 0)
+    for n in names:
+        b = n.encode("utf-8")[:255]
+        body += struct.pack("<H", len(b)) + b
+    return struct.pack("<HHI", R_PLAYERS, 0, len(body)) + body
 
 #: eGameModes (ToString(eGameModes) 0x100246fc2, table eGameModesStrings 0x100c0ad30); ``setup.game_mode``
 GAME_MODES = ("Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox")
