@@ -133,7 +133,9 @@ def test_bounds_by_type_block_keeps_the_preset_hashes():
     assert raw["version"] == 4 and "by_type" not in raw["presets"]["lenient"]
     t = by_type("lenient")
     assert tuple(sorted(t)) == tuple(sorted(TYPES)) and t["eco_rusher"] == {}
-    assert t["farmer"] == {"rush_income_mult": 2.5, "bank_frac": 0.4, "bank_k": 3.0, "bank_k_full": 8.0}
+    # the fitted values of 2026-10-25 (stage5_tables.json): bank_k keeps the hand threshold, the realised bank
+    # duration lands in bank_k_full (bounds.json by_type note)
+    assert t["farmer"] == {"rush_income_mult": 2.70319, "bank_frac": 0.049127, "bank_k": 3.0, "bank_k_full": 51.0}
     assert by_type("lenient:slack_frac=0.3") == t and by_type("worst_case") == {} and by_type("exact_now") == {}
     # the presets' hashes are version 3's: champion 0's registry entry still matches this checkout's bounds
     zero = next(e for e in ch.champions() if int(e["id"]) == 0)
@@ -215,7 +217,10 @@ def test_typed_estimate_invariants(gd):
 
                     r0 = max(int(b.round), 0)
                     starts = round_start_ticks(b.gd, b.last_tick, r0, b.sends.round_starts.get(r0), r0 + 2)
-                    ref = cm._estimate(b, starts[r0 + 2][1], starts, measured_frac=0.4)
+                    from bloonsim.decision.bounds import by_type
+
+                    ref = cm._estimate(b, starts[r0 + 2][1], starts,
+                                       measured_frac=by_type("lenient")["farmer"]["bank_frac"])
                     assert ef.cash == ref.cash and dict(ef.parts)["projected"] == dict(ref.parts)["projected"]
     assert seen_lower >= 2, "p(farmer) = 0.9 lowers the measured projection ahead"
     assert seen_higher >= 1, "p(banker) = 0.9 raises the hidden-cash estimate (to at most the worst case)"

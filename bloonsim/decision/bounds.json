@@ -64,12 +64,13 @@
  "by_type": {
   "doc": "[train-optype-hooks] version 4 (docs/training/G4_STAGES45_PLAN_2026-10-23.md section 4.6, DESIGN 9.5): per opponent type (decision/optype.py TYPES) the overrides of a preset's rush_income_mult / bank_frac / bank_k / bank_k_full / horizon_rounds, used only by a behaviour with optype.enabled + optype.bounds (OpponentCashModel.typed_estimate: the maximum over the plausible types). Beside 'presets', not inside one, so the preset hashes stay those of version 3. Hand-set starting values; the coordinator copies tools/train_optype.py tables' by_type here. eco_rusher is empty by construction (today's preset).",
   "lenient": {
-   "farmer": {"rush_income_mult": 2.5, "bank_frac": 0.4, "bank_k": 3.0, "bank_k_full": 8.0},
-   "banker": {"rush_income_mult": 6.0, "bank_frac": 1.0, "bank_k": 1.0, "bank_k_full": 4.0},
-   "early_rusher": {"rush_income_mult": 3.0, "bank_frac": 0.8},
-   "trigger_rusher": {"rush_income_mult": 4.0, "bank_frac": 0.8},
+   "farmer": {"rush_income_mult": 2.70319, "bank_frac": 0.049127, "bank_k": 3.0, "bank_k_full": 51.0},
+   "banker": {"rush_income_mult": 6.454944, "bank_frac": 1.0, "bank_k": 1.0, "bank_k_full": 4.0},
+   "early_rusher": {"rush_income_mult": 2.900334, "bank_frac": 0.8},
+   "trigger_rusher": {"rush_income_mult": 7.004763, "bank_frac": 0.8},
    "eco_rusher": {},
-   "heavy_rusher": {"rush_income_mult": 6.0, "bank_frac": 1.0, "bank_k": 1.0}
+   "heavy_rusher": {"rush_income_mult": 10.121457, "bank_frac": 1.0, "bank_k": 1.0},
+   "note": "2026-10-25, from docs/training/results/stage5_tables.json (stage-1 + stage-5 pool games, data 865634da8b5023d8). rush_income_mult copied for every type (each fitted cap is at or above the hand one). The farmer takes the fitted bank_frac 0.049 and the fitted bank duration as bank_k_full 51 (the tables' bank_k, the median payouts between the sender's last eco send and its rush, is the realised bank duration = this model's ramp to the worst case, not its detection threshold bank_k, which keeps the hand 3): the farmer type is the one meant to lower the measured projection. The banker and rusher types keep the hand bank_frac / bank_k / bank_k_full: the fitted bank_frac 0.07-0.09 (scripted members spend most of their income on defence while 'banking') and bank_k_full 41-58 would both put a known banker's hidden-cash bound below the untyped lenient one, which the design forbids (test_optype_hooks invariants). eco_rusher empty by construction."
   }
  }
 }

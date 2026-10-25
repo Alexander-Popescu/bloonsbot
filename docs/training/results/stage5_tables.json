@@ -1,0 +1,1736 @@
+{
+ "by_type": {
+  "banker": {
+   "bank_frac": 0.084332,
+   "bank_k": 54.0,
+   "rush_income_mult": 6.454944
+  },
+  "early_rusher": {
+   "bank_frac": 0.069935,
+   "bank_k": 41.0,
+   "rush_income_mult": 2.900334
+  },
+  "eco_rusher": {
+   "bank_frac": 0.077096,
+   "bank_k": 58.0,
+   "rush_income_mult": 7.50075
+  },
+  "farmer": {
+   "bank_frac": 0.049127,
+   "bank_k": 51.0,
+   "rush_income_mult": 2.70319
+  },
+  "heavy_rusher": {
+   "bank_frac": 0.08664,
+   "bank_k": 53.0,
+   "rush_income_mult": 10.121457
+  },
+  "trigger_rusher": {
+   "bank_frac": 0.075347,
+   "bank_k": 58.0,
+   "rush_income_mult": 7.004763
+  }
+ },
+ "calendar": [
+  4,
+  8,
+  10,
+  12,
+  13,
+  15,
+  18,
+  20,
+  22,
+  25,
+  30
+ ],
+ "horizons": [
+  1,
+  3,
+  6
+ ],
+ "schema": 1,
+ "types": {
+  "banker": {
+   "0": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 1389,
+    "rushes": 0
+   },
+   "10": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 1041,
+    "rushes": 0
+   },
+   "12": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.090206
+    },
+    "rows": 388,
+    "rushes": 0
+   },
+   "13": {
+    "banked_payouts": {
+     "p50": 25.0
+    },
+    "banked_share": {
+     "p50": 0.121501
+    },
+    "cost_over_income": {
+     "p50": 2.991453,
+     "p75": 3.432807
+    },
+    "families": {
+     "ZebraGroup|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.012566,
+     "3": 0.052249,
+     "6": 0.087302
+    },
+    "rows": 1512,
+    "rushes": 20
+   },
+   "15": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.014664
+    },
+    "rows": 1773,
+    "rushes": 0
+   },
+   "18": {
+    "banked_payouts": {
+     "p50": 44.0
+    },
+    "banked_share": {
+     "p50": 0.049108
+    },
+    "cost_over_income": {
+     "p50": 2.250225,
+     "p75": 2.265519
+    },
+    "families": {
+     "MOABSpaced": 1.0
+    },
+    "p_rush": {
+     "1": 0.012061,
+     "3": 0.052963,
+     "6": 0.110121
+    },
+    "rows": 1907,
+    "rushes": 25
+   },
+   "20": {
+    "banked_payouts": {
+     "p50": 55.0
+    },
+    "banked_share": {
+     "p50": 0.076066
+    },
+    "cost_over_income": {
+     "p50": 4.156967,
+     "p75": 4.340278
+    },
+    "families": {
+     "BFBSpaced|boost": 0.925926,
+     "MOABGroup|boost": 0.074074
+    },
+    "p_rush": {
+     "1": 0.011065,
+     "3": 0.047948,
+     "6": 0.093592
+    },
+    "rows": 2169,
+    "rushes": 27
+   },
+   "22": {
+    "banked_payouts": {
+     "p50": 68.0
+    },
+    "banked_share": {
+     "p50": 0.095418
+    },
+    "cost_over_income": {
+     "p50": 6.488451,
+     "p75": 8.944544
+    },
+    "families": {
+     "BFBGroup|boost": 0.909091,
+     "BFBSpaced|boost": 0.045455,
+     "ZOMGSpaced": 0.045455
+    },
+    "p_rush": {
+     "1": 0.009198,
+     "3": 0.049058,
+     "6": 0.114761
+    },
+    "rows": 2283,
+    "rushes": 22
+   },
+   "25": {
+    "banked_payouts": {
+     "p50": 73.0
+    },
+    "banked_share": {
+     "p50": 0.099285
+    },
+    "cost_over_income": {
+     "p50": 7.049203,
+     "p75": 8.139346
+    },
+    "families": {
+     "BFBGroup": 0.222222,
+     "BFBGroup|boost": 0.777778
+    },
+    "p_rush": {
+     "1": 0.004274,
+     "3": 0.016667,
+     "6": 0.028632
+    },
+    "rows": 2340,
+    "rushes": 18
+   },
+   "30": {
+    "banked_payouts": {
+     "p50": 101.0
+    },
+    "banked_share": {
+     "p50": 0.044533
+    },
+    "cost_over_income": {
+     "p50": 4.898599,
+     "p75": 6.454944
+    },
+    "families": {
+     "BFBGroup|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.006649,
+     "3": 0.019947,
+     "6": 0.034574
+    },
+    "rows": 752,
+    "rushes": 4
+   },
+   "4": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 3300,
+    "rushes": 0
+   },
+   "8": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 1331,
+    "rushes": 0
+   },
+   "all": {
+    "banked_payouts": {
+     "p50": 54.0
+    },
+    "banked_share": {
+     "p50": 0.084332
+    },
+    "cost_over_income": {
+     "p50": 4.156967,
+     "p75": 6.454944
+    },
+    "families": {
+     "BFBGroup": 0.034483,
+     "BFBGroup|boost": 0.327586,
+     "BFBSpaced|boost": 0.224138,
+     "MOABGroup|boost": 0.017241,
+     "MOABSpaced": 0.215517,
+     "ZOMGSpaced": 0.008621,
+     "ZebraGroup|boost": 0.172414
+    },
+    "p_rush": {
+     "1": 0.005053,
+     "3": 0.022294,
+     "6": 0.04761
+    },
+    "rows": 20185,
+    "rushes": 116
+   },
+   "matches": 140
+  },
+  "early_rusher": {
+   "0": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 602,
+    "rushes": 0
+   },
+   "10": {
+    "banked_payouts": {
+     "p50": 18.0
+    },
+    "banked_share": {
+     "p50": 0.125114
+    },
+    "cost_over_income": {
+     "p50": 2.234359,
+     "p75": 2.407588
+    },
+    "families": {
+     "WhiteSpaced|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.041284,
+     "3": 0.050459,
+     "6": 0.12844
+    },
+    "rows": 218,
+    "rushes": 21
+   },
+   "12": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.383721
+    },
+    "rows": 86,
+    "rushes": 0
+   },
+   "13": {
+    "banked_payouts": {
+     "p50": 27.0
+    },
+    "banked_share": {
+     "p50": 0.063905
+    },
+    "cost_over_income": {
+     "p50": 1.769912,
+     "p75": 1.932792
+    },
+    "families": {
+     "ZebraGroup": 0.083333,
+     "ZebraGroup|boost": 0.916667
+    },
+    "p_rush": {
+     "1": 0.03096,
+     "3": 0.145511,
+     "6": 0.356037
+    },
+    "rows": 323,
+    "rushes": 12
+   },
+   "15": {
+    "banked_payouts": {
+     "p50": 35.0
+    },
+    "banked_share": {
+     "p50": 0.062353
+    },
+    "cost_over_income": {
+     "p50": 2.239414,
+     "p75": 2.825826
+    },
+    "families": {
+     "CeramicSpaced|boost": 0.133333,
+     "RainbowGroup": 0.133333,
+     "RainbowGroup|boost": 0.733333
+    },
+    "p_rush": {
+     "1": 0.028947,
+     "3": 0.236842,
+     "6": 0.584211
+    },
+    "rows": 380,
+    "rushes": 15
+   },
+   "18": {
+    "banked_payouts": {
+     "p50": 43.0
+    },
+    "banked_share": {
+     "p50": 0.068718
+    },
+    "cost_over_income": {
+     "p50": 2.986858,
+     "p75": 3.057481
+    },
+    "families": {
+     "MOABSpaced": 0.72,
+     "MOABSpaced|boost": 0.2,
+     "RainbowGroup": 0.06,
+     "RainbowGroup|boost": 0.02
+    },
+    "p_rush": {
+     "1": 0.15,
+     "3": 0.509375,
+     "6": 0.68125
+    },
+    "rows": 320,
+    "rushes": 50
+   },
+   "20": {
+    "banked_payouts": {
+     "p50": 50.0
+    },
+    "banked_share": {
+     "p50": 0.027725
+    },
+    "cost_over_income": {
+     "p50": 1.413983,
+     "p75": 1.651679
+    },
+    "families": {
+     "CeramicGroup": 0.153846,
+     "CeramicGroup|boost": 0.153846,
+     "CeramicSpaced": 0.461538,
+     "MOABSpaced": 0.153846,
+     "RainbowGroup": 0.076923
+    },
+    "p_rush": {
+     "1": 0.057613,
+     "3": 0.185185,
+     "6": 0.345679
+    },
+    "rows": 243,
+    "rushes": 13
+   },
+   "22": {
+    "banked_payouts": {
+     "p50": 62.0
+    },
+    "banked_share": {
+     "p50": 0.033907
+    },
+    "cost_over_income": {
+     "p50": 2.056459,
+     "p75": 2.78575
+    },
+    "families": {
+     "CeramicGroup": 0.058824,
+     "CeramicSpaced": 0.058824,
+     "RainbowGroup": 0.882353
+    },
+    "p_rush": {
+     "1": 0.059574,
+     "3": 0.161702,
+     "6": 0.314894
+    },
+    "rows": 235,
+    "rushes": 17
+   },
+   "25": {
+    "banked_payouts": {
+     "p50": 93.0
+    },
+    "banked_share": {
+     "p50": 0.020318
+    },
+    "cost_over_income": {
+     "p50": 1.740231,
+     "p75": 1.756908
+    },
+    "families": {
+     "CeramicSpaced": 0.142857,
+     "MOABSpaced": 0.285714,
+     "RainbowGroup": 0.571429
+    },
+    "p_rush": {
+     "1": 0.041885,
+     "3": 0.151832,
+     "6": 0.314136
+    },
+    "rows": 191,
+    "rushes": 7
+   },
+   "30": {
+    "banked_payouts": {
+     "p50": 103.0
+    },
+    "banked_share": {
+     "p50": 0.095072
+    },
+    "cost_over_income": {
+     "p50": 9.792401,
+     "p75": 9.792401
+    },
+    "families": {
+     "BFBSpaced": 0.666667,
+     "MOABSpaced": 0.333333
+    },
+    "p_rush": {
+     "1": 0.068966,
+     "3": 0.155172,
+     "6": 0.224138
+    },
+    "rows": 58,
+    "rushes": 3
+   },
+   "4": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.01087,
+     "3": 0.088043,
+     "6": 0.204348
+    },
+    "rows": 920,
+    "rushes": 0
+   },
+   "8": {
+    "banked_payouts": {
+     "p50": 12.0
+    },
+    "banked_share": {
+     "p50": 0.215124
+    },
+    "cost_over_income": {
+     "p50": 2.493703,
+     "p75": 2.668464
+    },
+    "families": {
+     "WhiteSpaced|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.067138,
+     "3": 0.286219,
+     "6": 0.621908
+    },
+    "rows": 283,
+    "rushes": 24
+   },
+   "all": {
+    "banked_payouts": {
+     "p50": 41.0
+    },
+    "banked_share": {
+     "p50": 0.069935
+    },
+    "cost_over_income": {
+     "p50": 2.517803,
+     "p75": 2.900334
+    },
+    "families": {
+     "BFBSpaced": 0.012346,
+     "CeramicGroup": 0.018519,
+     "CeramicGroup|boost": 0.012346,
+     "CeramicSpaced": 0.049383,
+     "CeramicSpaced|boost": 0.012346,
+     "MOABSpaced": 0.253086,
+     "MOABSpaced|boost": 0.061728,
+     "RainbowGroup": 0.154321,
+     "RainbowGroup|boost": 0.074074,
+     "WhiteSpaced|boost": 0.277778,
+     "ZebraGroup": 0.006173,
+     "ZebraGroup|boost": 0.067901
+    },
+    "p_rush": {
+     "1": 0.038093,
+     "3": 0.153926,
+     "6": 0.313812
+    },
+    "rows": 3859,
+    "rushes": 162
+   },
+   "matches": 60
+  },
+  "eco_rusher": {
+   "0": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 398,
+    "rushes": 0
+   },
+   "10": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 298,
+    "rushes": 0
+   },
+   "12": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 112,
+    "rushes": 0
+   },
+   "13": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 438,
+    "rushes": 0
+   },
+   "15": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.011811
+    },
+    "rows": 508,
+    "rushes": 0
+   },
+   "18": {
+    "banked_payouts": {
+     "p50": 44.0
+    },
+    "banked_share": {
+     "p50": 0.046187
+    },
+    "cost_over_income": {
+     "p50": 2.160761,
+     "p75": 2.260057
+    },
+    "families": {
+     "MOABSpaced": 1.0
+    },
+    "p_rush": {
+     "1": 0.018832,
+     "3": 0.086629,
+     "6": 0.180791
+    },
+    "rows": 531,
+    "rushes": 12
+   },
+   "20": {
+    "banked_payouts": {
+     "p50": 56.0
+    },
+    "banked_share": {
+     "p50": 0.075128
+    },
+    "cost_over_income": {
+     "p50": 4.219409,
+     "p75": 4.219409
+    },
+    "families": {
+     "BFBSpaced|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.011925,
+     "3": 0.051107,
+     "6": 0.103918
+    },
+    "rows": 587,
+    "rushes": 7
+   },
+   "22": {
+    "banked_payouts": {
+     "p50": 67.0
+    },
+    "banked_share": {
+     "p50": 0.120401
+    },
+    "cost_over_income": {
+     "p50": 6.98324,
+     "p75": 8.93655
+    },
+    "families": {
+     "BFBGroup|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.019481,
+     "3": 0.099026,
+     "6": 0.225649
+    },
+    "rows": 616,
+    "rushes": 13
+   },
+   "25": {
+    "banked_payouts": {
+     "p50": 73.0
+    },
+    "banked_share": {
+     "p50": 0.151479
+    },
+    "cost_over_income": {
+     "p50": 10.755001,
+     "p75": 12.933264
+    },
+    "families": {
+     "BFBGroup": 0.222222,
+     "BFBGroup|boost": 0.777778
+    },
+    "p_rush": {
+     "1": 0.014235,
+     "3": 0.040925,
+     "6": 0.062278
+    },
+    "rows": 562,
+    "rushes": 9
+   },
+   "30": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 152,
+    "rushes": 0
+   },
+   "4": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 940,
+    "rushes": 0
+   },
+   "8": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 382,
+    "rushes": 0
+   },
+   "all": {
+    "banked_payouts": {
+     "p50": 58.0
+    },
+    "banked_share": {
+     "p50": 0.077096
+    },
+    "cost_over_income": {
+     "p50": 4.282288,
+     "p75": 7.50075
+    },
+    "families": {
+     "BFBGroup": 0.04878,
+     "BFBGroup|boost": 0.487805,
+     "BFBSpaced|boost": 0.170732,
+     "MOABSpaced": 0.292683
+    },
+    "p_rush": {
+     "1": 0.006698,
+     "3": 0.028965,
+     "6": 0.061007
+    },
+    "rows": 5524,
+    "rushes": 41
+   },
+   "matches": 40
+  },
+  "farmer": {
+   "0": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 588,
+    "rushes": 0
+   },
+   "10": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 225,
+    "rushes": 0
+   },
+   "12": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 82,
+    "rushes": 0
+   },
+   "13": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 334,
+    "rushes": 0
+   },
+   "15": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 396,
+    "rushes": 0
+   },
+   "18": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.026442,
+     "6": 0.254808
+    },
+    "rows": 416,
+    "rushes": 0
+   },
+   "20": {
+    "banked_payouts": {
+     "p50": 51.0
+    },
+    "banked_share": {
+     "p50": 0.049127
+    },
+    "cost_over_income": {
+     "p50": 2.452182,
+     "p75": 2.70319
+    },
+    "families": {
+     "MOABSpaced": 1.0
+    },
+    "p_rush": {
+     "1": 0.110843,
+     "3": 0.395181,
+     "6": 0.472289
+    },
+    "rows": 415,
+    "rushes": 54
+   },
+   "22": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 185,
+    "rushes": 0
+   },
+   "4": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 937,
+    "rushes": 0
+   },
+   "8": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 292,
+    "rushes": 0
+   },
+   "all": {
+    "banked_payouts": {
+     "p50": 51.0
+    },
+    "banked_share": {
+     "p50": 0.049127
+    },
+    "cost_over_income": {
+     "p50": 2.452182,
+     "p75": 2.70319
+    },
+    "families": {
+     "MOABSpaced": 1.0
+    },
+    "p_rush": {
+     "1": 0.011886,
+     "3": 0.04522,
+     "6": 0.078036
+    },
+    "rows": 3870,
+    "rushes": 54
+   },
+   "matches": 60
+  },
+  "heavy_rusher": {
+   "0": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 1200,
+    "rushes": 0
+   },
+   "10": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 894,
+    "rushes": 0
+   },
+   "12": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 344,
+    "rushes": 0
+   },
+   "13": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.007764
+    },
+    "rows": 1288,
+    "rushes": 0
+   },
+   "15": {
+    "banked_payouts": {
+     "p50": 31.0
+    },
+    "banked_share": {
+     "p50": 0.103585
+    },
+    "cost_over_income": {
+     "p50": 3.211132,
+     "p75": 3.408495
+    },
+    "families": {
+     "LeadGroup|boost": 0.75,
+     "WhiteSpaced+LeadGroup|boost": 0.25
+    },
+    "p_rush": {
+     "1": 0.003932,
+     "3": 0.024902,
+     "6": 0.082569
+    },
+    "rows": 1526,
+    "rushes": 8
+   },
+   "18": {
+    "banked_payouts": {
+     "p50": 41.0
+    },
+    "banked_share": {
+     "p50": 0.050615
+    },
+    "cost_over_income": {
+     "p50": 2.198446,
+     "p75": 2.29709
+    },
+    "families": {
+     "MOABSpaced": 0.904762,
+     "MOABSpaced|boost": 0.095238
+    },
+    "p_rush": {
+     "1": 0.022472,
+     "3": 0.098627,
+     "6": 0.184769
+    },
+    "rows": 1602,
+    "rushes": 42
+   },
+   "20": {
+    "banked_payouts": {
+     "p50": 52.0
+    },
+    "banked_share": {
+     "p50": 0.075004
+    },
+    "cost_over_income": {
+     "p50": 3.975195,
+     "p75": 4.327506
+    },
+    "families": {
+     "BFBSpaced+WhiteSpaced|boost": 0.125,
+     "BFBSpaced|boost": 0.75,
+     "MOABSpaced": 0.125
+    },
+    "p_rush": {
+     "1": 0.01771,
+     "3": 0.069658,
+     "6": 0.127509
+    },
+    "rows": 1694,
+    "rushes": 32
+   },
+   "22": {
+    "banked_payouts": {
+     "p50": 66.0
+    },
+    "banked_share": {
+     "p50": 0.161143
+    },
+    "cost_over_income": {
+     "p50": 10.888502,
+     "p75": 20.628008
+    },
+    "families": {
+     "BFBGroup": 0.045455,
+     "BFBGroup|boost": 0.636364,
+     "ZOMGSpaced": 0.045455,
+     "ZOMGSpaced|boost": 0.272727
+    },
+    "p_rush": {
+     "1": 0.028377,
+     "3": 0.114642,
+     "6": 0.239501
+    },
+    "rows": 1762,
+    "rushes": 44
+   },
+   "25": {
+    "banked_payouts": {
+     "p50": 75.0
+    },
+    "banked_share": {
+     "p50": 0.181202
+    },
+    "cost_over_income": {
+     "p50": 15.764582,
+     "p75": 31.724138
+    },
+    "families": {
+     "BFBGroup": 0.45,
+     "BFBGroup|boost": 0.25,
+     "ZOMGSpaced": 0.2,
+     "ZOMGSpaced+BFBGroup|boost": 0.1
+    },
+    "p_rush": {
+     "1": 0.009459,
+     "3": 0.035135,
+     "6": 0.072297
+    },
+    "rows": 1480,
+    "rushes": 20
+   },
+   "30": {
+    "banked_payouts": {
+     "p50": 101.0
+    },
+    "banked_share": {
+     "p50": 0.053617
+    },
+    "cost_over_income": {
+     "p50": 5.415358,
+     "p75": 24.777007
+    },
+    "families": {
+     "BFBGroup|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.031746,
+     "6": 0.068783
+    },
+    "rows": 378,
+    "rushes": 4
+   },
+   "4": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 2824,
+    "rushes": 0
+   },
+   "8": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 1132,
+    "rushes": 0
+   },
+   "all": {
+    "banked_payouts": {
+     "p50": 53.0
+    },
+    "banked_share": {
+     "p50": 0.08664
+    },
+    "cost_over_income": {
+     "p50": 4.237288,
+     "p75": 10.121457
+    },
+    "families": {
+     "BFBGroup": 0.073333,
+     "BFBGroup|boost": 0.246667,
+     "BFBSpaced+WhiteSpaced|boost": 0.026667,
+     "BFBSpaced|boost": 0.16,
+     "LeadGroup|boost": 0.04,
+     "MOABSpaced": 0.28,
+     "MOABSpaced|boost": 0.026667,
+     "WhiteSpaced+LeadGroup|boost": 0.013333,
+     "ZOMGSpaced": 0.04,
+     "ZOMGSpaced+BFBGroup|boost": 0.013333,
+     "ZOMGSpaced|boost": 0.08
+    },
+    "p_rush": {
+     "1": 0.008435,
+     "3": 0.035971,
+     "6": 0.074609
+    },
+    "rows": 16124,
+    "rushes": 150
+   },
+   "matches": 120
+  },
+  "trigger_rusher": {
+   "0": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 796,
+    "rushes": 0
+   },
+   "10": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 596,
+    "rushes": 0
+   },
+   "12": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 224,
+    "rushes": 0
+   },
+   "13": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 874,
+    "rushes": 0
+   },
+   "15": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.010816
+    },
+    "rows": 1017,
+    "rushes": 0
+   },
+   "18": {
+    "banked_payouts": {
+     "p50": 45.0
+    },
+    "banked_share": {
+     "p50": 0.046187
+    },
+    "cost_over_income": {
+     "p50": 2.160761,
+     "p75": 2.260057
+    },
+    "families": {
+     "MOABSpaced": 1.0
+    },
+    "p_rush": {
+     "1": 0.016886,
+     "3": 0.077861,
+     "6": 0.167917
+    },
+    "rows": 1066,
+    "rushes": 21
+   },
+   "20": {
+    "banked_payouts": {
+     "p50": 52.0
+    },
+    "banked_share": {
+     "p50": 0.075251
+    },
+    "cost_over_income": {
+     "p50": 4.00898,
+     "p75": 4.219409
+    },
+    "families": {
+     "BFBSpaced": 0.0625,
+     "BFBSpaced|boost": 0.875,
+     "MOABSpaced": 0.0625
+    },
+    "p_rush": {
+     "1": 0.013412,
+     "3": 0.056161,
+     "6": 0.106454
+    },
+    "rows": 1193,
+    "rushes": 16
+   },
+   "22": {
+    "banked_payouts": {
+     "p50": 68.0
+    },
+    "banked_share": {
+     "p50": 0.120401
+    },
+    "cost_over_income": {
+     "p50": 6.98324,
+     "p75": 9.574876
+    },
+    "families": {
+     "BFBGroup": 0.041667,
+     "BFBGroup|boost": 0.875,
+     "BFBSpaced|boost": 0.083333
+    },
+    "p_rush": {
+     "1": 0.01875,
+     "3": 0.085156,
+     "6": 0.197656
+    },
+    "rows": 1280,
+    "rushes": 24
+   },
+   "25": {
+    "banked_payouts": {
+     "p50": 73.0
+    },
+    "banked_share": {
+     "p50": 0.125985
+    },
+    "cost_over_income": {
+     "p50": 9.494873,
+     "p75": 10.755001
+    },
+    "families": {
+     "BFBGroup": 0.142857,
+     "BFBGroup|boost": 0.857143
+    },
+    "p_rush": {
+     "1": 0.009174,
+     "3": 0.027523,
+     "6": 0.046577
+    },
+    "rows": 1417,
+    "rushes": 14
+   },
+   "30": {
+    "banked_payouts": {
+     "p50": 101.0
+    },
+    "banked_share": {
+     "p50": 0.053617
+    },
+    "cost_over_income": {
+     "p50": 5.415358,
+     "p75": 5.415358
+    },
+    "families": {
+     "BFBGroup|boost": 1.0
+    },
+    "p_rush": {
+     "1": 0.002457,
+     "3": 0.034398,
+     "6": 0.054054
+    },
+    "rows": 407,
+    "rushes": 5
+   },
+   "4": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 1880,
+    "rushes": 0
+   },
+   "8": {
+    "banked_payouts": {
+     "p50": null
+    },
+    "banked_share": {
+     "p50": null
+    },
+    "cost_over_income": {
+     "p50": null,
+     "p75": null
+    },
+    "families": {},
+    "p_rush": {
+     "1": 0.0,
+     "3": 0.0,
+     "6": 0.0
+    },
+    "rows": 764,
+    "rushes": 0
+   },
+   "all": {
+    "banked_payouts": {
+     "p50": 58.0
+    },
+    "banked_share": {
+     "p50": 0.075347
+    },
+    "cost_over_income": {
+     "p50": 4.269855,
+     "p75": 7.004763
+    },
+    "families": {
+     "BFBGroup": 0.0375,
+     "BFBGroup|boost": 0.475,
+     "BFBSpaced": 0.0125,
+     "BFBSpaced|boost": 0.2,
+     "MOABSpaced": 0.275
+    },
+    "p_rush": {
+     "1": 0.006253,
+     "3": 0.027097,
+     "6": 0.057148
+    },
+    "rows": 11514,
+    "rushes": 80
+   },
+   "matches": 80
+  }
+ }
+}

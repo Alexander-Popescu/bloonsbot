@@ -1,0 +1,52 @@
+{
+ "built": {
+  "active": [
+   "bank_farmer",
+   "br_10x",
+   "br_bank18",
+   "br_bank22",
+   "br_killfinder",
+   "br_killfinder_deep",
+   "br_trig_tb",
+   "checkpoint_banker",
+   "greedy_farm",
+   "xs_g3_8"
+  ],
+  "commit": "7b77096",
+  "date": "2026-10-25",
+  "eps": 0.2,
+  "excluded_duplicates": [
+   "xs_g1_8"
+  ],
+  "floor_lb": 0.2,
+  "include": [
+   "greedy_farm",
+   "bank_farmer",
+   "checkpoint_banker"
+  ],
+  "min_cell_games": 12,
+  "per_map": true,
+  "pool_sha16": "ac8fb525d66a875e",
+  "yardstick": [
+   "br_killfinder",
+   0.15
+  ]
+ },
+ "by_map": {},
+ "champion_id": 0,
+ "meta": "uniform",
+ "name": "s5",
+ "schema": 1,
+ "weights": {
+  "bank_farmer": 0.1,
+  "br_10x": 0.1,
+  "br_bank18": 0.1,
+  "br_bank22": 0.1,
+  "br_killfinder": 0.1,
+  "br_killfinder_deep": 0.1,
+  "br_trig_tb": 0.1,
+  "checkpoint_banker": 0.1,
+  "greedy_farm": 0.1,
+  "xs_g3_8": 0.1
+ }
+}
