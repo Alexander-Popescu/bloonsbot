@@ -26,6 +26,12 @@ at the latest start (more payouts), the deadline is the earliest start: both con
 evaluated against the current board plus the planned steps, sent now with the checkpoint round's unlocks (the fork's
 sender round counter is set to that round); the natural round of the checkpoint is not added (documented limit).
 
+With recorded opponent priors (``priors=``, pro-priors; ``dataset_tables.OpponentPriors`` plus the group's
+``send_timing``; None = all of the above exactly) the candidate rounds are ranked by the expected threat
+``sum_f p_rush[f] x cost_f``, the first rush family is the largest ``p_rush x rbe`` and the built-in fork sends its
+rush at the recorded p25 of the round's first-send dt (:func:`reserve_schedule`;
+docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3). No default behaviour passes priors.
+
 The planner and the vulnerability finder call this module; it calls neither.
 """
 
@@ -206,23 +212,41 @@ def opponent_bound_at(belief: "OpponentBelief", end_tick: int, starts: dict[int,
 
 
 def strongest_rushes(gd: "GameData", round_index: int, cash: float, *, boost: bool = False, monkey_town: bool = False,
-                     top: int = 3, max_count: int = 60) -> list[RushFamily]:
+                     top: int = 3, max_count: int = 60, p_rush: Any = None) -> list[RushFamily]:
     """Homogeneous rushes ``cash`` buys at ``round_index``: the largest RBE first, then the best camo, lead,
-    regrow and MOAB-class families not already listed (up to ``top``)."""
+    regrow and MOAB-class families not already listed (up to ``top``).
+
+    ``p_rush`` (pro-priors; None = the above exactly): the recorded rush-family probabilities of that round
+    (``dataset_tables.OpponentPriors.p_rush``: ``{"none": .., "RBG": .., "BWZ": .., ...}``, the families of
+    ``dataset_tables.FAMILIES`` keyed by the bloon a set carries, ``family_of``); the first family is then the one
+    with the largest ``p_rush[family] x rbe`` (ties: the largest RBE first, as without priors), the tag coverage
+    after it unchanged (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3 item 2)."""
     from bloonsim.analysis.sends import catalogue_for_round
 
     fams: list[RushFamily] = []
+    bloon_of: dict[str, str] = {}
     for v in catalogue_for_round(gd, round_index, monkey_town=monkey_town):
         if v.cost <= 0 or not v.unlocked:
             continue
         n = min(max_count, int(cash // v.cost))
         if n <= 0:
             continue
-        fams.append(RushFamily(v.bloonset, v.camo, v.regrow, n, v.cost * n, v.rbe * n, boost, v.tags))
+        f = RushFamily(v.bloonset, v.camo, v.regrow, n, v.cost * n, v.rbe * n, boost, v.tags)
+        fams.append(f)
+        bloon_of.setdefault(f.key, v.bloon)
     if not fams:
         return []
     fams.sort(key=lambda f: (-f.rbe, f.cost, f.key))
-    out = [fams[0]]
+    if p_rush is None:
+        out = [fams[0]]
+    else:
+        from bloonsim.trace.dataset_tables import family_of
+
+        def weight(f: RushFamily) -> float:
+            return float(p_rush.get(family_of(bloon_of.get(f.key, "")), 0.0)) * float(f.rbe)
+
+        best_w = max(weight(f) for f in fams)
+        out = [next(f for f in fams if weight(f) == best_w)]  # fams is in RBE order: the tie-break
     for tag in ("camo", "lead", "regrow", "moab"):
         if len(out) >= top:
             break
@@ -241,7 +265,7 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
                      horizon_rounds: int = 6, next_round_in: float | None = None, evaluate: bool = False,
                      executor: Any = None, max_checkpoints: int = 3, rushes_per_checkpoint: int = 2,
                      tolerance_frac: float = 0.30, sim_s: float = 15.0, judge: Any = None,
-                     cash_model: Any = None) -> list["Checkpoint"]:
+                     cash_model: Any = None, priors: Any = None) -> list["Checkpoint"]:
     """Upcoming checkpoints within ``horizon_rounds`` rounds, with the opponent's bound there and (``evaluate``,
     needs ``state``: the belief ``MatchState`` of :func:`bloonsim.decision.belief.build_belief`) whether our board
     holds, the plan steps it needs and their reserve. See the module docstring. ``judge(cp, state, steps) ->
@@ -249,7 +273,24 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
     ``vulnfinder.checkpoint_judge``: the opponent's rush lattice at the checkpoint, our full reaction set).
     ``cash_model``: a :class:`bloonsim.decision.bounds.OpponentCashModel` whose estimate replaces the upper bound
     (None = the upper bound, :func:`opponent_bound_at`); a model with a reserve cap also skips the reserve of a
-    checkpoint that not even the whole plan holds (``unheld``)."""
+    checkpoint that not even the whole plan holds (``unheld``).
+
+    ``priors`` (pro-priors; None = everything above exactly, in time order): the recorded opponents' rush timing,
+    an object with ``p_rush(round, income, cash) -> {"none": p, <family>: p, ...}``
+    (``dataset_tables.OpponentPriors``) and optionally the group's ``send_timing`` table (``tables.json`` ->
+    group -> ``send_timing``, as an attribute ``send_timing`` or the key ``data["send_timing"]``). Then
+    (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3):
+
+    1. every round of the horizon with a reason (the same unlock / afford reasons) is a candidate, ranked by the
+       expected threat :func:`expected_threat` (``sum_f p_rush[f] x cost_f(cash)``, ties: the earlier round); a
+       round whose ``p_rush["none"]`` exceeds :data:`PRIOR_NEVER_RUSH` is dropped (pros never rush there: no fork
+       budget); the top ``max_checkpoints`` are returned **in that rank order**;
+    2. each checkpoint's ``rushes`` are ``strongest_rushes(..., p_rush=)`` (the first family by
+       ``p_rush x rbe``); the ``afford:`` reason still follows the largest-RBE family (the candidate set is
+       today's);
+    3. with ``send_timing``: the built-in fork of ``evaluate`` sends the rush :func:`prior_send_delay` ticks after
+       the fork's start (p25 of the first send's dt after the round start; ``buy_by_tick`` stays the earliest
+       start). A ``judge`` decides its own timing."""
     gd = belief.gd
     now_round = max(int(belief.round), 0)
     hi_round = now_round + max(1, int(horizon_rounds))
@@ -262,6 +303,7 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
     prev_top: str | None = None
     model_name = "worst_case" if cash_model is None else str(cash_model.name)
     plan_cost = float(sum(s.cost for s in bot_plan.steps))
+    ranked: list[tuple[float, int, Checkpoint]] = []
     for r in range(now_round + 1, hi_round + 1):
         if r not in starts:
             continue
@@ -281,18 +323,86 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
         prev_top = top_key if top_key is not None else prev_top
         if not reasons:
             continue
+        if priors is not None:
+            p = priors.p_rush(r, income=inc, cash=cash)
+            if float(p.get("none", 0.0)) > PRIOR_NEVER_RUSH:
+                continue
+            fams = strongest_rushes(gd, r, cash, boost=boost_ready(lt), monkey_town=mt, top=rushes_per_checkpoint,
+                                    p_rush=p)
+            cp = Checkpoint(round=r, tick=lt, earliest_tick=et, reasons=tuple(reasons), opp_cash_hi=cash,
+                            opp_income_hi=inc, rush=fams[0] if fams else None, rushes=tuple(fams),
+                            buy_by_tick=et, cash_model=model_name, plan_cost=plan_cost,
+                            round_payouts=round_payouts)
+            ranked.append((expected_threat(gd, r, cash, p, monkey_town=mt), r, cp))
+            continue
         out.append(Checkpoint(round=r, tick=lt, earliest_tick=et, reasons=tuple(reasons), opp_cash_hi=cash,
                               opp_income_hi=inc, rush=fams[0] if fams else None, rushes=tuple(fams),
                               buy_by_tick=et, cash_model=model_name, plan_cost=plan_cost,
                               round_payouts=round_payouts))
         if len(out) >= max_checkpoints:
             break
+    if priors is not None:
+        ranked.sort(key=lambda x: (-x[0], x[1]))
+        out = [cp for _, _, cp in ranked[:max(0, int(max_checkpoints))]]
     if evaluate and state is not None:
         skip_unheld = cash_model is not None and (cash_model.reserve_cap_frac is not None
                                                   or cash_model.reserve_cap_rounds is not None)
-        out = [_evaluate(cp, belief, bot_plan, state, executor, tolerance_frac, sim_s, judge, skip_unheld)
+        map_name = None
+        if priors is not None:  # the belief MatchState's map (both fields play the same map)
+            map_name = getattr(state.sides[int(belief.me)], "map_name", None)
+        out = [_evaluate(cp, belief, bot_plan, state, executor, tolerance_frac, sim_s, judge, skip_unheld,
+                         send_delay_ticks=0 if priors is None else prior_send_delay(priors, map_name, cp.round))
                for cp in out]
     return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [pro-priors] the recorded rush timing (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: a candidate round whose recorded P(no rush) exceeds this is not a checkpoint when priors are given
+PRIOR_NEVER_RUSH = 0.95
+#: the quantile of the first send's dt after the round start the checkpoint fork sends its rush at
+PRIOR_SEND_QUANTILE = "p25"
+
+
+def expected_threat(gd: "GameData", round_index: int, cash: float, p_rush: Any, *, monkey_town: bool = False,
+                    max_count: int = 60) -> float:
+    """``E[r] = sum_f p_rush[f] x cost_f(cash)``: for each rush family ``f`` of ``dataset_tables.FAMILIES`` (by the
+    bloon a set carries, ``family_of``), ``cost_f`` = the costliest homogeneous rush of that family ``cash`` buys at
+    ``round_index`` (at most ``max_count`` sends, as :func:`strongest_rushes`); families nothing affordable carries
+    count 0. ``p_rush["none"]`` adds nothing."""
+    from bloonsim.analysis.sends import catalogue_for_round
+    from bloonsim.trace.dataset_tables import family_of
+
+    cost: dict[str, float] = {}
+    for v in catalogue_for_round(gd, round_index, monkey_town=monkey_town):
+        if v.cost <= 0 or not v.unlocked:
+            continue
+        n = min(max_count, int(cash // v.cost))
+        if n <= 0:
+            continue
+        f = family_of(v.bloon)
+        cost[f] = max(cost.get(f, 0.0), float(v.cost) * n)
+    return float(sum(float(p_rush.get(f, 0.0)) * c for f, c in sorted(cost.items())))
+
+
+def prior_send_delay(priors: Any, map_name: str | None, round_index: int) -> int:
+    """Ticks after the checkpoint fork's start at which its rush is sent: :data:`PRIOR_SEND_QUANTILE` of
+    ``send_timing[map][round].first_dt`` (the map's cell, else the pooled ``"*"`` cell), at least 0; 0 when the
+    priors carry no ``send_timing`` or the round has no first-send sample."""
+    table = getattr(priors, "send_timing", None)
+    if table is None:
+        data = getattr(priors, "data", None)
+        table = data.get("send_timing") if isinstance(data, dict) else None
+    if not table:
+        return 0
+    for m in ((map_name, "*") if map_name else ("*",)):
+        cell = (table.get(m) or {}).get(str(int(round_index)))
+        q = ((cell or {}).get("first_dt") or {}).get(PRIOR_SEND_QUANTILE)
+        if q is not None:
+            return max(0, int(round(float(q))))
+    return 0
 
 
 def reserve_at(checkpoints: Sequence[Checkpoint], tick: int, income: float, payouts: Sequence[int] = (),
@@ -333,10 +443,12 @@ def _boost_ready_fn(belief: "OpponentBelief") -> Any:
 
 
 def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "MatchState", executor: Any,
-              tol_frac: float, sim_s: float, judge: Any = None, skip_unheld: bool = False) -> Checkpoint:
+              tol_frac: float, sim_s: float, judge: Any = None, skip_unheld: bool = False, *,
+              send_delay_ticks: int = 0) -> Checkpoint:
     """Smallest prefix of the plan that holds every rush of the checkpoint (forks on ``state``; with ``judge``,
     the judge's verdict on the prefix). Not even the whole plan holds: ``unheld``; with ``skip_unheld`` its
-    reserve is 0 (no eco freeze for a defence that cannot buy the hold)."""
+    reserve is 0 (no eco freeze for a defence that cannot buy the hold). ``send_delay_ticks`` (pro-priors,
+    :func:`prior_send_delay`; 0 = today's): the built-in fork sends the rush that many ticks after its start."""
     from bloonsim.analysis.coverage import rush_job
     from bloonsim.analysis.sends import Rush
     from bloonsim.analysis._core import SendOrder
@@ -352,8 +464,13 @@ def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "M
     st.sides[opp].round.round = max(int(st.sides[opp].round.round), cp.round)  # the checkpoint's unlocks
     lives = int(state.players[me].lives)
     tol = min(1000, int(lives * tol_frac))
-    rushes = [Rush(sends=(SendOrder(f.bloonset, f.camo, f.regrow),) * f.count, boost=f.boost, label=f.key)
-              for f in cp.rushes]
+    if send_delay_ticks > 0:
+        start_s = float(int(send_delay_ticks) * DT)
+        rushes = [Rush(sends=(SendOrder(f.bloonset, f.camo, f.regrow),) * f.count, start_s=start_s, boost=f.boost,
+                       label=f.key) for f in cp.rushes]
+    else:
+        rushes = [Rush(sends=(SendOrder(f.bloonset, f.camo, f.regrow),) * f.count, boost=f.boost, label=f.key)
+                  for f in cp.rushes]
     detail: list[str] = []
 
     def holds(k: int) -> bool:

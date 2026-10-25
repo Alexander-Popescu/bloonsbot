@@ -198,6 +198,139 @@ def test_bank_up_extraction_from_match_records():
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# [pro-priors] the leave-one-match-out fit (dataset_tables.loo_fit, bounds fit --loo; pro-data design section 4.2)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _q(*v):
+    return {"p10": v[0], "p25": v[1], "p50": v[2], "p75": v[3], "p90": v[4], "mean": v[2], "n": 28}
+
+
+#: the synthetic priors group of test_from_priors_sets_the_parameters: rush_income_mult 4.6, bank_k 3.0, bank_frac 0.7
+SYNTH_GROUP = {"rush_size": {"cost_over_income": _q(1.1, 1.6, 2.4, 3.5, 6.0), "cost_over_cash": None,
+                             "cash_over_income": _q(1.4, 2.0, 3.1, 4.6, 7.5),
+                             "bank_payouts": _q(1.0, 2.0, 3.0, 5.0, 9.0),
+                             "bank_rate": _q(0.2, 0.4, 0.7, 0.9, 1.0)}}
+
+
+def _loo_record(mid, rush_cash, eco_cash=300.0, *, mode="Assault", ruleset="FreePowerups_BoostsOnly", inc=300.0):
+    """One human match (every key build_tables / build_priors read): player 0 sends three GreenGroup1 eco sends
+    (cash ``eco_cash`` before each) one payout apart from tick 1000, then four payouts after the last one a 6-send
+    ZebraGroup1 rush (1320 dollars) holding ``rush_cash`` at its first send, income ``inc`` throughout; both
+    players ranked (the pro filter keeps them)."""
+    def send(t, r, bloonset, bloon, cost, eco, cash):
+        return {"tick": t, "p": 0, "r": r, "dt": t - 360 * r, "bloonset": bloonset, "bloon": bloon, "count": 6,
+                "interval": 0.1, "camo": False, "regen": False, "cost": cost, "eco": eco, "cash_before": cash,
+                "income_before": inc, "head": t + 10, "arrive": t + 1, "end": t + 40, "queue_pos": 0, "wave_id": t}
+
+    eco = [send(1000 + 360 * k, 2, "GreenGroup1", "Green", 60.0, 2.4, eco_cash) for k in range(3)]
+    t0 = 1000 + 360 * 2 + 360 * 4
+    rush = [send(t0 + 20 * k, 4, "ZebraGroup1", "Zebra", 220.0, 6.0, rush_cash - 220.0 * k) for k in range(6)]
+    st = {str(p): {str(r): {"tick": 360 * r, "cash": 500.0, "income": inc, "lives": 150, "board_spent": 0,
+                            "towers": 0, "farms": 0} for r in (1, 2, 3, 4)} for p in (0, 1)}
+    return {"match_id": mid, "kind": "private", "map": "park", "sides": ["left", "right"], "mode": mode,
+            "ruleset": ruleset, "rules": [], "ticks": [0, 9000],
+            "players": [{"slot": s, "side": side, "towers": [], "powers": [], "rank": 5 + s, "name": f"p{s}"}
+                        for s, side in ((0, "left"), (1, "right"))],
+            "rounds": [{"round": r, "start": [360 * r, 360 * r]} for r in (1, 2, 3, 4)],
+            "series": {"0": [], "1": []}, "round_state": st, "lives": {"0": [[0, 150]], "1": [[0, 150]]},
+            "actions": [], "sends": eco + rush, "counts": {"0": {}, "1": {}},
+            "result": {"final_lives": [150, 150], "final_round": 4, "winner": None, "ended": "trace_end",
+                       "leader": 0}}
+
+
+def test_loo_fit_scores_a_hand_built_fold_against_the_synthetic_priors():
+    """Every fold fitted on the synthetic group (rush_income_mult 4.6, bank_k 3, bank_frac 0.7; lenient slack 0.15):
+    a rush is covered when its cash <= 4.6 x 300 x 1.15 = 1587; its bank-up is predicted when 4 payouts >= 3 come
+    with a banked share >= 0.35. Held out: cash 1400 (covered; banked (1400 - 240) / 1200), 2000 (not covered;
+    banked 1.47), 900 after eco sends holding 1000 (covered; banked (900 - 940) / 1200 < 0.35: not predicted)."""
+    from bloonsim.trace.dataset_tables import loo_fit
+
+    recs = [_loo_record("a", 1400.0), _loo_record("b", 2000.0), _loo_record("c", 900.0, eco_cash=1000.0),
+            _loo_record("x", 1400.0, mode="Arena", ruleset="Default")]  # another group: never a fold
+    seen = []
+
+    def priors_of(train):
+        seen.append(sorted(r["match_id"] for r in train))
+        return SYNTH_GROUP
+
+    res = loo_fit(recs, priors_of=priors_of)
+    assert res["group"] == "Assault/FreePowerups_BoostsOnly" and res["matches"] == 3
+    assert seen == [["b", "c"], ["a", "c"], ["a", "b"], ["a", "b", "c"]]  # one fold per match, then the full fit
+    assert [f["match_id"] for f in res["folds"]] == ["a", "b", "c"]
+    assert [(f["rushes"], f["covered"], f["bank_scored"], f["bank_predicted"]) for f in res["folds"]] == \
+           [(1, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 0)]
+    assert res["rushes"] == 3 and res["covered"] == 2 and res["coverage"] == pytest.approx(2.0 / 3.0)
+    assert res["bank_prediction"] == pytest.approx(2.0 / 3.0) and res["slack_frac"] == pytest.approx(0.15)
+    for f in res["folds"] + [{"params": res["fit"]}]:
+        assert f["params"] == {"rush_income_mult": 4.6, "bank_k": 3.0, "bank_k_full": 6.0, "bank_frac": 0.7}
+    assert res["spread"] == {"rush_income_mult": 0.0, "bank_k": 0.0, "bank_k_full": 0.0, "bank_frac": 0.0}
+    from bloonsim.decision.bounds import loo_verdict
+
+    assert loo_verdict(res) == ["coverage 0.667 < 0.850"]
+    assert loo_verdict(res, min_coverage=0.6) == []
+    # a fold without training priors keeps the base model (and is left out of the spread)
+    lone = loo_fit(recs[:1], priors_of=lambda train: SYNTH_GROUP if train else None)
+    assert not lone["folds"][0]["trained"] and lone["folds"][0]["params"]["rush_income_mult"] == 4.0
+    assert lone["spread"]["rush_income_mult"] is None
+    assert "spread unknown" in " ".join(loo_verdict(lone))
+
+
+def test_loo_fit_end_to_end_through_the_tables():
+    """The default fold: build_tables / build_priors on the other matches. Cash over income at the rushes 4.667,
+    6.667, 3.0: each fold's rush_income_mult is numpy's p75 of the other two (5.75, 4.25, 6.167), so the 2000-dollar
+    rush is not covered by 4.25 x 300 x 1.15 = 1466; the fold spread (6.167 - 4.25) / 5.75 = 0.333 refuses --write."""
+    from bloonsim.decision.bounds import loo_verdict
+    from bloonsim.trace.dataset_tables import loo_fit
+
+    recs = [_loo_record("a", 1400.0), _loo_record("b", 2000.0), _loo_record("c", 900.0, eco_cash=1000.0)]
+    res = loo_fit(recs)
+    assert [f["params"]["rush_income_mult"] for f in res["folds"]] == [5.75, 4.25, 6.167]
+    assert [f["covered"] for f in res["folds"]] == [1, 0, 1] and all(f["train_rushes"] == 2 for f in res["folds"])
+    assert res["spread"]["rush_income_mult"] == pytest.approx((6.167 - 4.25) / 5.75)
+    assert res["fit"]["rush_income_mult"] == pytest.approx(round(4.667 + 0.5 * (6.667 - 4.667), 3), abs=1e-3)
+    assert loo_verdict(res) == ["coverage 0.667 < 0.850", "rush_income_mult spread 0.333 > 0.200"]
+    assert loo_fit(recs) == res  # deterministic
+
+
+def test_bounds_fit_loo_cli_refuses_and_writes(tmp_path, monkeypatch, capsys):
+    """``bounds fit --loo`` prints the table; ``--write`` refuses an Arena group and a fit below the thresholds
+    (exit 2, bounds.json untouched) and writes a passing Assault / Boosts Only fit with the thresholds in
+    fit.source."""
+    import bloonsim.decision.bounds as bd
+    from bloonsim.trace import dataset as DS
+
+    def dataset(name, recs):
+        d = tmp_path / name
+        d.mkdir()
+        (d / DS.MATCHES).write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        return str(d)
+
+    target = tmp_path / "bounds.json"
+    target.write_text(Path(BOUNDS_PATH).read_text(encoding="utf-8"), encoding="utf-8")
+    before = target.read_text(encoding="utf-8")
+    monkeypatch.setattr(bd, "BOUNDS_PATH", target)
+    bad = dataset("bad", [_loo_record("a", 1400.0), _loo_record("b", 2000.0), _loo_record("c", 900.0)])
+    assert bd._main(["fit", "--loo", "--dataset", bad]) == 0
+    out = capsys.readouterr().out
+    assert "held-out" in out and "coverage 0.667" in out and "loo verdict: refused" in out
+    assert bd._main(["fit", "--write", "--dataset", bad]) == 2
+    assert "refusing --write: coverage 0.667 < 0.850" in capsys.readouterr().out
+    arena = dataset("arena", [_loo_record(m, c, mode="Arena", ruleset="Default")
+                              for m, c in (("a", 1400.0), ("b", 1450.0), ("c", 1500.0))])
+    assert bd._main(["fit", "--write", "--dataset", arena]) == 2
+    assert "not an Assault / Boosts Only group" in capsys.readouterr().out
+    assert target.read_text(encoding="utf-8") == before
+    good = dataset("good", [_loo_record(m, c) for m, c in (("a", 1400.0), ("b", 1450.0), ("c", 1500.0))])
+    assert bd._main(["fit", "--write", "--dataset", good, "--max-spread", "0.25"]) == 0
+    d = json.loads(target.read_text(encoding="utf-8"))
+    assert d["presets"]["lenient"]["rush_income_mult"] == pytest.approx(round(4.6667 + 0.75 * 0.3333, 3), abs=1e-3)
+    assert "leave-one-match-out coverage 1.000 (min 0.85)" in d["fit"]["source"] and "(max 0.25)" in d["fit"]["source"]
+    bd.clear_cache()
+    assert bd.writable_group("Assault/FreePowerups_BoostsOnly") and bd.writable_group("Assault/BoostsOnly")
+    assert not bd.writable_group("Arena/Default") and not bd.writable_group("Assault/Default")
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # the estimate on played boards
 # ------------------------------------------------------------------------------------------------------------------
 
