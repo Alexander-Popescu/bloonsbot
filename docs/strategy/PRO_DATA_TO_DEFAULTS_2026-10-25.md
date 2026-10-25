@@ -2,9 +2,16 @@
 
 User demand (verbatim): "you were supposed to pull default strategies / placements from pro level play".
 
-Today champion 0's defaults are hand-built: the spot book is a path-coverage formula (`bloonsim/maps_ai/spots.py`,
-`book.json`), the simulated-damage book is opt-in (`maps_ai/simscore.py`, `book_sim.json`, behaviour
-`behaviours/place_sim.json`), the lines are the hand-written `meta` strategy plus two searched lines
+Two corrections from the user folded in the same day: **the loadout is per map and data-driven from the recorded
+top players** (section 1A, branch B0), and **the data source is matches of top-100 leaderboard players only**, each
+trace tagged with the player name and leaderboard rank by the auto-recorder's session log (section 1.3; medals are
+not used anywhere).
+
+Today champion 0's defaults are hand-built: the loadout is one fixed Bloonchipper / BananaFarm / MonkeyApprentice on
+every map (`bloonsim/players/strategies/meta.json:30`, "loadout rank 1" `meta.json:3`), the spot book is a
+path-coverage formula (`bloonsim/maps_ai/spots.py`, `book.json`), the simulated-damage book is opt-in
+(`maps_ai/simscore.py`, `book_sim.json`, behaviour `behaviours/place_sim.json`), the lines are the hand-written
+`meta` strategy plus two searched lines
 (`bloonsim/players/strategies/meta.json`, `bloonsim/decision/plans/{park,the_rift}.json`), and the opponent model's
 priors are defaults (`bloonsim/decision/bounds.json:61-63`: `"fit": {"source": "defaults (no recorded Assault / Boosts
 Only match yet)"}`). The real-match pipeline exists (ROADMAP D5, `docs/ROADMAP.md:871-893`) and is read today only by
@@ -38,11 +45,13 @@ preset, evaluated once against champion 0 in a paired run, and registered in `de
    `SetTargeting` events (one player), no winner (all three ended at `trace_end`), no rank information. The swamp
    trace is Speed Bananza (187 placements, farm / Heli / Ace / Super Monkey spam) and is never pooled with the default
    economy (`bloonsim/trace/dataset_tables.py:3-5, 89-90`). Section 1.2 lists every placement.
-3. **The loadout is a default too.** Pro openings are per loadout (Ninja / Farm / Boomerang, Glue / Farm / Dartling,
-   Apprentice / Farm / Glue + Heli, Ninja / Tack / Glue / Mortar in these traces); the bot plays Chipper / Farm /
-   Apprentice (`bloonsim/players/strategies/meta.json:30`). A pro book and pro lines for the bot's current loadout
-   will have almost no direct data; the data say which loadouts strong players bring. Decision D1 (section 8) asks
-   whether the loadout follows the data.
+3. **The loadout is a default too, and it is per map (decided).** Pro openings are per loadout (Ninja / Farm /
+   Boomerang, Glue / Farm / Dartling, Apprentice / Farm / Glue + Heli, Ninja / Tack / Glue / Mortar in these traces);
+   the bot plays one loadout, Chipper / Farm / Apprentice, on every map (`meta.json:30`; `arena.py:70-72, 84-87`;
+   `eval/harness.py:403-407, 430-431`). Section 1A makes the loadout a per-map table from the recorded top-100
+   players (frequency x result), the book / lines / priors follow it, and the native engine's per-tier compile
+   verdicts gate which table entries are playable (today: every loadout tower at every tier, `tests/fast/
+   sweep_verdicts.json`).
 4. **Every output plugs into an existing hook**: the book through `spot_rank.book` (`bloonsim/decision/behaviour.py:
    356-364, 397-398`; `bloonsim/players/scripted.py:1243-1269`), the lines through `plans.suffix`
    (`bloonsim/decision/player.py:200-217`; `planner.Planner.line_for`, `planner.py:1103-1112`), the priors through
@@ -136,19 +145,36 @@ book or line.
 **Totals usable for defaults (Arena / Default group): 34 placements, 4 sides of 2 maps, 10 tower types.** Of the
 bot's loadout (`meta.json:30`): MonkeyApprentice 1 placement (mine left, (66.2, 202.2)), BananaFarm 10 (6 sold),
 Bloonchipper 0. Targeting: 4 events, all Glue Gunner, one player. Winner: none (RUNBOOK §10 item 4 asks for matches
-watched to the end, `docs/ground_truth/RUNBOOK.md:551-552`). Rank: no field (next section). These numbers are
-plumbing; the design is for the tens-to-hundreds of matches the auto-recorder will bring.
+watched to the end, `docs/ground_truth/RUNBOOK.md:551-552`). Rank: no field in the trace and no session log for
+these three recordings, so their players are unranked (section 1.3) and the three traces are test fixtures, not pro
+data. The design is for the tens-to-hundreds of top-100 matches the auto-recorder will bring.
 
 ### 1.3 What is missing
 
-**Rank / identity.** The trace carries no player identity: the header has `format, version, game, uuid, pid,
-unix_time, slide, every, frame_semantics, match{index, local_slot, spectating, live_online}` (read 2026-10-25); the
-`match` record is slots, screen size, rects and vtables (`bloonsim/trace/format.py:110-112`); the `setup` record is
-slot, side, mode, difficulty, map, rules, towers, powers (`format.py:115-116`, decoded `reader.py:76-90`). No
-rank, medal count, name or profile id anywhere. Consequence: "pro" today means "a player shown on Battles TV",
-weighted by the recorded result only. Needed from the recorder (the auto-recorder design owns the capture): a per-slot
-`rank` / medal field in `setup` or a `note` record, carried into the match record as `players[slot].rank` (schema
-version 2, `dataset.py:64-67`). Until then the win weight (section 2.2) is the only quality signal.
+**Leaderboard rank from the session log.** The trace itself carries no player identity: the header has `format,
+version, game, uuid, pid, unix_time, slide, every, frame_semantics, match{index, local_slot, spectating,
+live_online}` (read 2026-10-25); the `match` record is slots, screen size, rects and vtables
+(`bloonsim/trace/format.py:110-112`); the `setup` record is slot, side, mode, difficulty, map, rules, towers, powers
+(`format.py:115-116`, decoded `reader.py:76-90`). The identity comes from the **auto-recorder's session log**
+(`docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`): for each recorded trace, per slot, the player name and the
+leaderboard rank at recording time (the recorder watches only top-100 leaderboard players' matches). Medals are not
+used anywhere. The join:
+
+* key = `match_id` (the trace file stem, `dataset.py:528`) -> slot (0 / 1 as the recorder's `setup.slot`) -> `{name,
+  rank, date}` (the leaderboard date is the session date);
+* `dataset.ingest` (`dataset.py:608-613`) reads the session log next to the trace (`human_traces` already walks
+  `battles_tv/` and `private/`, `dataset.py:110-118`) and writes `players[slot].name`, `players[slot].rank`,
+  `players[slot].rank_date` into the record (`dataset.py:520-525`; `SCHEMA_VERSION` 2, `dataset.py:64-67`) and the
+  rank into the manifest entry (`dataset.py:597-603`), so `--check` can report rank coverage; a trace without a log
+  entry gets `rank = None`;
+* every pro table and prior filters on `rank is not None and rank <= 100` (`build_tables`, `dataset_tables.py:
+  427-430`, gets a `rank_max` parameter next to `HUMAN_KINDS`; the record is kept either way, so a private match
+  against the user's own second account, rank None, feeds the Assault economy group of section 5 explicitly by
+  `kind == "private"`, never the pro book).
+
+"Pro" therefore means a top-100 leaderboard player at recording time. The three existing traces predate the session
+log: their players are unranked (`rank = None`) and enter no pro table once the filter exists; they stay the unit-test
+fixtures.
 
 **Placements.** Present: tower type, side-local position, map, side, round, dt, the tower's later upgrades (so the
 tier stage at every later round is known), sold or kept, and the final tiers. Missing: (a) `cash_before` /
@@ -160,6 +186,8 @@ outcome: did this tower stand at the end, was it sold within N rounds (sells are
 this is a derivation, not a capture gap); (d) the win weight. (a)-(d) are `EXTRACTOR_VERSION` 2 work in `_decisions`
 and a new `placements` table in `dataset_tables` (branch `pro-extract`, section 7).
 
+**Placement weight.** Derivable, not a capture gap: `result.winner` (`dataset.py:493-502`) and the rank filter above.
+
 **Openings.** Present: first 5 placements with round / dt, their upgrades before round 6, the opening key (first three
 types), `round_state` cash per round start. Missing: (a) the **merged purchase sequence** (place and upgrade
 interleaved in purchase order, as a `BuildStep` list is, `bloonsim/players/scripted.py:78-98`); today's `openings[]`
@@ -168,6 +196,127 @@ separates placements from upgrades and caps both; (b) cash and income at each pu
 round, how much cash kept back: the `EcoWindow` fields, `lines.py:52-58`); `send_timing` and `eco[map][round]` have
 the aggregate, not the per-player sequence; (d) N beyond 5 placements (a line runs to round 22+; `meta.json` has 44+
 steps). All derivable from `actions` + `series` + `sends` once (a) of the placements gap lands.
+
+## 1A. The loadout is per map and comes from the recorded top players (decided 2026-10-25)
+
+User: "have you been using just one loadout for all maps??? different loadouts are better for different maps". Yes:
+one loadout on every map, fixed by the strategy file. This section replaces that with a per-map loadout table from
+the recorded top-100 players; the book, the lines and the priors of sections 2-4 are then built per map for that
+map's loadout.
+
+### 1A.1 Where the fixed loadout lives today
+
+* The loadout is a property of the **scripted strategy**, not of the map: `ScriptConfig.towers` from the strategy
+  JSON (`meta.json:30` Bloonchipper / BananaFarm / MonkeyApprentice; `bank_farmer.json:11` and
+  `checkpoint_banker.json:10` the same; `easy.json:12` DartMonkey / TackTower / BananaFarm).
+* The decision player inherits it: `SearchConfig.base = "meta"` (`bloonsim/decision/config.py:34`) ->
+  `Planner(fallback=self.scfg.base)` (`player.py:215-217`) -> `Line.towers = base.towers` (`lines.py:116-118`) ->
+  `set_line` makes `cfg = line.to_config()` (`lines.py:286-291`); a stored line's `base.towers` is the meta loadout
+  (`plans/park.json`). The planner's `evaluate_lines` builds the match from `p.cfg.towers` (`planner.py:571-572`).
+* The match setup takes the loadout **from the player, whatever the map**: `arena.loadout_towers(player) =
+  cfg.towers` -> `MatchConfig(loadouts=...)` (`bloonsim/decision/arena.py:70-72, 84-87`; `latency.py:40-49`); the
+  harness `build_jobs` draws the map per game (`eval/harness.py:413`) but takes the towers from
+  `eval.players.loadout(spec)` = the strategy's tower list, cached by the player params alone
+  (`harness.py:403-407, 430-431`; `eval/players.py:463-470`). `Loadout(towers, powers)` is three towers (+1 with the
+  lottery) (`bloonsim/match/config.py:17-19`).
+* The player sees its loadout as `MatchInfo.my_towers` (`bloonsim/players/base.py:24`) and builds its knowledge for
+  `cfg.towers + info.my_towers` (`scripted.py:740-742`); the finders fork **the side's loadout from the state**
+  (`killfinder.py:380-383`, `counters.py:279, 342`, `reactions.py:208`), so they already follow any loadout.
+* Live: `LiveContext.config.loadouts` is read from memory, `setup.towers` of both slots (`bloonsim/live/importer.py:
+  82-83`; `live/memstate.py:73-74`): the lobby's actual pick. Nothing in `bloonsim/live/run.py` picks a loadout in the
+  lobby (checked 2026-10-25); the pick is the user's (or a later actuator step), and the bot then plays what the lobby
+  holds: with a per-map table the lobby pick **is** the table's entry for the map.
+
+### 1A.2 The loadout table
+
+New file `bloonsim/decision/loadouts.json`, built by `python -m bloonsim.decision.loadouts build [--dataset DIR]`
+from the pro dataset (section 1.3 filter), read by the decision layer, the arena and the harness:
+
+```
+{
+  "version": 1,
+  "source": {"dataset": "real_matches", "manifest_sha256": .., "group": "Arena/Default", "rank_max": 100, "matches": N},
+  "weights": {"winner": 1.0, "loser": 0.25, "unknown": 0.5},
+  "maps": {
+    "park": {
+      "any":   [ {"towers": ["BananaFarm", "BoomerangThrower", "NinjaMonkey"], "weight": .., "n": .., "wins": ..,
+                  "losses": .., "unknown": .., "playable": true, "refused": [], "lines": "pro/park/<key>"}, ... ],
+      "left":  [ ... ],     # present only when the sides differ (rule below)
+      "right": [ ... ]
+    },
+    "*": { "any": [ ... ] }  # pooled over maps: the fallback for a map with fewer than MIN_N players
+  }
+}
+```
+
+* One row per **loadout key** = the sorted three towers, the lottery tower excluded (`setup.lottery_from_loadouts`,
+  `trace/setup.py:135-170`; a 4-tower record contributes its three chosen towers, and the lottery tower is counted
+  separately as `lottery_seen` so a strong 4th tower is visible but never required).
+* `weight` = sum over the recorded T100 players of that loadout on that map of the result weight: winner 1.0, loser
+  0.25, both 0.5 when `result.winner` is None (section 2.2); `n`, `wins`, `losses`, `unknown` the counts.
+* **Sides.** The table is per map (`"any"`); a per-side split (`"left"` / `"right"`) is written only when the data
+  say the sides differ: `n >= 10` per side and the top loadout's share of the side's weight differs between the
+  sides by more than 25 points. The map geometries are separate per side (`maps.py:115-119, 213`), so the rule is
+  data-driven, not assumed either way; with the per-side lists the bot's loadout follows `MatchInfo.my_map_side`.
+* `playable` (1A.3); `lines` = the pro plans directory of that `(map, loadout)` (3.2).
+* **Choice rule**: the bot's loadout for a map (and side) = the first row with `playable` true in weight order, when
+  the map has `n >= MIN_N` = 5 T100 players; else the pooled `"*"` row; else the strategy's fixed loadout (today's
+  behaviour, byte-equal).
+
+**Plumbing.** `eval.players.loadout(spec, gd)` gains a `map_name` (and side) argument and the harness's cache key
+includes it (`harness.py:403-407`); `arena.loadout_towers(player)` likewise takes the job's map; both ask
+`decision/loadouts.py:choose(map_name, side)` when the bot spec carries `loadout=map` (a `PlayerSpec` param next to
+`behaviour=`, so an arm is `search:default,behaviour=pro,loadout=map` and champion 0's arm is unchanged). The
+`SearchPlayer` then needs `cfg.towers` to be the chosen loadout before `reset`: `Planner.line_for(map_name, towers)`
+picks the pro line of that `(map, loadout)` (3.3) whose `base.towers` are those towers; without one, the fallback
+line with `base.towers` replaced (the `meta` build order places towers that are not in the loadout: those steps are
+dropped by `validate_config`'s caller, and the line is the eco windows plus the book-driven placements of the loadout
+towers, which is what `SpotPlanner` + `_choose_spot` already handle for any type, `scripted.py:1243-1280`). Live: the
+same `choose()` is what the lobby pick should follow; the memory-read loadout then matches the table.
+
+What else keys on the loadout and must follow it: the counter table (stage 2, `behaviours/c1.json`, built from
+fix-fork labels of champion 0's loadout) applies only to rows whose loadout it was built for (the behaviour's
+`counter.table` stays off for other loadouts until rebuilt); the `by_type` cash bounds and `optype` classifier read
+the **opponent's** behaviour and are unaffected; the book is per `(map, side, tower)` already (section 2) and only
+needs the loadout's towers covered.
+
+### 1A.3 The native-tiers constraint (what makes a loadout playable)
+
+The planner's evaluation and every fork run on the strict native engine (`planner.strict_native`, `planner.py:293`;
+DESIGN §8.2 `DESIGN.md:2813-2815`): a tower type must be in `bridge.NATIVE_TOWER_TYPES` (`bloonsim/fast/bridge.py:
+98-106`) and its spec must compile at every purchase order the line or a reaction can reach (`bridge.spec_reason`,
+`bridge.py:146-154`; the live gate `check_supported`, `bridge.py:577-650`; the action prechecks `_place_refusal` /
+`_upgrade_refused`, `bridge.py:653-690`). A fork on a refused spec is a `PlanError` offline and an `unsupported` think
+live (`docs/simulator/NATIVE_GAPS_2026-10-22.md:24-29`). The compile verdicts per (type, purchase order) are pinned in
+`tests/fast/sweep_verdicts.json` (written by `tools/sweep_towers.py --write-verdicts`, `sweep_towers.py:25, 45`;
+`tests/fast/test_sweep_native.py:42` fails when they move).
+
+**State on 2026-10-25** (the verdict file read with a scratch script): all 22 loadout tower types are **91 / 91**
+purchase orders, HeliPilot and HeliPilotAircraft included (commit `21c40ad`, 2026-10-23, `sim-heli-chinook`:
+"compile verdicts 91/91") and CobraMonkey included (`522d987`, 2026-10-22, `sim-cobra 2/2`: "Cobra 91 / 91"); the
+NATIVE_GAPS table of 2026-10-22 (`NATIVE_GAPS_2026-10-22.md:52-56`: Heli 70 / 91, Cobra 5 / 91) is superseded by those
+two commits. **So no recorded pro loadout is unplayable today; the list of unplayable loadouts is empty.** The only
+non-compiling entries are weapon-less power track objects (Juggerlanche, Lightning Bolts, Shield), which are powers,
+not towers, and never enter a Boosts Only match (`NATIVE_GAPS_2026-10-22.md:62-64`).
+
+The constraint stays as a gate, not an assumption: `loadouts build` recomputes `playable` from
+`tests/fast/sweep_verdicts.json` at build time (every tower of the row has every legal purchase order in `ok`) and
+writes the refused orders into `refused`; a row that is not playable keeps its weight (the data are kept) and is
+skipped by the choice rule, so a future engine regression or a new tower demotes the row instead of crashing a fork.
+
+### 1A.4 What follows the per-map loadout
+
+* **Book** (section 2): per `(map, side, tower)` already; the clustering covers whatever the T100 players placed, so
+  the table's loadout towers have data by construction (they are the towers those players placed). The generaliser
+  of 2.3 is for towers of a chosen loadout that one side lacks.
+* **Lines** (section 3): per `(map, loadout)`, stored as `decision/plans/pro/<map>/<loadout key>.json`; the pooled
+  `(loadout)` line as `plans/pro/_pool/<loadout key>.json`; `Planner.line_for(map, towers)` resolves map + key, then
+  pool, then the fallback.
+* **Priors** (section 4): about the opponent, loadout-independent; the `held` / `lives_lost` outcomes per rush are
+  conditioned on the defender's loadout (a Glue / Dartling board holds Zebras differently from a Ninja board), which
+  the `by_type` tables ignore today and which the pro lines' finder evaluation (3.4) covers instead.
+* **Evaluation** (section 6.4): the paired run's bot arm is `search:default,behaviour=pro,loadout=map`; champion 0's
+  arm keeps the meta loadout. Per-map loadout differences are part of what is measured.
 
 ## 2. Placements -> the pro spot book
 
@@ -201,11 +350,13 @@ Input: the `placements` table (section 1.3, branch `pro-extract`): one row per r
 Default-rules human match with `map, side, tower, x, y, r, dt, cash_before, stage_tiers_by_round, sold_round,
 kept, final_tiers, targeting_modes (ordered), weight`.
 
-Weight `w` per row (the match result, `dataset.py:493-502`): the winner's placements 1.0, the loser's 0.25 (a loser's
-early board is still a strong player's board; the late board less so), both 0.6 when `winner` is None and the row's
-player is `leader`, 0.4 for the trailing player; a sold tower keeps its weight for the stages it stood (a farm sold
-at round 12 says where to farm until round 12) but counts 0 for `kept`. When a `rank` field exists (1.3) multiply by
-a rank factor (top rank 1.0, decreasing; the exact table is a parameter of the builder, not a rule).
+Rows: top-100 leaderboard players only (`players[slot].rank <= 100` from the session log, section 1.3); unranked
+players never enter. Weight `w` per row (the match result, `dataset.py:493-502`): the winner's placements 1.0, the
+loser's 0.25 (a loser's early board is still a top player's board; the late board less so), both 0.5 when `winner` is
+None (result-weighting applies only where a winner exists; RUNBOOK §10 item 4 asks for matches watched to the end so
+that a winner exists); a sold tower keeps its weight for the stages it stood (a farm sold at round 12 says where to
+farm until round 12) but counts 0 for `kept`. No weighting by rank within the top 100: the filter is the quality
+signal, the result the only weight.
 
 Per `(map, side, tower)`:
 
@@ -264,7 +415,7 @@ Same top-level shape as `book_sim.json` so `load_book`, `side_spots`, `assign_re
   "simscore": { "maps": [...], "picks": { "<map>": { "<side>": [ {"ref", "tower", "spot", "targeting", ...} ] } } },
   "pro": {
     "dataset": {"dir": "real_matches", "manifest_sha256": ..., "group": "Arena/Default", "matches": N},
-    "built": "2026-..", "min_support": 2.0, "weights": {"winner": 1.0, "loser": 0.25, "leader": 0.6, "trailer": 0.4},
+    "built": "2026-..", "min_support": 2.0, "rank_max": 100, "weights": {"winner": 1.0, "loser": 0.25, "unknown": 0.5},
     "clusters": { "<map>": { "<side>": { "<Tower>": [
         {"k": 0, "x": .., "y": .., "f": .., "d": .., "route": "sent", "support": .., "n": .., "matches": ..,
          "rounds": {"p25": .., "p50": .., "p75": ..}, "tiers": [a, b], "targeting": "Strong" | null,
@@ -395,10 +546,12 @@ round-trips through `line_from_dict` / `to_config` and plays `LinePlayer` to rou
 without a rejected action, the shape of `test_meta_line_reproduces_the_scripted_player`
 (`test_planner.py:90-101`).
 
-What the finders cannot judge: the pro line's **loadout**. A line's `base.towers` must be a loadout the bot plays
-(`MatchInfo.my_towers`; `scripted.py:740-742`), and the kill / vulnerability finders fork the bot's own towers. With
-decision D1 = "the bot's loadout is fixed", only pro sequences of that loadout (or towers of it) convert; the rest
-feed the opponent model (what the opponent's board looks like at round r: `eco[map][round].board_spent`,
+The pro line's **loadout** is the table's per-map loadout (section 1A): a line's `base.towers` is the `(map,
+loadout)` key it was built for, the match is set up with that loadout (`planner.py:571-572` reads `p.cfg.towers`), and
+the kill / vulnerability finders fork those towers from the state (`killfinder.py:380-383`). The `evaluate_lines`
+gate therefore judges each pro line with its own loadout; sequences of loadouts below the table's choice are still
+converted (they are the alternatives the choice rule falls back to when the top row is not playable) and also feed
+the opponent model (what a T100 board looks like at round r: `eco[map][round].board_spent`,
 `dataset_tables.py:368-389`).
 
 ## 4. Rush timing and cash priors -> the opponent model
@@ -472,7 +625,7 @@ Economy or Sabotage power, no global power lock (`rules.power_global_cooldown`, 
 | Output | Transfers unchanged | Needs a correction | Needs private Assault / Boosts Only matches |
 |---|---|---|---|
 | Spot book (positions, order, targeting) | Yes: geometry, projectile behaviour and natural rounds are the same; a Dartling at (22.7, 220.2) on park right is a pro spot in both rule sets | Range Boost / Damage Boost placements (a tower placed to be boosted): weight 0.5 when the player's loadout had a Tower power other than TowerBoost | No |
-| Tower choice / loadout frequencies | Yes for the three chosen towers | Drop the lottery tower (`lottery_from_loadouts`) from loadout keys | No |
+| Loadout table (section 1A) | Yes for the three chosen towers: tower choice per map is rule-neutral | Drop the lottery tower (`lottery_from_loadouts`) from loadout keys; a T100 loadout chosen around an Economy / Sabotage power (DualEcoBoost farming) keeps its row but the Assault-only check is the paired evaluation | No |
 | Opening order (build sequence) | Yes: the first 6-12 purchases are economy-neutral to powers | Steps bought right after an EconomyPower (DualEcoBoost at r4 / r5 / r7 / r9 / r11 in park) are shifted: re-time from the Assault matches or mark `min_cash` only | Timing gates (`min_round` / `by_round` / `min_cash`) of the mid game (rounds 8-22): the Arena cash curve with Economy powers is faster |
 | Eco windows (send choice, reserve) | Send catalogue and prices are the same `Default.mode` table (`rules.price_modifier` et al. are mode-file keys, `rules.py:63-68`; no Arena override seen in the traces' rules) | `eco[map][round]` cash / income quantiles: Economy powers inflate income; fit `rush_income_mult` on cash **relative to income** (already the definition) and exclude sender-rounds within 2 rounds after an Economy power use | The absolute cash curve (`round_state.cash`) for the checkpoint model's `exact_now` comparisons |
 | Rush timing (`p_rush`, `send_timing`) | Round of the rush and composition (unlock rounds are `Default.mode`) | Sabotage powers (Slow) change what a rush achieves, not when it is sent: no correction to timing; `boosted_frac` compares only Bloon Boost | `held` / `lives_lost` outcomes (the defender's Track powers differ) |
@@ -489,6 +642,10 @@ Every output is checked against held-out matches of the same group before the pa
 (sorted, every 5th match held out; the three traces: 2 Default matches = one fold each, which is a smoke test, not
 evidence).
 
+0. **Loadout table is stable.** On the held-out fold, the top playable loadout per map is the same as on the training
+   fold for every map with `n >= MIN_N`, and the per-side split rule (1A.2) fires on the same maps; report the
+   held-out share of T100 players who brought the chosen loadout (the table's "coverage"). A map whose top row flips
+   between folds is reported and falls back to the pooled row until more matches arrive.
 1. **Book reproduces the pros.** For each held-out match and each placement of a tower type the book covers: the
    distance from the recorded position to the nearest `book_pro` spot of that type on that side. Targets: median <=
    8 px (`simscore.GRID_PX`, `simscore.py:118`) and p90 <= 20 px (`MIN_SEP_PX`, line 119), and strictly smaller than
@@ -503,8 +660,8 @@ evidence).
 3. **Priors predict held-out rush cash.** The leave-one-match-out coverage of 4.2 (about 90 %), fold spread <= 20 %,
    and `p_rush` log-loss on held-out sender-rounds better than the `all` cell (the back-off's last resort,
    `dataset_tables.py:584-586`).
-4. **The one paired evaluation (coordinator).** `tools/evaluate.py --bot search:default,behaviour=pro --opponent br`
-   vs champion 0 on identical draws, the five competitive maps (`bloonsim/eval/harness.py:93`), 200 pairs
+4. **The one paired evaluation (coordinator).** `tools/evaluate.py --bot search:default,behaviour=pro,loadout=map
+   --opponent br` vs champion 0 (meta loadout) on identical draws, the five competitive maps (`bloonsim/eval/harness.py:93`), 200 pairs
    (`AGENT_RULES.md` §4: 200 paired games for a 5-point difference), after every branch of section 7 is merged under
    one pinned commit. The stage-2 report format (`docs/training/results/stage2_eval.md`) is the template. Only this
    run decides whether `pro.json` becomes champion 1. Component attributions (book alone, lines alone, priors alone)
@@ -521,19 +678,38 @@ Each brief: 3 h cap, Opus implementation, unit tests on synthetic fixtures (`tes
 71-74` keys `tv_mine_arena`, `tv_park_arena`, `tv_swamp_speed_bananza`; slow marker as `test_dataset_real.py:16`).
 File sets are disjoint.
 
+**B0 `pro-loadout` (starts now).** Files: new `bloonsim/decision/loadouts.py` + `bloonsim/decision/loadouts.json`,
+`bloonsim/eval/players.py` (`loadout(spec, gd, map_name=None, side=None)`), `bloonsim/eval/harness.py`
+(`build_jobs` towers cache keyed by map / side, `loadout=map` PlayerSpec param), `bloonsim/decision/arena.py`
+(`loadout_towers(player, map_name)`), `bloonsim/decision/planner.py` **only** the `Planner` class (`line_for(map,
+towers)` resolving `plans/pro/<map>/<key>.json`, then `plans/pro/_pool/<key>.json`, then the fallback with
+`base.towers` replaced; B3 does not touch `planner.py`), `tests/decision/test_loadouts.py`, `tests/eval/
+test_loadout_choice.py`. Work: 1A.2 table builder from the dataset records (synthetic `_record`s with `players[slot].
+rank`, `result.winner`, a 4-tower lottery loadout), weights, the per-side split rule, `playable` from
+`tests/fast/sweep_verdicts.json` (injectable dict in tests), `choose(map, side)` with the `MIN_N` / pooled / fixed
+fallbacks, the harness and arena plumbing. Done when: the synthetic dataset gives the hand-computed rows, weights and
+`playable` flags (one row made unplayable by a stub verdict); the split rule fires on a synthetic map whose sides
+differ and not on one whose sides agree; a harness job for park with `loadout=map` carries the table's loadout for
+the bot side and the opponent's own loadout; without `loadout=map` every job is byte-equal to today (test on the
+`build_jobs` output); `Planner.line_for("park", towers)` resolves in the documented order on a temp plans dir. The
+current `sweep_verdicts.json` must make every recorded loadout of section 1.2 playable (pin as a test).
+
 **B1 `pro-extract` (starts now).** Files: `bloonsim/trace/dataset.py`, `bloonsim/trace/dataset_tables.py`,
 `tools/build_dataset.py`, `tests/trace/test_dataset_tables.py`, `tests/trace_real/test_dataset_real.py`. Work:
 (a) `cash_before` / `income_before` on every decision action (`_decisions`, `dataset.py:390-465`, from
 `StateScan.cash_before`, `dataset.py:320-326`); `EXTRACTOR_VERSION = 2`, `SCHEMA_VERSION = 2`, the manifest's
-stale check already flags old records (`tools/build_dataset.py:60-71`); (b) `players[slot].rank = None` placeholder
-read from a `setup`/`note` field when the recorder provides one (name the field here so the auto-recorder design can
-match it); (c) tables `placements` (section 2.2 columns: per placement the tier stage per later round from the
+stale check already flags old records (`tools/build_dataset.py:60-71`); (b) the session-log join of section 1.3:
+`players[slot].name / rank / rank_date` read from the auto-recorder's session log next to the trace (the log's format
+is that design's; B1 reads it through one function `read_session_log(traces_root) -> {match_id: {slot: {name, rank,
+date}}}` so the format can change in one place), the rank in the manifest, `build_tables(recs, rank_max=100)` filter,
+`--check` reporting ranked / unranked matches; (c) tables `placements` (section 2.2 columns: per placement the tier stage per later round from the
 upgrade history, `sold_round`, `kept`, ordered targeting modes, `weight` from `result`) and `sequences` (section 3.1);
 (d) `--check` prints placements per map / side / tower and sequences per loadout. Done when: the mine and park
 records re-extract with the new fields (`independent_counts` unchanged), `placements` for park lists the 23 rows of
-section 1.2 with the right weights (leader 0.6 / trailer 0.4), `sequences` for park slot 1 starts
-`T:MonkeyFarmer, T:BananaFarm, U:1.0, T:DartlingGun, ...`, synthetic tests cover a sold tower, a lottery loadout and a
-`winner` record.
+section 1.2 with the right weights (no winner: 0.5 / 0.5), `sequences` for park slot 1 starts
+`T:MonkeyFarmer, T:BananaFarm, U:1.0, T:DartlingGun, ...`, synthetic tests cover a sold tower, a lottery loadout, a
+`winner` record, a ranked / unranked pair (the unranked player is absent from `build_tables(rank_max=100)` output and
+present without the filter) and a synthetic session log joined by match id and slot.
 
 **B2 `pro-book` (starts now; real clusters wait for volume).** Files: `bloonsim/maps_ai/book.py`, new
 `bloonsim/maps_ai/probook.py`, `bloonsim/decision/behaviour.py` (lines 356-364 and 397-398 only), `tests/maps_ai/
@@ -550,11 +726,13 @@ the park / mine book built from the 34 real placements (slow, when traces presen
 Measured: `build --pro` wall time on the three traces without the scorer.
 
 **B3 `pro-lines` (starts now; real lines wait for volume).** Files: new `bloonsim/decision/prolines.py`,
-`bloonsim/decision/planner.py` (only `gate`'s tests parametrisation, not the gate), `tests/decision/test_prolines.py`,
-`tests/decision/test_planner.py` (the two stored-lines tests take a plans dir). Depends on B1's `sequences` shape.
-Work: the sequence clustering of 3.2, medoid, gates from quantiles, eco windows from the members' sends, `Line`
-construction through `line_from_dict` with `base` = the `meta` line's base and the cluster's loadout, `plans/pro/`
-writer with `meta.pro` provenance and no `meta.eval`, and a `--report` listing clusters per map / loadout. Done when:
+`tests/decision/test_prolines.py`, `tests/decision/test_planner.py` (the two stored-lines tests take a plans dir;
+`gate` already does, `planner.py:1026`; B3 does not edit `planner.py`, B0 owns its `Planner` class). Depends on B1's
+`sequences` shape and B0's path layout `plans/pro/<map>/<loadout key>.json` (agree the key spelling: the sorted
+tower names joined by `+`). Work: the sequence clustering of 3.2 per `(map, loadout)`, medoid, gates from quantiles,
+eco windows from the members' sends, `Line` construction through `line_from_dict` with `base` = the `meta` line's
+base and `towers` = the cluster's loadout, `plans/pro/` writer with `meta.pro` provenance and no `meta.eval`, and a
+`--report` listing clusters per map / loadout. Done when:
 the synthetic two-player sequences produce a validated `Line` whose `describe()` is the expected one, `min_round` /
 `by_round` / `min_cash` equal the hand-computed quantiles, `ensure_steps_match` holds between two lines of one
 cluster, and a `LinePlayer` on the generated line plays to round 6 on park in a headless match with 0 rejected actions
@@ -575,26 +753,30 @@ tick in `_evaluate` only when priors are given.
 command over the dataset, markdown + JSON summary. Done when: on the synthetic dataset the distances and coverage are
 the hand-computed ones; on the three traces it prints the (plumbing) numbers.
 
-**Coordinator steps (not agents):** build the dataset when the auto-recorder has delivered the first batch
-(`tools/build_dataset.py`, RUNBOOK §10 `RUNBOOK.md:556-575`), run `build --pro`, the `prolines` builder, the planner
-owner's `evaluate_lines` on `plans/pro/`, `bounds fit --loo` (and `--write` only on an Assault group), write
-`pro.json` with `write_behaviour`, the one paired evaluation (6.4), the champion registration.
+**Coordinator steps (not agents):** build the dataset when the auto-recorder has delivered the first batch with its
+session log (`tools/build_dataset.py`, RUNBOOK §10 `RUNBOOK.md:556-575`), `loadouts build` (1A.2), `build --pro`, the
+`prolines` builder per `(map, loadout)`, the planner owner's `evaluate_lines` on `plans/pro/`, `bounds fit --loo`
+(and `--write` only on an Assault group), write `pro.json` with `write_behaviour` (`spot_rank.book = "pro"`,
+`spot_rank.targeting = true`, `plans.suffix = "pro"`), the one paired evaluation (6.4) with the bot arm
+`search:default,behaviour=pro,loadout=map`, the champion registration.
 
-## 8. Decisions for the user
+## 8. Decisions
 
-* **D1 Loadout.** Keep Chipper / Farm / Apprentice (`meta.json:30`) and let the pro data shape only spots and timing
-  for those towers (little direct data: 1 Apprentice placement in 34), or let the recorded loadout frequencies (x win
-  weight) pick the bot's default loadout per map, with the pro lines of that loadout? The second is what "default
-  strategies from pro play" literally means and the engine replays every tower seen (the deriver replays Heli, Ace,
-  Super, Dartling, Mortar in these traces); it also means the kill / vulnerability finders, book and lines are
-  rebuilt for new towers and the two searched lines (`plans/park.json`, `plans/the_rift.json`) are no longer the
-  comparison. Recommendation: data-driven loadout per map, decided after the first 30 recorded default-rules matches
-  show the frequencies; until then B1-B5 are loadout-agnostic.
-* **D2 Win weighting without a winner.** The weights of 2.2 (winner 1.0 / loser 0.25 / leader 0.6 / trailer 0.4) are
-  a proposal; recordings watched to the end (RUNBOOK §10 item 4) make `winner` available and the leader weights
-  moot.
+Decided by the user on 2026-10-25 and folded in above:
+
+* **Loadout per map, data-driven** (section 1A): the loadout table from the recorded top-100 players, weighted by
+  frequency and result; book, lines and priors follow the per-map loadout; branch B0. The two searched lines
+  (`plans/park.json`, `plans/the_rift.json`) stay champion 0's and are the comparison arm only.
+* **Data source = top-100 leaderboard players' matches only**, tagged by name and leaderboard rank in the
+  auto-recorder's session log (section 1.3); result-weighted where a winner exists (1.0 / 0.25), equal weights (0.5)
+  otherwise; no medals, no rank weighting inside the top 100.
+
+Still open:
+
 * **D3 Arena-derived gates in shipped lines.** Ship pro lines with Arena timing gates flagged `gates = "arena"` and
   let the paired evaluation judge, or hold the lines until private Assault matches exist (section 5)? Recommendation:
-  ship flagged; the book and order are rule-neutral and the finders' gate catches a timing that breaks a checkpoint.
-* **D4 Rank capture.** Ask the auto-recorder design to capture the players' rank / medals per slot (the only quality
-  signal besides the result); until then "pro" = "shown on Battles TV".
+  ship flagged; the book, the loadout and the order are rule-neutral and the finders' gate catches a timing that
+  breaks a checkpoint.
+* **D5 Lobby pick live.** The per-map loadout is chosen by `loadouts.choose()`; in a live match the lobby pick is a
+  UI step nothing in `bloonsim/live/` performs (1A.1). Does the user pick from the table by hand, or does the live
+  actuator get a lobby step? Not needed for the paired evaluation.
