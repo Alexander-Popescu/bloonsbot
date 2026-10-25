@@ -346,6 +346,39 @@ def test_alt_changes_reaction_prices_eco_choice_fix_order_and_spots_but_not_the_
 
 
 @pytest.mark.needs_game_data
+def test_pro_book_switch_places_the_pro_spot(gd, tmp_path, monkeypatch):
+    """[pro-book] ``spot_rank.book = "pro"`` reads ``book_pro.json`` (``maps_ai/probook.py``): a pro book built
+    from two top-100 placements of the first Chipper on a spot off ``book.json`` makes ``_choose_spot`` return it;
+    the default keeps the book; a missing pro book is an error."""
+    from bloonsim.maps_ai import book as B
+    from bloonsim.maps_ai.probook import GameGeometry, build_pro_book
+
+    H = _spend_helpers()
+    p0, _, obs0 = H._setup(gd, 18, 2000.0)
+    side = p0.info.my_map_side
+    chip = next(s for s in p0.cfg.build if s.kind == "place" and s.tower == "Bloonchipper")
+    book_xy = B.side_spots(B.load_book(), "park", side)["Bloonchipper"][0]
+    sx, sy = B.side_spots(B.load_book(B.BOOK_SIM_PATH), "park", side)["Bloonchipper"][0]  # legal, off the book
+    rows = [{"match_id": m, "slot": 0, "map": "park", "side": side, "tower": "Bloonchipper", "ordinal": 0,
+             "x": sx + dx, "y": sy, "r": 2, "dt": 0, "rank": 7, "weight": 1.0, "kept": True, "final_tiers": [2, 0],
+             "targeting_modes": ["Strong"]} for m, dx in (("a", -1.0), ("b", 1.0))]
+    pro = build_pro_book(rows, B.load_book(B.BOOK_SIM_PATH), GameGeometry(gd), maps=["park"])
+    path = tmp_path / "book_pro.json"
+    monkeypatch.setattr(B, "BOOK_PRO_PATH", path)
+    with pytest.raises(FileNotFoundError):
+        H._setup(gd, 18, 2000.0, spec="default,b:spot_rank.book=pro")
+    B.save_book(pro, path)
+    pro_xy = B.side_spots(B.load_book(path), "park", side)["Bloonchipper"][0]
+    assert pro_xy == (sx, sy) and pro_xy != book_xy
+    assert pro["pro"]["clusters"]["park"][side]["Bloonchipper"][0]["side_source"] == "data"
+    p1, _, obs1 = H._setup(gd, 18, 2000.0, spec="default,b:spot_rank.book=pro")
+    assert p1.behaviour.book() is B.load_book(path) and p0.behaviour.book() is None
+    assert p0._choose_spot(obs0, chip) == book_xy and p1._choose_spot(obs1, chip) == pro_xy
+    with pytest.raises(ValueError, match="spot_rank.book"):
+        load_behaviour("default").with_params({"spot_rank.book": "bogus"})
+
+
+@pytest.mark.needs_game_data
 def test_book_targeting_follow_up_sets_the_pick_mode_once(gd):
     from bloonsim.maps_ai.book import BOOK_SIM_PATH, load_book
     from bloonsim.match.actions import SetTargeting

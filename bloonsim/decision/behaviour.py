@@ -355,13 +355,19 @@ class Behaviour:
 
     def book(self) -> Mapping[str, Any] | None:
         """The opening book the placements come from: None = the packaged ``book.json`` (the player's default),
-        the ``book_sim.json`` mapping for ``spot_rank.book = "simscore"``."""
+        the ``book_sim.json`` mapping for ``spot_rank.book = "simscore"``, the ``book_pro.json`` mapping (pro spots,
+        ``maps_ai/probook.py``) for ``"pro"``; a missing pro book is an error, never a silent fallback."""
         src = str(self.get("spot_rank.book", "book"))
         if src == "book":
             return None
-        from bloonsim.maps_ai.book import BOOK_SIM_PATH, load_book
+        from bloonsim.maps_ai import book as B
 
-        return load_book(BOOK_SIM_PATH)
+        if src == "pro":
+            if not B.BOOK_PRO_PATH.is_file():
+                raise FileNotFoundError(f"behaviour {self.name!r}: spot_rank.book = 'pro' but {B.BOOK_PRO_PATH} "
+                                        f"is not built (python -m bloonsim.maps_ai.book build --pro)")
+            return B.load_book(B.BOOK_PRO_PATH)
+        return B.load_book(B.BOOK_SIM_PATH)
 
     def policy_blocks(self) -> dict[str, Any]:
         """The former ``bounds.json`` policy blocks in their old shape (``bounds.load_bounds`` compatibility)."""
@@ -394,8 +400,8 @@ def _validate(name: str, data: Mapping[str, Any], params: Mapping[str, Any]) -> 
             if parse(str(table), r) != 0:
                 raise ValueError(f"behaviour {name!r}: the leak tolerance from round {TOLERANCE_ZERO_FROM_ROUND} "
                                  f"must be 0 (got {parse(str(table), r)} at round {r}); not a learnable choice")
-    if str(params.get("spot_rank.book", "book")) not in ("book", "simscore"):
-        raise ValueError(f"behaviour {name!r}: spot_rank.book must be 'book' or 'simscore'")
+    if str(params.get("spot_rank.book", "book")) not in ("book", "simscore", "pro"):
+        raise ValueError(f"behaviour {name!r}: spot_rank.book must be 'book', 'simscore' or 'pro'")
     for key, val in params.items():
         if isinstance(val, float) and not math.isfinite(val):
             raise ValueError(f"behaviour {name!r}: {key} is not finite")

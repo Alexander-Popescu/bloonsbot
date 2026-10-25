@@ -39,6 +39,20 @@ them by :func:`plan_layout` (``occupied``); every other map keeps its ``book.jso
 of each picked spot is in ``book_sim.json["simscore"]["picks"][map][side][k]["targeting"]``. A player uses it only
 when given it explicitly: ``ScriptedPlayer(cfg, book=load_book(BOOK_SIM_PATH))`` (the ``book`` argument;
 ``LineMixin.reset`` reads the same ``_book``), so the stored lines and the scripted players are unchanged.
+
+[pro-book] The pro spot book from top-100 players' recorded placements (``maps_ai/probook.py``;
+``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2)::
+
+    python -m bloonsim.maps_ai.book build --pro [--dataset DIR | --table FILE] [--maps a,b] [--towers A,B]
+                                                [--min-support 2] [--min-matches 2] [--score [--workers 4]]
+                                                [--built YYYY-MM-DD] [--out PATH]
+
+reads the dataset's ``placements`` table (``DIR/tables.json``, group ``Arena/Default``; default DIR
+``game_data/datasets/real_matches``) or a JSON table file, and writes ``book_pro.json`` (:data:`BOOK_PRO_PATH`),
+never ``book.json``: ``book_sim.json``'s content with the maps that have data rebuilt from the clusters, plus the
+``"pro"`` provenance block. ``--score`` turns the simulated scorer on (tie-breaks, the mirrored spots'
+neighbourhood, transfers from other maps). The file is written only when :func:`validate_book` reports 0 problems.
+A behaviour reads it with ``spot_rank.book = "pro"`` (``decision/behaviour.py``).
 """
 
 from __future__ import annotations
@@ -59,6 +73,8 @@ if TYPE_CHECKING:
 BOOK_PATH = Path(__file__).with_name("book.json")
 #: [place-sim] the opt-in book with simulated first spots (``build --simscore``; module docstring)
 BOOK_SIM_PATH = Path(__file__).with_name("book_sim.json")
+#: [pro-book] the pro spot book (``build --pro``; module docstring); built by the coordinator from the dataset
+BOOK_PRO_PATH = Path(__file__).with_name("book_pro.json")
 BOOK_VERSION = 1
 SIDES = ("left", "right")
 
@@ -167,6 +183,69 @@ def _sim_main(gd: "GameData", argv: Sequence[str]) -> int:
     for p in probs[:50]:
         print("  ", p)
     return 1 if probs else 0
+
+
+def _default_dataset() -> Path:
+    """``game_data/datasets/real_matches`` of the first checkout above this module that has one."""
+    rel = Path("game_data") / "datasets" / "real_matches"
+    for root in Path(__file__).resolve().parents:
+        if (root / rel).is_dir():
+            return root / rel
+    return rel
+
+
+def _pro_main(gd: "GameData", argv: Sequence[str]) -> int:
+    """``build --pro ...``: write :data:`BOOK_PRO_PATH` (module docstring) when it validates."""
+    import argparse
+
+    from bloonsim.maps_ai import probook
+
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.maps_ai.book build --pro")
+    ap.add_argument("--dataset", default=None, help="dataset dir with tables.json (default real_matches)")
+    ap.add_argument("--table", default=None, help="a JSON placements table instead of the dataset")
+    ap.add_argument("--maps", default="", help="maps to rebuild (default: the maps with top-100 data)")
+    ap.add_argument("--towers", default="", help="tower types per side (default: the base book's + the data's)")
+    ap.add_argument("--min-support", type=float, default=probook.MIN_SUPPORT)
+    ap.add_argument("--min-matches", type=int, default=probook.MIN_MATCHES)
+    ap.add_argument("--group", default=probook.GROUP)
+    ap.add_argument("--score", action="store_true", help="use the simulated scorer (engine forks)")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--built", default=None, help="the build date stamped in pro.built")
+    ap.add_argument("--out", default=str(BOOK_PRO_PATH))
+    a = ap.parse_args([x for x in argv if x not in ("build", "--pro")])
+    if a.table:
+        table = probook.read_table(a.table)
+        ds = {"table": str(a.table)}
+    else:
+        d = Path(a.dataset) if a.dataset else _default_dataset()
+        f = d / "tables.json"
+        if not f.is_file():
+            print(f"no placements table: {f} missing (build the dataset first, tools/build_dataset.py)")
+            return 2
+        table = probook.read_table(f)
+        ds = {"dir": d.name, "manifest_sha256": probook.manifest_sha256(d)}
+    geo = probook.GameGeometry(gd)
+    scorer = probook.simscore_scorer(gd, a.workers) if a.score else None
+    maps = [m for m in a.maps.split(",") if m] or None
+    towers = [t for t in a.towers.split(",") if t] or None
+    book = probook.build_pro_book(table, load_book(BOOK_SIM_PATH), geo, maps=maps, towers=towers, scorer=scorer,
+                                  min_support=a.min_support, min_matches=a.min_matches, group=a.group, dataset=ds,
+                                  built=a.built)
+    probs = validate_book(gd, book)
+    pro = book["pro"]
+    n = sum(len(v) for sides in pro["clusters"].values() for ts in sides.values() for v in ts.values())
+    data = sum(1 for sides in pro["clusters"].values() for ts in sides.values() for v in ts.values() for c in v
+               if float(c.get("support") or 0.0) > 0.0)  # data, mirrored or transferred clusters
+    print(f"pro book: {pro['dataset']['rows']} top-{pro['rank_max']} rows from {pro['dataset']['matches']} matches, "
+          f"maps {pro['maps']}: {data} pro spots of {n}; problems: {len(probs)}")
+    for p in probs[:50]:
+        print("  ", p)
+    if probs:
+        print("not written (validate_book problems)")
+        return 1
+    save_book(book, Path(a.out))
+    print(f"wrote {a.out}")
+    return 0
 
 
 def save_book(book: dict, path: Path = BOOK_PATH) -> None:
@@ -280,6 +359,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     gd = load_game_data()
     cmd = argv[0] if argv else "validate"
+    if cmd == "build" and "--pro" in argv:  # [pro-book] writes book_pro.json only
+        return _pro_main(gd, argv)
     if cmd == "build" and "--simscore" in argv:  # [place-sim] opt-in: writes book_sim.json only
         return _sim_main(gd, argv)
     if cmd == "build":
