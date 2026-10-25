@@ -29,11 +29,16 @@ import numpy as np
 
 from bloonsim.screen.geometry import WindowInfo
 
-#: US-ANSI virtual key codes (HIToolbox Events.h) for the keys the actuator uses.
+#: US-ANSI virtual key codes (HIToolbox Events.h, ``kVK_ANSI_*``) for the keys the actuator uses, plus the 26
+#: letters, ``-`` (``minus``) and ``period`` for typing a player name into the Battles TV search field
+#: (``bloonsim.btv.navigator.type_text``; ``key`` lower-cases, so a letter is always typed unshifted).
 KEYCODES: dict[str, int] = {
     "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
     ",": 43, ".": 47, "backspace": 51, "delete": 51, "tab": 48, "escape": 53, "return": 36, "space": 49,
     "q": 12, "shift": 56,
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "w": 13, "e": 14,
+    "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "-": 27, "minus": 27, "period": 47,
 }
 
 GAME_OWNER_HINTS = ("BTDB", "Bloons TD Battles", "BloonsTDBattles", "Battles")
