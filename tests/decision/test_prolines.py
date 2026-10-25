@@ -1,0 +1,212 @@
+"""Pro lines from purchase sequences (decision/prolines.py, brief B3 of PRO_DATA_TO_DEFAULTS_2026-10-25 section 3).
+
+Synthetic ``sequences`` rows in the column shape of ``trace.dataset_tables.SEQUENCE_COLUMNS`` (never traces)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from bloonsim.decision import prolines as PL
+from bloonsim.decision.lines import ensure_steps_match, load_line
+
+LOADOUT = ["NinjaMonkey", "BananaFarm", "BoomerangThrower"]
+KEY = "BananaFarm+BoomerangThrower+NinjaMonkey"
+
+
+def _step(i, kind, r, cash, tower, tower_type=None, path=None, tier=None, mode=None, key=None):
+    s = {"i": i, "kind": kind, "tick": 100 * i, "r": r, "dt": 10, "cash_before": cash, "income_before": 300.0,
+         "tower": tower, "tower_type": tower_type, "path": path, "tier": tier, "upgrade": None, "mode": mode,
+         "sacrificed": None}
+    s["key"] = key or {"place": f"T:{tower_type}", "upgrade": f"U:{tower}.{path}",
+                       "target": f"M:{tower}.{mode}"}[kind]
+    return s
+
+
+def _eco(r, cash, cost=100.0, income=300.0):
+    return {"tick": 0, "r": r, "dt": 0, "bloonset": "GroupRed", "cost": cost, "eco": 5.0, "cash_before": cash,
+            "income_before": income}
+
+
+def _row(match_id, slot, weight, result, steps, eco, last_round=8, map_name="park", loadout=LOADOUT):
+    by_round = {}
+    for s in eco:
+        c = by_round.setdefault(str(s["r"]), {"sends": 0, "cost": 0.0, "eco_sends": 0, "eco_cost": 0.0, "eco": 0.0})
+        c["sends"] += 1
+        c["eco_sends"] += 1
+    return {"match_id": match_id, "map": map_name, "side": "left" if slot == 0 else "right", "slot": slot,
+            "name": f"p{match_id}{slot}", "rank": 10 + slot, "loadout": list(loadout),
+            "loadout_key": "+".join(sorted(loadout)), "lottery": None, "weight": weight, "result": result,
+            "last_round": last_round,
+            "purchase_key": [s["key"] for s in steps if s["kind"] in ("place", "upgrade")][:12],
+            "steps": steps, "eco_sends": eco, "sends_by_round": by_round}
+
+
+def player_a():  # the winner: the medoid
+    steps = [_step(0, "place", 1, 300.0, 0, "BananaFarm"), _step(1, "place", 1, 600.0, 1, "NinjaMonkey"),
+             _step(2, "upgrade", 2, 700.0, 0, path=0, tier=1), _step(3, "upgrade", 2, 500.0, 1, path=1, tier=1),
+             _step(4, "upgrade", 3, 900.0, 1, path=1, tier=2), _step(5, "upgrade", 4, 1000.0, 0, path=0, tier=2),
+             _step(6, "place", 5, 500.0, 2, "MonkeyFarmer"), _step(7, "target", 4, None, 1, mode="Strong")]
+    eco = [_eco(3, 400.0), _eco(3, 400.0), _eco(4, 400.0), _eco(4, 400.0), _eco(6, 1500.0, income=400.0)]
+    return _row("m1", 0, 1.0, "win", steps, eco)
+
+
+def player_b():  # the loser of another match: same first six purchases, one edit later
+    steps = [_step(0, "place", 1, 400.0, 0, "BananaFarm"), _step(1, "place", 2, 800.0, 1, "NinjaMonkey"),
+             _step(2, "upgrade", 3, 1000.0, 0, path=0, tier=1), _step(3, "upgrade", 2, 650.0, 1, path=1, tier=1),
+             _step(4, "upgrade", 5, 1200.0, 1, path=1, tier=2), _step(5, "upgrade", 4, 1100.0, 0, path=0, tier=2),
+             _step(6, "upgrade", 6, 2000.0, 1, path=1, tier=3), _step(7, "target", 6, None, 1, mode="Close")]
+    eco = [_eco(3, 450.0), _eco(3, 450.0), _eco(4, 450.0), _eco(4, 450.0)]
+    return _row("m2", 1, 0.25, "loss", steps, eco)
+
+
+def player_other():  # another opening: its own cluster
+    steps = [_step(0, "place", 1, 800.0, 0, "NinjaMonkey"), _step(1, "upgrade", 1, 500.0, 0, path=0, tier=1),
+             _step(2, "place", 2, 400.0, 1, "BananaFarm")]
+    return _row("m3", 0, 0.5, None, steps, [])
+
+
+def price(kind, tower, path, tier):
+    if kind == "place":
+        return {"BananaFarm": 250.0, "NinjaMonkey": 400.0, "BoomerangThrower": 300.0}.get(tower)
+    return 100.0 * tier
+
+
+def _top(rows, map_name="park"):
+    built = PL.build_all(rows, price=price, dataset={"dir": "synthetic"})
+    return next((c, ln, cs) for c, ln, cs in built if c.map == map_name)
+
+
+# ---------------------------------------------------------------------------------------------------- clustering
+
+def test_adapter_reads_the_sequences_columns():
+    s = PL.seq_row(player_a())
+    assert s.key == KEY and s.weight == 1.0 and s.purchase_key[:2] == ("T:BananaFarm", "T:NinjaMonkey")
+    assert len(s.steps) == 8 and s.steps[7].mode == "Strong" and s.eco_sends[4].income_before == 400.0
+
+
+def test_clusters_per_map_and_loadout_and_pool():
+    built = PL.build_all([player_a(), player_b(), player_other(),
+                          {**player_other(), "match_id": "m4", "map": "mine"}], price=price)
+    keys = sorted((c.map or PL.POOL, len(cs)) for c, _, cs in built)
+    assert keys == [("_pool", 2), ("mine", 1), ("park", 2)]
+    c, line, cs = next(x for x in built if x[0].map == "park")
+    assert [m.match_id for m in c.members] == ["m1", "m2"] and c.weight == 1.25
+    assert [m.match_id for m in cs[1].members] == ["m3"]
+    assert PL.medoid(c).match_id == "m1"  # equal summed distance: the heavier member
+    assert PL.edit_distance(PL.seq_row(player_a()).purchase_key, PL.seq_row(player_b()).purchase_key) == 1
+
+
+def test_line_shape_gates_and_describe():
+    c, line, _ = _top([player_a(), player_b(), player_other()])
+    assert line.towers == tuple(KEY.split("+")) and line.map_name == "park"
+    b = line.build
+    # MonkeyFarmer (outside the loadout) dropped; the target step's tie goes to the medoid's mode
+    assert [(s.kind, s.tower or s.ref, s.path) for s in b] == [
+        ("place", "BananaFarm", 0), ("place", "NinjaMonkey", 0), ("upgrade", "t0", 0), ("upgrade", "t1", 1),
+        ("upgrade", "t1", 1), ("upgrade", "t0", 0), ("target", "t1", 0)]
+    assert [(s.min_round, s.by_round, s.min_cash) for s in b] == [
+        (1, 1, 0.0),           # r [1, 1]
+        (1, 2, 300.0),         # r [1, 2]: p25 1.25 -> 1, p75 1.75 -> 2; cash p50 700 - 400
+        (2, 3, 750.0),         # cash p50 850 - 100
+        (2, 2, 0.0),           # deadline step: no min_cash
+        (3, 5, 850.0),         # r [3, 5]: 3.5 -> 3, 4.5 -> 5; cash p50 1050 - 200 (tier 2)
+        (4, 4, 0.0),
+        (4, 6, 0.0)]
+    assert b[0].book_slot == 0 and b[1].book_slot == 0 and b[6].mode == "Strong"
+    # eco windows: off, on from r3 keeping the median kept-back $325, off at r5, on at r6 keeping $1400, off at r7
+    assert [(w.from_round, w.policy.enabled, w.reserve) for w in line.eco] == [
+        (0, False, 0.0), (3, True, 325.0), (5, False, 0.0), (6, True, 1400.0), (7, False, 0.0)]
+    assert all(w.policy.start_round == 3 for w in line.eco)
+    assert line.describe() == (
+        f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3 keep $325, r5+:off>=3, r6+:eco>=3 keep $1400, "
+        "r7+:off>=3; first steps: place BananaFarm@r1 slot0, place NinjaMonkey@r1-2 $300 slot0, "
+        "upgrade t0.0@r2-3 $750, upgrade t1.1@r2")
+    assert not line.base.rushes and not line.base.rush_schedule
+
+
+def test_two_lines_of_one_cluster_keep_the_steps():
+    """A third member with the medoid's keys and other timings joins the cluster: the medoid and so the build order
+    stay, only the gates move (the line can replace the other mid-match, ``LineMixin.replace_line``)."""
+    c1, l1, _ = _top([player_a(), player_b()])
+    a3 = player_a()
+    a3.update(match_id="m5", weight=0.5, result=None)
+    a3["steps"] = [dict(s, r=s["r"] + 2) for s in a3["steps"]]
+    c2, l2, _ = _top([player_a(), player_b(), a3])
+    assert len(c2.members) == 3 and c2.id == c1.id
+    assert ensure_steps_match(l1.build, l2.build) and l1.build != l2.build
+
+
+def test_writer_layout_and_provenance(tmp_path):
+    built = PL.build_all([player_a(), player_b()], price=price, dataset={"dir": "synthetic", "manifest_sha256": "x"})
+    paths = PL.write_lines(built, tmp_path)
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in paths) == [f"_pool/{KEY}.json", f"park/{KEY}.json"]
+    d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
+    assert "eval" not in d["meta"] and "eval_config" not in d["meta"]
+    pro = d["meta"]["pro"]
+    assert pro["cluster"] == f"park/{KEY}/c0" and pro["loadout_key"] == KEY and pro["gates"] == "arena"
+    assert pro["medoid"] == {"match_id": "m1", "slot": 0} and pro["weight"] == 1.25
+    assert [(m["match_id"], m["rank"], m["weight"]) for m in pro["members"]] == [("m1", 10, 1.0), ("m2", 11, 0.25)]
+    assert pro["dataset"]["manifest_sha256"] == "x"
+    back = load_line(tmp_path / "park" / f"{KEY}.json")
+    assert back == built[[c.map for c, _, _ in built].index("park")][1]
+
+
+def test_planner_resolves_the_written_line(tmp_path):
+    from bloonsim.decision.planner import Planner
+
+    PL.write_lines(PL.build_all([player_a(), player_b()], price=price), tmp_path)
+    p = Planner(pro_dir=str(tmp_path))
+    line = p.line_for("park", LOADOUT)
+    assert line.name == f"pro_park_{KEY}" and p.source == f"pro:park/{KEY}"
+    pooled = p.line_for("the_rift", LOADOUT)
+    assert pooled.name == f"pro__pool_{KEY}"
+
+
+def test_report_lists_clusters():
+    txt = PL.report(PL.build_all([player_a(), player_b(), player_other()], price=price))
+    assert f"park {KEY}: 3 players, 2 clusters" in txt and f"park/{KEY}/c1" in txt
+
+
+def test_cli_build_from_a_table(tmp_path, capsys):
+    pytest.importorskip("bloonsim.data.gamedata")
+    from bloonsim.data import gamedata
+
+    try:
+        gamedata.load_game_data()
+    except Exception:  # noqa: BLE001
+        pytest.skip("game data not available")
+    t = tmp_path / "seq.json"
+    t.write_text(json.dumps({"groups": {"Arena/Default": {"sequences": [player_a(), player_b()]}}}))
+    out = tmp_path / "plans"
+    assert PL._main(["build", "--table", str(t), "--out", str(out), "--no-pool"]) == 0
+    assert (out / "park" / f"{KEY}.json").is_file() and not (out / "_pool").exists()
+    assert "saved" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------------------- engine
+
+@pytest.mark.needs_game_data
+def test_line_player_plays_the_pro_line_to_round_6(gd, tmp_path):
+    """The generated line, played by LinePlayer with its own loadout on both sides (a plumbing check, not an
+    evaluation: the synthetic line's thin defence is not the point), reaches round 6 on park in a headless C++
+    match without a rejected action."""
+    from bloonsim import fast
+
+    if fast.extension_problem() is not None:
+        pytest.skip("C++ extension not built")
+    from bloonsim.match.config import Loadout
+    from bloonsim.match.pool import PlayerSpec, meta_jobs, play_match
+
+    built = PL.build_all([player_a(), player_b()], price=PL.price_from_gd(gd), pool=False)
+    (path,) = PL.write_lines(built, tmp_path)
+    line = load_line(path)
+    job = meta_jobs(1, maps=("park",), max_round=6, seed=3)[0]
+    lo = Loadout(tuple(line.towers))
+    cfg = replace(job.config, loadouts=(lo, lo))
+    spec = PlayerSpec(strategy=str(path), factory="bloonsim.decision.lines:line_player_factory")
+    out = play_match(replace(job, config=cfg, players=(spec, spec), record_actions=True), gd)
+    assert out.end_round >= 6 and min(out.lives) > 0, out
+    assert out.actions > 0 and out.rejected == 0, out

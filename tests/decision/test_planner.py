@@ -144,40 +144,74 @@ def test_incomplete_checkpoint_is_not_held(gd):
             assert c.complete, c
 
 
+#: the plans directories the stored-lines tests gate: the searched lines and the pro lines (PRO_DATA_TO_DEFAULTS
+#: section 3.4: ``plans/pro/<map>/<loadout key>.json`` and ``plans/pro/_pool/<key>.json``)
+PLANS_DIRS = ("plans", "plans/pro")
+
+
+def stored_lines(plans_dir: str) -> list[tuple[str, "object"]]:
+    """``(map, path)`` of every stored line under ``decision/<plans_dir>``: ``<map>.json`` for the searched lines;
+    ``<map>/<key>.json`` for the pro lines, and ``_pool/<key>.json`` judged on the map its evaluation recorded
+    (``meta.eval_map``, default park)."""
+    from bloonsim.decision.lines import PLANS_DIR, load_line
+
+    root = PLANS_DIR.parent / plans_dir
+    if plans_dir == "plans":
+        return [(p.stem, p) for p in sorted(root.glob("*.json"))]
+    out = []
+    for p in sorted(root.glob("*/*.json")):
+        m = p.parent.name
+        if m == "_pool":
+            m = str(load_line(p).meta.get("eval_map", "park"))
+        out.append((m, p))
+    return out
+
+
 @pytest.mark.slow
 @pytest.mark.needs_game_data
-def test_stored_lines_pass_the_regression_gate(gd):
-    """decision/plans/: each stored line re-evaluated under its recorded evaluation config breaks no checkpoint
-    that the recorded evaluation held (``gate``; ``strict=True`` is the D2 criterion, see ROADMAP)."""
+@pytest.mark.parametrize("plans_dir", PLANS_DIRS)
+def test_stored_lines_pass_the_regression_gate(gd, plans_dir, tmp_path):
+    """decision/plans/ and decision/plans/pro/: each stored line re-evaluated under its recorded evaluation config
+    breaks no checkpoint that the recorded evaluation held (``gate``; ``strict=True`` is the D2 criterion, see
+    ROADMAP). A pro line is gated from a one-file plans directory ``<tmp>/<map>.json`` (``gate`` keys by map)."""
     _native()
-    from bloonsim.decision.lines import PLANS_DIR
+    import shutil
+
+    from bloonsim.decision.lines import load_line
     from bloonsim.decision.planner import gate
 
-    maps = sorted(p.stem for p in PLANS_DIR.glob("*.json"))
-    if not maps:
-        pytest.skip("no stored lines")
-    evs = gate(maps, workers=8, gd=gd)
-    for m in maps:
-        rec = stored_line(m).meta["eval"]["best"]
+    items = stored_lines(plans_dir)
+    if not items:
+        pytest.skip(f"no stored lines in {plans_dir}")
+    for i, (m, path) in enumerate(items):
+        d = tmp_path / str(i)
+        d.mkdir()
+        shutil.copyfile(path, d / f"{m}.json")
+        evs = gate([m], plans_dir=str(d), workers=8, gd=gd)
+        rec = load_line(path).meta["eval"]["best"]
         assert evs[m].broken == rec["broken"] and round(evs[m].eco_adv, 1) == rec["eco_adv"]  # deterministic
         # B1: every checkpoint judged completely under the recorded budget (an exhausted report is never held)
         cut = [(c.round, c.evaluated, c.plans_total) for c in evs[m].checkpoints if not c.complete]
-        assert not cut, (m, cut)
+        assert not cut, (path, cut)
         assert [c.round for c in evs[m].checkpoints if c.held] == \
-               [int(w[0]) for w in rec["worst"] if w[3] == "held"], m
+               [int(w[0]) for w in rec["worst"] if w[3] == "held"], path
 
 
-def test_stored_lines_record_the_default_budget():
+@pytest.mark.parametrize("plans_dir", PLANS_DIRS)
+def test_stored_lines_record_the_default_budget(plans_dir):
     """The stored lines were evaluated with the planner's default vulnerability-finder budget, and their recorded
-    evaluation is complete at every checkpoint (DESIGN §9.5: 128 forks complete every checkpoint, 32 did not)."""
-    from bloonsim.decision.lines import PLANS_DIR
+    evaluation is complete at every checkpoint (DESIGN §9.5: 128 forks complete every checkpoint, 32 did not). A
+    pro line written by ``prolines build`` has no ``meta.eval`` until the planner owner evaluates it: it fails
+    here, so an unevaluated pro line is never shipped."""
+    from bloonsim.decision.lines import load_line
     from bloonsim.decision.planner import eval_config_from_dict
 
-    maps = sorted(p.stem for p in PLANS_DIR.glob("*.json"))
-    if not maps:
-        pytest.skip("no stored lines")
-    for m in maps:
-        meta = stored_line(m).meta
+    items = stored_lines(plans_dir)
+    if not items:
+        pytest.skip(f"no stored lines in {plans_dir}")
+    for m, path in items:
+        meta = load_line(path).meta
+        assert "eval_config" in meta and "eval" in meta, (path, "not evaluated (planner owner's step)")
         assert eval_config_from_dict(meta["eval_config"]).vuln_forks == EvalConfig().vuln_forks, m
         cps = meta["eval"]["best"]["checkpoints"]
         assert cps and all(c.get("complete") is True for c in cps), (m, cps)
