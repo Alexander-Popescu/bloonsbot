@@ -1,0 +1,458 @@
+# Battles TV auto-recorder: unattended recording of real matches (design, 2026-10-25)
+
+User request (verbatim): "you have to make a way for yourself to go on battles tv and record the game automatically",
+then: "dont open my game automatically yet but plan a way to do it all on your own". So this design needs **no user
+session at all**: every launch, discovery, calibration and recording step is a command the coordinator runs
+unattended, and **nothing launches the game until the user explicitly approves** (section 7, the gates).
+
+Goal: a loop that launches BTD Battles 1 (Steam, macOS) with the read-only recorder, walks the menus to Battles TV,
+picks a match (prefer high-ranked players, default rules, long matches), watches it to the end so the trace has a
+winner, writes one trace per match under `game_data/traces/battles_tv/`, repeats for N matches or H hours, quits the
+game and runs `tools/build_dataset.py` (+ `--check`). The data feed ROADMAP D5 (openings, placements, rush timing
+from strong players; `docs/ROADMAP.md:871-893`) and D10 (placements against the pro reference; `docs/ROADMAP.md:909-916`).
+Today 3 Battles TV traces exist (`game_data/traces/battles_tv/`: mine, swamp, park, all `_Arena_`), none ended with a
+winner (`result.ended = "trace_end"`, `docs/ground_truth/RUNBOOK.md:551-552`), and every match cost the user its full
+length at the screen.
+
+Policy this design lives under: Battles TV is recorded read-only (user decision 2026-10-17, `RUNBOOK.md:12-14`); the
+recorder enforces the competitive-match rule itself (`RUNBOOK.md:20-24`, `tools/trace/recorder.cpp:1298-1306`);
+ban-risk caveats `RUNBOOK.md:26-37` (injected code is detectable; lldb while online is the user's risk to accept).
+Agent rules: `docs/AGENT_RULES.md` (no evaluations, unit tests only, single Bash calls). Every branch below is
+unit-testable without the game.
+
+---
+
+## 0. What exists today (facts the design is built on)
+
+**Launcher.** `tools/trace/launch_traced.py` starts the game binary directly with `DYLD_INSERT_LIBRARIES` set to the
+recorder dylib plus `BTDB_TRACE_DIR / _EVERY / _RING` and `SteamAppId=444640` (`launch_traced.py:90-104, 117-118`).
+**No lldb is involved at any point**: `--wait` only waits for the process to exit and lists the new trace files
+(`launch_traced.py:125-131`); the "lldb checks can attach with ..." line is a hint, not an action (`:124`).
+`--no-recorder` launches without the dylib (`:75, :93`), and the dylib itself does nothing when `BTDB_TRACE_DISABLE`
+is set (`recorder.cpp:51, 1451`). If Steam relaunches the game itself the dylib is missing; `recorder.log` then has no
+`recorder loaded` line (`RUNBOOK.md:106-109`).
+
+**Recorder.** The dylib swaps vtable data pointers only, never patches code and never calls game code
+(`recorder.cpp:26-39, 46`). It detects a match when `CGameScreen::Process` runs with two `CGame` pointers
+(`recorder.cpp:1353-1366`), classifies it from `CGameScreen+0x1070` (local slot, -1 = spectator), `+0x6c4` (online
+flag) and `_g_bSkipGameConnection` (`recorder.cpp:1294-1299`; evidence `tools/trace/gen_layout.py:65, 70-71`), goes
+dormant for a live online match in which we are a player (`recorder.cpp:1302-1306`), and otherwise opens
+`<dir>/battles_tv/btdb_<date>_<time>_<map>_<mode>_m<n>.btrace` for a spectator (`recorder.cpp:1266-1284`). The match
+ends for the recorder when the `CGameScreen` or its game objects change ("game objects changed",
+`recorder.cpp:1362-1365`), i.e. when the client leaves the game screen, not at the game-over moment. Per frame it
+records the game-over flags `over1 / over2` (`CGame+0xe15/+0xe16`, `recorder.cpp:837-838`, `gen_layout.py:77, 503`),
+cash / income / lives per slot (`:863-866`), the round (`:880`), the `setup` record with map, side, game mode and the
+rule file names (`:785-813`) and, v6, one `nettick` per `CGameNetTickMessage` (`:1181-1208`). The shared-memory ring
+mirrors every commit with a 64-byte control block whose flags say `recording / ended / dormant`
+(`recorder.cpp:424-426, 550-605`; reader `bloonsim/live/ring.py:76-79, 319-324, 373-379`). `recorder.log` lines:
+`recorder loaded`, `hooks armed`, `ring ... armed`, `match N detected: local_slot=... spectating=...`, `recording match N
+to ...`, `setup slot ...`, `match N ended (...)`, `DORMANT: ...`, `recorder unloaded` (`recorder.cpp:544, 1255, 1300,
+1350, 1463, 1488, 1497`; real sample `game_data/traces/recorder.log`).
+
+**What memory cannot see.** The recorder has no hook outside `CGameScreen`: in the menus nothing is called and the ring
+flags are simply "not recording". There is no record of the current screen, the replay list, or the post-match screen
+(`bloonsim/live/memstate.py:193-268` lists every recorder gap; none covers menus). The live feed's `open_live` waits up
+to `wait_s` for a recording match and otherwise raises (`bloonsim/live/feed.py:663-720`, `ring.py:350-366`).
+
+**Screen layer.** Window capture by `CGWindowListCreateImage` (`bloonsim/screen/backends.py:192-224`) or the
+`screencapture` CLI (`:227-249`), the game window found by owner / title hints (`:39, 61-67, 171-172`); the CLI
+`python -m bloonsim.screen capture --out shot.png` (`bloonsim/screen/__main__.py:167-179`) and `doctor` for the two
+macOS permissions (`:154-164`; Screen Recording and Accessibility, `backends.py:3-6`). Input by `CGEventPost`, refused
+unless constructed `armed=True` (`backends.py:256-305`); `DryRunBackend` logs instead (`bloonsim/screen/actuator.py:74-102`).
+Template matching: masked NCC, FFT based, multi-scale (`bloonsim/screen/templates.py:1-10, 186-201`); HUD anchors are
+sprites of `assets_local/hud` located in a frame (`bloonsim/screen/calibrate.py:188-225`, `layout.py:34-40`). Text: the
+game's own bitmap fonts from `assets_local/fonts`, any charset, plus whole-word matching (`bloonsim/screen/readers/text.py:1-7,
+134-217`). No OCR library, no OpenCV: the venv holds numpy, pillow, pygame-ce, pytest only
+(`.venv/lib/python3.14/site-packages`; `pyproject.toml:14, 17`). The live bot never navigates menus: every session so far
+assumed the user starts the match and the tool waits for the recorder (`docs/io/LIVE_CALIBRATION.md:360-393`,
+`docs/live/G3_PLAN_2026-10-21.md:631-643`).
+
+**Nothing in the repo knows the Battles TV menu flow.** Grep for `battles tv|spectat` over `bloonsim/ tools/ docs/`
+finds only the trace / replay / spectator-mode code; `tools/replay/capture.py` (cache watch + lldb hook on
+`CSpectateClient::DigestReplay`) was dropped on 2026-10-18 over anti-cheat concerns (`RUNBOOK.md:433-437`).
+
+**What the game's own assets and binary give us (new).**
+* `game_data/Assets/JSON/UILayout/Main Menu/battles_tv_button.json` (sprites `large_button_tab_left`, `battles_tv_icon`,
+  `button_tab_shine`, atlas `lobby_screen`; `:14, :40, :62-79`) and `back_button.json` (`back_icon`, atlas
+  `lobby_screen`), `play_button.json`, `quick_play_button.json`, `home_button.json`, and the `Battles TV/` folder:
+  `battles_tv_ingame_header.json` (`blue_hud_bg` at (0, 36), atlas `in_game_hud`; `:11-14, :24-25`),
+  `play_pause_button.json` (`round_button`, `play_icon`, `pause_icon`, atlas `in_game_hud`; `:14-53, :77-93`),
+  `fast_forward_button.json`, `home_button.json`, `restart_button.json`, `like_button.json`. The `in_game_hud` sprites
+  are already extracted (`assets_local/hud/blue_hud_bg.png, play_icon.png, pause_icon.png, ff_icon.png, home_icon.png,
+  restart_icon.png, like_icon.png, icon_views.png, icon_likes.png`); the `lobby_screen` atlas is **not** (only
+  `GAMEPLAY_ATLASES`, `tools/extract_assets.py:52-53`): `--all-atlases` dumps every other atlas to
+  `assets_local/other/<atlas>/<name>.png` and registers the names in `frame_index` (`extract_assets.py:771-788, 1089`),
+  so `Art.frame("battles_tv_icon")` works after one run (`bloonsim/screen/art.py:78-81`).
+* The binary copy `game_data/bin/BTDB-Steam` is unstripped. Symbols relevant here (scan of the file): `CScreenManager`
+  with `GetTopScreenName()`, `PrintTree()`, `GetScreenListDisplayString(CBaseScreen*, string)`, `Tick(const SGameTime&)`,
+  a vtable `__ZTV14CScreenManager` and a constructor `CScreenManager(IBasePointers*)`; the screen classes
+  `CMainMenuScreen`, `Replays::CReplaySelectScreen` (the Battles TV list: `SelectCategory(eReplayCategory, bool)`,
+  `SelectFilter(eReplayFilter, bool)`, `SearchReplays(CSearchFilter, string)`, `UpdateSearchText`,
+  `UpdateListScroller(vector<shared_ptr<CReplay>>)`, `UIListClick(CUIList*, int)`, `OpenReplay`, `OpenReplayWithAd`,
+  `EnterPendingReplay`, `ShowSignInPrompt`, `WatchAdForEntryTimedOut`), `CSpectateWaitScreen` (`CSpectateReadyEvent /
+  CSpectateFailedEvent`, source `Screens/Generic/Menu/BattlesTV/SpectateWaitScreen.cpp`), `CSpectatorHudScreen`
+  (`Play / Pause / Quit / ShowQuitConfirmation`, `CStopSpectatingEvent`, `CSpectatorCatchingUpEvent / CaughtUp`,
+  `CPlayerDisconnectedEvent`), `CEndGameScreen`, `CWinScreen`, `CGameOverScreen`, `CDisconnectScreen`, `CAlertScreen`,
+  `CConfirmationScreen`, `CTransitionScreen`, `CLoadingScreen`, `CLoginScreen`, `CAlreadyOnlineScreen`. Replay metadata
+  (`SMatchMetadata`: map, starting round / money, two players, name first, createdAt, viewers) is documented in
+  `docs/ground_truth/REPLAY_FORMAT.md:31-33`. A `badge_rank` string exists; whether the list shows ranks is unknown.
+* Live Battles TV replays hide a player's tower and power loadout until first use (6.10;
+  `research/strategy/mechanics_tips.md:74`).
+
+---
+
+## 1. Components
+
+The new code lives in one package, `bloonsim/btv/` (CLI `python3 -I tools/venv_run.py . -m bloonsim.btv <cmd>`), plus
+small additions to `tools/trace/launch_traced.py` and, for the optional memory route, to the recorder.
+
+### 1a. Launcher (`bloonsim/btv/process.py`, `tools/trace/launch_traced.py`)
+
+* **Posture.** The least intrusive posture that still records is exactly today's: dylib injection, no debugger.
+  `launch_traced.py` already does this (`:98, :117`); nothing to detach because nothing attaches. The unattended loop
+  must **never** start `lldb_checks.py` or the replay hook (`RUNBOOK.md:31-34`). The `--allow-private-match` flag is
+  never passed (a spectator is not dormant anyway, `recorder.cpp:1298-1299`).
+* **What changes.** `launch_traced.py` gains a function API, `launch(dir, every, ring, recorder: bool) -> GameProcess`,
+  that the CLI `main` calls (today everything is inline in `main`, `:69-132`). `GameProcess` (new, `btv/process.py`)
+  wraps the `Popen` (`:117`): `pid`, `alive()` (`poll()`), `quit(grace_s=10)` = SIGTERM then SIGKILL (the dylib's
+  destructor flushes the file and unlinks the ring on a clean exit, `recorder.cpp:1493-1498`), and a `RecorderLog`
+  tailer over `<dir>/recorder.log` that yields typed events from the lines quoted in section 0 (`loaded`, `armed`,
+  `ring_armed`, `match_detected{index, local_slot, spectating, online_flag}`, `recording{path}`, `setup{slot, map, mode,
+  rules}`, `ended{index}`, `dormant`, `unloaded`). The loop asserts `loaded` + `armed` within 20 s of launch, else it
+  quits and reports "recorder missing (Steam relaunch?)" (`RUNBOOK.md:106-109`).
+* **Dry-run launch** = `launch(..., recorder=False)` (`--no-recorder`, `launch_traced.py:93`): the game runs with no
+  dylib at all, so a dry run cannot record anything. (`BTDB_TRACE_DISABLE`, `recorder.cpp:1451`, is the belt to that
+  braces: the dry-run env sets it too.)
+* **Preconditions checked before launching** (all read-only): Steam running (`pgrep`-free: `GameProcess.steam_running()`
+  lists processes through `ps` once; without Steam the Steam API does not initialise, `launch_traced.py:7-8`); the dylib
+  built (`:94-96`); `python -m bloonsim.screen doctor` says both permissions are granted (`__main__.py:154-164`); the
+  stop file absent (section 1f); no other `BTDB-Steam` process (one game at a time, `RUNBOOK.md:357`).
+
+### 1b. Navigator (`bloonsim/btv/screenstate.py`, `clickmap.py`, `navigator.py`)
+
+**Screen states** (named; the detector returns one of them or `UNKNOWN`):
+
+| state | how it is recognised (screen route, section 1b.2) | memory route (1b.3) |
+|---|---|---|
+| `MAIN_MENU` | `battles_tv_icon` + `play_button` sprites found | top screen `CMainMenuScreen` |
+| `REPLAY_LIST` | `back_icon` found, no field art, list rows (band structure) | `Replays::CReplaySelectScreen` |
+| `SPECTATE_WAIT` | spinner / `back_icon` only; no `blue_hud_bg` | `CSpectateWaitScreen` |
+| `SPECTATING` | `blue_hud_bg` at the top + `play_icon|pause_icon` + a map side located by `calibrate_fields` | `CSpectatorHudScreen` (and the ring says `recording`) |
+| `END_GAME` | `winner_banner|loser_banner|defeat_text_*|victory_text_*` sprites (`assets_local/hud`) | `CEndGameScreen` / `CWinScreen` / `CGameOverScreen` |
+| `POPUP` | `close_button` / `ok_button_*` / `confirmation_popup` sprite over any state | `CAlertScreen` / `CConfirmationScreen` / `CGenericInfoScreen` |
+| `DISCONNECT` | `connection_broken_icon` | `CDisconnectScreen` |
+| `LOADING` | `loading_spinner` / `CTransitionScreen` art | `CLoadingScreen` / `CTransitionScreen` |
+| `LOGIN` | sign-in prompt art | `CLoginScreen` / `ShowSignInPrompt` |
+
+**1b.1 Click map.** `screen_calibration/btv/click_map.json`: `{state: {button: {"x", "y", "w", "h", "template",
+"score", "frame_size", "window"}}}` in **window points** (frame px divided by the capture scale, `backends.py:222-224`,
+as `FrameGeometry.with_window` does for the HUD). Buttons needed: `MAIN_MENU.battles_tv`, `REPLAY_LIST.row[i]`,
+`REPLAY_LIST.back`, `REPLAY_LIST.category[k]` / `filter[k]` (if present), `SPECTATING.home` (= quit spectating; its
+confirmation `POPUP.yes`), `END_GAME.home|continue`, `POPUP.ok|close`, `DISCONNECT.ok`. The map is **discovered
+automatically** (section 2), written for review, and loaded read-only by the navigator; the navigator refuses to run
+if the window size differs from `frame_size` (same rule as `run.py:124` / `__main__.py:194-197`).
+
+**1b.2 Detector, screen route (always available).** One screenshot (`QuartzCapture.grab`, `backends.py:198-224`),
+then masked NCC of each state's template set with `templates.locate_multiscale` (`templates.py:190-201`) at scales
+0.8-1.25 (the client scales UI with the window; `calibrate.py:68` uses the same set for anchors); a sprite counts as
+found at score >= 0.6 (`layout.py:40`). The state is the one whose mandatory templates are all found; ties and nothing
+found -> `UNKNOWN`. In `SPECTATING` the detector also runs `calibrate_fields` for the map read from the ring's `setup`
+record (`calibrate.py:155-178`) so the field geometry is known (not needed for recording; it is the sanity check that we
+are watching a match). Words (e.g. "Battles TV", "Back", "Watch") are read with `TextReader.match_word` on the game
+fonts (`text.py:195-217`) as a second vote where a template is ambiguous. Templates: `assets_local/hud/*` today plus
+`assets_local/other/lobby_screen/*` and the Battles TV list atlas after the one-off `extract_assets.py --all-atlases`
+run (section 2, step D0). Latency is irrelevant here (one detection per 0.5-1 s).
+
+**1b.3 Detector, memory route (preferred when it lands; optional).** The recorder cannot call `GetTopScreenName()`
+(it never calls game code, `recorder.cpp:46`), but it can *read* what that function reads. Branch `btv-memscreen`
+(section 4) adds to `gen_layout.py` EVIDENCE rows for (a) the `CScreenManager` instance (reachable from the
+`IBasePointers` the constructor takes, `__ZN14CScreenManagerC1EP13IBasePointers`, or the same global the recorder
+already uses for `CGlobalVariables`, `recorder.cpp:1309`), (b) the offset of its top-screen pointer / screen list, and
+(c) whether `CScreenManager::Tick` is a virtual in `__ZTV14CScreenManager`. If (c) holds, the recorder swaps that vtable
+data pointer exactly like the `FixedProcess` hooks (`recorder.cpp:1396-1409`), and after each `Tick` reads the top
+screen's typeinfo name through `vptr[-1]` as `ensure_class` already does (`recorder.cpp:712-719`) and writes
+`{seq, wall_ns, name}` into a second tiny shared-memory segment `/btdb_screen` (4 KiB; same seq-odd/even protocol as
+the ring, `recorder.cpp:412-415`). `bloonsim/btv/memscreen.py` reads it (`ring.py:136-139` shows the `_posixshmem`
+pattern). The navigator then takes the memory name first and the screen vote second; a disagreement is logged and the
+*screen* wins for clicking (a wrong click on the wrong screen is the risk; a wrong label is not). If (c) does not hold
+there is no safe hook and the route is dropped: the design works with 1b.2 alone.
+
+What memory **does** give without any change, once a replay is open: ring flags `recording / ended / dormant`
+(`ring.py:77-79`), the header's `match.spectating` (`recorder.cpp:1311`), the `setup` record (map, mode, rule files;
+`:785-813`), `frame.over1 / over2`, lives and round per slot, `nettick` pings. These drive the watch loop (1d).
+
+**1b.4 Navigator.** A table-driven state machine `Navigator(detector, clickmap, backend, log)` with transitions
+`MAIN_MENU --click battles_tv--> REPLAY_LIST --pick--> SPECTATE_WAIT --wait--> SPECTATING --watch--> END_GAME --click
+home--> MAIN_MENU`. Every click: detect state, assert it is the expected one, assert the target is inside that state's
+click map **and not inside any denylisted region** (every match of `play_button`, `quick_play_button`, `join_battle_button`,
+`create_battle_button`, `arena_button*`, `assault_mode_button*` templates from `UILayout/Main Menu/`), click once,
+wait 0.3 s, re-detect; a transition that does not happen after 3 tries -> `back/escape` once -> `UNKNOWN` handling.
+`UNKNOWN`: screenshot, no further clicks, back once, re-detect; still unknown -> quit the game (section 1d). Popups
+(`POPUP`) are dismissed with their `ok|close` button only if the popup contains no "buy / purchase / watch ad" word
+(`match_word` on `TextReader`); otherwise treat as `UNKNOWN`. The backend is `DryRunBackend` in every dry run
+(`actuator.py:74-102`); the armed `QuartzBackend(armed=True)` is constructed in one place only (as `run.py:84-91` does
+for the bot) and only after the gates of section 7.
+
+### 1c. Match picker (`bloonsim/btv/picker.py`)
+
+What the list shows is **not known from the code**; the symbols say the screen has categories, filters, a search text
+and a scrolling `CUIList` of rows (section 0). Known metadata per replay: map, both player names, created-at, viewers
+(`REPLAY_FORMAT.md:31-33`); rank badges may or may not be drawn (`badge_rank` exists in the binary; unverified).
+
+* **v1 policy (ships first):** on `REPLAY_LIST`, click `row[0]` of the default category. Nothing is read from the rows.
+  Acceptance is post hoc from the trace: `kind = battles_tv`, `mode/ruleset = Arena/Default` (the dataset's group;
+  `bloonsim/trace/dataset_tables.py:3-4, 89-90`; rules resolved by `bloonsim/trace/setup.py:71-84`), `result.ended =
+  "lives"` with a winner (`bloonsim/trace/dataset.py:33, 502`), `final_round >= 12`. The session log records every
+  trace with these fields; traces that fail the filter stay on disk (the dataset keeps groups separate, nothing is
+  pooled wrongly) but count as "not useful" for the N target.
+* **Early abort (saves wall time):** within the first 5 s of `SPECTATING` the ring's `setup` records say the rule files
+  (`recorder.cpp:785-813`). If they resolve to anything but `Default` (e.g. `Speed_Bananza`, `Bananza`, `MegaBoosts`,
+  `SuddenDeath*`: the ruleset names in `game_data/Assets/JSON/GameModeDefinitions/RuleSets/`), the navigator quits
+  spectating (`SPECTATING.home` -> confirm) and picks the next row. The partial trace is deleted by the session loop
+  (only files it created in this session, by path from the `recording` log line).
+* **v2 policy (after the first dry-run screenshots show the rows):** read each visible row with `TextReader.read` on the
+  game fonts (names: full charset of the font; numbers: digits) and the rank badge if one exists (template per badge
+  sprite from the dumped atlas); prefer rows with a badge above a threshold, then higher viewer counts, then recorded
+  replays over live ones when the loadout hiding of live replays (`mechanics_tips.md:74`) turns out to leave the
+  `setup` towers empty (check on the first session: `setup.towers` count in `recorder.log`'s `setup slot` lines,
+  `recorder.cpp:811-813`). If the list has a filter / category control (`SelectCategory`, `SelectFilter`), the dry run
+  screenshots each option once so the user can pick which category the loop uses ("top players" style categories
+  would make the rank preference trivial). "Long matches" cannot be known before watching: the post-hoc round filter
+  stands.
+
+### 1d. Watch loop (`bloonsim/btv/session.py`, per match)
+
+1. After the pick, wait for the ring to say `recording` (`RingReader.open(wait_s=60)`, `ring.py:350-366`) **and** the
+   header `match.spectating == true` (`recorder.cpp:1311`); if the recorder reports `local_slot != -1` (we would be a
+   player) the loop stops everything and quits the game: that is the competitive-match guard on our side, on top of
+   the recorder's own dormant rule (`recorder.cpp:1302-1306`).
+2. Poll the ring at 2 Hz (`FallbackReader` / `RingReader.poll`, `ring.py:387-434`); keep per slot: last tick, lives,
+   round, `over1/over2`, wall time of the last new frame.
+3. **Match end** = `over1 or over2` set on either slot, or a slot's lives <= 0 (the same approximation the importer
+   uses, `memstate.py:115-116`); then wait until the detector shows `END_GAME` (or 60 s), click `home`, and expect the
+   ring flag `ended` (set when the client leaves the game screen, `recorder.cpp:1362-1365, 1253-1260`) and the
+   `match N ended` log line. The trace is complete when the file stops growing for 3 s after `ended`.
+4. **Stall**: no new ring commit for `stall_s` (default 20 s; a paused replay also looks like this) -> screenshot,
+   detect: `SPECTATING` with `play_icon` visible means paused -> click play once; `DISCONNECT` -> dismiss, count the
+   match as `disconnected`, go home; anything else -> `UNKNOWN` handling.
+5. **Crash**: `GameProcess.alive()` false -> log `crash`, wait 10 s, relaunch (the recorder opens a fresh log and ring,
+   `recorder.cpp:507, 1455`), continue the session; 3 crashes in a row end the session.
+6. **Hard caps**: `max_match_s` (default 40 min; a default-rules match to round 20+ is ~7-20 min, `RUNBOOK.md:68, 556`)
+   -> quit spectating and move on, trace kept (`ended = trace_end`, still useful for openings / placements).
+7. Fast-forward is **not** used in v1: the trace stays tick-exact under a speed multiplier (`frame.speed / procmul`,
+   `recorder.cpp:842-845`) but the ring's 0.5 s buffer would overrun at >= 2x (`RUNBOOK.md:88-93`) and the file channel
+   would carry the match; the effect on the spectator stream is unmeasured. One later session may measure it.
+
+### 1e. Session loop (`python -m bloonsim.btv run`)
+
+`run --matches N | --hours H [--min-round 12] [--rules Default] [--out game_data/traces] [--log screen_calibration/btv/
+session_<ts>.jsonl] [--armed]`: preconditions (1a) -> launch -> navigate -> for each match: pick, watch, accept/reject
+-> after N useful matches or H hours: go home, quit the game (`GameProcess.quit`), wait for `recorder unloaded`, run
+`tools/build_dataset.py` then `--check` (`tools/build_dataset.py:5-7, 97-115`), write a summary (`matches`, useful,
+rejected by reason, crashes, stalls, bytes, dataset coverage lines). The log is JSON lines: one row per state
+transition / click / detector vote / match event, with the screenshot path of every `UNKNOWN`.
+
+`dryrun --phase 0|1` is the strict no-record mode (section 2 and 7): `--phase 0` launches with no recorder, screenshots
+the first screen, runs the detector and the discovery, quits, **no click at all**; `--phase 1` additionally walks
+`MAIN_MENU -> REPLAY_LIST -> (screenshot every category / filter) -> back -> MAIN_MENU`, writes `click_map.json`, quits.
+Neither phase ever opens a replay, so the recorder is never needed and is not loaded.
+
+`replay-nav <dir>` replays a recorded session's screenshots through the detector and navigator offline (tests and
+post-mortems).
+
+### 1f. Safety
+
+* **Never a competitive match**: the navigator clicks only inside the discovered click map of a *recognised* state and
+  never inside the denylisted play / matchmaking buttons (1b.4); in `SPECTATING` the only clicks are the spectator
+  controls `play/pause` and `home` (1d); the recorder's dormant rule stays untouched (`recorder.cpp:1302-1306`); the
+  loop itself quits the game if the header ever says `spectating: false` (1d step 1).
+* **Kill switch**: the file `game_data/traces/STOP` (the same file the live bot uses, `bloonsim/live/run.py:19-20,
+  428-431`; `bloonsim/live/actuate.py:791-792`): checked before every click and every poll; when present the loop posts
+  no further event, and (`--quit-on-stop`, default on) quits the game. Ctrl-C does the same. A run refuses to start
+  while the file exists (as `run.py:429-431`).
+* **Rate cap**: at most 1 click per second and 60 clicks per match outside the list scrolling; exceeding it disarms
+  (mirrors `--max-rate / --max-actions`, `run.py:623-624`).
+* **Armed only after the gate**: `--armed` is refused unless `screen_calibration/btv/click_map.json` carries
+  `"approved": true` with the user's approval line (section 7); without it only `DryRunBackend` is constructed.
+
+---
+
+## 2. Automatic discovery: how the click map is filled without anyone at the screen
+
+Requirement: no screenshots or coordinates from the user. The discovery is a command the coordinator runs after
+approval; it writes files for review.
+
+**D0 (offline, no game): sprite dump.** `python3 -I tools/venv_run.py . tools/extract_assets.py --all-atlases` dumps
+every non-gameplay atlas to `assets_local/other/<atlas>/` and indexes the names (`extract_assets.py:771-788`). It reads
+the Steam install's `Assets` folder read-only (`extract_assets.py:47-48`), which is outside the repo: the coordinator,
+not a subagent, runs it (`AGENT_RULES.md:47` "never leave the repo"). Expected result: `battles_tv_icon`, `back_icon`,
+`large_button_tab_left` from `lobby_screen`, and the Battles TV list screen's own sprites (atlas name unknown until the
+dump; the scene JSONs under `UILayout/Battles TV/` only cover the in-game header). The build-time list of candidate
+templates per state is derived from the scene JSONs: for each `UILayout/<folder>/<button>.json`, the `sprite` names of
+its actors (`battles_tv_button.json:14, 40`) become that button's templates.
+
+**D1 (`dryrun --phase 0`): main menu.** Launch without the recorder, wait for the window (`find_game_window`,
+`backends.py:171`; up to 90 s for the title screen and any login / popup to settle), screenshot every 2 s for 30 s
+(the menu animates: `_helicopter.json`, `_fire.json` in `UILayout/Main Menu/`), run the detector on each; locate every
+Main Menu button template with `locate_multiscale`; write `click_map.json` (`MAIN_MENU` entries) and
+`screen_calibration/btv/dryrun0/<ts>/*.png` with an annotated overlay (reuse `bloonsim/screen/annotate.py`'s drawing).
+Quit. If the first screen is `LOGIN`, `POPUP` or `UNKNOWN`, the overlay shows it and the run stops: that is a human
+item (section 6).
+
+**D2 (`dryrun --phase 1`): the list.** Launch without the recorder, click `MAIN_MENU.battles_tv` once (dry-run backend
+first to print the point, then the armed backend for this menu click: this phase is the first time anything is
+clicked, and it is gated, section 7), detect `REPLAY_LIST`; screenshot; find `back_icon`; find the list rows by the
+band structure of the screenshot (rows of a `CUIList` repeat a frame sprite: cluster the NCC peaks of the dumped row
+sprites with `templates.peaks`, `templates.py:204-238`, or, if the sprite is unknown, cluster horizontal gradient
+bands of equal height); for every category / filter button found, click it, screenshot, click back to the default.
+Click `back`; expect `MAIN_MENU`. Quit. Output: `click_map.json` complete for `MAIN_MENU`, `REPLAY_LIST`; the row
+rectangles; one screenshot per category. Nothing is recorded (no dylib); no replay is opened.
+
+**D3 (first armed session, after the gate): the remaining states.** `SPECTATE_WAIT`, `SPECTATING`, `END_GAME`,
+`POPUP` can only be seen by opening a replay, which records (the recorder is on). The first recorded session therefore
+runs with `--matches 1 --discover`: it screenshots every new state, fills their click-map entries from the
+`in_game_hud` sprites already in `assets_local/hud` (`home_icon`, `play_icon`, `pause_icon`, `winner_banner`,
+`loser_banner`, `close_button`, `ok_button_*`), and stops after one match. Its screenshots are reviewed like D2's.
+
+**Hand entry is the fallback, not the plan:** `click_map.json` is plain JSON; if a template is not found the overlay
+shows what was found and the coordinator (or the user, if they want to) can type a rectangle. The navigator treats a
+hand-entered entry like a discovered one but logs `source: hand`.
+
+---
+
+## 3. Memory facts for screen state: known today, and what one traced session must find
+
+**Known (no change needed):** `CGameScreen+0x1070` local slot, -1 when spectating (`gen_layout.py:65`); `+0x6c4` online
+flag (`:70`); `+0x1074` ghost (`:89`); `CGame+0xe15/+0xe16` game-over flags (`:77`, `LAYOUT GAME OVER1/OVER2`, `:503`);
+`+0xe17` round ended (`:503`); the ring flags (`recorder.cpp:424-426`); the `setup` record's mode / rules
+(`recorder.cpp:779-813`); the match header (`:1310-1312`). `CGameScreen::EnterSpectateGame` = 0x1004c139a and
+`CSpectateClient::DigestReplay` = 0x1000ef82a are known entry points (`REPLAY_FORMAT.md:21`). All of these exist only
+while a `CGameScreen` is alive, i.e. from `SPECTATE_WAIT`'s end to `END_GAME`.
+
+**Unknown (menu state):** the `CScreenManager` instance address or path, its top-screen / screen-list offsets, and
+whether `Tick` is virtual (section 1b.3). **Discovery is static first**: an Opus agent reads the binary copy
+(`game_data/bin/BTDB-Steam`, the same file `gen_layout.py` verifies, `gen_layout.py:51-52`) around
+`CScreenManager::GetTopScreenName` / `PrintTree` / the constructor, and adds EVIDENCE rows the way every other offset
+was added (`gen_layout.py:58-129`: an address, the instruction regex that must match there, the meaning), checked by
+`tools/trace/build.py --regen` (`RUNBOOK.md:54-62`). No game run and no lldb is needed for that. **Dynamic
+confirmation is the coordinator's**, inside `dryrun --phase 1` (no recorder in the game... which also means no
+`/btdb_screen` segment): so the confirmation moves to D3, the first recorded session, where the recorder (v7) writes
+the screen names and the session log compares them with the screen detector's votes on every transition. If they
+disagree the memory route is disabled by config and the screen route stays. lldb is **not** used in this plan; if the
+static route fails, `RUNBOOK.md` section 5's method (`lldb_checks.py --pid`, breakpoints that only read,
+`tools/trace/lldb_checks.py:1-12`) could read `GetTopScreenName()`'s return in the **main menu before Battles TV is
+opened** (a menu session is still an online session to NK, so `RUNBOOK.md:31-34` applies: the coordinator asks the
+user before any attach; it is not in the default path).
+
+---
+
+## 4. Agent briefs (Opus, file-disjoint, 3 h cap each, unit tests only, no game)
+
+Every brief links `docs/AGENT_RULES.md`, repeats its compute and command rules, names this document, and says: never
+run the game, `launch_traced.py`, lldb or any `python -m bloonsim.screen capture|doctor|live`; all tests use fakes.
+Work in `wt/<branch>`. Merge order: `btv-process`, `btv-screenstate`, `btv-navigator`, `btv-picker`, `btv-session`;
+`btv-memscreen` is independent and may land last or be dropped.
+
+| branch | files (new unless noted) | done when |
+|---|---|---|
+| `btv-process` | `bloonsim/btv/__init__.py`, `bloonsim/btv/process.py`; edit `tools/trace/launch_traced.py` (extract `launch()`; `main` unchanged in behaviour); `tests/btv/test_process.py` | `launch()` builds the same env as today (test: compare with the current `main` on a stub binary path via an env override of `APP_BIN`, a tiny Python script standing in for the game); `GameProcess.quit` escalates SIGTERM -> SIGKILL on the stub; `RecorderLog` parses every line kind from the real `game_data/traces/recorder.log` sample and a synthetic log with `DORMANT:`; `--no-recorder` sets no `DYLD_INSERT_LIBRARIES` and sets `BTDB_TRACE_DISABLE` |
+| `btv-screenstate` | `bloonsim/btv/screenstate.py` (detector + discovery), `bloonsim/btv/clickmap.py` (schema, load/save, `approved` flag, window-size check), `bloonsim/btv/templates_index.py` (scene JSON -> sprite names per button, `UILayout/Main Menu`, `UILayout/Battles TV`); `tests/btv/test_screenstate.py`, fixtures: synthetic screenshots composed with pillow from `assets_local/hud` sprites (+ `assets_local/other/lobby_screen/*` when present, skipped otherwise) at 2-3 scales with noise | each state's synthetic screenshot is classified correctly at all scales; a frame with no known sprite is `UNKNOWN`; discovery writes a click map whose centres are within 2 px of the planted positions; the denylist regions are produced for `play_button` etc.; `clickmap.load` refuses a different `frame_size` |
+| `btv-navigator` | `bloonsim/btv/navigator.py`; `tests/btv/test_navigator.py` with a `FakeDetector` (scripted state sequence) and `DryRunBackend` | the happy path emits exactly the expected click sequence; a transition that fails 3 times triggers one `back` then `UNKNOWN` handling; a click inside a denylisted region is refused before reaching the backend; the STOP file stops the next click; the armed backend is constructed only with an approved click map (source scan test like `tests/live/test_run.py:4`) |
+| `btv-picker` | `bloonsim/btv/picker.py` (row geometry from a screenshot; v1 `first_row`; post-hoc acceptance from a trace / dataset record; early-abort decision from `setup` rule names via `trace.setup.resolve_mode_ruleset`); `tests/btv/test_picker.py` | the three real Battles TV traces are classified `Arena/Default` x2 and `Arena/Speed_Bananza` x1 with `ended = trace_end` (not useful); planted `setup` rule lists for `Default`, `Speed_Bananza`, `SuddenDeath` give accept / abort / abort; synthetic list screenshots give the right row rectangles |
+| `btv-session` | `bloonsim/btv/session.py`, `bloonsim/btv/__main__.py` (`run`, `dryrun`, `replay-nav`); `tests/btv/test_session.py` with fakes for `GameProcess`, `Navigator`, a `RingWriter`-driven ring (`bloonsim/live/ring.py:163-247`, as `tests/live/test_ring.py:76, 104` does) replaying a real Battles TV trace at speed 50 | one fake match: pick -> `recording` -> `over` -> `END_GAME` -> `ended` -> accepted; a stalled ring triggers the stall path; a dead `GameProcess` triggers one relaunch; `--hours` and `--matches` both end the loop; `build_dataset` is invoked once at the end (patched); `dryrun --phase 0` never constructs an input backend and sets `recorder=False`; the JSONL log holds every event |
+| `btv-memscreen` (optional) | `tools/trace/gen_layout.py` (EVIDENCE rows for `CScreenManager`), `tools/trace/recorder.cpp` (`/btdb_screen` segment, `Tick` hook, format v7 note), `bloonsim/btv/memscreen.py`; `tests/btv/test_memscreen.py` with a Python writer mirror | `build.py --regen` passes all static checks (the count grows by the new rows); `recorder.cpp` compiles; the reader round-trips names through the segment; the detector merges memory + screen votes with screen winning on conflict. If the static search cannot prove `Tick` is virtual within the cap, the agent reports that and lands only the EVIDENCE it found; nothing else changes |
+
+Report contents (per `AGENT_RULES.md` section 2, adapted): the test that pins each behaviour, what remains open, what
+the first dry run must confirm.
+
+---
+
+## 5. Coordinator-run steps (only after the user's explicit approval; the user does nothing at the screen)
+
+All from the repo root. Each step is one command; each writes files for review and stops.
+
+| step | command | needs approval | output to review |
+|---|---|---|---|
+| S0 permissions | `python3 -I tools/venv_run.py . -m bloonsim.screen doctor` | no (read-only) | both permissions `True`; else section 6 item 1 |
+| D0 sprite dump | `python3 -I tools/venv_run.py . tools/extract_assets.py --all-atlases` | yes (reads the Steam install) | `assets_local/other/lobby_screen/battles_tv_icon.png` exists |
+| D1 dry run 0 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 0 --out screen_calibration/btv/dryrun0` | **yes: launches the game** (no recorder, no clicks) | screenshots + overlay, `click_map.json` (`MAIN_MENU`) |
+| D2 dry run 1 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 1 --out screen_calibration/btv/dryrun1` | **yes: clicks in the menus** (no recorder) | screenshots of the list and its categories, `click_map.json` (`REPLAY_LIST`) |
+| **GATE** | the user looks at the screenshots and the click map and writes `approved` (section 7) | user | `click_map.json` `"approved": true` |
+| D3 first recording | `python3 -I tools/venv_run.py . -m bloonsim.btv run --matches 1 --discover --armed` | **yes: records one match** | one trace, the remaining click-map states, the session log, `build_dataset.py --check` lines |
+| S4 unattended | `python3 -I tools/venv_run.py . -m bloonsim.btv run --hours 3 --armed` (or `--matches 10`) | yes, per session | traces, log, dataset coverage |
+
+Wall time: D1 ~2 min, D2 ~3 min, D3 one match (~10-25 min), S4 as configured (`RUNBOOK.md:556`: about N x 7 min plus
+ingest). Disk: 25-35 MB per default-rules match (`RUNBOOK.md:560-561`). Run S4 when no evaluation is holding the
+machine (the ring overruns only under load; the file channel still records, `RUNBOOK.md:91-94`).
+
+---
+
+## 6. What remains impossible without a human, and why
+
+1. **macOS permission grants.** Screen Recording and Accessibility are granted per app in System Settings and confirmed
+   through a system dialog (`docs/io/LIVE_CALIBRATION.md:23-39`, `backends.py:3-6`); no command can grant them. S0
+   tells whether they are already granted for the terminal that runs the coordinator. If not, the user clicks twice,
+   once.
+2. **Steam running and logged in; the NK account signed in.** The game needs Steam (`launch_traced.py:7-8`); Battles TV
+   has a sign-in prompt (`CReplaySelectScreen::ShowSignInPrompt`, `CLoginScreen`). The dry run detects `LOGIN` and stops;
+   only the user can enter credentials. Likewise `CAlreadyOnlineScreen` (the account is open elsewhere).
+3. **Ads.** `OpenReplayWithAd` / `WatchAdForEntryTimedOut` exist in the binary. If the Steam client gates a replay
+   behind an ad or an energy / medallion cost, the navigator does not pay or watch: it treats the popup as `UNKNOWN`
+   and stops. Expectation: none on Steam (unverified until D2 / D3).
+4. **Window placement.** The window must be on one screen, uncovered, at a fixed size (`LIVE_CALIBRATION.md:20-22`).
+   The first launch's window is wherever macOS puts it; moving it programmatically needs Automation permission for
+   System Events (another human grant). The design tolerates any size (click map in window points, re-discovered when
+   the size changes) but not a covered window.
+5. **Approvals.** The launch, the first clicks, the first recording and every unattended session are the user's
+   decisions (their instruction). The ban risk of injected code is theirs to accept (`RUNBOOK.md:28-30`).
+6. **Judging the list.** Whether the rows show ranks, and which category holds strong players, is read off the D2
+   screenshots by a person once; the v2 picker then follows that choice.
+
+Everything else (discovery, calibration, navigation, watching, quitting, dataset build) runs without a human.
+
+---
+
+## 7. Gates (nothing starts before them)
+
+* **Gate 0 (now):** no command of section 5 runs. This document and the branches of section 4 are the only work.
+* **Gate 1:** the user approves D1 and D2 (dry runs: the game is launched without the recorder; D2 clicks in the menus
+  only). D1 can be approved alone (no clicks at all).
+* **Gate 2:** the user reviews `screen_calibration/btv/dryrun1/*.png` and `click_map.json`, and approves the click map
+  (`"approved": true, "approved_by": "<line>"`); `--armed` is refused without it (section 1f).
+* **Gate 3:** the user approves the first recorded match (D3), then unattended sessions (S4). Each session is one
+  command the coordinator runs; the user can stop any of them with `touch game_data/traces/STOP`.
+
+---
+
+## 8. Risks and the honest expectation
+
+* **Rules mismatch.** Battles TV matches are Arena with FreePowerups (`RUNBOOK.md:553-554`); the bot's target is
+  Assault / Boosts Only. The dataset keeps `Arena/Default` and other groups apart (`dataset_tables.py:3-4`) and nothing
+  Assault-shaped comes out of this loop. **Transfers:** tower placements per map / side (same maps, same tower
+  behaviour; D10's pro reference), opening sequences and their timing (eco vs farm, first towers), rush timing and sizes
+  relative to the sender's income, defender reaction delays (the priors already read by the kill finder,
+  `ROADMAP.md:887-890`). **Does not transfer:** power usage patterns (free powerups and the lottery tower,
+  `setup.py:139-141`), exact cash curves where the rules differ, anything about Boosts Only boosts. Private Assault
+  matches against the user's own second account stay the only source for those (`RUNBOOK.md:553-554`); this loop does
+  not replace them.
+* **Live replays hide loadouts** until first use (`mechanics_tips.md:74`): the `setup` record may show empty tower lists
+  for a live spectate. Checked on D3 (`setup slot` log lines); if so the picker prefers recorded replays.
+* **Spectator stream mirrors.** Both fields are mirrors (`RUNBOOK.md:45, 188-190`): cash is a network copy, exact only at
+  net ticks; the dataset already accounts for that (`dataset.py:37-39`). Fine for openings and placements; rush *size*
+  is exact (sends are messages), rush *affordability* is approximate.
+* **Picker quality in v1** is "first row": the high-rank preference depends on what the list shows (unknown) and lands
+  with v2. The post-hoc filter guarantees the dataset only pools default-rules, finished matches; it does not guarantee
+  strength.
+* **Detection brittleness.** Template thresholds are set on synthetic composites; the real client may render UI at a
+  scale or with effects (shine, flash animations: `yellow_button_flash` timelines in `battles_tv_button.json:92-150`)
+  that lower scores. Mitigation: multi-scale search, a mandatory-set per state, the 30 s multi-shot in D1, and the
+  rule that `UNKNOWN` never clicks.
+* **Ban risk.** Unchanged from today's recording (injected read-only dylib, no debugger); the loop adds synthetic mouse
+  events in menus and the spectator HUD, which are indistinguishable from a user's clicks at the OS level but are a
+  pattern (regular timing). Keep clicks at human pace (>= 0.3 s apart, randomised 0.3-0.9 s) and sessions to a few
+  hours. The user accepts this before Gate 3.
+* **Recorder change (v7) is optional.** If `btv-memscreen` cannot prove a safe vtable hook statically, the screen route
+  alone carries the design; the loss is only a second vote on the state.
+* **Expectation.** After D1-D3 and one 3-hour session: 8-15 traces, of which roughly half default-rules and finished
+  (the rest Bananza / Speed / abandoned, filtered post hoc); `--check` shows the first maps with 3+ matches. Ten
+  matches per competitive map (`RUNBOOK.md:548-550`) needs on the order of 10-20 session-hours, unattended.
