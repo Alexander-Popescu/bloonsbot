@@ -2,8 +2,18 @@
 
 Design: ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` sections 1b.4 (this module), 1c (the routes it drives),
 1f (safety). The navigator never decides *what* to watch (``bloonsim.btv.picker``) and never owns the game process
-(``bloonsim.btv.session``); it turns "go to the replay list", "search this name", "open row i", "quit spectating"
-into clicks and verifies every transition by re-detecting the screen state.
+or the input backend (``bloonsim.btv.session`` builds both: the only ``QuartzBackend(armed=True)`` is
+``session.armed_backend``, wrapped in ``session.GuardedBackend``); it turns "go to the replay list", "search this
+name", "open row i", "quit spectating" into clicks and verifies every transition by re-detecting the screen.
+
+**The session's seam** (``session.NavigatorLike`` / ``PickerAdapter`` / ``selfcheck``):
+``Navigator(detector, clickmap, backend, log)``; ``detect() -> state name``; ``click(state, button) -> bool`` (one
+guarded transition with retries; ``False`` when it did not happen, safety refusals raise); ``back()`` (escape
+once); ``screenshot(tag) -> path``; ``type_text(text)``; ``key(name)``; ``reset_match()``; for the picker
+``read_leaderboard(board) -> picker.T100Board`` (step A) and ``execute(action) -> rows`` (the ``ReplayRow`` list read
+after a ``SearchName`` / ``OpenStats`` / ``ScanList`` / ``Scroll``; ``None`` after ``OpenRow`` / ``NextPlayer`` /
+``NoneAvailable``). The errors subclass the session's handled types (``Stopped`` = ``StopRequested``, ``Refused`` =
+``ClickRefused``, ``Disarmed``, ``NeedsHuman`` = ``HumanNeeded``), so the session's ``except`` clauses catch them.
 
 Every input event passes one gate (:meth:`Navigator._gate`), in this order, and a refusal raises before the backend
 is called:
@@ -18,25 +28,24 @@ is called:
 6. pacing: at least ``min_click_gap_s`` (1 s) between clicks, randomised on top; more than ``max_clicks_per_match``
    (60) clicks outside list scrolling disarms (:class:`Disarmed`).
 
-The armed ``QuartzBackend`` is constructed in one place only, :func:`input_backend`, and only for a click map that
-carries ``"approved": true`` and a non-empty ``approved_by`` (section 7, gate 2) while the STOP file is absent;
-everything else gets ``DryRunBackend`` (pinned by a source scan, ``tests/btv/test_navigator.py``).
+Interfaces from the sibling branch ``btv-screenstate`` are duck-typed so the merge needs no edit:
 
-Interfaces from the sibling branch ``btv-screenstate`` are duck-typed here so the merge needs no edit:
-
-* the detector is an object with ``detect()`` or a plain callable; it returns a state name (``str``, or an enum
-  whose ``.name`` is the state) or a detection object with ``state`` and optionally ``window`` (``WindowInfo``:
-  ``x, y, w, h`` in points), ``denylist`` (rects in window points), ``words`` (the words read on the screen, a set
-  or a ``{word: found}`` dict; ``None`` = not read) and ``screenshot`` (a saved path);
+* the detector is an object with ``detect()`` / ``detect(frame)`` or a plain callable; with a ``frame`` parameter
+  the navigator grabs the game window first (``grab`` argument, default ``screen.backends.QuartzCapture`` of
+  ``find_game_window``). It returns a state name (``str``, or an enum whose ``.name`` is the state) or a detection
+  object with ``state`` and optionally ``window`` (``WindowInfo``: ``x, y, w, h`` in points), ``denylist`` (rects in
+  window points), ``words`` (the words read on the screen, a set or a ``{word: found}`` dict; ``None`` = not read)
+  and ``screenshot`` (a saved path);
 * the click map is the JSON schema of section 1b.1 (``{state: {button: {"x", "y", "w", "h", "template", ...}}}``
-  in window points, ``x, y`` the top-left corner), as a mapping or as an object with ``to_dict()`` / ``as_dict()``
-  / ``data``; ``approved`` / ``approved_by`` at the top level (or as attributes); denylisted rects under a
-  top-level or per-state ``denylist`` key in any nesting of lists / dicts. Indexed buttons (``row[2]``,
-  ``tab[global]``) are looked up as that key directly, else as ``row`` -> list index / ``tab`` -> dict key.
+  in window points, ``x, y`` the top-left corner; the states may sit under a ``"states"`` key), as a mapping or as
+  an object with ``to_dict()`` / ``as_dict()`` / ``data`` / ``states``; denylisted rects under a top-level or
+  per-state ``denylist`` key in any nesting of lists / dicts. Indexed buttons (``row[2]``, ``tab[global]``) are
+  looked up as that key directly, else as ``row`` -> list index / ``tab`` -> dict key.
 """
 
 from __future__ import annotations
 
+import inspect
 import random
 import re
 import time
@@ -44,11 +53,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from bloonsim.screen.actuator import DryRunBackend
-from bloonsim.screen.backends import KEYCODES, QuartzBackend
+from bloonsim.screen.backends import KEYCODES
+
+try:  # the session's handled exception types (stdlib-only module; it imports this one lazily, so no cycle)
+    from bloonsim.btv import session as _S
+
+    _StopBase, _RefuseBase, _DisarmBase, _HumanBase = (_S.StopRequested, _S.ClickRefused, _S.Disarmed,
+                                                       _S.HumanNeeded)
+except Exception:  # pragma: no cover - session absent
+    _StopBase = _RefuseBase = _DisarmBase = _HumanBase = RuntimeError  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STOP_FILE = ROOT / "game_data" / "traces" / "STOP"
+DEFAULT_CALIB_DIR = ROOT / "screen_calibration" / "btv"
+DEFAULT_LAYOUTS = DEFAULT_CALIB_DIR / "picker_layout.json"
 
 UNKNOWN = "UNKNOWN"
 STATES = ("MAIN_MENU", "LEADERBOARD", "PLAYER_STATS", "REPLAY_LIST", "SPECTATE_WAIT", "SPECTATING", "END_GAME",
@@ -101,6 +119,8 @@ FORBIDDEN_POPUP_WORDS: frozenset[str] = frozenset({"buy", "purchase", "ad", "ads
                                                    "pay", "unlock", "shop", "store", "spend"})
 #: margin (window points) around a denylisted rect that is refused too
 DENY_MARGIN = 4.0
+#: characters of a name -> key names (letters are typed unshifted: ``QuartzBackend.key`` lower-cases)
+_CHAR_KEYS = {" ": "space", "-": "minus", ".": "period"}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -114,16 +134,20 @@ class NavError(RuntimeError):
         self.state = state
 
 
-class Refused(NavError):
-    """A safety rule refused an input event; nothing reached the backend."""
+class Refused(NavError, _RefuseBase):
+    """A safety rule refused an input event; nothing reached the backend (``session.ClickRefused``)."""
 
 
-class Stopped(NavError):
-    """The STOP file exists: no further event (the session quits the game with ``--quit-on-stop``)."""
+class Stopped(NavError, _StopBase):
+    """The STOP file exists: no further event (``session.StopRequested``)."""
 
 
-class Disarmed(NavError):
-    """The rate cap was exceeded; the navigator posts nothing until a new one is built."""
+class Disarmed(NavError, _DisarmBase):
+    """The rate cap was exceeded; the navigator posts nothing until a new one is built (``session.Disarmed``)."""
+
+
+class NeedsHuman(NavError, _HumanBase):
+    """A state only the user can resolve (``LOGIN``; section 6 item 2) (``session.HumanNeeded``)."""
 
 
 class WrongState(NavError):
@@ -138,17 +162,14 @@ class QuitGame(NavError):
     """UNKNOWN persisted after one back: the session must quit the game (design 1b.4 / 1d)."""
 
 
-class NeedsHuman(NavError):
-    """A state only the user can resolve (``LOGIN``): the session stops and reports it (section 6 item 2)."""
+#: failures :meth:`Navigator.click` / :meth:`Navigator.execute` report as ``False`` / ``[]`` (the session
+#: re-detects and handles the screen); safety refusals are never swallowed
+_SOFT = (WrongState, TransitionFailed, QuitGame)
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# the duck-typed interfaces of btv-screenstate
+# the duck-typed interfaces
 # ------------------------------------------------------------------------------------------------------------------
-class Detector(Protocol):
-    def detect(self) -> Any: ...
-
-
 class Backend(Protocol):
     def move(self, x: float, y: float) -> None: ...
     def click(self, x: float, y: float, button: str = "left") -> None: ...
@@ -190,12 +211,14 @@ def _words(w: Any) -> frozenset[str] | None:
     return frozenset(str(t).casefold() for t in w)
 
 
-def _as_seen(d: Any) -> Seen:
+def _as_seen(d: Any, window: Any = None) -> Seen:
     if d is None or isinstance(d, str) or not hasattr(d, "state"):
-        return Seen(state_name(d), raw=d)
+        return Seen(state_name(d), window, raw=d)
     shot = getattr(d, "screenshot", None)
-    return Seen(state_name(d.state), getattr(d, "window", None), tuple(_rects(getattr(d, "denylist", None))),
-                _words(getattr(d, "words", None)), str(shot) if shot is not None else None, d)
+    win = getattr(d, "window", None)
+    return Seen(state_name(d.state), win if win is not None else window,
+                tuple(_rects(getattr(d, "denylist", None))), _words(getattr(d, "words", None)),
+                str(shot) if shot is not None else None, d)
 
 
 def _rect(e: Any) -> tuple[float, float, float, float] | None:
@@ -225,34 +248,35 @@ def _rects(obj: Any) -> Iterable[tuple[float, float, float, float]]:
 
 
 def clickmap_dict(cm: Any) -> dict[str, Any]:
-    """The click map as the JSON dict of design 1b.1."""
+    """The click map as the JSON dict of design 1b.1 (states at the top level)."""
     if cm is None:
         return {}
     if isinstance(cm, Mapping):
-        return dict(cm)
-    for attr in ("to_dict", "as_dict"):
-        f = getattr(cm, attr, None)
-        if callable(f):
-            return dict(f())
-    data = getattr(cm, "data", None)
-    if isinstance(data, Mapping):
-        out = dict(data)
-        for k in ("approved", "approved_by"):
-            if k not in out and hasattr(cm, k):
-                out[k] = getattr(cm, k)
-        return out
-    raise TypeError(f"cannot read a click map from {type(cm).__name__}")
-
-
-def is_approved(cm: Any) -> bool:
-    """Gate 2 (section 7): ``"approved": true`` (the boolean, not a truthy string) and a non-empty
-    ``approved_by`` line."""
-    if cm is None:
-        return False
-    d = clickmap_dict(cm)
-    ok = d.get("approved", getattr(cm, "approved", None))
-    by = d.get("approved_by", getattr(cm, "approved_by", None))
-    return ok is True and isinstance(by, str) and bool(by.strip())
+        d = dict(cm)
+    else:
+        d = None
+        for attr in ("to_dict", "as_dict"):
+            f = getattr(cm, attr, None)
+            if callable(f):
+                d = dict(f())
+                break
+        if d is None:
+            data = getattr(cm, "data", None)
+            states = getattr(cm, "states", None)
+            if isinstance(data, Mapping):
+                d = dict(data)
+            elif isinstance(states, Mapping):
+                d = {"states": dict(states)}
+                for k in ("denylist", "window", "frame_size"):
+                    if hasattr(cm, k):
+                        d[k] = getattr(cm, k)
+            else:
+                raise TypeError(f"cannot read a click map from {type(cm).__name__}")
+    st = d.get("states")
+    if isinstance(st, Mapping):
+        for k, v in st.items():
+            d.setdefault(k, v)
+    return d
 
 
 def denied_template(name: Any) -> bool:
@@ -276,54 +300,103 @@ def _table_key(state: str, button: str) -> tuple[str, str]:
 
 
 def text_keys(text: str) -> list[str]:
-    """The key names that type ``text`` (letters lower-cased, digits, space). Raises ``ValueError`` for a
-    character outside ``KEYCODES`` before anything is sent."""
+    """The key names that type ``text``: letters (lower-cased: typed unshifted), digits, space, ``-``, ``.``.
+    Raises ``ValueError`` for any other character (``_`` needs shift: not typeable) before anything is sent."""
     out = []
-    for ch in text:
-        k = "space" if ch == " " else ch.lower()
-        if len(k) == 1 and not k.isalnum():
-            raise ValueError(f"cannot type {ch!r} in {text!r}: no key code (letters, digits and space only)")
-        if k not in KEYCODES:
-            raise ValueError(f"cannot type {ch!r} in {text!r}: no key code")
+    for ch in str(text):
+        k = _CHAR_KEYS.get(ch, ch.lower())
+        if (len(k) == 1 and not (k.isascii() and k.isalnum())) or k not in KEYCODES:
+            raise ValueError(f"cannot type {ch!r} in {text!r}: no key code (letters, digits, space, - and . only)")
         out.append(k)
     return out
 
 
-# ------------------------------------------------------------------------------------------------------------------
-# the only armed backend
-# ------------------------------------------------------------------------------------------------------------------
-def _require_approved(clickmap: Any, stop_file: Path) -> None:
-    if not is_approved(clickmap):
-        raise Refused("refusing --armed: click_map.json is not approved (\"approved\": true and approved_by)")
-    if Path(stop_file).exists():
-        raise Refused(f"refusing --armed: the stop file {stop_file} exists")
+def _needs_arg(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+               for p in sig.parameters.values())
 
 
-def input_backend(armed: bool, clickmap: Any, *, stop_file: Path = DEFAULT_STOP_FILE, echo: bool = False) -> Any:
-    """``DryRunBackend`` unless ``armed``; armed only for an approved click map with the STOP file absent. The only
-    ``QuartzBackend(armed=True)`` of ``bloonsim/btv``."""
-    if not armed:
-        return DryRunBackend(echo=echo)
-    _require_approved(clickmap, stop_file)
-    return QuartzBackend(armed=True)
+class _WindowGrab:
+    """Default frame source: the game window (``find_game_window`` once, then ``QuartzCapture.grab``)."""
+
+    def __init__(self) -> None:
+        self.cap: Any = None
+
+    def __call__(self) -> Any:
+        from bloonsim.screen import backends as B
+
+        if self.cap is None:
+            w = B.find_game_window()
+            if w is None:
+                raise RuntimeError("the game window is not on screen")
+            self.cap = B.QuartzCapture(w["id"])
+        return self.cap.grab()
+
+
+@dataclass(frozen=True, slots=True)
+class Performed:
+    """What :meth:`Navigator.perform` did: the state the screen is on, the action, the row clicked (if any) and
+    ``done`` (``NoneAvailable``: the session ends)."""
+
+    state: str
+    action: Any
+    row: int | None = None
+    done: bool = False
+
+
+class ListScroller:
+    """``picker.ListScroller`` over the navigator: ``grab()`` asserts the list's state and returns a fresh frame;
+    ``scroll()`` is one guarded drag of ``<state>.scroll_down``."""
+
+    def __init__(self, nav: "Navigator", state: str = "LEADERBOARD") -> None:
+        self.nav, self.state = nav, state
+
+    def grab(self) -> Any:
+        s = self.nav.observe()
+        if s.state != self.state:
+            raise WrongState(f"reading {self.state}, the screen is {s.state}", s.state)
+        return self.nav.frame(fresh=False)
+
+    def scroll(self) -> None:
+        self.nav.scroll(self.state)
+
+
+def _action_fields(a: Any) -> dict[str, Any]:
+    out = {}
+    for k in ("name", "rank", "screen", "row", "category", "index", "reason"):
+        v = getattr(a, k, None)
+        if isinstance(v, (str, int, float)):
+            out[k] = v
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------------
 # the navigator
 # ------------------------------------------------------------------------------------------------------------------
 class Navigator:
-    def __init__(self, detector: Any, clickmap: Any, backend: Backend, log: Callable[[dict], None] | None = None,
-                 *, stop_file: Path | str = DEFAULT_STOP_FILE, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep, rng: random.Random | None = None,
-                 tries: int = 3, settle_s: float = 0.3, loading_s: float = 20.0, poll_s: float = 0.5,
-                 min_click_gap_s: float = 1.0, click_jitter_s: float = 0.6, key_gap_s: float = 0.12,
-                 max_clicks_per_match: int = 60, origin: tuple[float, float] | None = None,
-                 window_tol: float = 1.0) -> None:
+    def __init__(self, detector: Any, clickmap: Any, backend: Backend, log: Any = None, *,
+                 stop_file: Path | str = DEFAULT_STOP_FILE, grab: Callable[[], Any] | None = None,
+                 layouts: Mapping[str, Any] | str | Path | None = DEFAULT_LAYOUTS,
+                 calib_dir: Path | str | None = DEFAULT_CALIB_DIR, reader: Any = None,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+                 rng: random.Random | None = None, tries: int = 3, settle_s: float = 0.3, loading_s: float = 20.0,
+                 poll_s: float = 0.5, min_click_gap_s: float = 1.0, click_jitter_s: float = 0.6,
+                 key_gap_s: float = 0.12, max_clicks_per_match: int = 60, origin: tuple[float, float] | None = None,
+                 window_tol: float = 1.0, board: str = "global") -> None:
         self.detector = detector
         self.cm = clickmap_dict(clickmap)
         self.backend = backend
         self._log = log
         self.stop_file = Path(stop_file)
+        self._grab = grab
+        self._layouts_src = layouts
+        self._layouts: dict[str, Any] | None = None
+        self.calib_dir = Path(calib_dir) if calib_dir is not None else None
+        self.reader = reader
         self.clock, self.sleep = clock, sleep
         self.rng = rng if rng is not None else random.Random()
         self.tries, self.settle_s, self.loading_s, self.poll_s = tries, settle_s, loading_s, poll_s
@@ -331,27 +404,57 @@ class Navigator:
         self.max_clicks_per_match = max_clicks_per_match
         self.origin = origin
         self.window_tol = window_tol
+        self.board = board
         self.events: list[dict] = []
         self.clicks_this_match = 0
         self.disarmed: str | None = None
         self._last_click = -1e18
-        if getattr(backend, "armed", False) and not is_approved(clickmap):
-            raise Refused("an armed backend needs an approved click map")
+        self._last_action: Any = None
+        self._frame: Any = None
+        self._window: Any = None
+        self._shots = 0
 
     # ---- log ----
     def _ev(self, ev: str, **kw: Any) -> None:
         row = {"ev": ev, "t": round(self.clock(), 3), **kw}
         self.events.append(row)
-        if self._log is not None:
+        if self._log is None:
+            return
+        if hasattr(self._log, "row"):  # session.SessionLog
+            self._log.row(f"nav_{ev}", **kw)
+        elif callable(self._log):
             self._log(row)
 
-    # ---- detection ----
-    def detect(self) -> Seen:
+    # ---- frames and detection ----
+    def frame(self, *, fresh: bool = True) -> Any:
+        """The current game-window frame (``fresh=False``: the one the last detection used, if any)."""
+        if fresh or self._frame is None:
+            if self._grab is None:
+                self._grab = _WindowGrab()
+            g = self._grab()
+            if isinstance(g, tuple) and len(g) == 2:
+                self._frame, self._window = g
+            else:
+                self._frame = g
+        return self._frame
+
+    def observe(self) -> Seen:
+        """One detection (stop file first), normalised."""
         self.check_stop()
-        d = self.detector.detect() if hasattr(self.detector, "detect") else self.detector()
-        s = _as_seen(d)
+        det = self.detector
+        fn = det.detect if hasattr(det, "detect") else det
+        if _needs_arg(fn):
+            d = fn(self.frame())
+        else:
+            self._frame = None
+            d = fn()
+        s = _as_seen(d, self._window)
         self._ev("detect", state=s.state, **({"screenshot": s.screenshot} if s.screenshot else {}))
         return s
+
+    def detect(self) -> str:
+        """The current state name (``session.NavigatorLike``)."""
+        return self.observe().state
 
     def check_stop(self) -> None:
         if self.stop_file.exists():
@@ -359,8 +462,35 @@ class Navigator:
             raise Stopped(f"stop file {self.stop_file} present")
 
     def begin_match(self) -> None:
-        """Resets the per-match click count (call once per picked match)."""
+        """Resets the per-match click count (once per picked match)."""
         self.clicks_this_match = 0
+
+    reset_match = begin_match
+
+    def screenshot(self, tag: str) -> str | None:
+        """Saves the current frame under ``<calib_dir>/shots/<n>_<tag>.png`` (the detector's own ``screenshot``
+        when it has one); None when no frame can be had."""
+        self.check_stop()
+        if hasattr(self.detector, "screenshot"):
+            try:
+                return str(self.detector.screenshot(tag))
+            except TypeError:
+                return str(self.detector.screenshot())
+        try:
+            fr = self.frame()
+        except Exception as exc:  # no window: the screenshot is informative only
+            self._ev("screenshot_failed", tag=tag, why=repr(exc))
+            return None
+        if self.calib_dir is None:
+            return None
+        from bloonsim.screen.imaging import save_png
+
+        self._shots += 1
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(tag))[:60]
+        p = self.calib_dir / "shots" / f"{time.strftime('%Y%m%d_%H%M%S')}_{self._shots:04d}_{safe}.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        save_png(str(p), fr)
+        return str(p)
 
     # ---- click map ----
     def entry(self, state: str, button: str) -> Mapping[str, Any] | None:
@@ -399,7 +529,8 @@ class Navigator:
             return float(w.x), float(w.y)
         if self.origin is not None:
             return float(self.origin[0]), float(self.origin[1])
-        raise Refused("no window origin (the detection has no window and no origin was given)", seen.state)
+        raise self._refuse("no window origin (the detection has no window and no origin was given)", seen.state,
+                           "?")
 
     def _check_window(self, seen: Seen, e: Mapping[str, Any]) -> None:
         w = seen.window
@@ -415,12 +546,13 @@ class Navigator:
         if ww is None or wh is None:
             return
         if abs(float(w.w) - float(ww)) > self.window_tol or abs(float(w.h) - float(wh)) > self.window_tol:
-            raise Refused(f"window is {w.w}x{w.h} points, the click map was discovered at {ww}x{wh}", seen.state)
+            raise self._refuse(f"window is {w.w}x{w.h} points, the click map was discovered at {ww}x{wh}",
+                               seen.state, "?")
 
     # ---- the gate ----
     def _gate(self, seen: Seen, button: str, *, drag: bool = False) -> tuple[float, float, tuple]:
         """Every check before a click / drag on ``button`` of ``seen.state``; returns the screen point of the
-        centre, its window-point rect. Raises before the backend is touched."""
+        centre and its window-point rect. Raises before the backend is touched."""
         self.check_stop()
         if self.disarmed:
             raise Disarmed(f"disarmed: {self.disarmed}", seen.state)
@@ -429,9 +561,8 @@ class Navigator:
             raise self._refuse(f"state {st} is not recognised: no click", st, button)
         if st in HUMAN_STATES:
             raise self._refuse(f"state {st} needs the user: no click", st, button)
-        key = (st, button)
         if drag:
-            if key not in DRAGS:
+            if (st, button) not in DRAGS:
                 raise self._refuse(f"drag {button} is not allowed in {st}", st, button)
         elif _table_key(st, button) not in TRANSITIONS:
             raise self._refuse(f"click {button} is not allowed in {st}", st, button)
@@ -477,7 +608,7 @@ class Navigator:
             self._ev("disarmed", why=self.disarmed)
             raise Disarmed(self.disarmed)
 
-    def click(self, seen: Seen, button: str) -> None:
+    def _click(self, seen: Seen, button: str) -> None:
         """One guarded click on ``button`` of the state in ``seen`` (a fresh detection)."""
         sx, sy, rect = self._gate(seen, button)
         if self.clicks_this_match >= self.max_clicks_per_match:
@@ -494,7 +625,7 @@ class Navigator:
     def drag(self, seen: Seen, button: str = "scroll_down") -> None:
         """Scroll a list: press at 80 % of the area's height, move to 20 %, release (not counted in the cap)."""
         sx, sy, (x, y, w, h) = self._gate(seen, button, drag=True)
-        ox, oy = sx - (x + w / 2.0), sy - (y + h / 2.0)
+        oy = sy - (y + h / 2.0)
         y0, y1 = oy + y + 0.8 * h, oy + y + 0.2 * h
         self._pace()
         self.check_stop()
@@ -508,6 +639,7 @@ class Navigator:
         self._ev("drag", state=seen.state, button=button, x=round(sx, 1), y0=round(y0, 1), y1=round(y1, 1))
 
     def key(self, name: str, *, state: str | None = None) -> None:
+        """One key (stop file and disarm checked first; a name outside ``KEYCODES`` raises before any event)."""
         self.check_stop()
         if self.disarmed:
             raise Disarmed(f"disarmed: {self.disarmed}", state)
@@ -518,22 +650,54 @@ class Navigator:
         self.backend.key(name)
         self._ev("key", key=name, **({"state": state} if state else {}))
 
+    def type_text(self, text: str) -> None:
+        """Types ``text`` (no click, no return): every character is checked before the first key."""
+        keys = text_keys(text)
+        for k in keys:
+            self.key(k)
+
+    def back(self) -> None:
+        """Escape once (the session's ``UNKNOWN`` handling)."""
+        self.key("escape")
+
+    def click(self, state: str, button: str) -> bool:
+        """The session's click: one guarded transition ``state --button-->`` (``scroll_down``: one drag) with the
+        retries of :meth:`go`. ``True`` when the expected state was reached; ``False`` when the screen was not
+        ``state`` (nothing clicked) or the transition failed (one back done; the session re-detects). Safety
+        refusals, the stop file, the rate cap and ``LOGIN`` raise. A screen that is not ``state`` (``UNKNOWN``
+        included) sends nothing at all: the session runs its own UNKNOWN handling."""
+        try:
+            s = self.observe()
+            if s.state in HUMAN_STATES:
+                raise NeedsHuman(f"{s.state} needs the user", s.state)
+            if s.state != state or s.state == UNKNOWN:
+                raise WrongState(f"expected {state} before {button}, the screen is {s.state}", s.state)
+            if button == "scroll_down":
+                self.drag(s, button)
+                return True
+            self.go(state, button, seen=s)
+            return True
+        except _SOFT as exc:
+            self._ev("click_failed", state=state, button=button, why=str(exc), now=exc.state)
+            return False
+
     # ---- transitions ----
     def _settle(self) -> Seen:
         self.sleep(self.settle_s)
-        s = self.detect()
+        s = self.observe()
         t0 = self.clock()
         while s.state in TRANSIENT and self.clock() - t0 < self.loading_s:
             self.sleep(self.poll_s)
-            s = self.detect()
+            s = self.observe()
         return s
 
     def go(self, source: str, button: str, expect: Iterable[str] | None = None, *,
            seen: Seen | None = None) -> str:
         """``source --button--> expect``: detect, assert ``source``, click once, wait, re-detect; up to ``tries``
-        clicks while the screen stays on ``source``; then one back and the UNKNOWN handling."""
+        clicks while the screen stays on ``source``; then one back and the UNKNOWN handling. Returns the reached
+        state or raises."""
         exp = frozenset(expect) if expect is not None else TRANSITIONS.get(_table_key(source, button), frozenset())
-        s = seen if seen is not None else self.detect()
+        s = seen if seen is not None else self.observe()
         if s.state == UNKNOWN:
             st = self.handle_unknown(f"before {source}.{button}", s)
             raise TransitionFailed(f"UNKNOWN before {source}.{button}; recovered to {st}", st)
@@ -544,7 +708,7 @@ class Navigator:
             raise WrongState(f"expected {source} before {button}, the screen is {s.state}", s.state)
         same = source in exp
         for attempt in range(1, self.tries + 1):
-            self.click(s, button)
+            self._click(s, button)
             s = self._settle()
             if s.state in HUMAN_STATES:
                 raise NeedsHuman(f"{s.state} after {source}.{button}", s.state)
@@ -560,7 +724,7 @@ class Navigator:
         state the screen is on, or ``QuitGame``): the caller re-plans from there."""
         self._ev("transition_failed", src=source, button=button, want=sorted(exp), got=s.state,
                  **({"screenshot": s.screenshot} if s.screenshot else {}))
-        self.back(s)
+        self._back(s)
         s = self._settle()
         if s.state == UNKNOWN:
             st = self.handle_unknown(f"after {source}.{button} failed", s)
@@ -568,11 +732,11 @@ class Navigator:
         raise TransitionFailed(f"{source}.{button} did not reach {sorted(exp)}; after one back the screen is "
                                f"{s.state}", s.state)
 
-    def back(self, s: Seen) -> None:
+    def _back(self, s: Seen) -> None:
         """One back: the state's ``back`` button when it is allowed and mapped, else the escape key."""
         if (s.state, "back") in TRANSITIONS and self.entry(s.state, "back") is not None:
             try:
-                self.click(s, "back")
+                self._click(s, "back")
                 return
             except Refused:
                 pass
@@ -581,9 +745,11 @@ class Navigator:
     def handle_unknown(self, why: str, s: Seen) -> str:
         """UNKNOWN: screenshot, no click, escape once, re-detect; still UNKNOWN -> :class:`QuitGame`."""
         shot = s.screenshot
-        if shot is None and hasattr(self.detector, "screenshot"):
+        if shot is None:
             try:
-                shot = str(self.detector.screenshot())
+                shot = self.screenshot("unknown")
+            except Stopped:
+                raise
             except Exception as exc:  # a failed screenshot must not stop the handling
                 shot = f"screenshot failed: {exc!r}"
         self._ev("unknown", why=why, screenshot=shot)
@@ -603,7 +769,7 @@ class Navigator:
         want, ok = frozenset(states), frozenset(through) | TRANSIENT
         t0 = self.clock()
         while True:
-            s = self.detect()
+            s = self.observe()
             if s.state in want:
                 return s.state
             if s.state in HUMAN_STATES:
@@ -626,7 +792,7 @@ class Navigator:
         return self.go("LEADERBOARD", f"tab[{board}]")
 
     def scroll(self, state: str = "LEADERBOARD") -> None:
-        s = self.detect()
+        s = self.observe()
         if s.state != state:
             raise WrongState(f"scroll needs {state}, the screen is {s.state}", s.state)
         self.drag(s, "scroll_down")
@@ -641,10 +807,10 @@ class Navigator:
         """B1: click the search field, clear it, type ``name``, ``return``; the list is re-detected. A character
         without a key code raises before any event."""
         keys = text_keys(name)
-        s = self.detect()
+        s = self.observe()
         if s.state != "REPLAY_LIST":
             raise WrongState(f"search needs REPLAY_LIST, the screen is {s.state}", s.state)
-        self.click(s, "search_field")
+        self._click(s, "search_field")
         for _ in range(clear):
             self.key("backspace", state="REPLAY_LIST")
         for k in keys:
@@ -689,10 +855,27 @@ class Navigator:
         """``END_GAME --home-->`` the menu or the list (``continue`` when the map has no home)."""
         return self.go("END_GAME", "home" if self.entry("END_GAME", "home") is not None else "continue")
 
+    def ensure_replay_list(self) -> str:
+        """The Battles TV list from wherever the screen is (stays when already there)."""
+        s = self.observe()
+        if s.state == "REPLAY_LIST":
+            return s.state
+        if s.state != "MAIN_MENU":
+            self.to_main_menu()
+        return self.open_battles_tv()
+
+    def ensure_leaderboard(self, board: str = "global") -> str:
+        """The board's tab at the top of the list: always entered fresh from ``MAIN_MENU`` so the scroll position
+        is the one step A read (``T100Entry.screen`` counts drags from the top)."""
+        s = self.observe()
+        if s.state != "MAIN_MENU":
+            self.to_main_menu()
+        return self.open_leaderboard(board)
+
     def to_main_menu(self, max_steps: int = 6) -> str:
         """Back / home until ``MAIN_MENU`` from any recognised state (bounded)."""
         for _ in range(max_steps):
-            s = self.detect()
+            s = self.observe()
             if s.state == "MAIN_MENU":
                 return s.state
             if s.state == UNKNOWN:
@@ -715,7 +898,162 @@ class Navigator:
                     self.go(s.state, "back", seen=s)
             except (TransitionFailed, WrongState):
                 continue  # re-detect and go on from wherever the screen is now
-        s = self.detect()
+        s = self.observe()
         if s.state != "MAIN_MENU":
             raise TransitionFailed(f"MAIN_MENU not reached in {max_steps} steps", s.state)
         return s.state
+
+    # ---- the picker's seam (bloonsim.btv.picker, design 1c; session.PickerAdapter) ----
+    def layouts(self) -> dict[str, Any]:
+        """The picker's list layouts (``{"leaderboard": ListLayout, "replay_list": ListLayout}``), from the D2-fitted
+        ``picker_layout.json`` or as given; {} when there is none yet."""
+        if self._layouts is None:
+            src = self._layouts_src
+            if isinstance(src, Mapping):
+                self._layouts = dict(src)
+            elif src is not None and Path(src).is_file():
+                from bloonsim.btv.picker import load_layouts
+
+                self._layouts = load_layouts(src)
+            else:
+                self._layouts = {}
+        return self._layouts
+
+    def list_scroller(self, state: str = "LEADERBOARD") -> ListScroller:
+        """The picker's duck-typed ``ListScroller`` (``grab()`` / ``scroll()``) over ``state``'s list."""
+        return ListScroller(self, state)
+
+    def read_leaderboard(self, board: str | None = None, *, scan: Callable[..., Any] | None = None,
+                         **kw: Any) -> Any:
+        """Step A: ``MAIN_MENU -> LEADERBOARD`` (board tab), ``picker.scan_leaderboard`` over a
+        :class:`ListScroller`, back to ``MAIN_MENU``; saves ``t100_<board>_<date>.json`` in ``calib_dir`` and
+        returns the ``T100Board``. None (nothing recorded) when no leaderboard layout exists yet (before D2)."""
+        board = board or self.board
+        lay = self.layouts().get("leaderboard")
+        if lay is None:
+            self._ev("no_layout", list="leaderboard")
+            return None
+        if scan is None:
+            from bloonsim.btv.picker import scan_leaderboard as scan
+        self.ensure_leaderboard(board)
+        if self.reader is not None:
+            kw.setdefault("reader", self.reader)
+        b = scan(self.list_scroller("LEADERBOARD"), lay, board, **kw)
+        self.leaderboard_back()
+        if b is not None and self.calib_dir is not None and hasattr(b, "save"):
+            p = b.save(self.calib_dir)
+            self._ev("board_saved", board=board, path=str(p), entries=len(getattr(b, "entries", {}) or {}))
+        return b
+
+    def read_rows(self, state: str = "REPLAY_LIST") -> list[Any]:
+        """The replay rows on screen (``picker.read_replay_rows`` on a fresh frame); [] without a layout."""
+        lay = self.layouts().get("replay_list")
+        if lay is None:
+            self._ev("no_layout", list="replay_list")
+            return []
+        s = self.observe()
+        if s.state != state:
+            raise WrongState(f"reading {state}, the screen is {s.state}", s.state)
+        from bloonsim.btv.picker import read_replay_rows
+
+        return list(read_replay_rows(self.frame(fresh=False), lay, self.reader))
+
+    def execute(self, action: Any, *, picker: Any = None) -> list[Any] | None:
+        """``PickerAdapter``'s seam: :meth:`perform` the action, then the replay rows the list now shows
+        (``SearchName`` / ``OpenStats`` / ``ScanList`` / ``Scroll``) or None (``OpenRow`` / ``NextPlayer`` /
+        ``NoneAvailable``). A navigation failure (or a name with an untypeable character) is logged and gives []
+        (the picker moves on); safety refusals raise."""
+        from bloonsim.btv import picker as P
+
+        lists = (P.SearchName, P.OpenStats, P.ScanList, P.Scroll)
+        try:
+            self.perform(action, picker=picker)
+            if isinstance(action, lists):
+                return self.read_rows("REPLAY_LIST")
+            return None
+        except (*_SOFT, ValueError) as exc:
+            self._ev("action_failed", kind=type(action).__name__, why=str(exc),
+                     now=getattr(exc, "state", None))
+            return [] if isinstance(action, lists) else None
+
+    def perform(self, action: Any, *, picker: Any = None, board: str | None = None,
+                locate: Callable[[], int | None] | None = None, locate_tries: int = 2) -> Performed:
+        """Carry out one picker action with guarded clicks / drags / typing:
+
+        * ``SearchName`` (B1): the list (from anywhere), then :meth:`search` (a name with a character outside the
+          key map raises ``ValueError`` before any event);
+        * ``OpenStats`` (B2): the board fresh from the menu, ``screen`` drags, the row (``locate()`` -> on-screen
+          row of that rank, e.g. ``Picker.locate_rank`` on a fresh read; ``None`` scrolls once more, up to
+          ``locate_tries``, then :class:`TransitionFailed` without a click; without ``locate`` the cached ``row``),
+          ``PLAYER_STATS``, its replays button -> the player's ``REPLAY_LIST``;
+        * ``ScanList`` (C): the list, then its ``category[<name>]`` tab;
+        * ``OpenRow``: ``REPLAY_LIST.row[index]`` -> ``SPECTATE_WAIT | SPECTATING``; a failure calls
+          ``picker.release(pick, reason)`` (the row may be retried later) and re-raises;
+        * ``Scroll``: one drag of the current list (``REPLAY_LIST`` or ``LEADERBOARD``);
+        * ``NextPlayer``: stays on the list after a search (the next ``SearchName`` types over it), else back to
+          ``MAIN_MENU``;
+        * ``NoneAvailable``: back to ``MAIN_MENU`` and ``done`` (the session records nothing more).
+
+        ``SearchName`` / ``OpenStats`` / ``ScanList`` start a new pick: the per-match click count is reset."""
+        from bloonsim.btv import picker as P
+
+        board = board or self.board
+        self._ev("action", kind=type(action).__name__, **_action_fields(action))
+        prev, self._last_action = self._last_action, action
+        if isinstance(action, (P.SearchName, P.OpenStats, P.ScanList)):
+            self.begin_match()
+        if isinstance(action, P.SearchName):
+            text_keys(action.name)  # before any event
+            self.ensure_replay_list()
+            return Performed(self.search(action.name), action)
+        if isinstance(action, P.OpenStats):
+            self.ensure_leaderboard(board)
+            for _ in range(int(action.screen)):
+                self.scroll("LEADERBOARD")
+            row = int(action.row)
+            if locate is not None:
+                found = locate()
+                k = 0
+                while found is None and k < locate_tries:
+                    self.scroll("LEADERBOARD")
+                    found = locate()
+                    k += 1
+                if found is None:
+                    self._ev("rank_not_found", rank=action.rank, name=action.name)
+                    raise TransitionFailed(f"rank {action.rank} ({action.name!r}) not on the leaderboard screen: "
+                                           "no click on a guess", "LEADERBOARD")
+                row = int(found)
+            else:
+                self._ev("row_from_cache", rank=action.rank, row=row)
+            self.open_row(row, "LEADERBOARD")
+            return Performed(self.stats_replays(), action, row=row)
+        if isinstance(action, P.ScanList):
+            self.ensure_replay_list()
+            return Performed(self.go("REPLAY_LIST", f"category[{action.category}]"), action)
+        if isinstance(action, P.OpenRow):
+            try:
+                st = self.open_row(int(action.index), "REPLAY_LIST")
+            except NavError as exc:
+                if picker is not None and hasattr(picker, "release"):
+                    picker.release(action.pick, f"open row failed: {exc}")
+                raise
+            return Performed(st, action, row=int(action.index))
+        if isinstance(action, P.Scroll):
+            s = self.observe()
+            st = s.state if s.state in ("REPLAY_LIST", "LEADERBOARD") else "REPLAY_LIST"
+            self.scroll(st)
+            return Performed(st, action)
+        if isinstance(action, P.NextPlayer):
+            s = self.observe()
+            if s.state == "REPLAY_LIST" and isinstance(prev, P.SearchName):
+                return Performed(s.state, action)
+            return Performed(self.to_main_menu(), action)
+        if isinstance(action, P.NoneAvailable):
+            return Performed(self.to_main_menu(), action, done=True)
+        raise TypeError(f"not a picker action: {action!r}")
+
+    def spectate_failed(self, picker: Any, pick: Any, reason: str) -> None:
+        """The opened row never started recording (the watch loop saw no ``recording``): release it."""
+        self._ev("spectate_failed", reason=reason)
+        if picker is not None and hasattr(picker, "release"):
+            picker.release(pick, reason)

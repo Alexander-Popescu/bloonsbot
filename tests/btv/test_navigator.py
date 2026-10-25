@@ -3,8 +3,12 @@
 by the number of clicks the ``DryRunBackend`` has logged, or one entry per call) and a fake clock stands in for
 time. Pinned: the happy path's exact click sequence; 3 failed tries -> one back -> the UNKNOWN handling; UNKNOWN never
 clicks; denylisted regions, templates and buttons are refused before the backend; the STOP file stops the next
-event; the rate cap; typing a name (letters / digits / space, ``KEYCODES`` US-ANSI) and refusing any other character
-before an event; the armed backend only for an approved click map (source scan as ``tests/live/test_run.py``).
+event; the rate cap; typing a name (letters / digits / space / - / ., ``KEYCODES`` US-ANSI) and refusing any other
+character before an event; the session's seam (``detect() -> str``, ``click(state, button) -> bool``, ``back``,
+``screenshot``, ``type_text``, ``key``, ``read_leaderboard``, ``execute``; errors are the session's handled types);
+every picker action (``SearchName`` / ``OpenStats`` / ``ScanList`` / ``OpenRow`` / ``Scroll`` / ``NextPlayer`` /
+``NoneAvailable``) driven by a ``FakePicker``, also through the real ``session.PickerAdapter``; the navigator never
+builds an input backend (the only armed one is ``session.armed_backend``; source scan as ``tests/live/test_run.py``).
 """
 
 from __future__ import annotations
@@ -15,9 +19,12 @@ import random
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from bloonsim.btv import navigator as N
+from bloonsim.btv import picker as P
+from bloonsim.btv import session as S
 from bloonsim.screen.actuator import DryRunBackend
 from bloonsim.screen.backends import KEYCODES
 
@@ -48,7 +55,7 @@ def clickmap(**extra):
         "REPLAY_LIST": {"row[0]": R(100, 150, 600, 50), "row[1]": R(100, 210, 600, 50),
                         "search_field": R(500, 60, 250, 30), "back": R(10, 10, 40, 40, "back_icon"),
                         "category": {"popular": R(100, 60, 100, 30), "recent": R(210, 60, 100, 30)},
-                        "scroll_down": R(100, 150, 600, 400)},
+                        "scroll_down": R(100, 150, 600, 200)},
         "SPECTATING": {"home": R(10, 10, 40, 40, "home_icon"), "play": R(60, 10, 40, 40, "play_icon"),
                        "fast_forward": R(110, 10, 40, 40, "ff_icon"), "row[0]": R(100, 150, 600, 50)},
         "POPUP": {"yes": R(300, 350, 90, 40), "ok": R(400, 350, 90, 40), "close": R(600, 150, 30, 30)},
@@ -145,11 +152,18 @@ class ExplodingBackend:
         raise AttributeError(name)
 
 
+def _no_capture():
+    raise AssertionError("the navigator tried to capture the screen in a test")
+
+
 def nav(script, tmp_path, *, cm=None, backend=None, overrides=None, by_click=True, **kw):
     cm = cm if cm is not None else clickmap()
     backend = backend if backend is not None else DryRunBackend()
     det = FakeDetector(script, backend if by_click and isinstance(backend, DryRunBackend) else None, overrides)
     clk = FakeClock()
+    kw.setdefault("grab", _no_capture)
+    kw.setdefault("layouts", {})
+    kw.setdefault("calib_dir", tmp_path / "calib")
     n = N.Navigator(det, cm, backend, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep,
                     rng=random.Random(7), **kw)
     return n, det, backend, cm
@@ -178,7 +192,9 @@ def test_keycodes_letters_us_ansi():
 
 def test_text_keys():
     assert N.text_keys("Ab 9z") == ["a", "b", "space", "9", "z"]
-    for bad in ("pro_player", "name-x", "Zoë", "a.b", "tab\t"):
+    assert N.text_keys("x-y.z") == ["x", "minus", "y", "period", "z"]
+    assert KEYCODES["-"] == KEYCODES["minus"] == 27 and KEYCODES["period"] == KEYCODES["."] == 47
+    for bad in ("pro_player", "Zoë", "a/b", "tab\t", "a+b"):
         with pytest.raises(ValueError):
             N.text_keys(bad)
 
@@ -193,9 +209,11 @@ def test_typing_a_name_on_dryrun(tmp_path):
 
 def test_untypeable_name_raises_before_any_event(tmp_path):
     n, det, b, cm = nav(["REPLAY_LIST"], tmp_path)
-    for bad in ("x_Pro", "Zoë", "a-b"):
+    for bad in ("x_Pro", "Zoë", "a/b"):
         with pytest.raises(ValueError):
             n.search(bad)
+        with pytest.raises(ValueError):
+            n.type_text(bad)
     assert b.log == [] and det.calls == 0
 
 
@@ -295,9 +313,10 @@ def test_unknown_never_clicks(tmp_path):
     assert inputs(b) == ["key escape"]  # the one back of the UNKNOWN handling is a key, never a click
     n2, _, b2, _ = nav(["UNKNOWN"], tmp_path, backend=ExplodingBackend())
     with pytest.raises(N.Refused):
-        n2.click(N.Seen("UNKNOWN", WIN), "battles_tv")
+        n2._click(N.Seen("UNKNOWN", WIN), "battles_tv")
     with pytest.raises(N.Refused):
-        n2.click(N.Seen("SOMETHING_ELSE", WIN), "battles_tv")
+        n2._click(N.Seen("SOMETHING_ELSE", WIN), "battles_tv")
+    assert n2.click("UNKNOWN", "battles_tv") is False  # the session's click: no click, False
     # recovered after the escape: the step is not reported as done
     n3, _, b3, _ = nav(["UNKNOWN", "MAIN_MENU"], tmp_path, by_click=False)
     with pytest.raises(N.TransitionFailed) as ei:
@@ -428,15 +447,15 @@ def test_stop_file_stops_the_next_click(tmp_path):
 
 def test_rate_cap_per_match_disarms(tmp_path):
     n, det, b, cm = nav(["MAIN_MENU"], tmp_path, max_clicks_per_match=2)
-    s = n.detect()
-    n.click(s, "battles_tv")
-    n.click(s, "battles_tv")
+    s = n.observe()
+    n._click(s, "battles_tv")
+    n._click(s, "battles_tv")
     with pytest.raises(N.Disarmed):
-        n.click(s, "battles_tv")
+        n._click(s, "battles_tv")
     assert len(inputs(b)) == 2
-    n.begin_match()
-    with pytest.raises(N.Disarmed):  # disarmed stays disarmed
-        n.click(s, "battles_tv")
+    n.reset_match()
+    with pytest.raises(S.Disarmed):  # disarmed stays disarmed (the session's handled type)
+        n._click(s, "battles_tv")
     with pytest.raises(N.Disarmed):
         n.key("escape")
     assert len(inputs(b)) == 2
@@ -446,11 +465,12 @@ def test_click_faster_than_one_per_second_disarms(tmp_path):
     det = FakeDetector(["MAIN_MENU"])
     b = DryRunBackend()
     t = [0.0]
-    n = N.Navigator(det, clickmap(), b, stop_file=tmp_path / "STOP", clock=lambda: t[0], sleep=lambda s: None)
-    s = n.detect()
-    n.click(s, "battles_tv")
+    n = N.Navigator(det, clickmap(), b, stop_file=tmp_path / "STOP", clock=lambda: t[0], sleep=lambda s: None,
+                    grab=_no_capture, layouts={})
+    s = n.observe()
+    n._click(s, "battles_tv")
     with pytest.raises(N.Disarmed, match="click rate"):
-        n.click(s, "battles_tv")  # the sleep did not pass: the clock says 0 s since the last click
+        n._click(s, "battles_tv")  # the sleep did not pass: the clock says 0 s since the last click
     assert len(inputs(b)) == 1
 
 
@@ -472,11 +492,20 @@ def test_clickmap_object_and_enum_states(tmp_path):
     b = DryRunBackend()
     det = FakeDetector([_State.MAIN_MENU, _State.REPLAY_LIST], b)
     clk = FakeClock()
-    n = N.Navigator(det, CM(), b, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep)
+    n = N.Navigator(det, CM(), b, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep, grab=_no_capture,
+                    layouts={})
     assert n.open_battles_tv() == "REPLAY_LIST"
     assert n.entry("LEADERBOARD", "row[2]")["y"] == 180 and n.entry("LEADERBOARD", "tab[weekly]")["x"] == 200
     assert n.entry("LEADERBOARD", "row[99]") is None and n.entry("NOPE", "back") is None
     assert N.state_name("main_menu") == "MAIN_MENU" and N.state_name(None) == "UNKNOWN"
+    # states under a "states" key (the form session.phase1_gate reads), and an object with ``states``
+    cm = clickmap()
+    nested = {"states": {k: v for k, v in cm.items() if k.isupper()}, "denylist": cm["denylist"],
+              "window": cm["window"]}
+    assert N.clickmap_dict(nested)["MAIN_MENU"]["battles_tv"] == cm["MAIN_MENU"]["battles_tv"]
+    obj = SimpleNamespace(states=nested["states"], denylist=cm["denylist"])
+    assert N.clickmap_dict(obj)["REPLAY_LIST"]["back"] == cm["REPLAY_LIST"]["back"]
+    assert N.clickmap_dict(obj)["denylist"] == cm["denylist"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -503,44 +532,277 @@ def _armed_quartz_calls(path: Path) -> list[tuple[int, str | None]]:
     return out
 
 
-def test_armed_quartz_only_in_input_backend_after_the_approval_check():
+def test_armed_quartz_only_in_session_armed_backend_after_the_gate():
     found = {p.name: _armed_quartz_calls(p) for p in sorted(BTV.glob("*.py"))}
     found = {k: v for k, v in found.items() if v}
-    assert set(found) == {"navigator.py"}, found
-    calls = found["navigator.py"]
-    assert [fn for _, fn in calls] == ["input_backend"], calls
-    tree = ast.parse((BTV / "navigator.py").read_text(encoding="utf-8"))
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "input_backend")
-    req = [c.lineno for c in ast.walk(fn) if isinstance(c, ast.Call)
-           and getattr(c.func, "id", None) == "_require_approved"]
-    assert req and min(req) < calls[0][0], (req, calls)
+    assert set(found) == {"session.py"}, found
+    calls = found["session.py"]
+    assert [fn for _, fn in calls] == ["armed_backend"], calls
+    # inside armed_backend the gate check (a raise) comes before the construction
+    tree = ast.parse((BTV / "session.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "armed_backend")
+    raises = [r.lineno for r in ast.walk(fn) if isinstance(r, ast.Raise)]
+    assert raises and min(raises) < calls[0][0], (raises, calls)
+    # the navigator never names QuartzBackend at all: it only uses the backend it is given
+    nav_tree = ast.parse((BTV / "navigator.py").read_text(encoding="utf-8"))
+    names = {n.id for n in ast.walk(nav_tree) if isinstance(n, ast.Name)}
+    names |= {n.attr for n in ast.walk(nav_tree) if isinstance(n, ast.Attribute)}
+    names |= {a.name for n in ast.walk(nav_tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert "QuartzBackend" not in names
 
 
-def test_input_backend_refuses_without_approval(tmp_path, monkeypatch):
-    made = []
+def test_navigator_never_builds_a_backend(tmp_path, monkeypatch):
+    import bloonsim.screen.backends as B
 
-    class FakeQuartz:
-        def __init__(self, armed=False, **kw):
-            made.append(armed)
-            self.armed = armed
+    class NoQuartz:
+        def __init__(self, *a, **kw):
+            raise AssertionError("QuartzBackend constructed")
 
-    monkeypatch.setattr(N, "QuartzBackend", FakeQuartz)
-    stop = tmp_path / "STOP"
-    approved = clickmap(approved=True, approved_by="user 2026-10-26: click map reviewed, approved")
-    for cm in (None, clickmap(), clickmap(approved=True), clickmap(approved=True, approved_by="  "),
-               clickmap(approved="true", approved_by="x"), clickmap(approved=1, approved_by="x")):
-        with pytest.raises(N.Refused):
-            N.input_backend(True, cm, stop_file=stop)
-    stop.write_text("")
-    with pytest.raises(N.Refused, match="stop file"):
-        N.input_backend(True, approved, stop_file=stop)
-    stop.unlink()
-    assert made == []
-    assert isinstance(N.input_backend(False, None, stop_file=stop), DryRunBackend)
-    assert isinstance(N.input_backend(False, approved, stop_file=stop), DryRunBackend)
-    q = N.input_backend(True, approved, stop_file=stop)
-    assert made == [True] and q.armed is True
-    # the navigator itself refuses an armed backend with an unapproved map
-    with pytest.raises(N.Refused):
-        N.Navigator(FakeDetector(["MAIN_MENU"]), clickmap(), q, stop_file=stop)
-    N.Navigator(FakeDetector(["MAIN_MENU"]), approved, q, stop_file=stop)
+    monkeypatch.setattr(B, "QuartzBackend", NoQuartz)
+    n, det, b, cm = nav(["MAIN_MENU", "REPLAY_LIST"], tmp_path)
+    assert n.open_battles_tv() == "REPLAY_LIST" and n.backend is b
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the session's seam (session.NavigatorLike, GuardedNavigator, selfcheck)
+# ------------------------------------------------------------------------------------------------------------------
+def test_session_seam_names_and_error_types():
+    for m in ("detect", "click", "back", "screenshot", "type_text", "key", "read_leaderboard", "execute",
+              "reset_match"):
+        assert callable(getattr(N.Navigator, m)), m
+    assert S.selfcheck()["bloonsim.btv.navigator.Navigator"] == {
+        m: True for m in ("detect", "click", "back", "screenshot", "type_text", "key", "read_leaderboard", "execute")}
+    assert issubclass(N.Stopped, S.StopRequested) and issubclass(N.Refused, S.ClickRefused)
+    assert issubclass(N.Disarmed, S.Disarmed) and issubclass(N.NeedsHuman, S.HumanNeeded)
+
+
+def test_session_click_returns_bool(tmp_path):
+    # positional (detector, clickmap, backend, log) with a SessionLog: rows are "nav_*"
+    log = S.SessionLog(None)
+    b = DryRunBackend()
+    det = FakeDetector(["MAIN_MENU", "REPLAY_LIST", "REPLAY_LIST", "REPLAY_LIST", "REPLAY_LIST", "MAIN_MENU"], b)
+    clk = FakeClock()
+    n = N.Navigator(det, clickmap(), b, log, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep,
+                    grab=_no_capture, layouts={}, calib_dir=tmp_path)
+    assert n.detect() == "MAIN_MENU"
+    assert n.click("REPLAY_LIST", "row[0]") is False and inputs(b) == []  # not on that screen: nothing clicked
+    assert n.click("MAIN_MENU", "battles_tv") is True
+    assert n.click("REPLAY_LIST", "row[0]") is False  # 3 tries, one back, MAIN_MENU now
+    assert inputs(b)[1:] == [click_line(clickmap(), "REPLAY_LIST", "row[0]")] * 3 + [
+        click_line(clickmap(), "REPLAY_LIST", "back")]
+    assert n.detect() == "MAIN_MENU"
+    assert {r["kind"] for r in log.rows} >= {"nav_detect", "nav_click", "nav_transition_failed", "nav_click_failed"}
+    n.back()
+    n.type_text("Ab-1")
+    n.key("return")
+    assert inputs(b)[-6:] == ["key escape", "key a", "key b", "key minus", "key 1", "key return"]
+    # safety refusals are raised as the session's handled types, never swallowed into False
+    with pytest.raises(S.ClickRefused):
+        n.click("MAIN_MENU", "play")
+
+
+def test_session_click_scroll_down_is_a_drag(tmp_path):
+    n, det, b, cm = nav(["LEADERBOARD"], tmp_path)
+    assert n.click("LEADERBOARD", "scroll_down") is True
+    assert [ln.split()[0] for ln in inputs(b)] == ["move", "down", "move", "move", "move", "move", "up"]
+
+
+def test_detector_that_needs_a_frame_and_screenshot(tmp_path):
+    frames = []
+
+    def grab():
+        f = np.full((60, 80, 3), 40 + len(frames), np.uint8)
+        frames.append(f)
+        return f, SimpleNamespace(x=10.0, y=20.0, w=800.0, h=600.0)
+
+    seen = []
+
+    class FrameDetector:
+        def detect(self, frame):
+            seen.append(int(frame[0, 0, 0]))
+            return "MAIN_MENU" if len(seen) == 1 else "REPLAY_LIST"
+
+    b = DryRunBackend()
+    clk = FakeClock()
+    n = N.Navigator(FrameDetector(), clickmap(), b, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep,
+                    grab=grab, layouts={}, calib_dir=tmp_path / "calib")
+    assert n.open_battles_tv() == "REPLAY_LIST"
+    assert seen == [40, 41]  # one fresh frame per detection
+    e = clickmap()["MAIN_MENU"]["battles_tv"]
+    assert inputs(b) == [f"click left {10 + e['x'] + e['w'] / 2:.1f} {20 + e['y'] + e['h'] / 2:.1f}"]  # its origin
+    p = Path(n.screenshot("after open"))
+    assert p.is_file() and p.parent == tmp_path / "calib" / "shots" and p.name.endswith("_after_open.png")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the picker's actions (bloonsim.btv.picker) driven through the navigator
+# ------------------------------------------------------------------------------------------------------------------
+def _pick(i=0, name="ProOne", rank=1):
+    return P.Pick(t100_player=name, rank=rank, board="global", board_date="2026-10-25", picked_via="B1",
+                  row_text=f"{name} | other | map | d{i}", row_index=i)
+
+
+def _rows(*names):
+    return [P.ReplayRow(i, a, "other", "Logs", 10, "today", "recorded", 0.9, 0.9, 0.9) for i, a in enumerate(names)]
+
+
+class FakePicker:
+    """Scripted ``plan()`` / ``choose()`` answers; records the rows it was shown and every ``release``."""
+
+    def __init__(self, plans, chooses=()):
+        self.plans, self.chooses = list(plans), list(chooses)
+        self.shown, self.released = [], []
+
+    def plan(self):
+        return self.plans.pop(0)
+
+    def choose(self, rows, after):
+        self.shown.append((type(after).__name__, [r.left for r in rows]))
+        return self.chooses.pop(0)
+
+    def release(self, pick, reason=""):
+        self.released.append((pick.row_text, reason))
+
+
+@pytest.fixture()
+def rows_on_screen(monkeypatch):
+    """``picker.read_replay_rows`` replaced: the list shows ``current[0]``."""
+    current = [_rows("ProOne", "Nobody")]
+    monkeypatch.setattr(P, "read_replay_rows", lambda frame, layout, reader=None: list(current[0]))
+    return current
+
+
+def _frame_grab():
+    return np.zeros((60, 80, 3), np.uint8), WIN
+
+
+def test_search_name_then_open_row_through_the_session_adapter(tmp_path, rows_on_screen):
+    script = ["MAIN_MENU", "REPLAY_LIST", "REPLAY_LIST", "SPECTATE_WAIT"]
+    n, det, b, cm = nav(script, tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
+    pk = _pick(0)
+    fp = FakePicker([P.SearchName("ProOne", 1)], [P.OpenRow(0, pk)])
+    ad = S.PickerAdapter(None)
+    ad.picker = fp
+    assert ad.pick(n, "auto") is pk
+    assert fp.shown == [("SearchName", ["ProOne", "Nobody"])]
+    assert inputs(b) == [click_line(cm, "MAIN_MENU", "battles_tv"), click_line(cm, "REPLAY_LIST", "search_field"),
+                         *["key backspace"] * 24, *[f"key {k}" for k in "proone"], "key return",
+                         click_line(cm, "REPLAY_LIST", "row[0]")]
+
+
+def test_open_stats_route_b2(tmp_path, rows_on_screen):
+    script = ["MAIN_MENU", "LEADERBOARD", "LEADERBOARD", "LEADERBOARD", "LEADERBOARD", "PLAYER_STATS", "REPLAY_LIST"]
+    n, det, b, cm = nav(script, tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
+    rows = n.execute(P.OpenStats("ProOne", 23, screen=2, row=3))
+    assert [r.left for r in rows] == ["ProOne", "Nobody"]
+    drags = [i for i, ln in enumerate(inputs(b)) if ln.startswith("up ")]
+    clicks = [ln for ln in inputs(b) if ln.startswith("click")]
+    assert len(drags) == 2
+    assert clicks == [click_line(cm, "MAIN_MENU", "leaderboards"), click_line(cm, "LEADERBOARD", "tab[global]"),
+                      click_line(cm, "LEADERBOARD", "row[3]"), click_line(cm, "PLAYER_STATS", "replays")]
+    # with a locate() that does not see the rank at first: one more drag, then the row it found
+    n, det, b, cm = nav(script[:4] + ["LEADERBOARD"] * 2 + ["PLAYER_STATS", "REPLAY_LIST"], tmp_path)
+    answers = [None, 1]
+    st = n.perform(P.OpenStats("ProOne", 23, screen=2, row=3), locate=lambda: answers.pop(0))
+    assert st.state == "REPLAY_LIST" and st.row == 1
+    assert sum(ln.startswith("up ") for ln in inputs(b)) == 3
+    assert click_line(cm, "LEADERBOARD", "row[1]") in inputs(b)
+    # never seen: no click on a guess
+    n, det, b, cm = nav(script[:5] + ["LEADERBOARD"] * 4, tmp_path)
+    with pytest.raises(N.TransitionFailed, match="no click on a guess"):
+        n.perform(P.OpenStats("ProOne", 23, screen=2, row=3), locate=lambda: None)
+    assert not any("row[" in ln for ln in inputs(b)) and not any(
+        ln.startswith("click") and ln not in (click_line(cm, "MAIN_MENU", "leaderboards"),
+                                              click_line(cm, "LEADERBOARD", "tab[global]")) for ln in inputs(b))
+
+
+def test_scan_list_scroll_and_next_player(tmp_path, rows_on_screen):
+    script = ["MAIN_MENU", "REPLAY_LIST", "REPLAY_LIST", "REPLAY_LIST", "MAIN_MENU"]
+    n, det, b, cm = nav(script, tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
+    assert [r.left for r in n.execute(P.ScanList("recent"))] == ["ProOne", "Nobody"]
+    rows_on_screen[0] = _rows("Later")
+    assert [r.left for r in n.execute(P.Scroll("recent"))] == ["Later"]
+    assert n.execute(P.NextPlayer("nothing here")) is None  # after a scan: back to the menu
+    assert n.detect() == "MAIN_MENU"
+    e = cm["REPLAY_LIST"]["scroll_down"]
+    sx = WIN.x + e["x"] + e["w"] / 2
+    assert [ln for ln in inputs(b) if ln.startswith("click")] == [
+        click_line(cm, "MAIN_MENU", "battles_tv"), click_line(cm, "REPLAY_LIST", "category[recent]"),
+        click_line(cm, "REPLAY_LIST", "back")]
+    assert f"up {sx:.1f} {WIN.y + e['y'] + 0.2 * e['h']:.1f}" in inputs(b)
+
+
+def test_next_player_after_a_search_stays_on_the_list(tmp_path, rows_on_screen):
+    n, det, b, cm = nav(["REPLAY_LIST"], tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
+    assert n.execute(P.SearchName("abc", 3)) is not None
+    before = len(inputs(b))
+    assert n.perform(P.NextPlayer("empty")).state == "REPLAY_LIST"
+    assert len(inputs(b)) == before
+
+
+def test_next_player_after_b2_walks_back_to_the_menu(tmp_path):
+    script = ["REPLAY_LIST", "PLAYER_STATS", "LEADERBOARD", "MAIN_MENU"]
+    n, det, b, cm = nav(script, tmp_path)
+    n._last_action = P.OpenStats("x", 5, 0, 0)
+    assert n.perform(P.NextPlayer("list empty")).state == "MAIN_MENU"
+    assert inputs(b) == [click_line(cm, "REPLAY_LIST", "back"), click_line(cm, "PLAYER_STATS", "back"),
+                         click_line(cm, "LEADERBOARD", "back")]
+
+
+def test_none_available_records_nothing(tmp_path):
+    n, det, b, cm = nav(["MAIN_MENU"], tmp_path)
+    r = n.perform(P.NoneAvailable("no T100 match"))
+    assert r.done and r.state == "MAIN_MENU" and inputs(b) == []
+    ad = S.PickerAdapter(None)
+    ad.picker = FakePicker([P.NoneAvailable("none")])
+    assert ad.pick(n, "auto") is None and inputs(b) == []
+
+
+def test_open_row_failure_releases_the_pick(tmp_path):
+    n, det, b, cm = nav(["REPLAY_LIST"] * 4 + ["MAIN_MENU"], tmp_path)
+    pk = _pick(1)
+    fp = FakePicker([])
+    assert n.execute(P.OpenRow(1, pk), picker=fp) is None  # logged, not raised
+    assert fp.released and fp.released[0][0] == pk.row_text
+    assert [ev for ev in n.events if ev["ev"] == "action_failed"]
+    n.spectate_failed(fp, pk, "no recording line in 60 s")
+    assert len(fp.released) == 2
+
+
+def test_untypeable_search_name_gives_no_rows_and_no_event(tmp_path, rows_on_screen):
+    n, det, b, cm = nav(["MAIN_MENU"], tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
+    assert n.execute(P.SearchName("pro_name", 4)) == []
+    assert inputs(b) == [] and det.calls == 0
+
+
+def test_read_leaderboard_step_a(tmp_path, monkeypatch):
+    script = ["MAIN_MENU", "LEADERBOARD", "LEADERBOARD", "LEADERBOARD", "MAIN_MENU"]
+    n, det, b, cm = nav(script, tmp_path, grab=_frame_grab, layouts={"leaderboard": "LAYOUT"})
+    calls = []
+
+    def scan(scroller, layout, board, **kw):
+        calls.append((layout, board))
+        scroller.grab()
+        scroller.scroll()
+        scroller.grab()
+        tb = P.T100Board(board, "2026-10-25", 1.0e9)
+        tb.entries[1] = P.T100Entry(1, "ProOne", read_score=0.9)
+        return tb
+
+    tb = n.read_leaderboard("weekly", scan=scan)
+    assert calls == [("LAYOUT", "weekly")] and tb.entries[1].name == "ProOne"
+    assert (tmp_path / "calib" / "t100_weekly_20261025.json").is_file()
+    assert [ln for ln in inputs(b) if ln.startswith("click")] == [
+        click_line(cm, "MAIN_MENU", "leaderboards"), click_line(cm, "LEADERBOARD", "tab[weekly]"),
+        click_line(cm, "LEADERBOARD", "back")]
+    assert sum(ln.startswith("up ") for ln in inputs(b)) == 1
+    # through the session adapter (route config only)
+    n, det, b, cm = nav(script, tmp_path, grab=_frame_grab, layouts={"leaderboard": "LAYOUT"})
+    monkeypatch.setattr(P, "scan_leaderboard", scan)  # the default scan is picker.scan_leaderboard
+    ad = S.PickerAdapter(SimpleNamespace(route="auto"))
+    entries = ad.refresh_board(n, "global")
+    assert [e.name for e in entries] == ["ProOne"] and isinstance(ad.picker, P.Picker)
+    assert calls[-1] == ("LAYOUT", "global")
+    # before D2 there is no layout: nothing is read, nothing clicked, the session records nothing
+    n, det, b, cm = nav(["MAIN_MENU"], tmp_path)
+    assert n.read_leaderboard("global") is None and inputs(b) == []
