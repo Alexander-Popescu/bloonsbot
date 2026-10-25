@@ -10,9 +10,9 @@ name", "open row i", "quit spectating" into clicks and verifies every transition
 ``Navigator(detector, clickmap, backend, log)``; ``detect() -> state name``; ``click(state, button) -> bool`` (one
 guarded transition with retries; ``False`` when it did not happen, safety refusals raise); ``back()`` (escape
 once); ``screenshot(tag) -> path``; ``type_text(text)``; ``key(name)``; ``reset_match()``; for the picker
-``read_leaderboard(board) -> picker.T100Board`` (step A) and ``execute(action) -> rows`` (the ``ReplayRow`` list read
-after a ``SearchName`` / ``OpenStats`` / ``ScanList`` / ``Scroll``; ``None`` after ``OpenRow`` / ``NextPlayer`` /
-``NoneAvailable``). The errors subclass the session's handled types (``Stopped`` = ``StopRequested``, ``Refused`` =
+``read_leaderboard(board) -> picker.T100Board`` (step A) and ``execute(action, picker=) -> rows`` (the ``ReplayRow``
+list read after a ``SearchName`` / ``OpenStats`` / ``ScanList`` / ``Scroll``; ``None`` after ``OpenRow`` /
+``NextPlayer`` / ``NoneAvailable``; a failure sets ``last_failure``); ``can_type(text)``. The errors subclass the session's handled types (``Stopped`` = ``StopRequested``, ``Refused`` =
 ``ClickRefused``, ``Disarmed``, ``NeedsHuman`` = ``HumanNeeded``), so the session's ``except`` clauses catch them.
 
 Every input event passes one gate (:meth:`Navigator._gate`), in this order, and a refusal raises before the backend
@@ -413,6 +413,9 @@ class Navigator:
         self._frame: Any = None
         self._window: Any = None
         self._shots = 0
+        #: why the last :meth:`execute` failed (``{"kind": "untypeable_name" | "navigation", "why", "state"}``),
+        #: None when it succeeded: ``[]`` alone cannot tell a failed navigation from a search that found nothing
+        self.last_failure: dict[str, Any] | None = None
 
     # ---- log ----
     def _ev(self, ev: str, **kw: Any) -> None:
@@ -649,6 +652,15 @@ class Navigator:
         self.check_stop()
         self.backend.key(name)
         self._ev("key", key=name, **({"state": state} if state else {}))
+
+    @staticmethod
+    def can_type(text: str) -> bool:
+        """True when every character of ``text`` has a key code (:func:`text_keys` would not raise)."""
+        try:
+            text_keys(text)
+        except ValueError:
+            return False
+        return True
 
     def type_text(self, text: str) -> None:
         """Types ``text`` (no click, no return): every character is checked before the first key."""
@@ -962,17 +974,23 @@ class Navigator:
         """``PickerAdapter``'s seam: :meth:`perform` the action, then the replay rows the list now shows
         (``SearchName`` / ``OpenStats`` / ``ScanList`` / ``Scroll``) or None (``OpenRow`` / ``NextPlayer`` /
         ``NoneAvailable``). A navigation failure (or a name with an untypeable character) is logged and gives []
-        (the picker moves on); safety refusals raise."""
+        (None for ``OpenRow``, whose failure releases the pick through ``picker``) with :attr:`last_failure` set
+        (``kind`` ``untypeable_name`` or ``navigation``), so the caller does not count it as an empty search; on
+        success :attr:`last_failure` is None. Safety refusals raise."""
         from bloonsim.btv import picker as P
 
         lists = (P.SearchName, P.OpenStats, P.ScanList, P.Scroll)
+        self.last_failure = None
         try:
             self.perform(action, picker=picker)
             if isinstance(action, lists):
                 return self.read_rows("REPLAY_LIST")
             return None
         except (*_SOFT, ValueError) as exc:
-            self._ev("action_failed", kind=type(action).__name__, why=str(exc),
+            kind = "untypeable_name" if isinstance(exc, ValueError) and isinstance(action, P.SearchName) \
+                else "navigation"
+            self.last_failure = {"kind": kind, "why": str(exc), "state": getattr(exc, "state", None)}
+            self._ev("action_failed", kind=type(action).__name__, failure=kind, why=str(exc),
                      now=getattr(exc, "state", None))
             return [] if isinstance(action, lists) else None
 

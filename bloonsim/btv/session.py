@@ -663,11 +663,19 @@ class GuardedNavigator:
         self.log.row("screenshot", tag=tag, path=p)
         return p
 
+    def can_type(self, text: str) -> bool:
+        """True when the search field can take ``text``: the navigator's own ``can_type`` (its key map) when it has
+        one, else ASCII letters, digits, space, ``-`` and ``.`` (``_`` needs shift, non-ASCII has no key code)."""
+        fn = getattr(self.nav, "can_type", None)
+        if callable(fn):
+            return bool(fn(text))
+        return all((c.isascii() and c.isalnum()) or c in " -." for c in str(text))
+
     def type_text(self, text: str) -> None:
         self.stop.check()
         if self.policy.phase == "phase0":
             raise ClickRefused("dry run phase 0: no typing")
-        bad = [c for c in str(text) if not (c.isalnum() or c in " _-.")]
+        bad = [c for c in str(text) if not ((c.isascii() and c.isalnum()) or c in " -.")]
         if bad:
             raise ClickRefused(f"text {text!r}: characters outside the search-field set {bad}")
         self.log.row("type", text=text)
@@ -1442,6 +1450,10 @@ class Session:
             rej[key] = rej.get(key, 0) + 1
         row = {**pick_row(pick), "session_id": self.session_id}
         self.log.row("match", **row, trace=res.trace, result=asdict(res))
+        if res.outcome == "no_recording":  # the row opened but never recorded: the picker may retry it later
+            failed = getattr(self.c.picker, "spectate_failed", None)
+            if callable(failed):
+                failed(pick, res.reason or "no recording")
         mark = getattr(self.c.picker, "mark_recorded", None)
         if callable(mark):
             mark(pick, res.outcome)
@@ -1634,7 +1646,8 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
     """D2: launch **without the recorder**; print the planned main-menu points on a ``DryRunBackend``; then (unless
     ``no_click``) the armed backend clicks the menu walk :data:`PHASE1_WALK` (leaderboard tabs, one stats screen, the
     replay list and its categories), reads the T100 board once (``picker.refresh_board``), searches the rank-1 name
-    once and clears the field, goes back and quits. Each new state is screenshot and discovered before it is
+    once (the next typeable name when it holds a character the search field cannot type: ``untypeable_name`` in the
+    log) and clears the field, goes back and quits. Each new state is screenshot and discovered before it is
     clicked in. Never a replay row, a spectator control or a play / purchase button (:class:`ClickPolicy`)."""
     from bloonsim.screen.actuator import DryRunBackend
 
@@ -1709,6 +1722,16 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             summary["t100_entries"] = len(entries)
             summary["rank1"] = _attr(entries[0], "name", "t100_player") if entries else None
             log.row("board", board=cfg.board, entries=len(entries), rank1=summary["rank1"])
+            # the search below types the first name the search field can take (rank 1 unless it holds `_`, a
+            # shifted or a non-ASCII character)
+            for e in entries:
+                name = _attr(e, "name", "t100_player")
+                if name is None:
+                    continue
+                if nav.can_type(str(name)):
+                    summary["search_name"] = str(name)
+                    break
+                log.row("untypeable_name", name=str(name), rank=_attr(e, "rank"), where="dryrun phase 1")
             _home_menu_only(nav, sleep)
         for state, button, expect, tag in PHASE1_WALK:
             cur = nav.detect()
@@ -1721,8 +1744,8 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             shot = nav.screenshot(tag)
             summary["walk"].append({"button": f"{state}.{button}", "ok": ok, "after": after, "expected": expect,
                                     "screenshot": shot})
-        if nav.detect() == REPLAY_LIST and summary.get("rank1"):
-            name = str(summary["rank1"])
+        if nav.detect() == REPLAY_LIST and summary.get("search_name"):
+            name = str(summary["search_name"])
             nav.click(REPLAY_LIST, "search_field")
             nav.type_text(name)
             nav.key("return")
@@ -1819,12 +1842,25 @@ def _need(mod: Any, *names: str) -> Any:
     raise ComponentMissing(f"{who} has none of {names} (design docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md)")
 
 
+def _action_row(action: Any) -> dict[str, Any]:
+    """The plain fields of a picker action (name, rank, index, category) for a log row."""
+    out = {}
+    for k in ("name", "rank", "index", "category"):
+        v = getattr(action, k, None)
+        if isinstance(v, (str, int)):
+            out[k] = v
+    return out
+
+
 class PickerAdapter:
     """``picker.Picker`` (the route strategy) as :class:`PickerLike`. The picker decides, the **navigator executes**
     its actions (``SearchName`` / ``OpenStats`` / ``ScanList`` / ``OpenRow`` / ``Scroll`` / ``NextPlayer``):
-    ``navigator.read_leaderboard(board) -> picker.T100Board`` (step A) and ``navigator.execute(action) -> rows``
-    (the ``ReplayRow`` list the action opened; None for ``OpenRow``). Those two navigator names are the seam this
-    adapter assumes (see :func:`selfcheck`). Calls go to the navigator behind the :class:`GuardedNavigator` (its
+    ``navigator.read_leaderboard(board) -> picker.T100Board`` (step A) and ``navigator.execute(action, picker=) ->
+    rows`` (the ``ReplayRow`` list the action opened; None for ``OpenRow``; a failed ``OpenRow`` releases its pick
+    through ``picker``). Those two navigator names are the seam this adapter assumes (see :func:`selfcheck`). A
+    failed action (the navigator's ``last_failure``) is never shown to ``Picker.choose`` as an empty list (that
+    would count as an empty B1 search): the adapter moves to the next player instead, and a name the search field
+    cannot type is logged as ``untypeable_name`` and skipped for the session (``Picker.skip``). Calls go to the navigator behind the :class:`GuardedNavigator` (its
     clicks still pass the :class:`GuardedBackend`: stop file, phase, denylisted rectangles, rate cap); the stop file
     is checked before every action."""
 
@@ -1856,19 +1892,37 @@ class PickerAdapter:
         raw = self._raw(nav)
         execute = _need(raw, "execute", "perform")
         stop = nav.stop if isinstance(nav, GuardedNavigator) else None
+        log = nav.log if isinstance(nav, GuardedNavigator) else None
         action = self.picker.plan()
         list_action = None
         for _ in range(self.max_actions):
             if stop is not None:
                 stop.check()
             if isinstance(action, PK.NoneAvailable):
-                if isinstance(nav, GuardedNavigator):
-                    nav.log.row("none_available", reason=action.reason)
+                if log is not None:
+                    log.row("none_available", reason=action.reason)
                 return None
+            # the picker goes with the action: a failed OpenRow releases its pick (picker.release)
+            rows = execute(action, picker=self.picker)
+            failure = getattr(raw, "last_failure", None)
+            if failure:
+                # a failed navigation (or a name the search field cannot type) is not an empty search: the picker's
+                # choose() never sees it (B1 counts empty searches), the target is left for the next player
+                kind = str(failure.get("kind", "navigation")) if isinstance(failure, dict) else "navigation"
+                why = failure.get("why") if isinstance(failure, dict) else str(failure)
+                if log is not None:
+                    log.row(kind if kind == "untypeable_name" else "action_failed", action=type(action).__name__,
+                            **_action_row(action), reason=why)
+                if kind == "untypeable_name" and isinstance(action, PK.SearchName):
+                    skip = getattr(self.picker, "skip", None)
+                    if callable(skip):
+                        skip(action.rank, f"untypeable name {action.name!r}")
+                list_action = None
+                action = (self.picker.plan() if isinstance(action, PK.NextPlayer)
+                          else PK.NextPlayer(f"{type(action).__name__} failed ({kind}): {why}"))
+                continue
             if isinstance(action, PK.OpenRow):
-                execute(action)
                 return action.pick
-            rows = execute(action)
             if isinstance(action, (PK.SearchName, PK.OpenStats, PK.ScanList)):
                 list_action = action
                 action = self.picker.choose(list(rows or []), action)
@@ -1877,6 +1931,13 @@ class PickerAdapter:
             else:  # NextPlayer, or a scroll with no list open
                 action = self.picker.plan()
         return None
+
+    def spectate_failed(self, pick: Any, reason: str) -> None:
+        """The opened row never started recording (the watch loop's ``no_recording``): the picker forgets it
+        (``picker.release``) so a later visit may retry it."""
+        release = getattr(self.picker, "release", None)
+        if callable(release) and pick is not None and hasattr(pick, "row_text"):
+            release(pick, reason)
 
     def write_sidecar(self, trace: Path, pick: Any, session_id: str) -> Path:
         from bloonsim.btv import picker as PK
@@ -1932,6 +1993,8 @@ class _QuartzScreen:
 
     def __init__(self) -> None:
         self.cap = None
+        #: the ``WindowInfo`` of the last grab (points + backing scale): the discovery stores window points with it
+        self.window: Any = None
 
     def wait_window(self, timeout_s: float) -> bool:
         from bloonsim.screen import backends as B
@@ -1947,7 +2010,7 @@ class _QuartzScreen:
 
     def grab(self) -> Any:
         assert self.cap is not None
-        frame, _win = self.cap.grab()
+        frame, self.window = self.cap.grab()
         return frame
 
     def save(self, frame: Any, path: Path) -> None:
@@ -1960,14 +2023,20 @@ def _real_detector() -> Callable[[Any], str]:
     from bloonsim.btv import screenstate as S
 
     cls = getattr(S, "ScreenDetector", None) or getattr(S, "Detector", None) or getattr(S, "StateDetector", None)
-    if cls is not None:
-        det = cls()
-        return lambda frame: str(_attr(det.detect(frame), "state", "name", default=det.detect(frame)))
-    fn = _need(S, "detect", "detect_state", "classify")
-    return lambda frame: str(_attr(fn(frame), "state", "name", default=fn(frame)))
+    fn = cls().detect if cls is not None else _need(S, "detect", "detect_state", "classify")
+
+    def detect(frame: Any) -> str:
+        d = fn(frame)  # once per frame (a detection costs ~0.6 s)
+        return str(_attr(d, "state", "name", default=d))
+
+    return detect
 
 
-def _real_discoverer(cfg: SessionConfig) -> Callable[..., Any]:
+def _real_discoverer(cfg: SessionConfig, screen: Any = None) -> Callable[..., Any]:
+    """``screenstate.discover(frame, state=, click_map=, window=)``; ``window`` is the ``WindowInfo`` of the
+    ``screen``'s grab (dry run phase 0), so the first click map is stored in window points and not in frame pixels on
+    a Retina display. Without a grab (shots loaded from disk) the existing map's window applies."""
+
     def discover(state: str, shot: str | None, frame: Any) -> Any:
         from bloonsim.btv import screenstate as S
 
@@ -1976,7 +2045,9 @@ def _real_discoverer(cfg: SessionConfig) -> Callable[..., Any]:
             from bloonsim.screen.imaging import load_png
 
             frame = load_png(shot)
-        return fn(frame, state=state, click_map=cfg.click_map)
+        window = getattr(screen, "window", None)
+        kw = {"window": window} if window is not None else {}
+        return fn(frame, state=state, click_map=cfg.click_map, **kw)
 
     return discover
 
@@ -1992,10 +2063,11 @@ def real_components(cfg: SessionConfig, *, phase: int | None = None) -> Componen
         cm = load(cfg.click_map)
         return _need(N, "Navigator")(_real_detector_obj(), cm, backend, log)
 
+    screen = _QuartzScreen()
     return Components(launcher=_real_launcher(cfg), preconditions=_real_preconditions(cfg),
                       navigator_factory=nav_factory, picker=PickerAdapter(cfg),
                       feed_opener=default_feed_opener(cfg.ring_name), rules_check=None,
-                      screen=_QuartzScreen(), detector=_LazyFn(_real_detector), discoverer=_real_discoverer(cfg),
+                      screen=screen, detector=_LazyFn(_real_detector), discoverer=_real_discoverer(cfg, screen),
                       dataset=run_build_dataset, backend_factory=armed_backend)
 
 
@@ -2044,8 +2116,8 @@ def selfcheck() -> dict[str, Any]:
             rep[g] = found[0] if found else "MISSING"
         out[mod] = rep
     for mod, meths in (("bloonsim.btv.navigator.Navigator", ("detect", "click", "back", "screenshot", "type_text",
-                                                             "key", "read_leaderboard", "execute")),
-                       ("bloonsim.btv.picker.Picker", ("plan", "choose"))):
+                                                             "key", "read_leaderboard", "execute", "can_type")),
+                       ("bloonsim.btv.picker.Picker", ("plan", "choose", "release", "skip"))):
         modname, cls = mod.rsplit(".", 1)
         try:
             c = getattr(importlib.import_module(modname), cls)

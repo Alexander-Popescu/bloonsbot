@@ -443,6 +443,12 @@ def test_every_recorder_format_string_is_typed():
     assert must <= set(kinds.values()), must - set(kinds.values())
     assert kinds["recorder loaded into pid %d image %s"] == "loaded"
     assert sum(k == "inactive" for k in kinds.values()) == 4
+    # the screen hook of btv-memscreen and the players record
+    assert kinds["screen %s armed (DrawView hook, %u bytes)"] == "screen_armed"
+    assert kinds["players slot %d: '%s' vs '%s'"] == "players"
+    assert sum(k == "screen_off" for k in kinds.values()) == 7
+    e = P.parse_line("[2026-10-25 12:00:00] players slot 1: 'Pro One' vs 'x_y'")
+    assert e.kind == "players" and e["slot"] == 1 and e["names"] == ("Pro One", "x_y")
 
 
 # ---------------------------------------------------------------------------------------------------------------

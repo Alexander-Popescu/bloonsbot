@@ -115,6 +115,10 @@ _DORMANT = re.compile(r"^DORMANT: (.*?)(?:\. All hooked vtable entries restored.
 _UNLOADED = re.compile(r"^recorder unloaded(?: \(net ticks off the game thread: (\d+)\))?$")
 _WARNINGS = ("zlib compress failed", "net tick handled off the game thread")
 _HOOK_SKIPPED = re.compile(r"^(?:net-tick )?vtable entry .* hook (?:\d+ )?skipped$")
+#: the screen-state segment (btv-memscreen): ``screen <name> armed (DrawView hook, <n> bytes)`` / ``... screen
+#: segment off`` / ``... screen hook skipped|off`` (kind ``screen_off``), and the ``players`` record's names (``players slot N: 'a' vs 'b'``)
+_SCREEN_ARMED = re.compile(r"^screen (\S+) armed \(DrawView hook, (\d+) bytes\)$")
+_PLAYERS = re.compile(r"^players slot (\d+): '(.*)' vs '(.*)'$")
 
 
 def parse_line(line: str) -> LogEvent | None:
@@ -166,6 +170,13 @@ def parse_line(line: str) -> LogEvent | None:
         return ev("dormant", reason=m.group(1))
     if m := _UNLOADED.match(text):
         return ev("unloaded", net_off_thread=int(m.group(1)) if m.group(1) else None)
+    if m := _SCREEN_ARMED.match(text):
+        return ev("screen_armed", name=m.group(1), bytes=int(m.group(2)))
+    if (text.startswith("screen") and "screen segment off" in text) or text.endswith(("screen hook skipped",
+                                                                                      "screen hook off")):
+        return ev("screen_off", reason=text)
+    if m := _PLAYERS.match(text):
+        return ev("players", slot=int(m.group(1)), names=(m.group(2), m.group(3)))
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)

@@ -895,7 +895,8 @@ def test_picker_adapter_has_the_navigator_execute_the_actions(tmp_path):
         def __init__(self):
             self.done = []
 
-        def execute(self, action):
+        def execute(self, action, picker=None):
+            assert picker is ad.picker  # the adapter hands the picker over (a failed OpenRow releases its pick)
             self.done.append(type(action).__name__)
             return ["r0"] if isinstance(action, PK.SearchName) else None
 
@@ -910,6 +911,87 @@ def test_picker_adapter_has_the_navigator_execute_the_actions(tmp_path):
     plans.append(PK.SearchName("ProOne", 1))
     with pytest.raises(S.StopRequested):
         ad.pick(nav, "auto")
+
+
+def test_no_recording_releases_the_pick(tmp_path):
+    """A row that opened but never recorded (watch outcome ``no_recording``) is released for a later visit."""
+    from bloonsim.btv import picker as PK
+
+    released = []
+
+    class Rel:
+        def release(self, pick, reason=""):
+            released.append((pick.row_text, reason))
+
+    ad = S.PickerAdapter(S.SessionConfig())
+    ad.picker = Rel()
+    sess = S.Session(S.SessionConfig(traces=tmp_path), S.Components(launcher=lambda **kw: None, picker=ad),
+                     log=S.SessionLog(None))
+    pick = PK.Pick("ProOne", 1, "global", "2026-10-25", "B1", "ProOne vs Two")
+    sess._record(pick, S.MatchResult("finished"))
+    assert released == []
+    sess._record(pick, S.MatchResult("no_recording", reason="no recording within 60 s of the pick"))
+    assert released == [("ProOne vs Two", "no recording within 60 s of the pick")]
+
+
+def test_dryrun_phase1_untypeable_rank1_falls_back_to_the_next_name(rig_factory, tmp_path):
+    """A rank-1 name with ``_`` (no key code) does not end D2 with an error: the next typeable name is searched and
+    the session log says ``untypeable_name``."""
+    rig = rig_factory()
+    _approved_map(rig.click_map, approved=None, by=None)
+
+    class Underscore(FakePicker):
+        def refresh_board(self, nav, board):
+            super().refresh_board(nav, board)
+            return [{"rank": 1, "name": "Pro_One"}, {"rank": 2, "name": "Prö"}, {"rank": 3, "name": "ProThree"}]
+
+    rig.picker = Underscore()
+    log = S.SessionLog(None)
+    res = S.dryrun_phase1(rig.cfg(dry_out=tmp_path / "d1", armed=False), rig.comps(), log=log, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK, res
+    assert res["rank1"] == "Pro_One" and res["search_name"] == "ProThree"
+    assert rig.nav.typed[:2] == ["ProThree", "<return>"]
+    assert [(r["name"], r["rank"]) for r in log.kinds("untypeable_name")] == [("Pro_One", 1), ("Prö", 2)]
+    g = S.GuardedNavigator(rig.nav, S.ClickPolicy("phase1"), S.StopSwitch(tmp_path / "STOP"), log)
+    with pytest.raises(S.ClickRefused):  # the guard's set is the navigator's: `_` is refused before any key
+        g.type_text("Pro_One")
+
+
+def test_real_detector_detects_each_frame_once(monkeypatch):
+    from types import SimpleNamespace
+
+    from bloonsim.btv import screenstate as SS
+
+    calls = []
+
+    class Counting:
+        def detect(self, frame):
+            calls.append(frame)
+            return SimpleNamespace(state="MAIN_MENU")
+
+    monkeypatch.setattr(SS, "Detector", Counting)
+    det = S._real_detector()
+    assert det("f1") == "MAIN_MENU" and det("f2") == "MAIN_MENU"
+    assert calls == ["f1", "f2"]
+
+
+def test_real_discoverer_passes_the_grabbed_window(monkeypatch, tmp_path):
+    """Phase 0's first click map is stored in window points: the discovery gets the WindowInfo of the grab."""
+    from types import SimpleNamespace
+
+    from bloonsim.btv import screenstate as SS
+
+    seen = []
+    monkeypatch.setattr(SS, "discover", lambda frame, **kw: seen.append((frame, kw)) or {})
+    win = SimpleNamespace(x=0.0, y=25.0, w=1024.0, h=768.0, scale=2.0)
+    screen = S._QuartzScreen()
+    screen.cap = SimpleNamespace(grab=lambda: ("FRAME", win))
+    cfg = S.SessionConfig(click_map=tmp_path / "click_map.json")
+    disc = S._real_discoverer(cfg, screen)
+    disc(S.MAIN_MENU, None, screen.grab())
+    assert seen[-1] == ("FRAME", {"state": S.MAIN_MENU, "click_map": cfg.click_map, "window": win})
+    S._real_discoverer(cfg, S._QuartzScreen())(S.MAIN_MENU, None, "FRAME")  # nothing grabbed: the map's window
+    assert "window" not in seen[-1][1]
 
 
 # ------------------------------------------------------------------------------------------------------------------

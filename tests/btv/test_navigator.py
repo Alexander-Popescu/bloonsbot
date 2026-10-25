@@ -571,7 +571,9 @@ def test_session_seam_names_and_error_types():
               "reset_match"):
         assert callable(getattr(N.Navigator, m)), m
     assert S.selfcheck()["bloonsim.btv.navigator.Navigator"] == {
-        m: True for m in ("detect", "click", "back", "screenshot", "type_text", "key", "read_leaderboard", "execute")}
+        m: True for m in ("detect", "click", "back", "screenshot", "type_text", "key", "read_leaderboard", "execute",
+                          "can_type")}
+    assert S.selfcheck()["bloonsim.btv.picker.Picker"] == {m: True for m in ("plan", "choose", "release", "skip")}
     assert issubclass(N.Stopped, S.StopRequested) and issubclass(N.Refused, S.ClickRefused)
     assert issubclass(N.Disarmed, S.Disarmed) and issubclass(N.NeedsHuman, S.HumanNeeded)
 
@@ -765,6 +767,7 @@ def test_open_row_failure_releases_the_pick(tmp_path):
     assert n.execute(P.OpenRow(1, pk), picker=fp) is None  # logged, not raised
     assert fp.released and fp.released[0][0] == pk.row_text
     assert [ev for ev in n.events if ev["ev"] == "action_failed"]
+    assert n.last_failure is not None and n.last_failure["kind"] == "navigation"
     n.spectate_failed(fp, pk, "no recording line in 60 s")
     assert len(fp.released) == 2
 
@@ -773,6 +776,45 @@ def test_untypeable_search_name_gives_no_rows_and_no_event(tmp_path, rows_on_scr
     n, det, b, cm = nav(["MAIN_MENU"], tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
     assert n.execute(P.SearchName("pro_name", 4)) == []
     assert inputs(b) == [] and det.calls == 0
+    assert n.last_failure["kind"] == "untypeable_name"  # [] here is not "the search found nothing"
+    assert not n.can_type("pro_name") and not n.can_type("Pröne") and not n.can_type("PRO!")
+    assert n.can_type("Pro One-2.x")
+    assert n.execute(P.NextPlayer("next")) is None and n.last_failure is None  # a success clears it
+
+
+def test_adapter_failed_open_row_releases_the_pick_and_moves_on(tmp_path, rows_on_screen):
+    """session.PickerAdapter hands the picker to execute(): the failed OpenRow releases its pick (picker.release),
+    and the adapter does not return that pick (nothing was opened): the next plan() is asked instead."""
+    script = ["MAIN_MENU", "REPLAY_LIST", "REPLAY_LIST", "REPLAY_LIST", "REPLAY_LIST", "REPLAY_LIST", "MAIN_MENU"]
+    n, det, b, cm = nav(script, tmp_path, grab=_frame_grab, layouts={"replay_list": object()})
+    pk = _pick(0)
+    fp = FakePicker([P.SearchName("ProOne", 1), P.NoneAvailable("done")], [P.OpenRow(0, pk)])
+    ad = S.PickerAdapter(None)
+    ad.picker = fp
+    assert ad.pick(n, "auto") is None
+    assert [r for r, _why in fp.released] == [pk.row_text] and fp.plans == []
+    assert inputs(b).count(click_line(cm, "REPLAY_LIST", "row[0]")) == 3  # 3 tries, then one back
+
+
+def test_adapter_failed_navigation_is_not_an_empty_search(tmp_path):
+    """A SearchName whose navigation fails gives [] from execute() but is not shown to Picker.choose: B1 stays
+    enabled however many times it happens; an untypeable name is logged and skipped for the session."""
+    tb = P.T100Board("global", "2026-10-25", 1.0e9)
+    for rank, name in enumerate(["Alpha", "Beta", "Gamma", "pro_name"], 1):
+        tb.entries[rank] = P.T100Entry(rank, name, read_score=0.9)
+    picker = P.Picker(tb, route="B1", now=lambda: 1.0e9 + 60.0)
+    n, det, b, cm = nav(["MAIN_MENU"], tmp_path)  # battles_tv never leads to REPLAY_LIST: every search fails
+    log = S.SessionLog(None)
+    g = S.GuardedNavigator(n, S.ClickPolicy("armed"), S.StopSwitch(tmp_path / "STOP"), log)
+    ad = S.PickerAdapter(None, max_actions=16)
+    ad.picker = picker
+    assert ad.pick(g, "auto") is None
+    assert picker.b1_empty == 0 and not picker.b1_disabled
+    assert picker.exhausted == {4}  # the untypeable one only; the failed searches are retried later
+    (u,) = log.kinds("untypeable_name")
+    assert u["name"] == "pro_name" and u["rank"] == 4
+    assert {r["name"] for r in log.kinds("action_failed")} == {"Alpha", "Beta", "Gamma"}
+    assert not any(ln.startswith("key ") and ln not in ("key escape",) for ln in inputs(b))  # nothing typed
 
 
 def test_read_leaderboard_step_a(tmp_path, monkeypatch):

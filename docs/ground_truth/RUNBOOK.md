@@ -56,7 +56,8 @@ python3 -I tools/venv_run.py . tools/trace/build.py --regen
 
 This command:
 1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
-   `377/377 static checks passed` (324 before recorder v6, 310 before v5; section 3); UUID
+   `450/450 static checks passed` (377 before the screen hook of btv-memscreen, 324 before recorder v6, 310 before
+   v5; section 3); UUID
    `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
 2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
 3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
@@ -73,7 +74,8 @@ change, and in particular **before G3 session E8** (`docs/live/G3_PLAN_2026-10-2
 ```
 python3 -I tools/venv_run.py . tools/trace/build.py --regen
 ```
-Expect `377/377 static checks passed`: the 324 checks of v5 (310 before the bank rows) plus 53 new v6 checks (34
+Expect `450/450 static checks passed`: the 377 of v6 plus 73 for the screen hook and the `players` record of
+btv-memscreen (`tools/trace/gen_layout.py`). The 377 are the 324 checks of v5 (310 before the bank rows) plus 53 new v6 checks (34
 evidence rows: 3 `game.round_end*` for CGame+0xe17 and 31 `net.*` for the net-tick route and message fields; the
 hooked vtable entry `CGameScreen::HandleGameNetTick_thunk`; the vtable slot "CGameScreen +0x2d8
 INetworkEventDelegate vtable"; the data symbol `typeinfo for CGameScreen`; 13 function symbols (`CGame::ProcessGame`,
@@ -120,7 +122,11 @@ says so (flag `dormant`).
 
 `recorder.log` shows what happened: `hooks armed`, `ring btdb_live armed (64 x 1024 KiB)` (or `ring off`),
 `match N detected: local_slot=... online_flag=...`, `recording match N to ...`, `match N ended (...): ... net_ticks=...
-ring_commits=... ring_overflows=...`, or `DORMANT: ...`.
+ring_commits=... ring_overflows=...`, or `DORMANT: ...`. Since btv-memscreen it also says `screen btdb_screen armed
+(DrawView hook, 4096 bytes)` after `hooks armed` (or a line ending `screen segment off` / `screen hook skipped|off`;
+then the Battles TV navigator uses the screen detector alone) and, per match, `players slot N: '<name>' vs '<name>'`
+after each `setup slot N` line: the trace then holds a `players` record (type 24, the two player names) after each
+`setup` record, and the header stays `"version":6` (it declares the new record type).
 
 ## 4. Compare with the simulator (seconds to a few minutes)
 

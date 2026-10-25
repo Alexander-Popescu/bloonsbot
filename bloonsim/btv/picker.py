@@ -1018,6 +1018,12 @@ class Picker:
             return Scroll(category)
         return self.plan()  # the next category, or NoneAvailable after the last one
 
+    def skip(self, rank: int, reason: str = "") -> None:
+        """Skip the player of ``rank`` for the rest of the session without counting an empty search (e.g. a name the
+        search field cannot type)."""
+        self.exhausted.add(int(rank))
+        self._emit(event="skipped", rank=int(rank), reason=reason)
+
     def release(self, pick: Pick, reason: str = "") -> None:
         """The opened row never started recording (spectate failed): forget it so a later visit may retry."""
         self.seen.discard(pick.row_text)
