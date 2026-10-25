@@ -187,7 +187,9 @@ def test_swamp_speed_bananza_record(tmp_path):
     require_trace(SWAMP)
     rec = DS.ingest(SWAMP, tmp_path)
     assert (rec["map"], rec["ruleset"], len(rec["rounds"])) == ("swamp", "Speed_Bananza", 34)
-    assert len(rec["actions"]) == 1302 and len(rec["sends"]) == 163
+    # 1302 -> 1345 at 53e0327 (sim-chinook-ability): the 43 Chinook uses are now derived as UseAbility(HeliPilot, 8)
+    assert len(rec["actions"]) == 1345 and len(rec["sends"]) == 163
+    assert sum(1 for a in rec["actions"] if a["type"] == "UseAbility" and a["tower_type"] == "HeliPilot") == 43
     t = _types(rec)
     assert (t[(0, "PlaceTower")], t[(1, "PlaceTower")], t[(0, "SellTower")], t[(1, "SellTower")]) == (97, 90, 78, 53)
     # Temple sacrifices on field 1 are sells on the mirror, flagged from the deriver's notes
