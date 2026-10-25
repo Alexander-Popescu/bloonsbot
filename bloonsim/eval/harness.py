@@ -16,7 +16,10 @@ Player specs (bot and opponent, :func:`parse_spec`)
   ``decision.config.preset`` (``search:anytime,kill_finder_forks=8``), and after the last ``@`` the behaviour file
   of ``decision/behaviours/<behaviour>.json`` (or a path) the player decides with (``search:anytime@test_alt``;
   default ``default``); ``behaviour=<name>`` inside the preset means the same. ``EvalConfig.behaviour`` /
-  ``--behaviour`` sets it for a bot spec without its own ``@`` (:attr:`EvalConfig.bot_spec`);
+  ``--behaviour`` sets it for a bot spec without its own ``@`` (:attr:`EvalConfig.bot_spec`); ``loadout=map``
+  inside the preset is a player param, not a ``SearchConfig`` field: the job's loadout for that player is the
+  per-map choice of :mod:`bloonsim.decision.loadouts` (``search:default,behaviour=pro,loadout=map``; the strategy's
+  tower list when the table has no row for the map) and the player plays it; without it every job is as before;
 * ``br[:killfinder|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
   aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
   exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
@@ -251,7 +254,8 @@ def variant_spec(bot: str, ablate: str) -> str:
         behaviour_for(scfg)  # validates the behaviour file and its ``b:`` parameters
     except KeyError as e:
         raise ValueError(f"--ablate {ablate!r}: {e.args[0]}") from None
-    return f"search:{spec}" + (f"@{beh}" if beh else "")
+    lo = f",loadout={params['loadout']}" if params.get("loadout") is not None else ""  # the arm keeps its loadout
+    return f"search:{spec}{lo}" + (f"@{beh}" if beh else "")
 
 
 def load_exploiter_entries(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
@@ -295,7 +299,11 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
     if t in SCRIPTED_SHORT or ("," not in t and ":" not in t and t in _packaged()):
         return [(t, {"kind": "scripted", "strategy": t})]
     if t.startswith("search") and (len(t) == 6 or t[6] in ":@"):
-        base, beh = split_behaviour(t)
+        from bloonsim.decision.loadouts import split_loadout
+
+        # ``loadout=map`` is a player param next to the preset (decision/loadouts.py), not a SearchConfig field
+        u, lo = split_loadout(t)
+        base, beh = split_behaviour(u)
         spec = base[len("search"):].lstrip(":") or "default"
         if beh:
             from bloonsim.decision.behaviour import available, resolve_path
@@ -303,7 +311,7 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
             if not resolve_path(beh).exists():
                 raise ValueError(f"no behaviour {beh!r} in {t!r} (have {available()})")
             spec = f"{spec},behaviour={beh}"
-        return [(t, {"kind": "search", "preset": spec})]
+        return [(t, {"kind": "search", "preset": spec, **({"loadout": lo} if lo is not None else {})})]
     head, _, rest = t.partition(":")
     if head == "scripted":
         strat, *opts = rest.split(",")
@@ -400,10 +408,17 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
 
         noise_b, noise_o = ObsNoiseSpec.parse(cfg.obs_noise).text(), ObsNoiseSpec.parse(cfg.obs_noise_opponent).text()
 
-    def towers(params: dict[str, Any]) -> tuple[str, ...]:
+    def towers(params: dict[str, Any], map_name: str, slot: int) -> tuple[str, ...]:
         key = json.dumps(params, sort_keys=True, default=str)
+        if params.get("loadout") is None:  # the strategy's tower list, whatever the map (cache key as before)
+            if key not in cache:
+                cache[key] = loadout(PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items()))), gd)
+            return cache[key]
+        side = ("left", "right")[slot]  # MatchConfig.map_sides default
+        key = f"{key}|{map_name}|{side}"  # ``loadout=map``: decision/loadouts.py, per map and side
         if key not in cache:
-            cache[key] = loadout(PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items()))), gd)
+            cache[key] = loadout(PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items()))), gd,
+                                 map_name=map_name, side=side)
         return cache[key]
 
     jobs, metas = [], []
@@ -427,8 +442,8 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         po = player_spec(opp_params, *jo, log=(cfg.log_dir, game + "_opp", mseed) if cfg.log_dir else None,
                          noise=(noise_o, mseed) if noise_o else None)
         players = (pb, po) if bot_side == 0 else (po, pb)
-        lo0 = Loadout(towers(bot_params if bot_side == 0 else opp_params))
-        lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params))
+        lo0 = Loadout(towers(bot_params if bot_side == 0 else opp_params, map_name, 0))
+        lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params, map_name, 1))
         unk = dataclasses.replace(UnknownsConfig(), network_latency_s=lat) if lat > 0 else UnknownsConfig()
         mc = MatchConfig(map_name=map_name, loadouts=(lo0, lo1), seed=mseed, max_round=cfg.rounds,
                          max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full",

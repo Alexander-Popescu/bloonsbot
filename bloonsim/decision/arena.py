@@ -7,7 +7,8 @@ Player specs (strings, so jobs pickle and results are self-describing):
 * ``"search"`` or ``"search:<preset>"``: :class:`bloonsim.decision.player.SearchPlayer` with a preset of
   :mod:`bloonsim.decision.config` (its analyses run inline in the match process: the decisions depend only on the
   state and the work budget, never on wall time, so results are reproducible; latency is measured separately with
-  the worker pool, see :mod:`bloonsim.decision.latency`).
+  the worker pool, see :mod:`bloonsim.decision.latency`); ``,loadout=map`` in the preset plays the per-map loadout
+  of :mod:`bloonsim.decision.loadouts` (the strategy's tower list when the table has no row for the map).
 
 ``play(map, spec0, spec1, seed)`` plays one match (player 0 is the host and has map side ``left``);
 ``tournament(jobs, processes)`` runs many on a fork-start process pool and returns one dict per match.
@@ -55,21 +56,36 @@ def strategy_config(spec: str) -> Any:
 
 
 def make_player(spec: str, gd: Any) -> Any:
-    """A fresh player for ``spec`` (see the module docstring)."""
+    """A fresh player for ``spec`` (see the module docstring). A ``search`` spec with ``loadout=map``
+    (``search:default,loadout=map``) marks the player (``loadout_param``): :func:`loadout_towers` with the job's map
+    then gives the per-map loadout of ``decision/loadouts.py``."""
+    from bloonsim.decision.loadouts import split_loadout
+
+    spec, lo = split_loadout(spec)
     if spec == "search" or spec.startswith("search:"):
         from bloonsim.decision.config import preset
         from bloonsim.decision.player import SearchPlayer
 
         name = spec.split(":", 1)[1] if ":" in spec else "default"
-        return SearchPlayer(preset(name), gd=gd)
+        p = SearchPlayer(preset(name), gd=gd)
+        if lo is not None:
+            p.loadout_param = lo
+        return p
     from bloonsim.players.scripted import ScriptedPlayer
 
     return ScriptedPlayer(strategy_config(spec), gd=gd)
 
 
-def loadout_towers(player: Any) -> tuple[str, ...]:
+def loadout_towers(player: Any, map_name: str | None = None, side: str | None = None) -> tuple[str, ...]:
+    """The player's loadout: its strategy's tower list; for a ``loadout=map`` player (:func:`make_player`) with
+    ``map_name`` given, ``decision.loadouts.choose(map_name, side)`` (the tower list when the table has no row)."""
     cfg = getattr(player, "cfg", None)
-    return tuple(cfg.towers)
+    towers = tuple(cfg.towers)
+    if map_name is not None and getattr(player, "loadout_param", None) == "map":
+        from bloonsim.decision.loadouts import choose
+
+        return choose(map_name, side, fallback=towers)
+    return towers
 
 
 def play(job: MatchJob, gd: Any = None) -> dict[str, Any]:
@@ -82,8 +98,15 @@ def play(job: MatchJob, gd: Any = None) -> dict[str, Any]:
 
     gd = gd or load_game_data()
     players = [make_player(job.p0, gd), make_player(job.p1, gd)]
+    sides = ("left", "right")  # MatchConfig.map_sides default: player 0 defends the left field
+    towers = [loadout_towers(p, job.map_name, sides[i]) for i, p in enumerate(players)]
+    for p, t in zip(players, towers):
+        if getattr(p, "loadout_param", None) == "map":
+            from bloonsim.decision.loadouts import follow
+
+            follow(p, t)
     config = MatchConfig(map_name=job.map_name, seed=int(job.seed), max_round=job.max_round,
-                         loadouts=(Loadout(loadout_towers(players[0])), Loadout(loadout_towers(players[1]))),
+                         loadouts=(Loadout(towers[0]), Loadout(towers[1])),
                          visibility=visibility_preset(job.visibility))
     m = Match.new(config, gd)
     for i, p in enumerate(players):

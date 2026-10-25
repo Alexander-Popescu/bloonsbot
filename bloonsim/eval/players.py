@@ -7,7 +7,8 @@
   tests), ``rushes=False`` drops its scheduled rushes;
 * ``search``: the decision player (:class:`bloonsim.decision.player.SearchPlayer`) with ``preset`` (a
   :func:`bloonsim.decision.config.preset` string such as ``"default"`` or ``"default,kill_save_payouts=3"``);
-  thinks run inline, bound to the match's Rollout by the pool;
+  thinks run inline, bound to the match's Rollout by the pool; ``loadout="map"`` makes it play the match's loadout
+  (the per-map table of :mod:`bloonsim.decision.loadouts`, set by the harness; :func:`loadout` with the map);
 * ``br``: :class:`BestResponsePlayer` with ``finder`` (``killfinder`` = the exact kill finder, default |
   ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
   first two, :class:`~bloonsim.eval.killfinder.GreedyKillFinder` arguments for the stub);
@@ -52,7 +53,7 @@ class Recorder:
     file is closed with the ``summary`` record when the pool collects ``eval_report()`` at the end of the match."""
 
     def __init__(self, inner: Any, *, log_dir: str | None = None, game: str | None = None,
-                 seed: int | None = None) -> None:
+                 seed: int | None = None, follow_loadout: bool = False) -> None:
         self.inner = inner
         self.name = getattr(inner, "name", type(inner).__name__)
         self._leaks: list[tuple[int, int, int]] = []
@@ -61,6 +62,9 @@ class Recorder:
         self.game = game
         self.seed = seed
         self._sink: Any = None
+        #: ``loadout=map`` (``decision/loadouts.py``): at ``reset`` the player follows the match's loadout
+        #: (``MatchInfo.my_towers``, which the harness set to the table's choice for the map / side)
+        self.follow_loadout = bool(follow_loadout)
 
     def __getattr__(self, key: str) -> Any:  # only for attributes the recorder does not have (bind_match, cfg, ...)
         if key == "inner":
@@ -89,6 +93,10 @@ class Recorder:
             self.inner.log_sink = self._sink
             self.inner.log_match_id = str(self.game or self.name)
             self.inner.log_seed = self.seed
+        if self.follow_loadout:
+            from bloonsim.decision.loadouts import follow
+
+            follow(self.inner, info.my_towers)
         self.inner.reset(info)
 
     def _close_log(self) -> None:
@@ -450,6 +458,9 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
     seed = p.pop("log_seed", None)
     obs_noise = p.pop("obs_noise", None)
     noise_seed = p.pop("obs_noise_seed", None)
+    lo = p.pop("loadout", None)  # ``loadout=map``: decision/loadouts.py (the Recorder makes the player follow it)
+    if lo is not None and (lo != "map" or p.get("kind") != "search"):
+        raise ValueError(f"player param loadout={lo!r}: only 'map', on a decision-player (search) spec")
     if len(p) != len(spec.params):
         spec = dataclasses.replace(spec, params=tuple(sorted(p.items())))
     inner = build_inner(spec, gd)
@@ -457,14 +468,20 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
         from bloonsim.eval.noise import wrap
 
         inner = wrap(inner, str(obs_noise), noise_seed)
-    return Recorder(inner, log_dir=log_dir, game=game, seed=seed)
+    return Recorder(inner, log_dir=log_dir, game=game, seed=seed, follow_loadout=lo == "map")
 
 
-def loadout(spec: "PlayerSpec", gd: "GameData") -> tuple[str, ...]:
-    """The tower loadout of the player ``spec`` builds (its strategy's tower list)."""
+def loadout(spec: "PlayerSpec", gd: "GameData", map_name: str | None = None,
+            side: str | None = None) -> tuple[str, ...]:
+    """The tower loadout of the player ``spec`` builds (its strategy's tower list); a ``loadout=map`` spec with
+    ``map_name`` given: ``decision.loadouts.choose(map_name, side)`` (the tower list when the table has no row)."""
     p = player(spec, gd)
     cfg = getattr(p, "cfg", None)
     towers = tuple(getattr(cfg, "towers", ()) or ())
     if not towers:
         raise ValueError(f"player {p.name!r} has no tower list (cfg.towers); give the factory player one")
+    if map_name is not None and dict(spec.params).get("loadout") == "map":
+        from bloonsim.decision.loadouts import choose
+
+        return choose(map_name, side, fallback=towers)
     return towers

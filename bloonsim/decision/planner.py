@@ -1091,28 +1091,70 @@ class Planner:
 
     ``line_for(map)``: the stored searched line of the map, else the ``fallback`` strategy's line. ``changes``: the
     decision trace of plan changes. ``reserve_fn(obs)``: optional extra eco reserve (the checkpoint reserve
-    schedule), applied to every eco window."""
+    schedule), applied to every eco window.
 
-    def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", reserve_fn: Any = None) -> None:
+    ``line_for(map, towers)`` (branch ``pro-loadout``, ``decision/loadouts.py``): the line of that ``(map,
+    loadout)``: ``<pro_dir>/<map>/<key>.json``, then ``<pro_dir>/_pool/<key>.json`` (``key`` =
+    ``loadouts.loadout_key``: the sorted tower names joined by ``+``; ``pro_dir`` default ``decision/plans/pro``),
+    then the line of ``line_for(map)`` (its stored line only when that line brings the same loadout, else the
+    ``fallback`` strategy's) with ``base.towers`` replaced (``loadouts.retarget_line``) when its loadout differs.
+    ``towers`` (set by ``loadouts.follow`` for a ``loadout=map`` player) is what :meth:`attach` passes; None = the
+    line's own loadout (today's Planner exactly)."""
+
+    def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", reserve_fn: Any = None,
+                 pro_dir: str | None = None) -> None:
         self.plans_dir = plans_dir
         self.fallback = fallback
         self.reserve_fn = reserve_fn
+        self.pro_dir = pro_dir
+        self.towers: tuple[str, ...] | None = None
         self.changes: list[str] = []
         self.source = ""
 
-    def line_for(self, map_name: str, *, rushes: bool = False) -> Line:
-        line = stored_line(map_name, self.plans_dir)
-        if line is not None:
-            self.source = f"plan:{map_name}"
+    def line_for(self, map_name: str, towers: Sequence[str] | None = None, *, rushes: bool = False) -> Line:
+        if towers is not None:
+            line = self._loadout_line(map_name, tuple(towers))
         else:
-            line = strategy_line(self.fallback)
-            self.source = f"strategy:{self.fallback}"
+            line = stored_line(map_name, self.plans_dir)
+            if line is not None:
+                self.source = f"plan:{map_name}"
+            else:
+                line = strategy_line(self.fallback)
+                self.source = f"strategy:{self.fallback}"
         if not rushes:
             line = line.without_rushes()
         return line
 
+    def _loadout_line(self, map_name: str, towers: tuple[str, ...]) -> Line:
+        from pathlib import Path
+
+        from bloonsim.decision.lines import PLANS_DIR, load_line
+        from bloonsim.decision.loadouts import loadout_key, retarget_line
+
+        key = loadout_key(towers)
+        root = Path(self.pro_dir) if self.pro_dir is not None else PLANS_DIR / "pro"
+        for where in (map_name, "_pool"):
+            p = root / where / f"{key}.json"
+            if p.is_file():
+                line = load_line(p)
+                if loadout_key(line.towers) != key:
+                    raise ValueError(f"{p}: the line brings {loadout_key(line.towers)}, not {key}")
+                self.source = f"pro:{where}/{key}"
+                return line
+        line = stored_line(map_name, self.plans_dir)
+        if line is not None and loadout_key(line.towers) == key:
+            self.source = f"plan:{map_name}"
+            return line
+        line = strategy_line(self.fallback)
+        self.source = f"strategy:{self.fallback}"
+        if loadout_key(line.towers) != key:
+            line = retarget_line(line, towers)
+            self.source += f"+loadout:{key}"
+        return line
+
     def attach(self, player: Any, map_name: str, *, rushes: bool = False) -> Line:
-        line = self.line_for(map_name, rushes=rushes)
+        line = self.line_for(map_name, rushes=rushes) if self.towers is None else \
+            self.line_for(map_name, self.towers, rushes=rushes)
         player.set_line(line)
         player.line_reserve_fn = self.reserve_fn
         self.changes = [f"line {line.name} ({self.source})"]

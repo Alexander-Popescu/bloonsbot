@@ -1,0 +1,23 @@
+{
+ "version": 1,
+ "source": {
+  "dataset": "real_matches",
+  "manifest_sha256": null,
+  "group": "Arena/Default",
+  "rank_max": 100,
+  "matches": 0,
+  "players": 0
+ },
+ "weights": {
+  "winner": 1.0,
+  "loser": 0.25,
+  "unknown": 0.5
+ },
+ "params": {
+  "min_n": 5,
+  "split_min_n": 10,
+  "split_share": 0.25,
+  "selectable": 3
+ },
+ "maps": {}
+}
