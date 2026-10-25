@@ -63,6 +63,14 @@ def test_mine_record(dataset):
     # round 18: player 0's Ceramic + regrow MOAB rush with a Bloon Boost takes player 1 from 125 to 47 lives
     e = next(e for e in ev if e["round"] == 18 and e["sender"] == 0 and e["cost"] == 3150.0)
     assert e["boosted"] and (e["lives_before"], e["lives_after"]) == (125, 47) and e["family"] == "Ceramic"
+    # extractor v2: cash on every decision, the lottery slot, no attribution (the trace predates the auto-recorder)
+    assert rec["schema_version"] == DS.SCHEMA_VERSION == 2 and rec["extractor_version"] == DS.EXTRACTOR_VERSION == 2
+    assert all("cash_before" in a and "income_before" in a for a in rec["actions"])
+    assert (a0["cash_before"], a0["income_before"]) == (900.0, 250.0)  # the 500-dollar Ninja bought from 900
+    assert rec["lottery_tower"] is True
+    assert [(p["lottery"], p["name"], p["rank"]) for p in rec["players"]] == [("HeliPilot", None, None),
+                                                                              ("MortarTower", None, None)]
+    assert rec["attribution"]["status"] == "no_entry"
 
 
 def test_park_record_and_round_13_rush(dataset):
@@ -87,6 +95,48 @@ def test_park_record_and_round_13_rush(dataset):
     assert (e["sender"], e["family"], e["cost"], e["composition"], e["held"]) == (0, "BWZ", 2420.0,
                                                                                   {"ZebraGroup1": 11}, True)
     assert e["reaction_delay"] == 310 and e["response"][0]["tower_type"] == "GlueGunner"
+    assert all("cash_before" in a for a in rec["actions"]) and rec["lottery_tower"] is False
+    assert [(p["name"], p["rank"]) for p in rec["players"]] == [(None, None), (None, None)]
+
+
+def test_park_placements_and_sequences(dataset):
+    """The 23 placements of docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 1.2 (no winner: weight 0.5
+    each) and the merged purchase sequences."""
+    from bloonsim.trace import dataset_tables as DT
+
+    rec = _rec(dataset, PARK)
+    rows = DT.placements([rec])
+    assert len(rows) == 23 and {r["weight"] for r in rows} == {0.5} and {r["result"] for r in rows} == {"unknown"}
+    by = {s: [r for r in rows if r["slot"] == s] for s in (0, 1)}
+    assert [(r["tower"], r["r"], r["kept"]) for r in by[0]] == [
+        ("BananaFarm", 1, False), ("NinjaMonkey", 1, True), ("MonkeyFarmer", 5, False), ("BananaFarm", 5, False),
+        ("BoomerangThrower", 8, True), ("BananaFarm", 8, False), ("MonkeyFarmer", 9, True), ("BananaFarm", 11, True),
+        ("BananaFarm", 17, True)]
+    assert [(r["tower"], r["r"], r["kept"]) for r in by[1]] == [
+        ("MonkeyFarmer", 0, True), ("BananaFarm", 1, False), ("DartlingGun", 2, True), ("BananaFarm", 5, False),
+        ("DartlingGun", 6, True), ("BananaFarm", 8, False), ("BananaFarm", 9, True), ("GlueGunner", 10, True),
+        ("DartlingGun", 12, False), ("GlueGunner", 14, True), ("DartlingGun", 14, True), ("BananaFarm", 17, True),
+        ("BananaFarm", 19, True), ("DartlingGun", 19, True)]
+    ninja, boomerang = by[0][1], by[0][4]
+    assert (ninja["x"], ninja["y"], ninja["dt"], ninja["final_tiers"]) == (124.87, 194.38, 1135, [4, 2])
+    assert boomerang["final_tiers"] == [4, 2] and by[0][7]["final_tiers"] == [2, 4]  # the bank farm
+    assert by[1][0]["dt"] == -63 and by[1][0]["side"] == "right"
+    glue7, glue9 = by[1][7], by[1][9]
+    assert (glue7["targeting_modes"], glue7["targeting_rounds"], glue7["final_tiers"]) == (["Strong"], [11], [2, 3])
+    assert glue9["targeting_modes"] == ["Strong", "Close", "Strong"] and glue9["final_tiers"] == [2, 2]
+    assert sorted(glue9["stage_tiers_by_round"]) == [str(r) for r in range(14, 21)]
+    assert by[1][8]["sold_round"] == 12 and by[1][8]["stage_tiers_by_round"] == {"12": [0, 0]}
+    assert all(r["cash_before"] is not None for r in rows)
+    seqs = {s["slot"]: s for s in DT.sequences([rec])}
+    assert seqs[1]["purchase_key"][:4] == ["T:MonkeyFarmer", "T:BananaFarm", "U:1.0", "T:DartlingGun"]
+    assert seqs[0]["purchase_key"][:4] == ["T:BananaFarm", "T:NinjaMonkey", "U:0.0", "U:1.0"]
+    assert (seqs[0]["loadout_key"], seqs[1]["loadout_key"]) == ("BananaFarm+BoomerangThrower+NinjaMonkey",
+                                                                "BananaFarm+DartlingGun+GlueGunner")
+    assert sum(1 for st in seqs[1]["steps"] if st["kind"] == "target") == 4
+    assert sum(1 for st in seqs[1]["steps"] if st["kind"] == "place") == 14
+    assert all(st["cash_before"] is not None for s in seqs.values() for st in s["steps"])
+    st = seqs[1]["steps"][3]
+    assert (st["key"], st["r"], st["dt"], st["cash_before"]) == ("T:DartlingGun", 2, 936, 1068.0)
 
 
 def test_tables_and_priors_over_mine_and_park(dataset):
@@ -107,6 +157,15 @@ def test_tables_and_priors_over_mine_and_park(dataset):
     op = DT.OpponentPriors(pri, "Arena/Default")
     assert abs(sum(op.p_rush(13, income=550, cash=2000).values()) - 1.0) < 1e-12
     assert op.reaction_delay(0.5) == pytest.approx(296.5)
+    # 34 default-rules placements on 2 maps (4 sides), 4 sequences; none ranked, so the pro tables are empty
+    assert len(g["placements"]) == 34 and len(g["sequences"]) == 4
+    assert len({(r["map"], r["side"]) for r in g["placements"]}) == 4
+    assert DT.build_tables(recs, rank_max=100)["groups"] == {}
+    man = DS.load_manifest(dataset[0])["matches"]
+    assert {e["attribution"] for e in man.values()} == {"no_entry"}
+    assert all(e["ranks"] == [None, None] for e in man.values())
+    # the real traces root has no sidecar or session log yet
+    assert DS.read_session_log(MINE.parent.parent, names={}) == {}
 
 
 def test_park_stored_inputs_replay_in_spectator_mode(dataset):

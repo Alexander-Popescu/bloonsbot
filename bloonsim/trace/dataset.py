@@ -14,18 +14,26 @@ Layout of a dataset directory (default ``game_data/datasets/real_matches``, git-
     matches.jsonl                 one match record per line (schema below), sorted by match_id
     inputs/<match_id>.json        every derived input of the trace (mirror inputs included), for sim replays
     tables.json, priors.json      derived (bloonsim.trace.dataset_tables), rebuilt from matches.jsonl
+    pro_tables.json, pro_priors.json  the same over the top-100 leaderboard players only (rank filter)
 
 Match record (``SCHEMA`` / ``SCHEMA_VERSION``)::
 
     match_id, kind ("battles_tv" | "private" | "sandbox" | "training" | "offline"), map, sides, mode, ruleset, rules,
     spectating, local_slot, tick_offset (sim stamp = trace tick - tick_offset), ticks [first, last],
-    players: [{slot, side, towers, powers}] (the recorded loadouts),
+    lottery_tower (the lobby's random-roll slot was used: a 4th loadout tower is the lottery tower),
+    players: [{slot, side, towers, powers, lottery, name, rank, rank_date, rank_board}] (the recorded loadouts;
+             ``lottery`` = the lottery tower or None; ``name`` from the trace's ``players`` record (None before
+             recorder v7); ``rank`` / ``rank_date`` / ``rank_board`` = the leaderboard rank from the auto-recorder's
+             attribution (sidecar / session log, :func:`read_session_log`), None when unranked or unknown),
+    attribution: {status, source, session_id, picked_via, board, board_date, t100_player, opponent, t100_slot}
+             (status "matched" | "no_entry" | "no_players_record" | "unmatched" | "ambiguous"),
     rounds: [{round, start: [tick slot 0, tick slot 1]}],
     series: per slot [[tick, cash, income, lives], ...] every SERIES_PERIOD ticks plus round starts,
     round_state: per slot {round: {tick, cash, income, lives, board_spent, farms}} at each round start,
     lives: per slot [[tick, lives], ...] at every change (network event 9 on a mirror),
     actions: the players' decisions in trace ticks (PlaceTower, UpgradeTower, SellTower, SetTargeting, UseAbility,
-             TowerCommand, SendBloons, ActivatePower, WithdrawBank), each {tick, p, r, dt, type, ...},
+             TowerCommand, SendBloons, ActivatePower, WithdrawBank), each {tick, p, r, dt, type, cash_before,
+             income_before, ...} (the actor's cash and income in the latest frame before the action's tick),
     sends: every sent wave seen in a receiver's sent queue (independent of the deriver): {tick (sender stamp),
            p (sender), r, dt, bloonset, bloon, count, interval, camo, regen, cost, eco, arrive, head, end, wave_id},
     counts: per slot counts of the high-volume inputs not listed in actions (CollectAt, HoverCollect, SetAimPoint,
@@ -62,9 +70,11 @@ if TYPE_CHECKING:
     from bloonsim.trace.diff import DiffReport
 
 SCHEMA = "bloonsim-real-match"
-SCHEMA_VERSION = 1
+#: 2: players[].name / rank / rank_date / rank_board / lottery, attribution, lottery_tower, actions[].cash_before /
+#: income_before
+SCHEMA_VERSION = 2
 #: bump when the extraction changes what a record contains (the manifest records it; --check flags old records)
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 MANIFEST = "manifest.json"
 MATCHES = "matches.jsonl"
 INPUTS_DIR = "inputs"
@@ -108,13 +118,199 @@ def default_dataset_dir() -> Path:
 
 
 def human_traces(root: Path) -> list[Path]:
-    """Traces of real human matches under ``root``: ``battles_tv/*.btrace`` (spectated) and ``private/*.btrace``
-    (own private matches), sorted by name."""
+    """Traces of real human matches under ``root``: ``battles_tv/*.btrace`` (spectated), ``private/*.btrace``
+    (own private matches), then the auto-recorder's traces in ``root`` itself (the recorder's ``--dir``): a
+    ``*.btrace`` there counts only when it has the picker's sidecar ``<stem>.meta.json`` (other root-level traces
+    are the user's own sessions). Each group sorted by name."""
     out: list[Path] = []
     for sub in ("battles_tv", "private"):
         d = root / sub
         if d.is_dir():
             out += sorted(p for p in d.iterdir() if p.suffix == ".btrace")
+    if root.is_dir():
+        out += sorted(p for p in root.iterdir() if p.suffix == ".btrace" and sidecar_path(p).is_file())
+    return out
+
+
+def traces_root_of(trace: Path) -> Path:
+    """The traces root a trace belongs to: the parent of ``battles_tv/`` / ``private/`` / ``validation/``, else the
+    trace's own directory (the auto-recorder writes into the root)."""
+    trace = Path(trace)
+    return trace.parent.parent if trace.parent.name in ("battles_tv", "private", "validation") else trace.parent
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# attribution: the auto-recorder's sidecars and session logs (player name and leaderboard rank per match)
+SIDECAR_SUFFIX = ".meta.json"
+#: the picker's per-match fields a sidecar / session-log ``match`` row carries (``bloonsim.btv.picker.Pick``)
+ATTRIBUTION_FIELDS = ("t100_player", "rank", "board", "board_date", "opponent", "opponent_rank", "picked_via",
+                      "row_text", "replay_kind", "session_id", "matched_by")
+
+
+def sidecar_path(trace: str | Path) -> Path:
+    """``<dir>/<trace stem>.meta.json`` (the rule of ``bloonsim.btv.picker.sidecar_path``)."""
+    p = Path(trace)
+    return p.with_name(p.stem + SIDECAR_SUFFIX)
+
+
+def session_log_paths(traces_root: Path) -> list[Path]:
+    """The auto-recorder's JSONL session logs that belong to ``traces_root``: ``session_*.jsonl`` in the root, in
+    ``battles_tv/`` and in ``sessions/``, and the CLI default ``screen_calibration/btv/session_*.jsonl`` of the
+    checkout that holds ``game_data/traces`` (``bloonsim/btv/__main__.py``: ``--log`` defaults there)."""
+    root = Path(traces_root)
+    dirs = [root, root / "battles_tv", root / "sessions"]
+    if root.parent.name == "game_data":
+        dirs.append(root.parent.parent / "screen_calibration" / "btv")
+    out: list[Path] = []
+    for d in dirs:
+        if d.is_dir():
+            out += sorted(p for p in d.glob("session_*.jsonl") if p.is_file())
+    return out
+
+
+def _attribution_row(d: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(d, dict) or not d.get("t100_player") or d.get("rank") is None:
+        return None
+    out = {k: d.get(k) for k in ATTRIBUTION_FIELDS}
+    try:
+        out["rank"] = int(out["rank"])
+        out["opponent_rank"] = int(out["opponent_rank"]) if out.get("opponent_rank") is not None else None
+    except (TypeError, ValueError):
+        return None
+    return out
+
+
+def session_entries(traces_root: Path, logs: Sequence[Path] | None = None) -> dict[str, dict[str, Any]]:
+    """match_id (trace stem) -> the picker's attribution of that match: every sidecar ``*.meta.json`` in the root,
+    ``battles_tv/`` and ``private/`` (``source = "sidecar"``), and every row of the session logs (``logs``, default
+    :func:`session_log_paths`) that carries ``t100_player``, ``rank`` and ``trace`` (the session's ``match`` rows;
+    ``source = "session_log"``). A sidecar wins over a log row; a later log row over an earlier one."""
+    root = Path(traces_root)
+    out: dict[str, dict[str, Any]] = {}
+    for path in (session_log_paths(root) if logs is None else [Path(p) for p in logs]):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            row = _attribution_row(d) if isinstance(d, dict) and d.get("trace") else None
+            if row is None:
+                continue
+            row.update(source="session_log", log=path.name, trace=Path(str(d["trace"])).name)
+            out[Path(str(d["trace"])).stem] = row
+    for d in (root, root / "battles_tv", root / "private"):
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("*" + SIDECAR_SUFFIX)):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            row = _attribution_row(raw)
+            if row is None:
+                continue
+            stem = Path(str(raw.get("trace") or "")).stem or p.name[: -len(SIDECAR_SUFFIX)]
+            row.update(source="sidecar", trace=stem + ".btrace")
+            out[stem] = row
+    return out
+
+
+def _slot_of_name(name: str | None, names: Sequence[str | None]) -> tuple[int | None, str]:
+    """The slot whose recorded name is ``name`` read off the leaderboard: the picker's key (case and
+    glyph-confusable fold) equal, else Levenshtein <= 1 for names of 6+ glyphs, else a prefix of 5+ glyphs (the
+    picker's own matching rules, ``bloonsim.btv.picker.T100Index``). (slot, how) or (None, "unmatched" |
+    "ambiguous")."""
+    from bloonsim.btv.picker import FUZZY_MIN_GLYPHS, PREFIX_MIN_GLYPHS, levenshtein, name_key
+
+    k = name_key(name or "")
+    if not k:
+        return None, "unmatched"
+    keys = [name_key(n or "") for n in names]
+    tests = (
+        ("exact", lambda c: c == k),
+        ("fuzzy", lambda c: len(k) >= FUZZY_MIN_GLYPHS and len(c) >= FUZZY_MIN_GLYPHS and levenshtein(k, c, cap=1) <= 1),
+        ("prefix", lambda c: len(k) >= PREFIX_MIN_GLYPHS and len(c) >= PREFIX_MIN_GLYPHS
+         and (k.startswith(c) or c.startswith(k))),
+    )
+    for how, ok in tests:
+        hits = [i for i, c in enumerate(keys) if c and ok(c)]
+        if len(hits) == 1:
+            return hits[0], how
+        if len(hits) > 1:
+            return None, "ambiguous"
+    return None, "unmatched"
+
+
+def entry_sha256(entry: dict[str, Any] | None) -> str | None:
+    """Fingerprint of a match's attribution entry (the build re-extracts a match whose sidecar / log row changed)."""
+    return sha256_json(entry) if entry is not None else None
+
+
+def attribute_slots(entry: dict[str, Any] | None, names: Sequence[str | None] | None
+                    ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """({slot: {name, rank, date, board}}, attribution summary) of one match: the T100 player's slot is the one
+    whose name in the trace's ``players`` record matches the attribution's ``t100_player``; the other slot is the
+    opponent (rank = the picker's ``opponent_rank`` when the opponent is T100 too, else None). Without a players
+    record, or when the name matches neither (or both) slots, no slot is attributed."""
+    summary: dict[str, Any] = {"status": "no_entry", "source": None, "entry_sha256": entry_sha256(entry)}
+    if entry is None:
+        return {}, summary
+    summary.update({k: entry.get(k) for k in ("session_id", "picked_via", "board", "board_date", "t100_player",
+                                              "opponent")}, source=entry.get("source"), t100_slot=None)
+    if not names or not any(names):
+        summary["status"] = "no_players_record"
+        return {}, summary
+    s, how = _slot_of_name(entry.get("t100_player"), list(names)[:2])
+    if s is None:
+        summary["status"] = how
+        return {}, summary
+    summary.update(status="matched", t100_slot=s, slot_match=how)
+    date, board = entry.get("board_date"), entry.get("board")
+    o = 1 - s
+    return ({s: {"name": names[s], "rank": entry["rank"], "date": date, "board": board},
+             o: {"name": names[o] if len(names) > o else None, "rank": entry.get("opponent_rank"), "date": date,
+                 "board": board}}, summary)
+
+
+def trace_player_names(trace: Path) -> list[str | None] | None:
+    """The two player names of the trace's ``players`` record (recorder v7), empty names as None; None without one."""
+    names = Trace.open(trace).player_names()
+    return [n or None for n in names] if names is not None else None
+
+
+def find_trace_file(traces_root: Path, match_id: str, hint: str | None = None) -> Path | None:
+    root = Path(traces_root)
+    if hint and Path(hint).is_file():
+        return Path(hint)
+    for sub in ("battles_tv", "private", "validation", "."):
+        q = root / sub / f"{match_id}.btrace"
+        if q.is_file():
+            return q
+    return None
+
+
+def read_session_log(traces_root: str | Path, logs: Sequence[Path] | None = None,
+                     names: Any = None) -> dict[str, dict[int, dict[str, Any]]]:
+    """``{match_id: {slot: {name, rank, date, board}}}`` for every attributed match under ``traces_root``
+    (:func:`session_entries`), the slots resolved by name against each trace's ``players`` record
+    (:func:`attribute_slots`). ``names``: ``{match_id: [name0, name1]}`` or a callable ``match_id -> names`` instead
+    of opening the traces. A match whose slots cannot be resolved maps to ``{}``. The one place that knows the
+    auto-recorder's attribution format."""
+    root = Path(traces_root)
+    out: dict[str, dict[int, dict[str, Any]]] = {}
+    for mid, e in sorted(session_entries(root, logs).items()):
+        if callable(names):
+            nm = names(mid)
+        elif names is not None:
+            nm = names.get(mid)
+        else:
+            p = find_trace_file(root, mid)
+            nm = trace_player_names(p) if p is not None else None
+        out[mid] = attribute_slots(e, nm)[0]
     return out
 
 
@@ -259,6 +455,9 @@ class StateScan:
         self.series: list[list[list[float]]] = [[], []]
         self.waves: list[dict[int, dict[str, Any]]] = [{}, {}]
         self.cash_at: list[dict[int, tuple[float, float]]] = [{}, {}]  # recent ticks only (pruned)
+        #: per slot every change of (cash, income): ticks and values, for the decisions' cash_before
+        self.cash_ticks: list[list[int]] = [[], []]
+        self.cash_vals: list[list[tuple[float, float]]] = [[], []]
         self.first_tick: int | None = None
         self.last_tick = 0
         self.last: list[dict[str, Any] | None] = [None, None]
@@ -284,6 +483,10 @@ class StateScan:
             if len(ca) > 600:
                 for k in sorted(ca)[:300]:
                     del ca[k]
+            cv = self.cash_vals[s]
+            if not cv or cv[-1] != (cash, income):
+                self.cash_ticks[s].append(t)
+                cv.append((cash, income))
             new_round = False
             if rd is not None and int(rd["round"]) >= 1 and int(rd["active"]) and int(rd["round"]) not in self.round_start[s]:
                 r = int(rd["round"])
@@ -324,6 +527,12 @@ class StateScan:
             if k in ca:
                 return ca[k]
         return None
+
+    def cash_until(self, slot: int, tick: int) -> tuple[float, float] | None:
+        """(cash, income) of ``slot`` in the latest frame before ``tick`` (whole-trace history; None before the
+        slot's first frame)."""
+        i = bisect.bisect_left(self.cash_ticks[slot], tick) - 1
+        return self.cash_vals[slot][i] if i >= 0 else None
 
 
 def _r2(x: float) -> float:
@@ -389,8 +598,10 @@ _SACRIFICE_NOTE = re.compile(r"tick (\d+): tower \d+ on field (\d) sacrificed")
 
 def _decisions(ctx: TraceContext, actions: Sequence[I.TimedAction], scan: StateScan,
                notes: Sequence[str] = ()) -> tuple[list[dict[str, Any]], dict]:
-    """Player decisions in trace ticks with tower ordinals resolved to types / tiers; per-round counts of the
-    high-volume inputs. A ``SellTower`` the deriver noted as a Temple sacrifice gets ``sacrificed: true``."""
+    """Player decisions in trace ticks with tower ordinals resolved to types / tiers, each with the actor's
+    ``cash_before`` / ``income_before`` (latest frame before the action's tick; a mirror's cash is the network copy);
+    per-round counts of the high-volume inputs. A ``SellTower`` the deriver noted as a Temple sacrifice gets
+    ``sacrificed: true``."""
     gd = ctx.gd
     sacrificed = {(int(m.group(1)), int(m.group(2))) for n in notes for m in [_SACRIFICE_NOTE.match(n)] if m}
     placed: list[list[dict[str, Any]]] = [[], []]
@@ -411,7 +622,10 @@ def _decisions(ctx: TraceContext, actions: Sequence[I.TimedAction], scan: StateS
         if typ not in DECISION_TYPES:
             continue
         e: dict[str, Any] = {"tick": t, "p": p, "r": r, "dt": dt, "type": typ}
-        args = {f.name: getattr(a, f.name) for f in dataclasses.fields(a)}
+        cb = scan.cash_until(p, t)
+        if cb is not None:
+            e["cash_before"], e["income_before"] = _r2(cb[0]), _r2(cb[1])
+        args ={f.name: getattr(a, f.name) for f in dataclasses.fields(a)}
         tid = args.pop("tower_id", None)
         if tid is not None:
             k = I.ref_ordinal(int(tid))
@@ -502,12 +716,25 @@ def _result(scan: StateScan) -> dict[str, Any]:
             "ended": "lives" if dead else "trace_end", "leader": leader}
 
 
-def extract(path: str | Path, ctx: TraceContext | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def lottery_of(towers: Sequence[str], lottery_tower: bool) -> str | None:
+    """The lottery tower of a loadout: the 4th tower when the match used the lobby's random-roll slot."""
+    return str(towers[3]) if lottery_tower and len(towers) > 3 else None
+
+
+def extract(path: str | Path, ctx: TraceContext | None = None,
+            entries: dict[str, dict[str, Any]] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """(match record, timed-inputs JSON) for one trace. One pass over the frames feeds both the deriver and the
-    state scan."""
+    state scan. ``entries``: the auto-recorder's attributions (:func:`session_entries`; default: those of the
+    trace's own traces root); the player names come from the trace's ``players`` record."""
     path = Path(path)
     ctx = ctx or open_context(path)
     tr = ctx.trace
+    if entries is None:
+        entries = session_entries(traces_root_of(path))
+    names = tr.player_names()
+    names = [n or None for n in names] if names is not None else None
+    slots, attribution = attribute_slots(entries.get(path.stem), names)
+    lottery = bool(getattr(ctx.config, "lottery_tower", False))
     scan = StateScan(lambda: Names.of_trace(tr))
     send_cash: dict[tuple[int, int], tuple[float, float]] = {}
     actions, dnotes = derive(ctx, _tee(tr.frames(), scan, send_cash))
@@ -520,9 +747,13 @@ def extract(path: str | Path, ctx: TraceContext | None = None) -> tuple[dict[str
     players = []
     for s in (0, 1):
         su = tr.setup(s) or {}
+        a = slots.get(s, {})
         players.append({"slot": s, "side": ctx.sides[s], "towers": list(ctx.towers[s]),
                         "powers": list(su.get("powers", ctx.powers[s])),
-                        "powers_sim": list(ctx.powers[s])})
+                        "powers_sim": list(ctx.powers[s]),
+                        "lottery": lottery_of(ctx.towers[s], lottery),
+                        "name": names[s] if names is not None and len(names) > s else None,
+                        "rank": a.get("rank"), "rank_date": a.get("date"), "rank_board": a.get("board")})
     rec: dict[str, Any] = {
         "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "extractor_version": EXTRACTOR_VERSION,
         "match_id": path.stem,
@@ -532,7 +763,9 @@ def extract(path: str | Path, ctx: TraceContext | None = None) -> tuple[dict[str
         "spectating": bool(int(m.get("spectating", 0) or 0)), "local_slot": m.get("local_slot"),
         "recorded_every": scan.every,
         "tick_offset": ctx.offset, "ticks": [scan.first_tick, scan.last_tick],
+        "lottery_tower": lottery,
         "players": players,
+        "attribution": attribution,
         "rounds": [{"round": r, "start": [scan.round_start[0].get(r), scan.round_start[1].get(r)]} for r in rounds],
         "series": {str(s): scan.series[s] for s in (0, 1)},
         "round_state": {str(s): {str(r): v for r, v in sorted(scan.round_state[s].items())} for s in (0, 1)},
@@ -600,15 +833,18 @@ def store(ds: Path, rec: dict[str, Any], inputs_json: dict[str, Any], source: Pa
         "extractor_version": EXTRACTOR_VERSION, "record_sha256": sha256_json(rec),
         "inputs_sha256": rec["fingerprint"]["inputs_sha256"], "kind": rec["kind"], "map": rec["map"],
         "mode": rec["mode"], "ruleset": rec["ruleset"], "final_round": rec["result"]["final_round"],
+        "ranks": [pl.get("rank") for pl in rec.get("players", [])],
+        "attribution": (rec.get("attribution") or {}).get("status"),
+        "attribution_entry_sha256": (rec.get("attribution") or {}).get("entry_sha256"),
     }
     _write_atomic(ds / MANIFEST, json.dumps(man, indent=1, sort_keys=True))
     return man["matches"][mid]
 
 
-def ingest(trace: str | Path, ds: str | Path) -> dict[str, Any]:
-    """Extract one trace and store it in the dataset ``ds``. Returns the record."""
+def ingest(trace: str | Path, ds: str | Path, entries: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Extract one trace and store it in the dataset ``ds``. Returns the record. ``entries`` as :func:`extract`."""
     trace = Path(trace).resolve()
-    rec, inputs_json = extract(trace)
+    rec, inputs_json = extract(trace, entries=entries)
     store(Path(ds), rec, inputs_json, trace)
     return rec
 

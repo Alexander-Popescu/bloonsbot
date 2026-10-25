@@ -160,3 +160,203 @@ def test_round_of_and_coverage():
     cov = DT.coverage(recs, DT.build_tables(recs))
     assert cov["maps"]["park"]["matches"] == 1 and "park" not in cov["missing_maps"]
     assert cov["groups"]["Arena/Default"]["rush_events"] == 1
+    assert (cov["ranked_matches"], cov["unranked_matches"], cov["ranked_players"]) == (0, 1, 0)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# pro extraction: placements, sequences, the rank filter, the session-log join (docs/strategy/
+# PRO_DATA_TO_DEFAULTS_2026-10-25.md sections 1.3, 2.2, 3.1)
+def _rich_record(mid="r1", winner=0, ranks=(5, None)):
+    """``_record`` plus: player 0 upgrades the Dart Monkey (#1, round 2), targets it Strong (round 2) and Close
+    (round 3), sells the farm (#0) in round 3; cash on two actions; ranks / names; player 1 has a lottery loadout
+    (4th tower HeliPilot); ``winner`` as given."""
+    rec = _record(mid)
+    for a in rec["actions"]:
+        if a["tick"] == 900:
+            a["cash_before"], a["income_before"] = 650.0, 250.0
+    rec["actions"] += [
+        {"tick": 1550, "p": 0, "r": 2, "dt": 50, "type": "UpgradeTower", "tower": 1, "tower_type": "DartMonkey",
+         "path": 0, "tier": 1, "tiers": [1, 0], "upgrade": "Sharp Shots", "cash_before": 700.0, "income_before": 260.0},
+        {"tick": 1560, "p": 0, "r": 2, "dt": 60, "type": "SetTargeting", "tower": 1, "tower_type": "DartMonkey",
+         "mode": "Strong"},
+        {"tick": 3050, "p": 0, "r": 3, "dt": 50, "type": "SellTower", "tower": 0, "tower_type": "BananaFarm"},
+        {"tick": 3060, "p": 0, "r": 3, "dt": 60, "type": "SetTargeting", "tower": 1, "tower_type": "DartMonkey",
+         "mode": "Close"},
+    ]
+    rec["actions"].sort(key=lambda a: a["tick"])
+    rec["lottery_tower"] = True
+    rec["players"][1]["towers"] = ["NinjaMonkey", "GlueGunner", "TackTower", "HeliPilot"]
+    for s in (0, 1):
+        rec["players"][s].update(name=f"player{s}", rank=ranks[s], rank_date="2026-10-25", rank_board="global")
+    rec["result"]["winner"] = winner
+    rec["result"]["ended"] = "lives" if winner is not None else "trace_end"
+    return rec
+
+
+def test_placements_rows_stages_sale_targeting_and_weights():
+    rows = DT.placements([_rich_record()])
+    assert [(r["slot"], r["ordinal"], r["tower"]) for r in rows] == [
+        (0, 0, "BananaFarm"), (0, 1, "DartMonkey"), (1, 0, "NinjaMonkey"), (1, 1, "GlueGunner")]
+    assert all(set(r) == set(DT.PLACEMENT_COLUMNS) for r in rows)
+    farm, dart, ninja, glue = rows
+    # the farm: path-1 upgrade in round 1, sold in round 3 -> stages to round 3, not kept
+    assert farm["stage_tiers_by_round"] == {"1": [0, 1], "2": [0, 1], "3": [0, 1]}
+    assert (farm["sold_round"], farm["sold_tick"], farm["kept"], farm["final_tiers"]) == (3, 3050, False, [0, 1])
+    # the dart: placed round 1 with 650 cash, path-0 tier 1 in round 2, two targeting changes, kept to round 3
+    assert (dart["x"], dart["y"], dart["r"], dart["dt"], dart["cash_before"], dart["income_before"]) == (
+        30.0, 40.0, 1, 540, 650.0, 250.0)
+    assert dart["stage_tiers_by_round"] == {"1": [0, 0], "2": [1, 0], "3": [1, 0]}
+    assert dart["targeting_modes"] == ["Strong", "Close"] and dart["targeting_rounds"] == [2, 3]
+    assert dart["kept"] and dart["sold_round"] is None and dart["final_tiers"] == [1, 0]
+    # weights: player 0 won (1.0), player 1 lost (0.25)
+    assert [r["weight"] for r in rows] == [1.0, 1.0, 0.25, 0.25]
+    assert [r["result"] for r in rows] == ["win", "win", "loss", "loss"]
+    assert glue["stage_tiers_by_round"] == {"2": [0, 0], "3": [0, 0]} and glue["type_ordinal"] == 0
+    # the lottery tower is not part of the loadout key
+    assert ninja["loadout"] == ["GlueGunner", "NinjaMonkey", "TackTower"] and ninja["lottery"] == "HeliPilot"
+    assert ninja["loadout_key"] == "GlueGunner+NinjaMonkey+TackTower"
+    assert farm["loadout_key"] == "BananaFarm+DartMonkey" and farm["lottery"] is None
+    assert (farm["name"], farm["rank"], ninja["rank"]) == ("player0", 5, None)
+    # no winner: both players 0.5
+    assert {r["weight"] for r in DT.placements([_rich_record(winner=None)])} == {0.5}
+
+
+def test_sequences_steps_purchase_key_and_eco_sends():
+    seqs = DT.sequences([_rich_record()])
+    assert [s["slot"] for s in seqs] == [0, 1]
+    s0 = seqs[0]
+    assert set(s0) == set(DT.SEQUENCE_COLUMNS)
+    assert [st["key"] for st in s0["steps"]] == ["T:BananaFarm", "T:DartMonkey", "U:0.1", "U:1.0", "M:1.Strong",
+                                                 "S:0", "M:1.Close"]
+    assert s0["purchase_key"] == ["T:BananaFarm", "T:DartMonkey", "U:0.1", "U:1.0"]
+    up = s0["steps"][3]
+    assert set(up) == set(DT.STEP_COLUMNS)
+    assert (up["kind"], up["r"], up["dt"], up["tower"], up["path"], up["tier"], up["cash_before"]) == (
+        "upgrade", 2, 50, 1, 0, 1, 700.0)
+    assert s0["steps"][1]["cash_before"] == 650.0 and s0["steps"][0]["cash_before"] is None
+    assert s0["steps"][5]["kind"] == "sell" and s0["steps"][5]["sacrificed"] is False
+    # player 0's ten Yellow sends are eco sends (3 / 75 = 0.04 >= 0.035)
+    assert len(s0["eco_sends"]) == 10 and set(s0["eco_sends"][0]) == set(DT.ECO_SEND_COLUMNS)
+    assert s0["sends_by_round"] == {"2": {"sends": 10, "cost": 750.0, "eco_sends": 10, "eco_cost": 750.0,
+                                          "eco": 30.0}}
+    assert (s0["weight"], s0["last_round"], s0["loadout_key"]) == (1.0, 3, "BananaFarm+DartMonkey")
+    s1 = seqs[1]
+    assert s1["purchase_key"] == ["T:NinjaMonkey", "T:GlueGunner"]
+    assert list(s1["sends_by_round"]) == ["1", "3"] and s1["lottery"] == "HeliPilot"
+
+
+def test_rank_filter_drops_the_unranked_player_and_unranked_matches():
+    ranked = _rich_record("r1", ranks=(5, None))
+    unranked = _rich_record("r2", ranks=(None, None))
+    every = DT.build_tables([ranked, unranked])["groups"]["Arena/Default"]
+    assert every["matches"] == ["r1", "r2"] and every["slots"] == {"r1": [0, 1], "r2": [0, 1]}
+    assert {(r["match_id"], r["slot"]) for r in every["placements"]} == {("r1", 0), ("r1", 1), ("r2", 0), ("r2", 1)}
+    assert len(every["sequences"]) == 4
+    t = DT.build_tables([ranked, unranked], rank_max=100)
+    assert t["rank_max"] == 100
+    pro = t["groups"]["Arena/Default"]
+    assert pro["matches"] == ["r1"] and pro["slots"] == {"r1": [0]}
+    assert {(r["match_id"], r["slot"]) for r in pro["placements"]} == {("r1", 0)}
+    assert [(s["match_id"], s["slot"], s["name"]) for s in pro["sequences"]] == [("r1", 0, "player0")]
+    assert [p["slot"] for p in pro["openings"]["park"]["players"]] == [0]
+    assert [x["slot"] for x in pro["farms"]["players"]] == [0]
+    # player 0's rush is kept (sender ranked); player 1's reaction to it is not (defender unranked)
+    assert len(pro["rushes"]) == 1 and pro["reaction"]["samples"] == []
+    assert "TowerPower_Boost" not in pro["powers"]["powers"]  # player 1's power
+    assert pro["send_timing"]["park"]["1"]["sender_rounds"] == 1
+    pri = DT.build_priors([ranked, unranked], t)["groups"]["Arena/Default"]
+    assert pri["rush_rate"]["all"]["exposure"] == 3  # player 0's three rounds only
+    # a rank above the cut is dropped too
+    assert DT.build_tables([_rich_record("r3", ranks=(150, None))], rank_max=100)["groups"] == {}
+    cov = DT.coverage([ranked, unranked], DT.build_tables([ranked, unranked]))
+    assert (cov["ranked_matches"], cov["unranked_matches"], cov["ranked_players"], cov["pro_players"]) == (1, 1, 1, 1)
+    summ = DT.placement_summary(pro["placements"])
+    assert summ["park/left/BananaFarm"] == {"n": 1, "kept": 0, "weight": 1.0, "matches": 1}
+    assert DT.sequence_summary(every["sequences"])["GlueGunner+NinjaMonkey+TackTower"]["players"] == 2
+
+
+def test_state_scan_cash_until_keeps_the_whole_history():
+    from types import SimpleNamespace
+
+    scan = DS.StateScan(lambda: None)
+    for t, cash in ((10, 600.0), (11, 600.0), (12, 450.0), (5000, 900.0)):
+        scan.feed(SimpleNamespace(slot=0, tick=t, frame={}, player={"cash": cash, "income": 250.0, "lives": 150},
+                                  round=None, towers=[], waves=[]))
+    assert scan.cash_until(0, 10) is None
+    assert scan.cash_until(0, 12) == (600.0, 250.0)  # the frame before the purchase
+    assert scan.cash_until(0, 13) == (450.0, 250.0)
+    assert scan.cash_until(0, 4000) == (450.0, 250.0)  # long after the pruned recent-ticks window
+    assert scan.cash_until(1, 100) is None
+
+
+def _pick(name, rank, **kw):
+    from bloonsim.btv import picker as PK
+
+    base = dict(board="global", board_date="2026-10-25", picked_via="B1", row_text=f"{name} | x | park | today",
+                replay_kind="recorded", session_id="s1")
+    base.update(kw)
+    return PK.Pick(t100_player=name, rank=rank, **base)
+
+
+def test_session_log_join_by_match_id_and_slot(tmp_path):
+    """The auto-recorder's own writers (picker sidecar, session ``match`` row) -> ``read_session_log``; the slot
+    of each name comes from the trace's ``players`` names."""
+    from bloonsim.btv import picker as PK
+    from bloonsim.btv import session as SS
+
+    root = tmp_path / "traces"
+    (root / "battles_tv").mkdir(parents=True)
+    a = root / "btdb_A.btrace"  # the auto-recorder writes into the root
+    a.write_bytes(b"trace")
+    PK.write_sidecar(a, _pick("ProGuy", 7, opponent="someone"))
+    log = SS.SessionLog(root / "session_20261025_120000.jsonl")
+    pb = _pick("Top1", 1, opponent="Top3", opponent_rank=3, picked_via="C", session_id="s2")
+    log.row("pick", **SS.pick_row(pb))  # no trace yet: ignored
+    log.row("match", **SS.pick_row(pb), trace=str(root / "btdb_B.btrace"), result={"outcome": "finished"})
+    # a log row for A too: the sidecar wins
+    log.row("match", **SS.pick_row(_pick("ProGuy", 50)), trace=str(a), result={"outcome": "finished"})
+    log.close()
+    ent = DS.session_entries(root)
+    assert sorted(ent) == ["btdb_A", "btdb_B"]
+    assert (ent["btdb_A"]["source"], ent["btdb_A"]["rank"]) == ("sidecar", 7)
+    assert (ent["btdb_B"]["source"], ent["btdb_B"]["rank"], ent["btdb_B"]["opponent_rank"]) == ("session_log", 1, 3)
+    # names as the trace's players record holds them (slot order); the leaderboard read folds 0/O, 1/l, case
+    names = {"btdb_A": ["someone", "Pr0Guy"], "btdb_B": ["Top3", "top1"]}
+    got = DS.read_session_log(root, names=names)
+    assert got["btdb_A"] == {1: {"name": "Pr0Guy", "rank": 7, "date": "2026-10-25", "board": "global"},
+                             0: {"name": "someone", "rank": None, "date": "2026-10-25", "board": "global"}}
+    assert got["btdb_B"][1]["rank"] == 1 and got["btdb_B"][0] == {"name": "Top3", "rank": 3, "date": "2026-10-25",
+                                                                 "board": "global"}
+    # no players record (traces before recorder v7): nothing attributed
+    assert DS.read_session_log(root, names={})["btdb_A"] == {}
+    # the root-level trace with a sidecar is a human trace; one without a sidecar is not
+    (root / "btdb_C.btrace").write_bytes(b"own session")
+    assert [p.name for p in DS.human_traces(root)] == ["btdb_A.btrace"]
+    assert DS.traces_root_of(root / "battles_tv" / "x.btrace") == root and DS.traces_root_of(a) == root
+
+
+def test_attribute_slots_status():
+    e = {"t100_player": "LongPlayerName", "rank": 12, "opponent_rank": None, "board": "global",
+         "board_date": "2026-10-25", "source": "sidecar"}
+    assert DS.attribute_slots(None, ["a", "b"])[1]["status"] == "no_entry"
+    assert DS.attribute_slots(e, None)[1]["status"] == "no_players_record"
+    assert DS.attribute_slots(e, ["", ""])[1]["status"] == "no_players_record"
+    assert DS.attribute_slots(e, ["Other", "Nobody"])[1]["status"] == "unmatched"
+    assert DS.attribute_slots(e, ["LongPlayerName", "LongPlayerName"])[1]["status"] == "ambiguous"
+    slots, summ = DS.attribute_slots(e, ["Rival", "LongPlayerNam"])  # one glyph dropped by the read: fuzzy
+    assert (summ["status"], summ["t100_slot"], summ["slot_match"]) == ("matched", 1, "fuzzy")
+    assert slots[1]["rank"] == 12 and slots[0] == {"name": "Rival", "rank": None, "date": "2026-10-25",
+                                                    "board": "global"}
+    assert summ["entry_sha256"] == DS.entry_sha256(e)
+
+
+def test_store_manifest_carries_ranks_and_attribution(tmp_path):
+    rec = _rich_record()
+    rec["attribution"] = {"status": "matched", "source": "sidecar", "entry_sha256": "abc"}
+    src = tmp_path / "r1.btrace"
+    src.write_bytes(b"trace bytes")
+    inputs = {"format": "bloonsim-timed-actions", "version": 1, "tower_ref": "placement_ordinal", "actions": [],
+              "notes": []}
+    e = DS.store(tmp_path / "ds", rec, inputs, src)
+    assert e["ranks"] == [5, None] and e["attribution"] == "matched" and e["attribution_entry_sha256"] == "abc"
+    assert e["extractor_version"] == DS.EXTRACTOR_VERSION == 2 and DS.SCHEMA_VERSION == 2
