@@ -433,6 +433,9 @@ def test_real_recorder_log_sample():
         pytest.skip(f"real recorder.log sample not present: {path}")
     events = P.parse_log(path.read_text(encoding="utf-8"))
     assert events and all(e.kind != "other" for e in events), [e.line for e in events if e.kind == "other"]
+    # the sample is the hand-driven sessions of 2026-10-16..21; the auto-recorder's dry runs append to the same
+    # file from 2026-10-27 on and end by quitting the game (no "unloaded" line), so they stay out of the counts
+    events = [e for e in events if e.time < "2026-10-22"]
     kinds = {e.kind for e in events}
     assert {"loaded", "armed", "match_detected", "cannot_open", "recording", "setup", "unloaded"} <= kinds
     first = events[0]
