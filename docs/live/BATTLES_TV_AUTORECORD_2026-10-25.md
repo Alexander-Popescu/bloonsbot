@@ -537,6 +537,7 @@ coordinate contract of 1g) with the 50 ms hold, and the game reacted. The run ex
    in the allowlist and in phase 1's buttons. **The user's `screen_calibration/btv/click_map.json` holds the wrong
    `POPUP.no` (x 16.67, y 112.128: the menu's settings icon) from this run**: delete that entry (or replace it with
    the one above) before the next run; a rediscovery without `--overwrite` keeps the old entry as a conflict.
+   (Done 2026-10-27 after the merge: the entry was removed from the local click map, with a note in its `notes`.)
    The detector never reads popup words, so the popup-word gate (`navigator._gate` rule 5) refuses every POPUP
    click; by the coordinator's decision (2026-10-27) `POPUP.no` alone is exempt, like `NEWS.back`, because "NO" is
    always the declining answer and cannot spend, buy, join or quit (`yes` / `ok` / `close` stay behind the gate).
