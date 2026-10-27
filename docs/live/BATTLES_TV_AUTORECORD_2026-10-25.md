@@ -477,7 +477,7 @@ All from the repo root. Each step is one command; each writes files for review a
 
 | step | command | needs approval | output to review |
 |---|---|---|---|
-| S0 permissions | `python3 -I tools/venv_run.py . -m bloonsim.screen doctor` | no (read-only) | both permissions `True`; else section 6 item 1 |
+| S0 permissions | `python3 -I tools/venv_run.py . -m bloonsim.screen doctor` (`--request` shows the two system dialogs so the host app is listed) | no (read-only) | both permissions `True`; else section 6 item 1 |
 | D0 sprite dump | `python3 -I tools/venv_run.py . tools/extract_assets.py --all-atlases` | yes (reads the Steam install) | `assets_local/other/lobby_screen/battles_tv_icon.png` exists |
 | D1 dry run 0 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 0 --out screen_calibration/btv/dryrun0` | **yes: launches the game** (no recorder, no clicks) | screenshots + overlay, `click_map.json` (`MAIN_MENU`) |
 | D2 dry run 1 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 1 --out screen_calibration/btv/dryrun1` | **yes: clicks in the menus** (no recorder) | screenshots of the leaderboard (tabs, rows), one stats screen, the list and its categories, one name search; `click_map.json` (`LEADERBOARD`, `PLAYER_STATS`, `REPLAY_LIST`); the first `t100_global_<date>.json` |

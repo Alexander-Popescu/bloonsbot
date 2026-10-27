@@ -151,9 +151,11 @@ def cmd_bench(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_doctor(_a: argparse.Namespace) -> int:
+def cmd_doctor(a: argparse.Namespace) -> int:
     from bloonsim.screen import backends as B
 
+    if getattr(a, "request", False):
+        print("requested:", B.request_permissions())
     print("screen recording allowed:", B.screen_capture_allowed())
     print("accessibility allowed:   ", B.accessibility_allowed())
     w = B.find_game_window()
@@ -252,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--parallel", choices=("thread", "process", "none"), default="process")
     s.set_defaults(fn=cmd_bench)
     s = sub.add_parser("doctor")
+    s.add_argument("--request", action="store_true",
+                   help="show the macOS permission dialogs so the host app appears under Privacy & Security")
     s.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("capture")
     s.add_argument("--out", required=True)

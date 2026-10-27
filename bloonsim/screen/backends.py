@@ -193,6 +193,42 @@ def accessibility_allowed() -> bool | None:
         return None
 
 
+def request_permissions() -> dict[str, bool | None]:
+    """Ask macOS for both permissions (``CGRequestScreenCaptureAccess``, ``AXIsProcessTrustedWithOptions`` with the
+    prompt option). Each call shows the system dialog once and lists the host app (the terminal / IDE that runs
+    Python) under Privacy & Security, where the user flips the toggle; neither grants anything by itself. Returns
+    the state after the calls (``None`` when a symbol is missing)."""
+    out: dict[str, bool | None] = {}
+    try:
+        q = _Quartz.get()
+        q.cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+        out["screen_recording"] = bool(q.cg.CGRequestScreenCaptureAccess())
+    except (OSError, AttributeError):
+        out["screen_recording"] = None
+    try:
+        cf = _Quartz.get().cf
+        ax = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        vp = ctypes.c_void_p
+        cf.CFStringCreateWithCString.restype = vp
+        cf.CFStringCreateWithCString.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFDictionaryCreate.restype = vp
+        cf.CFDictionaryCreate.argtypes = [vp, ctypes.POINTER(vp), ctypes.POINTER(vp), ctypes.c_long, vp, vp]
+        key = cf.CFStringCreateWithCString(None, b"AXTrustedCheckOptionPrompt", 0x08000100)
+        yes = vp.in_dll(cf, "kCFBooleanTrue")
+        keys = (vp * 1)(key)
+        vals = (vp * 1)(yes.value)
+        # the callback tables are structs exported by name: pass their addresses, not their first word
+        kcb = ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks"))
+        vcb = ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks"))
+        opts = cf.CFDictionaryCreate(None, keys, vals, 1, kcb, vcb)
+        ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+        ax.AXIsProcessTrustedWithOptions.argtypes = [vp]
+        out["accessibility"] = bool(ax.AXIsProcessTrustedWithOptions(opts))
+    except (OSError, AttributeError, ValueError):
+        out["accessibility"] = None
+    return out
+
+
 @dataclass
 class QuartzCapture:
     """Captures one window (``CGWindowListCreateImage``). ``grab()`` -> (RGB frame, WindowInfo)."""

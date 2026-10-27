@@ -34,6 +34,10 @@ Check:
 python -m bloonsim.screen doctor
 ```
 
+`python -m bloonsim.screen doctor --request` first shows the two system dialogs, which lists the host app (the app at
+the top of the process tree, e.g. iTerm2 when Claude Code runs inside it) under Privacy & Security so only the
+toggles remain; Screen Recording takes effect after that app restarts, Accessibility at once.
+
 This prints `screen recording allowed`, `accessibility allowed` and the game window it found. If no game window is
 found, it lists the windows it can see. If the game's owner/title isn't matched, note it: `GAME_OWNER_HINTS` in
 `bloonsim/screen/backends.py` needs it.
