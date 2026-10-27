@@ -537,9 +537,9 @@ coordinate contract of 1g) with the 50 ms hold, and the game reacted. The run ex
    in the allowlist and in phase 1's buttons. **The user's `screen_calibration/btv/click_map.json` holds the wrong
    `POPUP.no` (x 16.67, y 112.128: the menu's settings icon) from this run**: delete that entry (or replace it with
    the one above) before the next run; a rediscovery without `--overwrite` keeps the old entry as a conflict.
-   **Still open:** every POPUP click is refused by the popup-word gate (`navigator._gate` rule 5) because the
-   detector never reads popup words (`Detection` has no `words`), so the quit prompt still ends the walk with
-   `popup words were not read` until the words are read or `POPUP.no` is exempted the way `NEWS.back` is (a decision).
+   The detector never reads popup words, so the popup-word gate (`navigator._gate` rule 5) refuses every POPUP
+   click; by the coordinator's decision (2026-10-27) `POPUP.no` alone is exempt, like `NEWS.back`, because "NO" is
+   always the declining answer and cannot spend, buy, join or quit (`yes` / `ok` / `close` stay behind the gate).
    The Weekly Boards screen that `MAIN_MENU.leaderboards` opens is not a known state yet (it is not the
    `LEADERBOARD` layout the detector expects); the next dry run's `transition_failed` screenshot provides it.
 

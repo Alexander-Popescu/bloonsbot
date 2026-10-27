@@ -417,6 +417,21 @@ def test_recovery_escape_to_a_popup_is_logged_and_left_to_the_caller(tmp_path):
     assert n2.popup_dismiss_button() == "no" and ("POPUP", "no") in N.TRANSITIONS
 
 
+def test_popup_no_is_exempt_from_the_word_gate_yes_is_not(tmp_path):
+    """Coordinator decision 2026-10-27: ``POPUP.no`` is clicked without popup words (NO only declines);
+    ``POPUP.yes`` / ``ok`` / ``close`` are still refused when the words were not read."""
+    cm = clickmap()
+    cm["POPUP"] = dict(cm["POPUP"], no=R(150, 350, 90, 40))
+    n, det, b, _ = nav(["POPUP", "MAIN_MENU"], tmp_path, cm=cm, overrides={"POPUP": {"words": None}})
+    assert n.go("POPUP", "no") == "MAIN_MENU"
+    assert inputs(b) == [click_line(cm, "POPUP", "no")]
+    for button in ("yes", "ok", "close"):
+        n2, _, b2, _ = nav(["POPUP"], tmp_path, cm=cm, backend=ExplodingBackend(), by_click=False,
+                           overrides={"POPUP": {"words": None}})
+        with pytest.raises(N.Refused, match="popup words were not read"):
+            n2.go("POPUP", button)
+
+
 def test_session_home_button_prefers_the_popup_no(tmp_path):
     no_close = clickmap()
     no_close["POPUP"] = {"ok": R(400, 350, 90, 40), "no": R(150, 350, 90, 40)}

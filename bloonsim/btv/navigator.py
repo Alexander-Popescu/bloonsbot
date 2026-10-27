@@ -26,7 +26,8 @@ is called:
    forward exist) and the click map has an entry for it whose template is not a denylisted one;
 4. the click point is not inside any denylisted region (the play / matchmaking / purchase buttons of
    :data:`DENY_TEMPLATES`, from the click map and from the current detection) -> :class:`Refused`;
-5. a popup is clicked only when the detector read its words and none is in :data:`FORBIDDEN_POPUP_WORDS`;
+5. a popup is clicked only when the detector read its words and none is in :data:`FORBIDDEN_POPUP_WORDS`
+   (except ``POPUP.no``, the declining answer);
 6. pacing: at least ``min_click_gap_s`` (1 s) between clicks, randomised on top; more than ``max_clicks_per_match``
    (60) clicks outside list scrolling disarms (:class:`Disarmed`).
 
@@ -658,7 +659,9 @@ class Navigator:
             raise self._refuse(f"{st}.{button} was discovered on denylisted template {e.get('template')}", st,
                                button)
         self._check_window(seen, e)
-        if st == "POPUP":
+        # POPUP.no is exempt (coordinator decision 2026-10-27, like NEWS.back): "NO" is always the declining answer,
+        # it cannot spend, buy, join or quit; yes / ok / close stay behind the popup-word rule
+        if st == "POPUP" and button != "no":
             words = seen.words
             if words is None:
                 raise self._refuse("popup words were not read: treated as UNKNOWN", st, button)
