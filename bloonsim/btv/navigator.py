@@ -259,7 +259,7 @@ def clickmap_dict(cm: Any) -> dict[str, Any]:
         d = dict(cm)
     else:
         d = None
-        for attr in ("to_dict", "as_dict"):
+        for attr in ("to_dict", "as_dict", "to_json"):  # to_json: bloonsim.btv.clickmap.ClickMap (dry run 1, 2026-10-26)
             f = getattr(cm, attr, None)
             if callable(f):
                 d = dict(f())
@@ -280,6 +280,26 @@ def clickmap_dict(cm: Any) -> dict[str, Any]:
     if isinstance(st, Mapping):
         for k, v in st.items():
             d.setdefault(k, v)
+    return _norm_windows(d)
+
+
+def _norm_window(w: Any) -> Any:
+    """``clickmap.WindowSize.to_json`` writes ``w_pt / h_pt`` (+ ``backing_scale``, ``x_pt``, ``y_pt``); the window
+    check reads ``w / h``: both spellings are kept so neither reader misses the size."""
+    if isinstance(w, Mapping) and "w" not in w and "w_pt" in w:
+        out = dict(w)
+        out["w"], out["h"] = w.get("w_pt"), w.get("h_pt")
+        return out
+    return w
+
+
+def _norm_windows(d: dict[str, Any]) -> dict[str, Any]:
+    if "window" in d:
+        d["window"] = _norm_window(d["window"])
+    for k, st in list(d.items()):
+        if isinstance(st, Mapping) and k.isupper():
+            d[k] = {b: ({**e, "window": _norm_window(e["window"])} if isinstance(e, Mapping) and "window" in e else e)
+                    for b, e in st.items()}
     return d
 
 

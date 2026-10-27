@@ -552,6 +552,31 @@ class _State(enum.Enum):
     REPLAY_LIST = "replay_list"
 
 
+def test_clickmap_dict_reads_the_real_clickmap_class(tmp_path):
+    """Dry run 1 on 2026-10-26 died on ``TypeError: cannot read a click map from ClickMap``: the session hands the
+    navigator a ``bloonsim.btv.clickmap.ClickMap`` (``to_json``, ``w_pt / h_pt`` windows)."""
+    from bloonsim.btv import clickmap as CM
+
+    win = SimpleNamespace(w_pt=1089.0, h_pt=770.0, backing_scale=2.0, x_pt=639.0, y_pt=281.0)
+    e = CM.ClickEntry.from_px((1434.0, 1134.0, 107.0, 101.0), "lobby_screen/battles_tv_icon", 0.9167, (2178, 1540),
+                              win, scale=1.733)
+    real = CM.ClickMap()
+    real.set("MAIN_MENU", "battles_tv", e)
+    real.set("MAIN_MENU", "leaderboards", CM.ClickEntry(947.0, 619.0, 129.5, 54.5, "hand:weekly_boards", 0.0,
+                                                         (2178, 1540), e.window, "hand", 1.733))
+    p = real.save(tmp_path / "click_map.json")
+    d = N.clickmap_dict(CM.load(p))
+    assert d["MAIN_MENU"]["battles_tv"]["x"] == 717.0 and d["MAIN_MENU"]["leaderboards"]["source"] == "hand"
+    w = d["MAIN_MENU"]["battles_tv"]["window"]
+    assert w["w"] == 1089.0 and w["h"] == 770.0 and w["w_pt"] == 1089.0
+    b = DryRunBackend()
+    det = FakeDetector([_State.MAIN_MENU, _State.REPLAY_LIST], b)
+    clk = FakeClock()
+    n = N.Navigator(det, CM.load(p), b, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep,
+                    grab=_no_capture, layouts={})
+    assert n.entry("MAIN_MENU", "leaderboards")["w"] == 129.5 and n.entry("MAIN_MENU", "battles_tv") is not None
+
+
 def test_clickmap_object_and_enum_states(tmp_path):
     class CM:
         approved = False
