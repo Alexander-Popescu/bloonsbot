@@ -173,6 +173,7 @@ small additions to `tools/trace/launch_traced.py` and, for the optional memory r
 | `SPECTATING` | `blue_hud_bg` at the top + `play_icon|pause_icon` + a map side located by `calibrate_fields` | `CSpectatorHudScreen` (and the ring says `recording`) |
 | `END_GAME` | `winner_banner|loser_banner|defeat_text_*|victory_text_*` sprites (`assets_local/hud`) | `CEndGameScreen` / `CWinScreen` / `CGameOverScreen` |
 | `POPUP` | `close_button` / `ok_button_*` / `confirmation_popup` sprite over any state | `CAlertScreen` / `CConfirmationScreen` / `CGenericInfoScreen` |
+| `NEWS` | the "BATTLES NEWS" panel the client opens by itself ~3 s after the main menu appears (dry run 0, 2026-10-26): `news_title_banner_mid|news_title_banner_end` (`UILayout/Notifications/notification_title`) + `back_icon` + the title word "BATTLES NEWS" (`oetztype_30_black_stroke`), overlay priority like `POPUP`; left with `NEWS.back` (the big BACK button) wherever it appears | (not mapped yet) |
 | `DISCONNECT` | `connection_broken_icon` | `CDisconnectScreen` |
 | `LOADING` | `loading_spinner` / `CTransitionScreen` art | `CLoadingScreen` / `CTransitionScreen` |
 | `LOGIN` | sign-in prompt art | `CLoginScreen` / `ShowSignInPrompt` |
@@ -184,7 +185,7 @@ as `FrameGeometry.with_window` does for the HUD). Buttons needed: `MAIN_MENU.bat
 drag), `LEADERBOARD.back`, `PLAYER_STATS.replays`, `PLAYER_STATS.back`, `REPLAY_LIST.row[i]`, `REPLAY_LIST.back`,
 `REPLAY_LIST.category[popular|recent]`, `REPLAY_LIST.search_field` (+ the keyboard `return`, `backends.py:35`),
 `SPECTATING.home` (= quit spectating; its confirmation `POPUP.yes`), `SPECTATING.fast_forward`, `END_GAME.home|continue`,
-`POPUP.ok|close`, `DISCONNECT.ok`. The map is **discovered
+`POPUP.ok|close`, `DISCONNECT.ok`, `NEWS.back` (discovered in dry run phase 0 on the news frames). The map is **discovered
 automatically** (section 2), written for review, and loaded read-only by the navigator; the navigator refuses to run
 if the window size differs from `frame_size` (same rule as `run.py:124` / `__main__.py:194-197`).
 
@@ -502,7 +503,9 @@ machine (the ring overruns only under load; the file channel still records, `RUN
    only the user can enter credentials. Likewise `CAlreadyOnlineScreen` (the account is open elsewhere).
 3. **Ads.** `OpenReplayWithAd` / `WatchAdForEntryTimedOut` exist in the binary. If the Steam client gates a replay
    behind an ad or an energy / medallion cost, the navigator does not pay or watch: it treats the popup as `UNKNOWN`
-   and stops. Expectation: none on Steam (unverified until D2 / D3).
+   and stops. Expectation: none on Steam (unverified until D2 / D3). The "BATTLES NEWS" panel the client opens over
+   the main menu on every start (dry run 0, 2026-10-26) is not such a popup: it is the state `NEWS`, dismissed with its
+   plain back button (`NEWS.back`) at the session start, before each step of the phase-1 walk and in every recovery.
 4. **Window placement.** The window must be on one screen, uncovered, at a fixed size (`LIVE_CALIBRATION.md:20-22`).
    The first launch's window is wherever macOS puts it; moving it programmatically needs Automation permission for
    System Events (another human grant). The design tolerates any size (click map in window points, re-discovered when

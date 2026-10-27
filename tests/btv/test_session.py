@@ -28,6 +28,7 @@ import threading
 import time
 import zlib
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -143,6 +144,7 @@ class World:
         self.scenarios = list(scenarios)
         self.write_loaded = write_loaded
         self.state = S.MAIN_MENU
+        self.start_state = S.MAIN_MENU  # the screen a launch shows first (NEWS: the panel over the menu)
         self.procs: list[FakeProc] = []
         self.launch_calls: list[bool] = []
         self.writer: R.RingWriter | None = None
@@ -170,7 +172,7 @@ class World:
             self.logline(f"recorder loaded into pid {p.pid} image /x/BTDB-Steam")
             self.logline(f"hooks armed: slide=0x1 every=1 zlevel=1 allow_online=0 dir={self.traces}")
             self.logline(f"ring {self.ring_name} armed (256 x 64 KiB)")
-        self.state = S.MAIN_MENU
+        self.state = self.start_state
         return p
 
     @property
@@ -283,8 +285,21 @@ class FakeNav:
         self.clicks: list[tuple[str, str]] = []
         self.typed: list[str] = []
         self.backend = None
+        self.detects = 0
+        #: the first ``absent`` detections find no window (right after a launch)
+        self.absent = 0
+        #: True -> the window is gone: every detection raises the capture's RuntimeError (dry run 0, 2026-10-26)
+        self.gone: Callable[[], bool] | None = None
+        #: how many more times a click that leads to the main menu opens the news panel over it instead
+        self.news_on_menu = 0
 
     def detect(self) -> str:
+        self.detects += 1
+        if self.absent > 0:
+            self.absent -= 1
+            raise RuntimeError("the game window is not on screen")
+        if self.gone is not None and self.gone():
+            raise RuntimeError("window 60723 is not on screen")
         return self.world.state
 
     def click(self, state: str, button: str) -> bool:
@@ -294,7 +309,10 @@ class FakeNav:
         nxt = {(S.MAIN_MENU, "battles_tv"): S.REPLAY_LIST, (S.MAIN_MENU, "leaderboards"): S.LEADERBOARD,
                (S.LEADERBOARD, "back"): S.MAIN_MENU, (S.REPLAY_LIST, "back"): S.MAIN_MENU,
                (S.LEADERBOARD, "row[0]"): S.PLAYER_STATS, (S.PLAYER_STATS, "back"): S.LEADERBOARD,
-               (S.SPECTATING, "home"): S.POPUP}.get((state, button))
+               (S.SPECTATING, "home"): S.POPUP, (S.NEWS, "back"): S.MAIN_MENU}.get((state, button))
+        if nxt == S.MAIN_MENU and state != S.NEWS and self.news_on_menu > 0:
+            self.news_on_menu -= 1
+            nxt = S.NEWS
         if nxt is not None:
             w.state = nxt
         elif state == S.REPLAY_LIST and button.startswith("row["):
@@ -739,14 +757,22 @@ def test_log_tail_starts_at_the_mark(tmp_path):
 # dry runs
 # ------------------------------------------------------------------------------------------------------------------
 class FakeScreen:
-    def __init__(self, states):
+    """``states``: one per grab (the last repeats); ``closed_at``: the grab (0-based) from which the window is gone
+    and ``grab`` raises the capture's RuntimeError (``QuartzCapture.grab``, dry run 0 on 2026-10-26)."""
+
+    def __init__(self, states, closed_at=None, error="window 60723 is not on screen"):
         self.states = list(states)
         self.k = 0
+        self.closed_at = closed_at
+        self.error = error
 
     def wait_window(self, timeout_s):
         return True
 
     def grab(self):
+        if self.closed_at is not None and self.k >= self.closed_at:
+            self.k += 1
+            raise RuntimeError(self.error)
         s = self.states[min(self.k, len(self.states) - 1)]
         self.k += 1
         return s  # the "frame" is its state name; the fake detector returns it
@@ -832,6 +858,129 @@ def test_dryrun_phase1_a_replay_row_is_refused(rig_factory, tmp_path):
     res = S.dryrun_phase1(rig.cfg(dry_out=tmp_path / "d1"), rig.comps(), sleep=lambda s: None)
     assert res["exit"] == S.EXIT_SAFETY and "refused click" in res["end"]
     assert (S.REPLAY_LIST, "row[0]") not in rig.nav.clicks and rig.world.index == 0
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the window closed under the run (dry run 0, 2026-10-26: `window 60723 is not on screen` crashed phase 0)
+# ------------------------------------------------------------------------------------------------------------------
+def test_dryrun_phase0_window_closed_keeps_the_captured_frames(rig_factory, tmp_path):
+    """The shots of the real run: splash, menu, the news panel, the menu again, then the window closes. The
+    discovery still runs on the frames captured (the main menu's and the news panel's), exit 4, a summary row."""
+    rig = rig_factory()
+    learned = []
+
+    def discoverer(state, shot, frame):
+        learned.append((state, Path(shot).name))
+        return {state: ["x"]}
+
+    states = [S.UNKNOWN, S.UNKNOWN, S.MAIN_MENU, S.NEWS, S.NEWS, S.MAIN_MENU, S.MAIN_MENU]
+    comps = rig.comps(screen=FakeScreen(states, closed_at=len(states)), detector=lambda f: f, discoverer=discoverer)
+    log = S.SessionLog(tmp_path / "d0.jsonl")
+    res = S.dryrun_phase0(rig.cfg(dry_out=tmp_path / "d0", shots_s=600.0), comps, log=log, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_HUMAN and res["end"] == S.WINDOW_CLOSED and "not on screen" in res["window_gone"]
+    assert res["states"] == states
+    assert learned == [(S.MAIN_MENU, "shot_06_MAIN_MENU.png"), (S.NEWS, "shot_04_NEWS.png")]
+    kinds = [r["kind"] for r in _jsonl(tmp_path / "d0.jsonl")]
+    assert kinds.count("window_gone") == 1 and kinds.count("discover") == 2 and kinds[-1] == "summary"
+    assert kinds.index("window_gone") < kinds.index("discover")
+    assert rig.world.proc.quits == 1  # the game is quit when it still runs
+
+
+def test_dryrun_phase0_window_closed_before_the_first_shot(rig_factory, tmp_path):
+    rig = rig_factory()
+    comps = rig.comps(screen=FakeScreen([S.MAIN_MENU], closed_at=0), detector=lambda f: f,
+                      discoverer=lambda *a: pytest.fail("nothing was captured"))
+    log = S.SessionLog(tmp_path / "d0.jsonl")
+    res = S.dryrun_phase0(rig.cfg(dry_out=tmp_path / "d0", shots_s=600.0), comps, log=log, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_HUMAN and res["end"] == S.WINDOW_CLOSED and res["states"] == []
+    assert [r["kind"] for r in log.rows][-1] == "summary" and rig.world.proc.quits == 1
+
+
+def test_dryrun_phase0_other_capture_errors_still_raise(rig_factory, tmp_path):
+    """Only the capture's "not on screen" means the window is gone; another RuntimeError is a fault to see."""
+    rig = rig_factory()
+    comps = rig.comps(screen=FakeScreen([S.MAIN_MENU], closed_at=1, error="unexpected pixel format"),
+                      detector=lambda f: f, discoverer=None)
+    with pytest.raises(RuntimeError, match="pixel format"):
+        S.dryrun_phase0(rig.cfg(dry_out=tmp_path / "d0", shots_s=600.0), comps, sleep=lambda s: None)
+    assert rig.world.proc.quits == 1
+    assert not S.window_gone(S.ClickRefused("x is not on screen")) and S.window_gone(S.WindowGone("gone"))
+
+
+def test_dryrun_phase1_window_closed(rig_factory, tmp_path):
+    rig = rig_factory()
+    _approved_map(rig.click_map, approved=None, by=None)
+    rig.nav.gone = lambda: rig.nav.detects > 4
+    log = S.SessionLog(tmp_path / "d1.jsonl")
+    res = S.dryrun_phase1(rig.cfg(dry_out=tmp_path / "d1", armed=False), rig.comps(), log=log, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_HUMAN and res["end"] == S.WINDOW_CLOSED, res
+    kinds = [r["kind"] for r in log.rows]
+    assert "window_gone" in kinds and kinds[-1] == "summary" and rig.world.proc.quits == 1
+
+
+def test_dryrun_phase1_waits_for_the_window_after_the_launch(rig_factory, tmp_path):
+    rig = rig_factory()
+    _approved_map(rig.click_map, approved=None, by=None)
+    rig.nav.absent = 3
+    res = S.dryrun_phase1(rig.cfg(dry_out=tmp_path / "d1", armed=False), rig.comps(), sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK and res["end"] == "done", res
+
+
+def test_session_window_closed_ends_for_the_user(rig_factory):
+    """Like the game dying, but nothing to relaunch into: a human closed the window. No go-home, the game is quit,
+    exit 4, the summary row."""
+    rig = rig_factory()
+    rig.nav.gone = lambda: rig.nav.detects > 1  # the menu was seen once, then the window closed
+    summary, sess = rig.run()
+    assert summary["exit"] == S.EXIT_HUMAN and summary["end"] == S.WINDOW_CLOSED, summary
+    k = _kinds(sess)
+    assert "window_gone" in k and k[-1] == "summary" and rig.world.proc.quits == 1
+    assert "click" not in k[k.index("window_gone"):] and rig.world.launch_calls == [True]
+    assert not sess.log.kinds("match")
+
+
+def test_session_window_closed_while_watching_records_a_crash(rig_factory):
+    rig = rig_factory(["stall"])
+    rig.nav.gone = lambda: rig.world.paused.is_set()  # the stall's detection finds no window
+    summary, sess = rig.run()
+    assert summary["exit"] == S.EXIT_HUMAN and summary["end"] == S.WINDOW_CLOSED, summary
+    (m,) = sess.log.kinds("match")
+    assert m["result"]["outcome"] == "crash" and m["result"]["reason"] == S.WINDOW_CLOSED
+    assert summary["crashes"] == 1 and rig.world.launch_calls == [True] and rig.world.proc.quits == 1
+
+
+def test_session_waits_for_the_window_after_the_launch(rig_factory):
+    rig = rig_factory()
+    rig.nav.absent = 2
+    summary, sess = rig.run()
+    assert summary["exit"] == S.EXIT_OK and summary["useful"] == 1, summary
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the news panel (NEWS): opened by the client over the main menu, dismissed wherever it appears
+# ------------------------------------------------------------------------------------------------------------------
+def test_session_dismisses_the_news_panel(rig_factory):
+    rig = rig_factory()
+    rig.world.start_state = S.NEWS  # opened ~3 s after the menu appears
+    rig.nav.news_on_menu = 1  # and once more when the board walk comes back to the menu
+    summary, sess = rig.run()
+    assert summary["exit"] == S.EXIT_OK and summary["useful"] == 1, summary
+    assert rig.nav.clicks.count((S.NEWS, "back")) == 2
+    assert rig.nav.clicks[0] == (S.NEWS, "back")
+
+
+def test_dryrun_phase1_walk_tolerates_the_news_panel(rig_factory, tmp_path):
+    rig = rig_factory()
+    _approved_map(rig.click_map, approved=None, by=None)
+    rig.world.start_state = S.NEWS
+    rig.nav.news_on_menu = 3  # after the board read, after the walk's LEADERBOARD.back, after the last back
+    res = S.dryrun_phase1(rig.cfg(dry_out=tmp_path / "d1", armed=False), rig.comps(), sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK, res
+    assert not [w for w in res["walk"] if "skipped" in w], res["walk"]
+    assert rig.nav.clicks[0] == (S.NEWS, "back") and rig.nav.clicks.count((S.NEWS, "back")) == 4
+    p1 = S.ClickPolicy("phase1")
+    assert all(p1.refusal(s, b) is None for s, b in rig.nav.clicks)
+    assert S.ClickPolicy("phase0").refusal(S.NEWS, "back") is not None
 
 
 # ------------------------------------------------------------------------------------------------------------------

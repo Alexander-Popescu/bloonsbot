@@ -23,8 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping
 
-#: folders of ``UILayout`` the navigator's screens are built from (design 1b, section 2 D0)
-DEFAULT_FOLDERS = ("Main Menu", "Battles TV", "Leaderboards", "In Game Pop Ups")
+#: folders of ``UILayout`` the navigator's screens are built from (design 1b, section 2 D0); ``Notifications`` holds
+#: the news panel's title banner (``notification_title``: ``news_title_banner_mid`` / ``_end``, state ``NEWS``)
+DEFAULT_FOLDERS = ("Main Menu", "Battles TV", "Leaderboards", "In Game Pop Ups", "Notifications")
 
 #: user rule 2026-10-25: never a template (substring of the sprite name, case-insensitive) ...
 FORBIDDEN_WORDS = ("medal", "badge", "prestige", "flag")

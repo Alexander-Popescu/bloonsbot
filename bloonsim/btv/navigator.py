@@ -70,7 +70,10 @@ DEFAULT_LAYOUTS = DEFAULT_CALIB_DIR / "picker_layout.json"
 
 UNKNOWN = "UNKNOWN"
 STATES = ("MAIN_MENU", "LEADERBOARD", "PLAYER_STATS", "REPLAY_LIST", "SPECTATE_WAIT", "SPECTATING", "END_GAME",
-          "POPUP", "DISCONNECT", "LOADING", "LOGIN")
+          "POPUP", "NEWS", "DISCONNECT", "LOADING", "LOGIN")
+#: the "BATTLES NEWS" panel the client opens by itself over the main menu (dry run 0, 2026-10-26): dismissed with
+#: its plain back button wherever it appears (no popup-word gate: the button is the back icon, not an ok / buy)
+NEWS = "NEWS"
 #: states the navigator waits through after a click instead of judging the transition
 TRANSIENT = frozenset({"LOADING"})
 #: states only a human can resolve (credentials, the account open elsewhere): never clicked
@@ -105,6 +108,7 @@ TRANSITIONS: dict[tuple[str, str], frozenset[str]] = {
     ("POPUP", "ok"): _AFTER_POPUP,
     ("POPUP", "close"): _AFTER_POPUP,
     ("DISCONNECT", "ok"): frozenset({"MAIN_MENU", "REPLAY_LIST", "POPUP"}),
+    ("NEWS", "back"): frozenset({"MAIN_MENU"}),
 }
 #: drags (list scrolling): exempt from the per-match click cap, still paced and gated
 DRAGS: frozenset[tuple[str, str]] = frozenset({("LEADERBOARD", "scroll_down"), ("REPLAY_LIST", "scroll_down")})
@@ -321,7 +325,9 @@ def _needs_arg(fn: Callable[..., Any]) -> bool:
 
 
 class _WindowGrab:
-    """Default frame source: the game window (``find_game_window`` once, then ``QuartzCapture.grab``)."""
+    """Default frame source: the game window (``find_game_window``, then ``QuartzCapture.grab``). When the captured
+    window is gone (a relaunch opens a new window with a new id) the window is looked up once more; no game window
+    at all raises ``RuntimeError("... not on screen")``, which the session reads as the window being closed."""
 
     def __init__(self) -> None:
         self.cap: Any = None
@@ -329,11 +335,17 @@ class _WindowGrab:
     def __call__(self) -> Any:
         from bloonsim.screen import backends as B
 
-        if self.cap is None:
-            w = B.find_game_window()
-            if w is None:
-                raise RuntimeError("the game window is not on screen")
-            self.cap = B.QuartzCapture(w["id"])
+        if self.cap is not None:
+            try:
+                return self.cap.grab()
+            except RuntimeError as exc:
+                if "not on screen" not in str(exc):
+                    raise
+                self.cap = None
+        w = B.find_game_window()
+        if w is None:
+            raise RuntimeError("the game window is not on screen")
+        self.cap = B.QuartzCapture(w["id"])
         return self.cap.grab()
 
 
@@ -680,6 +692,8 @@ class Navigator:
         included) sends nothing at all: the session runs its own UNKNOWN handling."""
         try:
             s = self.observe()
+            if s.state == NEWS and state != NEWS:
+                s = self._clear_news(s)
             if s.state in HUMAN_STATES:
                 raise NeedsHuman(f"{s.state} needs the user", s.state)
             if s.state != state or s.state == UNKNOWN:
@@ -710,6 +724,8 @@ class Navigator:
         state or raises."""
         exp = frozenset(expect) if expect is not None else TRANSITIONS.get(_table_key(source, button), frozenset())
         s = seen if seen is not None else self.observe()
+        if s.state == NEWS and source != NEWS:
+            s = self._clear_news(s)
         if s.state == UNKNOWN:
             st = self.handle_unknown(f"before {source}.{button}", s)
             raise TransitionFailed(f"UNKNOWN before {source}.{button}; recovered to {st}", st)
@@ -852,6 +868,20 @@ class Navigator:
     def fast_forward(self) -> str:
         return self.go("SPECTATING", "fast_forward")
 
+    def dismiss_news(self, *, seen: Seen | None = None) -> str:
+        """``NEWS --back--> MAIN_MENU``: the news panel the client opens over the main menu (one guarded click; the
+        denylist and the click cap apply as to every click)."""
+        return self.go(NEWS, "back", seen=seen)
+
+    def _clear_news(self, s: Seen) -> Seen:
+        """The news panel covers the screen a step needs: dismiss it once, then re-detect (a failed dismissal
+        leaves the screen as it is; the caller judges the state it finds)."""
+        try:
+            self.dismiss_news(seen=s)
+        except (TransitionFailed, WrongState) as exc:
+            self._ev("news_not_dismissed", why=str(exc))
+        return self.observe()
+
     def dismiss_popup(self, button: str = "ok") -> str:
         """``ok|close|yes`` of a popup whose words were read and hold no purchase / ad word."""
         return self.go("POPUP", button)
@@ -902,6 +932,8 @@ class Navigator:
                     self.leave_end_game()
                 elif s.state == "POPUP":
                     self.dismiss_popup("close" if self.entry("POPUP", "close") is not None else "ok")
+                elif s.state == NEWS:
+                    self.dismiss_news(seen=s)
                 elif s.state == "DISCONNECT":
                     self.go("DISCONNECT", "ok", seen=s)
                 elif s.state in TRANSIENT or (s.state == "SPECTATE_WAIT" and self.entry(s.state, "back") is None):

@@ -23,7 +23,9 @@ map whose ``frame_size`` differs from the current capture (the same rule as ``bl
 ``approved`` is written by the user only (gate 2, design section 7): nothing in this module sets it. The armed
 backend is refused unless :attr:`ClickMap.approved` (``approved`` true **and** a non-empty ``approved_by`` line).
 Entries added after approval (D3 ``--discover``) are listed in ``added_after_approval`` for the reviewer; moving
-an approved entry revokes the approval (:meth:`ClickMap.merge`).
+an approved entry revokes the approval (:meth:`ClickMap.merge`). Every state falls under that one approval, the news
+panel's ``NEWS.back`` included (the "BATTLES NEWS" panel the client opens over the main menu, discovered in dry run
+phase 0): its entry is reviewed and approved like the menu buttons before an armed run may click it.
 
 The denylist holds every match of the matchmaking buttons (``play_button``, ``quick_play_button``,
 ``join_battle_button``, ``create_battle_button``, ``arena_button*``, ``assault_mode_button*``), tagged with the state

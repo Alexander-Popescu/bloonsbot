@@ -66,12 +66,13 @@ SPECTATE_WAIT = "SPECTATE_WAIT"
 SPECTATING = "SPECTATING"
 END_GAME = "END_GAME"
 POPUP = "POPUP"
+NEWS = "NEWS"
 DISCONNECT = "DISCONNECT"
 LOADING = "LOADING"
 LOGIN = "LOGIN"
 UNKNOWN = "UNKNOWN"
-STATES = (MAIN_MENU, LEADERBOARD, PLAYER_STATS, REPLAY_LIST, SPECTATE_WAIT, SPECTATING, END_GAME, POPUP, DISCONNECT,
-          LOADING, LOGIN)
+STATES = (MAIN_MENU, LEADERBOARD, PLAYER_STATS, REPLAY_LIST, SPECTATE_WAIT, SPECTATING, END_GAME, POPUP, NEWS,
+          DISCONNECT, LOADING, LOGIN)
 
 #: canonical size of the client's 480x320 logical screen (2 px per unit)
 CANON_SCREEN = (960.0, 640.0)
@@ -80,6 +81,11 @@ OVERLAY_SCORE = 0.75  # states of priority > 0 (popups, end screen, disconnect, 
 SCALE_MULTS = (0.8, 0.9, 1.0, 1.12, 1.25)  # design 1b.2: 0.8-1.25
 #: the font menu words are matched in until D2 fits it (TextReader.best_size on the D2 screenshots)
 WORD_FONT = "oetztype_24_black_stroke"
+#: the "BATTLES NEWS" title of the news panel (dry run 0, 2026-10-26: 0.81-0.85 on the three news frames, <= 0.45 on
+#: the menu frames; ``oetztype_24_black_stroke`` scores 0.76-0.85 / <= 0.59)
+NEWS_FONT = "oetztype_30_black_stroke"
+#: the UILayout scene the news title banner is drawn from (``templates_index`` checks the sprites in the tests)
+NEWS_SCENE = "Notifications/notification_title"
 
 
 def T(key: str) -> TemplateRef:
@@ -143,6 +149,10 @@ _LB_GLOBAL = T("leaderboard_global_icon")
 _LB_FRIENDS = T("leaderboard_friends_icon")
 _LB_LOCAL = T("leaderboard_local_icon")
 _LB_WEEKLY = T("lobby_screen/weekly_icon")
+#: the news panel's title banner (``Notifications/notification_title.json``: the mid slice stretched 15.5x between
+#: two end caps; the stretched band is mostly covered by the title, so the unstretched slices are the templates)
+_NEWS_MID = T("lobby_screen/news_title_banner_mid")
+_NEWS_END = T("lobby_screen/news_title_banner_end")
 
 
 def _words(*texts: str, font: str = WORD_FONT) -> tuple[TemplateRef, ...]:
@@ -165,6 +175,12 @@ def default_states(font: str = WORD_FONT) -> dict[str, StateSpec]:
         # (synthetic sweep, 25 backgrounds x 3 scales: true matches >= 0.84, look-alikes <= 0.67)
         StateSpec(END_GAME, ((_WIN,), (_LOSE,)), priority=1, min_score=OVERLAY_SCORE),
         StateSpec(POPUP, ((_CLOSE, _OK_POP, _OK_LOBBY),), priority=2, min_score=OVERLAY_SCORE),
+        # the "BATTLES NEWS" panel the client opens by itself ~3 s after the main menu appears (dry run 0,
+        # 2026-10-26): an overlay over a MAIN_MENU that may still match underneath, so it wins like a popup. The
+        # banner slices are plain blue strips (0.82-0.93 on menu buttons too) and back_icon is on every list screen:
+        # the title word is the vote that tells the panel apart (design 1b.2, words as the second vote)
+        StateSpec(NEWS, ((_NEWS_MID, _NEWS_END), (_BACK,), _words("BATTLES NEWS", font=NEWS_FONT)), priority=2,
+                  min_score=OVERLAY_SCORE),
         StateSpec(DISCONNECT, ((_BROKEN,),), priority=3, min_score=OVERLAY_SCORE),
         StateSpec(LOADING, ((_SPINNER,),), (_HUD_BG,)),
         StateSpec(LOGIN, (_words("Sign In", "Log In", "Login", font=font),), priority=3, min_score=OVERLAY_SCORE),
@@ -216,6 +232,7 @@ def default_buttons(font: str = WORD_FONT) -> dict[str, dict[str, ButtonSpec]]:
                    "continue": ok},
         POPUP: {"ok": ok, "yes": ok, "close": B(_CLOSE),
                 "no": B(_NO_POP, scene="In Game Pop Ups/ingame_no_button")},
+        NEWS: {"back": back},  # the big BACK button bottom-left (green arrow on a round button)
         DISCONNECT: {"ok": ok},
     }
 

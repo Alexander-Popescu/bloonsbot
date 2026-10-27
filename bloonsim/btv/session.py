@@ -51,8 +51,13 @@ from typing import Any, Callable, Protocol, Sequence, runtime_checkable
 MAIN_MENU, LEADERBOARD, PLAYER_STATS, REPLAY_LIST = "MAIN_MENU", "LEADERBOARD", "PLAYER_STATS", "REPLAY_LIST"
 SPECTATE_WAIT, SPECTATING, END_GAME, POPUP = "SPECTATE_WAIT", "SPECTATING", "END_GAME", "POPUP"
 DISCONNECT, LOADING, LOGIN, UNKNOWN = "DISCONNECT", "LOADING", "LOGIN", "UNKNOWN"
-STATES = (MAIN_MENU, LEADERBOARD, PLAYER_STATS, REPLAY_LIST, SPECTATE_WAIT, SPECTATING, END_GAME, POPUP, DISCONNECT,
-          LOADING, LOGIN, UNKNOWN)
+#: the "BATTLES NEWS" panel the client opens by itself ~3 s after the main menu appears (dry run 0, 2026-10-26);
+#: dismissed with its back button wherever it shows up
+NEWS = "NEWS"
+STATES = (MAIN_MENU, LEADERBOARD, PLAYER_STATS, REPLAY_LIST, SPECTATE_WAIT, SPECTATING, END_GAME, POPUP, NEWS,
+          DISCONNECT, LOADING, LOGIN, UNKNOWN)
+#: the summary's ``end`` when the game window disappeared under the session (closed by a human, or the game quit)
+WINDOW_CLOSED = "game window closed"
 
 DEFAULT_TRACES = Path("game_data/traces")
 DEFAULT_CALIB_DIR = Path("screen_calibration/btv")
@@ -68,6 +73,7 @@ PHASE1_BUTTONS: dict[str, frozenset[str]] = {
     PLAYER_STATS: frozenset({"replays", "back"}),
     REPLAY_LIST: frozenset({"back", "category[popular]", "category[recent]", "search_field"}),
     POPUP: frozenset({"ok", "close"}),
+    NEWS: frozenset({"back"}),
 }
 #: what an armed run adds: open a replay, the spectator controls, the post-match and error screens (design 1d, 1f)
 ARMED_EXTRA_BUTTONS: dict[str, frozenset[str]] = {
@@ -85,7 +91,7 @@ DENY_WORDS = ("play_button", "quick_play", "join", "create", "arena", "assault",
 _KEY_OK = re.compile(r"^([a-z0-9]|space|return|backspace|delete|escape|minus|period|underscore)$")
 #: how each state is left towards the main menu (design 1b.4 / 1d)
 HOME_ROUTE: dict[str, str] = {LEADERBOARD: "back", PLAYER_STATS: "back", REPLAY_LIST: "back", SPECTATE_WAIT: "back",
-                              SPECTATING: "home", END_GAME: "home", POPUP: "close", DISCONNECT: "ok"}
+                              SPECTATING: "home", END_GAME: "home", POPUP: "close", DISCONNECT: "ok", NEWS: "back"}
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_REFUSED, EXIT_HUMAN, EXIT_SAFETY = 0, 1, 2, 3, 4, 5
 
@@ -119,6 +125,17 @@ class HumanNeeded(RuntimeError):
 
 class ComponentMissing(RuntimeError):
     """A sibling module (process / screenstate / clickmap / navigator / picker) lacks the API this loop expects."""
+
+
+class WindowGone(RuntimeError):
+    """The game window is not on screen any more (``QuartzCapture.grab``: ``window <id> is not on screen``): a human
+    closed it or the game quit. Grabbing stops; the session ends with exit 4 (dry run 0, 2026-10-26, crashed on it)."""
+
+
+def window_gone(exc: BaseException) -> bool:
+    """Is ``exc`` the capture's "window not on screen"? Only a plain ``RuntimeError`` with that message (or a
+    :class:`WindowGone`): the session's own ``RuntimeError`` subclasses (refusals, safety aborts) never are."""
+    return isinstance(exc, WindowGone) or (type(exc) is RuntimeError and "not on screen" in str(exc))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -627,7 +644,12 @@ class GuardedNavigator:
 
     def detect(self) -> str:
         self.stop.check()
-        s = str(self.nav.detect())
+        try:
+            s = str(self.nav.detect())
+        except RuntimeError as e:
+            if window_gone(e) and not isinstance(e, WindowGone):
+                raise WindowGone(str(e)) from e
+            raise
         if s != self.last_state:
             self.log.row("state", state=s, previous=self.last_state)
             self.last_state = s
@@ -646,7 +668,12 @@ class GuardedNavigator:
                 self.log.row("disarmed", reason=f"more than {self.max_clicks} clicks in one match")
                 raise Disarmed(f"more than {self.max_clicks} clicks in one match: disarmed")
             self.clicks += 1
-        ok = bool(self.nav.click(state, button))
+        try:
+            ok = bool(self.nav.click(state, button))
+        except RuntimeError as e:
+            if window_gone(e) and not isinstance(e, WindowGone):
+                raise WindowGone(str(e)) from e
+            raise
         self.log.row("click", state=state, button=button, ok=ok)
         return ok
 
@@ -856,6 +883,7 @@ class Session:
         self.end_reason = ""
         self.exit = EXIT_OK
         self._unloaded = False
+        self.window_closed = False
         if isinstance(comps.picker, PickerAdapter):
             comps.picker.session_id = self.session_id
 
@@ -969,17 +997,24 @@ class Session:
         return self.nav.detect() == MAIN_MENU
 
     def _wait_menu(self) -> None:
-        """After a launch: wait for the main menu (title screen, login, popups settle)."""
+        """After a launch: wait for the main menu (title screen, login, popups and the news panel settle). The
+        window may not exist yet right after the launch: "not on screen" is waited through until ``menu_wait_s``."""
         assert self.nav is not None
         deadline = self.clock() + self.cfg.menu_wait_s
         while True:
-            s = self.nav.detect()
+            try:
+                s = self.nav.detect()
+            except WindowGone as e:
+                if self.clock() > deadline:
+                    raise HumanNeeded(f"no game window within {self.cfg.menu_wait_s:.0f} s of the launch ({e})")
+                self.sleep(self.cfg.detect_every_s)
+                continue
             if s == MAIN_MENU:
                 return
             if s == LOGIN:
                 self.nav.screenshot("login")
                 raise HumanNeeded("sign-in screen: only the user can enter credentials")
-            if s == POPUP:
+            if s in (POPUP, NEWS):
                 self.go_home()
                 continue
             if self.clock() > deadline:
@@ -1206,6 +1241,9 @@ class Session:
                 return
             if s == MAIN_MENU:
                 return
+            if s == NEWS:  # the client went home by itself and opened the news panel
+                self.nav.click(NEWS, "back")
+                return
             if self.clock() > deadline:
                 self.log.row("no_end_screen", state=s)
                 self._leave_spectating()
@@ -1390,7 +1428,15 @@ class Session:
                     break
                 self.log.row("pick", **pick_row(pick))
                 ff = cfg.ff or (cfg.ff_trial and self.counts["matches"] >= 1)
-                res = self.watch(pick, ff=ff)
+                try:
+                    res = self.watch(pick, ff=ff)
+                except RuntimeError as e:
+                    if not window_gone(e):
+                        raise
+                    # like the game dying while watching: the match is a crash; the session then ends (below)
+                    self._record(pick, MatchResult("crash", reason=WINDOW_CLOSED))
+                    self.counts["crashes"] += 1
+                    raise WindowGone(str(e)) from e
                 self._record(pick, res)
                 if res.outcome == "crash":
                     self.counts["crashes"] += 1
@@ -1426,9 +1472,21 @@ class Session:
             self.end_reason = f"human needed: {e}"
             self.exit = EXIT_HUMAN
             self.log.row("human_needed", reason=str(e))
+        except RuntimeError as e:  # last: every handled RuntimeError subclass above matched first
+            if not window_gone(e):
+                raise
+            self._window_gone(e)
         finally:
             _restore_sigint(old_int)
         return self._finish()
+
+    def _window_gone(self, e: BaseException) -> None:
+        """The game window disappeared (``QuartzCapture``: not on screen): no further grab, click or go-home; the
+        game is quit if it still runs (:meth:`_finish`) and the session ends for the user (exit 4)."""
+        self.window_closed = True
+        self.end_reason = WINDOW_CLOSED
+        self.exit = EXIT_HUMAN
+        self.log.row("window_gone", reason=str(e))
 
     def _relaunch(self, why: str) -> None:
         self.log.row("crash" if why == "crash" else "relaunch_needed", reason=why)
@@ -1461,7 +1519,7 @@ class Session:
     def _finish(self) -> dict[str, Any]:
         stopping = self.stop.requested()
         if self.proc is not None and self.proc.alive():
-            if not stopping and self.nav is not None and self.exit not in (EXIT_SAFETY,):
+            if not stopping and self.nav is not None and self.exit not in (EXIT_SAFETY,) and not self.window_closed:
                 try:
                     self.go_home()
                 except Exception as e:  # noqa: BLE001 - quitting anyway
@@ -1559,8 +1617,10 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
                   sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
                   ) -> dict[str, Any]:
     """D1: launch **without the recorder**, wait for the window, screenshot every ``shot_every_s`` for ``shots_s``,
-    detect each frame, run the main-menu discovery, quit. No input backend and no navigator are constructed: zero
-    clicks by construction."""
+    detect each frame, run the main-menu discovery (and the news panel's, ``NEWS.back``), quit. No input backend and
+    no navigator are constructed: zero clicks by construction. A window closed under the run (the capture's "not on
+    screen") stops the shots: a ``window_gone`` row, the discovery on the frames already captured, exit 4 with
+    ``end = "game window closed"`` and the summary row."""
     out = _dry_dir(cfg)
     log = log or SessionLog(cfg.log_path or out / "dryrun0.jsonl")
     stop = StopSwitch(cfg.stop_path())
@@ -1587,9 +1647,17 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
         t_end = clock() + cfg.shots_s
         k = 0
         frames: list[tuple[str, Any, Path]] = []
+        gone: str | None = None
         while True:
             stop.check()
-            frame = comps.screen.grab()
+            try:
+                frame = comps.screen.grab()
+            except RuntimeError as e:
+                if not window_gone(e):
+                    raise
+                gone = str(e)  # closed under the run (dry run 0, 2026-10-26): keep what was captured
+                log.row("window_gone", k=k, reason=gone)
+                break
             state = str(comps.detector(frame))
             shot = out / f"shot_{k:02d}_{state}.png"
             comps.screen.save(frame, shot)
@@ -1600,7 +1668,7 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             if clock() >= t_end:
                 break
             sleep(cfg.shot_every_s)
-        first = summary["states"][0]
+        first = summary["states"][0] if summary["states"] else None
         if first in (LOGIN, POPUP, UNKNOWN):
             summary.update(exit=EXIT_HUMAN, end=f"first screen is {first}: a human item (design 6)")
             log.row("human_needed", reason=summary["end"], screenshot=str(frames[0][2]))
@@ -1611,6 +1679,20 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             log.row("discover", state=MAIN_MENU, screenshot=str(menu[-1][2]), learned=learned)
         elif not menu:
             summary.setdefault("end", "no MAIN_MENU frame: nothing discovered")
+        # the news panel the client opens over the menu: its back button is learned here, so phase 1 and the
+        # session can dismiss it (no click in phase 0)
+        news = [(s, f, p) for s, f, p in frames if s == NEWS]
+        if menu:  # the click map holds one frame size (dry run 0 had one news frame at another size)
+            news = [x for x in news if getattr(x[1], "shape", None) == getattr(menu[-1][1], "shape", None)]
+        if comps.discoverer is not None and news:
+            try:
+                learned = comps.discoverer(NEWS, str(news[-1][2]), news[-1][1])
+            except Exception as e:  # noqa: BLE001 - best effort, the main-menu entries are what phase 1 needs
+                learned = f"error: {type(e).__name__}: {e}"
+            summary["discovered_news"] = learned
+            log.row("discover", state=NEWS, screenshot=str(news[-1][2]), learned=learned)
+        if gone is not None:
+            summary.update(exit=EXIT_HUMAN, end=WINDOW_CLOSED, window_gone=gone)
     except StopRequested as e:
         summary.update(end=f"stopped: {e}")
         log.row("stop", reason=str(e))
@@ -1623,7 +1705,9 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
     return summary
 
 
-#: the D2 walk (design 2): (state the click is made in, button, the state expected after, screenshot tag)
+#: the D2 walk (design 2): (state the click is made in, button, the state expected after, screenshot tag). The news
+#: panel the client opens over the main menu may cover any step (the first one in particular): it is dismissed with
+#: ``NEWS.back`` before the step (:func:`_dismiss_news`)
 PHASE1_WALK: tuple[tuple[str, str, str, str], ...] = (
     (MAIN_MENU, "leaderboards", LEADERBOARD, "leaderboard"),
     (LEADERBOARD, "tab[global]", LEADERBOARD, "tab_global"),
@@ -1706,7 +1790,20 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
         nav = GuardedNavigator(comps.navigator_factory(backend, log), ClickPolicy("phase1"), stop, log,
                                max_clicks=cfg.max_clicks_per_match, on_state=on_state)
         deadline = time.monotonic() + cfg.menu_wait_s
-        while (s := nav.detect()) != MAIN_MENU:
+        while True:
+            try:
+                s = nav.detect()
+            except WindowGone:  # right after the launch the window may not exist yet
+                if time.monotonic() > deadline:
+                    raise
+                sleep(cfg.detect_every_s)
+                continue
+            if s == MAIN_MENU:
+                break
+            if s == NEWS and time.monotonic() <= deadline:  # the news panel over the menu: dismissed, re-detected
+                nav.click(NEWS, "back")
+                sleep(0.3)
+                continue
             if s in (LOGIN, UNKNOWN) or time.monotonic() > deadline:
                 nav.screenshot(f"first_{s}")
                 return refuse(f"first screen is {s}: a human item (design 6)", EXIT_HUMAN)
@@ -1734,7 +1831,7 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
                 log.row("untypeable_name", name=str(name), rank=_attr(e, "rank"), where="dryrun phase 1")
             _home_menu_only(nav, sleep)
         for state, button, expect, tag in PHASE1_WALK:
-            cur = nav.detect()
+            cur = _dismiss_news(nav, sleep) if state != NEWS else nav.detect()
             if cur != state:
                 summary["walk"].append({"button": f"{state}.{button}", "skipped": f"in {cur}"})
                 continue
@@ -1762,6 +1859,11 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
         log.row("disarmed_end", reason=str(e))
     except HumanNeeded as e:
         summary.update(exit=EXIT_HUMAN, end=str(e))
+    except RuntimeError as e:  # last: the handled RuntimeError subclasses above matched first
+        if not window_gone(e):
+            raise
+        summary.update(exit=EXIT_HUMAN, end=WINDOW_CLOSED, window_gone=str(e))
+        log.row("window_gone", reason=str(e))
     finally:
         if proc is not None and proc.alive():
             log.row("quit", pid=getattr(proc, "pid", None))
@@ -1769,6 +1871,19 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
     summary.setdefault("end", "done")
     log.row("summary", **{k: v for k, v in summary.items() if k != "planned"})
     return summary
+
+
+def _dismiss_news(nav: GuardedNavigator, sleep: Callable[[float], None], tries: int = 2) -> str:
+    """The current state with the news panel dismissed (``NEWS.back``, at most ``tries`` times: the client may
+    reopen it once the menu is back)."""
+    s = nav.detect()
+    for _ in range(tries):
+        if s != NEWS:
+            break
+        nav.click(NEWS, "back")
+        sleep(0.3)
+        s = nav.detect()
+    return s
 
 
 def _home_menu_only(nav: GuardedNavigator, sleep: Callable[[float], None]) -> None:

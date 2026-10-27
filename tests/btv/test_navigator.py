@@ -341,6 +341,76 @@ def test_wrong_state_does_not_click(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# the news panel (NEWS, dry run 0 on 2026-10-26): opened by the client over the main menu, dismissed with back
+# ------------------------------------------------------------------------------------------------------------------
+NEWS_CM = {"NEWS": {"back": R(10, 530, 60, 60, "back_icon")}}
+
+
+def test_news_is_a_state_left_with_back_only():
+    assert "NEWS" in N.STATES and N.TRANSITIONS[("NEWS", "back")] == frozenset({"MAIN_MENU"})
+    assert [k for k in N.TRANSITIONS if k[0] == "NEWS"] == [("NEWS", "back")]
+
+
+def test_a_step_finds_the_news_panel_dismisses_it_then_goes_on(tmp_path):
+    n, det, b, cm = nav(["NEWS", "MAIN_MENU", "REPLAY_LIST"], tmp_path, cm=clickmap(**NEWS_CM))
+    assert n.open_battles_tv() == "REPLAY_LIST"
+    assert inputs(b) == [click_line(cm, "NEWS", "back"), click_line(cm, "MAIN_MENU", "battles_tv")]
+    # the session's click(state, button) the same way
+    n, det, b, cm = nav(["NEWS", "MAIN_MENU", "LEADERBOARD"], tmp_path, cm=clickmap(**NEWS_CM))
+    assert n.click("MAIN_MENU", "leaderboards") is True
+    assert inputs(b) == [click_line(cm, "NEWS", "back"), click_line(cm, "MAIN_MENU", "leaderboards")]
+
+
+def test_recovery_to_the_main_menu_dismisses_the_news_panel(tmp_path):
+    # no popup-word gate: the panel's button is the plain back icon (its words are not read here)
+    n, det, b, cm = nav(["NEWS", "MAIN_MENU"], tmp_path, cm=clickmap(**NEWS_CM), overrides={"NEWS": {"words": None}})
+    assert n.to_main_menu() == "MAIN_MENU"
+    assert inputs(b) == [click_line(cm, "NEWS", "back")]
+
+
+def test_news_without_a_click_map_entry_is_never_clicked(tmp_path):
+    n, det, b, cm = nav(["NEWS"], tmp_path, backend=ExplodingBackend())
+    with pytest.raises(N.Refused):
+        n.dismiss_news()
+
+
+def test_news_back_inside_a_denylisted_region_is_refused(tmp_path):
+    cm = clickmap(NEWS={"back": R(310, 410, 60, 60, "back_icon")})  # inside the play button's region
+    n, det, b, _ = nav(["NEWS"], tmp_path, cm=cm, backend=ExplodingBackend())
+    with pytest.raises(N.Refused):
+        n.dismiss_news()
+
+
+def test_window_grab_finds_the_new_window_after_a_relaunch(monkeypatch):
+    """The captured window is gone (``QuartzCapture``: not on screen): the window is looked up once more (a
+    relaunch opens a new window); no game window at all raises the "not on screen" error the session reads."""
+    from bloonsim.screen import backends as B
+
+    windows = [{"id": 1}, {"id": 2}, None]
+    alive = {1: True, 2: True}
+
+    class Cap:
+        def __init__(self, wid):
+            self.wid = wid
+
+        def grab(self):
+            if not alive[self.wid]:
+                raise RuntimeError(f"window {self.wid} is not on screen")
+            return f"frame{self.wid}", None
+
+    monkeypatch.setattr(B, "find_game_window", lambda: windows.pop(0))
+    monkeypatch.setattr(B, "QuartzCapture", Cap)
+    g = N._WindowGrab()
+    assert g()[0] == "frame1" and g()[0] == "frame1"
+    alive[1] = False
+    assert g()[0] == "frame2"
+    alive[2] = False
+    with pytest.raises(RuntimeError, match="not on screen") as ei:
+        g()
+    assert S.window_gone(ei.value)
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # the denylist and the allowlist
 # ------------------------------------------------------------------------------------------------------------------
 def test_click_inside_a_denylisted_region_is_refused_before_the_backend(tmp_path):
