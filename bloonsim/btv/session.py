@@ -277,6 +277,7 @@ class SessionConfig:
     min_round: int = 12
     rules: str = "Default"
     board: str = "global"
+    category: str = "popular"  # the Battles TV list the script mode records from (CATEGORY_POINTS)
     route: str = "auto"
     ff: bool = False
     ff_trial: bool = False
@@ -384,6 +385,7 @@ _LOG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("setup", re.compile(r"setup slot (?P<slot>\d+): map=(?P<map>\S+).*?mode=(?P<mode>\d+) rules=(?P<rules>\d+)"
                          r"(?: towers=(?P<towers>\d+))?")),
     ("ended", re.compile(r"match (?P<index>\d+) ended(?: \((?P<detail>.*)\))?")),
+    ("players", re.compile(r"players slot (?P<slot>\d+): '(?P<p0>.*)' vs '(?P<p1>.*)'$")),
     ("dormant", re.compile(r"DORMANT")),
     ("open_failed", re.compile(r"cannot open (?P<path>\S+)")),
     ("unloaded", re.compile(r"recorder unloaded")),
@@ -2025,16 +2027,24 @@ DEFAULT_SCRIPT: list[dict[str, Any]] = [
 
 #: the Battles TV list's four visible cards (window points, 2 x 2 grid; the list scrolls for more)
 LIST_CARDS: tuple[tuple[float, float], ...] = ((314.0, 329.0), (776.0, 329.0), (314.0, 548.0), (776.0, 548.0))
-#: the first armed script (D3, 2026-10-27): one Popular replay recorded by the dylib; the end screen and what one
-#: escape does are screenshot for the recording loop; the game is quit afterwards (the trace is closed at ``ended``)
+#: the Battles TV category radios (window points) and the spectator controls' fast-forward button (the middle
+#: column; "x1" under it; screenshot of 2026-10-27 15:28)
+CATEGORY_POINTS: dict[str, tuple[float, float]] = {"live": (111.0, 186.0), "trending": (226.0, 186.0),
+                                                   "popular": (416.0, 186.0), "followed": (600.0, 186.0)}
+FAST_FORWARD = (544.0, 629.0)
+#: the recording script (D3 / S4, 2026-10-27), one iteration = one replay: the dylib records whatever is spectated;
+#: the match is over when the trace file stops growing (``wait_quiet``); the game is quit after every iteration and
+#: relaunched for the next card, so no end-screen click is needed. ``{"card": "cycle"}`` = card ``iteration mod 4``.
 RECORD_SCRIPT: list[dict[str, Any]] = [
     {"expect": "MAIN_MENU"},
     {"click": [743.8, 592.5], "name": "battles_tv"}, {"wait": 8},
-    {"click": [416.5, 186.0], "name": "category_popular"}, {"wait": 6}, {"shot": "list"},
-    {"click": list(LIST_CARDS[0]), "name": "card[0]"},
-    {"wait_log": "match_detected", "timeout": 60}, {"wait": 5}, {"shot": "spectating"},
-    {"wait_log": "ended", "timeout": 1800}, {"wait": 3}, {"shot": "ended"},
-    {"key": "escape"}, {"wait": 3}, {"shot": "after_escape"},
+    {"category": "cfg"}, {"wait": 6}, {"shot": "list"},
+    {"card": "cycle"},
+    {"wait_log": "match_detected", "timeout": 60}, {"wait": 4},
+    {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 1.5},
+    {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 1.5},
+    {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 2}, {"shot": "spectating"},
+    {"wait_quiet": 15, "timeout": 2400}, {"shot": "ended"},
 ]
 
 
@@ -2043,35 +2053,29 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
     """The fixed-script run (2026-10-27): the posture of :func:`dryrun_phase1` (dylib with ``screen,input``,
     nothing recorded; with ``cfg.armed`` the recorder's full posture behind the approved-click-map gate, the dylib
     records whatever is spectated), in-process input, pid-bound capture, denylist + stop file, then ``steps`` in
-    order: ``{"click": [x, y], "name"}`` (window points, through the guarded backend), ``{"key": name}``,
-    ``{"wait": s}``, ``{"shot": tag}``, ``{"expect": state}`` (the detector; NEWS is dismissed with its back
-    button, a POPUP with no / close; anything else stops the script: ``expect_failed``), ``{"wait_log": kind,
-    "timeout": s}`` (a recorder.log event of that kind, e.g. ``match_detected`` / ``ended``; a timeout stops the
-    script). A ``match_detected`` with ``spectating`` false (the user's own match) stops everything. No
+    order, ``cfg.matches`` times (default once; the game is launched and quit per iteration):
+    ``{"click": [x, y], "name"}`` (window points, through the guarded backend), ``{"key": name}``, ``{"wait": s}``,
+    ``{"shot": tag}``, ``{"expect": state}`` (the detector; NEWS is dismissed with its back button, a POPUP with
+    no / close; anything else ends the iteration: ``expect_failed``), ``{"category": name}`` (a Battles TV radio,
+    :data:`CATEGORY_POINTS`; ``cfg.category`` when ``"cfg"``), ``{"card": k | "cycle"}`` (:data:`LIST_CARDS`),
+    ``{"wait_log": kind, "timeout": s}`` (a recorder.log event, e.g. ``match_detected``), ``{"wait_quiet": s,
+    "timeout": s}`` (this iteration's trace file unchanged for ``s`` seconds = the match is over). A timeout ends the
+    iteration; a ``match_detected`` with ``spectating`` false (the user's own match) stops everything. No
     detector-driven navigation: the detector is only consulted by ``expect``."""
     armed = bool(cfg.armed)
     steps = list((RECORD_SCRIPT if armed else DEFAULT_SCRIPT) if steps is None else steps)
+    repeat = max(1, int(cfg.matches or 1))
     out = _dry_dir(cfg)
     log = log or SessionLog(cfg.log_path or out / "script.jsonl")
     stop = StopSwitch(cfg.stop_path())
-    summary: dict[str, Any] = {"phase": "script", "armed": armed, "out": str(out), "steps": len(steps), "done": 0,
-                               "shots": [], "recorder": [], "exit": EXIT_OK}
+    summary: dict[str, Any] = {"phase": "script", "armed": armed, "out": str(out), "steps": len(steps),
+                               "repeat": repeat, "runs": [], "done": 0, "shots": [], "recorder": [], "exit": EXIT_OK}
     tail = RecorderLogTail(Path(cfg.traces) / "recorder.log")
 
     def refuse(why: str, code: int = EXIT_REFUSED) -> dict[str, Any]:
         summary.update(exit=code, end=why)
         log.row("refused_start", reason=why)
         return summary
-
-    def poll_log() -> list[dict[str, Any]]:
-        new = tail.poll()
-        for ev in new:
-            log.row("recorder", event=ev["kind"], **{k: v for k, v in ev.items() if k != "kind"})
-            if ev["kind"] in ("match_detected", "recording", "ended"):
-                summary["recorder"].append(ev)
-            if ev["kind"] == "match_detected" and not ev.get("spectating"):
-                raise Disarmed("a match that is not spectated was detected: stopped")
-        return new
 
     if stop.path.exists():
         return refuse(f"stop file {stop.path} exists")
@@ -2084,96 +2088,171 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
         return refuse("preconditions: " + "; ".join(problems))
     if comps.navigator_factory is None:
         return refuse("components missing (navigator)")
-    proc = None
-    try:
-        tail.mark()
-        log.row("launch", recorder=armed, phase="script", features=features_for(armed))
-        proc = comps.launcher(recorder=armed)
-        factory = comps.backend_factory or armed_backend
-        backend = GuardedBackend(factory(gate), stop, phase="phase1", deny_rects=load_deny_rects(cfg.click_map),
-                                 min_gap_s=cfg.min_click_gap_s, jitter_s=cfg.click_jitter_s,
-                                 max_clicks=cfg.max_clicks_per_match, log=log, sleep=sleep)
-        aim_capture(backend, proc, log, what="input")
-        nav = GuardedNavigator(comps.navigator_factory(backend, log), ClickPolicy("phase1"), stop, log,
-                               max_clicks=cfg.max_clicks_per_match)
-        aim_capture(nav, proc, log)
-        wait_input_ready(backend, proc, log, cfg.input_wait_s)
 
-        def expect(state: str) -> bool:
-            deadline = time.monotonic() + cfg.menu_wait_s
-            while True:
-                try:
-                    s = nav.detect()
-                except WindowGone:
-                    if time.monotonic() > deadline:
-                        raise
+    for it in range(repeat):
+        run: dict[str, Any] = {"iteration": it, "done": 0, "recorder": [], "trace": None}
+        summary["runs"].append(run)
+
+        def poll_log() -> list[dict[str, Any]]:
+            new = tail.poll()
+            for ev in new:
+                log.row("recorder", event=ev["kind"], **{k: v for k, v in ev.items() if k != "kind"})
+                if ev["kind"] in ("match_detected", "recording", "setup", "players", "ended"):
+                    run["recorder"].append(ev)
+                    summary["recorder"].append(ev)
+                if ev["kind"] == "recording":
+                    run["trace"] = ev.get("path")
+                if ev["kind"] == "match_detected" and not ev.get("spectating"):
+                    raise Disarmed("a match that is not spectated was detected: stopped")
+            return new
+
+        def fail(why: str, code: int = EXIT_FAILED) -> None:
+            run["end"] = why
+            if code != EXIT_FAILED:
+                summary["exit"] = code
+
+        proc = None
+        try:
+            if it and stop.path.exists():
+                raise StopRequested(f"stop file {stop.path}")
+            tail.mark()
+            log.row("launch", recorder=armed, phase="script", iteration=it, features=features_for(armed))
+            proc = comps.launcher(recorder=armed)
+            factory = comps.backend_factory or armed_backend
+            backend = GuardedBackend(factory(gate), stop, phase="phase1", deny_rects=load_deny_rects(cfg.click_map),
+                                     min_gap_s=cfg.min_click_gap_s, jitter_s=cfg.click_jitter_s,
+                                     max_clicks=cfg.max_clicks_per_match, log=log, sleep=sleep)
+            aim_capture(backend, proc, log, what="input")
+            nav = GuardedNavigator(comps.navigator_factory(backend, log), ClickPolicy("phase1"), stop, log,
+                                   max_clicks=cfg.max_clicks_per_match)
+            aim_capture(nav, proc, log)
+            wait_input_ready(backend, proc, log, cfg.input_wait_s)
+
+            def expect(state: str) -> bool:
+                deadline = time.monotonic() + cfg.menu_wait_s
+                while True:
+                    try:
+                        s = nav.detect()
+                    except WindowGone:
+                        if time.monotonic() > deadline:
+                            raise
+                        sleep(cfg.detect_every_s)
+                        continue
+                    if s == state:
+                        return True
+                    if s == NEWS:
+                        nav.click(NEWS, "back")
+                    elif s == POPUP:
+                        nav.click(POPUP, "no" if nav.nav.entry(POPUP, "no") is not None else "close")
+                    elif s == LOGIN or time.monotonic() > deadline:
+                        shot = nav.screenshot(f"expect_{state}_got_{s}")
+                        log.row("expect_failed", want=state, got=s, screenshot=shot)
+                        fail(f"expected {state}, the screen is {s}", EXIT_HUMAN if s == LOGIN else EXIT_FAILED)
+                        return False
                     sleep(cfg.detect_every_s)
-                    continue
-                if s == state:
-                    return True
-                if s == NEWS:
-                    nav.click(NEWS, "back")
-                elif s == POPUP:
-                    nav.click(POPUP, "no" if nav.nav.entry(POPUP, "no") is not None else "close")
-                elif s == LOGIN or time.monotonic() > deadline:
-                    shot = nav.screenshot(f"expect_{state}_got_{s}")
-                    log.row("expect_failed", want=state, got=s, screenshot=shot)
-                    summary.update(exit=EXIT_HUMAN if s == LOGIN else EXIT_FAILED,
-                                   end=f"expected {state}, the screen is {s}")
-                    return False
-                sleep(cfg.detect_every_s)
 
-        for i, st in enumerate(steps):
-            stop.check()
-            if "expect" in st:
-                if not expect(str(st["expect"])):
-                    break
-            elif "click" in st:
-                x, y = (float(v) for v in st["click"])
-                log.row("script_click", name=st.get("name", ""), x=x, y=y)
+            def click(x: float, y: float, name: str) -> None:
+                log.row("script_click", name=name, x=x, y=y, iteration=it)
                 backend.click(x, y)
-            elif "key" in st:
-                log.row("script_key", key=st["key"])
-                backend.key(str(st["key"]))
-            elif "wait" in st:
-                sleep(float(st["wait"]))
-                poll_log()
-            elif "shot" in st:
-                summary["shots"].append(nav.screenshot(str(st["shot"])))
-            elif "wait_log" in st:
-                want, deadline = str(st["wait_log"]), time.monotonic() + float(st.get("timeout", 60))
-                log.row("wait_log", event=want, timeout=float(st.get("timeout", 60)))
-                while not any(ev["kind"] == want for ev in poll_log()):
-                    stop.check()
-                    if time.monotonic() > deadline:
-                        shot = nav.screenshot(f"wait_log_{want}_timeout")
-                        log.row("wait_log_timeout", event=want, screenshot=shot)
-                        summary.update(exit=EXIT_FAILED, end=f"no recorder event {want} within the timeout")
+
+            for i, st in enumerate(steps):
+                stop.check()
+                if "expect" in st:
+                    if not expect(str(st["expect"])):
                         break
-                    sleep(1.0)
-                if summary.get("end"):
-                    break
-            else:
-                raise ValueError(f"step {i}: unknown step {st!r}")
-            summary["done"] = i + 1
-        poll_log()
-    except StopRequested as e:
-        summary["end"] = f"stopped: {e}"
-        log.row("stop", reason=str(e))
-    except (ClickRefused, Disarmed) as e:
-        summary.update(exit=EXIT_SAFETY, end=f"refused click: {e}")
-        log.row("disarmed_end", reason=str(e))
-    except HumanNeeded as e:
-        summary.update(exit=EXIT_HUMAN, end=str(e))
-    except RuntimeError as e:
-        if not window_gone(e):
-            raise
-        summary.update(exit=EXIT_HUMAN, end=WINDOW_CLOSED, window_gone=str(e))
-        log.row("window_gone", reason=str(e))
-    finally:
-        if proc is not None and proc.alive():
-            log.row("quit", pid=getattr(proc, "pid", None))
-            proc.quit(grace_s=cfg.quit_grace_s)
+                elif "click" in st:
+                    x, y = (float(v) for v in st["click"])
+                    click(x, y, str(st.get("name", "")))
+                elif "category" in st:
+                    name = str(cfg.category if st["category"] == "cfg" else st["category"]).lower()
+                    x, y = CATEGORY_POINTS[name]
+                    click(x, y, f"category_{name}")
+                elif "card" in st:
+                    k = it % len(LIST_CARDS) if st["card"] == "cycle" else int(st["card"])
+                    x, y = LIST_CARDS[k % len(LIST_CARDS)]
+                    click(x, y, f"card[{k % len(LIST_CARDS)}]")
+                elif "key" in st:
+                    log.row("script_key", key=st["key"])
+                    backend.key(str(st["key"]))
+                elif "wait" in st:
+                    sleep(float(st["wait"]))
+                    poll_log()
+                elif "shot" in st:
+                    summary["shots"].append(nav.screenshot(str(st["shot"])))
+                elif "wait_log" in st:
+                    want, deadline = str(st["wait_log"]), time.monotonic() + float(st.get("timeout", 60))
+                    log.row("wait_log", event=want, timeout=float(st.get("timeout", 60)))
+                    while not any(ev["kind"] == want for ev in poll_log()):
+                        stop.check()
+                        if time.monotonic() > deadline:
+                            shot = nav.screenshot(f"wait_log_{want}_timeout")
+                            log.row("wait_log_timeout", event=want, screenshot=shot)
+                            fail(f"no recorder event {want} within the timeout")
+                            break
+                        sleep(1.0)
+                    if run.get("end"):
+                        break
+                elif "wait_quiet" in st:
+                    need, deadline = float(st["wait_quiet"]), time.monotonic() + float(st.get("timeout", 1800))
+                    p = Path(run["trace"]) if run.get("trace") else None
+                    log.row("wait_quiet", trace=str(p), quiet_s=need)
+                    if p is None:
+                        fail("wait_quiet without a recording event in this iteration")
+                        break
+                    size, since = -1, time.monotonic()
+                    while True:
+                        stop.check()
+                        poll_log()
+                        cur = p.stat().st_size if p.exists() else -1
+                        if cur != size:
+                            size, since = cur, time.monotonic()
+                        elif time.monotonic() - since >= need:
+                            log.row("trace_quiet", trace=str(p), bytes=size)
+                            run["bytes"] = size
+                            break
+                        if time.monotonic() > deadline:
+                            shot = nav.screenshot("wait_quiet_timeout")
+                            log.row("wait_quiet_timeout", trace=str(p), bytes=size, screenshot=shot)
+                            fail("the trace kept growing until the timeout")
+                            break
+                        sleep(1.0)
+                    if run.get("end"):
+                        break
+                else:
+                    raise ValueError(f"step {i}: unknown step {st!r}")
+                run["done"] = i + 1
+            poll_log()
+        except StopRequested as e:
+            run["end"] = f"stopped: {e}"
+            summary["end"] = run["end"]
+            log.row("stop", reason=str(e))
+        except (ClickRefused, Disarmed) as e:
+            run["end"] = f"refused click: {e}"
+            summary.update(exit=EXIT_SAFETY, end=run["end"])
+            log.row("disarmed_end", reason=str(e))
+        except HumanNeeded as e:
+            run["end"] = str(e)
+            summary.update(exit=EXIT_HUMAN, end=run["end"])
+        except RuntimeError as e:
+            if not window_gone(e):
+                raise
+            run["end"] = WINDOW_CLOSED
+            summary.update(exit=EXIT_HUMAN, end=WINDOW_CLOSED, window_gone=str(e))
+            log.row("window_gone", reason=str(e))
+        finally:
+            if proc is not None and proc.alive():
+                log.row("quit", pid=getattr(proc, "pid", None), iteration=it)
+                proc.quit(grace_s=cfg.quit_grace_s)
+        run.setdefault("end", "done")
+        summary["done"] = run["done"]
+        log.row("run_end", iteration=it, end=run["end"], trace=run.get("trace"), bytes=run.get("bytes"),
+                players=[(e.get("p0"), e.get("p1")) for e in run["recorder"] if e["kind"] == "players"][:1])
+        if summary.get("end"):  # stop / safety / human: no further iteration
+            break
+    failed = [r for r in summary["runs"] if r.get("end") != "done"]
+    if summary["exit"] == EXIT_OK and failed:
+        summary.update(exit=EXIT_FAILED, end=f"{len(failed)} of {len(summary['runs'])} iterations failed: "
+                                             f"{failed[-1]['end']}")
     summary.setdefault("end", "done")
     log.row("summary", **summary)
     return summary

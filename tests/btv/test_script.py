@@ -79,13 +79,44 @@ ENDED = "match 1 ended (game objects changed) ticks=1,1 net_ticks=0 ring_commits
 
 def test_script_armed_waits_for_the_recorder_events(rig_factory, tmp_path):
     rig = rig_factory()
-    steps = [{"click": [314, 329], "name": "card[0]"}, {"wait_log": "match_detected", "timeout": 60},
+    steps = [{"category": "cfg"}, {"card": "cycle"}, {"wait_log": "match_detected", "timeout": 60},
              {"shot": "spectating"}, {"wait_log": "ended", "timeout": 60}, {"shot": "ended"}]
-    res = _armed(rig, tmp_path, steps, [DETECTED, "recording match 1 to /t/x.btrace", ENDED])
-    assert res["exit"] == S.EXIT_OK and res["done"] == 5 and res["armed"] is True
+    res = _armed(rig, tmp_path, steps, [DETECTED, "recording match 1 to /t/x.btrace",
+                                        "players slot 0: 'Vitality' vs 'Rec'", ENDED], category="trending")
+    assert res["exit"] == S.EXIT_OK and res["done"] == 6 and res["armed"] is True
     assert rig.world.launch_calls == [True]
-    assert [e["kind"] for e in res["recorder"]] == ["match_detected", "recording", "ended"]
-    assert len(res["shots"]) == 2
+    assert [e["kind"] for e in res["recorder"]] == ["match_detected", "recording", "players", "ended"]
+    assert len(res["shots"]) == 2 and res["runs"][0]["trace"] == "/t/x.btrace"
+    b = rig.backends[-1]
+    assert "click left 226.0 186.0" in b.log and "click left 314.0 329.0" in b.log  # trending, card 0
+
+
+def test_script_wait_quiet_and_repeat_cycle_the_cards(rig_factory, tmp_path):
+    rig = rig_factory()
+    trace = tmp_path / "t.btrace"
+    counts: dict[int, int] = {}
+
+    def sleep_all(s):
+        """Per iteration (keyed by the launch count): the first sleep brings the recorder lines, the trace file
+        grows on the next two sleeps, then stays the same size (quiet)."""
+        it = len(rig.world.launch_calls)
+        k = counts.get(it, 0)
+        counts[it] = k + 1
+        if k == 0:
+            trace.write_bytes(b"x")
+            rig.world.logline(DETECTED.replace("match 1", f"match {it}"))
+            rig.world.logline(f"recording match {it} to {trace}")
+        elif k <= 2:
+            trace.write_bytes(b"x" * (k + 1))
+
+    steps = [{"card": "cycle"}, {"wait_log": "match_detected", "timeout": 60}, {"wait": 0},
+             {"wait_quiet": 0.0, "timeout": 60}]
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=2)
+    res = S.run_script(cfg, rig.comps(), steps, sleep=sleep_all)
+    assert res["exit"] == S.EXIT_OK and len(res["runs"]) == 2 and rig.world.launch_calls == [True, True]
+    assert res["runs"][0]["bytes"] == 3 and res["runs"][0]["end"] == "done"
+    logs = [e for b in rig.backends for e in b.log if e.startswith("click")]
+    assert logs[0] == "click left 314.0 329.0" and logs[1] == "click left 776.0 329.0"  # card 0 then card 1
 
 
 def test_script_armed_stops_on_a_timeout_and_on_an_own_match(rig_factory, tmp_path):

@@ -59,6 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--settle-s", type=float, default=90.0, help="wait this long for the window / main menu")
     sc.add_argument("--armed", action="store_true", help="the recorder's full posture (needs the approved click "
                                                          "map); default steps: session.RECORD_SCRIPT (one replay)")
+    sc.add_argument("--matches", type=int, default=1, help="iterations (launch, one replay, quit) of the script")
+    sc.add_argument("--category", default="popular", choices=("live", "trending", "popular", "followed"),
+                    help="the Battles TV list of the {\"category\": \"cfg\"} step")
     _common(sc)
     r = sub.add_parser("run", help="record T100 matches (needs --armed and an approved click map)")
     r.add_argument("--matches", type=int, default=None, help="stop after N useful matches")
@@ -94,7 +97,7 @@ def config_from_args(a: argparse.Namespace) -> S.SessionConfig:
     elif a.cmd == "script":
         cfg.dry_out = a.out or (S.DEFAULT_CALIB_DIR / "script")
         cfg.menu_wait_s = a.settle_s
-        cfg.armed = a.armed
+        cfg.armed, cfg.matches, cfg.category = a.armed, a.matches, a.category
     else:
         cfg.matches, cfg.hours, cfg.max_attempts = a.matches, a.hours, a.max_attempts
         cfg.min_round, cfg.rules, cfg.board, cfg.route = a.min_round, a.rules, a.board, a.route
