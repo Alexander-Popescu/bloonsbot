@@ -577,6 +577,28 @@ def test_clickmap_dict_reads_the_real_clickmap_class(tmp_path):
     assert n.entry("MAIN_MENU", "leaderboards")["w"] == 129.5 and n.entry("MAIN_MENU", "battles_tv") is not None
 
 
+def test_live_window_info_gives_the_click_origin(tmp_path):
+    """Dry run 1 on 2026-10-26: the live grab returns ``screen.geometry.WindowInfo`` (``x_pt`` ...); the navigator
+    refused every click with "no window origin". The view maps it to ``x / y / w / h``."""
+    from bloonsim.screen.geometry import WindowInfo
+
+    cm = clickmap()  # discovered at 800x600 points: the live window must be that size (origin may differ)
+    win = WindowInfo(639.0, 281.0, 800.0, 600.0, 2.0, 77, "Bloons TD Battles", "Bloons TD Battles")
+    b = DryRunBackend()
+
+    def det(frame):  # a bare state name: the window comes from the grab, as with the real Detector
+        return "REPLAY_LIST" if inputs(b) else "MAIN_MENU"
+
+    clk = FakeClock()
+    n = N.Navigator(det, cm, b, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep,
+                    grab=lambda: (np.zeros((4, 4, 3), np.uint8), win), layouts={})
+    s = n.observe()
+    assert (s.window.x, s.window.y, s.window.w, s.window.h) == (639.0, 281.0, 800.0, 600.0)
+    assert n.open_battles_tv() == "REPLAY_LIST"
+    e = cm["MAIN_MENU"]["battles_tv"]
+    assert inputs(b)[0] == f"click left {639.0 + e['x'] + e['w'] / 2:.1f} {281.0 + e['y'] + e['h'] / 2:.1f}"
+
+
 def test_clickmap_object_and_enum_states(tmp_path):
     class CM:
         approved = False

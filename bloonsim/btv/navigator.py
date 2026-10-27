@@ -53,6 +53,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
+from types import SimpleNamespace
+
 from bloonsim.screen.backends import KEYCODES
 
 try:  # the session's handled exception types (stdlib-only module; it imports this one lazily, so no cycle)
@@ -215,11 +217,25 @@ def _words(w: Any) -> frozenset[str] | None:
     return frozenset(str(t).casefold() for t in w)
 
 
+def _win_view(w: Any) -> Any:
+    """A window record with ``x / y / w / h`` (points). ``screen.geometry.WindowInfo`` (the live capture) spells
+    them ``x_pt / y_pt / w_pt / h_pt``: dry run 1 on 2026-10-26 refused every click with "no window origin" until
+    this view existed. Mappings and objects that already have ``x`` are returned as they are."""
+    if w is None or isinstance(w, Mapping) or hasattr(w, "x"):
+        return w
+    if hasattr(w, "x_pt") and hasattr(w, "w_pt"):
+        return SimpleNamespace(x=float(w.x_pt), y=float(w.y_pt), w=float(w.w_pt), h=float(w.h_pt),
+                               backing_scale=float(getattr(w, "backing_scale", 1.0) or 1.0),
+                               id=getattr(w, "window_id", None), raw=w)
+    return w
+
+
 def _as_seen(d: Any, window: Any = None) -> Seen:
+    window = _win_view(window)
     if d is None or isinstance(d, str) or not hasattr(d, "state"):
         return Seen(state_name(d), window, raw=d)
     shot = getattr(d, "screenshot", None)
-    win = getattr(d, "window", None)
+    win = _win_view(getattr(d, "window", None))
     return Seen(state_name(d.state), win if win is not None else window,
                 tuple(_rects(getattr(d, "denylist", None))), _words(getattr(d, "words", None)),
                 str(shot) if shot is not None else None, d)
