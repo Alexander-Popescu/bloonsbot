@@ -1,7 +1,10 @@
 """The Battles TV auto-recorder CLI (design ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` sections 1e, 2, 5, 7).
 
-    python -m bloonsim.btv dryrun --phase 0 [--out screen_calibration/btv/dryrun0]       # D1: no recorder, no click
+    python -m bloonsim.btv dryrun --phase 0 [--out screen_calibration/btv/dryrun0]       # D1: no recording, no click
     python -m bloonsim.btv dryrun --phase 1 [--out screen_calibration/btv/dryrun1] [--no-click]  # D2: menu clicks
+
+(The dry runs load the recorder dylib with ``BTDB_TRACE_FEATURES=screen,input`` only: nothing is recorded, and the
+menu clicks are delivered inside the game process, design 1g; ``run`` loads it with ``trace,ring,screen,input``.)
     python -m bloonsim.btv run --matches N | --hours H --armed [--discover] [--ff | --ff-trial] [--board global]
         [--route auto|B1|B2|C] [--min-round 12] [--rules Default] [--traces game_data/traces] [--log L]
     python -m bloonsim.btv replay-nav DIR [--log session.jsonl]                              # offline
@@ -39,7 +42,8 @@ def _common(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m bloonsim.btv", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    d = sub.add_parser("dryrun", help="D1 (--phase 0: no click) / D2 (--phase 1: menu clicks only); no recorder")
+    d = sub.add_parser("dryrun", help="D1 (--phase 0: no click) / D2 (--phase 1: menu clicks only, in-process); "
+                                      "nothing recorded (dylib features screen,input)")
     d.add_argument("--phase", type=int, choices=(0, 1), required=True)
     d.add_argument("--out", type=Path, default=None, help="screenshot folder (default screen_calibration/btv/dryrun<P>)")
     d.add_argument("--board", default="global", choices=("global", "weekly"))

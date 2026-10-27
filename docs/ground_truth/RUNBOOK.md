@@ -15,7 +15,12 @@ the read-only recorder: Tutorial/offline, Sandbox, Battles TV, and private match
 
 * **Never** run the recorder or lldb in competitive online matches (matchmaking, ranked, arenas, events).
 * **Never** change gameplay while connected to multiplayer. Online sessions (Battles TV, or a private match against
-  your own second account) are recorded read-only only; the recorder never writes game memory.
+  your own second account) are recorded read-only only; the recorder never writes game memory. It calls game code
+  in one place only: with the `input` feature (`BTDB_TRACE_FEATURES`, off by default; the Battles TV
+  auto-recorder's launches turn it on), it calls the game view's own AppKit input handlers on the main thread, only
+  for a UI-navigation command the auto-recorder issued (menu clicks, list drags, search-field keys), and never
+  during a live online match: dormant, or a live private match, refuses every command
+  (`docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md` section 1g).
 * **Never** unlock paid content. Sandbox needs Club membership, and the gate must not be patched or bypassed.
 * The recorder enforces the online rule itself. When it sees a live online match (you are a player, not a spectator,
   `CGameScreen+0x6c4` is set, and `_g_bSkipGameConnection` is clear), it restores every pointer it swapped, goes

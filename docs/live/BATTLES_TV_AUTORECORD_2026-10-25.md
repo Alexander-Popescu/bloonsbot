@@ -33,8 +33,10 @@ recorder dylib plus `BTDB_TRACE_DIR / _EVERY / _RING` and `SteamAppId=444640` (`
 is set (`recorder.cpp:51, 1451`). If Steam relaunches the game itself the dylib is missing; `recorder.log` then has no
 `recorder loaded` line (`RUNBOOK.md:106-109`).
 
-**Recorder.** The dylib swaps vtable data pointers only, never patches code and never calls game code
-(`recorder.cpp:26-39, 46`). It detects a match when `CGameScreen::Process` runs with two `CGame` pointers
+**Recorder.** The dylib swaps vtable data pointers only and never patches code (`recorder.cpp:26-39, 46`). It calls
+game code in one place only (since 2026-10-26, section 1g): with the `input` feature on, it calls the game view's
+own AppKit input handlers on the main thread, only on a command the auto-recorder issued, only for UI navigation,
+and never during a live online match (dormant, or a live private match, refuses every command). It detects a match when `CGameScreen::Process` runs with two `CGame` pointers
 (`recorder.cpp:1353-1366`), classifies it from `CGameScreen+0x1070` (local slot, -1 = spectator), `+0x6c4` (online
 flag) and `_g_bSkipGameConnection` (`recorder.cpp:1294-1299`; evidence `tools/trace/gen_layout.py:65, 70-71`), goes
 dormant for a live online match in which we are a player (`recorder.cpp:1302-1306`), and otherwise opens
@@ -151,13 +153,15 @@ small additions to `tools/trace/launch_traced.py` and, for the optional memory r
   `ring_armed`, `match_detected{index, local_slot, spectating, online_flag}`, `recording{path}`, `setup{slot, map, mode,
   rules}`, `ended{index}`, `dormant`, `unloaded`). The loop asserts `loaded` + `armed` within 20 s of launch, else it
   quits and reports "recorder missing (Steam relaunch?)" (`RUNBOOK.md:106-109`).
-* **Dry-run launch** = `launch(..., recorder=False)` (`--no-recorder`, `launch_traced.py:93`): the game runs with no
-  dylib at all, so a dry run cannot record anything. (`BTDB_TRACE_DISABLE`, `recorder.cpp:1451`, is the belt to that
-  braces: the dry-run env sets it too.)
+* **Dry-run launch** (since 2026-10-26, section 1g) = `launch(..., recorder=True, features="screen,input")`: the dylib
+  is loaded so that it can deliver the menu clicks in-process, but without the `trace` feature there is no trace file,
+  no ring and no FixedProcess hook, so a dry run still cannot record anything. (Before 1g: `recorder=False`, no dylib
+  at all; that posture stays for everyone else, `--no-recorder`.) Armed runs launch with `trace,ring,screen,input`.
 * **Preconditions checked before launching** (all read-only): Steam running (`pgrep`-free: `GameProcess.steam_running()`
   lists processes through `ps` once; without Steam the Steam API does not initialise, `launch_traced.py:7-8`); the dylib
-  built (`:94-96`); `python -m bloonsim.screen doctor` says both permissions are granted (`__main__.py:154-164`); the
-  stop file absent (section 1f); no other `BTDB-Steam` process (one game at a time, `RUNBOOK.md:357`).
+  built (`:94-96`; every posture needs it now); `python -m bloonsim.screen doctor` says Screen Recording is granted
+  (window capture; Accessibility is not needed any more, 1g); the stop file absent (section 1f); no other `BTDB-Steam`
+  process (one game at a time, `RUNBOOK.md:357`).
 
 ### 1b. Navigator (`bloonsim/btv/screenstate.py`, `clickmap.py`, `navigator.py`)
 
@@ -200,8 +204,9 @@ fonts (`text.py:195-217`) as a second vote where a template is ambiguous. Templa
 `assets_local/other/lobby_screen/*` and the Battles TV list atlas after the one-off `extract_assets.py --all-atlases`
 run (section 2, step D0). Latency is irrelevant here (one detection per 0.5-1 s).
 
-**1b.3 Detector, memory route (preferred when it lands; optional).** The recorder cannot call `GetTopScreenName()`
-(it never calls game code, `recorder.cpp:46`), but it can *read* what that function reads. Branch `btv-memscreen`
+**1b.3 Detector, memory route (preferred when it lands; optional).** The recorder does not call `GetTopScreenName()`
+(its hooks only read; the one call into game code is the input handlers of 1g), but it can *read* what that function
+reads. Branch `btv-memscreen`
 (section 4) adds to `gen_layout.py` EVIDENCE rows for (a) the `CScreenManager` instance (reachable from the
 `IBasePointers` the constructor takes, `__ZN14CScreenManagerC1EP13IBasePointers`, or the same global the recorder
 already uses for `CGlobalVariables`, `recorder.cpp:1309`), (b) the offset of its top-screen pointer / screen list, and
@@ -229,8 +234,9 @@ wait 0.3 s, re-detect; a transition that does not happen after 3 tries -> `back/
 `UNKNOWN`: screenshot, no further clicks, back once, re-detect; still unknown -> quit the game (section 1d). Popups
 (`POPUP`) are dismissed with their `ok|close` button only if the popup contains no "buy / purchase / watch ad" word
 (`match_word` on `TextReader`); otherwise treat as `UNKNOWN`. The backend is `DryRunBackend` in every dry run
-(`actuator.py:74-102`); the armed `QuartzBackend(armed=True)` is constructed in one place only (as `run.py:84-91` does
-for the bot) and only after the gates of section 7.
+(`actuator.py:74-102`); the armed backend is constructed in one place only (as `run.py:84-91` does for the bot) and
+only after the gates of section 7. Since 2026-10-26 it is `inproc.InProcBackend` (section 1g: input delivered inside
+the game process); the auto-recorder never constructs `QuartzBackend` (global events) any more.
 
 ### 1c. Match picker (`bloonsim/btv/picker.py`): top-100 leaderboard players only
 
@@ -346,10 +352,11 @@ step A (read the T100 board, cache) -> for each match: pick (1c), watch, accept/
 rejected by reason, crashes, stalls, bytes, dataset coverage lines). The log is JSON lines: one row per state
 transition / click / detector vote / match event, with the screenshot path of every `UNKNOWN`.
 
-`dryrun --phase 0|1` is the strict no-record mode (section 2 and 7): `--phase 0` launches with no recorder, screenshots
-the first screen, runs the detector and the discovery, quits, **no click at all**; `--phase 1` additionally walks
-`MAIN_MENU -> REPLAY_LIST -> (screenshot every category / filter) -> back -> MAIN_MENU`, writes `click_map.json`, quits.
-Neither phase ever opens a replay, so the recorder is never needed and is not loaded.
+`dryrun --phase 0|1` is the strict no-record mode (section 2 and 7): `--phase 0` launches the dylib with
+`screen,input` only (no `trace`: nothing recorded; 1g), screenshots the first screen, runs the detector and the
+discovery, quits, **no click at all**; `--phase 1` additionally walks `MAIN_MENU -> REPLAY_LIST -> (screenshot every
+category / filter) -> back -> MAIN_MENU`, writes `click_map.json`, quits. Neither phase ever opens a replay; the dylib
+is loaded only for the in-process input (1g), never for recording.
 
 `replay-nav <dir>` replays a recorded session's screenshots through the detector and navigator offline (tests and
 post-mortems).
@@ -368,6 +375,98 @@ post-mortems).
   (mirrors `--max-rate / --max-actions`, `run.py:623-624`).
 * **Armed only after the gate**: `--armed` is refused unless `screen_calibration/btv/click_map.json` carries
   `"approved": true` with the user's approval line (section 7); without it only `DryRunBackend` is constructed.
+
+### 1g. In-process input (2026-10-26)
+
+**Why.** Dry run 1 of 2026-10-26 posted its clicks with `CGEventPost` (global HID events, `QuartzBackend`) while the
+game window sat behind the user's terminal: the clicks and an escape key went into the terminal. The user's decision:
+"dont use generic mouse and stuff just hook into the game process and send IO updates manually like mouse position
+changes and clicks". So the auto-recorder never posts a system event any more: its commands are handed to the
+recorder dylib inside the game process, which calls the game view's own input handlers. No other window can receive
+them, and the Accessibility permission is not needed.
+
+**What the game does with input (static, `game_data/bin/BTDB-Steam`).** `NSGLView : NSOpenGLView` handles
+`mouseDown:` (0x1008b9011), `mouseUp:` (0x1008b9155), `mouseDragged:` (0x1008b92a9), `mouseMoved:` (0x1008b933d),
+`keyDown:` (0x1008b8bee), `keyUp:` (0x1008b8cf5). Each mouse handler reads only `[event locationInWindow]`, converts
+it with the view's own `convertPoint:fromView:nil` override (0x1008b8f4c: super's conversion, then `y = trueHeight - y`,
+minus `inputOffset`, a fullscreen scale), divides by `inputScale` and calls the `CInput` at `m_pAppClass+0x18`
+(virtual +0x10 down, +0x20 up, +0x18 move / drag; `mouseDown:` dereferences both pointers unchecked). `keyDown:` reads
+only the event's characters (one selector of `characters` / `charactersIgnoringModifiers`, not resolved here; the
+drain sets both to the same string), requires exactly one character, looks it up in `specialkey_map` (special
+keys, CInput +0x40) or types it (+0x30): **a key event without characters is ignored**, so return / escape /
+backspace carry AppKit's `\r` / `\x1b` / `\x7f` (not an empty string).
+
+**Segment `/btdb_input`** (`InpSeg` in `recorder.cpp`, mirror `bloonsim/btv/inproc.py`; 4096 bytes, mode 0600, created
+by the dylib like `/btdb_screen`, magic `BTDBINP1`, version 1; `BTDB_TRACE_INPUT` renames it, `off` disables it):
+
+| offset | field | writer |
+|---|---|---|
+| 0 / 8 / 12 | magic, version u32, size u32 | dylib (magic last) |
+| 16 | `cmd_seq` u64: the last published command | Python |
+| 24 | `done_seq` u64: the last finished command (written after its result) | dylib |
+| 32 | `flags` u32: Active 1, Dormant 2, MainThreadKnown 4 | dylib |
+| 36 / 40 | `last_error` u32 / `last_err_seq` u64 | dylib |
+| 48 | `heartbeat_wall_ns` u64 (`CLOCK_UPTIME_RAW` of every drain tick) | dylib |
+| 56 / 60 | `pid` u32 (the game's: a reader checks the segment is this launch's) / `n_slots` u32 = 60 | dylib |
+| 128 | 60 commands x 64 bytes: `seq` u64, `kind` u32, `button` u32 (0 left, 1 right), `x`, `y` f32, `keycode` u32, `hold_ms` u32, `chars[16]` (UTF-8), `issued_wall_ns` u64, `result` u32 (0xffffffff pending), `crc` u32 | Python (result: dylib) |
+
+Kinds: MOVE 1 (`mouseMoved:`), DOWN 2, UP 3, CLICK 4 (`mouseMoved:` + `mouseDown:`, then `mouseUp:` `hold_ms` later),
+DRAG_MOVE 5 (`mouseDragged:`, while the button is down), KEY_DOWN 6, KEY_UP 7, KEY 8 (down, then up `hold_ms` later).
+Results: Ok 0, Stale 1, Dormant 2, NoWindow 3, BadKind 4, Corrupt 5. Command n lives in slot (n-1) % 60; the producer
+never runs more than 60 ahead. The `crc` (zlib crc32 of bytes 0..56) replaces any store-order assumption: Python runs
+natively on arm64, the game under Rosetta; the drain reads a slot only once its seq and crc match (20 ticks of
+mismatch -> Corrupt).
+
+**Main-thread drain.** With the `input` feature the dylib adds a `CFRunLoopTimer` (10 ms, `kCFRunLoopCommonModes`) to
+`CFRunLoopGetMain()` at load: its callback runs on the AppKit main thread by construction (the first tick logs
+`input drain running: main_thread=1` from `pthread_main_np` and sets MainThreadKnown; a tick off the main thread
+delivers nothing). Per tick: heartbeat, then up to 20 commands in order. For each: refuse (result) on a bad kind, when
+dormant or while a live online match runs, when `issued_wall_ns` is more than 2 s old (or from the future), or when
+there is no `NSApp` delegate of class `AppDelegate` / no `glView` of class `NSGLView` / no window / no `m_pAppClass` or
+its `CInput`; otherwise build the `NSEvent` (`+[NSEvent mouseEventWithType:location:modifierFlags:timestamp:
+windowNumber:context:eventNumber:clickCount:pressure:]` or `keyEventWithType:...keyCode:`, `windowNumber` from the
+window, timestamp `[[NSProcessInfo processInfo] systemUptime]`) and call the view's handler with `objc_msgSend`. The
+second half of a CLICK / KEY is delivered by a **later tick** once `hold_ms` (<= 100) has passed, not by sleeping in the
+callback: the game's render timer runs on the same main thread, so a sleep would put down and up into one frame.
+
+**Coordinate contract.** `x, y` are points of the capture frame of the game window, top-left origin: the CGWindow
+bounds including the title bar, i.e. exactly the click map's window points. The navigator passes them as they are to a
+backend with `coords == "window"` (no window origin is added or needed). The dylib converts to the window's base
+coordinates, `(x, frame.h - y)` with `frame = [window frame]` (bottom-left origin of the window frame, which is what
+`locationInWindow` means; for a titled window the content rect shares that origin), and logs the frame and
+`contentRectForFrameRect:` of each new window (`input window ...`) so the first real run can confirm both.
+
+**Postures** (`BTDB_TRACE_FEATURES`, comma list; unset = `trace,ring,screen`, today's behaviour for everyone else):
+
+| command | posture | env |
+|---|---|---|
+| `dryrun --phase 0` / `--phase 1` | dylib, `screen,input` (nothing recorded) | `DYLD_INSERT_LIBRARIES`, `BTDB_TRACE_DIR/_EVERY/_RING`, `BTDB_TRACE_FEATURES=screen,input` |
+| `run --armed` | dylib, `trace,ring,screen,input` | the same with `BTDB_TRACE_FEATURES=trace,ring,screen,input` |
+| `launch_traced.py` (default) | dylib, `trace,ring,screen` | unchanged (no `BTDB_TRACE_FEATURES`) |
+| `launch_traced.py --no-recorder` | no dylib | unchanged (`BTDB_TRACE_DISABLE=1`) |
+
+`trace` = the file writer + the Process / FixedProcess / net-tick hooks, `ring` = the ring, `screen` = `/btdb_screen` +
+the DrawView hook, `input` = `/btdb_input` + the drain. The `CGameScreen::Process` hook (match detection, the dormant
+rule) is installed whenever `trace` **or** `input` is on: without `trace` a match is classified (and a live online one
+makes the dylib dormant) but nothing is recorded. `recorder.log` adds `features ...`, `input ... armed`, `input drain
+running`, `input window ...`, `input <seq> <kind>: ...`, `input <seq> refused: ...`, `input off: ...`
+(`bloonsim/btv/process.py` kinds `features`, `input_on`, `input_drain`, `input_window`, `input_cmd`, `input_err`,
+`input_off`).
+
+**Safety rules.** Unchanged in front of the backend: `GuardedNavigator` (click policy by name), `GuardedBackend` (stop
+file, phase, denylist rectangles, which are window points and are now compared with window points, rate cap), the
+navigator's own gate. Added in the dylib: stale (2 s), dormant / live-match refusal (also for a pending release), the
+20-commands-per-tick cap, main thread only, and no system event API at all (no `CGEventPost` in the dylib, no
+`QuartzBackend` in `bloonsim/btv`). The session binds the backend and the capture to the launched pid after every
+launch (`aim` rows) and waits for the segment to be active with a live heartbeat before the first command
+(`input_ready` row, `input_wait_s` 60 s): no segment -> human item (exit 4), dormant -> disarmed (exit 5). A refused
+or unanswered command ends the session the same way (`input_refused` row). Capture stays Quartz window capture, now
+bound to the launched pid; a window is never matched by its title.
+
+**Unverified until a real run** (D2 is to be rerun with this posture): that the timer's thread is the AppKit main
+thread on this build (the drain checks `pthread_main_np` and refuses otherwise), that `(x, frame.h - y)` lands where
+the click map says (the `input window` line gives frame and content rects; the `input <seq> click` lines give each
+point), and that one tick between `mouseDown:` and `mouseUp:` (>= 50 ms) is enough for the game's UI to take a click.
 
 ---
 
@@ -478,10 +577,10 @@ All from the repo root. Each step is one command; each writes files for review a
 
 | step | command | needs approval | output to review |
 |---|---|---|---|
-| S0 permissions | `python3 -I tools/venv_run.py . -m bloonsim.screen doctor` (`--request` shows the two system dialogs so the host app is listed) | no (read-only) | both permissions `True`; else section 6 item 1 |
+| S0 permissions | `python3 -I tools/venv_run.py . -m bloonsim.screen doctor` (`--request` shows the system dialogs so the host app is listed; `--all-windows` lists every window by owner and size, never a title) | no (read-only) | Screen Recording `True` (Accessibility is not needed since 1g); else section 6 item 1 |
 | D0 sprite dump | `python3 -I tools/venv_run.py . tools/extract_assets.py --all-atlases` | yes (reads the Steam install) | `assets_local/other/lobby_screen/battles_tv_icon.png` exists |
-| D1 dry run 0 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 0 --out screen_calibration/btv/dryrun0` | **yes: launches the game** (no recorder, no clicks) | screenshots + overlay, `click_map.json` (`MAIN_MENU`) |
-| D2 dry run 1 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 1 --out screen_calibration/btv/dryrun1` | **yes: clicks in the menus** (no recorder) | screenshots of the leaderboard (tabs, rows), one stats screen, the list and its categories, one name search; `click_map.json` (`LEADERBOARD`, `PLAYER_STATS`, `REPLAY_LIST`); the first `t100_global_<date>.json` |
+| D1 dry run 0 | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 0 --out screen_calibration/btv/dryrun0` | **yes: launches the game** (dylib with `screen,input`: nothing recorded; no clicks) | screenshots + overlay, `click_map.json` (`MAIN_MENU`); `recorder.log` `features screen,input`, `input btdb_input armed`, `input drain running: main_thread=1` |
+| D2 dry run 1 (**to be rerun** with 1g: the run of 2026-10-26 used global events) | `python3 -I tools/venv_run.py . -m bloonsim.btv dryrun --phase 1 --out screen_calibration/btv/dryrun1` | **yes: clicks in the menus** (in-process input, dylib with `screen,input`, nothing recorded) | screenshots of the leaderboard (tabs, rows), one stats screen, the list and its categories, one name search; `click_map.json` (`LEADERBOARD`, `PLAYER_STATS`, `REPLAY_LIST`); the first `t100_global_<date>.json`; `recorder.log` `input window ...` (frame vs content rect) and one `input <seq> click: window point ... base ...` per click, to confirm the coordinate contract |
 | **GATE** | the user looks at the screenshots and the click map and writes `approved` (section 7) | user | `click_map.json` `"approved": true` |
 | D3 first recording | `python3 -I tools/venv_run.py . -m bloonsim.btv run --matches 2 --discover --armed --ff-trial` | **yes: records two matches** (the second with fast forward) | two traces + sidecars, the remaining click-map states, the session log, the `--ff` measurement (ticks complete, `ring_overflows`, `frame.speed`, sim replay), `build_dataset.py --check` lines |
 | S4 unattended | `python3 -I tools/venv_run.py . -m bloonsim.btv run --hours 3 --armed` (or `--matches 10`) | yes, per session | traces, log, dataset coverage |
@@ -494,10 +593,11 @@ machine (the ring overruns only under load; the file channel still records, `RUN
 
 ## 6. What remains impossible without a human, and why
 
-1. **macOS permission grants.** Screen Recording and Accessibility are granted per app in System Settings and confirmed
-   through a system dialog (`docs/io/LIVE_CALIBRATION.md:23-39`, `backends.py:3-6`); no command can grant them. S0
-   tells whether they are already granted for the terminal that runs the coordinator. If not, the user clicks twice,
-   once.
+1. **macOS permission grant.** Screen Recording (the window capture) is granted per app in System Settings and
+   confirmed through a system dialog (`docs/io/LIVE_CALIBRATION.md:23-39`, `backends.py:3-6`); no command can grant
+   it. S0 tells whether it is already granted for the terminal that runs the coordinator. If not, the user clicks
+   once. Accessibility is **not** needed any more (since 2026-10-26): the auto-recorder posts no system event, its
+   input is delivered inside the game process (section 1g).
 2. **Steam running and logged in; the NK account signed in.** The game needs Steam (`launch_traced.py:7-8`); Battles TV
    has a sign-in prompt (`CReplaySelectScreen::ShowSignInPrompt`, `CLoginScreen`). The dry run detects `LOGIN` and stops;
    only the user can enter credentials. Likewise `CAlreadyOnlineScreen` (the account is open elsewhere).
@@ -523,8 +623,8 @@ Everything else (discovery, calibration, navigation, watching, quitting, dataset
 ## 7. Gates (nothing starts before them)
 
 * **Gate 0 (now):** no command of section 5 runs. This document and the branches of section 4 are the only work.
-* **Gate 1:** the user approves D1 and D2 (dry runs: the game is launched without the recorder; D2 clicks in the menus
-  only). D1 can be approved alone (no clicks at all).
+* **Gate 1:** the user approves D1 and D2 (dry runs: the dylib is loaded with `screen,input` only, nothing is
+  recorded; D2 clicks in the menus only, in-process, section 1g). D1 can be approved alone (no clicks at all).
 * **Gate 2:** the user reviews `screen_calibration/btv/dryrun1/*.png` and `click_map.json`, and approves the click map
   (`"approved": true, "approved_by": "<line>"`); `--armed` is refused without it (section 1f).
 * **Gate 3:** the user approves the first recorded match (D3), then unattended sessions (S4). Each session is one

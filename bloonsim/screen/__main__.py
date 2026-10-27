@@ -8,7 +8,8 @@ Offline (files only):
   dryrun    --calib calib.json --frame shot.png --loadout ... --action "PlaceTower:DartMonkey:120:200" ...
   bench     [--map park] [--frames 20]            (synthetic accuracy / latency)
 Live (touch the system; never run by the test suite):
-  doctor                                           (permissions, game window)
+  doctor    [--request] [--all-windows]            (permissions, game window; --all-windows: every window's
+                                                    owner and size, never a non-game window's title)
   capture   --out shot.png                         (one screenshot of the game window)
   live      --calib calib.json --loadout ... [--seconds 30] [--latency-log lat.jsonl]
             (read-only: estimate at 10 Hz, print the observation latency and the reaction_delay_ticks it implies)
@@ -157,13 +158,33 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     if getattr(a, "request", False):
         print("requested:", B.request_permissions())
     print("screen recording allowed:", B.screen_capture_allowed())
-    print("accessibility allowed:   ", B.accessibility_allowed())
-    w = B.find_game_window()
+    print("accessibility allowed:   ", B.accessibility_allowed(),
+          "(not needed by the Battles TV auto-recorder: its input is delivered inside the game process)")
+    wins = B.list_windows()
+    w = B.pick_window(wins)
     print("game window:", w)
-    if w is None:
-        for x in B.list_windows()[:30]:
-            print("   ", x)
+    for line in doctor_window_lines(wins, all_windows=getattr(a, "all_windows", False)):
+        print(line)
     return 0
+
+
+def doctor_window_lines(windows: list[dict[str, Any]], *, all_windows: bool = False) -> list[str]:
+    """The window listing of ``doctor``: nothing beyond the game window by default (the user: "stop looking at any
+    non btdb window"); with ``--all-windows`` every on-screen window, front to back, a non-game window as owner and
+    size only (its title is the user's: a terminal's holds their working text)."""
+    from bloonsim.screen import backends as B
+
+    if not all_windows:
+        return [] if B.pick_window(windows) is not None else [
+            "    (no game window on screen; --all-windows lists every window's owner and size)"]
+    out = []
+    for x in windows:
+        size = f"{float(x.get('w', 0)):.0f}x{float(x.get('h', 0)):.0f}"
+        if B.is_game_window(x):
+            out.append(f"    game  {x.get('owner')!r} {size} layer {x.get('layer')} title {x.get('title')!r}")
+        else:
+            out.append(f"    other {x.get('owner')!r} {size}")
+    return out
 
 
 def cmd_capture(a: argparse.Namespace) -> int:
@@ -256,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("doctor")
     s.add_argument("--request", action="store_true",
                    help="show the macOS permission dialogs so the host app appears under Privacy & Security")
+    s.add_argument("--all-windows", action="store_true",
+                   help="list every on-screen window (non-game windows: owner and size only, never the title)")
     s.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("capture")
     s.add_argument("--out", required=True)

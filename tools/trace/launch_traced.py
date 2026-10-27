@@ -14,9 +14,13 @@
 * ``--wait`` waits for the game to exit and lists the traces written during the session.
 * ``--no-recorder``: no ``DYLD_INSERT_LIBRARIES`` (an inherited one is removed) and ``BTDB_TRACE_DISABLE=1`` (the
   dylib does nothing when it is set), so nothing can be recorded.
+* ``--features LIST``: ``BTDB_TRACE_FEATURES`` (``trace,ring,screen,input``; default unset = ``trace,ring,screen``).
+  The Battles TV auto-recorder launches with ``screen,input`` (dry runs: nothing recorded, menus navigated by the
+  dylib's in-process input) or ``trace,ring,screen,input`` (armed runs); design section 1g.
 
 Function API (the Battles TV auto-recorder, ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` 1a):
-``launch(dir, every, ring, recorder) -> bloonsim.btv.process.GameProcess``; ``main`` calls it. Overrides for tests
+``launch(dir, every, ring, recorder, *, features=None) -> bloonsim.btv.process.GameProcess``; ``main`` calls it.
+Overrides for tests
 (a stub script standing in for the game): ``$BTDB_APP_BIN`` (the game binary) and ``$BTDB_RECORDER_DYLIB``.
 """
 
@@ -91,15 +95,44 @@ def ring_env(value: str) -> str:
     return v
 
 
+#: the recorder's feature names (``BTDB_TRACE_FEATURES``, recorder.cpp ``parse_features``)
+FEATURES = ("trace", "ring", "screen", "input")
+
+
+def features_env(value: str) -> str:
+    """The BTDB_TRACE_FEATURES value for ``features``: a comma list of :data:`FEATURES` (blanks dropped, duplicates
+    removed, order kept). Raises ValueError for an empty list or an unknown name."""
+    out: list[str] = []
+    for tok in str(value).split(","):
+        t = tok.strip()
+        if not t:
+            continue
+        if t not in FEATURES:
+            raise ValueError(f"--features {value!r}: unknown feature {t!r} (known: {', '.join(FEATURES)})")
+        if t not in out:
+            out.append(t)
+    if not out:
+        raise ValueError(f"--features {value!r}: no feature named")
+    return ",".join(out)
+
+
 def build_env(dir: str, every: int, ring: str, recorder: bool, allow_private_match: bool = False,
-              base: dict | None = None) -> dict:
+              base: dict | None = None, features: str | None = None) -> dict:
     """The game's environment: ``base`` (default ``os.environ``) plus the Steam ids, and either the recorder's
     variables (``ring`` already checked by :func:`ring_env`) or, without the recorder, no ``DYLD_INSERT_LIBRARIES``
-    and ``BTDB_TRACE_DISABLE=1``. ``BTDB_TRACE_ALLOW_ONLINE`` is never inherited."""
+    and ``BTDB_TRACE_DISABLE=1``. ``BTDB_TRACE_ALLOW_ONLINE`` and ``BTDB_TRACE_FEATURES`` are never inherited.
+
+    ``features`` (with the recorder only): ``BTDB_TRACE_FEATURES`` (:func:`features_env`), e.g. the Battles TV
+    postures ``screen,input`` (dry runs: the dylib navigates, nothing is recorded) and ``trace,ring,screen,input``
+    (armed runs); an inherited ``BTDB_TRACE_DISABLE`` is removed then. ``None`` = the recorder's default
+    (``trace,ring,screen``), today's environment exactly."""
     env = dict(os.environ if base is None else base)
     env["SteamAppId"] = STEAM_APP_ID
     env["SteamGameId"] = STEAM_APP_ID
     env.pop("BTDB_TRACE_ALLOW_ONLINE", None)  # never inherited; only the explicit flag below sets it
+    env.pop("BTDB_TRACE_FEATURES", None)  # never inherited; only the explicit argument below sets it
+    if features is not None and not recorder:
+        raise ValueError("features need the recorder dylib (recorder=True)")
     if recorder:
         env["DYLD_INSERT_LIBRARIES"] = dylib_path()
         env["BTDB_TRACE_DIR"] = dir
@@ -107,6 +140,9 @@ def build_env(dir: str, every: int, ring: str, recorder: bool, allow_private_mat
         env["BTDB_TRACE_RING"] = ring
         if allow_private_match:
             env["BTDB_TRACE_ALLOW_ONLINE"] = "private"
+        if features is not None:
+            env["BTDB_TRACE_FEATURES"] = features_env(features)
+            env.pop("BTDB_TRACE_DISABLE", None)
     else:
         env.pop("DYLD_INSERT_LIBRARIES", None)
         env["BTDB_TRACE_DISABLE"] = "1"
@@ -119,12 +155,17 @@ def _spawn(argv: list[str], cwd: str, env: dict) -> subprocess.Popen:
 
 
 def launch(dir: str = DEFAULT_DIR, every: int = 1, ring: str = DEFAULT_RING, recorder: bool = True, *,
-           allow_private_match: bool = False) -> GameProcess:
+           allow_private_match: bool = False, features: str | None = None) -> GameProcess:
     """Start the game (directly, not through Steam; no debugger) and return its :class:`GameProcess`. With the
     recorder, ``<dir>`` is created and the process's :class:`RecorderLog` starts at the current end of
-    ``<dir>/recorder.log`` (only this session's lines). Raises ``ValueError`` for a bad ring name and
+    ``<dir>/recorder.log`` (only this session's lines). ``features``: the recorder's feature set
+    (:func:`build_env`; ``None`` = its default). Raises ``ValueError`` for a bad ring name or feature list and
     :class:`LaunchError` when the binary or the dylib is missing (nothing is started then)."""
     ring = ring_env(ring)
+    if features is not None:
+        if not recorder:
+            raise ValueError("features need the recorder dylib (recorder=True)")
+        features = features_env(features)
     binary = app_bin()
     if not os.path.exists(binary):
         raise LaunchError(f"game binary not found: {binary}")
@@ -132,12 +173,12 @@ def launch(dir: str = DEFAULT_DIR, every: int = 1, ring: str = DEFAULT_RING, rec
         if not os.path.exists(dylib_path()):
             raise LaunchError(f"recorder not built: run tools/trace/build.py ({dylib_path()} missing)")
         os.makedirs(dir, exist_ok=True)
-    env = build_env(dir, every, ring, recorder, allow_private_match)
+    env = build_env(dir, every, ring, recorder, allow_private_match, features=features)
     log = RecorderLog.at_end(os.path.join(dir, "recorder.log")) if recorder else None
     p = _spawn([binary], os.path.dirname(binary), env)
-    return GameProcess(p, dir=dir, recorder=recorder, ring=ring, log=log,
+    return GameProcess(p, dir=dir, recorder=recorder, ring=ring, log=log, features=features,
                        launch_kwargs=dict(dir=dir, every=every, ring=ring, recorder=recorder,
-                                          allow_private_match=allow_private_match))
+                                          allow_private_match=allow_private_match, features=features))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -151,11 +192,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-private-match", action="store_true",
                     help="record (read-only) a live PRIVATE match against your own second account; never use it "
                          "for matchmaking / competitive games")
+    ap.add_argument("--features", default=None,
+                    help="the recorder's features, a comma list of trace,ring,screen,input (default: the recorder's "
+                         "trace,ring,screen); input = the Battles TV auto-recorder's in-process input")
     a = ap.parse_args(argv)
     try:
         ring = ring_env(a.ring)
+        features = features_env(a.features) if a.features is not None else None
     except ValueError as e:
         print(e)
+        return 2
+    if features is not None and a.no_recorder:
+        print("--features needs the recorder (drop --no-recorder)")
         return 2
 
     def traces() -> set[str]:  # the recorder writes to <dir>/battles_tv/ and <dir>/validation/ (older: <dir>/)
@@ -172,7 +220,8 @@ def main(argv: list[str] | None = None) -> int:
               "Never queue for matchmaking in this session.")
     t0 = time.time()
     try:
-        p = launch(a.dir, a.every, ring, not a.no_recorder, allow_private_match=a.allow_private_match)
+        p = launch(a.dir, a.every, ring, not a.no_recorder, allow_private_match=a.allow_private_match,
+                   features=features)
     except LaunchError as e:
         print(e)
         return 2

@@ -64,7 +64,7 @@ def _never_the_game(monkeypatch, tmp_path):
     monkeypatch.setenv("BTDB_APP_BIN", str(tmp_path / "no-such-game"))
     monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "no-such-dylib"))
     for k in ("STUB_OUT", "STUB_MODE", "STUB_READY", "BTDB_TRACE_DISABLE", "BTDB_TRACE_ALLOW_ONLINE",
-              "DYLD_INSERT_LIBRARIES"):
+              "DYLD_INSERT_LIBRARIES", "BTDB_TRACE_FEATURES"):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -117,18 +117,24 @@ def wait_file(path: Path, timeout: float = 10.0) -> None:
         time.sleep(0.02)
 
 
-def today_env(base: dict, trace_dir: str, every: int, ring: str, recorder: bool, dylib: str) -> dict:
+def today_env(base: dict, trace_dir: str, every: int, ring: str, recorder: bool, dylib: str,
+              features: str | None = None) -> dict:
     """The environment ``launch_traced.main`` built before ``launch()`` was extracted (main at 9a3f7dc, :90-104),
-    transcribed: the reference ``launch()`` must reproduce."""
+    transcribed: the reference ``launch()`` must reproduce. btv-inproc: ``BTDB_TRACE_FEATURES`` is never inherited
+    and is set only by an explicit ``features`` (then an inherited ``BTDB_TRACE_DISABLE`` goes too)."""
     env = dict(base)
     env["SteamAppId"] = "444640"
     env["SteamGameId"] = "444640"
+    env.pop("BTDB_TRACE_FEATURES", None)
     if recorder:
         env["DYLD_INSERT_LIBRARIES"] = dylib
         env["BTDB_TRACE_DIR"] = trace_dir
         env["BTDB_TRACE_EVERY"] = str(max(1, every))
         env["BTDB_TRACE_RING"] = ring
         env.pop("BTDB_TRACE_ALLOW_ONLINE", None)
+        if features is not None:
+            env["BTDB_TRACE_FEATURES"] = features
+            env.pop("BTDB_TRACE_DISABLE", None)
     return env
 
 
@@ -223,6 +229,48 @@ def test_no_recorder_needs_no_dylib(lt, stub, spawned, tmp_path, monkeypatch):
     gp = lt.launch(str(tmp_path / "t"), 1, "btdb_live", False)
     assert gp.alive()
     gp.quit(grace_s=5)
+
+
+def test_btv_feature_postures(lt, stub, spawned, tmp_path, monkeypatch, capsys):
+    """btv-inproc (design 1g): the auto-recorder's two postures load the dylib with ``BTDB_TRACE_FEATURES``; the
+    default posture's env is unchanged (an inherited BTDB_TRACE_FEATURES is dropped); ``recorder=False`` stays the
+    no-dylib posture and refuses features."""
+    tdir = str(tmp_path / "traces")
+    dylib = os.environ["BTDB_RECORDER_DYLIB"]
+    monkeypatch.setenv("BTDB_TRACE_FEATURES", "trace,input")  # inherited: never passed on
+    monkeypatch.setenv("BTDB_TRACE_DISABLE", "1")             # inherited: removed by a features posture only
+    for feats in (P.DRY_FEATURES, P.ARMED_FEATURES):
+        gp = P.launch(tdir, 1, "btdb_live", True, features=feats)
+        env = spawned[-1]["env"]
+        base = dict(os.environ)
+        assert env == today_env(base, tdir, 1, "btdb_live", True, dylib, feats)
+        assert env["BTDB_TRACE_FEATURES"] == feats and "BTDB_TRACE_DISABLE" not in env
+        assert env["DYLD_INSERT_LIBRARIES"] == dylib and gp.features == feats and gp.log is not None
+        assert gp.launch_kwargs["features"] == feats
+        gp.quit(grace_s=5)
+    assert (P.DRY_FEATURES, P.ARMED_FEATURES) == ("screen,input", "trace,ring,screen,input")
+    monkeypatch.delenv("BTDB_TRACE_DISABLE")
+    gp = P.launch(tdir, 1, "btdb_live", True)  # the default posture: no BTDB_TRACE_FEATURES at all
+    assert "BTDB_TRACE_FEATURES" not in spawned[-1]["env"] and gp.features is None
+    assert spawned[-1]["env"] == today_env(dict(os.environ), tdir, 1, "btdb_live", True, dylib)
+    gp.quit(grace_s=5)
+    n = len(spawned)
+    with pytest.raises(ValueError, match="recorder"):
+        P.launch(tdir, 1, "btdb_live", False, features="screen")
+    with pytest.raises(ValueError, match="unknown feature"):
+        P.launch(tdir, 1, "btdb_live", True, features="screen,keyboard")
+    assert lt.features_env(" screen , input,screen ") == "screen,input"
+    with pytest.raises(ValueError, match="no feature"):
+        lt.features_env(" , ")
+    assert lt.main(["--dir", tdir, "--features", "mouse"]) == 2 and "unknown feature" in capsys.readouterr().out
+    assert lt.main(["--dir", tdir, "--features", "screen", "--no-recorder"]) == 2
+    assert len(spawned) == n  # nothing started
+    assert lt.main(["--dir", tdir, "--features", "screen,input"]) == 0
+    assert spawned[-1]["env"]["BTDB_TRACE_FEATURES"] == "screen,input"
+    # every Battles TV posture needs the built dylib
+    monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "missing.dylib"))
+    assert P.preconditions(False, ps_text=PS) == []
+    assert P.preconditions(False, ps_text=PS, features=P.DRY_FEATURES)[0].startswith("recorder not built")
 
 
 def test_launch_errors_start_nothing(lt, spawned, tmp_path, capsys, stub, monkeypatch):
@@ -424,8 +472,9 @@ def _c_formats(src: str) -> list[str]:
 
 
 def _render(fmt: str) -> str:
-    vals = {"d": "1", "u": "3", "zu": "5", "llu": "7", "lx": "1a", "#lx": "0x1a2b", "#llx": "0x3c4d", "s": "text"}
-    return re.sub(r"%(#?(?:ll|l|z)?[dusx])", lambda m: vals[m.group(1)], fmt)
+    vals = {"d": "1", "u": "3", "zu": "5", "llu": "7", "lx": "1a", "#lx": "0x1a2b", "#llx": "0x3c4d", "s": "text",
+            "ld": "4", ".1f": "1.5"}
+    return re.sub(r"%(\.1f|#?(?:ll|l|z)?[dusx])", lambda m: vals[m.group(1)], fmt)
 
 
 def test_every_recorder_format_string_is_typed():
@@ -449,6 +498,36 @@ def test_every_recorder_format_string_is_typed():
     assert sum(k == "screen_off" for k in kinds.values()) == 7
     e = P.parse_line("[2026-10-25 12:00:00] players slot 1: 'Pro One' vs 'x_y'")
     assert e.kind == "players" and e["slot"] == 1 and e["names"] == ("Pro One", "x_y")
+    # btv-inproc: the feature set and the in-process input (design 1g); counts pinned deliberately
+    assert kinds["features %s (BTDB_TRACE_FEATURES %s)"] == "features"
+    assert kinds["features: unknown name(s) '%s' ignored"] == "warning"
+    assert kinds["input %s armed (%u-slot command ring, %u bytes, drain every 10 ms on the main run loop)"] == \
+        "input_on"
+    assert kinds["input drain running: main_thread=%d"] == "input_drain"
+    assert kinds["input %llu %s: window point (%.1f, %.1f) base (%.1f, %.1f) key %u"] == "input_cmd"
+    assert kinds["input window %ld: frame (%.1f, %.1f, %.1f, %.1f) content (%.1f, %.1f, %.1f, %.1f) view %s"] == \
+        "input_window"
+    assert kinds["input off: %s, every further command is refused"] == "input_off"
+    assert sum(k == "input_off" for k in kinds.values()) == 7
+    assert sum(k == "input_err" for k in kinds.values()) == 2  # (distinct formats: "refused", "handler raised")
+    assert sum(k == "input_on" for k in kinds.values()) == 1
+    ev = P.parse_log("[2026-10-26 12:00:00] features screen,input (BTDB_TRACE_FEATURES set)\n"
+                     "[2026-10-26 12:00:00] input btdb_input armed (60-slot command ring, 4096 bytes, drain every 10 "
+                     "ms on the main run loop)\n"
+                     "[2026-10-26 12:00:01] input drain running: main_thread=1\n"
+                     "[2026-10-26 12:00:09] input window 812: frame (639.0, 32.0, 1089.0, 770.0) content (639.0, "
+                     "32.0, 1089.0, 742.0) view NSGLView\n"
+                     "[2026-10-26 12:00:09] input 3 click: window point (544.5, 400.0) base (544.5, 370.0) key 0\n"
+                     "[2026-10-26 12:00:10] input 4 refused: stale\n"
+                     "[2026-10-26 12:00:11] input 5: the key handler raised\n"
+                     "[2026-10-26 12:00:12] input off: the recorder is dormant, every further command is refused\n")
+    assert [e.kind for e in ev] == ["features", "input_on", "input_drain", "input_window", "input_cmd", "input_err",
+                                    "input_err", "input_off"]
+    assert ev[0].data == {"names": ("screen", "input"), "set": True}
+    assert ev[1].data == {"name": "btdb_input", "slots": 60, "bytes": 4096} and ev[2]["main_thread"] is True
+    assert ev[3]["frame"] == (639.0, 32.0, 1089.0, 770.0) and ev[3]["content"][3] == 742.0
+    assert ev[4].data == {"seq": 3, "cmd": "click", "window": (544.5, 400.0), "base": (544.5, 370.0), "keycode": 0}
+    assert (ev[5]["seq"], ev[5]["reason"]) == (4, "stale") and ev[6]["reason"] == "the key handler raised"
 
 
 # ---------------------------------------------------------------------------------------------------------------

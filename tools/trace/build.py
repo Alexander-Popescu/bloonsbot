@@ -6,7 +6,8 @@ Usage:
 Steps:
 1. (--regen) re-run gen_layout.py: statically re-verify every offset against the binary copy and rewrite
    btdb_layout.h / btdb_layout.json. Without --regen the committed header is used.
-2. clang++ -arch x86_64 -dynamiclib recorder.cpp -lz -> tools/trace/build/btdb_recorder.dylib
+2. clang++ -arch x86_64 -dynamiclib recorder.cpp -lz -lobjc -framework CoreFoundation
+   -> tools/trace/build/btdb_recorder.dylib
 3. Check the result: architecture, exported constructor, linked libraries.
 """
 
@@ -73,7 +74,8 @@ def main() -> int:
            "-Wall", "-Wextra", "-Wno-unused-parameter", "-mmacosx-version-min=10.13",
            "-O0" if a.debug else "-O2", "-g" if a.debug else "-DNDEBUG",
            f'-DBTDB_DEFAULT_TRACE_DIR="{a.trace_dir}"',
-           "-I", HERE, os.path.join(HERE, "recorder.cpp"), "-lz", "-o", DYLIB]
+           "-I", HERE, os.path.join(HERE, "recorder.cpp"), "-lz", "-lobjc", "-framework", "CoreFoundation",
+           "-o", DYLIB]
     r = run(cmd)
     if r.returncode != 0:
         print("BUILD FAILED")
@@ -82,7 +84,9 @@ def main() -> int:
     info = run(["xcrun", "lipo", "-archs", DYLIB])
     ok &= info.stdout.strip() == "x86_64"
     libs = run(["xcrun", "otool", "-L", DYLIB])
-    ok &= "libz" in libs.stdout and "libc++" in libs.stdout
+    # btv-inproc: libobjc + CoreFoundation for the input drain (the game links both; AppKit classes are looked up at
+    # run time with objc_getClass, so AppKit itself is not linked)
+    ok &= all(n in libs.stdout for n in ("libz", "libc++", "libobjc", "CoreFoundation"))
     ctor = run(["xcrun", "otool", "-l", DYLIB], quiet=True)
     ok &= "__mod_init_func" in ctor.stdout or "__init_offsets" in ctor.stdout
     print(("OK " if ok else "CHECK FAILED ") + DYLIB)

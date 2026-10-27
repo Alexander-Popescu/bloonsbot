@@ -701,18 +701,166 @@ def test_armed_backend_is_built_in_one_place_only():
         S.armed_backend(None)  # type: ignore[arg-type]
     for name in ("session.py", "__main__.py"):
         src = (ROOT / "bloonsim" / "btv" / name).read_text()
+        assert "QuartzBackend" not in src, name  # btv-inproc: no global-event backend in the auto-recorder at all
         tree = ast.parse(src)
         hits = []
         for fn in ast.walk(tree):
             if isinstance(fn, ast.FunctionDef):
                 for node in ast.walk(fn):
                     if (isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None))
-                            == "QuartzBackend"):
+                            == "InProcBackend"):
                         hits.append(fn.name)
         assert hits == (["armed_backend"] if name == "session.py" else []), (name, hits)
     src = (ROOT / "bloonsim" / "btv" / "session.py").read_text()
     body = src.split("def armed_backend", 1)[1].split("\ndef ", 1)[0]
-    assert body.index("raise Refused") < body.index("QuartzBackend(armed=True)")
+    assert body.index("raise Refused") < body.index("InProcBackend()")
+    from bloonsim.btv.inproc import InProcBackend
+
+    b = S.armed_backend(S.Gate("phase1", True, "ok"))
+    assert isinstance(b, InProcBackend) and b.coords == "window" and b.pid is None
+
+
+def test_launch_postures_of_the_real_launcher(monkeypatch, tmp_path):
+    """btv-inproc (design 1g): every launch loads the dylib; ``run`` with trace,ring,screen,input, the dry runs with
+    screen,input (nothing recorded); the preconditions need the dylib and never Accessibility any more."""
+    from bloonsim.btv import process as P
+    from bloonsim.screen import backends as B
+
+    seen = []
+    monkeypatch.setattr(P, "launch", lambda **kw: seen.append(kw) or "proc")
+    cfg = S.SessionConfig(traces=tmp_path / "t", ring_name="btdb_x")
+    launch = S._real_launcher(cfg)
+    assert launch(recorder=True) == "proc" and launch(recorder=False) == "proc"
+    assert [(k["recorder"], k["features"]) for k in seen] == [(True, "trace,ring,screen,input"),
+                                                               (True, "screen,input")]
+    assert (S.ARMED_FEATURES, S.DRY_FEATURES) == (P.ARMED_FEATURES, P.DRY_FEATURES)
+    calls = []
+    monkeypatch.setattr(P, "preconditions", lambda rec, **kw: calls.append((rec, kw)) or [])
+    monkeypatch.setattr(B, "screen_capture_allowed", lambda: True)
+    monkeypatch.setattr(B, "accessibility_allowed", lambda: False)  # not needed any more: no problem reported
+    assert S._real_preconditions(cfg)(False) == [] and S._real_preconditions(cfg)(True) == []
+    assert [(r, kw["features"]) for r, kw in calls] == [(True, "screen,input"), (True, "trace,ring,screen,input")]
+    monkeypatch.setattr(B, "screen_capture_allowed", lambda: False)
+    assert S._real_preconditions(cfg)(False) == ["Screen Recording permission not granted (design 6 item 1)"]
+
+
+class ReadyBackend(DryRunBackend):
+    """A dry-run backend with the in-process backend's readiness check and pid binding."""
+
+    coords = "window"
+
+    def __init__(self, ready=(True, "")):
+        super().__init__()
+        self.ready = ready
+        self.aimed: list[int] = []
+        self.waits: list[float] = []
+
+    def aim(self, pid):
+        self.aimed.append(pid)
+        return True
+
+    def wait_ready(self, timeout_s, *, alive=None):
+        self.waits.append(timeout_s)
+        return self.ready
+
+
+def test_wait_input_ready_maps_not_ready_and_dormant(tmp_path):
+    log = S.SessionLog(tmp_path / "s.jsonl")
+    proc = type("P", (), {"pid": 5, "alive": lambda self: True})()
+    S.wait_input_ready(DryRunBackend(), proc, log, 1.0)  # no readiness check: passes, nothing logged
+    g = S.GuardedBackend(DryRunBackend(), S.StopSwitch(tmp_path / "STOP"), phase="armed")
+    S.wait_input_ready(g, proc, log, 1.0)  # a guarded fake: the same
+    assert log.rows == []
+    S.wait_input_ready(S.GuardedBackend(ReadyBackend(), g.stop, phase="armed"), proc, log, 1.0)
+    assert log.rows[-1]["kind"] == "input_ready" and log.rows[-1]["ok"] is True and log.rows[-1]["pid"] == 5
+    with pytest.raises(S.HumanNeeded, match="no input segment"):
+        S.wait_input_ready(ReadyBackend((False, "no input segment /btdb_input")), proc, log, 1.0)
+    with pytest.raises(S.Disarmed, match="dormant"):
+        S.wait_input_ready(ReadyBackend((False, "input dormant (a live online match was detected)")), proc, log, 1)
+
+
+def test_guarded_backend_turns_input_errors_into_session_stops(tmp_path):
+    from bloonsim.btv import inproc as I
+
+    class Failing(DryRunBackend):
+        def __init__(self, exc):
+            super().__init__()
+            self.exc = exc
+
+        def click(self, x, y, button="left"):
+            raise self.exc
+
+    log = S.SessionLog(tmp_path / "s.jsonl")
+    stop = S.StopSwitch(tmp_path / "STOP")
+    g = S.GuardedBackend(Failing(I.InputRefused(3, I.NO_WINDOW)), stop, phase="armed", min_gap_s=0, jitter_s=0,
+                         log=log)
+    with pytest.raises(S.HumanNeeded, match="no window"):
+        g.click(1, 1)
+    g = S.GuardedBackend(Failing(I.InputRefused(4, I.DORMANT)), stop, phase="armed", min_gap_s=0, jitter_s=0,
+                         log=log)
+    with pytest.raises(S.Disarmed, match="dormant"):
+        g.click(1, 1)
+    with pytest.raises(S.Disarmed):  # disarmed for good
+        g.move(1, 1)
+    assert [r["kind"] for r in log.rows] == ["input_refused", "input_refused"]
+    assert [r["result"] for r in log.rows] == [I.NO_WINDOW, I.DORMANT]
+    g = S.GuardedBackend(Failing(RuntimeError("something else")), stop, phase="armed", min_gap_s=0, jitter_s=0)
+    with pytest.raises(RuntimeError, match="something else"):
+        g.click(1, 1)
+
+
+def test_run_aims_and_waits_for_the_input_segment(rig_factory):
+    """Every launch binds the backend (and the capture) to the launched pid and waits for the input segment before
+    the first command; a segment that never comes is a human item, a dormant one a safety end; nothing is clicked."""
+    rig = rig_factory(["finish"])
+    b = ReadyBackend()
+    summary, sess = rig.run(comps={"backend_factory": lambda gate: b})
+    assert summary["exit"] == S.EXIT_OK and b.aimed == [rig.world.procs[0].pid] and len(b.waits) == 1
+    rows = sess.log.rows
+    aim = [r for r in rows if r["kind"] == "aim"]
+    assert aim and aim[0]["what"] == "input" and aim[0]["pid"] == rig.world.procs[0].pid
+    assert [r["features"] for r in rows if r["kind"] == "launch"] == ["trace,ring,screen,input"]
+    kinds = [r["kind"] for r in rows]
+    assert kinds.index("input_ready") < kinds.index("click")
+    for ready, exit_code, word in (((False, "no input segment /btdb_input"), S.EXIT_HUMAN, "not ready"),
+                                   ((False, "input dormant"), S.EXIT_SAFETY, "dormant")):
+        rig = rig_factory(["finish"])
+        summary, sess = rig.run(comps={"backend_factory": lambda gate, r=ready: ReadyBackend(r)})
+        assert summary["exit"] == exit_code and word in summary["end"], summary
+        assert rig.nav.clicks == [] and rig.world.proc.quits == 1
+
+
+def test_dryrun_phase1_waits_for_the_input_segment(rig_factory, tmp_path):
+    rig = rig_factory()
+    cm = tmp_path / "cm.json"
+    cm.write_text(json.dumps({"MAIN_MENU": {"leaderboards": {"x": 1, "y": 1, "w": 2, "h": 2},
+                                            "battles_tv": {"x": 5, "y": 1, "w": 2, "h": 2}}}))
+    b = ReadyBackend((False, "no input segment /btdb_input"))
+
+    def nav_factory(backend, log):
+        rig.nav.backend = backend
+        return rig.nav
+
+    comps = rig.comps(backend_factory=lambda gate: b, navigator_factory=nav_factory)
+    res = S.dryrun_phase1(rig.cfg(click_map=cm, dry_out=tmp_path / "d1"), comps, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_HUMAN and "in-process input not ready" in res["end"]
+    assert rig.world.launch_calls == [False] and b.aimed == [rig.world.procs[0].pid] and rig.nav.clicks == []
+
+
+def test_quartz_screen_is_bound_to_the_launched_pid(monkeypatch):
+    from bloonsim.screen import backends as B
+
+    calls = []
+    monkeypatch.setattr(B, "find_game_window", lambda hints=B.GAME_OWNER_HINTS, pid=None: calls.append(pid) or
+                        {"id": 9})
+    monkeypatch.setattr(B, "QuartzCapture", lambda wid: ("cap", wid))
+    scr = S._QuartzScreen()
+    assert scr.wait_window(1.0) and calls == [None]
+    log = S.SessionLog(None)
+    assert S.aim_capture(scr, type("P", (), {"pid": 77})(), log) and scr.cap is None and scr.pid == 77
+    assert scr.wait_window(1.0) and calls == [None, 77] and scr.cap == ("cap", 9)
+    assert log.rows[-1] == {**log.rows[-1], "kind": "aim", "what": "capture", "pid": 77}
+    assert not S.aim_capture(scr, None) and not S.aim_capture(object(), type("P", (), {"pid": 1})())
 
 
 def test_recorder_log_lines():

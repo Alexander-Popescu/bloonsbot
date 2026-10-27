@@ -5,13 +5,16 @@ permissions (System Settings > Privacy & Security): **Screen Recording** for cap
 posting mouse / keyboard events, granted to the terminal (or Python) that runs the bot. See
 docs/io/LIVE_CALIBRATION.md.
 
-* ``find_game_window`` -- ``CGWindowListCopyWindowInfo``: on-screen windows, matched by owner / title.
+* ``find_game_window`` -- ``CGWindowListCopyWindowInfo``: on-screen windows, matched by the launched pid or by the
+  owner (app) name, never by the title (2026-10-26: a terminal window titled after this project matched).
 * ``QuartzCapture`` -- ``CGWindowListCreateImage`` of one window (BGRA -> RGB numpy). Apple deprecated this call in
   macOS 14/15 in favour of ScreenCaptureKit (Objective-C blocks, not reachable through ctypes); whether it still
   works on the user's macOS is an open question, so ``ScreencaptureCapture`` (the ``screencapture`` CLI, slower)
   is the fallback.
 * ``QuartzBackend`` -- ``CGEventCreateMouseEvent`` / ``CGEventCreateKeyboardEvent`` + ``CGEventPost``. It refuses
-  to post unless constructed with ``armed=True`` (the CLI arms it only with ``--live``).
+  to post unless constructed with ``armed=True`` (the CLI arms it only with ``--live``). These are global events:
+  they reach whatever window is on top at the point, so the Battles TV auto-recorder does not use this backend at
+  all (it delivers input inside the game process, ``bloonsim.btv.inproc``, design 1g).
 """
 
 from __future__ import annotations
@@ -63,10 +66,23 @@ def bgra_to_rgb(buf: bytes | memoryview, width: int, height: int, bytes_per_row:
     return np.ascontiguousarray(px[:, :, [2, 1, 0]])
 
 
-def pick_window(windows: list[dict[str, Any]], hints=GAME_OWNER_HINTS) -> dict[str, Any] | None:
-    """The largest normal-layer window whose owner or title matches a hint."""
-    cands = [w for w in windows if int(w.get("layer", 0)) == 0 and any(
-        h.lower() in (str(w.get("owner", "")) + " " + str(w.get("title", ""))).lower() for h in hints)]
+def is_game_window(w: dict[str, Any] | None, hints=GAME_OWNER_HINTS, pid: int | None = None) -> bool:
+    """A normal-layer window of the game: of process ``pid`` when given, else whose **owner** (the app name)
+    contains a hint. The title never counts (2026-10-26: a terminal window titled after this project matched)."""
+    if w is None or int(w.get("layer", 0)) != 0:
+        return False
+    if pid is not None:
+        return w.get("pid") == pid
+    return any(h.lower() in str(w.get("owner", "")).lower() for h in hints)
+
+
+def pick_window(windows: list[dict[str, Any]], hints=GAME_OWNER_HINTS, pid: int | None = None
+                ) -> dict[str, Any] | None:
+    """The largest normal-layer window of the game. With ``pid`` (the launched process) only that process's windows
+    count; otherwise the window's **owner** (the app name) must contain a hint. The title never counts: on
+    2026-10-26 a terminal window titled after this project matched by title (user: "stop looking at any non btdb
+    window")."""
+    cands = [w for w in windows if is_game_window(w, hints, pid)]
     if not cands:
         return None
     return max(cands, key=lambda w: w["w"] * w["h"])
@@ -173,8 +189,8 @@ def list_windows() -> list[dict[str, Any]]:
     return _Quartz.get().windows()
 
 
-def find_game_window(hints=GAME_OWNER_HINTS) -> dict[str, Any] | None:
-    return pick_window(list_windows(), hints)
+def find_game_window(hints=GAME_OWNER_HINTS, pid: int | None = None) -> dict[str, Any] | None:
+    return pick_window(list_windows(), hints, pid)
 
 
 def screen_capture_allowed() -> bool | None:

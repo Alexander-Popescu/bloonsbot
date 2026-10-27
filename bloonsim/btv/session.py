@@ -10,11 +10,17 @@ Gates enforced here (section 7, 1f):
 
 * ``run`` requires ``--armed``, and ``--armed`` is refused unless ``click_map.json`` carries ``"approved": true`` and a
   non-empty ``"approved_by"`` line (:func:`check_armed_gate`). The one armed input backend of this package is built by
-  :func:`armed_backend`, which re-checks the gate it is handed. Recording happens only in ``run`` (the recorder dylib
-  is loaded only there: ``launcher(recorder=True)``).
-* ``dryrun --phase 0`` launches with ``recorder=False``, constructs **no input backend and no navigator** and clicks
-  nothing: it only screenshots, detects and discovers.
-* ``dryrun --phase 1`` launches with ``recorder=False`` and clicks only menu transitions (:data:`PHASE1_BUTTONS`):
+  :func:`armed_backend`, which re-checks the gate it is handed: an :class:`~bloonsim.btv.inproc.InProcBackend`, whose
+  commands the recorder dylib delivers inside the game process to the game's own view (design 1g; never a system-wide
+  event). Recording happens only in ``run``: ``launcher(recorder=True)`` loads the dylib with
+  ``trace,ring,screen,input`` (:data:`ARMED_FEATURES`).
+* Dry runs launch with ``launcher(recorder=False)``: the dylib with ``screen,input`` only (:data:`DRY_FEATURES`: no
+  trace file, no ring, no FixedProcess hook, nothing recorded). The session waits for the input segment to be active
+  (:func:`wait_input_ready`) before the first command; a missing segment is :class:`HumanNeeded`, a dormant one
+  :class:`Disarmed`.
+* ``dryrun --phase 0`` constructs **no input backend and no navigator** and clicks nothing: it only screenshots,
+  detects and discovers.
+* ``dryrun --phase 1`` clicks only menu transitions (:data:`PHASE1_BUTTONS`):
   never a replay row, never a spectator control, never a play / matchmaking / purchase button (:class:`ClickPolicy`,
   checked by name before the navigator is called, and by rectangle in :class:`GuardedBackend` against the click map's
   denylist).
@@ -24,7 +30,10 @@ Gates enforced here (section 7, 1f):
 * Rate cap: clicks at least ``min_click_gap_s`` (+ a random 0-``click_jitter_s``) apart, at most
   ``max_clicks_per_match`` clicks per match outside list scrolling; exceeding it disarms (the session ends).
 * Competitive-match guard: a ``match N detected: local_slot != -1`` / ``spectating=0`` log line, a ``DORMANT`` line,
-  or a ring header with ``match.spectating`` false stops everything and quits the game.
+  or a ring header with ``match.spectating`` false stops everything and quits the game. The dylib refuses every
+  input command itself once dormant (or while a live online match runs).
+* Window binding: capture (and the input segment) only from the launched pid, after every launch
+  (:func:`aim_capture`); a window is never matched by its title.
 
 The session log is JSON lines (one row per state, click, recorder event, match event; ``kind`` + fields, ``t`` wall
 time, ``el`` seconds since the start). Each match ends with one ``match`` row that holds the picker's row
@@ -64,6 +73,15 @@ DEFAULT_CALIB_DIR = Path("screen_calibration/btv")
 DEFAULT_CLICK_MAP = DEFAULT_CALIB_DIR / "click_map.json"
 STOP_NAME = "STOP"
 DEFAULT_RING = "btdb_live"
+#: the launch postures (``BTDB_TRACE_FEATURES``; ``process.DRY_FEATURES`` / ``ARMED_FEATURES``, design 1g)
+DRY_FEATURES = "screen,input"
+ARMED_FEATURES = "trace,ring,screen,input"
+
+
+def features_for(recorder: bool) -> str:
+    """The dylib's features of a launch: ``run`` (``recorder=True``) records and navigates, a dry run only
+    navigates."""
+    return ARMED_FEATURES if recorder else DRY_FEATURES
 
 #: menu transitions: the only clicks of ``dryrun --phase 1`` (design 1b.1, 2 D2). ``row[*]`` = any row index.
 PHASE1_BUTTONS: dict[str, frozenset[str]] = {
@@ -153,7 +171,8 @@ class GameProc(Protocol):
 
 
 class Launcher(Protocol):
-    """``launch(recorder) -> GameProc``: ``recorder=False`` launches without the dylib (dry runs)."""
+    """``launch(recorder) -> GameProc``: ``recorder=False`` = a dry run (the dylib with :data:`DRY_FEATURES`: it
+    navigates and records nothing), ``recorder=True`` = ``run`` (:data:`ARMED_FEATURES`)."""
 
     def __call__(self, *, recorder: bool) -> GameProc: ...
 
@@ -252,6 +271,7 @@ class SessionConfig:
     quit_on_stop: bool = True
     # timings
     recorder_wait_s: float = 20.0
+    input_wait_s: float = 60.0  # the input segment active with a live drain heartbeat (design 1g)
     menu_wait_s: float = 90.0
     ring_wait_s: float = 60.0
     poll_hz: float = 2.0
@@ -459,9 +479,44 @@ def armed_backend(gate: Gate) -> Any:
     ``gate`` passed."""
     if not isinstance(gate, Gate) or not gate.ok or gate.kind not in ("armed", "phase1"):
         raise Refused(f"refusing an armed input backend: {getattr(gate, 'reason', 'no gate')}")
-    from bloonsim.screen.backends import QuartzBackend
+    from bloonsim.btv.inproc import InProcBackend
 
-    return QuartzBackend(armed=True)
+    # in-process input (design 1g, the user's decision of 2026-10-26): the commands reach the game's own view through
+    # the recorder dylib, never a system-wide event; bound to the launched pid by aim_capture after every launch
+    return InProcBackend()
+
+
+def aim_capture(obj: Any, proc: Any, log: "SessionLog | None" = None, what: str = "capture") -> bool:
+    """Bind a frame source (the navigator's window grab, the dry runs' screen) or the input backend to the launched
+    game: anything with an ``aim(pid)`` that returns truthy (``find_game_window(pid=...)`` for capture, the segment's
+    pid for input). Without a pid (nothing launched by us) the owner-name match stays; never a title match."""
+    pid = getattr(proc, "pid", None)
+    fn = getattr(obj, "aim", None)
+    if pid is None or not callable(fn) or not fn(int(pid)):
+        return False
+    if log is not None:
+        log.row("aim", what=what, pid=int(pid))
+    return True
+
+
+def wait_input_ready(backend: Any, proc: Any, log: "SessionLog", timeout_s: float) -> None:
+    """Before the first command after a launch: the in-process input segment must be this launch's, active, with a
+    live drain heartbeat (``InProcBackend.wait_ready``). A backend without the check (dry-run / fake backends) passes.
+    Not ready -> :class:`HumanNeeded`; dormant -> :class:`Disarmed` (a live online match was detected). Logged as an
+    ``input_ready`` row."""
+    fn = getattr(backend, "wait_ready", None)
+    if not callable(fn):
+        return
+    res = fn(timeout_s, alive=getattr(proc, "alive", None))
+    if res is None:
+        return
+    ok, why = res
+    log.row("input_ready", ok=bool(ok), reason=why, pid=getattr(proc, "pid", None))
+    if ok:
+        return
+    if "dormant" in why:
+        raise Disarmed(f"in-process input refused: {why}")
+    raise HumanNeeded(f"in-process input not ready: {why}")
 
 
 def load_deny_rects(click_map: Path) -> list[tuple[float, float, float, float]]:
@@ -569,6 +624,36 @@ class GuardedBackend:
     def reset_match(self) -> None:
         self.clicks = 0
 
+    @property
+    def coords(self) -> str:
+        """The inner backend's coordinate frame: ``window`` (in-process input: the click map's window points) or
+        ``screen`` (global points: the navigator adds the window origin)."""
+        return getattr(self.inner, "coords", "screen")
+
+    def aim(self, pid: int) -> bool:
+        fn = getattr(self.inner, "aim", None)
+        return bool(fn(pid)) if callable(fn) else False
+
+    def wait_ready(self, timeout_s: float, *, alive: Callable[[], bool] | None = None) -> tuple[bool, str] | None:
+        """The inner backend's readiness check (None: it has none)."""
+        fn = getattr(self.inner, "wait_ready", None)
+        return fn(timeout_s, alive=alive) if callable(fn) else None
+
+    def _send(self, what: str, fn: Callable[..., Any], *args: Any) -> None:
+        """One inner event. An in-process input failure (``inproc.InputError``: refused, timed out, not ready) is a
+        logged ``input_refused`` row and ends the session: dormant -> :class:`Disarmed`, else :class:`HumanNeeded`."""
+        try:
+            fn(*args)
+        except RuntimeError as e:
+            if not getattr(e, "btv_input", False):
+                raise
+            if self.log is not None:
+                self.log.row("input_refused", what=what, reason=str(e), result=getattr(e, "result", None))
+            if getattr(e, "dormant", False):
+                self.disarmed = True
+                raise Disarmed(f"{what}: {e}") from e
+            raise HumanNeeded(f"{what}: in-process input failed: {e}") from e
+
     def _pre(self, what: str, x: float | None = None, y: float | None = None) -> None:
         self.stop.check()
         if self.disarmed:
@@ -598,25 +683,25 @@ class GuardedBackend:
         self._pace()
         self.clicks += 1
         self._last = self._clock()
-        self.inner.click(x, y, button)
+        self._send("click", self.inner.click, x, y, button)
 
     def move(self, x: float, y: float) -> None:
         self._pre("move")
-        self.inner.move(x, y)
+        self._send("move", self.inner.move, x, y)
 
     def down(self, x: float, y: float) -> None:
         self._pre("down", x, y)
-        self.inner.down(x, y)
+        self._send("down", self.inner.down, x, y)
 
     def up(self, x: float, y: float) -> None:
         self._pre("up")
-        self.inner.up(x, y)
+        self._send("up", self.inner.up, x, y)
 
     def key(self, name: str) -> None:
         self._pre(f"key {name}")
         if not _KEY_OK.match(str(name).lower()):
             raise ClickRefused(f"key {name!r} is not a search-field key")
-        self.inner.key(name)
+        self._send(f"key {name}", self.inner.key, name)
 
     def sleep(self, seconds: float) -> None:
         self.stop.check()
@@ -714,6 +799,11 @@ class GuardedNavigator:
             raise ClickRefused(f"key {name!r} refused")
         self.log.row("key", name=name)
         self.nav.key(name)
+
+    def aim(self, pid: int) -> bool:
+        """Capture only the launched game's windows (the navigator's ``aim``); False when the navigator has none."""
+        fn = getattr(self.nav, "aim", None)
+        return bool(fn(pid)) if callable(fn) else False
 
     def __getattr__(self, name: str) -> Any:
         # read-only helpers of the navigator (frames, the click map, window info) pass through; nothing that acts
@@ -915,22 +1005,35 @@ class Session:
     def _launch(self) -> None:
         self.tail.mark()
         self._unloaded = False
-        self.log.row("launch", recorder=True)
+        self.log.row("launch", recorder=True, features=features_for(True))
         self.proc = self.c.launcher(recorder=True)
         self.log.row("launched", pid=getattr(self.proc, "pid", None))
+        self._aim_game()
         deadline = self.clock() + self.cfg.recorder_wait_s
         seen: set[str] = set()
         while self.clock() < deadline:
             for ev in self._events():
                 seen.add(ev["kind"])
             if {"loaded", "armed"} <= seen:
-                return
+                break
             if not self.proc.alive():
                 break
             self.sleep(0.2)
-        self._quit_game()
-        raise Refused("recorder missing (Steam relaunch?): no 'recorder loaded' + 'hooks armed' within "
-                      f"{self.cfg.recorder_wait_s:.0f} s of launch")
+        if not {"loaded", "armed"} <= seen:
+            self._quit_game()
+            raise Refused("recorder missing (Steam relaunch?): no 'recorder loaded' + 'hooks armed' within "
+                          f"{self.cfg.recorder_wait_s:.0f} s of launch")
+        if self.backend is not None:  # before the first command of this launch (design 1g)
+            wait_input_ready(self.backend, self.proc, self.log, self.cfg.input_wait_s)
+
+    def _aim_game(self) -> None:
+        """Capture and input only from / into the launched game (its pid), after every launch."""
+        if self.proc is None:
+            return
+        if self.backend is not None:
+            aim_capture(self.backend, self.proc, self.log, what="input")
+        if self.nav is not None:
+            aim_capture(self.nav, self.proc, self.log)
 
     def _quit_game(self) -> None:
         if self.proc is None:
@@ -1387,6 +1490,7 @@ class Session:
         raw = self.c.navigator_factory(self.backend, self.log)
         self.nav = GuardedNavigator(raw, ClickPolicy("armed"), self.stop, self.log,
                                     max_clicks=cfg.max_clicks_per_match, on_state=self._on_state)
+        self._aim_game()  # a launch before the navigator existed (``run`` builds it first; then _launch aims)
 
     def run(self) -> dict[str, Any]:
         cfg = self.cfg
@@ -1639,8 +1743,9 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
         return summary
     proc = None
     try:
-        log.row("launch", recorder=False, phase=0)
+        log.row("launch", recorder=False, phase=0, features=features_for(False))
         proc = comps.launcher(recorder=False)
+        aim_capture(comps.screen, proc, log)  # capture only the launched game's window (no input in phase 0)
         if not comps.screen.wait_window(cfg.menu_wait_s):
             summary.update(exit=EXIT_HUMAN, end=f"no game window within {cfg.menu_wait_s:.0f} s")
             return summary
@@ -1788,14 +1893,17 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             log.row("discover", state=state, screenshot=shot, learned=learned)
 
     try:
-        log.row("launch", recorder=False, phase=1)
+        log.row("launch", recorder=False, phase=1, features=features_for(False))
         proc = comps.launcher(recorder=False)
         factory = comps.backend_factory or armed_backend
         backend = GuardedBackend(factory(gate), stop, phase="phase1", deny_rects=load_deny_rects(cfg.click_map),
                                  min_gap_s=cfg.min_click_gap_s, jitter_s=cfg.click_jitter_s,
                                  max_clicks=cfg.max_clicks_per_match, log=log, sleep=sleep)
+        aim_capture(backend, proc, log, what="input")  # input only into the launched game's segment
         nav = GuardedNavigator(comps.navigator_factory(backend, log), ClickPolicy("phase1"), stop, log,
                                max_clicks=cfg.max_clicks_per_match, on_state=on_state)
+        aim_capture(nav, proc, log)  # frames only from the launched game's windows
+        wait_input_ready(backend, proc, log, cfg.input_wait_s)  # before the first command (design 1g)
         deadline = time.monotonic() + cfg.menu_wait_s
         while True:
             try:
@@ -2073,16 +2181,18 @@ class PickerAdapter:
 
 
 def _real_launcher(cfg: SessionConfig) -> Callable[..., GameProc]:
-    """``process.launch(dir, every, ring, recorder) -> GameProcess`` (``recorder=False``: no
-    ``DYLD_INSERT_LIBRARIES``, ``BTDB_TRACE_DISABLE=1``). ``LaunchError`` / ``ValueError`` become :class:`Refused`.
-    The loop tails ``recorder.log`` itself (:class:`RecorderLogTail`, marked before the launch) and owns the crash
-    wait and the 3-crash limit (``GameProcess.relaunch`` has neither)."""
+    """``process.launch(dir, every, ring, recorder=True, features=...) -> GameProcess``: every posture loads the dylib,
+    ``recorder=True`` with :data:`ARMED_FEATURES`, ``recorder=False`` (dry runs) with :data:`DRY_FEATURES` (no
+    ``trace``: nothing recorded; ``input``: the menus are navigated in-process). ``LaunchError`` / ``ValueError``
+    become :class:`Refused`. The loop tails ``recorder.log`` itself (:class:`RecorderLogTail`, marked before the
+    launch) and owns the crash wait and the 3-crash limit (``GameProcess.relaunch`` has neither)."""
 
     def launch(*, recorder: bool) -> GameProc:
         from bloonsim.btv import process as P
 
         try:
-            return _need(P, "launch")(dir=str(cfg.traces), every=1, ring=cfg.ring_name, recorder=recorder)
+            return _need(P, "launch")(dir=str(cfg.traces), every=1, ring=cfg.ring_name, recorder=True,
+                                      features=features_for(recorder))
         except ValueError as e:
             raise Refused(f"launch: {e}") from e
         except Exception as e:  # process.LaunchError (binary / dylib missing)
@@ -2094,37 +2204,43 @@ def _real_launcher(cfg: SessionConfig) -> Callable[..., GameProc]:
 
 
 def _real_preconditions(cfg: SessionConfig) -> Callable[[bool], list[str]]:
-    """Design 1a: ``process.preconditions`` (binary, dylib when the recorder runs, Steam, no other ``BTDB-Steam``, the
-    stop file) plus the two macOS permissions (``screen.backends``). All read-only."""
+    """Design 1a: ``process.preconditions`` (binary, the dylib: every posture loads it, Steam, no other
+    ``BTDB-Steam``, the stop file) plus Screen Recording for the window capture (``screen.backends``). Accessibility is
+    not needed any more: input is delivered inside the game process (design 1g). All read-only."""
 
     def check(recorder: bool) -> list[str]:
         from bloonsim.btv import process as P
         from bloonsim.screen import backends as B
 
-        out = list(_need(P, "preconditions")(recorder, stop_file=str(cfg.stop_path())))
+        out = list(_need(P, "preconditions")(True, stop_file=str(cfg.stop_path()), features=features_for(recorder)))
         if B.screen_capture_allowed() is False:
             out.append("Screen Recording permission not granted (design 6 item 1)")
-        if B.accessibility_allowed() is False:
-            out.append("Accessibility permission not granted (design 6 item 1)")
         return out
 
     return check
 
 
 class _QuartzScreen:
-    """The game window through ``screen.backends`` (dry runs)."""
+    """The game window through ``screen.backends`` (dry runs). After :meth:`aim` only the launched pid's windows are
+    captured; before it (nothing launched by us) the owner-name match applies (never the title)."""
 
     def __init__(self) -> None:
         self.cap = None
         #: the ``WindowInfo`` of the last grab (points + backing scale): the discovery stores window points with it
         self.window: Any = None
+        self.pid: int | None = None
+
+    def aim(self, pid: int) -> bool:
+        if pid != self.pid:
+            self.pid, self.cap = int(pid), None
+        return True
 
     def wait_window(self, timeout_s: float) -> bool:
         from bloonsim.screen import backends as B
 
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            w = B.find_game_window()
+            w = B.find_game_window(pid=self.pid) if self.pid is not None else B.find_game_window()
             if w is not None:
                 self.cap = B.QuartzCapture(w["id"])
                 return True
@@ -2220,6 +2336,7 @@ def selfcheck() -> dict[str, Any]:
                                      "discover|discover_state|discover_click_map"),
         "bloonsim.btv.clickmap": ("load|load_click_map",),
         "bloonsim.btv.navigator": ("Navigator",),
+        "bloonsim.btv.inproc": ("InProcBackend", "InputSeg"),
         "bloonsim.btv.picker": ("Picker", "Pick", "early_rules_check", "write_sidecar", "accept_trace",
                                 "NoneAvailable", "OpenRow", "SearchName", "OpenStats", "ScanList", "Scroll"),
     }

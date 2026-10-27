@@ -5,9 +5,12 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
 
 * :func:`launch` starts the game exactly as ``tools/trace/launch_traced.py`` does (that file's ``launch()``; this is
   a thin wrapper that loads it by path): dylib injection through ``DYLD_INSERT_LIBRARIES``, no debugger, nothing to
-  detach. ``recorder=False`` is the dry-run posture (``--no-recorder``): no ``DYLD_INSERT_LIBRARIES`` at all (an
+  detach. ``recorder=False`` is the no-dylib posture (``--no-recorder``): no ``DYLD_INSERT_LIBRARIES`` at all (an
   inherited one is removed) and ``BTDB_TRACE_DISABLE=1`` (the dylib returns at once when it is set,
-  ``recorder.cpp`` ``recorder_init``), so a dry run cannot record anything. ``--allow-private-match`` is never
+  ``recorder.cpp`` ``recorder_init``). The auto-recorder's postures load the dylib with ``features=``
+  (``BTDB_TRACE_FEATURES``): :data:`DRY_FEATURES` ``screen,input`` for the dry runs (no ``trace`` feature: no file,
+  no ring, no FixedProcess hook, so a dry run cannot record anything; the dylib delivers the menu clicks in-process,
+  design 1g) and :data:`ARMED_FEATURES` ``trace,ring,screen,input`` for ``run``. ``--allow-private-match`` is never
   passed by the auto-recorder.
 * :class:`GameProcess` wraps the ``Popen``: ``pid``, :meth:`~GameProcess.alive`, :meth:`~GameProcess.quit`
   (SIGTERM, then SIGKILL after ``grace_s``), :meth:`~GameProcess.crashed` / :meth:`~GameProcess.status` (an exit
@@ -36,7 +39,16 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
   ended          index, why, ticks (slot0, slot1), net_ticks, ring_commits, ring_overflows
   dormant        reason
   unloaded       net_off_thread (None on the older line without it)
-  warning        text (zlib failure, net ticks off the game thread, a skipped hook)
+  screen_armed   name, bytes (the screen segment, btv-memscreen); screen_off: reason
+  players        slot, names (the two SMatchMetadata names)
+  features       names (the enabled ``BTDB_TRACE_FEATURES``), set (False: the default set, the variable unset)
+  input_on       name, slots, bytes (the in-process input segment and its main-run-loop drain, design 1g)
+  input_drain    main_thread (the first drain tick ran on the AppKit main thread)
+  input_window   number, frame / content (x, y, w, h screen points, bottom-left origin), view (class)
+  input_cmd      seq, cmd, window (x, y capture-frame points), base (x, y window base points), keycode
+  input_err      seq, reason (a refused command: stale, dormant, no window, bad kind, corrupt; or a raising handler)
+  input_off      reason (no input segment, or dormant: every further command is refused)
+  warning        text (zlib failure, net ticks off the game thread, a skipped hook, an unknown feature name)
   other          text (a line no pattern knows; never raised on)
   ============== ==================================================================================================
 """
@@ -61,6 +73,10 @@ STEAM_PROCESS_NAMES = ("steam_osx", "steam")
 GAME_PROCESS_NAME = "BTDB-Steam"
 #: the reason :meth:`GameProcess.wait_recorder_ready` gives when no ``loaded`` + ``armed`` pair arrives in time
 RECORDER_MISSING = "recorder missing (Steam relaunch?)"
+#: the Battles TV launch postures (``BTDB_TRACE_FEATURES``, design 1g): dry runs navigate and record nothing,
+#: armed runs record too; both deliver input inside the game process
+DRY_FEATURES = "screen,input"
+ARMED_FEATURES = "trace,ring,screen,input"
 #: ``tools/trace/launch_traced.py`` (this file is ``bloonsim/btv/process.py``)
 LAUNCHER_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                              "tools", "trace", "launch_traced.py")
@@ -113,12 +129,26 @@ _ENDED = re.compile(r"^match (\d+) ended \((.*)\): ticks slot0=(\d+) slot1=(\d+)
                     r"ring_overflows=(\d+)$")
 _DORMANT = re.compile(r"^DORMANT: (.*?)(?:\. All hooked vtable entries restored.*)?$")
 _UNLOADED = re.compile(r"^recorder unloaded(?: \(net ticks off the game thread: (\d+)\))?$")
-_WARNINGS = ("zlib compress failed", "net tick handled off the game thread")
+_WARNINGS = ("zlib compress failed", "net tick handled off the game thread", "features: unknown name")
 _HOOK_SKIPPED = re.compile(r"^(?:net-tick )?vtable entry .* hook (?:\d+ )?skipped$")
 #: the screen-state segment (btv-memscreen): ``screen <name> armed (DrawView hook, <n> bytes)`` / ``... screen
 #: segment off`` / ``... screen hook skipped|off`` (kind ``screen_off``), and the ``players`` record's names (``players slot N: 'a' vs 'b'``)
 _SCREEN_ARMED = re.compile(r"^screen (\S+) armed \(DrawView hook, (\d+) bytes\)$")
 _PLAYERS = re.compile(r"^players slot (\d+): '(.*)' vs '(.*)'$")
+#: btv-inproc: the feature set and the in-process input segment / drain (design 1g)
+_FEATURES = re.compile(r"^features (\S+) \(BTDB_TRACE_FEATURES (\S+)\)$")
+_INPUT_ON = re.compile(r"^input (\S+) armed \((\d+)-slot command ring, (\d+) bytes, .*\)$")
+_INPUT_DRAIN = re.compile(r"^input drain running: main_thread=(\d+)$")
+_INPUT_WINDOW = re.compile(r"^input window (-?\d+): frame \((.*?)\) content \((.*?)\) view (\S*)$")
+_INPUT_ERR = re.compile(r"^input (\d+)(?: refused: (.*)|: the (\S+) handler raised)$")
+_INPUT_CMD = re.compile(r"^input (\d+) (\S+): window point \((\S+), (\S+)\) base \((\S+), (\S+)\) key (\d+)$")
+
+
+def _floats(s: str) -> tuple[float, ...]:
+    try:
+        return tuple(float(v) for v in s.split(","))
+    except ValueError:
+        return ()
 
 
 def parse_line(line: str) -> LogEvent | None:
@@ -177,6 +207,29 @@ def parse_line(line: str) -> LogEvent | None:
         return ev("screen_off", reason=text)
     if m := _PLAYERS.match(text):
         return ev("players", slot=int(m.group(1)), names=(m.group(2), m.group(3)))
+    if m := _FEATURES.match(text):
+        return ev("features", names=tuple(n for n in m.group(1).split(",") if n and n != "none"),
+                  set=m.group(2) == "set")
+    if text.startswith("input"):
+        if m := _INPUT_ON.match(text):
+            return ev("input_on", name=m.group(1), slots=int(m.group(2)), bytes=int(m.group(3)))
+        if m := _INPUT_DRAIN.match(text):
+            return ev("input_drain", main_thread=m.group(1) != "0")
+        if m := _INPUT_WINDOW.match(text):
+            return ev("input_window", number=int(m.group(1)), frame=_floats(m.group(2)),
+                      content=_floats(m.group(3)), view=m.group(4))
+        if m := _INPUT_ERR.match(text):
+            why = m.group(2) if m.group(2) is not None else f"the {m.group(3)} handler raised"
+            return ev("input_err", seq=int(m.group(1)), reason=why)
+        if m := _INPUT_CMD.match(text):
+            try:
+                pts = tuple(float(m.group(k)) for k in (3, 4, 5, 6))
+            except ValueError:
+                pts = ()
+            return ev("input_cmd", seq=int(m.group(1)), cmd=m.group(2), window=pts[:2], base=pts[2:],
+                      keycode=int(m.group(7)))
+        if "input segment off" in text or text.startswith("input off:"):
+            return ev("input_off", reason=text)
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)
@@ -292,12 +345,14 @@ class GameProcess:
 
     def __init__(self, popen: Any, *, dir: str | None = None, recorder: bool = True, ring: str | None = None,
                  log: RecorderLog | None = None, launch_kwargs: dict | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, features: str | None = None):
         self.popen = popen
         self.pid: int = popen.pid
         self.dir = dir
         self.recorder = recorder
         self.ring = ring
+        #: ``BTDB_TRACE_FEATURES`` of this launch (None = the recorder's default, or no recorder)
+        self.features = features
         self.log = log
         self.launch_kwargs = dict(launch_kwargs or {})
         self.started = clock()
@@ -403,15 +458,18 @@ class GameProcess:
         return f"GameProcess(pid={self.pid}, status={self.status()}, recorder={self.recorder})"
 
 
-def preconditions(recorder: bool = True, *, stop_file: str | None = None, ps_text: str | None = None) -> list[str]:
+def preconditions(recorder: bool = True, *, stop_file: str | None = None, ps_text: str | None = None,
+                  features: str | None = None) -> list[str]:
     """The read-only launch checks of design 1a that need no screen access, as a list of problems (empty = go):
-    the game binary exists, the dylib is built (``recorder=True``), Steam runs, no other ``BTDB-Steam`` runs, the
-    stop file is absent. The two macOS permissions (``python -m bloonsim.screen doctor``) are the session's check."""
+    the game binary exists, the dylib is built (``recorder=True`` or any ``features``: every Battles TV posture loads
+    it), Steam runs, no other ``BTDB-Steam`` runs, the stop file is absent. No Accessibility permission is needed
+    (input is delivered inside the game process, design 1g); Screen Recording (the window capture) is the session's
+    check (``python -m bloonsim.screen doctor``)."""
     lt = launcher()
     problems = []
     if not os.path.exists(lt.app_bin()):
         problems.append(f"game binary not found: {lt.app_bin()}")
-    if recorder and not os.path.exists(lt.dylib_path()):
+    if (recorder or features) and not os.path.exists(lt.dylib_path()):
         problems.append(f"recorder not built: run tools/trace/build.py ({lt.dylib_path()} missing)")
     if ps_text is None:
         ps_text = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, check=False).stdout
@@ -445,8 +503,11 @@ def launcher():
 def launch(dir: str | None = None, every: int = 1, ring: str | None = None, recorder: bool = True,
            **kw: Any) -> GameProcess:
     """``launch_traced.launch``: ``dir`` defaults to the launcher's ``DEFAULT_DIR`` (``$BLOONSIM_TRACES`` or the
-    repo's ``game_data/traces``), ``ring`` to ``btdb_live``. Raises :class:`LaunchError` (binary / dylib missing) or
-    ``ValueError`` (bad ring name)."""
+    repo's ``game_data/traces``), ``ring`` to ``btdb_live``. The three postures: ``recorder=True`` (the recorder's
+    default features, ``trace,ring,screen``), ``recorder=False`` (no dylib at all, ``BTDB_TRACE_DISABLE=1``) and
+    ``recorder=True, features="..."`` (the Battles TV postures ``screen,input`` / ``trace,ring,screen,input``,
+    :data:`DRY_FEATURES` / :data:`ARMED_FEATURES`). Raises :class:`LaunchError` (binary / dylib missing) or
+    ``ValueError`` (bad ring name or feature list)."""
     lt = launcher()
     return lt.launch(lt.DEFAULT_DIR if dir is None else dir, every, lt.DEFAULT_RING if ring is None else ring,
                      recorder, **kw)

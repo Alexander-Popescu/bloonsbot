@@ -31,8 +31,21 @@
 //     per screen its name (CBaseScreen+0x118) and class (typeinfo through vptr[-1]), a seqlock-protected snapshot
 //     rewritten only when the tree changes plus a per-frame heartbeat. Reader: bloonsim/btv/memscreen.py. Menus too:
 //     it is the only part of the recorder that runs outside a match.
+//   * input commands (btv-inproc, feature `input`, off by default): a 4 KiB POSIX shared-memory segment (default
+//     /btdb_input, InpSeg below) into which the Battles TV auto-recorder (bloonsim/btv/inproc.py) writes UI
+//     navigation commands (mouse move / down / up / click / drag, keys). A CFRunLoopTimer on the main run loop drains
+//     it every 10 ms ON THE APPKIT MAIN THREAD and calls the game view's own AppKit input handlers (-[NSGLView
+//     mouseDown:] etc.) with an NSEvent built for the game window, exactly what AppKit would call for a real click
+//     on that window; nothing goes through the system event tap, so no other window can receive it.
 //
-// How it hooks (read-only; nothing in the game's behaviour changes)
+// Features (BTDB_TRACE_FEATURES, a comma list; unset = trace,ring,screen, today's behaviour)
+//   trace   the file writer + the CGameScreen::Process / FixedProcess / net-tick hooks
+//   ring    the shared-memory ring (needs trace to carry anything)
+//   screen  the screen-state segment + the DrawView hook
+//   input   the input segment + the main-thread drain. The CGameScreen::Process hook (the match detector and the
+//           dormant rule) is installed whenever trace OR input is on: input never runs without the dormant rule.
+//
+// How it hooks (the hooks only read; nothing in the game's behaviour changes)
 //   * vtable slot CGameScreen::Process (vtable entry 0x100c2f6c8, vptr+0x88): records the screen pointer, detects the
 //     start/end of a match and classifies it (spectator / offline / live online).
 //   * vtable slot FixedProcess (vptr+0x18) of the player-slot controllers (CPlayerGameController,
@@ -57,12 +70,19 @@
 //   * A live online match (not spectating, CGameScreen+0x6c4 set and _g_bSkipGameConnection clear) puts the recorder
 //     permanently dormant: every hooked vtable entry is restored and nothing is recorded, unless the user explicitly
 //     sets BTDB_TRACE_ALLOW_ONLINE=private (only for a private match against their own second account).
-//   * The recorder only reads memory. It never writes game state and never calls game code.
+//   * The recorder only reads memory and never writes game state. It calls game code in one place only: with the
+//     `input` feature on, the drain calls the game view's AppKit input handlers (mouse / key), only for a command the
+//     auto-recorder issued, only for UI navigation (the commands are menu clicks, list drags and search-field keys),
+//     and never during a live online match: dormant (or a live private match under BTDB_TRACE_ALLOW_ONLINE) refuses
+//     every command. A command older than 2 s is refused (stale); at most 20 commands per 10 ms tick.
 //
 // Environment
 //   BTDB_TRACE_DIR        output directory (created if missing)
 //   BTDB_TRACE_EVERY      record every N-th tick (default 1)
 //   BTDB_TRACE_DISABLE    any value: do nothing
+//   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input (default trace,ring,screen)
+//   BTDB_TRACE_INPUT      input segment name (default btdb_input, i.e. /btdb_input); "off" = no input even when the
+//                         feature is on
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
 //   BTDB_TRACE_ZLEVEL     zlib level 0..9 (default 1)
 //   BTDB_TRACE_RING       shared-memory ring name (default btdb_live, i.e. /btdb_live); "off" = file channel only
@@ -73,7 +93,11 @@
 
 #include "btdb_layout.h"
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <pthread.h>
@@ -102,6 +126,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+// libobjc's autorelease pool entry points (what @autoreleasepool compiles to; exported, not in a public header)
+extern "C" void* objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void* pool);
 
 #ifndef BTDB_DEFAULT_TRACE_DIR
 #define BTDB_DEFAULT_TRACE_DIR "/tmp/btdb_traces"
@@ -218,6 +246,12 @@ std::atomic<bool> g_dormant{false};
 int g_every = 1;
 int g_zlevel = 1;
 bool g_allow_online = false;
+std::atomic<bool> g_live_online{false};  // a live online (private) match is running: the input drain refuses
+// BTDB_TRACE_FEATURES (recorder_init); unset = trace,ring,screen
+bool g_feat_trace = true;
+bool g_feat_ring = true;
+bool g_feat_screen = true;
+bool g_feat_input = false;
 std::string g_dir;
 FILE* g_log = nullptr;
 
@@ -873,6 +907,466 @@ void screen_close() {
     if (!g_scr.seg) return;
     screen_mark(0, kScrFlagActive);
     shm_unlink(("/" + g_scr.name).c_str());  // the mapping stays (a late DrawView cannot touch unmapped memory)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// input segment (btv-inproc; producer = bloonsim/btv/inproc.py, which also holds a Python mirror of this drain for
+// its tests). All little endian, one 4096-byte segment, layout = InpSeg below:
+//   [0, 16)  magic "BTDBINP1", version 1, size 4096
+//   16 cmd_seq u64     the last command the producer published (it writes the slot, then this, release order)
+//   24 done_seq u64    the last command the drain finished (its result is in the slot; written last)
+//   32 flags u32       Active 1 (the drain timer is on the main run loop), Dormant 2 (every command is refused),
+//                      MainThreadKnown 4 (the first tick ran on the AppKit main thread, pthread_main_np)
+//   36 last_error u32 / 40 last_err_seq u64: the last refused command's result and seq
+//   48 heartbeat_wall_ns u64: CLOCK_UPTIME_RAW of the drain's last tick (every 10 ms while the main run loop runs)
+//   56 pid u32 (the game's pid: a reader checks the segment is this launch's), 60 n_slots u32 (60), [64, 128) reserved
+//   [128, 3968) 60 commands x 64 bytes: seq u64, kind u32, button u32 (0 left, 1 right), x f32, y f32 (window points
+//              of the CAPTURE frame: top-left origin, the CGWindow bounds including the title bar = the click map's
+//              window points), keycode u32, hold_ms u32, chars[16] (UTF-8, key events), issued_wall_ns u64
+//              (CLOCK_UPTIME_RAW), result u32 (0xffffffff while pending), crc u32 (zlib crc32 of bytes [0, 56): a
+//              command whose crc does not match is not read yet; the producer runs natively on arm64, whose stores
+//              may become visible out of order to this Rosetta-translated reader)
+// Command n lives in slot (n - 1) % 60; the producer never runs more than 60 ahead of done_seq.
+constexpr char kInpMagic[9] = "BTDBINP1";
+constexpr uint32_t kInpVersion = 1;
+constexpr uint32_t kInpSize = 4096;
+constexpr uint32_t kInpSlots = 60;
+constexpr uint32_t kInpMaxPerTick = 20;           // rate cap: commands finished per drain tick
+constexpr double kInpTickS = 0.01;                // drain interval
+constexpr uint64_t kInpStaleNs = 2000000000ull;   // a command issued more than 2 s ago is refused
+constexpr uint32_t kInpMaxHoldMs = 100;
+constexpr uint32_t kInpTornTicks = 20;            // a slot whose crc never matches is refused after 20 ticks
+constexpr uint32_t kInpFlagActive = 1u << 0;
+constexpr uint32_t kInpFlagDormant = 1u << 1;
+constexpr uint32_t kInpFlagMainThread = 1u << 2;
+constexpr uint32_t kInpPending = 0xffffffffu;
+enum : uint32_t {  // command kinds (0 = an empty slot)
+    kInpMove = 1,       // mouseMoved:
+    kInpDown = 2,       // mouseDown: (the button stays down until UP)
+    kInpUp = 3,         // mouseUp:
+    kInpClick = 4,      // mouseMoved: + mouseDown:, then mouseUp: hold_ms later (a later tick: the frame runs between)
+    kInpDragMove = 5,   // mouseDragged: (while the button is down)
+    kInpKeyDown = 6,    // keyDown:
+    kInpKeyUp = 7,      // keyUp:
+    kInpKey = 8,        // keyDown:, then keyUp: hold_ms later (a later tick)
+    kInpKindMax = 8,
+};
+enum : uint32_t {  // results
+    kInpOk = 0,
+    kInpStale = 1,      // older than 2 s (or from the future: another clock)
+    kInpDormant = 2,    // go_dormant ran, or a live online match is running: nothing is delivered
+    kInpNoWindow = 3,   // no AppDelegate / NSGLView / window / app object yet, or the handler raised
+    kInpBadKind = 4,
+    kInpCorrupt = 5,    // the slot never carried a matching seq + crc
+};
+static_assert(kInpPending > kInpCorrupt, "the producer's pending marker is no result");
+
+struct InpCmd {
+    uint64_t seq;
+    uint32_t kind;
+    uint32_t button;
+    float x;
+    float y;
+    uint32_t keycode;
+    uint32_t hold_ms;
+    char chars[16];
+    uint64_t issued_wall_ns;
+    uint32_t result;
+    uint32_t crc;
+};
+struct InpSeg {
+    char magic[8];
+    uint32_t version;
+    uint32_t size;
+    uint64_t cmd_seq;
+    uint64_t done_seq;
+    uint32_t flags;
+    uint32_t last_error;
+    uint64_t last_err_seq;
+    uint64_t heartbeat_wall_ns;
+    uint32_t pid;
+    uint32_t n_slots;
+    uint8_t reserved[64];
+    InpCmd cmds[kInpSlots];
+};
+static_assert(sizeof(InpCmd) == 64, "input command is 64 bytes");
+static_assert(offsetof(InpCmd, seq) == 0 && offsetof(InpCmd, kind) == 8 && offsetof(InpCmd, button) == 12 &&
+                  offsetof(InpCmd, x) == 16 && offsetof(InpCmd, y) == 20 && offsetof(InpCmd, keycode) == 24 &&
+                  offsetof(InpCmd, hold_ms) == 28 && offsetof(InpCmd, chars) == 32 &&
+                  offsetof(InpCmd, issued_wall_ns) == 48 && offsetof(InpCmd, result) == 56 &&
+                  offsetof(InpCmd, crc) == 60,
+              "input command layout = bloonsim/btv/inproc.py");
+static_assert(offsetof(InpSeg, version) == 8 && offsetof(InpSeg, size) == 12 && offsetof(InpSeg, cmd_seq) == 16 &&
+                  offsetof(InpSeg, done_seq) == 24 && offsetof(InpSeg, flags) == 32 &&
+                  offsetof(InpSeg, last_error) == 36 && offsetof(InpSeg, last_err_seq) == 40 &&
+                  offsetof(InpSeg, heartbeat_wall_ns) == 48 && offsetof(InpSeg, pid) == 56 &&
+                  offsetof(InpSeg, n_slots) == 60 && offsetof(InpSeg, cmds) == 128,
+              "input segment layout = bloonsim/btv/inproc.py");
+static_assert(sizeof(InpSeg) == 3968 && sizeof(InpSeg) <= kInpSize, "input ring fits the 4 KiB segment");
+constexpr size_t kInpCrcLen = offsetof(InpCmd, result);  // crc32 over [seq, result)
+
+struct NSPointX {  // NSPoint / CGPoint (two doubles: returned in xmm0:xmm1 on x86_64, plain objc_msgSend)
+    double x, y;
+};
+struct NSRectX {   // NSRect (32 bytes: returned in memory on x86_64, objc_msgSend_stret)
+    double x, y, w, h;
+};
+
+struct InputTarget {
+    id view = nullptr;    // the NSGLView (AppDelegate.glView)
+    id window = nullptr;  // [view window]
+    long number = 0;      // [window windowNumber]
+    NSRectX frame{};      // [window frame] (screen coordinates, bottom-left origin)
+};
+
+struct Input {
+    InpSeg* seg = nullptr;
+    std::string name;
+    CFRunLoopTimerRef timer = nullptr;
+    bool first_tick = true;
+    bool on_main = false;
+    bool dormant_logged = false;
+    uint32_t torn_ticks = 0;
+    // the second half of a CLICK / KEY (delivered by a later tick, so the game draws a frame between them)
+    bool pending = false;
+    uint64_t pending_seq = 0;
+    uint64_t pending_due_ns = 0;
+    uint32_t pending_kind = 0;
+    uint32_t pending_button = 0;
+    NSPointX pending_loc{};
+    InpCmd pending_cmd{};
+    bool left_down = false;   // DOWN without UP yet: DRAG_MOVE is mouseDragged:
+    long window_logged = -1;  // windowNumber of the last input_window line
+    long event_number = 0;
+    uint64_t delivered = 0;
+    uint64_t refused = 0;
+} g_inp;
+
+inline SEL sel(const char* s) { return sel_registerName(s); }
+inline id msg_id(id o, const char* s) { return o ? reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(o, sel(s)) : nullptr; }
+inline bool responds(id o, SEL s) {
+    return o && reinterpret_cast<signed char (*)(id, SEL, SEL)>(objc_msgSend)(o, sel("respondsToSelector:"), s) != 0;
+}
+inline const char* class_of(id o) { return o ? class_getName(object_getClass(o)) : ""; }
+
+// an ivar read through the runtime (no offset is assumed: class_getInstanceVariable resolves it at run time)
+id ivar_id(id o, const char* name) {
+    if (!o) return nullptr;
+    Ivar iv = class_getInstanceVariable(object_getClass(o), name);
+    if (!iv) return nullptr;
+    id v;
+    memcpy(&v, reinterpret_cast<const uint8_t*>(o) + ivar_getOffset(iv), sizeof v);
+    return v;
+}
+
+void input_mark(uint32_t set, uint32_t clear) {
+    if (!g_inp.seg) return;
+    uint32_t f = __atomic_load_n(&g_inp.seg->flags, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&g_inp.seg->flags, (f & ~clear) | set, __ATOMIC_RELEASE);
+}
+
+// main thread: NSApp -> AppDelegate -> glView (NSGLView) -> window; false when any of it is missing, or when the
+// view's app object / its CInput (the handlers dereference both without a check) is not there yet
+bool input_target(InputTarget* t) {
+    static id* p_nsapp = reinterpret_cast<id*>(dlsym(RTLD_DEFAULT, "NSApp"));  // AppKit's global; never created here
+    id app = p_nsapp ? *p_nsapp : nullptr;
+    id del = msg_id(app, "delegate");
+    if (!del || strcmp(class_of(del), "AppDelegate") != 0) return false;
+    id view = responds(del, sel("glView")) ? msg_id(del, "glView") : ivar_id(del, "m_glView");
+    if (!view || strcmp(class_of(view), "NSGLView") != 0) return false;
+    id cls_app = ivar_id(view, "m_pAppClass");  // CApp* (not an object; read as a pointer)
+    uintptr_t capp = reinterpret_cast<uintptr_t>(cls_app);
+    // m_pAppClass+0x18: the CInput object whose virtual functions the handlers call (-[NSGLView mouseDown:]
+    // @0x1008b904d..0x1008b9088: m_pAppClass -> +0x18 -> vtable +0x10; mouseUp: +0x20, mouseDragged: / mouseMoved:
+    // +0x18, keyDown: +0x30 / +0x40); mouseDown: does not check either pointer, so the drain does
+    if (!capp || !rp(capp, 0x18)) return false;
+    id win = msg_id(view, "window");
+    if (!win) return false;
+    t->view = view;
+    t->window = win;
+    t->number = reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber"));
+    reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&t->frame, win, sel("frame"));
+    if (t->number != g_inp.window_logged) {
+        NSRectX c{};
+        reinterpret_cast<void (*)(NSRectX*, id, SEL, NSRectX)>(objc_msgSend_stret)(
+            &c, win, sel("contentRectForFrameRect:"), t->frame);
+        logf("input window %ld: frame (%.1f, %.1f, %.1f, %.1f) content (%.1f, %.1f, %.1f, %.1f) view %s", t->number,
+             t->frame.x, t->frame.y, t->frame.w, t->frame.h, c.x, c.y, c.w, c.h, class_of(view));
+        g_inp.window_logged = t->number;
+    }
+    return true;
+}
+
+// capture-frame window point (top-left origin, title bar included) -> the window's base coordinates (bottom-left
+// origin of the window frame, which is what -[NSEvent locationInWindow] carries; the view's own convertPoint:
+// fromView: override then applies the game's flip / offset / scale)
+inline NSPointX input_loc(const InputTarget& t, float x, float y) {
+    return NSPointX{static_cast<double>(x), t.frame.h - static_cast<double>(y)};
+}
+
+double input_uptime() {
+    id pi = msg_id(reinterpret_cast<id>(objc_getClass("NSProcessInfo")), "processInfo");
+    return pi ? reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(pi, sel("systemUptime")) : 0.0;
+}
+
+// NSEventType: LeftMouseDown 1, LeftMouseUp 2, RightMouseDown 3, RightMouseUp 4, MouseMoved 5, LeftMouseDragged 6,
+// RightMouseDragged 7, KeyDown 10, KeyUp 11
+void input_mouse(const InputTarget& t, unsigned long type, NSPointX loc, const char* handler) {
+    long clicks = (type >= 1 && type <= 4) ? 1 : 0;
+    float pressure = (type == 1 || type == 3 || type == 6 || type == 7) ? 1.0f : 0.0f;
+    using fn_t = id (*)(id, SEL, unsigned long, NSPointX, unsigned long, double, long, id, long, long, float);
+    id ev = reinterpret_cast<fn_t>(objc_msgSend)(
+        reinterpret_cast<id>(objc_getClass("NSEvent")),
+        sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+        type, loc, 0ul, input_uptime(), t.number, nullptr, ++g_inp.event_number, clicks, pressure);
+    SEL h = sel(handler);
+    if (ev && responds(t.view, h)) reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(t.view, h, ev);
+}
+
+void input_keyev(const InputTarget& t, bool down, const InpCmd& c) {
+    char chars[17];
+    memcpy(chars, c.chars, 16);
+    chars[16] = 0;
+    CFStringRef s = CFStringCreateWithCString(kCFAllocatorDefault, chars, kCFStringEncodingUTF8);
+    if (!s) s = CFStringCreateWithCString(kCFAllocatorDefault, "", kCFStringEncodingUTF8);
+    using fn_t = id (*)(id, SEL, unsigned long, NSPointX, unsigned long, double, long, id, id, id, signed char,
+                        unsigned short);
+    id str = reinterpret_cast<id>(const_cast<void*>(static_cast<const void*>(s)));  // toll-free bridged NSString
+    id ev = reinterpret_cast<fn_t>(objc_msgSend)(
+        reinterpret_cast<id>(objc_getClass("NSEvent")),
+        sel("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:"
+            "charactersIgnoringModifiers:isARepeat:keyCode:"),
+        down ? 10ul : 11ul, NSPointX{0, 0}, 0ul, input_uptime(), t.number, nullptr, str, str,
+        static_cast<signed char>(0), static_cast<unsigned short>(c.keycode));
+    SEL h = sel(down ? "keyDown:" : "keyUp:");
+    if (ev && responds(t.view, h)) reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(t.view, h, ev);
+    CFRelease(s);
+}
+
+const char* input_kind_name(uint32_t k) {
+    static const char* names[] = {"none", "move", "down", "up", "click", "drag_move", "key_down", "key_up", "key"};
+    return k <= kInpKindMax ? names[k] : "bad";
+}
+
+const char* input_result_name(uint32_t r) {
+    static const char* names[] = {"ok", "stale", "dormant", "no window", "bad kind", "corrupt"};
+    return r <= kInpCorrupt ? names[r] : "?";
+}
+
+// finish command `seq` with `res` (the slot's result first, then done_seq: a reader that sees done_seq sees it)
+void input_complete(InpCmd* slot, uint64_t seq, uint32_t res) {
+    InpSeg* s = g_inp.seg;
+    __atomic_store_n(&slot->result, res, __ATOMIC_RELEASE);
+    if (res != kInpOk) {
+        ++g_inp.refused;
+        __atomic_store_n(&s->last_error, res, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->last_err_seq, seq, __ATOMIC_RELEASE);
+        logf("input %llu refused: %s", (unsigned long long)seq, input_result_name(res));
+    } else {
+        ++g_inp.delivered;
+    }
+    __atomic_store_n(&s->done_seq, seq, __ATOMIC_RELEASE);
+}
+
+bool input_refusing() { return g_dormant || g_live_online; }
+
+// one command (main thread). CLICK / KEY leave their second half pending (g_inp.pending) and return kInpOk.
+uint32_t input_deliver(const InpCmd& c, uint64_t now) {
+    if (c.kind == 0 || c.kind > kInpKindMax) return kInpBadKind;
+    if (input_refusing()) return kInpDormant;
+    int64_t age = static_cast<int64_t>(now) - static_cast<int64_t>(c.issued_wall_ns);
+    if (age < -50000000ll || age > static_cast<int64_t>(kInpStaleNs)) return kInpStale;
+    InputTarget t;
+    if (!input_target(&t)) return kInpNoWindow;
+    NSPointX loc = input_loc(t, c.x, c.y);
+    bool right = c.button == 1;
+    uint32_t hold = std::min(c.hold_ms, kInpMaxHoldMs);
+    try {
+        switch (c.kind) {
+            case kInpMove:
+                input_mouse(t, 5, loc, "mouseMoved:");
+                break;
+            case kInpDown:
+                input_mouse(t, right ? 3 : 1, loc, right ? "rightMouseDown:" : "mouseDown:");
+                if (!right) g_inp.left_down = true;
+                break;
+            case kInpUp:
+                input_mouse(t, right ? 4 : 2, loc, right ? "rightMouseUp:" : "mouseUp:");
+                if (!right) g_inp.left_down = false;
+                break;
+            case kInpDragMove:
+                input_mouse(t, right ? 7 : 6, loc, right ? "rightMouseDragged:" : "mouseDragged:");
+                break;
+            case kInpClick:
+                input_mouse(t, 5, loc, "mouseMoved:");
+                input_mouse(t, right ? 3 : 1, loc, right ? "rightMouseDown:" : "mouseDown:");
+                break;
+            case kInpKeyDown:
+            case kInpKey:
+                input_keyev(t, true, c);
+                break;
+            case kInpKeyUp:
+                input_keyev(t, false, c);
+                break;
+        }
+    } catch (...) {  // an Objective-C exception from a handler (64-bit ObjC exceptions unwind as C++ ones)
+        logf("input %llu: the %s handler raised", (unsigned long long)c.seq, input_kind_name(c.kind));
+        return kInpNoWindow;
+    }
+    logf("input %llu %s: window point (%.1f, %.1f) base (%.1f, %.1f) key %u", (unsigned long long)c.seq,
+         input_kind_name(c.kind), c.x, c.y, loc.x, loc.y, c.keycode);
+    if (c.kind == kInpClick || c.kind == kInpKey) {
+        g_inp.pending = true;
+        g_inp.pending_seq = c.seq;
+        g_inp.pending_due_ns = now + static_cast<uint64_t>(hold) * 1000000ull;
+        g_inp.pending_kind = c.kind;
+        g_inp.pending_button = c.button;
+        g_inp.pending_loc = loc;
+        g_inp.pending_cmd = c;
+    }
+    return kInpOk;
+}
+
+// the second half of a pending CLICK / KEY
+uint32_t input_finish_pending() {
+    g_inp.pending = false;
+    if (input_refusing()) return kInpDormant;  // never a release once a live match runs
+    InputTarget t;
+    if (!input_target(&t)) return kInpNoWindow;
+    bool right = g_inp.pending_button == 1;
+    try {
+        if (g_inp.pending_kind == kInpClick)
+            input_mouse(t, right ? 4 : 2, g_inp.pending_loc, right ? "rightMouseUp:" : "mouseUp:");
+        else
+            input_keyev(t, false, g_inp.pending_cmd);
+    } catch (...) {
+        logf("input %llu: the %s handler raised", (unsigned long long)g_inp.pending_seq,
+             input_kind_name(g_inp.pending_kind));
+        return kInpNoWindow;
+    }
+    return kInpOk;
+}
+
+// CFRunLoopTimer callback on the main run loop (common modes): heartbeat, then at most kInpMaxPerTick commands
+void input_tick(CFRunLoopTimerRef, void*) {
+    InpSeg* s = g_inp.seg;
+    if (!s) return;
+    uint64_t now = wall_now_ns();
+    __atomic_store_n(&s->heartbeat_wall_ns, now, __ATOMIC_RELEASE);
+    if (g_inp.first_tick) {
+        g_inp.first_tick = false;
+        g_inp.on_main = pthread_main_np() == 1;
+        if (g_inp.on_main) input_mark(kInpFlagMainThread, 0);
+        logf("input drain running: main_thread=%d", g_inp.on_main ? 1 : 0);
+    }
+    if (input_refusing() && !g_inp.dormant_logged) {
+        g_inp.dormant_logged = true;
+        input_mark(kInpFlagDormant, 0);
+        logf("input off: %s, every further command is refused",
+             g_dormant ? "the recorder is dormant" : "a live online match is running");
+    }
+    void* pool = objc_autoreleasePoolPush();
+    for (uint32_t n = 0; n < kInpMaxPerTick;) {
+        if (g_inp.pending) {
+            if (now < g_inp.pending_due_ns && !input_refusing()) break;
+            uint64_t seq = g_inp.pending_seq;
+            uint32_t res = g_inp.on_main ? input_finish_pending() : kInpNoWindow;
+            input_complete(&s->cmds[(seq - 1) % kInpSlots], seq, res);
+            ++n;
+            continue;
+        }
+        uint64_t done = __atomic_load_n(&s->done_seq, __ATOMIC_ACQUIRE);
+        uint64_t want = __atomic_load_n(&s->cmd_seq, __ATOMIC_ACQUIRE);
+        if (want <= done) break;
+        uint64_t seq = done + 1;
+        InpCmd* slot = &s->cmds[(seq - 1) % kInpSlots];
+        InpCmd c;
+        uint64_t sseq = __atomic_load_n(&slot->seq, __ATOMIC_ACQUIRE);
+        memcpy(&c, slot, sizeof c);
+        uint32_t crc = static_cast<uint32_t>(crc32(0L, reinterpret_cast<const Bytef*>(&c), kInpCrcLen));
+        if (sseq != seq || c.seq != seq || crc != c.crc) {  // not (completely) visible yet
+            if (++g_inp.torn_ticks < kInpTornTicks) break;
+            g_inp.torn_ticks = 0;
+            input_complete(slot, seq, kInpCorrupt);
+            ++n;
+            continue;
+        }
+        g_inp.torn_ticks = 0;
+        // the drain must run on the AppKit main thread (it does by construction: CFRunLoopGetMain); if it ever did
+        // not, nothing is delivered
+        uint32_t res = g_inp.on_main ? input_deliver(c, now) : kInpNoWindow;
+        if (res == kInpDormant) input_mark(kInpFlagDormant, 0);
+        if (g_inp.pending) break;  // finished by a later tick, hold_ms from now
+        input_complete(slot, seq, res);
+        ++n;
+    }
+    objc_autoreleasePoolPop(pool);
+}
+
+// recorder_init (feature `input`): create the segment (a stale one is unlinked first) and the drain timer. Never
+// fatal: on failure there is no segment and nothing is ever delivered.
+void input_open() {
+    const char* e = getenv("BTDB_TRACE_INPUT");
+    std::string name = (e && *e) ? e : "btdb_input";
+    if (name == "off") {
+        logf("input segment off (BTDB_TRACE_INPUT=off)");
+        return;
+    }
+    if (name[0] == '/') name.erase(0, 1);
+    if (name.empty() || name.size() > 30 || name.find('/') != std::string::npos) {
+        logf("input segment name '%s' invalid (1-30 characters, no '/'): input segment off", name.c_str());
+        return;
+    }
+    std::string shm = "/" + name;
+    shm_unlink(shm.c_str());
+    int fd = shm_open(shm.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        logf("input shm_open(%s) failed (errno %d): input segment off", shm.c_str(), errno);
+        return;
+    }
+    if (ftruncate(fd, static_cast<off_t>(kInpSize)) != 0) {
+        logf("input ftruncate failed (errno %d): input segment off", errno);
+        close(fd);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    void* p = mmap(nullptr, kInpSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        logf("input mmap failed (errno %d): input segment off", errno);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    InpSeg* s = static_cast<InpSeg*>(p);  // zero-filled
+    s->version = kInpVersion;
+    s->size = kInpSize;
+    s->pid = static_cast<uint32_t>(getpid());
+    s->n_slots = kInpSlots;
+    CFRunLoopTimerRef t = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + kInpTickS, kInpTickS,
+                                               0, 0, &input_tick, nullptr);
+    if (!t) {
+        logf("input timer could not be created: input segment off");
+        munmap(p, kInpSize);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    g_inp.seg = s;
+    g_inp.name = name;
+    g_inp.timer = t;
+    CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);  // fires on the main thread once it runs
+    s->flags = kInpFlagActive;
+    uint64_t magic;
+    memcpy(&magic, kInpMagic, 8);
+    __atomic_store_n(reinterpret_cast<uint64_t*>(s->magic), magic, __ATOMIC_RELEASE);  // last: readers wait for it
+    logf("input %s armed (%u-slot command ring, %u bytes, drain every 10 ms on the main run loop)", name.c_str(),
+         kInpSlots, kInpSize);
+}
+
+void input_close() {
+    if (!g_inp.seg) return;
+    input_mark(0, kInpFlagActive);
+    if (g_inp.timer) CFRunLoopTimerInvalidate(g_inp.timer);
+    shm_unlink(("/" + g_inp.name).c_str());  // the mapping stays (a late tick cannot touch unmapped memory)
 }
 
 // frame-local buffer, appended to g_out.pending once per snapshot (and copied into the ring)
@@ -1574,6 +2068,7 @@ void go_dormant(const char* why) {
     remove_screen_hook();  // btv-memscreen: the DrawView entry is restored like every other hooked entry
     screen_mark(kScrFlagDormant, kScrFlagActive);
     g_dormant = true;
+    input_mark(kInpFlagDormant, 0);  // btv-inproc: the drain refuses every command from now on (input_refusing)
     g_match.recording = false;
     g_frame.clear();
     ring_end_match(kRingFlagEnded | kRingFlagDormant);
@@ -1592,6 +2087,7 @@ void end_match(const char* why) {
     remove_fixed_hooks();
     g_frame.clear();  // a net tick emitted after the last frame belongs to no frame of the next match
     g_match = MatchState();
+    g_live_online = false;
 }
 
 // <dir>/battles_tv/ when spectating, else <dir>/validation/; btdb_<date>_<time>_<map>_<mode>_m<n>.btrace
@@ -1636,6 +2132,8 @@ void begin_match(uintptr_t gs) {
                    "match against your own second account");
         return;
     }
+    g_live_online = live_online;  // (only a private match gets here) the input drain refuses while it runs
+    if (!g_feat_trace) return;    // features without `trace`: the match is classified (the dormant rule), not recorded
     std::string path = trace_path(g_match.games[0], spectating);
     uintptr_t gw = rd<uintptr_t>(slid(D_CGlobalVariables_pInstance), 0);
     std::string extra = ",\"match\":{\"index\":" + std::to_string(g_match.index) +
@@ -1775,6 +2273,35 @@ void mkdirs(const std::string& d) {
     mkdir(d.c_str(), 0755);
 }
 
+// BTDB_TRACE_FEATURES: a comma list of trace, ring, screen, input (blanks ignored); unset or empty = trace,ring,screen.
+// Returns the enabled set as a comma list (fixed order); unknown names are collected in `unknown`.
+std::string parse_features(std::string* unknown) {
+    const char* e = getenv("BTDB_TRACE_FEATURES");
+    if (e && *e) {
+        g_feat_trace = g_feat_ring = g_feat_screen = g_feat_input = false;
+        std::string tok;
+        for (const char* p = e;; ++p) {
+            if (*p == ',' || *p == 0) {
+                if (tok == "trace") g_feat_trace = true;
+                else if (tok == "ring") g_feat_ring = true;
+                else if (tok == "screen") g_feat_screen = true;
+                else if (tok == "input") g_feat_input = true;
+                else if (!tok.empty()) *unknown += (unknown->empty() ? "" : ",") + tok;
+                tok.clear();
+                if (*p == 0) break;
+            } else if (!isspace(static_cast<unsigned char>(*p))) {
+                tok.push_back(*p);
+            }
+        }
+    }
+    std::string out;
+    const std::pair<bool, const char*> all[] = {
+        {g_feat_trace, "trace"}, {g_feat_ring, "ring"}, {g_feat_screen, "screen"}, {g_feat_input, "input"}};
+    for (const auto& f : all)
+        if (f.first) out += (out.empty() ? "" : ",") + std::string(f.second);
+    return out.empty() ? "none" : out;
+}
+
 // Run from a C++ static initializer declared after every global (see the end of this file), not from
 // __attribute__((constructor)): dyld can run constructor functions before this file's C++ globals are initialised,
 // which then reset g_dir to "" and every trace path became "/btdb_...".
@@ -1790,8 +2317,12 @@ void recorder_init() {
     g_zlevel = zl ? std::min(9, std::max(0, atoi(zl))) : 1;
     const char* ao = getenv("BTDB_TRACE_ALLOW_ONLINE");
     g_allow_online = ao && strcmp(ao, "private") == 0;
+    std::string unknown;
+    std::string features = parse_features(&unknown);
     const char* img = _dyld_get_image_name(0);
     logf("recorder loaded into pid %d image %s", getpid(), img ? img : "?");
+    logf("features %s (BTDB_TRACE_FEATURES %s)", features.c_str(), getenv("BTDB_TRACE_FEATURES") ? "set" : "unset");
+    if (!unknown.empty()) logf("features: unknown name(s) '%s' ignored", unknown.c_str());
     if (!img || !strstr(img, "BTDB-Steam")) {
         logf("main image is not BTDB-Steam: recorder inactive");
         return;
@@ -1801,25 +2332,32 @@ void recorder_init() {
         return;
     }
     g_slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(0));
-    uintptr_t cur = rd<uintptr_t>(slid(VT_CGameScreen__Process), 0);
-    if (cur != slid(FN_CGameScreen__Process)) {
-        logf("CGameScreen vtable entry holds %#lx (expected %#llx): recorder inactive", (unsigned long)unslid(cur),
-             (unsigned long long)FN_CGameScreen__Process);
-        return;
-    }
-    g_orig_gs_process = reinterpret_cast<fn_process_t>(cur);
-    g_gs_hook_installed = write_ptr(VT_CGameScreen__Process, reinterpret_cast<uintptr_t>(&hk_gs_process));
-    if (!g_gs_hook_installed) {
-        logf("could not write the CGameScreen vtable entry: recorder inactive");
-        return;
+    // the match detector (CGameScreen::Process): recording needs it, and so does input (the dormant rule must be
+    // armed before the first command is ever delivered)
+    if (g_feat_trace || g_feat_input) {
+        uintptr_t cur = rd<uintptr_t>(slid(VT_CGameScreen__Process), 0);
+        if (cur != slid(FN_CGameScreen__Process)) {
+            logf("CGameScreen vtable entry holds %#lx (expected %#llx): recorder inactive", (unsigned long)unslid(cur),
+                 (unsigned long long)FN_CGameScreen__Process);
+            return;
+        }
+        g_orig_gs_process = reinterpret_cast<fn_process_t>(cur);
+        g_gs_hook_installed = write_ptr(VT_CGameScreen__Process, reinterpret_cast<uintptr_t>(&hk_gs_process));
+        if (!g_gs_hook_installed) {
+            logf("could not write the CGameScreen vtable entry: recorder inactive");
+            return;
+        }
     }
     g_ok = true;
-    g_out.th = std::thread(writer_loop);
-    g_out.th.detach();
+    if (g_feat_trace) {
+        g_out.th = std::thread(writer_loop);
+        g_out.th.detach();
+    }
     logf("hooks armed: slide=%#lx every=%d zlevel=%d allow_online=%d dir=%s", (unsigned long)g_slide, g_every,
          g_zlevel, g_allow_online, g_dir.c_str());
-    ring_open();
-    if (screen_open()) install_screen_hook();  // btv-memscreen: menus run before any match
+    if (g_feat_ring) ring_open();
+    if (g_feat_screen && screen_open()) install_screen_hook();  // btv-memscreen: menus run before any match
+    if (g_feat_input) input_open();                              // btv-inproc
 }
 
 __attribute__((destructor)) void recorder_fini() {
@@ -1827,6 +2365,7 @@ __attribute__((destructor)) void recorder_fini() {
     out_close();
     ring_close();
     screen_close();
+    input_close();
     logf("recorder unloaded (net ticks off the game thread: %llu)", (unsigned long long)g_net_off_thread);
 }
 

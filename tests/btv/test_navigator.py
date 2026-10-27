@@ -599,6 +599,80 @@ def test_live_window_info_gives_the_click_origin(tmp_path):
     assert inputs(b)[0] == f"click left {639.0 + e['x'] + e['w'] / 2:.1f} {281.0 + e['y'] + e['h'] / 2:.1f}"
 
 
+class WindowPointBackend(DryRunBackend):
+    """A dry-run backend that takes window points (the in-process input's ``coords``)."""
+
+    coords = "window"
+
+
+def test_window_point_backend_gets_the_click_map_points_without_an_origin(tmp_path):
+    """btv-inproc (design 1g): the in-process backend takes the click map's window points; no window origin is added
+    and none is needed (a detection without a window still clicks); the gate is unchanged (denylist in window
+    points)."""
+    cm = clickmap()
+    b = WindowPointBackend()
+    n, det, _, _ = nav(["MAIN_MENU", "REPLAY_LIST"], tmp_path, backend=b, cm=cm,
+                       overrides={"MAIN_MENU": {"window": None}, "REPLAY_LIST": {"window": None}})
+    assert n.window_coords and n.open_battles_tv() == "REPLAY_LIST"
+    e = cm["MAIN_MENU"]["battles_tv"]
+    assert inputs(b) == [f"click left {e['x'] + e['w'] / 2:.1f} {e['y'] + e['h'] / 2:.1f}"]
+    # the same map with a screen-point backend still adds the live window's origin
+    n2, _, b2, _ = nav(["MAIN_MENU", "REPLAY_LIST"], tmp_path, cm=cm)
+    assert not n2.window_coords and n2.open_battles_tv() == "REPLAY_LIST"
+    assert inputs(b2) == [click_line(cm, "MAIN_MENU", "battles_tv")]
+    # a guarded in-process backend is still a window-point backend for the navigator
+    from bloonsim.btv.inproc import InProcBackend
+
+    g = S.GuardedBackend(InProcBackend(), S.StopSwitch(tmp_path / "STOP"), phase="armed")
+    assert g.coords == "window" and S.GuardedBackend(DryRunBackend(), g.stop, phase="armed").coords == "screen"
+
+
+def test_in_process_drag_and_click_reach_the_drain_as_window_points(tmp_path):
+    """The navigator's scroll drag through the real ``InProcBackend`` (its waits tick the Python mirror of the
+    dylib's drain): move, down, four DRAG_MOVEs (``mouseDragged:``), up, all in window points; a click is one CLICK
+    command (mouseMoved + mouseDown, then mouseUp a later tick)."""
+    from bloonsim.btv import inproc as I
+
+    d = I.InputDrain(pid=9)
+    b = I.InProcBackend(seg=I.InputSeg(d.buf), pid=9, hold_ms=0, sleep=lambda s: d.tick())
+    cm = clickmap()
+    n, det, _, _ = nav(["LEADERBOARD"], tmp_path, backend=b, cm=cm)
+    assert n.click("LEADERBOARD", "scroll_down") is True
+    assert [k for _, k in b.issued] == [I.MOVE, I.DOWN, I.DRAG_MOVE, I.DRAG_MOVE, I.DRAG_MOVE, I.DRAG_MOVE, I.UP]
+    e = cm["LEADERBOARD"]["scroll_down"]
+    cx, y0, y1 = e["x"] + e["w"] / 2, e["y"] + 0.8 * e["h"], e["y"] + 0.2 * e["h"]
+    assert [ev[:3] for ev in d.delivered] == [
+        ("mouseMoved", cx, y0), ("mouseDown", cx, y0),
+        *[("mouseDragged", cx, pytest.approx(y0 + (y1 - y0) * k / 4)) for k in range(1, 5)], ("mouseUp", cx, y1)]
+    d.delivered.clear()
+    n2, _, _, _ = nav(["MAIN_MENU", "REPLAY_LIST"], tmp_path, backend=b, cm=cm, by_click=False)
+    assert n2.open_battles_tv() == "REPLAY_LIST"
+    m = cm["MAIN_MENU"]["battles_tv"]
+    p = (m["x"] + m["w"] / 2, m["y"] + m["h"] / 2)
+    assert [ev[:3] for ev in d.delivered] == [("mouseMoved", *p), ("mouseDown", *p), ("mouseUp", *p)]
+    assert b.issued[-1][1] == I.CLICK
+
+
+def test_window_grab_is_bound_to_the_launched_pid(monkeypatch):
+    """Capture only from the launched game's windows after ``aim`` (cherry-picked from btv-window-guard); never a
+    title match."""
+    from bloonsim.screen import backends as B
+
+    calls = []
+    monkeypatch.setattr(B, "find_game_window", lambda hints=B.GAME_OWNER_HINTS, pid=None: calls.append(pid) or
+                        {"id": 5})
+    monkeypatch.setattr(B, "QuartzCapture", lambda wid: SimpleNamespace(grab=lambda: (f"f{wid}", None)))
+    n = N.Navigator(lambda f: "MAIN_MENU", clickmap(), DryRunBackend(), layouts={})
+    assert n.aim(4242) and n.frame() == "f5" and calls == [4242]
+    g = N._WindowGrab()
+    g()
+    assert calls[-1] is None and g.aim(7) and g.cap is None and g.pid == 7
+    g()
+    assert calls[-1] == 7
+    n2 = N.Navigator(lambda f: "MAIN_MENU", clickmap(), DryRunBackend(), layouts={}, grab=lambda: "frame")
+    assert not n2.aim(1)  # a caller's grab without aim: not bound (the session logs nothing then)
+
+
 def test_clickmap_object_and_enum_states(tmp_path):
     class CM:
         approved = False
@@ -628,8 +702,16 @@ def test_clickmap_object_and_enum_states(tmp_path):
 # ------------------------------------------------------------------------------------------------------------------
 # the armed backend: approved click map only
 # ------------------------------------------------------------------------------------------------------------------
-def _armed_quartz_calls(path: Path) -> list[tuple[int, str | None]]:
-    """(line, enclosing function) of every ``QuartzBackend(...)`` call whose ``armed`` is not literally False."""
+def _names(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    return names
+
+
+def _backend_calls(path: Path, cls: str = "InProcBackend") -> list[tuple[int, str | None]]:
+    """(line, enclosing function) of every ``<cls>(...)`` call."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     out = []
 
@@ -638,19 +720,21 @@ def _armed_quartz_calls(path: Path) -> list[tuple[int, str | None]]:
             f = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
             if isinstance(ch, ast.Call):
                 name = ch.func.attr if isinstance(ch.func, ast.Attribute) else getattr(ch.func, "id", None)
-                if name == "QuartzBackend":
-                    kw = {k.arg: k.value for k in ch.keywords}
-                    armed = kw.get("armed", ch.args[0] if ch.args else None)
-                    if not (isinstance(armed, ast.Constant) and armed.value is False) and armed is not None:
-                        out.append((ch.lineno, fn))
+                if name == cls:
+                    out.append((ch.lineno, fn))
             visit(ch, f)
 
     visit(tree, None)
     return out
 
 
-def test_armed_quartz_only_in_session_armed_backend_after_the_gate():
-    found = {p.name: _armed_quartz_calls(p) for p in sorted(BTV.glob("*.py"))}
+def test_armed_backend_only_in_session_armed_backend_after_the_gate():
+    """btv-inproc: the auto-recorder never names the global-event backend (QuartzBackend: its clicks reached the
+    terminal on 2026-10-26); the one armed backend is the in-process one, built in ``session.armed_backend`` after
+    the gate check, and nowhere else (inproc.py defines it)."""
+    for p in sorted(BTV.glob("*.py")):
+        assert "QuartzBackend" not in _names(p), p.name
+    found = {p.name: _backend_calls(p) for p in sorted(BTV.glob("*.py")) if p.name != "inproc.py"}
     found = {k: v for k, v in found.items() if v}
     assert set(found) == {"session.py"}, found
     calls = found["session.py"]
@@ -660,12 +744,8 @@ def test_armed_quartz_only_in_session_armed_backend_after_the_gate():
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "armed_backend")
     raises = [r.lineno for r in ast.walk(fn) if isinstance(r, ast.Raise)]
     assert raises and min(raises) < calls[0][0], (raises, calls)
-    # the navigator never names QuartzBackend at all: it only uses the backend it is given
-    nav_tree = ast.parse((BTV / "navigator.py").read_text(encoding="utf-8"))
-    names = {n.id for n in ast.walk(nav_tree) if isinstance(n, ast.Name)}
-    names |= {n.attr for n in ast.walk(nav_tree) if isinstance(n, ast.Attribute)}
-    names |= {a.name for n in ast.walk(nav_tree) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert "QuartzBackend" not in names
+    # the navigator never names a backend class at all: it only uses the backend it is given
+    assert not {"QuartzBackend", "InProcBackend"} & _names(BTV / "navigator.py")
 
 
 def test_navigator_never_builds_a_backend(tmp_path, monkeypatch):

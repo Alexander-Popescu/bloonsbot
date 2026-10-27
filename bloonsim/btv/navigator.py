@@ -2,9 +2,11 @@
 
 Design: ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` sections 1b.4 (this module), 1c (the routes it drives),
 1f (safety). The navigator never decides *what* to watch (``bloonsim.btv.picker``) and never owns the game process
-or the input backend (``bloonsim.btv.session`` builds both: the only ``QuartzBackend(armed=True)`` is
-``session.armed_backend``, wrapped in ``session.GuardedBackend``); it turns "go to the replay list", "search this
-name", "open row i", "quit spectating" into clicks and verifies every transition by re-detecting the screen.
+or the input backend (``bloonsim.btv.session`` builds both: the only armed backend is ``session.armed_backend``, an
+``inproc.InProcBackend`` whose commands the recorder dylib delivers inside the game process (design 1g), wrapped in
+``session.GuardedBackend``); it turns "go to the replay list", "search this name", "open row i", "quit spectating"
+into clicks and verifies every transition by re-detecting the screen. A backend with ``coords == "window"`` gets the
+click map's window points as they are (no window origin added); any other gets screen points.
 
 **The session's seam** (``session.NavigatorLike`` / ``PickerAdapter`` / ``selfcheck``):
 ``Navigator(detector, clickmap, backend, log)``; ``detect() -> state name``; ``click(state, button) -> bool`` (one
@@ -363,10 +365,18 @@ def _needs_arg(fn: Callable[..., Any]) -> bool:
 class _WindowGrab:
     """Default frame source: the game window (``find_game_window``, then ``QuartzCapture.grab``). When the captured
     window is gone (a relaunch opens a new window with a new id) the window is looked up once more; no game window
-    at all raises ``RuntimeError("... not on screen")``, which the session reads as the window being closed."""
+    at all raises ``RuntimeError("... not on screen")``, which the session reads as the window being closed. After
+    :meth:`aim` (the session, after every launch) only the launched pid's windows are looked up; without a pid the
+    owner-name match applies (never the title)."""
 
-    def __init__(self) -> None:
+    def __init__(self, pid: int | None = None) -> None:
         self.cap: Any = None
+        self.pid = pid
+
+    def aim(self, pid: int | None) -> bool:
+        if pid != self.pid:
+            self.pid, self.cap = pid, None  # a relaunch: the old window id belongs to the old process
+        return True
 
     def __call__(self) -> Any:
         from bloonsim.screen import backends as B
@@ -378,7 +388,7 @@ class _WindowGrab:
                 if "not on screen" not in str(exc):
                     raise
                 self.cap = None
-        w = B.find_game_window()
+        w = B.find_game_window(pid=self.pid) if self.pid is not None else B.find_game_window()
         if w is None:
             raise RuntimeError("the game window is not on screen")
         self.cap = B.QuartzCapture(w["id"])
@@ -464,6 +474,8 @@ class Navigator:
         #: why the last :meth:`execute` failed (``{"kind": "untypeable_name" | "navigation", "why", "state"}``),
         #: None when it succeeded: ``[]`` alone cannot tell a failed navigation from a search that found nothing
         self.last_failure: dict[str, Any] | None = None
+        #: the launched game's pid (:meth:`aim`): frames only from its windows
+        self.pid: int | None = None
 
     # ---- log ----
     def _ev(self, ev: str, **kw: Any) -> None:
@@ -477,11 +489,21 @@ class Navigator:
             self._log(row)
 
     # ---- frames and detection ----
+    def aim(self, pid: int | None) -> bool:
+        """Frames only from the launched game's windows (``pid``; the session calls this after every launch). The
+        default grab takes it; a grab given by the caller takes it when it has an ``aim`` (else False)."""
+        self.pid = pid
+        if self._grab is None:
+            self._grab = _WindowGrab(pid)
+            return True
+        fn = getattr(self._grab, "aim", None)
+        return bool(fn(pid)) if callable(fn) else False
+
     def frame(self, *, fresh: bool = True) -> Any:
         """The current game-window frame (``fresh=False``: the one the last detection used, if any)."""
         if fresh or self._frame is None:
             if self._grab is None:
-                self._grab = _WindowGrab()
+                self._grab = _WindowGrab(self.pid)
             g = self._grab()
             if isinstance(g, tuple) and len(g) == 2:
                 self._frame, self._window = g
@@ -602,8 +624,10 @@ class Navigator:
 
     # ---- the gate ----
     def _gate(self, seen: Seen, button: str, *, drag: bool = False) -> tuple[float, float, tuple]:
-        """Every check before a click / drag on ``button`` of ``seen.state``; returns the screen point of the
-        centre and its window-point rect. Raises before the backend is touched."""
+        """Every check before a click / drag on ``button`` of ``seen.state``; returns the backend's point of the
+        centre and its window-point rect. Raises before the backend is touched. The backend's point is the window
+        point itself when the backend takes window points (``coords == "window"``: the in-process input, design
+        1g; no window origin is needed), else the screen point (window origin + window point)."""
         self.check_stop()
         if self.disarmed:
             raise Disarmed(f"disarmed: {self.disarmed}", seen.state)
@@ -642,8 +666,15 @@ class Navigator:
                 if dx - m <= px <= dx + dw + m and dy - m <= py <= dy + dh + m:
                     raise self._refuse(f"{st}.{button} at ({px:.1f}, {py:.1f}) is inside a denylisted region "
                                        f"({dx:.0f}, {dy:.0f}, {dw:.0f}, {dh:.0f})", st, button)
+        if self.window_coords:
+            return cx, cy, (x, y, w, h)
         ox, oy = self._origin(seen)
         return ox + cx, oy + cy, (x, y, w, h)
+
+    @property
+    def window_coords(self) -> bool:
+        """The backend takes the click map's window points (``coords == "window"``) instead of screen points."""
+        return getattr(self.backend, "coords", "screen") == "window"
 
     def _refuse(self, why: str, state: str, button: str) -> Refused:
         self._ev("refused", state=state, button=button, why=why)

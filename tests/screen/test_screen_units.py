@@ -152,6 +152,29 @@ def test_quartz_backend_refuses_unless_armed():
         b.key("1")
 
 
+def test_game_window_is_matched_by_owner_or_pid_never_by_title():
+    """2026-10-26: a terminal window titled after this project must never be the "game window" (cherry-picked from
+    btv-window-guard)."""
+    from bloonsim.screen.backends import is_game_window, pick_window
+    from bloonsim.screen.__main__ import doctor_window_lines
+
+    wins = [{"id": 1, "owner": "iTerm2", "title": "Bloons TD Battles plan", "layer": 0, "pid": 10,
+             "x": 0, "y": 33, "w": 1728, "h": 1084},
+            {"id": 2, "owner": "BTDB-Steam", "title": "Bloons TD Battles", "layer": 0, "pid": 20,
+             "x": 639, "y": 281, "w": 1089, "h": 770},
+            {"id": 3, "owner": "Control Center", "title": "", "layer": 25, "pid": 30, "x": 0, "y": 0, "w": 40, "h": 33}]
+    assert pick_window(wins)["id"] == 2  # owner only, although the terminal's window is larger and titled "Battles"
+    assert pick_window(wins, pid=20)["id"] == 2 and pick_window(wins, pid=10)["id"] == 1
+    assert pick_window(wins, pid=99) is None and pick_window(wins, pid=30) is None  # layer 25 never
+    assert is_game_window(wins[1]) and not is_game_window(wins[0]) and not is_game_window(None)
+    # doctor: only the game window by default; --all-windows never prints a non-game window's title
+    assert doctor_window_lines(wins) == []
+    assert doctor_window_lines(wins[:1])[0].startswith("    (no game window on screen")
+    lines = doctor_window_lines(wins, all_windows=True)
+    assert lines[0] == "    other 'iTerm2' 1728x1084" and "plan" not in "".join(lines)
+    assert lines[1].startswith("    game  'BTDB-Steam' 1089x770") and lines[2] == "    other 'Control Center' 40x33"
+
+
 def test_backend_pure_helpers():
     from bloonsim.screen.actuator import HOTKEYS
     from bloonsim.screen.backends import KEYCODES, bgra_to_rgb, pick_window
