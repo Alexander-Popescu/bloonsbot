@@ -135,7 +135,9 @@ def build_env(dir: str, every: int, ring: str, recorder: bool, allow_private_mat
         raise ValueError("features need the recorder dylib (recorder=True)")
     if recorder:
         env["DYLD_INSERT_LIBRARIES"] = dylib_path()
-        env["BTDB_TRACE_DIR"] = dir
+        # absolute: the game runs with cwd = the app bundle's MacOS directory, so a relative dir would land there
+        # (dry run 1, 2026-10-27: recorder.log under BTDB-Steam.app/Contents/MacOS/game_data/traces/)
+        env["BTDB_TRACE_DIR"] = os.path.abspath(dir)
         env["BTDB_TRACE_EVERY"] = str(max(1, every))
         env["BTDB_TRACE_RING"] = ring
         if allow_private_match:
@@ -160,7 +162,9 @@ def launch(dir: str = DEFAULT_DIR, every: int = 1, ring: str = DEFAULT_RING, rec
     recorder, ``<dir>`` is created and the process's :class:`RecorderLog` starts at the current end of
     ``<dir>/recorder.log`` (only this session's lines). ``features``: the recorder's feature set
     (:func:`build_env`; ``None`` = its default). Raises ``ValueError`` for a bad ring name or feature list and
-    :class:`LaunchError` when the binary or the dylib is missing (nothing is started then)."""
+    :class:`LaunchError` when the binary or the dylib is missing (nothing is started then). A relative ``dir`` is
+    resolved against this process's working directory (the game's own cwd is the app bundle's)."""
+    dir = os.path.abspath(dir)
     ring = ring_env(ring)
     if features is not None:
         if not recorder:

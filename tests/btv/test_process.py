@@ -273,6 +273,43 @@ def test_btv_feature_postures(lt, stub, spawned, tmp_path, monkeypatch, capsys):
     assert P.preconditions(False, ps_text=PS, features=P.DRY_FEATURES)[0].startswith("recorder not built")
 
 
+def test_relative_trace_dir_is_made_absolute(lt, stub, tmp_path, monkeypatch):
+    """Dry run 1 (2026-10-27): ``--traces game_data/traces`` went to the game as a relative ``BTDB_TRACE_DIR``; the
+    game's cwd is the app bundle's MacOS directory, so recorder.log landed there while the session tailed the repo's
+    copy. The launcher, the GameProcess, its RecorderLog and the session config all carry the absolute path now.
+    Nothing is spawned (``_spawn`` is a fake)."""
+    from bloonsim.btv import session as S
+
+    work = tmp_path / "repo"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    calls = []
+
+    class FakePopen:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+    def fake_spawn(argv, cwd, env):
+        calls.append({"argv": list(argv), "cwd": cwd, "env": dict(env)})
+        return FakePopen()
+
+    monkeypatch.setattr(lt, "_spawn", fake_spawn)
+    want = str(work / "game_data" / "traces")
+    gp = P.launch("game_data/traces", 1, "btdb_live", True, features=P.DRY_FEATURES)
+    env = calls[-1]["env"]
+    assert os.path.isabs(env["BTDB_TRACE_DIR"]) and env["BTDB_TRACE_DIR"] == want
+    assert calls[-1]["cwd"] != str(work)  # the game's cwd is the binary's directory, not ours
+    assert gp.dir == want and gp.launch_kwargs["dir"] == want
+    assert gp.log.path == os.path.join(want, "recorder.log") and os.path.isabs(gp.log.path)
+    assert os.path.isdir(want)
+    assert lt.build_env("rel/dir", 1, "btdb_live", True, base={})["BTDB_TRACE_DIR"] == str(work / "rel" / "dir")
+    cfg = S.SessionConfig(traces=Path("game_data/traces"), stop_file=Path("STOP2"))
+    assert cfg.traces == Path(want) and cfg.stop_path() == work / "STOP2"
+    assert S.SessionConfig(traces=Path("game_data/traces")).stop_path() == Path(want) / S.STOP_NAME
+
+
 def test_launch_errors_start_nothing(lt, spawned, tmp_path, capsys, stub, monkeypatch):
     monkeypatch.setenv("BTDB_RECORDER_DYLIB", str(tmp_path / "missing.dylib"))
     with pytest.raises(P.LaunchError, match="recorder not built"):

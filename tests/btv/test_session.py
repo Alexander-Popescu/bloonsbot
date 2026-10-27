@@ -1335,7 +1335,7 @@ def test_cli_parses_the_coordinator_commands():
     s4 = config_from_args(ap.parse_args(["run", "--hours", "3", "--armed", "--board", "weekly", "--route", "B1"]))
     assert (s4.hours, s4.matches, s4.board, s4.route) == (3.0, None, "weekly", "B1")
     d1 = config_from_args(ap.parse_args(["dryrun", "--phase", "0", "--out", "screen_calibration/btv/dryrun0"]))
-    assert str(d1.dry_out) == "screen_calibration/btv/dryrun0" and d1.stop_path() == S.DEFAULT_TRACES / "STOP"
+    assert str(d1.dry_out) == "screen_calibration/btv/dryrun0" and d1.stop_path() == Path(os.path.abspath(S.DEFAULT_TRACES)) / "STOP"
 
 
 def test_replay_nav_compares_logged_states(tmp_path):

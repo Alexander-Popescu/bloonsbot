@@ -291,10 +291,13 @@ def test_three_failed_tries_one_back_then_unknown_handling(tmp_path):
     with pytest.raises(N.QuitGame):
         n.open_row(0)
     row, back = click_line(cm, "REPLAY_LIST", "row[0]"), click_line(cm, "REPLAY_LIST", "back")
-    assert inputs(b) == [row, row, row, back, "key escape"]
+    # the back was a click: the UNKNOWN handling has both escapes of a recovery (each after a settle window)
+    assert inputs(b) == [row, row, row, back, "key escape", "key escape"]
     kinds = [ev["ev"] for ev in n.events if ev["ev"] != "detect"]
-    assert kinds == ["click", "click", "click", "transition_failed", "click", "unknown", "key", "quit_game"]
+    assert kinds == ["click", "click", "click", "transition_failed", "click", "unknown", "key", "key", "quit_game"]
     assert next(ev for ev in n.events if ev["ev"] == "unknown")["screenshot"] == "shots/unknown_0001.png"
+    tf = next(ev for ev in n.events if ev["ev"] == "transition_failed")
+    assert tf["screenshot"] == "shots/unknown_0001.png" and (tf["src"], tf["button"]) == ("REPLAY_LIST", "row[0]")
 
 
 def test_failed_transition_back_to_a_known_state(tmp_path):
@@ -310,7 +313,8 @@ def test_unknown_never_clicks(tmp_path):
     n, det, b, cm = nav(["UNKNOWN"], tmp_path, by_click=False)
     with pytest.raises(N.QuitGame):
         n.open_battles_tv()
-    assert inputs(b) == ["key escape"]  # the one back of the UNKNOWN handling is a key, never a click
+    # the backs of the UNKNOWN handling are keys, never clicks (two escapes at most per recovery)
+    assert inputs(b) == ["key escape", "key escape"]
     n2, _, b2, _ = nav(["UNKNOWN"], tmp_path, backend=ExplodingBackend())
     with pytest.raises(N.Refused):
         n2._click(N.Seen("UNKNOWN", WIN), "battles_tv")
@@ -322,6 +326,104 @@ def test_unknown_never_clicks(tmp_path):
     with pytest.raises(N.TransitionFailed) as ei:
         n3.open_battles_tv()
     assert ei.value.state == "MAIN_MENU" and inputs(b3) == ["key escape"]
+
+
+class ShotDetector(FakeDetector):
+    """One script entry per detection; each screenshot records its tag and the inputs sent before it."""
+
+    def __init__(self, script, backend):
+        super().__init__(script, None)
+        self.inputs_of = backend
+        self.shots = []
+
+    def screenshot(self, tag):
+        self.shots.append((tag, list(inputs(self.inputs_of))))
+        return f"shots/{len(self.shots):04d}_{tag}.png"
+
+
+def shot_nav(script, tmp_path):
+    backend = DryRunBackend()
+    det = ShotDetector(script, backend)
+    clk = FakeClock()
+    n = N.Navigator(det, clickmap(), backend, stop_file=tmp_path / "STOP", clock=clk.clock, sleep=clk.sleep,
+                    rng=random.Random(7), grab=_no_capture, layouts={}, calib_dir=tmp_path / "calib")
+    return n, det, backend, clk
+
+
+def test_failed_transition_screenshot_before_any_recovery_key(tmp_path):
+    """Dry run 1 (2026-10-27): MAIN_MENU.leaderboards opened the Weekly Boards screen (UNKNOWN to the detector);
+    the only screenshot was taken after the escape. Now the screen the click produced is shot first, tagged
+    ``transition_failed``, and the row carries the path."""
+    n, det, b, clk = shot_nav(["MAIN_MENU", "UNKNOWN", "MAIN_MENU"], tmp_path)
+    with pytest.raises(N.TransitionFailed) as ei:
+        n.go("MAIN_MENU", "leaderboards")
+    assert ei.value.state == "MAIN_MENU"
+    tag, before = det.shots[0]
+    assert tag == "transition_failed" and not any(ln.startswith("key") for ln in before)
+    assert before == [click_line(clickmap(), "MAIN_MENU", "leaderboards")]
+    tf = next(ev for ev in n.events if ev["ev"] == "transition_failed")
+    assert tf["screenshot"] == "shots/0001_transition_failed.png"
+    assert (tf["src"], tf["button"], tf["got"]) == ("MAIN_MENU", "leaderboards", "UNKNOWN")
+    kinds = [ev["ev"] for ev in n.events if ev["ev"] != "detect"]
+    assert kinds.index("transition_failed") < kinds.index("key")
+
+
+def test_recovery_waits_for_the_menu_instead_of_a_second_escape(tmp_path):
+    """The escape back lands on a menu still animating in (UNKNOWN once, then MAIN_MENU): exactly one escape, the
+    navigator polls instead of pressing escape again (the second escape opened the quit prompt on 2026-10-27)."""
+    n, det, b, clk = shot_nav(["MAIN_MENU", "UNKNOWN", "UNKNOWN", "MAIN_MENU"], tmp_path)
+    with pytest.raises(N.TransitionFailed) as ei:
+        n.go("MAIN_MENU", "leaderboards")
+    assert ei.value.state == "MAIN_MENU"
+    assert [ln for ln in inputs(b) if ln.startswith("key")] == ["key escape"]
+    rec = [ev for ev in n.events if ev["ev"] == "recovered"]
+    assert rec == [dict(rec[0], state="MAIN_MENU", via="escape", escapes=1)]
+    # the handler alone: UNKNOWN once after its escape, then MAIN_MENU -> one escape
+    n2, det2, b2, _ = shot_nav(["UNKNOWN", "MAIN_MENU"], tmp_path)
+    assert n2.handle_unknown("test", N.Seen("UNKNOWN", WIN)) == "MAIN_MENU"
+    assert inputs(b2) == ["key escape"]
+
+
+def test_recovery_stays_unknown_two_escapes_then_quit(tmp_path):
+    n, det, b, clk = shot_nav(["MAIN_MENU", "UNKNOWN"], tmp_path)
+    t0 = clk.t
+    with pytest.raises(N.QuitGame):
+        n.go("MAIN_MENU", "leaderboards")
+    assert [ln for ln in inputs(b) if ln.startswith("key")] == ["key escape", "key escape"]
+    keys = [ev for ev in n.events if ev["ev"] == "key"]
+    assert keys[1]["t"] - keys[0]["t"] >= N.RECOVER_SETTLE_S  # the second escape only after the settle window
+    assert next(ev for ev in n.events if ev["ev"] == "quit_game")["escapes"] == 2
+    assert clk.t - t0 < 30  # bounded
+    n2, _, b2, _ = shot_nav(["UNKNOWN"], tmp_path)
+    with pytest.raises(N.QuitGame):
+        n2.handle_unknown("test", N.Seen("UNKNOWN", WIN))
+    assert inputs(b2) == ["key escape", "key escape"]
+
+
+def test_recovery_escape_to_a_popup_is_logged_and_left_to_the_caller(tmp_path):
+    """An escape that lands on a POPUP (the quit prompt) is reported, not silently 'recovered': the row says
+    ``via: escape`` and the state, and the caller gets ``TransitionFailed(state=POPUP)`` to handle the popup."""
+    n, det, b, clk = shot_nav(["MAIN_MENU", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN",
+                               "UNKNOWN", "UNKNOWN", "POPUP"], tmp_path)
+    with pytest.raises(N.TransitionFailed) as ei:
+        n.go("MAIN_MENU", "leaderboards")
+    assert ei.value.state == "POPUP"
+    rec = next(ev for ev in n.events if ev["ev"] == "recovered")
+    assert (rec["state"], rec["via"]) == ("POPUP", "escape")
+    assert n.popup_dismiss_button() == "close"
+    no_close = clickmap()
+    no_close["POPUP"] = {"ok": R(400, 350, 90, 40), "no": R(150, 350, 90, 40)}
+    n2, *_ = nav(["POPUP"], tmp_path, cm=no_close)
+    assert n2.popup_dismiss_button() == "no" and ("POPUP", "no") in N.TRANSITIONS
+
+
+def test_session_home_button_prefers_the_popup_no(tmp_path):
+    no_close = clickmap()
+    no_close["POPUP"] = {"ok": R(400, 350, 90, 40), "no": R(150, 350, 90, 40)}
+    n, *_ = nav(["POPUP"], tmp_path, cm=no_close)
+    assert S.home_button(n, S.POPUP) == "no" and S.home_button(SimpleNamespace(nav=n), S.POPUP) == "no"
+    assert S.home_button(object(), S.POPUP) == "close" and S.home_button(n, S.LEADERBOARD) == "back"
+    assert "no" in S.PHASE1_BUTTONS[S.POPUP]
 
 
 def test_login_needs_the_user_and_is_never_clicked(tmp_path):

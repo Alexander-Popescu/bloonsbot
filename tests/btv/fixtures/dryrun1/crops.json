@@ -1,0 +1,40 @@
+{
+ "source": "20261027_114729_0004_state_POPUP.png",
+ "frame_size": [
+  2178,
+  1540
+ ],
+ "crops": {
+  "popup_no": {
+   "shot": "20261027_114729_0004_state_POPUP.png",
+   "x": 380,
+   "y": 930,
+   "w": 580,
+   "h": 250
+  },
+  "popup_yes": {
+   "shot": "20261027_114729_0004_state_POPUP.png",
+   "x": 1200,
+   "y": 930,
+   "w": 560,
+   "h": 250
+  },
+  "menu_hammers": {
+   "shot": "20261027_114729_0004_state_POPUP.png",
+   "x": 0,
+   "y": 180,
+   "w": 160,
+   "h": 160
+  }
+ },
+ "frames": {
+  "frame_popup": {
+   "shot": "20261027_114729_0004_state_POPUP.png",
+   "size": [
+    1089,
+    770
+   ],
+   "jpeg_quality": 80
+  }
+ }
+}

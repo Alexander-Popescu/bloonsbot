@@ -511,6 +511,38 @@ Output: `click_map.json` complete for `MAIN_MENU`, `LEADERBOARD`, `PLAYER_STATS`
 of both lists; `t100_<board>_<date>.json` from step 1 (the first real top-100 read, for review); one screenshot per
 state and tab.
 
+**D2 2026-10-27 findings (dry run 1, `screen_calibration/btv/dryrun1/dryrun1_20261027_114707.jsonl`; branch
+`btv-dryrun2`).** In-process input is verified: the dylib log shows `input drain running: main_thread=1`, the click
+arrived as `input 1 click: window point (1011.8, 646.2) base (1011.8, 123.8)` (the window-point / flipped-base
+coordinate contract of 1g) with the 50 ms hold, and the game reacted. The run exposed four seams, fixed with tests:
+1. *Relative trace directory.* `--traces game_data/traces` reached the game as a relative `BTDB_TRACE_DIR`, and the
+   game's cwd is the app bundle's `Contents/MacOS`, so `recorder.log` (and in an armed run the `.btrace` files)
+   landed inside the bundle while the session tailed the repo's copy (no `recorder` rows). Now
+   `launch_traced.launch` / `build_env` and `SessionConfig` (traces, stop file) resolve to absolute paths.
+2. *No screenshot of what a failed click opened.* The only shot was taken after the recovery escape. A failed
+   transition now takes a `transition_failed` screenshot before any recovery key; the `nav_transition_failed` row
+   carries its path.
+3. *Double escape opened the quit prompt.* The second recovery escape (1.4 s after the first) hit the main menu while
+   it was still sliding in and opened "Quit Bloons TD Battles? NO / YES". After a recovery escape the navigator now
+   re-detects every `poll_s` for `RECOVER_SETTLE_S` (3 s) and stops at the first known state; only a screen still
+   UNKNOWN after that gets a second escape, at most two per recovery (`MAX_RECOVERY_ESCAPES`). A recovery that lands
+   on a state (POPUP included) is logged `nav_recovered` with `via: "escape"`, and the caller's POPUP handling decides.
+4. *The quit prompt could not be dismissed.* `POPUP.close` is `in_game_hud/close_button` (the HUD's X button, 0.64 on
+   the prompt): not on this popup. `POPUP.no` (`in_game_pop_ups/quit_icon`, the crossed hammers left of "NO") already
+   existed but discovery learned it on the main menu's identical icon top-left, dimmed behind the prompt (0.91 there,
+   0.79 on the NO button). The POPUP buttons now carry a region (`screenstate.POPUP_REGION`, the centred panel) and
+   discovery takes the best match inside it: `POPUP.no` = (238.8, 506.6, 51 x 44.5) window points, score 0.79;
+   `ok` / `yes` (the tick, which on this prompt QUITS the game) unchanged. The session leaves a popup with
+   `close`, else `no`, else `ok` (`Navigator.popup_dismiss_button`, `session.home_button`), and `("POPUP", "no")` is
+   in the allowlist and in phase 1's buttons. **The user's `screen_calibration/btv/click_map.json` holds the wrong
+   `POPUP.no` (x 16.67, y 112.128: the menu's settings icon) from this run**: delete that entry (or replace it with
+   the one above) before the next run; a rediscovery without `--overwrite` keeps the old entry as a conflict.
+   **Still open:** every POPUP click is refused by the popup-word gate (`navigator._gate` rule 5) because the
+   detector never reads popup words (`Detection` has no `words`), so the quit prompt still ends the walk with
+   `popup words were not read` until the words are read or `POPUP.no` is exempted the way `NEWS.back` is (a decision).
+   The Weekly Boards screen that `MAIN_MENU.leaderboards` opens is not a known state yet (it is not the
+   `LEADERBOARD` layout the detector expects); the next dry run's `transition_failed` screenshot provides it.
+
 **D3 (first armed session, after the gate): the remaining states.** `SPECTATE_WAIT`, `SPECTATING`, `END_GAME`,
 `POPUP` can only be seen by opening a replay, which records (the recorder is on). The first recorded session therefore
 runs with `--matches 1 --discover`: it screenshots every new state, fills their click-map entries from the

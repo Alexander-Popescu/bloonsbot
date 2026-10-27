@@ -194,21 +194,36 @@ DEFAULT_STATES: dict[str, StateSpec] = default_states()
 @dataclass(frozen=True, slots=True)
 class ButtonSpec:
     """A button to discover: the best of ``templates`` (alternatives) is its rectangle. ``scene`` names the
-    UILayout scene the first template comes from (``templates_index`` checks it in the tests)."""
+    UILayout scene the first template comes from (``templates_index`` checks it in the tests). ``region``: where
+    the button's centre may lie, ``(x0, y0, x1, y1)`` as fractions of the frame (None = anywhere); a better match
+    outside it is ignored (the popup's own buttons, not the same icon on the dimmed screen behind it)."""
 
     templates: tuple[TemplateRef, ...]
     scene: str | None = None
+    region: tuple[float, float, float, float] | None = None
 
     def to_json(self) -> dict:
-        return {"templates": [r.key for r in self.templates], "scene": self.scene}
+        d: dict = {"templates": [r.key for r in self.templates], "scene": self.scene}
+        if self.region is not None:
+            d["region"] = list(self.region)
+        return d
 
     @classmethod
     def from_json(cls, d: Mapping) -> "ButtonSpec":
-        return cls(tuple(T(k) for k in d.get("templates") or ()), d.get("scene"))
+        reg = d.get("region")
+        return cls(tuple(T(k) for k in d.get("templates") or ()), d.get("scene"),
+                   None if reg is None else tuple(float(v) for v in reg))  # type: ignore[arg-type]
 
 
-def B(*keys: str | TemplateRef, scene: str | None = None) -> ButtonSpec:
-    return ButtonSpec(tuple(T(k) if isinstance(k, str) else k for k in keys), scene)
+def B(*keys: str | TemplateRef, scene: str | None = None,
+      region: tuple[float, float, float, float] | None = None) -> ButtonSpec:
+    return ButtonSpec(tuple(T(k) if isinstance(k, str) else k for k in keys), scene, region)
+
+
+#: where a popup's buttons may lie (fractions of the frame): the centred panel. Dry run 1 (2026-10-27, shot 0004,
+#: the "Quit Bloons TD Battles?" prompt): ``quit_icon`` scored 0.91 on the main menu's crossed-hammers icon top-left
+#: (dimmed behind the prompt) and 0.79 on the prompt's NO button; without the region POPUP.no was learned top-left.
+POPUP_REGION = (0.15, 0.15, 0.85, 0.95)
 
 
 def default_buttons(font: str = WORD_FONT) -> dict[str, dict[str, ButtonSpec]]:
@@ -230,8 +245,13 @@ def default_buttons(font: str = WORD_FONT) -> dict[str, dict[str, ButtonSpec]]:
                      "play": B(_HUD_PLAY), "pause": B(_HUD_PAUSE, scene="Battles TV/play_pause_button")},
         END_GAME: {"home": B(T("in_game_pop_ups/home_icon"), scene="In Game Pop Ups/ingame_home_button"),
                    "continue": ok},
-        POPUP: {"ok": ok, "yes": ok, "close": B(_CLOSE),
-                "no": B(_NO_POP, scene="In Game Pop Ups/ingame_no_button")},
+        # the quit prompt (escape on the main menu) is a POPUP: NO = the crossed-hammers ``quit_icon`` left of "NO",
+        # YES = the tick (``ready_icon``, also ``ok`` / ``yes``); ``in_game_hud/close_button`` is the HUD's own X
+        # button, a different sprite (0.64 on the NO button)
+        POPUP: {"ok": B(*ok.templates, scene=ok.scene, region=POPUP_REGION),
+                "yes": B(*ok.templates, scene=ok.scene, region=POPUP_REGION),
+                "close": B(_CLOSE, region=POPUP_REGION),
+                "no": B(_NO_POP, scene="In Game Pop Ups/ingame_no_button", region=POPUP_REGION)},
         NEWS: {"back": back},  # the big BACK button bottom-left (green arrow on a round button)
         DISCONNECT: {"ok": ok},
     }
@@ -792,6 +812,19 @@ def _deny_rect(det: Detector, hit: Hit, spec: DenySpec, scenes: Mapping[str, Sce
     return hit.x - pad * hit.w, hit.y - pad * hit.h, hit.w * (1 + 2 * pad), hit.h * (1 + 2 * pad)
 
 
+def _best_in_region(det: Detector, frame: np.ndarray, ref: TemplateRef, region: tuple[float, float, float, float],
+                    wk: _Work) -> Hit | None:
+    """The best refined match of ``ref`` whose centre lies in ``region`` (fractions of the frame), else None."""
+    H, W = frame.shape[:2]
+    x0, y0, x1, y1 = region[0] * W, region[1] * H, region[2] * W, region[3] * H
+    out: Hit | None = None
+    for h in det.locate_all(frame, ref, threshold=det.min_score, refine=True, _wk=wk):
+        cx, cy = h.centre
+        if x0 <= cx <= x1 and y0 <= cy <= y1 and (out is None or h.score > out.score):
+            out = h
+    return out
+
+
 def discover(shots: Iterable[Any], *, detector: Detector | None = None,
              buttons: Mapping[str, Mapping[str, ButtonSpec]] | None = None,
              deny: Sequence[DenySpec] | None = None, expect_state: str | None = None,
@@ -880,7 +913,10 @@ def discover(shots: Iterable[Any], *, detector: Detector | None = None,
                 for ref in spec.templates:
                     if not det.resolvable(ref):
                         continue
-                    h = det.locate(frame, ref, refine=True, _wk=wk)
+                    if spec.region is None:
+                        h = det.locate(frame, ref, refine=True, _wk=wk)
+                    else:
+                        h = _best_in_region(det, frame, ref, spec.region, wk)
                     if h is None or h.score < max(det.min_score, button_min_score):
                         continue
                     cur = best_hits.setdefault(state, {}).get(bname)

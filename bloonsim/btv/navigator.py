@@ -111,6 +111,8 @@ TRANSITIONS: dict[tuple[str, str], frozenset[str]] = {
     ("POPUP", "yes"): _AFTER_POPUP,
     ("POPUP", "ok"): _AFTER_POPUP,
     ("POPUP", "close"): _AFTER_POPUP,
+    # the quit prompt's NO (dry run 1, 2026-10-27: escape on the main menu opens "Quit Bloons TD Battles? NO/YES")
+    ("POPUP", "no"): _AFTER_POPUP,
     ("DISCONNECT", "ok"): frozenset({"MAIN_MENU", "REPLAY_LIST", "POPUP"}),
     ("NEWS", "back"): frozenset({"MAIN_MENU"}),
 }
@@ -127,6 +129,12 @@ FORBIDDEN_POPUP_WORDS: frozenset[str] = frozenset({"buy", "purchase", "ad", "ads
                                                    "pay", "unlock", "shop", "store", "spend"})
 #: margin (window points) around a denylisted rect that is refused too
 DENY_MARGIN = 4.0
+#: after a recovery escape, how long an UNKNOWN screen is re-detected (every ``poll_s``) before another escape may
+#: be sent: the main menu animates in for ~2 s after leaving a screen, and an escape on it opens the game's quit
+#: prompt (dry run 1, 2026-10-27)
+RECOVER_SETTLE_S = 3.0
+#: escapes per UNKNOWN recovery, the back of a failed transition included
+MAX_RECOVERY_ESCAPES = 2
 #: characters of a name -> key names (letters are typed unshifted: ``QuartzBackend.key`` lower-cases)
 _CHAR_KEYS = {" ": "space", "-": "minus", ".": "period"}
 
@@ -444,7 +452,8 @@ class Navigator:
                  rng: random.Random | None = None, tries: int = 3, settle_s: float = 0.3, loading_s: float = 20.0,
                  poll_s: float = 0.5, min_click_gap_s: float = 1.0, click_jitter_s: float = 0.6,
                  key_gap_s: float = 0.12, max_clicks_per_match: int = 60, origin: tuple[float, float] | None = None,
-                 window_tol: float = 1.0, board: str = "global") -> None:
+                 window_tol: float = 1.0, board: str = "global",
+                 recover_settle_s: float = RECOVER_SETTLE_S) -> None:
         self.detector = detector
         self.cm = clickmap_dict(clickmap)
         self.backend = backend
@@ -458,6 +467,7 @@ class Navigator:
         self.clock, self.sleep = clock, sleep
         self.rng = rng if rng is not None else random.Random()
         self.tries, self.settle_s, self.loading_s, self.poll_s = tries, settle_s, loading_s, poll_s
+        self.recover_settle_s = recover_settle_s
         self.min_click_gap_s, self.click_jitter_s, self.key_gap_s = min_click_gap_s, click_jitter_s, key_gap_s
         self.max_clicks_per_match = max_clicks_per_match
         self.origin = origin
@@ -748,8 +758,10 @@ class Navigator:
             self.key(k)
 
     def back(self) -> None:
-        """Escape once (the session's ``UNKNOWN`` handling)."""
+        """Escape once (the session's ``UNKNOWN`` handling), then re-detect through the recovery settle window
+        (:meth:`_await_known`) so the session's next detection does not catch a menu still animating in."""
         self.key("escape")
+        self._await_known()
 
     def click(self, state: str, button: str) -> bool:
         """The session's click: one guarded transition ``state --button-->`` (``scroll_down``: one drag) with the
@@ -815,47 +827,79 @@ class Navigator:
         return self._failed(source, button, exp, s)
 
     def _failed(self, source: str, button: str, exp: frozenset[str], s: Seen) -> str:
-        """One back, re-detect; UNKNOWN -> :meth:`handle_unknown`. Always raises (``TransitionFailed`` with the
-        state the screen is on, or ``QuitGame``): the caller re-plans from there."""
+        """Screenshot of what the click opened, one back, re-detect through the recovery settle window; UNKNOWN ->
+        :meth:`handle_unknown` (an escape back counts towards its :data:`MAX_RECOVERY_ESCAPES`). Always raises
+        (``TransitionFailed`` with the state the screen is on, or ``QuitGame``): the caller re-plans from there."""
+        shot = s.screenshot if s.screenshot else self._safe_screenshot("transition_failed")
         self._ev("transition_failed", src=source, button=button, want=sorted(exp), got=s.state,
-                 **({"screenshot": s.screenshot} if s.screenshot else {}))
-        self._back(s)
-        s = self._settle()
+                 **({"screenshot": shot} if shot else {}))
+        via = self._back(s)
+        s = self._await_known()
+        escapes = 1 if via == "escape" else 0
         if s.state == UNKNOWN:
-            st = self.handle_unknown(f"after {source}.{button} failed", s)
+            st = self.handle_unknown(f"after {source}.{button} failed", s, escapes_sent=escapes)
             raise TransitionFailed(f"{source}.{button} failed; recovered to {st}", st)
+        if escapes:
+            self._ev("recovered", state=s.state, via="escape", escapes=escapes)
         raise TransitionFailed(f"{source}.{button} did not reach {sorted(exp)}; after one back the screen is "
                                f"{s.state}", s.state)
 
-    def _back(self, s: Seen) -> None:
-        """One back: the state's ``back`` button when it is allowed and mapped, else the escape key."""
+    def _back(self, s: Seen) -> str:
+        """One back: the state's ``back`` button when it is allowed and mapped (returns ``"click"``), else the
+        escape key (``"escape"``)."""
         if (s.state, "back") in TRANSITIONS and self.entry(s.state, "back") is not None:
             try:
                 self._click(s, "back")
-                return
+                return "click"
             except Refused:
                 pass
         self.key("escape", state=s.state)
+        return "escape"
 
-    def handle_unknown(self, why: str, s: Seen) -> str:
-        """UNKNOWN: screenshot, no click, escape once, re-detect; still UNKNOWN -> :class:`QuitGame`."""
-        shot = s.screenshot
-        if shot is None:
-            try:
-                shot = self.screenshot("unknown")
-            except Stopped:
-                raise
-            except Exception as exc:  # a failed screenshot must not stop the handling
-                shot = f"screenshot failed: {exc!r}"
+    def _safe_screenshot(self, tag: str) -> str | None:
+        """:meth:`screenshot` that never stops the handling (the stop file still does)."""
+        try:
+            return self.screenshot(tag)
+        except Stopped:
+            raise
+        except Exception as exc:  # a failed screenshot must not stop the handling
+            return f"screenshot failed: {exc!r}"
+
+    def _await_known(self) -> Seen:
+        """After a recovery back: re-detect every ``poll_s`` until a known state appears, for at most
+        ``recover_settle_s`` while the screen is UNKNOWN (a menu still animating in after an escape) and
+        ``loading_s`` while it is LOADING. Dry run 1 (2026-10-27): a second escape 1.4 s after the first hit the
+        main menu mid-slide and opened the game's quit prompt."""
+        s = self._settle()
+        t0 = self.clock()
+        while ((s.state == UNKNOWN and self.clock() - t0 < self.recover_settle_s) or
+               (s.state in TRANSIENT and self.clock() - t0 < self.loading_s)):
+            self.sleep(self.poll_s)
+            s = self.observe()
+        return s
+
+    def handle_unknown(self, why: str, s: Seen, *, escapes_sent: int = 0) -> str:
+        """UNKNOWN: screenshot, no click; escape, then re-detect through the settle window (:meth:`_await_known`)
+        and stop at the first known state; only a screen still UNKNOWN at the end of the window gets another
+        escape, at most :data:`MAX_RECOVERY_ESCAPES` per recovery (``escapes_sent`` already spent by the caller's
+        back); still UNKNOWN -> :class:`QuitGame`. A known state after an escape is logged ``recovered`` with
+        ``via: "escape"`` (a POPUP included: the caller's POPUP handling decides what to do with it)."""
+        shot = s.screenshot if s.screenshot is not None else self._safe_screenshot("unknown")
         self._ev("unknown", why=why, screenshot=shot)
-        self.key("escape", state=UNKNOWN)
-        s2 = self._settle()
+        n = escapes_sent
+        s2 = s
+        while n < MAX_RECOVERY_ESCAPES:
+            self.key("escape", state=UNKNOWN)
+            n += 1
+            s2 = self._await_known()
+            if s2.state != UNKNOWN:
+                break
         if s2.state == UNKNOWN:
-            self._ev("quit_game", why=why)
+            self._ev("quit_game", why=why, escapes=n)
             raise QuitGame(f"UNKNOWN persisted ({why})", UNKNOWN)
         if s2.state in HUMAN_STATES:
             raise NeedsHuman(f"{s2.state} after UNKNOWN", s2.state)
-        self._ev("recovered", state=s2.state)
+        self._ev("recovered", state=s2.state, via="escape", escapes=n)
         return s2.state
 
     def wait_for(self, states: Iterable[str], timeout_s: float, *, through: Iterable[str] = ()) -> str:
@@ -950,8 +994,17 @@ class Navigator:
         return self.observe()
 
     def dismiss_popup(self, button: str = "ok") -> str:
-        """``ok|close|yes`` of a popup whose words were read and hold no purchase / ad word."""
+        """``ok|close|no|yes`` of a popup whose words were read and hold no purchase / ad word."""
         return self.go("POPUP", button)
+
+    def popup_dismiss_button(self) -> str:
+        """The button that leaves a popup without agreeing to it: ``close``, else ``no`` (the quit prompt's NO;
+        its ``ok`` / ``yes`` is the tick that quits the game), else ``ok``; the first the click map has (``close``
+        when none, which the gate then refuses)."""
+        for b in ("close", "no", "ok"):
+            if self.entry("POPUP", b) is not None:
+                return b
+        return "close"
 
     def quit_spectating(self) -> str:
         """``SPECTATING --home--> POPUP --yes-->`` (or straight to the post-match / list / menu)."""
@@ -998,7 +1051,7 @@ class Navigator:
                 elif s.state == "END_GAME":
                     self.leave_end_game()
                 elif s.state == "POPUP":
-                    self.dismiss_popup("close" if self.entry("POPUP", "close") is not None else "ok")
+                    self.dismiss_popup(self.popup_dismiss_button())
                 elif s.state == NEWS:
                     self.dismiss_news(seen=s)
                 elif s.state == "DISCONNECT":

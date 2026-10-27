@@ -90,7 +90,7 @@ PHASE1_BUTTONS: dict[str, frozenset[str]] = {
                             "back"}),
     PLAYER_STATS: frozenset({"replays", "back"}),
     REPLAY_LIST: frozenset({"back", "category[popular]", "category[recent]", "search_field"}),
-    POPUP: frozenset({"ok", "close"}),
+    POPUP: frozenset({"ok", "close", "no"}),
     NEWS: frozenset({"back"}),
 }
 #: what an armed run adds: open a replay, the spectator controls, the post-match and error screens (design 1d, 1f)
@@ -110,6 +110,20 @@ _KEY_OK = re.compile(r"^([a-z0-9]|space|return|backspace|delete|escape|minus|per
 #: how each state is left towards the main menu (design 1b.4 / 1d)
 HOME_ROUTE: dict[str, str] = {LEADERBOARD: "back", PLAYER_STATS: "back", REPLAY_LIST: "back", SPECTATE_WAIT: "back",
                               SPECTATING: "home", END_GAME: "home", POPUP: "close", DISCONNECT: "ok", NEWS: "back"}
+
+
+
+def home_button(nav: Any, state: str) -> str | None:
+    """How ``state`` is left towards the main menu: :data:`HOME_ROUTE`, except a popup takes the navigator's
+    ``popup_dismiss_button()`` when it has one (``close``, else the quit prompt's ``no``; dry run 1, 2026-10-27,
+    ended on "the click map has no POPUP.close" in front of "Quit Bloons TD Battles? NO / YES")."""
+    if state == POPUP:
+        inner = getattr(nav, "nav", nav)  # GuardedNavigator wraps the navigator
+        fn = getattr(inner, "popup_dismiss_button", None)
+        if callable(fn):
+            return fn()
+    return HOME_ROUTE.get(state)
+
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_REFUSED, EXIT_HUMAN, EXIT_SAFETY = 0, 1, 2, 3, 4, 5
 
@@ -295,6 +309,13 @@ class SessionConfig:
     shots_s: float = 30.0
     shot_every_s: float = 2.0
     no_click: bool = False
+
+    def __post_init__(self) -> None:
+        # absolute once, here: the recorder's BTDB_TRACE_DIR, the recorder.log tail and the stop file must name the
+        # same directory, and the game's cwd is the app bundle's (dry run 1, 2026-10-27: a relative dir split them)
+        self.traces = Path(os.path.abspath(self.traces))
+        if self.stop_file is not None:
+            self.stop_file = Path(os.path.abspath(self.stop_file))
 
     def stop_path(self) -> Path:
         return Path(self.stop_file) if self.stop_file is not None else Path(self.traces) / STOP_NAME
@@ -1091,7 +1112,7 @@ class Session:
                 self.nav.back()
                 self.sleep(self.cfg.detect_every_s)
                 continue
-            button = "yes" if (s == POPUP and prev == SPECTATING) else HOME_ROUTE.get(s)
+            button = "yes" if (s == POPUP and prev == SPECTATING) else home_button(self.nav, s)
             if button is None:
                 return False
             self.nav.click(s, button)
@@ -2007,7 +2028,7 @@ def _home_menu_only(nav: GuardedNavigator, sleep: Callable[[float], None]) -> No
         s = nav.detect()
         if s == MAIN_MENU:
             return
-        b = HOME_ROUTE.get(s)
+        b = home_button(nav, s)
         if s not in PHASE1_BUTTONS or b is None:
             raise HumanNeeded(f"phase 1 cannot leave {s} with a menu click")
         nav.click(s, b)
