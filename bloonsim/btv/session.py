@@ -2023,41 +2023,72 @@ DEFAULT_SCRIPT: list[dict[str, Any]] = [
 ]
 
 
+#: the Battles TV list's four visible cards (window points, 2 x 2 grid; the list scrolls for more)
+LIST_CARDS: tuple[tuple[float, float], ...] = ((314.0, 329.0), (776.0, 329.0), (314.0, 548.0), (776.0, 548.0))
+#: the first armed script (D3, 2026-10-27): one Popular replay recorded by the dylib; the end screen and what one
+#: escape does are screenshot for the recording loop; the game is quit afterwards (the trace is closed at ``ended``)
+RECORD_SCRIPT: list[dict[str, Any]] = [
+    {"expect": "MAIN_MENU"},
+    {"click": [743.8, 592.5], "name": "battles_tv"}, {"wait": 8},
+    {"click": [416.5, 186.0], "name": "category_popular"}, {"wait": 6}, {"shot": "list"},
+    {"click": list(LIST_CARDS[0]), "name": "card[0]"},
+    {"wait_log": "match_detected", "timeout": 60}, {"wait": 5}, {"shot": "spectating"},
+    {"wait_log": "ended", "timeout": 1800}, {"wait": 3}, {"shot": "ended"},
+    {"key": "escape"}, {"wait": 3}, {"shot": "after_escape"},
+]
+
+
 def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[str, Any]] | None = None, *,
                log: SessionLog | None = None, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
-    """The fixed-script dry run (2026-10-27): the dry posture of :func:`dryrun_phase1` (dylib with ``screen,input``,
-    nothing recorded, in-process input, pid-bound capture, denylist + stop file), then ``steps`` in order:
-    ``{"click": [x, y], "name"}`` (window points, through the guarded backend), ``{"key": name}``,
+    """The fixed-script run (2026-10-27): the posture of :func:`dryrun_phase1` (dylib with ``screen,input``,
+    nothing recorded; with ``cfg.armed`` the recorder's full posture behind the approved-click-map gate, the dylib
+    records whatever is spectated), in-process input, pid-bound capture, denylist + stop file, then ``steps`` in
+    order: ``{"click": [x, y], "name"}`` (window points, through the guarded backend), ``{"key": name}``,
     ``{"wait": s}``, ``{"shot": tag}``, ``{"expect": state}`` (the detector; NEWS is dismissed with its back
-    button, a POPUP with no / close; anything else stops the script: ``expect_failed``). No detector-driven
-    navigation: the detector is only consulted by ``expect``."""
-    steps = list(DEFAULT_SCRIPT if steps is None else steps)
+    button, a POPUP with no / close; anything else stops the script: ``expect_failed``), ``{"wait_log": kind,
+    "timeout": s}`` (a recorder.log event of that kind, e.g. ``match_detected`` / ``ended``; a timeout stops the
+    script). A ``match_detected`` with ``spectating`` false (the user's own match) stops everything. No
+    detector-driven navigation: the detector is only consulted by ``expect``."""
+    armed = bool(cfg.armed)
+    steps = list((RECORD_SCRIPT if armed else DEFAULT_SCRIPT) if steps is None else steps)
     out = _dry_dir(cfg)
     log = log or SessionLog(cfg.log_path or out / "script.jsonl")
     stop = StopSwitch(cfg.stop_path())
-    summary: dict[str, Any] = {"phase": "script", "out": str(out), "steps": len(steps), "done": 0, "shots": [],
-                               "exit": EXIT_OK}
+    summary: dict[str, Any] = {"phase": "script", "armed": armed, "out": str(out), "steps": len(steps), "done": 0,
+                               "shots": [], "recorder": [], "exit": EXIT_OK}
+    tail = RecorderLogTail(Path(cfg.traces) / "recorder.log")
 
     def refuse(why: str, code: int = EXIT_REFUSED) -> dict[str, Any]:
         summary.update(exit=code, end=why)
         log.row("refused_start", reason=why)
         return summary
 
+    def poll_log() -> list[dict[str, Any]]:
+        new = tail.poll()
+        for ev in new:
+            log.row("recorder", event=ev["kind"], **{k: v for k, v in ev.items() if k != "kind"})
+            if ev["kind"] in ("match_detected", "recording", "ended"):
+                summary["recorder"].append(ev)
+            if ev["kind"] == "match_detected" and not ev.get("spectating"):
+                raise Disarmed("a match that is not spectated was detected: stopped")
+        return new
+
     if stop.path.exists():
         return refuse(f"stop file {stop.path} exists")
-    gate = phase1_gate(cfg.click_map)
+    gate = check_armed_gate(cfg.click_map) if armed else phase1_gate(cfg.click_map)
     log.row("gate", gate=gate.kind, ok=gate.ok, reason=gate.reason)
     if not gate.ok:
         return refuse(gate.reason)
-    problems = comps.preconditions(False)
+    problems = comps.preconditions(armed)
     if problems:
         return refuse("preconditions: " + "; ".join(problems))
     if comps.navigator_factory is None:
         return refuse("components missing (navigator)")
     proc = None
     try:
-        log.row("launch", recorder=False, phase="script", features=features_for(False))
-        proc = comps.launcher(recorder=False)
+        tail.mark()
+        log.row("launch", recorder=armed, phase="script", features=features_for(armed))
+        proc = comps.launcher(recorder=armed)
         factory = comps.backend_factory or armed_backend
         backend = GuardedBackend(factory(gate), stop, phase="phase1", deny_rects=load_deny_rects(cfg.click_map),
                                  min_gap_s=cfg.min_click_gap_s, jitter_s=cfg.click_jitter_s,
@@ -2106,11 +2137,26 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                 backend.key(str(st["key"]))
             elif "wait" in st:
                 sleep(float(st["wait"]))
+                poll_log()
             elif "shot" in st:
                 summary["shots"].append(nav.screenshot(str(st["shot"])))
+            elif "wait_log" in st:
+                want, deadline = str(st["wait_log"]), time.monotonic() + float(st.get("timeout", 60))
+                log.row("wait_log", event=want, timeout=float(st.get("timeout", 60)))
+                while not any(ev["kind"] == want for ev in poll_log()):
+                    stop.check()
+                    if time.monotonic() > deadline:
+                        shot = nav.screenshot(f"wait_log_{want}_timeout")
+                        log.row("wait_log_timeout", event=want, screenshot=shot)
+                        summary.update(exit=EXIT_FAILED, end=f"no recorder event {want} within the timeout")
+                        break
+                    sleep(1.0)
+                if summary.get("end"):
+                    break
             else:
                 raise ValueError(f"step {i}: unknown step {st!r}")
             summary["done"] = i + 1
+        poll_log()
     except StopRequested as e:
         summary["end"] = f"stopped: {e}"
         log.row("stop", reason=str(e))

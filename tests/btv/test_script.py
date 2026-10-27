@@ -62,9 +62,57 @@ def test_script_denylist_and_stop_file_hold(rig_factory, tmp_path):
     assert res["exit"] == S.EXIT_REFUSED and "stop file" in res["end"]
 
 
+def _armed(rig, tmp_path, steps, lines, **cfg):
+    """Runs ``steps`` armed; every ``sleep`` feeds the next recorder.log line of ``lines`` (the fake game)."""
+    queue = list(lines)
+
+    def sleep(s):
+        if queue:
+            rig.world.logline(queue.pop(0))
+
+    return S.run_script(rig.cfg(dry_out=tmp_path / "sc", armed=True, **cfg), rig.comps(), steps, sleep=sleep)
+
+
+DETECTED = "match 1 detected: local_slot=-1 spectating=1 online_flag=1 skip_connection=0 ghost=0"
+ENDED = "match 1 ended (game objects changed) ticks=1,1 net_ticks=0 ring_commits=1 ring_overflows=0"
+
+
+def test_script_armed_waits_for_the_recorder_events(rig_factory, tmp_path):
+    rig = rig_factory()
+    steps = [{"click": [314, 329], "name": "card[0]"}, {"wait_log": "match_detected", "timeout": 60},
+             {"shot": "spectating"}, {"wait_log": "ended", "timeout": 60}, {"shot": "ended"}]
+    res = _armed(rig, tmp_path, steps, [DETECTED, "recording match 1 to /t/x.btrace", ENDED])
+    assert res["exit"] == S.EXIT_OK and res["done"] == 5 and res["armed"] is True
+    assert rig.world.launch_calls == [True]
+    assert [e["kind"] for e in res["recorder"]] == ["match_detected", "recording", "ended"]
+    assert len(res["shots"]) == 2
+
+
+def test_script_armed_stops_on_a_timeout_and_on_an_own_match(rig_factory, tmp_path):
+    rig = rig_factory()
+    steps = [{"wait_log": "match_detected", "timeout": 0}, {"shot": "never"}]
+    res = _armed(rig, tmp_path, steps, [])
+    assert res["exit"] == S.EXIT_FAILED and "match_detected" in res["end"] and res["shots"] == []
+    own = "match 1 detected: local_slot=0 spectating=0 online_flag=1 skip_connection=0 ghost=0"
+    res = _armed(rig, tmp_path, [{"wait_log": "match_detected", "timeout": 60}, {"shot": "never"}], [own])
+    assert res["exit"] == S.EXIT_SAFETY and "not spectated" in res["end"] and res["shots"] == []
+
+
+def test_script_armed_needs_the_approved_click_map(rig_factory, tmp_path):
+    rig = rig_factory()
+    cm = json.loads(rig.click_map.read_text())
+    cm["approved"] = False
+    rig.click_map.write_text(json.dumps(cm))
+    res = _armed(rig, tmp_path, [{"wait": 1}], [])
+    assert res["exit"] == S.EXIT_REFUSED and "not approved" in res["end"] and rig.world.launch_calls == []
+    assert S.RECORD_SCRIPT[0] == {"expect": "MAIN_MENU"} and any("wait_log" in s for s in S.RECORD_SCRIPT)
+
+
 def test_script_cli_parses_steps(tmp_path):
     p = tmp_path / "steps.json"
     p.write_text(json.dumps([{"wait": 1}]))
     a = M.build_parser().parse_args(["script", "--steps", str(p), "--out", str(tmp_path / "o")])
     cfg = M.config_from_args(a)
     assert a.cmd == "script" and cfg.dry_out == tmp_path / "o" and cfg.menu_wait_s == pytest.approx(90.0)
+    assert cfg.armed is False
+    assert M.config_from_args(M.build_parser().parse_args(["script", "--armed"])).armed is True
