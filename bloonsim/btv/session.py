@@ -52,7 +52,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
 # ------------------------------------------------------------------------------------------------------------------
 # names (design 1b)
@@ -2007,6 +2007,129 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             proc.quit(grace_s=cfg.quit_grace_s)
     summary.setdefault("end", "done")
     log.row("summary", **{k: v for k, v in summary.items() if k != "planned"})
+    return summary
+
+
+#: the fixed script of 2026-10-27 (window points of the 1089x770 window, measured on the dry-run shots): the Battles
+#: TV list in its three public categories, then the Weekly Boards' world board; a screenshot of each
+DEFAULT_SCRIPT: list[dict[str, Any]] = [
+    {"expect": "MAIN_MENU"},
+    {"click": [743.8, 592.5], "name": "battles_tv"}, {"wait": 8}, {"shot": "btv_live"},
+    {"click": [416.5, 186.0], "name": "category_popular"}, {"wait": 6}, {"shot": "btv_popular"},
+    {"click": [226.0, 186.0], "name": "category_trending"}, {"wait": 6}, {"shot": "btv_trending"},
+    {"click": [68.0, 719.0], "name": "back"}, {"wait": 3}, {"expect": "MAIN_MENU"},
+    {"click": [1011.8, 646.2], "name": "weekly_boards"}, {"wait": 8}, {"shot": "board_world"},
+    {"click": [68.0, 719.0], "name": "back"}, {"wait": 3}, {"expect": "MAIN_MENU"},
+]
+
+
+def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[str, Any]] | None = None, *,
+               log: SessionLog | None = None, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    """The fixed-script dry run (2026-10-27): the dry posture of :func:`dryrun_phase1` (dylib with ``screen,input``,
+    nothing recorded, in-process input, pid-bound capture, denylist + stop file), then ``steps`` in order:
+    ``{"click": [x, y], "name"}`` (window points, through the guarded backend), ``{"key": name}``,
+    ``{"wait": s}``, ``{"shot": tag}``, ``{"expect": state}`` (the detector; NEWS is dismissed with its back
+    button, a POPUP with no / close; anything else stops the script: ``expect_failed``). No detector-driven
+    navigation: the detector is only consulted by ``expect``."""
+    steps = list(DEFAULT_SCRIPT if steps is None else steps)
+    out = _dry_dir(cfg)
+    log = log or SessionLog(cfg.log_path or out / "script.jsonl")
+    stop = StopSwitch(cfg.stop_path())
+    summary: dict[str, Any] = {"phase": "script", "out": str(out), "steps": len(steps), "done": 0, "shots": [],
+                               "exit": EXIT_OK}
+
+    def refuse(why: str, code: int = EXIT_REFUSED) -> dict[str, Any]:
+        summary.update(exit=code, end=why)
+        log.row("refused_start", reason=why)
+        return summary
+
+    if stop.path.exists():
+        return refuse(f"stop file {stop.path} exists")
+    gate = phase1_gate(cfg.click_map)
+    log.row("gate", gate=gate.kind, ok=gate.ok, reason=gate.reason)
+    if not gate.ok:
+        return refuse(gate.reason)
+    problems = comps.preconditions(False)
+    if problems:
+        return refuse("preconditions: " + "; ".join(problems))
+    if comps.navigator_factory is None:
+        return refuse("components missing (navigator)")
+    proc = None
+    try:
+        log.row("launch", recorder=False, phase="script", features=features_for(False))
+        proc = comps.launcher(recorder=False)
+        factory = comps.backend_factory or armed_backend
+        backend = GuardedBackend(factory(gate), stop, phase="phase1", deny_rects=load_deny_rects(cfg.click_map),
+                                 min_gap_s=cfg.min_click_gap_s, jitter_s=cfg.click_jitter_s,
+                                 max_clicks=cfg.max_clicks_per_match, log=log, sleep=sleep)
+        aim_capture(backend, proc, log, what="input")
+        nav = GuardedNavigator(comps.navigator_factory(backend, log), ClickPolicy("phase1"), stop, log,
+                               max_clicks=cfg.max_clicks_per_match)
+        aim_capture(nav, proc, log)
+        wait_input_ready(backend, proc, log, cfg.input_wait_s)
+
+        def expect(state: str) -> bool:
+            deadline = time.monotonic() + cfg.menu_wait_s
+            while True:
+                try:
+                    s = nav.detect()
+                except WindowGone:
+                    if time.monotonic() > deadline:
+                        raise
+                    sleep(cfg.detect_every_s)
+                    continue
+                if s == state:
+                    return True
+                if s == NEWS:
+                    nav.click(NEWS, "back")
+                elif s == POPUP:
+                    nav.click(POPUP, "no" if nav.nav.entry(POPUP, "no") is not None else "close")
+                elif s == LOGIN or time.monotonic() > deadline:
+                    shot = nav.screenshot(f"expect_{state}_got_{s}")
+                    log.row("expect_failed", want=state, got=s, screenshot=shot)
+                    summary.update(exit=EXIT_HUMAN if s == LOGIN else EXIT_FAILED,
+                                   end=f"expected {state}, the screen is {s}")
+                    return False
+                sleep(cfg.detect_every_s)
+
+        for i, st in enumerate(steps):
+            stop.check()
+            if "expect" in st:
+                if not expect(str(st["expect"])):
+                    break
+            elif "click" in st:
+                x, y = (float(v) for v in st["click"])
+                log.row("script_click", name=st.get("name", ""), x=x, y=y)
+                backend.click(x, y)
+            elif "key" in st:
+                log.row("script_key", key=st["key"])
+                backend.key(str(st["key"]))
+            elif "wait" in st:
+                sleep(float(st["wait"]))
+            elif "shot" in st:
+                summary["shots"].append(nav.screenshot(str(st["shot"])))
+            else:
+                raise ValueError(f"step {i}: unknown step {st!r}")
+            summary["done"] = i + 1
+    except StopRequested as e:
+        summary["end"] = f"stopped: {e}"
+        log.row("stop", reason=str(e))
+    except (ClickRefused, Disarmed) as e:
+        summary.update(exit=EXIT_SAFETY, end=f"refused click: {e}")
+        log.row("disarmed_end", reason=str(e))
+    except HumanNeeded as e:
+        summary.update(exit=EXIT_HUMAN, end=str(e))
+    except RuntimeError as e:
+        if not window_gone(e):
+            raise
+        summary.update(exit=EXIT_HUMAN, end=WINDOW_CLOSED, window_gone=str(e))
+        log.row("window_gone", reason=str(e))
+    finally:
+        if proc is not None and proc.alive():
+            log.row("quit", pid=getattr(proc, "pid", None))
+            proc.quit(grace_s=cfg.quit_grace_s)
+    summary.setdefault("end", "done")
+    log.row("summary", **summary)
     return summary
 
 

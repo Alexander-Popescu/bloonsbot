@@ -52,6 +52,12 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--settle-s", type=float, default=90.0, help="wait this long for the window / main menu")
     d.add_argument("--no-click", action="store_true", help="phase 1: print the planned points only")
     _common(d)
+    sc = sub.add_parser("script", help="fixed script of clicks / waits / screenshots at window points (dry posture: "
+                                       "nothing recorded; default: the Battles TV lists and the world board)")
+    sc.add_argument("--steps", type=Path, default=None, help="JSON list of steps (default: session.DEFAULT_SCRIPT)")
+    sc.add_argument("--out", type=Path, default=None, help="screenshot folder (default screen_calibration/btv/script)")
+    sc.add_argument("--settle-s", type=float, default=90.0, help="wait this long for the window / main menu")
+    _common(sc)
     r = sub.add_parser("run", help="record T100 matches (needs --armed and an approved click map)")
     r.add_argument("--matches", type=int, default=None, help="stop after N useful matches")
     r.add_argument("--hours", type=float, default=None, help="stop after H hours")
@@ -83,6 +89,9 @@ def config_from_args(a: argparse.Namespace) -> S.SessionConfig:
         cfg.board = a.board
         cfg.shots_s, cfg.shot_every_s, cfg.menu_wait_s = a.shots_s, a.every_s, a.settle_s
         cfg.no_click = a.no_click
+    elif a.cmd == "script":
+        cfg.dry_out = a.out or (S.DEFAULT_CALIB_DIR / "script")
+        cfg.menu_wait_s = a.settle_s
     else:
         cfg.matches, cfg.hours, cfg.max_attempts = a.matches, a.hours, a.max_attempts
         cfg.min_round, cfg.rules, cfg.board, cfg.route = a.min_round, a.rules, a.board, a.route
@@ -119,6 +128,13 @@ def main(argv: list[str] | None = None, *, components: S.Components | None = Non
             log = S.SessionLog(out / f"dryrun{a.phase}_{time.strftime('%Y%m%d_%H%M%S')}.jsonl", echo=echo)
         res = S.dryrun_phase0(cfg, comps, log=log) if a.phase == 0 else S.dryrun_phase1(cfg, comps, log=log)
         print(json.dumps({k: v for k, v in res.items() if k != "planned"}, indent=1, default=str))
+        return int(res.get("exit", S.EXIT_OK))
+    if a.cmd == "script":
+        steps = json.loads(Path(a.steps).read_text(encoding="utf-8")) if a.steps is not None else None
+        out = Path(cfg.dry_out)
+        log = S.SessionLog(cfg.log_path or out / f"script_{time.strftime('%Y%m%d_%H%M%S')}.jsonl", echo=echo)
+        res = S.run_script(cfg, comps, steps, log=log)
+        print(json.dumps(res, indent=1, default=str))
         return int(res.get("exit", S.EXIT_OK))
     sess = S.Session(cfg, comps, log=S.SessionLog(cfg.log_path, echo=echo))
     summary = sess.run()
