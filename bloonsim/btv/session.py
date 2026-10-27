@@ -1668,10 +1668,17 @@ def dryrun_phase0(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
             if clock() >= t_end:
                 break
             sleep(cfg.shot_every_s)
-        first = summary["states"][0] if summary["states"] else None
-        if first in (LOGIN, POPUP, UNKNOWN):
+        # the first *settled* screen: the splash and the loading frames before the menu are UNKNOWN / LOADING on
+        # every start (dry run 0 of 2026-10-26: shots 0-2), so they are skipped; a run that never settles is a
+        # human item too (the window stayed on the splash, or a screen the detector does not know)
+        settled = [(k, s) for k, s in enumerate(summary["states"]) if s not in (UNKNOWN, LOADING)]
+        if settled:
+            k0, first = settled[0]
+        else:
+            k0, first = (0, summary["states"][0]) if summary["states"] else (0, None)
+        if first in (LOGIN, POPUP, UNKNOWN) and frames:
             summary.update(exit=EXIT_HUMAN, end=f"first screen is {first}: a human item (design 6)")
-            log.row("human_needed", reason=summary["end"], screenshot=str(frames[0][2]))
+            log.row("human_needed", reason=summary["end"], screenshot=str(frames[k0][2]))
         menu = [(s, f, p) for s, f, p in frames if s == MAIN_MENU]
         if comps.discoverer is not None and menu:
             learned = comps.discoverer(MAIN_MENU, str(menu[-1][2]), menu[-1][1])
@@ -1804,7 +1811,8 @@ def dryrun_phase1(cfg: SessionConfig, comps: Components, *, log: SessionLog | No
                 nav.click(NEWS, "back")
                 sleep(0.3)
                 continue
-            if s in (LOGIN, UNKNOWN) or time.monotonic() > deadline:
+            # UNKNOWN right after the launch is the splash / loading screen: waited out until the deadline
+            if s == LOGIN or time.monotonic() > deadline:
                 nav.screenshot(f"first_{s}")
                 return refuse(f"first screen is {s}: a human item (design 6)", EXIT_HUMAN)
             sleep(cfg.detect_every_s)

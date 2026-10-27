@@ -818,6 +818,29 @@ def test_dryrun_phase0_login_first_is_a_human_item(rig_factory, tmp_path):
     assert res["exit"] == S.EXIT_HUMAN and "LOGIN" in res["end"] and rig.world.launch_calls == [False]
 
 
+def test_dryrun_phase0_splash_then_menu_is_not_a_human_item(rig_factory, tmp_path):
+    """Dry run 0 of 2026-10-26: the splash / loading frames are UNKNOWN before the menu on every start; the first
+    *settled* screen is judged, so the run ends OK and discovers on the menu frames."""
+    rig = rig_factory()
+    learned = []
+    comps = rig.comps(screen=FakeScreen([S.UNKNOWN, S.UNKNOWN, S.LOADING, S.MAIN_MENU, S.NEWS, S.MAIN_MENU]),
+                      detector=lambda f: f, discoverer=lambda st, shot, fr: learned.append(st) or {})
+    clock = iter(range(0, 100))
+    cfg = rig.cfg(dry_out=tmp_path / "d0", shots_s=5.0)
+    res = S.dryrun_phase0(cfg, comps, sleep=lambda s: None, clock=lambda: float(next(clock)))
+    assert res["exit"] == S.EXIT_OK, res
+    assert res["states"][:4] == [S.UNKNOWN, S.UNKNOWN, S.LOADING, S.MAIN_MENU] and S.MAIN_MENU in learned
+    assert "human_needed" not in {r["kind"] for r in _jsonl(cfg.log_path)}
+
+
+def test_dryrun_phase0_never_settling_is_a_human_item(rig_factory, tmp_path):
+    rig = rig_factory()
+    comps = rig.comps(screen=FakeScreen([S.UNKNOWN]), detector=lambda f: f, discoverer=None)
+    cfg = rig.cfg(dry_out=tmp_path / "d0", shots_s=0.0)
+    res = S.dryrun_phase0(cfg, comps, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_HUMAN and "UNKNOWN" in res["end"]
+
+
 def test_dryrun_phase1_clicks_menu_transitions_only(rig_factory, tmp_path):
     rig = rig_factory()
     _approved_map(rig.click_map, approved=None, by=None)  # phase 1 runs before the approval
