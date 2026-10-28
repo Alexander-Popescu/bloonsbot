@@ -2407,6 +2407,12 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
         summary["done"] = run["done"]
         if names and run.get("trace"):
             attribute_search(run, names, log, session_id=Path(log.path).stem if getattr(log, "path", None) else "")
+            if run["end"] == "done" and "attribution" not in run and any(
+                    e.get("kind") == "players" for e in run["recorder"]):
+                # the search returned someone else's replay: the typed name did not reach the field. Stop here
+                # rather than record the default list all night.
+                summary.update(exit=EXIT_FAILED, end=f"search for {name!r} recorded other players: stopped")
+                log.row("search_failed", name=name, iteration=it)
         if cfg.compact and run.get("trace") and run["end"] == "done":
             compact_trace(Path(run["trace"]), comps.dataset, log, run)
         log.row("run_end", iteration=it, end=run["end"], trace=run.get("trace"), bytes=run.get("bytes"),

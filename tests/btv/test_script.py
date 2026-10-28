@@ -229,18 +229,18 @@ def test_script_search_writes_the_attribution_sidecar(rig_factory, tmp_path):
     cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, names=["Ren.", "Vitality"], per_name=1,
                   compact=True)
     res = S.run_script(cfg, rig.comps(), steps, sleep=sleep)
-    assert res["exit"] == S.EXIT_OK and res["runs"][0]["name"] == "Ren."
-    assert "attribution" not in res["runs"][0]  # Ren. is not one of the recorded players: no sidecar
-    assert not PK.sidecar_path(trace).exists()
+    # Ren. is not one of the recorded players: no sidecar, and the run stops (the search did not work)
+    assert res["exit"] == S.EXIT_FAILED and "search for 'Ren.'" in res["end"] and res["runs"][0]["name"] == "Ren."
+    assert "attribution" not in res["runs"][0] and not PK.sidecar_path(trace).exists()
     rig = rig_factory()
     base = _quiet_rig(rig, trace)
-    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, names=["Ren.", "Vitality"], per_name=1,
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, names=["Vitality", "Ren."], per_name=1,
                   compact=True)
-    cfg.matches = None  # both names, one card each
+    cfg.matches = None  # both names, one card each: Vitality's match records, Ren.'s stops the run
     res = S.run_script(cfg, rig.comps(), steps, sleep=sleep)
-    assert [r["name"] for r in res["runs"]] == ["Ren.", "Vitality"]
-    att = res["runs"][1]["attribution"]
-    assert att["player"] == "Vitality" and att["rank"] == 2 and att["opponent"] == "NOOBAS"
+    assert [r["name"] for r in res["runs"]] == ["Vitality", "Ren."] and res["exit"] == S.EXIT_FAILED
+    att = res["runs"][0]["attribution"]
+    assert att["player"] == "Vitality" and att["rank"] == 1 and att["opponent"] == "NOOBAS"
     side = json.loads(Path(att["sidecar"]).read_text())
     assert side["t100_player"] == "Vitality" and side["picked_via"] == "search" and side["opponent"] == "NOOBAS"
     assert side["trace"] == trace.name and not trace.exists()  # the sidecar outlives the compacted raw trace
