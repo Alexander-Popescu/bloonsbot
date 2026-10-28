@@ -135,6 +135,8 @@ _HOOK_SKIPPED = re.compile(r"^(?:net-tick )?vtable entry .* hook (?:\d+ )?skippe
 #: segment off`` / ``... screen hook skipped|off`` (kind ``screen_off``), and the ``players`` record's names (``players slot N: 'a' vs 'b'``)
 _SCREEN_ARMED = re.compile(r"^screen (\S+) armed \(DrawView hook, (\d+) bytes\)$")
 _PLAYERS = re.compile(r"^players slot (\d+): '(.*)' vs '(.*)'$")
+#: v8 (data-ingest2): the arena room of the same players record (``room slot N: 'name' crc 0x.. icon 'icon'``)
+_ROOM = re.compile(r"^room slot (\d+): '(.*)' crc (0x[0-9a-fA-F]+|0) icon '(.*)'$")
 #: btv-inproc: the feature set and the in-process input segment / drain (design 1g)
 _FEATURES = re.compile(r"^features (\S+) \(BTDB_TRACE_FEATURES (\S+)\)$")
 _INPUT_ON = re.compile(r"^input (\S+) armed \((\d+)-slot command ring, (\d+) bytes, .*\)$")
@@ -207,6 +209,8 @@ def parse_line(line: str) -> LogEvent | None:
         return ev("screen_off", reason=text)
     if m := _PLAYERS.match(text):
         return ev("players", slot=int(m.group(1)), names=(m.group(2), m.group(3)))
+    if m := _ROOM.match(text):
+        return ev("room", slot=int(m.group(1)), name=m.group(2), crc=int(m.group(3), 16), icon=m.group(4))
     if m := _FEATURES.match(text):
         return ev("features", names=tuple(n for n in m.group(1).split(",") if n and n != "none"),
                   set=m.group(2) == "set")

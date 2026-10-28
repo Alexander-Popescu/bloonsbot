@@ -360,7 +360,7 @@ def test_store_manifest_carries_ranks_and_attribution(tmp_path):
               "notes": []}
     e = DS.store(tmp_path / "ds", rec, inputs, src)
     assert e["ranks"] == [5, None] and e["attribution"] == "matched" and e["attribution_entry_sha256"] == "abc"
-    assert e["extractor_version"] == DS.EXTRACTOR_VERSION == 2 and DS.SCHEMA_VERSION == 2
+    assert e["extractor_version"] == DS.EXTRACTOR_VERSION == 3 and DS.SCHEMA_VERSION == 3
 
 
 def _named(mid, unix_time, names=("Alice", "Bob")):
@@ -409,3 +409,59 @@ def test_duplicates_need_names_battles_tv_and_shared_behaviour():
         s["bloonset"] = "PinkGroup1"
     assert DT.bag_overlap(DT.behaviour_bag(a), DT.behaviour_bag(b)) < DT.DUP_MIN_OVERLAP
     assert DT.duplicates([a, b]) == {}
+
+
+def _pwf(mid="pwf", flag=None):
+    """``_rich_record`` recorded under Play With Fire: every wave also entered the sender's field, so each send is in
+    both players' lists (``flag``: the record's ``sends_attributed``; None = a record before the field)."""
+    rec = _rich_record(mid)
+    rec["ruleset"] = "PlayWithFire"
+    rec["rules"] = ["Default/Default.mode", "Difficulty/Medium.mode", "Modes/Arena.mode", "Modes/FreePowerups.mode",
+                    "Modes/PlayWithFire.mode"]
+    rec["sends"] += [dict(s, p=1 - s["p"], wave_id=s["wave_id"] + 1000) for s in rec["sends"]]
+    rec["sends"].sort(key=lambda s: (s["tick"], s["p"]))
+    if flag is not None:
+        rec["sends_attributed"] = flag
+    return rec
+
+
+@pytest.mark.parametrize("flag", [None, False])
+def test_play_with_fire_sends_stay_out_of_send_rush_and_reaction_tables(flag):
+    """[pwf] sends credited to both players: no send timing, rush, reaction, eco send columns, sequence sends or
+    rush-rate exposure from such a match; its placements, upgrades, abilities and powers stay in."""
+    assert DT.rules_attribute_sends(["Modes/Arena.mode"]) and not DT.rules_attribute_sends(["Modes/PlayWithFire"])
+    assert not DT.rules_attribute_sends(["Modes/PlayWithFire.mode"]) and DT.rules_attribute_sends(None)
+    from types import SimpleNamespace as NS
+
+    # the extractor's flag: the recorded rules, or the loaded ruleset's BloonSpawnSendToSelf
+    assert not DS.sends_attributed_of(NS(rules=_pwf()["rules"], gd=NS(rules=NS(bloon_spawn_send_to_self=False))))
+    assert not DS.sends_attributed_of(NS(rules=["Modes/Arena.mode"], gd=NS(rules=NS(bloon_spawn_send_to_self=True))))
+    assert DS.sends_attributed_of(NS(rules=["Modes/Arena.mode"], gd=NS(rules=NS(bloon_spawn_send_to_self=False))))
+    pwf, ok = _pwf(flag=flag), _rich_record("ok")
+    ok["players"][1]["name"] = "someone else"
+    assert not DT.sends_attributed(pwf) and DT.sends_attributed(ok)
+    assert DT.rush_events(pwf) == [] and DT.rush_events(ok)
+    # an explicit field wins over the rules
+    assert DT.sends_attributed({**pwf, "sends_attributed": True})
+    t = DT.build_tables([pwf])
+    g = t["groups"]["Arena/PlayWithFire"]
+    assert g["matches"] == ["pwf"] and g["sends_unattributed"] == ["pwf"]
+    assert g["send_timing"] == {} and g["rushes"] == []
+    assert g["reaction"]["samples"] == [] and g["reaction"]["baseline_gap"] is None
+    eco = g["eco"]["park"]["2"]
+    assert "sends" not in eco and "send_cost" not in eco and "eco_gained" not in eco and eco["income"]["n"] == 2
+    seq = {s["slot"]: s for s in g["sequences"]}
+    assert seq[0]["eco_sends"] is None and seq[0]["sends_by_round"] is None
+    assert seq[0]["purchase_key"] == ["T:BananaFarm", "T:DartMonkey", "U:0.1", "U:1.0"]
+    assert len(g["placements"]) == 4 and g["powers"]["powers"]["TowerPower_Boost"]["n"] == 1
+    assert g["openings"]["park"]["keys"] == {"BananaFarm>DartMonkey": 1, "NinjaMonkey>GlueGunner": 1}
+    pri = DT.build_priors([pwf], t)["groups"]["Arena/PlayWithFire"]
+    assert pri["rush_rate"] == {} and pri["held"]["rushes"] == 0
+    # pooled with an attributed match of the same group: only that one's sends count
+    ok["ruleset"] = "PlayWithFire"
+    t2 = DT.build_tables([pwf, ok])
+    g2 = t2["groups"]["Arena/PlayWithFire"]
+    assert g2["sends_unattributed"] == ["pwf"] and {e["match_id"] for e in g2["rushes"]} == {"ok"}
+    assert g2["send_timing"]["park"]["2"]["sends"] == 10
+    pri2 = DT.build_priors([pwf, ok], t2)["groups"]["Arena/PlayWithFire"]
+    assert pri2["rush_rate"]["all"]["exposure"] == 6  # ok's two players x three rounds

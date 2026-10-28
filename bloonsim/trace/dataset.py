@@ -19,12 +19,14 @@ Layout of a dataset directory (default ``game_data/datasets/real_matches``, git-
 Match record (``SCHEMA`` / ``SCHEMA_VERSION``)::
 
     match_id, kind ("battles_tv" | "private" | "sandbox" | "training" | "offline"), map, sides, mode, ruleset, rules,
-    spectating, local_slot, tick_offset (sim stamp = trace tick - tick_offset), ticks [first, last],
+    sends_attributed (False when a rule sends to self, Play With Fire: sends / SendBloons are credited to both players
+    and stay out of the send / rush / reaction tables), spectating, local_slot, tick_offset (sim stamp = trace tick - tick_offset), ticks [first, last],
     lottery_tower (the lobby's random-roll slot was used: a 4th loadout tower is the lottery tower),
     players: [{slot, side, towers, powers, lottery, name, rank, rank_date, rank_board}] (the recorded loadouts;
              ``lottery`` = the lottery tower or None; ``name`` from the trace's ``players`` record (None before
              recorder v7); ``rank`` / ``rank_date`` / ``rank_board`` = the leaderboard rank from the auto-recorder's
              attribution (sidecar / session log, :func:`read_session_log`), None when unranked or unknown),
+    room: the arena room from the trace's v8 ``players`` record ({name, crc, icon}; None before recorder v8),
     attribution: {status, source, session_id, picked_via, board, board_date, t100_player, opponent, t100_slot}
              (status "matched" | "no_entry" | "no_players_record" | "unmatched" | "ambiguous"),
     rounds: [{round, start: [tick slot 0, tick slot 1]}],
@@ -71,10 +73,12 @@ if TYPE_CHECKING:
 
 SCHEMA = "bloonsim-real-match"
 #: 2: players[].name / rank / rank_date / rank_board / lottery, attribution, lottery_tower, actions[].cash_before /
-#: income_before
-SCHEMA_VERSION = 2
-#: bump when the extraction changes what a record contains (the manifest records it; --check flags old records)
-EXTRACTOR_VERSION = 2
+#: income_before; 3: sends_attributed (False on Play With Fire), room (recorder v8)
+SCHEMA_VERSION = 3
+#: bump when the extraction changes what a record contains (the manifest records it; --check flags old records).
+#: 3: [every-ab] / [every-send] deriver fixes for subsampled traces, sends[].count = the definition's quantity,
+#: sends_attributed
+EXTRACTOR_VERSION = 3
 MANIFEST = "manifest.json"
 MATCHES = "matches.jsonl"
 INPUTS_DIR = "inputs"
@@ -690,8 +694,10 @@ def _sends(ctx: TraceContext, scan: StateScan, send_cash: dict) -> list[dict[str
             r, dt = round_of(scan.round_start[sender], t)
             name = I._find_send(gd, w["bloon"], w["count"], w["interval"])
             sd = _send_def(gd, name)
+            # [every-send] the definition's quantity: a wave first seen spawning shows a reduced count
+            count = int(sd.quantity) if sd is not None else w["count"]
             e = {"tick": t, "p": sender, "r": r, "dt": dt, "bloonset": name, "bloon": w["bloon"],
-                 "count": w["count"], "interval": round(w["interval"], 4), "camo": w["camo"], "regen": w["regen"],
+                 "count": count, "interval": round(w["interval"], 4), "camo": w["camo"], "regen": w["regen"],
                  "cost": float(sd.cost) if sd is not None else None,
                  "eco": float(sd.income_change) if sd is not None else None,
                  "arrive": w["arrive"], "head": w["head"], "end": w["end"], "queue_pos": w["queue_pos"],
@@ -714,6 +720,18 @@ def _result(scan: StateScan) -> dict[str, Any]:
         leader = 0 if final[0] > final[1] else 1
     return {"final_lives": final, "final_round": rnd, "winner": winner,
             "ended": "lives" if dead else "trace_end", "leader": leader}
+
+
+def sends_attributed_of(ctx: TraceContext) -> bool:
+    """[pwf] False when the match's sends cannot be told apart by sender: a recorded rule that sends to self
+    (``Modes/PlayWithFire.mode``, ``BloonSpawnSendToSelf``: every wave also enters the sender's own field, so both
+    fields' queues get it and the queue scan and the deriver credit it to both players). The record's ``sends`` and
+    ``SendBloons`` are then kept as recorded but stay out of the send / rush / reaction tables
+    (:func:`bloonsim.trace.dataset_tables.sends_attributed`)."""
+    from bloonsim.trace.dataset_tables import rules_attribute_sends
+
+    rules = getattr(ctx.gd, "rules", None)
+    return rules_attribute_sends(ctx.rules) and not bool(getattr(rules, "bloon_spawn_send_to_self", False))
 
 
 def lottery_of(towers: Sequence[str], lottery_tower: bool) -> str | None:
@@ -760,11 +778,13 @@ def extract(path: str | Path, ctx: TraceContext | None = None,
         "kind": classify_kind(tr, ctx.mode, path),
         "map": ctx.map_name, "sides": list(ctx.sides), "mode": ctx.mode, "ruleset": ctx.ruleset,
         "rules": ctx.rules,
+        "sends_attributed": sends_attributed_of(ctx),
         "spectating": bool(int(m.get("spectating", 0) or 0)), "local_slot": m.get("local_slot"),
         "recorded_every": scan.every,
         "tick_offset": ctx.offset, "ticks": [scan.first_tick, scan.last_tick],
         "lottery_tower": lottery,
         "players": players,
+        "room": tr.room(),  # [v8] the arena room {name, crc, icon}; None before recorder v8
         "attribution": attribution,
         "rounds": [{"round": r, "start": [scan.round_start[0].get(r), scan.round_start[1].get(r)]} for r in rounds],
         "series": {str(s): scan.series[s] for s in (0, 1)},

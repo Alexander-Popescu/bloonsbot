@@ -538,6 +538,12 @@ def test_every_recorder_format_string_is_typed():
     assert sum(k == "screen_off" for k in kinds.values()) == 7
     e = P.parse_line("[2026-10-25 12:00:00] players slot 1: 'Pro One' vs 'x_y'")
     assert e.kind == "players" and e["slot"] == 1 and e["names"] == ("Pro One", "x_y")
+    # v8: the arena room of the players record (printf %#llx prints 0 for a zero crc)
+    assert kinds["room slot %d: '%s' crc %#llx icon '%s'"] == "room"
+    e = P.parse_line("[2026-10-25 12:00:00] room slot 0: 'ZOMG Superdome' crc 0xdeadbeef icon 'zomg'")
+    assert e.kind == "room" and (e["slot"], e["name"], e["crc"], e["icon"]) == (0, "ZOMG Superdome", 0xDEADBEEF, "zomg")
+    e = P.parse_line("[2026-10-25 12:00:00] room slot 1: '' crc 0 icon ''")
+    assert e.kind == "room" and (e["name"], e["crc"], e["icon"]) == ("", 0, "")
     # btv-inproc: the feature set and the in-process input (design 1g); counts pinned deliberately
     assert kinds["features %s (BTDB_TRACE_FEATURES %s)"] == "features"
     assert kinds["features: unknown name(s) '%s' ignored"] == "warning"

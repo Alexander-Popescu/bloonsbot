@@ -132,6 +132,11 @@ ring_commits=... ring_overflows=...`, or `DORMANT: ...`. Since btv-memscreen it 
 then the Battles TV navigator uses the screen detector alone) and, per match, `players slot N: '<name>' vs '<name>'`
 after each `setup slot N` line: the trace then holds a `players` record (type 24, the two player names) after each
 `setup` record, and the header stays `"version":6` (it declares the new record type).
+Since data-ingest2 (format **v8**, header `"version":8`; `469/469 static checks passed`, the 450 plus 16 `meta.room_*`
+/ `meta.copy_room_*` evidence rows and 3 key strings) the `players` record continues with the match's arena room
+(`match_room_name`, `match_room_crc`, `match_room_icon` of the same `SMatchMetadata` copy, optional keys: empty / 0
+when absent) and `recorder.log` prints `room slot N: '<name>' crc 0x.. icon '<icon>'` after each `players` line;
+`Trace.room()` / `--info` read it, v6 / v7 traces read as before (no room). Not yet seen on a real replay.
 
 ## 4. Compare with the simulator (seconds to a few minutes)
 

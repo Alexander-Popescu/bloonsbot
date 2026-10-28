@@ -53,6 +53,13 @@ carry empty names). Every address is a static check of ``tools/trace/gen_layout.
 ``meta.*``, ``player.name_*``). No existing record changed, so the header keeps ``"version": 6`` (every v6 reader and
 the pinned tests read such a trace unchanged); a trace has the record when its header declares type 24
 (:attr:`reader.Trace.has_players`). :meth:`reader.Trace.player_names` returns the names per slot.
+8 (branch ``data-ingest2``; 7 is the players record above, never a header version) = the ``players`` record continues
+after the names with the match's arena room, from the same ``SMatchMetadata`` copy: ``[u16 len, bytes]``
+``match_room_name`` (+0x68 std::string), ``u64`` ``match_room_crc`` (+0x80), ``[u16 len, bytes]`` ``match_room_icon``
+(+0x88 std::string) (static checks ``meta.room_*`` / ``meta.copy_room_*``: optional JSON keys of
+``SMatchMetadata(json)`` @0x100179014, so empty / 0 when the replay has none). The fixed part is unchanged, so a v6
+header decodes a v8 record (the trailing bytes are ignored) and a v6 / v7 record decodes with ``room_name`` "" ,
+``room_crc`` 0, ``room_icon`` "" and ``has_room`` False (:meth:`reader.Trace.room`). No other record changed.
 Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
@@ -64,8 +71,8 @@ from dataclasses import dataclass
 MAGIC = b"BTDBTRC1"
 CHUNK_MAGIC = b"CHNK"
 FORMAT_NAME = "btdb-trace"
-VERSION = 6
-SUPPORTED_VERSIONS = (1, 2, 3, 4, 5, 6)
+VERSION = 8
+SUPPORTED_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8)
 
 R_MATCH = 1
 R_TYPENAMES = 2
@@ -207,13 +214,20 @@ VARIABLE = {R_TYPENAMES, R_CLASS, R_NOTE, R_SETUP}
 VARIABLE_V7 = {R_PLAYERS}
 
 
-def encode_players(slot: int, names: list[str] | tuple[str, ...]) -> bytes:
+def encode_players(slot: int, names: list[str] | tuple[str, ...],
+                   room: tuple[str, int, str] | None = None) -> bytes:
     """One whole ``players`` record (8-byte record header + payload) as the recorder writes it: ``<BBH`` slot,
-    n_players, 0, then per name ``u16 len + utf-8 bytes`` (each name cut to 255 bytes, as ``send_players`` does)."""
+    n_players, 0, then per name ``u16 len + utf-8 bytes`` (each name cut to 255 bytes, as ``send_players`` does);
+    ``room`` = (name, crc, icon): the v8 room fields after the names (None: a v7 record without them)."""
+    def s16(s: str) -> bytes:
+        b = s.encode("utf-8")[:255]
+        return struct.pack("<H", len(b)) + b
+
     body = struct.pack("<BBH", slot & 0xFF, len(names) & 0xFF, 0)
     for n in names:
-        b = n.encode("utf-8")[:255]
-        body += struct.pack("<H", len(b)) + b
+        body += s16(n)
+    if room is not None:
+        body += s16(room[0]) + struct.pack("<Q", int(room[1]) & 0xFFFFFFFFFFFFFFFF) + s16(room[2])
     return struct.pack("<HHI", R_PLAYERS, 0, len(body)) + body
 
 #: eGameModes (ToString(eGameModes) 0x100246fc2, table eGameModesStrings 0x100c0ad30); ``setup.game_mode``

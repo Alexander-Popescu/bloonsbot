@@ -214,7 +214,7 @@ def test_v5_weapon_balance_schema_version_and_layout_in_sync():
     evidence (gen_layout.py EVIDENCE: CWeapon::AddFunds @0x10036e1d8, GivePlayerBankedMoney @0x10036e23c)."""
     s = F.SCHEMAS[F.R_WEAPON]
     assert s.fields[-1] == "balance" and s.fmt == "<IBBBBIfIfffiiIIQf"
-    assert F.VERSION == 6 and F.SUPPORTED_VERSIONS == (1, 2, 3, 4, 5, 6)
+    assert F.VERSION == 8 and F.SUPPORTED_VERSIONS == (1, 2, 3, 4, 5, 6, 7, 8)
     assert math.isnan(F.FIELD_DEFAULTS[F.R_WEAPON]["balance"])
     src = RECORDER.read_text(encoding="utf-8")
     m = re.search(r'\\"version\\":(\d+)', src)
@@ -377,7 +377,7 @@ def test_v6_round_trip_round_end_wall_ns_and_netticks(tmp_path):
         fr1 = _v6_frame(1, 1, 0, 333)
         w.records([fr1[0], _nettick(1, 1, 77.0), *fr1[1:]])  # inside a frame: joins it, after the earlier one
     tr = Trace.open(p)
-    assert tr.version == F.VERSION == 6
+    assert tr.version == F.VERSION == 8
     frs = list(tr.frames())
     assert [(f.slot, f.tick, f.frame["round_end"], f.frame["wall_ns"]) for f in frs] == [
         (0, 0, 0, 111), (1, 0, 1, big), (0, 1, 1, 222), (1, 1, 0, 333)]

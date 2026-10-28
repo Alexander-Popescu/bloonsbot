@@ -185,7 +185,8 @@ def test_players_record_schema_and_recorder_in_sync():
     assert (F.R_PLAYERS, s.name, s.fmt, s.fields) == (24, "players", "<BBH", ("slot", "n_players", "pad"))
     src = _src()
     assert re.search(r"R_PLAYERS = 24,", src) and '{R_PLAYERS, "players", "<BBH",' in src
-    assert F.VERSION == 6 and re.search(r'\\"version\\":6', src)  # additive: no version bump
+    # v7 was additive (header version 6); v8 (data-ingest2) appends the room fields to this record
+    assert F.VERSION == 8 and re.search(r'\\"version\\":8', src)
     body = src[src.index("void send_setup("):src.index("uint32_t bloon_id(")]
     assert body.index("emit(R_SETUP, r);") < body.index("send_players(slot, game);")  # right after each setup
     sp = src[src.index("void send_players("):src.index("void send_setup(")]
@@ -203,8 +204,9 @@ def test_players_round_trip_and_old_traces_have_none(tmp_path):
         w._buf += F.encode_players(1, ["Alice", "Bób"])
         w.records(_frame(1, 0) + _frame(0, 1))
     tr = Trace.open(p)
-    assert tr.has_players and tr.version == 6
+    assert tr.has_players and tr.version == F.VERSION
     assert tr.player_names() == ["Alice", "Bób"] and tr.player_names(1) == ["Alice", "Bób"]
+    assert tr.room() is None  # a v7 record (names only): no room fields
     assert sorted(tr.players) == [0, 1] and tr.players[0][0]["n_players"] == 2
     assert [(f.slot, f.tick, f.player["cash"]) for f in tr.frames()] == [(0, 0, 650.0), (1, 0, 650.0), (0, 1, 650.0)]
     assert tr.setup(0)["map"] == "swamp"
@@ -230,6 +232,57 @@ def test_players_names_are_cut_like_the_recorder():
 
     d = decode_record(t, rec[8:8 + ln])
     assert d["names"] == ["n" * 255, ""] and d["slot"] == 0 and d["n_players"] == 2
+    assert (d["has_room"], d["room_name"], d["room_crc"], d["room_icon"]) == (False, "", 0, "")
+
+
+# ---- v8: the arena room in the players record ---------------------------------------------------------------------
+def test_v8_room_fields_recorder_and_layout_in_sync():
+    """send_players appends name / crc / icon from the same SMatchMetadata copy, at the statically checked offsets
+    (gen_layout.py meta.room_* / meta.copy_room_*: SMatchMetadata(json) @0x100179014, operator= @0x1004c2768)."""
+    src = _src()
+    sp = src[src.index("void send_players("):src.index("void send_setup(")]
+    assert "read_string(meta + SMETA_ROOM_NAME)" in sp and "read_string(meta + SMETA_ROOM_ICON)" in sp
+    assert "rd<uint64_t>(meta, SMETA_ROOM_CRC)" in sp
+    order = [sp.index(k) for k in ("SMETA_PLAYER_NAME", "r.u16(static_cast<uint16_t>(room.size()))", "r.u64(crc)",
+                                   "r.u16(static_cast<uint16_t>(icon.size()))", "emit(R_PLAYERS, r)")]
+    assert order == sorted(order)
+    root = Path(__file__).resolve().parents[2]
+    hdr = (root / "tools" / "trace" / "btdb_layout.h").read_text(encoding="utf-8")
+    assert "SMETA_ROOM_NAME = 0x68;" in hdr and "SMETA_ROOM_CRC = 0x80;" in hdr and "SMETA_ROOM_ICON = 0x88;" in hdr
+    lay = json.loads((root / "tools" / "trace" / "btdb_layout.json").read_text(encoding="utf-8"))
+    ev = {e["name"]: e for e in lay["evidence"]}
+    assert ev["meta.room_crc_dst"]["address"] == "0x10017926b"  # lea rsi, [r13 + 0x80]
+    assert ev["meta.room_name_ptr"]["address"] == "0x10017904c"  # lea rax, [rdi + 0x68]
+    assert ev["meta.room_icon_ptr"]["address"] == "0x100179067"  # lea rax, [rdi + 0x88]
+    assert lay["strings"]["0x100b60271"] == "match_room_name"
+
+
+def test_v8_room_round_trip_and_older_records(tmp_path):
+    p = tmp_path / "v8.btrace"
+    with TraceWriter(p) as w:
+        w.record(F.R_SETUP, {"slot": 0, "map": "swamp", "game_mode": 2, "rules": ["Default"]})
+        w._buf += F.encode_players(0, ["Alice", "Bob"], room=("ZOMG Superdome", 0xDEADBEEF12345678, "room_zomg"))
+        w.records(_frame(0, 0))
+        w.record(F.R_SETUP, {"slot": 1, "map": "swamp", "game_mode": 2, "side": 1})
+        w._buf += F.encode_players(1, ["Alice", "Bob"], room=("", 0, ""))  # keys absent: empty / 0
+        w.records(_frame(1, 0))
+    tr = Trace.open(p)
+    assert tr.version == 8 and tr.player_names() == ["Alice", "Bob"]
+    assert tr.room() == {"name": "ZOMG Superdome", "crc": 0xDEADBEEF12345678, "icon": "room_zomg"}
+    assert tr.room(1) == {"name": "", "crc": 0, "icon": ""}
+    assert [(f.slot, f.tick) for f in tr.frames()] == [(0, 0), (1, 0)]
+    # a v6 header reading a v8 record: the fixed part and the names are unchanged
+    from bloonsim.trace.reader import decode_record
+
+    rec = F.encode_players(0, ["A", "B"], room=("X" * 300, 7, "i"))
+    t, _z, ln = struct.unpack_from("<HHI", rec, 0)
+    d = decode_record(t, rec[8:8 + ln])
+    assert d["names"] == ["A", "B"] and d["room_name"] == "X" * 255 and d["room_crc"] == 7 and d["room_icon"] == "i"
+    # a cut tail: the icon bytes only (read, icon cut) / the icon length too (not read)
+    d = decode_record(t, rec[8:8 + ln - 1])
+    assert d["has_room"] and d["room_crc"] == 7 and d["room_icon"] == ""
+    d = decode_record(t, rec[8:8 + ln - 3])
+    assert d["names"] == ["A", "B"] and not d["has_room"] and d["room_crc"] == 0
 
 
 @needs_trace(trace_path(BTV_TRACE))
@@ -247,7 +300,7 @@ def test_generated_layout_carries_the_new_offsets_and_evidence():
     assert L["SCREEN"] == {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118}
     assert L["LNODE"] == {"NEXT": 0x8, "VALUE": 0x10}
     assert L["SMETA"] == {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0,
-                          "N_PLAYERS": 2}
+                          "N_PLAYERS": 2, "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88}  # v8 room
     assert L["GAME"]["PACKET"] == 0xE8 and L["PACKET"]["MAP_NAME"] == 0x350  # unchanged; the names share the copy
     ev = {e["name"]: e["address"] for e in lay["evidence"]}
     for k, a in {"app.drawview_vcall": "0x1008b8abc", "app.screen_manager_read": "0x100748311",

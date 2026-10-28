@@ -13,6 +13,7 @@ Version 6: ``fr.frame["round_end"]`` / ``["wall_ns"]`` (absent before v6: use ``
 ``nettick`` records written since the previous frame (empty before v6).
 v7 addition (header still version 6): ``tr.player_names()`` / ``tr.players`` from the ``players`` records (None / empty
 for older traces; ``tr.has_players``).
+Version 8: ``tr.room()``, the arena room from the ``players`` record (None for v6 / v7 traces).
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ def decode_record(t: int, payload: bytes, schema: F.Schema | None = None,
             d[key] = out
         gm = d["game_mode"]
         d["game_mode_name"] = F.GAME_MODES[gm] if 0 <= gm < len(F.GAME_MODES) else f"?{gm}"
-    elif t == F.R_PLAYERS:  # v7 addition: n_players x [u16 len, bytes]
+    elif t == F.R_PLAYERS:  # v7 addition: n_players x [u16 len, bytes]; v8: room name, u64 crc, room icon
         names, off = [], 0
         for _ in range(d["n_players"]):
             if off + 2 > len(rest):
@@ -98,6 +99,17 @@ def decode_record(t: int, payload: bytes, schema: F.Schema | None = None,
             names.append(rest[off + 2: off + 2 + ln].decode("utf-8", "replace"))
             off += 2 + ln
         d["names"] = names
+        d["room_name"], d["room_crc"], d["room_icon"], d["has_room"] = "", 0, "", False
+        if off + 12 <= len(rest):  # v8: u16 + name, u64, u16 + icon (a v6 / v7 record ends after the names)
+            (ln,) = struct.unpack_from("<H", rest, off)
+            if off + 2 + ln + 10 <= len(rest):
+                d["room_name"] = rest[off + 2: off + 2 + ln].decode("utf-8", "replace")
+                off += 2 + ln
+                (d["room_crc"],) = struct.unpack_from("<Q", rest, off)
+                off += 8
+                (ln,) = struct.unpack_from("<H", rest, off)
+                d["room_icon"] = rest[off + 2: off + 2 + ln].decode("utf-8", "replace")
+                d["has_room"] = True
     return d
 
 
@@ -353,6 +365,20 @@ class Trace:
             slot = min(p) if p else None
         recs = p.get(slot) if slot is not None else None
         return list(recs[0]["names"]) if recs else None
+
+    def room(self, slot: int | None = None) -> dict[str, Any] | None:
+        """The match's arena room (v8 ``players`` record: SMatchMetadata ``match_room_name`` / ``match_room_crc`` /
+        ``match_room_icon``) as ``{"name", "crc", "icon"}`` from the first ``players`` record of ``slot`` (default: the
+        lowest slot that has one); None when the trace has no v8 room fields (v6 / v7 traces). The keys are optional
+        in the replay's metadata, so a v8 trace can carry empty strings / 0."""
+        p = self.players
+        if slot is None:
+            slot = min(p) if p else None
+        recs = p.get(slot) if slot is not None else None
+        if not recs or not recs[0].get("has_room"):
+            return None
+        r = recs[0]
+        return {"name": r["room_name"], "crc": int(r["room_crc"]), "icon": r["room_icon"]}
 
     # ---- decoding ----
     def decode(self, t: int, payload: bytes) -> dict[str, Any]:
