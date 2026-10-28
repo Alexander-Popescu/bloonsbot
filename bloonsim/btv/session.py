@@ -278,6 +278,10 @@ class SessionConfig:
     rules: str = "Default"
     board: str = "global"
     category: str = "popular"  # the Battles TV list the script mode records from (CATEGORY_POINTS)
+    every: int = 1  # the recorder's BTDB_TRACE_EVERY: record every N-th tick (script mode --every)
+    compact: bool = False  # script mode: extract every recorded match into the dataset, then delete the raw trace
+    names: list[str] | None = None  # script mode: the players searched for, ``per_name`` cards each (SEARCH step)
+    per_name: int = 4
     route: str = "auto"
     ff: bool = False
     ff_trial: bool = False
@@ -2044,6 +2048,27 @@ LIST_PAGE_DRAG: tuple[tuple[float, float], tuple[float, float]] = ((500.0, 640.0
 #: spot as the Battles TV list's back button). The script clicks it as a fixed point: the click map never had a
 #: NEWS.back entry, which ended the 2026-10-27 22:31 run on the first news panel.
 NEWS_BACK = (68.0, 705.0)
+#: the Battles TV list's search field and SEARCH button (window points, 2026-10-27 15:28 screenshot: the field spans
+#: x 332-710, the button 720-905, both at y ~125). ``{"search": "cfg"}`` types the iteration's name (``cfg.names``,
+#: ``cfg.per_name`` cards per name) into the field and presses the button; a no-op without names.
+SEARCH_FIELD = (521.0, 125.0)
+SEARCH_BUTTON = (812.0, 125.0)
+_NAME_KEYS = {" ": "space", ".": "period", "-": "minus"}
+
+
+def name_keys(name: str) -> tuple[list[str], list[str]]:
+    """The key names that type ``name`` through the ring (letters lowercase: the key event carries the key's
+    character, the search is case-insensitive) and the characters that have no key (skipped)."""
+    keys, skipped = [], []
+    for ch in name:
+        low = ch.lower()
+        if low in _NAME_KEYS:
+            keys.append(_NAME_KEYS[low])
+        elif len(low) == 1 and _KEY_OK.match(low):
+            keys.append(low)
+        else:
+            skipped.append(ch)
+    return keys, skipped
 LIST_DRAG_STEPS = 10
 LIST_DRAG_HOLD_S = 0.4
 LIST_DRAG_SETTLE_S = 1.5
@@ -2055,6 +2080,7 @@ RECORD_SCRIPT: list[dict[str, Any]] = [
     {"expect": "MAIN_MENU"},
     {"click": [743.8, 592.5], "name": "battles_tv"}, {"wait": 8},
     {"category": "cfg"}, {"wait": 6},
+    {"search": "cfg"},
     {"page": "cycle"}, {"shot": "list"},
     {"card": "cycle"},
     {"wait_log": "match_detected", "timeout": 60}, {"wait": 4},
@@ -2063,6 +2089,37 @@ RECORD_SCRIPT: list[dict[str, Any]] = [
     {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 2}, {"shot": "spectating"},
     {"wait_quiet": 15, "timeout": 2400}, {"shot": "ended"},
 ]
+
+
+def compact_trace(trace: Path, dataset: Callable[[list[str]], int] | None, log: SessionLog,
+                  run: dict[str, Any]) -> bool:
+    """The compact posture (``--compact``, 2026-10-28: only the players' placements, upgrades, ability uses and
+    sends are studied, the simulator is verified): after the game has quit, ``tools/build_dataset.py --ingest
+    <trace>`` extracts the match record and its inputs into the dataset, then the raw trace is deleted. Any failure
+    (no dataset component, a non-zero exit, an exception) keeps the raw trace and is logged, never raised."""
+    t0 = time.monotonic()
+    size = trace.stat().st_size if trace.exists() else None
+    why = None
+    if dataset is None:
+        why = "no dataset component"
+    elif size is None:
+        why = "trace file missing"
+    else:
+        try:
+            code = int(dataset(["--ingest", str(trace)]))
+            if code != 0:
+                why = f"build_dataset exit {code}"
+        except Exception as e:  # noqa: BLE001  (the loop must go on; the raw trace stays)
+            why = f"build_dataset raised {type(e).__name__}: {e}"
+    if why is None:
+        try:
+            trace.unlink()
+        except OSError as e:
+            why = f"delete failed: {e}"
+    run["compact"] = {"ok": why is None, "raw_bytes": size, "seconds": round(time.monotonic() - t0, 1),
+                      "reason": why}
+    log.row("compact", trace=str(trace), **run["compact"])
+    return why is None
 
 
 def drag_list(backend: Any, sleep: Callable[[float], None] = time.sleep,
@@ -2100,12 +2157,16 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
     detector-driven navigation: the detector is only consulted by ``expect``."""
     armed = bool(cfg.armed)
     steps = list((RECORD_SCRIPT if armed else DEFAULT_SCRIPT) if steps is None else steps)
-    repeat = max(1, int(cfg.matches or 1))
+    names = [n.strip() for n in (cfg.names or []) if n and n.strip()]
+    per = max(1, int(cfg.per_name or 1))
+    repeat = int(cfg.matches) if cfg.matches else (len(names) * per if names else 1)
+    repeat = max(1, min(repeat, len(names) * per) if names else repeat)
     out = _dry_dir(cfg)
     log = log or SessionLog(cfg.log_path or out / "script.jsonl")
     stop = StopSwitch(cfg.stop_path())
     summary: dict[str, Any] = {"phase": "script", "armed": armed, "out": str(out), "steps": len(steps),
-                               "repeat": repeat, "runs": [], "done": 0, "shots": [], "recorder": [], "exit": EXIT_OK}
+                               "repeat": repeat, "names": len(names), "runs": [], "done": 0, "shots": [],
+                               "recorder": [], "exit": EXIT_OK}
     tail = RecorderLogTail(Path(cfg.traces) / "recorder.log")
 
     def refuse(why: str, code: int = EXIT_REFUSED) -> dict[str, Any]:
@@ -2126,7 +2187,10 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
         return refuse("components missing (navigator)")
 
     for it in range(repeat):
-        run: dict[str, Any] = {"iteration": it, "done": 0, "recorder": [], "trace": None}
+        card_index = it % per if names else it  # the card taken this iteration (within the searched name's list)
+        name = names[it // per] if names else None
+        run: dict[str, Any] = {"iteration": it, "done": 0, "recorder": [], "trace": None, "name": name,
+                               "card": card_index}
         summary["runs"].append(run)
 
         def poll_log() -> list[dict[str, Any]]:
@@ -2204,11 +2268,26 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                     x, y = CATEGORY_POINTS[name]
                     click(x, y, f"category_{name}")
                 elif "card" in st:
-                    k = it % len(LIST_CARDS) if st["card"] == "cycle" else int(st["card"])
+                    k = card_index % len(LIST_CARDS) if st["card"] == "cycle" else int(st["card"])
                     x, y = LIST_CARDS[k % len(LIST_CARDS)]
                     click(x, y, f"card[{k % len(LIST_CARDS)}]")
+                elif "search" in st:
+                    want = name if st["search"] == "cfg" else str(st["search"])
+                    if not want:
+                        log.row("script_search", name=None, iteration=it, skipped="no names")
+                    else:
+                        keys, skipped = name_keys(want)
+                        log.row("script_search", name=want, keys=keys, skipped=skipped, iteration=it)
+                        click(SEARCH_FIELD[0], SEARCH_FIELD[1], "search_field")
+                        sleep(0.5)
+                        for key in keys:
+                            backend.key(key)
+                            sleep(0.08)
+                        sleep(0.5)
+                        click(SEARCH_BUTTON[0], SEARCH_BUTTON[1], "search_button")
+                        sleep(6.0)
                 elif "page" in st:
-                    pages = it // len(LIST_CARDS) if st["page"] == "cycle" else int(st["page"])
+                    pages = card_index // len(LIST_CARDS) if st["page"] == "cycle" else int(st["page"])
                     log.row("script_page", page=pages, iteration=it)
                     for _ in range(pages):
                         drag_list(backend, sleep)
@@ -2290,7 +2369,10 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                 proc.quit(grace_s=cfg.quit_grace_s)
         run.setdefault("end", "done")
         summary["done"] = run["done"]
+        if cfg.compact and run.get("trace") and run["end"] == "done":
+            compact_trace(Path(run["trace"]), comps.dataset, log, run)
         log.row("run_end", iteration=it, end=run["end"], trace=run.get("trace"), bytes=run.get("bytes"),
+                name=name, card=card_index, compact=run.get("compact"),
                 players=[(e.get("p0"), e.get("p1")) for e in run["recorder"] if e["kind"] == "players"][:1])
         if summary.get("end"):  # stop / safety / human: no further iteration
             break
@@ -2505,8 +2587,8 @@ def _real_launcher(cfg: SessionConfig) -> Callable[..., GameProc]:
         from bloonsim.btv import process as P
 
         try:
-            return _need(P, "launch")(dir=str(cfg.traces), every=1, ring=cfg.ring_name, recorder=True,
-                                      features=features_for(recorder))
+            return _need(P, "launch")(dir=str(cfg.traces), every=max(1, int(cfg.every or 1)), ring=cfg.ring_name,
+                                      recorder=True, features=features_for(recorder))
         except ValueError as e:
             raise Refused(f"launch: {e}") from e
         except Exception as e:  # process.LaunchError (binary / dylib missing)

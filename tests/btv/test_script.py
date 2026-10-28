@@ -143,6 +143,86 @@ def test_script_page_scrolls_the_list_one_page_per_four_cards(rig_factory, tmp_p
     assert res["exit"] == S.EXIT_OK and rig.backends[-1].log[0] == "down 500.0 640.0"
 
 
+def test_script_search_types_each_name_and_takes_per_name_cards(rig_factory, tmp_path):
+    rig = rig_factory()
+    steps = [{"search": "cfg"}, {"page": "cycle"}, {"card": "cycle"}]
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=False, matches=None, names=["Ren.", "Vitality"], per_name=2)
+    res = S.run_script(cfg, rig.comps(), steps, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK and res["repeat"] == 4 and res["names"] == 2 and len(rig.backends) == 4
+    b0 = rig.backends[0].log
+    assert b0[0] == "click left 521.0 125.0" and b0[1:5] == ["key r", "key e", "key n", "key period"]
+    assert b0[5] == "click left 812.0 125.0" and b0[-1] == "click left 314.0 329.0"
+    assert rig.backends[1].log[-1] == "click left 776.0 329.0"  # the name's second card
+    b2 = rig.backends[2].log
+    assert "key v" in b2 and b2[-1] == "click left 314.0 329.0" and not any(e.startswith("down") for e in b2)
+    assert [r["name"] for r in res["runs"]] == ["Ren.", "Ren.", "Vitality", "Vitality"]
+    assert S.name_keys("CLOCK ITTT") == (["c", "l", "o", "c", "k", "space", "i", "t", "t", "t"], [])
+    assert S.name_keys("Ünï") == (["n"], ["Ü", "ï"])
+    # --matches caps the name list; the step is a no-op without names
+    res = S.run_script(rig.cfg(dry_out=tmp_path / "sc2", armed=False, matches=1, names=["Rec"]), rig.comps(),
+                       steps, sleep=lambda s: None)
+    assert res["repeat"] == 1
+    res = S.run_script(rig.cfg(dry_out=tmp_path / "sc3", armed=False, matches=1), rig.comps(),
+                       [{"search": "cfg"}], sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK and rig.backends[-1].log == []
+
+
+def _quiet_rig(rig, trace):
+    counts = {}
+
+    def sleep_all(s):
+        it = len(rig.world.launch_calls)
+        k = counts.get(it, 0)
+        counts[it] = k + 1
+        if k == 0:
+            trace.write_bytes(b"x")
+            rig.world.logline(DETECTED)
+            rig.world.logline(f"recording match 1 to {trace}")
+        elif k <= 2:
+            trace.write_bytes(b"x" * (k + 1))
+
+    return sleep_all
+
+
+def test_script_compact_ingests_the_match_and_deletes_the_raw_trace(rig_factory, tmp_path):
+    rig = rig_factory()
+    trace = tmp_path / "t.btrace"
+    steps = [{"wait_log": "match_detected", "timeout": 60}, {"wait": 0}, {"wait_quiet": 0.0, "timeout": 60}]
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, compact=True)
+    res = S.run_script(cfg, rig.comps(), steps, sleep=_quiet_rig(rig, trace))
+    assert res["exit"] == S.EXIT_OK and rig.dataset_calls == [["--ingest", str(trace)]]
+    assert not trace.exists() and res["runs"][0]["compact"]["ok"] is True
+    assert res["runs"][0]["compact"]["raw_bytes"] == 3
+    # a failed ingest keeps the raw trace; without the dataset component too
+    rig = rig_factory()
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, compact=True)
+    res = S.run_script(cfg, rig.comps(dataset=lambda argv: 1), steps, sleep=_quiet_rig(rig, trace))
+    assert trace.exists() and res["runs"][0]["compact"] == {"ok": False, "raw_bytes": 3,
+                                                           "seconds": res["runs"][0]["compact"]["seconds"],
+                                                           "reason": "build_dataset exit 1"}
+    rig = rig_factory()
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, compact=True)
+    res = S.run_script(cfg, rig.comps(dataset=None), steps, sleep=_quiet_rig(rig, trace))
+    assert trace.exists() and res["runs"][0]["compact"]["reason"] == "no dataset component"
+    # not compact: nothing ingested, the trace stays
+    rig = rig_factory()
+    res = S.run_script(rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1), rig.comps(), steps,
+                       sleep=_quiet_rig(rig, trace))
+    assert trace.exists() and rig.dataset_calls == [] and "compact" not in res["runs"][0]
+
+
+def test_script_cli_every_compact_and_names(tmp_path):
+    names = tmp_path / "names.txt"
+    names.write_text("# board\nVitality\n\n  Ren.  \n")
+    a = M.build_parser().parse_args(["script", "--armed", "--every", "3", "--compact", "--names", str(names),
+                                     "--per-name", "2"])
+    cfg = M.config_from_args(a)
+    assert cfg.every == 3 and cfg.compact is True and cfg.names == ["Vitality", "Ren."] and cfg.per_name == 2
+    assert cfg.matches is None
+    cfg = M.config_from_args(M.build_parser().parse_args(["script"]))
+    assert cfg.every == 1 and cfg.compact is False and cfg.names is None
+
+
 def test_script_armed_stops_on_a_timeout_and_on_an_own_match(rig_factory, tmp_path):
     rig = rig_factory()
     steps = [{"wait_log": "match_detected", "timeout": 0}, {"shot": "never"}]

@@ -59,9 +59,16 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--settle-s", type=float, default=90.0, help="wait this long for the window / main menu")
     sc.add_argument("--armed", action="store_true", help="the recorder's full posture (needs the approved click "
                                                          "map); default steps: session.RECORD_SCRIPT (one replay)")
-    sc.add_argument("--matches", type=int, default=1, help="iterations (launch, one replay, quit) of the script")
+    sc.add_argument("--matches", type=int, default=None, help="iterations (launch, one replay, quit) of the script "
+                                                             "(default 1; with --names: every name x --per-name)")
     sc.add_argument("--category", default="popular", choices=("live", "trending", "popular", "followed"),
                     help="the Battles TV list of the {\"category\": \"cfg\"} step")
+    sc.add_argument("--names", type=Path, default=None, help="players to search for, one per line (# comments); "
+                                                            "the {\"search\": \"cfg\"} step")
+    sc.add_argument("--per-name", type=int, default=4, help="cards recorded per searched name (default 4)")
+    sc.add_argument("--every", type=int, default=1, help="record every N-th tick (BTDB_TRACE_EVERY; default 1)")
+    sc.add_argument("--compact", action="store_true", help="after each match: extract it into the dataset "
+                                                          "(tools/build_dataset.py --ingest) and delete the raw trace")
     _common(sc)
     r = sub.add_parser("run", help="record T100 matches (needs --armed and an approved click map)")
     r.add_argument("--matches", type=int, default=None, help="stop after N useful matches")
@@ -98,6 +105,10 @@ def config_from_args(a: argparse.Namespace) -> S.SessionConfig:
         cfg.dry_out = a.out or (S.DEFAULT_CALIB_DIR / "script")
         cfg.menu_wait_s = a.settle_s
         cfg.armed, cfg.matches, cfg.category = a.armed, a.matches, a.category
+        cfg.every, cfg.compact, cfg.per_name = a.every, a.compact, a.per_name
+        if a.names is not None:
+            lines = Path(a.names).read_text(encoding="utf-8").splitlines()
+            cfg.names = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
     else:
         cfg.matches, cfg.hours, cfg.max_attempts = a.matches, a.hours, a.max_attempts
         cfg.min_round, cfg.rules, cfg.board, cfg.route = a.min_round, a.rules, a.board, a.route
