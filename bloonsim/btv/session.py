@@ -2037,6 +2037,10 @@ FAST_FORWARD = (544.0, 629.0)
 #: below the second row to the first row's top, in ``LIST_DRAG_STEPS`` moves with a still hold before the release
 #: (no fling). ``{"page": "cycle"}`` scrolls ``iteration // 4`` pages down from the top of a freshly opened list.
 LIST_PAGE_DRAG: tuple[tuple[float, float], tuple[float, float]] = ((500.0, 640.0), (500.0, 240.0))
+#: the news panel's BACK button (window point; dryrun0 shot 04 of 2026-10-26: the arrow at the bottom left, the same
+#: spot as the Battles TV list's back button). The script clicks it as a fixed point: the click map never had a
+#: NEWS.back entry, which ended the 2026-10-27 22:31 run on the first news panel.
+NEWS_BACK = (68.0, 705.0)
 LIST_DRAG_STEPS = 10
 LIST_DRAG_HOLD_S = 0.4
 LIST_DRAG_SETTLE_S = 1.5
@@ -2170,7 +2174,7 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                     if s == state:
                         return True
                     if s == NEWS:
-                        nav.click(NEWS, "back")
+                        click(NEWS_BACK[0], NEWS_BACK[1], "news_back")
                     elif s == POPUP:
                         nav.click(POPUP, "no" if nav.nav.entry(POPUP, "no") is not None else "close")
                     elif s == LOGIN or time.monotonic() > deadline:

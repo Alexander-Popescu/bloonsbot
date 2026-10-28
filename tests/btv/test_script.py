@@ -43,10 +43,17 @@ def test_script_expect_dismisses_news_and_stops_on_a_wrong_screen(rig_factory, t
     rig.world.start_state = S.NEWS  # the launch lands on the news panel over the menu
     steps = [{"expect": "MAIN_MENU"}, {"click": [10, 10], "name": "a"}, {"expect": "LEADERBOARD"},
              {"click": [20, 20], "name": "never"}]
-    res = _run(rig, tmp_path, steps, menu_wait_s=0.01)
-    assert (S.NEWS, "back") in rig.nav.clicks
+
+    def sleep(s):  # the panel slides away after the fixed-point click on its BACK button
+        if rig.world.state == S.NEWS and any(e == "click left 68.0 705.0" for e in rig.backends[-1].log):
+            rig.world.state = S.MAIN_MENU
+
+    res = S.run_script(rig.cfg(dry_out=tmp_path / "sc", armed=False, menu_wait_s=0.5), rig.comps(), steps,
+                       sleep=sleep)
+    assert rig.nav.clicks == []  # not the click map (it has no NEWS.back): the fixed point
     assert res["exit"] == S.EXIT_FAILED and res["done"] == 2 and "expected LEADERBOARD" in res["end"]
-    assert sum(e.startswith("click") for e in rig.backends[-1].log) == 1
+    assert [e for e in rig.backends[-1].log if e.startswith("click")] == ["click left 68.0 705.0",
+                                                                           "click left 10.0 10.0"]
 
 
 def test_script_denylist_and_stop_file_hold(rig_factory, tmp_path):
