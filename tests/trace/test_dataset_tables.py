@@ -248,6 +248,7 @@ def test_sequences_steps_purchase_key_and_eco_sends():
 def test_rank_filter_drops_the_unranked_player_and_unranked_matches():
     ranked = _rich_record("r1", ranks=(5, None))
     unranked = _rich_record("r2", ranks=(None, None))
+    unranked["players"][1]["name"] = "someone else"  # another match, not a second recording of r1 (DT.duplicates)
     every = DT.build_tables([ranked, unranked])["groups"]["Arena/Default"]
     assert every["matches"] == ["r1", "r2"] and every["slots"] == {"r1": [0, 1], "r2": [0, 1]}
     assert {(r["match_id"], r["slot"]) for r in every["placements"]} == {("r1", 0), ("r1", 1), ("r2", 0), ("r2", 1)}
@@ -360,3 +361,51 @@ def test_store_manifest_carries_ranks_and_attribution(tmp_path):
     e = DS.store(tmp_path / "ds", rec, inputs, src)
     assert e["ranks"] == [5, None] and e["attribution"] == "matched" and e["attribution_entry_sha256"] == "abc"
     assert e["extractor_version"] == DS.EXTRACTOR_VERSION == 2 and DS.SCHEMA_VERSION == 2
+
+
+def _named(mid, unix_time, names=("Alice", "Bob")):
+    """``_record`` with player names, the header time and 20 more eco sends of player 1 (a longer behaviour list)."""
+    rec = _record(mid)
+    for pl, n in zip(rec["players"], names):
+        pl["name"] = n
+    rec["source"]["unix_time"] = unix_time
+    rec["sends"] += [_send(1, 3200 + 30 * i, 3, 200 + 30 * i, wid=60 + i) for i in range(20)]
+    return rec
+
+
+def test_duplicates_keep_the_first_recording_and_leave_later_ones_out_of_the_tables():
+    """[dedupe] the same replay recorded twice: events a few ticks apart, the last placement missing in the second
+    recording (dreadbloon 152830 / 230343 shape); the earlier recording is kept, whatever the match ids sort as."""
+    first, again = _named("z_first", 100), _named("a_again", 200)
+    again["ticks"] = [1, 4001]
+    for e in again["actions"] + again["sends"]:
+        e["tick"] += 3
+    again["actions"] = [a for a in again["actions"] if a.get("tower_type") != "GlueGunner"]
+    # different players, a different map, or a far tick span: never a duplicate
+    other_players = _named("other_players", 300, names=("Carol", "Bob"))
+    other_map = _named("other_map", 400)
+    other_map["map"] = "swamp"
+    longer = _named("longer", 500)
+    longer["ticks"] = [1, 4000 + DT.DUP_TICK_TOL + 1]
+    recs = [again, other_players, other_map, first, longer]
+    assert DT.duplicates(recs) == {"a_again": "z_first"}
+    t = DT.build_tables(recs)
+    assert t["duplicates"] == {"a_again": "z_first"}
+    assert t["groups"]["Arena/Default"]["matches"] == ["longer", "other_map", "other_players", "z_first"]
+    assert all(r["match_id"] != "a_again" for r in t["groups"]["Arena/Default"]["placements"])
+    assert DT.coverage(recs, t)["duplicates"] == {"a_again": "z_first"}
+
+
+def test_duplicates_need_names_battles_tv_and_shared_behaviour():
+    # unnamed records (traces before recorder v7) and played matches (recorded once) are never folded together
+    assert DT.duplicates([_record("a"), _record("b")]) == {}
+    a, b = _named("a", 1), _named("b", 2)
+    assert DT.duplicates([a, b]) == {"b": "a"}
+    b["kind"] = "private"
+    assert DT.duplicates([a, b]) == {}
+    b["kind"] = "battles_tv"
+    # a different send plan with the same players, map and span: below DUP_MIN_OVERLAP
+    for s in b["sends"]:
+        s["bloonset"] = "PinkGroup1"
+    assert DT.bag_overlap(DT.behaviour_bag(a), DT.behaviour_bag(b)) < DT.DUP_MIN_OVERLAP
+    assert DT.duplicates([a, b]) == {}

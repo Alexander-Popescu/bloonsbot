@@ -61,8 +61,9 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 from numpy.random import Generator  # the caller's seeded generator; this module never creates or seeds one
 
-#: 2: placements, sequences, per-group ``slots`` and ``rank_max``
-TABLES_VERSION = 2
+#: 2: placements, sequences, per-group ``slots`` and ``rank_max``; 3: ``duplicates`` (later recordings of one match
+#: are left out of the tables, :func:`duplicates`)
+TABLES_VERSION = 3
 RUSH_GAP_TICKS = 180
 RUSH_MIN_COST = 250.0
 RUSH_INCOME_MULT = 1.0
@@ -102,6 +103,69 @@ WEIGHT_UNKNOWN = 0.5
 #: purchases in a sequence's purchase key (section 3.2)
 SEQUENCE_KEY_N = 12
 _STEP_KINDS = {"PlaceTower": "place", "UpgradeTower": "upgrade", "SellTower": "sell", "SetTargeting": "target"}
+#: [dedupe] the same replay recorded twice (Battles TV dreadbloon 152830 / 230343, 2026-10-27): the two mirror
+#: recordings have the same players, map, rules and loadouts, but events land a few ticks apart (network message
+#: timing; 2717 vs 2708 decisions, 221 vs 220 placements), so records are compared with tolerances, not fingerprints.
+#: First / last recorded tick within this many ticks of each other:
+DUP_TICK_TOL = 600
+#: and at least this share of the (player, placement / upgrade / send) multiset in common (of the larger one)
+DUP_MIN_OVERLAP = 0.95
+
+
+def match_signature(rec: dict[str, Any]) -> tuple:
+    """What two recordings of one match share exactly: map, mode, ruleset, player names and loadouts by slot."""
+    pls = sorted(rec.get("players") or [], key=lambda pl: pl.get("slot", 0))
+    return (rec.get("map"), rec.get("mode"), rec.get("ruleset"), tuple(pl.get("name") for pl in pls),
+            tuple(tuple(pl.get("towers") or ()) for pl in pls))
+
+
+def behaviour_bag(rec: dict[str, Any]) -> Counter:
+    """Timing-free multiset of a record's placements (tower, position), upgrades (tower, path, tier) and sends
+    (bloonset, camo, regen), per player."""
+    c: Counter = Counter()
+    for a in rec.get("actions") or ():
+        if a["type"] == "PlaceTower":
+            c[(a["p"], "place", a.get("tower_type"), a.get("x"), a.get("y"))] += 1
+        elif a["type"] == "UpgradeTower":
+            c[(a["p"], "upgrade", a.get("tower_type"), a.get("path"), a.get("tier"))] += 1
+    for s in rec.get("sends") or ():
+        c[(s["p"], "send", s.get("bloonset"), s.get("camo"), s.get("regen"))] += 1
+    return c
+
+
+def bag_overlap(a: Counter, b: Counter) -> float:
+    n = max(sum(a.values()), sum(b.values()))
+    return sum((a & b).values()) / n if n else 1.0
+
+
+def same_match(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """``a`` and ``b`` are recordings of the same match (:data:`DUP_TICK_TOL`, :data:`DUP_MIN_OVERLAP`). Only
+    Battles TV records (a replay can be watched twice; a played match is recorded once) whose players all carry a
+    name (the trace's ``players`` record, recorder v7) are compared: without names two matches of one map and
+    loadout are too easily confused."""
+    sa = match_signature(a)
+    if (a.get("kind") != "battles_tv" or b.get("kind") != "battles_tv" or sa != match_signature(b) or not sa[3]
+            or not all(sa[3])):
+        return False
+    ta, tb = a.get("ticks") or [None, None], b.get("ticks") or [None, None]
+    if None in (*ta, *tb) or abs(ta[0] - tb[0]) > DUP_TICK_TOL or abs(ta[1] - tb[1]) > DUP_TICK_TOL:
+        return False
+    return bag_overlap(behaviour_bag(a), behaviour_bag(b)) >= DUP_MIN_OVERLAP
+
+
+def duplicates(recs: Sequence[dict[str, Any]]) -> dict[str, str]:
+    """``{match_id: match_id of the first recording}`` for every later recording of an already recorded match
+    (order: the trace header's ``unix_time``, then match_id). The first recording is kept; the later ones stay in
+    ``matches.jsonl`` but are left out of the tables."""
+    out: dict[str, str] = {}
+    firsts: list[dict[str, Any]] = []
+    for rec in sorted(recs, key=lambda r: ((r.get("source") or {}).get("unix_time") or 0, r["match_id"])):
+        orig = next((f for f in firsts if same_match(f, rec)), None)
+        if orig is None:
+            firsts.append(rec)
+        else:
+            out[rec["match_id"]] = orig["match_id"]
+    return out
 
 
 def family_of(bloon: str) -> str:
@@ -676,17 +740,20 @@ def sequence_summary(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]
 # ------------------------------------------------------------------------------------------------------------------
 def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None) -> dict[str, Any]:
     """Every table, per ``mode/ruleset`` group, human matches only; with ``rank_max`` only the players ranked at
-    most ``rank_max`` (module docstring, "Player filter")."""
+    most ``rank_max`` (module docstring, "Player filter"). Later recordings of one match (:func:`duplicates`) are left
+    out and listed under ``duplicates``."""
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     keep: Keep = {}
+    dups = duplicates(recs)
     for rec in recs:
-        if rec.get("kind") not in HUMAN_KINDS:
+        if rec.get("kind") not in HUMAN_KINDS or rec["match_id"] in dups:
             continue
         slots = kept_slots(rec, rank_max)
         if slots:
             keep[rec["match_id"]] = slots
             groups[group_of(rec)].append(rec)
-    out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "rank_max": rank_max, "groups": {}}
+    out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "rank_max": rank_max,
+                           "duplicates": dict(sorted(dups.items())), "groups": {}}
     for g, rs in sorted(groups.items()):
         rs = sorted(rs, key=lambda r: r["match_id"])
         every = [e for rec in rs for e in rush_events(rec)]
@@ -907,7 +974,8 @@ def coverage(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict[str
             "assault_matches": sum(1 for r in recs if r.get("mode") == "Assault"),
             "ranked_matches": len({m for m, _ in ranked}), "unranked_matches": len(recs) - len({m for m, _ in ranked}),
             "ranked_players": len(ranked), "pro_players": len(pro),
-            "attribution": dict(Counter((r.get("attribution") or {}).get("status", "none") for r in recs).most_common())}
+            "duplicates": dict(tables.get("duplicates") or {}),
+            "attribution":dict(Counter((r.get("attribution") or {}).get("status", "none") for r in recs).most_common())}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -942,7 +1010,8 @@ def loo_fit(recs: Sequence[dict[str, Any]], group: str | None = None, *, base: A
         if fit is None:
             def fit(gp: dict[str, Any], b: Any) -> Any:
                 return OpponentCashModel.from_priors(OpponentPriors(gp, str(group)), b)
-    human = [r for r in recs if r.get("kind") in HUMAN_KINDS]
+    dups = duplicates(recs)  # [dedupe] a held-out match's second recording must not train its fold
+    human = [r for r in recs if r.get("kind") in HUMAN_KINDS and r["match_id"] not in dups]
     if group is None:
         names = sorted({group_of(r) for r in human})
         group = next((g for g in names if g.startswith("Assault")), names[0] if names else None)

@@ -13,7 +13,9 @@ Run from any checkout (``<repo>`` = the checkout root)::
   extractor version and attribution entry (``--force`` re-extracts), then the tables are rebuilt: ``tables.json`` /
   ``priors.json`` over every human player, ``pro_tables.json`` / ``pro_priors.json`` over the players ranked at most
   ``--rank-max`` (default 100) on the leaderboard (the auto-recorder's attribution: sidecars and session logs,
-  ``bloonsim.trace.dataset.read_session_log``).
+  ``bloonsim.trace.dataset.read_session_log``). A later recording of an already recorded match (same players, map,
+  rules, loadouts, tick span and behaviour: ``dataset_tables.duplicates``) stays in ``matches.jsonl`` but is left
+  out of every table; the build and ``--check`` print it.
 * ``--ingest PATH ...``: extract just these traces (any kind; Sandbox / Training traces are stored but left out of
   the tables), then rebuild the tables.
 * ``--check``: coverage (maps, rounds, groups, rush events, reaction samples, missing competitive maps), ranked /
@@ -120,6 +122,8 @@ def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int = DT.PRO_R
               f"final lives {res['final_lives']}, ranks {ranks} ({rec['attribution']['status']}) "
               f"({time.time() - t0:.0f} s)")
     tables = rebuild_tables(ds, rank_max)
+    for dup, orig in (tables.get("duplicates") or {}).items():
+        print(f"duplicate: {dup} is a later recording of {orig} (kept in matches.jsonl, left out of the tables)")
     for g, tg in tables["groups"].items():
         print(f"tables {g}: {len(tg['matches'])} matches, {len(tg['rushes'])} rush events, "
               f"{len(tg['reaction']['samples'])} reaction samples, {len(tg['placements'])} placements, "
@@ -152,6 +156,8 @@ def cmd_check(ds: Path, traces: Path, rank_max: int = DT.PRO_RANK_MAX) -> int:
     print(f"  competitive maps with no match: {', '.join(cov['missing_maps']) or 'none'}")
     print(f"  ranked matches {cov['ranked_matches']}, unranked matches {cov['unranked_matches']}; ranked players "
           f"{cov['ranked_players']} ({cov['pro_players']} top-{DT.PRO_RANK_MAX}); attribution {cov['attribution']}")
+    for dup, orig in cov.get("duplicates", {}).items():
+        print(f"  duplicate: {dup} = a later recording of {orig} (left out of the tables)")
     for r in sorted(recs, key=lambda r: r["match_id"]):
         a = r.get("attribution") or {}
         pls = ", ".join(f"{pl.get('side')} {pl.get('name') or '?'} rank {pl.get('rank')}" for pl in r["players"])
