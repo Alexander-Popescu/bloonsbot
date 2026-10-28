@@ -468,6 +468,30 @@ thread on this build (the drain checks `pthread_main_np` and refuses otherwise),
 the click map says (the `input window` line gives frame and content rects; the `input <seq> click` lines give each
 point), and that one tick between `mouseDown:` and `mouseUp:` (>= 50 ms) is enough for the game's UI to take a click.
 
+### 1h. Fixed-script mode and the recording loop (2026-10-27 / 28, what actually records today)
+
+The detector-driven navigation of 1b-1e was judged too slow and too complicated by the user after D2
+("taking way too long, overcomplicating"). What records today is `python -m bloonsim.btv script`: a fixed list of
+steps at window points (`session.RECORD_SCRIPT`), the detector consulted only by `expect` steps (the main menu
+after launch; the news panel dismissed at the fixed point `NEWS_BACK` (68, 705); a pop-up by its NO button when
+the click map has it, else the iteration ends). Every iteration is one replay: launch with the recorder, Battles TV
+(743.8, 592.5), the category radio (`CATEGORY_POINTS`), optionally the search field (`SEARCH_FIELD` (521, 125)
+typed through the ring, `SEARCH_BUTTON` (812, 125)) with the iteration's name from `--names FILE` (`--per-name K`
+cards per name), `card // 4` page drags up the column gap (`LIST_PAGE_DRAG`, 320 pt: a 400 pt drag scrolled
+~500 pt on 2026-10-27), the card click (`LIST_CARDS`), `wait_log match_detected`, three clicks on the spectator
+fast-forward (544, 629) = x10, then `wait_quiet`: the trace file unchanged for 15 s means the match is over (the
+recorder only writes `ended` when the game leaves the match, which the end screen never does by itself), a
+screenshot, quit; the next iteration relaunches. `--every N` passes BTDB_TRACE_EVERY to the launch; `--compact`
+runs `tools/build_dataset.py --ingest <trace>` after the quit and deletes the raw trace when it succeeds
+(2026-10-28 decision: only placements, upgrades, ability uses and sends are studied, the simulator being verified).
+Safety as before: the stop file before every event, the denylist, the rate cap, an own match disarms everything.
+
+Runs so far: 2026-10-27 15:28 one Popular replay (ended at the end screen, user killed it); 23:03 `--matches 8`:
+six replays recorded unattended (dreadbloon Assault 648 MB, offside Assault 5 MB, interchange Arena 4.8 GB (41
+min), interchange Arena 17 MB, baggage_claim Arena 5 MB, supermonkey Arena 89 MB), two timeouts on an empty third
+row (Popular held eight cards). Open: whether the replay keeps running when the game is not the frontmost app;
+the search step is untested in the game; the arena tier is not yet known to be in the trace.
+
 ---
 
 ## 2. Automatic discovery: how the click map is filled without anyone at the screen
