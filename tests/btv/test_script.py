@@ -4,6 +4,7 @@ the stop file still hold."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -209,6 +210,41 @@ def test_script_compact_ingests_the_match_and_deletes_the_raw_trace(rig_factory,
     res = S.run_script(rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1), rig.comps(), steps,
                        sleep=_quiet_rig(rig, trace))
     assert trace.exists() and rig.dataset_calls == [] and "compact" not in res["runs"][0]
+
+
+def test_script_search_writes_the_attribution_sidecar(rig_factory, tmp_path):
+    from bloonsim.btv import picker as PK
+
+    rig = rig_factory()
+    trace = tmp_path / "t.btrace"
+    base = _quiet_rig(rig, trace)
+
+    def sleep(s):
+        base(s)
+        seen = rig.world.logpath.read_text().count("players slot")
+        if trace.exists() and seen < len(rig.world.launch_calls):  # one players line per launched match
+            rig.world.logline("players slot 0: 'NOOBAS' vs 'vitality'")
+
+    steps = [{"wait_log": "match_detected", "timeout": 60}, {"wait": 0}, {"wait_quiet": 0.0, "timeout": 60}]
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, names=["Ren.", "Vitality"], per_name=1,
+                  compact=True)
+    res = S.run_script(cfg, rig.comps(), steps, sleep=sleep)
+    assert res["exit"] == S.EXIT_OK and res["runs"][0]["name"] == "Ren."
+    assert "attribution" not in res["runs"][0]  # Ren. is not one of the recorded players: no sidecar
+    assert not PK.sidecar_path(trace).exists()
+    rig = rig_factory()
+    base = _quiet_rig(rig, trace)
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, names=["Ren.", "Vitality"], per_name=1,
+                  compact=True)
+    cfg.matches = None  # both names, one card each
+    res = S.run_script(cfg, rig.comps(), steps, sleep=sleep)
+    assert [r["name"] for r in res["runs"]] == ["Ren.", "Vitality"]
+    att = res["runs"][1]["attribution"]
+    assert att["player"] == "Vitality" and att["rank"] == 2 and att["opponent"] == "NOOBAS"
+    side = json.loads(Path(att["sidecar"]).read_text())
+    assert side["t100_player"] == "Vitality" and side["picked_via"] == "search" and side["opponent"] == "NOOBAS"
+    assert side["trace"] == trace.name and not trace.exists()  # the sidecar outlives the compacted raw trace
+    assert rig.dataset_calls == [["--ingest", str(trace)]] * 2  # one ingest per iteration
 
 
 def test_script_cli_every_compact_and_names(tmp_path):

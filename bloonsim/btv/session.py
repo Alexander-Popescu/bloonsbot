@@ -2091,6 +2091,42 @@ RECORD_SCRIPT: list[dict[str, Any]] = [
 ]
 
 
+def attribute_search(run: dict[str, Any], names: Sequence[str], log: SessionLog, *,
+                     board: str = "weekly", session_id: str = "") -> Path | None:
+    """The attribution sidecar (``<trace stem>.meta.json``, the picker's format, read by ``build_dataset``) of a
+    match recorded through the search step: the searched name must be one of the two recorded players (the search
+    can return another player's replay); its rank is its 1-based line in the names file (the board's order). None
+    (a logged ``attribution_skipped`` row) when there is no trace, no players event, or no name match."""
+    name, trace = run.get("name"), run.get("trace")
+    players = [e for e in run.get("recorder", []) if e.get("kind") == "players"]
+    if not name or not trace or not players:
+        log.row("attribution_skipped", name=name, trace=trace, reason="no name / trace / players event")
+        return None
+    p0, p1 = str(players[0].get("p0") or ""), str(players[0].get("p1") or "")
+    low = name.lower()
+    if low == p0.lower():
+        opponent = p1
+    elif low == p1.lower():
+        opponent = p0
+    else:
+        log.row("attribution_skipped", name=name, trace=trace, players=[p0, p1], reason="searched name not a player")
+        return None
+    from bloonsim.btv import picker as PK
+
+    rank = next((i + 1 for i, n in enumerate(names) if n.lower() == low), 0)
+    pick = PK.Pick(t100_player=name, rank=rank, board=board, board_date=time.strftime("%Y-%m-%d"),
+                   picked_via="search", row_text=name, opponent=opponent, replay_kind="recorded",
+                   session_id=session_id, matched_by="exact", category="search")
+    try:
+        out = PK.write_sidecar(trace, pick)
+    except OSError as e:
+        log.row("attribution_skipped", name=name, trace=trace, reason=f"sidecar not written: {e}")
+        return None
+    run["attribution"] = {"player": name, "rank": rank, "opponent": opponent, "sidecar": str(out)}
+    log.row("attribution", trace=trace, **run["attribution"])
+    return out
+
+
 def compact_trace(trace: Path, dataset: Callable[[list[str]], int] | None, log: SessionLog,
                   run: dict[str, Any]) -> bool:
     """The compact posture (``--compact``, 2026-10-28: only the players' placements, upgrades, ability uses and
@@ -2369,6 +2405,8 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                 proc.quit(grace_s=cfg.quit_grace_s)
         run.setdefault("end", "done")
         summary["done"] = run["done"]
+        if names and run.get("trace"):
+            attribute_search(run, names, log, session_id=Path(log.path).stem if getattr(log, "path", None) else "")
         if cfg.compact and run.get("trace") and run["end"] == "done":
             compact_trace(Path(run["trace"]), comps.dataset, log, run)
         log.row("run_end", iteration=it, end=run["end"], trace=run.get("trace"), bytes=run.get("bytes"),
