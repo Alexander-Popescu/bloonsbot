@@ -119,6 +119,23 @@ def test_script_wait_quiet_and_repeat_cycle_the_cards(rig_factory, tmp_path):
     assert logs[0] == "click left 314.0 329.0" and logs[1] == "click left 776.0 329.0"  # card 0 then card 1
 
 
+def test_script_page_scrolls_the_list_one_page_per_four_cards(rig_factory, tmp_path):
+    rig = rig_factory()
+    steps = [{"page": "cycle"}, {"card": "cycle"}]
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=6)
+    res = S.run_script(cfg, rig.comps(), steps, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK and len(res["runs"]) == 6
+    drags = [sum(e.startswith("down") for e in b.log) for b in rig.backends]
+    assert drags == [0, 0, 0, 0, 1, 1]  # the fifth and sixth cards are on page 1
+    b = rig.backends[4]
+    assert b.log[0] == "down 500.0 640.0" and b.log[-2] == "up 500.0 240.0" and b.log[-1] == "click left 314.0 329.0"
+    assert sum(e.startswith("move") for e in b.log) == S.LIST_DRAG_STEPS
+    assert S.RECORD_SCRIPT.index({"page": "cycle"}) < S.RECORD_SCRIPT.index({"card": "cycle"})
+    res = S.run_script(rig.cfg(dry_out=tmp_path / "sc2", armed=False), rig.comps(),
+                       [{"drag": [500, 640, 500, 240]}], sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK and rig.backends[-1].log[0] == "down 500.0 640.0"
+
+
 def test_script_armed_stops_on_a_timeout_and_on_an_own_match(rig_factory, tmp_path):
     rig = rig_factory()
     steps = [{"wait_log": "match_detected", "timeout": 0}, {"shot": "never"}]

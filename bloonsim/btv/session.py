@@ -2032,13 +2032,23 @@ LIST_CARDS: tuple[tuple[float, float], ...] = ((314.0, 329.0), (776.0, 329.0), (
 CATEGORY_POINTS: dict[str, tuple[float, float]] = {"live": (111.0, 186.0), "trending": (226.0, 186.0),
                                                    "popular": (416.0, 186.0), "followed": (600.0, 186.0)}
 FAST_FORWARD = (544.0, 629.0)
+#: the list scrolls by dragging: one card row is ~200 pt (2026-10-27 15:28 screenshot: row tops at 238 / 438 / 635),
+#: one page = the four visible cards = two rows; the drag runs up the gap between the two columns (x ~500) from
+#: below the second row to the first row's top, in ``LIST_DRAG_STEPS`` moves with a still hold before the release
+#: (no fling). ``{"page": "cycle"}`` scrolls ``iteration // 4`` pages down from the top of a freshly opened list.
+LIST_PAGE_DRAG: tuple[tuple[float, float], tuple[float, float]] = ((500.0, 640.0), (500.0, 240.0))
+LIST_DRAG_STEPS = 10
+LIST_DRAG_HOLD_S = 0.4
+LIST_DRAG_SETTLE_S = 1.5
 #: the recording script (D3 / S4, 2026-10-27), one iteration = one replay: the dylib records whatever is spectated;
 #: the match is over when the trace file stops growing (``wait_quiet``); the game is quit after every iteration and
-#: relaunched for the next card, so no end-screen click is needed. ``{"card": "cycle"}`` = card ``iteration mod 4``.
+#: relaunched for the next card, so no end-screen click is needed. ``{"page": "cycle"}`` + ``{"card": "cycle"}`` =
+#: card ``iteration`` of the list (page ``iteration // 4``, card ``iteration mod 4``).
 RECORD_SCRIPT: list[dict[str, Any]] = [
     {"expect": "MAIN_MENU"},
     {"click": [743.8, 592.5], "name": "battles_tv"}, {"wait": 8},
-    {"category": "cfg"}, {"wait": 6}, {"shot": "list"},
+    {"category": "cfg"}, {"wait": 6},
+    {"page": "cycle"}, {"shot": "list"},
     {"card": "cycle"},
     {"wait_log": "match_detected", "timeout": 60}, {"wait": 4},
     {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 1.5},
@@ -2046,6 +2056,23 @@ RECORD_SCRIPT: list[dict[str, Any]] = [
     {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 2}, {"shot": "spectating"},
     {"wait_quiet": 15, "timeout": 2400}, {"shot": "ended"},
 ]
+
+
+def drag_list(backend: Any, sleep: Callable[[float], None] = time.sleep,
+              path: tuple[tuple[float, float], tuple[float, float]] = LIST_PAGE_DRAG, *,
+              steps: int = LIST_DRAG_STEPS, hold_s: float = LIST_DRAG_HOLD_S,
+              settle_s: float = LIST_DRAG_SETTLE_S) -> None:
+    """One list drag through the guarded backend (down / ``steps`` moves / a still hold / up at the end point),
+    then ``settle_s`` for the list to come to rest. Not a click: the denylist still applies to the press point."""
+    (x0, y0), (x1, y1) = path
+    backend.down(x0, y0)
+    for i in range(1, steps + 1):
+        f = i / steps
+        backend.move(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f)
+        sleep(0.03)
+    sleep(hold_s)
+    backend.up(x1, y1)
+    sleep(settle_s)
 
 
 def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[str, Any]] | None = None, *,
@@ -2057,7 +2084,9 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
     ``{"click": [x, y], "name"}`` (window points, through the guarded backend), ``{"key": name}``, ``{"wait": s}``,
     ``{"shot": tag}``, ``{"expect": state}`` (the detector; NEWS is dismissed with its back button, a POPUP with
     no / close; anything else ends the iteration: ``expect_failed``), ``{"category": name}`` (a Battles TV radio,
-    :data:`CATEGORY_POINTS`; ``cfg.category`` when ``"cfg"``), ``{"card": k | "cycle"}`` (:data:`LIST_CARDS`),
+    :data:`CATEGORY_POINTS`; ``cfg.category`` when ``"cfg"``), ``{"page": n | "cycle"}`` (``n`` list drags of one
+    page, :func:`drag_list`; ``iteration // 4`` when ``"cycle"``), ``{"drag": [x0, y0, x1, y1]}``,
+    ``{"card": k | "cycle"}`` (:data:`LIST_CARDS`; ``iteration mod 4``),
     ``{"wait_log": kind, "timeout": s}`` (a recorder.log event, e.g. ``match_detected``), ``{"wait_quiet": s,
     "timeout": s}`` (this iteration's trace file unchanged for ``s`` seconds = the match is over). A timeout ends the
     iteration; a ``match_detected`` with ``spectating`` false (the user's own match) stops everything. No
@@ -2171,6 +2200,15 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                     k = it % len(LIST_CARDS) if st["card"] == "cycle" else int(st["card"])
                     x, y = LIST_CARDS[k % len(LIST_CARDS)]
                     click(x, y, f"card[{k % len(LIST_CARDS)}]")
+                elif "page" in st:
+                    pages = it // len(LIST_CARDS) if st["page"] == "cycle" else int(st["page"])
+                    log.row("script_page", page=pages, iteration=it)
+                    for _ in range(pages):
+                        drag_list(backend, sleep)
+                elif "drag" in st:
+                    x0, y0, x1, y1 = (float(v) for v in st["drag"])
+                    log.row("script_drag", x0=x0, y0=y0, x1=x1, y1=y1, iteration=it)
+                    drag_list(backend, sleep, ((x0, y0), (x1, y1)))
                 elif "key" in st:
                     log.row("script_key", key=st["key"])
                     backend.key(str(st["key"]))
