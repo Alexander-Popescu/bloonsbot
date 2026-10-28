@@ -54,7 +54,7 @@ def test_sim_export_writes_bank_balance(gd, tmp_path):
     (bank,) = bank_slots
 
     tr = Trace.open(path)
-    assert tr.version == F.VERSION == 6
+    assert tr.version == F.VERSION == 8
     names = Names.of_trace(tr)
     frames = list(tr.frames(slot=0))
     assert len(frames) == TICKS

@@ -1925,6 +1925,102 @@
    "meaning": "SPlayerMetadata ctor: JSON_PropertyReader::Read<std::string>(this+0, \"name\")",
    "name": "player.name_read",
    "pattern": "call\\s+0x100016f70"
+  },
+  {
+   "address": "0x10017904c",
+   "meaning": "SMatchMetadata(json) ctor: this+0x68 (std::string) ...",
+   "name": "meta.room_name_ptr",
+   "pattern": "lea\\s+rax, \\[rdi \\+ 0x68\\]"
+  },
+  {
+   "address": "0x100179050",
+   "meaning": "... kept at [rbp-0xe8]",
+   "name": "meta.room_name_slot",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0xe8\\], rax"
+  },
+  {
+   "address": "0x100179067",
+   "meaning": "SMatchMetadata ctor: this+0x88 (std::string) ...",
+   "name": "meta.room_icon_ptr",
+   "pattern": "lea\\s+rax, \\[rdi \\+ 0x88\\]"
+  },
+  {
+   "address": "0x10017906e",
+   "meaning": "... kept at [rbp-0xe0]",
+   "name": "meta.room_icon_slot",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0xe0\\], rax"
+  },
+  {
+   "address": "0x100179258",
+   "meaning": "SMatchMetadata ctor: key \"match_room_crc\"",
+   "name": "meta.room_crc_key",
+   "pattern": "0x100b60262"
+  },
+  {
+   "address": "0x10017926b",
+   "meaning": "... read into this+0x80 ...",
+   "name": "meta.room_crc_dst",
+   "pattern": "lea\\s+rsi, \\[r13 \\+ 0x80\\]"
+  },
+  {
+   "address": "0x10017927d",
+   "meaning": "... by JSON_PropertyReader::ReadIfExists<unsigned long long> (u64)",
+   "name": "meta.room_crc_read",
+   "pattern": "call\\s+0x100029ac4"
+  },
+  {
+   "address": "0x100179297",
+   "meaning": "SMatchMetadata ctor: key \"match_room_name\" ...",
+   "name": "meta.room_name_key",
+   "pattern": "0x100b60271"
+  },
+  {
+   "address": "0x1001792b5",
+   "meaning": "... read into this+0x68 ...",
+   "name": "meta.room_name_dst",
+   "pattern": "mov\\s+rsi, qword ptr \\[rbp - 0xe8\\]"
+  },
+  {
+   "address": "0x1001792bc",
+   "meaning": "... by ReadIfExists<std::string>",
+   "name": "meta.room_name_read",
+   "pattern": "call\\s+0x10008dad0"
+  },
+  {
+   "address": "0x1001792d6",
+   "meaning": "SMatchMetadata ctor: key \"match_room_icon\" ...",
+   "name": "meta.room_icon_key",
+   "pattern": "0x100b60281"
+  },
+  {
+   "address": "0x1001792f4",
+   "meaning": "... read into this+0x88 ...",
+   "name": "meta.room_icon_dst",
+   "pattern": "mov\\s+rsi, qword ptr \\[rbp - 0xe0\\]"
+  },
+  {
+   "address": "0x1001792fb",
+   "meaning": "... by ReadIfExists<std::string>",
+   "name": "meta.room_icon_read",
+   "pattern": "call\\s+0x10008dad0"
+  },
+  {
+   "address": "0x1004c27d1",
+   "meaning": "SMatchMetadata::operator= copies +0x68 (string) ...",
+   "name": "meta.copy_room_name",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x68\\]"
+  },
+  {
+   "address": "0x1004c27e5",
+   "meaning": "... +0x80 (u64) ...",
+   "name": "meta.copy_room_crc",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x80\\], rax"
+  },
+  {
+   "address": "0x1004c27ec",
+   "meaning": "... and +0x88 (string) into the packet copy",
+   "name": "meta.copy_room_icon",
+   "pattern": "mov\\s+esi, 0x88"
   }
  ],
  "functions": {
@@ -2194,7 +2290,10 @@
    "N_PLAYERS": 2,
    "PLAYERS": 352,
    "PLAYER_NAME": 0,
-   "PLAYER_STRIDE": 104
+   "PLAYER_STRIDE": 104,
+   "ROOM_CRC": 128,
+   "ROOM_ICON": 136,
+   "ROOM_NAME": 104
   },
   "STATUS": {
    "DURATION": 20,
@@ -2295,6 +2394,9 @@
  "strings": {
   "0x100b506fb": "name",
   "0x100b581ba": "MaxMoney",
+  "0x100b60262": "match_room_crc",
+  "0x100b60271": "match_room_name",
+  "0x100b60281": "match_room_icon",
   "0x100b62c6a": "left",
   "0x100b62c6f": "right",
   "0x100b6799c": "Assets/JSON/LevelDefinitions/",

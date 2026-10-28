@@ -153,14 +153,30 @@ def _sacrifices(gd: "GameData | None", tname: str, seq: list[int]) -> bool:
     return any(w is not None and _has_task(w.tasks, "Sacrifice") for w in rt.weapons)
 
 
+#: [every-send] relative interval tolerance of the (bloon, interval) fallback of :func:`_find_send`
+SEND_INTERVAL_RTOL = 0.02
+
+
 def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -> str:
+    """The BloonSetDef of a sent wave: (bloon, quantity == count), nearest interval. [every-send] A wave whose queue
+    ``count`` already dropped (it starts spawning before the first frame that shows it: a subsampled trace,
+    ``BTDB_TRACE_EVERY`` > 1; PinkGroup1, 3 Pinks 0.05 s apart, read as 2) falls back to (bloon, quantity > count,
+    interval within :data:`SEND_INTERVAL_RTOL`): every interval is unique per bloon in ``gd.sends`` (6.24, all
+    rulesets: tests/trace/test_subsampled_inputs.py). Else ``?{bloon}x{count}@{interval}``."""
     if gd is not None:
         best, err = None, 1e9
-        sends = gd.sends.values() if isinstance(gd.sends, dict) else gd.sends
+        sends = list(gd.sends.values() if isinstance(gd.sends, dict) else gd.sends)
         for s in sends:
             if s.bloon == bloon and int(s.quantity) == int(count):
                 e = abs(float(s.interval) - float(interval))
                 if e < err:
+                    best, err = s.name, e
+        if best is not None:
+            return best
+        for s in sends:
+            if s.bloon == bloon and int(s.quantity) > int(count):
+                e = abs(float(s.interval) - float(interval))
+                if e <= SEND_INTERVAL_RTOL * max(float(s.interval), 1e-9) and e < err:
                     best, err = s.name, e
         if best is not None:
             return best
@@ -210,7 +226,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       the balance, so the drop is the click.
     * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it at
       APPLY_ACTIONS as the button's BeginFiring and TOWERS fires it: frame ``t`` already shows the weapon in cooldown
-      with timer 0 and the new tasks unmoved).
+      with timer 0 and the new tasks unmoved). [every-ab] A ManuallyFired weapon first seen on a tower already listed
+      counts from 0 shots (bought since the previous frame), so a use between two frames of a subsampled trace counts.
     * [sim-chinook-ability] a new ``CCollectableTask`` owned by the aircraft of a placed tower without abilities of its
       own (v1-v3: owner = parent id + 1; v4: the aircraft record's ``parent_id``) whose aircraft has a crate ability
       (:func:`aircraft_crate_slot`, the Heli x/4 Vital Supplies slot 8) -> ``UseAbility(parent, slot)`` at ``t`` (the
@@ -390,6 +407,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         for tid, tw in cur_towers.items():
             tr = towers[s].get(tid)
             tname = nm.tower(tw["type"])
+            tracked = tr is not None  # [every-ab] the tower was listed in an earlier frame of this field
             if tr is None:
                 ref = None
                 if gd is not None and tname in gd.powers:
@@ -433,6 +451,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     key = (tid, int(wp["slot"]))
                     prev_shots = manual_shots[s].get(key)
                     prev_state = manual_state[s].get(key)
+                    if prev_shots is None and tracked:
+                        # [every-ab] an ability weapon first seen on a tower listed before was bought since the
+                        # previous frame and starts from 0 shots: with a subsampled trace (BTDB_TRACE_EVERY > 1) a
+                        # use between the purchase and this frame is a shot already counted (dreadbloon 230343: the
+                        # Technological Terror tier bought at 61540, fired at 61542, sold at 61544; at N = 6 the frame
+                        # 61542 shows it first, already fired; at N = 1 a Village bought and used in one tick, 57419)
+                        prev_shots = 0
                     manual_shots[s][key] = int(wp["shots"])
                     manual_state[s][key] = int(wp["state"])
                     if prev_shots is not None and int(wp["shots"]) > prev_shots:

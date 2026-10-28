@@ -18,6 +18,9 @@
 //   the header declares the new type, see bloonsim/trace/format.py): a `players` record (type 24) next to each `setup`
 //   record, the two player names of the match's SMatchMetadata (CGame+0xe8 packet copy +0xaf8, players[2] +0x160
 //   stride 0x68, name std::string first; filled by CGameScreen::EnterSpectateGame for Battles TV, empty otherwise).
+//   Format version 8 (data-ingest2; 7 was the additive players record above under header version 6): the players
+//   record continues with the match's arena room from the same SMatchMetadata copy (match_room_name +0x68,
+//   match_room_crc +0x80, match_room_icon +0x88; optional JSON keys, empty / 0 when the replay has none).
 //   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
 //
 // Channels
@@ -234,7 +237,10 @@ const Schema kSchemas[] = {
      "slot n_players pad  (then n_players x [u16 len, bytes]; v7 addition, written right after each setup record of "
      "the slot: the SMatchMetadata player names, CGame+0xe8 packet copy +0xaf8 (SGameScreenPacket::operator= "
      "@0x100213cc7) +0x160 + 0x68 i, std::string (SPlayerMetadata name, JSON key name); set by "
-     "CGameScreen::EnterSpectateGame @0x1004c139a (Battles TV), empty strings otherwise)"},
+     "CGameScreen::EnterSpectateGame @0x1004c139a (Battles TV), empty strings otherwise; v8: then the room, "
+     "[u16 len, bytes] match_room_name (+0x68 std::string), u64 match_room_crc (+0x80), [u16 len, bytes] "
+     "match_room_icon (+0x88 std::string), optional JSON keys of SMatchMetadata(json) @0x100179014: empty / 0 "
+     "when absent)"},
     {R_NOTE, "note", "<H", "len  (then bytes)"},
 };
 
@@ -1407,7 +1413,7 @@ std::string json_escape(const std::string& s) {
 // The trace header JSON: written after "BTDBTRC1" + u32 length by out_open and copied into the ring's header area
 // by ring_begin_match (one string for both channels).
 std::string header_json(const std::string& extra_json) {
-    std::string js = "{\"format\":\"btdb-trace\",\"version\":6,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
+    std::string js = "{\"format\":\"btdb-trace\",\"version\":8,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
     char u[40];
     snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
              kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
@@ -1559,8 +1565,19 @@ void send_players(int slot, uintptr_t game) {
         r.u16(static_cast<uint16_t>(s.size()));
         r.bytes(s.data(), s.size());
     }
+    // v8: the arena room (meta.room_*; SMatchMetadata::operator= copies all three into the packet, meta.copy_room_*)
+    std::string room = read_string(meta + SMETA_ROOM_NAME), icon = read_string(meta + SMETA_ROOM_ICON);
+    if (room.size() > 255) room.resize(255);
+    if (icon.size() > 255) icon.resize(255);
+    uint64_t crc = rd<uint64_t>(meta, SMETA_ROOM_CRC);
+    r.u16(static_cast<uint16_t>(room.size()));
+    r.bytes(room.data(), room.size());
+    r.u64(crc);
+    r.u16(static_cast<uint16_t>(icon.size()));
+    r.bytes(icon.data(), icon.size());
     emit(R_PLAYERS, r);
     logf("players slot %d: '%s' vs '%s'", slot, names[0].c_str(), names[1].c_str());
+    logf("room slot %d: '%s' crc %#llx icon '%s'", slot, room.c_str(), (unsigned long long)crc, icon.c_str());
 }
 
 void send_setup(int slot, uintptr_t game, uintptr_t prof) {

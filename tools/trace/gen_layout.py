@@ -397,6 +397,24 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("player.name_key", 0x100178686, r"0x100b506fb", "SPlayerMetadata(json) ctor: key \"name\""),
     ("player.name_dst", 0x1001786AE, r"mov\s+rsi, rbx", "SPlayerMetadata ctor: destination = this+0"),
     ("player.name_read", 0x1001786B1, r"call\s+0x100016f70", "SPlayerMetadata ctor: JSON_PropertyReader::Read<std::string>(this+0, \"name\")"),
+    # v8 players record: the arena room of the match, three optional keys of SMatchMetadata(json) @0x100179014
+    # (JSON_PropertyReader::ReadIfExists: absent keys leave the fields empty / 0); r13 = this (0x10017902b)
+    ("meta.room_name_ptr", 0x10017904C, r"lea\s+rax, \[rdi \+ 0x68\]", "SMatchMetadata(json) ctor: this+0x68 (std::string) ..."),
+    ("meta.room_name_slot", 0x100179050, r"mov\s+qword ptr \[rbp - 0xe8\], rax", "... kept at [rbp-0xe8]"),
+    ("meta.room_icon_ptr", 0x100179067, r"lea\s+rax, \[rdi \+ 0x88\]", "SMatchMetadata ctor: this+0x88 (std::string) ..."),
+    ("meta.room_icon_slot", 0x10017906E, r"mov\s+qword ptr \[rbp - 0xe0\], rax", "... kept at [rbp-0xe0]"),
+    ("meta.room_crc_key", 0x100179258, r"0x100b60262", "SMatchMetadata ctor: key \"match_room_crc\""),
+    ("meta.room_crc_dst", 0x10017926B, r"lea\s+rsi, \[r13 \+ 0x80\]", "... read into this+0x80 ..."),
+    ("meta.room_crc_read", 0x10017927D, r"call\s+0x100029ac4", "... by JSON_PropertyReader::ReadIfExists<unsigned long long> (u64)"),
+    ("meta.room_name_key", 0x100179297, r"0x100b60271", "SMatchMetadata ctor: key \"match_room_name\" ..."),
+    ("meta.room_name_dst", 0x1001792B5, r"mov\s+rsi, qword ptr \[rbp - 0xe8\]", "... read into this+0x68 ..."),
+    ("meta.room_name_read", 0x1001792BC, r"call\s+0x10008dad0", "... by ReadIfExists<std::string>"),
+    ("meta.room_icon_key", 0x1001792D6, r"0x100b60281", "SMatchMetadata ctor: key \"match_room_icon\" ..."),
+    ("meta.room_icon_dst", 0x1001792F4, r"mov\s+rsi, qword ptr \[rbp - 0xe0\]", "... read into this+0x88 ..."),
+    ("meta.room_icon_read", 0x1001792FB, r"call\s+0x10008dad0", "... by ReadIfExists<std::string>"),
+    ("meta.copy_room_name", 0x1004C27D1, r"lea\s+rdi, \[rbx \+ 0x68\]", "SMatchMetadata::operator= copies +0x68 (string) ..."),
+    ("meta.copy_room_crc", 0x1004C27E5, r"mov\s+qword ptr \[rbx \+ 0x80\], rax", "... +0x80 (u64) ..."),
+    ("meta.copy_room_icon", 0x1004C27EC, r"mov\s+esi, 0x88", "... and +0x88 (string) into the packet copy"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -407,6 +425,9 @@ STRINGS: dict[int, str] = {
     0x100B581BA: "MaxMoney",
     0x100B73893: "W_M",
     0x100B506FB: "name",  # player.name_key (SPlayerMetadata)
+    0x100B60262: "match_room_crc",  # meta.room_crc_key (v8 players record)
+    0x100B60271: "match_room_name",  # meta.room_name_key
+    0x100B60281: "match_room_icon",  # meta.room_icon_key
 }
 
 # Pointer tables of strings: name -> (address, expected strings in index order)
@@ -648,7 +669,9 @@ LAYOUT: dict[str, dict[str, int]] = {
     "APP": {"SCREEN_MANAGER": 0x38},
     "SCREEN": {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118},
     "LNODE": {"NEXT": 0x8, "VALUE": 0x10},
-    "SMETA": {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0, "N_PLAYERS": 2},
+    # v8: the room fields (meta.room_*): name std::string +0x68, crc u64 +0x80, icon std::string +0x88
+    "SMETA": {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0, "N_PLAYERS": 2,
+              "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88},
 }
 
 

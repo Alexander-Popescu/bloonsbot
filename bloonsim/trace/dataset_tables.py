@@ -27,7 +27,9 @@ economy and is never pooled with it):
 Player filter (``build_tables(recs, rank_max=N)``): only players whose leaderboard rank (``players[slot].rank``,
 the auto-recorder's attribution) is at most ``N`` contribute rows (placements, sequences, openings, farms, eco,
 send timing, powers, the rushes they sent and the reactions they made); a match with no such player is left out.
-``rank_max=None`` (the default) keeps every human player. Weight of a player's rows (section 2.2): the winner's
+``rank_max=None`` (the default) keeps every human player. [pwf] A match whose sends are not attributed to a sender
+(Play With Fire: every wave also enters the sender's own field, :func:`sends_attributed`) is left out of every send,
+rush and reaction table and prior; its placements, upgrades, abilities and powers stay in. Weight of a player's rows (section 2.2): the winner's
 :data:`WEIGHT_WINNER`, the loser's :data:`WEIGHT_LOSER`, both :data:`WEIGHT_UNKNOWN` when ``result.winner`` is None.
 
 Rush (``RUSH_*``): a cluster of one player's sends with gaps of at most ``RUSH_GAP_TICKS`` whose total cost is at
@@ -62,8 +64,9 @@ import numpy as np
 from numpy.random import Generator  # the caller's seeded generator; this module never creates or seeds one
 
 #: 2: placements, sequences, per-group ``slots`` and ``rank_max``; 3: ``duplicates`` (later recordings of one match
-#: are left out of the tables, :func:`duplicates`)
-TABLES_VERSION = 3
+#: are left out of the tables, :func:`duplicates`); 4: ``sends_unattributed`` (Play With Fire matches stay out of the
+#: send / rush / reaction tables, :func:`sends_attributed`)
+TABLES_VERSION = 4
 RUSH_GAP_TICKS = 180
 RUSH_MIN_COST = 250.0
 RUSH_INCOME_MULT = 1.0
@@ -110,6 +113,29 @@ _STEP_KINDS = {"PlaceTower": "place", "UpgradeTower": "upgrade", "SellTower": "s
 DUP_TICK_TOL = 600
 #: and at least this share of the (player, placement / upgrade / send) multiset in common (of the larger one)
 DUP_MIN_OVERLAP = 0.95
+#: [pwf] rule files whose sends also enter the sender's own field (``Modes/PlayWithFire.mode``:
+#: ``BloonSpawnSendToSelf: true``): both receivers' queues get every wave, so a wave's sender is not known
+SEND_TO_SELF_RULES = ("Modes/PlayWithFire",)
+
+
+def _rule_stem(rule: str) -> str:
+    r = str(rule)
+    return r[:-len(".mode")] if r.endswith(".mode") else r
+
+
+def rules_attribute_sends(rules: Iterable[str] | None) -> bool:
+    """[pwf] Whether a match with these recorded rule files (the setup record's ``rules``) attributes every sent
+    wave to one sender: False when a rule sends to self (:data:`SEND_TO_SELF_RULES`)."""
+    return not any(_rule_stem(r) in SEND_TO_SELF_RULES for r in (rules or ()))
+
+
+def sends_attributed(rec: dict[str, Any]) -> bool:
+    """[pwf] The record's ``sends_attributed`` (records before it: from its ``rules``). A match whose sends are not
+    attributed (Play With Fire) is left out of every send / rush / reaction table and prior (``send_timing``,
+    ``rushes``, ``reaction``, the eco table's send columns, the sequences' ``eco_sends`` / ``sends_by_round``,
+    ``rush_rate`` exposure); its placements, upgrades, abilities and powers stay in."""
+    v = rec.get("sends_attributed")
+    return bool(v) if v is not None else rules_attribute_sends(rec.get("rules"))
 
 
 def match_signature(rec: dict[str, Any]) -> tuple:
@@ -308,8 +334,11 @@ def _is_eco_send(s: dict[str, Any]) -> bool:
 
 # ------------------------------------------------------------------------------------------------------------------
 def rush_events(rec: dict[str, Any]) -> list[dict[str, Any]]:
-    """Rush events of one match (see the module docstring)."""
+    """Rush events of one match (see the module docstring); none when its sends are not attributed
+    (:func:`sends_attributed`)."""
     out: list[dict[str, Any]] = []
+    if not sends_attributed(rec):
+        return out
     acts = rec["actions"]
     last_tick = rec["ticks"][1]
     for p in (0, 1):
@@ -428,6 +457,8 @@ def send_timing(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dic
                                          "regen": 0, "boosted": 0, "n": 0, "sender_rounds": 0, "cost": []})
 
     for rec in recs:
+        if not sends_attributed(rec):  # [pwf]
+            continue
         boosts = {p: [a["tick"] for a in rec["actions"] if a["p"] == p and a["type"] == "ActivatePower"
                       and a.get("category") == "Bloon"] for p in (0, 1)}
         by: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
@@ -535,6 +566,7 @@ def power_usage(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dic
 def eco_curves(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict[str, Any]:
     cells: dict[tuple[str, int], dict[str, list[float]]] = {}
     for rec in recs:
+        attributed = sends_attributed(rec)  # [pwf] the send columns only from attributed sends
         for p in _slots(rec, keep):
             rs = rec["round_state"][str(p)]
             for rk, st in rs.items():
@@ -547,9 +579,10 @@ def eco_curves(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict
                     c["board_spent"].append(st["board_spent"])
                     c["lives"].append(st["lives"])
                     c["farms"].append(st["farms"])
-                    c["sends"].append(len(ss))
-                    c["eco_gained"].append(float(sum(s["eco"] or 0.0 for s in ss)))
-                    c["send_cost"].append(float(sum(s["cost"] or 0.0 for s in ss)))
+                    if attributed:
+                        c["sends"].append(len(ss))
+                        c["eco_gained"].append(float(sum(s["eco"] or 0.0 for s in ss)))
+                        c["send_cost"].append(float(sum(s["cost"] or 0.0 for s in ss)))
     out: dict[str, Any] = {}
     for (m, r), c in sorted(cells.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         out.setdefault(m, {})[str(r)] = {k: quantiles(v) for k, v in sorted(c.items())}
@@ -682,7 +715,8 @@ def sequences(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[
     purchase order (:data:`STEP_COLUMNS`; absent fields None), ``purchase_key`` = the keys of the first
     :data:`SEQUENCE_KEY_N` place / upgrade steps, ``eco_sends`` = the player's eco sends from the queue scan
     (:data:`ECO_SEND_COLUMNS`, :data:`ECO_SEND_MIN_RATIO`), ``sends_by_round`` = ``{round: {sends, cost, eco_sends,
-    eco_cost, eco}}`` over all the player's sends."""
+    eco_cost, eco}}`` over all the player's sends (both None when the match's sends are not attributed,
+    :func:`sends_attributed`)."""
     out: list[dict[str, Any]] = []
     for rec in recs:
         for p in _slots(rec, keep):
@@ -695,7 +729,8 @@ def sequences(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[
                 s.update(i=len(steps), kind=kind, sacrificed=bool(a.get("sacrificed")) if kind == "sell" else None)
                 s["key"] = step_key(s)
                 steps.append(s)
-            sends = [s for s in rec["sends"] if s["p"] == p]
+            attributed = sends_attributed(rec)  # [pwf] unattributed: eco_sends / sends_by_round None
+            sends = [s for s in rec["sends"] if s["p"] == p] if attributed else []
             by_round: dict[str, dict[str, Any]] = {}
             for s in sends:
                 c = by_round.setdefault(str(s["r"]), {"sends": 0, "cost": 0.0, "eco_sends": 0, "eco_cost": 0.0,
@@ -709,8 +744,10 @@ def sequences(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[
             out.append({**_player_cols(rec, p), "last_round": _last_round(rec, p),
                         "purchase_key": [s["key"] for s in steps if s["kind"] in ("place", "upgrade")][:SEQUENCE_KEY_N],
                         "steps": steps,
-                        "eco_sends": [{c: s.get(c) for c in ECO_SEND_COLUMNS} for s in sends if _is_eco_send(s)],
-                        "sends_by_round": dict(sorted(by_round.items(), key=lambda kv: int(kv[0])))})
+                        "eco_sends": ([{c: s.get(c) for c in ECO_SEND_COLUMNS} for s in sends if _is_eco_send(s)]
+                                      if attributed else None),
+                        "sends_by_round": (dict(sorted(by_round.items(), key=lambda kv: int(kv[0])))
+                                           if attributed else None)})
     return out
 
 
@@ -761,6 +798,8 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None) ->
         defended = [e for e in every if e["defender"] in keep[e["match_id"]]]
         base: list[int] = []
         for rec in rs:
+            if not sends_attributed(rec):  # [pwf] its rush windows are unknown
+                continue
             bg = baseline_gaps(rec, [e for e in every if e["match_id"] == rec["match_id"]])
             for p in keep[rec["match_id"]]:
                 base += bg[p]
@@ -768,6 +807,7 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None) ->
         pdelays = [e["power_delay"] for e in defended if e["power_delay"] is not None]
         out["groups"][g] = {
             "matches": [r["match_id"] for r in rs],
+            "sends_unattributed": [r["match_id"] for r in rs if not sends_attributed(r)],
             "slots": {r["match_id"]: list(keep[r["match_id"]]) for r in rs},
             "send_timing": send_timing(rs, keep),
             "rushes": rushes,
@@ -824,6 +864,8 @@ def build_priors(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict
                 top[k3] = e
         slots = tg.get("slots") or {}
         for rec in rs:
+            if not sends_attributed(rec):  # [pwf] no rush outcome is known for its sender-rounds
+                continue
             for p in slots.get(rec["match_id"], (0, 1)):
                 for rk, st in rec["round_state"][str(p)].items():
                     r = int(rk)

@@ -44,6 +44,8 @@ class TraceSetup:
     #: [spectator] the match record says the trace was recorded spectating (Battles TV: both fields are mirrors,
     #: ``simtype0 = simtype1 = 1``) -> ``MatchConfig.spectator`` (round starts, tower reseeds and lives from the trace)
     spectating: bool = False
+    #: [v8] the arena room of the match (``Trace.room``: name, crc, icon); None before recorder v8
+    room: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
     fit: "MapFit | None" = None
 
@@ -380,6 +382,8 @@ def trace_setup(tr: "Trace", gd: "GameData", *, fit_map: bool = True) -> TraceSe
     fitted from bloon positions (``fit_map``) and loadouts are inferred from what was placed / used."""
     out = TraceSetup()
     out.spectating = bool((tr.match or {}).get("spectating"))
+    room = getattr(tr, "room", None)
+    out.room = room() if callable(room) else None
     recs = {s: tr.setup(s) for s in (0, 1)}
     map_names = [r[0] for r in gd.map_list]
     if any(recs.values()):
@@ -454,6 +458,8 @@ def describe(st: TraceSetup) -> list[str]:
          f"slot1 {st.towers[1]} powers {st.powers[1]}"]
     if st.spectating:
         L.append("recorded spectating: both fields are mirrors (round flow, tower reseeds and lives from the trace)")
+    if st.room is not None:
+        L.append(f"room {st.room['name']!r} crc {st.room['crc']:#x} icon {st.room['icon']!r}")
     return L + list(st.notes)
 
 
