@@ -2036,7 +2036,10 @@ FAST_FORWARD = (544.0, 629.0)
 #: one page = the four visible cards = two rows; the drag runs up the gap between the two columns (x ~500) from
 #: below the second row to the first row's top, in ``LIST_DRAG_STEPS`` moves with a still hold before the release
 #: (no fling). ``{"page": "cycle"}`` scrolls ``iteration // 4`` pages down from the top of a freshly opened list.
-LIST_PAGE_DRAG: tuple[tuple[float, float], tuple[float, float]] = ((500.0, 640.0), (500.0, 240.0))
+#: 2026-10-27 23:17 run: a 400 pt drag scrolled the list ~500 pt (the row above the first full row cut off at the top
+#: despite the hold), so the drag is 320 pt; the Popular list held 8 cards that night (two pages), the two clicks on
+#: the empty third row timed out harmlessly.
+LIST_PAGE_DRAG: tuple[tuple[float, float], tuple[float, float]] = ((500.0, 640.0), (500.0, 320.0))
 #: the news panel's BACK button (window point; dryrun0 shot 04 of 2026-10-26: the arrow at the bottom left, the same
 #: spot as the Battles TV list's back button). The script clicks it as a fixed point: the click map never had a
 #: NEWS.back entry, which ended the 2026-10-27 22:31 run on the first news panel.

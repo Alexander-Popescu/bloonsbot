@@ -135,7 +135,7 @@ def test_script_page_scrolls_the_list_one_page_per_four_cards(rig_factory, tmp_p
     drags = [sum(e.startswith("down") for e in b.log) for b in rig.backends]
     assert drags == [0, 0, 0, 0, 1, 1]  # the fifth and sixth cards are on page 1
     b = rig.backends[4]
-    assert b.log[0] == "down 500.0 640.0" and b.log[-2] == "up 500.0 240.0" and b.log[-1] == "click left 314.0 329.0"
+    assert b.log[0] == "down 500.0 640.0" and b.log[-2] == "up 500.0 320.0" and b.log[-1] == "click left 314.0 329.0"
     assert sum(e.startswith("move") for e in b.log) == S.LIST_DRAG_STEPS
     assert S.RECORD_SCRIPT.index({"page": "cycle"}) < S.RECORD_SCRIPT.index({"card": "cycle"})
     res = S.run_script(rig.cfg(dry_out=tmp_path / "sc2", armed=False), rig.comps(),
