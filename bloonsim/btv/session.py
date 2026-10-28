@@ -2069,6 +2069,9 @@ def name_keys(name: str) -> tuple[list[str], list[str]]:
         else:
             skipped.append(ch)
     return keys, skipped
+#: cards swept per list when no names are searched: the Popular list held 8 (two pages) on 2026-10-27; the loop
+#: then moves to the next ``--category`` (comma list) and starts over, the dataset's dedupe catching repeats
+LIST_SWEEP_CARDS = 8
 LIST_DRAG_STEPS = 10
 LIST_DRAG_HOLD_S = 0.4
 LIST_DRAG_SETTLE_S = 1.5
@@ -2195,6 +2198,10 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
     steps = list((RECORD_SCRIPT if armed else DEFAULT_SCRIPT) if steps is None else steps)
     names = [n.strip() for n in (cfg.names or []) if n and n.strip()]
     per = max(1, int(cfg.per_name or 1))
+    categories = [c.strip().lower() for c in str(cfg.category or "popular").split(",") if c.strip()] or ["popular"]
+    for c in categories:
+        if c not in CATEGORY_POINTS:
+            raise ValueError(f"unknown Battles TV category {c!r}")
     repeat = int(cfg.matches) if cfg.matches else (len(names) * per if names else 1)
     repeat = max(1, min(repeat, len(names) * per) if names else repeat)
     out = _dry_dir(cfg)
@@ -2223,8 +2230,11 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
         return refuse("components missing (navigator)")
 
     for it in range(repeat):
-        card_index = it % per if names else it  # the card taken this iteration (within the searched name's list)
+        # the card taken this iteration: within the searched name's list, or, sweeping the lists (no names), card
+        # ``it mod LIST_SWEEP_CARDS`` of category ``categories[(it // LIST_SWEEP_CARDS) mod len]``, round after round
+        card_index = it % per if names else it % LIST_SWEEP_CARDS
         name = names[it // per] if names else None
+        category = categories[(it // LIST_SWEEP_CARDS) % len(categories)] if not names else categories[0]
         run: dict[str, Any] = {"iteration": it, "done": 0, "recorder": [], "trace": None, "name": name,
                                "card": card_index}
         summary["runs"].append(run)
@@ -2300,9 +2310,9 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                     x, y = (float(v) for v in st["click"])
                     click(x, y, str(st.get("name", "")))
                 elif "category" in st:
-                    name = str(cfg.category if st["category"] == "cfg" else st["category"]).lower()
-                    x, y = CATEGORY_POINTS[name]
-                    click(x, y, f"category_{name}")
+                    cat = category if st["category"] == "cfg" else str(st["category"]).lower()
+                    x, y = CATEGORY_POINTS[cat]
+                    click(x, y, f"category_{cat}")
                 elif "card" in st:
                     k = card_index % len(LIST_CARDS) if st["card"] == "cycle" else int(st["card"])
                     x, y = LIST_CARDS[k % len(LIST_CARDS)]

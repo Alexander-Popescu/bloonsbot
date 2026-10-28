@@ -61,8 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
                                                          "map); default steps: session.RECORD_SCRIPT (one replay)")
     sc.add_argument("--matches", type=int, default=None, help="iterations (launch, one replay, quit) of the script "
                                                              "(default 1; with --names: every name x --per-name)")
-    sc.add_argument("--category", default="popular", choices=("live", "trending", "popular", "followed"),
-                    help="the Battles TV list of the {\"category\": \"cfg\"} step")
+    sc.add_argument("--category", default="popular,trending",
+                    help="the Battles TV lists swept by the {\"category\": \"cfg\"} step, a comma list of live, "
+                         "trending, popular, followed (default popular,trending: 8 cards of each, round after round)")
     sc.add_argument("--names", type=Path, default=None, help="players to search for, one per line (# comments); "
                                                             "the {\"search\": \"cfg\"} step")
     sc.add_argument("--per-name", type=int, default=4, help="cards recorded per searched name (default 4)")

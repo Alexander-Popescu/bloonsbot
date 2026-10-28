@@ -144,6 +144,24 @@ def test_script_page_scrolls_the_list_one_page_per_four_cards(rig_factory, tmp_p
     assert res["exit"] == S.EXIT_OK and rig.backends[-1].log[0] == "down 500.0 640.0"
 
 
+def test_script_sweeps_the_lists_eight_cards_each_round_after_round(rig_factory, tmp_path):
+    rig = rig_factory()
+    steps = [{"category": "cfg"}, {"page": "cycle"}, {"card": "cycle"}]
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=False, matches=18, category="popular,trending")
+    res = S.run_script(cfg, rig.comps(), steps, sleep=lambda s: None)
+    assert res["exit"] == S.EXIT_OK and len(rig.backends) == 18
+    cats = [next(e for e in b.log if e.startswith("click")) for b in rig.backends]
+    assert cats[:8] == ["click left 416.0 186.0"] * 8 and cats[8:16] == ["click left 226.0 186.0"] * 8
+    assert cats[16:] == ["click left 416.0 186.0"] * 2  # round two: Popular again
+    drags = [sum(e.startswith("down") for e in b.log) for b in rig.backends]
+    assert drags[:8] == [0, 0, 0, 0, 1, 1, 1, 1] and drags[8:16] == [0, 0, 0, 0, 1, 1, 1, 1] and drags[16:] == [0, 0]
+    assert rig.backends[16].log[-1] == "click left 314.0 329.0"  # card 0 again
+    assert [r["card"] for r in res["runs"]][:9] == [0, 1, 2, 3, 4, 5, 6, 7, 0]
+    with pytest.raises(ValueError):
+        S.run_script(rig.cfg(dry_out=tmp_path / "x", armed=False, category="nope"), rig.comps(), steps,
+                     sleep=lambda s: None)
+
+
 def test_script_search_types_each_name_and_takes_per_name_cards(rig_factory, tmp_path):
     rig = rig_factory()
     steps = [{"search": "cfg"}, {"page": "cycle"}, {"card": "cycle"}]
