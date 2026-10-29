@@ -87,6 +87,8 @@ def pro_room(run: Mapping[str, Any], words: str = PRO_ROOM_WORDS) -> tuple[bool 
     """(pro, room text) of a recorded iteration: None when no room was recorded (unknown: ingested, flagged),
     else whether the room's name or icon holds one of ``words`` (case-insensitive)."""
     rooms = [e for e in run.get("recorder", []) if e.get("kind") == "room"]
+    if not rooms and run.get("replay"):  # the replay posture: the room comes with the captured file's metadata
+        rooms = [{"name": run["replay"].get("room") or "", "icon": run["replay"].get("icon") or ""}]
     if not rooms:
         return None, ""
     text = " ".join(f"{e.get('name', '')} {e.get('icon', '')}" for e in rooms).strip()
@@ -97,9 +99,18 @@ def pro_room(run: Mapping[str, Any], words: str = PRO_ROOM_WORDS) -> tuple[bool 
     return ok, text
 
 
-def features_for(recorder: bool) -> str:
+#: the replay-capture posture (2026-10-29): the dylib copies the replay file the client downloads when a card is
+#: opened (branch replay-dump: feature ``replay``, hook at CSpectateClient::DigestReplay, files under
+#: ``<traces>/replays/<match id>.replay`` + ``.meta.json``, log line ``replay <id> bytes=N map=.. players=..``);
+#: no frame recording (no ``trace``), so a card takes seconds, not the match's length
+REPLAY_FEATURES = "replay,screen,input"
+
+
+def features_for(recorder: bool, replay: bool = False) -> str:
     """The dylib's features of a launch: ``run`` (``recorder=True``) records and navigates, a dry run only
-    navigates."""
+    navigates, the replay posture (``replay``) captures replay files and navigates."""
+    if replay:
+        return REPLAY_FEATURES
     return ARMED_FEATURES if recorder else DRY_FEATURES
 
 #: menu transitions: the only clicks of ``dryrun --phase 1`` (design 1b.1, 2 D2). ``row[*]`` = any row index.
@@ -302,6 +313,7 @@ class SessionConfig:
     names: list[str] | None = None  # script mode: the players searched for, ``per_name`` cards each (SEARCH step)
     per_name: int = 4
     pro_rooms: str = PRO_ROOM_WORDS  # script mode: the arena rooms that count as pro play (comma list of words)
+    replay: bool = False  # script mode: the replay-capture posture (REPLAY_FEATURES, REPLAY_SCRIPT)
     route: str = "auto"
     ff: bool = False
     ff_trial: bool = False
@@ -411,6 +423,8 @@ _LOG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ended", re.compile(r"match (?P<index>\d+) ended(?: \((?P<detail>.*)\))?")),
     ("players", re.compile(r"players slot (?P<slot>\d+): '(?P<p0>.*)' vs '(?P<p1>.*)'$")),
     ("room", re.compile(r"room slot (?P<slot>\d+): '(?P<name>.*)' crc (?P<crc>0x[0-9a-fA-F]+|0) icon '(?P<icon>.*)'$")),
+    ("replay", re.compile(r"replay (?P<match_id>\S+) bytes=(?P<bytes>\d+) map=(?P<map>\S*) players='(?P<p0>.*)' vs "
+                          r"'(?P<p1>.*?)'(?: room='(?P<room>.*)' icon='(?P<icon>.*)')?$")),
     ("dormant", re.compile(r"DORMANT")),
     ("open_failed", re.compile(r"cannot open (?P<path>\S+)")),
     ("unloaded", re.compile(r"recorder unloaded")),
@@ -431,7 +445,7 @@ def parse_recorder_line(line: str) -> dict[str, Any] | None:
             if v is None:
                 continue
             ev[k] = int(v) if k in ("pid", "index", "local_slot", "spectating", "online_flag", "slot", "mode",
-                                    "rules", "towers") else v
+                                    "rules", "towers", "bytes") else v
         return ev
     return None
 
@@ -2113,6 +2127,17 @@ RECORD_SCRIPT: list[dict[str, Any]] = [
     {"click": list(FAST_FORWARD), "name": "fast_forward"}, {"wait": 2}, {"shot": "spectating"},
     {"wait_quiet": 15, "timeout": 2400}, {"shot": "ended"},
 ]
+#: the replay-capture script (2026-10-29, :data:`REPLAY_FEATURES`): open the card, wait for the dylib's ``replay``
+#: line (the file is written when the client decodes the download, before the match plays), quit. Seconds per card.
+REPLAY_SCRIPT: list[dict[str, Any]] = [
+    {"expect": "MAIN_MENU"},
+    {"click": [743.8, 592.5], "name": "battles_tv"}, {"wait": 8},
+    {"category": "cfg"}, {"wait": 6},
+    {"search": "cfg"},
+    {"page": "cycle"}, {"shot": "list"},
+    {"card": "cycle"},
+    {"wait_log": "replay", "timeout": 90}, {"wait": 2},
+]
 
 
 def attribute_search(run: dict[str, Any], names: Sequence[str], log: SessionLog, *,
@@ -2215,8 +2240,10 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
     "timeout": s}`` (this iteration's trace file unchanged for ``s`` seconds = the match is over). A timeout ends the
     iteration; a ``match_detected`` with ``spectating`` false (the user's own match) stops everything. No
     detector-driven navigation: the detector is only consulted by ``expect``."""
-    armed = bool(cfg.armed)
-    steps = list((RECORD_SCRIPT if armed else DEFAULT_SCRIPT) if steps is None else steps)
+    replay = bool(cfg.replay)
+    armed = bool(cfg.armed or replay)  # the replay posture clicks cards too: the approved-click-map gate applies
+    steps = list((REPLAY_SCRIPT if replay else RECORD_SCRIPT if armed else DEFAULT_SCRIPT) if steps is None
+                 else steps)
     names = [n.strip() for n in (cfg.names or []) if n and n.strip()]
     per = max(1, int(cfg.per_name or 1))
     categories = [c.strip().lower() for c in str(cfg.category or "popular").split(",") if c.strip()] or ["popular"]
@@ -2264,9 +2291,15 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
             new = tail.poll()
             for ev in new:
                 log.row("recorder", event=ev["kind"], **{k: v for k, v in ev.items() if k != "kind"})
-                if ev["kind"] in ("match_detected", "recording", "setup", "players", "room", "ended"):
+                if ev["kind"] in ("match_detected", "recording", "setup", "players", "room", "ended", "replay"):
                     run["recorder"].append(ev)
                     summary["recorder"].append(ev)
+                if ev["kind"] == "replay":
+                    run["replay"] = {k: v for k, v in ev.items() if k != "kind"}
+                    if not any(e.get("kind") == "players" for e in run["recorder"] if e is not ev):
+                        # the replay posture has no players record: the file's metadata names the players
+                        run["recorder"].append({"kind": "players", "slot": 0, "p0": ev.get("p0", ""),
+                                                "p1": ev.get("p1", "")})
                 if ev["kind"] == "recording":
                     run["trace"] = ev.get("path")
                 if ev["kind"] == "match_detected" and not ev.get("spectating"):
@@ -2283,7 +2316,7 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
             if it and stop.path.exists():
                 raise StopRequested(f"stop file {stop.path}")
             tail.mark()
-            log.row("launch", recorder=armed, phase="script", iteration=it, features=features_for(armed))
+            log.row("launch", recorder=armed, phase="script", iteration=it, features=features_for(armed, replay))
             proc = comps.launcher(recorder=armed)
             factory = comps.backend_factory or armed_backend
             backend = GuardedBackend(factory(gate), stop, phase="phase1", deny_rects=load_deny_rects(cfg.click_map),
@@ -2373,7 +2406,9 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                 elif "wait_log" in st:
                     want, deadline = str(st["wait_log"]), time.monotonic() + float(st.get("timeout", 60))
                     log.row("wait_log", event=want, timeout=float(st.get("timeout", 60)))
-                    while not any(ev["kind"] == want for ev in poll_log()):
+                    # an event that already arrived during an earlier wait of this iteration counts
+                    while not any(ev["kind"] == want for ev in run["recorder"]) and not any(
+                            ev["kind"] == want for ev in poll_log()):
                         stop.check()
                         if time.monotonic() > deadline:
                             shot = nav.screenshot(f"wait_log_{want}_timeout")
@@ -2446,10 +2481,12 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                 log.row("search_failed", name=name, iteration=it)
         pro, room_text = pro_room(run, cfg.pro_rooms)
         run["room"], run["pro"] = room_text or None, pro
-        if pro is False and run.get("trace"):
-            # not pro play: never in the dataset; the raw trace goes when compacting (nothing to keep)
-            log.row("not_pro", trace=run["trace"], room=room_text, iteration=it)
-            if cfg.compact:
+        if pro is False and (run.get("trace") or run.get("replay")):
+            # not pro play: never in the dataset; the raw trace goes when compacting (nothing to keep). A captured
+            # replay file is small and stays (its meta.json carries the room; the replay dataset filters on it)
+            log.row("not_pro", trace=run.get("trace"), replay=(run.get("replay") or {}).get("match_id"),
+                    room=room_text, iteration=it)
+            if cfg.compact and run.get("trace"):
                 try:
                     Path(run["trace"]).unlink()
                     run["compact"] = {"ok": False, "reason": "not pro: raw trace deleted, not ingested"}
@@ -2461,6 +2498,7 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
             compact_trace(Path(run["trace"]), comps.dataset, log, run)
         log.row("run_end", iteration=it, end=run["end"], trace=run.get("trace"), bytes=run.get("bytes"),
                 name=name, card=card_index, room=run["room"], pro=pro, compact=run.get("compact"),
+                replay=run.get("replay"),
                 players=[(e.get("p0"), e.get("p1")) for e in run["recorder"] if e["kind"] == "players"][:1])
         if summary.get("end"):  # stop / safety / human: no further iteration
             break
@@ -2676,7 +2714,7 @@ def _real_launcher(cfg: SessionConfig) -> Callable[..., GameProc]:
 
         try:
             return _need(P, "launch")(dir=str(cfg.traces), every=max(1, int(cfg.every or 1)), ring=cfg.ring_name,
-                                      recorder=True, features=features_for(recorder))
+                                      recorder=True, features=features_for(recorder, bool(cfg.replay)))
         except ValueError as e:
             raise Refused(f"launch: {e}") from e
         except Exception as e:  # process.LaunchError (binary / dylib missing)

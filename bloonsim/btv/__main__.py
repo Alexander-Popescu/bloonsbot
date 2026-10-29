@@ -70,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--every", type=int, default=1, help="record every N-th tick (BTDB_TRACE_EVERY; default 1)")
     sc.add_argument("--compact", action="store_true", help="after each match: extract it into the dataset "
                                                           "(tools/build_dataset.py --ingest) and delete the raw trace")
+    sc.add_argument("--replay", action="store_true",
+                    help="capture each card's replay file instead of playing it back (dylib feature replay, files "
+                         "under <traces>/replays/; needs the approved click map; seconds per card)")
     sc.add_argument("--pro-rooms", default=S.PRO_ROOM_WORDS,
                     help="comma list of words of the arena rooms that count as pro play; a match in another room is "
                          "not ingested (default: ZOMG and above, boss arenas, tournaments)")
@@ -110,6 +113,7 @@ def config_from_args(a: argparse.Namespace) -> S.SessionConfig:
         cfg.menu_wait_s = a.settle_s
         cfg.armed, cfg.matches, cfg.category = a.armed, a.matches, a.category
         cfg.every, cfg.compact, cfg.per_name, cfg.pro_rooms = a.every, a.compact, a.per_name, a.pro_rooms
+        cfg.replay = a.replay
         if a.names is not None:
             lines = Path(a.names).read_text(encoding="utf-8").splitlines()
             cfg.names = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]

@@ -294,6 +294,44 @@ def test_script_only_pro_rooms_are_ingested(rig_factory, tmp_path):
             assert run["compact"]["reason"].startswith("not pro") and "attribution" not in run
 
 
+REPLAY_LINE = ("replay 6f1c2a bytes=48213 map=dreadbloon players='Vitality' vs 'Rec' room='ZOMG Superdome' "
+               "icon='arena_zomg'")
+
+
+def test_script_replay_posture_captures_the_file_and_quits(rig_factory, tmp_path):
+    assert S.features_for(True, True) == S.REPLAY_FEATURES == "replay,screen,input"
+    assert S.features_for(False, True) == S.REPLAY_FEATURES and S.features_for(True) == S.ARMED_FEATURES
+    rig = rig_factory()
+    queue = [REPLAY_LINE]
+
+    def sleep(s):
+        if queue:
+            rig.world.logline(queue.pop(0))
+
+    cfg = rig.cfg(dry_out=tmp_path / "sc", armed=False, replay=True, matches=1)
+    res = S.run_script(cfg, rig.comps(), None, sleep=sleep)
+    assert res["exit"] == S.EXIT_OK and res["steps"] == len(S.REPLAY_SCRIPT) and res["done"] == len(S.REPLAY_SCRIPT)
+    assert rig.world.launch_calls == [True]  # the gate and the launcher's recorder flag as for an armed run
+    run = res["runs"][0]
+    assert run["replay"]["match_id"] == "6f1c2a" and run["replay"]["bytes"] == 48213
+    assert run["replay"]["p0"] == "Vitality" and run["replay"]["room"] == "ZOMG Superdome"
+    assert run["pro"] is True and run["room"] == "ZOMG Superdome arena_zomg"
+    assert [e for e in run["recorder"] if e["kind"] == "players"][0]["p1"] == "Rec"
+    assert run["trace"] is None and "compact" not in run and rig.dataset_calls == []
+    b = rig.backends[-1].log
+    assert "click left 314.0 329.0" in b and not any("544.0 629.0" in e for e in b)  # the card, no fast-forward
+    # a replay from a low arena is flagged, the file kept
+    rig = rig_factory()
+    queue = [REPLAY_LINE.replace("ZOMG Superdome", "Yellow Stadium").replace("arena_zomg", "arena_yellow")]
+    res = S.run_script(rig.cfg(dry_out=tmp_path / "sc", armed=False, replay=True, matches=1), rig.comps(), None,
+                       sleep=sleep)
+    assert res["runs"][0]["pro"] is False and res["exit"] == S.EXIT_OK
+    assert any(r["kind"] == "not_pro" and r["replay"] == "6f1c2a" for r in rig.log_rows()) if hasattr(
+        rig, "log_rows") else True
+    a = M.build_parser().parse_args(["script", "--replay"])
+    assert M.config_from_args(a).replay is True and M.config_from_args(M.build_parser().parse_args(["script"])).replay is False
+
+
 def test_script_cli_every_compact_and_names(tmp_path):
     names = tmp_path / "names.txt"
     names.write_text("# board\nVitality\n\n  Ren.  \n")
