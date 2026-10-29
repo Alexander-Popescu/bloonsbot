@@ -65,8 +65,9 @@ from numpy.random import Generator  # the caller's seeded generator; this module
 
 #: 2: placements, sequences, per-group ``slots`` and ``rank_max``; 3: ``duplicates`` (later recordings of one match
 #: are left out of the tables, :func:`duplicates`); 4: ``sends_unattributed`` (Play With Fire matches stay out of the
-#: send / rush / reaction tables, :func:`sends_attributed`)
-TABLES_VERSION = 4
+#: send / rush / reaction tables, :func:`sends_attributed`); 5: replay records (``battles_tv_replay``, a traced
+#: match's replay is a duplicate of the trace), ``pro_rooms`` / ``room_excluded`` (the pro-room filter)
+TABLES_VERSION = 5
 RUSH_GAP_TICKS = 180
 RUSH_MIN_COST = 250.0
 RUSH_INCOME_MULT = 1.0
@@ -95,8 +96,14 @@ QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
 #: maps the decision layer plays (decision/arena.py MAPS) plus the other competitive maps (tools/diff_streams.py)
 COVERAGE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam", "cards", "temple", "swamp", "inlets",
                  "airfield", "mine", "interchange")
-#: player kinds that are real humans
-HUMAN_KINDS = ("battles_tv", "private")
+#: player kinds that are real humans (``battles_tv_replay``: a record built from a Battles TV replay file,
+#: ``bloonsim.replay.record``)
+HUMAN_KINDS = ("battles_tv", "private", "battles_tv_replay")
+REPLAY_KIND = "battles_tv_replay"
+#: [pro-rooms] the arena rooms whose matches enter the pro tables (= ``bloonsim.btv.session.PRO_ROOM_WORDS``, pinned
+#: by a test): a record whose ``room`` name + icon holds one of these words (case-insensitive); a record without a
+#: room (traces before recorder v8, replays without the metadata) is kept and counted as "room unknown"
+PRO_ROOM_WORDS = "zomg,ceramic,crucible,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
 #: "pro" = a top-100 leaderboard player at recording time (the auto-recorder's rule)
 PRO_RANK_MAX = 100
 #: row weights by the match result (section 2.2 of docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md)
@@ -185,13 +192,95 @@ def duplicates(recs: Sequence[dict[str, Any]]) -> dict[str, str]:
     ``matches.jsonl`` but are left out of the tables."""
     out: dict[str, str] = {}
     firsts: list[dict[str, Any]] = []
-    for rec in sorted(recs, key=lambda r: ((r.get("source") or {}).get("unix_time") or 0, r["match_id"])):
+    traced = [r for r in recs if r.get("kind") != REPLAY_KIND]
+    for rec in sorted(traced, key=lambda r: ((r.get("source") or {}).get("unix_time") or 0, r["match_id"])):
         orig = next((f for f in firsts if same_match(f, rec)), None)
         if orig is None:
             firsts.append(rec)
         else:
             out[rec["match_id"]] = orig["match_id"]
+    # [replay] a replay file of a match that was also traced: the trace record is kept (the verified one)
+    for rec in sorted((r for r in recs if r.get("kind") == REPLAY_KIND), key=lambda r: r["match_id"]):
+        twin = next((f for f in firsts if replay_twin(rec, f)), None)
+        if twin is not None:
+            out[rec["match_id"]] = twin["match_id"]
     return out
+
+
+def _norm(s: Any) -> str:
+    return "".join(ch for ch in str(s or "").lower() if ch.isalnum())
+
+
+def named_bag(rec: dict[str, Any]) -> Counter:
+    """Timing-free multiset of a record's placements (tower type), upgrades (tower type, path, tier) and sells
+    (tower type), keyed by the player's normalised name instead of the slot (a replay's client order need not be
+    the trace's slot order). Sends are left out: a Play With Fire trace credits every wave to both players."""
+    names = {pl.get("slot"): _norm(pl.get("name")) for pl in rec.get("players") or []}
+    c: Counter = Counter()
+    for a in rec.get("actions") or ():
+        n = names.get(a["p"])
+        if a["type"] == "PlaceTower":
+            c[(n, "place", a.get("tower_type"))] += 1
+        elif a["type"] == "UpgradeTower":
+            c[(n, "upgrade", a.get("tower_type"), a.get("path"), a.get("tier"))] += 1
+        elif a["type"] == "SellTower":
+            c[(n, "sell", a.get("tower_type"))] += 1
+    return c
+
+
+def replay_twin(replay: dict[str, Any], rec: dict[str, Any]) -> bool:
+    """``replay`` (a :data:`REPLAY_KIND` record) and ``rec`` (a trace record) are the same match: the same map, the
+    same two player names (normalised, in any slot order; both named) and at least :data:`DUP_MIN_OVERLAP` of the
+    name-keyed placement / upgrade / sell multiset in common (:func:`named_bag`). No tick test: the replay's ticks
+    are the senders' clocks, the trace's the spectator's frames."""
+    if rec.get("kind") == REPLAY_KIND or _norm(replay.get("map")) != _norm(rec.get("map")) or not _norm(rec.get("map")):
+        return False
+    na = sorted(_norm(pl.get("name")) for pl in replay.get("players") or [])
+    nb = sorted(_norm(pl.get("name")) for pl in rec.get("players") or [])
+    if len(na) != 2 or na != nb or not all(na):
+        return False
+    return bag_overlap(named_bag(replay), named_bag(rec)) >= DUP_MIN_OVERLAP
+
+
+def room_text(rec: dict[str, Any]) -> str:
+    room = rec.get("room") or {}
+    return f"{room.get('name') or ''} {room.get('icon') or ''}".strip()
+
+
+def room_is_pro(rec: dict[str, Any], words: str = PRO_ROOM_WORDS) -> bool | None:
+    """[pro-rooms] None when the record has no room (unknown), else whether its room name or icon holds one of the
+    comma-separated ``words`` (case-insensitive; ``bloonsim.btv.session.pro_room``'s rule)."""
+    low = room_text(rec).lower()
+    if not low:
+        return None
+    return any(w.strip() and w.strip().lower() in low for w in str(words).split(","))
+
+
+def known_rooms(recs: Sequence[dict[str, Any]], dups: dict[str, str] | None = None) -> dict[str, Any]:
+    """match_id -> the room to judge it by: its own ``room``, else (a trace before recorder v8) the room of its replay
+    twin (:func:`duplicates`: the replay file of a traced match carries the room in its metadata)."""
+    dups = duplicates(recs) if dups is None else dups
+    by_id = {r["match_id"]: r for r in recs}
+    out = {r["match_id"]: r.get("room") for r in recs}
+    for dup, orig in dups.items():
+        if orig in by_id and dup in by_id and not room_text(by_id[orig]) and room_text(by_id[dup]):
+            out[orig] = by_id[dup].get("room")
+    return out
+
+
+def room_counts(recs: Sequence[dict[str, Any]], words: str = PRO_ROOM_WORDS,
+                rooms: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """``{room text or "(room unknown)": {matches, pro (True / False / None), kinds}}`` (``--check``); ``rooms``:
+    :func:`known_rooms` (default: each record's own)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in recs:
+        if rooms is not None:
+            r = {**r, "room": rooms.get(r["match_id"])}
+        k = room_text(r) or "(room unknown)"
+        e = out.setdefault(k, {"matches": 0, "pro": room_is_pro(r, words), "kinds": Counter()})
+        e["matches"] += 1
+        e["kinds"][r.get("kind")] += 1
+    return {k: {**v, "kinds": dict(v["kinds"])} for k, v in sorted(out.items())}
 
 
 def family_of(bloon: str) -> str:
@@ -367,9 +456,12 @@ def rush_events(rec: dict[str, Any]) -> list[dict[str, Any]]:
                 comp[s["bloonset"] + ("+C" if s["camo"] else "") + ("+R" if s["regen"] else "")] += 1
             top = by_bloon.most_common(1)[0][0]
             t0, t1 = c[0]["tick"], c[-1]["tick"]
-            heads = [s["head"] for s in c if s["head"] is not None]
-            first_spawn = min(heads) if heads else c[0]["arrive"]
-            spawn_end = max(s["end"] for s in c)
+            heads = [s["head"] for s in c if s.get("head") is not None]
+            # [replay] a replay record's sends have no receiver queue (arrive / head / end None): the wave is taken
+            # to spawn the tick after it was sent
+            first_spawn = min(heads) if heads else (c[0]["arrive"] if c[0].get("arrive") is not None
+                                                    else c[0]["tick"] + 1)
+            spawn_end = max(s["end"] if s.get("end") is not None else s["tick"] + 1 for s in c)
             w1 = min(last_tick, spawn_end + RUSH_WINDOW_TICKS)
             before = _lives_at(lives_d, t0)
             after = _min_lives(lives_d, t0, w1)
@@ -574,11 +666,9 @@ def eco_curves(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> dict
                 ss = [s for s in rec["sends"] if s["p"] == p and s["r"] == r]
                 for m in (rec["map"], "*"):
                     c = cells.setdefault((m, r), defaultdict(list))
-                    c["income"].append(st["income"])
-                    c["cash"].append(st["cash"])
-                    c["board_spent"].append(st["board_spent"])
-                    c["lives"].append(st["lives"])
-                    c["farms"].append(st["farms"])
+                    for k in ("income", "cash", "board_spent", "lives", "farms"):
+                        if st.get(k) is not None:  # [replay] board_spent is None on replay records
+                            c[k].append(st[k])
                     if attributed:
                         c["sends"].append(len(ss))
                         c["eco_gained"].append(float(sum(s["eco"] or 0.0 for s in ss)))
@@ -775,21 +865,30 @@ def sequence_summary(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]
 
 
 # ------------------------------------------------------------------------------------------------------------------
-def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None) -> dict[str, Any]:
+def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
+                 pro_rooms: str | None = None) -> dict[str, Any]:
     """Every table, per ``mode/ruleset`` group, human matches only; with ``rank_max`` only the players ranked at
-    most ``rank_max`` (module docstring, "Player filter"). Later recordings of one match (:func:`duplicates`) are left
-    out and listed under ``duplicates``."""
+    most ``rank_max`` (module docstring, "Player filter"); with ``pro_rooms`` (comma-separated words) only the
+    matches whose room is pro or unknown (:func:`room_is_pro`; a trace without a room is judged by its replay twin's
+    room, :func:`known_rooms`; the excluded ones are listed under ``room_excluded``). Later recordings of one match and replay files of a traced match (:func:`duplicates`) are
+    left out and listed under ``duplicates``."""
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     keep: Keep = {}
     dups = duplicates(recs)
+    rooms = known_rooms(recs, dups)
+    excluded: list[str] = []
     for rec in recs:
         if rec.get("kind") not in HUMAN_KINDS or rec["match_id"] in dups:
+            continue
+        if pro_rooms is not None and room_is_pro({"room": rooms.get(rec["match_id"])}, pro_rooms) is False:
+            excluded.append(rec["match_id"])
             continue
         slots = kept_slots(rec, rank_max)
         if slots:
             keep[rec["match_id"]] = slots
             groups[group_of(rec)].append(rec)
     out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "rank_max": rank_max,
+                           "pro_rooms": pro_rooms, "room_excluded": sorted(excluded),
                            "duplicates": dict(sorted(dups.items())), "groups": {}}
     for g, rs in sorted(groups.items()):
         rs = sorted(rs, key=lambda r: r["match_id"])

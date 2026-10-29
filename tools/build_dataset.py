@@ -16,6 +16,14 @@ Run from any checkout (``<repo>`` = the checkout root)::
   ``bloonsim.trace.dataset.read_session_log``). A later recording of an already recorded match (same players, map,
   rules, loadouts, tick span and behaviour: ``dataset_tables.duplicates``) stays in ``matches.jsonl`` but is left
   out of every table; the build and ``--check`` print it.
+* Replay files (2026-10-29, the dataset source; ``bloonsim.replay.record``): the default build also extracts every
+  ``<traces>/replays/*.btdbreplay`` (``--replays DIR``) not yet in the manifest with the same sha256, ``.meta.json``
+  and replay extractor version, as ``kind battles_tv_replay`` records of the same schema. A replay of a match that
+  was also traced (same map and player names, the same placements / upgrades / sells) is a duplicate of the trace
+  record: the trace is kept (the verified one). ``--ingest-replay FILE ...`` extracts just these.
+* ``--pro-rooms WORDS`` (default ``dataset_tables.PRO_ROOM_WORDS``, the auto-recorder's list): the pro tables take a
+  match only when its arena room name / icon holds one of the words, or when it has no room (older traces: "room
+  unknown"); ``--pro-rooms ""`` turns the filter off. ``--check`` prints the matches per room.
 * ``--ingest PATH ...``: extract just these traces (any kind; Sandbox / Training traces are stored but left out of
   the tables), then rebuild the tables.
 * ``--check``: coverage (maps, rounds, groups, rush events, reaction samples, missing competitive maps), ranked /
@@ -36,21 +44,25 @@ import functools
 import json
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
+from bloonsim.replay import record as RR
+from bloonsim.replay.parser import sidecar_path
 from bloonsim.trace import dataset as DS
 from bloonsim.trace import dataset_tables as DT
 
 print = functools.partial(print, flush=True)  # noqa: A001 - progress lines while long validations run
 
 
-def rebuild_tables(ds: Path, rank_max: int | None = None) -> dict:
+def rebuild_tables(ds: Path, rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS) -> dict:
     """``tables.json`` / ``priors.json`` (every human player) and ``pro_tables.json`` / ``pro_priors.json`` (players
-    ranked at most ``rank_max``). Returns the unfiltered tables."""
+    ranked at most ``rank_max``, matches whose arena room is pro or unknown: ``pro_rooms``). Returns the unfiltered
+    tables."""
     recs = DS.load_matches(ds)
     out = {}
-    for prefix, rmax in (("", None), ("pro_", rank_max)):
-        tables = DT.build_tables(recs, rank_max=rmax)
+    for prefix, rmax, rooms in (("", None, None), ("pro_", rank_max, pro_rooms)):
+        tables = DT.build_tables(recs, rank_max=rmax, pro_rooms=rooms)
         priors = DT.build_priors(recs, tables)
         DS._write_atomic(ds / f"{prefix}tables.json", json.dumps(tables, indent=1, sort_keys=True))
         DS._write_atomic(ds / f"{prefix}priors.json", json.dumps(priors, indent=1, sort_keys=True))
@@ -78,11 +90,15 @@ def find_trace(man_entry: dict, traces: Path) -> Path | None:
     p = Path(man_entry["source"])
     if p.is_file():
         return p
-    for sub in ("battles_tv", "private", "validation", "."):
+    for sub in ("battles_tv", "private", "validation", "replays", "."):
         q = traces / sub / p.name
         if q.is_file():
             return q
     return None
+
+
+def _is_replay(e: dict) -> bool:
+    return e.get("source_kind") == RR.SOURCE_KIND
 
 
 def stale_entries(ds: Path, traces: Path, att: Attributions | None = None) -> list[str]:
@@ -91,10 +107,17 @@ def stale_entries(ds: Path, traces: Path, att: Attributions | None = None) -> li
     out = []
     for mid, e in sorted(man.get("matches", {}).items()):
         p = find_trace(e, traces)
+        what = "replay file" if _is_replay(e) else "trace"
         if p is None:
-            out.append(f"{mid}: source trace missing ({e['source']})")
+            out.append(f"{mid}: source {what} missing ({e['source']})")
         elif p.stat().st_size != e["source_size"] or DS.sha256_file(p) != e["source_sha256"]:
-            out.append(f"{mid}: source trace changed")
+            out.append(f"{mid}: source {what} changed")
+        elif _is_replay(e):
+            if e.get("extractor_version") != RR.REPLAY_EXTRACTOR_VERSION:
+                out.append(f"{mid}: extracted with replay extractor v{e.get('extractor_version')} "
+                           f"(current v{RR.REPLAY_EXTRACTOR_VERSION})")
+            elif e.get("sidecar_sha256") != _sidecar_sha(p):
+                out.append(f"{mid}: replay metadata (.meta.json) changed")
         elif e.get("extractor_version") != DS.EXTRACTOR_VERSION:
             out.append(f"{mid}: extracted with extractor v{e.get('extractor_version')} (current v{DS.EXTRACTOR_VERSION})")
         elif e.get("attribution_entry_sha256") != att.sha(p):
@@ -102,7 +125,50 @@ def stale_entries(ds: Path, traces: Path, att: Attributions | None = None) -> li
     return out
 
 
-def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int | None = None) -> int:
+def _sidecar_sha(p: Path) -> str | None:
+    sc = sidecar_path(p)
+    return DS.sha256_file(sc) if sc.is_file() else None
+
+
+def ingest_replays(ds: Path, paths: list[Path], force: bool) -> tuple[int, list[str]]:
+    """Extract every replay file not already in the manifest with the same sha256, sidecar and replay extractor
+    version. Returns (ingested, failures)."""
+    man = DS.load_manifest(ds).get("matches", {})
+    by_source = {Path(e["source"]).name: e for e in man.values() if _is_replay(e)}
+    gd = None
+    n, failed = 0, []
+    for p in paths:
+        p = p.resolve()
+        e = by_source.get(p.name)
+        if (not force and e is not None and e.get("extractor_version") == RR.REPLAY_EXTRACTOR_VERSION
+                and e.get("source_size") == p.stat().st_size and e.get("source_sha256") == DS.sha256_file(p)
+                and e.get("sidecar_sha256") == _sidecar_sha(p)):
+            print(f"up to date: {p.name}")
+            continue
+        t0 = time.time()
+        try:
+            if gd is None:
+                from bloonsim.data.gamedata import load_game_data
+
+                gd = load_game_data()
+            rec = RR.ingest(p, ds, gd)
+        except Exception as ex:  # one bad file must not stop the batch: reported, exit 1 at the end
+            failed.append(f"{p.name}: {type(ex).__name__}: {ex}")
+            print(f"FAILED {p.name}: {type(ex).__name__}: {ex}")
+            continue
+        n += 1
+        res = rec["result"]
+        room = (rec.get("room") or {}).get("name") or "?"
+        print(f"ingested replay {rec['match_id']}: {rec['map']} {rec['mode']}/{rec['ruleset']} room {room}, "
+              f"players {[pl['name'] for pl in rec['players']]}, rounds {res['final_round']}, "
+              f"{len(rec['actions'])} decisions, {len(rec['sends'])} sends, winner {res['winner']} ({res['ended']}) "
+              f"({time.time() - t0:.1f} s)")
+    return n, failed
+
+
+def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int | None = None,
+              replays: list[Path] | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS) -> int:
+    ds.mkdir(parents=True, exist_ok=True)
     man = DS.load_manifest(ds).get("matches", {})
     att = Attributions()
     for p in paths:
@@ -121,33 +187,54 @@ def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int | None = N
               f"rounds {res['final_round']}, {len(rec['actions'])} decisions, {len(rec['sends'])} sends, "
               f"final lives {res['final_lives']}, ranks {ranks} ({rec['attribution']['status']}) "
               f"({time.time() - t0:.0f} s)")
-    tables = rebuild_tables(ds, rank_max)
-    for dup, orig in (tables.get("duplicates") or {}).items():
-        print(f"duplicate: {dup} is a later recording of {orig} (kept in matches.jsonl, left out of the tables)")
+    failed: list[str] = []
+    if replays:
+        _, failed = ingest_replays(ds, replays, force)
+    tables = rebuild_tables(ds, rank_max, pro_rooms)
+    print_duplicates(tables, "", DS.load_matches(ds))
     for g, tg in tables["groups"].items():
         print(f"tables {g}: {len(tg['matches'])} matches, {len(tg['rushes'])} rush events, "
               f"{len(tg['reaction']['samples'])} reaction samples, {len(tg['placements'])} placements, "
               f"{len(tg['sequences'])} sequences")
+    pro = json.loads((ds / "pro_tables.json").read_text(encoding="utf-8"))
+    print(f"pro tables (rooms {pro_rooms!r}): {sum(len(tg['matches']) for tg in pro['groups'].values())} matches in "
+          f"{len(pro['groups'])} groups, {len(pro.get('room_excluded') or [])} left out by room")
     print(f"dataset: {ds}")
-    return 0
+    return 1 if failed else 0
 
 
-def _load_or_build(ds: Path, name: str, recs: list, rank_max: int | None) -> dict:
+def print_duplicates(tables: dict, indent: str, recs: list) -> None:
+    kinds = {r["match_id"]: r.get("kind") for r in recs}
+    for dup, orig in (tables.get("duplicates") or {}).items():
+        what = ("the replay file of the traced match" if kinds.get(dup) == RR.KIND
+                else "a later recording of")
+        print(f"{indent}duplicate: {dup} is {what} {orig} (kept in matches.jsonl, left out of the tables)")
+
+
+def _load_or_build(ds: Path, name: str, recs: list, rank_max: int | None, pro_rooms: str | None = None) -> dict:
     f = ds / name
     t = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
-    if t is None or t.get("version") != DT.TABLES_VERSION or t.get("rank_max") != rank_max:
-        t = DT.build_tables(recs, rank_max=rank_max)
+    if (t is None or t.get("version") != DT.TABLES_VERSION or t.get("rank_max") != rank_max
+            or t.get("pro_rooms") != pro_rooms):
+        t = DT.build_tables(recs, rank_max=rank_max, pro_rooms=pro_rooms)
     return t
 
 
-def cmd_check(ds: Path, traces: Path, rank_max: int | None = None) -> int:
+def cmd_check(ds: Path, traces: Path, rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS) -> int:
     recs = DS.load_matches(ds)
     if not recs:
         print(f"empty dataset: {ds}")
         return 1
     tables = _load_or_build(ds, "tables.json", recs, None)
     cov = DT.coverage(recs, tables)
-    print(f"dataset {ds}: {cov['matches']} matches ({cov['assault_matches']} Assault)")
+    kinds = dict(sorted(Counter(r.get("kind") for r in recs).items()))
+    print(f"dataset {ds}: {cov['matches']} matches ({cov['assault_matches']} Assault), kinds {kinds}")
+    dups = tables.get("duplicates") or {}
+    print(f"  rooms (pro words {pro_rooms!r}; duplicates not counted):")
+    rooms = DT.known_rooms(recs, dups)  # a trace without a room: its replay twin's
+    for room, e in DT.room_counts([r for r in recs if r["match_id"] not in dups], pro_rooms or "", rooms).items():
+        state = {True: "pro", False: "not pro", None: "room unknown (kept)"}[e["pro"]]
+        print(f"    {room}: {e['matches']} matches, {state}, kinds {e['kinds']}")
     for m, e in cov["maps"].items():
         print(f"  map {m}: {e['matches']} matches, rounds up to {e['max_round']}, groups {e['groups']}, kinds {e['kinds']}")
     for g, e in cov["groups"].items():
@@ -156,15 +243,19 @@ def cmd_check(ds: Path, traces: Path, rank_max: int | None = None) -> int:
     print(f"  competitive maps with no match: {', '.join(cov['missing_maps']) or 'none'}")
     print(f"  ranked matches {cov['ranked_matches']}, unranked matches {cov['unranked_matches']}; ranked players "
           f"{cov['ranked_players']} ({cov['pro_players']} top-{DT.PRO_RANK_MAX}); attribution {cov['attribution']}")
-    for dup, orig in cov.get("duplicates", {}).items():
-        print(f"  duplicate: {dup} = a later recording of {orig} (left out of the tables)")
+    print_duplicates(tables, "  ", recs)
     for r in sorted(recs, key=lambda r: r["match_id"]):
         a = r.get("attribution") or {}
         pls = ", ".join(f"{pl.get('side')} {pl.get('name') or '?'} rank {pl.get('rank')}" for pl in r["players"])
-        print(f"    {r['match_id']}: {a.get('status', 'none')} ({a.get('source') or 'no sidecar / log row'}); {pls}")
-    pro = _load_or_build(ds, "pro_tables.json", recs, rank_max)
-    for label, tb in (("every human player", tables), (f"pro tables (rank <= {rank_max})", pro)):
-        print(f"  {label}:" + ("" if tb["groups"] else " no ranked player yet"))
+        print(f"    {r['match_id']}: {r.get('kind')} {r.get('mode')}/{r.get('ruleset')} room "
+              f"{DT.room_text(r) or '?'}; {a.get('status', 'none')} ({a.get('source') or 'no sidecar / log row'}); "
+              f"{pls}")
+    pro = _load_or_build(ds, "pro_tables.json", recs, rank_max, pro_rooms)
+    print(f"  pro tables: {sum(len(tg['matches']) for tg in pro['groups'].values())} matches, "
+          f"{len(pro.get('room_excluded') or [])} left out by room: {', '.join(pro.get('room_excluded') or [])}")
+    for label, tb in (("every human player", tables),
+                      (f"pro tables (rank <= {rank_max}, rooms {pro_rooms!r} or unknown)", pro)):
+        print(f"  {label}:" + ("" if tb["groups"] else " no match"))
         for g, tg in tb["groups"].items():
             print(f"   group {g}: {len(tg['matches'])} matches, {len(tg['placements'])} placements, "
                   f"{len(tg['sequences'])} sequences")
@@ -184,6 +275,11 @@ def cmd_validate(ds: Path, traces: Path, ids: list[str], max_ticks: int | None, 
     bad = 0
     for mid in ids or sorted(recs):
         rec = recs.get(mid)
+        if rec is not None and rec.get("kind") == RR.KIND:
+            if ids:
+                print(f"{mid}: a replay record (no trace to re-derive; tools/replay/crosscheck.py checks a replay "
+                      "against the trace record of the same match)")
+            continue
         p = find_trace(man.get(mid, {"source": mid + ".btrace"}), traces) if rec else None
         if rec is None or p is None:
             print(f"{mid}: {'not in the dataset' if rec is None else 'trace missing'}")
@@ -214,6 +310,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--traces", type=Path, default=None)
     ap.add_argument("--ingest", nargs="+", type=Path, metavar="TRACE")
+    ap.add_argument("--ingest-replay", nargs="+", type=Path, metavar="REPLAY",
+                    help="Battles TV replay files (<id>.btdbreplay + .meta.json) to extract (bloonsim.replay.record)")
+    ap.add_argument("--replays", type=Path, default=None,
+                    help="replay directory of the default build (default: <traces>/replays)")
+    ap.add_argument("--pro-rooms", default=DT.PRO_ROOM_WORDS,
+                    help="pro tables: only matches whose arena room name / icon holds one of these comma-separated "
+                         "words (case-insensitive); a match without a room is kept (room unknown). Default: the "
+                         "auto-recorder's PRO_ROOM_WORDS")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--tables-only", action="store_true", help="rebuild tables.json / priors.json only")
@@ -226,25 +330,29 @@ def main(argv: list[str] | None = None) -> int:
                          "the dataset holds pro games only by construction, the auto-recorder's arena-room filter, "
                          "2026-10-29)")
     a = ap.parse_args(argv)
+    a.pro_rooms = a.pro_rooms if str(a.pro_rooms or "").strip() else None  # "" = no room filter
     traces = (a.traces or DS.default_traces_root()).resolve()
     ds = (a.out or (traces.parent / "datasets" / "real_matches")).resolve()
     if a.check:
-        return cmd_check(ds, traces, a.rank_max)
+        return cmd_check(ds, traces, a.rank_max, a.pro_rooms)
     if a.validate is not None:
         return cmd_validate(ds, traces, list(a.validate), a.max_ticks, not a.no_sim, not a.no_rederive)
     if a.tables_only:
-        rebuild_tables(ds, a.rank_max)
+        rebuild_tables(ds, a.rank_max, a.pro_rooms)
         print(f"tables rebuilt: {ds}")
         return 0
-    paths = list(a.ingest) if a.ingest else DS.human_traces(traces)
-    if not paths:
-        print(f"no traces under {traces}/battles_tv or {traces}/private")
+    if a.ingest or a.ingest_replay:
+        paths, replays = list(a.ingest or []), list(a.ingest_replay or [])
+    else:
+        paths, replays = DS.human_traces(traces), RR.replay_files(a.replays or traces / "replays")
+    if not paths and not replays:
+        print(f"no traces under {traces}/battles_tv or {traces}/private and no replay files")
         return 1
-    missing = [p for p in paths if not p.is_file()]
+    missing = [p for p in paths + replays if not p.is_file()]
     if missing:
         print("missing: " + ", ".join(map(str, missing)))
         return 2
-    return cmd_build(ds, paths, a.force, a.rank_max)
+    return cmd_build(ds, paths, a.force, a.rank_max, replays, a.pro_rooms)
 
 
 if __name__ == "__main__":
