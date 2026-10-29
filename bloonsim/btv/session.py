@@ -2091,7 +2091,12 @@ NEWS_BACK = (68.0, 705.0)
 #: x 332-710, the button 720-905, both at y ~125). ``{"search": "cfg"}`` types the iteration's name (``cfg.names``,
 #: ``cfg.per_name`` cards per name) into the field and presses the button; a no-op without names.
 SEARCH_FIELD = (521.0, 125.0)
-SEARCH_BUTTON = (812.0, 125.0)
+#: clicking the field opens a text-entry panel along the bottom of the window (2026-10-29 18:30 screenshot:
+#: "Search..." box, Cancel at the left, Search at the right); the panel's Search button takes the query
+SEARCH_BUTTON = (917.0, 672.0)
+SEARCH_CANCEL = (80.0, 672.0)
+#: the FILTER button ("FILTER: Any") at the top left of the Battles TV screen
+FILTER_BUTTON = (187.0, 125.0)
 _NAME_KEYS = {" ": "space", ".": "period", "-": "minus"}
 
 

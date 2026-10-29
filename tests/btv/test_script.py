@@ -170,7 +170,7 @@ def test_script_search_types_each_name_and_takes_per_name_cards(rig_factory, tmp
     assert res["exit"] == S.EXIT_OK and res["repeat"] == 4 and res["names"] == 2 and len(rig.backends) == 4
     b0 = rig.backends[0].log
     assert b0[0] == "click left 521.0 125.0" and b0[1:5] == ["key r", "key e", "key n", "key period"]
-    assert b0[5] == "click left 812.0 125.0" and b0[-1] == "click left 314.0 329.0"
+    assert b0[5] == "click left 917.0 672.0" and b0[-1] == "click left 314.0 329.0"  # the panel's Search
     assert rig.backends[1].log[-1] == "click left 776.0 329.0"  # the name's second card
     b2 = rig.backends[2].log
     assert "key v" in b2 and b2[-1] == "click left 314.0 329.0" and not any(e.startswith("down") for e in b2)
