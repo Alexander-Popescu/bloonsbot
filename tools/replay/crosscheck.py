@@ -195,6 +195,22 @@ def _p95(xs: Sequence[float]) -> float:
     return float(s[min(len(s) - 1, math.ceil(0.95 * len(s)) - 1)])
 
 
+def _pairing(groups: Sequence[tuple[str, list, list]], offset0: int | None, tick_tol: int) -> tuple:
+    """(pairs, unpaired, unpaired beyond the count difference, median offset, residuals, outliers) of the
+    order-preserving pairing of every key group around ``offset0``."""
+    pairs, unpaired, excess = [], 0, 0
+    for k, ra, da in groups:
+        got = align(ra, da, offset0, tick_tol) if offset0 is not None else []
+        pairs += [(k, x, y) for x, y in got]
+        left = len(ra) + len(da) - 2 * len(got)
+        unpaired += left
+        excess += left - abs(len(ra) - len(da))  # beyond what the count difference explains
+    deltas = [y["tick"] - x["tick"] for _, x, y in pairs]
+    offset = int(round(statistics.median(deltas))) if deltas else None
+    res = [d - offset for d in deltas] if offset is not None else []
+    return pairs, unpaired, excess, offset, res, sum(1 for v in res if abs(v) > tick_tol)
+
+
 def compare(rep: ParsedReplay, rec: dict[str, Any], mapping: dict[int, int], *, count_tol: int = COUNT_TOL,
             tick_tol: int = TICK_TOL, outlier_share: float = OUTLIER_SHARE) -> dict[str, Any]:
     """One replay vs one record: counts, per-player offset and residuals, the verdict and its reasons."""
@@ -217,19 +233,14 @@ def compare(rep: ParsedReplay, rec: dict[str, Any], mapping: dict[int, int], *, 
                 ra = sorted((r for r in rr if r["p"] == s and r["type"] == k and r["key"] == key), key=lambda r: r["tick"])
                 da = sorted((r for r in dr if r["p"] == s and r["type"] == k and r["key"] == key), key=lambda r: r["tick"])
                 groups.append((k, ra, da))
-        # the clock offset most same-key action pairs agree with, then an order-preserving pairing around it
-        offset0 = _mode_offset([y["tick"] - x["tick"] for _, ra, da in groups for x in ra for y in da], tick_tol)
-        pairs, unpaired, excess = [], 0, 0
-        for k, ra, da in groups:
-            got = align(ra, da, offset0, tick_tol) if offset0 is not None else []
-            pairs += [(k, x, y) for x, y in got]
-            left = len(ra) + len(da) - 2 * len(got)
-            unpaired += left
-            excess += left - abs(len(ra) - len(da))  # beyond what the count difference explains
-        deltas = [y["tick"] - x["tick"] for _, x, y in pairs]
-        offset = int(round(statistics.median(deltas))) if deltas else None
-        res = [d - offset for d in deltas] if offset is not None else []
-        outliers = sum(1 for v in res if abs(v) > tick_tol)
+        # the clock offset most same-key action pairs agree with, then an order-preserving pairing around it. Two
+        # windows for "agree" (+-tol and +-tol/2), the pairing with fewer misses kept: a key placed at a steady
+        # rhythm (DUAHLFW: 28 Heli Pilots ~40 ticks apart) gives every k-th neighbour pair a delta k x 40 off, and a
+        # +-30 window around a wrong delta can then hold as many deltas as the true one; on a long match the clocks
+        # drift (DUCURTR) and the wide window finds the better centre
+        all_deltas = [y["tick"] - x["tick"] for _, ra, da in groups for x in ra for y in da]
+        tries = [_pairing(groups, _mode_offset(all_deltas, w), tick_tol) for w in (tick_tol, max(1, tick_tol // 2))]
+        pairs, unpaired, excess, offset, res, outliers = min(tries, key=lambda t: (t[5] + t[2], t[1]))
         dist = [math.hypot(float(x["x"]) - float(y["x"]), float(x["y"]) - float(y["y"])) for k, x, y in pairs
                 if k == "PlaceTower" and None not in (x["x"], x["y"], y["x"], y["y"])]
         n = max(sum(len(ra) for _, ra, _ in groups), sum(len(da) for _, _, da in groups))

@@ -95,9 +95,18 @@ def map_actions(msgs: Iterable[DecodedMessage]) -> list[ReplayAction]:
                     tiers[path] += 1
                     add(m, A.UpgradeTower(tid, path), tid, i, note="tier carried by build event")
         elif t == ET.OpponentSoldATower:
+            # [sell-dedupe] one 16 message per tower object the game removes, not per player sale:
+            # * a sold tower's sub-towers (a Heli Pilot's aircraft, ``subtower_ids`` of its 15 message) each get their
+            #   own message right after the parent's (2026-10-29 DUAHLFW: 28 of 70);
+            # * a power or boost is a temporary tower object the game creates from the 51 / 32 message itself (never
+            #   in a 15 message) and removes with a 16 message one tick later (TrackPower_BestBundles,
+            #   EconomyPower_GeneticallyEnhancedCrops, TowerBoost: 6 of 70);
+            # * a second message for a tower already sold.
+            # None of them is a player's SellTower (the trace deriver sees one sale per placed tower).
+            if tid in st.sub_to_parent or tw is None or tw.sold:
+                continue
             add(m, A.SellTower(tid), tid, ref)
-            if tw is not None:
-                tw.sold = True
+            tw.sold = True
         elif t == ET.OpponentUpgradedATower:
             new = [int(f["tier_p1"]), int(f["tier_p2"])]
             old = tw.tiers if tw is not None else [0, 0]
