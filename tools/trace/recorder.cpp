@@ -40,13 +40,22 @@
 //     it every 10 ms ON THE APPKIT MAIN THREAD and calls the game view's own AppKit input handlers (-[NSGLView
 //     mouseDown:] etc.) with an NSEvent built for the game window, exactly what AppKit would call for a real click
 //     on that window; nothing goes through the system event tap, so no other window can receive it.
+//   * replay files (replay-dump, feature `replay`, off by default): every Battles TV replay file the client downloads
+//     when a card is opened (the match's whole input stream, docs/ground_truth/REPLAY_FORMAT.md) is copied from the
+//     callback that hands it to the game into <dir>/replays/<matchID>.btdbreplay + .btdbreplay.meta.json, the layout
+//     tools/replay/capture.py writes (docs/live/REPLAY_DUMP_2026-10-29.md). Nothing is requested: the bytes are the
+//     ones the client already downloaded, copied before the game's own handler runs unchanged.
 //
 // Features (BTDB_TRACE_FEATURES, a comma list; unset = trace,ring,screen, today's behaviour)
 //   trace   the file writer + the CGameScreen::Process / FixedProcess / net-tick hooks
 //   ring    the shared-memory ring (needs trace to carry anything)
 //   screen  the screen-state segment + the DrawView hook
 //   input   the input segment + the main-thread drain. The CGameScreen::Process hook (the match detector and the
-//           dormant rule) is installed whenever trace OR input is on: input never runs without the dormant rule.
+//           dormant rule) is installed whenever trace OR input OR replay is on: input never runs without the dormant
+//           rule.
+//   replay  the replay-file hook (std::function slot of CReplaySelectScreen::DownloadedReplay, below); off unless
+//           listed. With the dormant rule: a live online match restores the slot (go_dormant) and a live private
+//           match (BTDB_TRACE_ALLOW_ONLINE) writes nothing.
 //
 // How it hooks (the hooks only read; nothing in the game's behaviour changes)
 //   * vtable slot CGameScreen::Process (vtable entry 0x100c2f6c8, vptr+0x88): records the screen pointer, detects the
@@ -65,6 +74,14 @@
 //     calls through this slot once per frame. The hook calls the original (the whole frame: Tick, every screen's
 //     Process including CGameScreen's), then reads CApp+0x38 (the CScreenManager) and its screen tree. Installed at
 //     load (when the screen segment opened), restored by go_dormant like every other hook.
+//   * (replay-dump) vtable slot operator() of the std::function __func that CReplaySelectScreen::OpenReplay hands to
+//     CReplayManager::RequestReplayData (entry 0x100c1b1e0 = address point 0x100c1b1b0 + 0x30; the function is
+//     boost::bind(&CReplaySelectScreen::DownloadedReplay, screen, _1, _2, replay)). RequestReplayDataResponse calls it
+//     with the downloaded vector<u8>; DownloadedReplay copies those bytes verbatim into CReplay+0x290 and calls
+//     EnterPendingReplay -> CSpectateClient::DigestReplay, which parses +0x290..+0x298. DigestReplay is not virtual
+//     (three direct calls), so its delivery callback is hooked instead: the hook copies the argument vector's bytes
+//     and the bound CReplay's fields (matchID, SMatchMetadata map / names / room, createdAt), writes the files, then
+//     calls the original with the arguments untouched. Installed at load, restored by go_dormant.
 //   Only data pointers in __DATA,__const are swapped (no code is patched), so Rosetta 2 translation is untouched.
 //   The layout constants come from btdb_layout.h, generated and statically verified by gen_layout.py.
 //
@@ -83,7 +100,7 @@
 //   BTDB_TRACE_DIR        output directory (created if missing)
 //   BTDB_TRACE_EVERY      record every N-th tick (default 1)
 //   BTDB_TRACE_DISABLE    any value: do nothing
-//   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input (default trace,ring,screen)
+//   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input,replay (default trace,ring,screen)
 //   BTDB_TRACE_INPUT      input segment name (default btdb_input, i.e. /btdb_input); "off" = no input even when the
 //                         feature is on
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
@@ -96,6 +113,7 @@
 
 #include "btdb_layout.h"
 
+#include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -258,6 +276,7 @@ bool g_feat_trace = true;
 bool g_feat_ring = true;
 bool g_feat_screen = true;
 bool g_feat_input = false;
+bool g_feat_replay = false;  // replay-dump: off unless listed
 std::string g_dir;
 FILE* g_log = nullptr;
 
@@ -2059,6 +2078,186 @@ void remove_screen_hook() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// replay dump (replay-dump, feature `replay`; docs/live/REPLAY_DUMP_2026-10-29.md). The hooked slot is operator() of
+// the __func that delivers a downloaded Battles TV replay (VT_CReplaySelectScreen__DownloadedReplay_func, replay.*
+// evidence): this = the __func (bound shared_ptr<CReplay> at RFUNC_REPLAY), rsi = the vector<u8>&& (begin +0, end +8),
+// rdx = NKError const*&&. The hook copies the bytes and the CReplay's fields, writes
+//   <dir>/replays/<id>.btdbreplay            the bytes (temp file + rename)
+//   <dir>/replays/<id>.btdbreplay.meta.json  tools/replay/capture.py's sidecar keys + room_* + game_build, source "dylib"
+// (<id> = the matchID's [A-Za-z0-9_-] characters, else the sha256's first 16 hex digits; the same name with other
+// content gets _<sha8>; the same content again is not rewritten), logs one `replay <id> bytes=N ...` line, then calls
+// the original with its arguments untouched (the vector is never modified: DownloadedReplay moves it afterwards).
+typedef void (*fn_replay_cb_t)(void*, void*, void*);
+struct ReplayHook {
+    uint64_t entry;       // unslid vtable entry address
+    uint64_t fn;          // unslid original function
+    fn_replay_cb_t orig;  // slid original
+    bool installed;
+} g_replay_hook = {VT_CReplaySelectScreen__DownloadedReplay_func, FN_CReplaySelectScreen__DownloadedReplay_func, nullptr,
+                   false};
+constexpr size_t kReplayMaxBytes = 64u << 20;  // a larger (or empty) vector is logged and not written
+uint64_t g_replays = 0;                        // callbacks seen
+
+std::string sha256_hex(const void* p, size_t n) {
+    unsigned char d[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(p, static_cast<CC_LONG>(n), d);
+    char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    return std::string(hex, 2 * CC_SHA256_DIGEST_LENGTH);
+}
+
+std::string uuid_string() {
+    char u[40];
+    snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
+             kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
+             kUUID[12], kUUID[13], kUUID[14], kUUID[15]);
+    return u;
+}
+
+// temp file + rename: a reader never sees a partial file under the final name
+bool write_file_atomic(const std::string& path, const void* data, size_t n) {
+    std::string tmp = path + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, n, f) == n;
+    ok = fflush(f) == 0 && ok;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+// sha256 of an existing file ("" when unreadable or larger than kReplayMaxBytes)
+std::string file_sha256(const std::string& path) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return std::string();
+    std::string buf;
+    char chunk[65536];
+    for (size_t k; (k = fread(chunk, 1, sizeof chunk, f)) > 0;) {
+        buf.append(chunk, k);
+        if (buf.size() > kReplayMaxBytes) break;
+    }
+    fclose(f);
+    return buf.size() > kReplayMaxBytes ? std::string() : sha256_hex(buf.data(), buf.size());
+}
+
+inline std::string json_str_or_null(const std::string& s) { return s.empty() ? "null" : "\"" + json_escape(s) + "\""; }
+
+void on_replay(uintptr_t func, uintptr_t vec, uintptr_t errpp) {
+    if (g_dormant) return;
+    if (g_live_online) {  // a live private match (BTDB_TRACE_ALLOW_ONLINE): nothing is written while it runs
+        logf("replay skipped: a live online match is running");
+        return;
+    }
+    ++g_replays;
+    uintptr_t replay = rp(func, RFUNC_REPLAY);
+    uintptr_t b = vec ? rd<uintptr_t>(vec, 0) : 0, e = vec ? rd<uintptr_t>(vec, 8) : 0;
+    size_t n = (b && e >= b) ? static_cast<size_t>(e - b) : 0;
+    bool nk_error = errpp && rd<uintptr_t>(errpp, 0) != 0;
+    if (!replay) {
+        logf("replay skipped: the download callback holds no CReplay (%zu bytes)", n);
+        return;
+    }
+    // the CReplay the list entry was parsed into (ParseReplayJSON), fields as DownloadedReplay leaves them
+    std::string match_id = read_string(replay + REPLAY_MATCH_ID);
+    uintptr_t meta = replay + REPLAY_META;
+    std::string map = read_string(meta + SMETA_MAP);
+    std::string names[SMETA_N_PLAYERS];
+    for (uint32_t i = 0; i < SMETA_N_PLAYERS; ++i)
+        names[i] = read_string(meta + SMETA_PLAYERS + SMETA_PLAYER_STRIDE * i + SMETA_PLAYER_NAME);
+    std::string room = read_string(meta + SMETA_ROOM_NAME), icon = read_string(meta + SMETA_ROOM_ICON);
+    uint64_t room_crc = rd<uint64_t>(meta, SMETA_ROOM_CRC);
+    uint64_t created = rd<uint64_t>(replay, REPLAY_CREATED_AT);
+    for (std::string* s : {&match_id, &map, &names[0], &names[1], &room, &icon})
+        if (s->size() > 255) s->resize(255);
+    std::string data;
+    if (n > 0 && n <= kReplayMaxBytes) data.assign(reinterpret_cast<const char*>(b), n);  // the only copy of the bytes
+    std::string sha = sha256_hex(data.data(), data.size());
+    std::string id;
+    for (char c : match_id)
+        if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') id.push_back(c);
+    if (id.empty()) id = sha.substr(0, 16);
+    logf("replay %s bytes=%zu map=%s players='%s' vs '%s' room='%s' icon='%s'", id.c_str(), n, map.c_str(),
+         names[0].c_str(), names[1].c_str(), room.c_str(), icon.c_str());
+    if (n == 0 || n > kReplayMaxBytes) {
+        logf("replay skipped: %zu bytes (%s)", n, n == 0 ? "empty download" : "larger than the 64 MiB bound");
+        return;
+    }
+    std::string dir = g_dir + "/replays";
+    mkdir(dir.c_str(), 0755);
+    std::string path = dir + "/" + id + ".btdbreplay";
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0) {
+        if (file_sha256(path) == sha) {
+            logf("replay skipped: %s already holds these bytes", path.c_str());
+            return;
+        }
+        path = dir + "/" + id + "_" + sha.substr(0, 8) + ".btdbreplay";
+    }
+    char ts[40];
+    time_t now = time(nullptr);
+    strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S%z", localtime(&now));
+    std::string js = "{\"format\":\"btdb-replay-dump\",\"version\":1,\"source\":\"dylib\",";
+    js += "\"hook\":\"CReplaySelectScreen::DownloadedReplay std::function (__func vtable +0x30)\",";
+    js += "\"captured_at\":\"" + std::string(ts) + "\",\"game_version\":\"6.24\",\"game_build\":\"" + uuid_string() +
+          "\",\"pid\":" + std::to_string(getpid()) + ",";
+    js += "\"match_id\":" + json_str_or_null(match_id) + ",\"map\":" + json_str_or_null(map) + ",\"players\":[";
+    for (uint32_t i = 0; i < SMETA_N_PLAYERS; ++i)
+        js += std::string(i ? "," : "") + "{\"name\":" + json_str_or_null(names[i]) + "}";
+    js += "],\"created_at_ms\":" + std::to_string(created) + ",\"room_name\":\"" + json_escape(room) +
+          "\",\"room_crc\":" + std::to_string(room_crc) + ",\"room_icon\":\"" + json_escape(icon) + "\",";
+    js += "\"nk_error\":" + std::string(nk_error ? "true" : "false") + ",\"sha256\":\"" + sha +
+          "\",\"size\":" + std::to_string(n) + "}\n";
+    if (!write_file_atomic(path, data.data(), data.size())) {
+        logf("replay skipped: cannot write %s (errno %d)", path.c_str(), errno);
+        return;
+    }
+    if (!write_file_atomic(path + ".meta.json", js.data(), js.size())) {
+        logf("replay saved %s sha256=%s (no meta file: errno %d)", path.c_str(), sha.c_str(), errno);
+        return;
+    }
+    logf("replay saved %s sha256=%s", path.c_str(), sha.c_str());
+}
+
+void hk_replay_cb(void* func, void* vec, void* errpp) {
+    try {
+        on_replay(reinterpret_cast<uintptr_t>(func), reinterpret_cast<uintptr_t>(vec),
+                  reinterpret_cast<uintptr_t>(errpp));
+    } catch (...) {  // bad_alloc and the like: never into the game
+        logf("replay skipped: exception while copying");
+    }
+    fn_replay_cb_t orig =
+        g_replay_hook.orig ? g_replay_hook.orig : reinterpret_cast<fn_replay_cb_t>(slid(g_replay_hook.fn));
+    orig(func, vec, errpp);  // the game's own handler, arguments untouched
+}
+
+void install_replay_hook() {
+    ReplayHook& h = g_replay_hook;
+    if (h.installed) return;
+    uintptr_t cur = rd<uintptr_t>(slid(h.entry), 0);
+    if (cur != slid(h.fn)) {
+        logf("replay hook off: vtable entry %#llx holds %#lx, expected %#lx", (unsigned long long)h.entry,
+             (unsigned long)unslid(cur), (unsigned long)h.fn);
+        return;
+    }
+    h.orig = reinterpret_cast<fn_replay_cb_t>(slid(h.fn));
+    h.installed = write_ptr(h.entry, reinterpret_cast<uintptr_t>(&hk_replay_cb));
+    if (h.installed)
+        logf("replay hook armed (DownloadedReplay callback): files to %s/replays", g_dir.c_str());
+    else
+        logf("replay hook off: could not write the vtable entry");
+}
+
+void remove_replay_hook() {
+    if (g_replay_hook.installed) {
+        write_ptr(g_replay_hook.entry, slid(g_replay_hook.fn));
+        g_replay_hook.installed = false;
+    }
+}
+
 template <int I>
 void hk_fixed_n(void* ctrl, const void* gt);
 
@@ -2083,6 +2282,7 @@ void go_dormant(const char* why) {
         g_gs_hook_installed = false;
     }
     remove_screen_hook();  // btv-memscreen: the DrawView entry is restored like every other hooked entry
+    remove_replay_hook();  // replay-dump: so is the DownloadedReplay callback slot
     screen_mark(kScrFlagDormant, kScrFlagActive);
     g_dormant = true;
     input_mark(kInpFlagDormant, 0);  // btv-inproc: the drain refuses every command from now on (input_refusing)
@@ -2290,12 +2490,13 @@ void mkdirs(const std::string& d) {
     mkdir(d.c_str(), 0755);
 }
 
-// BTDB_TRACE_FEATURES: a comma list of trace, ring, screen, input (blanks ignored); unset or empty = trace,ring,screen.
+// BTDB_TRACE_FEATURES: a comma list of trace, ring, screen, input, replay (blanks ignored); unset or empty =
+// trace,ring,screen.
 // Returns the enabled set as a comma list (fixed order); unknown names are collected in `unknown`.
 std::string parse_features(std::string* unknown) {
     const char* e = getenv("BTDB_TRACE_FEATURES");
     if (e && *e) {
-        g_feat_trace = g_feat_ring = g_feat_screen = g_feat_input = false;
+        g_feat_trace = g_feat_ring = g_feat_screen = g_feat_input = g_feat_replay = false;
         std::string tok;
         for (const char* p = e;; ++p) {
             if (*p == ',' || *p == 0) {
@@ -2303,6 +2504,7 @@ std::string parse_features(std::string* unknown) {
                 else if (tok == "ring") g_feat_ring = true;
                 else if (tok == "screen") g_feat_screen = true;
                 else if (tok == "input") g_feat_input = true;
+                else if (tok == "replay") g_feat_replay = true;
                 else if (!tok.empty()) *unknown += (unknown->empty() ? "" : ",") + tok;
                 tok.clear();
                 if (*p == 0) break;
@@ -2313,7 +2515,8 @@ std::string parse_features(std::string* unknown) {
     }
     std::string out;
     const std::pair<bool, const char*> all[] = {
-        {g_feat_trace, "trace"}, {g_feat_ring, "ring"}, {g_feat_screen, "screen"}, {g_feat_input, "input"}};
+        {g_feat_trace, "trace"}, {g_feat_ring, "ring"}, {g_feat_screen, "screen"}, {g_feat_input, "input"},
+        {g_feat_replay, "replay"}};
     for (const auto& f : all)
         if (f.first) out += (out.empty() ? "" : ",") + std::string(f.second);
     return out.empty() ? "none" : out;
@@ -2349,9 +2552,9 @@ void recorder_init() {
         return;
     }
     g_slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(0));
-    // the match detector (CGameScreen::Process): recording needs it, and so does input (the dormant rule must be
-    // armed before the first command is ever delivered)
-    if (g_feat_trace || g_feat_input) {
+    // the match detector (CGameScreen::Process): recording needs it, and so do input and replay (the dormant rule
+    // must be armed before the first command is ever delivered or the first replay file written)
+    if (g_feat_trace || g_feat_input || g_feat_replay) {
         uintptr_t cur = rd<uintptr_t>(slid(VT_CGameScreen__Process), 0);
         if (cur != slid(FN_CGameScreen__Process)) {
             logf("CGameScreen vtable entry holds %#lx (expected %#llx): recorder inactive", (unsigned long)unslid(cur),
@@ -2375,6 +2578,7 @@ void recorder_init() {
     if (g_feat_ring) ring_open();
     if (g_feat_screen && screen_open()) install_screen_hook();  // btv-memscreen: menus run before any match
     if (g_feat_input) input_open();                              // btv-inproc
+    if (g_feat_replay) install_replay_hook();                    // replay-dump
 }
 
 __attribute__((destructor)) void recorder_fini() {

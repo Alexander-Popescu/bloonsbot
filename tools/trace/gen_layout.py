@@ -415,6 +415,53 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("meta.copy_room_name", 0x1004C27D1, r"lea\s+rdi, \[rbx \+ 0x68\]", "SMatchMetadata::operator= copies +0x68 (string) ..."),
     ("meta.copy_room_crc", 0x1004C27E5, r"mov\s+qword ptr \[rbx \+ 0x80\], rax", "... +0x80 (u64) ..."),
     ("meta.copy_room_icon", 0x1004C27EC, r"mov\s+esi, 0x88", "... and +0x88 (string) into the packet copy"),
+    # replay dump (feature `replay`): SMatchMetadata+0 = the map name (SMatchMetadata(json) @0x100179014, r13 = this)
+    ("meta.map_key", 0x1001791E2, r"0x100b49bae", "SMatchMetadata(json) ctor: key \"map\" ..."),
+    ("meta.map_dst", 0x100179200, r"mov\s+rsi, r13", "... read into this+0 ..."),
+    ("meta.map_read", 0x100179203, r"call\s+0x10008dad0", "... by ReadIfExists<std::string>"),
+    # replay dump: the Battles TV replay file. CReplaySelectScreen::OpenReplay(shared_ptr<CReplay>) @0x100388340 asks
+    # CReplayManager::RequestReplayData(CReplay+0 = matchID) for the file with a std::function<void(vector<u8>,
+    # NKError const*)> = boost::bind(&DownloadedReplay, this, _1, _2, replay). Its __func (operator new(0x30)) has
+    # vtable 0x100c1b1b0 (address point; VTABLE_HOOKS entry +0x30 = operator()), the bound shared_ptr<CReplay> at
+    # +0x20 (+0x28 its control block). RequestReplayDataResponse calls it through vtable +0x30 with the downloaded
+    # bytes; DownloadedReplay copies them verbatim into CReplay+0x290 and calls EnterPendingReplay -> DigestReplay,
+    # which parses exactly +0x290..+0x298. DigestReplay itself is not virtual (three direct calls), so the recorder
+    # swaps the __func's operator() vtable entry (a data pointer, like every other hook) instead of patching code.
+    ("replay.func_new", 0x100388472, r"mov\s+edi, 0x30", "OpenReplay: operator new(0x30) for the std::function's __func ..."),
+    ("replay.func_vtable", 0x10038847C, r"0x100c1b1b0", "... vtable = the __func<bind_t<mf3<DownloadedReplay>>> address point 0x100c1b1b0 ..."),
+    ("replay.func_vtable_store", 0x100388483, r"mov\s+qword ptr \[rax\], rcx", "... stored at __func+0"),
+    ("replay.func_replay_store", 0x100388495, r"mov\s+qword ptr \[rax \+ 0x20\], r14", "OpenReplay: __func+0x20 = the bound shared_ptr<CReplay> object pointer ..."),
+    ("replay.func_ctrl_store", 0x100388499, r"mov\s+qword ptr \[rax \+ 0x28\], rbx", "... +0x28 its control block"),
+    ("replay.func_request", 0x1003884BF, r"call\s+0x100315814", "OpenReplay: RequestReplayData(CReplay+0 matchID, the std::function)"),
+    ("replay.dispatch", 0x100316215, r"call\s+qword ptr \[rax \+ 0x30\]", "RequestReplayDataResponse: std::function::operator() = __func vtable +0x30 (rsi = the vector<u8>&&, rdx = NKError const*&&)"),
+    ("replay.op_vec", 0x10038B566, r"mov\s+qword ptr \[rcx\], rsi", "__func::operator(): rsi = the vector<u8>&& argument ..."),
+    ("replay.op_list", 0x10038B56D, r"add\s+rdi, 0x18", "... the bound list4 at __func+0x18 (value<CReplaySelectScreen*> +0, value<shared_ptr<CReplay>> +0x8)"),
+    ("replay.list_vec", 0x10038B5BD, r"mov\s+rcx, qword ptr \[rdx\]", "list4::operator(): arg 1 = the vector<u8>* ..."),
+    ("replay.list_vec_move", 0x10038B5C0, r"movups\s+xmm0, xmmword ptr \[rcx\]", "... {begin +0, end +8} moved into DownloadedReplay's by-value vector"),
+    ("replay.list_replay", 0x10038B5E8, r"movups\s+xmm0, xmmword ptr \[rdi \+ 0x8\]", "list4::operator(): the shared_ptr<CReplay> at list+0x8 = __func+0x20 is DownloadedReplay's 4th argument"),
+    ("replay.list_call", 0x10038B605, r"call\s+0x10038b676", "list4::operator() -> mf3::operator() (-> DownloadedReplay through the bound member pointer)"),
+    ("replay.dl_replay", 0x100388771, r"mov\s+rcx, qword ptr \[r15\]", "DownloadedReplay: rcx = the CReplay (null: error popup) ..."),
+    ("replay.dl_begin", 0x10038877D, r"mov\s+rax, qword ptr \[rsi\]", "... the vector argument's begin ..."),
+    ("replay.dl_end", 0x100388780, r"mov\s+rdx, qword ptr \[rsi \+ 0x8\]", "... and end (begin == end: error popup, no replay)"),
+    ("replay.dl_data", 0x10038878D, r"lea\s+rdi, \[rcx \+ 0x290\]", "DownloadedReplay: CReplay+0x290 (vector<u8>) ="),
+    ("replay.dl_assign", 0x1003887A2, r"call\s+0x10003faac", "... assign(begin, end): the downloaded bytes verbatim"),
+    ("replay.dl_enter", 0x1003887F7, r"call\s+0x1003897e2", "DownloadedReplay -> EnterPendingReplay(the CReplay)"),
+    ("replay.enter_digest", 0x1003898C0, r"call\s+0x1000ef82a", "EnterPendingReplay -> CSpectateClient::DigestReplay"),
+    ("replay.digest_begin", 0x1000EF867, r"mov\s+r14, qword ptr \[rbx \+ 0x290\]", "DigestReplay parses CReplay+0x290 (begin) ..."),
+    ("replay.digest_end", 0x1000EF86E, r"mov\s+rbx, qword ptr \[rbx \+ 0x298\]", "... to +0x298 (end)"),
+    # CReplay fields, Replays::CReplayManager::ParseReplayJSON @0x100317dca (r14 / rdi = the new CReplay)
+    ("replay.match_id_base", 0x100317E18, r"mov\s+r14, qword ptr \[rax\]", "ParseReplayJSON: r14 = the CReplay ..."),
+    ("replay.match_id_key", 0x100317E1B, r"0x100b5a703", "... key \"matchID\" ..."),
+    ("replay.match_id_dst", 0x100317E3C, r"mov\s+rsi, r14", "... read into CReplay+0 ..."),
+    ("replay.match_id_read", 0x100317E3F, r"call\s+0x100016f70", "... by Read<std::string>"),
+    ("replay.meta_key", 0x100317EB3, r"0x100b70ddc", "ParseReplayJSON: key \"metadata\" (a JSON object) ..."),
+    ("replay.meta_ctor", 0x100317F16, r"call\s+0x10017a354", "... SMatchMetadata(json) (0x10017a354 tail-jumps to the 0x100179014 ctor the meta.* rows read) ..."),
+    ("replay.meta_ctor_jmp", 0x10017A359, r"jmp\s+0x100179014", "SMatchMetadata(map) -> SMatchMetadata(json) @0x100179014"),
+    ("replay.meta_dst", 0x100317F22, r"add\s+rdi, 0x30", "ParseReplayJSON: CReplay+0x30 ="),
+    ("replay.meta_move", 0x100317F30, r"call\s+0x100318630", "... SMatchMetadata::operator=(&&) of it"),
+    ("replay.created_key", 0x100317F50, r"0x100b5f1ed", "ParseReplayJSON: key \"createdAt\" ..."),
+    ("replay.created_dst", 0x100317F63, r"add\s+r14, 0x260", "... read into CReplay+0x260 ..."),
+    ("replay.created_read", 0x100317F7B, r"call\s+0x10005db18", "... by Read<unsigned long long> (u64)"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -428,6 +475,10 @@ STRINGS: dict[int, str] = {
     0x100B60262: "match_room_crc",  # meta.room_crc_key (v8 players record)
     0x100B60271: "match_room_name",  # meta.room_name_key
     0x100B60281: "match_room_icon",  # meta.room_icon_key
+    0x100B49BAE: "map",  # meta.map_key (replay dump)
+    0x100B5A703: "matchID",  # replay.match_id_key
+    0x100B70DDC: "metadata",  # replay.meta_key
+    0x100B5F1ED: "createdAt",  # replay.created_key
 }
 
 # Pointer tables of strings: name -> (address, expected strings in index order)
@@ -451,6 +502,20 @@ VTABLE_HOOKS: list[tuple[str, int, int, str]] = [
     # dispatch is -[NSGLView drawView] (app.drawview_vcall); no direct call to 0x100021b2e exists. Installed at load
     # (menus run before any match), restored by go_dormant like every other hook.
     ("CBloonsTD5Game::DrawView", 0x100BE9500, 0x100021B2E, "CBloonsTD5Game::DrawView()"),
+    # replay dump (feature `replay`): the operator() slot (address point 0x100c1b1b0 + 0x30) of the std::function that
+    # delivers a downloaded Battles TV replay to CReplaySelectScreen::DownloadedReplay (replay.* evidence). Installed
+    # at load when the feature is on, restored by go_dormant like every other hook.
+    ("CReplaySelectScreen::DownloadedReplay_func", 0x100C1B1E0, 0x10038B556,
+     "std::__1::__function::__func<boost::_bi::bind_t<void, boost::_mfi::mf3<void, Replays::CReplaySelectScreen, "
+     "std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*, "
+     "std::__1::shared_ptr<Replays::CReplay>>, boost::_bi::list4<boost::_bi::value<Replays::CReplaySelectScreen*>, "
+     "boost::arg<1>, boost::arg<2>, boost::_bi::value<std::__1::shared_ptr<Replays::CReplay>>>>, "
+     "std::__1::allocator<boost::_bi::bind_t<void, boost::_mfi::mf3<void, Replays::CReplaySelectScreen, "
+     "std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*, "
+     "std::__1::shared_ptr<Replays::CReplay>>, boost::_bi::list4<boost::_bi::value<Replays::CReplaySelectScreen*>, "
+     "boost::arg<1>, boost::arg<2>, boost::_bi::value<std::__1::shared_ptr<Replays::CReplay>>>>>, "
+     "void (std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*)>::operator()("
+     "std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>&&, NKError const*&&)"),
 ]
 
 # Data symbols the tooling reads (name -> address); verified against nm.
@@ -569,6 +634,14 @@ FUNCTIONS: dict[str, int] = {
     "const&, std::__1::shared_ptr<std::__1::array<Replays::CSpectateClient, 2ul>>, SMatchMetadata, "
     "std::__1::shared_ptr<Tournament::STournamentPublicData>, CGameSystemPointers*)": 0x1004C139A,
     "SGameScreenPacket::SGameScreenPacket()": 0x1002192A0,
+    # replay dump
+    "Replays::CSpectateClient::DigestReplay(std::__1::shared_ptr<std::__1::array<Replays::CSpectateClient, 2ul>>, "
+    "std::__1::shared_ptr<Replays::CReplay>)": 0x1000EF82A,
+    "Replays::CReplaySelectScreen::OpenReplay(std::__1::shared_ptr<Replays::CReplay>)": 0x100388340,
+    "Replays::CReplaySelectScreen::DownloadedReplay(std::__1::vector<unsigned char, std::__1::allocator<unsigned "
+    "char>>, NKError const*, std::__1::shared_ptr<Replays::CReplay>)": 0x100388738,
+    "Replays::CReplaySelectScreen::EnterPendingReplay(std::__1::shared_ptr<Replays::CReplay>, "
+    "std::__1::shared_ptr<Tournament::STournamentPublicData>)": 0x1003897E2,
     "SMatchMetadata::operator=(SMatchMetadata const&)": 0x1004C2768,
     "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>"
     "(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, "
@@ -586,6 +659,8 @@ VTABLE_SLOTS: list[tuple[str, int, int]] = [
     ("CBloonsTD5Game vtable: typeinfo for CBloonsTD5Game", 0x100BE94C8, 0x100BEA010),
     ("CApp vtbl+0x30 = CApp::DrawView (the slot CBloonsTD5Game overrides)", 0x100C4E7A8 + 0x10 + 0x30, 0x1007482F0),
     ("CScreenManager vtable: typeinfo for CScreenManager", 0x100C5D530, 0x100C5D660),
+    # replay dump: the hooked __func vtable is the DownloadedReplay one (its typeinfo), operator() at address point +0x30
+    ("DownloadedReplay __func vtable: typeinfo for that __func", 0x100C1B1A8, 0x100C1B208),
 ]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -671,7 +746,12 @@ LAYOUT: dict[str, dict[str, int]] = {
     "LNODE": {"NEXT": 0x8, "VALUE": 0x10},
     # v8: the room fields (meta.room_*): name std::string +0x68, crc u64 +0x80, icon std::string +0x88
     "SMETA": {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0, "N_PLAYERS": 2,
-              "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88},
+              "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88, "MAP": 0x0},
+    # replay dump (replay.*): Replays::CReplay matchID std::string +0, SMatchMetadata +0x30, createdAt u64 +0x260,
+    # the replay file vector<u8> begin +0x290 / end +0x298; the DownloadedReplay std::function's __func holds the
+    # bound shared_ptr<CReplay> at +0x20
+    "REPLAY": {"MATCH_ID": 0x0, "META": 0x30, "CREATED_AT": 0x260, "DATA": 0x290, "DATA_END": 0x298},
+    "RFUNC": {"REPLAY": 0x20},
 }
 
 
