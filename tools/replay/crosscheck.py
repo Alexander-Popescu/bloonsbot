@@ -19,6 +19,10 @@ the traced engine state. This tool pairs the two and checks that they tell the s
   residual in ticks, an unpaired action costs --tick-tol), so one missing action leaves one action unpaired instead
   of shifting every later pair. The reported offset is the median of the paired deltas and every pair's residual is
   its difference from it.
+* the record's end: a trace stops where the playback stopped, so replay actions whose tick + the player's offset
+  lies after the record's last tick are not counted ("after end" column).
+* ``compare_records``: the same check between a dataset record built from a replay file (``bloonsim.replay.record``)
+  and the trace record of the same match.
 
 Tolerances (defaults; the first run on real dumps may tune them, the report says what it saw):
 
@@ -195,20 +199,65 @@ def _p95(xs: Sequence[float]) -> float:
     return float(s[min(len(s) - 1, math.ceil(0.95 * len(s)) - 1)])
 
 
+def _pairing(groups: Sequence[tuple[str, list, list]], offset0: int | None, tick_tol: int) -> tuple:
+    """(pairs, unpaired, unpaired beyond the count difference, median offset, residuals, outliers) of the
+    order-preserving pairing of every key group around ``offset0``."""
+    pairs, unpaired, excess = [], 0, 0
+    for k, ra, da in groups:
+        got = align(ra, da, offset0, tick_tol) if offset0 is not None else []
+        pairs += [(k, x, y) for x, y in got]
+        left = len(ra) + len(da) - 2 * len(got)
+        unpaired += left
+        excess += left - abs(len(ra) - len(da))  # beyond what the count difference explains
+    deltas = [y["tick"] - x["tick"] for _, x, y in pairs]
+    offset = int(round(statistics.median(deltas))) if deltas else None
+    res = [d - offset for d in deltas] if offset is not None else []
+    return pairs, unpaired, excess, offset, res, sum(1 for v in res if abs(v) > tick_tol)
+
+
 def compare(rep: ParsedReplay, rec: dict[str, Any], mapping: dict[int, int], *, count_tol: int = COUNT_TOL,
             tick_tol: int = TICK_TOL, outlier_share: float = OUTLIER_SHARE) -> dict[str, Any]:
     """One replay vs one record: counts, per-player offset and residuals, the verdict and its reasons."""
-    rr, dr = replay_rows(rep, mapping), record_rows(rec)
+    out = compare_rows(replay_rows(rep, mapping), record_rows(rec), (rec.get("ticks") or [None, None])[1],
+                       count_tol=count_tol, tick_tol=tick_tol, outlier_share=outlier_share)
+    return {"record": rec.get("match_id"), "map": rec.get("map"), "mapping": {str(c): s for c, s in mapping.items()},
+            **out}
+
+
+def name_mapping(a: dict[str, Any], b: dict[str, Any]) -> dict[int, int] | None:
+    """slot of record ``a`` -> slot of record ``b`` by the players' names (:func:`slot_mapping`)."""
+    names = [None, None]
+    for i, p in enumerate(a.get("players") or []):
+        s = int(p.get("slot", i))
+        if s in (0, 1):
+            names[s] = p.get("name")
+    return slot_mapping(names, b)
+
+
+def compare_records(replay_rec: dict[str, Any], rec: dict[str, Any], *, count_tol: int = COUNT_TOL,
+                    tick_tol: int = TICK_TOL, outlier_share: float = OUTLIER_SHARE) -> dict[str, Any]:
+    """A dataset record built from a replay file (``bloonsim.replay.record``) vs the trace record of the same match,
+    with the same counts, offsets and tolerances as a replay file (slots paired by the players' names)."""
+    mapping = name_mapping(replay_rec, rec)
+    if mapping is None:
+        return {"record": rec.get("match_id"), "ok": False, "problems": ["player names differ"], "counts": {},
+                "timing": {}, "mapping": None}
+    rr = [{**r, "p": mapping[r["p"]]} for r in record_rows(replay_rec) if r["p"] in mapping]
+    out = compare_rows(rr, record_rows(rec), (rec.get("ticks") or [None, None])[1], count_tol=count_tol,
+                       tick_tol=tick_tol, outlier_share=outlier_share)
+    return {"record": rec.get("match_id"), "replay": replay_rec.get("match_id"), "map": rec.get("map"),
+            "mapping": {str(c): s for c, s in mapping.items()}, **out}
+
+
+def compare_rows(rr: list[dict[str, Any]], dr: list[dict[str, Any]], last_tick: int | None = None, *,
+                 count_tol: int = COUNT_TOL, tick_tol: int = TICK_TOL,
+                 outlier_share: float = OUTLIER_SHARE) -> dict[str, Any]:
+    """Replay rows vs record rows ({p, type, tick, key, x, y}): the per-player offset and residuals first, then the
+    counts per kind. ``last_tick``: the record's last recorded tick (a trace stops where the playback stopped): a
+    replay action whose tick + the player's offset lies after it cannot be in the record and is not counted
+    (``after_record_end``; DUCURTR: the ZOMG wave sent 9 ticks after the trace's last frame)."""
     counts: dict[str, dict[str, list[int]]] = {}
     problems: list[str] = []
-    for s in (0, 1):
-        counts[str(s)] = {}
-        for k in KINDS:
-            a = sum(1 for r in rr if r["p"] == s and r["type"] == k)
-            b = sum(1 for r in dr if r["p"] == s and r["type"] == k)
-            counts[str(s)][k] = [a, b]
-            if k in CORE_KINDS and abs(a - b) > count_tol:
-                problems.append(f"slot {s} {k}: replay {a} vs record {b}")
     timing: dict[str, dict[str, Any]] = {}
     for s in (0, 1):
         groups = []
@@ -217,19 +266,14 @@ def compare(rep: ParsedReplay, rec: dict[str, Any], mapping: dict[int, int], *, 
                 ra = sorted((r for r in rr if r["p"] == s and r["type"] == k and r["key"] == key), key=lambda r: r["tick"])
                 da = sorted((r for r in dr if r["p"] == s and r["type"] == k and r["key"] == key), key=lambda r: r["tick"])
                 groups.append((k, ra, da))
-        # the clock offset most same-key action pairs agree with, then an order-preserving pairing around it
-        offset0 = _mode_offset([y["tick"] - x["tick"] for _, ra, da in groups for x in ra for y in da], tick_tol)
-        pairs, unpaired, excess = [], 0, 0
-        for k, ra, da in groups:
-            got = align(ra, da, offset0, tick_tol) if offset0 is not None else []
-            pairs += [(k, x, y) for x, y in got]
-            left = len(ra) + len(da) - 2 * len(got)
-            unpaired += left
-            excess += left - abs(len(ra) - len(da))  # beyond what the count difference explains
-        deltas = [y["tick"] - x["tick"] for _, x, y in pairs]
-        offset = int(round(statistics.median(deltas))) if deltas else None
-        res = [d - offset for d in deltas] if offset is not None else []
-        outliers = sum(1 for v in res if abs(v) > tick_tol)
+        # the clock offset most same-key action pairs agree with, then an order-preserving pairing around it. Two
+        # windows for "agree" (+-tol and +-tol/2), the pairing with fewer misses kept: a key placed at a steady
+        # rhythm (DUAHLFW: 28 Heli Pilots ~40 ticks apart) gives every k-th neighbour pair a delta k x 40 off, and a
+        # +-30 window around a wrong delta can then hold as many deltas as the true one; on a long match the clocks
+        # drift (DUCURTR) and the wide window finds the better centre
+        all_deltas = [y["tick"] - x["tick"] for _, ra, da in groups for x in ra for y in da]
+        tries = [_pairing(groups, _mode_offset(all_deltas, w), tick_tol) for w in (tick_tol, max(1, tick_tol // 2))]
+        pairs, unpaired, excess, offset, res, outliers = min(tries, key=lambda t: (t[5] + t[2], t[1]))
         dist = [math.hypot(float(x["x"]) - float(y["x"]), float(x["y"]) - float(y["y"])) for k, x, y in pairs
                 if k == "PlaceTower" and None not in (x["x"], x["y"], y["x"], y["y"])]
         n = max(sum(len(ra) for _, ra, _ in groups), sum(len(da) for _, _, da in groups))
@@ -239,8 +283,18 @@ def compare(rep: ParsedReplay, rec: dict[str, Any], mapping: dict[int, int], *, 
         if n and outliers + excess > outlier_share * n:
             problems.append(f"slot {s}: of {n} timed actions {outliers} paired more than {tick_tol} ticks off the "
                             f"median offset {offset} and {excess} unpaired beyond the count difference")
-    return {"record": rec.get("match_id"), "map": rec.get("map"), "mapping": {str(c): s for c, s in mapping.items()},
-            "counts": counts, "timing": timing, "problems": problems, "ok": not problems}
+    for s in (0, 1):
+        counts[str(s)] = {}
+        off = timing[str(s)]["offset"] or 0
+        late = [r for r in rr if r["p"] == s and last_tick is not None and r["tick"] + off > last_tick]
+        timing[str(s)]["after_record_end"] = len(late)
+        for k in KINDS:
+            a = sum(1 for r in rr if r["p"] == s and r["type"] == k) - sum(1 for r in late if r["type"] == k)
+            b = sum(1 for r in dr if r["p"] == s and r["type"] == k)
+            counts[str(s)][k] = [a, b]
+            if k in CORE_KINDS and abs(a - b) > count_tol:
+                problems.append(f"slot {s} {k}: replay {a} vs record {b}")
+    return {"counts": counts, "timing": timing, "problems": problems, "ok": not problems}
 
 
 def check_dump(path: Path, records: list[dict[str, Any]], *, tick_base: str = "net_tick", count_tol: int = COUNT_TOL,
@@ -285,11 +339,12 @@ def format_report(r: dict[str, Any]) -> str:
         mark = " *" if k in CORE_KINDS and (c0[0] != c0[1] or c1[0] != c1[1]) else ""
         lines.append(f"  {k:<14}{c0[0]:>13}{c0[1]:>8}{c1[0]:>14}{c1[1]:>8}{mark}{flag}")
     lines.append(f"  {'timing':<14}{'pairs':>7}{'offset':>8}{'max|res|':>10}{'p95':>6}{'>tol':>6}{'unpaired':>10}"
-                 f"{'place dist':>12}")
+                 f"{'place dist':>12}{'after end':>11}")
     for s in ("0", "1"):
         t = r["timing"][s]
         lines.append(f"  slot {s:<9}{t['pairs']:>7}{str(t['offset']):>8}{t['max_abs']:>10}{t['p95_abs']:>6.0f}"
-                     f"{t['outliers']:>6}{t['unpaired']:>10}{str(t['place_max_dist']):>12}")
+                     f"{t['outliers']:>6}{t['unpaired']:>10}{str(t['place_max_dist']):>12}"
+                     f"{t.get('after_record_end', 0):>11}")
     for p in r["problems"]:
         lines.append(f"  MISMATCH {p}")
     return "\n".join(lines)

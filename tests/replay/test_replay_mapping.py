@@ -90,6 +90,33 @@ def test_prebuilt_tiers_subtowers_abilities_and_commands():
     assert all(a.note for a in unseen) and all(a.place_ref is None for a in unseen)
 
 
+def test_sell_messages_of_sub_towers_powers_and_repeats_are_not_player_sells():
+    """[sell-dedupe] The game sends one 16 message per tower object it removes (2026-10-29 DUAHLFW, offside: 70
+    messages for the trace's 36 sales): a Heli Pilot's aircraft right after the Heli Pilot, the temporary tower object
+    of a played power / a Tower Boost one tick after the 51 / 32 message (an id never built), and a repeat."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 0, synth.built(1890, "HeliPilot", 0.0, 0.0, subs=(1891,))),
+        (1.2, 0, synth.built(1873, "BananaFarm", 10.0, 0.0)),
+        (1.3, 0, synth.ev(51, "IQIffI", 0, 13, 48271, -111.0, -26.0, 1)),  # TrackPower_BestBundles
+        (1.32, 0, synth.ev(16, "I", 1876)),  # its power object: never built
+        (1.4, 0, synth.ev(32)),
+        (1.42, 0, synth.ev(16, "I", 1884)),  # the boost's object
+        (1.5, 0, synth.ev(16, "I", 1890)),  # the player sells the Heli Pilot ...
+        (1.52, 0, synth.ev(16, "I", 1891)),  # ... and the game removes its aircraft too
+        (1.6, 0, synth.ev(16, "I", 1873)),
+        (1.7, 0, synth.ev(16, "I", 1873)),  # repeat
+    ]
+    r = parse_replay(synth.container(msgs))
+    sells = [a for a in r.actions if isinstance(a.action, A.SellTower)]
+    assert [a.action for a in sells] == [A.SellTower(1890), A.SellTower(1873)]
+    assert [r.actions[a.place_ref].action.tower for a in sells] == ["HeliPilot", "BananaFarm"]
+    assert sum(isinstance(a.action, A.ActivatePower) for a in r.actions) == 2  # the power and the boost stay
+    # a sold tower's id stays sold; an upgrade-only tower (not seen built) can still be sold
+    r2 = parse_replay(synth.container([(1.0, 0, synth.ev(17, "IhhI", 99, 1, 0, 0)), (1.1, 0, synth.ev(16, "I", 99))]))
+    assert [a.action for a in r2.actions] == [A.UpgradeTower(99, 0), A.SellTower(99)]
+
+
 def test_unknown_names_are_dropped():
     msgs = [(1.0, 0, synth.ev_raw(15, b"\x01\x00\x00\x00" + (0).to_bytes(8, "little") + bytes(16) + bytes(6))),
             (1.1, 0, synth.ev(18, "IIBB", 0, 1, 0, 0)),

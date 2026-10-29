@@ -240,6 +240,7 @@ def _metadata(msgs: list[DecodedMessage], container: F.Container, start: float, 
     end_reason = None
     loser: int | None = None
     rounds = None
+    pds: list[DecodedMessage] = []
     for m in msgs:
         if m.client not in (0, 1):
             continue
@@ -250,9 +251,8 @@ def _metadata(msgs: list[DecodedMessage], container: F.Container, start: float, 
             p.final_round = m.net_tick.round
             rounds = max(rounds or 0, m.net_tick.round)
         if ev is None or not ev.ok:
-            if m.kind == "defeated" and et is not None and loser is None:
-                loser, end_reason = m.client, F.EventType(et).name
-                p.lost, p.end_event = True, end_reason
+            if m.kind == "defeated" and m.defeated is not None:
+                pds.append(m)
             continue
         f = ev.fields
         if et == F.EventType.ChangeMap and f.get("map"):
@@ -268,6 +268,19 @@ def _metadata(msgs: list[DecodedMessage], container: F.Container, start: float, 
         if et in F.GAME_END_EVENTS and loser is None:
             loser, end_reason = m.client, F.EventType(et).name
             p.lost, p.end_event = True, end_reason
+    # [pd-winner] the relay's verdict: a PD message goes to both client streams at the same time (reason, flag),
+    # flag 1 on the winner's copy, 0 on the loser's (16 dumps of 2026-10-29: in every death the flag-0 client's lives
+    # reach 0). The first PD with a known reason decides; reason 4 (sent after a disconnect, the last messages of a
+    # dump that ended without a death or a surrender) only when no other PD exists. It overrides a GE end event.
+    pd = next((m for m in pds if m.defeated[0] in F.DEFEATED_REASON_EVENT), pds[0] if pds else None)
+    if pd is not None:
+        reason, flag = pd.defeated
+        for q in players:
+            q.lost, q.end_event = False, None
+        loser = pd.client if not flag else 1 - pd.client
+        end_reason = (F.DEFEATED_REASON_EVENT[reason].name if reason in F.DEFEATED_REASON_EVENT
+                      else F.DEFEATED_OTHER_NAME.get(reason, f"PD reason {reason}"))
+        players[loser].lost, players[loser].end_event = True, end_reason
     if loser is None:
         for p in players:  # lives reached 0 without an end message in the dump
             if p.final_lives is not None and p.final_lives <= 0:

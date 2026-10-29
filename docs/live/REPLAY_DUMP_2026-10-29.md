@@ -134,3 +134,158 @@ SendBloons must count equal per player (`--count-tol 0`); at most 5 % of a playe
 * That the CReplay's metadata (names, room) is filled for every card (it comes from the list JSON, `ReadIfExists`
   for the room keys: empty when the server omits them).
 * The thread the callback runs on, and that writing a few MB there causes no visible hitch.
+
+## 7. Replay files as the dataset source (branch replay-dataset, 2026-10-29)
+
+User decision: the replay files are the dataset source (seconds per card instead of a match-length playback), the
+trace recorder is the validation tool, and the dataset holds pro games only. Input: the 16 files the dylib captured
+at 18:12 (`game_data/traces/replays/`), all of which parse. Unit tests only, plus the one default build and
+`--check` on the real data; the game was not launched. Scratch scripts (session scratchpad, not committed):
+`sells.py` / `around.py` (sell messages by tower), `places.py` / `sendiff.py` / `tail.py` (pairing by hand),
+`metas.py` / `ends.py` / `lobby.py` / `eco.py` / `rounds.py` / `rulesets.py` (what a replay says about rules,
+winner and rounds), `cmprec.py` (replay record vs trace record).
+
+### a. The SellTower overcount
+
+Cause: **the game sends one `OpponentSoldATower` (16) per tower object it removes, not one per player sale.**
+DUAHLFW slot 1 (offside, Locbolt4), sell by sell against the trace record: the 36 sales of the trace are 36 of the
+70 messages, same order, same towers, ticks 4-17 apart (the clock offset). The other 34:
+
+* 28 sells of **sub-towers**: every Heli Pilot sale is followed one or two ticks later by a sell of its aircraft (the
+  id in the Heli Pilot's `subtower_ids`, e.g. Heli 1890 sold at tick 2044, aircraft 1891 at 2046);
+* 6 sells of **ids never built**, one tick after a power: `OpponentPlayedAPower` (TrackPower_BestBundles x3,
+  EconomyPower_GeneticallyEnhancedCrops x1) and `OpponentActivatedTowerBoost` x2 each create a temporary tower
+  object on the receiving side, and the game removes it with a 16 message (ids 1876, 1878, 1880, 1884, 1889, 1949).
+
+No duplicate message for the same id occurred. Fix (`bloonsim/replay/mapping.py`, tag `[sell-dedupe]`): a 16
+message is a player's SellTower only for a tower built by a 15 message (or seen upgraded), not a registered
+sub-tower, not already sold. Result: DUAHLFW 70 -> 36 (record 36), DUCURTR 114 / 173 -> 82 / 99 (record 82 / 99).
+Test: `tests/replay/test_replay_mapping.py::test_sell_messages_of_sub_towers_powers_and_repeats_are_not_player_sells`.
+
+Two cross-check fixes came out of the same comparison (`tools/replay/crosscheck.py`):
+
+* DUAHLFW's timing failed (8 unpaired, a 106 px "placement distance") although every placement agrees in order,
+  tower and position: 28 Heli Pilots placed ~40 ticks apart make every k-th neighbour delta a candidate offset, and
+  the +-30 window found -15 instead of +12. The offset is now searched with +-tol and +-tol/2 and the pairing with
+  fewer misses kept (DUAHLFW: offset 12, 57 pairs, residual <= 8; DUCURTR unchanged).
+* **The one-send difference on DUCURTR** (slot 0, 2379 vs 2378): a ZOMGGroup1 sent at replay tick 149130, i.e. trace
+  tick ~149141, after the trace's last frame (149121; the replay goes on to the death of slot 1 at 149084 + the
+  last waves). Not a mapping error. The tool now leaves out replay actions whose tick + the player's offset lies
+  after the record's last tick ("after end" column).
+
+**Both cross-checked matches now agree**: `crosscheck.py` OK on DUAHLFW and DUCURTR; PlaceTower, UpgradeTower,
+SellTower, SendBloons and UseAbility counts equal per player; offsets DUAHLFW 9 / 12, DUCURTR 11 / 39 ticks, p95
+residual 22 / 9 ticks (slot 0 of DUCURTR has 71 of 2527 pairs more than 30 ticks off: within the 5 % share; the
+clocks drift over 41 minutes). Still different (information only): TowerCommand (the replay sends every movement /
+flight-path message, the deriver derives fewer and names them differently) and ActivatePower (the replay also has the
+Economy / Track powers the deriver cannot see on a mirror).
+
+### b. Winner: the parser said client 0 for all 16
+
+`bloonsim.replay.parser` took the first PD message's client as the loser. The relay sends a PD pair at the end, one
+copy into each client's stream at the same time, `(reason, flag)` with flag 1 on the winner's copy, and client 1's
+copy comes first in every dump, so every replay had winner 0. Checked against the lives: in all 12 deaths the flag-0
+client is the one whose event-9 lives reach 0. Reason 3 = died, 2 = surrendered, 4 = sent after a disconnect (the
+last messages; when it is the only PD, the dump ended with a disconnect). Fix `[pd-winner]`: the first PD with a
+known reason (else reason 4) decides, flag 1 = winner; it overrides a GE end event. Winners now: DUAHLFW 1, DUAUCPT
+1, DUBEVAK 1, DUBVTXL 0 (surrender), DUCLRSG 0, DUCURTR 0, DUDFDGP 0, DUDGYGY 0, DUDHBRS 0, DUDMFDF 0, DUSCEPR 1
+(surrender), DUSDDCV 0, DUSDRPP 1, DUSMGEG 1, DUSOYKL 1 (disconnect), DUSSYYH 1 (disconnect). Test:
+`tests/replay/test_replay_format.py::test_pd_pair_names_the_winner_by_its_flag`.
+
+### c. The record (`bloonsim/replay/record.py`)
+
+`tools/build_dataset.py --ingest-replay FILE ...`, and the default build now also takes every
+`<traces>/replays/*.btdbreplay` (`--replays DIR`). One record per file in the same `matches.jsonl` / `inputs/` /
+manifest (entry `source_kind "replay"`, the file's and the `.meta.json`'s sha256, `REPLAY_EXTRACTOR_VERSION` 1;
+`--check` flags a changed file or sidecar as stale). Record fields:
+
+| field | from |
+|---|---|
+| `match_id`, `kind` | the replay id (meta `match_id`, else the file stem); `"battles_tv_replay"` |
+| `map`, `players` | stream / meta map (bloonsim map name); per client: loadout (event 60), name (SendingPlayerInfo / meta), no rank; slot = client, `sides` `["left", "right"]` (client c = trace slot c in both cross-checked matches) |
+| `room` | meta `{name: room_name, crc: room_crc, icon: room_icon}` |
+| `mode` | from the room: name / icon holds `assault` -> Assault (also `Assault_Custom_Club`, a private match), `defense` -> Defense, `cardbattle` -> CardBattle, any other room -> Arena (White, Lead_Club, Ceramic_Club, MOAB_Club, BFB); no room -> None |
+| `ruleset` | inferred, `ruleset_inference` keeps the flags, candidates and notes (below) |
+| `sends_attributed` | False when PlayWithFire was inferred |
+| `ticks`, `tick_offset`, `recorded_every` | the senders' match clocks (GT based, 60 / s), 0, None |
+| `rounds` | round r starts at the host's first `HostStartingARound` for round r + 1 (DUAHLFW 360 / 912 / 1458 / 2038, trace 360 / 911 / 1458 / 2040; DUCURTR within 1-4 ticks); both slots the same tick; the last round from the GT round field |
+| `actions` | PlaceTower (ordinal, type, x, y), UpgradeTower (path, tier, tiers, upgrade name), SellTower, SetTargeting, UseAbility (`slot` = the message's ability index), TowerCommand (the replay's command names), SendBloons (bloon, count, cost, eco), ActivatePower (power, category, x, y; the boost events 32 / 33 carry no name and take the player's one Tower / Bloon power: DUCURTR TowerPower_BigBloonBeatdown / BigBloonBuster as traced); `r`, `dt` from `rounds` |
+| `sends` | one row per SendBloons message: tick, p, r, dt, bloonset, bloon, count, camo, regen, cost, eco, wave_id |
+| `counts` | per round: SetAimPoint, CollectAt (the collectable ids of event 31) |
+| `lives` | event 9 (the sender's own lives at each change), from the ruleset's starting lives at tick 0 |
+| `series`, `round_state` | each GT net tick (the sender's cash, income; about every 2 s) with lives; at each round start the latest GT (cash, income), lives, towers and farms standing |
+| `result` | winner (b), `ended` lives / surrender / disconnect / replay_end, `end_reason`, final lives (event 9), final round (GT), leader |
+| `inputs/<id>.json` | every mapped action (SetAimPoint included) in the timed-actions format, placement-ordinal tower refs; ids never placed stay the game's ids |
+| `fingerprint`, `source` | inputs / actions / sends sha256; `source.replay`, size, game, uuid (`game_build`), `unix_time` (createdAt), `meta`, header, message count, sha256, tick base |
+
+**Null / absent** (not in a replay; `record.NULL_FIELDS`): `actions[].cash_before` / `income_before` (the GT
+samples can be ~2 s old, a purchase in between would be missed: DUAHLFW round 2 cash 220 vs the trace's 340),
+`sends[].arrive` / `head` / `end` / `queue_pos` / `interval` / `cash_before` / `income_before` (no receiver queue;
+`dataset_tables.rush_events` takes a wave to spawn the tick after it was sent), `round_state[].board_spent`,
+`players[].rank` / `rank_date` / `rank_board`, `attribution` (`no_entry`), `spectating`, `local_slot`,
+`recorded_every`, `rules` (no rule names; `ruleset_inference` instead), SellTower `sacrificed`. Unlike the brief's
+guess, the lives series is known (event 9).
+
+**Ruleset inference** (no rule names in a replay; each rule that changes something observable is tested):
+
+| rule | test | seen |
+|---|---|---|
+| Bananza | both first GTs show >= 1.5 x the mode's starting income (500 vs 250; cash may be spent before the first GT) | 7 files (+ the CardBattle one) |
+| Speed | the round-2 schedule sent at the start of round 1 is 22.7 s, not 28.66 s (`SPEED_HOST_TIME_SPLIT` 25.7) | 5 |
+| PlayWithFire | eco per send on the sender's GT income / the definitions' IncomeChange, divided by 2 under Bananza, >= 1.5 (the multipliers stack: DUDHBRS 3.95, DUSMGEG 4-5; DUCURTR 2.04, its trace says PlayWithFire); untested without 3 GT intervals holding eco sends | 3 |
+| MegaBoosts / BoostsOnly | both loadouts hold the forced powers (Tower + Bloon MegaBoost / exactly Boost, Boost, Red Hot Spikes) | 1 / 3 |
+| RandomTrio | both players have the same three towers and the same powers | 1 |
+
+The ruleset is the `RuleSets/*.ruleset` whose rule list (FreePowerups, Bananza_WithFire aside) equals the inferred
+set (shortest name), `Default` for none, `CardBattle` in CardBattle mode. Not testable: SuddenDeath, Tournament, the
+map-pool rules. Both cross-checked replays get their trace's ruleset (Speed_Bananza, PlayWithFire). Results:
+DUAHLFW Assault/Speed_Bananza, DUAUCPT Defense/Default, DUBEVAK Assault/Default, DUBVTXL CardBattle/CardBattle,
+DUCLRSG Arena/Bananza, DUCURTR Arena/PlayWithFire, DUDFDGP Arena/R3_Speed, DUDGYGY Arena/Default, DUDHBRS
+Assault/MegaBoost_Bananza_PlayWithFire, DUDMFDF Assault/Speed_Bananza, DUSCEPR and DUSDDCV
+Arena/FreePowerups_BoostsOnly, DUSDRPP Assault/FreePowerups_BoostsOnly, DUSMGEG Assault/Speed_Bananza_PlayWithFire,
+DUSOYKL Arena/Bananza, DUSSYYH Arena/Speed_Bananza. The arena rooms do not fix the rules: the three Lead_Club
+matches are Bananza, PlayWithFire and Bananza.
+
+**Dedupe** (`dataset_tables.duplicates`, `replay_twin`): a replay record and a trace record of the same map with
+the same two player names (normalised, any slot order) and at least `DUP_MIN_OVERLAP` (0.95) of the name-keyed
+placement / upgrade / sell multiset in common are one match; the trace record is kept (the verified one), the
+replay record stays in `matches.jsonl` as its duplicate and out of every table. No tick test (the clocks differ);
+sends are not compared (a Play With Fire trace credits each wave to both players). A trace without a room is judged
+by its twin's room in the pro filter (`known_rooms`). Validation:
+`tests/replay/test_replay_record.py::test_real_replay_records_agree_with_the_trace_records` (skipped without the
+files): the record built from DUAHLFW / DUCURTR passes `crosscheck.compare_records` against the trace record, the
+place / upgrade / sell / send / ability counts are equal, the mode / ruleset equal the trace's, and the pair is a
+duplicate (overlap 1.0 on both); synthetic tests in the same file.
+
+### d. The pro filter
+
+`--pro-rooms WORDS` (default `dataset_tables.PRO_ROOM_WORDS` = `bloonsim.btv.session.PRO_ROOM_WORDS`, pinned by a
+test; `""` turns it off): the pro tables (`pro_tables.json` / `pro_priors.json`) take a match when its room name or
+icon holds one of the words (case-insensitive), or when it has no room ("room unknown": the traces before recorder
+v8); excluded ids are listed under `room_excluded` (`TABLES_VERSION` 5). The unfiltered `tables.json` keeps
+everything. `--check` prints the matches per room. **Of the 16 rooms only `Ceramic_Club` (DUSSYYH) passes**; Lead_Club
+x3, Assault_Custom_Club x4, BFB x2, Assault x2, MOAB_Club, White, Defense, CardBattle_Yellow_Club do not. No ZOMG
+room has been seen yet (expected `ZOMG_Club` / `rules_zomg` by the pattern; "zomg" matches either).
+
+### e. The build on the real data
+
+Default build (10 traces up to date, 16 replays ingested in 0.1-0.5 s each, no parse or ingest failure) and
+`--check` (exit 0, nothing stale): 26 records (10 battles_tv, 16 battles_tv_replay). Duplicates: DUAHLFW = the
+offside trace, DUCURTR = the interchange Play With Fire trace, dreadbloon 230343 = 152830 (as before). Per room
+(duplicates not counted): room unknown 7 (traces), Assault_Custom_Club 4 (3 replays + the offside trace), Lead_Club 3
+(2 + the interchange trace), Assault 2, BFB 2, CardBattle_Yellow_Club 1, Ceramic_Club 1 (pro), Defense 1, MOAB_Club
+1, White 1. Tables over every human player: 23 matches in 14 groups. **Pro tables: 8 matches in 4 groups** (the 7
+room-unknown traces + DUSSYYH; 15 left out by room): Arena/Default 3, Arena/FreePowerups_BoostsOnly 2,
+Arena/Speed_Bananza 2, Assault/Tournament_Assault 1.
+
+### f. Open
+
+1. The pro filter keeps every older trace as "room unknown": 7 of the 8 pro-table matches. Drop them, or keep until
+   ZOMG-room replays exist?
+2. `Ceramic` passes the default words though Ceramic_Club is presumably below the ZOMG Superdome: keep "ceramic" in
+   `PRO_ROOM_WORDS` (bloonsim/btv/session.py, not edited here)?
+3. The ruleset inference is tested on these 16 files and two traces only; a SuddenDeath or Tournament room would be
+   mislabelled (no observable test). The dylib could also write the metadata's `match_game_mode_string`
+   (`SMatchMetadata + 0x18`) into the meta file (recorder.cpp, not edited here), which would make the mode exact.
+4. `decision.loadouts.pro_players` and `tools/pro_holdout.py` read `HUMAN_KINDS` (now with replays) but select by
+   rank, so replay records (no rank) do not reach them; neither skips duplicates.

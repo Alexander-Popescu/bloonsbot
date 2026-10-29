@@ -118,6 +118,8 @@ READY_EVENTS = (EventType.SendingPlayerInfo, EventType.OpponentLobbyLoaded, Even
 #: ``CPlayerDefeatedMessage`` reason -> event (table @0x100b0f470 = {21, 22, 22, 21})
 DEFEATED_REASON_EVENT = {0: EventType.OpponentDied, 1: EventType.OpponentSurrendered,
                          2: EventType.OpponentSurrendered, 3: EventType.OpponentDied}
+#: PD reasons outside that table (seen in the 2026-10-29 dumps: 4 after the DC / DCD disconnect messages)
+DEFEATED_OTHER_NAME = {4: "Disconnected"}
 
 # ---- name tables (CFlagStringConvertor categories) ----
 

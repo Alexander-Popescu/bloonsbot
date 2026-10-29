@@ -107,6 +107,30 @@ def test_player_defeated_and_replayed_wrapper():
     assert r.metadata.winner == 0 and r.metadata.end_reason == "OpponentSurrendered"
 
 
+def test_pd_pair_names_the_winner_by_its_flag():
+    """[pd-winner] The relay sends PD to both streams at once, flag 1 on the winner's copy (2026-10-29 dumps: client 1
+    first, so taking the first PD's client as the loser made client 0 the winner of all 16)."""
+    def pd(reason: int, flag: int) -> bytes:
+        return synth.lstr("PD") + struct.pack("<BB", reason, flag)
+
+    def winner(msgs):
+        m = parse_replay(synth.container(msgs)).metadata
+        return m.winner, m.end_reason, [p.lost for p in m.players]
+
+    # client 0 died (its lives 0): client 1's copy carries flag 1
+    died = [(1.0, 0, synth.ev(9, "i", 0)), (2.0, 1, pd(3, 1)), (2.0, 0, pd(3, 0))]
+    assert winner(died) == (1, "OpponentDied", [True, False])
+    assert winner([(2.0, 1, pd(3, 0)), (2.0, 0, pd(3, 1))]) == (0, "OpponentDied", [False, True])
+    # a surrender, then the reason-4 pair after the disconnect: the first known reason decides
+    assert winner([(2.0, 1, pd(2, 0)), (2.0, 0, pd(2, 1)), (9.0, 1, pd(4, 1)), (9.0, 0, pd(4, 0))])[:2] == \
+        (0, "OpponentSurrendered")
+    # only reason 4 (the dump ended with a disconnect)
+    assert winner([(9.0, 1, pd(4, 1)), (9.0, 0, pd(4, 0))])[:2] == (1, "Disconnected")
+    # the relay's verdict overrides a GE end event
+    assert winner([(1.0, 1, synth.ev(21)), (2.0, 1, pd(3, 1)), (2.0, 0, pd(3, 0))]) == (1, "OpponentDied",
+                                                                                      [True, False])
+
+
 def test_unknown_and_malformed_events_do_not_raise():
     msgs = [(1.0, 0, synth.ev(200, "I", 5)), (2.0, 0, synth.ge(struct.pack("<II", 15, 7))),
             (3.0, 1, synth.lstr("FIN") + b"\x01")]

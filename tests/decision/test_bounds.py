@@ -148,9 +148,13 @@ def test_from_priors_sets_the_parameters():
     pri = None
     if path.is_file():
         raw = json.loads(path.read_text(encoding="utf-8"))
-        g = sorted(raw["groups"])[0]
-        if (raw["groups"][g].get("rush_size") or {}).get("bank_payouts"):
-            pri = OpponentPriors(raw["groups"][g], g)
+        # the first group with every fitted column (a group of replay records only has no cash_before, so no
+        # cash_over_income / bank_rate: bloonsim.replay.record NULL_FIELDS)
+        for g in sorted(raw["groups"]):
+            rs0 = raw["groups"][g].get("rush_size") or {}
+            if all(rs0.get(k) for k in ("bank_payouts", "cash_over_income", "bank_rate")):
+                pri = OpponentPriors(raw["groups"][g], g)
+                break
     if pri is None:
         q = lambda *v: {"p10": v[0], "p25": v[1], "p50": v[2], "p75": v[3], "p90": v[4], "mean": v[2], "n": 28}  # noqa: E731
         pri = OpponentPriors({"rush_size": {"cost_over_income": q(1.1, 1.6, 2.4, 3.5, 6.0), "cost_over_cash": None,
