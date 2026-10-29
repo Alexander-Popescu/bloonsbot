@@ -44,7 +44,7 @@ from bloonsim.trace import dataset_tables as DT
 print = functools.partial(print, flush=True)  # noqa: A001 - progress lines while long validations run
 
 
-def rebuild_tables(ds: Path, rank_max: int = DT.PRO_RANK_MAX) -> dict:
+def rebuild_tables(ds: Path, rank_max: int | None = None) -> dict:
     """``tables.json`` / ``priors.json`` (every human player) and ``pro_tables.json`` / ``pro_priors.json`` (players
     ranked at most ``rank_max``). Returns the unfiltered tables."""
     recs = DS.load_matches(ds)
@@ -102,7 +102,7 @@ def stale_entries(ds: Path, traces: Path, att: Attributions | None = None) -> li
     return out
 
 
-def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int = DT.PRO_RANK_MAX) -> int:
+def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int | None = None) -> int:
     man = DS.load_manifest(ds).get("matches", {})
     att = Attributions()
     for p in paths:
@@ -140,7 +140,7 @@ def _load_or_build(ds: Path, name: str, recs: list, rank_max: int | None) -> dic
     return t
 
 
-def cmd_check(ds: Path, traces: Path, rank_max: int = DT.PRO_RANK_MAX) -> int:
+def cmd_check(ds: Path, traces: Path, rank_max: int | None = None) -> int:
     recs = DS.load_matches(ds)
     if not recs:
         print(f"empty dataset: {ds}")
@@ -221,8 +221,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-ticks", type=int, default=None)
     ap.add_argument("--no-sim", action="store_true")
     ap.add_argument("--no-rederive", action="store_true")
-    ap.add_argument("--rank-max", type=int, default=DT.PRO_RANK_MAX,
-                    help="pro tables: players ranked at most this on the leaderboard (default %(default)s)")
+    ap.add_argument("--rank-max", type=int, default=None,
+                    help="pro tables: only players ranked at most this on the leaderboard (default: no rank filter; "
+                         "the dataset holds pro games only by construction, the auto-recorder's arena-room filter, "
+                         "2026-10-29)")
     a = ap.parse_args(argv)
     traces = (a.traces or DS.default_traces_root()).resolve()
     ds = (a.out or (traces.parent / "datasets" / "real_matches")).resolve()

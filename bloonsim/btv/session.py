@@ -76,6 +76,25 @@ DEFAULT_RING = "btdb_live"
 #: the launch postures (``BTDB_TRACE_FEATURES``; ``process.DRY_FEATURES`` / ``ARMED_FEATURES``, design 1g)
 DRY_FEATURES = "screen,input"
 ARMED_FEATURES = "trace,ring,screen,input"
+#: the dataset holds pro games only (user, 2026-10-29): a match whose recorded arena room (recorder v8 ``room``
+#: line: name + icon) holds none of these words is not ingested. ZOMG Superdome and every arena above it, the boss
+#: arenas and tournaments. A match with no room line (older recorder, or a replay without the metadata) is ingested
+#: and flagged ``room unknown``: the names below are a guess until the first v8 recording shows the real strings.
+PRO_ROOM_WORDS = "zomg,ceramic,crucible,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
+
+
+def pro_room(run: Mapping[str, Any], words: str = PRO_ROOM_WORDS) -> tuple[bool | None, str]:
+    """(pro, room text) of a recorded iteration: None when no room was recorded (unknown: ingested, flagged),
+    else whether the room's name or icon holds one of ``words`` (case-insensitive)."""
+    rooms = [e for e in run.get("recorder", []) if e.get("kind") == "room"]
+    if not rooms:
+        return None, ""
+    text = " ".join(f"{e.get('name', '')} {e.get('icon', '')}" for e in rooms).strip()
+    low = text.lower()
+    if not low:
+        return None, ""
+    ok = any(w.strip() and w.strip().lower() in low for w in words.split(","))
+    return ok, text
 
 
 def features_for(recorder: bool) -> str:
@@ -282,6 +301,7 @@ class SessionConfig:
     compact: bool = False  # script mode: extract every recorded match into the dataset, then delete the raw trace
     names: list[str] | None = None  # script mode: the players searched for, ``per_name`` cards each (SEARCH step)
     per_name: int = 4
+    pro_rooms: str = PRO_ROOM_WORDS  # script mode: the arena rooms that count as pro play (comma list of words)
     route: str = "auto"
     ff: bool = False
     ff_trial: bool = False
@@ -390,6 +410,7 @@ _LOG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
                          r"(?: towers=(?P<towers>\d+))?")),
     ("ended", re.compile(r"match (?P<index>\d+) ended(?: \((?P<detail>.*)\))?")),
     ("players", re.compile(r"players slot (?P<slot>\d+): '(?P<p0>.*)' vs '(?P<p1>.*)'$")),
+    ("room", re.compile(r"room slot (?P<slot>\d+): '(?P<name>.*)' crc (?P<crc>0x[0-9a-fA-F]+|0) icon '(?P<icon>.*)'$")),
     ("dormant", re.compile(r"DORMANT")),
     ("open_failed", re.compile(r"cannot open (?P<path>\S+)")),
     ("unloaded", re.compile(r"recorder unloaded")),
@@ -2243,7 +2264,7 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
             new = tail.poll()
             for ev in new:
                 log.row("recorder", event=ev["kind"], **{k: v for k, v in ev.items() if k != "kind"})
-                if ev["kind"] in ("match_detected", "recording", "setup", "players", "ended"):
+                if ev["kind"] in ("match_detected", "recording", "setup", "players", "room", "ended"):
                     run["recorder"].append(ev)
                     summary["recorder"].append(ev)
                 if ev["kind"] == "recording":
@@ -2423,10 +2444,23 @@ def run_script(cfg: SessionConfig, comps: Components, steps: Sequence[Mapping[st
                 # rather than record the default list all night.
                 summary.update(exit=EXIT_FAILED, end=f"search for {name!r} recorded other players: stopped")
                 log.row("search_failed", name=name, iteration=it)
-        if cfg.compact and run.get("trace") and run["end"] == "done":
+        pro, room_text = pro_room(run, cfg.pro_rooms)
+        run["room"], run["pro"] = room_text or None, pro
+        if pro is False and run.get("trace"):
+            # not pro play: never in the dataset; the raw trace goes when compacting (nothing to keep)
+            log.row("not_pro", trace=run["trace"], room=room_text, iteration=it)
+            if cfg.compact:
+                try:
+                    Path(run["trace"]).unlink()
+                    run["compact"] = {"ok": False, "reason": "not pro: raw trace deleted, not ingested"}
+                except OSError as e:
+                    run["compact"] = {"ok": False, "reason": f"not pro: delete failed: {e}"}
+        elif cfg.compact and run.get("trace") and run["end"] == "done":
+            if pro is None:
+                log.row("room_unknown", trace=run["trace"], iteration=it)
             compact_trace(Path(run["trace"]), comps.dataset, log, run)
         log.row("run_end", iteration=it, end=run["end"], trace=run.get("trace"), bytes=run.get("bytes"),
-                name=name, card=card_index, compact=run.get("compact"),
+                name=name, card=card_index, room=run["room"], pro=pro, compact=run.get("compact"),
                 players=[(e.get("p0"), e.get("p1")) for e in run["recorder"] if e["kind"] == "players"][:1])
         if summary.get("end"):  # stop / safety / human: no further iteration
             break

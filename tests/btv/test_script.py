@@ -265,6 +265,35 @@ def test_script_search_writes_the_attribution_sidecar(rig_factory, tmp_path):
     assert rig.dataset_calls == [["--ingest", str(trace)]] * 2  # one ingest per iteration
 
 
+def test_script_only_pro_rooms_are_ingested(rig_factory, tmp_path):
+    assert S.pro_room({"recorder": []}) == (None, "")
+    assert S.pro_room({"recorder": [{"kind": "room", "name": "ZOMG Superdome", "icon": "arena_zomg"}]})[0] is True
+    assert S.pro_room({"recorder": [{"kind": "room", "name": "Yellow Stadium", "icon": "arena_yellow"}]})[0] is False
+    assert S.pro_room({"recorder": [{"kind": "room", "name": "", "icon": ""}]}) == (None, "")
+    assert S.pro_room({"recorder": [{"kind": "room", "name": "Mine", "icon": "x"}]}, "mine,zomg")[0] is True
+    steps = [{"wait_log": "match_detected", "timeout": 60}, {"wait": 0}, {"wait_quiet": 0.0, "timeout": 60}]
+    for room, want_ingest, pro in (("room slot 0: 'Yellow Stadium' crc 0x1 icon 'arena_yellow'", False, False),
+                                   ("room slot 0: 'ZOMG Superdome' crc 0x2 icon 'arena_zomg'", True, True),
+                                   (None, True, None)):
+        rig = rig_factory()
+        trace = tmp_path / f"{room is None}_{pro}.btrace"
+        base = _quiet_rig(rig, trace)
+
+        def sleep(s, room=room):
+            base(s)
+            if room and trace.exists() and room not in rig.world.logpath.read_text():
+                rig.world.logline(room)
+
+        cfg = rig.cfg(dry_out=tmp_path / "sc", armed=True, matches=1, compact=True)
+        res = S.run_script(cfg, rig.comps(), steps, sleep=sleep)
+        run = res["runs"][0]
+        assert res["exit"] == S.EXIT_OK and run["pro"] is pro
+        assert (rig.dataset_calls == [["--ingest", str(trace)]]) is want_ingest
+        assert not trace.exists()  # compact: the raw trace goes either way
+        if pro is False:
+            assert run["compact"]["reason"].startswith("not pro") and "attribution" not in run
+
+
 def test_script_cli_every_compact_and_names(tmp_path):
     names = tmp_path / "names.txt"
     names.write_text("# board\nVitality\n\n  Ren.  \n")
