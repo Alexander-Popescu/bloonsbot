@@ -48,6 +48,11 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
   input_cmd      seq, cmd, window (x, y capture-frame points), base (x, y window base points), keycode
   input_err      seq, reason (a refused command: stale, dormant, no window, bad kind, corrupt; or a raising handler)
   input_off      reason (no input segment, or dormant: every further command is refused)
+  replay         match_id (the file name stem), bytes, map, p0, p1, room, icon: one downloaded Battles TV replay file
+                 (replay-dump, feature ``replay``, docs/live/REPLAY_DUMP_2026-10-29.md)
+  replay_saved   path (``<dir>/replays/<id>.btdbreplay``), sha256, meta (False: the .meta.json write failed)
+  replay_skip    reason (empty / oversized download, already on disk, a live online match, a write failure)
+  replay_armed   dir (where the files go) / replay_off: reason (the hook is not installed)
   warning        text (zlib failure, net ticks off the game thread, a skipped hook, an unknown feature name)
   other          text (a line no pattern knows; never raised on)
   ============== ==================================================================================================
@@ -144,6 +149,10 @@ _INPUT_DRAIN = re.compile(r"^input drain running: main_thread=(\d+)$")
 _INPUT_WINDOW = re.compile(r"^input window (-?\d+): frame \((.*?)\) content \((.*?)\) view (\S*)$")
 _INPUT_ERR = re.compile(r"^input (\d+)(?: refused: (.*)|: the (\S+) handler raised)$")
 _INPUT_CMD = re.compile(r"^input (\d+) (\S+): window point \((\S+), (\S+)\) base \((\S+), (\S+)\) key (\d+)$")
+#: replay-dump: the Battles TV replay file the client downloaded (recorder.cpp on_replay)
+_REPLAY = re.compile(r"^replay (\S+) bytes=(\d+) map=(.*?) players='(.*)' vs '(.*)' room='(.*)' icon='(.*)'$")
+_REPLAY_SAVED = re.compile(r"^replay saved (.+) sha256=(\S+?)( \(no meta file: errno -?\d+\))?$")
+_REPLAY_ARMED = re.compile(r"^replay hook armed \(DownloadedReplay callback\): files to (.*)$")
 
 
 def _floats(s: str) -> tuple[float, ...]:
@@ -234,6 +243,18 @@ def parse_line(line: str) -> LogEvent | None:
                       keycode=int(m.group(7)))
         if "input segment off" in text or text.startswith("input off:"):
             return ev("input_off", reason=text)
+    if text.startswith("replay "):
+        if m := _REPLAY.match(text):
+            return ev("replay", match_id=m.group(1), bytes=int(m.group(2)), map=m.group(3), p0=m.group(4),
+                      p1=m.group(5), room=m.group(6), icon=m.group(7))
+        if m := _REPLAY_SAVED.match(text):
+            return ev("replay_saved", path=m.group(1), sha256=m.group(2), meta=m.group(3) is None)
+        if text.startswith("replay skipped: "):
+            return ev("replay_skip", reason=text[len("replay skipped: "):])
+        if m := _REPLAY_ARMED.match(text):
+            return ev("replay_armed", dir=m.group(1))
+        if text.startswith("replay hook off: "):
+            return ev("replay_off", reason=text[len("replay hook off: "):])
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)

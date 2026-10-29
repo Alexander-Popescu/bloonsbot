@@ -574,6 +574,39 @@ def test_every_recorder_format_string_is_typed():
     assert ev[3]["frame"] == (639.0, 32.0, 1089.0, 770.0) and ev[3]["content"][3] == 742.0
     assert ev[4].data == {"seq": 3, "cmd": "click", "window": (544.5, 400.0), "base": (544.5, 370.0), "keycode": 0}
     assert (ev[5]["seq"], ev[5]["reason"]) == (4, "stale") and ev[6]["reason"] == "the key handler raised"
+    # replay-dump: the replay file lines (pinned formats)
+    assert kinds["replay %s bytes=%zu map=%s players='%s' vs '%s' room='%s' icon='%s'"] == "replay"
+    assert kinds["replay saved %s sha256=%s"] == "replay_saved"
+    assert kinds["replay saved %s sha256=%s (no meta file: errno %d)"] == "replay_saved"
+    assert kinds["replay hook armed (DownloadedReplay callback): files to %s/replays"] == "replay_armed"
+    assert sum(k == "replay" for k in kinds.values()) == 1
+    assert sum(k == "replay_skip" for k in kinds.values()) == 6
+    assert sum(k == "replay_off" for k in kinds.values()) == 2
+
+
+def test_replay_lines():
+    """replay-dump: the dylib's ``replay`` line (one per downloaded Battles TV replay) and its follow-ups."""
+    sha = "ab" * 32
+    ev = P.parse_log(
+        "[2026-10-29 12:00:00] replay hook armed (DownloadedReplay callback): files to /x/game data/traces/replays\n"
+        "[2026-10-29 12:01:00] replay 6a1f-00_c bytes=48213 map=Park players='Pro One' vs 'x_y z' "
+        "room='ZOMG Superdome' icon='zomg'\n"
+        f"[2026-10-29 12:01:00] replay saved /x/game data/traces/replays/6a1f-00_c.btdbreplay sha256={sha}\n"
+        "[2026-10-29 12:02:00] replay 0123456789abcdef bytes=0 map= players='' vs '' room='' icon=''\n"
+        "[2026-10-29 12:02:00] replay skipped: 0 bytes (empty download)\n"
+        f"[2026-10-29 12:03:00] replay saved /r/a_12345678.btdbreplay sha256={sha} (no meta file: errno 28)\n"
+        "[2026-10-29 12:04:00] replay hook off: could not write the vtable entry\n")
+    assert [e.kind for e in ev] == ["replay_armed", "replay", "replay_saved", "replay", "replay_skip", "replay_saved",
+                                    "replay_off"]
+    assert ev[0]["dir"] == "/x/game data/traces/replays"
+    assert ev[1].data == {"match_id": "6a1f-00_c", "bytes": 48213, "map": "Park", "p0": "Pro One", "p1": "x_y z",
+                          "room": "ZOMG Superdome", "icon": "zomg"}
+    assert ev[2].data == {"path": "/x/game data/traces/replays/6a1f-00_c.btdbreplay", "sha256": sha, "meta": True}
+    assert ev[3].data == {"match_id": "0123456789abcdef", "bytes": 0, "map": "", "p0": "", "p1": "", "room": "",
+                          "icon": ""}
+    assert ev[4]["reason"] == "0 bytes (empty download)"
+    assert ev[5]["meta"] is False and ev[5]["path"] == "/r/a_12345678.btdbreplay" and ev[5]["sha256"] == sha
+    assert ev[6]["reason"] == "could not write the vtable entry"
 
 
 # ---------------------------------------------------------------------------------------------------------------

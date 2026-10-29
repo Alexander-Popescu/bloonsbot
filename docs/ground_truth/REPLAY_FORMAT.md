@@ -17,6 +17,7 @@ document).
 | URL | `NKEndpoints::GetReplayFileUrl` = base + "/" + skuType + "/" + matchID; base for cluster 3 = `https://replays-static-api.nkstatic.com` (others are staging) | 0x10084acd0 |
 | download to disk | `NKFileClient::Download`; save path `NKFileClientImpl::ConstructSavePath` = download dir + md5("url:"+...) + "/" + file name | 0x1008322b2 |
 | read back | `CReplayManager::RequestReplayDataResponse` -> `CBaseFileIO::OpenFile(dir/filename)` | 0x100315ee2, 0x1003162ea |
+| deliver | the `std::function` `OpenReplay` passed (`boost::bind(&DownloadedReplay, screen, _1, _2, replay)`; `__func` vtable 0x100c1b1b0, operator() at +0x30, bound `CReplay` at `__func+0x20`), called with the bytes; the recorder's `replay` feature hooks this slot (docs/live/REPLAY_DUMP_2026-10-29.md) | 0x100316215, 0x10038b556 |
 | store | `CReplaySelectScreen::DownloadedReplay` copies the bytes into `CReplay+0x290` (std::vector<u8>) | 0x100388738 |
 | play | `EnterPendingReplay` -> `CSpectateClient::DigestReplay(CReplay*)` -> `CGameScreen::EnterSpectateGame` | 0x1003897e2, 0x1000ef82a, 0x1004c139a |
 
@@ -188,6 +189,7 @@ Interface for the diff tool: `parse_replay(bytes)` / `load_replay(path)` returns
 ## 7. Open questions (need one real dump)
 
 * Meaning of the container header string and header_u32.
-* Whether the cache keeps replay files (if not, use the hook; see RUNBOOK).
+* Whether the cache keeps replay files (if not, use the hook; see RUNBOOK). Since 2026-10-29 the recorder dylib's
+  `replay` feature copies the bytes in-process, no debugger (docs/live/REPLAY_DUMP_2026-10-29.md).
 * The exact epoch of GT game_time relative to round 1, and whether event-15 `value` is the price paid.
 * Fields of SendingPlayerInfo beyond the name.

@@ -2021,6 +2021,228 @@
    "meaning": "... and +0x88 (string) into the packet copy",
    "name": "meta.copy_room_icon",
    "pattern": "mov\\s+esi, 0x88"
+  },
+  {
+   "address": "0x1001791e2",
+   "meaning": "SMatchMetadata(json) ctor: key \"map\" ...",
+   "name": "meta.map_key",
+   "pattern": "0x100b49bae"
+  },
+  {
+   "address": "0x100179200",
+   "meaning": "... read into this+0 ...",
+   "name": "meta.map_dst",
+   "pattern": "mov\\s+rsi, r13"
+  },
+  {
+   "address": "0x100179203",
+   "meaning": "... by ReadIfExists<std::string>",
+   "name": "meta.map_read",
+   "pattern": "call\\s+0x10008dad0"
+  },
+  {
+   "address": "0x100388472",
+   "meaning": "OpenReplay: operator new(0x30) for the std::function's __func ...",
+   "name": "replay.func_new",
+   "pattern": "mov\\s+edi, 0x30"
+  },
+  {
+   "address": "0x10038847c",
+   "meaning": "... vtable = the __func<bind_t<mf3<DownloadedReplay>>> address point 0x100c1b1b0 ...",
+   "name": "replay.func_vtable",
+   "pattern": "0x100c1b1b0"
+  },
+  {
+   "address": "0x100388483",
+   "meaning": "... stored at __func+0",
+   "name": "replay.func_vtable_store",
+   "pattern": "mov\\s+qword ptr \\[rax\\], rcx"
+  },
+  {
+   "address": "0x100388495",
+   "meaning": "OpenReplay: __func+0x20 = the bound shared_ptr<CReplay> object pointer ...",
+   "name": "replay.func_replay_store",
+   "pattern": "mov\\s+qword ptr \\[rax \\+ 0x20\\], r14"
+  },
+  {
+   "address": "0x100388499",
+   "meaning": "... +0x28 its control block",
+   "name": "replay.func_ctrl_store",
+   "pattern": "mov\\s+qword ptr \\[rax \\+ 0x28\\], rbx"
+  },
+  {
+   "address": "0x1003884bf",
+   "meaning": "OpenReplay: RequestReplayData(CReplay+0 matchID, the std::function)",
+   "name": "replay.func_request",
+   "pattern": "call\\s+0x100315814"
+  },
+  {
+   "address": "0x100316215",
+   "meaning": "RequestReplayDataResponse: std::function::operator() = __func vtable +0x30 (rsi = the vector<u8>&&, rdx = NKError const*&&)",
+   "name": "replay.dispatch",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x10038b566",
+   "meaning": "__func::operator(): rsi = the vector<u8>&& argument ...",
+   "name": "replay.op_vec",
+   "pattern": "mov\\s+qword ptr \\[rcx\\], rsi"
+  },
+  {
+   "address": "0x10038b56d",
+   "meaning": "... the bound list4 at __func+0x18 (value<CReplaySelectScreen*> +0, value<shared_ptr<CReplay>> +0x8)",
+   "name": "replay.op_list",
+   "pattern": "add\\s+rdi, 0x18"
+  },
+  {
+   "address": "0x10038b5bd",
+   "meaning": "list4::operator(): arg 1 = the vector<u8>* ...",
+   "name": "replay.list_vec",
+   "pattern": "mov\\s+rcx, qword ptr \\[rdx\\]"
+  },
+  {
+   "address": "0x10038b5c0",
+   "meaning": "... {begin +0, end +8} moved into DownloadedReplay's by-value vector",
+   "name": "replay.list_vec_move",
+   "pattern": "movups\\s+xmm0, xmmword ptr \\[rcx\\]"
+  },
+  {
+   "address": "0x10038b5e8",
+   "meaning": "list4::operator(): the shared_ptr<CReplay> at list+0x8 = __func+0x20 is DownloadedReplay's 4th argument",
+   "name": "replay.list_replay",
+   "pattern": "movups\\s+xmm0, xmmword ptr \\[rdi \\+ 0x8\\]"
+  },
+  {
+   "address": "0x10038b605",
+   "meaning": "list4::operator() -> mf3::operator() (-> DownloadedReplay through the bound member pointer)",
+   "name": "replay.list_call",
+   "pattern": "call\\s+0x10038b676"
+  },
+  {
+   "address": "0x100388771",
+   "meaning": "DownloadedReplay: rcx = the CReplay (null: error popup) ...",
+   "name": "replay.dl_replay",
+   "pattern": "mov\\s+rcx, qword ptr \\[r15\\]"
+  },
+  {
+   "address": "0x10038877d",
+   "meaning": "... the vector argument's begin ...",
+   "name": "replay.dl_begin",
+   "pattern": "mov\\s+rax, qword ptr \\[rsi\\]"
+  },
+  {
+   "address": "0x100388780",
+   "meaning": "... and end (begin == end: error popup, no replay)",
+   "name": "replay.dl_end",
+   "pattern": "mov\\s+rdx, qword ptr \\[rsi \\+ 0x8\\]"
+  },
+  {
+   "address": "0x10038878d",
+   "meaning": "DownloadedReplay: CReplay+0x290 (vector<u8>) =",
+   "name": "replay.dl_data",
+   "pattern": "lea\\s+rdi, \\[rcx \\+ 0x290\\]"
+  },
+  {
+   "address": "0x1003887a2",
+   "meaning": "... assign(begin, end): the downloaded bytes verbatim",
+   "name": "replay.dl_assign",
+   "pattern": "call\\s+0x10003faac"
+  },
+  {
+   "address": "0x1003887f7",
+   "meaning": "DownloadedReplay -> EnterPendingReplay(the CReplay)",
+   "name": "replay.dl_enter",
+   "pattern": "call\\s+0x1003897e2"
+  },
+  {
+   "address": "0x1003898c0",
+   "meaning": "EnterPendingReplay -> CSpectateClient::DigestReplay",
+   "name": "replay.enter_digest",
+   "pattern": "call\\s+0x1000ef82a"
+  },
+  {
+   "address": "0x1000ef867",
+   "meaning": "DigestReplay parses CReplay+0x290 (begin) ...",
+   "name": "replay.digest_begin",
+   "pattern": "mov\\s+r14, qword ptr \\[rbx \\+ 0x290\\]"
+  },
+  {
+   "address": "0x1000ef86e",
+   "meaning": "... to +0x298 (end)",
+   "name": "replay.digest_end",
+   "pattern": "mov\\s+rbx, qword ptr \\[rbx \\+ 0x298\\]"
+  },
+  {
+   "address": "0x100317e18",
+   "meaning": "ParseReplayJSON: r14 = the CReplay ...",
+   "name": "replay.match_id_base",
+   "pattern": "mov\\s+r14, qword ptr \\[rax\\]"
+  },
+  {
+   "address": "0x100317e1b",
+   "meaning": "... key \"matchID\" ...",
+   "name": "replay.match_id_key",
+   "pattern": "0x100b5a703"
+  },
+  {
+   "address": "0x100317e3c",
+   "meaning": "... read into CReplay+0 ...",
+   "name": "replay.match_id_dst",
+   "pattern": "mov\\s+rsi, r14"
+  },
+  {
+   "address": "0x100317e3f",
+   "meaning": "... by Read<std::string>",
+   "name": "replay.match_id_read",
+   "pattern": "call\\s+0x100016f70"
+  },
+  {
+   "address": "0x100317eb3",
+   "meaning": "ParseReplayJSON: key \"metadata\" (a JSON object) ...",
+   "name": "replay.meta_key",
+   "pattern": "0x100b70ddc"
+  },
+  {
+   "address": "0x100317f16",
+   "meaning": "... SMatchMetadata(json) (0x10017a354 tail-jumps to the 0x100179014 ctor the meta.* rows read) ...",
+   "name": "replay.meta_ctor",
+   "pattern": "call\\s+0x10017a354"
+  },
+  {
+   "address": "0x10017a359",
+   "meaning": "SMatchMetadata(map) -> SMatchMetadata(json) @0x100179014",
+   "name": "replay.meta_ctor_jmp",
+   "pattern": "jmp\\s+0x100179014"
+  },
+  {
+   "address": "0x100317f22",
+   "meaning": "ParseReplayJSON: CReplay+0x30 =",
+   "name": "replay.meta_dst",
+   "pattern": "add\\s+rdi, 0x30"
+  },
+  {
+   "address": "0x100317f30",
+   "meaning": "... SMatchMetadata::operator=(&&) of it",
+   "name": "replay.meta_move",
+   "pattern": "call\\s+0x100318630"
+  },
+  {
+   "address": "0x100317f50",
+   "meaning": "ParseReplayJSON: key \"createdAt\" ...",
+   "name": "replay.created_key",
+   "pattern": "0x100b5f1ed"
+  },
+  {
+   "address": "0x100317f63",
+   "meaning": "... read into CReplay+0x260 ...",
+   "name": "replay.created_dst",
+   "pattern": "add\\s+r14, 0x260"
+  },
+  {
+   "address": "0x100317f7b",
+   "meaning": "... by Read<unsigned long long> (u64)",
+   "name": "replay.created_read",
+   "pattern": "call\\s+0x10005db18"
   }
  ],
  "functions": {
@@ -2099,6 +2321,10 @@
   "LegacyNet::CGameNetTickMessage::CGameNetTickMessage(double, unsigned int, float, unsigned int, double, double)": 4297208844,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
   "PowerUseTracker::IsReady()": 4297353886,
+  "Replays::CReplaySelectScreen::DownloadedReplay(std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*, std::__1::shared_ptr<Replays::CReplay>)": 4298671928,
+  "Replays::CReplaySelectScreen::EnterPendingReplay(std::__1::shared_ptr<Replays::CReplay>, std::__1::shared_ptr<Tournament::STournamentPublicData>)": 4298676194,
+  "Replays::CReplaySelectScreen::OpenReplay(std::__1::shared_ptr<Replays::CReplay>)": 4298670912,
+  "Replays::CSpectateClient::DigestReplay(std::__1::shared_ptr<std::__1::array<Replays::CSpectateClient, 2ul>>, std::__1::shared_ptr<Replays::CReplay>)": 4295948330,
   "SGameScreenPacket::SGameScreenPacket()": 4297167520,
   "SGameScreenPacket::operator=(SGameScreenPacket const&)": 4297144988,
   "SMatchMetadata::operator=(SMatchMetadata const&)": 4299958120,
@@ -2262,9 +2488,19 @@
    "PREV": 716,
    "TARGET": 744
   },
+  "REPLAY": {
+   "CREATED_AT": 608,
+   "DATA": 656,
+   "DATA_END": 664,
+   "MATCH_ID": 0,
+   "META": 48
+  },
   "RF": {
    "RNG": 164,
    "ROUND": 160
+  },
+  "RFUNC": {
+   "REPLAY": 32
   },
   "RM": {
    "ACTIVE": 64,
@@ -2287,6 +2523,7 @@
   },
   "SMETA": {
    "IN_PACKET": 2808,
+   "MAP": 0,
    "N_PLAYERS": 2,
    "PLAYERS": 352,
    "PLAYER_NAME": 0,
@@ -2392,14 +2629,18 @@
   }
  },
  "strings": {
+  "0x100b49bae": "map",
   "0x100b506fb": "name",
   "0x100b581ba": "MaxMoney",
+  "0x100b5a703": "matchID",
+  "0x100b5f1ed": "createdAt",
   "0x100b60262": "match_room_crc",
   "0x100b60271": "match_room_name",
   "0x100b60281": "match_room_icon",
   "0x100b62c6a": "left",
   "0x100b62c6f": "right",
   "0x100b6799c": "Assets/JSON/LevelDefinitions/",
+  "0x100b70ddc": "metadata",
   "0x100b73893": "W_M"
  },
  "vtable_hooks": [
@@ -2442,6 +2683,11 @@
    "entry": 4307457280,
    "function": 4295105326,
    "name": "CBloonsTD5Game::DrawView"
+  },
+  {
+   "entry": 4307661280,
+   "function": 4298683734,
+   "name": "CReplaySelectScreen::DownloadedReplay_func"
   }
  ]
 }

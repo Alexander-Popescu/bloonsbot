@@ -300,7 +300,8 @@ def test_generated_layout_carries_the_new_offsets_and_evidence():
     assert L["SCREEN"] == {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118}
     assert L["LNODE"] == {"NEXT": 0x8, "VALUE": 0x10}
     assert L["SMETA"] == {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0,
-                          "N_PLAYERS": 2, "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88}  # v8 room
+                          "N_PLAYERS": 2, "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88,  # v8 room
+                          "MAP": 0x0}  # replay-dump: the map name (meta.map_*)
     assert L["GAME"]["PACKET"] == 0xE8 and L["PACKET"]["MAP_NAME"] == 0x350  # unchanged; the names share the copy
     ev = {e["name"]: e["address"] for e in lay["evidence"]}
     for k, a in {"app.drawview_vcall": "0x1008b8abc", "app.screen_manager_read": "0x100748311",
@@ -344,4 +345,6 @@ def test_dormant_rule_is_untouched_and_restores_the_screen_hook():
     assert hk.index("orig(app);") < hk.index("on_screen(")  # the original frame runs first, unchanged
     # the only memory the recorder writes in the game image is vtable entries (write_ptr), never game objects
     assert set(re.findall(r"write_ptr\((\w+)", src)) == {"h", "g_fixed_hooks", "g_net_hook", "VT_CGameScreen__Process",
-                                                         "n", "uint64_t", "g_scr_hook"}
+                                                         "n", "uint64_t", "g_scr_hook", "g_replay_hook"}
+    # replay-dump: the DownloadedReplay callback slot is restored by go_dormant too, before g_dormant is set
+    assert gd.index("remove_replay_hook();") < gd.index("g_dormant = true;")
