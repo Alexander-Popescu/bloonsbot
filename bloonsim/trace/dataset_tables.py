@@ -869,8 +869,9 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
                  pro_rooms: str | None = None) -> dict[str, Any]:
     """Every table, per ``mode/ruleset`` group, human matches only; with ``rank_max`` only the players ranked at
     most ``rank_max`` (module docstring, "Player filter"); with ``pro_rooms`` (comma-separated words) only the
-    matches whose room is pro or unknown (:func:`room_is_pro`; a trace without a room is judged by its replay twin's
-    room, :func:`known_rooms`; the excluded ones are listed under ``room_excluded``). Later recordings of one match and replay files of a traced match (:func:`duplicates`) are
+    matches whose room is a known pro room (:func:`room_is_pro`; a trace without a room is judged by its replay
+    twin's room, :func:`known_rooms`; unknown rooms are excluded too; the excluded ones are listed under
+    ``room_excluded``). Later recordings of one match and replay files of a traced match (:func:`duplicates`) are
     left out and listed under ``duplicates``."""
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     keep: Keep = {}
@@ -880,7 +881,9 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
     for rec in recs:
         if rec.get("kind") not in HUMAN_KINDS or rec["match_id"] in dups:
             continue
-        if pro_rooms is not None and room_is_pro({"room": rooms.get(rec["match_id"])}, pro_rooms) is False:
+        # [pro-rooms] pro only by construction (user, 2026-10-29): a match whose room is unknown (traces before
+        # recorder v8 without a replay twin) is left out of the pro tables too, not only a known non-pro room
+        if pro_rooms is not None and room_is_pro({"room": rooms.get(rec["match_id"])}, pro_rooms) is not True:
             excluded.append(rec["match_id"])
             continue
         slots = kept_slots(rec, rank_max)

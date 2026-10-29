@@ -233,7 +233,7 @@ def cmd_check(ds: Path, traces: Path, rank_max: int | None = None, pro_rooms: st
     print(f"  rooms (pro words {pro_rooms!r}; duplicates not counted):")
     rooms = DT.known_rooms(recs, dups)  # a trace without a room: its replay twin's
     for room, e in DT.room_counts([r for r in recs if r["match_id"] not in dups], pro_rooms or "", rooms).items():
-        state = {True: "pro", False: "not pro", None: "room unknown (kept)"}[e["pro"]]
+        state = {True: "pro", False: "not pro", None: "room unknown (left out of the pro tables)"}[e["pro"]]
         print(f"    {room}: {e['matches']} matches, {state}, kinds {e['kinds']}")
     for m, e in cov["maps"].items():
         print(f"  map {m}: {e['matches']} matches, rounds up to {e['max_round']}, groups {e['groups']}, kinds {e['kinds']}")
@@ -254,7 +254,7 @@ def cmd_check(ds: Path, traces: Path, rank_max: int | None = None, pro_rooms: st
     print(f"  pro tables: {sum(len(tg['matches']) for tg in pro['groups'].values())} matches, "
           f"{len(pro.get('room_excluded') or [])} left out by room: {', '.join(pro.get('room_excluded') or [])}")
     for label, tb in (("every human player", tables),
-                      (f"pro tables (rank <= {rank_max}, rooms {pro_rooms!r} or unknown)", pro)):
+                      (f"pro tables (rank <= {rank_max}, rooms {pro_rooms!r}; unknown rooms left out)", pro)):
         print(f"  {label}:" + ("" if tb["groups"] else " no match"))
         for g, tg in tb["groups"].items():
             print(f"   group {g}: {len(tg['matches'])} matches, {len(tg['placements'])} placements, "

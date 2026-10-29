@@ -187,8 +187,9 @@ def test_pro_room_filter(tmp_path):
     assert DT.room_is_pro({"room": {"name": "", "icon": ""}}) is None
     assert DT.room_is_pro({"room": {"name": "Arena", "icon": "rules_CERAMIC"}}) is True  # icon, any case
     t = DT.build_tables([zomg, lead, unknown], pro_rooms=DT.PRO_ROOM_WORDS)
-    assert sorted(m for g in t["groups"].values() for m in g["matches"]) == ["DUNONE", "DUSYNTH"]
-    assert t["room_excluded"] == ["DULEAD"] and t["pro_rooms"] == DT.PRO_ROOM_WORDS
+    # pro only by construction: a known non-pro room AND an unknown room are both left out of the pro tables
+    assert sorted(m for g in t["groups"].values() for m in g["matches"]) == ["DUSYNTH"]
+    assert sorted(t["room_excluded"]) == ["DULEAD", "DUNONE"] and t["pro_rooms"] == DT.PRO_ROOM_WORDS
     assert len([m for g in DT.build_tables([zomg, lead, unknown])["groups"].values() for m in g["matches"]]) == 3
     rc = DT.room_counts([zomg, lead, unknown])
     assert rc["(room unknown)"]["pro"] is None and rc["Lead_Club rules_lead"]["pro"] is False
