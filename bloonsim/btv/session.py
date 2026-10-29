@@ -425,6 +425,10 @@ _LOG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("room", re.compile(r"room slot (?P<slot>\d+): '(?P<name>.*)' crc (?P<crc>0x[0-9a-fA-F]+|0) icon '(?P<icon>.*)'$")),
     ("replay", re.compile(r"replay (?P<match_id>\S+) bytes=(?P<bytes>\d+) map=(?P<map>\S*) players='(?P<p0>.*)' vs "
                           r"'(?P<p1>.*?)'(?: room='(?P<room>.*)' icon='(?P<icon>.*)')?$")),
+    ("replay_saved", re.compile(r"replay saved (?P<path>\S+) sha256=(?P<sha256>[0-9a-f]+)")),
+    ("replay_skip", re.compile(r"replay skipped: (?P<reason>.*)$")),
+    ("replay_armed", re.compile(r"replay hook armed")),
+    ("replay_off", re.compile(r"replay hook off: (?P<reason>.*)$")),
     ("dormant", re.compile(r"DORMANT")),
     ("open_failed", re.compile(r"cannot open (?P<path>\S+)")),
     ("unloaded", re.compile(r"recorder unloaded")),

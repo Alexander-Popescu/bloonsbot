@@ -14,7 +14,7 @@
 * ``--wait`` waits for the game to exit and lists the traces written during the session.
 * ``--no-recorder``: no ``DYLD_INSERT_LIBRARIES`` (an inherited one is removed) and ``BTDB_TRACE_DISABLE=1`` (the
   dylib does nothing when it is set), so nothing can be recorded.
-* ``--features LIST``: ``BTDB_TRACE_FEATURES`` (``trace,ring,screen,input``; default unset = ``trace,ring,screen``).
+* ``--features LIST``: ``BTDB_TRACE_FEATURES`` (``trace,ring,screen,input,replay``; default unset = ``trace,ring,screen``).
   The Battles TV auto-recorder launches with ``screen,input`` (dry runs: nothing recorded, menus navigated by the
   dylib's in-process input) or ``trace,ring,screen,input`` (armed runs); design section 1g.
 
@@ -96,7 +96,7 @@ def ring_env(value: str) -> str:
 
 
 #: the recorder's feature names (``BTDB_TRACE_FEATURES``, recorder.cpp ``parse_features``)
-FEATURES = ("trace", "ring", "screen", "input")
+FEATURES = ("trace", "ring", "screen", "input", "replay")
 
 
 def features_env(value: str) -> str:
