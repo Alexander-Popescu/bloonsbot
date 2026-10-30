@@ -99,7 +99,8 @@ def test_drain_runs_on_the_main_run_loop_and_refuses_when_dormant():
     # input never runs without the dormant rule: the CGameScreen::Process hook is armed for trace OR input, and a
     # failure there returns before input_open
     init = _fn(src, "void recorder_init()", "__attribute__((destructor))")
-    assert "if (g_feat_trace || g_feat_input || g_feat_replay) {" in init  # replay-dump: the replay hook too
+    # replay-dump: the replay hook too; btv-headless: and the harvest drain
+    assert "if (g_feat_trace || g_feat_input || g_feat_replay || g_feat_harvest) {" in init
     assert init.index("g_gs_hook_installed = write_ptr(") < init.index("if (g_feat_replay) install_replay_hook();")
     assert init.index("g_gs_hook_installed = write_ptr(") < init.index("if (g_feat_input) input_open();")
     assert "input_close();" in _fn(src, "void recorder_fini()", "struct RecorderInit")

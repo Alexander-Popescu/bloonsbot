@@ -7,6 +7,8 @@
 menu clicks are delivered inside the game process, design 1g; ``run`` loads it with ``trace,ring,screen,input``.)
     python -m bloonsim.btv run --matches N | --hours H --armed [--discover] [--ff | --ff-trial] [--board global]
         [--route auto|B1|B2|C] [--min-round 12] [--rules Default] [--traces game_data/traces] [--log L]
+    python -m bloonsim.btv harvest [--lists popular,trending/assault] [--pages N] [--pace-s 25] [--max-fetches N]
+        [--rooms pro] [--search NAME] [--dry]    # headless: the dylib calls the client's own BTV requests
     python -m bloonsim.btv replay-nav DIR [--log session.jsonl]                              # offline
     python -m bloonsim.btv selfcheck                                                          # offline
 
@@ -93,6 +95,28 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stall-s", type=float, default=20.0)
     r.add_argument("--max-match-min", type=float, default=40.0)
     _common(r)
+    h = sub.add_parser("harvest", help="headless: the dylib calls the client's own Battles TV list / replay "
+                                       "requests (features replay,harvest); no clicks, no screenshots")
+    h.add_argument("--lists", default="popular,trending",
+                   help="comma list of category[/filter]: categories live, trending, popular, followed; filters any, "
+                        "prestige, assault, long (default popular,trending = both /any)")
+    h.add_argument("--search", default="", help="search text of every list (a player name or a match id)")
+    h.add_argument("--pages", type=int, default=1, help="pages per list (offset = page x limit; at most 10)")
+    h.add_argument("--limit", type=int, default=0, help="entries per page (default 0 = the client's 100)")
+    h.add_argument("--pace-s", type=float, default=25.0, help="seconds between two replay fetches (dylib floor 5)")
+    h.add_argument("--list-pace-s", type=float, default=10.0, help="seconds between two list requests")
+    h.add_argument("--max-fetches", type=int, default=None, help="stop after N fetches")
+    h.add_argument("--rooms", default="", help="fetch only entries whose room / icon holds one of these comma words "
+                                               "('pro' = session.PRO_ROOM_WORDS; entries without a room are kept)")
+    h.add_argument("--include-live", action="store_true", help="also try running matches (no file expected)")
+    h.add_argument("--dry", action="store_true", help="list only: fetch nothing")
+    h.add_argument("--ready-wait-s", type=float, default=240.0,
+                   help="retry 'not ready' (the game still loading / signing in) this long")
+    h.add_argument("--traces", type=Path, default=S.DEFAULT_TRACES, help="trace directory (the recorder's --dir)")
+    h.add_argument("--stop-file", type=Path, default=None, help="default <traces>/STOP")
+    h.add_argument("--log", type=Path, default=None, help="JSONL session log (default "
+                                                         "screen_calibration/btv/harvest_<time>.jsonl)")
+    h.add_argument("--quiet", action="store_true", help="do not echo log rows")
     n = sub.add_parser("replay-nav", help="a session's screenshots through the detector (offline)")
     n.add_argument("dir", type=Path)
     n.add_argument("--log", type=Path, default=None)
@@ -128,7 +152,45 @@ def config_from_args(a: argparse.Namespace) -> S.SessionConfig:
     return cfg
 
 
-def main(argv: list[str] | None = None, *, components: S.Components | None = None) -> int:
+def harvest_config(a: argparse.Namespace):
+    from bloonsim.btv import harvest as H
+
+    rooms = S.PRO_ROOM_WORDS if a.rooms.strip().lower() == "pro" else a.rooms
+    return H.HarvestConfig(traces=a.traces, lists=H.parse_lists(a.lists), search=a.search,
+                           pages=max(1, min(H.MAX_PAGE + 1, a.pages)), limit=max(0, min(H.MAX_LIMIT, a.limit)),
+                           pace_s=max(H.MIN_GAP_S + 1.0, a.pace_s), list_pace_s=max(H.MIN_GAP_S + 1.0, a.list_pace_s),
+                           max_fetches=a.max_fetches, dry=a.dry, rooms=rooms, include_live=a.include_live,
+                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s)
+
+
+def harvest_main(a: argparse.Namespace, *, harvester=None) -> int:
+    """``harvest``: preconditions, then one :class:`bloonsim.btv.harvest.Harvester` session. ``harvester(cfg, log)``
+    replaces the real components (tests)."""
+    from bloonsim.btv import harvest as H
+
+    try:
+        cfg = harvest_config(a)
+    except ValueError as e:
+        print(f"harvest: {e}")
+        return S.EXIT_USAGE
+    log_path = a.log or (S.DEFAULT_CALIB_DIR / f"harvest_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
+    log = S.SessionLog(log_path, echo=None if a.quiet else print)
+    if harvester is None:
+        problems = H.preconditions(cfg)
+        if problems:
+            log.row("refused", problems=problems)
+            print(json.dumps({"exit": S.EXIT_REFUSED, "problems": problems}, indent=1))
+            return S.EXIT_REFUSED
+        h = H.real_harvester(cfg, log)
+    else:
+        h = harvester(cfg, log)
+    summary = h.run()
+    log.close()
+    print(json.dumps(summary, indent=1, default=str))
+    return int(summary.get("exit", S.EXIT_OK))
+
+
+def main(argv: list[str] | None = None, *, components: S.Components | None = None, harvester=None) -> int:
     a = build_parser().parse_args(argv)
     if a.cmd == "selfcheck":
         print(json.dumps(S.selfcheck(), indent=1))
@@ -140,6 +202,8 @@ def main(argv: list[str] | None = None, *, components: S.Components | None = Non
         res = S.replay_nav(a.dir, det, lambda p: load_png(str(p)), log_path=a.log)
         print(json.dumps(res, indent=1))
         return S.EXIT_OK if not res["mismatches"] else S.EXIT_FAILED
+    if a.cmd == "harvest":
+        return harvest_main(a, harvester=harvester)
     if a.cmd == "run" and a.matches is None and a.hours is None:
         print("run needs --matches N and/or --hours H")
         return S.EXIT_USAGE

@@ -462,6 +462,150 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("replay.created_key", 0x100317F50, r"0x100b5f1ed", "ParseReplayJSON: key \"createdAt\" ..."),
     ("replay.created_dst", 0x100317F63, r"add\s+r14, 0x260", "... read into CReplay+0x260 ..."),
     ("replay.created_read", 0x100317F7B, r"call\s+0x10005db18", "... by Read<unsigned long long> (u64)"),
+    # ---- btv-headless (feature `harvest`, docs/live/BTV_HEADLESS_2026-10-29.md) ----
+    # the app's Replays::CReplayManager: CBloonsTD5Game::LoadContent (this = r12 -> [rbp-0x30]) constructs the only one
+    # and passes it to the app's CGameSystemPointers, which it stores at CBloonsTD5Game+0x298
+    ("harvest.app_this", 0x10001D1E8, r"mov\s+r12, rdi", "CBloonsTD5Game::LoadContent: r12 = this (the app, NSGLView m_pAppClass) ..."),
+    ("harvest.app_this_keep", 0x10001D592, r"mov\s+qword ptr \[rbp - 0x30\], r12", "... kept at [rbp-0x30]"),
+    ("harvest.mgr_new", 0x10001D978, r"mov\s+edi, 0x120", "LoadContent: operator new(0x120) ..."),
+    ("harvest.mgr_keep", 0x10001D982, r"mov\s+r14, rax", "... r14 ="),
+    ("harvest.mgr_ctor", 0x10001D990, r"call\s+0x100312010", "... Replays::CReplayManager::CReplayManager(CBaseFileIO*) (its only construction)"),
+    ("harvest.mgr_arg", 0x10001D9C5, r"mov\s+qword ptr \[rsp \+ 0xb0\], r14", "LoadContent: the manager = stack argument +0xb0 of the gsp ctor ([rbp+0xc0] there)"),
+    ("harvest.gsp_this", 0x10001DAD9, r"mov\s+rdi, qword ptr \[rbp - 0x2f0\]", "LoadContent: rdi = the new CGameSystemPointers ..."),
+    ("harvest.gsp_ctor", 0x10001DAFC, r"call\s+0x1000c3faa", "... CGameSystemPointers::CGameSystemPointers(..., CReplayManager*, CTournamentSearch*)"),
+    ("harvest.gsp_ctor_jmp", 0x1000C3FAF, r"jmp\s+0x1000c3b7e", "the C1 gsp ctor tail-jumps to the C2 ctor 0x1000c3b7e"),
+    ("harvest.app_reload", 0x10001DB01, r"mov\s+r14, qword ptr \[rbp - 0x30\]", "LoadContent: r14 = this ..."),
+    ("harvest.gsp_reload", 0x10001DB05, r"mov\s+rax, qword ptr \[rbp - 0x2f0\]", "... rax = the gsp ..."),
+    ("harvest.app_gsp_store", 0x10001DB0C, r"mov\s+qword ptr \[r14 \+ 0x298\], rax", "... CBloonsTD5Game+0x298 = the app's CGameSystemPointers* (APP_GSP)"),
+    ("harvest.gsp_mgr_arg", 0x1000C3DBA, r"mov\s+rcx, qword ptr \[rbp \+ 0xc0\]", "gsp ctor: rcx = the Replays::CReplayManager* argument ..."),
+    ("harvest.gsp_mgr_store", 0x1000C3DC1, r"mov\s+qword ptr \[rbx \+ 0x278\], rcx", "... gsp+0x278 (GSP_REPLAY_MANAGER)"),
+    ("harvest.gsp_profile_arg", 0x1000C3B93, r"mov\s+qword ptr \[rbp - 0x30\], rdx", "gsp ctor: the CPlayerProfileV1* argument (rdx) ..."),
+    ("harvest.gsp_profile_load", 0x1000C3D15, r"mov\s+rcx, qword ptr \[rbp - 0x30\]", "... reloaded ..."),
+    ("harvest.gsp_profile_store", 0x1000C3D19, r"mov\s+qword ptr \[rbx \+ 0x1c8\], rcx", "... gsp+0x1c8 (GSP_PLAYER_PROFILE)"),
+    # the game's frame runs on the main thread: prepareOpenGL adds a main-run-loop CFRunLoopTimer (timerFired ->
+    # setNeedsDisplay:), drawRect: -> drawView -> the app's DrawView; the harvest drain is a timer on the same run loop
+    ("harvest.frame_timer", 0x1008B87D6, r"0x1008b874e", "-[NSGLView prepareOpenGL]: CFRunLoopTimerCreate(.., timerFired) on the current (main) run loop"),
+    ("harvest.frame_timer_sel", 0x1008B8755, r"mov\s+rsi, qword ptr \[rip \+ 0x3a94a4\]", "timerFired: selector ref 0x100c61c00 (setNeedsDisplay:, STRING_TABLES)"),
+    ("harvest.drawrect_sel", 0x1008B8B2A, r"mov\s+rsi, qword ptr \[rip \+ 0x3a9027\]", "drawRect: (animating) selector ref 0x100c61b58 (drawView)"),
+    # what the replay select screen does (the UI call sequence the harvest reproduces)
+    ("harvest.ui_search_gsp", 0x1003857A6, r"mov\s+rax, qword ptr \[r15 \+ 0x1c8\]", "CReplaySelectScreen::SearchReplays: the screen's gsp ..."),
+    ("harvest.ui_search_mgr", 0x1003857AD, r"mov\s+rdi, qword ptr \[rax \+ 0x278\]", "... +0x278 = this of CReplayManager::SearchReplays"),
+    ("harvest.ui_search_cb", 0x1003857C2, r"0x100387a2c", "... callback = bind(&ReplaySearchResults, screen)"),
+    ("harvest.ui_search_limit", 0x1003857E6, r"0x100c624c4", "... limit = Replays::Settings::uReplayLimit ..."),
+    ("harvest.ui_search_offset", 0x1003857F5, r"xor\s+r8d, r8d", "... offset 0 ..."),
+    ("harvest.ui_search_hint", 0x1003857F8, r"mov\s+r9, rbx", "... hint = its string argument ..."),
+    ("harvest.ui_search_call", 0x1003857FB, r"call\s+0x100312082", "... CReplayManager::SearchReplays(filter, cb, limit, offset, hint)"),
+    ("harvest.ui_hint_cat", 0x1003848D6, r"mov\s+ecx, dword ptr \[rbx \+ 0x48c\]", "ChangeSubState: the category (+0x48c) ..."),
+    ("harvest.ui_hint_conv", 0x1003848F6, r"lea\s+rsi, \[rbx \+ 0x208\]", "... the screen's CFlagStringConvertor (+0x208) ..."),
+    ("harvest.ui_hint_catno", 0x100384901, r"mov\s+edx, 0x1", "... category 1 ..."),
+    ("harvest.ui_hint_call", 0x100384906, r"call\s+0x100094b0c", "... FlagToString(1, category) = the hint (\"category_live\" ...)"),
+    ("harvest.ui_hint_filter", 0x10038490B, r"lea\s+rsi, \[rbx \+ 0x498\]", "... SearchReplays(screen+0x498 = its CSearchFilter, hint)"),
+    ("harvest.ui_cat_table_id", 0x10037F4FC, r"mov\s+esi, 0x1", "ctor: LoadCategory(1, {NULL, category_live, category_trending, category_popular, category_followed, ...}, 8, direct)"),
+    ("harvest.ui_cat_table", 0x10037F50C, r"call\s+0x100037104", "... CFlagStringConvertor::LoadCategory"),
+    ("harvest.ui_cat_live", 0x10037F464, r"0x100b5edba", "... \"category_live\" (index 1)"),
+    ("harvest.ui_cat_trending", 0x10037F47A, r"0x100b5edc8", "... \"category_trending\""),
+    ("harvest.ui_cat_popular", 0x10037F490, r"0x100b5edda", "... \"category_popular\""),
+    ("harvest.ui_cat_followed", 0x10037F4A6, r"0x100b5edeb", "... \"category_followed\""),
+    ("harvest.ui_search_src", 0x100383671, r"lea\s+rsi, \[rbx \+ 0x570\]", "SelectCategory (not UserSearch): the search text +0x570 ..."),
+    ("harvest.ui_search_dst", 0x100383678, r"lea\s+rdi, \[rbx \+ 0x4f8\]", "... into the filter's +0x60 (0x498 + 0x60)"),
+    ("harvest.ui_open_gsp", 0x100388414, r"mov\s+rax, qword ptr \[rbx \+ 0x1c8\]", "OpenReplay: the screen's gsp ..."),
+    ("harvest.ui_open_mgr", 0x10038841B, r"mov\s+r15, qword ptr \[rax \+ 0x278\]", "... +0x278 = this of RequestReplayData ..."),
+    ("harvest.ui_open_id", 0x100388422, r"mov\s+r12, qword ptr \[r14\]", "... the CReplay (its +0 matchID is the first argument) ..."),
+    ("harvest.ui_open_arg", 0x1003884B9, r"mov\s+rsi, r12", "... rsi = &CReplay::matchID"),
+    ("harvest.ui_cancel", 0x10038398A, r"call\s+0x1002a51f0", "CReplaySelectScreen::Uninit: CancelRequests (the manager's pending ids: answers to them are dropped)"),
+    ("harvest.cancel_clear", 0x1002A51FB, r"mov\s+qword ptr \[rdi \+ 0xf0\], rax", "CancelRequests: request-id vector end = begin"),
+    # UpdateFilter(category, filter): the screen's CSearchFilter (r14 = screen, filter at +0x498)
+    ("harvest.uf_compat", 0x100387286, r"0x100d72010", "UpdateFilter: versions = Settings::compatibleMatchmakingVersions ..."),
+    ("harvest.uf_compat_fallback", 0x1003872C5, r"call\s+0x10082dc66", "... empty: {LegacyNet::GetMatchmakingVersionString()}"),
+    ("harvest.uf_versions", 0x1003873DB, r"lea\s+rdi, \[r14 \+ 0x498\]", "... assigned to filter+0x0"),
+    ("harvest.uf_state", 0x100387402, r"lea\s+rdi, \[r14 \+ 0x4c8\]", "UpdateFilter: filter+0x30 state ="),
+    ("harvest.uf_state_finished", 0x100387409, r"0x100b5a7a8", "... \"finished\""),
+    ("harvest.uf_mode", 0x100387419, r"lea\s+rdi, \[r14 \+ 0x4e0\]", "UpdateFilter: filter+0x48 mode ="),
+    ("harvest.uf_mode_empty", 0x100387420, r"0x100b988c0", "... \"\""),
+    ("harvest.uf_age_src", 0x100387433, r"0x100c624e0", "UpdateFilter: Settings::uMaxAgeDefaultMS ..."),
+    ("harvest.uf_age", 0x10038743D, r"mov\s+qword ptr \[r14 \+ 0x528\], rax", "... filter+0x90"),
+    ("harvest.uf_live_src", 0x100387444, r"0x100c624e8", "UpdateFilter: Settings::uMinLiveDurationMS ..."),
+    ("harvest.uf_live", 0x10038744E, r"mov\s+qword ptr \[r14 \+ 0x530\], rax", "... filter+0x98"),
+    ("harvest.uf_replay_src", 0x100387455, r"0x100c624f0", "UpdateFilter: Settings::uMinReplayDurationMS ..."),
+    ("harvest.uf_replay", 0x10038745F, r"mov\s+qword ptr \[r14 \+ 0x538\], rax", "... filter+0xa0"),
+    ("harvest.uf_sort", 0x100387466, r"lea\s+rdi, \[r14 \+ 0x550\]", "UpdateFilter: filter+0xb8 sort ="),
+    ("harvest.uf_sort_created", 0x10038746D, r"0x100b5f1ed", "... \"createdAt\""),
+    ("harvest.uf_desc", 0x10038747D, r"mov\s+byte ptr \[r14 \+ 0x568\], 0x1", "UpdateFilter: filter+0xd0 = 1 (desc)"),
+    ("harvest.uf_prestige", 0x10038749B, r"mov\s+qword ptr \[r14 \+ 0x540\], -0x1", "UpdateFilter: filter+0xa8 = -1 (no prestige bound)"),
+    ("harvest.uf_exists", 0x1003874A6, r"lea\s+r15, \[r14 \+ 0x4b0\]", "UpdateFilter: filter+0x18 (cleared, then) ..."),
+    ("harvest.uf_exists_host", 0x1003874BC, r"0x100b74239", "... \"metadata.players.host.name\" ..."),
+    ("harvest.uf_exists_guest", 0x1003875F0, r"0x100b74254", "... \"metadata.players.guest.name\""),
+    ("harvest.uf_players", 0x100387485, r"lea\s+rbx, \[r14 \+ 0x510\]", "UpdateFilter: filter+0x78 players (cleared)"),
+    ("harvest.uf_open_id", 0x10038771D, r"mov\s+byte ptr \[r14 \+ 0x548\], 0x1", "UpdateFilter: filter+0xb0 = 1"),
+    ("harvest.uf_cat_dec", 0x10038772C, r"dec\s+eax", "UpdateFilter: switch (category - 1) through the jump table 0x100387a10 (CONSTANTS) ..."),
+    ("harvest.uf_cat_table", 0x10038773A, r"0x100387a10", "... table base"),
+    ("harvest.uf_live_state", 0x10038774A, r"0x100b74270", "case Live: state = \"running\" ..."),
+    ("harvest.uf_live_age", 0x10038775A, r"0x100c624c8", "... max age = uMaxAgeLiveMS"),
+    ("harvest.uf_trending_sort", 0x1003877CB, r"0x100b7156d", "case Trending: sort = \"metadata.likes\", state = \"\" ..."),
+    ("harvest.uf_trending_age", 0x1003877EB, r"0x100c624d0", "... uMaxAgeTrendingMS"),
+    ("harvest.uf_popular_sort", 0x100387766, r"0x100b7156d", "case Popular: sort = \"metadata.likes\", state = \"\" ..."),
+    ("harvest.uf_popular_age", 0x100387786, r"0x100c624d8", "... uMaxAgePopularMS"),
+    ("harvest.uf_followed_profile", 0x100387818, r"mov\s+r13, qword ptr \[rax \+ 0x1c8\]", "case Followed: gsp+0x1c8 (CPlayerProfileV1) ..."),
+    ("harvest.uf_followed_list", 0x10038781F, r"mov\s+r15, qword ptr \[r13 \+ 0x1018\]", "... +0x1018 vector<std::string> -> players"),
+    ("harvest.uf_filter_prestige", 0x1003878FF, r"cmp\s+eax, 0x2", "UpdateFilter: filter == Prestige ..."),
+    ("harvest.uf_prestige_src", 0x10038794B, r"0x100c624f8", "... filter+0xa8 = iMinPrestige"),
+    ("harvest.uf_filter_long", 0x100387904, r"cmp\s+eax, 0x4", "filter == Long ..."),
+    ("harvest.uf_long_live", 0x10038792A, r"0x100c62500", "... +0x98 = uMinLongLiveDurationMS ..."),
+    ("harvest.uf_long_replay", 0x10038793B, r"0x100c62508", "... +0xa0 = uMinLongReplayDurationMS"),
+    ("harvest.uf_filter_assault", 0x100387909, r"cmp\s+eax, 0x3", "filter == Assault ..."),
+    ("harvest.uf_assault", 0x10038790E, r"0x100b496dc", "... mode = \"Assault\""),
+    # CReplayManager::SearchReplays (r13 = the filter, rbx = hint): what it reads, and the message it sends
+    ("harvest.filter_versions", 0x1003126C0, r"mov\s+rbx, qword ptr \[r13\]", "SearchReplays: filter+0x0 vector (versions) ..."),
+    ("harvest.filter_versions_q", 0x1003127EC, r"0x100b7091c", "... \"metadata.matchmaking_version: (\""),
+    ("harvest.filter_exists", 0x10031297B, r"mov\s+rbx, qword ptr \[r13 \+ 0x18\]", "filter+0x18 vector ..."),
+    ("harvest.filter_exists_q", 0x100312AA0, r"0x100b6cc62", "... \"_exists_: (\""),
+    ("harvest.filter_state", 0x100312D9D, r"lea\s+rdx, \[r13 \+ 0x30\]", "filter+0x30 string ..."),
+    ("harvest.filter_state_q", 0x100312DA1, r"0x100b7098b", "... \"state:\""),
+    ("harvest.filter_mode", 0x100312EF1, r"lea\s+rdx, \[r13 \+ 0x48\]", "filter+0x48 string ..."),
+    ("harvest.filter_mode_q", 0x100312EF5, r"0x100b70992", "... \"metadata.match_game_mode_string:\""),
+    ("harvest.filter_search", 0x1003132F6, r"lea\s+r12, \[r13 \+ 0x60\]", "filter+0x60 string ..."),
+    ("harvest.filter_search_q", 0x10031331E, r"0x100b709be", "... \"metadata.players.host.name: \\\"\" (guest name, matchID too)"),
+    ("harvest.filter_players", 0x10031302B, r"mov\s+rbx, qword ptr \[r13 \+ 0x78\]", "filter+0x78 vector ..."),
+    ("harvest.filter_players_q", 0x100313156, r"0x100b709b3", "... \"players: (\""),
+    ("harvest.filter_age", 0x1003121C8, r"mov\s+r12, qword ptr \[r13 \+ 0x90\]", "filter+0x90 max age (0: uMaxAgeDefaultMS) ..."),
+    ("harvest.filter_age_q", 0x1003123E7, r"0x100b6cbf3", "... \"createdAt:>%llu\""),
+    ("harvest.filter_live", 0x100313784, r"cmp\s+qword ptr \[r13 \+ 0x98\], 0x0", "filter+0x98 (running: duration bound)"),
+    ("harvest.filter_replay", 0x1003138BD, r"cmp\s+qword ptr \[r13 \+ 0xa0\], 0x0", "filter+0xa0 (finished: duration bound)"),
+    ("harvest.filter_prestige", 0x100312C2F, r"cmp\s+qword ptr \[r13 \+ 0xa8\], 0x0", "filter+0xa8 (< 0: no prestige clause)"),
+    ("harvest.filter_open_id", 0x10031360F, r"cmp\s+byte ptr \[r13 \+ 0xb0\], 0x0", "filter+0xb0 bool (open_id clause)"),
+    ("harvest.filter_sort", 0x10031227A, r"movzx\s+eax, byte ptr \[r13 \+ 0xb8\]", "filter+0xb8 string (sort field) ..."),
+    ("harvest.filter_desc", 0x1003122C7, r"cmp\s+byte ptr \[r13 \+ 0xd0\], 0x0", "... filter+0xd0 bool: desc / asc"),
+    ("harvest.msg_hint", 0x100312232, r"mov\s+rsi, rbx", "SearchReplays: message+0 (\"hint\") = the hint argument ..."),
+    ("harvest.msg_limit", 0x100312266, r"mov\s+qword ptr \[rbp - 0x2a8\], rax", "... message+0x48 (\"limit\") = the limit argument ..."),
+    ("harvest.msg_offset", 0x100312273, r"mov\s+qword ptr \[rbp - 0x2a0\], rax", "... message+0x50 (\"offset\") = the offset argument"),
+    ("harvest.msg_ser_limit", 0x100861D3A, r"mov\s+rax, qword ptr \[r14 \+ 0x48\]", "NKJSON::Serialise(NKMessageUtilitySearch): +0x48 = \"limit\" ..."),
+    ("harvest.msg_ser_offset", 0x100861DA4, r"mov\s+rax, qword ptr \[r14 \+ 0x50\]", "... +0x50 = \"offset\""),
+    ("harvest.msg_send", 0x1003140D4, r"call\s+0x1008a88da", "SearchReplays: NKModuleUtility::Search(message, bind(SearchReplaysResponse, id, cb))"),
+    ("harvest.mgr_req_id", 0x1003120BD, r"mov\s+r8d, dword ptr \[rdi \+ 0x100\]", "SearchReplays: request id = ++manager+0x100, pushed onto +0xe8"),
+    ("harvest.resp_pending", 0x1003148ED, r"mov\s+rax, qword ptr \[rdi \+ 0xe8\]", "SearchReplaysResponse: an id not pending (cancelled) is dropped"),
+    ("harvest.resp_dispatch", 0x100314B34, r"call\s+qword ptr \[rax \+ 0x30\]", "SearchReplaysResponse: callback(vector<shared_ptr<CReplay>>) via std::function vtable +0x30"),
+    ("harvest.resp_error", 0x100314C9D, r"call\s+qword ptr \[rax \+ 0x30\]", "SearchReplaysResponse (NKError): callback(empty vector)"),
+    ("harvest.data_req_id", 0x10031583F, r"mov\s+r8d, dword ptr \[rdi \+ 0x100\]", "RequestReplayData: request id = ++manager+0x100"),
+    ("harvest.data_pending", 0x100315F06, r"mov\s+rdi, qword ptr \[rdi \+ 0xe8\]", "RequestReplayDataResponse: pending-id check"),
+    # CReplay / SMatchMetadata fields the entry lines print
+    ("harvest.replay_state_key", 0x100317E60, r"0x100b60d21", "ParseReplayJSON: key \"state\" ..."),
+    ("harvest.replay_state", 0x100317E73, r"add\s+r14, 0x18", "... into CReplay+0x18"),
+    ("harvest.replay_updated", 0x100317FAF, r"add\s+r14, 0x268", "ParseReplayJSON: \"updatedAt\" into CReplay+0x268 (u64)"),
+    ("harvest.replay_viewers_key", 0x100317FE8, r"0x100b70f28", "ParseReplayJSON: key \"viewers\" ..."),
+    ("harvest.replay_viewers", 0x100317FFB, r"add\s+r14, 0x270", "... into CReplay+0x270 ..."),
+    ("harvest.replay_viewers_read", 0x100318013, r"call\s+0x10080678e", "... by Read<unsigned int>"),
+    ("harvest.meta_mode_ptr", 0x10017902E, r"lea\s+rax, \[rdi \+ 0x18\]", "SMatchMetadata(json): this+0x18 ..."),
+    ("harvest.meta_mode_slot", 0x100179032, r"mov\s+qword ptr \[rbp - 0x40\], rax", "... kept at [rbp-0x40] ..."),
+    ("harvest.meta_mode_reload", 0x10017918F, r"mov\s+r14, qword ptr \[rbp - 0x40\]", "... r14 ..."),
+    ("harvest.meta_mode_key", 0x10017921D, r"0x100b6024b", "... key \"match_game_mode_string\" ..."),
+    ("harvest.meta_mode_dst", 0x10017923B, r"mov\s+rsi, r14", "... read into this+0x18"),
+    ("harvest.meta_views_key", 0x10017938D, r"0x100b602af", "SMatchMetadata: key \"views\" ..."),
+    ("harvest.meta_views", 0x1001793A0, r"lea\s+rsi, \[r13 \+ 0x110\]", "... this+0x110 (u64)"),
+    ("harvest.meta_likes_key", 0x1001793CC, r"0x100b5a6e0", "SMatchMetadata: key \"likes\" ..."),
+    ("harvest.meta_likes", 0x1001793DF, r"lea\s+rsi, \[r13 \+ 0x118\]", "... this+0x118 (u64)"),
+    ("harvest.meta_duration_key", 0x100179789, r"0x100b60344", "SMatchMetadata: key \"duration\" (ms) ..."),
+    ("harvest.meta_duration", 0x10017979C, r"lea\s+rsi, \[r13 \+ 0x158\]", "... this+0x158 ..."),
+    ("harvest.meta_duration_read", 0x1001797AE, r"call\s+0x100029ac4", "... by ReadIfExists<unsigned long long>"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -479,11 +623,42 @@ STRINGS: dict[int, str] = {
     0x100B5A703: "matchID",  # replay.match_id_key
     0x100B70DDC: "metadata",  # replay.meta_key
     0x100B5F1ED: "createdAt",  # replay.created_key
+    # btv-headless (harvest.*)
+    0x100B5EDBA: "category_live",
+    0x100B5EDC8: "category_trending",
+    0x100B5EDDA: "category_popular",
+    0x100B5EDEB: "category_followed",
+    0x100B5A7A8: "finished",
+    0x100B988C0: "",
+    0x100B74239: "metadata.players.host.name",
+    0x100B74254: "metadata.players.guest.name",
+    0x100B74270: "running",
+    0x100B7156D: "metadata.likes",
+    0x100B496DC: "Assault",
+    0x100B7091C: "metadata.matchmaking_version: (",
+    0x100B6CC62: "_exists_: (",
+    0x100B7098B: "state:",
+    0x100B70992: "metadata.match_game_mode_string:",
+    0x100B709BE: "metadata.players.host.name: \"",
+    0x100B709B3: "players: (",
+    0x100B6CBF3: "createdAt:>%llu",
+    0x100B60D21: "state",
+    0x100B70F28: "viewers",
+    0x100B6024B: "match_game_mode_string",
+    0x100B602AF: "views",
+    0x100B5A6E0: "likes",
+    0x100B60344: "duration",
+    0x100B5E231: "limit",
+    0x100B9C8F0: "offset",
+    0x100B9C8EB: "hint",
 }
 
 # Pointer tables of strings: name -> (address, expected strings in index order)
 STRING_TABLES: dict[str, tuple[int, tuple[str, ...]]] = {
     "eGameModesStrings": (0x100C0AD30, ("Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox")),
+    # btv-headless: Objective-C selector references (each a pointer to the selector name) the frame path uses
+    "sel_setNeedsDisplay": (0x100C61C00, ("setNeedsDisplay:",)),
+    "sel_drawView": (0x100C61B58, ("drawView",)),
 }
 
 # Hooked vtable slots: (name, address of the vtable entry, expected function address, function symbol)
@@ -541,6 +716,36 @@ DATA_SYMBOLS: dict[str, int] = {
     "vtable for CScreenManager": 0x100C5D528,
     "typeinfo for CScreenManager": 0x100C5D660,
     "_OBJC_IVAR_$_NSGLView.m_pAppClass": 0x100C61DE8,
+    # btv-headless: the client's Battles TV settings (Replays::Settings::ReadFromSKU fills them from the server's)
+    "Replays::Settings::bSettingsInitialised": 0x100D71FD1,
+    "Replays::Settings::bFrontendEnabled": 0x100D71FD2,
+    "Replays::Settings::compatibleMatchmakingVersions": 0x100D72010,
+    "Replays::Settings::uReplayLimit": 0x100C624C4,
+    "Replays::Settings::uMaxAgeLiveMS": 0x100C624C8,
+    "Replays::Settings::uMaxAgeTrendingMS": 0x100C624D0,
+    "Replays::Settings::uMaxAgePopularMS": 0x100C624D8,
+    "Replays::Settings::uMaxAgeDefaultMS": 0x100C624E0,
+    "Replays::Settings::uMinLiveDurationMS": 0x100C624E8,
+    "Replays::Settings::uMinReplayDurationMS": 0x100C624F0,
+    "Replays::Settings::iMinPrestige": 0x100C624F8,
+    "Replays::Settings::uMinLongLiveDurationMS": 0x100C62500,
+    "Replays::Settings::uMinLongReplayDurationMS": 0x100C62508,
+}
+
+# Game functions the recorder CALLS (btv-headless): emitted as CALL_<ident>; the symbol must sit at the address.
+CALLS: dict[str, tuple[int, str]] = {
+    "CReplayManager_SearchReplays": (
+        0x100312082,
+        "Replays::CReplayManager::SearchReplays(Replays::CSearchFilter const&, std::__1::function<void "
+        "(std::__1::vector<std::__1::shared_ptr<Replays::CReplay>, std::__1::allocator<std::__1::shared_ptr<"
+        "Replays::CReplay>>>)> const&, unsigned int, unsigned int, std::__1::basic_string<char, "
+        "std::__1::char_traits<char>, std::__1::allocator<char>> const&)"),
+    "CReplayManager_RequestReplayData": (
+        0x100315814,
+        "Replays::CReplayManager::RequestReplayData(std::__1::basic_string<char, std::__1::char_traits<char>, "
+        "std::__1::allocator<char>> const&, std::__1::function<void (std::__1::vector<unsigned char, "
+        "std::__1::allocator<unsigned char>>, NKError const*)> const&)"),
+    "GetMatchmakingVersionString": (0x10082DC66, "LegacyNet::GetMatchmakingVersionString()"),
 }
 
 # Functions used as lldb breakpoints (name -> address); verified against nm.
@@ -643,6 +848,29 @@ FUNCTIONS: dict[str, int] = {
     "Replays::CReplaySelectScreen::EnterPendingReplay(std::__1::shared_ptr<Replays::CReplay>, "
     "std::__1::shared_ptr<Tournament::STournamentPublicData>)": 0x1003897E2,
     "SMatchMetadata::operator=(SMatchMetadata const&)": 0x1004C2768,
+    # btv-headless: the Battles TV request path (CALLS holds the two the recorder calls)
+    "CBloonsTD5Game::LoadContent()": 0x10001D1D4,
+    "Replays::CReplayManager::CReplayManager(CBaseFileIO*)": 0x100311EF4,  # (C2; LoadContent calls the C1 0x100312010)
+    "Replays::CReplayManager::SearchReplaysResponse(int, std::__1::function<void (std::__1::vector<std::__1::"
+    "shared_ptr<Replays::CReplay>, std::__1::allocator<std::__1::shared_ptr<Replays::CReplay>>>)>, NKError const*, "
+    "NKResponseUtilitySearch)": 0x1003148D0,
+    "Replays::CReplayManager::RequestReplayDataResponse(int, std::__1::function<void (std::__1::vector<unsigned char, "
+    "std::__1::allocator<unsigned char>>, NKError const*)>, bool, std::__1::basic_string<char, std::__1::char_traits<"
+    "char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::"
+    "allocator<char>> const&, NKError const*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::"
+    "allocator<char>>)": 0x100315EE2,
+    "Replays::CReplaySelectScreen::SearchReplays(Replays::CSearchFilter const&, std::__1::basic_string<char, "
+    "std::__1::char_traits<char>, std::__1::allocator<char>> const&)": 0x100385504,
+    "Replays::CReplaySelectScreen::UpdateFilter(Replays::eReplayCategory, Replays::eReplayFilter)": 0x100387248,
+    "Replays::CReplaySelectScreen::SelectCategory(Replays::eReplayCategory, bool)": 0x1003835DA,
+    "Replays::CReplaySelectScreen::SelectFilter(Replays::eReplayFilter, bool)": 0x1003836BE,
+    "Replays::CReplaySelectScreen::ChangeSubState(Replays::CReplaySelectScreen::eSubState)": 0x100384774,
+    "Replays::CReplaySelectScreen::Uninit()": 0x100383942,
+    "NKModuleUtility::Search(NKMessageUtilitySearch const&, boost::function2<void, NKError const*, "
+    "NKResponseUtilitySearch>)": 0x1008A88DA,
+    "-[NSGLView prepareOpenGL]": 0x1008B8768,
+    "timerFired(__CFRunLoopTimer*, void*)": 0x1008B874E,
+    "-[NSGLView drawRect:]": 0x1008B8AF8,
     "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>"
     "(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, "
     "std::__1::char_traits<char>, std::__1::allocator<char>>)": 0x100016F70,
@@ -680,6 +908,11 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "nettick_ping_scale": (0x100B11194, "<f", 1000.0),
     "nettick_ping_send_scale": (0x100B19048, "<d", 1000.0),
     "gs_net_delegate_offset_to_top": (0x100C2FCE8, "<q", -0x2D8),
+    # btv-headless: UpdateFilter's category jump table (base 0x100387a10, entry = target - base; harvest.uf_*)
+    "uf_case_live": (0x100387A10, "<i", 0x10038774A - 0x100387A10),
+    "uf_case_trending": (0x100387A14, "<i", 0x1003877CB - 0x100387A10),
+    "uf_case_popular": (0x100387A18, "<i", 0x100387766 - 0x100387A10),
+    "uf_case_followed": (0x100387A1C, "<i", 0x100387801 - 0x100387A10),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by
@@ -696,7 +929,8 @@ LAYOUT: dict[str, dict[str, int]] = {
     # SGameScreenPacket (the copy at CGame+0xe8): CGame+0xe8+0x350 = CGame+0x438 map name
     "PACKET": {"SIDE": 0x8, "GAME_MODE": 0x54, "RULE_NAMES": 0x320, "MAP_NAME": 0x350},
     "GSP": {"INPUT": 0x18, "BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "AIRCRAFT": 0x108, "TF": 0x120, "PF": 0x140,
-            "RF": 0x148, "PROFILE": 0x1D0, "RULES": 0x1D8, "MAP": 0x1E0},
+            "RF": 0x148, "PROFILE": 0x1D0, "RULES": 0x1D8, "MAP": 0x1E0,
+            "PLAYER_PROFILE": 0x1C8, "REPLAY_MANAGER": 0x278},  # btv-headless: harvest.gsp_*_store
     # CAircraftManager (a CTowerManager): +0x8/+0x10 vector<CAircraft*>
     "AM": {"LIST": 0x8},
     # CAircraft (a CBaseTower: id, type, position, angle, rng, shots, slots, removed at the CBaseTower offsets)
@@ -741,17 +975,25 @@ LAYOUT: dict[str, dict[str, int]] = {
     # btv-memscreen: CApp+0x38 CScreenManager* (app.*); CBaseScreen child std::list end node at +0xe0 (.prev +0xe0 =
     # last = top, .next +0xe8 = first), size +0xf0, name std::string +0x118 (sm.*, screen.*); list node {prev, next
     # +0x8, value +0x10}; SMatchMetadata copy at SGameScreenPacket+0xaf8, players[2] at +0x160 stride 0x68, name +0
-    "APP": {"SCREEN_MANAGER": 0x38},
+    "APP": {"SCREEN_MANAGER": 0x38, "GSP": 0x298},  # GSP: harvest.app_gsp_store (the app's CGameSystemPointers*)
     "SCREEN": {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118},
     "LNODE": {"NEXT": 0x8, "VALUE": 0x10},
     # v8: the room fields (meta.room_*): name std::string +0x68, crc u64 +0x80, icon std::string +0x88
     "SMETA": {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0, "N_PLAYERS": 2,
-              "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88, "MAP": 0x0},
+              "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88, "MAP": 0x0,
+              "MODE": 0x18, "VIEWS": 0x110, "LIKES": 0x118, "DURATION": 0x158},  # btv-headless: harvest.meta_*
     # replay dump (replay.*): Replays::CReplay matchID std::string +0, SMatchMetadata +0x30, createdAt u64 +0x260,
     # the replay file vector<u8> begin +0x290 / end +0x298; the DownloadedReplay std::function's __func holds the
     # bound shared_ptr<CReplay> at +0x20
-    "REPLAY": {"MATCH_ID": 0x0, "META": 0x30, "CREATED_AT": 0x260, "DATA": 0x290, "DATA_END": 0x298},
+    "REPLAY": {"MATCH_ID": 0x0, "META": 0x30, "CREATED_AT": 0x260, "DATA": 0x290, "DATA_END": 0x298,
+               "STATE": 0x18, "UPDATED_AT": 0x268, "VIEWERS": 0x270},  # btv-headless: harvest.replay_*
     "RFUNC": {"REPLAY": 0x20},
+    # btv-headless: Replays::CSearchFilter (harvest.filter_* / harvest.uf_*: screen+0x498 .. +0x570) and the followed
+    # players of CPlayerProfileV1 (harvest.uf_followed_list)
+    "SFILTER": {"VERSIONS": 0x0, "EXISTS": 0x18, "STATE": 0x30, "MODE": 0x48, "SEARCH": 0x60, "PLAYERS": 0x78,
+                "MAX_AGE": 0x90, "MIN_LIVE": 0x98, "MIN_REPLAY": 0xA0, "PRESTIGE": 0xA8, "OPEN_ID": 0xB0,
+                "SORT": 0xB8, "DESC": 0xD0, "SIZE": 0xD8},
+    "PPROF": {"FOLLOWED": 0x1018},
 }
 
 
@@ -899,6 +1141,9 @@ def verify(b: Binary) -> list[str]:
     for sym, va in {**DATA_SYMBOLS, **FUNCTIONS}.items():
         if b.by_name.get(sym) != va:
             errors.append(f"symbol {sym!r} at {b.by_name.get(sym)}, expected {va:#x}")
+    for ident, (va, sym) in CALLS.items():
+        if b.by_name.get(sym) != va:
+            errors.append(f"call {ident}: symbol {sym!r} at {b.by_name.get(sym)}, expected {va:#x}")
     for name, (va, fmt, want) in CONSTANTS.items():
         got = struct.unpack(fmt, b.read(va, struct.calcsize(fmt)))[0]
         if got != want:
@@ -919,7 +1164,7 @@ def verify(b: Binary) -> list[str]:
 
 def n_checks() -> int:
     return (len(EVIDENCE) + len(VTABLE_HOOKS) + len(VTABLE_SLOTS) + len(DATA_SYMBOLS) + len(FUNCTIONS) + len(CONSTANTS) + len(STRINGS)
-            + len(STRING_TABLES) + 1)
+            + len(STRING_TABLES) + len(CALLS) + 1)
 
 
 def emit(b: Binary, pvt: list[tuple[int, str]]) -> None:
@@ -931,6 +1176,7 @@ def emit(b: Binary, pvt: list[tuple[int, str]]) -> None:
         "vtable_hooks": [{"name": n, "entry": e, "function": f} for n, e, f, _ in VTABLE_HOOKS],
         "data": DATA_SYMBOLS,
         "functions": FUNCTIONS,
+        "calls": {k: {"address": v[0], "symbol": v[1]} for k, v in CALLS.items()},
         "constants": {k: v[2] for k, v in CONSTANTS.items()},
         "strings": {f"{a:#x}": s for a, s in STRINGS.items()},
         "string_tables": {k: {"address": f"{a:#x}", "values": list(v)} for k, (a, v) in STRING_TABLES.items()},
@@ -960,6 +1206,8 @@ def emit(b: Binary, pvt: list[tuple[int, str]]) -> None:
     for sym, va in DATA_SYMBOLS.items():
         ident = re.sub(r"\W+", "_", sym).strip("_")
         L.append(f"static const uint64_t D_{ident} = {va:#x}ULL;")
+    for ident, (va, sym) in CALLS.items():
+        L.append(f"static const uint64_t CALL_{ident} = {va:#x}ULL;  // {sym[:100]}")
     L.append("static const uint64_t kProjectileVtables[] = {")
     for a, c in pvt:
         L.append(f"    {a:#x}ULL,  // {c}")

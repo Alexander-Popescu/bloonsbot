@@ -56,6 +56,12 @@
 //   replay  the replay-file hook (std::function slot of CReplaySelectScreen::DownloadedReplay, below); off unless
 //           listed. With the dormant rule: a live online match restores the slot (go_dormant) and a live private
 //           match (BTDB_TRACE_ALLOW_ONLINE) writes nothing.
+//   harvest (btv-headless) the headless Battles TV harvest, off unless listed, needs replay: a 4 KiB command segment
+//           (/btdb_harvest, HrvSeg) drained on the main run loop; `list` calls the client's own
+//           CReplayManager::SearchReplays and logs one `harvest entry` line per match, `fetch` calls its
+//           RequestReplayData and writes the file with the replay writer. These are the only game functions the
+//           recorder calls besides the input handlers; never while dormant or during a live match, at most one
+//           request outstanding and one per 5 s (docs/live/BTV_HEADLESS_2026-10-29.md).
 //
 // How it hooks (the hooks only read; nothing in the game's behaviour changes)
 //   * vtable slot CGameScreen::Process (vtable entry 0x100c2f6c8, vptr+0x88): records the screen pointer, detects the
@@ -95,12 +101,16 @@
 //     auto-recorder issued, only for UI navigation (the commands are menu clicks, list drags and search-field keys),
 //     and never during a live online match: dormant (or a live private match under BTDB_TRACE_ALLOW_ONLINE) refuses
 //     every command. A command older than 2 s is refused (stale); at most 20 commands per 10 ms tick.
+//     With the `harvest` feature it also calls two of the client's own Battles TV request functions on the app's
+//     CReplayManager (SearchReplays, RequestReplayData), on the main thread between frames, only for a command the
+//     harvest loop issued, with the dormant / live-match refusal, one request outstanding and one per 5 s.
 //
 // Environment
 //   BTDB_TRACE_DIR        output directory (created if missing)
 //   BTDB_TRACE_EVERY      record every N-th tick (default 1)
 //   BTDB_TRACE_DISABLE    any value: do nothing
-//   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input,replay (default trace,ring,screen)
+//   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input,replay,harvest (default trace,ring,screen)
+//   BTDB_TRACE_HARVEST    harvest segment name (default btdb_harvest); "off" = no harvest even when the feature is on
 //   BTDB_TRACE_INPUT      input segment name (default btdb_input, i.e. /btdb_input); "off" = no input even when the
 //                         feature is on
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
@@ -141,6 +151,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -277,6 +289,7 @@ bool g_feat_ring = true;
 bool g_feat_screen = true;
 bool g_feat_input = false;
 bool g_feat_replay = false;  // replay-dump: off unless listed
+bool g_feat_harvest = false;  // btv-headless: off unless listed (needs replay)
 std::string g_dir;
 FILE* g_log = nullptr;
 
@@ -2146,6 +2159,30 @@ std::string file_sha256(const std::string& path) {
 
 inline std::string json_str_or_null(const std::string& s) { return s.empty() ? "null" : "\"" + json_escape(s) + "\""; }
 
+// the fields of a Replays::CReplay (ParseReplayJSON) the replay files carry; replay = 0: all empty
+struct ReplayMeta {
+    std::string match_id, map, names[SMETA_N_PLAYERS], room, icon;
+    uint64_t room_crc = 0, created = 0;
+};
+
+ReplayMeta replay_meta(uintptr_t replay) {
+    ReplayMeta m;
+    if (!replay) return m;
+    // the CReplay the list entry was parsed into (ParseReplayJSON), fields as DownloadedReplay leaves them
+    m.match_id = read_string(replay + REPLAY_MATCH_ID);
+    uintptr_t meta = replay + REPLAY_META;
+    m.map = read_string(meta + SMETA_MAP);
+    for (uint32_t i = 0; i < SMETA_N_PLAYERS; ++i)
+        m.names[i] = read_string(meta + SMETA_PLAYERS + SMETA_PLAYER_STRIDE * i + SMETA_PLAYER_NAME);
+    m.room = read_string(meta + SMETA_ROOM_NAME);
+    m.icon = read_string(meta + SMETA_ROOM_ICON);
+    m.room_crc = rd<uint64_t>(meta, SMETA_ROOM_CRC);
+    m.created = rd<uint64_t>(replay, REPLAY_CREATED_AT);
+    return m;
+}
+
+void write_replay(ReplayMeta m, const void* b, size_t n, bool nk_error, const char* hook);
+
 void on_replay(uintptr_t func, uintptr_t vec, uintptr_t errpp) {
     if (g_dormant) return;
     if (g_live_online) {  // a live private match (BTDB_TRACE_ALLOW_ONLINE): nothing is written while it runs
@@ -2161,20 +2198,23 @@ void on_replay(uintptr_t func, uintptr_t vec, uintptr_t errpp) {
         logf("replay skipped: the download callback holds no CReplay (%zu bytes)", n);
         return;
     }
-    // the CReplay the list entry was parsed into (ParseReplayJSON), fields as DownloadedReplay leaves them
-    std::string match_id = read_string(replay + REPLAY_MATCH_ID);
-    uintptr_t meta = replay + REPLAY_META;
-    std::string map = read_string(meta + SMETA_MAP);
-    std::string names[SMETA_N_PLAYERS];
-    for (uint32_t i = 0; i < SMETA_N_PLAYERS; ++i)
-        names[i] = read_string(meta + SMETA_PLAYERS + SMETA_PLAYER_STRIDE * i + SMETA_PLAYER_NAME);
-    std::string room = read_string(meta + SMETA_ROOM_NAME), icon = read_string(meta + SMETA_ROOM_ICON);
-    uint64_t room_crc = rd<uint64_t>(meta, SMETA_ROOM_CRC);
-    uint64_t created = rd<uint64_t>(replay, REPLAY_CREATED_AT);
+    write_replay(replay_meta(replay), reinterpret_cast<const void*>(b), n, nk_error,
+                 "CReplaySelectScreen::DownloadedReplay std::function (__func vtable +0x30)");
+}
+
+// the files of one downloaded replay (both callers: the DownloadedReplay hook above and the harvest fetch below);
+// m.match_id empty: the file is named after the sha256
+void write_replay(ReplayMeta m, const void* b, size_t n, bool nk_error, const char* hook) {
+    std::string& match_id = m.match_id;
+    std::string& map = m.map;
+    std::string* names = m.names;
+    std::string &room = m.room, &icon = m.icon;
+    uint64_t room_crc = m.room_crc, created = m.created;
     for (std::string* s : {&match_id, &map, &names[0], &names[1], &room, &icon})
         if (s->size() > 255) s->resize(255);
     std::string data;
-    if (n > 0 && n <= kReplayMaxBytes) data.assign(reinterpret_cast<const char*>(b), n);  // the only copy of the bytes
+    if (b && n > 0 && n <= kReplayMaxBytes) data.assign(reinterpret_cast<const char*>(b), n);  // the only copy
+    if (!b) n = 0;
     std::string sha = sha256_hex(data.data(), data.size());
     std::string id;
     for (char c : match_id)
@@ -2201,7 +2241,7 @@ void on_replay(uintptr_t func, uintptr_t vec, uintptr_t errpp) {
     time_t now = time(nullptr);
     strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S%z", localtime(&now));
     std::string js = "{\"format\":\"btdb-replay-dump\",\"version\":1,\"source\":\"dylib\",";
-    js += "\"hook\":\"CReplaySelectScreen::DownloadedReplay std::function (__func vtable +0x30)\",";
+    js += "\"hook\":\"" + json_escape(hook) + "\",";
     js += "\"captured_at\":\"" + std::string(ts) + "\",\"game_version\":\"6.24\",\"game_build\":\"" + uuid_string() +
           "\",\"pid\":" + std::to_string(getpid()) + ",";
     js += "\"match_id\":" + json_str_or_null(match_id) + ",\"map\":" + json_str_or_null(map) + ",\"players\":[";
@@ -2258,6 +2298,598 @@ void remove_replay_hook() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// headless Battles TV harvest (btv-headless, feature `harvest`, needs `replay`; docs/live/BTV_HEADLESS_2026-10-29.md).
+// The client's own request functions, on the app's own Replays::CReplayManager (the only one: CBloonsTD5Game::
+// LoadContent constructs it and stores it in the app's CGameSystemPointers, CBloonsTD5Game+0x298 -> +0x278;
+// harvest.* evidence), called from a CFRunLoopTimer on the main run loop, i.e. the AppKit main thread on which the
+// game's frame runs too (-[NSGLView prepareOpenGL] adds a main-run-loop timer whose callback is setNeedsDisplay:,
+// drawRect: calls drawView = the frame), between two frames:
+//   list  = CReplayManager::SearchReplays(filter, callback, limit, offset, hint): the filter is built here exactly as
+//           CReplaySelectScreen::UpdateFilter builds the screen's own (CReplaySelectScreen+0x498) for a category /
+//           filter, the search text as SelectCategory copies it (+0x60), the hint as ChangeSubState passes it
+//           ("category_<name>"); the callback receives the parsed vector<shared_ptr<CReplay>>.
+//   fetch = CReplayManager::RequestReplayData(matchID, callback): the callback receives the downloaded bytes (what
+//           OpenReplay's DownloadedReplay binding receives); they are written by write_replay, the replay hook's
+//           writer (`replay <id> ...` / `replay saved ...`), with the metadata of the CReplay the list returned.
+// No CReplaySelectScreen is needed or touched: the screen's only state these calls share is the manager's request-id
+// list (+0xe8), which CReplaySelectScreen::Uninit clears (CancelRequests): an answer to a cancelled request is
+// dropped by the manager (the request then times out here). Commands come through a 4 KiB segment (/btdb_harvest,
+// HrvSeg below, producer bloonsim/btv/harvest.py) with the input ring's discipline (crc, seq, main-thread drain,
+// dormant refusal). Pace: at most one request outstanding and one request per 5 s (the Python side paces slower).
+constexpr char kHrvMagic[9] = "BTDBHRV1";
+constexpr uint32_t kHrvVersion = 1;
+constexpr uint32_t kHrvSize = 4096;
+constexpr uint32_t kHrvSlots = 15;
+constexpr uint32_t kHrvTextLen = 192;
+constexpr double kHrvTickS = 0.05;                  // drain interval
+constexpr uint64_t kHrvStaleNs = 10000000000ull;    // a command issued more than 10 s ago is refused
+constexpr uint64_t kHrvMinGapNs = 5000000000ull;    // at most one request per 5 s
+constexpr uint64_t kHrvTimeoutNs = 120000000000ull; // an unanswered request is given up after 120 s
+constexpr uint32_t kHrvTornTicks = 20;
+constexpr uint32_t kHrvMaxLimit = 100;              // entries per list request (the client's uReplayLimit is 100)
+constexpr uint32_t kHrvMaxPage = 9;
+constexpr size_t kHrvMaxListed = 5000;              // CReplays kept for the fetches' metadata
+constexpr uint32_t kHrvFlagActive = 1u << 0;
+constexpr uint32_t kHrvFlagDormant = 1u << 1;
+constexpr uint32_t kHrvFlagMainThread = 1u << 2;
+constexpr uint32_t kHrvFlagBusy = 1u << 3;          // a request is outstanding
+constexpr uint32_t kHrvPending = 0xffffffffu;
+enum : uint32_t {  // command kinds (0 = an empty slot)
+    kHrvList = 1,
+    kHrvFetch = 2,
+    kHrvKindMax = 2,
+};
+enum : uint32_t {  // results (the command's; the request's answer is in recorder.log)
+    kHrvOk = 0,        // the request was issued (or, a Followed list without followed players, answered empty)
+    kHrvStale = 1,
+    kHrvDormant = 2,   // go_dormant ran, or a live online match is running
+    kHrvNotReady = 3,  // no app / manager yet, the Battles TV settings not initialised / disabled, not the main thread
+    kHrvBadKind = 4,
+    kHrvCorrupt = 5,
+    kHrvBusy = 6,      // a request is outstanding
+    kHrvTooSoon = 7,   // less than 5 s since the last request
+    kHrvBadArg = 8,    // category / filter / page out of range, a match id that is not [A-Za-z0-9_-]{1,64}
+    kHrvFailed = 9,    // an exception while issuing
+};
+static_assert(kHrvPending > kHrvFailed, "the producer's pending marker is no result");
+
+struct HrvCmd {
+    uint64_t seq;
+    uint32_t kind;
+    uint32_t category;  // eReplayCategory: 1 Live, 2 Trending, 3 Popular, 4 Followed
+    uint32_t filter;    // eReplayFilter: 1 Any, 2 Prestige, 3 Assault, 4 Long (0 = Any)
+    uint32_t page;      // offset = page x limit
+    uint32_t limit;     // 0 = the client's Replays::Settings::uReplayLimit
+    uint32_t reserved0;
+    char text[192];     // list: the search text (player name or match id, may be empty); fetch: the match id
+    uint64_t issued_wall_ns;
+    uint8_t reserved1[16];
+    uint32_t result;
+    uint32_t crc;       // zlib crc32 of bytes [0, 232)
+};
+struct HrvSeg {
+    char magic[8];
+    uint32_t version;
+    uint32_t size;
+    uint64_t cmd_seq;
+    uint64_t done_seq;
+    uint32_t flags;
+    uint32_t last_error;
+    uint64_t last_err_seq;
+    uint64_t heartbeat_wall_ns;
+    uint32_t pid;
+    uint32_t n_slots;
+    uint64_t requests;              // requests issued
+    uint64_t answered;              // answers received (also late ones)
+    uint64_t last_request_wall_ns;  // CLOCK_UPTIME_RAW of the last request
+    uint8_t reserved[40];
+    HrvCmd cmds[kHrvSlots];
+};
+static_assert(sizeof(HrvCmd) == 256, "harvest command is 256 bytes");
+static_assert(offsetof(HrvCmd, seq) == 0 && offsetof(HrvCmd, kind) == 8 && offsetof(HrvCmd, category) == 12 &&
+                  offsetof(HrvCmd, filter) == 16 && offsetof(HrvCmd, page) == 20 && offsetof(HrvCmd, limit) == 24 &&
+                  offsetof(HrvCmd, text) == 32 && offsetof(HrvCmd, issued_wall_ns) == 224 &&
+                  offsetof(HrvCmd, result) == 248 && offsetof(HrvCmd, crc) == 252,
+              "harvest command layout = bloonsim/btv/harvest.py");
+static_assert(offsetof(HrvSeg, version) == 8 && offsetof(HrvSeg, size) == 12 && offsetof(HrvSeg, cmd_seq) == 16 &&
+                  offsetof(HrvSeg, done_seq) == 24 && offsetof(HrvSeg, flags) == 32 &&
+                  offsetof(HrvSeg, last_error) == 36 && offsetof(HrvSeg, last_err_seq) == 40 &&
+                  offsetof(HrvSeg, heartbeat_wall_ns) == 48 && offsetof(HrvSeg, pid) == 56 &&
+                  offsetof(HrvSeg, n_slots) == 60 && offsetof(HrvSeg, requests) == 64 &&
+                  offsetof(HrvSeg, answered) == 72 && offsetof(HrvSeg, last_request_wall_ns) == 80 &&
+                  offsetof(HrvSeg, cmds) == 128,
+              "harvest segment layout = bloonsim/btv/harvest.py");
+static_assert(sizeof(HrvSeg) == 3968 && sizeof(HrvSeg) <= kHrvSize, "harvest ring fits the 4 KiB segment");
+static_assert(sizeof(HrvCmd::text) == kHrvTextLen, "text field");
+constexpr size_t kHrvCrcLen = offsetof(HrvCmd, reserved1);  // crc32 over [seq, reserved1)
+
+// The game's types, as far as the calls need them (the game links the system libc++ like this dylib: one ABI).
+namespace Replays {
+class CReplay;
+}
+struct NKError;
+using HrvReplays = std::vector<std::shared_ptr<Replays::CReplay>>;
+using HrvSearchCb = std::function<void(HrvReplays)>;                            // tReplaySearchCallback
+using HrvDataCb = std::function<void(std::vector<unsigned char>, const NKError*)>;  // tReplayDataRequestCallback
+// Replays::CSearchFilter (what CReplayManager::SearchReplays reads: SFILTER_* = harvest.filter_* evidence; the
+// screen's own is CReplaySelectScreen+0x498 .. +0x570)
+struct HrvFilter {
+    std::vector<std::string> versions;  // "metadata.matchmaking_version: (a OR b)"
+    std::vector<std::string> exists;    // "_exists_: (a AND b)"
+    std::string state;                  // "state:<s>"
+    std::string mode;                   // "metadata.match_game_mode_string:<s>"
+    std::string search;                 // host / guest name or matchID
+    std::vector<std::string> players;   // "players: (a OR b)"
+    uint64_t max_age_ms = 0;            // "createdAt:>now - age" (0: uMaxAgeDefaultMS)
+    uint64_t min_live_ms = 0;           // running matches: "metadata.duration:>%llu"
+    uint64_t min_replay_ms = 0;         // finished matches: "metadata.duration:>%llu"
+    int64_t prestige = -1;              // >= 0: the prestige bound of the Prestige filter
+    bool open_id = true;
+    std::string sort;                   // "<sort>:desc|asc"
+    bool desc = true;
+};
+static_assert(offsetof(HrvFilter, versions) == SFILTER_VERSIONS && offsetof(HrvFilter, exists) == SFILTER_EXISTS &&
+                  offsetof(HrvFilter, state) == SFILTER_STATE && offsetof(HrvFilter, mode) == SFILTER_MODE &&
+                  offsetof(HrvFilter, search) == SFILTER_SEARCH && offsetof(HrvFilter, players) == SFILTER_PLAYERS &&
+                  offsetof(HrvFilter, max_age_ms) == SFILTER_MAX_AGE &&
+                  offsetof(HrvFilter, min_live_ms) == SFILTER_MIN_LIVE &&
+                  offsetof(HrvFilter, min_replay_ms) == SFILTER_MIN_REPLAY &&
+                  offsetof(HrvFilter, prestige) == SFILTER_PRESTIGE && offsetof(HrvFilter, open_id) == SFILTER_OPEN_ID &&
+                  offsetof(HrvFilter, sort) == SFILTER_SORT && offsetof(HrvFilter, desc) == SFILTER_DESC &&
+                  sizeof(HrvFilter) == SFILTER_SIZE,
+              "Replays::CSearchFilter layout (gen_layout.py harvest.filter_*)");
+static_assert(sizeof(std::string) == 0x18 && sizeof(std::vector<std::string>) == 0x18 && sizeof(HrvSearchCb) == 0x30 &&
+                  sizeof(std::shared_ptr<Replays::CReplay>) == 0x10,
+              "libc++ layouts the game uses");
+typedef void (*fn_search_replays_t)(void* mgr, const HrvFilter* filter, const HrvSearchCb* cb, unsigned limit,
+                                    unsigned offset, const std::string* hint);
+typedef void (*fn_request_data_t)(void* mgr, const std::string* match_id, const HrvDataCb* cb);
+typedef std::string (*fn_mm_version_t)();  // LegacyNet::GetMatchmakingVersionString()
+
+struct Harvest {
+    HrvSeg* seg = nullptr;
+    std::string name;
+    CFRunLoopTimerRef timer = nullptr;
+    bool first_tick = true;
+    bool on_main = false;
+    bool dormant_logged = false;
+    uint32_t torn_ticks = 0;
+    uint64_t last_request_ns = 0;  // main thread only
+    // shared with the answers (they may run on another thread): under mu
+    std::mutex mu;
+    uint64_t next_token = 1;
+    uint64_t outstanding = 0;      // token of the request in flight (0: none)
+    uint64_t outstanding_ns = 0;
+    std::string outstanding_what;
+    // match id -> the CReplay a list returned (kept alive for the fetch's metadata; never destroyed at exit)
+    std::unordered_map<std::string, std::shared_ptr<Replays::CReplay>>* listed = nullptr;
+} g_hrv;
+
+const char* const kHrvCategory[] = {"NULL", "Live", "Trending", "Popular", "Followed"};
+const char* const kHrvHint[] = {"", "category_live", "category_trending", "category_popular", "category_followed"};
+const char* const kHrvFilter[] = {"NULL", "Any", "Prestige", "Assault", "Long"};
+
+const char* harvest_result_name(uint32_t r) {
+    static const char* names[] = {"ok",        "stale",    "dormant", "not ready",   "bad kind",
+                                  "corrupt",   "busy",     "too soon", "bad argument", "failed"};
+    return r <= kHrvFailed ? names[r] : "?";
+}
+
+void harvest_mark(uint32_t set, uint32_t clear) {
+    if (!g_hrv.seg) return;
+    uint32_t f = __atomic_load_n(&g_hrv.seg->flags, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&g_hrv.seg->flags, (f & ~clear) | set, __ATOMIC_RELEASE);
+}
+
+bool harvest_refusing() { return g_dormant || g_live_online; }
+
+// one log-safe field: no newline / quote, at most 64 bytes
+std::string hrv_field(std::string s) {
+    if (s.size() > 64) s.resize(64);
+    for (char& c : s)
+        if (c == '\n' || c == '\r' || c == '\'') c = ' ';
+    return s;
+}
+
+// main thread: NSApp -> AppDelegate -> glView -> m_pAppClass (the CBloonsTD5Game, input_target's path) -> +0x298
+// the app's CGameSystemPointers -> +0x278 the Replays::CReplayManager; 0 (and *why) while any of it is missing
+uintptr_t harvest_manager(const char** why) {
+    static id* p_nsapp = reinterpret_cast<id*>(dlsym(RTLD_DEFAULT, "NSApp"));
+    id app = p_nsapp ? *p_nsapp : nullptr;
+    id del = msg_id(app, "delegate");
+    if (!del || strcmp(class_of(del), "AppDelegate") != 0) return (*why = "no AppDelegate yet"), 0;
+    id view = responds(del, sel("glView")) ? msg_id(del, "glView") : ivar_id(del, "m_glView");
+    if (!view || strcmp(class_of(view), "NSGLView") != 0) return (*why = "no NSGLView yet"), 0;
+    uintptr_t capp = reinterpret_cast<uintptr_t>(ivar_id(view, "m_pAppClass"));
+    uintptr_t gsp = rp(capp, APP_GSP);  // harvest.app_gsp_store
+    uintptr_t mgr = rp(gsp, GSP_REPLAY_MANAGER);  // harvest.gsp_mgr_store
+    if (!mgr) return (*why = "the app's CReplayManager does not exist yet (LoadContent has not run)"), 0;
+    return mgr;
+}
+
+uintptr_t harvest_profile() {
+    const char* why = nullptr;
+    if (!harvest_manager(&why)) return 0;
+    static id* p_nsapp = reinterpret_cast<id*>(dlsym(RTLD_DEFAULT, "NSApp"));
+    id del = msg_id(p_nsapp ? *p_nsapp : nullptr, "delegate");
+    id view = responds(del, sel("glView")) ? msg_id(del, "glView") : ivar_id(del, "m_glView");
+    uintptr_t capp = reinterpret_cast<uintptr_t>(ivar_id(view, "m_pAppClass"));
+    return rp(rp(capp, APP_GSP), GSP_PLAYER_PROFILE);  // harvest.gsp_profile_store
+}
+
+// the request token's answer arrived (or not: a late one); returns true when it was the outstanding request
+bool harvest_answered(uint64_t token) {
+    std::lock_guard<std::mutex> lk(g_hrv.mu);
+    if (g_hrv.seg) __atomic_store_n(&g_hrv.seg->answered, g_hrv.seg->answered + 1, __ATOMIC_RELEASE);
+    if (token != g_hrv.outstanding) return false;
+    g_hrv.outstanding = 0;
+    harvest_mark(0, kHrvFlagBusy);
+    return true;
+}
+
+// the answer of a list request (the manager's SearchReplaysResponse; an error answers an empty vector)
+void harvest_on_list(uint64_t token, uint32_t cat, uint32_t filt, uint32_t page, const HrvReplays& v) {
+    try {
+        bool mine = harvest_answered(token);
+        if (g_dormant || g_live_online) {
+            logf("harvest list %s/%s page %u: answer ignored (dormant or a live match)", kHrvCategory[cat],
+                 kHrvFilter[filt], page);
+            return;
+        }
+        logf("harvest list %s/%s page %u: %zu entries%s", kHrvCategory[cat], kHrvFilter[filt], page, v.size(),
+             mine ? "" : " (late: the request had timed out)");
+        for (const auto& r : v) {
+            uintptr_t p = reinterpret_cast<uintptr_t>(r.get());
+            if (!p) continue;
+            ReplayMeta m = replay_meta(p);
+            std::string state = read_string(p + REPLAY_STATE);
+            uintptr_t meta = p + REPLAY_META;
+            std::string mode = read_string(meta + SMETA_MODE);
+            uint64_t dur_ms = rd<uint64_t>(meta, SMETA_DURATION), views = rd<uint64_t>(meta, SMETA_VIEWS),
+                     likes = rd<uint64_t>(meta, SMETA_LIKES);
+            std::string id = hrv_field(m.match_id);
+            for (char& c : id)
+                if (c == ' ') c = '_';
+            if (id.empty()) id = "-";
+            logf("harvest entry %s map=%s players='%s' vs '%s' room='%s' icon='%s' mode='%s' state=%s live=%d dur=%llu "
+                 "views=%llu likes=%llu created=%llu",
+                 id.c_str(), hrv_field(m.map).c_str(), hrv_field(m.names[0]).c_str(), hrv_field(m.names[1]).c_str(),
+                 hrv_field(m.room).c_str(), hrv_field(m.icon).c_str(), hrv_field(mode).c_str(),
+                 state.empty() ? "-" : hrv_field(state).c_str(), state == "running" ? 1 : 0,
+                 (unsigned long long)(dur_ms / 1000), (unsigned long long)views, (unsigned long long)likes,
+                 (unsigned long long)m.created);
+            std::lock_guard<std::mutex> lk(g_hrv.mu);
+            if (g_hrv.listed->size() >= kHrvMaxListed) g_hrv.listed->clear();
+            (*g_hrv.listed)[m.match_id] = r;
+        }
+    } catch (...) {
+        logf("harvest list answer: exception while reading the entries");
+    }
+}
+
+// the answer of a fetch (the manager's RequestReplayDataResponse: the file it downloaded, read back)
+void harvest_on_data(uint64_t token, const std::string& match_id, const std::vector<unsigned char>& bytes,
+                     const NKError* err) {
+    try {
+        bool mine = harvest_answered(token);
+        if (g_dormant || g_live_online) {
+            logf("harvest fetch %s: answer ignored (dormant or a live match)", match_id.c_str());
+            return;
+        }
+        std::shared_ptr<Replays::CReplay> keep;
+        {
+            std::lock_guard<std::mutex> lk(g_hrv.mu);
+            auto it = g_hrv.listed->find(match_id);
+            if (it != g_hrv.listed->end()) keep = it->second;
+        }
+        ReplayMeta m = replay_meta(reinterpret_cast<uintptr_t>(keep.get()));
+        if (m.match_id.empty()) m.match_id = match_id;  // not listed in this session: no metadata
+        write_replay(m, bytes.empty() ? nullptr : bytes.data(), bytes.size(), err != nullptr,
+                     "CReplayManager::RequestReplayData (harvest fetch)");
+        logf("harvest fetch %s done: bytes=%zu nk_error=%d listed=%d%s", match_id.c_str(), bytes.size(),
+             err ? 1 : 0, keep ? 1 : 0, mine ? "" : " (late: the request had timed out)");
+    } catch (...) {
+        logf("harvest fetch %s: exception while writing", match_id.c_str());
+    }
+}
+
+bool harvest_begin(uint64_t* token, const std::string& what) {
+    std::lock_guard<std::mutex> lk(g_hrv.mu);
+    if (g_hrv.outstanding) return false;
+    *token = g_hrv.next_token++;
+    g_hrv.outstanding = *token;
+    g_hrv.outstanding_ns = wall_now_ns();
+    g_hrv.outstanding_what = what;
+    harvest_mark(kHrvFlagBusy, 0);
+    return true;
+}
+
+void harvest_issued(uint64_t now) {
+    g_hrv.last_request_ns = now;
+    HrvSeg* s = g_hrv.seg;
+    __atomic_store_n(&s->requests, s->requests + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->last_request_wall_ns, now, __ATOMIC_RELEASE);
+}
+
+void harvest_abort(uint64_t token) {
+    std::lock_guard<std::mutex> lk(g_hrv.mu);
+    if (g_hrv.outstanding == token) {
+        g_hrv.outstanding = 0;
+        harvest_mark(0, kHrvFlagBusy);
+    }
+}
+
+uint32_t harvest_list(uintptr_t mgr, const HrvCmd& c, const std::string& text, uint64_t now) {
+    uint32_t cat = c.category, filt = c.filter ? c.filter : 1;
+    if (cat < 1 || cat > 4 || filt > 4 || c.page > kHrvMaxPage) return kHrvBadArg;
+    // CReplaySelectScreen::UpdateFilter(category, filter) for the screen's filter (harvest.uf_* evidence)
+    HrvFilter f;
+    const auto* compat = reinterpret_cast<const std::vector<std::string>*>(
+        slid(D_Replays_Settings_compatibleMatchmakingVersions));
+    f.versions = *compat;
+    if (f.versions.empty()) f.versions.push_back(reinterpret_cast<fn_mm_version_t>(slid(CALL_GetMatchmakingVersionString))());
+    f.exists = {"metadata.players.host.name", "metadata.players.guest.name"};
+    f.state = "finished";
+    f.mode = "";
+    f.search = text;  // SelectCategory: filter +0x60 = the search text (every category but UserSearch)
+    f.max_age_ms = rd<uint64_t>(slid(D_Replays_Settings_uMaxAgeDefaultMS), 0);
+    f.min_live_ms = rd<uint64_t>(slid(D_Replays_Settings_uMinLiveDurationMS), 0);
+    f.min_replay_ms = rd<uint64_t>(slid(D_Replays_Settings_uMinReplayDurationMS), 0);
+    f.sort = "createdAt";
+    f.desc = true;
+    f.prestige = -1;
+    f.open_id = true;
+    switch (cat) {
+        case 1:  // Live
+            f.state = "running";
+            f.max_age_ms = rd<uint64_t>(slid(D_Replays_Settings_uMaxAgeLiveMS), 0);
+            break;
+        case 2:  // Trending
+            f.sort = "metadata.likes";
+            f.state = "";
+            f.max_age_ms = rd<uint64_t>(slid(D_Replays_Settings_uMaxAgeTrendingMS), 0);
+            break;
+        case 3:  // Popular
+            f.sort = "metadata.likes";
+            f.state = "";
+            f.max_age_ms = rd<uint64_t>(slid(D_Replays_Settings_uMaxAgePopularMS), 0);
+            break;
+        case 4: {  // Followed: the profile's followed players (CPlayerProfileV1+0x1018 vector<std::string>)
+            f.state = "";
+            uintptr_t prof = harvest_profile();
+            if (prof) f.players = *reinterpret_cast<const std::vector<std::string>*>(prof + PPROF_FOLLOWED);
+            break;
+        }
+    }
+    switch (filt) {
+        case 2:  // Prestige
+            f.prestige = rd<int64_t>(slid(D_Replays_Settings_iMinPrestige), 0);
+            break;
+        case 3:  // Assault
+            f.mode = "Assault";
+            break;
+        case 4:  // Long
+            f.min_live_ms = rd<uint64_t>(slid(D_Replays_Settings_uMinLongLiveDurationMS), 0);
+            f.min_replay_ms = rd<uint64_t>(slid(D_Replays_Settings_uMinLongReplayDurationMS), 0);
+            break;
+    }
+    if (cat == 4 && f.players.empty()) {  // ChangeSubState: an empty list, no request
+        logf("harvest list %s/%s page %u: %zu entries (no followed players: nothing requested)", kHrvCategory[cat],
+             kHrvFilter[filt], c.page, static_cast<size_t>(0));
+        return kHrvOk;
+    }
+    uint32_t client_limit = rd<uint32_t>(slid(D_Replays_Settings_uReplayLimit), 0);
+    uint32_t cap = std::min(kHrvMaxLimit, client_limit ? client_limit : kHrvMaxLimit);
+    uint32_t limit = c.limit ? std::min(c.limit, cap) : cap;
+    uint32_t offset = c.page * limit;
+    std::string hint = kHrvHint[cat];
+    uint64_t token = 0;
+    char what[96];
+    snprintf(what, sizeof what, "list %s/%s page %u", kHrvCategory[cat], kHrvFilter[filt], c.page);
+    if (!harvest_begin(&token, what)) return kHrvBusy;
+    HrvSearchCb cb = [token, cat, filt, page = c.page](HrvReplays v) { harvest_on_list(token, cat, filt, page, v); };
+    logf("harvest list %s/%s page %u requested (limit %u, offset %u, search '%s')", kHrvCategory[cat],
+         kHrvFilter[filt], c.page, limit, offset, hrv_field(text).c_str());
+    try {
+        reinterpret_cast<fn_search_replays_t>(slid(CALL_CReplayManager_SearchReplays))(
+            reinterpret_cast<void*>(mgr), &f, &cb, limit, offset, &hint);
+    } catch (...) {
+        harvest_abort(token);
+        throw;
+    }
+    harvest_issued(now);
+    return kHrvOk;
+}
+
+uint32_t harvest_fetch(uintptr_t mgr, const std::string& id, uint64_t now) {
+    if (id.empty() || id.size() > 64) return kHrvBadArg;
+    for (char ch : id)
+        if (!(isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_')) return kHrvBadArg;
+    uint64_t token = 0;
+    if (!harvest_begin(&token, "fetch " + id)) return kHrvBusy;
+    HrvDataCb cb = [token, id](std::vector<unsigned char> bytes, const NKError* err) {
+        harvest_on_data(token, id, bytes, err);
+    };
+    logf("harvest fetch %s requested", id.c_str());
+    try {
+        reinterpret_cast<fn_request_data_t>(slid(CALL_CReplayManager_RequestReplayData))(
+            reinterpret_cast<void*>(mgr), &id, &cb);
+    } catch (...) {
+        harvest_abort(token);
+        throw;
+    }
+    harvest_issued(now);
+    return kHrvOk;
+}
+
+// one command (main thread): the refusals first, then the request
+uint32_t harvest_exec(const HrvCmd& c, uint64_t now) {
+    if (c.kind == 0 || c.kind > kHrvKindMax) return kHrvBadKind;
+    if (harvest_refusing()) return kHrvDormant;
+    int64_t age = static_cast<int64_t>(now) - static_cast<int64_t>(c.issued_wall_ns);
+    if (age < -50000000ll || age > static_cast<int64_t>(kHrvStaleNs)) return kHrvStale;
+    size_t tl = strnlen(c.text, kHrvTextLen);
+    if (tl >= kHrvTextLen) return kHrvBadArg;  // not NUL-terminated
+    std::string text(c.text, tl);
+    {
+        std::lock_guard<std::mutex> lk(g_hrv.mu);
+        if (g_hrv.outstanding) {
+            logf("harvest %llu: a request is outstanding (%s)", (unsigned long long)c.seq,
+                 g_hrv.outstanding_what.c_str());
+            return kHrvBusy;
+        }
+    }
+    if (g_hrv.last_request_ns && now - g_hrv.last_request_ns < kHrvMinGapNs) return kHrvTooSoon;
+    const char* why = nullptr;
+    uintptr_t mgr = harvest_manager(&why);
+    if (!mgr) {
+        logf("harvest %llu: not ready: %s", (unsigned long long)c.seq, why);
+        return kHrvNotReady;
+    }
+    // the client's Battles TV settings (Replays::Settings::ReadFromSKU) must be in, and Battles TV enabled
+    if (!rd<uint8_t>(slid(D_Replays_Settings_bSettingsInitialised), 0) ||
+        !rd<uint8_t>(slid(D_Replays_Settings_bFrontendEnabled), 0)) {
+        logf("harvest %llu: not ready: Battles TV settings initialised=%d enabled=%d", (unsigned long long)c.seq,
+             rd<uint8_t>(slid(D_Replays_Settings_bSettingsInitialised), 0),
+             rd<uint8_t>(slid(D_Replays_Settings_bFrontendEnabled), 0));
+        return kHrvNotReady;
+    }
+    try {
+        return c.kind == kHrvList ? harvest_list(mgr, c, text, now) : harvest_fetch(mgr, text, now);
+    } catch (...) {
+        logf("harvest %llu: exception while issuing the request", (unsigned long long)c.seq);
+        return kHrvFailed;
+    }
+}
+
+void harvest_complete(HrvCmd* slot, uint64_t seq, uint32_t res) {
+    HrvSeg* s = g_hrv.seg;
+    __atomic_store_n(&slot->result, res, __ATOMIC_RELEASE);
+    if (res != kHrvOk) {
+        __atomic_store_n(&s->last_error, res, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->last_err_seq, seq, __ATOMIC_RELEASE);
+        logf("harvest %llu refused: %s", (unsigned long long)seq, harvest_result_name(res));
+    }
+    __atomic_store_n(&s->done_seq, seq, __ATOMIC_RELEASE);
+}
+
+// CFRunLoopTimer callback on the main run loop: heartbeat, the request timeout, then at most one command
+void harvest_tick(CFRunLoopTimerRef, void*) {
+    HrvSeg* s = g_hrv.seg;
+    if (!s) return;
+    uint64_t now = wall_now_ns();
+    __atomic_store_n(&s->heartbeat_wall_ns, now, __ATOMIC_RELEASE);
+    if (g_hrv.first_tick) {
+        g_hrv.first_tick = false;
+        g_hrv.on_main = pthread_main_np() == 1;
+        if (g_hrv.on_main) harvest_mark(kHrvFlagMainThread, 0);
+        logf("harvest drain running: main_thread=%d", g_hrv.on_main ? 1 : 0);
+    }
+    if (harvest_refusing() && !g_hrv.dormant_logged) {
+        g_hrv.dormant_logged = true;
+        harvest_mark(kHrvFlagDormant, 0);
+        logf("harvest off: %s, every further command is refused",
+             g_dormant ? "the recorder is dormant" : "a live online match is running");
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_hrv.mu);
+        if (g_hrv.outstanding && now - g_hrv.outstanding_ns > kHrvTimeoutNs) {
+            logf("harvest %s timed out after %llu s (no answer)", g_hrv.outstanding_what.c_str(),
+                 (unsigned long long)(kHrvTimeoutNs / 1000000000ull));
+            g_hrv.outstanding = 0;
+            harvest_mark(0, kHrvFlagBusy);
+        }
+    }
+    uint64_t done = __atomic_load_n(&s->done_seq, __ATOMIC_ACQUIRE);
+    uint64_t want = __atomic_load_n(&s->cmd_seq, __ATOMIC_ACQUIRE);
+    if (want <= done) return;
+    uint64_t seq = done + 1;
+    HrvCmd* slot = &s->cmds[(seq - 1) % kHrvSlots];
+    HrvCmd c;
+    uint64_t sseq = __atomic_load_n(&slot->seq, __ATOMIC_ACQUIRE);
+    memcpy(&c, slot, sizeof c);
+    uint32_t crc = static_cast<uint32_t>(crc32(0L, reinterpret_cast<const Bytef*>(&c), kHrvCrcLen));
+    if (sseq != seq || c.seq != seq || crc != c.crc) {  // not (completely) visible yet
+        if (++g_hrv.torn_ticks < kHrvTornTicks) return;
+        g_hrv.torn_ticks = 0;
+        harvest_complete(slot, seq, kHrvCorrupt);
+        return;
+    }
+    g_hrv.torn_ticks = 0;
+    void* pool = objc_autoreleasePoolPush();
+    uint32_t res = g_hrv.on_main ? harvest_exec(c, now) : kHrvNotReady;  // nothing off the main thread
+    objc_autoreleasePoolPop(pool);
+    if (res == kHrvDormant) harvest_mark(kHrvFlagDormant, 0);
+    harvest_complete(slot, seq, res);
+}
+
+// recorder_init (feature `harvest`, with `replay`): the segment and the drain timer. Never fatal.
+void harvest_open() {
+    const char* e = getenv("BTDB_TRACE_HARVEST");
+    std::string name = (e && *e) ? e : "btdb_harvest";
+    if (name == "off") {
+        logf("harvest segment off (BTDB_TRACE_HARVEST=off)");
+        return;
+    }
+    if (name[0] == '/') name.erase(0, 1);
+    if (name.empty() || name.size() > 30 || name.find('/') != std::string::npos) {
+        logf("harvest segment name '%s' invalid (1-30 characters, no '/'): harvest segment off", name.c_str());
+        return;
+    }
+    std::string shm = "/" + name;
+    shm_unlink(shm.c_str());
+    int fd = shm_open(shm.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        logf("harvest shm_open(%s) failed (errno %d): harvest segment off", shm.c_str(), errno);
+        return;
+    }
+    if (ftruncate(fd, static_cast<off_t>(kHrvSize)) != 0) {
+        logf("harvest ftruncate failed (errno %d): harvest segment off", errno);
+        close(fd);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    void* p = mmap(nullptr, kHrvSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        logf("harvest mmap failed (errno %d): harvest segment off", errno);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    HrvSeg* s = static_cast<HrvSeg*>(p);  // zero-filled
+    s->version = kHrvVersion;
+    s->size = kHrvSize;
+    s->pid = static_cast<uint32_t>(getpid());
+    s->n_slots = kHrvSlots;
+    CFRunLoopTimerRef t = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + kHrvTickS, kHrvTickS,
+                                               0, 0, &harvest_tick, nullptr);
+    if (!t) {
+        logf("harvest timer could not be created: harvest segment off");
+        munmap(p, kHrvSize);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    g_hrv.listed = new std::unordered_map<std::string, std::shared_ptr<Replays::CReplay>>();
+    g_hrv.seg = s;
+    g_hrv.name = name;
+    g_hrv.timer = t;
+    CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);  // fires on the main thread once it runs
+    s->flags = kHrvFlagActive;
+    uint64_t magic;
+    memcpy(&magic, kHrvMagic, 8);
+    __atomic_store_n(reinterpret_cast<uint64_t*>(s->magic), magic, __ATOMIC_RELEASE);  // last: readers wait for it
+    logf("harvest %s armed (%u-slot command ring, %u bytes, drain every 50 ms on the main run loop)", name.c_str(),
+         kHrvSlots, kHrvSize);
+}
+
+void harvest_close() {
+    if (!g_hrv.seg) return;
+    harvest_mark(0, kHrvFlagActive);
+    if (g_hrv.timer) CFRunLoopTimerInvalidate(g_hrv.timer);
+    shm_unlink(("/" + g_hrv.name).c_str());  // the mapping stays
+}
+
 template <int I>
 void hk_fixed_n(void* ctrl, const void* gt);
 
@@ -2286,6 +2918,7 @@ void go_dormant(const char* why) {
     screen_mark(kScrFlagDormant, kScrFlagActive);
     g_dormant = true;
     input_mark(kInpFlagDormant, 0);  // btv-inproc: the drain refuses every command from now on (input_refusing)
+    harvest_mark(kHrvFlagDormant, 0);  // btv-headless: so does the harvest drain (harvest_refusing)
     g_match.recording = false;
     g_frame.clear();
     ring_end_match(kRingFlagEnded | kRingFlagDormant);
@@ -2496,7 +3129,7 @@ void mkdirs(const std::string& d) {
 std::string parse_features(std::string* unknown) {
     const char* e = getenv("BTDB_TRACE_FEATURES");
     if (e && *e) {
-        g_feat_trace = g_feat_ring = g_feat_screen = g_feat_input = g_feat_replay = false;
+        g_feat_trace = g_feat_ring = g_feat_screen = g_feat_input = g_feat_replay = g_feat_harvest = false;
         std::string tok;
         for (const char* p = e;; ++p) {
             if (*p == ',' || *p == 0) {
@@ -2505,6 +3138,7 @@ std::string parse_features(std::string* unknown) {
                 else if (tok == "screen") g_feat_screen = true;
                 else if (tok == "input") g_feat_input = true;
                 else if (tok == "replay") g_feat_replay = true;
+                else if (tok == "harvest") g_feat_harvest = true;
                 else if (!tok.empty()) *unknown += (unknown->empty() ? "" : ",") + tok;
                 tok.clear();
                 if (*p == 0) break;
@@ -2516,7 +3150,7 @@ std::string parse_features(std::string* unknown) {
     std::string out;
     const std::pair<bool, const char*> all[] = {
         {g_feat_trace, "trace"}, {g_feat_ring, "ring"}, {g_feat_screen, "screen"}, {g_feat_input, "input"},
-        {g_feat_replay, "replay"}};
+        {g_feat_replay, "replay"}, {g_feat_harvest, "harvest"}};
     for (const auto& f : all)
         if (f.first) out += (out.empty() ? "" : ",") + std::string(f.second);
     return out.empty() ? "none" : out;
@@ -2554,7 +3188,7 @@ void recorder_init() {
     g_slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(0));
     // the match detector (CGameScreen::Process): recording needs it, and so do input and replay (the dormant rule
     // must be armed before the first command is ever delivered or the first replay file written)
-    if (g_feat_trace || g_feat_input || g_feat_replay) {
+    if (g_feat_trace || g_feat_input || g_feat_replay || g_feat_harvest) {
         uintptr_t cur = rd<uintptr_t>(slid(VT_CGameScreen__Process), 0);
         if (cur != slid(FN_CGameScreen__Process)) {
             logf("CGameScreen vtable entry holds %#lx (expected %#llx): recorder inactive", (unsigned long)unslid(cur),
@@ -2579,6 +3213,10 @@ void recorder_init() {
     if (g_feat_screen && screen_open()) install_screen_hook();  // btv-memscreen: menus run before any match
     if (g_feat_input) input_open();                              // btv-inproc
     if (g_feat_replay) install_replay_hook();                    // replay-dump
+    if (g_feat_harvest && !g_feat_replay)                        // btv-headless: the fetches use the replay writer
+        logf("harvest segment off: the harvest feature needs the replay feature");
+    else if (g_feat_harvest)
+        harvest_open();
 }
 
 __attribute__((destructor)) void recorder_fini() {
@@ -2587,6 +3225,7 @@ __attribute__((destructor)) void recorder_fini() {
     ring_close();
     screen_close();
     input_close();
+    harvest_close();
     logf("recorder unloaded (net ticks off the game thread: %llu)", (unsigned long long)g_net_off_thread);
 }
 

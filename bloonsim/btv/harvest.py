@@ -1,0 +1,727 @@
+"""Headless Battles TV harvest (branch btv-headless, user decision 2026-10-29; ``docs/live/BTV_HEADLESS_2026-10-29.md``).
+
+The game is launched once and stays at its main menu; nothing is clicked and nothing is captured from the screen.
+The recorder dylib (``tools/trace/recorder.cpp``, feature ``harvest`` next to ``replay``) calls two of the client's
+own request functions on the app's own ``Replays::CReplayManager``, on the game's main thread, for commands this
+module writes into a 4 KiB POSIX shared-memory segment (default ``/btdb_harvest``, ``BTDB_TRACE_HARVEST``):
+
+* ``list(category, filter, search, page)`` -> ``CReplayManager::SearchReplays`` with the filter the replay select
+  screen would build (``CReplaySelectScreen::UpdateFilter``); the answer is logged to ``recorder.log`` as
+  ``harvest list <Category>/<Filter> page N: K entries`` followed by one ``harvest entry <id> map=.. players='..' vs
+  '..' room='..' icon='..' mode='..' state=.. live=0|1 dur=<s> views=.. likes=.. created=<ms>`` line per match;
+* ``fetch(match_id)`` -> ``CReplayManager::RequestReplayData``; the downloaded file is written by the replay writer
+  (``replay <id> bytes=..`` + ``replay saved <path> sha256=..``, ``<traces>/replays/<id>.btdbreplay`` +
+  ``.meta.json``), then ``harvest fetch <id> done: bytes=N nk_error=0|1 listed=0|1``.
+
+The dylib refuses (``result``) a command while dormant / during a live match (``DORMANT``), while a request is
+outstanding (``BUSY``), within 5 s of the last request (``TOO_SOON``), before the app / its replay manager / the Battles
+TV settings exist (``NOT_READY``), and arguments out of range (``BAD_ARG``). This module paces far slower
+(``--pace-s``, default 25 s between fetches).
+
+Segment layout (little endian; ``HrvSeg`` / ``HrvCmd`` in recorder.cpp, whose ``static_assert`` offsets the tests
+pin)::
+
+    0    char[8] magic "BTDBHRV1"   8 u32 version (1)   12 u32 size (4096)
+    16   u64 cmd_seq      24 u64 done_seq      32 u32 flags (ACTIVE 1, DORMANT 2, MAIN_THREAD 4, BUSY 8)
+    36   u32 last_error   40 u64 last_err_seq  48 u64 heartbeat_wall_ns (CLOCK_UPTIME_RAW)
+    56   u32 pid          60 u32 n_slots (15)  64 u64 requests  72 u64 answered  80 u64 last_request_wall_ns
+    128  15 commands x 256: u64 seq, u32 kind (1 list, 2 fetch), u32 category, u32 filter, u32 page, u32 limit,
+         u32 reserved, char[192] text (search text / match id, NUL-terminated), u64 issued_wall_ns,
+         16 reserved bytes, u32 result (0xffffffff pending), u32 crc (zlib.crc32 of bytes 0..232)
+
+Command ``n`` lives in slot ``(n - 1) % 15``; written field by field, its ``seq`` last, then ``cmd_seq`` (the drain
+reads a slot only once seq and crc match: this process is arm64-native, the game runs under Rosetta).
+
+Launch posture: ``BTDB_TRACE_FEATURES=replay,harvest`` (:data:`HARVEST_FEATURES`). ``screen`` and ``input`` are not
+needed: the request path reaches the app through ``NSApp`` -> ``AppDelegate`` -> ``glView`` -> ``m_pAppClass`` itself,
+and nothing is clicked. ``replay`` also arms the dormant rule (the ``CGameScreen::Process`` match detector).
+"""
+
+from __future__ import annotations
+
+import mmap
+import os
+import struct
+import time
+import zlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
+
+DEFAULT_NAME = "btdb_harvest"
+HARVEST_FEATURES = "replay,harvest"
+MAGIC = b"BTDBHRV1"
+VERSION = 1
+SIZE = 4096
+N_SLOTS = 15
+HEADER = 128
+CMD_SIZE = 256
+TEXT_LEN = 192
+STALE_S = 10.0
+MIN_GAP_S = 5.0
+REQUEST_TIMEOUT_S = 120.0
+TORN_TICKS = 20
+MAX_LIMIT = 100
+MAX_PAGE = 9
+
+FLAG_ACTIVE, FLAG_DORMANT, FLAG_MAIN_THREAD, FLAG_BUSY = 1, 2, 4, 8
+LIST, FETCH = 1, 2
+KIND_NAMES = {LIST: "list", FETCH: "fetch"}
+OK, STALE, DORMANT, NOT_READY, BAD_KIND, CORRUPT, BUSY, TOO_SOON, BAD_ARG, FAILED = range(10)
+PENDING = 0xFFFFFFFF
+RESULT_NAMES = {OK: "ok", STALE: "stale", DORMANT: "dormant", NOT_READY: "not ready", BAD_KIND: "bad kind",
+                CORRUPT: "corrupt", BUSY: "busy", TOO_SOON: "too soon", BAD_ARG: "bad argument", FAILED: "failed"}
+
+#: eReplayCategory / eReplayFilter values (``Replays::sReplayCategory`` / ``sReplayFilter`` string tables) and the
+#: names the dylib's log lines use
+CATEGORIES = {"live": 1, "trending": 2, "popular": 3, "followed": 4}
+CATEGORY_NAMES = {1: "Live", 2: "Trending", 3: "Popular", 4: "Followed"}
+FILTERS = {"any": 1, "prestige": 2, "assault": 3, "long": 4}
+FILTER_NAMES = {1: "Any", 2: "Prestige", 3: "Assault", 4: "Long"}
+
+OFF_MAGIC, OFF_VERSION, OFF_SIZE, OFF_CMD_SEQ, OFF_DONE_SEQ = 0, 8, 12, 16, 24
+OFF_FLAGS, OFF_LAST_ERROR, OFF_LAST_ERR_SEQ, OFF_HEARTBEAT, OFF_PID, OFF_N_SLOTS = 32, 36, 40, 48, 56, 60
+OFF_REQUESTS, OFF_ANSWERED, OFF_LAST_REQUEST, OFF_CMDS = 64, 72, 80, 128
+C_SEQ, C_KIND, C_CATEGORY, C_FILTER, C_PAGE, C_LIMIT, C_TEXT, C_ISSUED, C_RESULT, C_CRC = (0, 8, 12, 16, 20, 24, 32,
+                                                                                          224, 248, 252)
+CRC_LEN = 232
+SEGMENT_END = OFF_CMDS + N_SLOTS * CMD_SIZE  # 3968 = sizeof(HrvSeg)
+assert SEGMENT_END == 3968 and SEGMENT_END <= SIZE
+
+_HEAD = struct.Struct("<8sIIQQIIQQIIQQQ")  # magic .. last_request_wall_ns (88 bytes)
+_CMD = struct.Struct(f"<QIIIIII{TEXT_LEN}sQ16sII")
+_U64 = struct.Struct("<Q")
+_U32 = struct.Struct("<I")
+assert _HEAD.size == 88 and _CMD.size == CMD_SIZE
+
+_UPTIME_CLOCK = getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC)
+
+
+def uptime_ns() -> int:
+    """The dylib's clock (``clock_gettime_nsec_np(CLOCK_UPTIME_RAW)``) in ns."""
+    return time.clock_gettime_ns(_UPTIME_CLOCK)
+
+
+class HarvestError(RuntimeError):
+    """A harvest command failed (refused, no answer, no segment)."""
+
+    dormant = False
+
+
+class HarvestRefused(HarvestError):
+    def __init__(self, seq: int, result: int, what: str = "") -> None:
+        self.seq, self.result = seq, result
+        self.dormant = result == DORMANT
+        super().__init__(f"harvest command {seq}{' (' + what + ')' if what else ''} refused: "
+                         f"{RESULT_NAMES.get(result, str(result))}")
+
+
+class HarvestTimeout(HarvestError):
+    """The drain did not finish the command in time (the game's main loop is not running)."""
+
+
+@dataclass(frozen=True)
+class HarvestHeader:
+    magic: bytes
+    version: int
+    size: int
+    cmd_seq: int
+    done_seq: int
+    flags: int
+    last_error: int
+    last_err_seq: int
+    heartbeat_wall_ns: int
+    pid: int
+    n_slots: int
+    requests: int
+    answered: int
+    last_request_wall_ns: int
+
+    @property
+    def active(self) -> bool:
+        return bool(self.flags & FLAG_ACTIVE)
+
+    @property
+    def dormant(self) -> bool:
+        return bool(self.flags & FLAG_DORMANT)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self.flags & FLAG_BUSY)
+
+    @property
+    def main_thread(self) -> bool:
+        return bool(self.flags & FLAG_MAIN_THREAD)
+
+    def age_s(self, now_ns: int | None = None) -> float:
+        if not self.heartbeat_wall_ns:
+            return float("inf")
+        return ((now_ns if now_ns is not None else uptime_ns()) - self.heartbeat_wall_ns) / 1e9
+
+
+@dataclass(frozen=True)
+class Command:
+    seq: int
+    kind: int
+    category: int
+    filter: int
+    page: int
+    limit: int
+    text: str
+    issued_wall_ns: int
+    result: int
+    crc: int
+
+    def crc_ok(self, raw: bytes) -> bool:
+        return zlib.crc32(raw[:CRC_LEN]) & 0xFFFFFFFF == self.crc
+
+
+def pack_command(seq: int, kind: int, *, category: int = 0, filter: int = 0, page: int = 0, limit: int = 0,
+                 text: str = "", issued_wall_ns: int = 0, result: int = PENDING) -> bytes:
+    tb = text.encode("utf-8")
+    if len(tb) > TEXT_LEN - 1:
+        raise ValueError(f"harvest text {text!r} longer than {TEXT_LEN - 1} bytes")
+    body = _CMD.pack(seq, kind, category, filter, page, limit, 0, tb.ljust(TEXT_LEN, b"\0"), issued_wall_ns,
+                     b"\0" * 16, result, 0)
+    crc = zlib.crc32(body[:CRC_LEN]) & 0xFFFFFFFF
+    return body[:C_CRC] + _U32.pack(crc)
+
+
+def unpack_command(raw: bytes) -> Command:
+    seq, kind, cat, filt, page, limit, _r0, text, issued, _r1, result, crc = _CMD.unpack_from(raw, 0)
+    return Command(seq, kind, cat, filt, page, limit, text.split(b"\0", 1)[0].decode("utf-8", "replace"), issued,
+                   result, crc)
+
+
+def _shm_open(name: str, flags: int) -> int:
+    import _posixshmem  # no resource tracker: attaching never unlinks the game's segment
+
+    return _posixshmem.shm_open("/" + name.lstrip("/"), flags, mode=0o600)
+
+
+def unlink(name: str) -> bool:
+    import _posixshmem
+
+    try:
+        _posixshmem.shm_unlink("/" + name.lstrip("/"))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+class HarvestSeg:
+    """This process's side of the segment (:meth:`issue`, :meth:`wait_done`); ``HarvestSeg(buffer)`` works on any
+    buffer of the layout (tests), :meth:`attach` maps the dylib's."""
+
+    def __init__(self, buf: Any, *, owner: Any = None, name: str | None = None) -> None:
+        self.buf = buf
+        self._owner = owner
+        self.name = name
+
+    @classmethod
+    def attach(cls, name: str = DEFAULT_NAME) -> "HarvestSeg":
+        fd = _shm_open(name, os.O_RDWR)
+        try:
+            m = mmap.mmap(fd, SIZE)
+        finally:
+            os.close(fd)
+        return cls(m, owner=m, name=name)
+
+    def close(self) -> None:
+        if self._owner is not None and not self._owner.closed:
+            self._owner.close()
+
+    def ready(self) -> bool:
+        return bytes(self.buf[OFF_MAGIC:OFF_MAGIC + 8]) == MAGIC
+
+    def header(self) -> HarvestHeader:
+        return HarvestHeader(*_HEAD.unpack_from(self.buf, 0))
+
+    def command(self, seq: int) -> Command:
+        off = OFF_CMDS + ((seq - 1) % N_SLOTS) * CMD_SIZE
+        return unpack_command(bytes(self.buf[off:off + CMD_SIZE]))
+
+    def issue(self, kind: int, *, category: int = 0, filter: int = 0, page: int = 0, limit: int = 0,
+              text: str = "", now_ns: int | None = None) -> int:
+        if not self.ready():
+            raise HarvestError("harvest segment not initialised (no magic)")
+        h = self.header()
+        if h.version != VERSION:
+            raise HarvestError(f"harvest segment version {h.version} (this module knows {VERSION})")
+        if kind not in KIND_NAMES:
+            raise ValueError(f"unknown harvest command kind {kind}")
+        seq = h.cmd_seq + 1
+        if seq - h.done_seq > N_SLOTS:
+            raise HarvestTimeout(f"harvest ring full: {h.cmd_seq - h.done_seq} commands unfinished")
+        raw = pack_command(seq, kind, category=category, filter=filter, page=page, limit=limit, text=text,
+                           issued_wall_ns=uptime_ns() if now_ns is None else now_ns)
+        off = OFF_CMDS + ((seq - 1) % N_SLOTS) * CMD_SIZE
+        self.buf[off + 8:off + CMD_SIZE] = raw[8:]  # the fields, then the seq, then cmd_seq
+        self.buf[off:off + 8] = raw[:8]
+        _U64.pack_into(self.buf, OFF_CMD_SEQ, seq)
+        return seq
+
+    def result(self, seq: int) -> int | None:
+        (done,) = _U64.unpack_from(self.buf, OFF_DONE_SEQ)
+        if done < seq:
+            return None
+        return self.command(seq).result
+
+    def wait_done(self, seq: int, timeout_s: float = 3.0, *, poll_s: float = 0.05,
+                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+                  what: str = "") -> int:
+        """:data:`OK`, else :class:`HarvestRefused`; :class:`HarvestTimeout` after ``timeout_s``."""
+        deadline = clock() + timeout_s
+        while True:
+            r = self.result(seq)
+            if r is not None and r != PENDING:
+                if r != OK:
+                    raise HarvestRefused(seq, r, what)
+                return r
+            if clock() >= deadline:
+                raise HarvestTimeout(f"harvest command {seq}{' (' + what + ')' if what else ''}: no answer from the "
+                                     f"game's drain within {timeout_s:.1f} s")
+            sleep(poll_s)
+
+
+class HarvestDrain:
+    """Python mirror of recorder.cpp's ``harvest_open`` / ``harvest_tick`` (tests): one command per tick, the same
+    refusals in the same order (kind, dormant, stale, text, busy, 5 s gap, then ``execute(cmd) -> result``, the
+    dylib's not-ready checks and the request itself). ``answer()`` ends the outstanding request (what the client's
+    answer callback does)."""
+
+    def __init__(self, buf: Any | None = None, *, name: str | None = None, pid: int | None = None,
+                 execute: Callable[[Command], int] | None = None) -> None:
+        self.buf = buf if buf is not None else bytearray(SIZE)
+        self.name = name
+        self.execute = execute
+        self.dormant = False
+        self.outstanding = False
+        self.last_request_ns = 0
+        self._torn = 0
+        _HEAD.pack_into(self.buf, 0, b"\0" * 8, VERSION, SIZE, 0, 0, FLAG_ACTIVE, 0, 0, 0,
+                        os.getpid() if pid is None else pid, N_SLOTS, 0, 0, 0)
+        self.buf[OFF_MAGIC:OFF_MAGIC + 8] = MAGIC
+
+    @classmethod
+    def create(cls, name: str, **kw: Any) -> "HarvestDrain":
+        unlink(name)
+        fd = _shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+        try:
+            os.ftruncate(fd, SIZE)
+            m = mmap.mmap(fd, SIZE)
+        except BaseException:
+            os.close(fd)
+            unlink(name)
+            raise
+        os.close(fd)
+        return cls(m, name=name, **kw)
+
+    def close(self, unlink_segment: bool = True) -> None:
+        if isinstance(self.buf, mmap.mmap) and not self.buf.closed:
+            self.buf.close()
+        if unlink_segment and self.name:
+            unlink(self.name)
+
+    def _flags(self, set_: int = 0, clear: int = 0) -> None:
+        (f,) = _U32.unpack_from(self.buf, OFF_FLAGS)
+        _U32.pack_into(self.buf, OFF_FLAGS, (f & ~clear) | set_)
+
+    def go_dormant(self) -> None:
+        self.dormant = True
+        self._flags(FLAG_DORMANT)
+
+    def answer(self) -> None:
+        self.outstanding = False
+        self._flags(0, FLAG_BUSY)
+        (n,) = _U64.unpack_from(self.buf, OFF_ANSWERED)
+        _U64.pack_into(self.buf, OFF_ANSWERED, n + 1)
+
+    def _complete(self, seq: int, res: int) -> None:
+        off = OFF_CMDS + ((seq - 1) % N_SLOTS) * CMD_SIZE
+        _U32.pack_into(self.buf, off + C_RESULT, res)
+        if res != OK:
+            _U32.pack_into(self.buf, OFF_LAST_ERROR, res)
+            _U64.pack_into(self.buf, OFF_LAST_ERR_SEQ, seq)
+        _U64.pack_into(self.buf, OFF_DONE_SEQ, seq)
+
+    def tick(self, now_ns: int | None = None, *, main_thread: bool = True) -> int:
+        now = uptime_ns() if now_ns is None else now_ns
+        _U64.pack_into(self.buf, OFF_HEARTBEAT, now)
+        if main_thread:
+            self._flags(FLAG_MAIN_THREAD)
+        if self.dormant:
+            self._flags(FLAG_DORMANT)
+        (done,) = _U64.unpack_from(self.buf, OFF_DONE_SEQ)
+        (want,) = _U64.unpack_from(self.buf, OFF_CMD_SEQ)
+        if want <= done:
+            return 0
+        seq = done + 1
+        off = OFF_CMDS + ((seq - 1) % N_SLOTS) * CMD_SIZE
+        raw = bytes(self.buf[off:off + CMD_SIZE])
+        c = unpack_command(raw)
+        if c.seq != seq or not c.crc_ok(raw):
+            self._torn += 1
+            if self._torn < TORN_TICKS:
+                return 0
+            self._torn = 0
+            self._complete(seq, CORRUPT)
+            return 1
+        self._torn = 0
+        res = self._one(c, now) if main_thread else NOT_READY
+        self._complete(seq, res)
+        return 1
+
+    def _one(self, c: Command, now: int) -> int:
+        if c.kind not in KIND_NAMES:
+            return BAD_KIND
+        if self.dormant:
+            return DORMANT
+        age = now - c.issued_wall_ns
+        if age < -50_000_000 or age > STALE_S * 1e9:
+            return STALE
+        if self.outstanding:
+            return BUSY
+        if self.last_request_ns and now - self.last_request_ns < MIN_GAP_S * 1e9:
+            return TOO_SOON
+        if c.kind == LIST and (not 1 <= c.category <= 4 or c.filter > 4 or c.page > MAX_PAGE):
+            return BAD_ARG
+        if c.kind == FETCH and not valid_match_id(c.text):
+            return BAD_ARG
+        res = self.execute(c) if self.execute is not None else OK
+        if res == OK:
+            self.outstanding = True
+            self.last_request_ns = now
+            self._flags(FLAG_BUSY)
+            for o in (OFF_REQUESTS,):
+                (n,) = _U64.unpack_from(self.buf, o)
+                _U64.pack_into(self.buf, o, n + 1)
+            _U64.pack_into(self.buf, OFF_LAST_REQUEST, now)
+        return res
+
+
+def valid_match_id(s: str) -> bool:
+    """``[A-Za-z0-9_-]{1,64}`` (the dylib's fetch argument check)."""
+    return 0 < len(s) <= 64 and all(c.isascii() and (c.isalnum() or c in "-_") for c in s)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the harvest loop
+# ------------------------------------------------------------------------------------------------------------------
+EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_REFUSED = 0, 1, 2, 3
+
+
+def parse_lists(spec: str) -> list[tuple[int, int]]:
+    """``"popular,trending/assault,live/any"`` -> [(category, filter)]; a missing filter is Any."""
+    out = []
+    for part in (p.strip().lower() for p in spec.split(",")):
+        if not part:
+            continue
+        cat, _, filt = part.partition("/")
+        if cat not in CATEGORIES:
+            raise ValueError(f"unknown category {cat!r} (known: {', '.join(CATEGORIES)})")
+        filt = filt or "any"
+        if filt not in FILTERS:
+            raise ValueError(f"unknown filter {filt!r} (known: {', '.join(FILTERS)})")
+        out.append((CATEGORIES[cat], FILTERS[filt]))
+    if not out:
+        raise ValueError("no list named")
+    return out
+
+
+def on_disk(replays_dir: Path, match_id: str) -> bool:
+    """A replay file of this id is already under ``<traces>/replays/`` (``<id>.btdbreplay`` or ``<id>_<sha8>...``)."""
+    if (replays_dir / f"{match_id}.btdbreplay").exists():
+        return True
+    try:
+        return any(p.name.startswith(match_id + "_") and p.name.endswith(".btdbreplay")
+                   for p in replays_dir.iterdir())
+    except OSError:
+        return False
+
+
+def room_ok(entry: dict, words: str) -> bool | None:
+    """The entry's room against ``words`` (``session.pro_room``): None when the entry has no room."""
+    from bloonsim.btv.session import pro_room
+
+    ok, _ = pro_room({"replay": {"room": entry.get("room", ""), "icon": entry.get("icon", "")}}, words)
+    return ok
+
+
+@dataclass
+class HarvestConfig:
+    traces: Path
+    lists: list[tuple[int, int]] = field(default_factory=lambda: [(3, 1), (2, 1)])
+    search: str = ""
+    pages: int = 1
+    limit: int = 0  # 0 = the client's uReplayLimit (100)
+    pace_s: float = 25.0  # between two fetches (the dylib's floor is 5 s)
+    list_pace_s: float = 10.0  # between two list requests
+    max_fetches: int | None = None
+    dry: bool = False
+    rooms: str = ""  # comma words: only entries whose room / icon holds one (no room: kept); "" = every entry
+    include_live: bool = False  # running matches have no replay file yet (the client spectates them instead)
+    stop_file: Path | None = None
+    features: str = HARVEST_FEATURES
+    recorder_wait_s: float = 30.0
+    armed_wait_s: float = 30.0
+    ready_wait_s: float = 240.0  # NOT_READY retried this long (the game loads, logs in, reads the BTV settings)
+    list_timeout_s: float = 60.0
+    fetch_timeout_s: float = REQUEST_TIMEOUT_S + 10.0
+    quit_grace_s: float = 10.0
+    poll_s: float = 0.25
+
+    def __post_init__(self) -> None:
+        self.traces = Path(os.path.abspath(self.traces))
+
+    def stop_path(self) -> Path:
+        return Path(self.stop_file) if self.stop_file is not None else self.traces / "STOP"
+
+
+class Stop(Exception):
+    """The stop file appeared."""
+
+
+class Harvester:
+    """One session: launch, wait for the dylib, lists, fetches, quit. ``launch() -> proc`` (``pid``, ``alive()``,
+    ``quit(grace_s)``, ``log`` = a ``process.RecorderLog``, ``wait_recorder_ready(timeout_s)``), ``attach(name) ->
+    HarvestSeg``; ``sleep`` / ``clock`` injectable (tests)."""
+
+    def __init__(self, cfg: HarvestConfig, *, launch: Callable[[], Any], attach: Callable[[str], HarvestSeg],
+                 log: Any, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+                 now_ns: Callable[[], int] = uptime_ns) -> None:
+        self.cfg = cfg
+        self._launch = launch
+        self._attach = attach
+        self.log = log
+        self.sleep = sleep
+        self.clock = clock
+        self.now_ns = now_ns
+        self.proc: Any = None
+        self.seg: HarvestSeg | None = None
+        self.events: list[Any] = []  # every recorder.log event of this session
+        self._seen = 0
+        self.entries: dict[str, dict] = {}
+        self.fetched: list[dict] = []
+        self.last_request = -1e18
+
+    # ---- recorder.log ----
+    def pump(self) -> list[Any]:
+        new = list(self.proc.log.poll()) if self.proc is not None and self.proc.log is not None else []
+        for e in new:
+            self.events.append(e)
+            if e.kind.startswith("harvest") and e.kind != "harvest_entry" or e.kind in (
+                    "replay_saved", "replay_skip", "dormant", "replay_off", "inactive"):
+                self.log.row("recorder", event=e.kind, **{k: v for k, v in e.data.items()})
+        return new
+
+    def wait_event(self, pred: Callable[[Any], bool], timeout_s: float, *, start: int | None = None) -> Any | None:
+        """The first event (from index ``start`` of :attr:`events`) for which ``pred`` holds, polling until
+        ``timeout_s``; None on the timeout. Honours the stop file."""
+        i = len(self.events) if start is None else start
+        deadline = self.clock() + timeout_s
+        while True:
+            self.pump()
+            while i < len(self.events):
+                e = self.events[i]
+                i += 1
+                if pred(e):
+                    return e
+            if any(e.kind == "dormant" for e in self.events):
+                raise HarvestError("the recorder went dormant")
+            if self.proc is not None and not self.proc.alive():
+                raise HarvestError("the game exited")
+            if self.clock() >= deadline:
+                return None
+            self.check_stop()
+            self.sleep(self.cfg.poll_s)
+
+    def check_stop(self) -> None:
+        if self.cfg.stop_path().exists():
+            raise Stop(f"stop file {self.cfg.stop_path()}")
+
+    # ---- commands ----
+    def command(self, kind: int, what: str, **kw: Any) -> None:
+        """Issue one command and wait for its result; ``NOT_READY`` is retried until ``ready_wait_s``, ``TOO_SOON``
+        and ``BUSY`` until the dylib's request timeout. Raises :class:`HarvestRefused` otherwise."""
+        deadline = self.clock() + self.cfg.ready_wait_s
+        busy_deadline = self.clock() + REQUEST_TIMEOUT_S + 15.0
+        while True:
+            self.check_stop()
+            seq = self.seg.issue(kind, now_ns=self.now_ns(), **kw)
+            try:
+                self.seg.wait_done(seq, 3.0, sleep=self.sleep, clock=self.clock, what=what)
+                self.last_request = self.clock()
+                return
+            except HarvestRefused as e:
+                self.log.row("refused", what=what, seq=e.seq, result=RESULT_NAMES.get(e.result, e.result))
+                if e.result == NOT_READY and self.clock() < deadline:
+                    self.sleep(5.0)
+                    continue
+                if e.result in (TOO_SOON, BUSY) and self.clock() < busy_deadline:
+                    self.sleep(2.0)
+                    continue
+                raise
+
+    def pace(self, gap_s: float) -> None:
+        while self.clock() - self.last_request < gap_s:
+            self.check_stop()
+            self.pump()
+            self.sleep(min(1.0, gap_s - (self.clock() - self.last_request)))
+
+    def list_page(self, cat: int, filt: int, page: int) -> list[dict]:
+        cname, fname = CATEGORY_NAMES[cat], FILTER_NAMES[filt]
+        what = f"list {cname}/{fname} page {page}"
+        self.pace(self.cfg.list_pace_s)
+        self.pump()
+        start = len(self.events)
+        self.command(LIST, what, category=cat, filter=filt, page=page, limit=self.cfg.limit, text=self.cfg.search)
+
+        def is_answer(e: Any) -> bool:
+            return (e.kind == "harvest_list" and (e["category"], e["filter"], e["page"]) == (cname, fname, page)) \
+                or (e.kind == "harvest_timeout" and e["what"] == what)
+
+        ans = self.wait_event(is_answer, self.cfg.list_timeout_s, start=start)
+        if ans is None or ans.kind == "harvest_timeout":
+            self.log.row("list_timeout", what=what)
+            return []
+        n = ans["entries"]
+        idx = self.events.index(ans)
+        out: list[dict] = []
+        deadline = self.clock() + 5.0
+        while len(out) < n:  # the entry lines follow the list line (same callback)
+            self.pump()
+            out = [e.data for e in self.events[idx + 1:] if e.kind == "harvest_entry"][:n]
+            if len(out) >= n or self.clock() >= deadline:
+                break
+            self.sleep(self.cfg.poll_s)
+        self.log.row("list", what=what, entries=n, read=len(out), ids=[d["match_id"] for d in out])
+        return out
+
+    def fetch(self, match_id: str) -> dict:
+        self.pace(self.cfg.pace_s)
+        self.pump()
+        start = len(self.events)
+        self.command(FETCH, f"fetch {match_id}", text=match_id)
+
+        def is_done(e: Any) -> bool:
+            return (e.kind == "harvest_fetch_done" and e["match_id"] == match_id) or \
+                (e.kind == "harvest_timeout" and e["what"] == f"fetch {match_id}")
+
+        done = self.wait_event(is_done, self.cfg.fetch_timeout_s, start=start)
+        between = self.events[start:]
+        saved = [e for e in between if e.kind == "replay_saved"]
+        skipped = [e for e in between if e.kind == "replay_skip"]
+        row = {"match_id": match_id, "done": done is not None and done.kind == "harvest_fetch_done",
+               "bytes": done["bytes"] if done is not None and done.kind == "harvest_fetch_done" else None,
+               "nk_error": done["nk_error"] if done is not None and done.kind == "harvest_fetch_done" else None,
+               "saved": saved[-1]["path"] if saved else None, "skipped": skipped[-1]["reason"] if skipped else None}
+        if done is None or done.kind == "harvest_timeout":
+            row["timeout"] = True
+        self.log.row("fetch", **row)
+        self.fetched.append(row)
+        return row
+
+    # ---- the session ----
+    def start(self) -> None:
+        self.proc = self._launch()
+        self.log.row("launched", pid=getattr(self.proc, "pid", None), features=self.cfg.features)
+        ready = self.proc.wait_recorder_ready(self.cfg.recorder_wait_s)
+        if not ready:
+            raise HarvestError(f"recorder not ready: {getattr(ready, 'reason', ready)}")
+        armed = self.wait_event(lambda e: e.kind in ("harvest_armed", "harvest_off"), self.cfg.armed_wait_s,
+                                start=0)
+        if armed is None or armed.kind != "harvest_armed":
+            raise HarvestError(f"harvest segment not armed: {armed.data if armed is not None else 'no line'}")
+        if not any(e.kind == "replay_armed" for e in self.events):
+            raise HarvestError("replay hook not armed (the harvest writes through the replay writer)")
+        self.seg = self._attach(armed["name"])
+        h = self.seg.header()
+        if getattr(self.proc, "pid", None) is not None and h.pid != self.proc.pid:
+            raise HarvestError(f"harvest segment of pid {h.pid}, not the launched game ({self.proc.pid})")
+
+    def run(self) -> dict[str, Any]:
+        cfg = self.cfg
+        replays = cfg.traces / "replays"
+        summary: dict[str, Any] = {"exit": EXIT_OK, "lists": 0, "entries": 0, "candidates": 0, "fetched": 0,
+                                   "saved": 0, "timeouts": 0, "stopped": None, "error": None}
+        try:
+            self.check_stop()
+            self.start()
+            order: list[str] = []
+            for cat, filt in cfg.lists:
+                for page in range(max(1, cfg.pages)):
+                    got = self.list_page(cat, filt, page)
+                    summary["lists"] += 1
+                    for d in got:
+                        mid = d["match_id"]
+                        if mid not in self.entries:
+                            self.entries[mid] = d
+                            order.append(mid)
+                    limit = cfg.limit or MAX_LIMIT
+                    if len(got) < limit:
+                        break
+            summary["entries"] = len(order)
+            cands = []
+            for mid in order:
+                d = self.entries[mid]
+                why = None
+                if not valid_match_id(mid):
+                    why = "bad id"
+                elif d.get("live") and not cfg.include_live:
+                    why = "live"
+                elif on_disk(replays, mid):
+                    why = "on disk"
+                elif cfg.rooms and room_ok(d, cfg.rooms) is False:
+                    why = "room"
+                if why is None:
+                    cands.append(mid)
+                else:
+                    self.log.row("skip", match_id=mid, why=why, room=d.get("room"))
+            summary["candidates"] = len(cands)
+            self.log.row("candidates", n=len(cands), ids=cands)
+            if not cfg.dry:
+                for mid in cands:
+                    if cfg.max_fetches is not None and summary["fetched"] >= cfg.max_fetches:
+                        break
+                    row = self.fetch(mid)
+                    summary["fetched"] += 1
+                    summary["saved"] += 1 if row["saved"] else 0
+                    summary["timeouts"] += 1 if row.get("timeout") else 0
+        except Stop as e:
+            summary["stopped"] = str(e)
+            self.log.row("stop", why=str(e))
+        except HarvestError as e:
+            summary["exit"] = EXIT_FAILED
+            summary["error"] = str(e)
+            self.log.row("error", why=str(e), dormant=getattr(e, "dormant", False))
+        finally:
+            if self.proc is not None:
+                how = self.proc.quit(cfg.quit_grace_s)
+                self.pump()
+                self.log.row("quit", how=how)
+            if self.seg is not None:
+                self.seg.close()
+        self.log.row("summary", **summary)
+        return summary
+
+
+def real_harvester(cfg: HarvestConfig, log: Any) -> Harvester:
+    """The real components: ``process.launch`` (features :data:`HARVEST_FEATURES`; the segment keeps its default
+    name, the dylib's ``harvest ... armed`` line names it) and :meth:`HarvestSeg.attach`."""
+    from bloonsim.btv import process as P
+
+    def launch() -> Any:
+        return P.launch(dir=str(cfg.traces), recorder=True, features=cfg.features)
+
+    return Harvester(cfg, launch=launch, attach=HarvestSeg.attach, log=log)
+
+
+def preconditions(cfg: HarvestConfig) -> list[str]:
+    from bloonsim.btv import process as P
+
+    return P.preconditions(True, stop_file=str(cfg.stop_path()), features=cfg.features)
+
+
+def summary_ids(rows: Iterable[dict]) -> Sequence[str]:
+    return [r["match_id"] for r in rows if r.get("saved")]

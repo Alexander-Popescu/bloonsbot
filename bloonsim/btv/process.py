@@ -53,6 +53,13 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
   replay_saved   path (``<dir>/replays/<id>.btdbreplay``), sha256, meta (False: the .meta.json write failed)
   replay_skip    reason (empty / oversized download, already on disk, a live online match, a write failure)
   replay_armed   dir (where the files go) / replay_off: reason (the hook is not installed)
+  harvest_*      btv-headless (feature ``harvest``, docs/live/BTV_HEADLESS_2026-10-29.md): harvest_armed (name, slots,
+                 bytes), harvest_off (reason), harvest_drain (main_thread), harvest_list_req (category, filter, page,
+                 limit, offset, search), harvest_list (category, filter, page, entries, note), harvest_entry
+                 (match_id, map, p0, p1, room, icon, mode, state, live, dur_s, views, likes, created_ms),
+                 harvest_fetch_req / harvest_fetch_done (match_id, bytes, nk_error, listed, note), harvest_refused
+                 (seq, reason), harvest_note (seq, text: busy / not ready), harvest_timeout (what, seconds),
+                 harvest_ignored / harvest_error (text)
   warning        text (zlib failure, net ticks off the game thread, a skipped hook, an unknown feature name)
   other          text (a line no pattern knows; never raised on)
   ============== ==================================================================================================
@@ -153,6 +160,19 @@ _INPUT_CMD = re.compile(r"^input (\d+) (\S+): window point \((\S+), (\S+)\) base
 _REPLAY = re.compile(r"^replay (\S+) bytes=(\d+) map=(.*?) players='(.*)' vs '(.*)' room='(.*)' icon='(.*)'$")
 _REPLAY_SAVED = re.compile(r"^replay saved (.+) sha256=(\S+?)( \(no meta file: errno -?\d+\))?$")
 _REPLAY_ARMED = re.compile(r"^replay hook armed \(DownloadedReplay callback\): files to (.*)$")
+#: btv-headless: the harvest segment and the answers of the client's own Battles TV requests (recorder.cpp harvest_*)
+_HRV_ARMED = re.compile(r"^harvest (\S+) armed \((\d+)-slot command ring, (\d+) bytes, .*\)$")
+_HRV_DRAIN = re.compile(r"^harvest drain running: main_thread=(\d+)$")
+_HRV_LIST_REQ = re.compile(r"^harvest list (\S+)/(\S+) page (\d+) requested \(limit (\d+), offset (\d+), "
+                           r"search '(.*)'\)$")
+_HRV_LIST = re.compile(r"^harvest list (\S+)/(\S+) page (\d+): (\d+) entries(.*)$")
+_HRV_ENTRY = re.compile(r"^harvest entry (\S+) map=(\S*) players='(.*?)' vs '(.*?)' room='(.*?)' icon='(.*?)' "
+                        r"mode='(.*?)' state=(\S+) live=(\d+) dur=(\d+) views=(\d+) likes=(\d+) created=(\d+)$")
+_HRV_FETCH_REQ = re.compile(r"^harvest fetch (\S+) requested$")
+_HRV_FETCH_DONE = re.compile(r"^harvest fetch (\S+) done: bytes=(\d+) nk_error=(\d+) listed=(\d+)(.*)$")
+_HRV_REFUSED = re.compile(r"^harvest (\d+) refused: (.*)$")
+_HRV_NOTE = re.compile(r"^harvest (\d+): (.*)$")
+_HRV_TIMEOUT = re.compile(r"^harvest (.*) timed out after (\d+) s \(no answer\)$")
 
 
 def _floats(s: str) -> tuple[float, ...]:
@@ -255,6 +275,39 @@ def parse_line(line: str) -> LogEvent | None:
             return ev("replay_armed", dir=m.group(1))
         if text.startswith("replay hook off: "):
             return ev("replay_off", reason=text[len("replay hook off: "):])
+    if text.startswith("harvest "):
+        if m := _HRV_ENTRY.match(text):
+            return ev("harvest_entry", match_id=m.group(1), map=m.group(2), p0=m.group(3), p1=m.group(4),
+                      room=m.group(5), icon=m.group(6), mode=m.group(7), state=m.group(8), live=m.group(9) != "0",
+                      dur_s=int(m.group(10)), views=int(m.group(11)), likes=int(m.group(12)),
+                      created_ms=int(m.group(13)))
+        if m := _HRV_LIST_REQ.match(text):
+            return ev("harvest_list_req", category=m.group(1), filter=m.group(2), page=int(m.group(3)),
+                      limit=int(m.group(4)), offset=int(m.group(5)), search=m.group(6))
+        if m := _HRV_LIST.match(text):
+            return ev("harvest_list", category=m.group(1), filter=m.group(2), page=int(m.group(3)),
+                      entries=int(m.group(4)), note=m.group(5).strip())
+        if m := _HRV_FETCH_REQ.match(text):
+            return ev("harvest_fetch_req", match_id=m.group(1))
+        if m := _HRV_FETCH_DONE.match(text):
+            return ev("harvest_fetch_done", match_id=m.group(1), bytes=int(m.group(2)), nk_error=m.group(3) != "0",
+                      listed=m.group(4) != "0", note=m.group(5).strip())
+        if m := _HRV_ARMED.match(text):
+            return ev("harvest_armed", name=m.group(1), slots=int(m.group(2)), bytes=int(m.group(3)))
+        if m := _HRV_DRAIN.match(text):
+            return ev("harvest_drain", main_thread=m.group(1) != "0")
+        if m := _HRV_TIMEOUT.match(text):
+            return ev("harvest_timeout", what=m.group(1), seconds=int(m.group(2)))
+        if m := _HRV_REFUSED.match(text):
+            return ev("harvest_refused", seq=int(m.group(1)), reason=m.group(2))
+        if "exception" in text:
+            return ev("harvest_error", text=text)
+        if "harvest segment off" in text or text.startswith("harvest off:"):
+            return ev("harvest_off", reason=text)
+        if "answer ignored" in text:
+            return ev("harvest_ignored", text=text)
+        if m := _HRV_NOTE.match(text):
+            return ev("harvest_note", seq=int(m.group(1)), text=m.group(2))
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)

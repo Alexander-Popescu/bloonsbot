@@ -1,5 +1,19 @@
 {
  "binary_uuid": "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59",
+ "calls": {
+  "CReplayManager_RequestReplayData": {
+   "address": 4298201108,
+   "symbol": "Replays::CReplayManager::RequestReplayData(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::function<void (std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*)> const&)"
+  },
+  "CReplayManager_SearchReplays": {
+   "address": 4298186882,
+   "symbol": "Replays::CReplayManager::SearchReplays(Replays::CSearchFilter const&, std::__1::function<void (std::__1::vector<std::__1::shared_ptr<Replays::CReplay>, std::__1::allocator<std::__1::shared_ptr<Replays::CReplay>>>)> const&, unsigned int, unsigned int, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)"
+  },
+  "GetMatchmakingVersionString": {
+   "address": 4303543398,
+   "symbol": "LegacyNet::GetMatchmakingVersionString()"
+  }
+ },
  "constants": {
   "angle_180": 180.0,
   "angle_add_90": 90.0,
@@ -11,7 +25,11 @@
   "nettick_ping_scale": 1000.0,
   "nettick_ping_send_scale": 1000.0,
   "ray_radius_add_moab": -20.0,
-  "ray_radius_add_other": -3.0
+  "ray_radius_add_other": -3.0,
+  "uf_case_followed": -527,
+  "uf_case_live": -710,
+  "uf_case_popular": -682,
+  "uf_case_trending": -581
  },
  "data": {
   "CCryptStoreXORStaticRandKey<double>::s_Key": 4307952320,
@@ -21,6 +39,19 @@
   "CCryptStoreXORStaticRandKey<unsigned int>::s_Key": 4307951808,
   "CCryptStoreXORStaticRandKey<unsigned long long>::s_Key": 4307951664,
   "CGlobalVariables::pInstance": 4309070344,
+  "Replays::Settings::bFrontendEnabled": 4309065682,
+  "Replays::Settings::bSettingsInitialised": 4309065681,
+  "Replays::Settings::compatibleMatchmakingVersions": 4309065744,
+  "Replays::Settings::iMinPrestige": 4307952888,
+  "Replays::Settings::uMaxAgeDefaultMS": 4307952864,
+  "Replays::Settings::uMaxAgeLiveMS": 4307952840,
+  "Replays::Settings::uMaxAgePopularMS": 4307952856,
+  "Replays::Settings::uMaxAgeTrendingMS": 4307952848,
+  "Replays::Settings::uMinLiveDurationMS": 4307952872,
+  "Replays::Settings::uMinLongLiveDurationMS": 4307952896,
+  "Replays::Settings::uMinLongReplayDurationMS": 4307952904,
+  "Replays::Settings::uMinReplayDurationMS": 4307952880,
+  "Replays::Settings::uReplayLimit": 4307952836,
   "_OBJC_IVAR_$_NSGLView.m_pAppClass": 4307951080,
   "_g_bSkipGameConnection": 4309064968,
   "typeinfo for CAircraft": 4307602664,
@@ -2243,10 +2274,822 @@
    "meaning": "... by Read<unsigned long long> (u64)",
    "name": "replay.created_read",
    "pattern": "call\\s+0x10005db18"
+  },
+  {
+   "address": "0x10001d1e8",
+   "meaning": "CBloonsTD5Game::LoadContent: r12 = this (the app, NSGLView m_pAppClass) ...",
+   "name": "harvest.app_this",
+   "pattern": "mov\\s+r12, rdi"
+  },
+  {
+   "address": "0x10001d592",
+   "meaning": "... kept at [rbp-0x30]",
+   "name": "harvest.app_this_keep",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0x30\\], r12"
+  },
+  {
+   "address": "0x10001d978",
+   "meaning": "LoadContent: operator new(0x120) ...",
+   "name": "harvest.mgr_new",
+   "pattern": "mov\\s+edi, 0x120"
+  },
+  {
+   "address": "0x10001d982",
+   "meaning": "... r14 =",
+   "name": "harvest.mgr_keep",
+   "pattern": "mov\\s+r14, rax"
+  },
+  {
+   "address": "0x10001d990",
+   "meaning": "... Replays::CReplayManager::CReplayManager(CBaseFileIO*) (its only construction)",
+   "name": "harvest.mgr_ctor",
+   "pattern": "call\\s+0x100312010"
+  },
+  {
+   "address": "0x10001d9c5",
+   "meaning": "LoadContent: the manager = stack argument +0xb0 of the gsp ctor ([rbp+0xc0] there)",
+   "name": "harvest.mgr_arg",
+   "pattern": "mov\\s+qword ptr \\[rsp \\+ 0xb0\\], r14"
+  },
+  {
+   "address": "0x10001dad9",
+   "meaning": "LoadContent: rdi = the new CGameSystemPointers ...",
+   "name": "harvest.gsp_this",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbp - 0x2f0\\]"
+  },
+  {
+   "address": "0x10001dafc",
+   "meaning": "... CGameSystemPointers::CGameSystemPointers(..., CReplayManager*, CTournamentSearch*)",
+   "name": "harvest.gsp_ctor",
+   "pattern": "call\\s+0x1000c3faa"
+  },
+  {
+   "address": "0x1000c3faf",
+   "meaning": "the C1 gsp ctor tail-jumps to the C2 ctor 0x1000c3b7e",
+   "name": "harvest.gsp_ctor_jmp",
+   "pattern": "jmp\\s+0x1000c3b7e"
+  },
+  {
+   "address": "0x10001db01",
+   "meaning": "LoadContent: r14 = this ...",
+   "name": "harvest.app_reload",
+   "pattern": "mov\\s+r14, qword ptr \\[rbp - 0x30\\]"
+  },
+  {
+   "address": "0x10001db05",
+   "meaning": "... rax = the gsp ...",
+   "name": "harvest.gsp_reload",
+   "pattern": "mov\\s+rax, qword ptr \\[rbp - 0x2f0\\]"
+  },
+  {
+   "address": "0x10001db0c",
+   "meaning": "... CBloonsTD5Game+0x298 = the app's CGameSystemPointers* (APP_GSP)",
+   "name": "harvest.app_gsp_store",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x298\\], rax"
+  },
+  {
+   "address": "0x1000c3dba",
+   "meaning": "gsp ctor: rcx = the Replays::CReplayManager* argument ...",
+   "name": "harvest.gsp_mgr_arg",
+   "pattern": "mov\\s+rcx, qword ptr \\[rbp \\+ 0xc0\\]"
+  },
+  {
+   "address": "0x1000c3dc1",
+   "meaning": "... gsp+0x278 (GSP_REPLAY_MANAGER)",
+   "name": "harvest.gsp_mgr_store",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x278\\], rcx"
+  },
+  {
+   "address": "0x1000c3b93",
+   "meaning": "gsp ctor: the CPlayerProfileV1* argument (rdx) ...",
+   "name": "harvest.gsp_profile_arg",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0x30\\], rdx"
+  },
+  {
+   "address": "0x1000c3d15",
+   "meaning": "... reloaded ...",
+   "name": "harvest.gsp_profile_load",
+   "pattern": "mov\\s+rcx, qword ptr \\[rbp - 0x30\\]"
+  },
+  {
+   "address": "0x1000c3d19",
+   "meaning": "... gsp+0x1c8 (GSP_PLAYER_PROFILE)",
+   "name": "harvest.gsp_profile_store",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x1c8\\], rcx"
+  },
+  {
+   "address": "0x1008b87d6",
+   "meaning": "-[NSGLView prepareOpenGL]: CFRunLoopTimerCreate(.., timerFired) on the current (main) run loop",
+   "name": "harvest.frame_timer",
+   "pattern": "0x1008b874e"
+  },
+  {
+   "address": "0x1008b8755",
+   "meaning": "timerFired: selector ref 0x100c61c00 (setNeedsDisplay:, STRING_TABLES)",
+   "name": "harvest.frame_timer_sel",
+   "pattern": "mov\\s+rsi, qword ptr \\[rip \\+ 0x3a94a4\\]"
+  },
+  {
+   "address": "0x1008b8b2a",
+   "meaning": "drawRect: (animating) selector ref 0x100c61b58 (drawView)",
+   "name": "harvest.drawrect_sel",
+   "pattern": "mov\\s+rsi, qword ptr \\[rip \\+ 0x3a9027\\]"
+  },
+  {
+   "address": "0x1003857a6",
+   "meaning": "CReplaySelectScreen::SearchReplays: the screen's gsp ...",
+   "name": "harvest.ui_search_gsp",
+   "pattern": "mov\\s+rax, qword ptr \\[r15 \\+ 0x1c8\\]"
+  },
+  {
+   "address": "0x1003857ad",
+   "meaning": "... +0x278 = this of CReplayManager::SearchReplays",
+   "name": "harvest.ui_search_mgr",
+   "pattern": "mov\\s+rdi, qword ptr \\[rax \\+ 0x278\\]"
+  },
+  {
+   "address": "0x1003857c2",
+   "meaning": "... callback = bind(&ReplaySearchResults, screen)",
+   "name": "harvest.ui_search_cb",
+   "pattern": "0x100387a2c"
+  },
+  {
+   "address": "0x1003857e6",
+   "meaning": "... limit = Replays::Settings::uReplayLimit ...",
+   "name": "harvest.ui_search_limit",
+   "pattern": "0x100c624c4"
+  },
+  {
+   "address": "0x1003857f5",
+   "meaning": "... offset 0 ...",
+   "name": "harvest.ui_search_offset",
+   "pattern": "xor\\s+r8d, r8d"
+  },
+  {
+   "address": "0x1003857f8",
+   "meaning": "... hint = its string argument ...",
+   "name": "harvest.ui_search_hint",
+   "pattern": "mov\\s+r9, rbx"
+  },
+  {
+   "address": "0x1003857fb",
+   "meaning": "... CReplayManager::SearchReplays(filter, cb, limit, offset, hint)",
+   "name": "harvest.ui_search_call",
+   "pattern": "call\\s+0x100312082"
+  },
+  {
+   "address": "0x1003848d6",
+   "meaning": "ChangeSubState: the category (+0x48c) ...",
+   "name": "harvest.ui_hint_cat",
+   "pattern": "mov\\s+ecx, dword ptr \\[rbx \\+ 0x48c\\]"
+  },
+  {
+   "address": "0x1003848f6",
+   "meaning": "... the screen's CFlagStringConvertor (+0x208) ...",
+   "name": "harvest.ui_hint_conv",
+   "pattern": "lea\\s+rsi, \\[rbx \\+ 0x208\\]"
+  },
+  {
+   "address": "0x100384901",
+   "meaning": "... category 1 ...",
+   "name": "harvest.ui_hint_catno",
+   "pattern": "mov\\s+edx, 0x1"
+  },
+  {
+   "address": "0x100384906",
+   "meaning": "... FlagToString(1, category) = the hint (\"category_live\" ...)",
+   "name": "harvest.ui_hint_call",
+   "pattern": "call\\s+0x100094b0c"
+  },
+  {
+   "address": "0x10038490b",
+   "meaning": "... SearchReplays(screen+0x498 = its CSearchFilter, hint)",
+   "name": "harvest.ui_hint_filter",
+   "pattern": "lea\\s+rsi, \\[rbx \\+ 0x498\\]"
+  },
+  {
+   "address": "0x10037f4fc",
+   "meaning": "ctor: LoadCategory(1, {NULL, category_live, category_trending, category_popular, category_followed, ...}, 8, direct)",
+   "name": "harvest.ui_cat_table_id",
+   "pattern": "mov\\s+esi, 0x1"
+  },
+  {
+   "address": "0x10037f50c",
+   "meaning": "... CFlagStringConvertor::LoadCategory",
+   "name": "harvest.ui_cat_table",
+   "pattern": "call\\s+0x100037104"
+  },
+  {
+   "address": "0x10037f464",
+   "meaning": "... \"category_live\" (index 1)",
+   "name": "harvest.ui_cat_live",
+   "pattern": "0x100b5edba"
+  },
+  {
+   "address": "0x10037f47a",
+   "meaning": "... \"category_trending\"",
+   "name": "harvest.ui_cat_trending",
+   "pattern": "0x100b5edc8"
+  },
+  {
+   "address": "0x10037f490",
+   "meaning": "... \"category_popular\"",
+   "name": "harvest.ui_cat_popular",
+   "pattern": "0x100b5edda"
+  },
+  {
+   "address": "0x10037f4a6",
+   "meaning": "... \"category_followed\"",
+   "name": "harvest.ui_cat_followed",
+   "pattern": "0x100b5edeb"
+  },
+  {
+   "address": "0x100383671",
+   "meaning": "SelectCategory (not UserSearch): the search text +0x570 ...",
+   "name": "harvest.ui_search_src",
+   "pattern": "lea\\s+rsi, \\[rbx \\+ 0x570\\]"
+  },
+  {
+   "address": "0x100383678",
+   "meaning": "... into the filter's +0x60 (0x498 + 0x60)",
+   "name": "harvest.ui_search_dst",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x4f8\\]"
+  },
+  {
+   "address": "0x100388414",
+   "meaning": "OpenReplay: the screen's gsp ...",
+   "name": "harvest.ui_open_gsp",
+   "pattern": "mov\\s+rax, qword ptr \\[rbx \\+ 0x1c8\\]"
+  },
+  {
+   "address": "0x10038841b",
+   "meaning": "... +0x278 = this of RequestReplayData ...",
+   "name": "harvest.ui_open_mgr",
+   "pattern": "mov\\s+r15, qword ptr \\[rax \\+ 0x278\\]"
+  },
+  {
+   "address": "0x100388422",
+   "meaning": "... the CReplay (its +0 matchID is the first argument) ...",
+   "name": "harvest.ui_open_id",
+   "pattern": "mov\\s+r12, qword ptr \\[r14\\]"
+  },
+  {
+   "address": "0x1003884b9",
+   "meaning": "... rsi = &CReplay::matchID",
+   "name": "harvest.ui_open_arg",
+   "pattern": "mov\\s+rsi, r12"
+  },
+  {
+   "address": "0x10038398a",
+   "meaning": "CReplaySelectScreen::Uninit: CancelRequests (the manager's pending ids: answers to them are dropped)",
+   "name": "harvest.ui_cancel",
+   "pattern": "call\\s+0x1002a51f0"
+  },
+  {
+   "address": "0x1002a51fb",
+   "meaning": "CancelRequests: request-id vector end = begin",
+   "name": "harvest.cancel_clear",
+   "pattern": "mov\\s+qword ptr \\[rdi \\+ 0xf0\\], rax"
+  },
+  {
+   "address": "0x100387286",
+   "meaning": "UpdateFilter: versions = Settings::compatibleMatchmakingVersions ...",
+   "name": "harvest.uf_compat",
+   "pattern": "0x100d72010"
+  },
+  {
+   "address": "0x1003872c5",
+   "meaning": "... empty: {LegacyNet::GetMatchmakingVersionString()}",
+   "name": "harvest.uf_compat_fallback",
+   "pattern": "call\\s+0x10082dc66"
+  },
+  {
+   "address": "0x1003873db",
+   "meaning": "... assigned to filter+0x0",
+   "name": "harvest.uf_versions",
+   "pattern": "lea\\s+rdi, \\[r14 \\+ 0x498\\]"
+  },
+  {
+   "address": "0x100387402",
+   "meaning": "UpdateFilter: filter+0x30 state =",
+   "name": "harvest.uf_state",
+   "pattern": "lea\\s+rdi, \\[r14 \\+ 0x4c8\\]"
+  },
+  {
+   "address": "0x100387409",
+   "meaning": "... \"finished\"",
+   "name": "harvest.uf_state_finished",
+   "pattern": "0x100b5a7a8"
+  },
+  {
+   "address": "0x100387419",
+   "meaning": "UpdateFilter: filter+0x48 mode =",
+   "name": "harvest.uf_mode",
+   "pattern": "lea\\s+rdi, \\[r14 \\+ 0x4e0\\]"
+  },
+  {
+   "address": "0x100387420",
+   "meaning": "... \"\"",
+   "name": "harvest.uf_mode_empty",
+   "pattern": "0x100b988c0"
+  },
+  {
+   "address": "0x100387433",
+   "meaning": "UpdateFilter: Settings::uMaxAgeDefaultMS ...",
+   "name": "harvest.uf_age_src",
+   "pattern": "0x100c624e0"
+  },
+  {
+   "address": "0x10038743d",
+   "meaning": "... filter+0x90",
+   "name": "harvest.uf_age",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x528\\], rax"
+  },
+  {
+   "address": "0x100387444",
+   "meaning": "UpdateFilter: Settings::uMinLiveDurationMS ...",
+   "name": "harvest.uf_live_src",
+   "pattern": "0x100c624e8"
+  },
+  {
+   "address": "0x10038744e",
+   "meaning": "... filter+0x98",
+   "name": "harvest.uf_live",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x530\\], rax"
+  },
+  {
+   "address": "0x100387455",
+   "meaning": "UpdateFilter: Settings::uMinReplayDurationMS ...",
+   "name": "harvest.uf_replay_src",
+   "pattern": "0x100c624f0"
+  },
+  {
+   "address": "0x10038745f",
+   "meaning": "... filter+0xa0",
+   "name": "harvest.uf_replay",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x538\\], rax"
+  },
+  {
+   "address": "0x100387466",
+   "meaning": "UpdateFilter: filter+0xb8 sort =",
+   "name": "harvest.uf_sort",
+   "pattern": "lea\\s+rdi, \\[r14 \\+ 0x550\\]"
+  },
+  {
+   "address": "0x10038746d",
+   "meaning": "... \"createdAt\"",
+   "name": "harvest.uf_sort_created",
+   "pattern": "0x100b5f1ed"
+  },
+  {
+   "address": "0x10038747d",
+   "meaning": "UpdateFilter: filter+0xd0 = 1 (desc)",
+   "name": "harvest.uf_desc",
+   "pattern": "mov\\s+byte ptr \\[r14 \\+ 0x568\\], 0x1"
+  },
+  {
+   "address": "0x10038749b",
+   "meaning": "UpdateFilter: filter+0xa8 = -1 (no prestige bound)",
+   "name": "harvest.uf_prestige",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x540\\], -0x1"
+  },
+  {
+   "address": "0x1003874a6",
+   "meaning": "UpdateFilter: filter+0x18 (cleared, then) ...",
+   "name": "harvest.uf_exists",
+   "pattern": "lea\\s+r15, \\[r14 \\+ 0x4b0\\]"
+  },
+  {
+   "address": "0x1003874bc",
+   "meaning": "... \"metadata.players.host.name\" ...",
+   "name": "harvest.uf_exists_host",
+   "pattern": "0x100b74239"
+  },
+  {
+   "address": "0x1003875f0",
+   "meaning": "... \"metadata.players.guest.name\"",
+   "name": "harvest.uf_exists_guest",
+   "pattern": "0x100b74254"
+  },
+  {
+   "address": "0x100387485",
+   "meaning": "UpdateFilter: filter+0x78 players (cleared)",
+   "name": "harvest.uf_players",
+   "pattern": "lea\\s+rbx, \\[r14 \\+ 0x510\\]"
+  },
+  {
+   "address": "0x10038771d",
+   "meaning": "UpdateFilter: filter+0xb0 = 1",
+   "name": "harvest.uf_open_id",
+   "pattern": "mov\\s+byte ptr \\[r14 \\+ 0x548\\], 0x1"
+  },
+  {
+   "address": "0x10038772c",
+   "meaning": "UpdateFilter: switch (category - 1) through the jump table 0x100387a10 (CONSTANTS) ...",
+   "name": "harvest.uf_cat_dec",
+   "pattern": "dec\\s+eax"
+  },
+  {
+   "address": "0x10038773a",
+   "meaning": "... table base",
+   "name": "harvest.uf_cat_table",
+   "pattern": "0x100387a10"
+  },
+  {
+   "address": "0x10038774a",
+   "meaning": "case Live: state = \"running\" ...",
+   "name": "harvest.uf_live_state",
+   "pattern": "0x100b74270"
+  },
+  {
+   "address": "0x10038775a",
+   "meaning": "... max age = uMaxAgeLiveMS",
+   "name": "harvest.uf_live_age",
+   "pattern": "0x100c624c8"
+  },
+  {
+   "address": "0x1003877cb",
+   "meaning": "case Trending: sort = \"metadata.likes\", state = \"\" ...",
+   "name": "harvest.uf_trending_sort",
+   "pattern": "0x100b7156d"
+  },
+  {
+   "address": "0x1003877eb",
+   "meaning": "... uMaxAgeTrendingMS",
+   "name": "harvest.uf_trending_age",
+   "pattern": "0x100c624d0"
+  },
+  {
+   "address": "0x100387766",
+   "meaning": "case Popular: sort = \"metadata.likes\", state = \"\" ...",
+   "name": "harvest.uf_popular_sort",
+   "pattern": "0x100b7156d"
+  },
+  {
+   "address": "0x100387786",
+   "meaning": "... uMaxAgePopularMS",
+   "name": "harvest.uf_popular_age",
+   "pattern": "0x100c624d8"
+  },
+  {
+   "address": "0x100387818",
+   "meaning": "case Followed: gsp+0x1c8 (CPlayerProfileV1) ...",
+   "name": "harvest.uf_followed_profile",
+   "pattern": "mov\\s+r13, qword ptr \\[rax \\+ 0x1c8\\]"
+  },
+  {
+   "address": "0x10038781f",
+   "meaning": "... +0x1018 vector<std::string> -> players",
+   "name": "harvest.uf_followed_list",
+   "pattern": "mov\\s+r15, qword ptr \\[r13 \\+ 0x1018\\]"
+  },
+  {
+   "address": "0x1003878ff",
+   "meaning": "UpdateFilter: filter == Prestige ...",
+   "name": "harvest.uf_filter_prestige",
+   "pattern": "cmp\\s+eax, 0x2"
+  },
+  {
+   "address": "0x10038794b",
+   "meaning": "... filter+0xa8 = iMinPrestige",
+   "name": "harvest.uf_prestige_src",
+   "pattern": "0x100c624f8"
+  },
+  {
+   "address": "0x100387904",
+   "meaning": "filter == Long ...",
+   "name": "harvest.uf_filter_long",
+   "pattern": "cmp\\s+eax, 0x4"
+  },
+  {
+   "address": "0x10038792a",
+   "meaning": "... +0x98 = uMinLongLiveDurationMS ...",
+   "name": "harvest.uf_long_live",
+   "pattern": "0x100c62500"
+  },
+  {
+   "address": "0x10038793b",
+   "meaning": "... +0xa0 = uMinLongReplayDurationMS",
+   "name": "harvest.uf_long_replay",
+   "pattern": "0x100c62508"
+  },
+  {
+   "address": "0x100387909",
+   "meaning": "filter == Assault ...",
+   "name": "harvest.uf_filter_assault",
+   "pattern": "cmp\\s+eax, 0x3"
+  },
+  {
+   "address": "0x10038790e",
+   "meaning": "... mode = \"Assault\"",
+   "name": "harvest.uf_assault",
+   "pattern": "0x100b496dc"
+  },
+  {
+   "address": "0x1003126c0",
+   "meaning": "SearchReplays: filter+0x0 vector (versions) ...",
+   "name": "harvest.filter_versions",
+   "pattern": "mov\\s+rbx, qword ptr \\[r13\\]"
+  },
+  {
+   "address": "0x1003127ec",
+   "meaning": "... \"metadata.matchmaking_version: (\"",
+   "name": "harvest.filter_versions_q",
+   "pattern": "0x100b7091c"
+  },
+  {
+   "address": "0x10031297b",
+   "meaning": "filter+0x18 vector ...",
+   "name": "harvest.filter_exists",
+   "pattern": "mov\\s+rbx, qword ptr \\[r13 \\+ 0x18\\]"
+  },
+  {
+   "address": "0x100312aa0",
+   "meaning": "... \"_exists_: (\"",
+   "name": "harvest.filter_exists_q",
+   "pattern": "0x100b6cc62"
+  },
+  {
+   "address": "0x100312d9d",
+   "meaning": "filter+0x30 string ...",
+   "name": "harvest.filter_state",
+   "pattern": "lea\\s+rdx, \\[r13 \\+ 0x30\\]"
+  },
+  {
+   "address": "0x100312da1",
+   "meaning": "... \"state:\"",
+   "name": "harvest.filter_state_q",
+   "pattern": "0x100b7098b"
+  },
+  {
+   "address": "0x100312ef1",
+   "meaning": "filter+0x48 string ...",
+   "name": "harvest.filter_mode",
+   "pattern": "lea\\s+rdx, \\[r13 \\+ 0x48\\]"
+  },
+  {
+   "address": "0x100312ef5",
+   "meaning": "... \"metadata.match_game_mode_string:\"",
+   "name": "harvest.filter_mode_q",
+   "pattern": "0x100b70992"
+  },
+  {
+   "address": "0x1003132f6",
+   "meaning": "filter+0x60 string ...",
+   "name": "harvest.filter_search",
+   "pattern": "lea\\s+r12, \\[r13 \\+ 0x60\\]"
+  },
+  {
+   "address": "0x10031331e",
+   "meaning": "... \"metadata.players.host.name: \\\"\" (guest name, matchID too)",
+   "name": "harvest.filter_search_q",
+   "pattern": "0x100b709be"
+  },
+  {
+   "address": "0x10031302b",
+   "meaning": "filter+0x78 vector ...",
+   "name": "harvest.filter_players",
+   "pattern": "mov\\s+rbx, qword ptr \\[r13 \\+ 0x78\\]"
+  },
+  {
+   "address": "0x100313156",
+   "meaning": "... \"players: (\"",
+   "name": "harvest.filter_players_q",
+   "pattern": "0x100b709b3"
+  },
+  {
+   "address": "0x1003121c8",
+   "meaning": "filter+0x90 max age (0: uMaxAgeDefaultMS) ...",
+   "name": "harvest.filter_age",
+   "pattern": "mov\\s+r12, qword ptr \\[r13 \\+ 0x90\\]"
+  },
+  {
+   "address": "0x1003123e7",
+   "meaning": "... \"createdAt:>%llu\"",
+   "name": "harvest.filter_age_q",
+   "pattern": "0x100b6cbf3"
+  },
+  {
+   "address": "0x100313784",
+   "meaning": "filter+0x98 (running: duration bound)",
+   "name": "harvest.filter_live",
+   "pattern": "cmp\\s+qword ptr \\[r13 \\+ 0x98\\], 0x0"
+  },
+  {
+   "address": "0x1003138bd",
+   "meaning": "filter+0xa0 (finished: duration bound)",
+   "name": "harvest.filter_replay",
+   "pattern": "cmp\\s+qword ptr \\[r13 \\+ 0xa0\\], 0x0"
+  },
+  {
+   "address": "0x100312c2f",
+   "meaning": "filter+0xa8 (< 0: no prestige clause)",
+   "name": "harvest.filter_prestige",
+   "pattern": "cmp\\s+qword ptr \\[r13 \\+ 0xa8\\], 0x0"
+  },
+  {
+   "address": "0x10031360f",
+   "meaning": "filter+0xb0 bool (open_id clause)",
+   "name": "harvest.filter_open_id",
+   "pattern": "cmp\\s+byte ptr \\[r13 \\+ 0xb0\\], 0x0"
+  },
+  {
+   "address": "0x10031227a",
+   "meaning": "filter+0xb8 string (sort field) ...",
+   "name": "harvest.filter_sort",
+   "pattern": "movzx\\s+eax, byte ptr \\[r13 \\+ 0xb8\\]"
+  },
+  {
+   "address": "0x1003122c7",
+   "meaning": "... filter+0xd0 bool: desc / asc",
+   "name": "harvest.filter_desc",
+   "pattern": "cmp\\s+byte ptr \\[r13 \\+ 0xd0\\], 0x0"
+  },
+  {
+   "address": "0x100312232",
+   "meaning": "SearchReplays: message+0 (\"hint\") = the hint argument ...",
+   "name": "harvest.msg_hint",
+   "pattern": "mov\\s+rsi, rbx"
+  },
+  {
+   "address": "0x100312266",
+   "meaning": "... message+0x48 (\"limit\") = the limit argument ...",
+   "name": "harvest.msg_limit",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0x2a8\\], rax"
+  },
+  {
+   "address": "0x100312273",
+   "meaning": "... message+0x50 (\"offset\") = the offset argument",
+   "name": "harvest.msg_offset",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0x2a0\\], rax"
+  },
+  {
+   "address": "0x100861d3a",
+   "meaning": "NKJSON::Serialise(NKMessageUtilitySearch): +0x48 = \"limit\" ...",
+   "name": "harvest.msg_ser_limit",
+   "pattern": "mov\\s+rax, qword ptr \\[r14 \\+ 0x48\\]"
+  },
+  {
+   "address": "0x100861da4",
+   "meaning": "... +0x50 = \"offset\"",
+   "name": "harvest.msg_ser_offset",
+   "pattern": "mov\\s+rax, qword ptr \\[r14 \\+ 0x50\\]"
+  },
+  {
+   "address": "0x1003140d4",
+   "meaning": "SearchReplays: NKModuleUtility::Search(message, bind(SearchReplaysResponse, id, cb))",
+   "name": "harvest.msg_send",
+   "pattern": "call\\s+0x1008a88da"
+  },
+  {
+   "address": "0x1003120bd",
+   "meaning": "SearchReplays: request id = ++manager+0x100, pushed onto +0xe8",
+   "name": "harvest.mgr_req_id",
+   "pattern": "mov\\s+r8d, dword ptr \\[rdi \\+ 0x100\\]"
+  },
+  {
+   "address": "0x1003148ed",
+   "meaning": "SearchReplaysResponse: an id not pending (cancelled) is dropped",
+   "name": "harvest.resp_pending",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0xe8\\]"
+  },
+  {
+   "address": "0x100314b34",
+   "meaning": "SearchReplaysResponse: callback(vector<shared_ptr<CReplay>>) via std::function vtable +0x30",
+   "name": "harvest.resp_dispatch",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x100314c9d",
+   "meaning": "SearchReplaysResponse (NKError): callback(empty vector)",
+   "name": "harvest.resp_error",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x10031583f",
+   "meaning": "RequestReplayData: request id = ++manager+0x100",
+   "name": "harvest.data_req_id",
+   "pattern": "mov\\s+r8d, dword ptr \\[rdi \\+ 0x100\\]"
+  },
+  {
+   "address": "0x100315f06",
+   "meaning": "RequestReplayDataResponse: pending-id check",
+   "name": "harvest.data_pending",
+   "pattern": "mov\\s+rdi, qword ptr \\[rdi \\+ 0xe8\\]"
+  },
+  {
+   "address": "0x100317e60",
+   "meaning": "ParseReplayJSON: key \"state\" ...",
+   "name": "harvest.replay_state_key",
+   "pattern": "0x100b60d21"
+  },
+  {
+   "address": "0x100317e73",
+   "meaning": "... into CReplay+0x18",
+   "name": "harvest.replay_state",
+   "pattern": "add\\s+r14, 0x18"
+  },
+  {
+   "address": "0x100317faf",
+   "meaning": "ParseReplayJSON: \"updatedAt\" into CReplay+0x268 (u64)",
+   "name": "harvest.replay_updated",
+   "pattern": "add\\s+r14, 0x268"
+  },
+  {
+   "address": "0x100317fe8",
+   "meaning": "ParseReplayJSON: key \"viewers\" ...",
+   "name": "harvest.replay_viewers_key",
+   "pattern": "0x100b70f28"
+  },
+  {
+   "address": "0x100317ffb",
+   "meaning": "... into CReplay+0x270 ...",
+   "name": "harvest.replay_viewers",
+   "pattern": "add\\s+r14, 0x270"
+  },
+  {
+   "address": "0x100318013",
+   "meaning": "... by Read<unsigned int>",
+   "name": "harvest.replay_viewers_read",
+   "pattern": "call\\s+0x10080678e"
+  },
+  {
+   "address": "0x10017902e",
+   "meaning": "SMatchMetadata(json): this+0x18 ...",
+   "name": "harvest.meta_mode_ptr",
+   "pattern": "lea\\s+rax, \\[rdi \\+ 0x18\\]"
+  },
+  {
+   "address": "0x100179032",
+   "meaning": "... kept at [rbp-0x40] ...",
+   "name": "harvest.meta_mode_slot",
+   "pattern": "mov\\s+qword ptr \\[rbp - 0x40\\], rax"
+  },
+  {
+   "address": "0x10017918f",
+   "meaning": "... r14 ...",
+   "name": "harvest.meta_mode_reload",
+   "pattern": "mov\\s+r14, qword ptr \\[rbp - 0x40\\]"
+  },
+  {
+   "address": "0x10017921d",
+   "meaning": "... key \"match_game_mode_string\" ...",
+   "name": "harvest.meta_mode_key",
+   "pattern": "0x100b6024b"
+  },
+  {
+   "address": "0x10017923b",
+   "meaning": "... read into this+0x18",
+   "name": "harvest.meta_mode_dst",
+   "pattern": "mov\\s+rsi, r14"
+  },
+  {
+   "address": "0x10017938d",
+   "meaning": "SMatchMetadata: key \"views\" ...",
+   "name": "harvest.meta_views_key",
+   "pattern": "0x100b602af"
+  },
+  {
+   "address": "0x1001793a0",
+   "meaning": "... this+0x110 (u64)",
+   "name": "harvest.meta_views",
+   "pattern": "lea\\s+rsi, \\[r13 \\+ 0x110\\]"
+  },
+  {
+   "address": "0x1001793cc",
+   "meaning": "SMatchMetadata: key \"likes\" ...",
+   "name": "harvest.meta_likes_key",
+   "pattern": "0x100b5a6e0"
+  },
+  {
+   "address": "0x1001793df",
+   "meaning": "... this+0x118 (u64)",
+   "name": "harvest.meta_likes",
+   "pattern": "lea\\s+rsi, \\[r13 \\+ 0x118\\]"
+  },
+  {
+   "address": "0x100179789",
+   "meaning": "SMatchMetadata: key \"duration\" (ms) ...",
+   "name": "harvest.meta_duration_key",
+   "pattern": "0x100b60344"
+  },
+  {
+   "address": "0x10017979c",
+   "meaning": "... this+0x158 ...",
+   "name": "harvest.meta_duration",
+   "pattern": "lea\\s+rsi, \\[r13 \\+ 0x158\\]"
+  },
+  {
+   "address": "0x1001797ae",
+   "meaning": "... by ReadIfExists<unsigned long long>",
+   "name": "harvest.meta_duration_read",
+   "pattern": "call\\s+0x100029ac4"
   }
  ],
  "functions": {
+  "-[NSGLView drawRect:]": 4304112376,
   "-[NSGLView drawView]": 4304112278,
+  "-[NSGLView prepareOpenGL]": 4304111464,
   "CAircraft::NetworkTick()": 4297719484,
   "CAircraft::Process(SGameTime const&)": 4297712248,
   "CAircraft::SetFlightMode(unsigned int, bool)": 4297710982,
@@ -2277,6 +3120,7 @@
   "CBloonManager::RebuildGrid()": 4296065520,
   "CBloonStore::CanFire()": 4298465686,
   "CBloonsTD5Game::DrawView()": 4295105326,
+  "CBloonsTD5Game::LoadContent()": 4295086548,
   "CCollectableTask::CheckForCollection()": 4298860710,
   "CGame::HandleEvent(CRoundEndedEvent*, bool&)": 4297161020,
   "CGame::HandleEvent(CRoundStartedEvent*, bool&)": 4297160866,
@@ -2319,16 +3163,27 @@
   "CWeapon::Process(SGameTime const&)": 4298559448,
   "GetPlayerPing()": 4295936661,
   "LegacyNet::CGameNetTickMessage::CGameNetTickMessage(double, unsigned int, float, unsigned int, double, double)": 4297208844,
+  "NKModuleUtility::Search(NKMessageUtilitySearch const&, boost::function2<void, NKError const*, NKResponseUtilitySearch>)": 4304046298,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
   "PowerUseTracker::IsReady()": 4297353886,
+  "Replays::CReplayManager::CReplayManager(CBaseFileIO*)": 4298186484,
+  "Replays::CReplayManager::RequestReplayDataResponse(int, std::__1::function<void (std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*)>, bool, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, NKError const*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>)": 4298202850,
+  "Replays::CReplayManager::SearchReplaysResponse(int, std::__1::function<void (std::__1::vector<std::__1::shared_ptr<Replays::CReplay>, std::__1::allocator<std::__1::shared_ptr<Replays::CReplay>>>)>, NKError const*, NKResponseUtilitySearch)": 4298197200,
+  "Replays::CReplaySelectScreen::ChangeSubState(Replays::CReplaySelectScreen::eSubState)": 4298655604,
   "Replays::CReplaySelectScreen::DownloadedReplay(std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*, std::__1::shared_ptr<Replays::CReplay>)": 4298671928,
   "Replays::CReplaySelectScreen::EnterPendingReplay(std::__1::shared_ptr<Replays::CReplay>, std::__1::shared_ptr<Tournament::STournamentPublicData>)": 4298676194,
   "Replays::CReplaySelectScreen::OpenReplay(std::__1::shared_ptr<Replays::CReplay>)": 4298670912,
+  "Replays::CReplaySelectScreen::SearchReplays(Replays::CSearchFilter const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)": 4298659076,
+  "Replays::CReplaySelectScreen::SelectCategory(Replays::eReplayCategory, bool)": 4298651098,
+  "Replays::CReplaySelectScreen::SelectFilter(Replays::eReplayFilter, bool)": 4298651326,
+  "Replays::CReplaySelectScreen::Uninit()": 4298651970,
+  "Replays::CReplaySelectScreen::UpdateFilter(Replays::eReplayCategory, Replays::eReplayFilter)": 4298666568,
   "Replays::CSpectateClient::DigestReplay(std::__1::shared_ptr<std::__1::array<Replays::CSpectateClient, 2ul>>, std::__1::shared_ptr<Replays::CReplay>)": 4295948330,
   "SGameScreenPacket::SGameScreenPacket()": 4297167520,
   "SGameScreenPacket::operator=(SGameScreenPacket const&)": 4297144988,
   "SMatchMetadata::operator=(SMatchMetadata const&)": 4299958120,
   "ToString(eGameModes)": 4297355202,
+  "timerFired(__CFRunLoopTimer*, void*)": 4304111438,
   "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>)": 4295061360
  },
  "game_version": "6.24 (Steam/macOS, x86_64)",
@@ -2362,6 +3217,7 @@
    "LIST": 8
   },
   "APP": {
+   "GSP": 664,
    "SCREEN_MANAGER": 56
   },
   "BINFO": {
@@ -2429,7 +3285,9 @@
    "INPUT": 24,
    "MAP": 480,
    "PF": 320,
+   "PLAYER_PROFILE": 456,
    "PROFILE": 464,
+   "REPLAY_MANAGER": 632,
    "RF": 328,
    "RM": 248,
    "RULES": 472,
@@ -2462,6 +3320,9 @@
   "PF": {
    "CONVERTOR": 128
   },
+  "PPROF": {
+   "FOLLOWED": 4120
+  },
   "PROFILE": {
    "CASH": 224,
    "CLOCK": 40,
@@ -2493,7 +3354,10 @@
    "DATA": 656,
    "DATA_END": 664,
    "MATCH_ID": 0,
-   "META": 48
+   "META": 48,
+   "STATE": 24,
+   "UPDATED_AT": 616,
+   "VIEWERS": 624
   },
   "RF": {
    "RNG": 164,
@@ -2517,20 +3381,40 @@
    "NAME": 280,
    "N_CHILDREN": 240
   },
+  "SFILTER": {
+   "DESC": 208,
+   "EXISTS": 24,
+   "MAX_AGE": 144,
+   "MIN_LIVE": 152,
+   "MIN_REPLAY": 160,
+   "MODE": 72,
+   "OPEN_ID": 176,
+   "PLAYERS": 120,
+   "PRESTIGE": 168,
+   "SEARCH": 96,
+   "SIZE": 216,
+   "SORT": 184,
+   "STATE": 48,
+   "VERSIONS": 0
+  },
   "SLOT": {
    "ENABLED": 16,
    "WEAPON": 8
   },
   "SMETA": {
+   "DURATION": 344,
    "IN_PACKET": 2808,
+   "LIKES": 280,
    "MAP": 0,
+   "MODE": 24,
    "N_PLAYERS": 2,
    "PLAYERS": 352,
    "PLAYER_NAME": 0,
    "PLAYER_STRIDE": 104,
    "ROOM_CRC": 128,
    "ROOM_ICON": 136,
-   "ROOM_NAME": 104
+   "ROOM_NAME": 104,
+   "VIEWS": 272
   },
   "STATUS": {
    "DURATION": 20,
@@ -2626,22 +3510,61 @@
     "Training",
     "Sandbox"
    ]
+  },
+  "sel_drawView": {
+   "address": "0x100c61b58",
+   "values": [
+    "drawView"
+   ]
+  },
+  "sel_setNeedsDisplay": {
+   "address": "0x100c61c00",
+   "values": [
+    "setNeedsDisplay:"
+   ]
   }
  },
  "strings": {
+  "0x100b496dc": "Assault",
   "0x100b49bae": "map",
   "0x100b506fb": "name",
   "0x100b581ba": "MaxMoney",
+  "0x100b5a6e0": "likes",
   "0x100b5a703": "matchID",
+  "0x100b5a7a8": "finished",
+  "0x100b5e231": "limit",
+  "0x100b5edba": "category_live",
+  "0x100b5edc8": "category_trending",
+  "0x100b5edda": "category_popular",
+  "0x100b5edeb": "category_followed",
   "0x100b5f1ed": "createdAt",
+  "0x100b6024b": "match_game_mode_string",
   "0x100b60262": "match_room_crc",
   "0x100b60271": "match_room_name",
   "0x100b60281": "match_room_icon",
+  "0x100b602af": "views",
+  "0x100b60344": "duration",
+  "0x100b60d21": "state",
   "0x100b62c6a": "left",
   "0x100b62c6f": "right",
   "0x100b6799c": "Assets/JSON/LevelDefinitions/",
+  "0x100b6cbf3": "createdAt:>%llu",
+  "0x100b6cc62": "_exists_: (",
+  "0x100b7091c": "metadata.matchmaking_version: (",
+  "0x100b7098b": "state:",
+  "0x100b70992": "metadata.match_game_mode_string:",
+  "0x100b709b3": "players: (",
+  "0x100b709be": "metadata.players.host.name: \"",
   "0x100b70ddc": "metadata",
-  "0x100b73893": "W_M"
+  "0x100b70f28": "viewers",
+  "0x100b7156d": "metadata.likes",
+  "0x100b73893": "W_M",
+  "0x100b74239": "metadata.players.host.name",
+  "0x100b74254": "metadata.players.guest.name",
+  "0x100b74270": "running",
+  "0x100b988c0": "",
+  "0x100b9c8eb": "hint",
+  "0x100b9c8f0": "offset"
  },
  "vtable_hooks": [
   {

@@ -14,9 +14,11 @@
 * ``--wait`` waits for the game to exit and lists the traces written during the session.
 * ``--no-recorder``: no ``DYLD_INSERT_LIBRARIES`` (an inherited one is removed) and ``BTDB_TRACE_DISABLE=1`` (the
   dylib does nothing when it is set), so nothing can be recorded.
-* ``--features LIST``: ``BTDB_TRACE_FEATURES`` (``trace,ring,screen,input,replay``; default unset = ``trace,ring,screen``).
-  The Battles TV auto-recorder launches with ``screen,input`` (dry runs: nothing recorded, menus navigated by the
-  dylib's in-process input) or ``trace,ring,screen,input`` (armed runs); design section 1g.
+* ``--features LIST``: ``BTDB_TRACE_FEATURES`` (``trace,ring,screen,input,replay,harvest``; default unset =
+  ``trace,ring,screen``). The Battles TV auto-recorder launches with ``screen,input`` (dry runs: nothing recorded,
+  menus navigated by the dylib's in-process input) or ``trace,ring,screen,input`` (armed runs); design section 1g.
+  The headless harvest (``python -m bloonsim.btv harvest``) launches with ``replay,harvest``
+  (docs/live/BTV_HEADLESS_2026-10-29.md).
 
 Function API (the Battles TV auto-recorder, ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` 1a):
 ``launch(dir, every, ring, recorder, *, features=None) -> bloonsim.btv.process.GameProcess``; ``main`` calls it.
@@ -96,7 +98,7 @@ def ring_env(value: str) -> str:
 
 
 #: the recorder's feature names (``BTDB_TRACE_FEATURES``, recorder.cpp ``parse_features``)
-FEATURES = ("trace", "ring", "screen", "input", "replay")
+FEATURES = ("trace", "ring", "screen", "input", "replay", "harvest")
 
 
 def features_env(value: str) -> str:

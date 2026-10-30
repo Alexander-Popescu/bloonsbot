@@ -296,12 +296,13 @@ def test_real_battles_tv_trace_still_reads_and_has_no_players():
 def test_generated_layout_carries_the_new_offsets_and_evidence():
     lay = json.loads(LAYOUT_JSON.read_text(encoding="utf-8"))
     L = lay["layout"]
-    assert L["APP"] == {"SCREEN_MANAGER": 0x38}
+    assert L["APP"] == {"SCREEN_MANAGER": 0x38, "GSP": 0x298}  # btv-headless: harvest.app_gsp_store
     assert L["SCREEN"] == {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118}
     assert L["LNODE"] == {"NEXT": 0x8, "VALUE": 0x10}
     assert L["SMETA"] == {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0,
                           "N_PLAYERS": 2, "ROOM_NAME": 0x68, "ROOM_CRC": 0x80, "ROOM_ICON": 0x88,  # v8 room
-                          "MAP": 0x0}  # replay-dump: the map name (meta.map_*)
+                          "MAP": 0x0,  # replay-dump: the map name (meta.map_*)
+                          "MODE": 0x18, "VIEWS": 0x110, "LIKES": 0x118, "DURATION": 0x158}  # btv-headless
     assert L["GAME"]["PACKET"] == 0xE8 and L["PACKET"]["MAP_NAME"] == 0x350  # unchanged; the names share the copy
     ev = {e["name"]: e["address"] for e in lay["evidence"]}
     for k, a in {"app.drawview_vcall": "0x1008b8abc", "app.screen_manager_read": "0x100748311",
