@@ -77,10 +77,12 @@ DEFAULT_RING = "btdb_live"
 DRY_FEATURES = "screen,input"
 ARMED_FEATURES = "trace,ring,screen,input"
 #: the dataset holds pro games only (user, 2026-10-29): a match whose recorded arena room (recorder v8 ``room``
-#: line: name + icon) holds none of these words is not ingested. ZOMG Superdome and every arena above it, the boss
-#: arenas and tournaments. A match with no room line (older recorder, or a replay without the metadata) is ingested
-#: and flagged ``room unknown``: the names below are a guess until the first v8 recording shows the real strings.
-PRO_ROOM_WORDS = "zomg,ceramic,crucible,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
+#: line: name + icon) holds none of these words is not ingested. The arena order from the top (user, 2026-10-29):
+#: the boss arenas, ZOMG Superdome, BFB Colosseum, then MOAB Pit ("not that crazy": out), Ceramic Crucible is
+#: several arenas down (out). Tournaments count. Room ids seen in the 2026-10-29 harvests: ZOMG, ZOMG_Club, BFB,
+#: Boss_Dreadbloon, Current_Tournament, MOAB_Club, Ceramic, Ceramic_Club, Lead_Club, Rainbow, White, Yellow.
+#: A match with no room line (older recorder) is left out of the pro tables and counted as ``room unknown``.
+PRO_ROOM_WORDS = "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
 
 
 def pro_room(run: Mapping[str, Any], words: str = PRO_ROOM_WORDS) -> tuple[bool | None, str]:

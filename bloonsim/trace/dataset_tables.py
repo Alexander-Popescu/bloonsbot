@@ -104,9 +104,10 @@ HUMAN_KINDS = ("battles_tv", "private", "battles_tv_replay")
 NON_PRO_MODES = ("CardBattle", "Defense")
 REPLAY_KIND = "battles_tv_replay"
 #: [pro-rooms] the arena rooms whose matches enter the pro tables (= ``bloonsim.btv.session.PRO_ROOM_WORDS``, pinned
-#: by a test): a record whose ``room`` name + icon holds one of these words (case-insensitive); a record without a
-#: room (traces before recorder v8, replays without the metadata) is kept and counted as "room unknown"
-PRO_ROOM_WORDS = "zomg,ceramic,crucible,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
+#: by a test): a record whose ``room`` name + icon holds one of these words (case-insensitive): the boss arenas,
+#: ZOMG Superdome, BFB Colosseum and tournaments (MOAB Pit and Ceramic Crucible are below pro level, user
+#: 2026-10-29); a record without a room (traces before recorder v8) is left out and counted as "room unknown"
+PRO_ROOM_WORDS = "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
 #: "pro" = a top-100 leaderboard player at recording time (the auto-recorder's rule)
 PRO_RANK_MAX = 100
 #: row weights by the match result (section 2.2 of docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md)

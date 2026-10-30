@@ -185,7 +185,7 @@ def test_pro_room_filter(tmp_path):
                    players=[dict(pl, name=pl["name"] + "3") for pl in zomg["players"]])
     assert DT.room_is_pro(zomg) is True and DT.room_is_pro(lead) is False and DT.room_is_pro(unknown) is None
     assert DT.room_is_pro({"room": {"name": "", "icon": ""}}) is None
-    assert DT.room_is_pro({"room": {"name": "Arena", "icon": "rules_CERAMIC"}}) is True  # icon, any case
+    assert DT.room_is_pro({"room": {"name": "Arena", "icon": "rules_BFB"}}) is True  # icon, any case
     cards = dict(copy.deepcopy(zomg), match_id="DUCARD", mode="CardBattle", ruleset="CardBattle",
                  room={"name": "CardBattle_Ceramic", "crc": 2, "icon": ""},
                  players=[dict(pl, name=pl["name"] + "4") for pl in zomg["players"]])

@@ -667,7 +667,7 @@ def test_session_logs_the_hide_lines(tmp_path, capsys):
 
 
 # ---- btv-livewatch: the live watch (--watch-live) ------------------------------------------------------------------
-PRO = {"id": "PROLIV", "room": "Ceramic_Club", "mode": "Arena", "state": "running", "created": 1000}
+PRO = {"id": "PROLIV", "room": "ZOMG_Club", "mode": "Arena", "state": "running", "created": 1000}
 LOW = {"id": "LOWLIV", "room": "Lead_Club", "mode": "Arena", "state": "running", "created": 1001}
 CARD = {"id": "CARDLIV", "room": "CardBattle_Ceramic", "mode": "CardBattle", "state": "running", "created": 1002}
 NEXT = {"id": "NEXTLIV", "room": "Rainbow", "mode": "Arena", "state": "running", "created": 2000}
@@ -702,7 +702,7 @@ def test_watch_changing_live_list_pending_fetched_after_it_ended(tmp_path):
     assert s["exit"] == H.EXIT_OK and s["stopped"] is None and game.quit_how == "term"
     seen = log.kinds("live_seen")
     assert [r["match_id"] for r in seen] == ["PROLIV"]  # Lead: not a pro room; CardBattle_Ceramic: not pro mode
-    assert seen[0]["room"] == "Ceramic_Club" and seen[0]["players"] == ["a", "b"] and seen[0]["map"] == "offside"
+    assert seen[0]["room"] == "ZOMG_Club" and seen[0]["players"] == ["a", "b"] and seen[0]["map"] == "offside"
     polls = log.kinds("live_poll")
     assert polls[0]["skipped"] == {"room": 1, "mode": 1}
     assert any(p["answered"] == [] for p in polls)  # the empty answer: no list counted as answered
@@ -759,7 +759,7 @@ def test_watch_pending_set_persists_across_two_harvesters(tmp_path):
     s = h.run()
     assert s["live_pending"] == 1 and s["fetched"] == 0  # still running when the watch ended
     p = json.loads(cfg.pending_path().read_text())["pending"]
-    assert list(p) == ["PROLIV"] and p["PROLIV"]["ended_at"] is None and p["PROLIV"]["room"] == "Ceramic_Club"
+    assert list(p) == ["PROLIV"] and p["PROLIV"]["ended_at"] is None and p["PROLIV"]["room"] == "ZOMG_Club"
     assert p["PROLIV"]["created_ms"] == 1000 and p["PROLIV"]["lists"] == ["Live/Any"]
     # the restart (a new game, later): the match is over; the second watch fetches it without seeing it again
     game2 = FakeGame(tmp_path, {("Live", "Any", 0): [NEXT]}, t0=5000.0)
