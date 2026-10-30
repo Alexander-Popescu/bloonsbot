@@ -99,6 +99,9 @@ COVERAGE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam", "cards
 #: player kinds that are real humans (``battles_tv_replay``: a record built from a Battles TV replay file,
 #: ``bloonsim.replay.record``)
 HUMAN_KINDS = ("battles_tv", "private", "battles_tv_replay")
+#: [pro-modes] game modes that are never pro ladder data whatever the room says (Card Battle and Defense have their
+#: own rooms named after the arenas, e.g. CardBattle_Ceramic)
+NON_PRO_MODES = ("CardBattle", "Defense")
 REPLAY_KIND = "battles_tv_replay"
 #: [pro-rooms] the arena rooms whose matches enter the pro tables (= ``bloonsim.btv.session.PRO_ROOM_WORDS``, pinned
 #: by a test): a record whose ``room`` name + icon holds one of these words (case-insensitive); a record without a
@@ -883,7 +886,10 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
             continue
         # [pro-rooms] pro only by construction (user, 2026-10-29): a match whose room is unknown (traces before
         # recorder v8 without a replay twin) is left out of the pro tables too, not only a known non-pro room
-        if pro_rooms is not None and room_is_pro({"room": rooms.get(rec["match_id"])}, pro_rooms) is not True:
+        if pro_rooms is not None and (room_is_pro({"room": rooms.get(rec["match_id"])}, pro_rooms) is not True
+                                      or rec.get("mode") in NON_PRO_MODES):
+            # [pro-modes] the ladder is Battle Arena play: a Card Battle / Defense match in a "Ceramic" room
+            # (CardBattle_Ceramic, 2026-10-29 harvest) is another game and never pro data
             excluded.append(rec["match_id"])
             continue
         slots = kept_slots(rec, rank_max)

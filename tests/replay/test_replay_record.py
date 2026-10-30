@@ -186,10 +186,14 @@ def test_pro_room_filter(tmp_path):
     assert DT.room_is_pro(zomg) is True and DT.room_is_pro(lead) is False and DT.room_is_pro(unknown) is None
     assert DT.room_is_pro({"room": {"name": "", "icon": ""}}) is None
     assert DT.room_is_pro({"room": {"name": "Arena", "icon": "rules_CERAMIC"}}) is True  # icon, any case
-    t = DT.build_tables([zomg, lead, unknown], pro_rooms=DT.PRO_ROOM_WORDS)
-    # pro only by construction: a known non-pro room AND an unknown room are both left out of the pro tables
+    cards = dict(copy.deepcopy(zomg), match_id="DUCARD", mode="CardBattle", ruleset="CardBattle",
+                 room={"name": "CardBattle_Ceramic", "crc": 2, "icon": ""},
+                 players=[dict(pl, name=pl["name"] + "4") for pl in zomg["players"]])
+    t = DT.build_tables([zomg, lead, unknown, cards], pro_rooms=DT.PRO_ROOM_WORDS)
+    # pro only by construction: a known non-pro room, an unknown room and a Card Battle match in a "Ceramic" room
+    # are all left out of the pro tables
     assert sorted(m for g in t["groups"].values() for m in g["matches"]) == ["DUSYNTH"]
-    assert sorted(t["room_excluded"]) == ["DULEAD", "DUNONE"] and t["pro_rooms"] == DT.PRO_ROOM_WORDS
+    assert sorted(t["room_excluded"]) == ["DUCARD", "DULEAD", "DUNONE"] and t["pro_rooms"] == DT.PRO_ROOM_WORDS
     assert len([m for g in DT.build_tables([zomg, lead, unknown])["groups"].values() for m in g["matches"]]) == 3
     rc = DT.room_counts([zomg, lead, unknown])
     assert rc["(room unknown)"]["pro"] is None and rc["Lead_Club rules_lead"]["pro"] is False
