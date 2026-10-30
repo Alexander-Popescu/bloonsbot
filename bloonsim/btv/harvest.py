@@ -626,13 +626,19 @@ class Harvester:
     def start(self) -> None:
         self.proc = self._launch()
         self.log.row("launched", pid=getattr(self.proc, "pid", None), features=self.cfg.features)
-        ready = self.proc.wait_recorder_ready(self.cfg.recorder_wait_s)
-        if not ready:
-            raise HarvestError(f"recorder not ready: {getattr(ready, 'reason', ready)}")
-        armed = self.wait_event(lambda e: e.kind in ("harvest_armed", "harvest_off"), self.cfg.armed_wait_s,
-                                start=0)
-        if armed is None or armed.kind != "harvest_armed":
-            raise HarvestError(f"harvest segment not armed: {armed.data if armed is not None else 'no line'}")
+        # Every recorder.log line is read through pump() so none is lost: GameProcess.wait_recorder_ready returns
+        # at the `hooks armed` line and drops the rest of that poll batch, which on 2026-10-29 20:21 held the
+        # `replay hook armed` and `harvest ... armed` lines written in the same second (the run then timed out).
+        armed = self.wait_event(lambda e: e.kind in ("harvest_armed", "harvest_off", "inactive"),
+                                self.cfg.recorder_wait_s + self.cfg.armed_wait_s, start=0)
+        if armed is None:
+            why = "no harvest line" if self.proc.alive() else "the game exited during startup"
+            raise HarvestError(f"harvest segment not armed: {why} (recorder log: "
+                               f"{[e.kind for e in self.events][-5:]})")
+        if armed.kind == "inactive":
+            raise HarvestError(f"recorder inactive: {armed.data}")
+        if armed.kind != "harvest_armed":
+            raise HarvestError(f"harvest segment not armed: {armed.data}")
         if not any(e.kind == "replay_armed" for e in self.events):
             raise HarvestError("replay hook not armed (the harvest writes through the replay writer)")
         self.seg = self._attach(armed["name"])
