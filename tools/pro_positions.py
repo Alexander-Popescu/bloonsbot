@@ -71,9 +71,9 @@ def _out_dir(a: argparse.Namespace, ds: Path) -> Path:
 # ------------------------------------------------------------------------------------------------------------------
 def build(ds: Path, out: Path, *, rooms: str = "pro", tag: str = "pro", per_match: int = P.PER_MATCH,
           matches: list[str] | None = None, recs: list[dict[str, Any]] | None = None,
-          inputs: dict[str, Any] | None = None) -> dict[str, Any]:
+          inputs: dict[str, Any] | None = None, resync: bool = P.RESYNC) -> dict[str, Any]:
     """The build command (module docstring); ``recs`` / ``inputs`` (match id -> timed actions) replace the dataset
-    (tests)."""
+    (tests); ``resync`` False: replay records as participant matches (``propos.is_resync``)."""
     from bloonsim.decision.declog import git_ref
     from bloonsim.trace import dataset as DS
 
@@ -86,7 +86,7 @@ def build(ds: Path, out: Path, *, rooms: str = "pro", tag: str = "pro", per_matc
     infos = []
     for r in sel:
         acts = inputs[r["match_id"]] if inputs is not None else DS.load_inputs(ds, r["match_id"])[0]
-        ls, info = P.build_record(r, acts, per_match=per_match)
+        ls, info = P.build_record(r, acts, per_match=per_match, resync=resync)
         lines += ls
         infos.append(info)
         by = defaultdict(int)
@@ -97,10 +97,12 @@ def build(ds: Path, out: Path, *, rooms: str = "pro", tag: str = "pro", per_matc
               f"first bad sample {info.get('first_bad_sample')}; {info['wall_s']} s")
     wall = round(time.perf_counter() - t0, 1)
     header = {"code_commit": git_ref("HEAD", short=True), "dataset": str(ds), "rooms": rooms, "tag": tag,
+              "resync": bool(resync),
               "per_match": per_match, "matches": [r["match_id"] for r in sel], "skipped": skipped,
               "params": {"outcome_s": P.OUTCOME_S, "fid_samples": P.FID_SAMPLES, "lives_tol": P.LIVES_TOL,
                          "lives_tol_rel": P.LIVES_TOL_REL, "clock_ticks": P.CLOCK_TICKS,
-                         "cash_tol_abs": P.CASH_TOL_ABS, "cash_tol_rel": P.CASH_TOL_REL},
+                         "cash_tol_abs": P.CASH_TOL_ABS, "cash_tol_rel": P.CASH_TOL_REL,
+                         "leak_window_s": P.LEAK_WINDOW_S, "queue_retry_ticks": P.QUEUE_RETRY_TICKS},
               "wall_s": wall}
     path = P.write_positions(out / f"{tag}.jsonl", header, lines)
     summ = {"header": header, "matches": infos, "positions": len(lines),
@@ -116,16 +118,17 @@ def build(ds: Path, out: Path, *, rooms: str = "pro", tag: str = "pro", per_matc
 
 
 # ------------------------------------------------------------------------------------------------------------------
-def _score_match(args: tuple[str, list[dict[str, Any]], str, dict[str, Any], list[Any] | None]) -> list[dict]:
+def _score_match(args: tuple[Any, ...]) -> list[dict]:
     """One match: rebuild the states of its chosen positions, check them, score them (a worker job)."""
-    ds_s, lines, behaviour, rec, acts = args
+    ds_s, lines, behaviour, rec, acts = args[:5]
+    resync = bool(args[5]) if len(args) > 5 else P.RESYNC
     from bloonsim.trace import dataset as DS
 
     ds = Path(ds_s)
     if acts is None:
         acts = DS.load_inputs(ds, rec["match_id"])[0]
     gd = P.game_data(rec)
-    recon = P.replay_record(rec, acts, gd, [x["tick"] for x in lines])
+    recon = P.replay_record(rec, acts, gd, [x["tick"] for x in lines], resync=resync)
     out = []
     for x in lines:
         ms = recon.states.get(int(x["tick"]))
@@ -154,7 +157,8 @@ def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "defaul
     for x in chosen:
         by_match[x["match_id"]].append(x)
     rec_of = {r["match_id"]: r for r in (recs if recs is not None else DS.load_matches(ds))}
-    jobs = [(str(ds), xs, behaviour, rec_of[m], inputs[m] if inputs is not None else None)
+    resync = bool(header.get("resync", False))  # the build's mode (positions built before [resync]: participant)
+    jobs = [(str(ds), xs, behaviour, rec_of[m], inputs[m] if inputs is not None else None, resync)
             for m, xs in sorted(by_match.items())]
     rows: list[dict[str, Any]] = []
     print(f"scoring {len(chosen)} of {len(lines)} positions ({len(jobs)} matches, {workers} workers)")
@@ -391,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--per-match", type=int, default=P.PER_MATCH)
     b.add_argument("--matches", nargs="*", default=None)
     b.add_argument("--tag", default=None)
+    b.add_argument("--no-resync", action="store_true",
+                   help="replay records as participant matches (no mirror inputs; the 2026-10-30 first build)")
     s = sub.add_parser("score")
     s.add_argument("--dataset", default=None)
     s.add_argument("--positions", default=None, help="positions dir (default DATASET/positions)")
@@ -404,7 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     ds = _dataset(a)
     if a.cmd == "build":
         rooms = "all" if a.all_rooms else (a.rooms or "pro")
-        build(ds, _out_dir(a, ds), rooms=rooms, tag=_tag(a), per_match=a.per_match, matches=a.matches)
+        build(ds, _out_dir(a, ds), rooms=rooms, tag=_tag(a), per_match=a.per_match, matches=a.matches,
+              resync=not a.no_resync)
         return 0
     rep = score(ds, _out_dir(a, ds), tag=_tag(a), behaviour=a.behaviour, max_positions=a.max_positions,
                 workers=a.workers)

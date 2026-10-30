@@ -53,6 +53,22 @@ class _Tower:
 class _PlayerState:
     towers: dict[int, _Tower] = field(default_factory=dict)
     sub_to_parent: dict[int, int] = field(default_factory=dict)
+    #: [overclock] tower id -> the ability index of its latest event 25 (the tap before an Overclock pick)
+    last_ability: dict[int, int] = field(default_factory=dict)
+
+
+#: [air-cmd] flight-mode bit -> the sim's ``flight_mode`` name (engine.aircraft.MODE_BITS)
+AIR_MODE_NAMES: dict[int, str] = {1: "FollowPath", 2: "Patrol", 4: "FollowPlayer", 8: "LockInPlace",
+                                  0x10: "RedeployTower", 0x20: "Pursuit"}
+#: [overclock] largest |dx| + |dy| (px) between an Overclock's picked point and a standing tower
+OVERCLOCK_PICK_TOL = 1.0
+
+
+def _u32_f32(u: Any) -> float:
+    """The f32 whose bits are the u32 ``u`` (event 30's fields)."""
+    import struct
+
+    return float(struct.unpack("<f", struct.pack("<I", int(u) & 0xFFFFFFFF))[0])
 
 
 def _local(x: float, y: float) -> tuple[float, float]:
@@ -131,17 +147,58 @@ def map_actions(msgs: Iterable[DecodedMessage]) -> list[ReplayAction]:
             parent = st.sub_to_parent.get(tid, tid) if f.get("aircraft") else tid
             pref = st.towers[parent].place_ref if parent in st.towers else None
             add(m, A.UseAbility(parent, int(f["ability_index"])), parent, pref)
-        elif t == ET.OpponentFlightPathChanged:
-            add(m, A.TowerCommand(tid, "flight_path", (int(f["path"]),)), tid, ref)
-        elif t == ET.OpponentMovementPositionChanged:
-            add(m, A.TowerCommand(tid, "movement_position", (float(f["x"]), float(f["y"]))), tid, ref)
-        elif t == ET.OpponentPatrolPositionChanged:
-            add(m, A.TowerCommand(tid, "patrol", (float(f["x1"]), float(f["y1"]), float(f["x2"]),
-                                                   float(f["y2"]))), tid, ref)
+            st.last_ability[parent] = int(f["ability_index"])
+        elif t in (ET.OpponentFlightPathChanged, ET.OpponentMovementPositionChanged,
+                   ET.OpponentPatrolPositionChanged):
+            # [air-ref] the aircraft commands name the aircraft (a sub-tower id of the 15 message, never built
+            # itself: DUSFVMK 2295 of 2314 TowerCommands, all refused as no_such_tower before); the sim's
+            # TowerCommand takes the placed tower and acts on its first aircraft (engine.subtowers.tower_command)
+            parent = st.sub_to_parent.get(tid, tid)
+            ptw = st.towers.get(parent)
+            pref = ptw.place_ref if ptw is not None and ptw.place_ref >= 0 else None
+            known = pref is not None
+            note = None if known else "aircraft of a tower not seen being built"
+            bx, by = (ptw.x, ptw.y) if known else F.FIELD_CENTRE
+            if t == ET.OpponentFlightPathChanged:
+                # [air-cmd] event 24's u32 is the flight-mode bit (engine.aircraft.MODE_BITS: DUSFVMK's Heli Pilots
+                # send 8 LockInPlace, 32 Pursuit, 2 Patrol, 4 FollowPlayer) -> the sim's ``flight_mode <name>``
+                mode = AIR_MODE_NAMES.get(int(f["path"]))
+                cmd = (A.TowerCommand(parent, "flight_mode", (mode,)) if mode is not None
+                       else A.TowerCommand(parent, "flight_path", (int(f["path"]),)))
+            elif t == ET.OpponentMovementPositionChanged:
+                # [air-cmd] event 27 = the movement target (FollowPlayer cursor / LockInPlace point) relative to the
+                # tower: every Heli Pilot's first message is (0, -15), its build-time target (tower + (0,
+                # MOVE_TARGET_OFFSET_Y), engine.aircraft) -> ``move_target x y`` in field coordinates
+                cmd = A.TowerCommand(parent, "move_target", (bx + float(f["x"]), by + float(f["y"])))
+            else:
+                # [air-cmd] event 28: the two patrol points, taken as tower-relative like event 27 (not verified
+                # against a trace: no traced match patrols)
+                cmd = A.TowerCommand(parent, "patrol", (bx + float(f["x1"]), by + float(f["y1"]),
+                                                        bx + float(f["x2"]), by + float(f["y2"])))
+            add(m, cmd, parent, pref, note)
         elif t == ET.OpponentRedeploy:
             add(m, A.TowerCommand(tid, "redeploy", (f["u10"], f["u14"], f["u18"])), tid, ref)
         elif t == ET.OpponentOverclock:
-            add(m, A.TowerCommand(tid, "overclock", (int(f["target_tower_id"]),)), tid, ref)
+            # [overclock] event 30 is (tower id, f32 dx, f32 dy): the picked tower's position relative to the
+            # Engineer (DUSFVMK: each of the 10 picks lands exactly, 0.0 px, on one of the player's standing towers;
+            # read as u32 the two fields were float bits). It is the pick after the button tap (event 25 of the
+            # same tower, its ability index): -> ``UseAbility(engineer, slot, target_tower_id)``, the trace
+            # deriver's [seg-a] form.
+            dx, dy = _u32_f32(f["target_tower_id"]), _u32_f32(f["u14"])
+            target = None
+            if tw is not None and tw.place_ref >= 0:
+                px, py = tw.x + dx, tw.y + dy
+                best = min(((abs(o.x - px) + abs(o.y - py), oid) for oid, o in st.towers.items()
+                            if oid != tid and not o.sold and o.place_ref >= 0), default=None)
+                if best is not None and best[0] <= OVERCLOCK_PICK_TOL:
+                    target = best[1]
+            slot = st.last_ability.get(tid)
+            if target is None or slot is None:
+                add(m, A.TowerCommand(tid, "overclock", (dx, dy)), tid, ref,
+                    note="overclock pick: no standing tower at the picked point or no ability tap before it")
+            else:
+                add(m, A.UseAbility(tid, slot, target_tower_id=target), tid, ref,
+                    note=f"overclock pick of tower {target}")
         elif t == ET.OpponentTowerSwitchedHand:
             add(m, A.TowerCommand(tid, "switch_hand", (int(f["hand"]),)), tid, ref)
         elif t == ET.OpponentSentBloonWave:
@@ -172,11 +229,12 @@ _TOWER_ID_ACTIONS = (A.UpgradeTower, A.SellTower, A.SetTargeting, A.SetAimPoint,
 
 
 def remap_tower_ids(action: A.Action, id_map: Mapping[int, int]) -> A.Action:
-    """Rewrite game tower ids to sim ids (``id_map[game_id] = sim_id``); also ``ActivatePower.target_tower_id``."""
+    """Rewrite game tower ids to sim ids (``id_map[game_id] = sim_id``); also the ``target_tower_id`` of
+    ``ActivatePower`` and ([overclock]) of ``UseAbility``."""
     if isinstance(action, _TOWER_ID_ACTIONS) and action.tower_id in id_map:
-        return dataclasses.replace(action, tower_id=id_map[action.tower_id])
-    if isinstance(action, A.ActivatePower) and action.target_tower_id in id_map:
-        return dataclasses.replace(action, target_tower_id=id_map[action.target_tower_id])
+        action = dataclasses.replace(action, tower_id=id_map[action.tower_id])
+    if isinstance(action, (A.ActivatePower, A.UseAbility)) and getattr(action, "target_tower_id", None) in id_map:
+        action = dataclasses.replace(action, target_tower_id=id_map[action.target_tower_id])
     return action
 
 

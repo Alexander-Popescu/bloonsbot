@@ -75,7 +75,7 @@ def test_prebuilt_tiers_subtowers_abilities_and_commands():
         (1.0, 0, synth.built(5, "DartMonkey", 0.0, 0.0, subs=(50,), tiers=(1, 2))),
         (1.5, 0, synth.ev(25, "IIB", 50, 0, 1)),        # ability fired from subtower 50 (aircraft) -> parent 5
         (1.6, 0, synth.ev(25, "IIB", 5, 1, 0)),
-        (1.7, 0, synth.ev(24, "II", 5, 2)),             # flight path
+        (1.7, 0, synth.ev(24, "II", 5, 2)),             # flight mode bit 2: Patrol
         (1.8, 1, synth.ev(17, "IhhI", 99, 0, 1, 0)),    # upgrade of an unseen tower
         (1.9, 1, synth.ev(26, "Iff", 99, 1.0, 2.0)),
     ]
@@ -84,10 +84,68 @@ def test_prebuilt_tiers_subtowers_abilities_and_commands():
     assert acts[:4] == [A.PlaceTower("DartMonkey", 120.0, 160.0), A.UpgradeTower(5, 0), A.UpgradeTower(5, 1),
                         A.UpgradeTower(5, 1)]
     assert A.UseAbility(5, 0) in acts and A.UseAbility(5, 1) in acts
-    assert A.TowerCommand(5, "flight_path", (2,)) in acts
+    assert A.TowerCommand(5, "flight_mode", ("Patrol",)) in acts
     unseen = [a for a in r.actions if a.game_tower_id == 99]
     assert [a.action for a in unseen] == [A.UpgradeTower(99, 1), A.SetAimPoint(99, 121.0, 162.0)]
     assert all(a.note for a in unseen) and all(a.place_ref is None for a in unseen)
+
+
+def test_aircraft_commands_name_the_placed_tower_with_the_sim_commands():
+    """[air-ref] / [air-cmd] Events 24 / 27 / 28 name the aircraft (a sub-tower id of the 15 message, never built
+    itself: DUSFVMK's 2295 refused TowerCommands); the sim's TowerCommand takes the placed tower. Event 24's u32 is the
+    flight-mode bit, event 27 the movement target relative to the tower (a Heli Pilot's first one is (0, -15), its
+    build-time target), event 28 the patrol points (taken as tower-relative too)."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 0, synth.built(2749, "HeliPilot", 10.0, 20.0, subs=(2750,))),
+        (1.2, 0, synth.ev(27, "Iff", 2750, 0.0, -15.0)),
+        (1.3, 0, synth.ev(27, "Iff", 2750, -70.0, -30.0)),
+        (1.4, 0, synth.ev(24, "II", 2750, 8)),           # LockInPlace
+        (1.5, 0, synth.ev(24, "II", 2750, 32)),          # Pursuit
+        (1.6, 0, synth.ev(28, "Iffff", 2750, 1.0, 2.0, 3.0, 4.0)),
+        (1.7, 0, synth.ev(24, "II", 2750, 3)),           # not one mode bit: kept as the replay names it
+        (1.8, 0, synth.ev(27, "Iff", 4444, 1.0, 1.0)),   # an aircraft of a tower never seen
+    ]
+    r = parse_replay(synth.container(msgs))
+    acts = [a for a in r.actions if isinstance(a.action, A.TowerCommand)]
+    bx, by = 120.0 + 10.0, 160.0 + 20.0  # the Heli Pilot in field coordinates (FIELD_CENTRE + wire)
+    assert [a.action for a in acts] == [
+        A.TowerCommand(2749, "move_target", (bx, by - 15.0)),
+        A.TowerCommand(2749, "move_target", (bx - 70.0, by - 30.0)),
+        A.TowerCommand(2749, "flight_mode", ("LockInPlace",)),
+        A.TowerCommand(2749, "flight_mode", ("Pursuit",)),
+        A.TowerCommand(2749, "patrol", (bx + 1.0, by + 2.0, bx + 3.0, by + 4.0)),
+        A.TowerCommand(2749, "flight_path", (3,)),
+        A.TowerCommand(4444, "move_target", (121.0, 161.0)),
+    ]
+    place = next(i for i, a in enumerate(r.actions) if isinstance(a.action, A.PlaceTower))
+    assert all(a.place_ref == place and a.game_tower_id == 2749 for a in acts[:6])
+    assert acts[6].place_ref is None and acts[6].note
+    # the record's inputs refer to the placement ordinal (tools: remap_tower_ids with the ordinal map)
+    assert remap_tower_ids(acts[0].action, {2749: -1}).tower_id == -1
+
+
+def test_overclock_pick_is_a_targeted_ability_use():
+    """[overclock] Event 30 is (Engineer id, f32 dx, f32 dy): the picked tower's position relative to the Engineer
+    (DUSFVMK: all 10 picks land 0.0 px from one of the player's towers). After the button tap (event 25, ability
+    index 4) it becomes UseAbility(engineer, 4, target_tower_id=<the tower there>), the trace deriver's [seg-a] form;
+    a pick with no tower there or no tap before it stays a TowerCommand."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 0, synth.built(3360, "MortarTower", 0.0, 0.0)),  # (the Engineer: synth knows a few tower flags)
+        (1.2, 0, synth.built(3226, "DartMonkey", 30.0, -40.0)),
+        (1.25, 0, synth.ev(30, "Iff", 3360, 30.0, -40.0)),  # a pick before any tap
+        (1.3, 0, synth.ev(25, "IIB", 3360, 4, 0)),
+        (1.4, 0, synth.ev(30, "Iff", 3360, 30.0, -40.0)),
+        (1.5, 0, synth.ev(30, "Iff", 3360, 90.0, 90.0)),    # nothing stands there
+    ]
+    r = parse_replay(synth.container(msgs))
+    picks = [a.action for a in r.actions if a.event_type == 30]
+    assert picks[0] == A.TowerCommand(3360, "overclock", (30.0, -40.0))
+    assert picks[1] == A.UseAbility(3360, 4, target_tower_id=3226)
+    assert picks[2] == A.TowerCommand(3360, "overclock", (90.0, 90.0))
+    # both ids are remapped to the inputs file's references
+    assert remap_tower_ids(picks[1], {3360: -1, 3226: -2}) == A.UseAbility(-1, 4, target_tower_id=-2)
 
 
 def test_sell_messages_of_sub_towers_powers_and_repeats_are_not_player_sells():

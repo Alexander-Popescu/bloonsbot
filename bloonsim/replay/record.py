@@ -19,11 +19,12 @@ What a replay gives (both players' own message streams, ``bloonsim.replay.mappin
   round when one starts: DUAHLFW 360 / 912 / 1458 / 2038 vs the trace's 360 / 911 / 1458 / 2040); the last round
   from the GT round field. Both players get the same start tick.
 * ``actions``: PlaceTower, UpgradeTower (tier, tiers, upgrade name), SellTower, SetTargeting, UseAbility (``slot`` =
-  the message's ability index), TowerCommand (the replay's command names: flight_path, movement_position, patrol,
-  redeploy, overclock, switch_hand; the trace deriver's are flight_mode / patrol / ...), SendBloons (bloon, count,
-  cost, eco from the send definition), ActivatePower (power, category, x, y). Tower references are placement
-  ordinals per player, as in the trace records. SetAimPoint is counted per round (``counts``), and so are the
-  collected collectables (``CollectAt``: ids in event 31).
+  the message's ability index; an Overclock pick with ``target_tower``), TowerCommand (the aircraft commands on the
+  placed tower with the sim's names: flight_mode, move_target, patrol; redeploy and switch_hand as the replay names
+  them, unsupported by the sim), SendBloons (bloon, count, cost, eco from the send definition), ActivatePower (power,
+  category, x, y). Tower references are placement ordinals per player, as in the trace records. SetAimPoint is
+  counted per round (``counts``), and so are the collected collectables (``CollectAt``: ids in event 31).
+* ``host_schedule``: every ``HostStartingARound`` [tick, round, client] (the mirror inputs of :func:`mirror_inputs`).
 * ``sends``: one row per SendBloons message (the sender's own stream: exact sender, tick and wave id; no queue).
 * ``lives``: per slot [[tick, lives]] from event 9 (the sender reports its own lives at each change), starting
   from the ruleset's starting lives at tick 0; ``series``: per slot [tick, cash, income, lives] at each GT net tick
@@ -56,8 +57,11 @@ if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
 
 KIND = "battles_tv_replay"
-#: bump when the replay extraction changes what a record contains (manifest ``extractor_version`` of replay entries)
-REPLAY_EXTRACTOR_VERSION = 1
+#: bump when the replay extraction changes what a record contains (manifest ``extractor_version`` of replay entries).
+#: 2 (2026-10-30, replay-fidelity): aircraft commands on the placed tower with the sim's command names
+#: (``mapping`` [air-ref] / [air-cmd]), Overclock picks as ``UseAbility(target_tower_id)`` ([overclock]),
+#: ``host_schedule`` ([resync])
+REPLAY_EXTRACTOR_VERSION = 2
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("actions[].cash_before", "actions[].income_before", "sends[].arrive", "sends[].head", "sends[].end",
                "sends[].queue_pos", "sends[].interval", "sends[].cash_before", "sends[].income_before",
@@ -228,6 +232,57 @@ def _round_starts(rep: ParsedReplay) -> dict[int, int]:
     return dict(sorted(starts.items()))
 
 
+def _host_schedule(rep: ParsedReplay) -> list[list[int]]:
+    """[resync] every ``HostStartingARound`` message: [tick, round, client] (the host schedules round r + 1 when
+    round r starts and again when a field completes it; a spectator reseeds the towers at each arrival)."""
+    out = []
+    for m in rep.events(F.EventType.HostStartingARound):
+        if m.event is None or not m.event.ok:
+            continue
+        out.append([int(m.tick), int(m.event.fields["round"]), int(m.client)])
+    return out
+
+
+def mirror_inputs(rec: dict[str, Any]) -> list[Any]:
+    """[resync] The spectator mirror inputs of a replay record, from what the replay carries (the trace deriver's
+    [spectator] inputs, ``trace.inputs.derive_actions``; ``trace.propos`` replays a replay record with them in
+    spectator mode):
+
+    * ``HostStartRound(r)`` by player 0 at each round start of ``rounds`` (round 1 too: a spectator starts no round by
+      itself; the record's start tick = the host's first ``HostStartingARound`` for r + 1, the trace's round record
+      within 1-3 ticks, ``docs/live/REPLAY_DUMP_2026-10-29.md`` §7c);
+    * ``HostRoundScheduled(r)`` by player 0 at each ``HostStartingARound`` of ``host_schedule`` (the towers' reseed;
+      records of extractor version 1 have no ``host_schedule``: one per round start, round + 1);
+    * ``SetLives(lives)`` by player s at each event-9 change of ``lives`` (exact: the owner's own value);
+    * ``SetCash(cash, income)`` by player s at each GT sample of ``series`` (the sender's own ledger, about every 2 s;
+      entering that tick, the sample's tick being the sender's clock).
+
+    Returned sorted by (tick, player) with the input type order above inside a tick."""
+    from bloonsim.match import actions as A_
+    from bloonsim.trace import inputs as I
+
+    out: list[tuple[int, int, int, Any]] = []
+    for r in rec.get("rounds") or []:
+        t = (r.get("start") or [None])[0]
+        if t is not None and int(r["round"]) >= 1:
+            out.append((int(t), 0, 0, A_.HostStartRound(int(r["round"]))))
+    sched = rec.get("host_schedule")
+    if sched is None:
+        sched = [[int(r["start"][0]), int(r["round"]) + 1, 0] for r in rec.get("rounds") or []
+                 if (r.get("start") or [None])[0] is not None]
+    for t, rnd, _c in sched:
+        out.append((int(t), 0, 1, A_.HostRoundScheduled(int(rnd))))
+    for s in (0, 1):
+        for t, v in (rec.get("lives") or {}).get(str(s), [])[1:]:
+            out.append((int(t), s, 2, A_.SetLives(int(v))))
+        for row in (rec.get("series") or {}).get(str(s), []):
+            if row[1] is None:
+                continue
+            out.append((int(row[0]), s, 3, A_.SetCash(float(row[1]), None if row[2] is None else float(row[2]))))
+    out.sort(key=lambda e: (e[0], e[1], e[2]))
+    return [I.TimedAction(t, p, a) for t, p, _k, a in out]
+
+
 def _r2(x: Any) -> float | None:
     return None if x is None else round(float(x), 2)
 
@@ -346,6 +401,8 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
             e["mode"] = act.mode
         elif typ == "UseAbility":
             e["slot"] = act.slot
+            if act.target_tower_id is not None and int(act.target_tower_id) in ordinal[p]:  # [overclock] the pick
+                e["target_tower"] = ordinal[p][int(act.target_tower_id)]
         elif typ == "TowerCommand":
             e["command"] = act.command
             e["args"] = [x if not isinstance(x, float) else round(x, 2) for x in act.args]
@@ -400,6 +457,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         "lottery_tower": any(pl["lottery"] for pl in players), "players": players, "room": room,
         "attribution": {"status": "no_entry", "source": None, "entry_sha256": None},
         "rounds": [{"round": r, "start": [t, t]} for r, t in starts.items()],
+        "host_schedule": _host_schedule(rep),
         "series": series, "round_state": round_state, "lives": {str(s): lives[s] for s in (0, 1)},
         "actions": decisions, "sends": sends, "counts": {str(s): counts[s] for s in (0, 1)},
         "result": {"final_lives": final_lives, "final_round": int(md.rounds_reached or (max(starts) if starts else 0)),

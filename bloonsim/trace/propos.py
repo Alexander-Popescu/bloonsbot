@@ -29,11 +29,16 @@ reaction for a rush).
 
 **Reconstruction** (:func:`replay_record`). The stored timed inputs of BOTH players are played forward in the Python
 engine from tick 0 (``trace.diff._new_match``: placement-ordinal tower references resolved as placements are accepted,
-late / tracker-only / rng-after inputs as the trace diff plays them), the state cloned at every position tick. A replay
-record (``battles_tv_replay``) runs as a participant match (no spectator), seed 0, with ``assist_auto_collect`` on:
-the replay file carries no banana-collection clicks, only per-round counts, and auto-collect is what brings the cash
-ledger back within one banana of the record (DUXLVOX: a -60 drift and a rejected placement without it, +-60 with it).
-A trace record replays its stored mirror inputs in spectator mode (the trace file itself is not read).
+late / tracker-only / rng-after inputs as the trace diff plays them), the state cloned at every position tick. [resync]
+A replay record (``battles_tv_replay``) runs in spectator mode, seed 0, with the mirror inputs rebuilt from its own
+samples (``replay.record.mirror_inputs``: HostStartRound at each round start, HostRoundScheduled at each host schedule
+message, SetLives at each lives event, SetCash at each ~2 s GT sample of both players) and ``assist_auto_collect`` on
+(the replay file carries no banana-collection clicks): purchases and sends are not refused for cash or a full queue
+(the game accepted them), lives follow the record, cash is reset every sample. ``resync=False`` (``--no-resync``): the
+2026-10-30 participant replay, where a send refused as ``queue_full`` is retried on the following ticks
+(:data:`QUEUE_RETRY_TICKS`: the replay's stamps are the relay times mapped through the sender's last GT, a few ticks
+off its clock, and pros buy at the first tick the sender's mirror frees a slot). A trace record replays its stored
+mirror inputs in spectator mode (the trace file itself is not read).
 
 **Fidelity** (:func:`fidelity`): the record's own cash / income / lives samples (``series``: every GT net tick, about
 2 s, in a replay record) against the simulator at the same ticks. A position is ``low_fidelity`` when any of:
@@ -49,6 +54,11 @@ A trace record replays its stored mirror inputs in spectator mode (the trace fil
 Other rejected inputs before ``S`` (a send refused as ``queue_full`` / ``send_locked``, a power refused) are counted in
 ``fidelity.rejected_other`` but do not flag the position by themselves: their effect shows in the samples. Low-fidelity
 positions are kept in the file (with the reasons) and left out of the verdict scores.
+
+[resync] In spectator mode the samples are compared with the sim's ledger as if not synced at that sample (the drift
+since the previous sample, ~2 s; one income either way is a payout on the other side of the sample), and the lives
+check, which SetLives would make trivial, is the field's own leaks: the lives the sim's field leaked over the
+:data:`LEAK_WINDOW_S` seconds before ``S`` vs the lives the record lost there, within the lives tolerance.
 
 **Scores** (:func:`score_position`, the decision layer's public entry points on the fork base of the rebuilt state,
 :func:`humanpos.fork_state` with auto-collect off): ``rush`` -> ``killfinder.find_kill`` on the recorded plan
@@ -108,6 +118,13 @@ DECISION_PERIOD = 6
 #: the SearchPlayer's compute preset at a decision position (small budgets, in-process forks)
 DECISION_PRESET = "selfplay"
 MAX_POSITIONS = 200
+#: [resync] replay records replay in spectator mode with mirror inputs from their samples (``--no-resync``: False)
+RESYNC = True
+#: [resync] the leak check's window: the sim's leaked lives vs the record's lost lives over this many seconds before S
+LEAK_WINDOW_S = 30
+#: [queue-race] a participant replay retries a SendBloons refused as ``queue_full`` on the following ticks, up to this
+#: many (the game accepted it: the stamp is a few ticks off the sender's clock, module docstring)
+QUEUE_RETRY_TICKS = 60
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -147,9 +164,18 @@ def select_records(recs: Sequence[dict[str, Any]], rooms: str = "pro") -> tuple[
     return out, skipped
 
 
-def record_config(rec: dict[str, Any], gd: "GameData") -> "MatchConfig":
+def is_resync(rec: dict[str, Any], resync: bool | None = None) -> bool:
+    """[resync] Whether a record replays in spectator mode with its mirror inputs rebuilt from its samples
+    (``bloonsim.replay.record.mirror_inputs``): a replay record unless ``resync`` is False (``RESYNC`` default)."""
+    from bloonsim.replay.record import KIND
+
+    return rec.get("kind") == KIND and (RESYNC if resync is None else bool(resync))
+
+
+def record_config(rec: dict[str, Any], gd: "GameData", *, resync: bool | None = None) -> "MatchConfig":
     """The match configuration of a record: map, loadouts (``powers_sim``), mode, ruleset, lottery; a replay record
-    as a participant match with auto-collect, a spectating trace record as a spectator (module docstring)."""
+    as a spectator with auto-collect ([resync], :func:`is_resync`; without it: a participant match with
+    auto-collect), a spectating trace record as a spectator (module docstring)."""
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.trace import diff as D
     from bloonsim.unknowns import UnknownsConfig
@@ -160,8 +186,14 @@ def record_config(rec: dict[str, Any], gd: "GameData") -> "MatchConfig":
         powers = list(p.get("powers_sim") or p.get("powers") or [])
         powers = D._rules_powers(powers, gd, int(p.get("slot", 0)), notes)
         los.append(Loadout(tuple(p.get("towers") or ["DartMonkey"]), tuple(powers)))
-    spect = bool(rec.get("spectating"))
-    unk = UnknownsConfig(round_timer_list=D.GAME_TIMER_LIST) if spect else UnknownsConfig(assist_auto_collect=True)
+    rs = is_resync(rec, resync)
+    spect = bool(rec.get("spectating")) or rs
+    if rs:
+        unk = UnknownsConfig(round_timer_list=D.GAME_TIMER_LIST, assist_auto_collect=True)
+    elif spect:
+        unk = UnknownsConfig(round_timer_list=D.GAME_TIMER_LIST)
+    else:
+        unk = UnknownsConfig(assist_auto_collect=True)
     sides = tuple(rec.get("sides") or ("left", "right"))
     return MatchConfig(map_name=str(rec["map"]), loadouts=(los[0], los[1]), seed=0, map_sides=sides,  # type: ignore
                        mode=str(rec.get("mode") or "Arena"), ruleset=str(rec.get("ruleset") or "Default"),
@@ -191,66 +223,132 @@ class Recon:
     result: dict[str, Any] | None = None
     wall_s: float = 0.0
     offset: int = 0
-    #: engine tick -> (lives 0, lives 1) of the replay at the probe ticks (the replay's own outcome windows)
+    #: engine tick -> (lives 0, lives 1) of the replay at the probe ticks (the replay's own outcome windows); [resync]
+    #: minus each field's leaked lives so far instead (a mirror's lives are the SetLives copies, ``leaked``)
     lives: dict[int, tuple[int, int]] = field(default_factory=dict)
+    #: [resync] the replay ran in spectator mode with the record's mirror inputs
+    resync: bool = False
+    #: [resync] per engine tick (before its step): the lives each field's own leaks cost so far (``side.stats``
+    #: leaked_rbe: what the field would have taken off its owner; a mirror's lives only follow SetLives)
+    leaked: list[tuple[int, int]] = field(default_factory=list)
+    #: [queue-race] participant replays: sends refused as queue_full and retried, [stamp, accepted tick or None]
+    retried: list[list[int | None]] = field(default_factory=list)
+
+
+def _leaked(ms: "MatchState") -> tuple[int, int]:
+    return (int(ms.sides[0].stats.get("leaked_rbe", 0)), int(ms.sides[1].stats.get("leaked_rbe", 0)))
 
 
 def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "GameData", want: Iterable[int], *,
                   config: "MatchConfig | None" = None, until: int | None = None,
-                  probes: Iterable[int] = ()) -> Recon:
+                  probes: Iterable[int] = (), resync: bool | None = None) -> Recon:
     """Play ``actions`` (both players' stored inputs, placement-ordinal references) forward from tick 0 and clone the
     state at every engine tick of ``want`` (before that tick's inputs); stop after the last wanted or probe tick (or
     ``until``). ``samples`` holds the simulator's ledger at the record's ``series`` ticks, ``lives`` both players'
-    lives at every ``probes`` tick."""
+    lives at every ``probes`` tick.
+
+    [resync] A replay record (:func:`is_resync`) runs in spectator mode with its mirror inputs
+    (``replay.record.mirror_inputs``: round starts, tower reseeds, SetLives, SetCash every GT sample) applied before the
+    players' inputs of the same tick; its ``samples`` are the ledger entering each sample's tick, before that sample's
+    SetCash (the drift since the previous sample), and ``leaked`` / ``lives`` count each field's own leaks.
+    [queue-race] A participant replay retries a send refused as ``queue_full`` on each following tick for up to
+    :data:`QUEUE_RETRY_TICKS` (the game accepted it; the sim's queue frees a few ticks later); a retried refusal is
+    not in ``rejected``."""
+    from bloonsim.match import actions as A
     from bloonsim.match.snapshot import clone_state
     from bloonsim.trace import diff as D
     from bloonsim.trace import inputs as I
 
     t0 = time.perf_counter()
-    cfg = config or record_config(rec, gd)
+    rs = is_resync(rec, resync) and (config is None or bool(config.spectator))
+    cfg = config or record_config(rec, gd, resync=resync)
     off = int(rec.get("tick_offset") or 0)
     wanted = sorted({int(t) for t in want})
     pset = {int(t) for t in probes}
     stop = int(until) if until is not None else max(wanted + sorted(pset) + [0])
+    if rs:
+        from bloonsim.replay.record import mirror_inputs
+
+        actions = list(mirror_inputs(rec)) + list(actions)  # mirror inputs first inside a tick (stable sort)
     match, _rr = D._new_match(cfg, gd, I.REF_ORDINAL, [a for a in actions if a.late],
                               [a for a in actions if a.rng_after])
     ms = match.state
     queue = sorted((a for a in actions if not a.late), key=lambda a: a.tick)
-    sample_at: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    sample_at: dict[int, list[tuple[int, int, float | None]]] = defaultdict(list)
     for s in (0, 1):
         for row in (rec.get("series") or {}).get(str(s), []):
             for t in range(int(row[0]) - off - CLOCK_TICKS, int(row[0]) - off + CLOCK_TICKS + 1):
                 if 0 <= t <= stop:
-                    sample_at[t].append((s, int(row[0])))
-    out = Recon(offset=off)
+                    sample_at[t].append((s, int(row[0]), None if row[1] is None else float(row[1])))
+    #: [resync] (slot, record tick) -> the sim's cash entering the sample's tick (before its SetCash)
+    pre_sync: dict[tuple[int, int], float] = {}
+    out = Recon(offset=off, resync=rs)
     wset = set(wanted)
     qi = 0
+    retry_ok = not cfg.spectator
+    pending: list[tuple[I.TimedAction, int]] = []  # [queue-race] (input, its stamp) to submit again this tick
+    tries: dict[int, tuple[I.TimedAction, int]] = {}  # seq -> (input, stamp) of a submitted send
+    superseded: set[int] = set()
     while ms.result is None and ms.tick <= stop:
         t = ms.tick
+        lk = _leaked(ms)
+        out.leaked.append(lk)
         if t in wset:
             out.states[t] = clone_state(ms, drop_events=True)
         if t in pset:
-            out.lives[t] = (int(ms.players[0].lives), int(ms.players[1].lives))
-        for s, rt in sample_at.get(t, ()):
+            out.lives[t] = (-lk[0], -lk[1]) if rs else (int(ms.players[0].lives), int(ms.players[1].lives))
+        for s, rt, rcash in sample_at.get(t, ()):
             p = ms.players[s]
-            out.samples[s].setdefault(rt, []).append((float(p.cash), float(p.income), int(p.lives)))
+            cash = float(p.cash)
+            if rs and rcash is not None:
+                # [resync] the sample's own SetCash lands at its tick: from there on the ledger is compared without
+                # that jump (the sim's trajectory as if it had not been synced at this sample; the clock window of
+                # the participant check, CLOCK_TICKS, on both sides of the sample)
+                if t == rt - off:
+                    pre_sync[(s, rt)] = cash
+                elif t > rt - off and (s, rt) in pre_sync:
+                    cash -= rcash - pre_sync[(s, rt)]
+            out.samples[s].setdefault(rt, []).append((cash, float(p.income), int(p.lives)))
+        due: list[tuple[I.TimedAction, int]] = pending
+        pending = []
         while qi < len(queue) and queue[qi].tick <= t:
-            ta = queue[qi]
+            due.append((queue[qi], int(queue[qi].tick)))
+            qi += 1
+        for ta, stamp in due:
             if ta.tracker_only:
                 D.use_power_tracker(ms, ta)
-            else:
-                match.submit(ta.player, [ta.action], at_tick=t)
-            qi += 1
+                continue
+            sas = match.submit(ta.player, [ta.action], at_tick=t)
+            if retry_ok and isinstance(ta.action, A.SendBloons):
+                for sa in sas:
+                    tries[int(sa.seq)] = (ta, stamp)
         if t == stop:
             break
+        n0 = len(ms.action_results)
         match.step()
+        if tries:
+            for res in ms.action_results[n0:]:
+                k = int(res.seq)
+                if k not in tries:
+                    continue
+                ta, stamp = tries.pop(k)
+                if res.accepted:
+                    if int(res.tick) != stamp:
+                        out.retried.append([stamp, int(res.tick)])
+                elif (res.reason is not None and res.reason.value == "queue_full"
+                      and int(res.tick) + 1 <= stamp + QUEUE_RETRY_TICKS):
+                    superseded.add(k)
+                    pending.append((ta, stamp))
+                elif int(res.tick) != stamp:
+                    out.retried.append([stamp, None])
     out.end_tick = int(ms.tick)
     for t in pset:  # probes after the end: the final lives
-        out.lives.setdefault(t, (int(ms.players[0].lives), int(ms.players[1].lives)))
+        lk = _leaked(ms)
+        out.lives.setdefault(t, (-lk[0], -lk[1]) if rs else (int(ms.players[0].lives), int(ms.players[1].lives)))
     if ms.result is not None:
         out.result = {"winner": ms.result.winner, "reason": ms.result.reason, "tick": int(ms.result.tick)}
     for res in ms.action_results:
-        if not res.accepted:
+        if not res.accepted and int(res.seq) not in superseded:
             out.rejected.append({"tick": int(res.tick), "player": int(res.player), "type": type(res.action).__name__,
                                  "reason": res.reason.value if res.reason else "?"})
     out.wall_s = time.perf_counter() - t0
@@ -294,6 +392,25 @@ def fidelity(rec: dict[str, Any], recon: Recon, tick: int) -> dict[str, Any]:
                 reasons.append(f"player {s} cash {float(row[1]) + dc:.0f} vs recorded {float(row[1]):.0f} at record "
                                f"tick {int(row[0])}")
         dev[str(s)] = {"samples": n, "lives": int(worst_l), "cash": round(worst_c, 1)}
+    if recon.resync and recon.leaked:
+        # [resync] a mirror's lives are the record's (SetLives): the check is the field's own leaks instead, the
+        # lives the sim's field leaked over the last LEAK_WINDOW_S seconds vs the lives the record lost there
+        from bloonsim.replay.record import _lives_at
+
+        b = max(0, int(tick) - LEAK_WINDOW_S * 60)
+        e = min(int(tick), len(recon.leaked) - 1)
+        b = min(b, e)
+        for s in (0, 1):
+            lv = (rec.get("lives") or {}).get(str(s)) or []
+            l_b, l_e = _lives_at(lv, b + off), _lives_at(lv, e + off)
+            if l_b is None or l_e is None:
+                continue
+            rec_lost = max(0, int(l_b) - int(l_e))
+            sim_lost = int(recon.leaked[e][s]) - int(recon.leaked[b][s])
+            dev[str(s)]["leak_window"] = [sim_lost, rec_lost]
+            if abs(sim_lost - rec_lost) > lives_tol(l_e):
+                reasons.append(f"player {s} leaked {sim_lost} vs recorded {rec_lost} lives over the "
+                               f"{LEAK_WINDOW_S} s before S")
     # one reason per kind and player is enough
     seen: set[str] = set()
     short = []
@@ -430,11 +547,15 @@ def position_line(rec: dict[str, Any], pos: dict[str, Any], recon: Recon | None,
     line["sim_outcome"] = None
     if ms is not None:
         l0 = (int(ms.players[0].lives), int(ms.players[1].lives))
+        if recon.resync and S < len(recon.leaked):  # [resync] lives = minus the field's own leaks (Recon.lives)
+            l0 = (-recon.leaked[S][0], -recon.leaked[S][1])
         so: dict[str, Any] = {}
         for name, t in probe_ticks(pos).items():
             lv = recon.lives.get(t)
             if lv is not None:
                 so[name] = [max(0, l0[s] - lv[s]) for s in (0, 1)]
+                if recon.resync:  # a field's leaks go on after its owner's death on a mirror: at most the lives
+                    so[name] = [min(so[name][s], max(0, int(ms.players[s].lives))) for s in (0, 1)]
         line["sim_outcome"] = so
     line["native"] = None
     if ms is not None and gd is not None:
@@ -454,7 +575,7 @@ def probe_ticks(pos: dict[str, Any]) -> dict[str, int]:
 
 
 def build_record(rec: dict[str, Any], actions: Sequence["TimedAction"], *, per_match: int = PER_MATCH,
-                 replay: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                 replay: bool = True, resync: bool | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(file lines, per-match summary) of one record."""
     t0 = time.perf_counter()
     positions = find_positions(rec, per_match)
@@ -465,10 +586,15 @@ def build_record(rec: dict[str, Any], actions: Sequence["TimedAction"], *, per_m
     if replay and positions:
         gd = game_data(rec)
         recon = replay_record(rec, actions, gd, [p["tick"] for p in positions],
-                              probes=[t for p in positions for t in probe_ticks(p).values()])
+                              probes=[t for p in positions for t in probe_ticks(p).values()], resync=resync)
         info.update(sim_end=recon.end_tick, sim_result=recon.result, replay_s=round(recon.wall_s, 2),
+                    resync=recon.resync,
                     rejected_core=sum(1 for r in recon.rejected if r["type"] in CORE_TYPES),
                     first_core_reject=next((r for r in recon.rejected if r["type"] in CORE_TYPES), None),
+                    rejected_other=dict(Counter(f"{r['type']}:{r['reason']}" for r in recon.rejected
+                                                if r["type"] not in CORE_TYPES)),
+                    queue_retried=len(recon.retried),
+                    queue_retry_failed=sum(1 for x in recon.retried if x[1] is None),
                     first_bad_sample=first_bad_sample(rec, recon))
     lines = [position_line(rec, p, recon, gd) for p in positions]
     info["low_fidelity"] = sum(1 for x in lines if x.get("low_fidelity"))
@@ -477,10 +603,13 @@ def build_record(rec: dict[str, Any], actions: Sequence["TimedAction"], *, per_m
 
 
 def first_bad_sample(rec: dict[str, Any], recon: Recon) -> dict[str, Any] | None:
-    """The first record sample (either player) outside the tolerances."""
+    """The first record sample (either player) outside the tolerances ([resync]: the cash drift since the previous
+    sample; the lives are the record's own there)."""
     best = None
     for s in (0, 1):
         for row in (rec.get("series") or {}).get(str(s), []):
+            if int(row[0]) - int(recon.offset) > recon.end_tick:
+                break
             d = sample_dev(recon, s, row)
             if d is None:
                 continue
@@ -507,6 +636,12 @@ def sample_dev(recon: Recon, slot: int, row: Sequence[Any]) -> tuple[int, float]
         return None
     dl = min((x[2] - int(row[3]) for x in sims), key=abs)
     dc = min((x[0] - float(row[1]) for x in sims), key=abs)
+    if recon.resync and row[2] is not None:
+        # [resync] the mirror field pays its income on the sim's own timer, whose phase is not the owner's (the
+        # record's payouts land more than CLOCK_TICKS from the sim's; the SetCash at each sample hides it until the
+        # next one): one income either way is the payout on the other side of the sample, as in the window above
+        inc = float(row[2])
+        dc = min((dc, dc - inc, dc + inc), key=abs)
     return int(dl), float(dc)
 
 

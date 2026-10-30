@@ -97,6 +97,35 @@ def test_record_of_a_synthetic_replay(tmp_path):
                                            for a in acts_in)
 
 
+def test_mirror_inputs_of_a_replay_record(tmp_path):
+    """[resync] The spectator mirror inputs rebuilt from what a replay carries: a HostStartRound per round start, a
+    HostRoundScheduled per host schedule message (``host_schedule``), SetLives at every event-9 change, SetCash at
+    every GT sample (both players), in that order inside a tick."""
+    from bloonsim.match import actions as A
+
+    p = _dump(tmp_path / "replays")
+    rec, _ = RR.extract(load_replay(p), p)
+    assert rec["host_schedule"] == [[126, 2, 0]]
+    m = RR.mirror_inputs(rec)
+    by = lambda typ: [(a.tick, a.player, a.action) for a in m if isinstance(a.action, typ)]  # noqa: E731
+    assert by(A.HostStartRound) == [(126, 0, A.HostStartRound(1))]
+    assert by(A.HostRoundScheduled) == [(126, 0, A.HostRoundScheduled(2))]
+    want = sorted((t, s, A.SetLives(v)) for s in (0, 1) for t, v in rec["lives"][str(s)][1:])
+    assert by(A.SetLives) == want and (804, 1, A.SetLives(120)) in want and (1164, 1, A.SetLives(0)) in want
+    cash = by(A.SetCash)
+    assert len(cash) == sum(len(rec["series"][s]) for s in ("0", "1")) and cash
+    row = rec["series"]["0"][0]
+    assert (row[0], 0, A.SetCash(float(row[1]), float(row[2]))) in cash
+    assert [a.tick for a in m] == sorted(a.tick for a in m)
+    t = [a for a in m if a.tick == 126]
+    kinds = [type(a.action).__name__ for a in t]
+    assert kinds.index("HostStartRound") < kinds.index("HostRoundScheduled")
+    # a record of extractor version 1 (no host_schedule): one schedule per round start, for the next round
+    old = {k: v for k, v in rec.items() if k != "host_schedule"}
+    assert [(a.tick, a.action) for a in RR.mirror_inputs(old) if isinstance(a.action, A.HostRoundScheduled)] == [
+        (126, A.HostRoundScheduled(2))]
+
+
 def test_mode_and_ruleset_inference():
     assert RR.mode_of_room({"name": "Assault_Custom_Club", "icon": ""})[0] == "Assault"
     assert RR.mode_of_room({"name": "CardBattle_Yellow_Club", "icon": "rules_yellow"})[0] == "CardBattle"

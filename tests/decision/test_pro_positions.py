@@ -47,7 +47,7 @@ def make_record(script: dict | None = None) -> tuple[dict, list]:
 
     rec = _stub()
     gd = P.game_data(rec)
-    m = Match.new(P.record_config(rec, gd), gd)
+    m = Match.new(P.record_config(rec, gd, resync=False), gd)  # the planted match itself: a participant match
     ms = m.state
     sc = D9.script() if script is None else script
     defs = {s.name: s for s in gd.sends}
@@ -135,9 +135,80 @@ def test_build_positions_high_fidelity(built):
     p0 = pl[0]
     assert all(t[2:] != [round(p0["action"]["x"], 1), round(p0["action"]["y"], 1)]
                for t in p0["players"][p0["actor"]]["towers"])
-    # the replay of the recorded inputs loses what the record lost (the same engine wrote the record)
+    # the replay of the recorded inputs loses what the record lost (the same engine wrote the record; [resync] the
+    # spectator replay counts the field's own leaks, a few lives of timing off the participant match)
     lethal = rushes[1]
+    assert info["resync"] is True
+    assert abs(lethal["sim_outcome"]["event"][1] - lethal["event"]["outcome"]["lives_lost"]) <= P.LIVES_TOL
+
+
+def test_build_participant_mode_is_exact(synth):
+    """``resync=False`` (``--no-resync``): the participant replay of the planted record is the record itself."""
+    rec, timed = synth
+    lines, info = P.build_record(rec, timed, per_match=4, resync=False)
+    assert info["resync"] is False and info["rejected_core"] == 0 and info["first_bad_sample"] is None
+    assert all(x["low_fidelity"] is False for x in lines), [x["fidelity"] for x in lines]
+    lethal = [x for x in lines if x["kind"] == "rush"][1]
     assert lethal["sim_outcome"]["event"][1] == lethal["event"]["outcome"]["lives_lost"]
+
+
+def test_resync_mirror_inputs_and_leak_check(synth):
+    """[resync] A replay record replays as a spectator with its mirror inputs: the lives are the record's (SetLives),
+    the cash is reset at every sample (SetCash), and the check is the field's own leaks against the record's losses
+    over the LEAK_WINDOW_S seconds before S. A record that says player 0 lost 20 lives at tick 2000 (its samples
+    agreeing) while the sim's field leaks nothing there flags exactly the positions inside that window."""
+    rec, timed = synth
+    gd = P.game_data(rec)
+    recon = P.replay_record(rec, timed, gd, [3000], resync=True)
+    assert recon.resync and len(recon.leaked) >= 3000
+    ms = recon.states[3000]
+    assert ms.config.spectator
+    lv0 = [v for t, v in rec["lives"]["0"] if t <= 3000][-1]
+    assert int(ms.players[0].lives) == lv0  # SetLives
+    row = [r for r in rec["series"]["1"] if r[0] <= 3000][-1]
+    assert abs(float(ms.players[1].cash) - float(row[1])) <= P.CASH_TOL_ABS  # SetCash at the last sample
+    bad = copy.deepcopy(rec)
+    cut, lost = 2000, 20
+    lv = bad["lives"]["0"]
+    before = [x for x in lv if x[0] < cut]
+    bad["lives"]["0"] = before + [[cut, before[-1][1] - lost]] + [[t, v - lost] for t, v in lv if t >= cut]
+    for r in bad["series"]["0"]:
+        if r[0] >= cut:
+            r[3] = int(r[3]) - lost
+    lines, info = P.build_record(bad, timed, per_match=4, resync=True)
+    w = P.LEAK_WINDOW_S * 60
+    for x in lines:
+        inside = cut < x["tick"] <= cut + w
+        flagged = any("player 0 leaked" in r for r in x["fidelity"]["reasons"])
+        assert flagged is inside, (x["id"], x["tick"], x["fidelity"])
+
+
+def test_participant_replay_retries_a_queue_race(synth):
+    """[queue-race] Six RedGroup1 bought on six consecutive ticks: the sixth finds the receiver's queue full (5) in
+    the sim; the game took it (a replay stamp is a few ticks off the sender's clock), so the participant replay
+    submits it again each tick until the queue frees (the head's last bloon), within QUEUE_RETRY_TICKS: not a
+    rejection."""
+    from bloonsim.match.actions import SendBloons
+    from bloonsim.trace.inputs import TimedAction
+
+    rec, timed = synth
+    gd = P.game_data(rec)
+    t0 = int(rec["rounds"][3]["start"][0]) + 30  # round 4: RedGroup1 unlocked
+    t = t0 + 5
+    extra = [TimedAction(t0 + i, 0, SendBloons("RedGroup1")) for i in range(6)]
+    acts = sorted(list(timed) + extra, key=lambda a: a.tick)
+    recon = P.replay_record(rec, acts, gd, [], until=t + 200, resync=False)
+    assert not any(r["reason"] == "queue_full" for r in recon.rejected), recon.rejected
+    races = [x for x in recon.retried if x[0] == t]
+    assert races and all(x[1] is not None and t < x[1] <= t + P.QUEUE_RETRY_TICKS for x in races), recon.retried
+    # without the retry window the same send is a queue_full rejection
+    old = P.QUEUE_RETRY_TICKS
+    P.QUEUE_RETRY_TICKS = 0
+    try:
+        recon0 = P.replay_record(rec, acts, gd, [], until=t + 200, resync=False)
+    finally:
+        P.QUEUE_RETRY_TICKS = old
+    assert any(r["reason"] == "queue_full" and r["tick"] == t for r in recon0.rejected)
 
 
 def test_fidelity_flag_lives(synth):
@@ -198,7 +269,7 @@ def test_score_planted_rushes(synth, built):
     s_l = P.score_position(lethal, recon.states[lethal["tick"]], gd)
     assert "error" not in s_l, s_l.get("traceback")
     k = s_l["kill"]
-    assert k["recorded"]["died"] is True and k["replay_lost"] == k["recorded"]["lives_lost"]
+    assert k["recorded"]["died"] is True and abs(k["replay_lost"] - k["recorded"]["lives_lost"]) <= P.LIVES_TOL
     assert k["fork_leak"] is not None and abs(int(k["fork_leak"]) - int(lethal["event"]["outcome"]["leak_tick"])) <= 30
     assert abs(k["lives_error"]) <= 10 and k["lives_taken"] >= 100
     assert k["predicted_lethal"] is False and k["status"] == "disagree" and k["horizon_cut"] is True
