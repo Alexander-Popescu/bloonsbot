@@ -9,6 +9,8 @@ menu clicks are delivered inside the game process, design 1g; ``run`` loads it w
         [--route auto|B1|B2|C] [--min-round 12] [--rules Default] [--traces game_data/traces] [--log L]
     python -m bloonsim.btv harvest [--lists popular,trending/assault] [--pages N] [--pace-s 25] [--max-fetches N]
         [--rooms pro] [--search NAME] [--dry] [--hide policy|hide|offscreen|none]
+        [--watch-live [--watch-s 3600] [--live-poll-s 120] [--every-s 900] [--settle-s 90] [--live-min-s 0]
+         [--live-retry-s 120,300,900]]          # live watch: running pro matches fetched once they ended
                                                  # headless: the dylib calls the client's own BTV requests
     python -m bloonsim.btv replay-nav DIR [--log session.jsonl]                              # offline
     python -m bloonsim.btv selfcheck                                                          # offline
@@ -118,6 +120,24 @@ def build_parser() -> argparse.ArgumentParser:
                         "hidden; offscreen = the window moved off screen; none = as today. While a hidden window's "
                         "frame stalls the dylib pumps the game's network answers itself (docs/live/"
                         "BTV_HEADLESS_2026-10-29.md, Hidden window)")
+    h.add_argument("--watch-live", action="store_true",
+                   help="live watch: poll Live/Any (+ the live/* entries of --lists) every --live-poll-s, keep the "
+                        "matching running ids in <traces>/replays/pending_live.json and fetch each once it left the "
+                        "Live list (+ --settle-s); the other --lists are re-listed every --every-s; every request "
+                        "(list or fetch) at least --pace-s apart; the game is quit after --watch-s")
+    h.add_argument("--watch-s", type=float, default=3600.0, help="watch: run this long (default 3600)")
+    h.add_argument("--live-poll-s", type=float, default=120.0, help="watch: Live lists every this long (default 120, "
+                                                                    "floor 30)")
+    h.add_argument("--every-s", type=float, default=900.0, help="watch: the non-live --lists every this long "
+                                                                "(default 900, floor 60)")
+    h.add_argument("--settle-s", type=float, default=90.0, help="watch: fetch a live id this long after it left the "
+                                                                "Live list (default 90)")
+    h.add_argument("--live-min-s", type=float, default=0.0,
+                   help="watch: and not before this long after it was first seen (default 0; the Live list holds only "
+                        "the ~45 s of newest match starts, so most ids leave it while still running)")
+    h.add_argument("--live-retry-s", default="120,300,900",
+                   help="watch: the waits after a failed attempt (nk_error / 0 bytes / timeout), comma seconds; the "
+                        "id is dropped after the last (default 120,300,900 = 4 attempts)")
     h.add_argument("--traces", type=Path, default=S.DEFAULT_TRACES, help="trace directory (the recorder's --dir)")
     h.add_argument("--stop-file", type=Path, default=None, help="default <traces>/STOP")
     h.add_argument("--log", type=Path, default=None, help="JSONL session log (default "
@@ -162,11 +182,20 @@ def harvest_config(a: argparse.Namespace):
     from bloonsim.btv import harvest as H
 
     rooms = S.PRO_ROOM_WORDS if a.rooms.strip().lower() == "pro" else a.rooms
+    try:
+        retry = tuple(float(x) for x in a.live_retry_s.split(",") if x.strip())
+    except ValueError:
+        raise ValueError(f"--live-retry-s {a.live_retry_s!r}: comma seconds, e.g. 120,300,900") from None
+    if any(r < 0 for r in retry) or a.watch_s <= 0:
+        raise ValueError("--live-retry-s and --watch-s must be positive")
     return H.HarvestConfig(traces=a.traces, lists=H.parse_lists(a.lists), search=a.search,
                            pages=max(1, min(H.MAX_PAGE + 1, a.pages)), limit=max(0, min(H.MAX_LIMIT, a.limit)),
                            pace_s=max(H.MIN_GAP_S + 1.0, a.pace_s), list_pace_s=max(H.MIN_GAP_S + 1.0, a.list_pace_s),
                            max_fetches=a.max_fetches, dry=a.dry, rooms=rooms, include_live=a.include_live,
-                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s, hide=a.hide)
+                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s, hide=a.hide,
+                           watch_live=a.watch_live, watch_s=a.watch_s, live_poll_s=max(30.0, a.live_poll_s),
+                           every_s=max(60.0, a.every_s), settle_s=max(0.0, a.settle_s),
+                           live_min_s=max(0.0, a.live_min_s), live_retry_s=retry)
 
 
 def harvest_main(a: argparse.Namespace, *, harvester=None) -> int:

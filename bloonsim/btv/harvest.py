@@ -42,10 +42,16 @@ the dylib hides the game window (``none`` / ``policy`` / ``hide`` / ``offscreen`
 (``hide pump on: ...``), because the client delivers every answer from inside the frame
 (``docs/live/BTV_HEADLESS_2026-10-29.md`` "Hidden window"). The session log carries those lines (``recorder`` rows)
 and the summary the last ``hide`` line and the pump's on / off count.
+
+Live watch (btv-livewatch, ``--watch-live``, :meth:`Harvester.watch`; the doc's "Live watch" section): a long-running
+loop that polls the Live lists, keeps the running pro matches in ``<traces>/replays/pending_live.json`` and fetches
+each once it left the list (+ a settle delay), retrying a missing file with growing delays; the other lists are
+re-listed every ``every_s``; every request, list or fetch, at least ``pace_s`` after the previous one.
 """
 
 from __future__ import annotations
 
+import json
 import mmap
 import os
 import struct
@@ -459,6 +465,26 @@ def room_ok(entry: dict, words: str) -> bool | None:
     return ok
 
 
+#: game modes that are never pro data whatever the room says (= ``bloonsim.trace.dataset_tables.NON_PRO_MODES``,
+#: pinned by a test): Card Battle and Defense have rooms named after the arenas (``CardBattle_Ceramic``); the
+#: entry's ``mode`` is the match's ``match_game_mode_string`` (``Arena`` / ``Assault`` / ``CardBattle`` / ``Defense``)
+NON_PRO_MODES = ("CardBattle", "Defense")
+
+
+def mode_ok(entry: dict) -> bool:
+    """False for a Card Battle / Defense entry (its ``mode``, or a room named ``CardBattle_*`` / ``Defense*``)."""
+    mode = str(entry.get("mode") or "").lower()
+    room = str(entry.get("room") or "").lower()
+    return not any(mode == m.lower() or room.startswith(m.lower()) for m in NON_PRO_MODES)
+
+
+#: the live watch's state file under ``<traces>/replays/`` (``Harvester.watch``)
+PENDING_FILE = "pending_live.json"
+PENDING_VERSION = 1
+#: the fields of a Live entry kept with a pending id
+LIVE_FIELDS = ("map", "p0", "p1", "room", "icon", "mode", "created_ms")
+
+
 @dataclass
 class HarvestConfig:
     traces: Path
@@ -482,6 +508,14 @@ class HarvestConfig:
     fetch_timeout_s: float = REQUEST_TIMEOUT_S + 10.0
     quit_grace_s: float = 10.0
     poll_s: float = 0.25
+    # ---- live watch (``--watch-live``; docs/live/BTV_HEADLESS_2026-10-29.md "Live watch") ----
+    watch_live: bool = False
+    watch_s: float = 3600.0  # the watch ends (the game is quit) after this long
+    live_poll_s: float = 120.0  # Live/Any (+ the live/* lists of ``lists``) every this long
+    every_s: float = 900.0  # the other lists of ``lists`` (Popular / Trending change slowly) every this long
+    settle_s: float = 90.0  # a pending id is fetched this long after it left the Live list (the server writes the file)
+    live_min_s: float = 0.0  # and not before this long after it was first seen (0 = only the settle delay)
+    live_retry_s: tuple[float, ...] = (120.0, 300.0, 900.0)  # after a failed attempt (nk_error / 0 bytes); then dropped
 
     def __post_init__(self) -> None:
         self.traces = Path(os.path.abspath(self.traces))
@@ -491,6 +525,18 @@ class HarvestConfig:
 
     def stop_path(self) -> Path:
         return Path(self.stop_file) if self.stop_file is not None else self.traces / "STOP"
+
+    def pending_path(self) -> Path:
+        return self.traces / "replays" / PENDING_FILE
+
+    def live_lists(self) -> list[tuple[int, int]]:
+        """The watch's Live lists: Live/Any always, then every ``live/<filter>`` of :attr:`lists`."""
+        out = [(CATEGORIES["live"], FILTERS["any"])]
+        return out + [lf for lf in self.lists if lf[0] == CATEGORIES["live"] and lf not in out]
+
+    def other_lists(self) -> list[tuple[int, int]]:
+        """The watch's slow lists (every :attr:`every_s`): the non-live entries of :attr:`lists`."""
+        return [lf for lf in self.lists if lf[0] != CATEGORIES["live"]]
 
 
 class Stop(Exception):
@@ -504,7 +550,7 @@ class Harvester:
 
     def __init__(self, cfg: HarvestConfig, *, launch: Callable[[], Any], attach: Callable[[str], HarvestSeg],
                  log: Any, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-                 now_ns: Callable[[], int] = uptime_ns) -> None:
+                 now_ns: Callable[[], int] = uptime_ns, wall: Callable[[], float] = time.time) -> None:
         self.cfg = cfg
         self._launch = launch
         self._attach = attach
@@ -512,6 +558,10 @@ class Harvester:
         self.sleep = sleep
         self.clock = clock
         self.now_ns = now_ns
+        self.wall = wall  # the live watch's pending times (persisted across restarts: wall-clock seconds)
+        self.pending: dict[str, dict] = {}
+        self._live_skipped: set[str] = set()  # live ids already filtered out (not re-checked every poll)
+        self.last_list: dict[str, Any] = {}
         self.proc: Any = None
         self.seg: HarvestSeg | None = None
         self.events: list[Any] = []  # every recorder.log event of this session
@@ -587,9 +637,11 @@ class Harvester:
     def list_page(self, cat: int, filt: int, page: int) -> list[dict]:
         cname, fname = CATEGORY_NAMES[cat], FILTER_NAMES[filt]
         what = f"list {cname}/{fname} page {page}"
-        self.pace(self.cfg.list_pace_s)
+        # the watch counts list requests in the one-request-per-pace_s budget too
+        self.pace(max(self.cfg.list_pace_s, self.cfg.pace_s) if self.cfg.watch_live else self.cfg.list_pace_s)
         self.pump()
         start = len(self.events)
+        self.last_list = {"ok": False, "entries": 0, "limit": self.cfg.limit or MAX_LIMIT}
         self.command(LIST, what, category=cat, filter=filt, page=page, limit=self.cfg.limit, text=self.cfg.search)
 
         def is_answer(e: Any) -> bool:
@@ -601,7 +653,9 @@ class Harvester:
             self.log.row("list_timeout", what=what)
             return []
         n = ans["entries"]
-        idx = self.events.index(ans)
+        # by identity from this request on: list.index() compares by value and would find an earlier identical
+        # answer line (the same list re-listed with the same count, every poll of the live watch)
+        idx = next(i for i in range(start, len(self.events)) if self.events[i] is ans)
         out: list[dict] = []
         deadline = self.clock() + 5.0
         while len(out) < n:  # the entry lines follow the list line (same callback)
@@ -610,6 +664,9 @@ class Harvester:
             if len(out) >= n or self.clock() >= deadline:
                 break
             self.sleep(self.cfg.poll_s)
+        reqs = [e for e in self.events[start:idx] if e.kind == "harvest_list_req"]
+        self.last_list = {"ok": True, "entries": n,
+                          "limit": reqs[-1]["limit"] if reqs else self.last_list["limit"]}
         self.log.row("list", what=what, entries=n, read=len(out), ids=[d["match_id"] for d in out])
         return out
 
@@ -661,54 +718,82 @@ class Harvester:
         if getattr(self.proc, "pid", None) is not None and h.pid != self.proc.pid:
             raise HarvestError(f"harvest segment of pid {h.pid}, not the launched game ({self.proc.pid})")
 
+    def collect(self, lists: Sequence[tuple[int, int]], summary: dict[str, Any]) -> list[str]:
+        """List every page of ``lists``; the ids not listed before in this session, in list order."""
+        cfg = self.cfg
+        order: list[str] = []
+        for cat, filt in lists:
+            for page in range(max(1, cfg.pages)):
+                got = self.list_page(cat, filt, page)
+                summary["lists"] += 1
+                for d in got:
+                    mid = d["match_id"]
+                    if mid not in self.entries:
+                        self.entries[mid] = d
+                        order.append(mid)
+                limit = cfg.limit or MAX_LIMIT
+                if len(got) < limit:
+                    break
+        summary["entries"] += len(order)
+        return order
+
+    def skip_why(self, mid: str, d: dict, *, live_ok: bool = False) -> str | None:
+        """Why an entry is not a candidate (None: it is): a bad id, running (unless ``live_ok`` / --include-live),
+        on disk, with ``--rooms`` a room without the words or a Card Battle / Defense match."""
+        cfg = self.cfg
+        if not valid_match_id(mid):
+            return "bad id"
+        if d.get("live") and not (cfg.include_live or live_ok):
+            return "live"
+        if on_disk(cfg.traces / "replays", mid):
+            return "on disk"
+        if cfg.rooms and room_ok(d, cfg.rooms) is False:
+            return "room"
+        if cfg.rooms and not mode_ok(d):
+            return "mode"
+        return None
+
+    def candidates(self, order: Sequence[str], summary: dict[str, Any]) -> list[str]:
+        cands = []
+        for mid in order:
+            d = self.entries[mid]
+            why = self.skip_why(mid, d)
+            if why is None and mid in self.pending:
+                why = "live pending"  # the watch fetches it once it ended
+            if why is None:
+                cands.append(mid)
+            else:
+                self.log.row("skip", match_id=mid, why=why, room=d.get("room"))
+        summary["candidates"] += len(cands)
+        self.log.row("candidates", n=len(cands), ids=cands)
+        return cands
+
+    def count_fetch(self, row: dict, summary: dict[str, Any]) -> None:
+        summary["fetched"] += 1
+        summary["saved"] += 1 if row["saved"] else 0
+        summary["timeouts"] += 1 if row.get("timeout") else 0
+
     def run(self) -> dict[str, Any]:
         cfg = self.cfg
-        replays = cfg.traces / "replays"
         summary: dict[str, Any] = {"exit": EXIT_OK, "lists": 0, "entries": 0, "candidates": 0, "fetched": 0,
                                    "saved": 0, "timeouts": 0, "stopped": None, "error": None}
+        if cfg.watch_live:
+            summary.update({"live_polls": 0, "live_seen": 0, "live_ended": 0, "live_fetched": 0, "live_dropped": 0,
+                            "live_pending": 0})
         try:
             self.check_stop()
+            if cfg.watch_live:
+                self.pending = self.load_pending()
             self.start()
-            order: list[str] = []
-            for cat, filt in cfg.lists:
-                for page in range(max(1, cfg.pages)):
-                    got = self.list_page(cat, filt, page)
-                    summary["lists"] += 1
-                    for d in got:
-                        mid = d["match_id"]
-                        if mid not in self.entries:
-                            self.entries[mid] = d
-                            order.append(mid)
-                    limit = cfg.limit or MAX_LIMIT
-                    if len(got) < limit:
-                        break
-            summary["entries"] = len(order)
-            cands = []
-            for mid in order:
-                d = self.entries[mid]
-                why = None
-                if not valid_match_id(mid):
-                    why = "bad id"
-                elif d.get("live") and not cfg.include_live:
-                    why = "live"
-                elif on_disk(replays, mid):
-                    why = "on disk"
-                elif cfg.rooms and room_ok(d, cfg.rooms) is False:
-                    why = "room"
-                if why is None:
-                    cands.append(mid)
-                else:
-                    self.log.row("skip", match_id=mid, why=why, room=d.get("room"))
-            summary["candidates"] = len(cands)
-            self.log.row("candidates", n=len(cands), ids=cands)
-            if not cfg.dry:
-                for mid in cands:
-                    if cfg.max_fetches is not None and summary["fetched"] >= cfg.max_fetches:
-                        break
-                    row = self.fetch(mid)
-                    summary["fetched"] += 1
-                    summary["saved"] += 1 if row["saved"] else 0
-                    summary["timeouts"] += 1 if row.get("timeout") else 0
+            if cfg.watch_live:
+                self.watch(summary)
+            else:
+                cands = self.candidates(self.collect(cfg.lists, summary), summary)
+                if not cfg.dry:
+                    for mid in cands:
+                        if cfg.max_fetches is not None and summary["fetched"] >= cfg.max_fetches:
+                            break
+                        self.count_fetch(self.fetch(mid), summary)
         except Stop as e:
             summary["stopped"] = str(e)
             self.log.row("stop", why=str(e))
@@ -723,9 +808,235 @@ class Harvester:
                 self.log.row("quit", how=how)
             if self.seg is not None:
                 self.seg.close()
+            if cfg.watch_live:
+                summary["live_pending"] = len(self.pending)
         summary.update(self.hide_summary())
         self.log.row("summary", **summary)
         return summary
+
+    # ---- the live watch (``--watch-live``) ----
+    def load_pending(self) -> dict[str, dict]:
+        """``<traces>/replays/pending_live.json`` of an earlier watch (a restart continues it); a file that does not
+        parse is kept as ``pending_live.json.bad`` and the watch starts empty."""
+        path = self.cfg.pending_path()
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        try:
+            pend = json.loads(raw)["pending"]
+            if not isinstance(pend, dict):
+                raise TypeError("pending is not an object")
+        except (ValueError, KeyError, TypeError) as e:
+            bad = path.with_name(path.name + ".bad")
+            bad.write_text(raw, encoding="utf-8")
+            self.log.row("live_pending_bad", path=str(path), kept=str(bad), why=str(e))
+            return {}
+        out = {mid: p for mid, p in pend.items() if valid_match_id(mid) and isinstance(p, dict)}
+        for p in out.values():
+            for k, v in (("first_seen", self.wall()), ("ended_at", None), ("next_at", None), ("attempts", 0),
+                         ("lists", ["Live/Any"]), ("last_result", None)):
+                p.setdefault(k, v)
+            p.setdefault("last_seen", p["first_seen"])
+        self.log.row("live_resume", path=str(path), pending=len(out),
+                     ended=sum(1 for p in out.values() if p["ended_at"] is not None))
+        return out
+
+    def save_pending(self) -> None:
+        path = self.cfg.pending_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"version": PENDING_VERSION, "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                   "pending": self.pending}, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def poll_live(self, lists: Sequence[tuple[int, int]], summary: dict[str, Any]) -> None:
+        """List each Live list once; new entries that pass the filters become pending (``live_seen``); a pending id
+        absent from every list that held it and answered this poll has ended (``live_ended``): its first fetch is due
+        ``settle_s`` later (and not before ``live_min_s`` after it was first seen). A list that timed out or answered
+        no entries (an NK error answers an empty list) says nothing: no id ends on it."""
+        cfg = self.cfg
+        summary["live_polls"] += 1
+        seen: dict[str, dict] = {}
+        in_lists: dict[str, set[str]] = {}
+        answered: dict[str, dict] = {}
+        for cat, filt in lists:
+            name = f"{CATEGORY_NAMES[cat]}/{FILTER_NAMES[filt]}"
+            got = self.list_page(cat, filt, 0)
+            summary["lists"] += 1
+            if not self.last_list.get("ok") or not got:
+                continue
+            created = [d["created_ms"] for d in got if d.get("created_ms")]
+            answered[name] = {"full": self.last_list["entries"] >= self.last_list["limit"],
+                              "min_created": min(created) if created else None}
+            for d in got:
+                seen.setdefault(d["match_id"], d)
+                in_lists.setdefault(d["match_id"], set()).add(name)
+        now_w = self.wall()
+        new: list[str] = []
+        skipped: dict[str, int] = {}
+        for mid, d in seen.items():
+            p = self.pending.get(mid)
+            if p is not None:
+                p["last_seen"] = now_w
+                p["lists"] = sorted(set(p["lists"]) | in_lists[mid])
+                if p["ended_at"] is not None:  # listed as running again: not over after all
+                    p["ended_at"] = p["next_at"] = None
+                    self.log.row("live_back", match_id=mid, attempts=p["attempts"])
+                continue
+            if mid in self._live_skipped:
+                continue
+            why = self.skip_why(mid, d, live_ok=True)
+            if why is not None:
+                self._live_skipped.add(mid)
+                skipped[why] = skipped.get(why, 0) + 1
+                continue
+            self.pending[mid] = {**{k: d.get(k) for k in LIVE_FIELDS}, "first_seen": now_w, "last_seen": now_w,
+                                 "ended_at": None, "next_at": None, "attempts": 0, "lists": sorted(in_lists[mid]),
+                                 "last_result": None}
+            new.append(mid)
+            summary["live_seen"] += 1
+            self.log.row("live_seen", match_id=mid, room=d.get("room"), players=[d.get("p0"), d.get("p1")],
+                         map=d.get("map"), mode=d.get("mode"), created_ms=d.get("created_ms"),
+                         lists=sorted(in_lists[mid]))
+        ended: list[str] = []
+        for mid, p in self.pending.items():
+            if p["ended_at"] is not None or mid in seen:
+                continue
+            asked = set(p["lists"]) & set(answered)
+            if not asked:
+                continue
+            p["ended_at"] = now_w
+            p["next_at"] = max(now_w + cfg.settle_s, p["first_seen"] + cfg.live_min_s)
+            created = p.get("created_ms")
+            # the list holds only the newest running matches (Live/Any: 30, about 45 s of match starts on 2026-10-29):
+            # a full list whose entries all started after this one may just have pushed it out while it still runs
+            pushed = any(answered[n]["full"] and created and answered[n]["min_created"]
+                         and answered[n]["min_created"] > created for n in asked)
+            ended.append(mid)
+            summary["live_ended"] += 1
+            self.log.row("live_ended", match_id=mid, seconds_live=round(p["last_seen"] - p["first_seen"], 1),
+                         since_created_s=round(now_w - created / 1000.0, 1) if created else None,
+                         pushed_out=bool(pushed), fetch_in_s=round(p["next_at"] - now_w, 1), room=p.get("room"))
+        self.log.row("live_poll", answered=sorted(answered), entries=len(seen), new=len(new), ended=len(ended),
+                     skipped=skipped, pending=len(self.pending))
+        if new or ended or seen:
+            self.save_pending()
+
+    def next_due(self) -> tuple[str | None, float | None]:
+        """(the pending id due now with the earliest due time or None, the earliest due time of any pending id)."""
+        now_w = self.wall()
+        best: str | None = None
+        wake: float | None = None
+        for mid, p in self.pending.items():
+            t = p.get("next_at")
+            if t is None:
+                continue
+            if t <= now_w and (best is None or t < self.pending[best]["next_at"]):
+                best = mid
+            wake = t if wake is None else min(wake, t)
+        return best, wake
+
+    @staticmethod
+    def fetch_result(row: dict) -> str:
+        """``ok`` (a file saved, or the same bytes already on disk), else why not: ``timeout``, ``nk_error``,
+        ``empty`` (0 bytes), ``skipped: ...``, ``no file``."""
+        if row.get("timeout") or not row.get("done"):
+            return "timeout"
+        if row.get("nk_error"):
+            return "nk_error"
+        if not row.get("bytes"):
+            return "empty"
+        if row.get("saved") or "already holds" in (row.get("skipped") or ""):
+            return "ok"
+        return f"skipped: {row['skipped']}" if row.get("skipped") else "no file"
+
+    def live_fetch(self, mid: str, summary: dict[str, Any]) -> None:
+        cfg = self.cfg
+        p = self.pending[mid]
+        if p["attempts"] == 0 and on_disk(cfg.traces / "replays", mid):  # fetched from another list meanwhile
+            del self.pending[mid]
+            self.log.row("live_fetch", match_id=mid, attempt=0, result="on disk")
+            self.save_pending()
+            return
+        p["attempts"] += 1
+        row = self.fetch(mid)
+        self.count_fetch(row, summary)
+        result = self.fetch_result(row)
+        self.log.row("live_fetch", match_id=mid, attempt=p["attempts"], result=result, bytes=row["bytes"],
+                     saved=row["saved"], room=p.get("room"))
+        if result == "ok":
+            del self.pending[mid]
+            summary["live_fetched"] += 1
+        elif p["attempts"] > len(cfg.live_retry_s):
+            del self.pending[mid]
+            summary["live_dropped"] += 1
+            self.log.row("live_dropped", match_id=mid, why=f"no replay after {p['attempts']} attempts (last: {result})",
+                         room=p.get("room"), first_seen=p["first_seen"])
+        else:
+            p["last_result"] = result
+            p["next_at"] = self.wall() + cfg.live_retry_s[p["attempts"] - 1]
+        self.save_pending()
+
+    def idle(self, until: float) -> None:
+        """Wait until ``until`` (:attr:`clock`), 1 s steps, reading recorder.log; the stop file, a dormant recorder
+        and the game's exit end the wait."""
+        while self.clock() < until:
+            self.check_stop()
+            if any(e.kind == "dormant" for e in self.pump()):
+                raise HarvestError("the recorder went dormant")
+            if self.proc is not None and not self.proc.alive():
+                raise HarvestError("the game exited")
+            self.sleep(min(1.0, max(0.0, until - self.clock())))
+
+    def watch(self, summary: dict[str, Any]) -> None:
+        """The live watch: until ``watch_s`` (or the stop file / ``max_fetches``), in this order of priority:
+        poll the Live lists every ``live_poll_s``; re-list the other lists every ``every_s`` (new candidates queued as
+        in a plain harvest); fetch the pending live id that is due (earliest first); fetch the next queued candidate;
+        else wait. Every request (list or fetch) is at least ``pace_s`` after the previous one and only one is ever
+        outstanding (each command waits for its answer)."""
+        cfg = self.cfg
+        live, other = cfg.live_lists(), cfg.other_lists()
+        names = [f"{CATEGORY_NAMES[c]}/{FILTER_NAMES[f]}" for c, f in live]
+        self.log.row("watch", live_lists=names, lists=[f"{CATEGORY_NAMES[c]}/{FILTER_NAMES[f]}" for c, f in other],
+                     watch_s=cfg.watch_s, live_poll_s=cfg.live_poll_s, every_s=cfg.every_s, settle_s=cfg.settle_s,
+                     live_min_s=cfg.live_min_s, live_retry_s=list(cfg.live_retry_s), pace_s=cfg.pace_s,
+                     rooms=cfg.rooms, dry=cfg.dry, pending=len(self.pending))
+        t_end = self.clock() + cfg.watch_s
+        next_live = next_other = self.clock()
+        queue: list[str] = []
+        while True:
+            self.check_stop()
+            now = self.clock()
+            if now >= t_end:
+                why = "watch time"
+                break
+            if cfg.max_fetches is not None and summary["fetched"] >= cfg.max_fetches:
+                why = "max fetches"
+                break
+            if now >= next_live:
+                next_live = now + cfg.live_poll_s
+                self.poll_live(live, summary)
+                continue
+            if other and now >= next_other:
+                next_other = now + cfg.every_s
+                queue.extend(self.candidates(self.collect(other, summary), summary))
+                continue
+            due, wake_w = self.next_due()
+            if not cfg.dry:
+                if due is not None:
+                    self.live_fetch(due, summary)
+                    continue
+                while queue and (queue[0] in self.pending or on_disk(cfg.traces / "replays", queue[0])):
+                    queue.pop(0)
+                if queue:
+                    self.count_fetch(self.fetch(queue.pop(0)), summary)
+                    continue
+            wake = min(next_live, t_end, next_other if other else t_end)
+            if wake_w is not None and not cfg.dry:
+                wake = min(wake, now + max(0.0, wake_w - self.wall()))
+            self.idle(wake)
+        self.log.row("watch_end", why=why, pending=len(self.pending), queued=len(queue))
 
     def hide_summary(self) -> dict[str, Any]:
         """``hide``: the asked mode and the dylib's last ``hide`` line (ok / note; None when it wrote none: an old

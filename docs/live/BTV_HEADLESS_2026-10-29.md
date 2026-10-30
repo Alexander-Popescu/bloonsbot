@@ -330,3 +330,132 @@ off-screen one); that Prohibited at run time leaves the process and its Steam se
 re-shows its window faster than the 1 s re-check; that the server-side answers and the file download complete through
 the pump alone (the behaviour tree may also wait on the `CEventManager` queue, which only the frame drains; nothing in
 the static path found needs it); that `setFrameOrigin:` to -12000 is not constrained back on screen.
+
+## 8. Live watch (branch btv-livewatch, 2026-10-29)
+
+Why: the 2026-10-29 runs (`screen_calibration/btv/harvest_20261029_204152.jsonl`, `..._204500.jsonl`) showed the pro
+play is in the Live list (Live/Any: 30 running matches per answer, three of them in Ceramic / Ceramic_Club arena rooms
+at 20:24 and again at 20:42, next to Card Battle rooms named after arenas; Popular / Trending are mostly low arenas). A running match has no replay file, so the watch keeps its id and fetches it once the
+match is over. Python only (`bloonsim/btv/harvest.py` `Harvester.watch`); no dylib change. Not run against the game.
+
+### a. The loop
+
+`harvest --watch-live` runs until `--watch-s` (default 3600), the stop file or `--max-fetches`, then quits the game as a
+plain harvest does. Each turn does the first of these that is due:
+
+1. **Live poll** every `--live-poll-s` (default 120, floor 30): page 0 of Live/Any, plus every `live/<filter>` named in
+   `--lists` (e.g. `live/prestige`; whether the server accepts a filtered Live list is for the run to show). Every new
+   entry that passes the filters becomes **pending** (`live_seen`): a valid id, not on disk, and with `--rooms` a room
+   holding one of the words **and** a mode other than Card Battle / Defense (`harvest.NON_PRO_MODES` = the pro tables'
+   `dataset_tables.NON_PRO_MODES`, pinned; `mode_ok` also refuses a room named `CardBattle_*` / `Defense*`). Without
+   `--rooms` every live entry is pending (far over the budget below: use `--rooms pro`). Filtered-out ids are
+   remembered for the session and counted in the poll's `live_poll` row, not logged one by one.
+   A pending id that is absent from every list that held it, when at least one of those lists answered this poll
+   with entries, has **ended** (`live_ended`); its first fetch is due at `max(now + --settle-s, first seen +
+   --live-min-s)` (defaults 90 s and 0). A list that timed out or answered 0 entries (an NK error answers an empty
+   list) is no news: nothing ends on it. An ended id that is listed as running again goes back to waiting
+   (`live_back`).
+2. **The other lists** (the non-live entries of `--lists`, default `popular,trending`) every `--every-s` (default 900,
+   floor 60): listed and filtered as in a plain harvest; new candidates are queued (an id that is pending live is left
+   to the live path, `skip ... why=live pending`). With `--rooms` the plain harvest now also skips Card Battle / Defense
+   entries (`why=mode`).
+3. **A due pending id** (earliest due first): one fetch (`live_fetch`: id, attempt, result). `ok` = a file saved (or
+   the same bytes already on disk): the id leaves the pending set. Anything else (`nk_error`, `empty` = 0 bytes,
+   `timeout`, `skipped: ...`, `no file`) is retried after `--live-retry-s` (default `120,300,900`: 2, 5, 15 min, so 4
+   attempts), then dropped (`live_dropped`, why = the attempts and the last result). An id already on disk before its
+   first attempt (fetched from another list) is closed without a request (`result=on disk`).
+4. **The next queued candidate** of the other lists.
+5. Otherwise wait (1 s steps: the stop file, a dormant recorder and the game's exit are seen within a second) until the
+   next poll, the next re-list, the next due id or the end.
+
+`--dry` lists and keeps the pending set but fetches nothing.
+
+### b. The pacing budget
+
+In watch mode **every request, list or fetch, is at least `--pace-s` (default 25 s) after the previous one**, and only
+one is ever outstanding (each command waits for its answer or its timeout; the dylib refuses a second one anyway). At
+25 s that is at most 144 requests per hour:
+
+| requests per hour (defaults) | count |
+|---|---|
+| Live/Any lists (every 120 s) | 30 |
+| + Live/Prestige when named in `--lists` | +30 |
+| Popular + Trending (every 900 s, 2 lists) | 8 |
+| fetches (the rest) | <= 106 (one live list) / <= 76 (two) |
+
+Poll times are start to start; a poll can start up to one request late (a fetch in flight plus the pace). A pending id
+costs 1 to 4 fetches. When more ids are due than the budget holds, they wait (earliest due first); a late fetch is
+more likely to find the file, and the server keeps replays for 28 days (`uMaxAgeDefaultMS`), so the backlog carries
+over to the next run through the pending file. The plain lists' candidates wait behind the live ids.
+
+**What the real Live list implies for the defaults** (the recorder.log of the 20:24 and 20:42 lists): the 30 Live/Any
+entries all started within **about 45 s** of each other (`created` 1793320765882 .. 1793320809126 ms) and `dur` is 0
+for a running match. The list is the 30 newest running matches, not all running matches, so almost every id leaves it
+at the next poll because newer matches pushed it out, not because it ended (`live_ended` logs `pushed_out=true` when
+the list was full and every entry it held started after this id). Two consequences: a 120 s poll sees about 45 s of
+every 120 s of match starts (about a third of the pro matches; ~3 Ceramic-room arena matches per poll, ~90 pro ids an
+hour), and with `--live-min-s 0` the first attempt comes about 3.5 min after the start, usually before the match is
+over (spent attempts). The settings for an overnight run below therefore wait 15 min from first sight before the first
+attempt and retry at 10 / 15 / 20 min (attempts at about 15, 25, 40 and 60 min after the start). A sparser list
+(Live/Prestige, if the server accepts it) may hold ids until they really end, which is the case the spec'd
+disappearance rule is right for.
+
+### c. The files
+
+* `<traces>/replays/pending_live.json`: `{"version": 1, "updated": ..., "pending": {<id>: {map, p0, p1, room, icon,
+  mode, created_ms, first_seen, last_seen, ended_at, next_at, attempts, lists, last_result}}}`, wall-clock seconds,
+  written (tmp + rename) after every poll that saw anything and after every live fetch. A restart loads it
+  (`live_resume`): an id that was still running is marked ended at the first poll that does not list it; due ids are
+  fetched. A file that does not parse is kept as `pending_live.json.bad` (`live_pending_bad`) and the watch starts empty.
+* The replays as in a plain harvest (`<id>.btdbreplay` + `.meta.json`).
+* The session JSONL: the plain harvest's rows plus `watch` (the settings), `live_poll` (lists answered, entries, new,
+  ended, skipped by reason, pending), `live_seen` (id, room, players, map, mode, created_ms, lists), `live_ended` (id,
+  seconds_live = first to last seen, since_created_s, pushed_out, fetch_in_s, room), `live_back`, `live_fetch` (id,
+  attempt, result, bytes, saved, room), `live_dropped` (id, why, room, first_seen), `live_resume`, `watch_end` (why:
+  `watch time` / `max fetches`; the stop file ends with the usual `stop` row). The summary adds `live_polls`,
+  `live_seen`, `live_ended`, `live_fetched`, `live_dropped`, `live_pending`.
+
+### d. Command line
+
+```
+python3 -I tools/venv_run.py <checkout> -m bloonsim.btv harvest --watch-live [--watch-s 3600] [--live-poll-s 120]
+    [--every-s 900] [--settle-s 90] [--live-min-s 0] [--live-retry-s 120,300,900] [--lists popular,trending[,live/prestige]]
+    [--rooms pro] [--pace-s 25] [--max-fetches N] [--dry] [--hide policy] [--traces game_data/traces] [--log L.jsonl]
+```
+
+First a short dry watch (lists only, about 35 requests in 30 min: shows whether Live/Prestige answers and how long ids
+stay listed):
+
+```
+python3 -I tools/venv_run.py <checkout> -m bloonsim.btv harvest --watch-live --dry --watch-s 1800 --rooms pro \
+    --lists popular,trending,live/prestige
+```
+
+Overnight (8 h; `touch game_data/traces/STOP` ends it cleanly, the pending file carries on to the next run):
+
+```
+python3 -I tools/venv_run.py <checkout> -m bloonsim.btv harvest --watch-live --watch-s 28800 --rooms pro \
+    --lists popular,trending,live/prestige --live-poll-s 120 --every-s 900 --settle-s 90 --live-min-s 900 \
+    --live-retry-s 600,900,1200 --pace-s 25
+```
+
+### e. Tests and open items
+
+Tests (`tests/btv/test_harvest.py`, the fake game with a Live list that changes over time and per-attempt fetch
+answers): a pending id fetched only after it left the list + the settle delay, with an empty answer in between that
+ends nothing and the room / mode filters; the retry delays (2, 5, 15 min) then the drop, and an id that succeeds on
+its second attempt; the pending set across two Harvester instances (and a corrupt file); the stop file ending the
+watch with the pending set kept; `--max-fetches`, two live lists and a dry watch; the CLI flags. A bug the watch would
+have hit is fixed: `list_page` found its answer with `list.index`, which compares by value, so a list re-listed with
+the same count read the previous answer's entries; it now finds it by identity from its own request on.
+tests/btv + tests/trace + tests/replay: 607 passed, 6 skipped.
+
+Only the run can tell:
+* what a fetch of a running match returns (expected `nk_error=1` or 0 bytes: a retry); if the server returned a partial
+  file it would be saved and the id closed (`capture.py list` on the watch's files would show short replays);
+* the dylib saves any non-empty download even with `nk_error=1` (`write_replay` does not look at it): an error body
+  would land as `<id>.btdbreplay`; the watch still counts that attempt as failed and retries, and the real file then
+  lands as `<id>_<sha8>.btdbreplay` (the error body is left for a cleanup);
+* whether Live/Prestige (or Live/Long) is accepted and how long its ids stay listed (`seconds_live`, `pushed_out` in
+  the `live_ended` rows);
+* how long pro matches last, i.e. the right `--live-min-s` / `--live-retry-s` (the `attempt` of each `ok` row).

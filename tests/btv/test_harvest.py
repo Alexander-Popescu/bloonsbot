@@ -279,9 +279,14 @@ class FakeGame:
     when the loop sleeps; a list answers 1 s after the request, a fetch 2 s after."""
 
     def __init__(self, traces: Path, entries: dict[tuple[str, str, int], list[dict]], *, answer_fetch: bool = True,
-                 armed: bool = True):
+                 armed: bool = True, fetch_answer=None, t0: float = 0.0, stop_at: float | None = None):
+        """``entries`` values may be ``f(t) -> list`` (a list that changes over time); ``fetch_answer(id, n) ->
+        "ok" | "nk_error" | "empty"`` (n = the n-th fetch of that id, from 1); ``stop_at``: the stop file appears then."""
         self.traces = traces
-        self.t = 0.0
+        self.t = t0
+        self.fetch_answer = fetch_answer
+        self.fetch_counts: dict[str, int] = {}
+        self.stop_at = stop_at
         self.logpath = traces / "recorder.log"
         self.entries = entries
         self.answer_fetch = answer_fetch
@@ -302,6 +307,8 @@ class FakeGame:
 
     def sleep(self, s: float) -> None:
         self.t += max(float(s), 0.01)
+        if self.stop_at is not None and self.t >= self.stop_at:
+            (self.traces / "STOP").write_text("")
         self.drain.tick(_now(self.t))
         for item in list(self.due):
             at, lines, ans = item
@@ -324,16 +331,26 @@ class FakeGame:
             self.write(f"harvest list {cat}/{filt} page {c.page} requested (limit 100, offset {c.page * 100}, "
                        f"search '{c.text}')")
             got = self.entries.get((cat, filt, c.page), [])
+            if callable(got):
+                got = got(self.t)
             lines = [f"harvest list {cat}/{filt} page {c.page}: {len(got)} entries"]
             for e in got:
                 lines.append(f"harvest entry {e['id']} map=offside players='{e.get('p0', 'a')}' vs 'b' "
-                             f"room='{e.get('room', '')}' icon='' mode='Assault' state={e.get('state', 'finished')} "
-                             f"live={1 if e.get('state') == 'running' else 0} dur=600 views=1 likes=2 created=3")
+                             f"room='{e.get('room', '')}' icon='' mode='{e.get('mode', 'Assault')}' "
+                             f"state={e.get('state', 'finished')} live={1 if e.get('state') == 'running' else 0} "
+                             f"dur=600 views=1 likes=2 created={e.get('created', 3)}")
             self.due.append((self.t + 1.0, lines, True))
         else:
             self.requests.append((f"fetch {c.text}", self.t))
             self.write(f"harvest fetch {c.text} requested")
-            if self.answer_fetch:
+            n = self.fetch_counts[c.text] = self.fetch_counts.get(c.text, 0) + 1
+            how = self.fetch_answer(c.text, n) if self.fetch_answer is not None else "ok"
+            if how != "ok":  # the server has no file (yet): an NK error / an empty download, nothing written
+                self.due.append((self.t + 1.0, [f"replay {c.text} bytes=0 map=offside players='a' vs 'b' room='' "
+                                                f"icon=''", "replay skipped: 0 bytes (empty download)",
+                                                f"harvest fetch {c.text} done: bytes=0 "
+                                                f"nk_error={1 if how == 'nk_error' else 0} listed=1"], True))
+            elif self.answer_fetch:
                 path = self.traces / "replays" / f"{c.text}.btdbreplay"
                 path.parent.mkdir(exist_ok=True)
                 path.write_bytes(b"replay")
@@ -374,7 +391,7 @@ def _harvester(game: FakeGame, cfg: H.HarvestConfig, log=None):
 
     log = log or SessionLog(None)
     return H.Harvester(cfg, launch=game.launch, attach=game.attach, log=log, sleep=game.sleep, clock=game.clock,
-                       now_ns=game.now_ns), log
+                       now_ns=game.now_ns, wall=game.clock), log
 
 
 ENTRIES = {
@@ -647,3 +664,192 @@ def test_session_logs_the_hide_lines(tmp_path, capsys):
     assert "hide" in events and "hide_pump" in events
     with pytest.raises(SystemExit):
         main(["harvest", "--hide", "invisible", "--traces", str(tmp_path), "--quiet"], harvester=factory)
+
+
+# ---- btv-livewatch: the live watch (--watch-live) ------------------------------------------------------------------
+PRO = {"id": "PROLIV", "room": "Ceramic_Club", "mode": "Arena", "state": "running", "created": 1000}
+LOW = {"id": "LOWLIV", "room": "Lead_Club", "mode": "Arena", "state": "running", "created": 1001}
+CARD = {"id": "CARDLIV", "room": "CardBattle_Ceramic", "mode": "CardBattle", "state": "running", "created": 1002}
+NEXT = {"id": "NEXTLIV", "room": "Rainbow", "mode": "Arena", "state": "running", "created": 2000}
+
+
+def _watch_cfg(tmp_path, **kw):
+    base = dict(traces=tmp_path, lists=[(3, 1)], rooms="zomg,ceramic", watch_live=True, watch_s=900.0,
+                live_poll_s=120.0, every_s=900.0, settle_s=90.0, pace_s=25.0)
+    base.update(kw)
+    return H.HarvestConfig(**base)
+
+
+def _requests_paced(game, gap):
+    times = [t for _, t in game.requests]
+    return all(b - a >= gap - 1e-6 for a, b in zip(times, times[1:]))
+
+
+def test_watch_changing_live_list_pending_fetched_after_it_ended(tmp_path):
+    def live(t):  # PRO runs until ~300 s; one poll answers no entries (an NK error): it must not end anything
+        if t < 300:
+            return [PRO, LOW, CARD]
+        if t < 420:
+            return []
+        return [NEXT]
+
+    game = FakeGame(tmp_path, {("Live", "Any", 0): live,
+                               ("Popular", "Any", 0): [{"id": "POPZ", "room": "ZOMG_Club"}, {"id": "POPL",
+                                                                                           "room": "Lead"}]})
+    cfg = _watch_cfg(tmp_path)
+    h, log = _harvester(game, cfg)
+    s = h.run()
+    assert s["exit"] == H.EXIT_OK and s["stopped"] is None and game.quit_how == "term"
+    seen = log.kinds("live_seen")
+    assert [r["match_id"] for r in seen] == ["PROLIV"]  # Lead: not a pro room; CardBattle_Ceramic: not pro mode
+    assert seen[0]["room"] == "Ceramic_Club" and seen[0]["players"] == ["a", "b"] and seen[0]["map"] == "offside"
+    polls = log.kinds("live_poll")
+    assert polls[0]["skipped"] == {"room": 1, "mode": 1}
+    assert any(p["answered"] == [] for p in polls)  # the empty answer: no list counted as answered
+    ended = log.kinds("live_ended")
+    assert [r["match_id"] for r in ended] == ["PROLIV"] and ended[0]["pushed_out"] is False
+    lists = [(r, t) for r, t in game.requests if r.startswith("list")]
+    t_end = next(t for r, t in lists if r == "list Live/Any 0" and t >= 420)  # the first poll without PRO
+    fetches = [(r, t) for r, t in game.requests if r.startswith("fetch")]
+    assert [r for r, _ in fetches] == ["fetch POPZ", "fetch PROLIV"]
+    assert dict(fetches)["fetch PROLIV"] >= t_end + cfg.settle_s
+    lf = log.kinds("live_fetch")
+    assert [(r["match_id"], r["attempt"], r["result"]) for r in lf] == [("PROLIV", 1, "ok")]
+    # one request per pace_s, lists included; Popular listed once (every_s = the watch), Live every poll
+    assert _requests_paced(game, cfg.pace_s)
+    assert [r for r, _ in lists].count("list Popular/Any 0") == 1
+    n_live = [r for r, _ in lists].count("list Live/Any 0")
+    assert 6 <= n_live <= 8 and s["live_polls"] == n_live
+    assert (s["live_seen"], s["live_fetched"], s["live_pending"], s["live_dropped"]) == (1, 1, 0, 0)
+    pend = json.loads(cfg.pending_path().read_text())
+    assert pend["version"] == H.PENDING_VERSION and pend["pending"] == {}
+    assert log.kinds("watch_end")[0]["why"] == "watch time"
+
+
+def test_watch_retries_with_growing_delays_then_drops(tmp_path):
+    late = dict(PRO, id="LATE", created=1003)
+
+    def live(t):
+        return [PRO, late] if t < 100 else [NEXT]
+
+    def answer(mid, n):  # PRO never has a file; LATE has one from its second attempt on
+        return "nk_error" if mid == "PROLIV" else ("empty" if n == 1 else "ok")
+
+    game = FakeGame(tmp_path, {("Live", "Any", 0): live}, fetch_answer=answer)
+    cfg = _watch_cfg(tmp_path, lists=[(1, 1)], watch_s=2400.0)  # only the Live list
+    h, log = _harvester(game, cfg)
+    s = h.run()
+    pro = [t for r, t in game.requests if r == "fetch PROLIV"]
+    assert len(pro) == 4  # 1 + 3 retries
+    gaps = [b - a for a, b in zip(pro, pro[1:])]
+    for g, want in zip(gaps, cfg.live_retry_s):
+        assert want <= g <= want + 2 * cfg.pace_s + 5
+    rows = [(r["match_id"], r["attempt"], r["result"]) for r in log.kinds("live_fetch")]
+    assert ("PROLIV", 4, "nk_error") in rows and ("LATE", 1, "empty") in rows and ("LATE", 2, "ok") in rows
+    dropped = log.kinds("live_dropped")
+    assert [r["match_id"] for r in dropped] == ["PROLIV"] and "4 attempts" in dropped[0]["why"]
+    assert (s["live_fetched"], s["live_dropped"], s["live_pending"]) == (1, 1, 0)
+    assert s["fetched"] == 6 and _requests_paced(game, cfg.pace_s)
+
+
+def test_watch_pending_set_persists_across_two_harvesters(tmp_path):
+    game = FakeGame(tmp_path, {("Live", "Any", 0): [PRO, LOW]})
+    cfg = _watch_cfg(tmp_path, lists=[(1, 1)], watch_s=300.0)
+    h, log = _harvester(game, cfg)
+    s = h.run()
+    assert s["live_pending"] == 1 and s["fetched"] == 0  # still running when the watch ended
+    p = json.loads(cfg.pending_path().read_text())["pending"]
+    assert list(p) == ["PROLIV"] and p["PROLIV"]["ended_at"] is None and p["PROLIV"]["room"] == "Ceramic_Club"
+    assert p["PROLIV"]["created_ms"] == 1000 and p["PROLIV"]["lists"] == ["Live/Any"]
+    # the restart (a new game, later): the match is over; the second watch fetches it without seeing it again
+    game2 = FakeGame(tmp_path, {("Live", "Any", 0): [NEXT]}, t0=5000.0)
+    h2, log2 = _harvester(game2, cfg)
+    s2 = h2.run()
+    assert log2.kinds("live_resume")[0]["pending"] == 1 and s2["live_seen"] == 0
+    assert [r["match_id"] for r in log2.kinds("live_ended")] == ["PROLIV"]
+    assert [r for r, _ in game2.requests if r.startswith("fetch")] == ["fetch PROLIV"]
+    assert (s2["live_fetched"], s2["live_pending"]) == (1, 0)
+    assert json.loads(cfg.pending_path().read_text())["pending"] == {}
+    # a file that does not parse is kept aside and the watch starts empty
+    cfg.pending_path().write_text("{not json")
+    h3, log3 = _harvester(FakeGame(tmp_path, {}, t0=9000.0), _watch_cfg(tmp_path, lists=[(1, 1)], watch_s=60.0))
+    h3.run()
+    assert log3.kinds("live_pending_bad") and (tmp_path / "replays" / "pending_live.json.bad").read_text() == \
+        "{not json"
+
+
+def test_watch_stop_file_ends_the_watch(tmp_path):
+    game = FakeGame(tmp_path, {("Live", "Any", 0): [PRO]}, stop_at=400.0)
+    cfg = _watch_cfg(tmp_path, lists=[(1, 1)], watch_s=3600.0)
+    h, log = _harvester(game, cfg)
+    s = h.run()
+    assert s["exit"] == H.EXIT_OK and s["stopped"] and "stop file" in s["stopped"] and game.quit_how == "term"
+    assert all(t < 401.0 for _, t in game.requests) and game.t < 420.0
+    assert s["live_pending"] == 1 and "PROLIV" in json.loads(cfg.pending_path().read_text())["pending"]
+    assert log.kinds("quit") and log.rows[-1]["kind"] == "summary"
+
+
+def test_watch_max_fetches_and_dry(tmp_path):
+    entries = {("Live", "Any", 0): [PRO], ("Live", "Prestige", 0): [NEXT],
+               ("Popular", "Any", 0): [{"id": "P1"}, {"id": "P2"}, {"id": "P3"}]}
+    game = FakeGame(tmp_path, entries)
+    cfg = _watch_cfg(tmp_path, lists=[(3, 1), (1, 2)], rooms="", max_fetches=2)
+    h, log = _harvester(game, cfg)
+    s = h.run()
+    assert log.kinds("watch_end")[0]["why"] == "max fetches" and s["fetched"] == 2
+    assert [r for r, _ in game.requests] == ["list Live/Any 0", "list Live/Prestige 0", "list Popular/Any 0",
+                                             "fetch P1", "fetch P2"]
+    # no --rooms: every live entry is pending, from both live lists
+    assert {r["match_id"] for r in log.kinds("live_seen")} == {"PROLIV", "NEXTLIV"}
+    (tmp_path / "dry").mkdir()
+    game2 = FakeGame(tmp_path / "dry", {("Live", "Any", 0): lambda t: [PRO] if t < 100 else [LOW]})
+    h2, log2 = _harvester(game2, _watch_cfg(tmp_path / "dry", lists=[(1, 1)], dry=True, watch_s=600.0))
+    s2 = h2.run()
+    assert not [r for r, _ in game2.requests if r.startswith("fetch")] and s2["live_seen"] == 1
+    assert log2.kinds("live_ended") and s2["live_pending"] == 1  # ended and due, never fetched in a dry watch
+    # each poll reads its own answer, not an earlier identical "Live/Any page 0: 1 entries" line
+    assert [r["ids"] for r in log2.kinds("list")][:2] == [["PROLIV"], ["LOWLIV"]]
+
+
+def test_mode_filter_and_the_pinned_non_pro_modes():
+    from bloonsim.trace import dataset_tables as DT
+
+    assert H.NON_PRO_MODES == DT.NON_PRO_MODES
+    assert H.mode_ok({"mode": "Arena", "room": "Ceramic"}) and H.mode_ok({"mode": "Assault", "room": "Assault"})
+    assert not H.mode_ok({"mode": "CardBattle", "room": "CardBattle_Ceramic"})
+    assert not H.mode_ok({"mode": "", "room": "CardBattle_Ceramic_Club"}) and not H.mode_ok({"mode": "Defense"})
+    cfg = H.HarvestConfig(traces="/tmp/x", lists=[(3, 1), (1, 2), (2, 1), (1, 1)])
+    assert cfg.live_lists() == [(1, 1), (1, 2)] and cfg.other_lists() == [(3, 1), (2, 1)]
+    assert H.Harvester.fetch_result({"done": True, "bytes": 5, "nk_error": False, "saved": None,
+                                     "skipped": "/x/A.btdbreplay already holds these bytes"}) == "ok"
+    assert H.Harvester.fetch_result({"done": False, "timeout": True}) == "timeout"
+    assert H.Harvester.fetch_result({"done": True, "bytes": 9, "nk_error": True, "saved": "/x"}) == "nk_error"
+
+
+def test_cli_watch_flags(tmp_path, capsys):
+    from bloonsim.btv.__main__ import main
+
+    game = FakeGame(tmp_path, {("Live", "Any", 0): [PRO]})
+    made = {}
+
+    def factory(cfg, log):
+        made["cfg"] = cfg
+        return H.Harvester(cfg, launch=game.launch, attach=game.attach, log=log, sleep=game.sleep, clock=game.clock,
+                           now_ns=game.now_ns, wall=game.clock)
+
+    rc = main(["harvest", "--watch-live", "--dry", "--watch-s", "300", "--lists", "popular,live/prestige",
+               "--rooms", "pro", "--live-poll-s", "10", "--every-s", "1200", "--settle-s", "60", "--live-min-s",
+               "600", "--live-retry-s", "300,600", "--traces", str(tmp_path), "--log", str(tmp_path / "w.jsonl"),
+               "--quiet"], harvester=factory)
+    assert rc == 0
+    cfg = made["cfg"]
+    assert cfg.watch_live and cfg.watch_s == 300.0 and cfg.live_poll_s == 30.0  # floor
+    assert (cfg.every_s, cfg.settle_s, cfg.live_min_s, cfg.live_retry_s) == (1200.0, 60.0, 600.0, (300.0, 600.0))
+    assert cfg.live_lists() == [(1, 1), (1, 2)] and cfg.other_lists() == [(3, 1)]
+    out = json.loads(capsys.readouterr().out)
+    assert {"live_seen", "live_fetched", "live_pending", "live_polls"} <= set(out) and out["live_seen"] == 1
+    assert main(["harvest", "--watch-live", "--live-retry-s", "2m", "--traces", str(tmp_path), "--quiet",
+                 "--log", str(tmp_path / "x.jsonl")], harvester=factory) == 2
+    d = H.HarvestConfig(traces=tmp_path)
+    assert (d.watch_s, d.live_poll_s, d.every_s, d.settle_s, d.live_retry_s) == (3600.0, 120.0, 900.0, 90.0,
+                                                                                 (120.0, 300.0, 900.0))
