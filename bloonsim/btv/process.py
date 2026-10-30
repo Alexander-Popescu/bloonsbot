@@ -60,6 +60,10 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
                  harvest_fetch_req / harvest_fetch_done (match_id, bytes, nk_error, listed, note), harvest_refused
                  (seq, reason), harvest_note (seq, text: busy / not ready), harvest_timeout (what, seconds),
                  harvest_ignored / harvest_error (text)
+  hide           mode (``none`` / ``policy`` / ``hide`` / ``offscreen``), ok (``applied``: True, ``failed``: False),
+                 note: the hidden game window (btv-hide, ``BTDB_HIDE``; a later ``re-applied N`` line when the game
+                 showed / moved its window again); hide_pump: on (bool), note (the dylib calls the game's HTTP
+                 manager itself while the hidden window's frame is stalled, harvest only)
   warning        text (zlib failure, net ticks off the game thread, a skipped hook, an unknown feature name)
   other          text (a line no pattern knows; never raised on)
   ============== ==================================================================================================
@@ -173,6 +177,9 @@ _HRV_FETCH_DONE = re.compile(r"^harvest fetch (\S+) done: bytes=(\d+) nk_error=(
 _HRV_REFUSED = re.compile(r"^harvest (\d+) refused: (.*)$")
 _HRV_NOTE = re.compile(r"^harvest (\d+): (.*)$")
 _HRV_TIMEOUT = re.compile(r"^harvest (.*) timed out after (\d+) s \(no answer\)$")
+#: btv-hide: the hidden game window (BTDB_HIDE) and its network pump (recorder.cpp hide_*)
+_HIDE_PUMP = re.compile(r"^hide pump (on|off): (.*)$")
+_HIDE = re.compile(r"^hide (\S+): (applied|failed) \((.*)\)$")
 
 
 def _floats(s: str) -> tuple[float, ...]:
@@ -308,6 +315,11 @@ def parse_line(line: str) -> LogEvent | None:
             return ev("harvest_ignored", text=text)
         if m := _HRV_NOTE.match(text):
             return ev("harvest_note", seq=int(m.group(1)), text=m.group(2))
+    if text.startswith("hide "):
+        if m := _HIDE_PUMP.match(text):
+            return ev("hide_pump", on=m.group(1) == "on", note=m.group(2))
+        if m := _HIDE.match(text):
+            return ev("hide", mode=m.group(1), ok=m.group(2) == "applied", note=m.group(3))
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)

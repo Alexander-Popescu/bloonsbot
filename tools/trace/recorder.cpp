@@ -104,6 +104,9 @@
 //     With the `harvest` feature it also calls two of the client's own Battles TV request functions on the app's
 //     CReplayManager (SearchReplays, RequestReplayData), on the main thread between frames, only for a command the
 //     harvest loop issued, with the dormant / live-match refusal, one request outstanding and one per 5 s.
+//     With BTDB_HIDE (btv-hide) it hides the game window (AppKit calls on NSApp / the window only) and, with
+//     `harvest` on and the game's frame stalled by the hidden window, calls the game's HTTP manager's own Process()
+//     (the network update CApp::DrawView calls every frame); neither once dormant or during a live match.
 //
 // Environment
 //   BTDB_TRACE_DIR        output directory (created if missing)
@@ -111,6 +114,9 @@
 //   BTDB_TRACE_DISABLE    any value: do nothing
 //   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input,replay,harvest (default trace,ring,screen)
 //   BTDB_TRACE_HARVEST    harvest segment name (default btdb_harvest); "off" = no harvest even when the feature is on
+//   BTDB_HIDE             none (default: the window as today) | policy (activation policy Prohibited + the window
+//                         ordered out) | hide ([NSApp hide:]) | offscreen (the window moved far off screen, still
+//                         ordered in); see the "hidden game window" section
 //   BTDB_TRACE_INPUT      input segment name (default btdb_input, i.e. /btdb_input); "off" = no input even when the
 //                         feature is on
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
@@ -2890,6 +2896,280 @@ void harvest_close() {
     shm_unlink(("/" + g_hrv.name).c_str());  // the mapping stays
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// hidden game window (btv-hide, BTDB_HIDE; docs/live/BTV_HEADLESS_2026-10-29.md section "Hidden window").
+//   none       (default) today's behaviour: nothing is touched
+//   policy     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited] (no Dock icon, no menu bar) as
+//              soon as NSApp exists, then [window orderOut:nil] once the game window exists
+//   hide       [NSApp hide:nil] once the game window exists
+//   offscreen  [window setFrameOrigin:] to (kHideOffX, kHideOffY) once it exists; the window stays ordered in
+// All from a CFRunLoopTimer on the main run loop (the AppKit main thread), through the input drain's objc_msgSend
+// conventions and its NSApp -> AppDelegate -> glView -> window path. The state is re-checked every second and
+// re-applied when the game showed / moved its window again. With a mode other than none, App Nap is held off
+// (-[NSProcessInfo beginActivityWithOptions:reason:]) so a hidden process keeps its timers.
+// Where the Battles TV answers come from (hide.* evidence): the one IHttpRequestManager (CCurlHttpRequestManager,
+// CApp+0xa0, also the NK layer's s_HttpRequestMgr) runs curl on its own thread but calls the requests' callbacks only
+// from Process(), and Process() is called only from CApp::DrawView, i.e. inside the frame that drawRect: runs. A
+// window AppKit does not draw (ordered out, app hidden) stops the frame and with it every answer. So, with `harvest`
+// on, the timer is also the network pump: when CApp+0xfc (++ once per CApp::DrawView) has not moved for
+// kHideStallNs, it calls the manager's own Process() itself (the game's network update, separable from the frame:
+// no GL, no screen tick, no CApp::StartFrame barrier) every tick (60 Hz) until the game's frame runs again. Never
+// while dormant or during a live match: after go_dormant the timer touches neither the windows nor the game.
+enum : int { kHideNone = 0, kHidePolicy = 1, kHideHide = 2, kHideOffscreen = 3 };
+const char* const kHideNames[] = {"none", "policy", "hide", "offscreen"};
+constexpr double kHideTickS = 1.0 / 60.0;              // the pump's rate = the game's frame rate (drawRect: at vsync)
+constexpr uint64_t kHideStallNs = 250000000ull;        // no CApp::DrawView for 250 ms: the game's frame has stalled
+constexpr uint64_t kHideCheckNs = 1000000000ull;       // the window state is re-checked every second
+constexpr uint64_t kHideGiveUpNs = 300000000000ull;    // no game window after 300 s: failed
+constexpr uint32_t kHideMaxReapplyLogs = 20;
+constexpr uint32_t kHideMaxAttempts = 10;             // the first application: one attempt per second
+constexpr double kHideOffX = -12000.0, kHideOffY = -12000.0;  // the window server keeps origins within about 16000
+constexpr long kHidePolicyProhibited = 2;              // NSApplicationActivationPolicyProhibited
+constexpr unsigned long long kHideActivity = 0x00FFFFFFull & ~(1ull << 20);  // UserInitiatedAllowingIdleSystemSleep
+
+struct Hide {
+    int mode = kHideNone;
+    CFRunLoopTimerRef timer = nullptr;
+    uint64_t start_ns = 0;
+    uint64_t next_check_ns = 0;
+    bool policy_set = false;   // policy: setActivationPolicy: done
+    bool applied = false;      // the mode's window step done (its line logged)
+    bool failed = false;
+    bool dormant_seen = false;
+    uint32_t attempts = 0;
+    uint32_t reapplied = 0;
+    id activity = nullptr;     // the App Nap activity token (retained, never released)
+    // the network pump (harvest only)
+    uint32_t frames = 0;
+    uint64_t frame_ns = 0;
+    bool frames_known = false;
+    bool pumping = false;
+    bool pump_broken = false;
+    uint64_t pumps = 0;
+} g_hide;
+
+// main thread: NSApp and, once they exist, the game's NSGLView, its window and its app object (m_pAppClass)
+bool hide_find(id* app, id* view, id* win, uintptr_t* capp) {
+    static id* p_nsapp = reinterpret_cast<id*>(dlsym(RTLD_DEFAULT, "NSApp"));  // AppKit's global; never created here
+    *app = p_nsapp ? *p_nsapp : nullptr;
+    *view = *win = nullptr;
+    *capp = 0;
+    if (!*app) return false;
+    id del = msg_id(*app, "delegate");
+    if (!del || strcmp(class_of(del), "AppDelegate") != 0) return false;
+    id v = responds(del, sel("glView")) ? msg_id(del, "glView") : ivar_id(del, "m_glView");
+    if (!v || strcmp(class_of(v), "NSGLView") != 0) return false;
+    *view = v;
+    *capp = reinterpret_cast<uintptr_t>(ivar_id(v, "m_pAppClass"));
+    *win = msg_id(v, "window");
+    return *win != nullptr;
+}
+
+inline bool hide_bool(id o, const char* s) {
+    return o && reinterpret_cast<signed char (*)(id, SEL)>(objc_msgSend)(o, sel(s)) != 0;
+}
+
+// App Nap off for the rest of the process (a hidden app's timers would be throttled to seconds)
+void hide_hold_activity() {
+    if (g_hide.activity) return;
+    id pi = msg_id(reinterpret_cast<id>(objc_getClass("NSProcessInfo")), "processInfo");
+    SEL s = sel("beginActivityWithOptions:reason:");
+    if (!pi || !responds(pi, s)) return;
+    id why = reinterpret_cast<id>(const_cast<void*>(static_cast<const void*>(
+        CFSTR("btdb recorder: hidden window (BTDB_HIDE), the Battles TV harvest keeps running"))));
+    id tok = reinterpret_cast<id (*)(id, SEL, unsigned long long, id)>(objc_msgSend)(pi, s, kHideActivity, why);
+    if (tok) g_hide.activity = msg_id(tok, "retain");
+}
+
+// one attempt at the mode's window step (main thread); true when it is in effect. *note: what was done / seen.
+bool hide_apply(id app, id win, char* note, size_t n, bool again) {
+    long num = reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber"));
+    switch (g_hide.mode) {
+        case kHidePolicy: {
+            if (!hide_bool(win, "isVisible")) {
+                if (!again) snprintf(note, n, "window %ld already not visible", num);
+                return true;
+            }
+            reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(win, sel("orderOut:"), nullptr);
+            bool vis = hide_bool(win, "isVisible");
+            snprintf(note, n, "window %ld ordered out: visible=%d", num, vis ? 1 : 0);
+            return !vis;
+        }
+        case kHideHide: {
+            if (hide_bool(app, "isHidden")) {
+                if (!again) snprintf(note, n, "app already hidden (window %ld)", num);
+                return true;
+            }
+            reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(app, sel("hide:"), nullptr);
+            bool hid = hide_bool(app, "isHidden");
+            snprintf(note, n, "[NSApp hide:nil] window %ld: hidden=%d visible=%d", num, hid ? 1 : 0,
+                     hide_bool(win, "isVisible") ? 1 : 0);
+            return hid;
+        }
+        case kHideOffscreen: {
+            NSRectX f{};
+            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&f, win, sel("frame"));
+            if (std::fabs(f.x - kHideOffX) < 1.0 && std::fabs(f.y - kHideOffY) < 1.0) {
+                if (!again) snprintf(note, n, "window %ld already at (%.1f, %.1f)", num, f.x, f.y);
+                return true;
+            }
+            reinterpret_cast<void (*)(id, SEL, NSPointX)>(objc_msgSend)(win, sel("setFrameOrigin:"),
+                                                                        NSPointX{kHideOffX, kHideOffY});
+            NSRectX g{};
+            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&g, win, sel("frame"));
+            bool ok = std::fabs(g.x - kHideOffX) < 1.0 && std::fabs(g.y - kHideOffY) < 1.0;
+            snprintf(note, n, "window %ld moved from (%.1f, %.1f) to frame (%.1f, %.1f, %.1f, %.1f), visible=%d", num,
+                     f.x, f.y, g.x, g.y, g.w, g.h, hide_bool(win, "isVisible") ? 1 : 0);
+            return ok;
+        }
+    }
+    return true;
+}
+
+// the network pump: the game's own HTTP update while its frame has stalled (harvest on, never dormant / live match)
+void hide_pump(uintptr_t capp, uint64_t now) {
+    if (!g_feat_harvest || !g_hrv.seg || g_hide.pump_broken || !capp || harvest_refusing()) return;
+    uint32_t frames = rd<uint32_t>(capp, APP_FRAMES);  // hide.frame_count
+    if (!g_hide.frames_known || frames != g_hide.frames) {
+        g_hide.frames = frames;
+        g_hide.frame_ns = now;
+        g_hide.frames_known = true;
+        if (g_hide.pumping) {
+            g_hide.pumping = false;
+            logf("hide pump off: the game's frame runs again (CApp::DrawView %u), %llu pumped updates", frames,
+                 (unsigned long long)g_hide.pumps);
+        }
+        return;
+    }
+    if (now - g_hide.frame_ns < kHideStallNs || frames == 0) return;  // (0: no frame ran yet, nothing to pump)
+    uintptr_t http = rp(capp, APP_HTTP);  // hide.http_store (CApp::LoadContent creates it before the first frame)
+    if (!http) return;
+    uintptr_t vt = rp(http, 0);
+    if (rp(capp, 0) != slid(D_vtable_for_CBloonsTD5Game) + 0x10 ||
+        vt != slid(D_vtable_for_CCurlHttpRequestManager) + 0x10 ||
+        rd<uintptr_t>(vt, 0x20) != slid(CALL_CCurlHttpRequestManager_Process)) {
+        g_hide.pump_broken = true;
+        logf("hide pump off: not the verified objects (app vtable %#lx, HTTP manager %#lx vtable %#lx): no pump",
+             (unsigned long)unslid(rp(capp, 0)), (unsigned long)http, (unsigned long)unslid(vt));
+        return;
+    }
+    if (!g_hide.pumping) {
+        g_hide.pumping = true;
+        logf("hide pump on: no CApp::DrawView for %llu ms (frame %u): CCurlHttpRequestManager::Process at 60 Hz",
+             (unsigned long long)((now - g_hide.frame_ns) / 1000000ull), frames);
+    }
+    try {
+        reinterpret_cast<void (*)(void*)>(slid(CALL_CCurlHttpRequestManager_Process))(reinterpret_cast<void*>(http));
+        ++g_hide.pumps;
+    } catch (...) {
+        g_hide.pump_broken = true;
+        logf("hide pump off: Process raised an exception: no pump");
+    }
+}
+
+// CFRunLoopTimer callback on the main run loop (common modes)
+void hide_tick(CFRunLoopTimerRef, void*) {
+    if (g_dormant || g_live_online) {  // dormant rule: no window, no game call (a live private match: none either)
+        if (g_dormant && !g_hide.dormant_seen) {
+            g_hide.dormant_seen = true;
+            if (g_hide.pumping) logf("hide pump off: the recorder is dormant");
+            g_hide.pumping = false;
+        }
+        return;
+    }
+    if (pthread_main_np() != 1) return;
+    uint64_t now = wall_now_ns();
+    void* pool = objc_autoreleasePoolPush();
+    id app = nullptr, view = nullptr, win = nullptr;
+    uintptr_t capp = 0;
+    bool have = hide_find(&app, &view, &win, &capp);
+    const char* mode = kHideNames[g_hide.mode];
+    try {
+        if (!g_hide.applied && !g_hide.failed) {
+            if (g_hide.mode == kHidePolicy && app && !g_hide.policy_set) {
+                SEL s = sel("setActivationPolicy:");
+                bool ok = responds(app, s) &&
+                          reinterpret_cast<signed char (*)(id, SEL, long)>(objc_msgSend)(app, s, kHidePolicyProhibited);
+                g_hide.policy_set = true;
+                long pol = responds(app, sel("activationPolicy"))
+                               ? reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(app, sel("activationPolicy"))
+                               : -1;
+                if (!ok) logf("hide policy: failed (setActivationPolicy:Prohibited returned NO, policy now %ld)", pol);
+            }
+            if (have && now >= g_hide.next_check_ns) {  // one attempt per second until it holds
+                char note[256] = "";
+                bool ok = hide_apply(app, win, note, sizeof note, false);
+                hide_hold_activity();
+                ++g_hide.attempts;
+                if (ok) {
+                    g_hide.applied = true;
+                    long pol = responds(app, sel("activationPolicy"))
+                                   ? reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(app, sel("activationPolicy"))
+                                   : -1;
+                    logf("hide %s: applied (%s; activation policy %ld; App Nap %s)", mode, note, pol,
+                         g_hide.activity ? "held off" : "not held off");
+                } else if (g_hide.attempts >= kHideMaxAttempts) {  // 10 attempts, one per second
+                    g_hide.failed = true;
+                    logf("hide %s: failed (%s; after %u attempts)", mode, note, g_hide.attempts);
+                }
+                g_hide.next_check_ns = now + kHideCheckNs;
+            } else if (!have && now - g_hide.start_ns > kHideGiveUpNs) {
+                g_hide.failed = true;
+                logf("hide %s: failed (no game window after %llu s)", mode,
+                     (unsigned long long)(kHideGiveUpNs / 1000000000ull));
+            }
+        } else if (g_hide.applied && have && now >= g_hide.next_check_ns) {
+            g_hide.next_check_ns = now + kHideCheckNs;
+            char note[256] = "";
+            bool ok = hide_apply(app, win, note, sizeof note, true);
+            if (note[0] && g_hide.reapplied < kHideMaxReapplyLogs) {  // the game showed / moved its window again
+                ++g_hide.reapplied;
+                if (ok)
+                    logf("hide %s: applied (re-applied %u: %s)", mode, g_hide.reapplied, note);
+                else
+                    logf("hide %s: failed (re-applied %u: %s)", mode, g_hide.reapplied, note);
+            }
+        }
+        hide_pump(capp, now);
+    } catch (...) {
+        g_hide.failed = true;
+        logf("hide %s: failed (an exception in the AppKit calls; nothing further is tried)", mode);
+    }
+    objc_autoreleasePoolPop(pool);
+}
+
+// recorder_init: BTDB_HIDE = none (default) | policy | hide | offscreen. Never fatal.
+void hide_open() {
+    const char* e = getenv("BTDB_HIDE");
+    std::string v = (e && *e) ? e : "none";
+    int mode = -1;
+    for (int i = 0; i < 4; ++i)
+        if (v == kHideNames[i]) mode = i;
+    if (mode < 0) {
+        logf("hide none: failed (BTDB_HIDE '%s' is not none, policy, hide or offscreen: the window is left as it is)",
+             v.c_str());
+        return;
+    }
+    g_hide.mode = mode;
+    if (mode == kHideNone) {  // today's behaviour; a line only when it was asked for explicitly
+        if (e && *e) logf("hide none: applied (BTDB_HIDE none: the window is left as it is)");
+        return;
+    }
+    g_hide.start_ns = wall_now_ns();
+    CFRunLoopTimerRef t = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + kHideTickS,
+                                               kHideTickS, 0, 0, &hide_tick, nullptr);
+    if (!t) {
+        logf("hide %s: failed (the timer could not be created)", kHideNames[mode]);
+        return;
+    }
+    g_hide.timer = t;
+    CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);  // fires on the main thread once it runs
+}
+
+void hide_close() {
+    if (g_hide.timer) CFRunLoopTimerInvalidate(g_hide.timer);
+}
+
 template <int I>
 void hk_fixed_n(void* ctrl, const void* gt);
 
@@ -3217,6 +3497,7 @@ void recorder_init() {
         logf("harvest segment off: the harvest feature needs the replay feature");
     else if (g_feat_harvest)
         harvest_open();
+    hide_open();  // btv-hide: BTDB_HIDE (default none: nothing)
 }
 
 __attribute__((destructor)) void recorder_fini() {
@@ -3226,6 +3507,7 @@ __attribute__((destructor)) void recorder_fini() {
     screen_close();
     input_close();
     harvest_close();
+    hide_close();
     logf("recorder unloaded (net ticks off the game thread: %llu)", (unsigned long long)g_net_off_thread);
 }
 

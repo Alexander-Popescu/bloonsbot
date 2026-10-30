@@ -35,6 +35,13 @@ reads a slot only once seq and crc match: this process is arm64-native, the game
 Launch posture: ``BTDB_TRACE_FEATURES=replay,harvest`` (:data:`HARVEST_FEATURES`). ``screen`` and ``input`` are not
 needed: the request path reaches the app through ``NSApp`` -> ``AppDelegate`` -> ``glView`` -> ``m_pAppClass`` itself,
 and nothing is clicked. ``replay`` also arms the dormant rule (the ``CGameScreen::Process`` match detector).
+
+Hidden window (btv-hide, ``--hide``, default :data:`DEFAULT_HIDE` = ``policy``): ``BTDB_HIDE`` (``launch_traced``),
+the dylib hides the game window (``none`` / ``policy`` / ``hide`` / ``offscreen``) and logs ``hide <mode>: applied
+(...)`` / ``failed (...)``; while the hidden window's frame is stalled it pumps the game's HTTP manager itself
+(``hide pump on: ...``), because the client delivers every answer from inside the frame
+(``docs/live/BTV_HEADLESS_2026-10-29.md`` "Hidden window"). The session log carries those lines (``recorder`` rows)
+and the summary the last ``hide`` line and the pump's on / off count.
 """
 
 from __future__ import annotations
@@ -50,6 +57,10 @@ from typing import Any, Callable, Iterable, Sequence
 
 DEFAULT_NAME = "btdb_harvest"
 HARVEST_FEATURES = "replay,harvest"
+#: ``BTDB_HIDE`` modes (``tools/trace/launch_traced.py`` HIDE_MODES = recorder.cpp ``kHideNames``) and the harvest's
+#: default: no window, no Dock icon
+HIDE_MODES = ("none", "policy", "hide", "offscreen")
+DEFAULT_HIDE = "policy"
 MAGIC = b"BTDBHRV1"
 VERSION = 1
 SIZE = 4096
@@ -463,6 +474,7 @@ class HarvestConfig:
     include_live: bool = False  # running matches have no replay file yet (the client spectates them instead)
     stop_file: Path | None = None
     features: str = HARVEST_FEATURES
+    hide: str = DEFAULT_HIDE  # BTDB_HIDE of the launch (HIDE_MODES)
     recorder_wait_s: float = 30.0
     armed_wait_s: float = 30.0
     ready_wait_s: float = 240.0  # NOT_READY retried this long (the game loads, logs in, reads the BTV settings)
@@ -473,6 +485,9 @@ class HarvestConfig:
 
     def __post_init__(self) -> None:
         self.traces = Path(os.path.abspath(self.traces))
+        self.hide = str(self.hide).strip().lower()
+        if self.hide not in HIDE_MODES:
+            raise ValueError(f"hide {self.hide!r}: one of {', '.join(HIDE_MODES)}")
 
     def stop_path(self) -> Path:
         return Path(self.stop_file) if self.stop_file is not None else self.traces / "STOP"
@@ -511,7 +526,7 @@ class Harvester:
         for e in new:
             self.events.append(e)
             if e.kind.startswith("harvest") and e.kind != "harvest_entry" or e.kind in (
-                    "replay_saved", "replay_skip", "dormant", "replay_off", "inactive"):
+                    "replay_saved", "replay_skip", "dormant", "replay_off", "inactive", "hide", "hide_pump"):
                 self.log.row("recorder", event=e.kind, **{k: v for k, v in e.data.items()})
         return new
 
@@ -625,7 +640,7 @@ class Harvester:
     # ---- the session ----
     def start(self) -> None:
         self.proc = self._launch()
-        self.log.row("launched", pid=getattr(self.proc, "pid", None), features=self.cfg.features)
+        self.log.row("launched", pid=getattr(self.proc, "pid", None), features=self.cfg.features, hide=self.cfg.hide)
         # Every recorder.log line is read through pump() so none is lost: GameProcess.wait_recorder_ready returns
         # at the `hooks armed` line and drops the rest of that poll batch, which on 2026-10-29 20:21 held the
         # `replay hook armed` and `harvest ... armed` lines written in the same second (the run then timed out).
@@ -708,17 +723,29 @@ class Harvester:
                 self.log.row("quit", how=how)
             if self.seg is not None:
                 self.seg.close()
+        summary.update(self.hide_summary())
         self.log.row("summary", **summary)
         return summary
 
+    def hide_summary(self) -> dict[str, Any]:
+        """``hide``: the asked mode and the dylib's last ``hide`` line (ok / note; None when it wrote none: an old
+        dylib, or ``none``); ``pump_on`` / ``pump_off``: how often the dylib started / stopped pumping the game's HTTP
+        manager (the hidden window's frame stalled / ran again)."""
+        lines = [e for e in self.events if e.kind == "hide"]
+        last = lines[-1] if lines else None
+        pumps = [e for e in self.events if e.kind == "hide_pump"]
+        return {"hide": {"mode": self.cfg.hide, "ok": last["ok"] if last else None,
+                         "note": last["note"] if last else None, "lines": len(lines)},
+                "pump_on": sum(1 for e in pumps if e["on"]), "pump_off": sum(1 for e in pumps if not e["on"])}
+
 
 def real_harvester(cfg: HarvestConfig, log: Any) -> Harvester:
-    """The real components: ``process.launch`` (features :data:`HARVEST_FEATURES`; the segment keeps its default
-    name, the dylib's ``harvest ... armed`` line names it) and :meth:`HarvestSeg.attach`."""
+    """The real components: ``process.launch`` (features :data:`HARVEST_FEATURES`, ``BTDB_HIDE`` = ``cfg.hide``; the
+    segment keeps its default name, the dylib's ``harvest ... armed`` line names it) and :meth:`HarvestSeg.attach`."""
     from bloonsim.btv import process as P
 
     def launch() -> Any:
-        return P.launch(dir=str(cfg.traces), recorder=True, features=cfg.features)
+        return P.launch(dir=str(cfg.traces), recorder=True, features=cfg.features, hide=cfg.hide)
 
     return Harvester(cfg, launch=launch, attach=HarvestSeg.attach, log=log)
 

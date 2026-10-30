@@ -606,6 +606,33 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("harvest.meta_duration_key", 0x100179789, r"0x100b60344", "SMatchMetadata: key \"duration\" (ms) ..."),
     ("harvest.meta_duration", 0x10017979C, r"lea\s+rsi, \[r13 \+ 0x158\]", "... this+0x158 ..."),
     ("harvest.meta_duration_read", 0x1001797AE, r"call\s+0x100029ac4", "... by ReadIfExists<unsigned long long>"),
+    # ---- btv-hide (BTDB_HIDE, docs/live/BTV_HEADLESS_2026-10-29.md "Hidden window") ----
+    # where the Battles TV answers are delivered: the one IHttpRequestManager (a CCurlHttpRequestManager at CApp+0xa0,
+    # also the NK layer's s_HttpRequestMgr) runs curl on its own thread but calls the request callbacks only from
+    # Process(), whose one call site is CApp::DrawView, i.e. inside the frame (drawRect: -> drawView)
+    ("hide.http_create", 0x1007489AF, r"call\s+0x10088a2b3", "CApp::LoadContent: CreateHttpRequestManager() ..."),
+    ("hide.http_store", 0x1007489B7, r"mov\s+qword ptr \[rbx \+ 0xa0\], rax", "... at CApp+0xa0 (APP_HTTP)"),
+    ("hide.http_nk_arg", 0x10001F048, r"mov\s+rdi, qword ptr \[rbx \+ 0xa0\]", "CBloonsTD5Game::LoadContent: CApp+0xa0 ..."),
+    ("hide.http_nk_set", 0x10001F04F, r"call\s+0x10084a108", "... nk_set_http_interface(it)"),
+    ("hide.http_nk_store", 0x10084A10C, r"0x100d73288", "nk_set_http_interface: STUFF_TO_REFACTOR::s_HttpRequestMgr = it"),
+    ("hide.http_send", 0x10084C189, r"0x100d73288", "NKEndpoints::sendMessage sends through s_HttpRequestMgr"),
+    ("hide.list_send", 0x100716677, r"call\s+0x10084c010", "NKRequestFactory::GenerateRequest (NKModule::Request: the list) -> sendMessage"),
+    ("hide.file_send", 0x1008459A3, r"call\s+0x10084c010", "BA_FileWebRequest::Start (NKFileClient::Download: the fetch) -> sendMessage"),
+    ("hide.curl_thread", 0x10088BECA, r"call\s+0x10088c435", "CCurlHttpRequestManager::ConsumerThread: curl_multi_perform on its own thread (no callback)"),
+    ("hide.process_complete", 0x10088B541, r"call\s+qword ptr \[rax \+ 0x10\]", "CCurlHttpRequestManager::Process: a finished request (state 4) -> IHttpCallback::HttpComplete"),
+    ("hide.process_failed", 0x10088B587, r"call\s+qword ptr \[rax \+ 0x18\]", "... a failed one (state 5) -> HttpFailed"),
+    ("hide.list_functor", 0x100827297, r"0x100c52d68", "NKModule::Request: the request's IHttpCallback is an HttpCallbackFunctor ..."),
+    ("hide.list_functor_fn", 0x100827BF5, r"jmp\s+0x1008256fe", "... whose function is NKModule::ProcessResponse"),
+    ("hide.list_search_cb", 0x1008A8908, r"0x1008a8ad8", "NKModuleUtility::Search: the response -> NKModuleUtility::SearchResponse ..."),
+    ("hide.list_manager_cb", 0x100314089, r"0x1003148d0", "... -> CReplayManager::SearchReplaysResponse (bound in SearchReplays) -> the callback"),
+    ("hide.file_complete", 0x100846062, r"call\s+0x100832e7a", "BA_FileWebRequest::HttpComplete -> NKFileClientImpl::ProcessBHTree (the download continues inside Process)"),
+    ("hide.frame_capp", 0x100021B99, r"call\s+0x1007482f0", "CBloonsTD5Game::DrawView -> CApp::DrawView"),
+    ("hide.frame_count", 0x1007482F9, r"inc\s+dword ptr \[rdi \+ 0xfc\]", "CApp::DrawView: ++CApp+0xfc every frame (APP_FRAMES)"),
+    ("hide.frame_http_load", 0x100748304, r"mov\s+rdi, qword ptr \[rbx \+ 0xa0\]", "CApp::DrawView: the HTTP manager ..."),
+    ("hide.frame_http_process", 0x10074830E, r"call\s+qword ptr \[rax \+ 0x20\]", "... ->Process() (vtbl+0x20), once per frame"),
+    ("hide.drawview_app", 0x1008B8ABC, r"call\s+qword ptr \[rax \+ 0x30\]", "-[NSGLView drawView]: CApp::StartFrame, the app's DrawView (vtbl+0x30), CApp::EndFrame"),
+    ("hide.startframe_barrier", 0x10074834E, r"call\s+0x1007fe980", "CApp::StartFrame: boost::barrier::wait() (a whole frame is not ours to run)"),
+    ("hide.drawrect_animating", 0x1008B8B11, r"cmp\s+byte ptr \[rdi \+ rax\], 0x0", "-[NSGLView drawRect:]: drawView only while NSGLView.animating"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -730,6 +757,10 @@ DATA_SYMBOLS: dict[str, int] = {
     "Replays::Settings::iMinPrestige": 0x100C624F8,
     "Replays::Settings::uMinLongLiveDurationMS": 0x100C62500,
     "Replays::Settings::uMinLongReplayDurationMS": 0x100C62508,
+    # btv-hide: the HTTP manager whose Process() the hidden-window pump calls (hide.*)
+    "vtable for CCurlHttpRequestManager": 0x100C560E8,
+    "vtable for HttpCallbackFunctor": 0x100C52D58,
+    "STUFF_TO_REFACTOR::s_HttpRequestMgr": 0x100D73288,
 }
 
 # Game functions the recorder CALLS (btv-headless): emitted as CALL_<ident>; the symbol must sit at the address.
@@ -746,6 +777,8 @@ CALLS: dict[str, tuple[int, str]] = {
         "std::__1::allocator<char>> const&, std::__1::function<void (std::__1::vector<unsigned char, "
         "std::__1::allocator<unsigned char>>, NKError const*)> const&)"),
     "GetMatchmakingVersionString": (0x10082DC66, "LegacyNet::GetMatchmakingVersionString()"),
+    # btv-hide: the network pump of a hidden window (only while the game's own frame has stalled; hide.*)
+    "CCurlHttpRequestManager_Process": (0x10088B49E, "CCurlHttpRequestManager::Process()"),
 }
 
 # Functions used as lldb breakpoints (name -> address); verified against nm.
@@ -874,6 +907,15 @@ FUNCTIONS: dict[str, int] = {
     "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>"
     "(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, "
     "std::__1::char_traits<char>, std::__1::allocator<char>>)": 0x100016F70,
+    # btv-hide: the HTTP answer path (hide.*)
+    "CreateHttpRequestManager()": 0x10088A2B3,
+    "nk_set_http_interface(IHttpRequestManager*)": 0x10084A108,
+    "CCurlHttpRequestManager::ConsumerThread()": 0x10088B816,
+    "HttpCallbackFunctor::HttpComplete(SHttpRequest const&)": 0x1007C1CAC,
+    "NKModule::ProcessResponse(SHttpRequest const&)": 0x1008256FE,
+    "BA_FileWebRequest::HttpComplete(SHttpRequest const&)": 0x100845DD8,
+    "CApp::StartFrame()": 0x10074833E,
+    "CApp::EndFrame()": 0x100748410,
 }
 
 # Virtual slots the evidence relies on: (name, vtable entry address, expected function address)
@@ -889,6 +931,10 @@ VTABLE_SLOTS: list[tuple[str, int, int]] = [
     ("CScreenManager vtable: typeinfo for CScreenManager", 0x100C5D530, 0x100C5D660),
     # replay dump: the hooked __func vtable is the DownloadedReplay one (its typeinfo), operator() at address point +0x30
     ("DownloadedReplay __func vtable: typeinfo for that __func", 0x100C1B1A8, 0x100C1B208),
+    # btv-hide: the HTTP manager's Process (CApp::DrawView's vcall +0x20) and the callbacks it invokes (+0x10 / +0x18)
+    ("CCurlHttpRequestManager vtbl+0x20 = Process", 0x100C560E8 + 0x10 + 0x20, 0x10088B49E),
+    ("HttpCallbackFunctor vtbl+0x10 = HttpComplete", 0x100C52D58 + 0x10 + 0x10, 0x1007C1CAC),
+    ("HttpCallbackFunctor vtbl+0x18 = HttpFailed", 0x100C52D58 + 0x10 + 0x18, 0x1007C1CD6),
 ]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -913,6 +959,8 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "uf_case_trending": (0x100387A14, "<i", 0x1003877CB - 0x100387A10),
     "uf_case_popular": (0x100387A18, "<i", 0x100387766 - 0x100387A10),
     "uf_case_followed": (0x100387A1C, "<i", 0x100387801 - 0x100387A10),
+    # btv-hide: -[NSGLView prepareOpenGL]'s frame timer interval (2 ms; drawRect: then runs at the display's rate)
+    "frame_timer_interval": (0x100B43720, "<d", 0.002),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by
@@ -975,7 +1023,9 @@ LAYOUT: dict[str, dict[str, int]] = {
     # btv-memscreen: CApp+0x38 CScreenManager* (app.*); CBaseScreen child std::list end node at +0xe0 (.prev +0xe0 =
     # last = top, .next +0xe8 = first), size +0xf0, name std::string +0x118 (sm.*, screen.*); list node {prev, next
     # +0x8, value +0x10}; SMatchMetadata copy at SGameScreenPacket+0xaf8, players[2] at +0x160 stride 0x68, name +0
-    "APP": {"SCREEN_MANAGER": 0x38, "GSP": 0x298},  # GSP: harvest.app_gsp_store (the app's CGameSystemPointers*)
+    # GSP: harvest.app_gsp_store (the app's CGameSystemPointers*); btv-hide: HTTP = hide.http_store (the
+    # IHttpRequestManager*), FRAMES = hide.frame_count (u32, ++ per CApp::DrawView)
+    "APP": {"SCREEN_MANAGER": 0x38, "GSP": 0x298, "HTTP": 0xA0, "FRAMES": 0xFC},
     "SCREEN": {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118},
     "LNODE": {"NEXT": 0x8, "VALUE": 0x10},
     # v8: the room fields (meta.room_*): name std::string +0x68, crc u64 +0x80, icon std::string +0x88

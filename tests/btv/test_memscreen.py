@@ -296,7 +296,8 @@ def test_real_battles_tv_trace_still_reads_and_has_no_players():
 def test_generated_layout_carries_the_new_offsets_and_evidence():
     lay = json.loads(LAYOUT_JSON.read_text(encoding="utf-8"))
     L = lay["layout"]
-    assert L["APP"] == {"SCREEN_MANAGER": 0x38, "GSP": 0x298}  # btv-headless: harvest.app_gsp_store
+    # btv-headless: harvest.app_gsp_store; btv-hide: hide.http_store / hide.frame_count
+    assert L["APP"] == {"SCREEN_MANAGER": 0x38, "GSP": 0x298, "HTTP": 0xA0, "FRAMES": 0xFC}
     assert L["SCREEN"] == {"CHILDREN": 0xE0, "CHILDREN_NEXT": 0xE8, "N_CHILDREN": 0xF0, "NAME": 0x118}
     assert L["LNODE"] == {"NEXT": 0x8, "VALUE": 0x10}
     assert L["SMETA"] == {"IN_PACKET": 0xAF8, "PLAYERS": 0x160, "PLAYER_STRIDE": 0x68, "PLAYER_NAME": 0x0,

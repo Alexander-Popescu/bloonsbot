@@ -490,3 +490,160 @@ def test_cli_harvest(tmp_path, capsys):
     assert rows[-1]["kind"] == "summary"
     assert main(["harvest", "--lists", "recent", "--traces", str(tmp_path), "--quiet",
                  "--log", str(tmp_path / "x.jsonl")], harvester=factory) == 2
+    assert cfg.hide == "policy"  # btv-hide: the harvest's default window = none, no Dock icon
+
+
+# ---- btv-hide: the hidden game window (BTDB_HIDE) ------------------------------------------------------------------
+HIDE_LINES = {
+    "hide policy: applied (window 1234 ordered out: visible=0; activation policy 2; App Nap held off)":
+        ("hide", {"mode": "policy", "ok": True,
+                  "note": "window 1234 ordered out: visible=0; activation policy 2; App Nap held off"}),
+    "hide offscreen: failed (window 7 moved from (0.0, 0.0) to frame (0.0, 0.0, 1280.0, 800.0), visible=1)":
+        ("hide", {"mode": "offscreen", "ok": False,
+                  "note": "window 7 moved from (0.0, 0.0) to frame (0.0, 0.0, 1280.0, 800.0), visible=1"}),
+    "hide hide: applied (re-applied 2: [NSApp hide:nil] window 7: hidden=1 visible=0)":
+        ("hide", {"mode": "hide", "ok": True, "note": "re-applied 2: [NSApp hide:nil] window 7: hidden=1 visible=0"}),
+    "hide none: failed (BTDB_HIDE 'x' is not none, policy, hide or offscreen: the window is left as it is)":
+        ("hide", {"mode": "none", "ok": False,
+                  "note": "BTDB_HIDE 'x' is not none, policy, hide or offscreen: the window is left as it is"}),
+    "hide pump on: no CApp::DrawView for 250 ms (frame 912): CCurlHttpRequestManager::Process at 60 Hz":
+        ("hide_pump", {"on": True,
+                       "note": "no CApp::DrawView for 250 ms (frame 912): CCurlHttpRequestManager::Process at 60 Hz"}),
+    "hide pump off: the game's frame runs again (CApp::DrawView 913), 42 pumped updates":
+        ("hide_pump", {"on": False, "note": "the game's frame runs again (CApp::DrawView 913), 42 pumped updates"}),
+}
+
+
+def test_hide_lines_parse_and_every_hide_format_is_typed():
+    from tests.btv.test_process import _c_formats, _render
+
+    for line, (kind, data) in HIDE_LINES.items():
+        e = P.parse_line("[2026-10-29 20:00:00] " + line)
+        assert (e.kind, e.data) == (kind, data), line
+    fmts = [f for f in _c_formats(_src()) if f.startswith("hide")]
+    assert len(fmts) >= 12
+    kinds = set()
+    for f in fmts:
+        e = P.parse_line("[2026-10-29 20:00:00] " + _render(f))
+        assert e is not None and e.kind in ("hide", "hide_pump"), f
+        kinds.add(e.kind)
+    assert kinds == {"hide", "hide_pump"}
+    # every applied / failed line names the mode first and puts the detail in parentheses
+    for f in fmts:
+        if not f.startswith("hide pump"):
+            assert re.match(r"^hide (%s|none|policy|hide|offscreen): (applied|failed) \(.*\)$", f), f
+
+
+def test_hide_modes_and_safety_rules_in_the_source():
+    src = _src()
+    assert 'kHideNames[] = {"none", "policy", "hide", "offscreen"}' in src
+    lt = P.launcher()
+    assert lt.HIDE_MODES == H.HIDE_MODES == ("none", "policy", "hide", "offscreen")
+    assert 'getenv("BTDB_HIDE")' in src
+    op = _fn(src, "void hide_open()", "void hide_close()")
+    assert "CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes)" in op and "&hide_tick" in op
+    assert op.index("if (mode == kHideNone) {") < op.index("CFRunLoopTimerCreate(")  # none: no timer at all
+    tick = _fn(src, "void hide_tick(", "void hide_open()")
+    # dormant rule: before any AppKit call or game call, the tick returns once dormant or in a live match
+    first = tick.index("if (g_dormant || g_live_online) {")
+    for call in ("hide_find(", "setActivationPolicy:", "hide_apply(", "hide_pump("):
+        assert first < tick.index(call), call
+    assert "pthread_main_np() != 1" in tick
+    ap = _fn(src, "bool hide_apply(", "void hide_pump(")
+    for s in ('sel("orderOut:")', 'sel("hide:")', 'sel("setFrameOrigin:")'):
+        assert s in ap, s
+    assert "kHidePolicyProhibited = 2;" in src  # NSApplicationActivationPolicyProhibited
+    # the pump: harvest only, never refusing (dormant / live match), only while the frame is stalled, only on the
+    # verified objects, and it calls the game's own HTTP update (nothing of ours goes to the network)
+    pump = _fn(src, "void hide_pump(", "void hide_tick(")
+    assert "if (!g_feat_harvest || !g_hrv.seg || g_hide.pump_broken || !capp || harvest_refusing()) return;" in pump
+    assert "rd<uint32_t>(capp, APP_FRAMES)" in pump and "kHideStallNs" in pump
+    checks = pump.index("slid(D_vtable_for_CCurlHttpRequestManager) + 0x10")
+    assert checks < pump.index("reinterpret_cast<void (*)(void*)>(slid(CALL_CCurlHttpRequestManager_Process))")
+    assert "rd<uintptr_t>(vt, 0x20) != slid(CALL_CCurlHttpRequestManager_Process)" in pump
+    init = _fn(src, "void recorder_init()", "__attribute__((destructor))")
+    assert init.index("harvest_open();") < init.index("hide_open();")
+    assert "hide_close();" in _fn(src, "void recorder_fini()", "struct RecorderInit")
+    # the layout the pump reads is generated and statically verified (gen_layout hide.* evidence)
+    gl = GEN_LAYOUT.read_text(encoding="utf-8")
+    assert '"APP": {"SCREEN_MANAGER": 0x38, "GSP": 0x298, "HTTP": 0xA0, "FRAMES": 0xFC}' in gl
+    assert '"CCurlHttpRequestManager_Process": (0x10088B49E, "CCurlHttpRequestManager::Process()")' in gl
+    for row in ("hide.http_store", "hide.frame_count", "hide.frame_http_process", "hide.http_nk_store",
+                "hide.process_complete", "hide.file_complete", "hide.list_manager_cb"):
+        assert f'("{row}", 0x' in gl, row
+    for api in ("curl_", "NSURLSession", "CFHTTP", "socket(", "connect("):
+        assert api not in src, api
+
+
+def test_launcher_hide_env(monkeypatch):
+    lt = P.launcher()
+    base = {"PATH": "/bin", "BTDB_HIDE": "hide"}  # inherited: never passed on
+    env = lt.build_env("/tmp/t", 1, "btdb_live", True, base=base, features=H.HARVEST_FEATURES)
+    assert "BTDB_HIDE" not in env and env["BTDB_TRACE_FEATURES"] == "replay,harvest"
+    for mode in H.HIDE_MODES:
+        env = lt.build_env("/tmp/t", 1, "btdb_live", True, base=base, features=H.HARVEST_FEATURES, hide=mode)
+        assert env["BTDB_HIDE"] == mode
+    assert lt.build_env("/tmp/t", 1, "btdb_live", True, base={}, hide=" Policy ")["BTDB_HIDE"] == "policy"
+    with pytest.raises(ValueError, match="one of"):
+        lt.build_env("/tmp/t", 1, "btdb_live", True, base={}, hide="invisible")
+    with pytest.raises(ValueError, match="recorder"):
+        lt.build_env("/tmp/t", 1, "btdb_live", False, base=base, hide="policy")
+    env = lt.build_env("/tmp/t", 1, "btdb_live", False, base=base)  # no recorder: nothing of the dylib's
+    assert "BTDB_HIDE" not in env and env["BTDB_TRACE_DISABLE"] == "1"
+    with pytest.raises(ValueError):
+        lt.launch("/tmp/t", 1, "btdb_live", False, hide="policy")  # refused before anything starts
+    assert "BTDB_HIDE" in (lt.__doc__ or "")
+
+
+def test_real_harvester_launches_with_hide(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_launch(**kw):
+        seen.update(kw)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(P, "launch", fake_launch)
+    from bloonsim.btv.session import SessionLog
+
+    for mode in ("policy", "offscreen"):
+        h = H.real_harvester(H.HarvestConfig(traces=tmp_path, hide=mode), SessionLog(None))
+        with pytest.raises(RuntimeError):
+            h._launch()
+        assert seen["hide"] == mode and seen["features"] == "replay,harvest" and seen["recorder"] is True
+    with pytest.raises(ValueError):
+        H.HarvestConfig(traces=tmp_path, hide="invisible")
+
+
+def test_session_logs_the_hide_lines(tmp_path, capsys):
+    from bloonsim.btv.__main__ import main
+
+    game = FakeGame(tmp_path, ENTRIES)
+    real_launch = game.launch
+
+    def launch():
+        g = real_launch()
+        g.write("hide policy: applied (window 1234 ordered out: visible=0; activation policy 2; App Nap held off)",
+                "hide pump on: no CApp::DrawView for 250 ms (frame 912): CCurlHttpRequestManager::Process at 60 Hz")
+        return g
+
+    game.launch = launch
+    made = {}
+
+    def factory(cfg, log):
+        made["cfg"] = cfg
+        return H.Harvester(cfg, launch=game.launch, attach=game.attach, log=log, sleep=game.sleep, clock=game.clock,
+                           now_ns=game.now_ns)
+
+    rc = main(["harvest", "--dry", "--lists", "popular/any", "--traces", str(tmp_path), "--log",
+               str(tmp_path / "h.jsonl"), "--quiet", "--hide", "offscreen"], harvester=factory)
+    assert rc == 0 and made["cfg"].hide == "offscreen"
+    out = json.loads(capsys.readouterr().out)
+    assert out["hide"] == {"mode": "offscreen", "ok": True, "lines": 1,
+                           "note": "window 1234 ordered out: visible=0; activation policy 2; App Nap held off"}
+    assert (out["pump_on"], out["pump_off"]) == (1, 0)
+    rows = [json.loads(ln) for ln in (tmp_path / "h.jsonl").read_text().splitlines()]
+    assert rows[0]["kind"] == "launched" and rows[0]["hide"] == "offscreen"
+    events = [r.get("event") for r in rows if r["kind"] == "recorder"]
+    assert "hide" in events and "hide_pump" in events
+    with pytest.raises(SystemExit):
+        main(["harvest", "--hide", "invisible", "--traces", str(tmp_path), "--quiet"], harvester=factory)

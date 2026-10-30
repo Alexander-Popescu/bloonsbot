@@ -8,7 +8,8 @@ menu clicks are delivered inside the game process, design 1g; ``run`` loads it w
     python -m bloonsim.btv run --matches N | --hours H --armed [--discover] [--ff | --ff-trial] [--board global]
         [--route auto|B1|B2|C] [--min-round 12] [--rules Default] [--traces game_data/traces] [--log L]
     python -m bloonsim.btv harvest [--lists popular,trending/assault] [--pages N] [--pace-s 25] [--max-fetches N]
-        [--rooms pro] [--search NAME] [--dry]    # headless: the dylib calls the client's own BTV requests
+        [--rooms pro] [--search NAME] [--dry] [--hide policy|hide|offscreen|none]
+                                                 # headless: the dylib calls the client's own BTV requests
     python -m bloonsim.btv replay-nav DIR [--log session.jsonl]                              # offline
     python -m bloonsim.btv selfcheck                                                          # offline
 
@@ -112,6 +113,11 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--dry", action="store_true", help="list only: fetch nothing")
     h.add_argument("--ready-wait-s", type=float, default=240.0,
                    help="retry 'not ready' (the game still loading / signing in) this long")
+    h.add_argument("--hide", default="policy", choices=("none", "policy", "hide", "offscreen"),
+                   help="the game window (BTDB_HIDE): policy (default) = no window, no Dock icon; hide = the app "
+                        "hidden; offscreen = the window moved off screen; none = as today. While a hidden window's "
+                        "frame stalls the dylib pumps the game's network answers itself (docs/live/"
+                        "BTV_HEADLESS_2026-10-29.md, Hidden window)")
     h.add_argument("--traces", type=Path, default=S.DEFAULT_TRACES, help="trace directory (the recorder's --dir)")
     h.add_argument("--stop-file", type=Path, default=None, help="default <traces>/STOP")
     h.add_argument("--log", type=Path, default=None, help="JSONL session log (default "
@@ -160,7 +166,7 @@ def harvest_config(a: argparse.Namespace):
                            pages=max(1, min(H.MAX_PAGE + 1, a.pages)), limit=max(0, min(H.MAX_LIMIT, a.limit)),
                            pace_s=max(H.MIN_GAP_S + 1.0, a.pace_s), list_pace_s=max(H.MIN_GAP_S + 1.0, a.list_pace_s),
                            max_fetches=a.max_fetches, dry=a.dry, rooms=rooms, include_live=a.include_live,
-                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s)
+                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s, hide=a.hide)
 
 
 def harvest_main(a: argparse.Namespace, *, harvester=None) -> int:

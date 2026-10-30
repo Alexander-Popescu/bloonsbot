@@ -192,6 +192,8 @@ static const uint32_t CONV_CAT_MODE = 0x0;
 static const uint32_t CONV_CAT_NAMES = 0x8;
 static const uint32_t APP_SCREEN_MANAGER = 0x38;
 static const uint32_t APP_GSP = 0x298;
+static const uint32_t APP_HTTP = 0xa0;
+static const uint32_t APP_FRAMES = 0xfc;
 static const uint32_t SCREEN_CHILDREN = 0xe0;
 static const uint32_t SCREEN_CHILDREN_NEXT = 0xe8;
 static const uint32_t SCREEN_N_CHILDREN = 0xf0;
@@ -286,9 +288,13 @@ static const uint64_t D_Replays_Settings_uMinReplayDurationMS = 0x100c624f0ULL;
 static const uint64_t D_Replays_Settings_iMinPrestige = 0x100c624f8ULL;
 static const uint64_t D_Replays_Settings_uMinLongLiveDurationMS = 0x100c62500ULL;
 static const uint64_t D_Replays_Settings_uMinLongReplayDurationMS = 0x100c62508ULL;
+static const uint64_t D_vtable_for_CCurlHttpRequestManager = 0x100c560e8ULL;
+static const uint64_t D_vtable_for_HttpCallbackFunctor = 0x100c52d58ULL;
+static const uint64_t D_STUFF_TO_REFACTOR_s_HttpRequestMgr = 0x100d73288ULL;
 static const uint64_t CALL_CReplayManager_SearchReplays = 0x100312082ULL;  // Replays::CReplayManager::SearchReplays(Replays::CSearchFilter const&, std::__1::function<void (std::
 static const uint64_t CALL_CReplayManager_RequestReplayData = 0x100315814ULL;  // Replays::CReplayManager::RequestReplayData(std::__1::basic_string<char, std::__1::char_traits<char>,
 static const uint64_t CALL_GetMatchmakingVersionString = 0x10082dc66ULL;  // LegacyNet::GetMatchmakingVersionString()
+static const uint64_t CALL_CCurlHttpRequestManager_Process = 0x10088b49eULL;  // CCurlHttpRequestManager::Process()
 static const uint64_t kProjectileVtables[] = {
     0x100c1b510ULL,  // CRBELimitedProjectile
     0x100c202e0ULL,  // CHarpoon

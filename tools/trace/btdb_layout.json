@@ -1,6 +1,10 @@
 {
  "binary_uuid": "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59",
  "calls": {
+  "CCurlHttpRequestManager_Process": {
+   "address": 4303926430,
+   "symbol": "CCurlHttpRequestManager::Process()"
+  },
   "CReplayManager_RequestReplayData": {
    "address": 4298201108,
    "symbol": "Replays::CReplayManager::RequestReplayData(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::function<void (std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*)> const&)"
@@ -21,6 +25,7 @@
   "angle_two_pi": 6.2831854820251465,
   "child_spacing_cap": 20.0,
   "child_spacing_half": 0.5,
+  "frame_timer_interval": 0.002,
   "gs_net_delegate_offset_to_top": -728,
   "nettick_ping_scale": 1000.0,
   "nettick_ping_send_scale": 1000.0,
@@ -52,6 +57,7 @@
   "Replays::Settings::uMinLongReplayDurationMS": 4307952904,
   "Replays::Settings::uMinReplayDurationMS": 4307952880,
   "Replays::Settings::uReplayLimit": 4307952836,
+  "STUFF_TO_REFACTOR::s_HttpRequestMgr": 4309070472,
   "_OBJC_IVAR_$_NSGLView.m_pAppClass": 4307951080,
   "_g_bSkipGameConnection": 4309064968,
   "typeinfo for CAircraft": 4307602664,
@@ -63,8 +69,10 @@
   "vtable for CAircraftManager": 4307505712,
   "vtable for CApp": 4307871656,
   "vtable for CBloonsTD5Game": 4307457216,
+  "vtable for CCurlHttpRequestManager": 4307902696,
   "vtable for CGameScreen": 4307744304,
-  "vtable for CScreenManager": 4307932456
+  "vtable for CScreenManager": 4307932456,
+  "vtable for HttpCallbackFunctor": 4307889496
  },
  "evidence": [
   {
@@ -3084,12 +3092,151 @@
    "meaning": "... by ReadIfExists<unsigned long long>",
    "name": "harvest.meta_duration_read",
    "pattern": "call\\s+0x100029ac4"
+  },
+  {
+   "address": "0x1007489af",
+   "meaning": "CApp::LoadContent: CreateHttpRequestManager() ...",
+   "name": "hide.http_create",
+   "pattern": "call\\s+0x10088a2b3"
+  },
+  {
+   "address": "0x1007489b7",
+   "meaning": "... at CApp+0xa0 (APP_HTTP)",
+   "name": "hide.http_store",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xa0\\], rax"
+  },
+  {
+   "address": "0x10001f048",
+   "meaning": "CBloonsTD5Game::LoadContent: CApp+0xa0 ...",
+   "name": "hide.http_nk_arg",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbx \\+ 0xa0\\]"
+  },
+  {
+   "address": "0x10001f04f",
+   "meaning": "... nk_set_http_interface(it)",
+   "name": "hide.http_nk_set",
+   "pattern": "call\\s+0x10084a108"
+  },
+  {
+   "address": "0x10084a10c",
+   "meaning": "nk_set_http_interface: STUFF_TO_REFACTOR::s_HttpRequestMgr = it",
+   "name": "hide.http_nk_store",
+   "pattern": "0x100d73288"
+  },
+  {
+   "address": "0x10084c189",
+   "meaning": "NKEndpoints::sendMessage sends through s_HttpRequestMgr",
+   "name": "hide.http_send",
+   "pattern": "0x100d73288"
+  },
+  {
+   "address": "0x100716677",
+   "meaning": "NKRequestFactory::GenerateRequest (NKModule::Request: the list) -> sendMessage",
+   "name": "hide.list_send",
+   "pattern": "call\\s+0x10084c010"
+  },
+  {
+   "address": "0x1008459a3",
+   "meaning": "BA_FileWebRequest::Start (NKFileClient::Download: the fetch) -> sendMessage",
+   "name": "hide.file_send",
+   "pattern": "call\\s+0x10084c010"
+  },
+  {
+   "address": "0x10088beca",
+   "meaning": "CCurlHttpRequestManager::ConsumerThread: curl_multi_perform on its own thread (no callback)",
+   "name": "hide.curl_thread",
+   "pattern": "call\\s+0x10088c435"
+  },
+  {
+   "address": "0x10088b541",
+   "meaning": "CCurlHttpRequestManager::Process: a finished request (state 4) -> IHttpCallback::HttpComplete",
+   "name": "hide.process_complete",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x10\\]"
+  },
+  {
+   "address": "0x10088b587",
+   "meaning": "... a failed one (state 5) -> HttpFailed",
+   "name": "hide.process_failed",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x18\\]"
+  },
+  {
+   "address": "0x100827297",
+   "meaning": "NKModule::Request: the request's IHttpCallback is an HttpCallbackFunctor ...",
+   "name": "hide.list_functor",
+   "pattern": "0x100c52d68"
+  },
+  {
+   "address": "0x100827bf5",
+   "meaning": "... whose function is NKModule::ProcessResponse",
+   "name": "hide.list_functor_fn",
+   "pattern": "jmp\\s+0x1008256fe"
+  },
+  {
+   "address": "0x1008a8908",
+   "meaning": "NKModuleUtility::Search: the response -> NKModuleUtility::SearchResponse ...",
+   "name": "hide.list_search_cb",
+   "pattern": "0x1008a8ad8"
+  },
+  {
+   "address": "0x100314089",
+   "meaning": "... -> CReplayManager::SearchReplaysResponse (bound in SearchReplays) -> the callback",
+   "name": "hide.list_manager_cb",
+   "pattern": "0x1003148d0"
+  },
+  {
+   "address": "0x100846062",
+   "meaning": "BA_FileWebRequest::HttpComplete -> NKFileClientImpl::ProcessBHTree (the download continues inside Process)",
+   "name": "hide.file_complete",
+   "pattern": "call\\s+0x100832e7a"
+  },
+  {
+   "address": "0x100021b99",
+   "meaning": "CBloonsTD5Game::DrawView -> CApp::DrawView",
+   "name": "hide.frame_capp",
+   "pattern": "call\\s+0x1007482f0"
+  },
+  {
+   "address": "0x1007482f9",
+   "meaning": "CApp::DrawView: ++CApp+0xfc every frame (APP_FRAMES)",
+   "name": "hide.frame_count",
+   "pattern": "inc\\s+dword ptr \\[rdi \\+ 0xfc\\]"
+  },
+  {
+   "address": "0x100748304",
+   "meaning": "CApp::DrawView: the HTTP manager ...",
+   "name": "hide.frame_http_load",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbx \\+ 0xa0\\]"
+  },
+  {
+   "address": "0x10074830e",
+   "meaning": "... ->Process() (vtbl+0x20), once per frame",
+   "name": "hide.frame_http_process",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x20\\]"
+  },
+  {
+   "address": "0x1008b8abc",
+   "meaning": "-[NSGLView drawView]: CApp::StartFrame, the app's DrawView (vtbl+0x30), CApp::EndFrame",
+   "name": "hide.drawview_app",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x10074834e",
+   "meaning": "CApp::StartFrame: boost::barrier::wait() (a whole frame is not ours to run)",
+   "name": "hide.startframe_barrier",
+   "pattern": "call\\s+0x1007fe980"
+  },
+  {
+   "address": "0x1008b8b11",
+   "meaning": "-[NSGLView drawRect:]: drawView only while NSGLView.animating",
+   "name": "hide.drawrect_animating",
+   "pattern": "cmp\\s+byte ptr \\[rdi \\+ rax\\], 0x0"
   }
  ],
  "functions": {
   "-[NSGLView drawRect:]": 4304112376,
   "-[NSGLView drawView]": 4304112278,
   "-[NSGLView prepareOpenGL]": 4304111464,
+  "BA_FileWebRequest::HttpComplete(SHttpRequest const&)": 4303642072,
   "CAircraft::NetworkTick()": 4297719484,
   "CAircraft::Process(SGameTime const&)": 4297712248,
   "CAircraft::SetFlightMode(unsigned int, bool)": 4297710982,
@@ -3103,7 +3250,9 @@
   "CAircraftManager::Clear()": 4296023484,
   "CAircraftManager::Input(SGameTime const&)": 4296023740,
   "CApp::DrawView()": 4302602992,
+  "CApp::EndFrame()": 4302603280,
   "CApp::LoadContent(bool)": 4302604402,
+  "CApp::StartFrame()": 4302603070,
   "CAreaOfEffectTask::FireAt(CBloon*, CVec2, CVec2)": 4298750640,
   "CBasePositionableObject::GetXY() const": 4295963844,
   "CBasePositionableObject::SetAngle(float)": 4295466788,
@@ -3122,6 +3271,7 @@
   "CBloonsTD5Game::DrawView()": 4295105326,
   "CBloonsTD5Game::LoadContent()": 4295086548,
   "CCollectableTask::CheckForCollection()": 4298860710,
+  "CCurlHttpRequestManager::ConsumerThread()": 4303927318,
   "CGame::HandleEvent(CRoundEndedEvent*, bool&)": 4297161020,
   "CGame::HandleEvent(CRoundStartedEvent*, bool&)": 4297160866,
   "CGame::Init(SGameScreenPacket*)": 4297144350,
@@ -3161,8 +3311,11 @@
   "CWeapon::GivePlayerBankedMoney()": 4298564156,
   "CWeapon::HandleEvent(CRoundStartedEvent*, bool&)": 4298557876,
   "CWeapon::Process(SGameTime const&)": 4298559448,
+  "CreateHttpRequestManager()": 4303921843,
   "GetPlayerPing()": 4295936661,
+  "HttpCallbackFunctor::HttpComplete(SHttpRequest const&)": 4303101100,
   "LegacyNet::CGameNetTickMessage::CGameNetTickMessage(double, unsigned int, float, unsigned int, double, double)": 4297208844,
+  "NKModule::ProcessResponse(SHttpRequest const&)": 4303509246,
   "NKModuleUtility::Search(NKMessageUtilitySearch const&, boost::function2<void, NKError const*, NKResponseUtilitySearch>)": 4304046298,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
   "PowerUseTracker::IsReady()": 4297353886,
@@ -3183,6 +3336,7 @@
   "SGameScreenPacket::operator=(SGameScreenPacket const&)": 4297144988,
   "SMatchMetadata::operator=(SMatchMetadata const&)": 4299958120,
   "ToString(eGameModes)": 4297355202,
+  "nk_set_http_interface(IHttpRequestManager*)": 4303659272,
   "timerFired(__CFRunLoopTimer*, void*)": 4304111438,
   "void JSON_PropertyReader::Read<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>)": 4295061360
  },
@@ -3217,7 +3371,9 @@
    "LIST": 8
   },
   "APP": {
+   "FRAMES": 252,
    "GSP": 664,
+   "HTTP": 160,
    "SCREEN_MANAGER": 56
   },
   "BINFO": {

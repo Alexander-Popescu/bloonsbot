@@ -206,3 +206,127 @@ hour at most, far below a person browsing the list.
   MyReplays are not offered.
 * The fetch of an id not listed in the session writes a meta file without map / players / room (the list is the
   only metadata source): list first.
+
+## 7. Hidden window (branch btv-hide, 2026-10-29)
+
+User complaint after the first headless runs: the game window still appears with its main menu. `BTDB_HIDE` (set by
+`launch_traced.build_env` from `--hide`, never inherited) selects how the dylib hides it. Static analysis only, as
+above; `build.py --regen`: **753/753 static checks passed** (39 new `hide.*` rows / symbols / slots / one constant),
+dylib built (x86_64, no warnings). The game was not launched.
+
+### a. Where the Battles TV answers are delivered (the finding that decides everything else)
+
+The answers are delivered **from inside the frame**, not from a run-loop source of their own:
+
+1. There is one HTTP client for the whole NK layer: `CApp::LoadContent` calls `CreateHttpRequestManager()` (a
+   `CCurlHttpRequestManager`) and stores it at **CApp+0xa0** (`hide.http_create` / `hide.http_store`);
+   `CBloonsTD5Game::LoadContent` hands the same pointer to `nk_set_http_interface`, which makes it
+   `STUFF_TO_REFACTOR::s_HttpRequestMgr` (`hide.http_nk_*`). `NKEndpoints::sendMessage` sends every request through
+   that global (`hide.http_send`): the list (`NKModuleUtility::Search` -> `NKModule::Request` ->
+   `NKRequestFactory::GenerateRequest` -> sendMessage, `hide.list_send`) and the fetch (`NKFileClient::Download` ->
+   the behaviour tree's `BA_FileWebRequest::Start` -> sendMessage, `hide.file_send`).
+2. The transfer itself runs on the manager's own thread (`CCurlHttpRequestManager::ConsumerThread`:
+   `curl_multi_perform`, `curl_multi_info_read`, then it only marks the request done; `hide.curl_thread`). No callback
+   is called there.
+3. The callbacks are called only by `CCurlHttpRequestManager::Process()` (vtable +0x20): for each finished request
+   (state 4) `IHttpCallback::HttpComplete`, for a failed one (state 5) `HttpFailed` (`hide.process_complete` /
+   `_failed`). The list's callback is an `HttpCallbackFunctor` whose function is `NKModule::ProcessResponse` ->
+   `NKModuleUtility::SearchResponse` -> `CReplayManager::SearchReplaysResponse` -> our `std::function`
+   (`hide.list_*`); the fetch's is `BA_FileWebRequest::HttpComplete`, which advances the download's behaviour tree
+   (`NKFileClientImpl::ProcessBHTree`, `hide.file_complete`) up to `RequestReplayDataResponse` -> our callback.
+4. `Process()` has one call site: **`CApp::DrawView`** (`++CApp+0xfc`, `cmd_buffer::execute_buffer()`,
+   `[CApp+0xa0]->Process()`, `CScreenManager::Tick`, input, `CEventManager::ProcessQueue`; `hide.frame_*`), called by
+   `CBloonsTD5Game::DrawView` (`hide.frame_capp`), called by `-[NSGLView drawView]` (between `CApp::StartFrame`, which
+   waits on a `boost::barrier` with another thread, and `CApp::EndFrame`; `hide.drawview_app`,
+   `hide.startframe_barrier`), called by `-[NSGLView drawRect:]` (only while `NSGLView.animating`,
+   `hide.drawrect_animating`), which AppKit calls after the 2 ms frame timer's `setNeedsDisplay:YES`
+   (`frame_timer_interval` = 0.002).
+
+So **a window AppKit does not draw stops the game's frame, and with it every Battles TV answer**: the request goes out
+and the bytes arrive on the curl thread, but nobody calls the callback; the harvest would see `harvest ... timed out
+after 120 s (no answer)`. AppKit displays (drawRect:) only the views of windows that are on screen: an ordered-out
+window and the windows of a hidden app are not displayed (their `setNeedsDisplay:` waits until they are ordered in
+again). A window that is ordered in but off every screen, or fully covered, is still displayed (occlusion is only a
+hint, `NSWindowOcclusionState`), but App Nap may throttle the timers of an app none of whose windows is visible.
+
+The network update is separable from the frame: `Process()` is its own virtual function on its own object, it needs
+no GL context, no screen tick and no `CApp::StartFrame` barrier. Running a whole frame of our own (`[view drawView]`)
+is not done: it would also meet the other thread's barrier and render into a window that is not shown.
+
+### b. What the dylib does (`tools/trace/recorder.cpp`, section "hidden game window")
+
+A CFRunLoopTimer on the main run loop at 60 Hz (only when `BTDB_HIDE` is not `none`), all AppKit calls through the
+file's `objc_msgSend` conventions and the input drain's NSApp -> AppDelegate -> glView -> window path:
+
+| mode | what it does | log line |
+|---|---|---|
+| `none` (default) | nothing; no timer (`hide none: applied (...)` only when `BTDB_HIDE=none` is set explicitly) | |
+| `policy` (harvest default) | `[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]` at the first tick (NSApp exists then; the dylib's constructor runs before `NSApplicationMain`, so it never creates NSApp itself), then `[window orderOut:nil]` once the game window exists: no window, no Dock icon, no menu bar | `hide policy: applied (window N ordered out: visible=0; activation policy 2; App Nap held off)` |
+| `hide` | `[NSApp hide:nil]` once the window exists | `hide hide: applied ([NSApp hide:nil] window N: hidden=1 visible=0; ...)` |
+| `offscreen` | `[window setFrameOrigin:(-12000, -12000)]` once it exists (the window server keeps origins within about +-16000); the window stays ordered in | `hide offscreen: applied (window N moved from (x, y) to frame (-12000.0, -12000.0, w, h), visible=1; ...)` |
+
+* Every second the state is re-checked and re-applied when the game showed / moved its window again
+  (`hide <mode>: applied (re-applied K: ...)`, at most 20 lines). A step that does not take effect within 10 s, or no
+  game window within 300 s, logs `hide <mode>: failed (...)`; an unknown value logs `hide none: failed (BTDB_HIDE '..'
+  is not ...)` and touches nothing.
+* With any mode but `none`: `-[NSProcessInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+  reason:]` (token retained for the process's life), so App Nap does not throttle the hidden process's timers (the
+  harvest drain, the pump, the game's own frame timer).
+* **The network pump** (only with `harvest` on and its segment armed): each tick reads CApp+0xfc
+  (`APP_FRAMES`, ++ per `CApp::DrawView`). While it moves the pump does nothing. When it has not moved for 250 ms
+  (and at least one frame ran), the dylib checks the objects (the app's vtable is CBloonsTD5Game's, CApp+0xa0's vtable
+  is `CCurlHttpRequestManager`'s and its +0x20 slot holds `CCurlHttpRequestManager::Process`) and then calls
+  `CCurlHttpRequestManager::Process(CApp+0xa0)` itself every tick (60 Hz, the game's frame rate) until the counter
+  moves again: `hide pump on: no CApp::DrawView for N ms (frame F): ...` / `hide pump off: the game's frame runs
+  again (...), K pumped updates`. A failed object check or an exception stops it for good (`hide pump off: ...: no
+  pump`). This is the game's own network update, called on the thread and between the same frames as the game calls
+  it; the dylib still makes no request of its own.
+* Dormant rule: once `go_dormant` ran, and during a live (private) match, the tick returns before any AppKit or game
+  call: no window is touched, nothing is pumped (`harvest_refusing()` guards the pump too).
+
+Python: `python -m bloonsim.btv harvest --hide {none,policy,hide,offscreen}` (default `policy`) ->
+`HarvestConfig.hide` -> `process.launch(..., hide=)` -> `launch_traced.build_env(hide=)` -> `BTDB_HIDE`
+(`launch_traced.py --hide` too). `process.parse_line`: kind `hide` (mode, ok, note) and `hide_pump` (on, note); the
+harvest session logs both as `recorder` rows, and its summary carries `hide` (mode asked, the last line's ok / note,
+the line count) and `pump_on` / `pump_off`. Tests: `tests/btv/test_harvest.py` (the log lines, every `hide` format
+typed, the dormant / pump guards and the verified layout from the source, the launcher env (never inherited, refused
+without the recorder), the real harvester's launch arguments, a session against the fake game); tests/btv +
+tests/trace + tests/replay: 600 passed, 6 skipped.
+
+### c. Expected behaviour per mode (unverified: the run decides)
+
+| mode | window | the game's frame (drawRect:) | answers |
+|---|---|---|---|
+| `none` | visible main menu (today) | runs | from the frame (today) |
+| `policy` | none, no Dock icon | expected to stop (ordered out) | from the pump (`hide pump on` within about 0.3 s of the order-out) |
+| `hide` | none (the app hidden; it shows again if someone clicks its Dock icon, then the 1 s re-check hides it again) | expected to stop | from the pump |
+| `offscreen` | ordered in, off screen; Dock icon and menu bar stay | expected to keep running (App Nap held off) | from the frame; the pump only if the frame stalls anyway |
+
+### d. What the coordinator's dry run must show
+
+Rebuild (`python3 -I tools/venv_run.py <checkout> tools/trace/build.py --regen`), then:
+
+```
+python3 -I tools/venv_run.py <checkout> -m bloonsim.btv harvest --dry --lists popular,trending --hide policy
+```
+
+`recorder.log` (and the session JSONL `recorder` rows) must show, in order: `features replay,harvest`, `harvest
+btdb_harvest armed`, `hide policy: applied (window N ordered out: visible=0; activation policy 2; App Nap held off)`,
+then `hide pump on: ...`, then per list `harvest list ... requested` followed by `harvest list ...: K entries` with K
+> 0 and the entry lines. No game window and no Dock icon during the run. The summary's `hide.ok` is true and
+`pump_on` >= 1. Then the same with `--max-fetches 2` (two `replay saved` lines while hidden).
+
+How to read the outcomes:
+* `hide pump on` and the lists answered: the hidden harvest works (the expected case).
+* `hide policy: applied` but no `hide pump on` and the lists answered: the ordered-out window still draws (frames
+  keep counting); fine too.
+* lists `timed out` with `hide pump on`: the pump does not deliver (some answer path needs more of the frame than
+  `Process()`); then `--hide offscreen` (the frame keeps running) is the fallback to try next.
+* `hide policy: failed (...)` or the window still visible: read the note; `--hide hide` / `offscreen` are the
+  alternatives.
+
+Only the run can verify: that AppKit stops drawRect: for the ordered-out / hidden window (and keeps it for the
+off-screen one); that Prohibited at run time leaves the process and its Steam session alone; that the game never
+re-shows its window faster than the 1 s re-check; that the server-side answers and the file download complete through
+the pump alone (the behaviour tree may also wait on the `CEventManager` queue, which only the frame drains; nothing in
+the static path found needs it); that `setFrameOrigin:` to -12000 is not constrained back on screen.
