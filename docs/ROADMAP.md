@@ -911,7 +911,7 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   (`tests/fast/test_observation_native.py`). Pooled round-8 matches with scripted players: 3.3 -> 21.7 matches/s on
   one -> 16 workers (32 matches/s steady state), against 0.4 / 3.1 with the Python builder. What remains in Python is
   the scripted player's own `act` (about 40 %), not observation building.
-- [ ] **D9 Human positions as a test set.** From D5: positions just before a human rush (lethal or held) and before
+- [~] **D9 Human positions as a test set.** From D5: positions just before a human rush (lethal or held) and before
   a human leak. The bot's kill and vulnerability verdicts are compared with what happened, and the recorded human
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
   and B9 agree with the replayed outcome on every position the sim reproduces, and the disagreements are listed with
@@ -920,6 +920,17 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   exists with no commits beyond main). Related tooling that a builder can reuse: the E5 prediction diff
   (`bloonsim/live/predict.py`, `tests/live/test_predict.py`: field verdicts against a recorded trace, rush
   coverage).
+  Status 2026-10-30 (`pro-yardstick`; `docs/decision/PRO_YARDSTICK_2026-10-30.md`): the yardstick on real pro
+  matches. `tools/pro_positions.py build` takes every pro-room record (12 Battles TV replay files) to positions
+  before each rush and leak and at sampled place / upgrade decisions, rebuilt by a forward replay of both players'
+  stored inputs and checked against the record's cash / lives samples (130 of 425 high fidelity: 86 % in rounds 0-4,
+  none after round 25; every simulated match ends early by lives, the send queue and the replay's tower references
+  the first divergences); `score` runs the kill finder, the vulnerability finder and the SearchPlayer (champion 0) on
+  them (28 s on 4 workers). First numbers: one false kill in 51 rushes (no high-fidelity recorded death:
+  lethal recall not measurable yet); vulnerability recall 0.42 with the bot's reactions vs 0.67 without (the reaction
+  catalogue holds rushes the pros leaked to); the SearchPlayer's line restarts at step 0 mid-match (same tower type at
+  3 of 18 placements, never an upgrade). Open: reconstruction fidelity past round 10, the line per loadout and its
+  progress from the board, the human's reaction in the fork.
 - [~] **D10 Tower placements tuned correctly** (user request 2026-10-19, `docs/backlog/FEATURE_QUEUE.md` §5).
   Placements are "extremely important in high level play due to tower specific behaviors such as piercing bloons
   into the direction of the track in parallel". Today's spots are a path-coverage heuristic (`maps_ai/spots.py`
