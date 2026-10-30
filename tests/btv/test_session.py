@@ -881,7 +881,9 @@ def test_recorder_log_lines():
             assert got is not None and all(got[k] == v for k, v in want.items()), (line, got)
     sample = game_data_path("traces/recorder.log")
     if sample.is_file():
-        evs = [S.parse_recorder_line(x) for x in sample.read_text().splitlines()]
+        # (the live log holds raw player names: not always valid UTF-8, and U+0085 is no line end; as RecorderLog.poll)
+        text = sample.read_bytes().decode("utf-8", "replace")
+        evs = [S.parse_recorder_line(x) for x in text.split("\n")]
         kinds = {e["kind"] for e in evs if e}
         assert {"loaded", "armed", "match_detected", "recording", "setup", "unloaded"} <= kinds
     assert S._R_SETUP == F.R_SETUP

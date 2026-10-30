@@ -36,9 +36,12 @@ Launch posture: ``BTDB_TRACE_FEATURES=replay,harvest`` (:data:`HARVEST_FEATURES`
 needed: the request path reaches the app through ``NSApp`` -> ``AppDelegate`` -> ``glView`` -> ``m_pAppClass`` itself,
 and nothing is clicked. ``replay`` also arms the dormant rule (the ``CGameScreen::Process`` match detector).
 
-Hidden window (btv-hide, ``--hide``, default :data:`DEFAULT_HIDE` = ``policy``): ``BTDB_HIDE`` (``launch_traced``),
-the dylib hides the game window (``none`` / ``policy`` / ``hide`` / ``offscreen``) and logs ``hide <mode>: applied
-(...)`` / ``failed (...)``; while the hidden window's frame is stalled it pumps the game's HTTP manager itself
+Hidden window (btv-hide, ``--hide``, default :data:`DEFAULT_HIDE` = ``invisible``): ``BTDB_HIDE``
+(``launch_traced``), the dylib hides the game window (``none`` / ``policy`` / ``hide`` / ``offscreen`` /
+``invisible``; ``policy`` makes this game quit, 2026-10-29) and logs ``hide <mode>: applied (...)`` / ``failed
+(...)`` (``invisible``: the window level, frame, on-screen part, visible flag and occlusion state, parsed into the
+event's ``level`` / ``frame`` / ``on_screen`` / ``visible`` / ``occlusion_visible``); while the hidden window's frame
+is stalled it pumps the game's HTTP manager itself
 (``hide pump on: ...``), because the client delivers every answer from inside the frame
 (``docs/live/BTV_HEADLESS_2026-10-29.md`` "Hidden window"). The session log carries those lines (``recorder`` rows)
 and the summary the last ``hide`` line and the pump's on / off count.
@@ -64,9 +67,12 @@ from typing import Any, Callable, Iterable, Sequence
 DEFAULT_NAME = "btdb_harvest"
 HARVEST_FEATURES = "replay,harvest"
 #: ``BTDB_HIDE`` modes (``tools/trace/launch_traced.py`` HIDE_MODES = recorder.cpp ``kHideNames``) and the harvest's
-#: default: no window, no Dock icon
-HIDE_MODES = ("none", "policy", "hide", "offscreen")
-DEFAULT_HIDE = "policy"
+#: default: the window stays ordered in (the game quits without it, 2026-10-29) below the desktop picture, off screen
+HIDE_MODES = ("none", "policy", "hide", "offscreen", "invisible")
+DEFAULT_HIDE = "invisible"
+#: the window state ``process.parse_line`` reads from an ``offscreen`` / ``invisible`` ``hide`` line (summary
+#: ``hide.window``)
+WINDOW_KEYS = ("level", "level_name", "frame", "on_screen", "off_screen", "visible", "occlusion", "occlusion_visible")
 MAGIC = b"BTDBHRV1"
 VERSION = 1
 SIZE = 4096
@@ -576,7 +582,8 @@ class Harvester:
         for e in new:
             self.events.append(e)
             if e.kind.startswith("harvest") and e.kind != "harvest_entry" or e.kind in (
-                    "replay_saved", "replay_skip", "dormant", "replay_off", "inactive", "hide", "hide_pump"):
+                    "replay_saved", "replay_skip", "dormant", "replay_off", "inactive", "hide", "hide_pump",
+                    "hide_warning"):
                 self.log.row("recorder", event=e.kind, **{k: v for k, v in e.data.items()})
         return new
 
@@ -1041,12 +1048,22 @@ class Harvester:
     def hide_summary(self) -> dict[str, Any]:
         """``hide``: the asked mode and the dylib's last ``hide`` line (ok / note; None when it wrote none: an old
         dylib, or ``none``); ``pump_on`` / ``pump_off``: how often the dylib started / stopped pumping the game's HTTP
-        manager (the hidden window's frame stalled / ran again)."""
+        manager (the hidden window's frame stalled / ran again). ``hide.warnings``: the dylib's ``hide <mode>:
+        warning (...)`` notes (``policy``: this game quits without its window); ``hide.window``: the last line's
+        parsed window state (``invisible`` / ``offscreen``: level, frame, on_screen, visible, occlusion_visible), only
+        when it has one."""
         lines = [e for e in self.events if e.kind == "hide"]
         last = lines[-1] if lines else None
         pumps = [e for e in self.events if e.kind == "hide_pump"]
-        return {"hide": {"mode": self.cfg.hide, "ok": last["ok"] if last else None,
-                         "note": last["note"] if last else None, "lines": len(lines)},
+        hide: dict[str, Any] = {"mode": self.cfg.hide, "ok": last["ok"] if last else None,
+                                "note": last["note"] if last else None, "lines": len(lines)}
+        warnings = [e["note"] for e in self.events if e.kind == "hide_warning"]
+        if warnings:
+            hide["warnings"] = warnings
+        window = {k: last[k] for k in WINDOW_KEYS if last is not None and k in last.data}
+        if window:
+            hide["window"] = window
+        return {"hide": hide,
                 "pump_on": sum(1 for e in pumps if e["on"]), "pump_off": sum(1 for e in pumps if not e["on"])}
 
 

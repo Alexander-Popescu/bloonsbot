@@ -60,10 +60,13 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
                  harvest_fetch_req / harvest_fetch_done (match_id, bytes, nk_error, listed, note), harvest_refused
                  (seq, reason), harvest_note (seq, text: busy / not ready), harvest_timeout (what, seconds),
                  harvest_ignored / harvest_error (text)
-  hide           mode (``none`` / ``policy`` / ``hide`` / ``offscreen``), ok (``applied``: True, ``failed``: False),
-                 note: the hidden game window (btv-hide, ``BTDB_HIDE``; a later ``re-applied N`` line when the game
-                 showed / moved its window again); hide_pump: on (bool), note (the dylib calls the game's HTTP
-                 manager itself while the hidden window's frame is stalled, harvest only)
+  hide           mode (``none`` / ``policy`` / ``hide`` / ``offscreen`` / ``invisible``), ok (``applied``: True,
+                 ``failed``: False), note: the hidden game window (btv-hide, ``BTDB_HIDE``; a later ``re-applied N``
+                 line when the game showed / moved its window again); offscreen / invisible also the window state
+                 the note carries (:func:`_hide_window`: level, level_name, frame, on_screen, off_screen, visible,
+                 occlusion, occlusion_visible); hide_pump: on (bool), note (the dylib calls the game's HTTP manager
+                 itself while the hidden window's frame is stalled, harvest only); hide_warning: mode, note
+                 (``policy``: this game quits when its window is ordered out)
   warning        text (zlib failure, net ticks off the game thread, a skipped hook, an unknown feature name)
   other          text (a line no pattern knows; never raised on)
   ============== ==================================================================================================
@@ -180,6 +183,34 @@ _HRV_TIMEOUT = re.compile(r"^harvest (.*) timed out after (\d+) s \(no answer\)$
 #: btv-hide: the hidden game window (BTDB_HIDE) and its network pump (recorder.cpp hide_*)
 _HIDE_PUMP = re.compile(r"^hide pump (on|off): (.*)$")
 _HIDE = re.compile(r"^hide (\S+): (applied|failed) \((.*)\)$")
+_HIDE_WARN = re.compile(r"^hide (\S+): warning \((.*)\)$")
+#: the window state in an offscreen / invisible note (recorder.cpp hide_apply / hide_is_off)
+_HIDE_LEVEL = re.compile(r"\blevel (-?\d+) \(([^)]*)\)")
+_HIDE_FRAME = re.compile(r"\bframe \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)")
+_HIDE_ON_SCREEN = re.compile(r"\bon screen (\d+)x(\d+) px \(([^)]*)\)")
+_HIDE_VISIBLE = re.compile(r"\bvisible=(\d)")
+_HIDE_OCCLUSION = re.compile(r"\bocclusion (0x[0-9a-fA-F]+|0) \(visible bit (\d)\)")
+_HIDE_WINDOW_MODES = ("offscreen", "invisible")
+
+
+def _hide_window(note: str) -> dict[str, Any]:
+    """The window state of an ``offscreen`` / ``invisible`` note: level (int) + level_name, frame (x, y, w, h),
+    on_screen (w, h) + off_screen (the part is a sliver or nothing), visible (bool), occlusion (int) +
+    occlusion_visible (bool: NSWindowOcclusionStateVisible); only the keys the note has."""
+    out: dict[str, Any] = {}
+    if m := _HIDE_LEVEL.search(note):
+        out["level"], out["level_name"] = int(m.group(1)), m.group(2)
+    if m := _HIDE_FRAME.search(note):
+        out["frame"] = tuple(float(m.group(i)) for i in range(1, 5))
+    if m := _HIDE_ON_SCREEN.search(note):
+        out["on_screen"] = (int(m.group(1)), int(m.group(2)))
+        out["off_screen"] = m.group(3) in ("sliver", "none")
+    if m := _HIDE_VISIBLE.search(note):
+        out["visible"] = m.group(1) == "1"
+    if m := _HIDE_OCCLUSION.search(note):
+        out["occlusion"] = int(m.group(1), 16)
+        out["occlusion_visible"] = m.group(2) == "1"
+    return out
 
 
 def _floats(s: str) -> tuple[float, ...]:
@@ -319,15 +350,20 @@ def parse_line(line: str) -> LogEvent | None:
         if m := _HIDE_PUMP.match(text):
             return ev("hide_pump", on=m.group(1) == "on", note=m.group(2))
         if m := _HIDE.match(text):
-            return ev("hide", mode=m.group(1), ok=m.group(2) == "applied", note=m.group(3))
+            extra = _hide_window(m.group(3)) if m.group(1) in _HIDE_WINDOW_MODES else {}
+            return ev("hide", mode=m.group(1), ok=m.group(2) == "applied", note=m.group(3), **extra)
+        if m := _HIDE_WARN.match(text):
+            return ev("hide_warning", mode=m.group(1), note=m.group(2))
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)
 
 
 def parse_log(text: str) -> list[LogEvent]:
-    """Every event of a whole ``recorder.log`` text, in order."""
-    return [e for e in (parse_line(ln) for ln in text.splitlines()) if e is not None]
+    """Every event of a whole ``recorder.log`` text, in order. Lines end at ``\\n`` only (as :meth:`RecorderLog.poll`
+    splits them): ``str.splitlines`` would also break a line at U+0085 / U+2028 inside a player name (the 2026-10-30
+    18:45 harvest entry DUDOMPH)."""
+    return [e for e in (parse_line(ln) for ln in text.split("\n")) if e is not None]
 
 
 class RecorderLog:

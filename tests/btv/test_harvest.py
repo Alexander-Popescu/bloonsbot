@@ -507,22 +507,62 @@ def test_cli_harvest(tmp_path, capsys):
     assert rows[-1]["kind"] == "summary"
     assert main(["harvest", "--lists", "recent", "--traces", str(tmp_path), "--quiet",
                  "--log", str(tmp_path / "x.jsonl")], harvester=factory) == 2
-    assert cfg.hide == "policy"  # btv-hide: the harvest's default window = none, no Dock icon
+    assert cfg.hide == "invisible"  # btv-invisible: ordered in below the desktop (policy made the game quit)
 
 
 # ---- btv-hide: the hidden game window (BTDB_HIDE) ------------------------------------------------------------------
+OFFSCREEN_SLIVER = ("hide offscreen: applied (window 72497 moved from (0.0, 0.0) to frame (-1049.0, -742.0, 1089.0, "
+                    "770.0): on screen 40x28 px (sliver), visible=1; activation policy 0; App Nap held off)")
+INVISIBLE_LINE = ("hide invisible: applied (window 72497 level -2147483628 (desktop - 1), behavior 0x51, frame "
+                  "(-1049.0, -742.0, 1089.0, 770.0): on screen 40x28 px (sliver), visible=1, occlusion 0 (visible bit "
+                  "0); activation policy 0; App Nap held off)")
+POLICY_WARNING = ("hide policy: warning (this game quits when its window is ordered out: on 2026-10-29 21:06 it exited "
+                  "within the second of the order-out; use invisible)")
 HIDE_LINES = {
     "hide policy: applied (window 1234 ordered out: visible=0; activation policy 2; App Nap held off)":
         ("hide", {"mode": "policy", "ok": True,
                   "note": "window 1234 ordered out: visible=0; activation policy 2; App Nap held off"}),
     "hide offscreen: failed (window 7 moved from (0.0, 0.0) to frame (0.0, 0.0, 1280.0, 800.0), visible=1)":
         ("hide", {"mode": "offscreen", "ok": False,
-                  "note": "window 7 moved from (0.0, 0.0) to frame (0.0, 0.0, 1280.0, 800.0), visible=1"}),
+                  "note": "window 7 moved from (0.0, 0.0) to frame (0.0, 0.0, 1280.0, 800.0), visible=1",
+                  "frame": (0.0, 0.0, 1280.0, 800.0), "visible": True}),
+    # btv-invisible: the clamp of 2026-10-29 21:15 counts as off screen (a 40x28 px sliver)
+    OFFSCREEN_SLIVER:
+        ("hide", {"mode": "offscreen", "ok": True,
+                  "note": "window 72497 moved from (0.0, 0.0) to frame (-1049.0, -742.0, 1089.0, 770.0): on screen "
+                          "40x28 px (sliver), visible=1; activation policy 0; App Nap held off",
+                  "frame": (-1049.0, -742.0, 1089.0, 770.0), "on_screen": (40, 28), "off_screen": True,
+                  "visible": True}),
+    "hide offscreen: failed (window 7 moved from (0.0, 0.0) to frame (-200.0, -100.0, 1089.0, 770.0): on screen "
+    "889x670 px (NOT off screen), visible=1; after 2 attempts)":
+        ("hide", {"mode": "offscreen", "ok": False,
+                  "note": "window 7 moved from (0.0, 0.0) to frame (-200.0, -100.0, 1089.0, 770.0): on screen 889x670 "
+                          "px (NOT off screen), visible=1; after 2 attempts",
+                  "frame": (-200.0, -100.0, 1089.0, 770.0), "on_screen": (889, 670), "off_screen": False,
+                  "visible": True}),
+    INVISIBLE_LINE:
+        ("hide", {"mode": "invisible", "ok": True,
+                  "note": INVISIBLE_LINE[len("hide invisible: applied ("):-1],
+                  "level": -2147483628, "level_name": "desktop - 1", "frame": (-1049.0, -742.0, 1089.0, 770.0),
+                  "on_screen": (40, 28), "off_screen": True, "visible": True, "occlusion": 0,
+                  "occlusion_visible": False}),
+    "hide invisible: applied (re-applied 1: window 9 level -2147483608 (desktop icon - 1), behavior 0x51, frame "
+    "(-1049.0, -742.0, 1089.0, 770.0): on screen 40x28 px (sliver), visible=1, occlusion 0x2 (visible bit 1))":
+        ("hide", {"mode": "invisible", "ok": True,
+                  "note": "re-applied 1: window 9 level -2147483608 (desktop icon - 1), behavior 0x51, frame "
+                          "(-1049.0, -742.0, 1089.0, 770.0): on screen 40x28 px (sliver), visible=1, occlusion 0x2 "
+                          "(visible bit 1)",
+                  "level": -2147483608, "level_name": "desktop icon - 1", "frame": (-1049.0, -742.0, 1089.0, 770.0),
+                  "on_screen": (40, 28), "off_screen": True, "visible": True, "occlusion": 2,
+                  "occlusion_visible": True}),
+    POLICY_WARNING:
+        ("hide_warning", {"mode": "policy", "note": POLICY_WARNING[len("hide policy: warning ("):-1]}),
     "hide hide: applied (re-applied 2: [NSApp hide:nil] window 7: hidden=1 visible=0)":
         ("hide", {"mode": "hide", "ok": True, "note": "re-applied 2: [NSApp hide:nil] window 7: hidden=1 visible=0"}),
-    "hide none: failed (BTDB_HIDE 'x' is not none, policy, hide or offscreen: the window is left as it is)":
+    "hide none: failed (BTDB_HIDE 'x' is not none, policy, hide, offscreen or invisible: the window is left as it is)":
         ("hide", {"mode": "none", "ok": False,
-                  "note": "BTDB_HIDE 'x' is not none, policy, hide or offscreen: the window is left as it is"}),
+                  "note": "BTDB_HIDE 'x' is not none, policy, hide, offscreen or invisible: the window is left as it "
+                          "is"}),
     "hide pump on: no CApp::DrawView for 250 ms (frame 912): CCurlHttpRequestManager::Process at 60 Hz":
         ("hide_pump", {"on": True,
                        "note": "no CApp::DrawView for 250 ms (frame 912): CCurlHttpRequestManager::Process at 60 Hz"}),
@@ -542,20 +582,36 @@ def test_hide_lines_parse_and_every_hide_format_is_typed():
     kinds = set()
     for f in fmts:
         e = P.parse_line("[2026-10-29 20:00:00] " + _render(f))
-        assert e is not None and e.kind in ("hide", "hide_pump"), f
+        assert e is not None and e.kind in ("hide", "hide_pump", "hide_warning"), f
         kinds.add(e.kind)
-    assert kinds == {"hide", "hide_pump"}
-    # every applied / failed line names the mode first and puts the detail in parentheses
+    assert kinds == {"hide", "hide_pump", "hide_warning"}
+    # every applied / failed / warning line names the mode first and puts the detail in parentheses
     for f in fmts:
         if not f.startswith("hide pump"):
-            assert re.match(r"^hide (%s|none|policy|hide|offscreen): (applied|failed) \(.*\)$", f), f
+            assert re.match(r"^hide (%s|none|policy|hide|offscreen|invisible): (applied|failed|warning) \(.*\)$", f), f
+    # the window state is parsed only for the modes that move the window (policy's "visible=0" stays a note)
+    assert set(P.parse_line("[2026-10-29 20:00:00] " + next(iter(HIDE_LINES))).data) == {"mode", "ok", "note"}
+    assert set(H.WINDOW_KEYS) == set(HIDE_LINES[INVISIBLE_LINE][1]) - {"mode", "ok", "note"}
+
+
+def test_invisible_and_offscreen_notes_match_the_source():
+    """The notes the dylib writes (snprintf in hide_apply / hide_is_off, not logf formats) carry the fields the
+    parser reads, in the order and spelling of the source."""
+    src = _src()
+    ap = re.sub(r'"\s*\n\s*"', "", _fn(src, "bool hide_apply(", "void hide_pump("))  # adjacent literals joined
+    assert ('"window %ld level %ld (%s), behavior %#lx, frame (%.1f, %.1f, %.1f, %.1f): %s, visible=%d, '
+            'occlusion %#lx (visible bit %d)"') in ap
+    assert '"window %ld moved from (%.1f, %.1f) to frame (%.1f, %.1f, %.1f, %.1f): %s, visible=%d"' in ap
+    assert '"on screen %.0fx%.0f px (%s)", bw, bh, !sliver ? "NOT off screen" : bw > 0 ? "sliver" : "none"' in src
+    assert 'names[2] = {"desktop - 1", "desktop icon - 1"}' in ap
 
 
 def test_hide_modes_and_safety_rules_in_the_source():
     src = _src()
-    assert 'kHideNames[] = {"none", "policy", "hide", "offscreen"}' in src
+    assert 'kHideNames[] = {"none", "policy", "hide", "offscreen", "invisible"}' in src
     lt = P.launcher()
-    assert lt.HIDE_MODES == H.HIDE_MODES == ("none", "policy", "hide", "offscreen")
+    assert lt.HIDE_MODES == H.HIDE_MODES == ("none", "policy", "hide", "offscreen", "invisible")
+    assert H.DEFAULT_HIDE == "invisible"
     assert 'getenv("BTDB_HIDE")' in src
     op = _fn(src, "void hide_open()", "void hide_close()")
     assert "CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes)" in op and "&hide_tick" in op
@@ -567,13 +623,40 @@ def test_hide_modes_and_safety_rules_in_the_source():
         assert first < tick.index(call), call
     assert "pthread_main_np() != 1" in tick
     ap = _fn(src, "bool hide_apply(", "void hide_pump(")
-    for s in ('sel("orderOut:")', 'sel("hide:")', 'sel("setFrameOrigin:")'):
+    for s in ('sel("orderOut:")', 'sel("hide:")'):
         assert s in ap, s
     assert "kHidePolicyProhibited = 2;" in src  # NSApplicationActivationPolicyProhibited
+    # btv-invisible: the window stays ordered in (nothing orders it out or hides the app) below the desktop picture
+    inv = ap[ap.index("case kHideInvisible: {"):]
+    for s in ('dlsym(RTLD_DEFAULT, "CGWindowLevelForKey")', "for_key(kHideDesktopLevelKey)) - 1",
+              "for_key(kHideDesktopIconLevelKey)) - 1", 'sel("setLevel:")', 'sel("setCollectionBehavior:")',
+              'sel("setHidesOnDeactivate:"), 0', 'sel("occlusionState")', "hide_move_off(win)"):
+        assert s in inv, s
+    for s in ('"orderOut:"', '"hide:"', "setActivationPolicy"):
+        assert s not in inv, s
+    assert "kHideDesktopLevelKey = 2, kHideDesktopIconLevelKey = 18;" in src  # CGWindowLevelKey values
+    assert "kHideBehaviorSet = (1ul << 0) | (1ul << 4) | (1ul << 6);" in src  # all Spaces | Stationary | IgnoresCycle
+    assert "kHideOcclusionVisible = 1ul << 1;" in src
+    # the clamp: a part at most 64 px wide or tall is off screen; the same clamped frame twice ends the attempts
+    mv = _fn(src, "HideMove hide_move_off(", "bool hide_apply(")
+    assert 'sel("setFrameOrigin:")' in mv and "if (m.off) return m;" in mv
+    assert "if (g_hide.same >= kHideSameResults && hide_same(m.from, g_hide.last)) return m;" in mv
+    assert "kHideSliverPx = 64.0;" in src and "kHideSameResults = 2;" in src
+    assert "if (w > kHideSliverPx && h > kHideSliverPx) sliver = false;" in _fn(src, "bool hide_is_off(",
+                                                                               "struct HideMove")
+    assert "(g_hide.mode == kHideOffscreen && g_hide.same >= kHideSameResults)" in tick
+    # policy: still applied as asked, with the warning that this game quits
+    op_policy = op[op.index("if (mode == kHidePolicy)"):op.index("CFRunLoopTimerCreate(")]
+    assert '"hide policy: warning (this game quits when its window is ordered out' in op_policy
+    assert "i < kHideNumModes" in op
     # the pump: harvest only, never refusing (dormant / live match), only while the frame is stalled, only on the
     # verified objects, and it calls the game's own HTTP update (nothing of ours goes to the network)
     pump = _fn(src, "void hide_pump(", "void hide_tick(")
     assert "if (!g_feat_harvest || !g_hrv.seg || g_hide.pump_broken || !capp || harvest_refusing()) return;" in pump
+    # every mode with a timer (invisible included) arms the pump once frames stop: the pump is not mode-gated and the
+    # tick calls it after the window steps, whatever their outcome
+    assert "g_hide.mode" not in pump and "kHide" in pump  # (kHideStallNs only)
+    assert tick.index("hide_pump(capp, now);") > tick.rindex("hide_apply(")
     assert "rd<uint32_t>(capp, APP_FRAMES)" in pump and "kHideStallNs" in pump
     checks = pump.index("slid(D_vtable_for_CCurlHttpRequestManager) + 0x10")
     assert checks < pump.index("reinterpret_cast<void (*)(void*)>(slid(CALL_CCurlHttpRequestManager_Process))")
@@ -602,7 +685,8 @@ def test_launcher_hide_env(monkeypatch):
         assert env["BTDB_HIDE"] == mode
     assert lt.build_env("/tmp/t", 1, "btdb_live", True, base={}, hide=" Policy ")["BTDB_HIDE"] == "policy"
     with pytest.raises(ValueError, match="one of"):
-        lt.build_env("/tmp/t", 1, "btdb_live", True, base={}, hide="invisible")
+        lt.build_env("/tmp/t", 1, "btdb_live", True, base={}, hide="bogus")
+    assert lt.build_env("/tmp/t", 1, "btdb_live", True, base={}, hide="invisible")["BTDB_HIDE"] == "invisible"
     with pytest.raises(ValueError, match="recorder"):
         lt.build_env("/tmp/t", 1, "btdb_live", False, base=base, hide="policy")
     env = lt.build_env("/tmp/t", 1, "btdb_live", False, base=base)  # no recorder: nothing of the dylib's
@@ -622,13 +706,17 @@ def test_real_harvester_launches_with_hide(tmp_path, monkeypatch):
     monkeypatch.setattr(P, "launch", fake_launch)
     from bloonsim.btv.session import SessionLog
 
-    for mode in ("policy", "offscreen"):
+    for mode in ("policy", "offscreen", "invisible"):
         h = H.real_harvester(H.HarvestConfig(traces=tmp_path, hide=mode), SessionLog(None))
         with pytest.raises(RuntimeError):
             h._launch()
         assert seen["hide"] == mode and seen["features"] == "replay,harvest" and seen["recorder"] is True
+    h = H.real_harvester(H.HarvestConfig(traces=tmp_path), SessionLog(None))  # the default
+    with pytest.raises(RuntimeError):
+        h._launch()
+    assert seen["hide"] == "invisible"
     with pytest.raises(ValueError):
-        H.HarvestConfig(traces=tmp_path, hide="invisible")
+        H.HarvestConfig(traces=tmp_path, hide="bogus")
 
 
 def test_session_logs_the_hide_lines(tmp_path, capsys):
@@ -663,7 +751,44 @@ def test_session_logs_the_hide_lines(tmp_path, capsys):
     events = [r.get("event") for r in rows if r["kind"] == "recorder"]
     assert "hide" in events and "hide_pump" in events
     with pytest.raises(SystemExit):
-        main(["harvest", "--hide", "invisible", "--traces", str(tmp_path), "--quiet"], harvester=factory)
+        main(["harvest", "--hide", "bogus", "--traces", str(tmp_path), "--quiet"], harvester=factory)
+
+
+def test_session_reads_the_invisible_window_state(tmp_path, capsys):
+    """btv-invisible: the default --hide is invisible; the summary carries the parsed window state of the last hide
+    line and the dylib's policy warning."""
+    from bloonsim.btv.__main__ import main
+
+    game = FakeGame(tmp_path, ENTRIES)
+    real_launch = game.launch
+
+    def launch():
+        g = real_launch()
+        g.write(POLICY_WARNING, INVISIBLE_LINE)
+        return g
+
+    game.launch = launch
+    made = {}
+
+    def factory(cfg, log):
+        made["cfg"] = cfg
+        return H.Harvester(cfg, launch=game.launch, attach=game.attach, log=log, sleep=game.sleep, clock=game.clock,
+                           now_ns=game.now_ns)
+
+    rc = main(["harvest", "--dry", "--lists", "popular/any", "--traces", str(tmp_path), "--log",
+               str(tmp_path / "h.jsonl"), "--quiet"], harvester=factory)
+    assert rc == 0 and made["cfg"].hide == H.DEFAULT_HIDE == "invisible"
+    out = json.loads(capsys.readouterr().out)
+    hide = out["hide"]
+    assert hide["mode"] == "invisible" and hide["ok"] is True and hide["lines"] == 1
+    assert hide["window"] == {"level": -2147483628, "level_name": "desktop - 1",
+                              "frame": [-1049.0, -742.0, 1089.0, 770.0], "on_screen": [40, 28], "off_screen": True,
+                              "visible": True, "occlusion": 0, "occlusion_visible": False}
+    assert hide["warnings"] == [POLICY_WARNING[len("hide policy: warning ("):-1]]
+    rows = [json.loads(ln) for ln in (tmp_path / "h.jsonl").read_text().splitlines()]
+    rec = {r["event"]: r for r in rows if r["kind"] == "recorder" and r.get("event", "").startswith("hide")}
+    assert rec["hide"]["level"] == -2147483628 and rec["hide"]["off_screen"] is True
+    assert rec["hide_warning"]["mode"] == "policy"
 
 
 # ---- btv-livewatch: the live watch (--watch-live) ------------------------------------------------------------------

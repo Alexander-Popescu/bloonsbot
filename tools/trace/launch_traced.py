@@ -21,8 +21,10 @@
   The headless harvest (``python -m bloonsim.btv harvest``) launches with ``replay,harvest``
   (docs/live/BTV_HEADLESS_2026-10-29.md).
 * ``--hide MODE`` (btv-hide, with the recorder only): ``BTDB_HIDE`` = ``none`` / ``policy`` / ``hide`` /
-  ``offscreen``, the hidden game window (``recorder.cpp`` "hidden game window"; docs/live/BTV_HEADLESS_2026-10-29.md
-  "Hidden window"); default unset = ``none``. Never inherited from this process's environment.
+  ``offscreen`` / ``invisible``, the hidden game window (``recorder.cpp`` "hidden game window";
+  docs/live/BTV_HEADLESS_2026-10-29.md "Hidden window"); default unset = ``none``. ``invisible`` (the harvest's
+  default) keeps the window ordered in below the desktop picture and off screen; ``policy`` makes this game quit
+  (2026-10-29). Never inherited from this process's environment.
 
 Function API (the Battles TV auto-recorder, ``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` 1a):
 ``launch(dir, every, ring, recorder, *, features=None) -> bloonsim.btv.process.GameProcess``; ``main`` calls it.
@@ -123,7 +125,7 @@ def features_env(value: str) -> str:
 
 
 #: the recorder's hidden-window modes (``BTDB_HIDE``, recorder.cpp ``hide_open``); ``none`` = today's window
-HIDE_MODES = ("none", "policy", "hide", "offscreen")
+HIDE_MODES = ("none", "policy", "hide", "offscreen", "invisible")
 
 
 def hide_env(value: str) -> str:
@@ -233,7 +235,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="the recorder's features, a comma list of trace,ring,screen,input (default: the recorder's "
                          "trace,ring,screen); input = the Battles TV auto-recorder's in-process input")
     ap.add_argument("--hide", default=None,
-                    help="BTDB_HIDE: none, policy, hide or offscreen (the hidden game window; default unset = none)")
+                    help="BTDB_HIDE: none, policy, hide, offscreen or invisible (the hidden game window; default unset "
+                         "= none; invisible = below the desktop + off screen, still drawing; policy makes the game "
+                         "quit)")
     a = ap.parse_args(argv)
     try:
         ring = ring_env(a.ring)

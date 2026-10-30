@@ -261,14 +261,15 @@ file's `objc_msgSend` conventions and the input drain's NSApp -> AppDelegate -> 
 | mode | what it does | log line |
 |---|---|---|
 | `none` (default) | nothing; no timer (`hide none: applied (...)` only when `BTDB_HIDE=none` is set explicitly) | |
-| `policy` (harvest default) | `[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]` at the first tick (NSApp exists then; the dylib's constructor runs before `NSApplicationMain`, so it never creates NSApp itself), then `[window orderOut:nil]` once the game window exists: no window, no Dock icon, no menu bar | `hide policy: applied (window N ordered out: visible=0; activation policy 2; App Nap held off)` |
+| `policy` | `[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]` at the first tick (NSApp exists then; the dylib's constructor runs before `NSApplicationMain`, so it never creates NSApp itself), then `[window orderOut:nil]` once the game window exists: no window, no Dock icon, no menu bar. **The game quits then** (section e); `hide_open` logs a warning first | `hide policy: warning (this game quits when its window is ordered out: ...; use invisible)`, `hide policy: applied (window N ordered out: visible=0; activation policy 2; App Nap held off)` |
 | `hide` | `[NSApp hide:nil]` once the window exists | `hide hide: applied ([NSApp hide:nil] window N: hidden=1 visible=0; ...)` |
-| `offscreen` | `[window setFrameOrigin:(-12000, -12000)]` once it exists (the window server keeps origins within about +-16000); the window stays ordered in | `hide offscreen: applied (window N moved from (x, y) to frame (-12000.0, -12000.0, w, h), visible=1; ...)` |
+| `offscreen` | `[window setFrameOrigin:(-12000, -12000)]` once it exists; the window stays ordered in. The window server clamps the origin (section e): a window whose part on every screen is at most 64 px wide or tall counts as off screen ("sliver"); the same clamped frame twice ends the attempts | `hide offscreen: applied (window N moved from (x, y) to frame (-1049.0, -742.0, 1089.0, 770.0): on screen 40x28 px (sliver), visible=1; ...)` |
+| `invisible` (harvest default, branch btv-invisible) | the window stays **ordered in and visible to AppKit** (the game neither quits nor stops drawing) but is never shown: `[window setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1]` (below the desktop picture; if that level does not read back, `kCGDesktopIconWindowLevelKey - 1`), collection behaviour CanJoinAllSpaces + Stationary + IgnoresCycle (the exclusive-group bits cleared first), `setHidesOnDeactivate:NO`, and the `offscreen` move as well (behind the desktop AND mostly off screen). Success = the level reads back; the off-screen part is reported, not required. The 1 s re-check restores the level / behaviour / position silently when they still hold, with a `re-applied` line when the game changed one | see section f |
 
 * Every second the state is re-checked and re-applied when the game showed / moved its window again
-  (`hide <mode>: applied (re-applied K: ...)`, at most 20 lines). A step that does not take effect within 10 s, or no
-  game window within 300 s, logs `hide <mode>: failed (...)`; an unknown value logs `hide none: failed (BTDB_HIDE '..'
-  is not ...)` and touches nothing.
+  (`hide <mode>: applied (re-applied K: ...)`, at most 20 lines). A step that does not take effect within 10 s
+  (`offscreen`: or the same clamped frame twice in a row), or no game window within 300 s, logs `hide <mode>: failed
+  (...)`; an unknown value logs `hide none: failed (BTDB_HIDE '..' is not ...)` and touches nothing.
 * With any mode but `none`: `-[NSProcessInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
   reason:]` (token retained for the process's life), so App Nap does not throttle the hidden process's timers (the
   harvest drain, the pump, the game's own frame timer).
@@ -278,17 +279,22 @@ file's `objc_msgSend` conventions and the input drain's NSApp -> AppDelegate -> 
   is `CCurlHttpRequestManager`'s and its +0x20 slot holds `CCurlHttpRequestManager::Process`) and then calls
   `CCurlHttpRequestManager::Process(CApp+0xa0)` itself every tick (60 Hz, the game's frame rate) until the counter
   moves again: `hide pump on: no CApp::DrawView for N ms (frame F): ...` / `hide pump off: the game's frame runs
-  again (...), K pumped updates`. A failed object check or an exception stops it for good (`hide pump off: ...: no
+  again (...), K pumped updates`. The pump is not mode-gated: it arms for every mode with a timer, `invisible`
+  included (AppKit may stop drawRect: for the occluded window). A failed object check or an exception stops it for
+  good (`hide pump off: ...: no
   pump`). This is the game's own network update, called on the thread and between the same frames as the game calls
   it; the dylib still makes no request of its own.
 * Dormant rule: once `go_dormant` ran, and during a live (private) match, the tick returns before any AppKit or game
   call: no window is touched, nothing is pumped (`harvest_refusing()` guards the pump too).
 
-Python: `python -m bloonsim.btv harvest --hide {none,policy,hide,offscreen}` (default `policy`) ->
+Python: `python -m bloonsim.btv harvest --hide {none,policy,hide,offscreen,invisible}` (default `invisible` since
+branch btv-invisible; it was `policy`) ->
 `HarvestConfig.hide` -> `process.launch(..., hide=)` -> `launch_traced.build_env(hide=)` -> `BTDB_HIDE`
-(`launch_traced.py --hide` too). `process.parse_line`: kind `hide` (mode, ok, note) and `hide_pump` (on, note); the
-harvest session logs both as `recorder` rows, and its summary carries `hide` (mode asked, the last line's ok / note,
-the line count) and `pump_on` / `pump_off`. Tests: `tests/btv/test_harvest.py` (the log lines, every `hide` format
+(`launch_traced.py --hide` too). `process.parse_line`: kind `hide` (mode, ok, note; for `offscreen` / `invisible`
+also the window state of the note: level, level_name, frame, on_screen, off_screen, visible, occlusion,
+occlusion_visible), `hide_pump` (on, note) and `hide_warning` (mode, note); the harvest session logs all three as
+`recorder` rows, and its summary carries `hide` (mode asked, the last line's ok / note, the line count, `window` = that
+line's parsed window state, `warnings`) and `pump_on` / `pump_off`. Tests: `tests/btv/test_harvest.py` (the log lines, every `hide` format
 typed, the dormant / pump guards and the verified layout from the source, the launcher env (never inherited, refused
 without the recorder), the real harvester's launch arguments, a session against the fake game); tests/btv +
 tests/trace + tests/replay: 600 passed, 6 skipped.
@@ -302,7 +308,9 @@ tests/trace + tests/replay: 600 passed, 6 skipped.
 | `hide` | none (the app hidden; it shows again if someone clicks its Dock icon, then the 1 s re-check hides it again) | expected to stop | from the pump |
 | `offscreen` | ordered in, off screen; Dock icon and menu bar stay | expected to keep running (App Nap held off) | from the frame; the pump only if the frame stalls anyway |
 
-### d. What the coordinator's dry run must show
+(Written before the first run; section e has what the game actually did, section f the new default `invisible`.)
+
+### d. What the coordinator's dry run must show (as planned for `policy`; superseded by section f)
 
 Rebuild (`python3 -I tools/venv_run.py <checkout> tools/trace/build.py --regen`), then:
 
@@ -330,6 +338,74 @@ off-screen one); that Prohibited at run time leaves the process and its Steam se
 re-shows its window faster than the 1 s re-check; that the server-side answers and the file download complete through
 the pump alone (the behaviour tree may also wait on the `CEventManager` queue, which only the frame drains; nothing in
 the static path found needs it); that `setFrameOrigin:` to -12000 is not constrained back on screen.
+
+### e. What each mode did in the game (2026-10-29 evening, main checkout's `game_data/traces/recorder.log`)
+
+| mode | run | recorder.log | result |
+|---|---|---|---|
+| `policy` | 21:06 (pid 16053) | `21:06:17 hide policy: applied (window 72374 ordered out: visible=0; activation policy 2; App Nap held off)`, then `harvest 1: not ready ...` and `recorder unloaded` in the same second | **the game exited cleanly** right after its window was ordered out: this game quits when its window goes away (no pump, no list). `policy` is unusable; it is kept for the record and now logs `hide policy: warning (...)` first |
+| `hide` | not run | | (an app hidden with `[NSApp hide:]` also has no window on screen; not tried after the `policy` exit) |
+| `offscreen` | 21:15 (pid 17603) | the lists answered (`harvest list Popular/Any page 0: 30 entries` at 21:15:54, Trending at 21:16:06, no `hide pump on`: the frame kept running), but `21:15:58 hide offscreen: failed (window 72497 moved from (-1049.0, -742.0) to frame (-1049.0, -742.0, 1089.0, 770.0), visible=1; after 10 attempts)` | the game kept running and answering; macOS **clamped** the origin: (-12000, -12000) ended at (-1049, -742) for the 1089x770 window, so a 40x28 px sliver stayed on screen at the bottom-left, and the old check (origin == -12000) called that a failure 10 times. The overnight run of 2026-10-30 shows the same clamp (`18:45:04 hide offscreen: failed (window 73024 ...)`) |
+
+Consequences (branch btv-invisible): the window must stay ordered in (`invisible`, section f); `offscreen` now
+judges the clamp honestly (a part at most 64 px wide or tall on every screen is off screen, logged as `on screen WxH
+px (sliver)`), and two identical clamped results end the attempts instead of ten.
+
+### f. `invisible` (branch btv-invisible, 2026-10-30; the harvest default)
+
+What it does (`hide_apply` case `kHideInvisible`, once the game window exists, then the 1 s re-check):
+1. `[window setLevel:]` to `CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1` (the function from `dlsym`: AppKit has
+   CoreGraphics loaded, the dylib does not link it), read back with `[window level]`; if it does not hold,
+   `CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) - 1` (below the desktop icons: hidden by every window but not by
+   the desktop picture, so only the fallback). Desktop - 1 is below the desktop picture: nothing of the window is
+   composited where the user looks.
+2. `setCollectionBehavior:` = the current behaviour with MoveToActiveSpace / Managed / Transient / ParticipatesInCycle /
+   FullScreenPrimary / FullScreenAuxiliary cleared and CanJoinAllSpaces | Stationary | IgnoresCycle set (`0x51` from a
+   default window): the same on every Space, untouched by Mission Control / Exposé, never in the Cmd-` cycle.
+3. `setHidesOnDeactivate:NO`.
+4. the `offscreen` move (`setFrameOrigin:(-12000, -12000)`, clamped to the sliver): behind the desktop AND mostly off
+   screen.
+Never `orderOut:`, never `[NSApp hide:]`, never the activation policy: the window stays ordered in and `isVisible`, so
+the game neither quits nor (presumably) stops drawing. Success = the level reads back; the off-screen part is reported.
+The Dock icon and the menu bar (while the game is the active app) stay.
+
+The expected log line (window number, level value and occlusion state are the run's):
+
+```
+hide invisible: applied (window 72497 level -2147483628 (desktop - 1), behavior 0x51, frame (-1049.0, -742.0, 1089.0, 770.0): on screen 40x28 px (sliver), visible=1, occlusion 0 (visible bit 0); activation policy 0; App Nap held off)
+```
+
+`occlusion` is `[window occlusionState]`, `visible bit` its NSWindowOcclusionStateVisible bit (expected 0 behind the
+desktop). If AppKit then stops drawRect: for the occluded window, `hide pump on: ...` follows within about 0.3 s and the
+answers come from the pump; if it keeps drawing, no pump line and the answers come from the frame (both fine). The
+session summary's `hide.window` carries the parsed state (`level`, `frame`, `on_screen`, `off_screen`, `visible`,
+`occlusion_visible`).
+
+Built and checked statically only (`build.py --regen`: 753/753 static checks, dylib without warnings; tests/btv 337
+passed, 6 skipped; tests/trace + tests/replay 272 passed). The game was not launched by this branch.
+
+What the next run must show (coordinator, after the user's go):
+
+```
+python3 -I tools/venv_run.py <checkout> tools/trace/build.py --regen
+python3 -I tools/venv_run.py <checkout> -m bloonsim.btv harvest --dry --lists popular,trending
+```
+
+* `hide invisible: applied (window N level L (desktop - 1), ..., on screen WxH px (sliver|none), visible=1, ...)`;
+  `visible=1` (still ordered in) and the level `desktop - 1` (a `desktop icon - 1` level means the first one did not
+  hold: the window is then hidden only by other windows; report it).
+* the game does **not** exit (no `recorder unloaded` before the harvest's own quit) and the lists answer
+  (`harvest list ...: K entries`, K > 0), with or without `hide pump on`;
+* the user sees no game window during the run (not on the desktop, not in Mission Control, not on another Space) and
+  no sliver at the bottom-left; the Dock icon is expected;
+* no `hide invisible: applied (re-applied ...)` lines, or only a few (the game re-setting its level / frame);
+* then the same with `--max-fetches 2`: two `replay saved` lines while invisible.
+
+Unverified until that run: that the window server accepts a level below the desktop for an ordinary app window (if it
+does not, the fallback level and the line say so); that the desktop picture covers it on this macOS version (the
+wallpaper is drawn by the Dock / WallpaperAgent at the desktop level); whether AppKit keeps calling drawRect: for the
+fully occluded window (either way the pump covers the answers); that the game never quits or misbehaves with a window
+it cannot see (it kept running ordered in and off screen at 21:15, which is the closest evidence).
 
 ## 8. Live watch (branch btv-livewatch, 2026-10-29)
 

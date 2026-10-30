@@ -115,8 +115,9 @@
 //   BTDB_TRACE_FEATURES   comma list of trace,ring,screen,input,replay,harvest (default trace,ring,screen)
 //   BTDB_TRACE_HARVEST    harvest segment name (default btdb_harvest); "off" = no harvest even when the feature is on
 //   BTDB_HIDE             none (default: the window as today) | policy (activation policy Prohibited + the window
-//                         ordered out) | hide ([NSApp hide:]) | offscreen (the window moved far off screen, still
-//                         ordered in); see the "hidden game window" section
+//                         ordered out: this game QUITS then, 2026-10-29) | hide ([NSApp hide:]) | offscreen (the
+//                         window moved far off screen, still ordered in) | invisible (still ordered in, its level
+//                         below the desktop picture + moved off screen); see the "hidden game window" section
 //   BTDB_TRACE_INPUT      input segment name (default btdb_input, i.e. /btdb_input); "off" = no input even when the
 //                         feature is on
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
@@ -2901,8 +2902,21 @@ void harvest_close() {
 //   none       (default) today's behaviour: nothing is touched
 //   policy     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited] (no Dock icon, no menu bar) as
 //              soon as NSApp exists, then [window orderOut:nil] once the game window exists
+//              2026-10-29 21:06 run: applied, and the game EXITED within the same second (this game quits when its
+//              window goes away); hide_open logs a warning. Kept only for the record.
 //   hide       [NSApp hide:nil] once the game window exists
-//   offscreen  [window setFrameOrigin:] to (kHideOffX, kHideOffY) once it exists; the window stays ordered in
+//   offscreen  [window setFrameOrigin:] to (kHideOffX, kHideOffY) once it exists; the window stays ordered in. The
+//              window server clamps the origin so a part stays on screen (2026-10-29 21:15: (-12000, -12000) ended at
+//              (-1049, -742) for the 1089x770 window, a 40x28 px sliver at the bottom-left); a window whose part on
+//              every screen is at most kHideSliverPx wide or tall counts as off screen ("sliver"), and two identical
+//              clamped results end the attempts (the clamp does not change by retrying)
+//   invisible  the window stays ordered in and visible to AppKit (the game neither quits nor stops drawing) but is
+//              never shown: [window setLevel:] to CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1 (below the
+//              desktop picture; kCGDesktopIconWindowLevelKey - 1 if that level does not hold), collection behaviour
+//              CanJoinAllSpaces | Stationary | IgnoresCycle, setHidesOnDeactivate:NO, and the offscreen move as well
+//              (behind the desktop AND mostly off screen); the line reports the level, the frame, the on-screen part,
+//              isVisible and occlusionState (NSWindowOcclusionStateVisible). Should AppKit stop drawRect: for the
+//              occluded window, the network pump below takes over (it is not mode-gated)
 // All from a CFRunLoopTimer on the main run loop (the AppKit main thread), through the input drain's objc_msgSend
 // conventions and its NSApp -> AppDelegate -> glView -> window path. The state is re-checked every second and
 // re-applied when the game showed / moved its window again. With a mode other than none, App Nap is held off
@@ -2915,16 +2929,28 @@ void harvest_close() {
 // kHideStallNs, it calls the manager's own Process() itself (the game's network update, separable from the frame:
 // no GL, no screen tick, no CApp::StartFrame barrier) every tick (60 Hz) until the game's frame runs again. Never
 // while dormant or during a live match: after go_dormant the timer touches neither the windows nor the game.
-enum : int { kHideNone = 0, kHidePolicy = 1, kHideHide = 2, kHideOffscreen = 3 };
-const char* const kHideNames[] = {"none", "policy", "hide", "offscreen"};
+enum : int { kHideNone = 0, kHidePolicy = 1, kHideHide = 2, kHideOffscreen = 3, kHideInvisible = 4 };
+const char* const kHideNames[] = {"none", "policy", "hide", "offscreen", "invisible"};
+constexpr int kHideNumModes = static_cast<int>(sizeof kHideNames / sizeof kHideNames[0]);
 constexpr double kHideTickS = 1.0 / 60.0;              // the pump's rate = the game's frame rate (drawRect: at vsync)
 constexpr uint64_t kHideStallNs = 250000000ull;        // no CApp::DrawView for 250 ms: the game's frame has stalled
 constexpr uint64_t kHideCheckNs = 1000000000ull;       // the window state is re-checked every second
 constexpr uint64_t kHideGiveUpNs = 300000000000ull;    // no game window after 300 s: failed
 constexpr uint32_t kHideMaxReapplyLogs = 20;
 constexpr uint32_t kHideMaxAttempts = 10;             // the first application: one attempt per second
-constexpr double kHideOffX = -12000.0, kHideOffY = -12000.0;  // the window server keeps origins within about 16000
+constexpr double kHideOffX = -12000.0, kHideOffY = -12000.0;  // asked; the window server clamps it (see above)
+constexpr double kHideSliverPx = 64.0;                 // on-screen part at most this wide or tall: off screen
+constexpr uint32_t kHideSameResults = 2;               // the same clamped frame twice: no further attempts
 constexpr long kHidePolicyProhibited = 2;              // NSApplicationActivationPolicyProhibited
+// CGWindowLevelKey (CoreGraphics CGWindowLevel.h): kCGDesktopWindowLevelKey = 2, kCGDesktopIconWindowLevelKey = 18;
+// CGWindowLevelForKey is looked up with dlsym (AppKit has CoreGraphics loaded; the dylib does not link it)
+constexpr int kHideDesktopLevelKey = 2, kHideDesktopIconLevelKey = 18;
+// NSWindowCollectionBehavior: CanJoinAllSpaces 1<<0 | Stationary 1<<4 | IgnoresCycle 1<<6; the bits of the same
+// exclusive groups (MoveToActiveSpace 1<<1, Managed 1<<2, Transient 1<<3, ParticipatesInCycle 1<<5, FullScreenPrimary
+// 1<<7, FullScreenAuxiliary 1<<8) are cleared first (AppKit raises on a contradictory combination)
+constexpr unsigned long kHideBehaviorSet = (1ul << 0) | (1ul << 4) | (1ul << 6);
+constexpr unsigned long kHideBehaviorClear = (1ul << 1) | (1ul << 2) | (1ul << 3) | (1ul << 5) | (1ul << 7) | (1ul << 8);
+constexpr unsigned long kHideOcclusionVisible = 1ul << 1;  // NSWindowOcclusionStateVisible
 constexpr unsigned long long kHideActivity = 0x00FFFFFFull & ~(1ull << 20);  // UserInitiatedAllowingIdleSystemSleep
 
 struct Hide {
@@ -2939,6 +2965,13 @@ struct Hide {
     uint32_t attempts = 0;
     uint32_t reapplied = 0;
     id activity = nullptr;     // the App Nap activity token (retained, never released)
+    // offscreen / invisible: the last frame setFrameOrigin: left (the clamp) and how often in a row it was the same
+    NSRectX last{};
+    bool have_last = false;
+    uint32_t same = 0;
+    // invisible: the window level that held (0 = not chosen yet) and its name
+    long level = 0;
+    const char* level_name = "";
     // the network pump (harvest only)
     uint32_t frames = 0;
     uint64_t frame_ns = 0;
@@ -2981,6 +3014,71 @@ void hide_hold_activity() {
     if (tok) g_hide.activity = msg_id(tok, "retain");
 }
 
+inline NSRectX hide_frame(id win) {
+    NSRectX f{};
+    reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&f, win, sel("frame"));
+    return f;
+}
+
+inline bool hide_same(const NSRectX& a, const NSRectX& b) {
+    return std::fabs(a.x - b.x) < 1.0 && std::fabs(a.y - b.y) < 1.0 && std::fabs(a.w - b.w) < 1.0 &&
+           std::fabs(a.h - b.h) < 1.0;
+}
+
+// is frame f off screen? Its part on each NSScreen (Cocoa coordinates, bottom-left origin) must be at most
+// kHideSliverPx wide or tall. *part: "on screen WxH px (sliver | none | NOT off screen)" for the largest part. Without
+// NSScreen: only the asked origin itself counts.
+bool hide_is_off(const NSRectX& f, char* part, size_t n) {
+    id screens = msg_id(reinterpret_cast<id>(objc_getClass("NSScreen")), "screens");
+    unsigned long count = screens ? reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(screens, sel("count")) : 0;
+    if (!count) {
+        snprintf(part, n, "on screen unknown (no NSScreen)");
+        return std::fabs(f.x - kHideOffX) < 1.0 && std::fabs(f.y - kHideOffY) < 1.0;
+    }
+    double bw = 0, bh = 0;
+    bool sliver = true;
+    for (unsigned long i = 0; i < count; ++i) {
+        id s = reinterpret_cast<id (*)(id, SEL, unsigned long)>(objc_msgSend)(screens, sel("objectAtIndex:"), i);
+        NSRectX r{};
+        reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&r, s, sel("frame"));
+        double w = std::min(f.x + f.w, r.x + r.w) - std::max(f.x, r.x);
+        double h = std::min(f.y + f.h, r.y + r.h) - std::max(f.y, r.y);
+        if (w <= 0 || h <= 0) continue;
+        if (w > kHideSliverPx && h > kHideSliverPx) sliver = false;
+        if (w * h > bw * bh) {
+            bw = w;
+            bh = h;
+        }
+    }
+    snprintf(part, n, "on screen %.0fx%.0f px (%s)", bw, bh, !sliver ? "NOT off screen" : bw > 0 ? "sliver" : "none");
+    return sliver;
+}
+
+struct HideMove {
+    NSRectX from{}, to{};
+    bool moved = false;  // setFrameOrigin: was sent
+    bool off = false;    // hide_is_off(to)
+    char part[64] = "";
+};
+
+// offscreen / invisible: setFrameOrigin:(kHideOffX, kHideOffY) unless the window is off screen already (a clamped
+// sliver included) or the same clamped frame came back kHideSameResults times in a row (moving again cannot help).
+HideMove hide_move_off(id win) {
+    HideMove m;
+    m.from = m.to = hide_frame(win);
+    m.off = hide_is_off(m.from, m.part, sizeof m.part);
+    if (m.off) return m;
+    if (g_hide.same >= kHideSameResults && hide_same(m.from, g_hide.last)) return m;
+    reinterpret_cast<void (*)(id, SEL, NSPointX)>(objc_msgSend)(win, sel("setFrameOrigin:"), NSPointX{kHideOffX, kHideOffY});
+    m.moved = true;
+    m.to = hide_frame(win);
+    m.off = hide_is_off(m.to, m.part, sizeof m.part);
+    g_hide.same = (g_hide.have_last && hide_same(m.to, g_hide.last)) ? g_hide.same + 1 : 1;
+    g_hide.last = m.to;
+    g_hide.have_last = true;
+    return m;
+}
+
 // one attempt at the mode's window step (main thread); true when it is in effect. *note: what was done / seen.
 bool hide_apply(id app, id win, char* note, size_t n, bool again) {
     long num = reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber"));
@@ -3007,20 +3105,78 @@ bool hide_apply(id app, id win, char* note, size_t n, bool again) {
             return hid;
         }
         case kHideOffscreen: {
-            NSRectX f{};
-            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&f, win, sel("frame"));
-            if (std::fabs(f.x - kHideOffX) < 1.0 && std::fabs(f.y - kHideOffY) < 1.0) {
-                if (!again) snprintf(note, n, "window %ld already at (%.1f, %.1f)", num, f.x, f.y);
+            HideMove m = hide_move_off(win);
+            if (!m.moved && m.off) {
+                if (!again)
+                    snprintf(note, n, "window %ld already off screen at frame (%.1f, %.1f, %.1f, %.1f): %s, visible=%d",
+                             num, m.to.x, m.to.y, m.to.w, m.to.h, m.part, hide_bool(win, "isVisible") ? 1 : 0);
                 return true;
             }
-            reinterpret_cast<void (*)(id, SEL, NSPointX)>(objc_msgSend)(win, sel("setFrameOrigin:"),
-                                                                        NSPointX{kHideOffX, kHideOffY});
-            NSRectX g{};
-            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&g, win, sel("frame"));
-            bool ok = std::fabs(g.x - kHideOffX) < 1.0 && std::fabs(g.y - kHideOffY) < 1.0;
-            snprintf(note, n, "window %ld moved from (%.1f, %.1f) to frame (%.1f, %.1f, %.1f, %.1f), visible=%d", num,
-                     f.x, f.y, g.x, g.y, g.w, g.h, hide_bool(win, "isVisible") ? 1 : 0);
-            return ok;
+            if (!m.moved) {  // the same clamp twice already: moving again cannot help
+                snprintf(note, n, "window %ld stays at the clamped frame (%.1f, %.1f, %.1f, %.1f): %s, visible=%d",
+                         num, m.to.x, m.to.y, m.to.w, m.to.h, m.part, hide_bool(win, "isVisible") ? 1 : 0);
+                return false;
+            }
+            snprintf(note, n, "window %ld moved from (%.1f, %.1f) to frame (%.1f, %.1f, %.1f, %.1f): %s, visible=%d",
+                     num, m.from.x, m.from.y, m.to.x, m.to.y, m.to.w, m.to.h, m.part,
+                     hide_bool(win, "isVisible") ? 1 : 0);
+            return m.off;
+        }
+        case kHideInvisible: {
+            // 1. the level: below the desktop picture (or, if that does not hold, below the desktop icons)
+            long cur = reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("level"));
+            bool changed = false;
+            if (!g_hide.level || cur != g_hide.level) {
+                using level_fn = int32_t (*)(int32_t);
+                static level_fn for_key = reinterpret_cast<level_fn>(dlsym(RTLD_DEFAULT, "CGWindowLevelForKey"));
+                if (!for_key) {
+                    snprintf(note, n, "window %ld: CGWindowLevelForKey not found (level %ld left as it is)", num, cur);
+                    return false;
+                }
+                const long want[2] = {static_cast<long>(for_key(kHideDesktopLevelKey)) - 1,
+                                      static_cast<long>(for_key(kHideDesktopIconLevelKey)) - 1};
+                const char* names[2] = {"desktop - 1", "desktop icon - 1"};
+                long got = cur;
+                for (int i = 0; i < 2; ++i) {
+                    if (g_hide.level && want[i] != g_hide.level) continue;  // re-apply: the level that held before
+                    reinterpret_cast<void (*)(id, SEL, long)>(objc_msgSend)(win, sel("setLevel:"), want[i]);
+                    got = reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("level"));
+                    if (got == want[i]) {
+                        g_hide.level = want[i];
+                        g_hide.level_name = names[i];
+                        break;
+                    }
+                }
+                if (got != g_hide.level || !g_hide.level) {
+                    snprintf(note, n, "window %ld: setLevel: %ld / %ld did not hold (level %ld)", num, want[0],
+                             want[1], got);
+                    return false;
+                }
+                changed = true;
+            }
+            // 2. never in Mission Control / the window cycle, the same on every Space, never hidden on deactivation
+            unsigned long beh = reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(win, sel("collectionBehavior"));
+            unsigned long want_beh = (beh & ~kHideBehaviorClear) | kHideBehaviorSet;
+            if (beh != want_beh) {
+                reinterpret_cast<void (*)(id, SEL, unsigned long)>(objc_msgSend)(win, sel("setCollectionBehavior:"),
+                                                                                 want_beh);
+                beh = reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(win, sel("collectionBehavior"));
+                changed = true;
+            }
+            if (hide_bool(win, "hidesOnDeactivate")) {
+                reinterpret_cast<void (*)(id, SEL, signed char)>(objc_msgSend)(win, sel("setHidesOnDeactivate:"), 0);
+                changed = true;
+            }
+            // 3. belt and braces: also (mostly) off screen
+            HideMove m = hide_move_off(win);
+            if (again && !changed && !m.moved) return true;  // a re-check, all still in place: nothing to log
+            unsigned long occ = reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(win, sel("occlusionState"));
+            snprintf(note, n,
+                     "window %ld level %ld (%s), behavior %#lx, frame (%.1f, %.1f, %.1f, %.1f): %s, visible=%d, "
+                     "occlusion %#lx (visible bit %d)",
+                     num, g_hide.level, g_hide.level_name, beh, m.to.x, m.to.y, m.to.w, m.to.h, m.part,
+                     hide_bool(win, "isVisible") ? 1 : 0, occ, (occ & kHideOcclusionVisible) ? 1 : 0);
+            return true;  // the level held (the off-screen part is reported, not required)
         }
     }
     return true;
@@ -3097,7 +3253,7 @@ void hide_tick(CFRunLoopTimerRef, void*) {
                 if (!ok) logf("hide policy: failed (setActivationPolicy:Prohibited returned NO, policy now %ld)", pol);
             }
             if (have && now >= g_hide.next_check_ns) {  // one attempt per second until it holds
-                char note[256] = "";
+                char note[512] = "";
                 bool ok = hide_apply(app, win, note, sizeof note, false);
                 hide_hold_activity();
                 ++g_hide.attempts;
@@ -3108,7 +3264,9 @@ void hide_tick(CFRunLoopTimerRef, void*) {
                                    : -1;
                     logf("hide %s: applied (%s; activation policy %ld; App Nap %s)", mode, note, pol,
                          g_hide.activity ? "held off" : "not held off");
-                } else if (g_hide.attempts >= kHideMaxAttempts) {  // 10 attempts, one per second
+                } else if (g_hide.attempts >= kHideMaxAttempts ||
+                           (g_hide.mode == kHideOffscreen && g_hide.same >= kHideSameResults)) {
+                    // 10 attempts, one per second; offscreen: the same clamped frame twice (retrying cannot change it)
                     g_hide.failed = true;
                     logf("hide %s: failed (%s; after %u attempts)", mode, note, g_hide.attempts);
                 }
@@ -3120,7 +3278,7 @@ void hide_tick(CFRunLoopTimerRef, void*) {
             }
         } else if (g_hide.applied && have && now >= g_hide.next_check_ns) {
             g_hide.next_check_ns = now + kHideCheckNs;
-            char note[256] = "";
+            char note[512] = "";
             bool ok = hide_apply(app, win, note, sizeof note, true);
             if (note[0] && g_hide.reapplied < kHideMaxReapplyLogs) {  // the game showed / moved its window again
                 ++g_hide.reapplied;
@@ -3138,15 +3296,16 @@ void hide_tick(CFRunLoopTimerRef, void*) {
     objc_autoreleasePoolPop(pool);
 }
 
-// recorder_init: BTDB_HIDE = none (default) | policy | hide | offscreen. Never fatal.
+// recorder_init: BTDB_HIDE = none (default) | policy | hide | offscreen | invisible. Never fatal.
 void hide_open() {
     const char* e = getenv("BTDB_HIDE");
     std::string v = (e && *e) ? e : "none";
     int mode = -1;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < kHideNumModes; ++i)
         if (v == kHideNames[i]) mode = i;
     if (mode < 0) {
-        logf("hide none: failed (BTDB_HIDE '%s' is not none, policy, hide or offscreen: the window is left as it is)",
+        logf("hide none: failed (BTDB_HIDE '%s' is not none, policy, hide, offscreen or invisible: the window is left as "
+             "it is)",
              v.c_str());
         return;
     }
@@ -3155,6 +3314,9 @@ void hide_open() {
         if (e && *e) logf("hide none: applied (BTDB_HIDE none: the window is left as it is)");
         return;
     }
+    if (mode == kHidePolicy)  // still applied as asked (the record of 2026-10-29 21:06)
+        logf("hide policy: warning (this game quits when its window is ordered out: on 2026-10-29 21:06 it exited "
+             "within the second of the order-out; use invisible)");
     g_hide.start_ns = wall_now_ns();
     CFRunLoopTimerRef t = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + kHideTickS,
                                                kHideTickS, 0, 0, &hide_tick, nullptr);
