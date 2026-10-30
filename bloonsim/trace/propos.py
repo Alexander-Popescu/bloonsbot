@@ -1,0 +1,933 @@
+"""Pro positions as a yardstick (ROADMAP D9 on the real-match dataset; ``docs/decision/PRO_YARDSTICK_2026-10-30.md``):
+positions of recorded pro matches whose state the simulator rebuilds, the human action and the recorded outcome that
+followed, and the bot's decision-layer verdicts at the same state. Human data is a test set here, never training data.
+
+    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_positions.py build [--all-rooms | --rooms ceramic]
+    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_positions.py score [--behaviour default]
+
+**Records.** The real-match dataset (``bloonsim.trace.dataset``: ``matches.jsonl`` + ``inputs/<id>.json``). The pro
+selection is the pro-tables rule (``dataset_tables.room_is_pro``: boss / ZOMG / BFB / tournament rooms, never Card
+Battle or Defense); ``--all-rooms`` takes every human record that is not Card Battle (card ids are not towers) and drops
+the duplicate twins (``dataset_tables.duplicates``); ``--rooms WORD`` the records whose room text holds WORD.
+
+**Positions** (:func:`find_positions`), each at an engine tick ``S`` (the state after every tick before ``S``: an
+action stamped at ``S`` is the decision taken there, ``decision.positions.replay_to_tick``'s rule):
+
+* ``rush``: every D5 rush event (``dataset_tables.rush_events``) on either side; ``S`` = the first send's stamp; the
+  human action is the rush (its sends, cost, Bloon Boost) and the outcome its D5 window (``humanpos.find_events``);
+* ``leak``: every leak episode of either defender not inside a rush window; ``S`` = 300 ticks before the first lost
+  life (``humanpos.LEAK_LEAD_TICKS``); the action is the attacker's sends up to the episode's last drop (none: a
+  natural-round leak);
+* ``place`` / ``upgrade``: the human PlaceTower / UpgradeTower decisions of either player, at most ``per_match`` per
+  match and kind, spread evenly over the match (index ``round(i * (n - 1) / (k - 1))``: deterministic, blind to
+  fidelity); ``S`` = the action's stamp.
+
+Every position stores both players' state summaries in the simulator at ``S`` (cash, income, lives, round, towers with
+tiers and spots) next to the record's own samples, the human action, and the outcome over the next
+:data:`OUTCOME_S` seconds from the record (lives lost and death per player, the opponent's actions, the defender's
+reaction for a rush).
+
+**Reconstruction** (:func:`replay_record`). The stored timed inputs of BOTH players are played forward in the Python
+engine from tick 0 (``trace.diff._new_match``: placement-ordinal tower references resolved as placements are accepted,
+late / tracker-only / rng-after inputs as the trace diff plays them), the state cloned at every position tick. A replay
+record (``battles_tv_replay``) runs as a participant match (no spectator), seed 0, with ``assist_auto_collect`` on:
+the replay file carries no banana-collection clicks, only per-round counts, and auto-collect is what brings the cash
+ledger back within one banana of the record (DUXLVOX: a -60 drift and a rejected placement without it, +-60 with it).
+A trace record replays its stored mirror inputs in spectator mode (the trace file itself is not read).
+
+**Fidelity** (:func:`fidelity`): the record's own cash / income / lives samples (``series``: every GT net tick, about
+2 s, in a replay record) against the simulator at the same ticks. A position is ``low_fidelity`` when any of:
+
+* the simulated match ended before ``S``;
+* a PlaceTower / UpgradeTower / SellTower of either player was rejected before ``S`` (the boards differ from then on);
+* one of the last :data:`FID_SAMPLES` samples at or before ``S`` of either player is off by more than
+  ``max(LIVES_TOL, LIVES_TOL_REL x lives)`` lives or by more than ``max(CASH_TOL_ABS, CASH_TOL_REL x cash)`` cash
+  (3 lives / 5 %, $150 / 10 %), each sample compared with
+  the best-matching simulator tick within :data:`CLOCK_TICKS` of it (the sender's GT clock and the input stamps differ
+  by a few ticks; without the window a payout landing on the other side of a sample is a whole income of "error").
+
+Other rejected inputs before ``S`` (a send refused as ``queue_full`` / ``send_locked``, a power refused) are counted in
+``fidelity.rejected_other`` but do not flag the position by themselves: their effect shows in the samples. Low-fidelity
+positions are kept in the file (with the reasons) and left out of the verdict scores.
+
+**Scores** (:func:`score_position`, the decision layer's public entry points on the fork base of the rebuilt state,
+:func:`humanpos.fork_state` with auto-collect off): ``rush`` -> ``killfinder.find_kill`` on the recorded plan
+(``humanpos.recorded_plan``) from the attacker's side (predicted lethal / lives taken vs recorded death / lives lost)
+and ``vulnfinder.find_vulnerabilities`` on it from the defender's side; ``leak`` -> ``find_vulnerabilities`` (the
+recorded sends as the plan; none: the no-rush baseline's natural leaks); ``place`` / ``upgrade`` -> the
+``SearchPlayer`` (the behaviour asked for, champion 0 by default) dropped into the actor's seat for
+:data:`DECISION_WINDOW_S` seconds with the opponent idle: its first build action (tower type, spot distance, timing
+delta) and the rank of the human action in its candidate rows.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable, Sequence
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.config import MatchConfig
+    from bloonsim.match.state import MatchState
+    from bloonsim.trace.inputs import TimedAction
+
+SCHEMA = "bloonsim-pro-positions"
+SCHEMA_VERSION = 1
+POSITIONS_DIR = "positions"
+POSITIONS_FILE = "positions.jsonl"
+KINDS = ("rush", "leak", "place", "upgrade")
+DECISION_KINDS = {"PlaceTower": "place", "UpgradeTower": "upgrade"}
+#: outcome window after a position (record ticks, 60 per second)
+OUTCOME_S = 30
+#: decision positions per match and kind (``--per-match``)
+PER_MATCH = 8
+#: fidelity: the last samples at or before the position tick that must agree (about 6 s of GT samples)
+FID_SAMPLES = 3
+LIVES_TOL = 3
+#: ... or this share of the recorded lives, whichever is larger (a few lives of leak-timing difference early on stay
+#: in every later sample: lives never come back)
+LIVES_TOL_REL = 0.05
+CASH_TOL_ABS = 150.0
+CASH_TOL_REL = 0.10
+#: a record sample is compared with the simulator's ticks within this many ticks of it (the best match counts)
+CLOCK_TICKS = 15
+CORE_TYPES = ("PlaceTower", "UpgradeTower", "SellTower")
+#: score budgets (forks per finder call; simulated seconds per fork)
+KILL_FORKS = 6
+VULN_FORKS = 8
+FORK_SIM_S = 30.0
+#: the SearchPlayer's window at a decision position and its decision period
+DECISION_WINDOW_S = 15
+DECISION_PERIOD = 6
+#: the SearchPlayer's compute preset at a decision position (small budgets, in-process forks)
+DECISION_PRESET = "selfplay"
+MAX_POSITIONS = 200
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# records
+# ------------------------------------------------------------------------------------------------------------------
+
+def is_pro(rec: dict[str, Any]) -> bool:
+    from bloonsim.trace import dataset_tables as DT
+
+    return (rec.get("kind") in DT.HUMAN_KINDS and rec.get("mode") not in DT.NON_PRO_MODES
+            and bool(DT.room_is_pro(rec)))
+
+
+def select_records(recs: Sequence[dict[str, Any]], rooms: str = "pro") -> tuple[list[dict[str, Any]], list[dict]]:
+    """(records, skipped [{match_id, reason}]): ``rooms`` "pro" (module docstring), "all" (every human record but
+    Card Battle, duplicate twins dropped) or a word the room text must hold (case-insensitive)."""
+    from bloonsim.trace import dataset_tables as DT
+
+    dups = DT.duplicates(list(recs)) if rooms != "pro" else {}
+    out, skipped = [], []
+    for r in sorted(recs, key=lambda r: r["match_id"]):
+        mid = r["match_id"]
+        if r.get("kind") not in DT.HUMAN_KINDS:
+            continue
+        if rooms == "pro":
+            if is_pro(r):
+                out.append(r)
+            continue
+        if r.get("mode") == "CardBattle":
+            skipped.append({"match_id": mid, "reason": "Card Battle (card ids, not towers)"})
+            continue
+        if mid in dups:
+            skipped.append({"match_id": mid, "reason": f"duplicate of {dups[mid]}"})
+            continue
+        if rooms == "all" or str(rooms).lower() in DT.room_text(r).lower():
+            out.append(r)
+    return out, skipped
+
+
+def record_config(rec: dict[str, Any], gd: "GameData") -> "MatchConfig":
+    """The match configuration of a record: map, loadouts (``powers_sim``), mode, ruleset, lottery; a replay record
+    as a participant match with auto-collect, a spectating trace record as a spectator (module docstring)."""
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.trace import diff as D
+    from bloonsim.unknowns import UnknownsConfig
+
+    los = []
+    notes: list[str] = []
+    for p in rec["players"][:2]:
+        powers = list(p.get("powers_sim") or p.get("powers") or [])
+        powers = D._rules_powers(powers, gd, int(p.get("slot", 0)), notes)
+        los.append(Loadout(tuple(p.get("towers") or ["DartMonkey"]), tuple(powers)))
+    spect = bool(rec.get("spectating"))
+    unk = UnknownsConfig(round_timer_list=D.GAME_TIMER_LIST) if spect else UnknownsConfig(assist_auto_collect=True)
+    sides = tuple(rec.get("sides") or ("left", "right"))
+    return MatchConfig(map_name=str(rec["map"]), loadouts=(los[0], los[1]), seed=0, map_sides=sides,  # type: ignore
+                       mode=str(rec.get("mode") or "Arena"), ruleset=str(rec.get("ruleset") or "Default"),
+                       lottery_tower=bool(rec.get("lottery_tower")), spectator=spect, unknowns=unk)
+
+
+def game_data(rec: dict[str, Any]) -> "GameData":
+    from bloonsim.data.gamedata import load_game_data
+
+    return load_game_data(None, str(rec.get("mode") or "Arena"), str(rec.get("ruleset") or "Default"))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# reconstruction
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass
+class Recon:
+    """One forward replay of a record: the states at the wanted engine ticks, the simulator's (cash, income, lives)
+    at every sample tick of the record (record ticks), the rejected inputs, where the replay stopped."""
+
+    states: dict[int, "MatchState"] = field(default_factory=dict)
+    #: slot -> record tick -> the simulator's (cash, income, lives) at every tick within CLOCK_TICKS of it
+    samples: dict[int, dict[int, list[tuple[float, float, int]]]] = field(default_factory=lambda: {0: {}, 1: {}})
+    rejected: list[dict[str, Any]] = field(default_factory=list)
+    end_tick: int = 0
+    result: dict[str, Any] | None = None
+    wall_s: float = 0.0
+    offset: int = 0
+    #: engine tick -> (lives 0, lives 1) of the replay at the probe ticks (the replay's own outcome windows)
+    lives: dict[int, tuple[int, int]] = field(default_factory=dict)
+
+
+def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "GameData", want: Iterable[int], *,
+                  config: "MatchConfig | None" = None, until: int | None = None,
+                  probes: Iterable[int] = ()) -> Recon:
+    """Play ``actions`` (both players' stored inputs, placement-ordinal references) forward from tick 0 and clone the
+    state at every engine tick of ``want`` (before that tick's inputs); stop after the last wanted or probe tick (or
+    ``until``). ``samples`` holds the simulator's ledger at the record's ``series`` ticks, ``lives`` both players'
+    lives at every ``probes`` tick."""
+    from bloonsim.match.snapshot import clone_state
+    from bloonsim.trace import diff as D
+    from bloonsim.trace import inputs as I
+
+    t0 = time.perf_counter()
+    cfg = config or record_config(rec, gd)
+    off = int(rec.get("tick_offset") or 0)
+    wanted = sorted({int(t) for t in want})
+    pset = {int(t) for t in probes}
+    stop = int(until) if until is not None else max(wanted + sorted(pset) + [0])
+    match, _rr = D._new_match(cfg, gd, I.REF_ORDINAL, [a for a in actions if a.late],
+                              [a for a in actions if a.rng_after])
+    ms = match.state
+    queue = sorted((a for a in actions if not a.late), key=lambda a: a.tick)
+    sample_at: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for s in (0, 1):
+        for row in (rec.get("series") or {}).get(str(s), []):
+            for t in range(int(row[0]) - off - CLOCK_TICKS, int(row[0]) - off + CLOCK_TICKS + 1):
+                if 0 <= t <= stop:
+                    sample_at[t].append((s, int(row[0])))
+    out = Recon(offset=off)
+    wset = set(wanted)
+    qi = 0
+    while ms.result is None and ms.tick <= stop:
+        t = ms.tick
+        if t in wset:
+            out.states[t] = clone_state(ms, drop_events=True)
+        if t in pset:
+            out.lives[t] = (int(ms.players[0].lives), int(ms.players[1].lives))
+        for s, rt in sample_at.get(t, ()):
+            p = ms.players[s]
+            out.samples[s].setdefault(rt, []).append((float(p.cash), float(p.income), int(p.lives)))
+        while qi < len(queue) and queue[qi].tick <= t:
+            ta = queue[qi]
+            if ta.tracker_only:
+                D.use_power_tracker(ms, ta)
+            else:
+                match.submit(ta.player, [ta.action], at_tick=t)
+            qi += 1
+        if t == stop:
+            break
+        match.step()
+    out.end_tick = int(ms.tick)
+    for t in pset:  # probes after the end: the final lives
+        out.lives.setdefault(t, (int(ms.players[0].lives), int(ms.players[1].lives)))
+    if ms.result is not None:
+        out.result = {"winner": ms.result.winner, "reason": ms.result.reason, "tick": int(ms.result.tick)}
+    for res in ms.action_results:
+        if not res.accepted:
+            out.rejected.append({"tick": int(res.tick), "player": int(res.player), "type": type(res.action).__name__,
+                                 "reason": res.reason.value if res.reason else "?"})
+    out.wall_s = time.perf_counter() - t0
+    return out
+
+
+def fidelity(rec: dict[str, Any], recon: Recon, tick: int) -> dict[str, Any]:
+    """The fidelity of the state at engine tick ``tick`` (module docstring): ``ok``, the reasons, the deviations of
+    the last samples (sim - record) per player."""
+    off = int(recon.offset)
+    reasons: list[str] = []
+    if tick not in recon.states:
+        why = f"sim ended at tick {recon.end_tick}" + (f" ({recon.result['reason']}, winner "
+                                                       f"{recon.result['winner']})" if recon.result else "")
+        reasons.append(why)
+    rej = [r for r in recon.rejected if r["type"] in CORE_TYPES and r["tick"] < tick]
+    if rej:
+        r = rej[0]
+        reasons.append(f"{len(rej)} core input(s) rejected before S, first tick {r['tick']} player {r['player']} "
+                       f"{r['type']} {r['reason']}")
+    dev: dict[str, Any] = {}
+    for s in (0, 1):
+        rows = [row for row in (rec.get("series") or {}).get(str(s), []) if int(row[0]) - off <= tick]
+        rows = rows[-FID_SAMPLES:]
+        worst_l = worst_c = 0.0
+        n = 0
+        for row in rows:
+            d = sample_dev(recon, s, row)
+            if d is None:
+                continue
+            n += 1
+            dl, dc = d
+            if abs(dl) > abs(worst_l):
+                worst_l = dl
+            if abs(dc) > abs(worst_c):
+                worst_c = dc
+            if abs(dl) > lives_tol(row[3]):
+                reasons.append(f"player {s} lives {int(row[3]) + dl} vs recorded {int(row[3])} at record tick "
+                               f"{int(row[0])}")
+            if abs(dc) > max(CASH_TOL_ABS, CASH_TOL_REL * abs(float(row[1]))):
+                reasons.append(f"player {s} cash {float(row[1]) + dc:.0f} vs recorded {float(row[1]):.0f} at record "
+                               f"tick {int(row[0])}")
+        dev[str(s)] = {"samples": n, "lives": int(worst_l), "cash": round(worst_c, 1)}
+    # one reason per kind and player is enough
+    seen: set[str] = set()
+    short = []
+    for r in reasons:
+        k = " ".join(r.split()[:3])
+        if k not in seen:
+            seen.add(k)
+            short.append(r)
+    other = [r for r in recon.rejected if r["type"] not in CORE_TYPES and r["tick"] < tick]
+    return {"ok": not reasons, "reasons": short, "deviation": dev,
+            "rejected_other": dict(Counter(f"{r['type']}:{r['reason']}" for r in other))}
+
+
+def fork_base(ms: "MatchState") -> "MatchState":
+    """The fork base of a rebuilt state: ``humanpos.fork_state`` (a participant's configuration) with auto-collect
+    off (the bot's own forks never collect automatically)."""
+    from bloonsim.trace.humanpos import fork_state
+
+    fs = fork_state(ms)
+    unk = fs.config.unknowns
+    if getattr(unk, "assist_auto_collect", False):
+        fs.config = dataclasses.replace(fs.config, unknowns=dataclasses.replace(unk, assist_auto_collect=False))
+    return fs
+
+
+def summary(ms: "MatchState", slot: int) -> dict[str, Any]:
+    """A player's state at a position: cash, income, lives, round, towers ``[type, [t0, t1], x, y]``."""
+    from bloonsim.trace import diff as D
+
+    p = ms.players[slot]
+    towers = []
+    for t in D.listed_sim_towers(ms.sides[slot]):
+        seq = tuple(getattr(t, "upgrade_seq", ()) or ())
+        towers.append([t.type_name, [seq.count(0), seq.count(1)], round(float(t.x), 1), round(float(t.y), 1)])
+    return {"cash": round(float(p.cash), 1), "income": round(float(p.income), 1), "lives": int(p.lives),
+            "round": int(ms.round.current), "towers": towers}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# positions
+# ------------------------------------------------------------------------------------------------------------------
+
+def _sample_rows(rec: dict[str, Any], slot: int, frame: int) -> dict[str, Any] | None:
+    rows = [r for r in (rec.get("series") or {}).get(str(slot), []) if int(r[0]) <= frame]
+    if not rows:
+        return None
+    r = rows[-1]
+    return {"tick": int(r[0]), "cash": r[1], "income": r[2], "lives": r[3]}
+
+
+def window_outcome(rec: dict[str, Any], frame: int, seconds: int = OUTCOME_S) -> dict[str, Any]:
+    """The record over ``(frame, frame + seconds]`` (record ticks): per player lives before / lost / died / death
+    tick, and per player the decisions made (counts by type, send cost)."""
+    from bloonsim.trace.humanpos import outcome
+
+    off = int(rec.get("tick_offset") or 0)
+    f1 = int(frame) + int(seconds) * 60
+    per = []
+    for s in (0, 1):
+        o = outcome(rec["lives"][str(s)], int(frame), f1, off)
+        acts = [a for a in rec["actions"] if int(a["p"]) == s and int(frame) < int(a["tick"]) <= f1]
+        per.append({"lives_before": o["lives_before"], "lives_lost": o["lives_lost"], "died": o["died"],
+                    "death_tick": o["death_tick"],
+                    "actions": dict(Counter(a["type"] for a in acts)),
+                    "send_cost": round(sum(float(a.get("cost") or 0.0) for a in acts if a["type"] == "SendBloons"),
+                                       1)})
+    return {"window_s": int(seconds), "players": per}
+
+
+def _spread(n: int, k: int) -> list[int]:
+    if n <= 0 or k <= 0:
+        return []
+    if n <= k:
+        return list(range(n))
+    if k == 1:
+        return [0]
+    return sorted({int(round(i * (n - 1) / (k - 1))) for i in range(k)})
+
+
+def find_positions(rec: dict[str, Any], per_match: int = PER_MATCH) -> list[dict[str, Any]]:
+    """The positions of one record without states (module docstring "Positions"): ``kind``, ``id``, ``tick`` (engine),
+    ``frame`` (the record tick before it), ``round``, the actor, the human action / event and the outcomes."""
+    from bloonsim.trace import dataset as DS
+    from bloonsim.trace import humanpos as H
+
+    off = int(rec.get("tick_offset") or 0)
+    out: list[dict[str, Any]] = []
+    for e in H.find_events(rec):
+        kind = e["event"]
+        out.append({"kind": kind, "id": f"{kind}{len([x for x in out if x['kind'] == kind]):02d}",
+                    "tick": int(e["tick"]), "frame": int(e["frame"]), "round": int(e["round"]),
+                    "actor": int(e["attacker"]), "defender": int(e["defender"]), "event": e,
+                    "outcome": window_outcome(rec, int(e["frame"]))})
+    starts = {int(r["round"]): int(r["start"][0]) for r in rec.get("rounds", []) if r["start"][0] is not None}
+    for typ, kind in DECISION_KINDS.items():
+        acts = [a for a in rec["actions"] if a["type"] == typ and int(a["tick"]) - off >= 1]
+        for k, i in enumerate(_spread(len(acts), int(per_match))):
+            a = acts[i]
+            t = int(a["tick"]) - off
+            act = {k2: a.get(k2) for k2 in ("type", "p", "tick", "tower", "tower_type", "x", "y", "path", "tier",
+                                             "tiers", "upgrade", "r", "dt") if a.get(k2) is not None}
+            out.append({"kind": kind, "id": f"{kind}{k:02d}", "tick": t, "frame": int(a["tick"]) - 1,
+                        "round": int(DS.round_of(starts, int(a["tick"]))[0]) if starts else int(a.get("r") or 0),
+                        "actor": int(a["p"]), "defender": None, "action": act,
+                        "outcome": window_outcome(rec, int(a["tick"]) - 1)})
+    out.sort(key=lambda x: (x["tick"], KINDS.index(x["kind"]), x["id"]))
+    return out
+
+
+def position_line(rec: dict[str, Any], pos: dict[str, Any], recon: Recon | None, gd: "GameData | None"
+                  ) -> dict[str, Any]:
+    """One file line: the position, the rebuilt players' summaries, the record's samples, fidelity, native support."""
+    from bloonsim.trace.humanpos import native_reason
+
+    S = int(pos["tick"])
+    line: dict[str, Any] = {
+        "type": "position", "pid": f"{rec['match_id']}:{pos['id']}", "match_id": rec["match_id"],
+        "map": rec.get("map"), "mode": rec.get("mode"), "ruleset": rec.get("ruleset"),
+        "room": (rec.get("room") or {}).get("name"), "pro": is_pro(rec), "record_kind": rec.get("kind"),
+        **{k: v for k, v in pos.items()},
+        "recorded": [_sample_rows(rec, s, int(pos["frame"]) + 1) for s in (0, 1)],
+        "lottery": [p.get("lottery") for p in rec["players"][:2]],
+        "names": [p.get("name") for p in rec["players"][:2]],
+        "winner": (rec.get("result") or {}).get("winner"),
+    }
+    if recon is None:
+        line.update(players=None, fidelity=None, low_fidelity=None, native=None)
+        return line
+    fid = fidelity(rec, recon, S)
+    line["fidelity"] = fid
+    line["low_fidelity"] = not fid["ok"]
+    ms = recon.states.get(S)
+    line["players"] = [summary(ms, s) for s in (0, 1)] if ms is not None else None
+    line["sim_outcome"] = None
+    if ms is not None:
+        l0 = (int(ms.players[0].lives), int(ms.players[1].lives))
+        so: dict[str, Any] = {}
+        for name, t in probe_ticks(pos).items():
+            lv = recon.lives.get(t)
+            if lv is not None:
+                so[name] = [max(0, l0[s] - lv[s]) for s in (0, 1)]
+        line["sim_outcome"] = so
+    line["native"] = None
+    if ms is not None and gd is not None:
+        line["native"] = native_reason(fork_base(ms), gd)
+    return line
+
+
+def probe_ticks(pos: dict[str, Any]) -> dict[str, int]:
+    """The engine ticks where the replay's own lives are read for a position: ``window`` (S + OUTCOME_S) and, for an
+    event, ``event`` (the end of its D5 outcome window)."""
+    S = int(pos["tick"])
+    out = {"window": S + OUTCOME_S * 60}
+    ev = pos.get("event")
+    if ev:
+        out["event"] = int(ev["outcome"]["window"][1]) + 1
+    return out
+
+
+def build_record(rec: dict[str, Any], actions: Sequence["TimedAction"], *, per_match: int = PER_MATCH,
+                 replay: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(file lines, per-match summary) of one record."""
+    t0 = time.perf_counter()
+    positions = find_positions(rec, per_match)
+    recon = None
+    gd = None
+    info: dict[str, Any] = {"match_id": rec["match_id"], "map": rec.get("map"), "room": (rec.get("room") or {})
+                            .get("name"), "kind": rec.get("kind"), "positions": len(positions)}
+    if replay and positions:
+        gd = game_data(rec)
+        recon = replay_record(rec, actions, gd, [p["tick"] for p in positions],
+                              probes=[t for p in positions for t in probe_ticks(p).values()])
+        info.update(sim_end=recon.end_tick, sim_result=recon.result, replay_s=round(recon.wall_s, 2),
+                    rejected_core=sum(1 for r in recon.rejected if r["type"] in CORE_TYPES),
+                    first_core_reject=next((r for r in recon.rejected if r["type"] in CORE_TYPES), None),
+                    first_bad_sample=first_bad_sample(rec, recon))
+    lines = [position_line(rec, p, recon, gd) for p in positions]
+    info["low_fidelity"] = sum(1 for x in lines if x.get("low_fidelity"))
+    info["wall_s"] = round(time.perf_counter() - t0, 2)
+    return lines, info
+
+
+def first_bad_sample(rec: dict[str, Any], recon: Recon) -> dict[str, Any] | None:
+    """The first record sample (either player) outside the tolerances."""
+    best = None
+    for s in (0, 1):
+        for row in (rec.get("series") or {}).get(str(s), []):
+            d = sample_dev(recon, s, row)
+            if d is None:
+                continue
+            bad = abs(d[0]) > lives_tol(row[3]) or abs(d[1]) > max(CASH_TOL_ABS, CASH_TOL_REL * abs(float(row[1])))
+            if bad:
+                if best is None or int(row[0]) < best["tick"]:
+                    best = {"tick": int(row[0]), "player": s, "lives_dev": d[0], "cash_dev": round(d[1], 1),
+                            "record": [row[1], row[3]]}
+                break
+    return best
+
+
+def lives_tol(recorded_lives: Any) -> float:
+    """The lives tolerance of a sample: ``max(LIVES_TOL, LIVES_TOL_REL x recorded lives)``."""
+    return max(float(LIVES_TOL), LIVES_TOL_REL * float(recorded_lives or 0))
+
+
+def sample_dev(recon: Recon, slot: int, row: Sequence[Any]) -> tuple[int, float] | None:
+    """(lives, cash) deviation sim - record of one record sample: the smallest over the simulator's ticks within
+    :data:`CLOCK_TICKS` of the sample's tick (the sender's clock and the stamps differ by a few ticks: a payout or a
+    purchase on the other side of the sample would otherwise count as a whole income / price of difference)."""
+    sims = recon.samples[slot].get(int(row[0]))
+    if not sims or row[1] is None or row[3] is None:
+        return None
+    dl = min((x[2] - int(row[3]) for x in sims), key=abs)
+    dc = min((x[0] - float(row[1]) for x in sims), key=abs)
+    return int(dl), float(dc)
+
+
+def write_positions(path: str | Path, header: dict[str, Any], lines: Sequence[dict[str, Any]]) -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "header", "schema": SCHEMA, "version": SCHEMA_VERSION, **header},
+                            sort_keys=True, default=_json) + "\n")
+        for x in lines:
+            fh.write(json.dumps(x, sort_keys=True, default=_json) + "\n")
+    return p
+
+
+def read_positions(path: str | Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    header: dict[str, Any] = {}
+    lines = []
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            if not raw.strip():
+                continue
+            d = json.loads(raw)
+            if d.get("type") == "header":
+                header = d
+            elif d.get("type") == "position":
+                lines.append(d)
+    return header, lines
+
+
+def _json(o: Any) -> Any:
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    if hasattr(o, "item"):
+        return o.item()
+    if isinstance(o, float) and not math.isfinite(o):
+        return None
+    return str(o)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# scores
+# ------------------------------------------------------------------------------------------------------------------
+
+def fill_waves(sends: Sequence[dict[str, Any]], gd: "GameData") -> list[dict[str, Any]]:
+    """The recorded sends with the receiver queue's head / end ticks estimated where the record has none (a replay
+    record: no receiver queue): the sender's waves leave one after another, wave i starting at ``max(its stamp + 1,
+    the previous wave's end)`` and spawning ``quantity`` bloons ``interval`` s apart (the send definition). Without
+    the estimate a recorded plan has no spawn ticks and the finders' horizon (last spawn + the crossing tail) ends
+    before the rush has spawned."""
+    out = []
+    prev_end = None
+    for s in sends:
+        s = dict(s)
+        if s.get("head") is None or s.get("end") is None:
+            try:
+                sd = gd.send(str(s["bloonset"]))
+                n, iv = int(sd.quantity), float(sd.interval)
+            except Exception:  # noqa: BLE001 - an unknown set: one bloon
+                n, iv = 1, 0.0
+            head = int(s["tick"]) + 1 if prev_end is None else max(int(s["tick"]) + 1, int(prev_end))
+            s["head"] = head
+            s["end"] = head + int(round(max(0, n - 1) * iv * 60)) + 1
+            s["estimated"] = True
+        prev_end = s["end"]
+        out.append(s)
+    return out
+
+
+def _plan(line: dict[str, Any], fs: "MatchState", gd: "GameData") -> Any:
+    from bloonsim.trace.humanpos import recorded_plan
+
+    ev = line.get("event")
+    if not ev:
+        return None
+    return recorded_plan({**ev, "sends": fill_waves(ev.get("sends") or [], gd)}, fs, gd)
+
+
+def score_kill(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks: int = KILL_FORKS) -> dict[str, Any]:
+    """``find_kill`` on the recorded rush from the attacker's side vs the recorded outcome of the rush window."""
+    from bloonsim.decision.killfinder import KillBudget, find_kill
+
+    ev = line["event"]
+    d = int(ev["defender"])
+    plan = _plan(line, fs, gd)
+    o = ev["outcome"]
+    rec = {"died": bool(o["died"]), "lives_lost": o["lives_lost"], "lives_before": o["lives_before"]}
+    if plan is None:
+        return {"status": "unjudged", "why": "no recorded sends", "recorded": rec}
+    cash = max(float(fs.players[1 - d].cash), float(plan.cost) + 1.0)
+    res = find_kill(fs, d, [plan], KillBudget(max_forks=int(forks)), gd=gd, sim_s=FORK_SIM_S, attacker_cash=cash)
+    pv = res.evaluated[0] if res.evaluated else None
+    out: dict[str, Any] = {"recorded": rec, "verdict": res.verdict, "forks": res.forks, "wall_s": round(res.wall_s, 3),
+                           "plan": plan.key, "plan_cost": round(float(plan.cost), 1), "attacker_cash": round(cash, 1),
+                           "replay_lost": _replay_lost(line, d)}
+    if pv is None or pv.verdict in ("error", "unresolved", "pruned"):
+        out.update(status="unjudged", why=f"fork {pv.verdict if pv else 'missing'}")
+        return out
+    out.update(fork_verdict=pv.verdict, lives_taken=int(pv.lives_taken), robust=pv.robust,
+               fork_end=int(pv.end_tick), fork_leak=pv.leak_tick, fork_death=pv.death_tick,
+               reactions=dict(pv.reactions), rejected=list(pv.rejected)[:4], note=pv.note)
+    from bloonsim.trace.humanpos import _lost_until
+
+    pred = res.verdict == "kill"
+    out["predicted_lethal"] = pred
+    out["status"] = "agree" if pred == rec["died"] else "disagree"
+    out["leak_agree"] = (int(pv.lives_taken) > 0) == (int(rec["lives_lost"] or 0) > 0)
+    # the recorded loss up to the fork's own end (the finder's horizon): the like-for-like lives comparison
+    in_fork = _lost_until(ev, int(pv.end_tick))
+    out["recorded_in_fork"] = in_fork
+    out["lives_error"] = int(pv.lives_taken) - int(in_fork if in_fork is not None else rec["lives_lost"] or 0)
+    out["lives_error_window"] = int(pv.lives_taken) - int(rec["lives_lost"] or 0)
+    dt = o.get("death_tick")
+    out["horizon_cut"] = bool(rec["died"] and dt is not None and int(dt) >= int(pv.end_tick))
+    return out
+
+
+def score_vuln(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks: int = VULN_FORKS) -> dict[str, Any]:
+    """``find_vulnerabilities`` from the defender's side on the recorded sends (none: the no-rush baseline) vs the
+    recorded lives lost (tolerance 0: any life lost is a leak)."""
+    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities
+
+    ev = line["event"]
+    d = int(ev["defender"])
+    plan = _plan(line, fs, gd)
+    o = ev["outcome"]
+    leaked = int(o["lives_lost"] or 0) > 0
+    rec = {"leaked": leaked, "lives_lost": o["lives_lost"], "died": bool(o["died"])}
+    pol = ReactionPolicy(gd, d, ReactionConfig())
+    cash = max(float(fs.players[1 - d].cash), (float(plan.cost) + 1.0) if plan is not None else 0.0)
+    rep = find_vulnerabilities(fs, d, [plan] if plan is not None else [], pol, VulnBudget(max_forks=int(forks)),
+                               gd=gd, opp_cash=cash, tolerance=0, sim_s=FORK_SIM_S)
+    out: dict[str, Any] = {"recorded": rec, "forks": rep.forks, "wall_s": round(rep.wall_s, 3),
+                           "baseline_lost": int(rep.baseline_lost), "already": bool(rep.already),
+                           "plan": plan.key if plan is not None else None, "replay_lost": _replay_lost(line, d)}
+    if plan is None:
+        pred = bool(rep.already or rep.baseline_lost > 0)
+        out.update(predicted_leak=pred, predicted_leak_bare=pred, verdict="baseline",
+                   lives_pred=int(rep.baseline_lost))
+    else:
+        v = rep.vulns[0] if rep.vulns else None
+        if v is None or v.verdict not in ("held", "broken", "dead"):
+            out.update(status="unjudged", why=f"verdict {v.verdict if v else 'missing'}")
+            return out
+        base = v.base
+        o2 = v.outcome or v.base
+        out.update(verdict=v.verdict, held_by=v.held_by,
+                   predicted_leak=v.verdict in ("broken", "dead"),
+                   predicted_leak_bare=bool(base is not None and (base.lives_lost > 0 or base.verdict != "held")),
+                   lives_pred=int(o2.lives_lost) if o2 is not None else None,
+                   lives_pred_bare=int(base.lives_lost) if base is not None else None)
+    out["status"] = "agree" if out["predicted_leak"] == leaked else "disagree"
+    out["bare_agree"] = out["predicted_leak_bare"] == leaked
+    if out.get("lives_pred_bare", out.get("lives_pred")) is not None:
+        out["lives_error"] = int(out.get("lives_pred_bare", out.get("lives_pred"))) - int(o["lives_lost"] or 0)
+    return out
+
+
+def _replay_lost(line: dict[str, Any], defender: int) -> int | None:
+    """Lives the defender lost in the forward replay of the recorded inputs over the event's window (the engine with
+    the human's own play: separates an engine difference from a finder difference)."""
+    so = (line.get("sim_outcome") or {}).get("event")
+    return None if so is None else int(so[int(defender)])
+
+
+class _Recorder:
+    """Wraps the SearchPlayer: records every non-empty ``act`` result with its tick."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.emitted: list[tuple[int, list[Any]]] = []
+
+    def reset(self, info: Any) -> None:
+        self.inner.reset(info)
+
+    def act(self, obs: Any) -> Sequence[Any]:
+        acts = list(self.inner.act(obs) or ())
+        if acts:
+            self.emitted.append((int(obs.tick), acts))
+        return acts
+
+
+class _Idle:
+    def reset(self, info: Any) -> None:
+        pass
+
+    def act(self, obs: Any) -> Sequence[Any]:
+        return ()
+
+
+def human_key(action: dict[str, Any]) -> tuple[str, str]:
+    """(kind, tower type) of a recorded decision."""
+    return ("place" if action["type"] == "PlaceTower" else "upgrade", str(action.get("tower_type")))
+
+
+def _cand_type(c: dict[str, Any]) -> str:
+    return " ".join(str(c.get(k) or "") for k in ("kind", "key", "label", "source"))
+
+
+def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, behaviour: str = "default",
+                   window_s: int = DECISION_WINDOW_S, preset_name: str = DECISION_PRESET) -> dict[str, Any]:
+    """The SearchPlayer (``behaviour``) in the actor's seat at the position for ``window_s`` seconds, the opponent
+    idle: its first build action vs the human's, and where the human's tower type sits in its candidate rows."""
+    from bloonsim.decision.config import preset
+    from bloonsim.decision.declog import MemorySink
+    from bloonsim.decision.player import SearchPlayer
+    from bloonsim.match import actions as A
+    from bloonsim.match.match import Match
+    from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from bloonsim.match.snapshot import clone_state
+
+    t0 = time.perf_counter()
+    me = int(line["actor"])
+    act = line["action"]
+    scfg = dataclasses.replace(preset(preset_name), behaviour=str(behaviour))
+    sink = MemorySink()
+    p = SearchPlayer(scfg, gd=gd, log_sink=sink)
+    p.log_match_id = line["pid"]
+    rec = _Recorder(p)
+    m = Match.from_state(clone_state(fs), gd)
+    p.bind_match(m, me)
+    players: list[Any] = [_Idle(), _Idle()]
+    players[me] = rec
+    slots = tuple(PlayerSlot(player=x, decision_period_ticks=DECISION_PERIOD) for x in players)
+    start_players(m, slots)  # type: ignore[arg-type]
+    S = int(m.state.tick)
+    end = S + int(window_s) * 60
+    first = None
+    while m.result is None and m.state.tick < end and first is None:
+        drive(m, slots, DECISION_PERIOD)  # type: ignore[arg-type]
+        for tick, acts in rec.emitted:
+            for a in acts:
+                if isinstance(a, (A.PlaceTower, A.UpgradeTower)):
+                    first = (tick, a)
+                    break
+            if first is not None:
+                break
+    if p.log is not None:
+        p.log.close()
+    out: dict[str, Any] = {"human": {"kind": human_key(act)[0], "tower": human_key(act)[1], "x": act.get("x"),
+                                     "y": act.get("y"), "path": act.get("path"), "tick": S},
+                           "wall_s": None}
+    if first is None:
+        out["bot"] = None
+    else:
+        tick, a = first
+        if isinstance(a, A.PlaceTower):
+            bot = {"kind": "place", "tower": a.tower, "x": round(float(a.x), 1), "y": round(float(a.y), 1),
+                   "tick": tick}
+        else:
+            tw = fs.sides[me].towers.get(int(a.tower_id))
+            if tw is None:  # placed by the bot inside the window
+                tw = m.state.sides[me].towers.get(int(a.tower_id))
+            bot = {"kind": "upgrade", "tower": tw.type_name if tw is not None else None, "path": int(a.path),
+                   "tick": tick, "x": round(float(tw.x), 1) if tw is not None else None,
+                   "y": round(float(tw.y), 1) if tw is not None else None}
+        out["bot"] = bot
+    h = out["human"]
+    b = out["bot"]
+    out["same_kind"] = bool(b and b["kind"] == h["kind"])
+    out["same_tower"] = bool(b and b["tower"] == h["tower"])
+    out["timing_delta_s"] = round((b["tick"] - S) / 60.0, 2) if b else None
+    if b and b["kind"] == "place" and h["kind"] == "place" and h["x"] is not None:
+        out["spot_px"] = round(math.hypot(b["x"] - float(h["x"]), b["y"] - float(h["y"])), 1)
+    if b and b["kind"] == "upgrade" and h["kind"] == "upgrade":
+        out["same_path"] = b.get("path") == h.get("path")
+    # the human's tower type in the candidate rows of the decisions in the window (first decision that lists it)
+    rank = None
+    n_dec = 0
+    first_rows: list[dict[str, Any]] = []
+    for r in sink.records:
+        if r.get("type") != "decision":
+            continue
+        rows = r.get("candidates") or []
+        if not rows:
+            continue
+        n_dec += 1
+        if not first_rows:
+            first_rows = rows
+        for c in rows:
+            if h["tower"] and h["tower"] in _cand_type(c) and (h["kind"] == "place") == ("place" in _cand_type(c)
+                                                                                         or "new" in _cand_type(c)):
+                rank = int(c.get("rank", 0))
+                break
+        if rank is not None:
+            break
+    out["decisions"] = n_dec
+    out["candidates_first"] = [{k: c.get(k) for k in ("kind", "key", "rank", "open")} for c in first_rows[:12]]
+    out["in_candidates"] = rank is not None
+    out["candidate_rank"] = rank
+    out["status"] = "agree" if out["same_tower"] and out["same_kind"] else ("unjudged" if b is None else "disagree")
+    out["wall_s"] = round(time.perf_counter() - t0, 2)
+    return out
+
+
+def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, behaviour: str = "default"
+                   ) -> dict[str, Any]:
+    """Every verdict of one position (module docstring "Scores"); errors are results."""
+    fs = fork_base(ms)
+    out: dict[str, Any] = {"pid": line["pid"], "kind": line["kind"]}
+    t0 = time.perf_counter()
+    try:
+        if line["kind"] == "rush":
+            out["kill"] = score_kill(line, fs, gd)
+            out["vuln"] = score_vuln(line, fs, gd)
+        elif line["kind"] == "leak":
+            out["vuln"] = score_vuln(line, fs, gd)
+        else:
+            out["decision"] = score_decision(line, fs, gd, behaviour=behaviour)
+    except Exception as e:  # noqa: BLE001 - one position's failure is a result
+        import traceback
+
+        out["error"] = f"{type(e).__name__}: {e}"
+        out["traceback"] = traceback.format_exc()[-1500:]
+    out["wall_s"] = round(time.perf_counter() - t0, 2)
+    return out
+
+
+def state_check(line: dict[str, Any], ms: "MatchState") -> list[str]:
+    """Differences between a rebuilt state and the summary stored at build time (a stale build or a changed engine)."""
+    want = line.get("players")
+    if not want:
+        return []
+    diffs = []
+    for s in (0, 1):
+        got = summary(ms, s)
+        for k in ("cash", "lives", "income"):
+            if abs(float(got[k]) - float(want[s][k])) > 1e-6:
+                diffs.append(f"player {s} {k} {got[k]} != {want[s][k]}")
+        if len(got["towers"]) != len(want[s]["towers"]):
+            diffs.append(f"player {s} towers {len(got['towers'])} != {len(want[s]['towers'])}")
+    return diffs
+
+
+def choose(lines: Sequence[dict[str, Any]], max_positions: int) -> list[dict[str, Any]]:
+    """The scored subset: the high-fidelity, natively forkable positions, at most ``max_positions``, shared evenly
+    over the kinds (a kind's unused share goes to the others), spread over each kind's list (match, tick order)."""
+    ok = [x for x in lines if x.get("low_fidelity") is False and x.get("native") is None]
+    by: dict[str, list[dict[str, Any]]] = {k: [x for x in ok if x["kind"] == k] for k in KINDS}
+    quota = {k: 0 for k in KINDS}
+    left = int(max_positions)
+    while left > 0 and any(quota[k] < len(by[k]) for k in KINDS):
+        for k in KINDS:
+            if left > 0 and quota[k] < len(by[k]):
+                quota[k] += 1
+                left -= 1
+    out = []
+    for k in KINDS:
+        out += [by[k][i] for i in _spread(len(by[k]), quota[k])]
+    return sorted(out, key=lambda x: (x["match_id"], x["tick"], x["pid"]))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# report
+# ------------------------------------------------------------------------------------------------------------------
+
+def _pr(rows: Sequence[tuple[bool, bool]]) -> dict[str, Any]:
+    """precision / recall / accuracy of (predicted, recorded) booleans."""
+    tp = sum(1 for p, r in rows if p and r)
+    fp = sum(1 for p, r in rows if p and not r)
+    fn = sum(1 for p, r in rows if not p and r)
+    tn = sum(1 for p, r in rows if not p and not r)
+    n = len(rows)
+    return {"n": n, "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "precision": round(tp / (tp + fp), 3) if tp + fp else None,
+            "recall": round(tp / (tp + fn), 3) if tp + fn else None,
+            "accuracy": round((tp + tn) / n, 3) if n else None}
+
+
+def _mean(xs: Iterable[float | None]) -> float | None:
+    v = [float(x) for x in xs if x is not None]
+    return round(sum(v) / len(v), 2) if v else None
+
+
+def _median(xs: Iterable[float | None]) -> float | None:
+    v = sorted(float(x) for x in xs if x is not None)
+    if not v:
+        return None
+    n = len(v)
+    return round(v[n // 2] if n % 2 else 0.5 * (v[n // 2 - 1] + v[n // 2]), 2)
+
+
+def metrics(scored: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The per-kind metrics of a list of score rows."""
+    kill = [s["kill"] for s in scored if s.get("kill") and s["kill"].get("status") in ("agree", "disagree")]
+    vuln_r = [s["vuln"] for s in scored if s["kind"] == "rush" and s.get("vuln")
+              and s["vuln"].get("status") in ("agree", "disagree")]
+    vuln_l = [s["vuln"] for s in scored if s["kind"] == "leak" and s.get("vuln")
+              and s["vuln"].get("status") in ("agree", "disagree")]
+    out: dict[str, Any] = {}
+    out["kill"] = {"lethal": _pr([(k["predicted_lethal"], k["recorded"]["died"]) for k in kill]),
+                   "leak": _pr([(k["lives_taken"] > 0, int(k["recorded"]["lives_lost"] or 0) > 0) for k in kill]),
+                   "lives_mae": _mean(abs(k["lives_error"]) for k in kill),
+                   "lives_bias": _mean(k["lives_error"] for k in kill),
+                   "horizon_cut": sum(1 for k in kill if k.get("horizon_cut") and not k["predicted_lethal"]),
+                   "unjudged": sum(1 for s in scored if s.get("kill") and s["kill"].get("status") == "unjudged")}
+    allv = vuln_r + vuln_l
+    out["vuln"] = {"with_reactions": _pr([(v["predicted_leak"], v["recorded"]["leaked"]) for v in allv]),
+                   "bare": _pr([(v["predicted_leak_bare"], v["recorded"]["leaked"]) for v in allv]),
+                   "rush_positions": _pr([(v["predicted_leak"], v["recorded"]["leaked"]) for v in vuln_r]),
+                   "leak_positions_recall": _pr([(v["predicted_leak"], v["recorded"]["leaked"]) for v in vuln_l]),
+                   "lives_mae_bare": _mean(abs(v["lives_error"]) for v in allv if v.get("lives_error") is not None),
+                   "unjudged": sum(1 for s in scored if s.get("vuln") and s["vuln"].get("status") == "unjudged")}
+    for kind in ("place", "upgrade"):
+        d = [x for s, x in ((s, s.get("decision")) for s in scored) if x and s["kind"] == kind]
+        acted = [x for x in d if x.get("bot")]
+        out[kind] = {"n": len(d), "bot_acted": len(acted),
+                     "same_kind": _rate([x["same_kind"] for x in acted]),
+                     "same_tower": _rate([x["same_tower"] for x in acted]),
+                     "spot_px_median": _median(x.get("spot_px") for x in acted if x["same_tower"]),
+                     "spot_px_mean": _mean(x.get("spot_px") for x in acted if x["same_tower"]),
+                     "timing_delta_s_median": _median(x["timing_delta_s"] for x in acted),
+                     "in_candidates": _rate([x["in_candidates"] for x in d]),
+                     "candidate_rank_median": _median(x["candidate_rank"] for x in d if x["candidate_rank"] is not None)}
+        if kind == "upgrade":
+            out[kind]["same_path"] = _rate([x.get("same_path") for x in acted if x["same_tower"]
+                                            and x.get("same_path") is not None])
+    out["errors"] = sum(1 for s in scored if s.get("error"))
+    return out
+
+
+def _rate(xs: Sequence[Any]) -> dict[str, Any]:
+    v = [bool(x) for x in xs if x is not None]
+    return {"n": len(v), "rate": round(sum(v) / len(v), 3) if v else None}
