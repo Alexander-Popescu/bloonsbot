@@ -20,7 +20,8 @@ What a replay gives (both players' own message streams, ``bloonsim.replay.mappin
   from the GT round field. Both players get the same start tick.
 * ``actions``: PlaceTower, UpgradeTower (tier, tiers, upgrade name), SellTower, SetTargeting, UseAbility (``slot`` =
   the message's ability index; an Overclock pick with ``target_tower``), TowerCommand (the aircraft commands on the
-  placed tower with the sim's names: flight_mode, move_target, patrol; redeploy and switch_hand as the replay names
+  placed tower with the sim's names: flight_mode, move_target, patrol, flight_path (the Ace's path button, as the
+  delta from its previous path: ``mapping`` [ace-path]); redeploy and switch_hand as the replay names
   them, unsupported by the sim), SendBloons (bloon, count, cost, eco from the send definition), ActivatePower (power,
   category, x, y). Tower references are placement ordinals per player, as in the trace records. SetAimPoint is
   counted per round (``counts``), and so are the collected collectables (``CollectAt``: ids in event 31).
@@ -73,7 +74,9 @@ KIND = "battles_tv_replay"
 #: ``host_schedule`` ([resync])
 #: 3 (2026-10-31, replay-cash): ``actions[]`` / ``sends[]`` ``cash_before`` / ``income_before`` from the GT series
 #: corrected by the player's own purchases, sells, sends and payouts in between ([cash])
-REPLAY_EXTRACTOR_VERSION = 3
+#: 4 (2026-10-31, replay-ace-modes): an Ace's event 24 is its path button -> ``flight_path <delta>`` (``mapping``
+#: [ace-path]), no longer ``flight_mode FollowPath / Patrol`` and ``flight_path 0``
+REPLAY_EXTRACTOR_VERSION = 4
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",

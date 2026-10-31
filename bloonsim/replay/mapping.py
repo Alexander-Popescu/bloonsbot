@@ -55,11 +55,19 @@ class _PlayerState:
     sub_to_parent: dict[int, int] = field(default_factory=dict)
     #: [overclock] tower id -> the ability index of its latest event 25 (the tap before an Overclock pick)
     last_ability: dict[int, int] = field(default_factory=dict)
+    #: [ace-path] FollowPath tower id -> its aircraft's path index after the latest event 24 (DefaultFlightPath 0)
+    air_path: dict[int, int] = field(default_factory=dict)
 
 
 #: [air-cmd] flight-mode bit -> the sim's ``flight_mode`` name (engine.aircraft.MODE_BITS)
 AIR_MODE_NAMES: dict[int, str] = {1: "FollowPath", 2: "Patrol", 4: "FollowPlayer", 8: "LockInPlace",
                                   0x10: "RedeployTower", 0x20: "Pursuit"}
+#: [ace-path] towers whose aircraft fly FollowPath with no flight-mode buttons (``AcePlane.tower``: no
+#: AvailableFlightModes, InitialFlightMode FollowPath, DefaultFlightPath 0): their event 24 carries the new path
+#: index, not a mode bit
+FOLLOW_PATH_TOWERS = frozenset({"MonkeyAce"})
+#: [ace-path] FollowPath unit paths (engine.aircraft.unit_paths: vertical figure-8, horizontal figure-8, circle)
+N_FLIGHT_PATHS = 3
 #: [overclock] largest |dx| + |dy| (px) between an Overclock's picked point and a standing tower
 OVERCLOCK_PICK_TOL = 1.0
 
@@ -159,12 +167,24 @@ def map_actions(msgs: Iterable[DecodedMessage]) -> list[ReplayAction]:
             known = pref is not None
             note = None if known else "aircraft of a tower not seen being built"
             bx, by = (ptw.x, ptw.y) if known else F.FIELD_CENTRE
-            if t == ET.OpponentFlightPathChanged:
+            v = int(f["path"]) if t == ET.OpponentFlightPathChanged else -1
+            if t == ET.OpponentFlightPathChanged and ptw is not None and ptw.name in FOLLOW_PATH_TOWERS \
+                    and 0 <= v < N_FLIGHT_PATHS:
+                # [ace-path] an Ace's event 24 is the path button (ChangeFlightMode(delta) on a FollowPath plane:
+                # SwitchToPath((idx + delta) mod 3, false)) and its u32 is the NEW path index: over the 310 replays
+                # the Ace's values are only 0 / 1 / 2 (0 is no mode bit), the first one of each plane is 1 or 2 (from
+                # DefaultFlightPath 0), and each one is the previous +1 (3431) or -1 (2592), never a repeat; only the
+                # owner's stream sends them. Read as mode bits they were flight_mode FollowPath / Patrol (refused:
+                # the Ace has no AvailableFlightModes) and flight_path 0. The sim's command takes the delta.
+                cur = st.air_path.get(parent, 0)
+                st.air_path[parent] = v
+                cmd = A.TowerCommand(parent, "flight_path", ((v - cur) % N_FLIGHT_PATHS,))
+            elif t == ET.OpponentFlightPathChanged:
                 # [air-cmd] event 24's u32 is the flight-mode bit (engine.aircraft.MODE_BITS: DUSFVMK's Heli Pilots
                 # send 8 LockInPlace, 32 Pursuit, 2 Patrol, 4 FollowPlayer) -> the sim's ``flight_mode <name>``
-                mode = AIR_MODE_NAMES.get(int(f["path"]))
+                mode = AIR_MODE_NAMES.get(v)
                 cmd = (A.TowerCommand(parent, "flight_mode", (mode,)) if mode is not None
-                       else A.TowerCommand(parent, "flight_path", (int(f["path"]),)))
+                       else A.TowerCommand(parent, "flight_path", (v,)))
             elif t == ET.OpponentMovementPositionChanged:
                 # [air-cmd] event 27 = the movement target (FollowPlayer cursor / LockInPlace point) relative to the
                 # tower: every Heli Pilot's first message is (0, -15), its build-time target (tower + (0,

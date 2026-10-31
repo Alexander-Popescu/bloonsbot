@@ -125,6 +125,54 @@ def test_aircraft_commands_name_the_placed_tower_with_the_sim_commands():
     assert remap_tower_ids(acts[0].action, {2749: -1}).tower_id == -1
 
 
+def test_ace_event_24_is_the_path_button_as_a_path_delta():
+    """[ace-path] An Ace's event 24 carries the new path index (0 / 1 / 2, each the previous +-1: the path button),
+    not a mode bit. DUDOAVB's Ace sends 1, 2, 0 every ~4 s (the re-path micro); read as mode bits that was
+    flight_mode FollowPath, flight_mode Patrol (both refused: the Ace has no AvailableFlightModes) and flight_path 0.
+    Now each one is ``flight_path <(new - previous) mod 3>`` from DefaultFlightPath 0, tracked per Ace."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 0, synth.built(1310, "MonkeyAce", 10.0, 20.0, subs=(1311,))),
+        (1.2, 0, synth.ev(27, "Iff", 1311, 0.0, -15.0)),  # build-time movement target (unchanged)
+        (1.3, 0, synth.ev(24, "II", 1311, 1)),
+        (1.4, 0, synth.ev(24, "II", 1311, 2)),
+        (1.5, 0, synth.ev(24, "II", 1311, 0)),
+        (1.6, 0, synth.ev(24, "II", 1311, 2)),            # the other button: -1
+        (1.7, 0, synth.built(1342, "MonkeyAce", 30.0, 20.0, subs=(1343,))),
+        (1.8, 0, synth.ev(24, "II", 1343, 2)),            # a second Ace starts from path 0 again
+        (1.9, 0, synth.ev(24, "II", 1311, 1)),
+    ]
+    r = parse_replay(synth.container(msgs))
+    cmds = [a.action for a in r.actions if isinstance(a.action, A.TowerCommand)]
+    assert not any(c.command == "flight_mode" for c in cmds)  # before: FollowPath / Patrol, refused by the sim
+    assert cmds[1:] == [
+        A.TowerCommand(1310, "flight_path", (1,)),
+        A.TowerCommand(1310, "flight_path", (1,)),
+        A.TowerCommand(1310, "flight_path", (1,)),
+        A.TowerCommand(1310, "flight_path", (2,)),
+        A.TowerCommand(1342, "flight_path", (2,)),
+        A.TowerCommand(1310, "flight_path", (2,)),
+    ]
+    assert cmds[0].command == "move_target"
+
+
+def test_heli_event_24_stays_a_mode_bit():
+    """[air-cmd] unchanged for the Heli Pilot: its event 24 u32 is the flight-mode bit, 1 and 2 included."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 0, synth.built(2749, "HeliPilot", 10.0, 20.0, subs=(2750,))),
+        (1.2, 0, synth.ev(24, "II", 2750, 2)),
+        (1.3, 0, synth.ev(24, "II", 2750, 4)),
+        (1.4, 0, synth.ev(24, "II", 2750, 1)),
+    ]
+    r = parse_replay(synth.container(msgs))
+    assert [a.action for a in r.actions if isinstance(a.action, A.TowerCommand)] == [
+        A.TowerCommand(2749, "flight_mode", ("Patrol",)),
+        A.TowerCommand(2749, "flight_mode", ("FollowPlayer",)),
+        A.TowerCommand(2749, "flight_mode", ("FollowPath",)),
+    ]
+
+
 def test_overclock_pick_is_a_targeted_ability_use():
     """[overclock] Event 30 is (Engineer id, f32 dx, f32 dy): the picked tower's position relative to the Engineer
     (DUSFVMK: all 10 picks land 0.0 px from one of the player's towers). After the button tap (event 25, ability
