@@ -33,17 +33,27 @@ What a replay gives (both players' own message streams, ``bloonsim.replay.mappin
 * ``result``: winner from the relay's PD messages (``bloonsim.replay.parser`` [pd-winner]), ``ended`` "lives" /
   "surrender" / "disconnect" / "replay_end", final lives (event 9, else the starting lives), final round.
 
-Left null (:data:`NULL_FIELDS`, not in a replay): ``actions[].cash_before`` / ``income_before`` (the GT samples are
-up to ~2 s old: a purchase in between would be missed, so they are not used as "cash before"), ``sends[].arrive`` /
-``head`` / ``end`` / ``queue_pos`` / ``interval`` / ``cash_before`` (no receiver queue), ``round_state[].board_spent``,
-``players[].rank`` / ``rank_date`` / ``rank_board``, ``attribution`` (no picker entry), ``spectating`` /
-``local_slot`` (no recording client), ``derive_notes`` hold the inference notes instead, SellTower ``sacrificed``.
+* ``actions[].cash_before`` / ``income_before`` and ``sends[].cash_before`` / ``income_before`` ([cash], 2026-10-31):
+  the player's last GT sample before the decision (in message order: a decision's tick comes from its arrival time),
+  corrected by the player's own purchases (GameData prices, x1.5 in the opponent's Price Gouge window), sells
+  (SellPriceModifier of the priced spend), sends (cost, eco x the ruleset's multipliers) in between and the payouts
+  crossed (the GiveCashTimer recurrence, its phase fitted per player on the GT intervals: :func:`fit_payout_shift`);
+  before the first sample the ruleset's starting cash / income. Not seen: bananas collected and other cash from towers
+  or powers in between (a farm player's cash_before is low by what it collected since the sample), aura discounts,
+  Defense-mode eco buys, CardBattle prices; a span with an unpriced purchase leaves the fields None. Checked on the
+  310 replays by predicting each GT sample from the previous one (``docs/live/REPLAY_DUMP_2026-10-29.md`` §7g).
+
+Left null (:data:`NULL_FIELDS`, not in a replay): ``sends[].arrive`` / ``head`` / ``end`` / ``queue_pos`` /
+``interval`` (no receiver queue), ``round_state[].board_spent``, ``players[].rank`` / ``rank_date`` / ``rank_board``,
+``attribution`` (no picker entry), ``spectating`` / ``local_slot`` (no recording client), ``derive_notes`` hold the
+inference notes instead, SellTower ``sacrificed``.
 """
 
 from __future__ import annotations
 
 import bisect
 import json
+import math
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
@@ -61,10 +71,11 @@ KIND = "battles_tv_replay"
 #: 2 (2026-10-30, replay-fidelity): aircraft commands on the placed tower with the sim's command names
 #: (``mapping`` [air-ref] / [air-cmd]), Overclock picks as ``UseAbility(target_tower_id)`` ([overclock]),
 #: ``host_schedule`` ([resync])
-REPLAY_EXTRACTOR_VERSION = 2
+#: 3 (2026-10-31, replay-cash): ``actions[]`` / ``sends[]`` ``cash_before`` / ``income_before`` from the GT series
+#: corrected by the player's own purchases, sells, sends and payouts in between ([cash])
+REPLAY_EXTRACTOR_VERSION = 3
 SOURCE_KIND = "replay"
-NULL_FIELDS = ("actions[].cash_before", "actions[].income_before", "sends[].arrive", "sends[].head", "sends[].end",
-               "sends[].queue_pos", "sends[].interval", "sends[].cash_before", "sends[].income_before",
+NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
                "attribution (status no_entry)", "spectating", "local_slot", "recorded_every", "SellTower.sacrificed",
                "rules (no rule names in a replay: ruleset_inference instead)")
@@ -287,6 +298,287 @@ def _r2(x: Any) -> float | None:
     return None if x is None else round(float(x), 2)
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# [cash] cash_before / income_before from the GT series, corrected by the player's own purchases, sells and sends
+
+
+#: GT intervals used to fit a player's payout phase (:func:`fit_payout_shift`)
+PAYOUT_FIT_INTERVALS = 400
+#: the opponent's Price Gouge (``WeaponDefinitions/SabotagePower/SabotagePower_PriceGouge.weapon``): every tower of
+#: the victim (placed or placing) holds ``Cost`` x1.5 for 15 s (DurationTime 15, ModifyNewlySpawnedTowers)
+PRICE_GOUGE = ("SabotagePower_PriceGouge", 1.5, 15 * 60)
+
+
+def _roundf(v: float) -> float:
+    """C ``roundf`` (halves away from zero), ``match.match._roundf``."""
+    return float(math.floor(v + 0.5)) if v >= 0.0 else -float(math.floor(-v + 0.5))
+
+
+def buy_price(rules: Any, towers: Any, kind: str, tower: str | None, path: int = 0, tier: int = 0,
+              rnd: int = 0, cost_mult: float = 1.0) -> float | None:
+    """What a placement (``kind`` "place") or an upgrade to ``tier`` on ``path`` costs, as ``match.match.tower_price``
+    computes it with ``cost_mult`` as the buying tower's only Cost modifier (Price Gouge; no aura discounts: a replay
+    has no board): the base price x PriceModifier (an upgrade price ``roundf``-ed), the RoundPriceModifier term of
+    round ``rnd``, x ``cost_mult``, rounded to a multiple of 5. None when the tower or the upgrade is unknown."""
+    from bloonsim.f32 import f32
+
+    td = towers.get(tower) if tower is not None else None
+    if td is None:
+        return None
+    if kind == "place":
+        base = float(td.base_cost)
+    else:
+        prices = td.upgrade_prices
+        if not (0 <= path < len(prices) and 1 <= tier <= len(prices[path])):
+            return None
+        base = float(prices[path][tier - 1])
+    p = f32(f32(base) * f32(float(rules.price_modifier)))
+    if kind != "place":
+        p = f32(_roundf(p))
+    rpm = f32(float(getattr(rules, "round_price_modifier", 0.0) or 0.0))
+    if rpm:
+        n = max(int(rnd), 1) - 1
+        if getattr(rules, "compound_round_price", False):
+            for _ in range(n):
+                p = f32(p + f32(p * rpm))
+        else:
+            p = f32(p + f32(f32(float(n)) * f32(rpm * p)))
+    if cost_mult != 1.0:
+        p = f32(p * f32(float(cost_mult)))
+    return float(int(f32(_roundf(f32(p / f32(5.0))) * f32(5.0))))
+
+
+def cash_deltas(decisions: Sequence[dict[str, Any]], price: Any, sell_value: Any, eco_mul: float = 1.0
+                ) -> list[tuple[float | None, float]]:
+    """Per decision (cash change, income change) it causes for its player: PlaceTower / UpgradeTower ``-price(e)``,
+    SellTower ``+sell_value(spent)`` with ``spent`` the tower's priced placement and upgrades, SendBloons ``-cost`` and
+    ``eco x eco_mul`` income, WithdrawBank unknown, everything else nothing. An unknown cash change is None (an
+    unpriced tower or upgrade, a sell of a tower with an unpriced purchase, a send without a definition)."""
+    spent: list[dict[int, float | None]] = [{}, {}]
+    out: list[tuple[float | None, float]] = []
+    for e in decisions:
+        typ, p, k = e["type"], int(e["p"]), e.get("tower")
+        cash: float | None = 0.0
+        inc = 0.0
+        if typ in ("PlaceTower", "UpgradeTower"):
+            cost = price(e)
+            cash = None if cost is None else -float(cost)
+            if k is not None:
+                if typ == "PlaceTower":
+                    spent[p][k] = cost
+                else:
+                    prev = spent[p].get(k)
+                    spent[p][k] = None if prev is None or cost is None else prev + cost
+        elif typ == "SellTower":
+            s = spent[p].get(k) if k is not None else None
+            v = sell_value(s) if s is not None else None
+            cash = None if v is None else float(v)
+        elif typ == "SendBloons":
+            cash = None if e.get("cost") is None else -float(e["cost"])
+            inc = float(e.get("eco") or 0.0) * eco_mul
+        elif typ == "WithdrawBank":
+            cash = None
+        out.append((cash, inc))
+    return out
+
+
+def _timeline(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[Sequence[Any]]], p: int,
+              order: dict[str, Any] | None = None) -> tuple[list[tuple[int, float, float]], list[tuple], list[int],
+                                                            list[tuple]]:
+    """Player p's GT samples and decisions on one order: (rows [(tick, cash, income)], their keys, p's decision
+    indices in key order, their keys). Without ``order``: by tick, a sample after its own tick's decisions. With
+    ``order`` ({"decisions": message index per decision, "samples": {p: message index per series row}}): by message
+    order (arrival), which is the order the sender sent them in."""
+    raw = list(series.get(str(p), []))
+    keep = [k for k, r in enumerate(raw) if r[1] is not None and r[2] is not None]
+    rows = [(int(raw[k][0]), float(raw[k][1]), float(raw[k][2])) for k in keep]
+    own = [i for i, e in enumerate(decisions) if int(e["p"]) == p]
+    if order is None:
+        skeys = [(r[0], 1, 0) for r in rows]
+        okey = {i: (int(decisions[i]["tick"]), 0, i) for i in own}
+    else:
+        sm = order["samples"][p]
+        skeys = [(int(sm[k]),) for k in keep]
+        okey = {i: (int(order["decisions"][i]),) for i in own}
+    own.sort(key=okey.__getitem__)
+    return rows, skeys, own, [okey[i] for i in own]
+
+
+def fit_payout_shift(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[Sequence[Any]]],
+                     deltas: Sequence[tuple[float | None, float]], p: int, base: Sequence[int], period_ticks: int,
+                     max_intervals: int = PAYOUT_FIT_INTERVALS, order: dict[str, Any] | None = None
+                     ) -> tuple[int, int, int]:
+    """[cash] The payout phase of player p on its own clock: the shift s (in [-period/2, period/2)) of the engine's
+    payout ticks ``base`` (``analysis.eco.payout_ticks`` from a zero timer at tick 0) that explains the most GT
+    intervals. An interval (consecutive samples t0 < t1, income unchanged, every own decision in between priced, no
+    eco change) whose cash change minus the decisions' is k x income (k = 0, 1, 2) says "k payouts in (t0, t1]"; the
+    shift that agrees with the most such intervals wins, the smallest |s| on a tie, 0 without evidence. Returns
+    (shift, intervals agreeing, intervals used). Measured on 40 replays: the shift is 0 or +1 for most players (the
+    payout and the GT both fall on ticks 359 / 719 ...: which side of the GT the payout lands is a one-tick question)
+    and 60-100 ticks for a few."""
+    rows, skeys, own, okeys = _timeline(decisions, series, p, order)
+    cons: list[tuple[int, int, int]] = []
+    for j in range(len(rows) - 1):
+        (t0, c0, i0), (t1, c1, i1) = rows[j], rows[j + 1]
+        if i0 != i1 or i0 <= 0:
+            continue
+        span = own[bisect.bisect_right(okeys, skeys[j]):bisect.bisect_right(okeys, skeys[j + 1])]
+        if any(deltas[m][0] is None or deltas[m][1] for m in span):
+            continue
+        res = c1 - c0 - sum(float(deltas[m][0]) for m in span)
+        k = round(res / i0)
+        if k in (0, 1, 2) and abs(res - k * i0) < 0.5:
+            cons.append((t0, t1, k))
+        if len(cons) >= max_intervals:
+            break
+    if not cons:
+        return 0, 0, 0
+    pays = list(base)
+    best = (-1, 0)
+    half = period_ticks // 2
+    for s in sorted(range(-half, period_ticks - half), key=abs):
+        ok = sum(1 for t0, t1, k in cons
+                 if bisect.bisect_right(pays, t1 - s) - bisect.bisect_right(pays, t0 - s) == k)
+        if ok > best[0]:
+            best = (ok, s)
+    return best[1], best[0], len(cons)
+
+
+def fill_cash(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[Sequence[Any]]],
+              deltas: Sequence[tuple[float | None, float]], start: tuple[float, float],
+              payouts: dict[int, Sequence[int]] | None = None, income_bounds: tuple[float, float] = (0.0, -1.0),
+              order: dict[str, Any] | None = None) -> int:
+    """Set ``cash_before`` / ``income_before`` on every decision of player p at tick t (in place; returns how many were
+    set): the last GT sample of p before the decision (``series[str(p)]`` rows [tick, cash, income, lives]), plus the
+    ``deltas`` (:func:`cash_deltas`) of p's own decisions after that sample and before this one, plus one payout of the
+    running income for each tick of ``payouts[p]`` in (sample tick, t) (a payout at tick q is paid after q's actions,
+    so a decision at q does not see it; the sample at q holds it). "Before" / "after" is :func:`_timeline`'s order:
+    by tick with a sample holding its own tick's decisions, or by message order (``order``; the extractor's choice:
+    a decision's tick comes from its arrival time and can lie a few ticks past the GT that already holds it). Before
+    p's first sample: ``start`` (the ruleset's starting cash and income) and every earlier decision of p. Income
+    changes are clamped to ``income_bounds`` (min, max; max <= 0: no cap). A span holding an unknown cash change
+    leaves the decision's fields None."""
+    lo_inc, hi_inc = income_bounds
+    n = 0
+    for p in (0, 1):
+        pays = sorted(int(x) for x in (payouts or {}).get(p, ()))
+        rows, skeys, own, okeys = _timeline(decisions, series, p, order)
+        for k, i in enumerate(own):
+            e = decisions[i]
+            t = int(e["tick"])
+            j = bisect.bisect_left(skeys, okeys[k]) - 1
+            if j >= 0:
+                t0, cash, inc = rows[j]
+                first = bisect.bisect_right(okeys, skeys[j])
+            else:
+                t0, (cash, inc), first = -1, start, 0
+            events = [(int(decisions[own[m]]["tick"]), 0, own[m]) for m in range(first, k)]
+            events += [(q, 1, -1) for q in pays[bisect.bisect_right(pays, t0):bisect.bisect_left(pays, t)]]
+            events.sort()
+            ok = True
+            for _q, kind, m in events:
+                if kind:
+                    cash += inc
+                    continue
+                dc, di = deltas[m]
+                if dc is None:
+                    ok = False
+                    break
+                cash += dc
+                if di:
+                    inc = max(inc + di, lo_inc)
+                    if hi_inc > 0:
+                        inc = min(inc, hi_inc)
+            if ok:
+                e["cash_before"], e["income_before"] = _r2(cash), _r2(inc)
+                n += 1
+            else:
+                e["cash_before"] = e["income_before"] = None
+    return n
+
+
+def _ruleset_gd(gd: "GameData", mode: str | None, ruleset: str | None) -> "GameData":
+    """The game data of the inferred (mode, ruleset) for the prices and the economy rules; ``gd`` when it does not
+    load (no ruleset inferred, data missing)."""
+    from bloonsim.data.gamedata import load_game_data
+
+    if not ruleset:
+        return gd
+    try:
+        return load_game_data(None, mode or "Arena", ruleset)
+    except Exception:
+        return gd
+
+
+def cash_model(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[Sequence[Any]]], rgd: "GameData",
+               order: dict[str, Any] | None = None) -> dict[str, Any]:
+    """[cash] The inputs of :func:`fill_cash` for a record's decisions under the game data ``rgd`` of its ruleset:
+    ``deltas`` (prices from :func:`buy_price`, x1.5 inside the opponent's Price Gouge window; sells at
+    SellPriceModifier of the priced spend; sends' cost and eco x BloonSpawnIncomeMul x BonusIncomeMul), ``payouts``
+    per player (the GiveCashTimer recurrence shifted by :func:`fit_payout_shift`; None without a timer), ``shifts``,
+    ``start`` (initial cash, income) and ``bounds`` (MinGiveCashAmount, MaxGiveCashAmount)."""
+    from bloonsim.f32 import f32
+
+    rules = rgd.rules
+    towers = rgd.towers
+    gouge_name, gouge_mult, gouge_ticks = PRICE_GOUGE
+    gouged = {p: sorted(int(e["tick"]) for e in decisions if e["type"] == "ActivatePower" and int(e["p"]) == 1 - p
+                        and e.get("power") == gouge_name) for p in (0, 1)}
+
+    def price(e: dict[str, Any]) -> float | None:
+        t, g = int(e["tick"]), gouged[int(e["p"])]
+        j = bisect.bisect_right(g, t) - 1
+        mult = gouge_mult if j >= 0 and t < g[j] + gouge_ticks else 1.0
+        if e["type"] == "PlaceTower":
+            return buy_price(rules, towers, "place", e.get("tower_type"), rnd=int(e.get("r") or 0), cost_mult=mult)
+        if e.get("tier") is None:
+            return None
+        return buy_price(rules, towers, "upgrade", e.get("tower_type"), int(e["path"]), int(e["tier"]),
+                         int(e.get("r") or 0), cost_mult=mult)
+
+    def sell(spent: float) -> float | None:  # engine.towers.sell_value: trunc(f32(spent x SellPriceModifier))
+        if float(getattr(rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0:
+            return None
+        return float(int(math.trunc(f32(f32(float(spent)) * f32(float(rules.sell_price_modifier))))))
+
+    eco_mul = float(rules.bloon_spawn_income_mul) * float(rules.bonus_income_mul)
+    deltas = cash_deltas(decisions, price, sell, eco_mul)
+    payouts = None
+    shifts: list[int] = []
+    period = float(rules.give_cash_timer or 0.0)
+    if period > 0:
+        from bloonsim.analysis.eco import payout_ticks
+
+        p_ticks = max(1, int(round(period * 60)))
+        end = max([int(e["tick"]) for e in decisions] + [int(r[0]) for s in series.values() for r in s] + [0])
+        base = payout_ticks(0.0, 0, end + 2 * p_ticks, period=period)
+        payouts = {}
+        for p in (0, 1):
+            s, _ok, _n = fit_payout_shift(decisions, series, deltas, p, base, p_ticks, order=order)
+            shifts.append(s)
+            payouts[p] = [q + s for q in base if q + s >= 0]
+    return {"deltas": deltas, "payouts": payouts, "shifts": shifts,
+            "start": (float(rules.initial_cash), float(rules.initial_income)),
+            "bounds": (float(rules.min_give_cash_amount), float(rules.max_give_cash_amount))}
+
+
+def _cash_fields(decisions: list[dict[str, Any]], sends: list[dict[str, Any]], send_of: Sequence[tuple[int, int]],
+                 series: dict[str, list], rgd: "GameData", order: dict[str, Any] | None = None) -> str:
+    """[cash] Fill ``cash_before`` / ``income_before`` of the decisions (:func:`fill_cash` on :func:`cash_model`) and
+    copy each SendBloons decision's values to its send row. Returns the derive note."""
+    cm = cash_model(decisions, series, rgd, order)
+    payouts, shifts = cm["payouts"], cm["shifts"]
+    filled = fill_cash(decisions, series, cm["deltas"], cm["start"], payouts, cm["bounds"], order)
+    for i, j in send_of:
+        sends[j]["cash_before"] = decisions[i].get("cash_before")
+        sends[j]["income_before"] = decisions[i].get("income_before")
+    ns = sum(1 for s in sends if s.get("cash_before") is not None)
+    pay = f"yes (phase shift {shifts[0]} / {shifts[1]} ticks)" if payouts is not None else "no"
+    return (f"[cash] cash_before / income_before from the GT series (<=120 ticks old) corrected by own purchases, "
+            f"sells and sends in between; {ns} of {len(sends)} sends and {filled} of {len(decisions)} actions "
+            f"filled; payout correction {pay}")
+
+
 def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" = None
             ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(match record, timed-inputs JSON) of one parsed replay (:mod:`bloonsim.trace.dataset` schema)."""
@@ -322,6 +614,8 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
     refs: list[dict[int, int]] = [{}, {}]  # game tower id -> the inputs file's ordinal reference
     decisions: list[dict[str, Any]] = []
     sends: list[dict[str, Any]] = []
+    send_of: list[tuple[int, int]] = []  # (decision index, send index) of each SendBloons
+    dec_msg: list[int] = []  # message index of each decision ([cash]: message order)
     counts: list[dict[str, dict[str, int]]] = [{}, {}]
     timed: list[Any] = []
     for a in rep.actions:
@@ -389,6 +683,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
                           "interval": None, "camo": bool(act.camo), "regen": bool(act.regrow),
                           "cost": float(sd.cost) if sd else None, "eco": float(sd.income_change) if sd else None,
                           "arrive": None, "head": None, "end": None, "queue_pos": None, "wave_id": wid})
+            send_of.append((len(decisions), len(sends) - 1))
         elif typ == "ActivatePower":
             e["power"] = act.power
             pd = gd.powers.get(act.power)
@@ -407,6 +702,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
             e["command"] = act.command
             e["args"] = [x if not isinstance(x, float) else round(x, 2) for x in act.args]
         decisions.append(e)
+        dec_msg.append(int(a.message_index))
     for m in rep.events(F.EventType.OpponentCollectedCollectable):
         if m.client in (0, 1) and m.event is not None and m.event.ok:
             c = counts[m.client].setdefault(str(round_of(int(m.tick))[0]), {})
@@ -415,10 +711,15 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
     lives = {s: [[0, start_lives]] + [[int(t), int(v)] for t, v in rep.lives_timeline(s)] for s in (0, 1)}
     series: dict[str, list] = {}
     gts: dict[int, list[tuple[int, Any]]] = {}
+    gt_msg: dict[int, list[int]] = {}
     for s in (0, 1):
-        gts[s] = [(int(m.tick), m.net_tick) for m in rep.net_ticks(s) if m.net_tick is not None]
+        nts = [m for m in rep.net_ticks(s) if m.net_tick is not None]
+        gts[s] = [(int(m.tick), m.net_tick) for m in nts]
+        gt_msg[s] = [int(m.index) for m in nts]
         lt = lives[s]
         series[str(s)] = [[t, _r2(nt.cash), _r2(nt.income), _lives_at(lt, t)] for t, nt in gts[s]]
+    cash_note = _cash_fields(decisions, sends, send_of, series, _ruleset_gd(gd, mode, inf["ruleset"]),
+                             {"decisions": dec_msg, "samples": gt_msg})
     round_state: dict[str, dict[str, Any]] = {}
     for s in (0, 1):
         ticks = [t for t, _ in gts[s]]
@@ -462,7 +763,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         "actions": decisions, "sends": sends, "counts": {str(s): counts[s] for s in (0, 1)},
         "result": {"final_lives": final_lives, "final_round": int(md.rounds_reached or (max(starts) if starts else 0)),
                    "winner": md.winner, "ended": ended, "end_reason": md.end_reason, "leader": leader},
-        "derive_notes": notes,
+        "derive_notes": notes + [cash_note],
         "source": {"replay": path.name if path else None, "dir": path.parent.name if path else None,
                    "size": path.stat().st_size if path else None, "format_version": None,
                    "game": ("BTDB-Steam " + str(src["game_version"])) if src.get("game_version") else None,

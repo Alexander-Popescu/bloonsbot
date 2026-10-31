@@ -148,8 +148,8 @@ def test_from_priors_sets_the_parameters():
     pri = None
     if path.is_file():
         raw = json.loads(path.read_text(encoding="utf-8"))
-        # the first group with every fitted column (a group of replay records only has no cash_before, so no
-        # cash_over_income / bank_rate: bloonsim.replay.record NULL_FIELDS)
+        # the first group with every fitted column (replay records before extractor version 3 had no cash_before,
+        # so no cash_over_income / bank_rate: bloonsim.replay.record [cash])
         for g in sorted(raw["groups"]):
             rs0 = raw["groups"][g].get("rush_size") or {}
             if all(rs0.get(k) for k in ("bank_payouts", "cash_over_income", "bank_rate")):
