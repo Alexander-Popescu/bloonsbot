@@ -5,6 +5,7 @@ no engine."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -163,16 +164,30 @@ def test_every_recorded_loadout_is_playable_on_the_committed_verdicts():
     assert L.playable(["NinjaMonkey", "NoSuchTower"], vd) == (False, ["NoSuchTower: no compile verdict"])
 
 
-def test_committed_table_is_the_empty_build_and_changes_no_choice():
-    """No ranked match is recorded yet: the committed table is the build of no records, so every map plays the
-    strategy's fixed loadout (today's behaviour)."""
-    assert L.LOADOUTS_PATH.read_text(encoding="utf-8") == L.dumps(L.build_table([], verdicts={}))
+def test_committed_table_is_a_pro_room_build_and_decides_the_choice():
+    """Since 2026-10-31 the committed table is the real build from the pro-room matches (`loadouts build`): room
+    gate on, no rank gate, the two Arena groups pooled, a pool row, and every row three sorted towers with a
+    playable flag; a map in the table decides the choice, an unknown map falls back to the pool, and `choose` keeps
+    the fallback's order when the choice is the fallback's loadout."""
     t = L.load_table()
-    assert t["maps"] == {}
-    for m in ("park", "the_rift", "offside", "shipwreck", "hydro_dam"):
-        for side in (None, "left", "right"):
-            assert L.choice(m, side) is None
-            assert L.choose(m, side, fallback=META) == META
+    assert t["version"] == L.VERSION and t == json.loads(L.dumps(t))
+    src = t["source"]
+    assert src["pro_rooms"] == L.PRO_ROOMS and src["rank_max"] is None and src["matches"] > 0 and src["players"] > 0
+    assert src["groups"] == list(L.split_groups(L.GROUP)) and src["group"] == ",".join(src["groups"])
+    maps = t["maps"]
+    assert L.POOL in maps and maps[L.POOL]["n"] == src["players"] and len(maps) > 10
+    for m, entry in maps.items():
+        for key in ("any", "left", "right"):
+            for r in entry.get(key, ()):
+                assert len(r["towers"]) == L.SELECTABLE and r["towers"] == sorted(r["towers"])
+                assert isinstance(r["playable"], bool) and r["weight"] > 0 and r["n"] > 0
+    for m in ("park", "the_rift", "offside"):
+        c = L.choice(m, "left")
+        assert c is not None and c["row"]["playable"] and len(c["towers"]) == L.SELECTABLE
+        assert c["source"] in (f"map:{m}", f"side:{m}/left", "pool")
+    assert L.choice("no_such_map", None)["source"] == "pool"
+    pool_towers = L.choice("no_such_map", None)["towers"]
+    assert L.choose("no_such_map", None, fallback=tuple(reversed(pool_towers))) == tuple(reversed(pool_towers))
 
 
 def test_split_loadout_spec_param():

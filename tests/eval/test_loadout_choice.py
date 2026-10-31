@@ -145,7 +145,15 @@ def test_the_decision_player_plays_the_match_loadout(gd):
     rec.reset(_info(gd, GLUE))
     assert rec.inner.cfg.towers == GLUE
     assert {s.tower for s in rec.inner.cfg.build if s.kind == "place"} <= set(GLUE)
-    assert rec.inner.line_planner.source == f"strategy:meta+loadout:{L.loadout_key(GLUE)}"
+    # the planner resolves plans/pro/park/<key>.json, then plans/pro/_pool/<key>.json, then the retargeted strategy
+    # line; since the 2026-10-31 build the park line of this loadout exists on main
+    from bloonsim.decision.lines import PLANS_DIR
+
+    key = L.loadout_key(GLUE)
+    expected = (f"pro:park/{key}" if (PLANS_DIR / "pro" / "park" / f"{key}.json").is_file()
+                else f"pro:_pool/{key}" if (PLANS_DIR / "pro" / "_pool" / f"{key}.json").is_file()
+                else f"strategy:meta+loadout:{key}")
+    assert rec.inner.line_planner.source == expected
     # the strategy's own loadout: the player is left as it is (no Planner)
     rec2 = player(spec, gd)
     rec2.reset(_info(gd, META))
