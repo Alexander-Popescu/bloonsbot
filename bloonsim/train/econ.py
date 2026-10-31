@@ -175,11 +175,22 @@ def econ_options(obs: Any, curve: KillCurve, *, n_max: int = KILL_SAVE_PAYOUTS) 
     return out
 
 
+def position_features(obs: Any, heads: Any, *, map_name: str, side: int) -> np.ndarray:
+    """The ``s1`` state vector of a position's observation, its ``own_field_sends`` read through ``heads`` (a
+    ``reactions.IntervalHeads``: a head of unknown first tick, an interval spawn modifier, gets its estimated tick and
+    is new once, as for every other reader of the entries: M6). Feed one ``heads`` the observations of one side in
+    tick order; a fresh one per independent position."""
+    from bloonsim.decision.features import state_features
+
+    return state_features(obs, None, map_name=map_name, side=side, sends=heads.entries(obs))
+
+
 def build_econ_positions(gd: "GameData | None" = None, *, levels: Sequence[tuple[int, float, float]] = ECON_LEVELS,
                          map_name: str = "park", plans: int = 6, forks: int = 12) -> list[EconPosition]:
     """The planted economy set (module docstring (a))."""
-    from bloonsim.decision.features import option_matrix, state_features
+    from bloonsim.decision.features import option_matrix
     from bloonsim.decision.options import MAX_OPTIONS
+    from bloonsim.decision.reactions import IntervalHeads
     from bloonsim.match.observation import build_observation
 
     if gd is None:
@@ -196,7 +207,8 @@ def build_econ_positions(gd: "GameData | None" = None, *, levels: Sequence[tuple
         mask[: len(opts)] = True
         out.append(EconPosition(name=f"{map_name}_r{rnd}_c{int(cash)}", map=map_name, round=int(rnd), side=0,
                                 cash=float(cash), income=float(income), curve=curve, keys=[o.key for o in opts],
-                                x=state_features(obs, None, map_name=map_name, side=0), ox=option_matrix(opts, obs),
+                                x=position_features(obs, IntervalHeads(gd), map_name=map_name, side=0),
+                                ox=option_matrix(opts, obs),
                                 mask=mask, state=ms))
     return out
 
@@ -463,5 +475,5 @@ def rank_report(rows: Sequence[BranchRow], policies: Mapping[str, Any], *, seed:
 
 __all__ = ["BranchRow", "DEFENCES", "ECON_LEVELS", "EconPosition", "KillCurve", "LinearPolicy", "bootstrap",
            "branch_job", "branch_position", "build_econ_positions", "econ_options", "econ_state", "kendall_tau_b", "kill_curve",
-           "planted_check", "planted_linear_policy", "position_taus", "priority_scores", "probe_options",
+           "planted_check", "planted_linear_policy", "position_features", "position_taus", "priority_scores", "probe_options",
            "rank_report"]
