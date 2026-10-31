@@ -595,8 +595,22 @@ one). The armed set is one per think; two rushes needing different reactions get
   fork is `unresolved` (never `held`), with the refusal in its note.
 * *Kill gating order (M3).* Kill dues apply after the rush-event detection; on an event decision the event's kill think
   supersedes them (they go through the counter-rush gate).
-* *Head with first tick -1 (M6).* `ReactionPolicy.observe` asserts that no `own_field_sends` entry has an unknown first
-  tick (interval spawn modifiers: not in Boosts Only).
+* *Head with first tick -1 (M6).* `ReactionPolicy.observe` asserted that no `own_field_sends` entry has an unknown first
+  tick (interval spawn modifiers: not in Boosts Only). **2026-10-31 (`dec-interval-heads`):** the target is the Battle
+  Arena ladder (Arena rules, 2026-10-28), whose Bloon powers Crowded Bloons (IntervalMult 0.66667) and Jam Packed (0.5)
+  are interval spawn modifiers: the observation then lists the spawning head with first tick -1 and `new` False
+  (`match.observation.own_field_sends`: its `(remaining, timer)` is off the fresh-wave recurrence), and the pro
+  yardstick hit the assertion twice (`(-1, 'LeadGroup1', 'Lead', 2, 4, False)`, `(-1, 'YellowGroup1', 'Yellow', 1, 5,
+  False)`). The assertion is gone; `reactions.IntervalHeads` resolves such a head for `ReactionPolicy.observe`,
+  `RushDetector.observe` (the player's and the belief's, which now reads every observation) and `VerdictCache.observe`:
+  new once, at the first observation that lists it (it is the previous observation's head when the bloonset is the
+  same and `spawned` did not drop; a known first tick of that head is kept), first tick estimated as `obs.tick - 1`
+  (the latest it can be; late by at most the observation gap), and the finished-wave entry the observation lists later
+  for a short wave (its first spawn recomputed without the modifier can come after the wave finished) is not new a
+  second time. Entries with a known first tick pass unchanged (the observation's own tuple), so Boosts Only play is
+  unchanged. Not changed: the observation builder (Python and `fs_obs.cpp` still list -1, by design), and the readers
+  that only look at known ticks (`opponent.py` ledger, `features.py` / `declog.py` recency, `live/loop.py` new-send
+  log, the player's `_pre_wave` record): they still miss such a wave. Tests: `tests/decision/test_interval_heads.py`.
 * *Verdict cache (`dec-reuse`, `decision/verdicts.py`).* A think seeds only forked plans (an unjudged plan of an
   exhausted report has no entry); `VerdictCache.threat_status(plans, ...)` answers "safe" only when every plan has a
   valid held verdict under the armed set, "unresolved" when one has none (a held `threat_head` alone is not "safe");

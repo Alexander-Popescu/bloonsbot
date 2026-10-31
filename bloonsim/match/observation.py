@@ -306,7 +306,8 @@ def own_field_sends(gd: "GameData", tick: int, since_tick: int, starts: list[tup
       its first bloon is out (``spawned = quantity - remaining_count >= 1``); its first tick is ``tick - n +
       sent_first_delay(interval)`` with ``n`` the ticks it has been head (looked up from ``(remaining_count, timer)``
       on the fresh-wave recurrence; ``-1`` when not found, i.e. under an interval spawn modifier, which Boosts Only
-      does not have), ``new`` when that tick is ``>= since_tick``.
+      does not have but Arena does: Crowded Bloons / Jam Packed; such a head is never ``new`` here, the decision
+      readers resolve it with ``decision.reactions.IntervalHeads``, M6), ``new`` when that tick is ``>= since_tick``.
     """
     out: list[tuple[int, str, str, int, int, bool]] = []
     for s, bs in starts:
