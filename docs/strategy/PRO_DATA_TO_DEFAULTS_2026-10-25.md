@@ -853,6 +853,12 @@ MegaBoost with a 4 s global power cooldown instead of forcing the three boosts, 
 So Arena/FreePowerups_BoostsOnly is Assault without the boost limits; Arena/Default adds the Sabotage / Economy
 powers the sim models only partly (PRO_YARDSTICK §6). The harness gets `--mode` / `--ruleset` (defaults unchanged
 so the digests hold), a `pro` game plays its record's mode, and the wave's runs are Arena.
+*First recorded-pro opponent run (same day, `docs/strategy/results/pro_opponent_2026-10-31.md`):* pro book
+74-0-6, champion 0 78-0-2 on the same 80 draws under the records' Arena rules; the open-loop replay never answers
+the bot, so this is a floor that does not separate bots, not a strength measure. About 2.5 % of the pro's inputs
+are lost in replay (cash deferrals, lost refs, `invalid_argument` refusals). Next: score survival and income at
+round 14 rather than the win; design item: a reacting layer over the replay (recorded build and eco pace, sends
+and fixes from the finders).
 
 Still open:
 
