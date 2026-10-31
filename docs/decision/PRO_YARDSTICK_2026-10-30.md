@@ -382,5 +382,31 @@ no rush was found; the bot's reactions hold what the human did not in the found 
 Per room: kill lethal accuracy BFB 0.93 (14), BFB_Club 0.92 (12), ZOMG 0.85 (13); vulnerability accuracy 0.61 /
 0.56 / 0.45; the planner's tower agreement 0.09 to 0.20 at placements (the bot plays its own line's towers: the pro
 defaults of `behaviours/pro.json` + `loadout=map` are not scored here, `--behaviour pro` is the next score run).
-Full report: `game_data/datasets/real_matches/positions/pro_score_default.md` (not committed). 200 of 5439 positions
-is a thin sample: a `--max-positions 1000` run is queued after the paired evaluation.
+**The 1000-position run** (`score --workers 6 --max-positions 1000`, 278 matches, 975 s under load, code `bc8c3e8`)
+is the number to quote (the 200-position table above is its thin preview):
+
+| question | n | tp | fp | fn | tn | precision | recall | accuracy |
+|---|---|---|---|---|---|---|---|---|
+| kill: robust kill vs recorded death | 198 | 1 | 22 | 4 | 171 | 0.04 | 0.20 | 0.87 |
+| kill: no-reaction fork leaks vs recorded leak | 198 | 76 | 51 | 10 | 61 | 0.60 | 0.88 | 0.69 |
+| vuln: breaks with the bot's reactions vs leaked | 486 | 151 | 37 | 198 | 100 | 0.80 | 0.43 | 0.52 |
+| vuln: breaks without reactions vs leaked | 486 | 199 | 64 | 150 | 73 | 0.76 | 0.57 | 0.56 |
+| vuln, rush positions (with reactions) | 244 | 59 | 37 | 48 | 100 | 0.62 | 0.55 | 0.65 |
+| vuln, leak positions (with reactions) | 242 | 92 | 0 | 150 | 0 | 1.0 | 0.38 | 0.38 |
+
+Kill lives error MAE 35.4, bias +32.6 (52 unjudged); 3 of the 4 lethal misses were cut by the fork horizon.
+Decisions (249 each): place: bot acted 142, same kind 0.89, same tower type 0.23, spot 43.5 px median for the same
+type, human tower among the candidates 0.08; upgrade: acted 139, same kind 0.16, same tower 0.27. Per room: kill
+lethal accuracy BFB 0.89 (66), BFB_Club 0.86 (57), ZOMG 0.83 (60), tournament 0.93 (15); vulnerability accuracy
+0.49 / 0.55 / 0.49 / 0.78; placement tower agreement 0.21 / 0.21 / 0.31.
+
+Reading. (1) The kill finder's **robust kill** is a strong claim that pro defenders refute: 22 of 23 predicted
+deaths were held by a human reaction (the frozen-defender fork wins by 33 lives on average). As a kill trigger it
+is right when it fires only against an opponent who cannot react in time; the recorded reaction delays (B8) are
+the missing input, not a finder bug. The **leak** question, the one the vulnerability side actually uses, holds
+at 0.60 / 0.88. (2) The vulnerability finder misses 57 % of the leaks the pros took: most are small early leaks the
+finder's rush enumeration does not propose at `baseline` positions (section 5's "unclear"), i.e. the finder is
+conservative about what counts as a threat rather than wrong about the ones it finds (precision 0.80). (3) The
+planner's placements agree with the pros on tower type 23 % of the time with the hand-built line; the same score
+with `--behaviour pro` (pro book + per-map loadout + pro openings) is the comparison that matters next. Full
+report: `game_data/datasets/real_matches/positions/pro_score_default.md` (not committed).
