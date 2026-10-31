@@ -345,7 +345,11 @@ def test_empty_specs_byte_equal_harness_run(cgd) -> None:
         for ps in j.players:
             assert not {"obs_noise", "obs_noise_seed"} & {k for k, _ in ps.params}
     s = evaluate(_cfg(), cgd)
-    recs = [{k: v for k, v in r.items() if k != "versions"} for r in s["records"]]
+    # the rules stamps (branch eval-pro-opponent, 2026-10-31: mode / ruleset / bot_powers) are left out like
+    # ``versions``: they describe the config, not the game, and the pinned sha predates them
+    skip = {"versions", "mode", "ruleset", "bot_powers"}
+    recs = [{k: v for k, v in r.items() if k not in skip} for r in s["records"]]
+    assert all(r["mode"] == "Assault" and r["ruleset"] == "FreePowerups_BoostsOnly" for r in s["records"])
     assert all("noise" not in r for r in recs)
     assert [r["state_hash"] for r in recs] == MAIN_STATE_HASHES
     assert sha(recs) == MAIN_RECORDS_SHA
