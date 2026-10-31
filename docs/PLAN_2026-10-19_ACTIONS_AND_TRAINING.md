@@ -293,7 +293,10 @@ main (ROADMAP D5, D10, E9). The recorder steps D0-S4 are replaced by the headles
    `DS/pro_tables.json`, same pooled groups; add `--score` for the scorer, engine forks);
 5. `R tools/pro_holdout.py --dataset DS` (checks 1 and 3; check 1 over the pooled groups, check 3 per group);
 6. `R -m bloonsim.decision.prolines build --dataset DS` (`Arena/Default`; another group needs `--out`, §8),
-   then `evaluate_lines` on `plans/pro`;
+   then `R -m bloonsim.decision.prolines evaluate --report docs/strategy/results/pro_lines_eval.md` (every
+   `plans/pro/<map>/<key>.json` on its map, `_pool/<key>.json` on `--pool-map park`; writes `meta.eval` /
+   `meta.eval_config` / `meta.eval_map` per file, batches of 8 lines; a timing probe first with `--limit 4`;
+   PRO_DATA_TO_DEFAULTS §3.4, 2026-10-31);
 7. `R -m bloonsim.decision.bounds fit --loo --dataset DS --group <group>` (pro-room matches; `--write` only for an
    Assault / Boosts Only group);
 8. write `pro.json` (`write_behaviour`), one paired evaluation `search:default,behaviour=pro,loadout=map` vs today's

@@ -546,6 +546,23 @@ round-trips through `line_from_dict` / `to_config` and plays `LinePlayer` to rou
 without a rejected action, the shape of `test_meta_line_reproduces_the_scripted_player`
 (`test_planner.py:90-101`).
 
+**2026-10-31 (branch `pro-lines-eval`): step (2) is a command.** `python -m bloonsim.decision.prolines evaluate
+[--plans-dir DIR] [--maps a,b] [--pool-only | --no-pool] [--pool-map park] [--min-members N] [--workers 8]
+[--batch 8] [--limit N] [--dry] [--report PATH]` (plus the planner `eval` command's EvalConfig flags
+`--max-round`, `--vuln-forks`, `--bank-rounds`, `--cash-source`, `--cash-preset`, `--leak-tolerance`,
+`--no-reserve`; every default is `EvalConfig()`'s, and a non-default `--vuln-forks` prints a warning because
+`test_stored_lines_record_the_default_budget` refuses it) runs `evaluate_lines` on every pro line, `<map>/<key>.json`
+on its map and `_pool/<key>.json` on `--pool-map`, in batches of `--batch` lines, and after each batch writes the
+same file back through `save_line` with `meta.eval = {"start": s, "best": s}` (`s` = the `LineEval.summary()`; a pro
+line has no search, so start and best are the same evaluation, said in `meta.eval_note`), `meta.eval_config =
+eval_config_to_dict(ecfg)` and, for a pool line, `meta.eval_map` (what `test_planner.stored_lines` judges it on). An
+earlier `meta.eval` moves into `meta.previous` (`_with_previous`). A batch that raises `PlanError` is re-run line by
+line; a line that still fails is left unchanged and listed as failed (`<kind>: <message>`) in the output and the
+`--report` markdown table (line, map, members, weight, broken, violation, first_break, eco_adv, wall s, status); the
+command then exits 1. `--dry` lists the selection and writes nothing; `--limit 4` is the timing probe. Whether a
+line that breaks a checkpoint ships is still the planner owner's call per line (this section, step (2)): the command
+records the evaluation, it does not drop or repair lines.
+
 The pro line's **loadout** is the table's per-map loadout (section 1A): a line's `base.towers` is the `(map,
 loadout)` key it was built for, the match is set up with that loadout (`planner.py:571-572` reads `p.cfg.towers`), and
 the kill / vulnerability finders fork those towers from the state (`killfinder.py:380-383`). The `evaluate_lines`

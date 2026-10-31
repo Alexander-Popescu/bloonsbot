@@ -289,6 +289,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "decision/killfinder.py", "decision/vulnfinder.py", "decision/forkpool.py",
                       # the planner reports evaluation and search wall time; its search is seeded
                       "decision/planner.py",
+                      # [pro-lines-eval] `prolines evaluate` prints the batch progress wall time and the report's wall
+                      # seconds; the written evaluations are evaluate_lines' (worker-count independent)
+                      "decision/prolines.py",
                       # the decision log measures its own overhead; wall times are volatile fields the replay never
                       # compares (tests/decision/test_declog.py: equal records on 0 / 8 workers and across processes)
                       "decision/declog.py",
