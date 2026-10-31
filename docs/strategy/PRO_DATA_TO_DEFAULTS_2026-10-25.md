@@ -844,6 +844,15 @@ gain** and goes into the next champion candidate; the loss was the loadout + ope
 day for the openings: `pro-eco-rate` (EcoPolicy.sends_per_round quota, the members' per-round rate stored in the
 line's windows), `dec-eco-above-holds` (behaviour keys `eco.above_fix_hold` / `eco.in_danger`, True in pro.json),
 and `eval-pro-opponent` (harness opponent replaying a recorded pro slot open loop: the ladder yardstick next to br).
+*Rules finding (the pro-opponent branch, 2026-10-31):* the evaluation harness, the planner's line evaluation and the
+pool all build `MatchConfig` without a mode, so **every evaluation to date ran Assault / FreePowerups_BoostsOnly**,
+while the goal and the pro records are Arena (165 Default, 99 BoostsOnly). The rule stacks differ little
+(scratch `mode_diff.py` over `compose_rules`): Medium difficulty, prices, cash, eco and rounds are the same;
+Arena drops the Tower Boost / Bloon Boost 3 and Red Hot Spikes 5 limits, Arena/Default allows every power but
+MegaBoost with a 4 s global power cooldown instead of forcing the three boosts, plus HUD / border / reward keys.
+So Arena/FreePowerups_BoostsOnly is Assault without the boost limits; Arena/Default adds the Sabotage / Economy
+powers the sim models only partly (PRO_YARDSTICK §6). The harness gets `--mode` / `--ruleset` (defaults unchanged
+so the digests hold), a `pro` game plays its record's mode, and the wave's runs are Arena.
 
 Still open:
 
