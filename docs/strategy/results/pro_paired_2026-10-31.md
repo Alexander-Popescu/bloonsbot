@@ -1,0 +1,75 @@
+### pro defaults (book_pro, per-map loadout, pro openings) vs champion 0, 2026-10-31
+
+2026-10-31, commit `718086b`, seed 1, 80 games (5 maps x 2 sides per block, batch 40, max 200), rounds unlimited / 40 min (adjudication: lives, 0 games adjudicated), maps park, the_rift, offside, shipwreck, hydro_dam.
+Jitter per player: decision period U{4..8} ticks, random phase, reaction delay U{0..12} ticks, no network latency. Visibility: memory.
+Versions: behaviour `pro` `60ae549b4246d42b` (not a registered champion), compute `default` `716c2274fa018f76`, opponent model `a157bde22f0e3f20`, decider `fc9ef731a38968e6`, engine `4e225c0ef309bd86`, commit `718086b`.
+
+**Overall: 0-0-80 0% [0, 5] (W-D-L, score [95% CI]), Elo -883* [-inf, -527].** SPRT elo0 0 / elo1 50, alpha 0.05 beta 0.05: LLR -12.34 in [-2.94, +2.94] -> **H0** (stopped by all decided).
+
+| map | side | W-D-L score [95% CI] | Elo [95% CI] |
+|---|---|---|---|
+| park | 0 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| park | 1 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| the_rift | 0 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| the_rift | 1 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| offside | 0 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| offside | 1 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| shipwreck | 0 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| shipwreck | 1 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| hydro_dam | 0 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| hydro_dam | 1 | 0-0-8 0% [0, 32] | -492* [-inf, -127] |
+| all | 0 | 0-0-40 0% [0, 9] | -763* [-inf, -407] |
+| all | 1 | 0-0-40 0% [0, 9] | -763* [-inf, -407] |
+
+Bot deaths 80/80, death round {3: 7, 4: 8, 5: 3, 6: 1, 8: 1, 13: 2, 14: 8, 15: 1, 16: 4, 17: 17, 18: 9, 19: 9, 20: 6, 21: 1, 23: 2, 25: 1} (q10/50/90 [4, 17, 20]); leaks in 79 games, leak time q10/50/90 28/55/296 s, first-leak round q10/50/90 [1, 1, 6]; lives lost by round {'1-5': 4758, '6-10': 791, '11-15': 1369, '16-20': 2945, '21-25': 31}.
+
+Exploitability (killfinder): best response won 80/80; kill by an attempt (bot dead within 60 s of it) in 74% of games, lethal rush predicted in 80% (first predicted kill round q10/50/90 [8, 12, 17], 1297 finder forks/game); killing families {'LeadSpaced+c+r +boost': 17, 'CeramicSpaced+c+r +boost': 16, 'ZebraSpaced +boost': 12, 'ZebraSpaced': 5, 'PinkSpaced +boost': 2, 'BlackSpaced +boost': 2, 'MOABSpaced +boost': 1, 'ZebraSpaced+LeadSpaced +boost': 1, 'ZebraSpaced+c+r +boost': 1, 'ZebraGroup +boost': 1, 'CeramicSpaced+c+r': 1}, kill rounds {5: 2, 6: 1, 8: 1, 13: 2, 14: 8, 15: 1, 16: 4, 17: 17, 18: 9, 19: 7, 20: 4, 21: 1, 23: 1, 25: 1}; 1.2 attempts/game (rounds q10/50/90 [12, 16, 20], 61% of attempts killed), families tried {'LeadSpaced+c+r +boost': 30, 'CeramicSpaced+c+r +boost': 16, 'ZebraSpaced +boost': 13, 'ZebraSpaced': 10, 'ZebraSpaced+MOABSpaced +boost': 7, 'LeadSpaced +boost': 4, 'PinkSpaced +boost': 3, 'MOABSpaced +boost': 3}.
+
+**Ablation `behaviour=default,loadout=none`** (`search:default,behaviour=pro,behaviour=default` on the same 80 games): variant vs opponent 40-0-40 50% [39, 61], Elo -0 [-76, +76]; pairs variant-better / equal / worse 40 / 40 / 0, pair Elo +191 [+104, +278], mean score difference +0.500 [+0.390, +0.610]; SPRT on the pairs: LLR +4.93 in [-2.94, +2.94] -> **H1**.
+
+| map | side | variant W-D-L score [95% CI] | variant Elo [95% CI] |
+|---|---|---|---|
+| park | 0 | 2-0-6 25% [7, 59] | -191 [-445, +64] |
+| park | 1 | 1-0-7 12% [2, 47] | -338 [-656, -20] |
+| the_rift | 0 | 6-0-2 75% [41, 93] | +191 [-64, +445] |
+| the_rift | 1 | 3-0-5 38% [14, 69] | -89 [-320, +142] |
+| offside | 0 | 6-0-2 75% [41, 93] | +191 [-64, +445] |
+| offside | 1 | 4-0-4 50% [22, 78] | -0 [-225, +225] |
+| shipwreck | 0 | 7-0-1 88% [53, 98] | +338 [+20, +656] |
+| shipwreck | 1 | 6-0-2 75% [41, 93] | +191 [-64, +445] |
+| hydro_dam | 0 | 3-0-5 38% [14, 69] | -89 [-320, +142] |
+| hydro_dam | 1 | 2-0-6 25% [7, 59] | -191 [-445, +64] |
+
+Wall 11085 s, 0.014 games/s on 8 workers.
+
+## Reading (coordinator, 2026-10-31)
+
+**Verdict: `pro.json` + `loadout=map` is not champion 1.** 0-0-80 against the best-response rusher where champion 0
+scores 40-0-40 on the same draws; pairs 40 better / 40 equal / 0 worse for champion 0; SPRT H1 for champion 0.
+
+Why, from a two-game diagnostic on park with decision logs (`tools/evaluate.py ... --max-games 2 --log-dir`, rendered
+with `tools/analysis_table.py`): the pro arm's **income never grows**. It starts at $250, reaches $299 by round 9 and
+is still $299 at round 20, while the rusher's income grows to $650. Every decision row from round 3 on reads
+"threat unsafe" and "eco held: danger / fix": the threat finder keeps finding a break (Pink, Black, Zebra, Ceramic,
+MOAB spaced + boost), the arbiter holds cash for the fix, the fix is bought, the next threat appears; the line's
+farm step (`line:7 place BananaFarm $1100`) is "held" from round 14 to round 20 and never bought. The pro line's eco
+windows (quantiles of one member's sends: `r0+:off, r2+:eco keep $525, r3+:off, r8+:eco, r9+:off, ...`) are sparse
+and are overridden by the danger / fix rungs anyway. The result is a defence-only bot with a frozen economy that is
+out-scaled and dies at round 17 to 20 to boosted Lead / Ceramic rushes (death rounds q10/50/90 = 4 / 17 / 20 over the
+80 games; the round-3 to 5 deaths are the maps where the one-member opening leaked from round 1).
+
+So the failure is the **integration of a pro opening with the bot's own eco policy and finders**, not the data: a
+pro plays that opening while sending eco continuously and reading the opponent; the bot plays the build steps, lets
+the finders dictate every dollar, and never ecos. Champion 0's meta line carries a hand-tuned eco policy and a build
+whose early defence makes the threat finder say "safe" often enough to eco.
+
+Attribution runs (section 6.4, same size, after this verdict): (A) the pro book alone,
+`--bot search:default,behaviour=pro --opponent br --ablate behaviour=default` (both arms the fixed loadout and the
+meta line); (B) per-map loadout + pro openings alone, `--bot search:default,loadout=map --ablate loadout=none` (both
+arms the hand book). Results below when they land.
+
+What this says for the design (`PRO_DATA_TO_DEFAULTS` §3, §8): the pro **line** should ship the build order and the
+timing gates only, with the eco policy taken from the eco the members actually sent per round (a rate, not on / off
+windows at the 2.0x change threshold) and the planner's reserve rule, or the opening should be played with the meta
+line's eco policy; and the threat finder's permanent "unsafe" at low income is itself a question for the finder (it
+asks for fixes the human never bought and still held).

@@ -827,6 +827,17 @@ rebuilt with cash gates, `bounds fit --loo` scores 1900 / 1100 rushes: p75 multi
 10.3 with coverage 0.92 / 0.91 (accepted). Numbers and the open decision (which quantile, or a farm-keyed bound) in
 `docs/strategy/results/pro_holdout_2026-10-31.md`.
 
+**2026-10-31, the one paired evaluation (section 6.4): refused.** `behaviours/pro.json` (pro book, targeting) +
+`loadout=map` (per-map loadout, pro openings from `plans/pro`) against the best-response rusher: **0-0-80**, champion 0
+40-0-40 on the same draws, SPRT H1 for champion 0 (`docs/strategy/results/pro_paired_2026-10-31.md`, with the
+reading). The pro arm's income stays at $299 from round 9 to round 20 (the rusher reaches $650): the finders say
+"unsafe" at every decision, the arbiter holds every dollar for fixes, the pro line's farm step is never bought, and the
+bot dies at round 17-20 to boosted Lead / Ceramic rushes. The pro opening is transplanted without the pro's continuous
+eco; the line's eco windows (one member's sends at the 2.0x rate-change threshold) are sparse and overridden anyway.
+Attribution runs A (book alone) and B (loadout + openings alone) follow; the design change to make is in the line's
+eco policy (section 3.1: a per-round eco rate from the members' sends, not on / off windows) and in how the planner
+holds a pro line against the finders' fixes (section 3.3).
+
 Still open:
 
 * **D3 Arena-derived gates in shipped lines.** Ship pro lines with Arena timing gates flagged `gates = "arena"` and
