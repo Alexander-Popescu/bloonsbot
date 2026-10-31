@@ -824,8 +824,9 @@ between, validated against the three traced matches that also exist as replay fi
 *Done the same day:* `replay-cash` merged (`docs/live/REPLAY_DUMP_2026-10-29.md` §7g), dataset re-extracted, lines
 rebuilt with cash gates, `bounds fit --loo` scores 1900 / 1100 rushes: p75 multiplier 4.2 / 5.0 with coverage 0.79 /
 0.80 (refused by the 0.85 gate, which a p75 fit cannot reach with 15 % slack), p90 (`--quantile p90`, new option) 9.8 /
-10.3 with coverage 0.92 / 0.91 (accepted). Numbers and the open decision (which quantile, or a farm-keyed bound) in
-`docs/strategy/results/pro_holdout_2026-10-31.md`.
+10.3 with coverage 0.92 / 0.91 (accepted). Numbers in `docs/strategy/results/pro_holdout_2026-10-31.md`; decided
+there the same day: the lenient preset keeps 4.0 (within 6 % of the p75 fit); p90 is not written (it is the farm tail
+and would make the finder more pessimistic, the wrong direction after the paired evaluation).
 
 **2026-10-31, the one paired evaluation (section 6.4): refused.** `behaviours/pro.json` (pro book, targeting) +
 `loadout=map` (per-map loadout, pro openings from `plans/pro`) against the best-response rusher: **0-0-80**, champion 0
