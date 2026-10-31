@@ -39,6 +39,13 @@ rule exactly, so the default behaviour changes no decision):
 plus ``arbitrate``: :meth:`Behaviour.arbiter` builds the arbiter of ``arbiter.kind`` (``actions.ARBITERS``; v1
 ``priority``).
 
+**Plain keys** (read with ``behaviour.get(key, default)``; absent from ``default.json``, so champion 0 is unchanged):
+
+| key | read by | default |
+|---|---|---|
+| ``eco.above_fix_hold`` | ``actions.PriorityArbiter._margin``: a fix need in its ``hold`` state no longer blocks eco (rung 6 sends from the free cash above the fix ``HoldAction``; a fix being bought still blocks) | False |
+| ``eco.in_danger`` | ``actions.PriorityArbiter._margin``: the no-fix danger pause no longer blocks eco | False |
+
 **Aliases.** The behaviour-class fields of ``SearchConfig`` (:data:`ALIASES`) are pass-through aliases:
 :func:`behaviour_for` loads ``SearchConfig.behaviour`` and overlays every alias field whose value differs from the
 dataclass default (so ``preset("default,kill_save_payouts=0")`` and ``--ablate kill_save_payouts=0`` keep working)
