@@ -74,6 +74,12 @@ Observation ──> belief (OpponentBelief), reaction policy memory, rush detect
         ──> spend_trace (tick, cash, bought, held + reason, need, threat status), spend_stats
 ```
 
+Rung 6 (2026-10-31, branch `dec-eco-above-holds`, `docs/strategy/results/pro_paired_2026-10-31.md` "Reading"): with
+the behaviour key `eco.above_fix_hold` a FixNeed in its hold state no longer blocks eco (eco spends only the free cash
+above the fix `HoldAction`; a fix being bought still blocks) and with `eco.in_danger` the no-fix danger pause no
+longer blocks it, both default False (champion 0 unchanged; `eco_held` still names the hold, `spend_stats`
+`eco_above_fix` / `eco_above_danger` count those decisions).
+
 Rules: a FixNeed whose next report holds without it is dropped (the money was held, not spent: `fix dropped`);
 the same fix keeps the earlier deadline across reports (no deferral loop: a plan the opponent affords now is due
 now); the hold reserves the fix's cost less our income until the due tick. The save-for-kill hold ends with the kill

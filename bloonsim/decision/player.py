@@ -344,6 +344,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                             "kill_held": 0, "kill_released": 0, "kill_hold_dropped": 0,
                                             "eco_held_fix": 0, "eco_held_kill": 0, "eco_held_danger": 0,
                                             "eco_held_response": 0, "eco_held_order": 0}
+        # "eco_above_fix" / "eco_above_danger" (behaviour keys eco.above_fix_hold / eco.in_danger: decisions whose
+        # eco ran above a fix hold / in a danger pause) are added by PriorityArbiter._margin on first use, so a
+        # behaviour without the keys keeps the spend_stats of the digest fixtures (actions_digests.json, declog)
         self._early_logged: set[tuple[int, str]] = set()  # (round, plan key): an early skip logged once per round
         #: think_mode="deferred" (branch live-async): the submitted thinks not finished yet (query id -> (ticket,
         #: input, finish)), the first act at or after their ready tick that missed them (late_ticks), this act's

@@ -134,6 +134,11 @@ class EcoPolicy:
     max_income: float | None = None  # stop eco at this income
     max_sends_per_decision: int = 5
     pause_while_saving: bool = True  # no eco while a rush is saving/firing
+    #: [pro-eco-rate] eco-send quota of the eco window: by the end of round ``r`` of a window that starts at
+    #: ``from_round`` at most ``floor(sends_per_round x (r - from_round + 1))`` eco sends in that window (a plain
+    #: scripted player has one window, from round 0). None = no quota (the per-decision limit only). Omitted from the
+    #: JSON when None (``lines._plain``), so a policy without it serialises as before.
+    sends_per_round: float | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -705,6 +710,10 @@ class ScriptedPlayer:
         self._decision_out: list[_Pending] = []  # actions of the decision being built (sends_per_decision)
         self._lives_hist: list[tuple[int, int]] = []  # (tick, lives) at each decision, for the alert window
         self._alert_until = -1
+        #: [pro-eco-rate] the eco quota's window (``EcoPolicy.sends_per_round``): its start round and the eco-rung
+        #: sends made in it (rush and reaction sends are not counted); a line's window change resets it
+        self._eco_quota_from = 0
+        self._eco_quota_sent = 0
         self.alerts = 0  # alert triggers (stats)
         self.stats = {"issued": 0, "accepted": 0, "rejected": 0, "rejects": {}, "by_kind": {}}
         self.log = []
@@ -1123,6 +1132,9 @@ class ScriptedPlayer:
         b = getattr(self, "behaviour", None)
         options = rank_eco_options(obs, pol, self.knowledge, behaviour=b)
         limit = eco_sends_limit(pol, b)
+        left = self._eco_quota_left(obs)
+        if left is not None:
+            limit = min(limit, left)
         sent = 0
         while cap > 0 and sent < limit:
             spare = budget.free - self.cfg.eco_reserve
@@ -1133,6 +1145,23 @@ class ScriptedPlayer:
             budget.spend(pick.cost)
             cap -= 1
             sent += 1
+            self._eco_quota_sent += 1
+
+    # ---- [pro-eco-rate] the eco quota (``EcoPolicy.sends_per_round``) ----
+    def _eco_quota_window(self, from_round: int) -> None:
+        """The eco window now starts at ``from_round``: a different start resets the quota's send count."""
+        if int(from_round) != self._eco_quota_from:
+            self._eco_quota_from = int(from_round)
+            self._eco_quota_sent = 0
+
+    def _eco_quota_left(self, obs: "Observation") -> int | None:
+        """The eco sends the quota still allows this round: ``floor(sends_per_round x (round - from_round + 1))``
+        less the eco sends made in this window (>= 0); None when the policy has no quota."""
+        spr = self.cfg.eco.sends_per_round
+        if spr is None:
+            return None
+        n = int(obs.round) - self._eco_quota_from + 1
+        return max(0, math.floor(float(spr) * n + 1e-9) - self._eco_quota_sent)
 
     # ------------------------------------------------------------------ rushes
     def _rush_active(self) -> bool:

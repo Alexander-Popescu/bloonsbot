@@ -824,8 +824,9 @@ between, validated against the three traced matches that also exist as replay fi
 *Done the same day:* `replay-cash` merged (`docs/live/REPLAY_DUMP_2026-10-29.md` §7g), dataset re-extracted, lines
 rebuilt with cash gates, `bounds fit --loo` scores 1900 / 1100 rushes: p75 multiplier 4.2 / 5.0 with coverage 0.79 /
 0.80 (refused by the 0.85 gate, which a p75 fit cannot reach with 15 % slack), p90 (`--quantile p90`, new option) 9.8 /
-10.3 with coverage 0.92 / 0.91 (accepted). Numbers and the open decision (which quantile, or a farm-keyed bound) in
-`docs/strategy/results/pro_holdout_2026-10-31.md`.
+10.3 with coverage 0.92 / 0.91 (accepted). Numbers in `docs/strategy/results/pro_holdout_2026-10-31.md`; decided
+there the same day: the lenient preset keeps 4.0 (within 6 % of the p75 fit); p90 is not written (it is the farm tail
+and would make the finder more pessimistic, the wrong direction after the paired evaluation).
 
 **2026-10-31, the one paired evaluation (section 6.4): refused.** `behaviours/pro.json` (pro book, targeting) +
 `loadout=map` (per-map loadout, pro openings from `plans/pro`) against the best-response rusher: **0-0-80**, champion 0
@@ -837,6 +838,12 @@ eco; the line's eco windows (one member's sends at the 2.0x rate-change threshol
 Attribution runs A (book alone) and B (loadout + openings alone) follow; the design change to make is in the line's
 eco policy (section 3.1: a per-round eco rate from the members' sends, not on / off windows) and in how the planner
 holds a pro line against the finders' fixes (section 3.3).
+*A landed the next day:* the pro book alone 53-0-27 (66 %) vs champion 0's 40-0-40 on the same 80 draws, pairs
+9 / 49 / 22, mean score difference -0.163 [-0.295, -0.030] (SPRT undecided by 0.24): **the placement book is a
+gain** and goes into the next champion candidate; the loss was the loadout + opening transplant. Branches of the same
+day for the openings: `pro-eco-rate` (EcoPolicy.sends_per_round quota, the members' per-round rate stored in the
+line's windows), `dec-eco-above-holds` (behaviour keys `eco.above_fix_hold` / `eco.in_danger`, True in pro.json),
+and `eval-pro-opponent` (harness opponent replaying a recorded pro slot open loop: the ladder yardstick next to br).
 
 Still open:
 

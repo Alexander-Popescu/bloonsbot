@@ -6,7 +6,7 @@ Run from any checkout (``<repo>`` = the checkout root)::
     python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_positions.py build [--dataset DIR] [--out DIR]
         [--all-rooms | --rooms WORD] [--per-match N] [--matches ID ...]
     python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_positions.py score [--positions DIR] [--behaviour NAME]
-        [--max-positions N] [--workers N] [--rooms WORD] [--tag NAME]
+        [--max-positions N] [--workers N] [--rooms WORD] [--tag NAME] [--follow-loadout]
 
 * ``build``: every pro record of the dataset (default ``game_data/datasets/real_matches``; ``--all-rooms``: every human
   record but Card Battle, duplicates dropped; ``--rooms WORD``: the records whose room holds WORD) -> its positions
@@ -18,6 +18,10 @@ Run from any checkout (``<repo>`` = the checkout root)::
   layer: the kill finder on each rush, the vulnerability finder on each rush and leak, the SearchPlayer with
   ``--behaviour`` (default: champion 0, the default behaviour) at each place / upgrade decision. ``--workers N``: N
   processes, one match at a time each. Writes ``<tag>_score_<behaviour>.json`` and ``.md`` next to the positions.
+  ``--follow-loadout``: the SearchPlayer plays the actor's recorded loadout and the pro line of ``(map, loadout)``
+  (``propos.score_decision``; a position without a loadout keeps the bare seat, counted ``no_loadout``); the report
+  and the markdown header record ``follow_loadout`` and the files are ``<tag>_score_<behaviour>_follow.json`` / ``.md``
+  (the default scores are never overwritten).
 
 Per-position checks, never a match evaluation (``docs/AGENT_RULES.md``): the finders get small fork budgets
 (``propos.KILL_FORKS`` / ``VULN_FORKS`` forks of ``FORK_SIM_S`` s), the SearchPlayer the ``selfplay`` compute preset for
@@ -122,6 +126,7 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
     """One match: rebuild the states of its chosen positions, check them, score them (a worker job)."""
     ds_s, lines, behaviour, rec, acts = args[:5]
     resync = bool(args[5]) if len(args) > 5 else P.RESYNC
+    follow = bool(args[6]) if len(args) > 6 else False
     from bloonsim.trace import dataset as DS
 
     ds = Path(ds_s)
@@ -136,7 +141,8 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
             out.append({"pid": x["pid"], "kind": x["kind"], "error": "state not rebuilt"})
             continue
         diffs = P.state_check(x, ms)
-        row = P.score_position(x, ms, gd, behaviour=behaviour)
+        row = P.score_position(x, ms, gd, behaviour=behaviour, follow_loadout=follow,
+                               towers=P.position_loadout(x, rec) if follow else None)
         if diffs:
             row["state_diffs"] = diffs
         out.append(row)
@@ -145,8 +151,9 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
 
 def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "default",
           max_positions: int = P.MAX_POSITIONS, workers: int = 0, recs: list[dict[str, Any]] | None = None,
-          inputs: dict[str, Any] | None = None, write: bool = True) -> dict[str, Any]:
-    """The score command (module docstring)."""
+          inputs: dict[str, Any] | None = None, write: bool = True, follow_loadout: bool = False) -> dict[str, Any]:
+    """The score command (module docstring); ``follow_loadout``: the seat plays the actor's loadout and pro line
+    (``propos.score_decision``), the output files get the :data:`FOLLOW_SUFFIX`."""
     from bloonsim.decision.declog import git_ref
     from bloonsim.trace import dataset as DS
 
@@ -158,8 +165,8 @@ def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "defaul
         by_match[x["match_id"]].append(x)
     rec_of = {r["match_id"]: r for r in (recs if recs is not None else DS.load_matches(ds))}
     resync = bool(header.get("resync", False))  # the build's mode (positions built before [resync]: participant)
-    jobs = [(str(ds), xs, behaviour, rec_of[m], inputs[m] if inputs is not None else None, resync)
-            for m, xs in sorted(by_match.items())]
+    jobs = [(str(ds), xs, behaviour, rec_of[m], inputs[m] if inputs is not None else None, resync,
+             bool(follow_loadout)) for m, xs in sorted(by_match.items())]
     rows: list[dict[str, Any]] = []
     print(f"scoring {len(chosen)} of {len(lines)} positions ({len(jobs)} matches, {workers} workers)")
     if int(workers) > 0 and len(jobs) > 1:
@@ -179,21 +186,30 @@ def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "defaul
     wall = round(time.perf_counter() - t0, 1)
     line_of = {x["pid"]: x for x in lines}
     rep = report(rows, line_of, lines, header=header, behaviour=behaviour, wall_s=wall, workers=workers,
-                 max_positions=max_positions, commit=git_ref("HEAD", short=True))
+                 max_positions=max_positions, commit=git_ref("HEAD", short=True), follow_loadout=follow_loadout)
     if write:
-        bn = behaviour.replace("/", "_").replace(".json", "")
-        jp = pos_dir / f"{tag}_score_{bn}.json"
-        mp_ = pos_dir / f"{tag}_score_{bn}.md"
+        jp, mp_ = score_paths(pos_dir, tag, behaviour, follow_loadout)
         jp.write_text(json.dumps(rep, indent=1, sort_keys=True, default=P._json) + "\n", encoding="utf-8")
         mp_.write_text(markdown(rep), encoding="utf-8")
         print(f"wrote {jp} and {mp_} ({wall} s)")
     return rep
 
 
+#: [follow-loadout] the output file names' suffix of a ``--follow-loadout`` score (never the committed scores' names)
+FOLLOW_SUFFIX = "_follow"
+
+
+def score_paths(pos_dir: Path, tag: str, behaviour: str, follow_loadout: bool = False) -> tuple[Path, Path]:
+    """(json, md) paths of a score: ``<tag>_score_<behaviour>[_follow].json`` / ``.md``."""
+    bn = behaviour.replace("/", "_").replace(".json", "") + (FOLLOW_SUFFIX if follow_loadout else "")
+    return pos_dir / f"{tag}_score_{bn}.json", pos_dir / f"{tag}_score_{bn}.md"
+
+
 def report(rows: list[dict[str, Any]], line_of: dict[str, dict[str, Any]], lines: list[dict[str, Any]], *,
            header: dict[str, Any], behaviour: str, wall_s: float, workers: int, max_positions: int,
-           commit: str | None) -> dict[str, Any]:
-    """The JSON report: metrics overall / per map / per room, the build's fidelity counts, the worst disagreements."""
+           commit: str | None, follow_loadout: bool = False) -> dict[str, Any]:
+    """The JSON report: metrics overall / per map / per room, the build's fidelity counts, the worst disagreements;
+    ``follow_loadout`` and ``no_loadout`` (the decision positions scored with the bare seat for want of a loadout)."""
     for r in rows:
         x = line_of.get(r["pid"], {})
         r.setdefault("map", x.get("map"))
@@ -213,6 +229,7 @@ def report(rows: list[dict[str, Any]], line_of: dict[str, dict[str, Any]], lines
            "reasons": _reason_counts(lines)}
     return {"schema": "bloonsim-pro-yardstick", "version": 1, "code_commit": commit,
             "positions_commit": header.get("code_commit"), "rooms": header.get("rooms"), "behaviour": behaviour,
+            "follow_loadout": bool(follow_loadout), "no_loadout": sum(1 for r in rows if r.get("no_loadout")),
             "budget": {"kill_forks": P.KILL_FORKS, "vuln_forks": P.VULN_FORKS, "fork_sim_s": P.FORK_SIM_S,
                        "decision_window_s": P.DECISION_WINDOW_S, "decision_preset": P.DECISION_PRESET,
                        "max_positions": max_positions, "workers": workers},
@@ -322,9 +339,13 @@ def _pr_row(name: str, m: dict[str, Any]) -> str:
 def markdown(rep: dict[str, Any]) -> str:
     m = rep["metrics"]
     fid = rep["fidelity"]
-    L = [f"# Pro yardstick: {rep['rooms']} positions, behaviour `{rep['behaviour']}`", "",
+    fl = bool(rep.get("follow_loadout", False))
+    L = [f"# Pro yardstick: {rep['rooms']} positions, behaviour `{rep['behaviour']}`"
+         + (", seat follows the loadout" if fl else ""), "",
          f"Code `{rep['code_commit']}` (positions built at `{rep['positions_commit']}`); scored {rep['scored']} "
          f"positions in {rep['wall_s']} s on {rep['budget']['workers']} workers; budget {rep['budget']}.", "",
+         f"follow_loadout: {fl}" + (f" (decision positions without a loadout, bare seat: "
+                                    f"{rep.get('no_loadout', 0)})" if fl else "") + ".", "",
          f"Positions {fid['positions']}: high fidelity {fid['high_fidelity']}, low {fid['low_fidelity']}, "
          f"natively refused {fid['native_refused']}; by kind {fid['by_kind']}.", "",
          "## Kill finder on the recorded rushes (attacker's side)", "",
@@ -406,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--all-rooms", action="store_true")
     s.add_argument("--rooms", default=None)
     s.add_argument("--tag", default=None)
+    s.add_argument("--follow-loadout", action="store_true",
+                   help="the seat plays the actor's recorded loadout and its pro line (files get the _follow suffix)")
     a = ap.parse_args(argv)
     ds = _dataset(a)
     if a.cmd == "build":
@@ -414,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
               resync=not a.no_resync)
         return 0
     rep = score(ds, _out_dir(a, ds), tag=_tag(a), behaviour=a.behaviour, max_positions=a.max_positions,
-                workers=a.workers)
+                workers=a.workers, follow_loadout=a.follow_loadout)
     print(markdown(rep))
     return 0
 

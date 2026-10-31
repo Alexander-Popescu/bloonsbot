@@ -56,6 +56,15 @@ bank-up numbers (the design's defaults were 3.0 / 0.6). Nothing is written into 
 Assault-only by the design rule, and a change of the lenient preset moves both arms of the paired evaluation, so it is
 a separate decision (p75 as designed, p90, or a per-regime bound keyed on the farm count the belief already tracks).
 
+**Decision (coordinator, 2026-10-31, under the user's "do all the work you need"):** the lenient preset keeps
+`rush_income_mult = 4.0`. The p75 fit (4.23 Arena/Default, 5.05 BoostsOnly) is the design's definition and lands
+within 6 % of the hand value, so writing it changes nothing the finder does; the p90 fit (9.8 / 10.3) passes the gate
+only because it covers the late-game farm tail, and it would make the vulnerability finder assume 10 x income is
+always on hand, which is the opposite of what the paired evaluation's reading asks for (the finder already says
+"unsafe" at nearly every decision of a pro opening, `pro_paired_2026-10-31.md`). The 85 % gate is left as it is
+(it is the right gate for a p90-style bound) and the fit's quantile stays a documented option. Revisit with a
+per-regime bound (farm count) if the pro opponent yardstick shows late-game rushes the bound misses.
+
 ## What was built from the same data (committed on main)
 
 `bloonsim/decision/loadouts.json` (528 players, 264 matches, 49 maps), `bloonsim/maps_ai/book_pro.json` (9245 rows,

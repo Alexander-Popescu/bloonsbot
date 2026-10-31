@@ -127,6 +127,45 @@ def test_line_shape_gates_and_describe():
     assert not line.base.rushes and not line.base.rush_schedule
 
 
+def test_eco_windows_store_the_rate():
+    """[pro-eco-rate] Each window's policy carries the eco-send rate of its first round (eco sends per member still
+    playing, 2 decimals) as ``sends_per_round``: r3 2 + 2 sends of 2 members = 2.0, r6 one send = 0.5; the windows
+    without eco store none (a planner ``eco_toggle`` turning one on must not get a quota of zero)."""
+    _, line, _ = _top([player_a(), player_b(), player_other()])
+    assert [(w.from_round, w.policy.sends_per_round) for w in line.eco] == [
+        (0, None), (3, 2.0), (5, None), (6, 0.5), (7, None)]
+    members = [PL.seq_row(r) for r in (player_a(), player_b(), {**player_b(), "match_id": "m9", "eco_sends": [
+        _eco(3, 450.0)]})]
+    from bloonsim.players.scripted import EcoPolicy
+
+    ws = PL.eco_windows(members, EcoPolicy())
+    assert ws[1].from_round == 3 and ws[1].policy.sends_per_round == round(5 / 3, 2) == 1.67
+
+
+def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
+    """``sends_per_round`` is written to and read from the line JSON (``EcoWindow.policy``); a policy without it
+    (None) writes no key, so every line stored before it serialises unchanged."""
+    from bloonsim.decision.lines import line_from_dict, line_to_dict, strategy_line
+    from bloonsim.players.scripted import config_from_dict
+
+    built = PL.build_all([player_a(), player_b()], price=price)
+    PL.write_lines(built, tmp_path)
+    d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
+    assert [w["policy"].get("sends_per_round") for w in d["eco"]] == [None, 2.0, None, 0.5, None]
+    assert "sends_per_round" not in d["eco"][0]["policy"]
+    back = load_line(tmp_path / "park" / f"{KEY}.json")
+    assert [w.policy.sends_per_round for w in back.eco] == [None, 2.0, None, 0.5, None]
+    meta = strategy_line("meta", rushes=False)
+    dm = line_to_dict(meta)
+    assert all("sends_per_round" not in w["policy"] for w in dm["eco"]) and "sends_per_round" not in dm["base"]["eco"]
+    assert line_from_dict(dm) == meta
+    cfg = config_from_dict({"towers": ["DartMonkey"], "eco": {"sends_per_round": 1.5}})
+    assert cfg.eco.sends_per_round == 1.5
+    w = replace(meta.eco[0], policy=replace(meta.eco[0].policy, sends_per_round=1.25))
+    two = replace(meta, eco=(w,))
+    assert line_from_dict(json.loads(json.dumps(line_to_dict(two)))) == two
+
+
 def test_two_lines_of_one_cluster_keep_the_steps():
     """A third member with the medoid's keys and other timings joins the cluster: the medoid and so the build order
     stay, only the gates move (the line can replace the other mid-match, ``LineMixin.replace_line``)."""
