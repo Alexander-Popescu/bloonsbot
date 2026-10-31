@@ -871,7 +871,8 @@ class PriorityArbiter:
     5. the line's next build step from the cash no hold keeps: not while a kill order is out, the policy responds to
        a rush or a fix is being bought;
     6. eco only when no hold applies (order, response, fix, kill, the no-fix danger pause), above R(t) and a pending
-       kill's reserve;
+       kill's reserve; the behaviour keys ``eco.above_fix_hold`` / ``eco.in_danger`` let a fix in its hold state /
+       the danger pause stop blocking it (:meth:`_margin`);
     7. bananas (no cash).
 
     Rung k's condition reads rung k-1's outcome (an order that expires on this decision frees the line step), so
@@ -898,16 +899,29 @@ class PriorityArbiter:
 
     def _margin(self, obs: "Observation", c: Candidates, act: Actuation, ex: Exact) -> Arbitration:
         """[train-macro] Rungs 4-6 (save-for-kill applied, the line step, eco above R(t)) and bananas: the walk
-        before the split, unchanged."""
+        before the split. Eco above the holds (behaviour keys, both default off): with ``eco.above_fix_hold`` a fix
+        need in its ``hold`` state no longer blocks eco (its ``HoldAction`` is already out of the budget's free cash,
+        so eco spends only the cash above it; a fix being bought still blocks), with ``eco.in_danger`` the no-fix
+        danger pause no longer blocks it (a fix hold during a danger pause needs both keys). ``eco_held`` stays the
+        reason that would have held eco; ``spend_stats["eco_above_<why>"]`` counts these decisions."""
         p = act.player
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
         if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None:
             act.emit(obs, c.line)
         why = ("order" if ex.holding else "response" if ex.responding else "fix" if ex.fix else "kill"
                if save is not None else "danger" if ex.danger else "")
-        if why:
+        b = getattr(p, "behaviour", None)
+        in_danger = b is not None and bool(b.get("eco.in_danger", False))
+        above = b is not None and (
+            (why == "fix" and ex.fix == "hold" and bool(b.get("eco.above_fix_hold", False))
+             and (in_danger or not ex.danger))
+            or (why == "danger" and in_danger))
+        if why and not above:
             p.spend_stats[f"eco_held_{why}"] += 1
         else:
+            if above:  # created on first use: champion 0's spend_stats (the digest fixtures) keep their keys
+                k = f"eco_above_{why}"
+                p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
             for h in c.reserves:  # R(t): eco only above it (B2); a kill waiting for one payout (capped)
                 act.emit(obs, h)
             if c.eco is not None:
