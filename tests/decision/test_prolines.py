@@ -165,6 +165,27 @@ def test_planner_resolves_the_written_line(tmp_path):
     assert pooled.name == f"pro__pool_{KEY}"
 
 
+def test_cluster_window_is_settable(monkeypatch):
+    """[pro-openings] ``set_cluster_params`` / ``build --k --k0 --max-edit``: player_other differs from player_a in
+    the first purchase, so the two never merge; players a and b share six purchases and differ by one edit later: at
+    K=12 / E=2 they merge, at K=12 / E=0 they do not, at K=6 they merge regardless of the edit budget."""
+    a, b, o = PL.seq_row(player_a()), PL.seq_row(player_b()), PL.seq_row(player_other())
+    monkeypatch.setattr(PL, "K", PL.K)
+    monkeypatch.setattr(PL, "K0", PL.K0)
+    monkeypatch.setattr(PL, "MAX_EDIT", PL.MAX_EDIT)
+    assert PL.same_cluster(a, b) and not PL.same_cluster(a, o)
+    PL.set_cluster_params(max_edit=0)
+    assert (PL.K, PL.K0, PL.MAX_EDIT) == (12, 6, 0) and not PL.same_cluster(a, b)
+    PL.set_cluster_params(k=6, k0=3)
+    assert (PL.K, PL.K0, PL.MAX_EDIT) == (6, 3, 0) and PL.same_cluster(a, b) and not PL.same_cluster(a, o)
+    with pytest.raises(ValueError):
+        PL.set_cluster_params(k0=9)
+    c = PL.cluster([a, b, o], map_name="park", key=KEY)
+    assert [len(x.members) for x in c] == [2, 1]
+    line = PL.build_line(c[0], price=price)
+    assert line.meta["pro"]["params"] == {"K": 6, "K0": 3, "max_edit": 0, "rate_factor": PL.RATE_FACTOR}
+
+
 def test_report_lists_clusters():
     txt = PL.report(PL.build_all([player_a(), player_b(), player_other()], price=price))
     assert f"park {KEY}: 3 players, 2 clusters" in txt and f"park/{KEY}/c1" in txt

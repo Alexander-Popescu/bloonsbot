@@ -787,6 +787,24 @@ priors stay per group (sequences and rush timing depend on the rules); a second 
 `bounds fit [--loo]` reads the pro rooms by default (`pro_priors.json`; `--loo` over the pro-room matches;
 `--all-rooms` = every human match).
 
+**2026-10-31, the first real build (coordinator, 285 pro matches).** `loadouts build`: 528 players of 264 matches on
+49 maps; per map the top row has 2 to 7 players (`park` and `the_rift` Farm + Dartling + Glue / Farm + Chipper + Ace,
+`interchange` and `snowy_castle` split by side); pooled top Farm + Dartling + Glue (60 players). `book build --pro`
+(no scorer): 9245 pro rows from 263 matches, 589 pro spots of 1570 clusters, `validate_book` 0 problems.
+`prolines`: with the brief's window (K=12 purchases, K0=6 prefix, 2 edits) **621 of 636 clusters had one member**:
+pros of the same loadout agree on the first 4 to 6 purchases and diverge after that (330 Arena/Default sequences,
+86 loadouts; the six loadouts with >= 10 players: 161 sequences -> 140 clusters, 19 in clusters of >= 3). The window
+is now a build option (`build --k --k0 --max-edit`, recorded in `meta.pro.params`); the lines on main were built with
+`--k 6 --k0 3 --max-edit 2` (same six loadouts -> 81 clusters, 86 sequences in clusters of >= 3; the pooled Farm +
+Dartling + Glue top cluster has 11 members, weight 8.0): a pro **line is an opening of about six purchases**, the
+planner takes over from there (section 3.3). 339 line files under `plans/pro/` (`<map>/<key>.json` + `_pool/`).
+`bounds fit --loo`: **refused for both Arena groups** (Arena/Default coverage 0.75 on the 4 traced matches' rushes,
+BoostsOnly 0 scored rushes): the replay records leave `cash_before` / `income_before` null (record.py `NULL_FIELDS`),
+so no replay rush is scored and the sequences carry no cash gates. Branch `replay-cash` fills them from the replay's
+GT series (per-slot cash / income samples every ~2 s) corrected by the player's own purchases, sells and sends in
+between, validated against the three traced matches that also exist as replay files; then the dataset is re-extracted
+(extractor 3) and lines, priors and the hold-out check are rebuilt.
+
 Still open:
 
 * **D3 Arena-derived gates in shipped lines.** Ship pro lines with Arena timing gates flagged `gates = "arena"` and

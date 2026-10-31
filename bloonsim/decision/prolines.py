@@ -157,6 +157,18 @@ def edit_distance(a: Sequence[str], b: Sequence[str]) -> int:
     return prev[-1]
 
 
+def set_cluster_params(*, k: int | None = None, k0: int | None = None, max_edit: int | None = None) -> None:
+    """Set the module's clustering window (``build --k/--k0/--max-edit``); None keeps a value. ``k0 <= k``,
+    ``max_edit >= 0``. The values are recorded in every line's ``meta.pro.params``."""
+    global K, K0, MAX_EDIT
+    nk = K if k is None else max(1, int(k))
+    nk0 = K0 if k0 is None else max(0, int(k0))
+    ne = MAX_EDIT if max_edit is None else max(0, int(max_edit))
+    if nk0 > nk:
+        raise ValueError(f"k0 ({nk0}) must not exceed k ({nk})")
+    K, K0, MAX_EDIT = nk, nk0, ne
+
+
 def same_cluster(a: Seq, b: Seq) -> bool:
     ka, kb = a.purchase_key[:K], b.purchase_key[:K]
     return ka[:K0] == kb[:K0] and edit_distance(ka, kb) <= MAX_EDIT
@@ -469,7 +481,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
     b.add_argument("--maps", nargs="*", default=None)
     b.add_argument("--no-pool", action="store_true")
     b.add_argument("--report", action="store_true", help="print the clusters; write nothing")
+    # [pro-openings] 2026-10-31: on the real pro sequences (330 in Arena/Default) the defaults K=12 / K0=6 / E=2 put
+    # 621 of 636 clusters at one member (pros agree on the first 4-6 purchases, then diverge); K=6 / K0=3 / E=2 gives
+    # clusters of 11 in the pooled loadouts (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 8)
+    b.add_argument("--k", type=int, default=None, help=f"purchases in the purchase key (default {K})")
+    b.add_argument("--k0", type=int, default=None, help=f"prefix that must agree (default {K0})")
+    b.add_argument("--max-edit", type=int, default=None, help=f"edit distance allowed inside a cluster (default {MAX_EDIT})")
     a = ap.parse_args(argv)
+    set_cluster_params(k=a.k, k0=a.k0, max_edit=a.max_edit)
     rows, prov = load_rows(dataset=a.dataset, table=a.table, group=a.group)
     from bloonsim.data.gamedata import load_game_data
 
