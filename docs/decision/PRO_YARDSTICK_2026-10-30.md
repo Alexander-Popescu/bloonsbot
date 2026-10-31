@@ -442,6 +442,13 @@ above. The full follow score is the coordinator's run.
 Playing the pro's loadout and the `(map, loadout)` pro line doubles the tower agreement at placements (0.23 to
 0.43) and upgrades (0.27 to 0.50) and acts at 87 % of the human decisions instead of 57 %; the spot distance for
 the same tower gets worse (43 to 110 px) because the line step places at the planner's slot with the hand book,
-not at the pro's spot. The same follow score with `--behaviour pro` (the pro book) is the next run; the kill /
-vulnerability tables do not depend on the seat and are unchanged. Every decision position had a loadout
-(`no_loadout` 0).
+not at the pro's spot. The kill / vulnerability tables do not depend on the seat and are unchanged. Every decision
+position had a loadout (`no_loadout` 0).
+
+*Follow score with `--behaviour pro` (the pro book), same 1000 positions (`positions/pro_score_pro_follow.md`):*
+place bot acted 216 / 250, same tower 0.435, human tower in candidates 0.372, spot median 106 px; upgrade
+233 / 250, same tower 0.502. Identical to the hand-book follow seat within noise: once the seat plays a pro line,
+the line's place steps decide the spot (the medoid's `slot`, resolved by the planner's layout), and the book is not
+consulted, so the 110 px is a property of the lines, not of either book. Fix to make: a pro line's place step
+carries the medoid's recorded (x, y) and the player places there (snapped to a legal spot), falling back to the
+slot; then the follow seat should approach the bare seat's 33.7 px pro-book median.
