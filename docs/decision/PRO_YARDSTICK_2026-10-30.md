@@ -430,3 +430,18 @@ loadout)` is what plays); each decision row carries `loadout {towers, following,
 e.g. `pro:<map>/<key>`), a position without a loadout keeps the bare seat and is counted in the report's
 `no_loadout`. The files are `<tag>_score_<behaviour>_follow.json` / `.md`; the default (off) reproduces the numbers
 above. The full follow score is the coordinator's run.
+
+*Follow score, 1000 positions, behaviour `default` (hand book), code `fac1e38`, 910 s on 5 workers
+(`positions/pro_score_default_follow.md`), against the bare seat of §9:*
+
+| seat | place: bot acted | same tower | human tower in candidates | spot px median (same tower) | upgrade: bot acted | same tower |
+|---|---|---|---|---|---|---|
+| bare (fixed loadout, meta line) | 142 / 249 | 0.232 | 0.084 | 43.5 | 139 / 249 | 0.266 |
+| follows the loadout + pro line | 217 / 250 | 0.433 | 0.372 | 110 | 233 / 250 | 0.502 |
+
+Playing the pro's loadout and the `(map, loadout)` pro line doubles the tower agreement at placements (0.23 to
+0.43) and upgrades (0.27 to 0.50) and acts at 87 % of the human decisions instead of 57 %; the spot distance for
+the same tower gets worse (43 to 110 px) because the line step places at the planner's slot with the hand book,
+not at the pro's spot. The same follow score with `--behaviour pro` (the pro book) is the next run; the kill /
+vulnerability tables do not depend on the seat and are unchanged. Every decision position had a loadout
+(`no_loadout` 0).
