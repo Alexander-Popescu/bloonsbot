@@ -8,10 +8,15 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
                     [--behaviour NAME] [--log-dir DIR] [--dataset DIR] [--mode MODE] [--ruleset RULESET]
+                    [--score-round R]
 
 --mode / --ruleset: the rules of every game (Arena / Default for the Arena ladder); default the MatchConfig defaults
 (Assault / FreePowerups_BoostsOnly: every summary before 2026-10-31), except a pro game, which plays its record's own.
 Every game record and the summary header carry the rules played.
+--score-round R: every game record gets "scorecard", both seats' state (alive, lives, cash, income, tower value, towers,
+tiers) at the first tick of round R (a game that ended before R: its final state, ended_before true); the summary and
+the markdown add the bot-minus-opponent mean / median, the survival at R and, with --ablate, the paired survival and
+income-difference counts (bloonsim/eval/harness.py "Scorecard"). Off by default (records unchanged).
 --bot-powers a,b,c | none: the bot's powers under rules that force none (default the three boosts its PowerPolicy
 uses: TowerPower_Boost, BloonPower_Boost, TrackPower_RedHotSpikes); forcing rules (BoostsOnly) give their set.
                     [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
@@ -125,6 +130,8 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--bot-powers", default=None, help="the bot's powers under rules that force none (a,b,c or none; "
                                                        "default TowerPower_Boost,BloonPower_Boost,"
                                                        "TrackPower_RedHotSpikes); forcing rules give their set")
+    ap.add_argument("--score-round", type=int, default=None,
+                    help="score both seats' state at the first tick of this round (records' scorecard, summary table)")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -147,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
         visibility=A.visibility, behaviour=behaviour, log_dir=A.log_dir, obs_noise=A.obs_noise,
         obs_noise_opponent=A.obs_noise_opponent, dataset=A.dataset, mode=A.mode, ruleset=A.ruleset,
-        bot_powers=bot_powers(A.bot_powers))
+        bot_powers=bot_powers(A.bot_powers), score_round=A.score_round)
     print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
           f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
           flush=True)
