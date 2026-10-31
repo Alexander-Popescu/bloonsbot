@@ -79,6 +79,15 @@ boosted rushes, not the early Lead / Ceramic ones. So the refused result was the
 the placements: the book goes into the next champion candidate; the opening lines wait for the eco-rate / holds
 branches of the same day.
 
+**B stopped, superseded (coordinator, 2026-10-31).** Run B (loadout + openings alone, hand book) was started twice
+and stopped both times: first because the machine was over the user's 8-core cap (8 workers beside three agents'
+test gates), then by decision: it would have measured the openings as built that morning, which the `pro-eco-rate`
+builder change (per-round eco rate in the line's windows, smoothed, no eco-off tail) and the `dec-eco-above-holds`
+arbiter rule replace the same day, so its 7 hours at 4 workers would have bought a number about code already gone.
+The attribution it was for is settled by A plus the refused run: book = gain, openings = loss. The rebuilt openings
+are measured once in the wave's paired evaluation (`pro.json` + `loadout=map` against champion 0) and against the
+recorded-pro opponent (`eval-pro-opponent`).
+
 What this says for the design (`PRO_DATA_TO_DEFAULTS` §3, §8): the pro **line** should ship the build order and the
 timing gates only, with the eco policy taken from the eco the members actually sent per round (a rate, not on / off
 windows at the 2.0x change threshold) and the planner's reserve rule, or the opening should be played with the meta
