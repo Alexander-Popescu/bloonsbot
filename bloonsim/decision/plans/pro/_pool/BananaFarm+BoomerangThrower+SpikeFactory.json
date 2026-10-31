@@ -19,38 +19,8 @@
   },
   {
    "from_round": 4,
-   "reserve": 521.0,
-   "policy": {
-    "enabled": true,
-    "start_round": 4,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 5,
    "reserve": 0.0,
    "policy": {
-    "enabled": false,
-    "start_round": 4,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 6,
-   "reserve": 323.5,
-   "policy": {
     "enabled": true,
     "start_round": 4,
     "stop_round": 60,
@@ -59,7 +29,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 4.5
    }
   },
   {
@@ -2274,7 +2245,7 @@
     "violation": 42,
     "first_break": 4,
     "lives_within": 15,
-    "eco_adv": -8590.9,
+    "eco_adv": -8550.7,
     "win_rate": 0.333,
     "worst": [
      [
@@ -2459,16 +2430,16 @@
        0,
        150
       ],
-      "eco_adv": -9605.8
+      "eco_adv": -9588.6
      },
      "mirror": {
       "winner": 0,
-      "end_round": 22,
+      "end_round": 21,
       "lives": [
-       56,
+       137,
        0
       ],
-      "eco_adv": 4347.5
+      "eco_adv": 8703.2
      },
      "eco": {
       "winner": 1,
@@ -2477,11 +2448,11 @@
        0,
        150
       ],
-      "eco_adv": -7576.1
+      "eco_adv": -7512.9
      }
     },
     "forks": 466,
-    "wall_s": 42.15
+    "wall_s": 41.2
    },
    "best": {
     "map": "park",
@@ -2489,7 +2460,7 @@
     "violation": 42,
     "first_break": 4,
     "lives_within": 15,
-    "eco_adv": -8590.9,
+    "eco_adv": -8550.7,
     "win_rate": 0.333,
     "worst": [
      [
@@ -2674,16 +2645,16 @@
        0,
        150
       ],
-      "eco_adv": -9605.8
+      "eco_adv": -9588.6
      },
      "mirror": {
       "winner": 0,
-      "end_round": 22,
+      "end_round": 21,
       "lives": [
-       56,
+       137,
        0
       ],
-      "eco_adv": 4347.5
+      "eco_adv": 8703.2
      },
      "eco": {
       "winner": 1,
@@ -2692,11 +2663,11 @@
        0,
        150
       ],
-      "eco_adv": -7576.1
+      "eco_adv": -7512.9
      }
     },
     "forks": 466,
-    "wall_s": 42.15
+    "wall_s": 41.2
    }
   },
   "eval_config": {

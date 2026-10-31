@@ -19,7 +19,7 @@
   },
   {
    "from_round": 4,
-   "reserve": 122.4,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -29,7 +29,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 5.0
    }
   },
   {
@@ -49,7 +50,7 @@
   },
   {
    "from_round": 10,
-   "reserve": 473.4,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -59,27 +60,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 11,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 4,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 0.33
    }
   },
   {
    "from_round": 12,
-   "reserve": 301.4,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -89,22 +76,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 13,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 4,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 1.0
    }
   }
  ],
@@ -114,7 +87,10 @@
    "tower": "DartlingGun",
    "ref": "t0",
    "path": 0,
-   "position": null,
+   "position": [
+    133.29,
+    25.05
+   ],
    "min_round": 1,
    "by_round": 1,
    "spot": "coverage",
@@ -122,14 +98,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "left"
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
    "ref": "t1",
    "path": 0,
-   "position": null,
+   "position": [
+    78.26,
+    298.77
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -137,7 +117,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -204,7 +185,10 @@
    "tower": "BananaFarm",
    "ref": "t4",
    "path": 0,
-   "position": null,
+   "position": [
+    180.12,
+    297.37
+   ],
    "min_round": 6,
    "by_round": 6,
    "spot": "coverage",
@@ -212,7 +196,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -264,7 +249,10 @@
    "tower": "BananaFarm",
    "ref": "t5",
    "path": 0,
-   "position": null,
+   "position": [
+    179.18,
+    252.88
+   ],
    "min_round": 8,
    "by_round": 8,
    "spot": "coverage",
@@ -272,7 +260,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -309,7 +298,10 @@
    "tower": "GlueGunner",
    "ref": "t6",
    "path": 0,
-   "position": null,
+   "position": [
+    111.98,
+    166.48
+   ],
    "min_round": 9,
    "by_round": 9,
    "spot": "coverage",
@@ -317,7 +309,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -354,7 +347,10 @@
    "tower": "BananaFarm",
    "ref": "t7",
    "path": 0,
-   "position": null,
+   "position": [
+    183.86,
+    209.33
+   ],
    "min_round": 10,
    "by_round": 10,
    "spot": "coverage",
@@ -362,7 +358,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 3
+   "book_slot": 3,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -414,7 +411,10 @@
    "tower": "BananaFarm",
    "ref": "t8",
    "path": 0,
-   "position": null,
+   "position": [
+    21.6,
+    22.01
+   ],
    "min_round": 11,
    "by_round": 11,
    "spot": "coverage",
@@ -422,7 +422,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 4
+   "book_slot": 4,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -459,7 +460,10 @@
    "tower": "DartlingGun",
    "ref": "t10",
    "path": 0,
-   "position": null,
+   "position": [
+    213.6,
+    99.98
+   ],
    "min_round": 13,
    "by_round": 13,
    "spot": "coverage",
@@ -467,7 +471,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -504,7 +509,10 @@
    "tower": "BananaFarm",
    "ref": "t11",
    "path": 0,
-   "position": null,
+   "position": [
+    218.05,
+    21.31
+   ],
    "min_round": 14,
    "by_round": 14,
    "spot": "coverage",
@@ -512,7 +520,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 5
+   "book_slot": 5,
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
@@ -998,7 +1007,7 @@
        0,
        150
       ],
-      "eco_adv": -6063.7
+      "eco_adv": -6145.5
      },
      "eco": {
       "winner": 1,
@@ -1011,7 +1020,7 @@
      }
     },
     "forks": 0,
-    "wall_s": 3.47
+    "wall_s": 2.41
    },
    "best": {
     "map": "cards",
@@ -1213,7 +1222,7 @@
        0,
        150
       ],
-      "eco_adv": -6063.7
+      "eco_adv": -6145.5
      },
      "eco": {
       "winner": 1,
@@ -1226,7 +1235,7 @@
      }
     },
     "forks": 0,
-    "wall_s": 3.47
+    "wall_s": 2.41
    }
   },
   "eval_config": {

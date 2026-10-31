@@ -106,3 +106,10 @@ sends and the fixes but plays no kill. Then the pro's recorded sends arrive on s
 lives, cash, income and tower value at round 14 against a real pro's send timing, which is exactly where the bot
 loses to the br rusher and to the pro. The side-1 question stays open: both bots' losses are all on side 1, but the
 per-side pro pools differ, so a mirrored rerun (the same records with the map sides swapped) is the test.
+
+**Side check against the br rusher (run A, same bots, 80 games, `pro_paired_A_book_2026-10-31.md`).** The pro
+book bot went 28-0-12 on side 0 and 25-0-15 on side 1; champion 0 24-0-16 and 16-0-24. So a side-1 weakness exists
+against br as well and is champion 0's more than the book's, which argues against the pro book's mirrored spots as
+the cause. Against br every loss falls in rounds 19 to 32, while the pro's wipes come in rounds 13 to 14: the
+recorded pro's round-13 all-in is an attack the br rusher does not make, and the bot has no answer for it yet. By
+map, hydro_dam is the book bot's worst against br (4 wins of 16).

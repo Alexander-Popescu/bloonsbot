@@ -19,39 +19,9 @@
   },
   {
    "from_round": 6,
-   "reserve": 428.4,
-   "policy": {
-    "enabled": true,
-    "start_round": 6,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 7,
-   "reserve": 279.2,
-   "policy": {
-    "enabled": true,
-    "start_round": 6,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 8,
    "reserve": 0.0,
    "policy": {
-    "enabled": false,
+    "enabled": true,
     "start_round": 6,
     "stop_round": 60,
     "choice": "throughput",
@@ -59,12 +29,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 4.0
    }
   },
   {
    "from_round": 10,
-   "reserve": 650.4,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 6,
@@ -74,27 +45,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 11,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 6,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 1.67
    }
   },
   {
    "from_round": 12,
-   "reserve": 820.2,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 6,
@@ -104,22 +61,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 13,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 6,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 0.33
    }
   }
  ],
@@ -129,7 +72,10 @@
    "tower": "BananaFarm",
    "ref": "t0",
    "path": 0,
-   "position": null,
+   "position": [
+    217.96,
+    27.45
+   ],
    "min_round": 1,
    "by_round": 1,
    "spot": "coverage",
@@ -137,7 +83,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -159,7 +106,10 @@
    "tower": "MonkeyAce",
    "ref": "t2",
    "path": 0,
-   "position": null,
+   "position": [
+    68.49,
+    297.16
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -167,7 +117,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -189,7 +140,10 @@
    "tower": "Bloonchipper",
    "ref": "t3",
    "path": 0,
-   "position": null,
+   "position": [
+    83.75,
+    183.0
+   ],
    "min_round": 3,
    "by_round": 3,
    "spot": "coverage",
@@ -197,7 +151,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "target",
@@ -219,7 +174,10 @@
    "tower": "Bloonchipper",
    "ref": "t4",
    "path": 0,
-   "position": null,
+   "position": [
+    69.3,
+    194.83
+   ],
    "min_round": 4,
    "by_round": 4,
    "spot": "coverage",
@@ -227,7 +185,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "target",
@@ -264,7 +223,10 @@
    "tower": "BananaFarm",
    "ref": "t5",
    "path": 0,
-   "position": null,
+   "position": [
+    218.06,
+    70.2
+   ],
    "min_round": 6,
    "by_round": 6,
    "spot": "coverage",
@@ -272,7 +234,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -399,7 +362,10 @@
    "tower": "MonkeyAce",
    "ref": "t6",
    "path": 0,
-   "position": null,
+   "position": [
+    74.25,
+    303.61
+   ],
    "min_round": 8,
    "by_round": 8,
    "spot": "coverage",
@@ -407,7 +373,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -474,7 +441,10 @@
    "tower": "Bloonchipper",
    "ref": "t7",
    "path": 0,
-   "position": null,
+   "position": [
+    111.33,
+    44.49
+   ],
    "min_round": 10,
    "by_round": 10,
    "spot": "coverage",
@@ -482,7 +452,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -579,7 +550,10 @@
    "tower": "BananaFarm",
    "ref": "t8",
    "path": 0,
-   "position": null,
+   "position": [
+    217.84,
+    111.1
+   ],
    "min_round": 11,
    "by_round": 11,
    "spot": "coverage",
@@ -587,7 +561,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -654,7 +629,10 @@
    "tower": "MonkeyAce",
    "ref": "t9",
    "path": 0,
-   "position": null,
+   "position": [
+    104.24,
+    305.25
+   ],
    "min_round": 13,
    "by_round": 13,
    "spot": "coverage",
@@ -662,7 +640,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -834,8 +813,8 @@
     "violation": 80,
     "first_break": 4,
     "lives_within": 0,
-    "eco_adv": -11730.7,
-    "win_rate": 0.333,
+    "eco_adv": -10844.3,
+    "win_rate": 0.0,
     "worst": [
      [
       4,
@@ -851,20 +830,20 @@
      ],
      [
       10,
-      "9xLeadSpaced1+30xWhiteSpaced1|allout|boost:first",
+      "29xWhiteSpaced1+r|allout|boost:first [armed buy:line:1]",
       24,
       "BROKEN"
      ],
      [
       12,
-      "7xZebraSpaced1+32xLeadSpaced1|allout|boost:first [armed sell_buy+target:First]",
+      "40xLeadSpaced1|allout|boost:first [armed sell_buy]",
       24,
       "BROKEN"
      ],
      [
       13,
-      "13xZebraSpaced1+c+r|allout|boost:mid [armed sell_buy+target:First]",
-      9,
+      "14xZebraSpaced1+c+r|allout|boost:first [armed sell_buy+target:First]",
+      8,
       "BROKEN"
      ],
      [
@@ -924,39 +903,39 @@
       "lives": 24,
       "max_lost": 24,
       "tolerance": 31,
-      "cash": 4483,
-      "opp_cash": 78,
+      "cash": 4308,
+      "opp_cash": 28,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 33
+      "forks": 49
      },
      {
       "round": 12,
       "lives": 24,
       "max_lost": 24,
-      "tolerance": 31,
-      "cash": 5713,
-      "opp_cash": 5,
+      "tolerance": 34,
+      "cash": 6177,
+      "opp_cash": 4,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 62
+      "forks": 61
      },
      {
       "round": 13,
       "lives": 24,
-      "max_lost": 19,
+      "max_lost": 21,
       "tolerance": 12,
-      "cash": 6218,
-      "opp_cash": 21,
+      "cash": 6752,
+      "opp_cash": 15,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 69
+      "forks": 67
      },
      {
       "round": 15,
@@ -964,7 +943,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -977,7 +956,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -990,7 +969,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1003,7 +982,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1019,29 +998,29 @@
        0,
        150
       ],
-      "eco_adv": -10973.1
+      "eco_adv": -10651.5
      },
      "mirror": {
-      "winner": 0,
+      "winner": 1,
       "end_round": 20,
       "lives": [
-       147,
-       0
+       0,
+       133
       ],
-      "eco_adv": 11738.3
+      "eco_adv": -14622.1
      },
      "eco": {
       "winner": 1,
-      "end_round": 19,
+      "end_round": 14,
       "lives": [
        0,
        150
       ],
-      "eco_adv": -12488.2
+      "eco_adv": -11037.1
      }
     },
-    "forks": 236,
-    "wall_s": 42.6
+    "forks": 249,
+    "wall_s": 33.63
    },
    "best": {
     "map": "ink_blot",
@@ -1049,8 +1028,8 @@
     "violation": 80,
     "first_break": 4,
     "lives_within": 0,
-    "eco_adv": -11730.7,
-    "win_rate": 0.333,
+    "eco_adv": -10844.3,
+    "win_rate": 0.0,
     "worst": [
      [
       4,
@@ -1066,20 +1045,20 @@
      ],
      [
       10,
-      "9xLeadSpaced1+30xWhiteSpaced1|allout|boost:first",
+      "29xWhiteSpaced1+r|allout|boost:first [armed buy:line:1]",
       24,
       "BROKEN"
      ],
      [
       12,
-      "7xZebraSpaced1+32xLeadSpaced1|allout|boost:first [armed sell_buy+target:First]",
+      "40xLeadSpaced1|allout|boost:first [armed sell_buy]",
       24,
       "BROKEN"
      ],
      [
       13,
-      "13xZebraSpaced1+c+r|allout|boost:mid [armed sell_buy+target:First]",
-      9,
+      "14xZebraSpaced1+c+r|allout|boost:first [armed sell_buy+target:First]",
+      8,
       "BROKEN"
      ],
      [
@@ -1139,39 +1118,39 @@
       "lives": 24,
       "max_lost": 24,
       "tolerance": 31,
-      "cash": 4483,
-      "opp_cash": 78,
+      "cash": 4308,
+      "opp_cash": 28,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 33
+      "forks": 49
      },
      {
       "round": 12,
       "lives": 24,
       "max_lost": 24,
-      "tolerance": 31,
-      "cash": 5713,
-      "opp_cash": 5,
+      "tolerance": 34,
+      "cash": 6177,
+      "opp_cash": 4,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 62
+      "forks": 61
      },
      {
       "round": 13,
       "lives": 24,
-      "max_lost": 19,
+      "max_lost": 21,
       "tolerance": 12,
-      "cash": 6218,
-      "opp_cash": 21,
+      "cash": 6752,
+      "opp_cash": 15,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 69
+      "forks": 67
      },
      {
       "round": 15,
@@ -1179,7 +1158,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1192,7 +1171,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1205,7 +1184,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1218,7 +1197,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 1,
+      "opp_cash": 318,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1234,29 +1213,29 @@
        0,
        150
       ],
-      "eco_adv": -10973.1
+      "eco_adv": -10651.5
      },
      "mirror": {
-      "winner": 0,
+      "winner": 1,
       "end_round": 20,
       "lives": [
-       147,
-       0
+       0,
+       133
       ],
-      "eco_adv": 11738.3
+      "eco_adv": -14622.1
      },
      "eco": {
       "winner": 1,
-      "end_round": 19,
+      "end_round": 14,
       "lives": [
        0,
        150
       ],
-      "eco_adv": -12488.2
+      "eco_adv": -11037.1
      }
     },
-    "forks": 236,
-    "wall_s": 42.6
+    "forks": 249,
+    "wall_s": 33.63
    }
   },
   "eval_config": {

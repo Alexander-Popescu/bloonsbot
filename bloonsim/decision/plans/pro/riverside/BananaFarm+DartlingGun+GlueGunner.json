@@ -19,7 +19,7 @@
   },
   {
    "from_round": 9,
-   "reserve": 352.1,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 9,
@@ -29,7 +29,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 25.0
    }
   },
   {
@@ -49,7 +50,7 @@
   },
   {
    "from_round": 30,
-   "reserve": 37515.8,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 9,
@@ -59,12 +60,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 32.0
    }
   },
   {
    "from_round": 31,
-   "reserve": 46489.0,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 9,
@@ -74,67 +76,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 32,
-   "reserve": 48682.0,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 34,
-   "reserve": 30739.8,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 35,
-   "reserve": 145831.2,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 36,
-   "reserve": 192093.6,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 78.33
    }
   },
   {
@@ -154,7 +97,7 @@
   },
   {
    "from_round": 40,
-   "reserve": 80297.8,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 9,
@@ -164,52 +107,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 41,
-   "reserve": 145153.8,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 42,
-   "reserve": 300423.4,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 43,
-   "reserve": 392594.4,
-   "policy": {
-    "enabled": true,
-    "start_round": 9,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 81.33
    }
   },
   {
@@ -234,7 +133,10 @@
    "tower": "BananaFarm",
    "ref": "t1",
    "path": 0,
-   "position": null,
+   "position": [
+    219.59,
+    21.36
+   ],
    "min_round": 1,
    "by_round": 1,
    "spot": "coverage",
@@ -242,7 +144,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -264,7 +167,10 @@
    "tower": "DartlingGun",
    "ref": "t2",
    "path": 0,
-   "position": null,
+   "position": [
+    144.03,
+    291.74
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -272,7 +178,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -294,7 +201,10 @@
    "tower": "DartlingGun",
    "ref": "t3",
    "path": 0,
-   "position": null,
+   "position": [
+    143.9,
+    35.75
+   ],
    "min_round": 4,
    "by_round": 4,
    "spot": "coverage",
@@ -302,7 +212,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -339,7 +250,10 @@
    "tower": "BananaFarm",
    "ref": "t4",
    "path": 0,
-   "position": null,
+   "position": [
+    176.73,
+    21.49
+   ],
    "min_round": 7,
    "by_round": 7,
    "spot": "coverage",
@@ -347,7 +261,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -414,7 +329,10 @@
    "tower": "BananaFarm",
    "ref": "t5",
    "path": 0,
-   "position": null,
+   "position": [
+    209.57,
+    86.1
+   ],
    "min_round": 8,
    "by_round": 8,
    "spot": "coverage",
@@ -422,7 +340,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -444,7 +363,10 @@
    "tower": "GlueGunner",
    "ref": "t6",
    "path": 0,
-   "position": null,
+   "position": [
+    113.38,
+    222.55
+   ],
    "min_round": 11,
    "by_round": 11,
    "spot": "coverage",
@@ -452,7 +374,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -564,7 +487,10 @@
    "tower": "BananaFarm",
    "ref": "t7",
    "path": 0,
-   "position": null,
+   "position": [
+    102.17,
+    88.03
+   ],
    "min_round": 13,
    "by_round": 13,
    "spot": "coverage",
@@ -572,7 +498,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 3
+   "book_slot": 3,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -714,7 +641,10 @@
    "tower": "BananaFarm",
    "ref": "t8",
    "path": 0,
-   "position": null,
+   "position": [
+    219.39,
+    21.63
+   ],
    "min_round": 15,
    "by_round": 15,
    "spot": "coverage",
@@ -722,7 +652,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 4
+   "book_slot": 4,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -759,7 +690,10 @@
    "tower": "DartlingGun",
    "ref": "t9",
    "path": 0,
-   "position": null,
+   "position": [
+    172.95,
+    295.46
+   ],
    "min_round": 17,
    "by_round": 17,
    "spot": "coverage",
@@ -767,7 +701,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -879,7 +814,10 @@
    "tower": "BananaFarm",
    "ref": "t10",
    "path": 0,
-   "position": null,
+   "position": [
+    178.92,
+    21.43
+   ],
    "min_round": 19,
    "by_round": 19,
    "spot": "coverage",
@@ -887,7 +825,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 5
+   "book_slot": 5,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -954,7 +893,10 @@
    "tower": "BananaFarm",
    "ref": "t11",
    "path": 0,
-   "position": null,
+   "position": [
+    176.0,
+    22.82
+   ],
    "min_round": 19,
    "by_round": 19,
    "spot": "coverage",
@@ -962,7 +904,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 6
+   "book_slot": 6,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1089,7 +1032,10 @@
    "tower": "GlueGunner",
    "ref": "t12",
    "path": 0,
-   "position": null,
+   "position": [
+    113.85,
+    223.95
+   ],
    "min_round": 20,
    "by_round": 20,
    "spot": "coverage",
@@ -1097,14 +1043,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
    "ref": "t13",
    "path": 0,
-   "position": null,
+   "position": [
+    103.83,
+    88.62
+   ],
    "min_round": 20,
    "by_round": 20,
    "spot": "coverage",
@@ -1112,7 +1062,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 7
+   "book_slot": 7,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1299,7 +1250,10 @@
    "tower": "BananaFarm",
    "ref": "t14",
    "path": 0,
-   "position": null,
+   "position": [
+    20.45,
+    74.49
+   ],
    "min_round": 23,
    "by_round": 23,
    "spot": "coverage",
@@ -1307,7 +1261,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 8
+   "book_slot": 8,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1404,7 +1359,10 @@
    "tower": "BananaFarm",
    "ref": "t15",
    "path": 0,
-   "position": null,
+   "position": [
+    20.45,
+    29.78
+   ],
    "min_round": 23,
    "by_round": 23,
    "spot": "coverage",
@@ -1412,7 +1370,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 9
+   "book_slot": 9,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1524,7 +1483,10 @@
    "tower": "BananaFarm",
    "ref": "t16",
    "path": 0,
-   "position": null,
+   "position": [
+    63.37,
+    23.68
+   ],
    "min_round": 24,
    "by_round": 24,
    "spot": "coverage",
@@ -1532,14 +1494,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 10
+   "book_slot": 10,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
    "ref": "t17",
    "path": 0,
-   "position": null,
+   "position": [
+    106.49,
+    22.95
+   ],
    "min_round": 25,
    "by_round": 25,
    "spot": "coverage",
@@ -1547,7 +1513,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 11
+   "book_slot": 11,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1734,7 +1701,10 @@
    "tower": "BananaFarm",
    "ref": "t18",
    "path": 0,
-   "position": null,
+   "position": [
+    211.96,
+    239.6
+   ],
    "min_round": 25,
    "by_round": 25,
    "spot": "coverage",
@@ -1742,14 +1712,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 12
+   "book_slot": 12,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "GlueGunner",
    "ref": "t19",
    "path": 0,
-   "position": null,
+   "position": [
+    176.54,
+    100.43
+   ],
    "min_round": 25,
    "by_round": 25,
    "spot": "coverage",
@@ -1757,7 +1731,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1854,7 +1829,10 @@
    "tower": "BananaFarm",
    "ref": "t20",
    "path": 0,
-   "position": null,
+   "position": [
+    98.92,
+    235.36
+   ],
    "min_round": 25,
    "by_round": 25,
    "spot": "coverage",
@@ -1862,7 +1840,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 13
+   "book_slot": 13,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -1974,7 +1953,10 @@
    "tower": "BananaFarm",
    "ref": "t21",
    "path": 0,
-   "position": null,
+   "position": [
+    29.47,
+    300.03
+   ],
    "min_round": 26,
    "by_round": 26,
    "spot": "coverage",
@@ -1982,14 +1964,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 14
+   "book_slot": 14,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
    "ref": "t22",
    "path": 0,
-   "position": null,
+   "position": [
+    21.05,
+    254.26
+   ],
    "min_round": 26,
    "by_round": 26,
    "spot": "coverage",
@@ -1997,7 +1983,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 15
+   "book_slot": 15,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2184,7 +2171,10 @@
    "tower": "GlueGunner",
    "ref": "t23",
    "path": 0,
-   "position": null,
+   "position": [
+    174.41,
+    223.68
+   ],
    "min_round": 27,
    "by_round": 27,
    "spot": "coverage",
@@ -2192,7 +2182,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 3
+   "book_slot": 3,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2364,7 +2355,10 @@
    "tower": "DartlingGun",
    "ref": "t24",
    "path": 0,
-   "position": null,
+   "position": [
+    198.76,
+    302.42
+   ],
    "min_round": 27,
    "by_round": 27,
    "spot": "coverage",
@@ -2372,7 +2366,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 3
+   "book_slot": 3,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2439,7 +2434,10 @@
    "tower": "DartlingGun",
    "ref": "t25",
    "path": 0,
-   "position": null,
+   "position": [
+    223.43,
+    300.3
+   ],
    "min_round": 27,
    "by_round": 27,
    "spot": "coverage",
@@ -2447,7 +2445,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 4
+   "book_slot": 4,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2529,7 +2528,10 @@
    "tower": "DartlingGun",
    "ref": "t26",
    "path": 0,
-   "position": null,
+   "position": [
+    120.95,
+    305.41
+   ],
    "min_round": 28,
    "by_round": 28,
    "spot": "coverage",
@@ -2537,7 +2539,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 5
+   "book_slot": 5,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2589,7 +2592,10 @@
    "tower": "DartlingGun",
    "ref": "t27",
    "path": 0,
-   "position": null,
+   "position": [
+    89.9,
+    304.41
+   ],
    "min_round": 28,
    "by_round": 28,
    "spot": "coverage",
@@ -2597,7 +2603,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 6
+   "book_slot": 6,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2649,7 +2656,10 @@
    "tower": "GlueGunner",
    "ref": "t28",
    "path": 0,
-   "position": null,
+   "position": [
+    19.45,
+    223.15
+   ],
    "min_round": 28,
    "by_round": 28,
    "spot": "coverage",
@@ -2657,7 +2667,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 4
+   "book_slot": 4,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -2934,7 +2945,10 @@
    "tower": "DartlingGun",
    "ref": "t29",
    "path": 0,
-   "position": null,
+   "position": [
+    64.23,
+    300.56
+   ],
    "min_round": 37,
    "by_round": 37,
    "spot": "coverage",
@@ -2942,7 +2956,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 7
+   "book_slot": 7,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3024,7 +3039,10 @@
    "tower": "DartlingGun",
    "ref": "t30",
    "path": 0,
-   "position": null,
+   "position": [
+    32.32,
+    306.53
+   ],
    "min_round": 37,
    "by_round": 37,
    "spot": "coverage",
@@ -3032,7 +3050,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 8
+   "book_slot": 8,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3114,7 +3133,10 @@
    "tower": "DartlingGun",
    "ref": "t31",
    "path": 0,
-   "position": null,
+   "position": [
+    39.02,
+    282.52
+   ],
    "min_round": 37,
    "by_round": 37,
    "spot": "coverage",
@@ -3122,7 +3144,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 9
+   "book_slot": 9,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3219,7 +3242,10 @@
    "tower": "DartlingGun",
    "ref": "t32",
    "path": 0,
-   "position": null,
+   "position": [
+    22.77,
+    262.89
+   ],
    "min_round": 37,
    "by_round": 37,
    "spot": "coverage",
@@ -3227,7 +3253,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 10
+   "book_slot": 10,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3339,7 +3366,10 @@
    "tower": "DartlingGun",
    "ref": "t33",
    "path": 0,
-   "position": null,
+   "position": [
+    81.54,
+    251.81
+   ],
    "min_round": 38,
    "by_round": 38,
    "spot": "coverage",
@@ -3347,7 +3377,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 11
+   "book_slot": 11,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3429,7 +3460,10 @@
    "tower": "DartlingGun",
    "ref": "t34",
    "path": 0,
-   "position": null,
+   "position": [
+    119.35,
+    247.03
+   ],
    "min_round": 38,
    "by_round": 38,
    "spot": "coverage",
@@ -3437,7 +3471,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 12
+   "book_slot": 12,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3519,7 +3554,10 @@
    "tower": "DartlingGun",
    "ref": "t35",
    "path": 0,
-   "position": null,
+   "position": [
+    87.05,
+    227.4
+   ],
    "min_round": 38,
    "by_round": 38,
    "spot": "coverage",
@@ -3527,7 +3565,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 13
+   "book_slot": 13,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3609,7 +3648,10 @@
    "tower": "GlueGunner",
    "ref": "t36",
    "path": 0,
-   "position": null,
+   "position": [
+    110.27,
+    223.95
+   ],
    "min_round": 38,
    "by_round": 38,
    "spot": "coverage",
@@ -3617,7 +3659,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 5
+   "book_slot": 5,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3714,7 +3757,10 @@
    "tower": "DartlingGun",
    "ref": "t37",
    "path": 0,
-   "position": null,
+   "position": [
+    19.32,
+    233.5
+   ],
    "min_round": 39,
    "by_round": 39,
    "spot": "coverage",
@@ -3722,7 +3768,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 14
+   "book_slot": 14,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -3804,7 +3851,10 @@
    "tower": "DartlingGun",
    "ref": "t38",
    "path": 0,
-   "position": null,
+   "position": [
+    181.11,
+    248.09
+   ],
    "min_round": 39,
    "by_round": 39,
    "spot": "coverage",
@@ -3812,14 +3862,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 15
+   "book_slot": 15,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "DartlingGun",
    "ref": "t39",
    "path": 0,
-   "position": null,
+   "position": [
+    212.36,
+    249.49
+   ],
    "min_round": 39,
    "by_round": 39,
    "spot": "coverage",
@@ -3827,14 +3881,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 16
+   "book_slot": 16,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "DartlingGun",
    "ref": "t40",
    "path": 0,
-   "position": null,
+   "position": [
+    195.31,
+    223.15
+   ],
    "min_round": 39,
    "by_round": 39,
    "spot": "coverage",
@@ -3842,14 +3900,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 17
+   "book_slot": 17,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "DartlingGun",
    "ref": "t41",
    "path": 0,
-   "position": null,
+   "position": [
+    223.43,
+    224.08
+   ],
    "min_round": 39,
    "by_round": 39,
    "spot": "coverage",
@@ -3857,7 +3919,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 18
+   "book_slot": 18,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4194,7 +4257,10 @@
    "tower": "DartlingGun",
    "ref": "t42",
    "path": 0,
-   "position": null,
+   "position": [
+    173.68,
+    80.53
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4202,7 +4268,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 19
+   "book_slot": 19,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4284,7 +4351,10 @@
    "tower": "DartlingGun",
    "ref": "t43",
    "path": 0,
-   "position": null,
+   "position": [
+    201.68,
+    76.35
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4292,7 +4362,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 20
+   "book_slot": 20,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4389,7 +4460,10 @@
    "tower": "DartlingGun",
    "ref": "t44",
    "path": 0,
-   "position": null,
+   "position": [
+    226.55,
+    77.55
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4397,7 +4471,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 21
+   "book_slot": 21,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4479,7 +4554,10 @@
    "tower": "DartlingGun",
    "ref": "t45",
    "path": 0,
-   "position": null,
+   "position": [
+    77.43,
+    77.48
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4487,7 +4565,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 22
+   "book_slot": 22,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4569,7 +4648,10 @@
    "tower": "DartlingGun",
    "ref": "t46",
    "path": 0,
-   "position": null,
+   "position": [
+    111.06,
+    77.01
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4577,7 +4659,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 23
+   "book_slot": 23,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4659,7 +4742,10 @@
    "tower": "DartlingGun",
    "ref": "t47",
    "path": 0,
-   "position": null,
+   "position": [
+    93.35,
+    95.59
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4667,7 +4753,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 24
+   "book_slot": 24,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4749,7 +4836,10 @@
    "tower": "GlueGunner",
    "ref": "t48",
    "path": 0,
-   "position": null,
+   "position": [
+    115.51,
+    96.65
+   ],
    "min_round": 43,
    "by_round": 43,
    "spot": "coverage",
@@ -4757,7 +4847,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 6
+   "book_slot": 6,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4884,7 +4975,10 @@
    "tower": "DartlingGun",
    "ref": "t49",
    "path": 0,
-   "position": null,
+   "position": [
+    17.46,
+    88.96
+   ],
    "min_round": 44,
    "by_round": 44,
    "spot": "coverage",
@@ -4892,7 +4986,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 25
+   "book_slot": 25,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -4974,7 +5069,10 @@
    "tower": "DartlingGun",
    "ref": "t50",
    "path": 0,
-   "position": null,
+   "position": [
+    27.08,
+    66.73
+   ],
    "min_round": 44,
    "by_round": 44,
    "spot": "coverage",
@@ -4982,7 +5080,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 26
+   "book_slot": 26,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5064,7 +5163,10 @@
    "tower": "DartlingGun",
    "ref": "t51",
    "path": 0,
-   "position": null,
+   "position": [
+    28.81,
+    35.56
+   ],
    "min_round": 44,
    "by_round": 44,
    "spot": "coverage",
@@ -5072,7 +5174,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 27
+   "book_slot": 27,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5154,7 +5257,10 @@
    "tower": "DartlingGun",
    "ref": "t52",
    "path": 0,
-   "position": null,
+   "position": [
+    49.84,
+    19.64
+   ],
    "min_round": 44,
    "by_round": 44,
    "spot": "coverage",
@@ -5162,7 +5268,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 28
+   "book_slot": 28,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5244,7 +5351,10 @@
    "tower": "DartlingGun",
    "ref": "t53",
    "path": 0,
-   "position": null,
+   "position": [
+    73.32,
+    26.07
+   ],
    "min_round": 44,
    "by_round": 44,
    "spot": "coverage",
@@ -5252,7 +5362,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 29
+   "book_slot": 29,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5379,7 +5490,10 @@
    "tower": "DartlingGun",
    "ref": "t54",
    "path": 0,
-   "position": null,
+   "position": [
+    100.65,
+    20.3
+   ],
    "min_round": 46,
    "by_round": 46,
    "spot": "coverage",
@@ -5387,7 +5501,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 30
+   "book_slot": 30,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -5409,7 +5524,10 @@
    "tower": "DartlingGun",
    "ref": "t55",
    "path": 0,
-   "position": null,
+   "position": [
+    135.94,
+    20.23
+   ],
    "min_round": 46,
    "by_round": 46,
    "spot": "coverage",
@@ -5417,7 +5535,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 31
+   "book_slot": 31,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5574,7 +5693,10 @@
    "tower": "DartlingGun",
    "ref": "t56",
    "path": 0,
-   "position": null,
+   "position": [
+    166.59,
+    20.9
+   ],
    "min_round": 46,
    "by_round": 46,
    "spot": "coverage",
@@ -5582,7 +5704,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 32
+   "book_slot": 32,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5664,7 +5787,10 @@
    "tower": "DartlingGun",
    "ref": "t57",
    "path": 0,
-   "position": null,
+   "position": [
+    193.45,
+    20.76
+   ],
    "min_round": 46,
    "by_round": 46,
    "spot": "coverage",
@@ -5672,7 +5798,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 33
+   "book_slot": 33,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -5754,7 +5881,10 @@
    "tower": "DartlingGun",
    "ref": "t58",
    "path": 0,
-   "position": null,
+   "position": [
+    218.86,
+    21.69
+   ],
    "min_round": 46,
    "by_round": 46,
    "spot": "coverage",
@@ -5762,7 +5892,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 34
+   "book_slot": 34,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -6153,12 +6284,12 @@
      },
      "mirror": {
       "winner": 1,
-      "end_round": 5,
+      "end_round": 6,
       "lives": [
        0,
-       20
+       141
       ],
-      "eco_adv": -5290.0
+      "eco_adv": -6290.0
      },
      "eco": {
       "winner": 1,
@@ -6171,7 +6302,7 @@
      }
     },
     "forks": 33,
-    "wall_s": 4.03
+    "wall_s": 3.13
    },
    "best": {
     "map": "riverside",
@@ -6368,12 +6499,12 @@
      },
      "mirror": {
       "winner": 1,
-      "end_round": 5,
+      "end_round": 6,
       "lives": [
        0,
-       20
+       141
       ],
-      "eco_adv": -5290.0
+      "eco_adv": -6290.0
      },
      "eco": {
       "winner": 1,
@@ -6386,7 +6517,7 @@
      }
     },
     "forks": 33,
-    "wall_s": 4.03
+    "wall_s": 3.13
    }
   },
   "eval_config": {

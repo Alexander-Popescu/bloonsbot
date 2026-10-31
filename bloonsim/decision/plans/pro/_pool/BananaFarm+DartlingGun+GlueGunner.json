@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 470.0,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -29,149 +29,15 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 3,
-   "reserve": 433.5,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 4,
-   "reserve": 800.25,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 0.86
    }
   },
   {
    "from_round": 5,
-   "reserve": 1583.3,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 6,
-   "reserve": 234.8,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 8,
-   "reserve": 482.6,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 9,
-   "reserve": 344.6,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 11,
-   "reserve": 1132.5,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 12,
-   "reserve": 757.0,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 13,
-   "reserve": 491.5,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 15,
    "reserve": 0.0,
    "policy": {
-    "enabled": false,
+    "enabled": true,
     "start_round": 2,
     "stop_round": 60,
     "choice": "throughput",
@@ -179,12 +45,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 1.79
    }
   },
   {
    "from_round": 16,
-   "reserve": 654.3,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -194,27 +61,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 17,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 0.53
    }
   },
   {
    "from_round": 18,
-   "reserve": 1311.7,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -224,57 +77,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 19,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 20,
-   "reserve": 548.6,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 21,
-   "reserve": 0.0,
-   "policy": {
-    "enabled": false,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 1.15
    }
   },
   {
    "from_round": 22,
-   "reserve": 2602.7,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -284,37 +93,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 23,
-   "reserve": 1056.8,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 24,
-   "reserve": 6253.6,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 5.67
    }
   },
   {
@@ -334,7 +114,7 @@
   },
   {
    "from_round": 30,
-   "reserve": 37515.8,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -344,12 +124,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 8.0
    }
   },
   {
    "from_round": 31,
-   "reserve": 46489.0,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -359,27 +140,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 32,
-   "reserve": 48682.0,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 19.58
    }
   },
   {
    "from_round": 33,
-   "reserve": 32505.2,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -389,27 +156,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 35,
-   "reserve": 145876.2,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 53.61
    }
   },
   {
    "from_round": 36,
-   "reserve": 192093.6,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -419,7 +172,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 25.67
    }
   },
   {
@@ -439,7 +193,7 @@
   },
   {
    "from_round": 40,
-   "reserve": 80297.8,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -449,12 +203,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 34.0
    }
   },
   {
    "from_round": 41,
-   "reserve": 145153.8,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -464,57 +219,13 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 42,
-   "reserve": 300513.4,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 43,
-   "reserve": 407834.2,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 44,
-   "reserve": 651703.2,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 68.33
    }
   },
   {
    "from_round": 45,
-   "reserve": 713441.4,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -524,7 +235,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 20.5
    }
   },
   {
@@ -1686,10 +1398,10 @@
    "start": {
     "map": "park",
     "broken": 7,
-    "violation": 113,
+    "violation": 100,
     "first_break": 4,
     "lives_within": 15,
-    "eco_adv": -9642.6,
+    "eco_adv": -9835.2,
     "win_rate": 0.333,
     "worst": [
      [
@@ -1725,12 +1437,12 @@
      [
       15,
       "1xCeramicSpaced1+c+r|allout [armed target:First+sell_buy]",
-      23,
+      10,
       "BROKEN"
      ],
      [
       18,
-      "9xZebraSpaced1+2xMOABSpaced1|allout|boost:first [armed target:First]",
+      "3xCeramicSpaced1+c+r|allout|boost:first [armed sell_buy+target:First]",
       85,
       "BROKEN"
      ],
@@ -1816,28 +1528,28 @@
      {
       "round": 15,
       "lives": 85,
-      "max_lost": 23,
+      "max_lost": 10,
       "tolerance": 5,
-      "cash": 894,
-      "opp_cash": 15,
+      "cash": 905,
+      "opp_cash": 1,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 61
+      "forks": 33
      },
      {
       "round": 18,
       "lives": 85,
       "max_lost": 85,
       "tolerance": 13,
-      "cash": 4101,
-      "opp_cash": 3116,
+      "cash": 4117,
+      "opp_cash": 3108,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 50
+      "forks": 63
      },
      {
       "round": 20,
@@ -1845,7 +1557,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 935,
+      "opp_cash": 932,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1858,7 +1570,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 935,
+      "opp_cash": 932,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1874,7 +1586,7 @@
        0,
        150
       ],
-      "eco_adv": -10825.8
+      "eco_adv": -10825.6
      },
      "mirror": {
       "winner": 0,
@@ -1883,7 +1595,7 @@
        128,
        0
       ],
-      "eco_adv": 5842.4
+      "eco_adv": 7482.2
      },
      "eco": {
       "winner": 1,
@@ -1892,19 +1604,19 @@
        0,
        150
       ],
-      "eco_adv": -8459.4
+      "eco_adv": -8844.8
      }
     },
-    "forks": 266,
-    "wall_s": 61.2
+    "forks": 251,
+    "wall_s": 59.48
    },
    "best": {
     "map": "park",
     "broken": 7,
-    "violation": 113,
+    "violation": 100,
     "first_break": 4,
     "lives_within": 15,
-    "eco_adv": -9642.6,
+    "eco_adv": -9835.2,
     "win_rate": 0.333,
     "worst": [
      [
@@ -1940,12 +1652,12 @@
      [
       15,
       "1xCeramicSpaced1+c+r|allout [armed target:First+sell_buy]",
-      23,
+      10,
       "BROKEN"
      ],
      [
       18,
-      "9xZebraSpaced1+2xMOABSpaced1|allout|boost:first [armed target:First]",
+      "3xCeramicSpaced1+c+r|allout|boost:first [armed sell_buy+target:First]",
       85,
       "BROKEN"
      ],
@@ -2031,28 +1743,28 @@
      {
       "round": 15,
       "lives": 85,
-      "max_lost": 23,
+      "max_lost": 10,
       "tolerance": 5,
-      "cash": 894,
-      "opp_cash": 15,
+      "cash": 905,
+      "opp_cash": 1,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 61
+      "forks": 33
      },
      {
       "round": 18,
       "lives": 85,
       "max_lost": 85,
       "tolerance": 13,
-      "cash": 4101,
-      "opp_cash": 3116,
+      "cash": 4117,
+      "opp_cash": 3108,
       "preset": "lenient",
       "complete": true,
       "judged": "16/16",
       "exhausted": false,
-      "forks": 50
+      "forks": 63
      },
      {
       "round": 20,
@@ -2060,7 +1772,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 935,
+      "opp_cash": 932,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -2073,7 +1785,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 935,
+      "opp_cash": 932,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -2089,7 +1801,7 @@
        0,
        150
       ],
-      "eco_adv": -10825.8
+      "eco_adv": -10825.6
      },
      "mirror": {
       "winner": 0,
@@ -2098,7 +1810,7 @@
        128,
        0
       ],
-      "eco_adv": 5842.4
+      "eco_adv": 7482.2
      },
      "eco": {
       "winner": 1,
@@ -2107,11 +1819,11 @@
        0,
        150
       ],
-      "eco_adv": -8459.4
+      "eco_adv": -8844.8
      }
     },
-    "forks": 266,
-    "wall_s": 61.2
+    "forks": 251,
+    "wall_s": 59.48
    }
   },
   "eval_config": {

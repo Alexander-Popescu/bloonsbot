@@ -19,7 +19,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 863.0,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 13,
@@ -29,7 +29,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 11.5
    }
   },
   {
@@ -6488,7 +6489,7 @@
        0,
        130
       ],
-      "eco_adv": -7603.8
+      "eco_adv": -7603.6
      },
      "eco": {
       "winner": 1,
@@ -6501,7 +6502,7 @@
      }
     },
     "forks": 159,
-    "wall_s": 44.07
+    "wall_s": 42.63
    },
    "best": {
     "map": "park",
@@ -6703,7 +6704,7 @@
        0,
        130
       ],
-      "eco_adv": -7603.8
+      "eco_adv": -7603.6
      },
      "eco": {
       "winner": 1,
@@ -6716,7 +6717,7 @@
      }
     },
     "forks": 159,
-    "wall_s": 44.07
+    "wall_s": 42.63
    }
   },
   "eval_config": {

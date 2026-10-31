@@ -350,7 +350,7 @@
      }
     },
     "forks": 33,
-    "wall_s": 2.42
+    "wall_s": 2.28
    },
    "best": {
     "map": "park",
@@ -565,7 +565,7 @@
      }
     },
     "forks": 33,
-    "wall_s": 2.42
+    "wall_s": 2.28
    }
   },
   "eval_config": {

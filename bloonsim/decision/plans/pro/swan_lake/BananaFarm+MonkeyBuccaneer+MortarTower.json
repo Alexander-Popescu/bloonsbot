@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 172.5,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -29,22 +29,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 3,
-   "reserve": 110.0,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 6.5
    }
   },
   {
@@ -64,7 +50,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 188.5,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -74,7 +60,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 3.0
    }
   }
  ],
@@ -84,7 +71,10 @@
    "tower": "MonkeyBuccaneer",
    "ref": "t1",
    "path": 0,
-   "position": null,
+   "position": [
+    125.43,
+    134.29
+   ],
    "min_round": 1,
    "by_round": 1,
    "spot": "coverage",
@@ -92,14 +82,18 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
    "ref": "t2",
    "path": 0,
-   "position": null,
+   "position": [
+    120.57,
+    21.88
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -107,7 +101,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -144,7 +139,10 @@
    "tower": "MonkeyBuccaneer",
    "ref": "t3",
    "path": 0,
-   "position": null,
+   "position": [
+    133.36,
+    194.19
+   ],
    "min_round": 4,
    "by_round": 4,
    "spot": "coverage",
@@ -152,7 +150,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -219,7 +218,10 @@
    "tower": "MonkeyBuccaneer",
    "ref": "t4",
    "path": 0,
-   "position": null,
+   "position": [
+    127.89,
+    136.48
+   ],
    "min_round": 4,
    "by_round": 4,
    "spot": "coverage",
@@ -227,7 +229,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -294,7 +297,10 @@
    "tower": "BananaFarm",
    "ref": "t5",
    "path": 0,
-   "position": null,
+   "position": [
+    163.17,
+    23.25
+   ],
    "min_round": 7,
    "by_round": 7,
    "spot": "coverage",
@@ -302,7 +308,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -324,7 +331,10 @@
    "tower": "MortarTower",
    "ref": "t6",
    "path": 0,
-   "position": null,
+   "position": [
+    124.61,
+    285.26
+   ],
    "min_round": 7,
    "by_round": 7,
    "spot": "coverage",
@@ -332,7 +342,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -354,7 +365,10 @@
    "tower": "MortarTower",
    "ref": "t7",
    "path": 0,
-   "position": null,
+   "position": [
+    35.99,
+    284.17
+   ],
    "min_round": 8,
    "by_round": 8,
    "spot": "coverage",
@@ -362,7 +376,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -459,7 +474,10 @@
    "tower": "MortarTower",
    "ref": "t8",
    "path": 0,
-   "position": null,
+   "position": [
+    63.07,
+    45.4
+   ],
    "min_round": 9,
    "by_round": 9,
    "spot": "coverage",
@@ -467,7 +485,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -564,7 +583,10 @@
    "tower": "BananaFarm",
    "ref": "t9",
    "path": 0,
-   "position": null,
+   "position": [
+    207.75,
+    33.37
+   ],
    "min_round": 11,
    "by_round": 11,
    "spot": "coverage",
@@ -572,7 +594,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "upgrade",
@@ -831,10 +854,10 @@
    "start": {
     "map": "swan_lake",
     "broken": 8,
-    "violation": 27,
+    "violation": 76,
     "first_break": 8,
     "lives_within": 14,
-    "eco_adv": -9861.8,
+    "eco_adv": -9560.4,
     "win_rate": 0.0,
     "worst": [
      [
@@ -881,8 +904,8 @@
      ],
      [
       20,
-      "dead",
-      0,
+      "3xCeramicSpaced1+c+r|allout|boost:first",
+      49,
       "BROKEN"
      ],
      [
@@ -986,16 +1009,16 @@
      },
      {
       "round": 20,
-      "lives": 0,
-      "max_lost": 0,
-      "tolerance": 0,
-      "cash": 0,
-      "opp_cash": 947,
-      "preset": "",
+      "lives": 49,
+      "max_lost": 49,
+      "tolerance": 28,
+      "cash": 4212,
+      "opp_cash": 1431,
+      "preset": "lenient",
       "complete": true,
-      "judged": "0/0",
+      "judged": "16/16",
       "exhausted": false,
-      "forks": 0
+      "forks": 33
      },
      {
       "round": 22,
@@ -1003,7 +1026,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 947,
+      "opp_cash": 23,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1014,21 +1037,21 @@
     "trajs": {
      "adversary": {
       "winner": 1,
-      "end_round": 19,
+      "end_round": 20,
       "lives": [
        0,
        150
       ],
-      "eco_adv": -9412.5
+      "eco_adv": -8821.7
      },
      "mirror": {
       "winner": 1,
       "end_round": 20,
       "lives": [
        0,
-       63
+       147
       ],
-      "eco_adv": -14644.1
+      "eco_adv": -11474.7
      },
      "eco": {
       "winner": 1,
@@ -1037,19 +1060,19 @@
        0,
        150
       ],
-      "eco_adv": -10311.0
+      "eco_adv": -10299.0
      }
     },
-    "forks": 577,
-    "wall_s": 38.76
+    "forks": 610,
+    "wall_s": 35.3
    },
    "best": {
     "map": "swan_lake",
     "broken": 8,
-    "violation": 27,
+    "violation": 76,
     "first_break": 8,
     "lives_within": 14,
-    "eco_adv": -9861.8,
+    "eco_adv": -9560.4,
     "win_rate": 0.0,
     "worst": [
      [
@@ -1096,8 +1119,8 @@
      ],
      [
       20,
-      "dead",
-      0,
+      "3xCeramicSpaced1+c+r|allout|boost:first",
+      49,
       "BROKEN"
      ],
      [
@@ -1201,16 +1224,16 @@
      },
      {
       "round": 20,
-      "lives": 0,
-      "max_lost": 0,
-      "tolerance": 0,
-      "cash": 0,
-      "opp_cash": 947,
-      "preset": "",
+      "lives": 49,
+      "max_lost": 49,
+      "tolerance": 28,
+      "cash": 4212,
+      "opp_cash": 1431,
+      "preset": "lenient",
       "complete": true,
-      "judged": "0/0",
+      "judged": "16/16",
       "exhausted": false,
-      "forks": 0
+      "forks": 33
      },
      {
       "round": 22,
@@ -1218,7 +1241,7 @@
       "max_lost": 0,
       "tolerance": 0,
       "cash": 0,
-      "opp_cash": 947,
+      "opp_cash": 23,
       "preset": "",
       "complete": true,
       "judged": "0/0",
@@ -1229,21 +1252,21 @@
     "trajs": {
      "adversary": {
       "winner": 1,
-      "end_round": 19,
+      "end_round": 20,
       "lives": [
        0,
        150
       ],
-      "eco_adv": -9412.5
+      "eco_adv": -8821.7
      },
      "mirror": {
       "winner": 1,
       "end_round": 20,
       "lives": [
        0,
-       63
+       147
       ],
-      "eco_adv": -14644.1
+      "eco_adv": -11474.7
      },
      "eco": {
       "winner": 1,
@@ -1252,11 +1275,11 @@
        0,
        150
       ],
-      "eco_adv": -10311.0
+      "eco_adv": -10299.0
      }
     },
-    "forks": 577,
-    "wall_s": 38.76
+    "forks": 610,
+    "wall_s": 35.3
    }
   },
   "eval_config": {

@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 392.5,
+   "reserve": 0.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -29,37 +29,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 3,
-   "reserve": 733.5,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 5,
-   "reserve": 124.45,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 23.0
    }
   },
   {
@@ -79,38 +50,8 @@
   },
   {
    "from_round": 13,
-   "reserve": 1935.0,
-   "policy": {
-    "enabled": true,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 15,
    "reserve": 0.0,
    "policy": {
-    "enabled": false,
-    "start_round": 2,
-    "stop_round": 60,
-    "choice": "throughput",
-    "prefer": [],
-    "min_eco_per_dollar": 0.035,
-    "max_income": null,
-    "max_sends_per_decision": 5,
-    "pause_while_saving": true
-   }
-  },
-  {
-   "from_round": 16,
-   "reserve": 709.0,
-   "policy": {
     "enabled": true,
     "start_round": 2,
     "stop_round": 60,
@@ -119,7 +60,8 @@
     "min_eco_per_dollar": 0.035,
     "max_income": null,
     "max_sends_per_decision": 5,
-    "pause_while_saving": true
+    "pause_while_saving": true,
+    "sends_per_round": 12.67
    }
   }
  ],
@@ -908,7 +850,7 @@
        0,
        150
       ],
-      "eco_adv": -6856.0
+      "eco_adv": -6862.0
      },
      "eco": {
       "winner": 1,
@@ -921,7 +863,7 @@
      }
     },
     "forks": 17,
-    "wall_s": 3.96
+    "wall_s": 3.64
    },
    "best": {
     "map": "park",
@@ -1123,7 +1065,7 @@
        0,
        150
       ],
-      "eco_adv": -6856.0
+      "eco_adv": -6862.0
      },
      "eco": {
       "winner": 1,
@@ -1136,7 +1078,7 @@
      }
     },
     "forks": 17,
-    "wall_s": 3.96
+    "wall_s": 3.64
    }
   },
   "eval_config": {

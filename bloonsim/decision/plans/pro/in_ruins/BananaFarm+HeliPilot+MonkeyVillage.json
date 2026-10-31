@@ -24,7 +24,10 @@
    "tower": "BananaFarm",
    "ref": "t0",
    "path": 0,
-   "position": null,
+   "position": [
+    113.08,
+    30.36
+   ],
    "min_round": 1,
    "by_round": 1,
    "spot": "coverage",
@@ -32,7 +35,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 0
+   "book_slot": 0,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -54,7 +58,10 @@
    "tower": "BananaFarm",
    "ref": "t1",
    "path": 0,
-   "position": null,
+   "position": [
+    105.02,
+    29.86
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -62,7 +69,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 1
+   "book_slot": 1,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -84,7 +92,10 @@
    "tower": "BananaFarm",
    "ref": "t2",
    "path": 0,
-   "position": null,
+   "position": [
+    111.14,
+    25.71
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -92,7 +103,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 2
+   "book_slot": 2,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -114,7 +126,10 @@
    "tower": "BananaFarm",
    "ref": "t3",
    "path": 0,
-   "position": null,
+   "position": [
+    114.07,
+    23.75
+   ],
    "min_round": 2,
    "by_round": 2,
    "spot": "coverage",
@@ -122,7 +137,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 3
+   "book_slot": 3,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -144,7 +160,10 @@
    "tower": "BananaFarm",
    "ref": "t4",
    "path": 0,
-   "position": null,
+   "position": [
+    98.15,
+    30.41
+   ],
    "min_round": 3,
    "by_round": 3,
    "spot": "coverage",
@@ -152,7 +171,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 4
+   "book_slot": 4,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -174,7 +194,10 @@
    "tower": "BananaFarm",
    "ref": "t5",
    "path": 0,
-   "position": null,
+   "position": [
+    101.48,
+    33.8
+   ],
    "min_round": 4,
    "by_round": 4,
    "spot": "coverage",
@@ -182,7 +205,8 @@
    "timing": "any",
    "max_attempts": 4,
    "min_cash": 0.0,
-   "book_slot": 5
+   "book_slot": 5,
+   "position_side": "right"
   },
   {
    "kind": "sell",
@@ -531,7 +555,7 @@
      }
     },
     "forks": 17,
-    "wall_s": 2.89
+    "wall_s": 2.27
    },
    "best": {
     "map": "in_ruins",
@@ -746,7 +770,7 @@
      }
     },
     "forks": 17,
-    "wall_s": 2.89
+    "wall_s": 2.27
    }
   },
   "eval_config": {
