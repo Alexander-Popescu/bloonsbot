@@ -210,7 +210,10 @@ def eco_greedy_line() -> Line:
 
 def _plain(v: Any) -> Any:
     if dataclasses.is_dataclass(v) and not isinstance(v, type):
-        return {f.name: _plain(getattr(v, f.name)) for f in fields(v)}
+        # a field marked ``omit_none`` (``EcoPolicy.sends_per_round``) is left out while None: the JSON (and every
+        # hash of it) of a config without it is unchanged
+        return {f.name: _plain(getattr(v, f.name)) for f in fields(v)
+                if not (f.metadata.get("omit_none") and getattr(v, f.name) is None)}
     if isinstance(v, (list, tuple)):
         return [_plain(x) for x in v]
     if isinstance(v, Mapping):
@@ -335,6 +338,7 @@ class LineMixin:
             except Exception:  # noqa: BLE001 - a broken schedule must not stop the line
                 extra = None
         w = line.eco[i]
+        self._eco_quota_window(w.from_round)  # type: ignore[attr-defined]  # a new window: the eco quota restarts
         reserve = max(w.reserve, float(extra)) if extra is not None else w.reserve
         cfg = self.cfg  # type: ignore[attr-defined]
         if i != self._line_window or cfg.eco_reserve != reserve or cfg.eco is not w.policy:
@@ -413,8 +417,13 @@ class LineMixin:
         pol = cfg.eco
         b = getattr(self, "behaviour", None)  # the decision player's behaviour (eco_choice hook); None = the policy
         open_, options = eco_options(obs, pol, self.knowledge, behaviour=b)  # type: ignore[attr-defined]
+        limit = eco_sends_limit(pol, b)
+        left = self._eco_quota_left(obs)  # type: ignore[attr-defined]  # [pro-eco-rate] the window's quota
+        if left is not None:
+            limit = min(limit, left)
+            open_ = open_ and left > 0
         return EcoSendAction(bloonsets=options, choice=pol.choice, reserve=float(cfg.eco_reserve),
-                             max_sends=eco_sends_limit(pol, b), open=open_,
+                             max_sends=limit, open=open_,
                              gate=GateRef("eco", f"window:{self._line_window}", "no_hold"))
 
     def _line_eco(self, obs: "Observation", budget: Any, out: list) -> None:

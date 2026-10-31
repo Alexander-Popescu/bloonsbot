@@ -834,8 +834,9 @@ class BuildAction(MacroAction):
 @dataclass(frozen=True, slots=True)
 class EcoOneAction(EcoSendAction):
     """[train-macro] A margin ``eco:<bloonset>`` option's internal policy: the eco window's sends of that one
-    bloonset (``bloonsets[0]``), up to the window's per-decision limit, above the eco reserve. Not in
-    :data:`ACTIONS` (its kind is ``eco_send``)."""
+    bloonset (``bloonsets[0]``), up to the window's per-decision limit and its eco quota (``EcoPolicy.
+    sends_per_round``, ``ScriptedPlayer._eco_quota_left``), above the eco reserve. Not in :data:`ACTIONS` (its kind
+    is ``eco_send``)."""
 
     def emit(self, obs: "Observation", act: Actuation) -> list["Action"]:
         from bloonsim.decision.behaviour import eco_sends_limit
@@ -850,12 +851,16 @@ class EcoOneAction(EcoSendAction):
             return []
         cap = p._queue_capacity(obs)
         limit = eco_sends_limit(pol, getattr(p, "behaviour", None))
+        left = p._eco_quota_left(obs)  # [pro-eco-rate] the eco window's quota (EcoPolicy.sends_per_round)
+        if left is not None:
+            limit = min(limit, left)
         sent = 0
         while cap > 0 and sent < limit and opt.cost <= act.budget.free - p.cfg.eco_reserve:
             p._issue_send(obs, opt, False, False, opt.cost, out)
             act.budget.spend(opt.cost)
             cap -= 1
             sent += 1
+            p._eco_quota_sent += 1
         return [q.action for q in out[n:]]
 
 
