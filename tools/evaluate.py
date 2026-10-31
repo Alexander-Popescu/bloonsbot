@@ -7,7 +7,7 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
-                    [--behaviour NAME] [--log-dir DIR]
+                    [--behaviour NAME] [--log-dir DIR] [--dataset DIR]
                     [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
 
 --obs-noise / --obs-noise-opponent / --belief-noise (training and robustness runs only; docs/training/NOISE.md):
@@ -29,7 +29,8 @@ tools/analysis_table.py renders one).
 
 Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>][@<behaviour>],
 br[:killfinder|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
-factory). See bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
+factory), pro[:<match_id>/<slot>][,k=v] (a recorded pro slot's inputs replayed open loop, sampled per game from the
+--dataset's pro slots of the map; bloonsim/players/pro.py). See bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
 opponent-model / decider hashes, the engine stamp and the champion id (decision/champions.json).
 
 Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,
@@ -100,6 +101,8 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--obs-noise-opponent", default="", help="observation noise of the opponent (same grammar)")
     ap.add_argument("--belief-noise", default="", help="belief noise of a search bot (decision/noise.py), e.g. "
                                                        "cash:0.10,income:0.05 (SearchConfig.belief_noise)")
+    ap.add_argument("--dataset", default=None, help="real-match dataset of the pro opponent (matches.jsonl + inputs/; "
+                                                    "default: game_data/datasets/real_matches)")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -121,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
                       latency_s=_pair(A.latency, float)),
         check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
         visibility=A.visibility, behaviour=behaviour, log_dir=A.log_dir, obs_noise=A.obs_noise,
-        obs_noise_opponent=A.obs_noise_opponent)
+        obs_noise_opponent=A.obs_noise_opponent, dataset=A.dataset)
     print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
           f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
           flush=True)

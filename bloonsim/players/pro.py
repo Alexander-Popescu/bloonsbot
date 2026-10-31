@@ -1,0 +1,465 @@
+"""A harness opponent that replays one recorded pro player's inputs, open loop (the ``pro`` spec of
+:mod:`bloonsim.eval.harness`).
+
+The yardstick ``br`` searches for kills against the bot; pro openings are built for human play and lose to it
+(``docs/strategy/results/pro_paired_2026-10-31.md``). :class:`ProReplayPlayer` is the second yardstick: one slot of a
+recorded pro match (``bloonsim.trace.dataset``: ``matches.jsonl`` + ``inputs/<id>.json``, both players' inputs) plays
+its recorded inputs at their recorded ticks against the bot, so the question is whether the bot's economy and
+defence hold against a real pro's send schedule and build.
+
+What is reproduced and what is not
+----------------------------------
+
+* Only the slot's **inputs**. The match configuration is the harness's own (its mode / ruleset, map sides, the
+  visibility preset, no lottery tower): the record's own mode, ruleset, lives, starting cash and round timers are not
+  reproduced. The loadout is the record's (its three towers; a lottery tower is dropped, and the engine refuses its
+  placements: ``refused_by["not_in_loadout"]``), and the pro plays the map side it was recorded on (placements are side-local and the two sides' masks differ:
+  the harness picks a candidate on the game's side, or swaps the map sides).
+* The inputs are loaded with :func:`bloonsim.trace.dataset.load_inputs`, the loader ``trace.propos.replay_record``
+  plays: engine ticks (the record's ``tick_offset`` already applied: it maps the record's own tick fields, the
+  ``actions`` / ``series`` rows, to engine ticks; the inputs file holds engine ticks), placement-ordinal tower refs.
+  Mirror inputs (``dataset.MIRROR_TYPES``: SetCash, SetLives, ...) and tracker-only power uses are not inputs of the
+  player and are skipped; so are the recorded banana pulls (``CollectAt`` / ``HoverCollect``, tied to the recorded
+  pickups' positions) when ``collect`` is on: the player then clicks its own settled pickups (its own board only).
+* Open loop: it never reads the opponent's board, cash or sends. It reads only its own cash, its own towers, the
+  send menu and its own action results.
+
+Rules (``act`` at every observation; the harness drives it every tick with no reaction delay unless ``jitter``):
+
+* (a) refs: a tower ref ``-(k+1)`` (``tower_id`` / ``target_tower_id``) is the sim id of the slot's k-th recorded
+  placement once it was accepted: the id comes from the placement's ``ActionResult.info["tower_id"]``, else from the
+  own board (the new own tower of that type at that spot). An action whose placement is still open waits; one whose
+  placement was dropped or refused is dropped (``dropped_by["ref"]``);
+* (b) cash: a purchase (placement, upgrade, send) whose estimated price (base x PriceModifier with the round price
+  term, rounded to 5; the send menu's price for sends) exceeds the cash left (own cash minus what the player has
+  submitted and not seen a result for) waits, and is submitted at the first later tick it fits; after
+  ``max_defer_ticks`` (default 10 s) of waiting it is dropped (``dropped_by["cash"]``); a send still locked waits the
+  same way (``"locked"``). A purchase the engine refuses as ``insufficient_cash`` / ``send_locked`` (the estimate was
+  low) waits again under the same cap. Purchases are not blocking: a later cheaper action may go first;
+* (c) a ``SendBloons`` refused as ``queue_full`` (seen in the player's own ``Observation.action_results``) is
+  submitted again on the following ticks until ``queue_retry_ticks`` (``trace.propos.QUEUE_RETRY_TICKS``) after its
+  first submission, then counted refused;
+* (d) ``ActivatePower`` passes through when the power is in ``MatchInfo.my_powers``, else it is dropped
+  (``dropped_by["power"]``);
+* (e) open loop, by design.
+
+Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
+inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
+accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (final engine refusals by reason),
+``retried`` (queue-full resubmissions), ``skipped`` (recorded banana pulls), ``unplayed`` (inputs not yet due or
+still waiting when the match ended).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Sequence
+
+from bloonsim.constants import TICK_RATE_HZ
+from bloonsim.match import actions as A
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.observation import Observation
+    from bloonsim.players.base import MatchInfo
+    from bloonsim.trace.inputs import TimedAction
+
+#: (b) default wait of an action it cannot do yet: 10 s of ticks
+MAX_DEFER_S = 10.0
+MAX_DEFER_TICKS = int(round(MAX_DEFER_S * TICK_RATE_HZ))
+#: (c) the queue-race limit of ``trace.propos.replay_record`` (``propos.QUEUE_RETRY_TICKS``)
+QUEUE_RETRY_TICKS = 60
+#: engine refusals that mean "not yet" (the estimate was low): the action waits again under the defer cap
+_RETRY_REASONS = ("insufficient_cash", "send_locked")
+#: banana clicks: a pickup that moved less than this since the previous observation has settled
+_SETTLE_PX = 0.5
+_EXPIRY_MARGIN_S = 1.0
+_RECLICK_TICKS = 30
+_COLLECT_TYPES = (A.CollectAt, A.HoverCollect)
+
+
+@dataclass(slots=True)
+class _Item:
+    """One recorded input of the slot."""
+
+    idx: int
+    tick: int
+    action: Any
+    ordinal: int | None = None  # PlaceTower: the slot's placement ordinal k
+    waited: bool = False
+    first_submit: int | None = None
+
+
+@dataclass(slots=True)
+class _Sent:
+    """A submission without a result yet."""
+
+    item: _Item
+    action: Any
+    cost: float
+
+
+class ProReplayPlayer:
+    """One recorded pro slot's inputs at their recorded ticks (module docstring). ``actions``: the record's timed
+    inputs (both players; only ``slot``'s are played), or ``dataset`` + ``match_id`` to load them at the first
+    ``reset``."""
+
+    name = "pro"
+
+    def __init__(self, actions: Sequence["TimedAction"] | None = None, slot: int = 0, *, gd: "GameData | None" = None,
+                 dataset: str | Path | None = None, match_id: str | None = None,
+                 max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
+                 collect: bool = True, player_name: str | None = None, rank: int | None = None,
+                 side: str | None = None) -> None:
+        if actions is None and (dataset is None or match_id is None):
+            raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
+        self._source = None if actions is None else list(actions)
+        self.dataset = None if dataset is None else str(dataset)
+        self.match_id = match_id
+        self.slot = int(slot)
+        self.gd = gd
+        self.max_defer_ticks = int(max_defer_ticks)
+        self.queue_retry_ticks = int(queue_retry_ticks)
+        self.collect = bool(collect)
+        self.player_name = player_name
+        self.rank = rank
+        self.side = side  # the recorded map side (report only)
+        self.name =f"pro:{match_id}/{self.slot}" if match_id else "pro"
+        self.player = self.slot
+        self._todo: list[_Item] = []
+        self._init_state()
+
+    @classmethod
+    def from_params(cls, p: dict[str, Any], gd: "GameData | None" = None) -> "ProReplayPlayer":
+        """The harness factory's construction (``eval.players.build_inner``, kind ``pro``)."""
+        return cls(slot=int(p["slot"]), gd=gd, dataset=p["dataset"], match_id=str(p["match_id"]),
+                   max_defer_ticks=int(round(float(p.get("max_defer_s", MAX_DEFER_S)) * TICK_RATE_HZ)),
+                   queue_retry_ticks=int(p.get("queue_retry_ticks", QUEUE_RETRY_TICKS)),
+                   collect=bool(p.get("collect", True)), player_name=p.get("name"), rank=p.get("rank"),
+                   side=p.get("side"))
+
+    # ------------------------------------------------------------------------------------------------ setup
+    def _init_state(self) -> None:
+        self._qi = 0
+        self._open: list[_Item] = []
+        self._sent: list[_Sent] = []
+        #: placement ordinal -> sim tower id (None: dropped / refused); absent: not placed yet
+        self._placed: dict[int, int | None] = {}
+        self._towers: frozenset[str] = frozenset()
+        self._powers: frozenset[str] = frozenset()
+        self._collect_prev: dict[int, tuple[float, float]] = {}
+        self._clicked: dict[int, int] = {}
+        self.n_submitted = self.n_accepted = self.n_deferred = self.n_deferred_done = 0
+        self.n_retried = self.n_skipped = 0
+        self.dropped_by: Counter[str] = Counter()
+        self.refused_by: Counter[str] = Counter()
+
+    def _load(self) -> list["TimedAction"]:
+        if self._source is None:
+            from bloonsim.trace.dataset import load_inputs
+
+            acts, ref = load_inputs(Path(str(self.dataset)), str(self.match_id))
+            from bloonsim.trace.inputs import REF_ORDINAL
+
+            if ref != REF_ORDINAL:
+                raise ValueError(f"pro record {self.match_id}: inputs with tower refs {ref!r}, not placement ordinals")
+            self._source = list(acts)
+        return self._source
+
+    def reset(self, info: "MatchInfo") -> None:
+        from bloonsim.trace.dataset import MIRROR_TYPES
+
+        self._init_state()
+        self.player = int(info.player)
+        self._towers = frozenset(info.my_towers)
+        self._powers = frozenset(info.my_powers)
+        todo: list[_Item] = []
+        k = 0
+        for ta in sorted((a for a in self._load() if int(a.player) == self.slot), key=lambda a: int(a.tick)):
+            a = ta.action
+            if type(a).__name__ in MIRROR_TYPES or ta.tracker_only:
+                continue
+            if self.collect and isinstance(a, _COLLECT_TYPES):
+                self.n_skipped += 1
+                continue
+            it = _Item(idx=len(todo), tick=int(ta.tick), action=a)
+            if isinstance(a, A.PlaceTower):
+                it.ordinal = k
+                k += 1
+            todo.append(it)
+        self._todo = todo
+
+    # ------------------------------------------------------------------------------------------------ results
+    def _match(self, r: Any) -> _Sent | None:
+        for i, s in enumerate(self._sent):
+            if s.action == r.action:
+                return self._sent.pop(i)
+        for i, s in enumerate(self._sent):  # results carry the action as applied: fall back to its type, in order
+            if type(s.action) is type(r.action):
+                return self._sent.pop(i)
+        return None
+
+    def _board_id(self, obs: "Observation", a: A.PlaceTower) -> int | None:
+        known = {v for v in self._placed.values() if v is not None}
+        best, dist = None, 1.0
+        for t in obs.my_board.towers or ():
+            if t.kind != "tower" or t.type_name != a.tower or t.id in known:
+                continue
+            d = math.hypot(float(t.x) - float(a.x), float(t.y) - float(a.y))
+            if d <= dist:
+                best, dist = int(t.id), d
+        return best
+
+    def _reopen(self, it: _Item) -> None:
+        self._open.append(it)
+        self._open.sort(key=lambda x: x.idx)
+
+    def _drop(self, it: _Item, why: str) -> None:
+        self.dropped_by[why] += 1
+        if it.ordinal is not None:
+            self._placed[it.ordinal] = None
+
+    def _ingest(self, obs: "Observation") -> None:
+        for r in obs.action_results:
+            if int(r.player) != self.player:
+                continue
+            s = self._match(r)
+            if s is None:  # a banana click, or a result of an action that is not ours
+                continue
+            it = s.item
+            if r.accepted:
+                self.n_accepted += 1
+                if it.waited:
+                    self.n_deferred_done += 1
+                if it.ordinal is not None:
+                    tid = (r.info or {}).get("tower_id")
+                    if tid is None:
+                        tid = self._board_id(obs, s.action)
+                    self._placed[it.ordinal] = int(tid) if tid is not None else None
+                continue
+            reason = r.reason.value if r.reason is not None else "unknown"
+            if (reason == "queue_full" and isinstance(s.action, A.SendBloons) and it.first_submit is not None
+                    and int(obs.tick) <= it.first_submit + self.queue_retry_ticks):
+                self.n_retried += 1
+                self._reopen(it)
+                continue
+            if reason in _RETRY_REASONS:
+                if int(obs.tick) - it.tick <= self.max_defer_ticks:
+                    if not it.waited:
+                        it.waited = True
+                        self.n_deferred += 1
+                    self._reopen(it)
+                else:
+                    self._drop(it, "cash" if reason == "insufficient_cash" else "locked")
+                continue
+            self.refused_by[reason] += 1
+            if it.ordinal is not None:
+                self._placed[it.ordinal] = None
+
+    # ------------------------------------------------------------------------------------------------ prices
+    def _price(self, base: float, rnd: int) -> float:
+        gd = self.gd
+        p = float(base) * float(gd.rules.price_modifier)
+        rpm = float(getattr(gd.rules, "round_price_modifier", 0.0) or 0.0)
+        if rpm:
+            n = max(int(rnd), 1) - 1
+            if getattr(gd.rules, "compound_round_price", False):
+                p *= (1.0 + rpm) ** n
+            else:
+                p += n * rpm * p
+        return float(int(math.floor(p / 5.0 + 0.5)) * 5)
+
+    def _resolve(self, a: Any) -> tuple[Any, str | None]:
+        """(the action with its ordinal refs replaced, None) or (None, "wait" | "dead")."""
+        changes: dict[str, Any] = {}
+        for f in ("tower_id", "target_tower_id"):
+            tid = getattr(a, f, None)
+            if isinstance(tid, int) and not isinstance(tid, bool) and tid < 0:
+                k = -tid - 1
+                if k not in self._placed:
+                    return None, "wait"
+                real = self._placed[k]
+                if real is None:
+                    return None, "dead"
+                changes[f] = real
+        if isinstance(a, A.UpgradeTower) and a.rng_state is not None:  # a mirror's RNG copy, never an input
+            changes["rng_state"] = None
+        return (dataclasses.replace(a, **changes) if changes else a), None
+
+    def _cost(self, obs: "Observation", a: Any) -> tuple[float, str | None]:
+        """(estimated price, None) or (0, a wait reason)."""
+        gd = self.gd
+        if isinstance(a, A.SendBloons):
+            opt = next((o for o in obs.send_menu if o.bloonset == a.bloonset), None)
+            if opt is None:
+                return 0.0, None
+            if not opt.unlocked:
+                return 0.0, "locked"
+            c = float(opt.cost)
+            if a.camo and opt.camo_cost is not None:
+                c += float(opt.camo_cost) - float(opt.cost)
+            if a.regrow and opt.regrow_cost is not None:
+                c += float(opt.regrow_cost) - float(opt.cost)
+            return c, None
+        if gd is None:
+            return 0.0, None
+        if isinstance(a, A.PlaceTower):
+            td = gd.towers.get(a.tower)
+            return (self._price(float(td.base_cost), obs.round) if td is not None else 0.0), None
+        if isinstance(a, A.UpgradeTower):
+            tv = next((t for t in obs.my_board.towers or () if t.id == a.tower_id), None)
+            td = gd.towers.get(tv.type_name) if tv is not None else None
+            if td is None:
+                return 0.0, None
+            prices = td.upgrade_prices[a.path] if 0 <= a.path < len(td.upgrade_prices) else ()
+            tier = (tv.p1, tv.p2)[a.path] + sum(1 for s in self._sent if isinstance(s.action, A.UpgradeTower)
+                                                and s.action.tower_id == a.tower_id and s.action.path == a.path)
+            return (self._price(float(prices[tier]), obs.round) if tier < len(prices) else 0.0), None
+        return 0.0, None
+
+    # ------------------------------------------------------------------------------------------------ act
+    def act(self, obs: "Observation") -> Sequence[Any]:
+        if obs.match_over:
+            return ()
+        self._ingest(obs)
+        t = int(obs.tick)
+        while self._qi < len(self._todo) and self._todo[self._qi].tick <= t:
+            self._reopen(self._todo[self._qi])
+            self._qi += 1
+        out: list[Any] = []
+        cash = float(obs.me.cash or 0.0) - sum(s.cost for s in self._sent)
+        keep: list[_Item] = []
+        for it in self._open:
+            a = it.action
+            if isinstance(a, A.ActivatePower) and a.power not in self._powers:
+                self._drop(it, "power")
+                continue
+            act, why = self._resolve(a)
+            if why == "dead":
+                self._drop(it, "ref")
+                continue
+            cost = 0.0
+            if act is not None:
+                cost, why = self._cost(obs, act)
+                if why is None and cost > cash + 1e-6:
+                    why = "cash"
+            if why is not None:
+                if t - it.tick > self.max_defer_ticks:
+                    self._drop(it, why if why != "wait" else "ref")
+                    continue
+                if not it.waited:
+                    it.waited = True
+                    self.n_deferred += 1
+                keep.append(it)
+                continue
+            cash -= cost
+            out.append(act)
+            self._sent.append(_Sent(it, act, cost))
+            if it.first_submit is None:
+                it.first_submit = t
+            self.n_submitted += 1
+        self._open = keep
+        if self.collect:
+            out.extend(self._bananas(obs))
+        return tuple(out)
+
+    def _bananas(self, obs: "Observation") -> list[A.CollectAt]:
+        """Clicks on the player's own pickups once they settled (or are about to expire)."""
+        cols = obs.my_board.collectables or ()
+        seen: dict[int, tuple[float, float]] = {}
+        clicks: list[A.CollectAt] = []
+        t = int(obs.tick)
+        for c in sorted(cols, key=lambda c: (c.expires_in, c.id)):
+            seen[c.id] = (c.x, c.y)
+            p = self._collect_prev.get(c.id)
+            settled = p is not None and math.hypot(c.x - p[0], c.y - p[1]) <= _SETTLE_PX
+            if not (settled or c.expires_in <= _EXPIRY_MARGIN_S):
+                continue
+            last = self._clicked.get(c.id)
+            if last is not None and t - last < _RECLICK_TICKS:
+                continue
+            self._clicked[c.id] = t
+            clicks.append(A.CollectAt(float(c.x), float(c.y)))
+        self._collect_prev = seen
+        self._clicked = {cid: v for cid, v in self._clicked.items() if cid in seen}
+        return clicks
+
+    # ------------------------------------------------------------------------------------------------ report
+    def stats(self) -> dict[str, Any]:
+        unplayed = (len(self._todo) - self._qi) + len(self._open)
+        return {"actions": len(self._todo), "submitted": self.n_submitted, "accepted": self.n_accepted,
+                "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
+                "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),
+                "refused": sum(self.refused_by.values()), "refused_by": dict(sorted(self.refused_by.items())),
+                "retried": self.n_retried, "skipped": self.n_skipped, "unplayed": unplayed}
+
+    def eval_report(self) -> dict[str, Any]:
+        return {"pro": {"match_id": self.match_id, "slot": self.slot, "name": self.player_name, "rank": self.rank,
+                        "side": self.side, **self.stats()}}
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# the dataset's pro slots (the harness's candidate pool)
+# ----------------------------------------------------------------------------------------------------------------
+
+_POOL: dict[str, tuple[Any, dict[str, dict[str, Any]]]] = {}
+
+
+def record_slot(rec: dict[str, Any], slot: int) -> dict[str, Any]:
+    """One slot of a dataset record as a candidate row: ``match_id``, ``slot``, ``map``, ``side`` (the recorded map
+    side), ``towers`` (the record's loadout without its lottery tower, in record order, at most 3), ``name``,
+    ``rank``."""
+    from bloonsim.trace import dataset_tables as DT
+
+    pl = DT._player(rec, slot)
+    sides = list(rec.get("sides") or ("left", "right"))
+    lottery = DT.loadout_of(rec, slot)[1]
+    towers = [t for t in (pl.get("towers") or []) if t != lottery][:3]
+    return {"match_id": str(rec["match_id"]), "slot": int(slot), "map": str(rec.get("map")),
+            "side": str(pl.get("side") or sides[slot]), "towers": tuple(towers), "name": pl.get("name"),
+            "rank": pl.get("rank")}
+
+
+def load_records(dataset: str | Path) -> dict[str, dict[str, Any]]:
+    """``match_id -> record`` of a dataset's ``matches.jsonl`` (cached per path and file mtime)."""
+    from bloonsim.trace import dataset as DS
+
+    p = Path(dataset)
+    f = p / DS.MATCHES
+    key = str(p.resolve())
+    stamp = f.stat().st_mtime_ns if f.is_file() else None
+    hit = _POOL.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    recs = {str(r["match_id"]): r for r in DS.load_matches(p)}
+    _POOL[key] = (stamp, recs)
+    return recs
+
+
+def pro_candidates(dataset: str | Path, map_name: str, gd: "GameData | None" = None) -> list[dict[str, Any]]:
+    """The candidate slots on ``map_name``: every slot ``dataset_tables.pro_slots`` accepts (both slots of a pro-room
+    match), of a record whose sends are attributed to their sender (``sends_attributed``: not Play With Fire), whose
+    loadout's towers are all in the native tower set (the harness runs on the C++ pool) and in ``gd.towers``; sorted by
+    (match_id, slot)."""
+    from bloonsim.fast.bridge import native_tower_types
+    from bloonsim.trace import dataset_tables as DT
+
+    nat = native_tower_types()
+    out = []
+    for mid, rec in sorted(load_records(dataset).items()):
+        if rec.get("map") != map_name or not DT.sends_attributed(rec):
+            continue
+        for s in DT.pro_slots(rec):
+            row = record_slot(rec, s)
+            if not row["towers"]:
+                continue
+            if nat is not None and not all(t in nat for t in row["towers"]):
+                continue
+            if gd is not None and not all(t in gd.towers for t in row["towers"]):
+                continue
+            out.append(row)
+    return out

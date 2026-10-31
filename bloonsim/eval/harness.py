@@ -35,6 +35,21 @@ Player specs (bot and opponent, :func:`parse_spec`)
   (map, side, seed and jitter equal the ``exploiters`` game of the same index); ``versions.opponent`` names the
   mixture file's sha16 and the member list's;
 * ``replay:<path>`` -- replay-driven opponent (interface stub, ``players.ReplayPlayer``);
+* ``pro[:<match_id>/<slot>][,k=v...]`` -- one recorded pro slot's inputs replayed open loop
+  (:class:`bloonsim.players.pro.ProReplayPlayer`) from the real-match dataset (``EvalConfig.dataset`` /
+  ``--dataset``, default ``trace.dataset.default_dataset_dir()``). Without a match id each game samples one candidate
+  slot of its map (:func:`bloonsim.players.pro.pro_candidates`: ``dataset_tables.pro_slots``, both slots of a match)
+  from the game's match seed (an rng of its own: the other draws are unchanged), preferring the slots recorded on the
+  map side the opponent has in that game; when the chosen slot was recorded on the other side the game's
+  ``map_sides`` are swapped so the pro plays its own side (placements are side-local, the masks differ). With a match
+  id every game of that record's map plays it (another map: ``PoolError``). A map without a candidate fails the run
+  with a ``PoolError`` naming the map. The loadout is the record's, the match configuration the harness's own (the
+  record's mode / lives / cash are not reproduced). The pro acts every tick with no reaction delay (its recorded
+  ticks already carry the human's timing; the opponent's jitter draws are still made, so every other draw is as
+  before) unless ``jitter=1``; options ``max_defer_s`` (10), ``queue_retry_ticks`` (60), ``collect`` (1: click its
+  own settled pickups, recorded banana pulls skipped). Every game record carries ``pro_match_id``, ``pro_slot``,
+  ``pro_name``, ``pro_rank``, ``pro_side`` and the player's counters (``pro_stats``); the summary's ``pro`` block and
+  its markdown line count the distinct records used;
 * ``<module>:<function>`` -- any ``PlayerSpec`` factory ``fn(spec, gd)`` (its player needs ``cfg.towers``).
 
 Randomisation (per game ``i``, all drawn from ``numpy.random.SeedSequence([seed, i])``)
@@ -153,6 +168,9 @@ class EvalConfig:
     #: record's ``noise``; "" = off (byte-equal). Training and robustness runs only (docs/training/NOISE.md)
     obs_noise: str = ""
     obs_noise_opponent: str = ""
+    #: the real-match dataset of ``pro`` opponents (``matches.jsonl`` + ``inputs/``); None = the default dataset
+    #: (``bloonsim.trace.dataset.default_dataset_dir``)
+    dataset: str | None = None
 
     @property
     def block(self) -> int:
@@ -348,11 +366,89 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
         return [(f"exploiters:{k}", parse_spec(members[k])[0][1]) for k in mix.members]
     if head == "replay":
         return [(t, {"kind": "replay", "path": rest})]
+    if t == "pro" or t.startswith(("pro:", "pro,")):
+        return [(t, parse_pro(t))]
     if rest and "." in head:
         return [(t, {"kind": "factory", "factory": t})]
     if head == "pool" and rest:  # bloonsim.decision.arena naming
         return [(t, {"kind": "scripted", "strategy": t})]
     raise ValueError(f"unknown player spec {text!r}")
+
+
+#: the options of a ``pro`` spec (``pro[:<match_id>/<slot>][,k=v]``)
+PRO_OPTIONS = ("max_defer_s", "queue_retry_ticks", "collect", "jitter")
+#: the extra entropy word of a ``pro`` game's sample (``SeedSequence([match seed, PRO_SALT])``)
+PRO_SALT = 0x5052
+
+
+def parse_pro(text: str) -> dict[str, Any]:
+    """``pro[:<match_id>/<slot>][,k=v...]`` -> the params ``{"kind": "pro", "match_id", "slot", **options}``
+    (``match_id`` / ``slot`` None = sampled per game; options :data:`PRO_OPTIONS`)."""
+    t = text.strip()
+    rest = t[3:]
+    head, *opts = rest.split(",")
+    mid: str | None = None
+    slot: int | None = None
+    if head.startswith(":"):
+        body = head[1:].strip()
+        if body:
+            m, sep, s = body.rpartition("/")
+            if not sep or not m or s.strip() not in ("0", "1"):
+                raise ValueError(f"pro spec {text!r}: expected pro:<match_id>/<slot> with slot 0 or 1")
+            mid, slot = m.strip(), int(s)
+    elif head:
+        raise ValueError(f"unknown player spec {text!r}")
+    o = _options(opts)
+    bad = sorted(set(o) - set(PRO_OPTIONS))
+    if bad:
+        raise ValueError(f"pro spec {text!r}: unknown options {bad} (have {list(PRO_OPTIONS)})")
+    return {"kind": "pro", "match_id": mid, "slot": slot, **o}
+
+
+def pro_dataset(cfg: EvalConfig) -> Path:
+    """The dataset of ``pro`` opponents: ``cfg.dataset``, else ``trace.dataset.default_dataset_dir()``."""
+    if cfg.dataset:
+        return Path(cfg.dataset).expanduser()
+    from bloonsim.trace.dataset import default_dataset_dir
+
+    return default_dataset_dir()
+
+
+def pro_game(cfg: EvalConfig, gd: Any, params: dict[str, Any], map_name: str, bot_side: int,
+             mseed: int) -> tuple[dict[str, Any], tuple[str, ...], tuple[str, str]]:
+    """A ``pro`` opponent's game: (its player params with the record's ``match_id`` / ``slot`` / ``dataset`` /
+    ``name`` / ``rank`` / ``side``, its loadout, the game's map sides). The record is the spec's, or one candidate of
+    the map drawn from ``SeedSequence([mseed, PRO_SALT])`` among those recorded on the opponent's default side (all
+    candidates when none is); the map sides are swapped when the record's side is not the opponent's default.
+    ``PoolError`` ("config") when the map has no candidate or the spec's record is missing / on another map."""
+    from bloonsim.match.pool import PoolError
+    from bloonsim.players import pro as P
+
+    ds = pro_dataset(cfg)
+    opp_slot = 1 - int(bot_side)
+    default = ("left", "right")[opp_slot]
+    if params.get("match_id"):
+        mid = str(params["match_id"])
+        rec = P.load_records(ds).get(mid)
+        if rec is None:
+            raise PoolError("config", f"pro opponent: no record {mid!r} in the dataset {ds}")
+        if rec.get("map") != map_name:
+            raise PoolError("config", f"pro opponent: record {mid} is on map {rec.get('map')!r}, not {map_name!r} "
+                                      f"(run it with --maps {rec.get('map')})")
+        row = P.record_slot(rec, int(params["slot"]))
+    else:
+        cands = P.pro_candidates(ds, map_name, gd)
+        if not cands:
+            raise PoolError("config", f"pro opponent: no pro record on map {map_name!r} in the dataset {ds} "
+                                      f"(dataset_tables.pro_slots, attributed sends, native loadout); drop "
+                                      f"{map_name} from --maps")
+        pick = [c for c in cands if c["side"] == default] or cands
+        rng = np.random.default_rng(np.random.SeedSequence([int(mseed), PRO_SALT]))
+        row = pick[int(rng.integers(0, len(pick)))]
+    sides = ("left", "right") if row["side"] == default else ("right", "left")
+    out = {**params, "match_id": row["match_id"], "slot": int(row["slot"]), "dataset": str(ds), "name": row["name"],
+           "rank": row["rank"], "side": row["side"]}
+    return out, tuple(row["towers"]), sides  # type: ignore[return-value]
 
 
 def player_spec(params: dict[str, Any], period: int, phase: int, delay: int,
@@ -423,13 +519,13 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
 
         noise_b, noise_o = ObsNoiseSpec.parse(cfg.obs_noise).text(), ObsNoiseSpec.parse(cfg.obs_noise_opponent).text()
 
-    def towers(params: dict[str, Any], map_name: str, slot: int) -> tuple[str, ...]:
+    def towers(params: dict[str, Any], map_name: str, slot: int, side: str | None = None) -> tuple[str, ...]:
         key = json.dumps(params, sort_keys=True, default=str)
         if params.get("loadout") is None:  # the strategy's tower list, whatever the map (cache key as before)
             if key not in cache:
                 cache[key] = loadout(PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items()))), gd)
             return cache[key]
-        side = ("left", "right")[slot]  # MatchConfig.map_sides default
+        side = side or ("left", "right")[slot]  # MatchConfig.map_sides default (a ``pro`` game may swap them)
         key = f"{key}|{map_name}|{side}"  # ``loadout=map``: decision/loadouts.py, per map and side
         if key not in cache:
             cache[key] = loadout(PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items()))), gd,
@@ -451,16 +547,27 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         if mix is not None:
             k = mix.draw(map_name, float(rng.random()))
         opp_label, opp_params = opps[k]
+        sides: tuple[str, str] = ("left", "right")
+        pro_towers: tuple[str, ...] | None = None
+        if opp_params.get("kind") == "pro":  # the record of this game (players/pro.py), after every other draw
+            opp_params, pro_towers, sides = pro_game(cfg, gd, opp_params, map_name, bot_side, mseed)
+            if not opp_params.get("jitter"):
+                jo = (1, 0, 0)  # every tick, no reaction delay: the recorded ticks carry the human's timing
         game = f"g{i}_{map_name}_bot{bot_side}" + (f"_{log_tag}" if log_tag else "")
         pb = player_spec(bot_params, *jb, log=(cfg.log_dir, game, mseed) if cfg.log_dir else None,
                          noise=(noise_b, mseed) if noise_b else None)
         po = player_spec(opp_params, *jo, log=(cfg.log_dir, game + "_opp", mseed) if cfg.log_dir else None,
                          noise=(noise_o, mseed) if noise_o else None)
         players = (pb, po) if bot_side == 0 else (po, pb)
-        lo0 = Loadout(towers(bot_params if bot_side == 0 else opp_params, map_name, 0))
-        lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params, map_name, 1))
+        def slot_towers(slot: int) -> tuple[str, ...]:
+            if slot != bot_side and pro_towers is not None:
+                return pro_towers
+            return towers(bot_params if slot == bot_side else opp_params, map_name, slot, sides[slot])
+
+        lo0 = Loadout(slot_towers(0))
+        lo1 = Loadout(slot_towers(1))
         unk = dataclasses.replace(UnknownsConfig(), network_latency_s=lat) if lat > 0 else UnknownsConfig()
-        mc = MatchConfig(map_name=map_name, loadouts=(lo0, lo1), seed=mseed, max_round=cfg.rounds,
+        mc = MatchConfig(map_name=map_name, loadouts=(lo0, lo1), seed=mseed, max_round=cfg.rounds, map_sides=sides,
                          max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full",
                          visibility=visibility_preset(cfg.visibility))
         jit = (jb, jo) if bot_side == 0 else (jo, jb)
@@ -503,6 +610,11 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
     noise = {k: r["noise"] for k, r in (("bot", rb), ("opp", ro)) if r.get("noise")}
     if noise:  # observation noise (eval.noise.NoisyPlayer): absent without a spec (records byte-equal)
         rec["noise"] = noise
+    pro = ro.get("pro")
+    if pro is not None:  # a ``pro`` opponent (players/pro.py): the record it played and its counters
+        rec.update(pro_match_id=pro.get("match_id"), pro_slot=pro.get("slot"), pro_name=pro.get("name"),
+                   pro_rank=pro.get("rank"), pro_side=pro.get("side"))
+        rec["pro_stats"] = {k: v for k, v in pro.items() if k not in ("match_id", "slot", "name", "rank", "side")}
     br = ro.get("br")
     if br is not None:
         attempts = br.get("attempts", [])
@@ -548,7 +660,30 @@ def summarize(cfg: EvalConfig, records: Sequence[dict[str, Any]], *, wall_s: flo
         "by_opponent": by_opp, "adjudicated": sum(1 for r in records if r["adjudicated"]),
         "bot": _bot_summary(records), "exploitability": _exploit_summary(records),
     }
+    pro = _pro_summary(records)
+    if pro is not None:
+        out["pro"] = pro
     return out
+
+
+#: the ``pro_stats`` counters the summary totals
+PRO_TOTALS = ("actions", "submitted", "accepted", "deferred", "deferred_done", "dropped", "refused", "retried")
+
+
+def _pro_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The ``pro`` opponents' games: distinct records / slots used and the totals of their counters (None: none)."""
+    rs = [r for r in records if r.get("pro_match_id") is not None]
+    if not rs:
+        return None
+    tot = {k: sum(int((r.get("pro_stats") or {}).get(k) or 0) for r in rs) for k in PRO_TOTALS}
+    dropped: Counter[str] = Counter()
+    refused: Counter[str] = Counter()
+    for r in rs:
+        dropped.update((r.get("pro_stats") or {}).get("dropped_by") or {})
+        refused.update((r.get("pro_stats") or {}).get("refused_by") or {})
+    return {"games": len(rs), "records": len({r["pro_match_id"] for r in rs}),
+            "slots": len({(r["pro_match_id"], r.get("pro_slot")) for r in rs}), "totals": tot,
+            "dropped_by": dict(dropped.most_common()), "refused_by": dict(refused.most_common())}
 
 
 def _bot_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -875,6 +1010,14 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
                         + (f", {100 * ex['attempt_success']:.0f}% of attempts killed"
                            if ex["attempt_success"] is not None else "") + "), "
                         f"families tried {ex['attempt_families']}."]
+    pro = s.get("pro")
+    if pro:
+        t = pro["totals"]
+        lines += ["", f"Pro opponent: {pro['records']} distinct records ({pro['slots']} slots) in {pro['games']} games; "
+                      f"inputs {t['actions']}, submitted {t['submitted']}, accepted {t['accepted']}, deferred "
+                      f"{t['deferred']} ({t['deferred_done']} bought later), dropped {t['dropped']} "
+                      f"{pro['dropped_by'] or ''}, refused {t['refused']} {pro['refused_by'] or ''}, queue retries "
+                      f"{t['retried']}."]
     for ab in s.get("ablations") or ():
         vs, ps = ab["variant_summary"], ab["sprt"]
         lo, hi = ab["mean_score_diff_ci"]
