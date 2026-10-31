@@ -608,9 +608,13 @@ one). The armed set is one per think; two rushes needing different reactions get
   (the latest it can be; late by at most the observation gap), and the finished-wave entry the observation lists later
   for a short wave (its first spawn recomputed without the modifier can come after the wave finished) is not new a
   second time. Entries with a known first tick pass unchanged (the observation's own tuple), so Boosts Only play is
-  unchanged. Not changed: the observation builder (Python and `fs_obs.cpp` still list -1, by design), and the readers
-  that only look at known ticks (`opponent.py` ledger, `features.py` / `declog.py` recency, `live/loop.py` new-send
-  log, the player's `_pre_wave` record): they still miss such a wave. Tests: `tests/decision/test_interval_heads.py`.
+  unchanged. Not changed: the observation builder (Python and `fs_obs.cpp` still list -1, by design). **2026-10-31
+  (`dec-interval-readers`):** the remaining readers now read through an `IntervalHeads` of their own too: the
+  `opponent.py` ledger belief (`OpponentModel.update`), the `live/loop.py` new-send log (`LiveLoop.on_frame`), the
+  `declog.py` recency filter (`DecisionLogger`, every act) and the player (`SearchPlayer.field_sends`, every act),
+  whose entries feed the `_pre_wave` snapshot and the margin arbiter's `features.state_features(sends=...)` recency
+  filter (a pure function: it owns none; `train/econ.py`'s single planted snapshots still pass the observation's
+  own entries). Tests: `tests/decision/test_interval_heads.py`.
 * *Verdict cache (`dec-reuse`, `decision/verdicts.py`).* A think seeds only forked plans (an unjudged plan of an
   exhausted report has no entry); `VerdictCache.threat_status(plans, ...)` answers "safe" only when every plan has a
   valid held verdict under the armed set, "unresolved" when one has none (a held `threat_head` alone is not "safe");

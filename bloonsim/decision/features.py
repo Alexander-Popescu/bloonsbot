@@ -124,9 +124,12 @@ def _side(obs: Any, me: bool) -> list[float]:
 
 def state_features(obs: "Observation", belief: Any = None, *, map_name: str = "", side: int | None = None,
                    threat_status: str = "", kill_hold: bool = False,
-                   counter_hits: tuple[bool, bool] = (False, False)) -> np.ndarray:
+                   counter_hits: tuple[bool, bool] = (False, False), sends: Sequence[Any] | None = None) -> np.ndarray:
     """The ``s1`` vector (module docstring). ``belief``: the player's ``OpponentBelief`` (None: its two features
-    are 0); ``threat_status``: the player's ``_threat_status`` ("" = none, "unsafe" / "unresolved" = unheld)."""
+    are 0); ``threat_status``: the player's ``_threat_status`` ("" = none, "unsafe" / "unresolved" = unheld);
+    ``sends``: ``obs.own_field_sends`` read through the caller's ``reactions.IntervalHeads`` (a head of unknown first
+    tick, an interval spawn modifier, then has its estimated tick: M6; the player's ``field_sends``), None = the
+    observation's own entries."""
     v: list[float] = [float(obs.round) / 30.0]
     ph = str(obs.round_phase)
     v += [1.0 if ph == p else 0.0 for p in PHASES_V1] + [0.0 if ph in PHASES_V1 else 1.0]
@@ -142,7 +145,7 @@ def state_features(obs: "Observation", belief: Any = None, *, map_name: str = ""
     for row in bins:
         v += [_log(x) for x in row]
     now = int(obs.tick)
-    recent = [e for e in (obs.own_field_sends or ()) if int(e[0]) >= now - 480]
+    recent = [e for e in ((obs.own_field_sends if sends is None else sends) or ()) if int(e[0]) >= now - 480]
     v += [len(recent) / 10.0, _log(sum(bloon_rbe(str(e[2]))[0] * float(e[4]) for e in recent))]
     width = since = 0.0
     if belief is not None:

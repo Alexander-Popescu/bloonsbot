@@ -1067,7 +1067,8 @@ class MarginArbiter(PriorityArbiter):
                                               line_open=bool(line is not None and line.open)))
         status = str(getattr(p, "_threat_status", ""))
         skw = {"map_name": getattr(p.info, "map_name", "") if p.info is not None else "", "side": int(obs.player),
-               "threat_status": status, "kill_hold": ex.save is not None}
+               "threat_status": status, "kill_hold": ex.save is not None,
+               "sends": getattr(p, "field_sends", None)}  # M6: the act's entries read through its IntervalHeads
         x = margin_state(p, obs, p.model, **skw)  # [train-followups] s1, or s2 when the behaviour asks for it
         ox = option_matrix(opts, obs, p.knowledge)
         policy = self.get_policy(p)

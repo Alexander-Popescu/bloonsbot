@@ -676,6 +676,7 @@ class LiveLoop:
         self.frames = 0
         self.frame_ms: list[float] = []  # loop thread: feed step (import + build) + detection + dispatch, per frame
         self.sends_seen = 0
+        self._heads: Any = None  # reactions.IntervalHeads (M6: waves of unknown first tick), made at the first frame
         self.errors: list[str] = []
         self.t_start: float | None = None
         self.t_end: float | None = None
@@ -823,7 +824,11 @@ class LiveLoop:
         self.last_tick = tick
         self._anchor = (tick, float(st.t_capture_start))
         self.actuator.observe(st)
-        new = [(int(e[0]), str(e[1])) for e in obs.own_field_sends if e[5]]
+        if self._heads is None:  # a head of unknown first tick (an interval spawn modifier, M6) is new once
+            from bloonsim.decision.reactions import IntervalHeads
+
+            self._heads = IntervalHeads(self.feed.importer.gd)
+        new = [(int(e[0]), str(e[1])) for e in self._heads.entries(obs) if e[5]]
         if new:
             self.sends_seen += len(new)
             if self._pending_send is None:

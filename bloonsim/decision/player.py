@@ -293,6 +293,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.rush: Any = None
         self.rush_events: list[dict[str, Any]] = []
         self._pre_wave: tuple[int, float, int] | None = None  # (tick, opp cash bound, payouts due) before a new wave
+        #: reactions.IntervalHeads (M6: waves of unknown first tick, an interval spawn modifier; made at the first act)
+        #: and this act's ``own_field_sends`` read through it (the ``_pre_wave`` snapshot, the margin state features)
+        self._heads: Any = None
+        self.field_sends: tuple | None = None
         self._event_rec: dict[str, Any] | None = None  # the record of the event being thought about
         self._last_baseline_lost = 0  # natural leaks of the last periodic vulnerability think's baseline
         #: (its tick, its leaks (ticks after it, lives lost so far)): the event re-check's per-plan allowance (M1)
@@ -577,8 +581,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.info is None:
             raise RuntimeError("SearchPlayer.act called before reset")
         self._ingest(obs)
+        if self._heads is None:
+            from bloonsim.decision.reactions import IntervalHeads
+
+            self._heads = IntervalHeads(self._gd_())
+        self.field_sends = self._heads.entries(obs)  # a head of unknown first tick (M6): new once, tick estimated
         if (self.rush is not None and self.model is not None and self._pre_wave is None
-                and any(e[5] for e in obs.own_field_sends)):
+                and any(e[5] for e in self.field_sends)):
             # the opponent's cash bound before the belief sees the new wave (rush-event record: reporting and tests)
             pay = getattr(self.model, "_payouts_between", None)
             self._pre_wave = (int(obs.tick), self._opp_cash_hi(),

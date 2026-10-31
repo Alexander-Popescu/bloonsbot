@@ -656,6 +656,10 @@ class DecisionLogger:
         self._n_cancelled = 0  # deferred thinks cancelled (``SearchPlayer.think_cancelled``) already logged
         self._options_prev: dict[str, dict[str, Any]] = {}  # the open options' parameters as of the last act
         self._queries: dict[str, int] = {}  # query id -> forks logged (prior_rank)
+        #: reactions.IntervalHeads (M6: waves of unknown first tick, an interval spawn modifier; made at the first
+        #: act, on ``gd`` or the player's) and the last act's ``own_field_sends`` read through it (``_state``)
+        self._heads: Any = None
+        self._sends: Any = None
         self._closed = False
 
     # ---- lifecycle ----
@@ -756,6 +760,11 @@ class DecisionLogger:
 
     def _decision(self, p: Any, obs: Any, out: Sequence[Any], dt: float) -> None:
         now = int(obs.tick)
+        if self._heads is None:
+            from bloonsim.decision.reactions import IntervalHeads
+
+            self._heads = IntervalHeads(self.gd if self.gd is not None else getattr(p, "_gd", None))
+        self._sends = self._heads.entries(obs) if hasattr(obs, "own_field_sends") else ()  # every act, tick order
         # a decision ran at this act: _act set the next think tick from now (an early return leaves it), or the
         # spend decision stamped the tick (ScriptedBasePlayer's spend path does not call _trace_spend)
         decided = (getattr(p, "_spend_tick", None) == now
@@ -807,7 +816,9 @@ class DecisionLogger:
     def _state(self, p: Any, obs: Any) -> dict[str, Any]:
         now = int(obs.tick)
         me, opp = obs.me, obs.opponent
-        recent = [list(e) for e in getattr(obs, "own_field_sends", ()) if int(e[0]) >= now - 480]
+        # M6: a head of unknown first tick (an interval spawn modifier) read through the logger's IntervalHeads
+        sends = self._sends if self._sends is not None else getattr(obs, "own_field_sends", ())
+        recent = [list(e) for e in sends if int(e[0]) >= now - 480]
         est = None
         model = getattr(p, "model", None)
         if model is not None:

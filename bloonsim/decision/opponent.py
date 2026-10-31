@@ -98,6 +98,8 @@ class OpponentModel:
     activations: list[tuple[int, str]] = field(default_factory=list)
     #: diagnostics: (tick, est, true) samples when ``audit`` is given the true state
     errors: list[tuple[int, float, float, float, float]] = field(default_factory=list)
+    #: reactions.IntervalHeads (M6: waves of unknown first tick, an interval spawn modifier), made at the first read
+    heads: Any = None
 
     def __post_init__(self) -> None:
         from bloonsim.analysis.eco import payout_ticks
@@ -127,9 +129,14 @@ class OpponentModel:
                 if key[1] and key not in self.activations:
                     self.activations.append(key)
         # 1. sends whose first bloon appeared on our track since the last observation (purchased before):
-        #    Observation.own_field_sends; plain price (camo/regrow are not in the entry: cash stays an upper bound)
+        #    Observation.own_field_sends; plain price (camo/regrow are not in the entry: cash stays an upper bound);
+        #    a head of unknown first tick (an interval spawn modifier, M6) is new once (reactions.IntervalHeads)
         if obs.tick > self.last_tick:
-            for e in obs.own_field_sends:
+            if self.heads is None:
+                from bloonsim.decision.reactions import IntervalHeads
+
+                self.heads = IntervalHeads(gd)
+            for e in self.heads.entries(obs):
                 if not e[5]:
                     continue
                 cost, eco = self._quote(obs, e[1])
