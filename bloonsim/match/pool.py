@@ -40,7 +40,7 @@ import os
 import pickle
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
 if TYPE_CHECKING:
@@ -77,7 +77,10 @@ class MatchJob:
     engine in the worker and compare the final ``state_digest``. ``record_actions``: return the action stream
     (replayable as ``actions``). ``hash_every``: sample ``state_hash`` every N ticks. ``native_obs``: [D] build the
     players' observations natively (``Rollout.observe``, fs_obs.cpp; no export per decision); False uses the Python
-    builder on the exported state (the C5 path). Both give the same observations."""
+    builder on the exported state (the C5 path). Both give the same observations. ``score_round``: also return
+    :attr:`MatchOutcome.scorecard`, both players' state at the first tick of that round (:func:`scorecard_of`; the
+    final state when the match ends before it); stepping stops there once (``StopWhen.round_reached``), the match is
+    the same tick for tick."""
 
     config: "MatchConfig"
     players: tuple[PlayerSpec, PlayerSpec] = (PlayerSpec(), PlayerSpec())
@@ -87,6 +90,7 @@ class MatchJob:
     record_actions: bool = False
     hash_every: int = 0
     native_obs: bool = True
+    score_round: int | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +116,27 @@ class MatchOutcome:
     cash: tuple[float, float] = (0.0, 0.0)  # [D] final cash / income per player (Rollout.outcome, no export)
     income: tuple[float, float] = (0.0, 0.0)
     reports: tuple[Any, Any] = (None, None)  # each player's eval_report() (None when it has none)
+    #: ``MatchJob.score_round`` set: :func:`scorecard_of` at the first tick of that round (or at the end)
+    scorecard: dict[str, Any] | None = field(default=None, repr=False)
+
+
+def scorecard_of(r: Any, score_round: int, *, ended_before: bool) -> dict[str, Any]:
+    """Both players' state now (``r`` a ``Rollout``): ``{"score_round", "round", "tick", "ended_before",
+    "players": [per player {"alive", "lives", "cash", "income", "tower_value", "towers", "tiers"}]}``. ``income`` is
+    the engine's per-round income (``Rollout.income``, the eco); ``tower_value`` the sum of ``TowerState.total_spent``
+    (cash actually paid for the placement and every upgrade, the sell basis) over the player's placed towers
+    (``kind == "tower"``: aircraft, sub-towers and placed powers left out), ``towers`` their count and ``tiers`` their
+    upgrades bought. The towers need one state export (``Rollout.state``)."""
+    ms = r.state
+    players = []
+    for p in (0, 1):
+        ts = [t for t in ms.sides[p].towers.values() if t.kind == "tower"]
+        lives = int(r.lives(p))
+        players.append({"alive": bool(lives > 0 and not r.game_over(p)), "lives": lives, "cash": float(r.cash(p)),
+                        "income": float(r.income(p)), "tower_value": float(sum(t.total_spent for t in ts)),
+                        "towers": len(ts), "tiers": sum(len(t.upgrade_seq) for t in ts)})
+    return {"score_round": int(score_round), "round": int(r.round), "tick": int(r.tick),
+            "ended_before": bool(ended_before), "players": players}
 
 
 #: PoolError kinds
@@ -242,6 +267,21 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
     log: list[tuple[int, int, Any]] | None = [] if job.record_actions else None
     n_act = 0
     slots: list[Any] = []
+    card: list[dict[str, Any]] = []  # the scorecard (job.score_round), taken once
+    stop = None
+    if job.score_round is not None:
+        from bloonsim.fast.rollout import StopWhen
+
+        stop = StopWhen(round_reached=int(job.score_round))
+
+    def step(n: int) -> None:
+        if stop is None or card:
+            r.step(n)
+            return
+        r.step(n, stop=stop)  # stops before the first tick of round score_round (0 ticks when already there)
+        if r.stopped == "round":
+            card.append(scorecard_of(r, int(job.score_round), ended_before=False))
+
     if job.actions is not None:
         for tick, player, action in job.actions:
             r.submit(player, action, at_tick=tick)
@@ -250,7 +290,7 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
             t = r.tick
             if every and t % every == 0:
                 hashes.append((t, r.state_hash()))
-            r.step(every - t % every if every else 1 << 40)
+            step(every - t % every if every else 1 << 40)
     else:
         slots = _slots(job, gd)
         _bind(slots, r)  # bound players export r.state themselves when they need it
@@ -284,7 +324,9 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
             nxt = min(s.next_decision_tick for s in slots)
             if every:
                 nxt = min(nxt, (t // every + 1) * every)
-            r.step(max(1, nxt - t))
+            step(max(1, nxt - t))
+    if stop is not None and not card:  # the match ended before score_round: its final state
+        card.append(scorecard_of(r, int(job.score_round), ended_before=True))
     oc = r.outcome()  # [D] read from the Sim: no export at the end either
     cfg = r.config
     out = MatchOutcome(
@@ -292,7 +334,7 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
         end_tick=oc.tick, end_round=oc.round, lives=oc.lives, actions=n_act, rejected=oc.rejected,
         state_hash=r.state_hash(), hashes=tuple(hashes), action_log=tuple(log) if log is not None else None,
         wall_s=time.perf_counter() - t0, pid=os.getpid(), cash=oc.cash, income=oc.income,
-        reports=_reports(slots) if slots else (None, None))
+        reports=_reports(slots) if slots else (None, None), scorecard=card[0] if card else None)
     return out, r
 
 

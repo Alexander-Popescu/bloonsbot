@@ -90,6 +90,21 @@ The bot's powers: the rules' forced set when they force one (BoostsOnly: as befo
 A game that reaches the round / tick limit is adjudicated (``adjudicate="lives"``: more lives wins, equal lives is a
 draw; ``"draw"``: every limit is a draw).
 
+Scorecard (``EvalConfig.score_round`` / ``--score-round R``; off by default, records byte-equal without it): the win
+does not separate bots against an opponent that never reacts (the ``pro`` replay), so each game record gets
+``scorecard``: ``{"score_round": R, "round", "tick", "ended_before", "bot": {...}, "opp": {...}}``, both seats' state
+at the first tick of round R (``match.pool.scorecard_of``: ``alive``, ``lives``, ``cash``, ``income`` per round,
+``tower_value`` = cash paid for the placed towers and their upgrades, ``towers``, ``tiers``); a game that ended before
+R is scored on its final state (``ended_before: true``, ``round`` = its end round). The summary's ``scorecard``
+(:func:`scorecard_summary`, the variants' too) has the survival at R over all games, per seat the games it ended
+dead before R, and the mean / median of every field's bot-minus-opponent difference over the games with both seats
+alive at R (that n stated: an early rush kills a replayed pro that cannot react, so the opponent is often dead by
+R); an ablation's ``scorecard_pairs`` (:func:`scorecard_pairs`) counts the pairs where the variant
+is better / equal / worse on survival and on the income difference. The markdown has one table per bot and one
+pairs line per variant. The intended pairing is a bot that does not rush (``SearchConfig.attack=False``: preset
+``defence_only`` or ``attack=0`` in the bot spec) against ``pro``, so the pro's recorded sends arrive on schedule:
+the scorecard's measure is the bot at ``attack=0`` vs the pro's recorded sends at round 14.
+
 Version stamps (:func:`versions_of`, :func:`game_versions`): the summary's ``versions`` block names the bot's
 behaviour (name, hash, registered ``champion_id`` of ``decision/champions.json``), its compute and opponent-model
 hashes and ``decider_hash`` (``Decider.hashes``), the engine stamp and the code commit; every game record carries
@@ -191,6 +206,10 @@ class EvalConfig:
     #: the bot's powers in every game whose rules force none (Arena/Default, RandomTrio; rules that force a set, e.g.
     #: BoostsOnly, give it that set as before): None = :data:`BOT_POWERS`, () = none (``--bot-powers none``)
     bot_powers: tuple[str, ...] | None = None
+    #: the scorecard round (``--score-round``): every game record gets ``scorecard``, both seats' state at the first
+    #: tick of this round (or the final state of a game that ended before it), and the summary its aggregate
+    #: (:func:`scorecard_summary`, :func:`scorecard_pairs`); None = no scorecard (records byte-equal)
+    score_round: int | None = None
 
     @property
     def block(self) -> int:
@@ -643,7 +662,7 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         _validate(mc, gdm, f"g{i}:{map_name}:bot{bot_side}:{opp_label}")
         jit = (jb, jo) if bot_side == 0 else (jo, jb)
         jobs.append(MatchJob(config=mc, players=players, tag=f"g{i}:{map_name}:bot{bot_side}:{opp_label}",
-                             record_actions=bool(cfg.record_actions)))
+                             record_actions=bool(cfg.record_actions), score_round=cfg.score_round))
         metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
                               jitter=jit, latency_s=lat, mode=mode, ruleset=ruleset,
                               pro_rules=(pro_row["mode"], pro_row["ruleset"]) if pro_row is not None else None,
@@ -717,6 +736,10 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
     noise = {k: r["noise"] for k, r in (("bot", rb), ("opp", ro)) if r.get("noise")}
     if noise:  # observation noise (eval.noise.NoisyPlayer): absent without a spec (records byte-equal)
         rec["noise"] = noise
+    card = getattr(o, "scorecard", None)
+    if card is not None:  # EvalConfig.score_round: absent without it (records byte-equal)
+        rec["scorecard"] = {**{k: v for k, v in card.items() if k != "players"},
+                            "bot": dict(card["players"][b]), "opp": dict(card["players"][1 - b])}
     pro = ro.get("pro")
     if pro is not None:  # a ``pro`` opponent (players/pro.py): the record it played and its counters
         rec.update(pro_match_id=pro.get("match_id"), pro_slot=pro.get("slot"), pro_name=pro.get("name"),
@@ -775,7 +798,77 @@ def summarize(cfg: EvalConfig, records: Sequence[dict[str, Any]], *, wall_s: flo
     pro = _pro_summary(records)
     if pro is not None:
         out["pro"] = pro
+    card = scorecard_summary(records)
+    if card is not None:
+        out["scorecard"] = card
     return out
+
+
+#: the scorecard fields whose bot-minus-opponent difference the summary aggregates
+SCORECARD_FIELDS = ("lives", "cash", "income", "tower_value", "towers", "tiers")
+
+
+def scorecard_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The records' ``scorecard`` s (``EvalConfig.score_round``): the bot's and the opponent's survival over all games
+    (alive at the scorecard; a game that ended before the round is scored on its final state), the games that ended
+    before the round (``ended_before``) and, per seat, those it ended dead before the round (``bot_dead_before`` /
+    ``opp_dead_before``: an early rush kills a replayed pro that cannot react); and per field of
+    :data:`SCORECARD_FIELDS` the mean and median of bot minus opponent over the ``both_alive`` games only (both seats
+    alive at the round; None when there is none). None: no scorecard."""
+    import statistics
+
+    cs = [r["scorecard"] for r in records if r.get("scorecard") is not None]
+    if not cs:
+        return None
+    n = len(cs)
+    both = [c for c in cs if c["bot"]["alive"] and c["opp"]["alive"]]
+    diff: dict[str, Any] = {}
+    for f in SCORECARD_FIELDS:
+        d = [float(c["bot"][f]) - float(c["opp"][f]) for c in both]
+        diff[f] = {"mean": sum(d) / len(d), "median": float(statistics.median(d))} if d else None
+    bot_alive = sum(1 for c in cs if c["bot"]["alive"])
+    opp_alive = sum(1 for c in cs if c["opp"]["alive"])
+    return {"games": n, "score_round": cs[0]["score_round"], "ended_before": sum(1 for c in cs if c["ended_before"]),
+            "bot_dead_before": sum(1 for c in cs if c["ended_before"] and not c["bot"]["alive"]),
+            "opp_dead_before": sum(1 for c in cs if c["ended_before"] and not c["opp"]["alive"]),
+            "bot_alive": bot_alive, "opp_alive": opp_alive, "survival": bot_alive / n, "opp_survival": opp_alive / n,
+            "both_alive": len(both), "diff": diff}
+
+
+def scorecard_pairs(base: Sequence[dict[str, Any]], variant: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """Paired scorecards on common games (the ablation's): the variant is "better" on a pair when the bot is alive
+    at the scorecard in the variant's game and not in the base's (survival), or when its income minus the
+    opponent's is higher (income difference); "worse" the other way, "equal" else. ``income_diff.mean``: the mean
+    of (variant's income difference - base's). None: no paired scorecards."""
+    ps = [(a["scorecard"], b["scorecard"]) for a, b in zip(base, variant)
+          if a.get("scorecard") is not None and b.get("scorecard") is not None]
+    if not ps:
+        return None
+
+    def count(vals: list[tuple[float, float]]) -> dict[str, int]:
+        return {"better": sum(1 for v, u in vals if v > u), "equal": sum(1 for v, u in vals if v == u),
+                "worse": sum(1 for v, u in vals if v < u)}
+
+    surv = [(float(bool(b["bot"]["alive"])), float(bool(a["bot"]["alive"]))) for a, b in ps]
+    inc = [(float(b["bot"]["income"]) - float(b["opp"]["income"]), float(a["bot"]["income"]) - float(a["opp"]["income"]))
+           for a, b in ps]
+    return {"games": len(ps), "survival": count(surv),
+            "income_diff": {**count(inc), "mean": sum(v - u for v, u in inc) / len(inc)}}
+
+
+def fmt_scorecard(card: dict[str, Any] | None, who: str = "bot") -> list[str]:
+    """The markdown lines of a :func:`scorecard_summary` (none for None): one header line and one table."""
+    if not card:
+        return []
+    n, nb = card["games"], card["both_alive"]
+    lines = ["", f"Scorecard at round {card['score_round']} ({n} games, {card['ended_before']} ended before the round: "
+                 f"{who} dead before it in {card['bot_dead_before']}, opponent in {card['opp_dead_before']}): {who} "
+                 f"alive {card['bot_alive']}/{n} ({100 * card['survival']:.0f}%), opponent alive "
+                 f"{card['opp_alive']}/{n}; {who} minus opponent over the {nb} games with both alive at the round:",
+             "", f"| field | mean diff (n={nb}) | median diff (n={nb}) |", "|---|---|---|"]
+    lines += [f"| {f} | {d['mean']:+.1f} | {d['median']:+.1f} |" if d else f"| {f} | - | - |"
+              for f, d in card["diff"].items()]
+    return lines
 
 
 #: the ``pro_stats`` counters the summary totals
@@ -1036,9 +1129,13 @@ def _ablation(cfg: EvalConfig, flag: str, cfg_b: EvalConfig, records: Sequence[d
     mean = sum(diffs) / len(diffs)
     sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / max(1, len(diffs) - 1))
     half = Z95 * sd / math.sqrt(len(diffs))
-    return {"flag": flag, "variant": cfg_b.bot, "variant_summary": vs, "pairs": rate(x), "pair_elo": elo(x),
-            "sprt": cfg.sprt.as_dict(x), "mean_score_diff": mean, "mean_score_diff_ci": [mean - half, mean + half],
-            "records": list(rec_b)}
+    out = {"flag": flag, "variant": cfg_b.bot, "variant_summary": vs, "pairs": rate(x), "pair_elo": elo(x),
+           "sprt": cfg.sprt.as_dict(x), "mean_score_diff": mean, "mean_score_diff_ci": [mean - half, mean + half],
+           "records": list(rec_b)}
+    cp = scorecard_pairs(records, rec_b)
+    if cp is not None:  # EvalConfig.score_round
+        out["scorecard_pairs"] = cp
+    return out
 
 
 def _check_nested(cfg: EvalConfig) -> None:
@@ -1134,6 +1231,7 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
                       f"{t['deferred']} ({t['deferred_done']} bought later), dropped {t['dropped']} "
                       f"{pro['dropped_by'] or ''}, refused {t['refused']} {pro['refused_by'] or ''}, queue retries "
                       f"{t['retried']}."]
+    lines += fmt_scorecard(s.get("scorecard"))
     for ab in s.get("ablations") or ():
         vs, ps = ab["variant_summary"], ab["sprt"]
         lo, hi = ab["mean_score_diff_ci"]
@@ -1145,6 +1243,13 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
                       f"[{ps['lower']:+.2f}, {ps['upper']:+.2f}] -> **{ps['decision'] or 'undecided'}**.",
                   "", "| map | side | variant W-D-L score [95% CI] | variant Elo [95% CI] |", "|---|---|---|---|"]
         lines += [f"| {c['map']} | {c['side']} | {fmt_rate(c['rate'])} | {fmt_elo(c['elo'])} |" for c in vs["cells"]]
+        lines += fmt_scorecard(vs.get("scorecard"), "variant")
+        cp = ab.get("scorecard_pairs")
+        if cp:
+            sv, ic = cp["survival"], cp["income_diff"]
+            lines += ["", f"Scorecard pairs (variant vs bot on the same {cp['games']} games): survival better / equal "
+                          f"/ worse {sv['better']} / {sv['equal']} / {sv['worse']}; income difference better / equal "
+                          f"/ worse {ic['better']} / {ic['equal']} / {ic['worse']} (mean {ic['mean']:+.1f})."]
     if s.get("games_per_s"):
         lines += ["", f"Wall {s['wall_s']:.0f} s, {s['games_per_s']:.3f} games/s on {m.get('workers') or 'all'} "
                       f"workers."]

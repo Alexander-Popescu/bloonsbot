@@ -51,6 +51,12 @@ the bot causes, and the bot sees its exact cash and income (memory visibility). 
 so this opponent as built does not separate bots. The user's question "does the bot beat most pros?" is not
 answered by it: the only reacting opponents are the best-response rusher (harder than any human) and the ladder.
 
+The harness now has a scorecard for this (branch `eval-pro-r14`, `tools/evaluate.py --score-round 14`): both seats'
+alive / lives / cash / income / tower value at the first tick of round 14, survival over all games, each seat's
+dead-before-14 count, and the bot-minus-opponent mean and median over the games with both alive (n stated). The
+scorecard's measure is the bot at `attack=0` vs the pro's recorded sends at round 14 (`--bot search:defence_only`, so
+the bot's rushes do not kill the pro early); the next pro-opponent run is measured by it, not by the win (not run yet).
+
 What it does say:
 - **The replay is mostly faithful.** 30280 submissions of 29704 inputs, 10918 accepted after 18985 queue-full
   retries (pros hold the send button; the sim's queue frees a few ticks later), 1730 deferred for cash of which
