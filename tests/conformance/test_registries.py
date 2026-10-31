@@ -281,6 +281,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       # analysis only reports query latency; results never depend on the clock
                       "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
                       "analysis/selective_pop.py",
+                      # the pro yardstick only reports build / score wall time (propos.wall_s); positions, scores
+                      # and fidelity never read the clock
+                      "trace/propos.py",
                       # the decision layer only measures/reports latency; decisions depend on work budgets, not time
                       "decision/arena.py", "decision/executor.py", "decision/latency.py", "decision/player.py",
                       "decision/queries.py",  # QueryResult.wall_s: reporting only (budgets are forks / ticks)
