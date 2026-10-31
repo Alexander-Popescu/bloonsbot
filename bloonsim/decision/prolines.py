@@ -26,15 +26,22 @@ Section 3.2, as implemented:
   p50 of ``cash_before`` minus the step's price when positive, only when ``by_round > min_round`` (else 0);
   ``book_slot`` = the step's ordinal among the line's place steps of its type; ``target`` steps take the members'
   majority mode (ties: the medoid's);
-* eco windows from the members' sends: per round the eco-send rate (eco sends per member still playing that round)
-  and the median kept-back cash (``cash_before - cost`` of the eco sends); a new window starts where the rate turns
-  on / off or changes by more than a factor :data:`RATE_FACTOR` = 2, or where the kept-back cash moves by more than
-  one payout (median ``income_before`` of that round's eco sends). ``reserve`` = the window's kept-back median
-  (>= 0), ``enabled`` = rate > 0, ``start_round`` = the first round with an eco send (all windows), and the rate is
-  stored and enforced: ``sends_per_round`` = the rate of the window's first round (2 decimals; None in a window
-  without eco), which both players
-  enforce as a quota over the window (at most ``floor(sends_per_round x (r - from_round + 1))`` eco sends by the end
-  of round ``r``: ``ScriptedPlayer._eco_quota_left``, the scripted eco sends and ``actions.EcoOneAction``);
+* eco windows from the members' sends: per round the eco-send rate (eco sends per member still playing that round),
+  smoothed over a centred :data:`SMOOTH` = 3-round window (rounds ``r-1 .. r+1`` clipped to [first eco round,
+  ``last``], ``last`` = the members' last recorded round), and the median kept-back cash (``cash_before - cost`` of
+  the eco sends). Rounds before the first eco send are off; after it a round is off only inside a run of at least
+  :data:`OFF_RUN` = 3 consecutive rounds without an eco send (a deliberate stop; a shorter gap stays inside the
+  surrounding eco window). A new window starts where the state turns on / off, where the smoothed rate of a round
+  with eco sends changes by more than a factor :data:`RATE_FACTOR` = 2 against the window's first round (a gap's
+  rounds never open a window), or where the kept-back cash moves by
+  more than one payout (median ``income_before`` of that round's eco sends). A final off window that starts within
+  :data:`TAIL_ROUNDS` = 3 rounds of ``last`` is dropped (the data ended, the eco did not: the previous eco window runs
+  to the end of the game). ``reserve`` = the window's kept-back median (>= 0), ``enabled`` = the window is on,
+  ``start_round`` = the first round with an eco send (all windows), and the rate is stored and enforced:
+  ``sends_per_round`` = the smoothed rate of the window's first round (2 decimals; None in a window without eco),
+  which both players enforce as a quota over the window (at most ``floor(sends_per_round x (r - from_round + 1))``
+  eco sends by the end of round ``r``: ``ScriptedPlayer._eco_quota_left``, the scripted eco sends and
+  ``actions.EcoOneAction``);
 * ``base`` = the ``meta`` line's base (reactions, boosts, no scheduled rushes) with ``towers`` = the loadout key's
   towers, validated through ``line_from_dict`` -> ``to_config``.
 
@@ -72,6 +79,11 @@ K0 = 6
 MAX_EDIT = 2
 #: eco-rate change that opens a new eco window
 RATE_FACTOR = 2.0
+#: [pro-eco-rate] the centred smoothing window of the eco rate (rounds), the shortest run of rounds without an eco
+#: send that turns eco off, and the rounds before the data's end within which a final off window is dropped
+SMOOTH = 3
+OFF_RUN = 3
+TAIL_ROUNDS = 3
 #: the plans directory of the pro lines and the pooled sub-directory
 PRO_DIR = PLANS_DIR / "pro"
 POOL = "_pool"
@@ -384,23 +396,48 @@ def eco_windows(members: Sequence[Seq], policy: Any) -> tuple[EcoWindow, ...]:
         payout.append(quantile(inc, 0.5) if inc else None)
     first = next((r for r, x in enumerate(rate) if x > 0), None)
     base = replace(policy, start_round=first if first is not None else 0)
-    bounds: list[tuple[int, float, float]] = []  # (from_round, rate, reserve)
+    # [pro-eco-rate] on / off per round: off before the first eco send and inside runs of >= OFF_RUN rounds without
+    # one; the rate smoothed over the centred SMOOTH-round window clipped to [first, last]
+    on = [False] * (last + 1)
+    smooth = [0.0] * (last + 1)
+    if first is not None:
+        half = SMOOTH // 2
+        for r in range(first, last + 1):
+            lo, hi = max(first, r - half), min(last, r + half)
+            smooth[r] = sum(rate[lo:hi + 1]) / (hi - lo + 1)
+        r = first
+        while r <= last:
+            if rate[r] > 0:
+                on[r] = True
+                r += 1
+                continue
+            end = r
+            while end + 1 <= last and rate[end + 1] == 0:
+                end += 1
+            if end - r + 1 < OFF_RUN:
+                for k in range(r, end + 1):
+                    on[k] = True
+            r = end + 1
+    bounds: list[tuple[int, bool, float, float]] = []  # (from_round, on, smoothed rate, reserve)
     for r in range(last + 1):
         res = max(0.0, kept[r]) if kept[r] is not None else None
+        x = smooth[r] if on[r] else 0.0
         if not bounds:
-            bounds.append((0, rate[0], res or 0.0))
+            bounds.append((0, on[0], x, res or 0.0))
             continue
-        _, cr, cres = bounds[-1]
-        x = rate[r]
-        change = (cr > 0) != (x > 0) or (cr > 0 and x > 0 and max(cr, x) / min(cr, x) > RATE_FACTOR)
+        _, con, cr, cres = bounds[-1]
+        # a short gap's rounds (on, no send) never open a window: the rate is compared only on rounds with sends
+        change = con != on[r] or (cr > 0 and x > 0 and rate[r] > 0 and max(cr, x) / min(cr, x) > RATE_FACTOR)
         change = change or (res is not None and payout[r] is not None and abs(res - cres) > payout[r])
         if change:
-            bounds.append((r, x, res if res is not None else (0.0 if x == 0 else cres)))
-    # [pro-eco-rate] the window's rate is the quota both players enforce (EcoPolicy.sends_per_round); a window
-    # without eco (rate 0, disabled) stores none, so the planner's eco_toggle turning it on gives today's eco there
-    # rather than a quota of zero sends
-    return tuple(EcoWindow(fr, replace(base, enabled=x > 0, sends_per_round=round(x, 2) if x > 0 else None),
-                           round(res, 2)) for fr, x, res in bounds)
+            bounds.append((r, on[r], x, res if res is not None else (cres if on[r] else 0.0)))
+    # a final off window that starts within TAIL_ROUNDS of the data's end: the data ended, not the eco
+    if len(bounds) > 1 and not bounds[-1][1] and bounds[-2][1] and last - bounds[-1][0] <= TAIL_ROUNDS:
+        bounds.pop()
+    # the window's rate is the quota both players enforce (EcoPolicy.sends_per_round); a window without eco stores
+    # none, so the planner's eco_toggle turning it on gives today's eco there rather than a quota of zero sends
+    return tuple(EcoWindow(fr, replace(base, enabled=o, sends_per_round=round(x, 2) if o and x > 0 else None),
+                           round(res, 2)) for fr, o, x, res in bounds)
 
 
 # =====================================================================================================
