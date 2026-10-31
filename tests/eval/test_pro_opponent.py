@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from bloonsim.eval.harness import EvalConfig, build_jobs, evaluate, parse_spec, to_markdown
+from bloonsim.eval.harness import BOT_POWERS, EvalConfig, build_jobs, evaluate, parse_spec, to_markdown
 from bloonsim.match import actions as A
 from bloonsim.match.pool import PoolError
 from bloonsim.trace import dataset_tables as DT
@@ -173,8 +173,11 @@ def test_one_short_harness_game_against_the_pro(cgd, dataset: Path) -> None:
     assert all((r["mode"], r["ruleset"], r["pro_mode"], r["pro_ruleset"]) == ("Arena", "Default", "Arena", "Default")
                for r in s["records"])
     assert s["rules"] == {"Arena/Default": 2}
+    assert all(r["bot_powers"] == list(BOT_POWERS) for r in s["records"])
+    assert s["bot_powers"] == {"+".join(BOT_POWERS): 2}
     md = to_markdown(s)
     assert "Pro opponent: " in md and "distinct records" in md and "Rules: Arena/Default (2 games)." in md
+    assert f"Bot powers: {'+'.join(BOT_POWERS)} (2 games)." in md
     # --mode Assault: the pro game plays Assault (the record's ruleset kept), its record's rules still stamped
     s2 = evaluate(dataclasses.replace(cfg, mode="Assault"), cgd)
     assert all((r["mode"], r["ruleset"], r["pro_mode"]) == ("Assault", "Default", "Arena") for r in s2["records"])
@@ -203,13 +206,24 @@ def test_rules_flags_reach_the_match_config_and_defaults_are_unchanged(cgd, data
     assert all(m.pro_rules == ("Arena", "Default") for m in pmetas)
     # the pro slot keeps its recorded powers under the record's rules (Arena Default: free choice, up to 3)
     for j, m in zip(pro, pmetas):
-        assert j.config.loadouts[m.bot_side].powers == ()
+        # Arena/Default forces no powers: the bot gets the three boosts its PowerPolicy uses
+        assert tuple(j.config.loadouts[m.bot_side].powers) == BOT_POWERS == m.bot_powers
         opp = 1 - m.bot_side
         want = POWERS if dict(j.players[opp].params)["slot"] == 1 else ()
         assert tuple(j.config.loadouts[opp].powers) == want
-    forced, _ = build_jobs(dataclasses.replace(base, opponent="pro", dataset=str(dataset), mode="Assault",
-                                               ruleset="FreePowerups_BoostsOnly"), cgd, 0, 2)
+    nop, nmetas = build_jobs(dataclasses.replace(base, opponent="pro", dataset=str(dataset), bot_powers=()), cgd, 0, 4)
+    assert all(j.config.loadouts[m.bot_side].powers == () and m.bot_powers == () for j, m in zip(nop, nmetas))
+    own, ometas = build_jobs(dataclasses.replace(base, mode="Arena", ruleset="Default",
+                                                 bot_powers=("TowerPower_Boost",)), cgd, 0, 2)
+    assert all(j.config.loadouts[m.bot_side].powers == ("TowerPower_Boost",) for j, m in zip(own, ometas))
+    forced, fmetas = build_jobs(dataclasses.replace(base, opponent="pro", dataset=str(dataset), mode="Assault",
+                                                    ruleset="FreePowerups_BoostsOnly", bot_powers=()), cgd, 0, 2)
     assert {(j.config.mode, j.config.ruleset) for j in forced} == {("Assault", "FreePowerups_BoostsOnly")}
+    for j, m in zip(forced, fmetas):  # forcing rules: the forced set (an empty loadout entry, as before)
+        assert j.config.loadouts[m.bot_side].powers == () and m.bot_powers == BOT_POWERS
+    for m in metas:  # the default rules (BoostsOnly) force the same three: the default configs are unchanged
+        assert m.bot_powers == BOT_POWERS
+    assert all(j.config.loadouts[m.bot_side].powers == () for j, m in zip(jobs, metas))
     for bad, word in (("mode", "Nope"), ("ruleset", "Nope")):
         with pytest.raises(PoolError, match="Nope"):
             build_jobs(dataclasses.replace(base, **{bad: word}), cgd, 0, 2)

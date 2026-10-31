@@ -83,6 +83,9 @@ FreePowerups_BoostsOnly, every result before 2026-10-31), a ``pro`` game its rec
 ``match.match.validate_config`` under its rules' GameData when its job is built (``PoolError`` "config" naming the
 rules); a batch with several rules runs ``run_matches`` once per rules (:func:`run_grouped`). Every game record has
 ``mode`` / ``ruleset``, the summary ``rules`` (``"<mode>/<ruleset>" -> games``) and the markdown header names them.
+The bot's powers: the rules' forced set when they force one (BoostsOnly: as before), else ``EvalConfig.bot_powers``
+(``--bot-powers a,b,c`` / ``none``; default :data:`BOT_POWERS`, the three its PowerPolicy uses); stamped per game
+(``bot_powers``) and counted in the summary / header.
 
 A game that reaches the round / tick limit is adjudicated (``adjudicate="lives"``: more lives wins, equal lives is a
 draw; ``"draw"``: every limit is a draw).
@@ -119,6 +122,8 @@ EXPLOITERS = Path(__file__).with_name("exploiters.json")
 COMPETITIVE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam")
 TICKS_PER_S = 60
 SCRIPTED_SHORT = ("meta", "easy")
+#: the bot's default powers under rules that force none: the ones its PowerPolicy knows how to use
+BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -183,6 +188,9 @@ class EvalConfig:
     #: MatchConfig defaults (Assault / FreePowerups_BoostsOnly), except a ``pro`` game, which plays its record's own
     mode: str | None = None
     ruleset: str | None = None
+    #: the bot's powers in every game whose rules force none (Arena/Default, RandomTrio; rules that force a set, e.g.
+    #: BoostsOnly, give it that set as before): None = :data:`BOT_POWERS`, () = none (``--bot-powers none``)
+    bot_powers: tuple[str, ...] | None = None
 
     @property
     def block(self) -> int:
@@ -522,6 +530,8 @@ class GameMeta:
     ruleset: str = field(default="", repr=False)
     #: a ``pro`` game: the record's own (mode, ruleset)
     pro_rules: tuple[str, str] | None = field(default=None, repr=False)
+    #: the bot's powers in this game (the rules' forced set, else its loadout's)
+    bot_powers: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _draw_player(rng: np.random.Generator, j: Jitter) -> tuple[int, int, int]:
@@ -612,7 +622,13 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         def slot_powers(slot: int) -> tuple[str, ...]:
             # a pro slot keeps its recorded powers (``trace.diff._rules_powers`` under the game's rules, as
             # ``trace.propos.record_config``; ``powers=0`` in the spec: none); every other loadout names none
-            if slot == bot_side or pro_row is None or not opp_params.get("powers", 1):
+            if slot == bot_side:
+                # the bot: the rules' forced set (an empty loadout entry) when they force one, else --bot-powers /
+                # BOT_POWERS
+                if gdm.rules.forced_powers:
+                    return ()
+                return tuple(BOT_POWERS if cfg.bot_powers is None else cfg.bot_powers)
+            if pro_row is None or not opp_params.get("powers", 1):
                 return ()
             from bloonsim.trace import diff as D
 
@@ -630,7 +646,8 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
                              record_actions=bool(cfg.record_actions)))
         metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
                               jitter=jit, latency_s=lat, mode=mode, ruleset=ruleset,
-                              pro_rules=(pro_row["mode"], pro_row["ruleset"]) if pro_row is not None else None))
+                              pro_rules=(pro_row["mode"], pro_row["ruleset"]) if pro_row is not None else None,
+                              bot_powers=tuple(gdm.rules.forced_powers or mc.loadouts[bot_side].powers)))
     return jobs, metas
 
 
@@ -691,7 +708,7 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
         "jitter": {"bot": list(m.jitter[b]), "opp": list(m.jitter[1 - b])}, "latency_s": m.latency_s,
         "bot_leaks": rb.get("leaks", []), "state_hash": o.state_hash, "rejected": o.rejected,
         "visibility": cfg.visibility, "versions": game_versions(cfg.bot_spec, m.jitter[b][2]),
-        "mode": m.mode or DEFAULT_MODE, "ruleset": m.ruleset or DEFAULT_RULESET,
+        "mode": m.mode or DEFAULT_MODE, "ruleset": m.ruleset or DEFAULT_RULESET, "bot_powers": list(m.bot_powers),
     }
     if m.pro_rules is not None:  # the pro record's own rules (played unless --mode / --ruleset said otherwise)
         rec["pro_mode"], rec["pro_ruleset"] = m.pro_rules
@@ -752,6 +769,8 @@ def summarize(cfg: EvalConfig, records: Sequence[dict[str, Any]], *, wall_s: flo
         #: the rules the games were played under ("<mode>/<ruleset>" -> games)
         "rules": dict(sorted(Counter(f"{r.get('mode') or DEFAULT_MODE}/{r.get('ruleset') or DEFAULT_RULESET}"
                                      for r in records).items())),
+        #: the bot's powers ("a+b+c" or "none" -> games)
+        "bot_powers": dict(sorted(Counter("+".join(r.get("bot_powers") or ()) or "none" for r in records).items())),
     }
     pro = _pro_summary(records)
     if pro is not None:
@@ -1067,7 +1086,9 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
              + (f", network latency U[{j['latency_s'][0]:g}, {j['latency_s'][1]:g}] s" if j["latency_s"][1] > 0
                 else ", no network latency") + f". Visibility: {c.get('visibility', 'hidden')}."
              + (" Rules: " + ", ".join(f"{k} ({v} games)" for k, v in s["rules"].items()) + "."
-                if s.get("rules") else ""),
+                if s.get("rules") else "")
+             + (" Bot powers: " + ", ".join(f"{k} ({v} games)" for k, v in s["bot_powers"].items()) + "."
+                if s.get("bot_powers") else ""),
              fmt_versions(s.get("versions")),
              "",
              f"**Overall: {fmt_rate(ov['rate'])} (W-D-L, score [95% CI]), Elo {fmt_elo(ov['elo'])}.** "
