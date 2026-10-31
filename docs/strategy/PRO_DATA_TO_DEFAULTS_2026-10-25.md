@@ -859,6 +859,22 @@ the bot, so this is a floor that does not separate bots, not a strength measure.
 are lost in replay (cash deferrals, lost refs, `invalid_argument` refusals). Next: score survival and income at
 round 14 rather than the win; design item: a reacting layer over the replay (recorded build and eco pace, sends
 and fixes from the finders).
+*Lines rebuilt (same day, `pro-eco-rate` + `pro-line-spots` merged):* all 339 pro lines carry the members'
+per-round eco rate (3-round smoothing, an off window only for a 3-round gap, reserve 0, windows split on rate
+only: median 5 windows, rates p50 7.5 / p90 37 sends per round, 128 lines end with a genuine eco stop) and, on
+per-map lines, the medoid's recorded spot and side on every place step (`position_side`; pool lines none). The
+offline evaluation is neutral to both changes, as it should be (the finders are off in it, so neither the eco holds
+nor placement quality are scored): rate build broken 7 / violation 33 / eco_adv -7498 -> -7454 per line median,
+spots build broken total 2342 -> 2277 (45 lines better, 23 worse, 271 same), medians unchanged
+(`docs/strategy/results/pro_lines_eval_2026-10-31_rate.md`, `_spots.md`). The judges of these changes are the
+follow yardstick (spot median 106 px before) and the paired Arena run.
+*Pro-opponent records read (same day, `pro_opponent_2026-10-31.md` "Losses and early ends"):* 22 of the bot's 74
+wins end by round 6 (15 in round 4) with the replayed pro at 0 lives and hundreds of its inputs unplayed: the bot's
+early rush kills a pro who built eco-first against an opponent who did not rush, so the win rate measures the
+replay's inability to react. All six losses (and both of champion 0's) are side-1 games emptied by one round 13-14
+send after no earlier leaks; in two of them champion 0 held the same send with no leak, so the eco-above-holds keys
+of `pro.json` are a suspect and the Arena paired run ablates them separately from the book. The next pro-opponent
+measure is a scorecard at round 14 (branch `eval-pro-r14`) with the bot at `attack=0`, so the recorded sends arrive.
 
 Still open:
 

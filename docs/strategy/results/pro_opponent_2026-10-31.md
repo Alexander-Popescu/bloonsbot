@@ -70,3 +70,39 @@ To make the opponent informative: (1) a reacting layer on top of the replay (the
 but sends and defence fixes chosen by the bot's own finders when the recorded ones no longer fit), or (2) the
 replay restricted to the pro's eco and build while the bot is scored on survival and income at round 14, not on
 the win. (2) is a report change only and is the next step; (1) is a design item.
+
+## Losses and early ends (coordinator, 2026-10-31, from the run's game records)
+
+**The six losses are one pattern.** All six pro-book losses, and both champion-0 losses, are side-1 games (the bot
+on the right, the pro replaying a left-recorded slot; side-0 games replay right-recorded slots, so the two sides
+draw different pros). Each lost game has no leak or a handful before round 13, then 114 to 147 lives go in a single
+round:
+
+| game | map | pro (record/slot) | bot end | leaks per round | champion 0 on the same draw |
+|---|---|---|---|---|---|
+| 11 | park | Testing.. DUDOUGM/0 | r13 | r8 5, r9 5, r13 114 | lost r16 (same send, two rounds later) |
+| 21 | park | FaZe_SwEaT DUDOUXD/0 | r14 | r14 143 | won r10, 0 leaks (killed the pro first) |
+| 25 | offside | KiLlZbRaDz DUDOLAP/0 | r13 | r9 4, r13 131 | won r13, 2 leaks |
+| 27 | interchange | ninjayas DUDOPAW/0 | r14 | r13 10, r14 115 | lost r14 (same) |
+| 71 | park | Alfie DUEKDSG/0 | r14 | r14 147 | won r17, 0 leaks (held the same send) |
+| 75 | offside | Artherolc1616 DUDOYPB/0 | r14 | r14 142 | won r13, 0 leaks |
+
+In four of the six draws champion 0 wins: twice by killing the pro earlier, twice by holding the very send that
+empties the pro-behaviour bot (71, 75). The pro behaviour here is the book plus `eco.above_fix_hold` and
+`eco.in_danger` = True (hash 786fca05...), so the suspect is eco running above a fix hold into the round 13-14
+send: the defence is short when the recorded all-in arrives. The Arena paired run should ablate the two eco keys
+separately from the book before either ships in a champion.
+
+**Most wins are the early-rush artifact.** 22 of the bot's 74 wins end by round 6, 15 of them in round 4, with
+the pro at 0 lives. The pro's inputs up to then were accepted (0 deferred, 0 dropped in nearly all of them) and 28
+to 1141 inputs remain unplayed: the recorded pro built eco-first against an opponent who did not rush at round 3-4,
+the bot's early rush kills a defence that was never meant to hold it, and the open-loop replay cannot answer. The
+pro reaches round 14 in about 39 of 80 games. The win rate therefore measures the replay's inability to react
+far more than the bot's strength, and a scorecard at round 14 inherits the problem unless the pro is still alive.
+
+**What the next pro-opponent run should be.** Pair the round-14 scorecard (branch `eval-pro-r14`) with a bot that
+does not rush: `SearchConfig.attack=False` (preset `defence_only`, or `attack=0` in the bot spec) keeps the eco
+sends and the fixes but plays no kill. Then the pro's recorded sends arrive on schedule, and the scorecard compares
+lives, cash, income and tower value at round 14 against a real pro's send timing, which is exactly where the bot
+loses to the br rusher and to the pro. The side-1 question stays open: both bots' losses are all on side 1, but the
+per-side pro pools differ, so a mirrored rerun (the same records with the map sides swapped) is the test.
