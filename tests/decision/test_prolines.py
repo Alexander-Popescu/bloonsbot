@@ -11,6 +11,7 @@ import pytest
 
 from bloonsim.decision import prolines as PL
 from bloonsim.decision.lines import ensure_steps_match, load_line
+from bloonsim.players.scripted import EcoPolicy
 
 LOADOUT = ["NinjaMonkey", "BananaFarm", "BoomerangThrower"]
 KEY = "BananaFarm+BoomerangThrower+NinjaMonkey"
@@ -116,30 +117,69 @@ def test_line_shape_gates_and_describe():
         (4, 4, 0.0),
         (4, 6, 0.0)]
     assert b[0].book_slot == 0 and b[1].book_slot == 0 and b[6].mode == "Strong"
-    # eco windows: off, on from r3 keeping the median kept-back $325, off at r5, on at r6 keeping $1400, off at r7
+    # eco windows (rates smoothed over 3 rounds: r3 2.0, r4 1.33, r5 0.83, r6 0.17, r7 0.17, r8 0): off, on from r3
+    # keeping the median kept-back $325 (the one-round r5 gap stays inside), a slower window at r6 keeping $1400 to
+    # the end (the r7-r8 gap is short and trails the data)
     assert [(w.from_round, w.policy.enabled, w.reserve) for w in line.eco] == [
-        (0, False, 0.0), (3, True, 325.0), (5, False, 0.0), (6, True, 1400.0), (7, False, 0.0)]
+        (0, False, 0.0), (3, True, 325.0), (6, True, 1400.0)]
     assert all(w.policy.start_round == 3 for w in line.eco)
     assert line.describe() == (
-        f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3 keep $325, r5+:off>=3, r6+:eco>=3 keep $1400, "
-        "r7+:off>=3; first steps: place BananaFarm@r1 slot0, place NinjaMonkey@r1-2 $300 slot0, "
-        "upgrade t0.0@r2-3 $750, upgrade t1.1@r2")
+        f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3 keep $325, r6+:eco>=3 keep $1400; first steps: "
+        "place BananaFarm@r1 slot0, place NinjaMonkey@r1-2 $300 slot0, upgrade t0.0@r2-3 $750, upgrade t1.1@r2")
     assert not line.base.rushes and not line.base.rush_schedule
 
 
 def test_eco_windows_store_the_rate():
-    """[pro-eco-rate] Each window's policy carries the eco-send rate of its first round (eco sends per member still
-    playing, 2 decimals) as ``sends_per_round``: r3 2 + 2 sends of 2 members = 2.0, r6 one send = 0.5; the windows
-    without eco store none (a planner ``eco_toggle`` turning one on must not get a quota of zero)."""
+    """[pro-eco-rate] Each window's policy carries the smoothed eco-send rate of its first round (eco sends per
+    member still playing, mean over rounds r-1..r+1 clipped to [first eco round, last], 2 decimals) as
+    ``sends_per_round``; the windows without eco store none (a planner ``eco_toggle`` turning one on must not get a
+    quota of zero)."""
     _, line, _ = _top([player_a(), player_b(), player_other()])
     assert [(w.from_round, w.policy.sends_per_round) for w in line.eco] == [
-        (0, None), (3, 2.0), (5, None), (6, 0.5), (7, None)]
+        (0, None), (3, 2.0), (6, 0.17)]
     members = [PL.seq_row(r) for r in (player_a(), player_b(), {**player_b(), "match_id": "m9", "eco_sends": [
         _eco(3, 450.0)]})]
-    from bloonsim.players.scripted import EcoPolicy
-
     ws = PL.eco_windows(members, EcoPolicy())
-    assert ws[1].from_round == 3 and ws[1].policy.sends_per_round == round(5 / 3, 2) == 1.67
+    assert ws[1].from_round == 3 and ws[1].policy.sends_per_round == 1.5  # r3 5/3, r4 4/3: mean 1.5
+
+
+def _eco_member(counts, last_round):
+    """One planted member: ``counts`` = {round: eco sends}."""
+    eco = [_eco(r, 400.0) for r, n in sorted(counts.items()) for _ in range(n)]
+    return PL.seq_row(_row("e1", 0, 1.0, "win", [], eco, last_round=last_round))
+
+
+def _windows(counts, last_round):
+    return [(w.from_round, w.policy.enabled, w.policy.sends_per_round)
+            for w in PL.eco_windows([_eco_member(counts, last_round)], EcoPolicy())]
+
+
+def test_eco_rate_is_smoothed_over_three_rounds():
+    """1, 3, 2 sends in r2-r4: the smoothed rates 2.0, 2.0, 2.5 make one window storing 2.0 (raw: 1.0, and a
+    factor-3 split at r3)."""
+    assert _windows({2: 1, 3: 3, 4: 2}, 4) == [(0, False, None), (2, True, 2.0)]
+
+
+def test_a_short_eco_gap_stays_inside_the_window():
+    """No send in r5 (one round), or in r5-r6 (two; smoothed 0.67 there): the gap stays inside the r2 eco window."""
+    two = {r: 2 for r in (2, 3, 4, 6, 7, 8, 9, 10)}
+    assert _windows(two, 10) == [(0, False, None), (2, True, 2.0)]
+    assert _windows({r: 2 for r in (2, 3, 4, 7, 8, 9, 10)}, 10) == [(0, False, None), (2, True, 2.0)]
+
+
+def test_a_three_round_gap_opens_an_off_window():
+    """No send in r5-r7: a deliberate stop, an off window; eco again from r8 (smoothed (0 + 2 + 2) / 3)."""
+    counts = {r: 2 for r in (2, 3, 4, 8, 9, 10)}
+    assert _windows(counts, 10) == [(0, False, None), (2, True, 2.0), (5, False, None), (8, True, 1.33)]
+
+
+def test_a_trailing_off_window_is_dropped():
+    """Eco r2-r6, data to r9: the off run r7-r9 starts within 3 rounds of the end, so the eco window runs to the end
+    of the game; with data to r12 (off from r7, 5 rounds before the end) the stop is kept."""
+    counts = {r: 2 for r in range(2, 7)}
+    assert _windows(counts, 9) == [(0, False, None), (2, True, 2.0)]
+    assert _windows(counts, 12) == [(0, False, None), (2, True, 2.0), (7, False, None)]
+    assert _windows({}, 9) == [(0, False, None)]  # no eco at all: the first window stays off
 
 
 def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
@@ -151,10 +191,10 @@ def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
     built = PL.build_all([player_a(), player_b()], price=price)
     PL.write_lines(built, tmp_path)
     d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
-    assert [w["policy"].get("sends_per_round") for w in d["eco"]] == [None, 2.0, None, 0.5, None]
+    assert [w["policy"].get("sends_per_round") for w in d["eco"]] == [None, 2.0, 0.17]
     assert "sends_per_round" not in d["eco"][0]["policy"]
     back = load_line(tmp_path / "park" / f"{KEY}.json")
-    assert [w.policy.sends_per_round for w in back.eco] == [None, 2.0, None, 0.5, None]
+    assert [w.policy.sends_per_round for w in back.eco] == [None, 2.0, 0.17]
     meta = strategy_line("meta", rushes=False)
     dm = line_to_dict(meta)
     assert all("sends_per_round" not in w["policy"] for w in dm["eco"]) and "sends_per_round" not in dm["base"]["eco"]
