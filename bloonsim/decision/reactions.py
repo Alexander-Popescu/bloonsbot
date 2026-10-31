@@ -693,6 +693,101 @@ def make_trigger(kind: str, rbe: float, *, classes: Iterable[str] = (), exclude:
     return Trigger("rbe", float(rbe))
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# interval spawn heads (M6, 2026-10-31): own_field_sends heads whose first tick is unknown
+# ------------------------------------------------------------------------------------------------------------------
+
+class IntervalHeads:
+    """``Observation.own_field_sends`` with the heads of unknown first tick resolved (M6,
+    ``docs/review/REVIEW_CORRECTNESS_2026-10-19.md``; 2026-10-31).
+
+    The observation lists the opponent's wave spawning on our track (the queue head) with first tick ``-1`` and
+    ``new`` False when its timer is off the fresh-wave recurrence (``match.observation.own_field_sends``), i.e. under
+    an interval spawn modifier (Crowded Bloons, Jam Packed: Arena powers, so real on the Battle Arena ladder; the pro
+    yardstick met two on 2026-10-31). No reader would see that wave. :meth:`entries` returns the observation's entries
+    with such a head replaced by ``(estimate, bloonset, bloon, spawned, quantity, new)``:
+
+    * ``new`` once per wave: a head is the previous observation's head (the entry with ``spawned < quantity``, its
+      first tick known or not) when the bloonset is the same and ``spawned`` did not drop; anything else is a new
+      wave (an observation without a head, between two waves, resets);
+    * ``estimate``: ``obs.tick - 1`` at the observation that first lists it (the latest its first spawn can be: a
+      listed wave spawned before ``tick``; it is late by at most the ticks since the previous observation, plus
+      ``spawned - 1`` spawn intervals when the wave was already spawning before a modifier made its timer unknown --
+      then the known first tick of the previous head is kept instead), kept while it stays head;
+    * the same wave listed again by the finished-wave path (an entry with ``spawned == quantity``, flagged ``new``:
+      its first spawn is recomputed without the modifier, so for a short wave under Jam Packed it can come after the
+      wave finished) is not new a second time: the first such entry of that bloonset with a first tick at most
+      ``estimate + its unmodified first-spawn delay`` (the latest that recomputed tick can be) is returned with
+      ``new`` False.
+
+    Without a head of unknown first tick (every Boosts Only match) the observation's own tuple is returned, so those
+    paths are unchanged. Call it with every observation, in tick order, once per tick (the owners' ``observe``
+    already skip an observation read before). The observation-gap caveat: two waves of one bloonset whose heads are
+    listed in consecutive observations with no head-less observation between them read as one wave (impossible at a
+    one-tick cadence: a promoted head waits at least one spawn interval before its first bloon)."""
+
+    __slots__ = ("gd", "_head", "_dups", "_delays")
+
+    def __init__(self, gd: "GameData") -> None:
+        self.gd = gd
+        #: (bloonset, spawned, first tick or estimate) of the head listed in the previous observation read
+        self._head: tuple[str, int, int] | None = None
+        #: (bloonset, latest recomputed first tick) of the interval waves flagged new whose finished-wave entry is
+        #: still to come
+        self._dups: list[tuple[str, int]] = []
+        self._delays: dict[str, int] = {}
+
+    def copy(self) -> "IntervalHeads":
+        c = IntervalHeads(self.gd)
+        c._head, c._dups, c._delays = self._head, list(self._dups), self._delays
+        return c
+
+    def _delay(self, bloonset: str) -> int:
+        """Ticks from a fresh wave's first tick as head to its first spawn, without modifiers (0 when unknown)."""
+        d = self._delays.get(bloonset)
+        if d is None:
+            from bloonsim.match.observation import sent_first_delay, sent_start, sent_step
+
+            try:
+                s = self.gd.send(bloonset)
+                iv = float(s.interval)
+                d = int(sent_first_delay(sent_step(int(s.quantity), iv), sent_start(iv)))
+            except KeyError:
+                d = 0
+            self._delays[bloonset] = d
+        return d
+
+    def entries(self, obs: "Observation") -> tuple:
+        """The observation's ``own_field_sends`` with the unknown heads resolved (class docstring)."""
+        fs = obs.own_field_sends
+        t = int(obs.tick)
+        prev, self._head = self._head, None
+        out: list | None = None
+        for i, e in enumerate(fs):
+            f, name, spawned, q = int(e[0]), str(e[1]), int(e[3]), int(e[4])
+            if f >= 0:
+                if spawned < q:
+                    self._head = (name, spawned, f)
+                elif e[5] and self._dups:
+                    k = next((j for j, (n, d) in enumerate(self._dups) if n == name and f <= d), None)
+                    if k is not None:  # the finished-wave entry of an interval wave already flagged new
+                        self._dups.pop(k)
+                        out = list(fs) if out is None else out
+                        out[i] = (e[0], e[1], e[2], e[3], e[4], False)
+                continue
+            same = prev is not None and prev[0] == name and spawned >= prev[1]
+            est = prev[2] if (same and prev is not None) else max(0, t - 1)
+            if not same:
+                self._dups.append((name, est + self._delay(name)))
+            self._head = (name, spawned, est)
+            out = list(fs) if out is None else out
+            out[i] = (est, e[1], e[2], e[3], e[4], not same)
+        if self._dups:
+            # a finished-wave entry with first tick f is listed at the first observation after f: none after t > d
+            self._dups = [x for x in self._dups if x[1] >= t]
+        return fs if out is None else tuple(out)
+
+
 @dataclass(slots=True)
 class ReactionView:
     """What the policy reads at one decision: the tick, our lives, the RBE of each opponent send whose first bloon
@@ -759,6 +854,8 @@ class ReactionPolicy:
         self._pending: list[tuple[int, str]] = []
         self._obs_tick = -1
         self._rbe: dict[str, int] = {}
+        #: live: the waves of unknown first tick (an interval spawn modifier, M6) seen once (:class:`IntervalHeads`)
+        self.heads = IntervalHeads(gd)
 
     # ---- trigger helpers ----
     def bloon_of(self, bloonset: str) -> str:
@@ -879,6 +976,7 @@ class ReactionPolicy:
         p.log = []
         p._next_arm = self._next_arm
         p._pending, p._obs_tick, p._rbe = list(self._pending), self._obs_tick, self._rbe
+        p.heads = self.heads.copy()
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)
@@ -978,14 +1076,16 @@ class ReactionPolicy:
     def observe(self, obs: "Observation") -> None:
         """Read one Observation (call it with every observation, also those without a decision): the opponent's
         waves whose first bloon appeared on our track since the previous observation (``own_field_sends`` entries
-        flagged ``new``) are kept for the next decision. An observation already read is ignored."""
+        flagged ``new``) are kept for the next decision. An observation already read is ignored.
+
+        M6 (REVIEW_CORRECTNESS_2026-10-19; 2026-10-31): a head listed with first tick -1 (an interval spawn modifier:
+        Crowded Bloons / Jam Packed, Arena powers) is read through :class:`IntervalHeads`: new once, at the observation
+        that first lists it, with its first tick estimated as the tick before (it was an assertion while the target
+        was Boosts Only)."""
         if int(obs.tick) <= self._obs_tick:
             return
         self._obs_tick = t = int(obs.tick)
-        for e in obs.own_field_sends:
-            # M6 (REVIEW_CORRECTNESS_2026-10-19): a head listed with first tick -1 (an interval spawn modifier; none in
-            # Boosts Only) is never flagged new, so neither this policy nor the rush detector would see the wave
-            assert int(e[0]) >= 0, f"own_field_sends head with an unknown first tick: {e!r} (interval spawn modifier)"
+        for e in self.heads.entries(obs):
             if e[5]:
                 name = e[1]
                 if name not in self._rbe:
@@ -1066,6 +1166,8 @@ class RushDetector:
         self._obs_tick = -1
         self._prices: dict[tuple[int, bool], dict[str, float]] = {}
         self._steps: dict[str, tuple[int, int]] = {}
+        #: the waves of unknown first tick (an interval spawn modifier, M6) seen once (:class:`IntervalHeads`)
+        self.heads = IntervalHeads(gd)
 
     def _price(self, obs: "Observation", bloonset: str) -> float:
         from bloonsim.analysis.sends import catalogue_for_round
@@ -1110,11 +1212,13 @@ class RushDetector:
         return self._steps[bloonset][1]
 
     def observe(self, obs: "Observation", income: float = 0.0) -> None:
-        """Read one observation (once per tick); ``income``: the opponent's income estimate (belief)."""
+        """Read one observation (once per tick); ``income``: the opponent's income estimate (belief). A head of
+        unknown first tick (an interval spawn modifier, M6) is read through :class:`IntervalHeads` (new once, first
+        tick estimated as the tick before the observation that first lists it)."""
         if self.mode == "off" or int(obs.tick) <= self._obs_tick:
             return
         self._obs_tick = int(obs.tick)
-        for e in obs.own_field_sends:
+        for e in self.heads.entries(obs):
             if not e[5]:
                 continue
             first = int(e[0]) if int(e[0]) >= 0 else int(obs.tick) - 1
@@ -1169,8 +1273,8 @@ def with_delay(cfg: ReactionConfig, delay_ticks: int) -> ReactionConfig:
 
 
 __all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "TRIGGER_KINDS", "PolicyLog", "PowerReserve", "Reaction",
-           "ReactionConfig", "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "Trigger", "action_key",
-           "make_trigger", "plan_classes", "power_allowed", "power_policy", "power_price", "power_ready_tick",
+           "IntervalHeads", "ReactionConfig", "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "Trigger",
+           "action_key", "make_trigger", "plan_classes", "power_allowed", "power_policy", "power_price", "power_ready_tick",
            "reaction_catalogue",
            "CATALOGUE_STATS", "clear_catalogue_cache", "reaction_catalogue_cached", "reaction_catalogue_key",
            "reaction_set_key", "rhs_point", "rush_classes", "sell_buy_actions", "sell_values", "send_rbe",

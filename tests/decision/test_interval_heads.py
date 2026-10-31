@@ -1,0 +1,150 @@
+"""M6 (docs/review/REVIEW_CORRECTNESS_2026-10-19.md; 2026-10-31): an ``Observation.own_field_sends`` head whose first
+tick is unknown (-1: the wave spawns under an interval spawn modifier, Crowded Bloons / Jam Packed, Arena powers).
+
+The reaction policy asserted it away while the target was Boosts Only; the pro yardstick hit the assertion twice on
+2026-10-31 (``(-1, 'LeadGroup1', 'Lead', 2, 4, False)``, ``(-1, 'YellowGroup1', 'Yellow', 1, 5, False)``).
+Checked: ``reactions.IntervalHeads`` (new once, first tick = the tick before the observation that first lists it, a
+known first tick kept, the finished-wave entry not new a second time), the reaction policy, the rush detector and the
+verdict cache's wave counter on such heads, and a known-tick head read exactly as before.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+pytestmark = pytest.mark.needs_game_data
+
+HEAD = ("LeadGroup1", "Lead", 4)
+
+
+class _Obs:
+    """The Observation fields the readers use."""
+
+    def __init__(self, tick, sends, rnd=12):
+        self.tick = tick
+        self.round = rnd
+        self.own_field_sends = tuple(sends)
+        self.opponent_board = SimpleNamespace(towers=())
+        self.action_results = ()
+        self.me = SimpleNamespace(lives=150)
+
+
+def _ivl(spawned, bs=HEAD):
+    return (-1, bs[0], bs[1], spawned, bs[2], False)
+
+
+def test_the_builder_lists_an_off_recurrence_head_with_first_tick_minus_one(gd):
+    # the case the readers must handle: a head whose (remaining, timer) is not on the fresh-wave recurrence
+    from bloonsim.match.observation import own_field_sends, sent_step
+
+    d = gd.send("LeadGroup1")
+    step = sent_step(int(d.quantity), float(d.interval))
+    out = own_field_sends(gd, 500, 499, [], ("LeadGroup1", int(d.quantity) - 2, step, 0.0123456))
+    assert out == ((-1, "LeadGroup1", "Lead", 2, int(d.quantity), False),)
+
+
+def test_interval_head_new_once_with_the_observation_tick_estimate(gd):
+    from bloonsim.decision.reactions import IntervalHeads
+
+    h = IntervalHeads(gd)
+    assert h.entries(_Obs(100, [_ivl(1)])) == ((99, "LeadGroup1", "Lead", 1, 4, True),)
+    # the same wave spawning on: not new again, the estimate kept
+    assert h.entries(_Obs(101, [_ivl(1)])) == ((99, "LeadGroup1", "Lead", 1, 4, False),)
+    assert h.entries(_Obs(130, [_ivl(3)])) == ((99, "LeadGroup1", "Lead", 3, 4, False),)
+    # the wave done, a head-less observation, then the next wave of the same bloonset: new
+    assert h.entries(_Obs(140, [])) == ()
+    assert h.entries(_Obs(150, [_ivl(1)])) == ((149, "LeadGroup1", "Lead", 1, 4, True),)
+    # another bloonset straight after (no head-less observation between): new too
+    y = ("YellowGroup1", "Yellow", 5)
+    assert h.entries(_Obs(151, [_ivl(1, y)])) == ((150, "YellowGroup1", "Yellow", 1, 5, True),)
+    # spawned dropped within one bloonset: a new wave
+    assert h.entries(_Obs(152, [_ivl(4, y)]))[0][5] is False
+    assert h.entries(_Obs(153, [_ivl(1, y)])) == ((152, "YellowGroup1", "Yellow", 1, 5, True),)
+
+
+def test_known_tick_entries_pass_unchanged(gd):
+    from bloonsim.decision.reactions import IntervalHeads
+
+    h = IntervalHeads(gd)
+    sends = ((80, "PinkGroup1", "Pink", 1, 1, True), (95, "LeadGroup1", "Lead", 1, 4, True))
+    o = _Obs(100, sends)
+    assert h.entries(o) is o.own_field_sends  # the observation's own tuple: no copy, no change
+    # a modifier arrives while the wave spawns: its timer leaves the recurrence, the known first tick is kept
+    assert h.entries(_Obs(101, [_ivl(2)])) == ((95, "LeadGroup1", "Lead", 2, 4, False),)
+
+
+def test_finished_interval_wave_not_new_a_second_time(gd):
+    from bloonsim.decision.reactions import IntervalHeads
+    from bloonsim.match.observation import sent_first_delay, sent_start, sent_step
+
+    d = gd.send("LeadGroup1")
+    delay = sent_first_delay(sent_step(int(d.quantity), float(d.interval)), sent_start(float(d.interval)))
+    h = IntervalHeads(gd)
+    assert h.entries(_Obs(100, [_ivl(1)]))[0][5] is True
+    assert h.entries(_Obs(103, [])) == ()
+    # the finished-wave path lists it at its first spawn recomputed without the modifier (<= 99 + delay): not new
+    late = (99 + delay, "LeadGroup1", "Lead", 4, 4, True)
+    assert h.entries(_Obs(100 + delay, [late])) == ((99 + delay, "LeadGroup1", "Lead", 4, 4, False),)
+    # only once: another finished entry of the bloonset is new
+    again = (99 + delay, "LeadGroup1", "Lead", 4, 4, True)
+    o = _Obs(101 + delay, [again])
+    assert h.entries(o) is o.own_field_sends
+    # past the bound the record is gone
+    h2 = IntervalHeads(gd)
+    h2.entries(_Obs(100, [_ivl(1)]))
+    h2.entries(_Obs(101 + delay, []))
+    o2 = _Obs(102 + delay, [(100 + delay, "LeadGroup1", "Lead", 4, 4, True)])
+    assert h2.entries(o2) is o2.own_field_sends
+
+
+def test_reaction_policy_reads_an_interval_head_once(gd):
+    from bloonsim.decision.reactions import ReactionPolicy, send_rbe
+
+    pol = ReactionPolicy(gd, 0)
+    pol.observe(_Obs(200, [(-1, "LeadGroup1", "Lead", 2, 4, False)]))  # an AssertionError before 2026-10-31
+    pol.observe(_Obs(201, [(-1, "LeadGroup1", "Lead", 2, 4, False)]))
+    pol.observe(_Obs(240, [(-1, "LeadGroup1", "Lead", 3, 4, False)]))
+    rbe = send_rbe(gd, "LeadGroup1")
+    assert pol._pending == [(rbe, "LeadGroup1")]
+    assert pol.seen == [(200, "Lead")] and pol.stream == [(199, "LeadGroup1")]
+    v = pol.live_view(_Obs(246, [(-1, "LeadGroup1", "Lead", 3, 4, False)]))
+    assert list(v.started) == [rbe] and list(v.names) == ["LeadGroup1"]
+    # a fork copy carries the tracking (the same wave is not new in it either)
+    cp = pol.fork_copy()
+    cp.observe(_Obs(250, [(-1, "LeadGroup1", "Lead", 3, 4, False)]))
+    assert cp._pending == []
+
+
+def test_reaction_policy_known_tick_head_unchanged(gd):
+    # pin: a known-tick wave is read exactly as before the M6 change
+    from bloonsim.decision.reactions import ReactionPolicy, send_rbe
+
+    pol = ReactionPolicy(gd, 0)
+    pol.observe(_Obs(200, [(180, "PinkGroup1", "Pink", 1, 1, True), (195, "LeadGroup1", "Lead", 1, 4, True)]))
+    pol.observe(_Obs(201, [(195, "LeadGroup1", "Lead", 1, 4, False)]))
+    assert pol._pending == [(send_rbe(gd, "PinkGroup1"), "PinkGroup1"), (send_rbe(gd, "LeadGroup1"), "LeadGroup1")]
+    assert pol.seen == [(200, "Pink"), (200, "Lead")]
+    assert pol.stream == [(180, "PinkGroup1"), (195, "LeadGroup1")]
+
+
+def test_rush_detector_clusters_an_interval_head_once(gd):
+    from bloonsim.decision.reactions import RushDetector
+
+    det = RushDetector(gd, mode="any")
+    det.observe(_Obs(300, [_ivl(1)]))
+    det.observe(_Obs(301, [_ivl(1)]))
+    det.observe(_Obs(330, [_ivl(2)]))
+    assert [(c[0], c[2]) for c in det.cluster] == [(299, "LeadGroup1")]
+    ev = det.take(330)
+    assert ev is not None and ev.reason == "any" and ev.first_tick == 299 and ev.waves == ("LeadGroup1",)
+
+
+def test_verdict_cache_counts_an_interval_head_once(gd):
+    from bloonsim.decision.verdicts import VerdictCache
+
+    vc = VerdictCache(gd)
+    for t, s in ((400, 1), (401, 1), (420, 2)):
+        vc.observe(_Obs(t, [_ivl(s)]))
+    assert vc.waves_seen == 1

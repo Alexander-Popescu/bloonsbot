@@ -338,11 +338,15 @@ class OpponentBelief:
         #    payout of its tick (ROUND_START_TIMERS runs before INCOME)
         self._advance(obs.tick)
         # 2. sends seen on our track (and their clusters, for the cash model's eco rule)
-        if any(e[5] for e in obs.own_field_sends):
+        #    (M6, 2026-10-31: a head of unknown first tick, an interval spawn modifier, is a wave too: the detector
+        #    resolves it, and reads every other observation without a wave to keep that tracking current)
+        if any(e[5] or int(e[0]) < 0 for e in obs.own_field_sends):
             self._rush.observe(obs, self.income().lo)  # the player's RushDetector threshold convention (income lo)
             cl = self._rush.cluster
             if cl and (not self.rush_clusters or self.rush_clusters[-1] is not cl):
                 self.rush_clusters.append(cl)
+        else:
+            self._rush.observe(obs)  # no wave: only the interval-head tracking moves (no cluster change)
         self.sends.update(obs)
         ctx = None
         for w in self.sends.waves:

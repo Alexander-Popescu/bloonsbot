@@ -586,6 +586,7 @@ class VerdictCache:
         self.sigs: dict[str, Signature] = {}
         self.waves_seen = 0
         self._wave_obs = -1
+        self._heads: Any = None  # reactions.IntervalHeads (M6: waves of unknown first tick), made at the first read
         self._last_head: "RushPlan | None" = None  # the plan of the last threat head (refilled first after a drop)
         self.pending_drops = 0  # drops by an invalidation earlier in the same decision (a think seeding first)
         self.last_kills: list[tuple[Any, str, int]] = []
@@ -602,11 +603,16 @@ class VerdictCache:
 
     # ---- observation ----
     def observe(self, obs: "Observation") -> None:
-        """Every observation: count the opponent waves seen on our track (``own_field_sends`` entries flagged new)."""
+        """Every observation: count the opponent waves seen on our track (``own_field_sends`` entries flagged new; a
+        head of unknown first tick, an interval spawn modifier, counts once: ``reactions.IntervalHeads``, M6)."""
         if int(obs.tick) == self._wave_obs:
             return
         self._wave_obs = int(obs.tick)
-        for e in obs.own_field_sends:
+        if self._heads is None:
+            from bloonsim.decision.reactions import IntervalHeads
+
+            self._heads = IntervalHeads(self.gd)
+        for e in self._heads.entries(obs):
             if not e[5]:
                 continue
             if self.wave_min_rbe > 0.0:
