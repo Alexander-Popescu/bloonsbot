@@ -42,3 +42,62 @@ Knock Out targets (the open-loop player does not read the opponent's board; it w
 tower to the recorded pick, mirrored into the opponent's frame); raw aircraft and sentry ids (needs the sim's
 sub-tower creation order). Tests: `tests/players/test_pro_replay_player.py` (keyed counter, (g), (f) and the
 tier-0 inputs that do not wait).
+
+#### Raw sub-tower ids: engine echoes dropped, sentry refs bound (branch `replay-subtower-ids`)
+
+Diagnosis over all 310 replays (`.btdbreplay` messages, no sim): every aircraft / targeting event on an id the
+stream never built nor listed in a 15 message's `subtower_ids`.
+- **Event 27 only** (no 24 / 28 / 25 / 26 on such ids). 4415 of the 4436 ids get exactly one event 27, the other
+  21 get two. That is the engine's `SetMovementTarget` at a plane's creation, which both clients send. It is not a
+  player input:
+  - 561 are on the other stream's 15-message sub-tower (544 of them (0, -15)). This is case 3: the opponent's echo
+    of an Ace / Heli Pilot's build-time target. The owner's own copy already maps to the placed tower.
+  - 3896 are on ids neither stream lists: launched planes (Aircraft Carrier, Phoenix, Supply Drop). Each client
+    sends one per plane, in its own ids, at the same tower-relative point (DUEFRCU: 925 at (-237.5, -272.6) in one
+    stream, 691 at (-227.5, -272.6) in the other, 1:1 over the match). The sim's `engine.aircraft.launch` sets the
+    plane's move target itself.
+
+  So case 1 (the 61 `no_such_tower:command`) is the same thing as case 3. No raw id names a player's command on a
+  launched plane, so there is no parent ordinal to resolve.
+- **Event 23 on Engineer sentries**: 137 events, all from Engineer owners' streams, 1 to 4 taps per sentry right
+  after it spawns. A sentry is never announced on the wire, and its ids skip (10885 / 10888 / 10890,
+  10931 / 10933 / 10937: the client's local counter is shared with other objects). So the replay gives neither the
+  parent nor the creation ordinal, only the id order, which is the creation order.
+
+Fix (`replay/mapping.py` [sub-ids], no engine change):
+- An event 27 on such an id is dropped and counted: `move_target_echo` (case 3) or `move_target_launched`.
+- An event 23 on an unknown id of a stream that built an Engineer becomes `SetTargeting(subtower_ref(raw))`
+  (`trace.inputs.subtower_ref`: refs at or below -2^30; `ref_ordinal` no longer reads them as placement ordinals).
+  It is counted as `sentry_targeting`.
+- Event 24 / 28 on an unknown id is kept and counted as `aircraft_unresolved` (none occur).
+- The counts are `ParsedReplay.mapping_counts` and a `derive_notes` line of the record.
+- `players/pro.py` (h): a sub-tower ref binds to one of the player's own standing sub-towers, keeping the recorded id
+  order (between the sentries bound to its recorded neighbours, the newest of them). It waits while none fits, and is
+  dropped (`dropped_by["subtower"]`) at the cap or when its sentry is gone.
+- `REPLAY_EXTRACTOR_VERSION` 4 -> **5**: the dataset needs re-extracting. It was not rebuilt here, so the stored
+  `inputs/*.json` still hold the raw ids.
+
+Refusals on 5 of the 15 records. Method: pro player on both seats, record rules / loadouts / sides, C++ engine,
+default unknowns, one process, run to the last input + 600 ticks. Before = the dataset's stored inputs (extractor 4).
+After = the record re-extracted from its `.btdbreplay`.
+
+| record | case | mapping counts | `no_such_tower:command` before -> after | `no_such_tower:targeting` before -> after |
+|---|---|---|---|---|
+| DUDOAVB | 3 (Ace echo) | echo 2 | 2 -> **0** | - |
+| DUDOYBF | 3 (Ace echo) | echo 7 | 1 -> **0** | - |
+| DUEKFTC | 1 (Phoenix) | launched 34 | 8 -> **0** | - |
+| DUEFRCU | 1 (Carrier) | launched 134 | 84 -> **0** | - |
+| DUEKFFT | 2 (sentries) | sentry 7 | - | 7 -> **6** (+1 `dropped_by["subtower"]`) |
+
+No other refusal or drop count changed on these records.
+
+What remains:
+- **Sentry targeting is an engine gap.** The 6 bound inputs go to a standing sim sentry, but
+  `match._find_tower` refuses every tower whose `kind != "tower"` as `no_such_tower`, so `SetTargeting` on a
+  sub-tower is refused. The game accepts it: the 137 recorded event 23s are on sentries. Allowing it means one check
+  in `_do_targeting` plus its C++ counterpart (engine owner).
+- The binding is a heuristic. Its order is right by construction (the counter), but which standing sentry is "the
+  newest between the neighbours" is not verified against a trace. A traced Engineer match with sentry retargeting
+  would check it.
+- A sentry's parent is not on the wire, so with two Engineers the binding does not tell their sentries apart.
+- Rebuild the dataset (coordinator), then rerun the 15-record table.

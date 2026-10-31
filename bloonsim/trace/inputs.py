@@ -68,7 +68,22 @@ def ordinal_ref(k: int) -> int:
 
 
 def ref_ordinal(tower_id: int) -> int | None:
-    return -tower_id - 1 if tower_id < 0 else None
+    return -tower_id - 1 if SUBTOWER_REF_BASE < tower_id < 0 else None
+
+
+#: [sub-ids] tower refs at or below this are sub-towers named by the recording's own id (``replay.mapping``: an
+#: Engineer sentry's targeting), resolved by the player against its own sub-towers in creation order
+SUBTOWER_REF_BASE = -(1 << 30)
+
+
+def subtower_ref(raw_id: int) -> int:
+    """Tower reference for a sub-tower the recording names by its own (game) id ``raw_id`` >= 0."""
+    return SUBTOWER_REF_BASE - int(raw_id)
+
+
+def ref_subtower(tower_id: int) -> int | None:
+    """The recorded sub-tower id of a :func:`subtower_ref`, else None."""
+    return SUBTOWER_REF_BASE - tower_id if isinstance(tower_id, int) and tower_id <= SUBTOWER_REF_BASE else None
 
 
 def to_json(actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL, notes: Iterable[str] = ()) -> dict:
