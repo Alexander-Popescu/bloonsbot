@@ -28,15 +28,15 @@ Section 3.2, as implemented:
   majority mode (ties: the medoid's);
 * eco windows from the members' sends: per round the eco-send rate (eco sends per member still playing that round),
   smoothed over a centred :data:`SMOOTH` = 3-round window (rounds ``r-1 .. r+1`` clipped to [first eco round,
-  ``last``], ``last`` = the members' last recorded round), and the median kept-back cash (``cash_before - cost`` of
-  the eco sends). Rounds before the first eco send are off; after it a round is off only inside a run of at least
-  :data:`OFF_RUN` = 3 consecutive rounds without an eco send (a deliberate stop; a shorter gap stays inside the
-  surrounding eco window). A new window starts where the state turns on / off, where the smoothed rate of a round
-  with eco sends changes by more than a factor :data:`RATE_FACTOR` = 2 against the window's first round (a gap's
-  rounds never open a window), or where the kept-back cash moves by
-  more than one payout (median ``income_before`` of that round's eco sends). A final off window that starts within
-  :data:`TAIL_ROUNDS` = 3 rounds of ``last`` is dropped (the data ended, the eco did not: the previous eco window runs
-  to the end of the game). ``reserve`` = the window's kept-back median (>= 0), ``enabled`` = the window is on,
+  ``last``], ``last`` = the members' last recorded round). Rounds before the first eco send are off; after it a
+  round is off only inside a run of at least :data:`OFF_RUN` = 3 consecutive rounds without an eco send (a
+  deliberate stop; a shorter gap stays inside the surrounding eco window). A new window starts only where the state
+  turns on / off or where the smoothed rate of a round with eco sends changes by more than a factor
+  :data:`RATE_FACTOR` = 2 against the window's first round (a gap's rounds never open a window). A final off window
+  that starts within :data:`TAIL_ROUNDS` = 3 rounds of ``last`` is dropped (the data ended, the eco did not: the
+  previous eco window runs to the end of the game). ``reserve`` = 0 in every window (the cash a pro kept back says
+  how rich the pro was, not a reserve policy: the planner's checkpoint reserve R(t) and the arbiter's holds carry
+  the reserve), ``enabled`` = the window is on,
   ``start_round`` = the first round with an eco send (all windows), and the rate is stored and enforced:
   ``sends_per_round`` = the smoothed rate of the window's first round (2 decimals; None in a window without eco),
   which both players enforce as a quota over the window (at most ``floor(sends_per_round x (r - from_round + 1))``
@@ -384,16 +384,9 @@ def eco_windows(members: Sequence[Seq], policy: Any) -> tuple[EcoWindow, ...]:
     """The eco windows of the members' sends (module docstring); ``policy`` = the base ``EcoPolicy``."""
     last = max([m.last_round for m in members] + [s.r for m in members for s in m.eco_sends] + [0])
     rate: list[float] = []
-    kept: list[float | None] = []
-    payout: list[float | None] = []
     for r in range(last + 1):
         alive = [m for m in members if m.last_round >= r] or list(members)
-        sends = [s for m in members for s in m.eco_sends if s.r == r]
-        rate.append(len(sends) / len(alive))
-        kb = [s.cash_before - s.cost for s in sends if s.cash_before is not None]
-        kept.append(quantile(kb, 0.5) if kb else None)
-        inc = [s.income_before for s in sends if s.income_before is not None]
-        payout.append(quantile(inc, 0.5) if inc else None)
+        rate.append(sum(1 for m in members for s in m.eco_sends if s.r == r) / len(alive))
     first = next((r for r, x in enumerate(rate) if x > 0), None)
     base = replace(policy, start_round=first if first is not None else 0)
     # [pro-eco-rate] on / off per round: off before the first eco send and inside runs of >= OFF_RUN rounds without
@@ -418,26 +411,25 @@ def eco_windows(members: Sequence[Seq], policy: Any) -> tuple[EcoWindow, ...]:
                 for k in range(r, end + 1):
                     on[k] = True
             r = end + 1
-    bounds: list[tuple[int, bool, float, float]] = []  # (from_round, on, smoothed rate, reserve)
+    bounds: list[tuple[int, bool, float]] = []  # (from_round, on, smoothed rate)
     for r in range(last + 1):
-        res = max(0.0, kept[r]) if kept[r] is not None else None
         x = smooth[r] if on[r] else 0.0
         if not bounds:
-            bounds.append((0, on[0], x, res or 0.0))
+            bounds.append((0, on[0], x))
             continue
-        _, con, cr, cres = bounds[-1]
+        _, con, cr = bounds[-1]
         # a short gap's rounds (on, no send) never open a window: the rate is compared only on rounds with sends
-        change = con != on[r] or (cr > 0 and x > 0 and rate[r] > 0 and max(cr, x) / min(cr, x) > RATE_FACTOR)
-        change = change or (res is not None and payout[r] is not None and abs(res - cres) > payout[r])
-        if change:
-            bounds.append((r, on[r], x, res if res is not None else (cres if on[r] else 0.0)))
+        if con != on[r] or (cr > 0 and x > 0 and rate[r] > 0 and max(cr, x) / min(cr, x) > RATE_FACTOR):
+            bounds.append((r, on[r], x))
     # a final off window that starts within TAIL_ROUNDS of the data's end: the data ended, not the eco
     if len(bounds) > 1 and not bounds[-1][1] and bounds[-2][1] and last - bounds[-1][0] <= TAIL_ROUNDS:
         bounds.pop()
     # the window's rate is the quota both players enforce (EcoPolicy.sends_per_round); a window without eco stores
-    # none, so the planner's eco_toggle turning it on gives today's eco there rather than a quota of zero sends
-    return tuple(EcoWindow(fr, replace(base, enabled=o, sends_per_round=round(x, 2) if o and x > 0 else None),
-                           round(res, 2)) for fr, o, x, res in bounds)
+    # none, so the planner's eco_toggle turning it on gives today's eco there rather than a quota of zero sends. The
+    # reserve is 0: the pros' kept-back cash says how rich they were, not a reserve policy (R(t) and the arbiter's
+    # holds carry the reserve)
+    return tuple(EcoWindow(fr, replace(base, enabled=o, sends_per_round=round(x, 2) if o and x > 0 else None), 0.0)
+                 for fr, o, x in bounds)
 
 
 # =====================================================================================================

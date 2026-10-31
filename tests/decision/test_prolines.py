@@ -118,13 +118,13 @@ def test_line_shape_gates_and_describe():
         (4, 6, 0.0)]
     assert b[0].book_slot == 0 and b[1].book_slot == 0 and b[6].mode == "Strong"
     # eco windows (rates smoothed over 3 rounds: r3 2.0, r4 1.33, r5 0.83, r6 0.17, r7 0.17, r8 0): off, on from r3
-    # keeping the median kept-back $325 (the one-round r5 gap stays inside), a slower window at r6 keeping $1400 to
-    # the end (the r7-r8 gap is short and trails the data)
+    # (the one-round r5 gap stays inside), a slower window at r6 to the end (the r7-r8 gap is short and trails the
+    # data); no reserve: the kept-back cash ($325 in r3-r4, $1400 in r6) neither splits a window nor is kept back
     assert [(w.from_round, w.policy.enabled, w.reserve) for w in line.eco] == [
-        (0, False, 0.0), (3, True, 325.0), (6, True, 1400.0)]
+        (0, False, 0.0), (3, True, 0.0), (6, True, 0.0)]
     assert all(w.policy.start_round == 3 for w in line.eco)
     assert line.describe() == (
-        f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3 keep $325, r6+:eco>=3 keep $1400; first steps: "
+        f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3, r6+:eco>=3; first steps: "
         "place BananaFarm@r1 slot0, place NinjaMonkey@r1-2 $300 slot0, upgrade t0.0@r2-3 $750, upgrade t1.1@r2")
     assert not line.base.rushes and not line.base.rush_schedule
 
@@ -171,6 +171,15 @@ def test_a_three_round_gap_opens_an_off_window():
     """No send in r5-r7: a deliberate stop, an off window; eco again from r8 (smoothed (0 + 2 + 2) / 3)."""
     counts = {r: 2 for r in (2, 3, 4, 8, 9, 10)}
     assert _windows(counts, 10) == [(0, False, None), (2, True, 2.0), (5, False, None), (8, True, 1.33)]
+
+
+def test_kept_back_cash_is_no_reserve_and_no_boundary():
+    """The pro's kept-back cash swinging by more than a payout every round ($800, $534, $870, $407: how rich the pro
+    was) opens no window and keeps nothing back: one eco window, reserve 0."""
+    cash = {2: 900.0, 3: 634.0, 4: 970.0, 5: 507.0}
+    eco = [_eco(r, c) for r, c in cash.items() for _ in range(2)]
+    ws = PL.eco_windows([PL.seq_row(_row("e2", 0, 1.0, "win", [], eco, last_round=5))], EcoPolicy())
+    assert [(w.from_round, w.policy.enabled, w.reserve) for w in ws] == [(0, False, 0.0), (2, True, 0.0)]
 
 
 def test_a_trailing_off_window_is_dropped():
