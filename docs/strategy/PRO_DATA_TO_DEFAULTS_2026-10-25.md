@@ -838,6 +838,12 @@ eco; the line's eco windows (one member's sends at the 2.0x rate-change threshol
 Attribution runs A (book alone) and B (loadout + openings alone) follow; the design change to make is in the line's
 eco policy (section 3.1: a per-round eco rate from the members' sends, not on / off windows) and in how the planner
 holds a pro line against the finders' fixes (section 3.3).
+*A landed the next day:* the pro book alone 53-0-27 (66 %) vs champion 0's 40-0-40 on the same 80 draws, pairs
+9 / 49 / 22, mean score difference -0.163 [-0.295, -0.030] (SPRT undecided by 0.24): **the placement book is a
+gain** and goes into the next champion candidate; the loss was the loadout + opening transplant. Branches of the same
+day for the openings: `pro-eco-rate` (EcoPolicy.sends_per_round quota, the members' per-round rate stored in the
+line's windows), `dec-eco-above-holds` (behaviour keys `eco.above_fix_hold` / `eco.in_danger`, True in pro.json),
+and `eval-pro-opponent` (harness opponent replaying a recorded pro slot open loop: the ladder yardstick next to br).
 
 Still open:
 

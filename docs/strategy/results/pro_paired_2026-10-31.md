@@ -68,6 +68,17 @@ Attribution runs (section 6.4, same size, after this verdict): (A) the pro book 
 meta line); (B) per-map loadout + pro openings alone, `--bot search:default,loadout=map --ablate loadout=none` (both
 arms the hand book). Results below when they land.
 
+**A landed (2026-10-31, 80 games, `pro_paired_A_book_2026-10-31.md`): the pro book is a gain.** The pro-book arm
+(fixed loadout, meta line, `spot_rank.book = pro` + targeting) scores **53-0-27 (66 %)** against the rusher where
+champion 0 scores 40-0-40 on the same draws; pairs 9 better / 49 equal / 22 worse for champion 0, pair Elo -57
+[-134, +20], mean score difference -0.163 [-0.295, -0.030] (the interval excludes 0); SPRT LLR -2.70 against a
++-2.94 bound: undecided by 0.24. Per map the book wins on shipwreck (15-1), offside (13-3) and the_rift (11-5) and
+loses on hydro_dam (4-12, where champion 0 is 5-11 too) and is even on park. The bot's deaths move late: death round
+q10 / 50 / 90 = 19 / 22 / 32 (the refused run: 4 / 17 / 20); the killing families are the round-19+ BFB / Zebra+MOAB
+boosted rushes, not the early Lead / Ceramic ones. So the refused result was the loadout + opening transplant, not
+the placements: the book goes into the next champion candidate; the opening lines wait for the eco-rate / holds
+branches of the same day.
+
 What this says for the design (`PRO_DATA_TO_DEFAULTS` §3, §8): the pro **line** should ship the build order and the
 timing gates only, with the eco policy taken from the eco the members actually sent per round (a rate, not on / off
 windows at the 2.0x change threshold) and the planner's reserve rule, or the opening should be played with the meta
