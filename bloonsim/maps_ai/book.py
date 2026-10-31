@@ -40,14 +40,16 @@ of each picked spot is in ``book_sim.json["simscore"]["picks"][map][side][k]["ta
 when given it explicitly: ``ScriptedPlayer(cfg, book=load_book(BOOK_SIM_PATH))`` (the ``book`` argument;
 ``LineMixin.reset`` reads the same ``_book``), so the stored lines and the scripted players are unchanged.
 
-[pro-book] The pro spot book from top-100 players' recorded placements (``maps_ai/probook.py``;
-``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2)::
+[pro-book] The pro spot book from pro matches' recorded placements (``maps_ai/probook.py``;
+``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2; pro = a match in a pro arena room, section 8)::
 
-    python -m bloonsim.maps_ai.book build --pro [--dataset DIR | --table FILE] [--maps a,b] [--towers A,B]
+    python -m bloonsim.maps_ai.book build --pro [--dataset DIR [--tables pro_tables.json] | --table FILE]
+                                                [--group G1,G2] [--rank-max N] [--maps a,b] [--towers A,B]
                                                 [--min-support 2] [--min-matches 2] [--score [--workers 4]]
-                                                [--built YYYY-MM-DD] [--out PATH]
+                                                [--built YYYY-MM-DD] [--out PATH | --dry-run]
 
-reads the dataset's ``placements`` table (``DIR/tables.json``, group ``Arena/Default``; default DIR
+reads the dataset's ``placements`` table (``DIR/pro_tables.json``: the room-filtered pro tables of
+``tools/build_dataset.py``; groups ``Arena/Default`` and ``Arena/FreePowerups_BoostsOnly`` pooled; default DIR
 ``game_data/datasets/real_matches``) or a JSON table file, and writes ``book_pro.json`` (:data:`BOOK_PRO_PATH`),
 never ``book.json``: ``book_sim.json``'s content with the maps that have data rebuilt from the clusters, plus the
 ``"pro"`` provenance block. ``--score`` turns the simulated scorer on (tie-breaks, the mirrored spots'
@@ -201,48 +203,59 @@ def _pro_main(gd: "GameData", argv: Sequence[str]) -> int:
     from bloonsim.maps_ai import probook
 
     ap = argparse.ArgumentParser(prog="python -m bloonsim.maps_ai.book build --pro")
-    ap.add_argument("--dataset", default=None, help="dataset dir with tables.json (default real_matches)")
+    ap.add_argument("--dataset", default=None, help="dataset dir with pro_tables.json (default real_matches)")
+    ap.add_argument("--tables", default="pro_tables.json",
+                    help="the tables file of the dataset dir (default %(default)s: the pro-room tables)")
     ap.add_argument("--table", default=None, help="a JSON placements table instead of the dataset")
-    ap.add_argument("--maps", default="", help="maps to rebuild (default: the maps with top-100 data)")
+    ap.add_argument("--maps", default="", help="maps to rebuild (default: the maps with pro data)")
     ap.add_argument("--towers", default="", help="tower types per side (default: the base book's + the data's)")
     ap.add_argument("--min-support", type=float, default=probook.MIN_SUPPORT)
     ap.add_argument("--min-matches", type=int, default=probook.MIN_MATCHES)
-    ap.add_argument("--group", default=probook.GROUP)
+    ap.add_argument("--group", default=probook.GROUP, help="table group(s), comma-separated, pooled (default "
+                                                           "%(default)s)")
+    ap.add_argument("--rank-max", type=int, default=probook.RANK_MAX,
+                    help="optional leaderboard-rank filter on the rows (default off)")
     ap.add_argument("--score", action="store_true", help="use the simulated scorer (engine forks)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--built", default=None, help="the build date stamped in pro.built")
     ap.add_argument("--out", default=str(BOOK_PRO_PATH))
+    ap.add_argument("--dry-run", action="store_true", help="build and validate, write nothing")
     a = ap.parse_args([x for x in argv if x not in ("build", "--pro")])
     if a.table:
         table = probook.read_table(a.table)
         ds = {"table": str(a.table)}
     else:
         d = Path(a.dataset) if a.dataset else _default_dataset()
-        f = d / "tables.json"
+        f = d / a.tables
         if not f.is_file():
             print(f"no placements table: {f} missing (build the dataset first, tools/build_dataset.py)")
             return 2
         table = probook.read_table(f)
-        ds = {"dir": d.name, "manifest_sha256": probook.manifest_sha256(d)}
+        ds = {"dir": d.name, "tables": a.tables, "manifest_sha256": probook.manifest_sha256(d)}
     geo = probook.GameGeometry(gd)
     scorer = probook.simscore_scorer(gd, a.workers) if a.score else None
     maps = [m for m in a.maps.split(",") if m] or None
     towers = [t for t in a.towers.split(",") if t] or None
     book = probook.build_pro_book(table, load_book(BOOK_SIM_PATH), geo, maps=maps, towers=towers, scorer=scorer,
-                                  min_support=a.min_support, min_matches=a.min_matches, group=a.group, dataset=ds,
-                                  built=a.built)
+                                  min_support=a.min_support, min_matches=a.min_matches, group=a.group,
+                                  rank_max=a.rank_max, dataset=ds, built=a.built)
     probs = validate_book(gd, book)
     pro = book["pro"]
     n = sum(len(v) for sides in pro["clusters"].values() for ts in sides.values() for v in ts.values())
     data = sum(1 for sides in pro["clusters"].values() for ts in sides.values() for v in ts.values() for c in v
                if float(c.get("support") or 0.0) > 0.0)  # data, mirrored or transferred clusters
-    print(f"pro book: {pro['dataset']['rows']} top-{pro['rank_max']} rows from {pro['dataset']['matches']} matches, "
-          f"maps {pro['maps']}: {data} pro spots of {n}; problems: {len(probs)}")
+    rank = "" if pro["rank_max"] is None else f" (rank <= {pro['rank_max']})"
+    print(f"pro book: {pro['dataset']['rows']} pro rows{rank} from {pro['dataset']['matches']} matches "
+          f"(groups {','.join(pro['dataset']['groups'])}; rooms {pro['pro_rooms']}), maps {pro['maps']}: "
+          f"{data} pro spots of {n}; problems: {len(probs)}")
     for p in probs[:50]:
         print("  ", p)
     if probs:
         print("not written (validate_book problems)")
         return 1
+    if a.dry_run:
+        print("dry run: not written")
+        return 0
     save_book(book, Path(a.out))
     print(f"wrote {a.out}")
     return 0

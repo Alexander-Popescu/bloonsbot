@@ -1,8 +1,9 @@
 """The pro spot book (``maps_ai/probook.py``, ``book.py build --pro``; branch ``pro-book``, brief B2 of
 ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2):
 
-* the placements table is read through one adapter; only top-100 players' rows enter (rank 150 and unranked rows
-  are absent), the type ordinal of each row comes from the player's build order;
+* the placements table is read through one adapter (the two Arena groups pooled); every row of the room-filtered
+  pro tables enters by default, the optional rank filter drops rank 150 and unranked rows; the type ordinal of each
+  row comes from the player's build order;
 * on the synthetic table (two matches, one tower type, both sides, one winner) the cluster centres, order,
   targeting, weights, tiers and kept support are the hand-computed ones; the default threshold (support 2, two
   matches) makes none of them pro and the book is the base book;
@@ -86,15 +87,23 @@ BASE = {"version": 1, "fingerprint": "base", "strategy": "meta", "params": {}, "
 def test_adapter_rank_filter_and_type_ordinal():
     rows = PB.placement_rows(TABLE)
     assert len(rows) == 8
-    top = PB.top_players(rows)
+    assert PB.pro_rows(rows) == rows  # [pro-rooms] default: the pro tables are room-filtered, every row enters
+    top = PB.pro_rows(rows, 100)
     assert {p.match_id for p in top} == {"m1", "m2"} and len(top) == 6
-    assert len(PB.top_players(rows, 200)) == 7  # rank 150 enters a top-200 filter; the unranked row never does
+    assert len(PB.pro_rows(rows, 200)) == 7  # rank 150 enters a top-200 filter; the unranked row never does
     k = {(p.match_id, p.slot, p.ordinal): p.type_k for p in rows}
     assert k[("m1", 0, 0)] == 0 and k[("m1", 0, 3)] == 1 and k[("m2", 0, 1)] == 0 and k[("m2", 0, 4)] == 1
     # the tables.json shape (groups -> placements) and the group column
     tables = {"groups": {"Arena/Default": {"placements": TABLE}, "Arena/Speed_Bananza": {"placements": TABLE[:1]}}}
     assert len(PB.placement_rows(tables)) == 8 and len(PB.placement_rows(tables, "Arena/Speed_Bananza")) == 1
     assert PB.placement_rows([dict(TABLE[0], group="Arena/Speed_Bananza")]) == []
+    # the default pools both Arena groups (a comma list, or a list)
+    boosts = [dict(r, match_id=r["match_id"] + "b") for r in TABLE[:2]]
+    tables["groups"]["Arena/FreePowerups_BoostsOnly"] = {"placements": boosts}
+    assert len(PB.placement_rows(tables)) == 10
+    assert len(PB.placement_rows(tables, "Arena/Default")) == 8
+    assert len(PB.placement_rows(tables, ["Arena/FreePowerups_BoostsOnly", "Arena/Speed_Bananza"])) == 3
+    assert len(PB.placement_rows([dict(TABLE[0], group="Arena/FreePowerups_BoostsOnly")])) == 1
     # a row without a weight column takes it from the result
     raw = {k: v for k, v in TABLE[0].items() if k != "weight"}
     assert PB._row(dict(raw, won=True)).weight == 1.0 and PB._row(dict(raw, won=False)).weight == 0.25
@@ -103,7 +112,7 @@ def test_adapter_rank_filter_and_type_ordinal():
 
 def test_synthetic_clusters_are_the_hand_computed_ones():
     geo = _geo()
-    cl = PB.clusters_of(geo, PB.top_players(PB.placement_rows(TABLE)))
+    cl = PB.clusters_of(geo, PB.pro_rows(PB.placement_rows(TABLE), 100))
     left = sorted(cl[("synth", "left", CHIP)], key=lambda c: c["order_rank"])
     assert len(left) == 2 and len(cl[("synth", "right", CHIP)]) == 1
     a, b = left
@@ -125,7 +134,7 @@ def test_synthetic_clusters_are_the_hand_computed_ones():
 
 def test_book_order_mirror_and_fallbacks_without_scorer():
     geo = _geo()
-    book = PB.build_pro_book(TABLE, BASE, geo, min_support=1.0)
+    book = PB.build_pro_book(TABLE, BASE, geo, min_support=1.0, rank_max=100)
     m = book["maps"]["synth"]
     # left: the two pro clusters by order_rank, then the base spot that does not overlap them ((104, 100) dropped)
     assert m["left"][CHIP] == [[102.0, 102.0], [42.0, 202.0], [200.0, 40.0]]
@@ -141,6 +150,7 @@ def test_book_order_mirror_and_fallbacks_without_scorer():
     assert [d["x"] for d in pro["dropped"]["synth"]["left"]] == [104.0]
     assert pro["candidates"]["synth"]["right"][CHIP][0]["support"] == 0.75
     assert pro["dataset"]["matches"] == 2 and pro["dataset"]["rows"] == 6 and pro["rank_max"] == 100
+    assert pro["dataset"]["groups"] == ["Arena/Default", "Arena/FreePowerups_BoostsOnly"] and pro["pro_rooms"] is None
     assert pro["weights"] == {"winner": 1.0, "loser": 0.25, "unknown": 0.5} and pro["maps"] == ["synth"]
     # targeting picks in assign_targeting's shape: the data mode, carried over by the mirror
     from bloonsim.maps_ai.book import assign_targeting, side_spots
@@ -152,9 +162,18 @@ def test_book_order_mirror_and_fallbacks_without_scorer():
     assert book["strategy"] == "pro" and book["fingerprint"] == "stub"
     assert BASE["maps"]["synth"]["left"][CHIP] == [[200.0, 40.0], [104.0, 100.0]]  # the base is not mutated
     # the default threshold (support >= 2 in >= 2 matches): nothing is pro, the book is the base book's spots
-    plain = PB.build_pro_book(TABLE, BASE, geo)
+    plain = PB.build_pro_book(TABLE, BASE, geo, rank_max=100)
     assert plain["maps"]["synth"]["left"][CHIP] == [[200.0, 40.0], [104.0, 100.0]]
     assert plain["maps"]["synth"]["right"][CHIP] == [[40.0, 40.0]]
+    # [pro-rooms] the default (no rank gate) takes every row: m3 / m4 enter, so the left clusters reach support 2
+    # in 3 matches and are pro at the default threshold; the room-filtered tables' pro_rooms is recorded
+    every = PB.build_pro_book({"pro_rooms": "zomg", "groups": {"Arena/Default": {"placements": TABLE}}}, BASE, geo)
+    assert every["pro"]["dataset"]["rows"] == 8 and every["pro"]["dataset"]["matches"] == 4
+    assert every["pro"]["rank_max"] is None and every["pro"]["pro_rooms"] == "zomg"
+    # means (101.2, 101.2) / (41.2, 201.2) snapped to the 2 px grid; support 2.5 each from 3 matches
+    assert every["maps"]["synth"]["left"][CHIP][:2] == [[102.0, 102.0], [42.0, 202.0]]
+    left = every["pro"]["clusters"]["synth"]["left"][CHIP]
+    assert [(c["side_source"], c["support"], c["matches"]) for c in left[:2]] == [("data", 2.5, 3), ("data", 2.5, 3)]
 
 
 def test_mirror_point_translated_side_keeps_the_offset():
@@ -181,7 +200,7 @@ def test_scorer_breaks_ties_scores_mirrors_and_transfers():
         return [(float(y), "Close") for _, y in spots]
 
     geo = _geo(("synth", "other"))
-    book = PB.build_pro_book(TABLE, BASE, geo, min_support=1.0, scorer=scorer, maps=["synth", "other"])
+    book = PB.build_pro_book(TABLE, BASE, geo, min_support=1.0, scorer=scorer, maps=["synth", "other"], rank_max=100)
     m = book["maps"]["synth"]
     # supports 1.5 / 1.5 are within 25 %: the scorer orders them (B at y 202 first)
     assert m["left"][CHIP][:2] == [[42.0, 202.0], [102.0, 102.0]]
@@ -198,7 +217,7 @@ def test_scorer_breaks_ties_scores_mirrors_and_transfers():
     assert other[-1]["side_source"] == "book"
     assert calls and all(len(c[2]) >= 1 for c in calls)
     # without the scorer there is no transfer: the base book only
-    plain = PB.build_pro_book(TABLE, BASE, geo, min_support=1.0, maps=["synth", "other"])
+    plain = PB.build_pro_book(TABLE, BASE, geo, min_support=1.0, maps=["synth", "other"], rank_max=100)
     assert plain["maps"]["other"]["left"][CHIP] == [[60.0, 60.0]]
 
 

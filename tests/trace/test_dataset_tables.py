@@ -276,6 +276,48 @@ def test_rank_filter_drops_the_unranked_player_and_unranked_matches():
     assert DT.sequence_summary(every["sequences"])["GlueGunner+NinjaMonkey+TackTower"]["players"] == 2
 
 
+def test_pro_slots_is_the_room_gate_with_an_optional_rank_rule():
+    """[pro-rooms] pro = a match in a pro arena room (2026-10-31): both slots in a ZOMG room whatever the ranks;
+    none in a Ceramic room, in a Card Battle match or without a room; ``rank_max`` adds the rank rule;
+    ``pro_rooms=None`` is ``kept_slots``."""
+    def rec(room, mode="Arena", ranks=(None, None)):
+        r = _record()
+        r["mode"] = mode
+        r["room"] = None if room is None else {"name": room, "icon": "arena_icon"}
+        for s in (0, 1):
+            r["players"][s]["rank"] = ranks[s]
+        return r
+
+    assert DT.pro_slots(rec("ZOMG Superdome")) == (0, 1)
+    assert DT.pro_slots(rec("Tournament Finals")) == (0, 1)
+    assert DT.pro_slots(rec("Ceramic Crucible")) == ()
+    assert DT.pro_slots(rec("Ceramic", mode="CardBattle")) == ()
+    assert DT.pro_slots(rec("ZOMG Superdome", mode="CardBattle")) == ()
+    assert DT.pro_slots(rec(None)) == ()
+    assert DT.pro_slots(rec("ZOMG Superdome", ranks=(5, None)), rank_max=100) == (0,)
+    assert DT.pro_slots(rec("Ceramic Crucible", ranks=(5, 6)), rank_max=100) == ()
+    assert DT.pro_slots(rec("Ceramic Crucible", ranks=(5, 150)), rank_max=100, pro_rooms=None) == (0,)
+    assert DT.pro_slots(rec(None), pro_rooms=None) == (0, 1) == DT.kept_slots(rec(None), None)
+    assert DT.pro_slots(rec("MOAB Pit"), pro_rooms="moab") == (0, 1)
+
+
+def test_pro_tables_feed_the_book_without_a_rank():
+    """[pro-rooms] The pro tables of an unranked ZOMG-room match and a Ceramic-room one: only the ZOMG match's
+    placements reach the pro book's rows (``probook.pro_rows``, no rank gate by default)."""
+    from bloonsim.maps_ai import probook as PB
+
+    zomg = _rich_record("z1", ranks=(None, None))
+    zomg["room"] = {"name": "ZOMG Superdome", "icon": ""}
+    low = _rich_record("c1", ranks=(None, None))
+    low["players"][1]["name"] = "someone else"  # another match (DT.duplicates)
+    low["room"] = {"name": "Ceramic Crucible", "icon": ""}
+    t = DT.build_tables([zomg, low], pro_rooms=DT.PRO_ROOM_WORDS)
+    rows = PB.pro_rows(PB.placement_rows(t))
+    assert {r.match_id for r in rows} == {"z1"} and len(rows) == 4
+    assert PB.pro_rows(PB.placement_rows(t), 100) == []  # the old leaderboard gate would drop everything
+    assert t["room_excluded"] == ["c1"]
+
+
 def test_state_scan_cash_until_keeps_the_whole_history():
     from types import SimpleNamespace
 

@@ -54,7 +54,9 @@ Every :class:`CashEstimate` carries the preset that produced it. Presets live in
 writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9). [pro-priors] ``fit --loo`` prints the
 leave-one-match-out table (``dataset_tables.loo_fit``); ``fit --write`` runs it first and writes only for an Assault /
 Boosts Only group with coverage >= :data:`LOO_MIN_COVERAGE` and fold spread <= :data:`LOO_MAX_SPREAD`
-(docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md sections 4.2 and 5).
+(docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md sections 4.2 and 5). [pro-rooms] Both read the pro arena rooms'
+matches by default (``pro_priors.json``; ``--loo`` over :func:`pro_room_matches`); ``--all-rooms`` reads every human
+match (``priors.json``).
 
 The leak tolerance (lives a rush may take at a round before a checkpoint counts as broken) is **ours**, not the
 opponent's: since branch ``act-behaviour`` it lives in the behaviour file (``decision/behaviours/default.json``
@@ -619,8 +621,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m bloonsim.decision.bounds")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("show", help="print the presets and the leak tolerance table")
-    f = sub.add_parser("fit", help="fit the lenient preset from the real-match priors (priors.json)")
+    f = sub.add_parser("fit", help="fit the lenient preset from the real-match pro priors (pro_priors.json)")
     f.add_argument("--dataset", default=None, help="dataset dir (default game_data/datasets/real_matches)")
+    f.add_argument("--all-rooms", action="store_true",
+                   help="every human match (priors.json; --loo over every room) instead of the pro arena rooms "
+                        "(pro_priors.json; --loo over the matches in dataset_tables.PRO_ROOM_WORDS rooms)")
     f.add_argument("--group", default=None, help="priors group (default: Assault/BoostsOnly if present, else the "
                                                  "first group)")
     f.add_argument("--write", action="store_true",
@@ -645,8 +650,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
     ds = Path(a.dataset) if a.dataset else default_dataset_dir()
     if a.loo or a.write:
-        return _fit_loo(ds, a.group, write=a.write, min_coverage=a.min_coverage, max_spread=a.max_spread)
-    raw = json.loads((ds / "priors.json").read_text(encoding="utf-8"))
+        return _fit_loo(ds, a.group, write=a.write, min_coverage=a.min_coverage, max_spread=a.max_spread,
+                        pro=not a.all_rooms)
+    raw = json.loads((ds / ("priors.json" if a.all_rooms else "pro_priors.json")).read_text(encoding="utf-8"))
     groups = sorted(raw["groups"])
     group = a.group or next((g for g in groups if g.startswith("Assault")), groups[0])
     pri = OpponentPriors(raw["groups"][group], group)
@@ -723,14 +729,29 @@ def loo_table(res: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _fit_loo(ds: Path, group: str | None, *, write: bool, min_coverage: float, max_spread: float) -> int:
-    """``bounds fit --loo [--write]``: the leave-one-match-out table over ``matches.jsonl``; with ``--write`` the
-    full fit goes into the ``lenient`` preset only for an Assault / Boosts Only group whose result passes
-    :func:`loo_verdict`, with the thresholds recorded in ``fit.source`` (exit 2 = refused)."""
+def pro_room_matches(recs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """[pro-rooms] The records of matches played in a pro arena room (``dataset_tables.pro_slots`` with the default
+    words, judged as the pro tables judge them: a roomless trace by its replay twin's room; ``loo_fit`` drops later
+    recordings itself)."""
+    from bloonsim.trace import dataset_tables as DT
+
+    recs = [dict(r) for r in recs]
+    rooms = DT.known_rooms(recs)
+    return [r for r in recs if DT.pro_slots({**r, "room": rooms.get(r["match_id"])})]
+
+
+def _fit_loo(ds: Path, group: str | None, *, write: bool, min_coverage: float, max_spread: float,
+             pro: bool = True) -> int:
+    """``bounds fit --loo [--write]``: the leave-one-match-out table over ``matches.jsonl`` (``pro``: the matches in
+    pro arena rooms only, :func:`pro_room_matches`); with ``--write`` the full fit goes into the ``lenient`` preset
+    only for an Assault / Boosts Only group whose result passes :func:`loo_verdict`, with the thresholds recorded in
+    ``fit.source`` (exit 2 = refused)."""
     from bloonsim.trace.dataset import load_matches
     from bloonsim.trace.dataset_tables import loo_fit
 
     recs = load_matches(ds)
+    if pro:
+        recs = pro_room_matches(recs)
     res = loo_fit(recs, group)
     print(loo_table(res))
     why = loo_verdict(res, min_coverage=min_coverage, max_spread=max_spread)
@@ -750,7 +771,8 @@ def _fit_loo(ds: Path, group: str | None, *, write: bool, min_coverage: float, m
         if v is not None:
             d["presets"]["lenient"][k] = v
     sp = res["spread"]
-    d["fit"]["source"] = (f"{ds.name}/matches.jsonl group {res['group']}, {res['matches']} matches, "
+    d["fit"]["source"] = (f"{ds.name}/matches.jsonl group {res['group']}"
+                          f"{' (pro arena rooms)' if pro else ' (every room)'}, {res['matches']} matches, "
                           f"{res['fit_rushes']} rushes; leave-one-match-out coverage {res['coverage']:.3f} "
                           f"(min {min_coverage:g}), spread "
                           + ", ".join(f"{k} {sp[k]:.3f}" for k in LOO_SPREAD_PARAMS)
