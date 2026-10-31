@@ -349,3 +349,38 @@ recorded inputs leaks nothing in either window, in the participant replay and in
    and switch_hand (unsupported), and the patrol points' frame (taken as tower-relative, unverified).
 5. **Cost**: a resync replay runs every match to its last position (no early end by lives): the 12 pro matches take
    400 s instead of 75 s (two other builds running beside it) (DUAATBU 53 656 ticks ~190 s, the Python engine with C++ hot loops).
+
+## 9. The 285-match run (2026-10-31, behaviour `default`, code `ea06302`)
+
+`pro_positions.py build` on the dataset of 2026-10-31 (285 pro-room matches, extractor 3): **9547 positions, 5439
+high fidelity (57 %)**: rush 2226 / 4104, leak 647 / 948, place 1382 / 2247, upgrade 1184 / 2248; build 7432 s
+(two other jobs running; the long tournament / ZOMG replays take 3 to 4 min each). Low-fidelity reasons: lives
+(the sim's field leaked where the record did not, or the reverse) 3550, cash 1503, `no_such_tower` 56,
+`PlaceTower not_in_loadout` 46 (new: a placed type outside the record's loadout, to be looked at), `max_tier` 14.
+`score --workers 4` with the default cap of **200 positions** (of 5439; 141 matches; 477 s under load):
+
+| question | n | tp | fp | fn | tn | precision | recall | accuracy |
+|---|---|---|---|---|---|---|---|---|
+| kill: robust kill vs recorded death | 41 | 1 | 4 | 0 | 36 | 0.20 | 1.0 | 0.90 |
+| kill: no-reaction fork leaks vs recorded leak | 41 | 16 | 10 | 2 | 13 | 0.62 | 0.89 | 0.71 |
+| vuln: breaks with the bot's reactions vs leaked | 98 | 31 | 4 | 40 | 23 | 0.89 | 0.44 | 0.55 |
+| vuln: breaks without reactions vs leaked | 98 | 39 | 11 | 32 | 16 | 0.78 | 0.55 | 0.56 |
+| vuln, rush positions (with reactions) | 49 | 12 | 4 | 10 | 23 | 0.75 | 0.55 | 0.71 |
+| vuln, leak positions (with reactions) | 49 | 19 | 0 | 30 | 0 | 1.0 | 0.39 | 0.39 |
+
+Kill lives error (no-reaction fork minus recorded): MAE 32.2, bias +25.2 (section 4: 16.3 / +13.5 on 12 matches).
+The first recorded deaths are in the set now (1 true kill, 4 false kills: every false kill is a rush the defender
+answered with 8 to 12 actions, section 5's cause). The vulnerability finder's recall with reactions stays low (0.44;
+0.42 before): the "unclear" leaks are small early leaks (rounds 1 to 8, 8 to 38 lives) at `baseline` positions where
+no rush was found; the bot's reactions hold what the human did not in the found cases.
+
+| decisions | n | bot acted | same kind | same tower type | spot px median | timing delta s | human tower in candidates |
+|---|---|---|---|---|---|---|---|
+| place | 50 | 24 | 0.92 | 0.125 | 108 | 0.1 | 0.04 |
+| upgrade | 50 | 31 | 0.13 | 0.23 | - | 1.0 | 0 |
+
+Per room: kill lethal accuracy BFB 0.93 (14), BFB_Club 0.92 (12), ZOMG 0.85 (13); vulnerability accuracy 0.61 /
+0.56 / 0.45; the planner's tower agreement 0.09 to 0.20 at placements (the bot plays its own line's towers: the pro
+defaults of `behaviours/pro.json` + `loadout=map` are not scored here, `--behaviour pro` is the next score run).
+Full report: `game_data/datasets/real_matches/positions/pro_score_default.md` (not committed). 200 of 5439 positions
+is a thin sample: a `--max-positions 1000` run is queued after the paired evaluation.

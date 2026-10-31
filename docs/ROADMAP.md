@@ -920,6 +920,12 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
   and B9 agree with the replayed outcome on every position the sim reproduces, and the disagreements are listed with
   their cause. Depends on: D5, B8, B9.
+  Status 2026-10-31: **built and run on 285 pro matches** (`tools/pro_positions.py build / score`, `docs/decision/
+  PRO_YARDSTICK_2026-10-30.md` §9): 9547 positions, 5439 reproduced by the sim (57 %); on 200 scored: kill finder
+  lethal precision 0.20 / recall 1.0 (every false kill is a rush the human answered), leak precision 0.62 / recall
+  0.89; vulnerability finder with reactions precision 0.89 / recall 0.44. The test set lives in the dataset
+  (`positions/pro.jsonl`, not in the repo); disagreements are listed with causes. Still open: the 43 % the sim does
+  not reproduce (late game, farm cash, Play With Fire), the low vulnerability recall on early small leaks.
   Audit 2026-10-21 (`roadmap-audit`): **not started on main.** No test set or builder (branch `train-human`
   exists with no commits beyond main). Related tooling that a builder can reuse: the E5 prediction diff
   (`bloonsim/live/predict.py`, `tests/live/test_predict.py`: field verdicts against a recorded trace, rush
