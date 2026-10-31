@@ -535,3 +535,30 @@ Only the run can tell:
 * whether Live/Prestige (or Live/Long) is accepted and how long its ids stay listed (`seconds_live`, `pushed_out` in
   the `live_ended` rows);
 * how long pro matches last, i.e. the right `--live-min-s` / `--live-retry-s` (the `attempt` of each `ok` row).
+
+### f. The overnight run (2026-10-30 18:44 to 2026-10-31 03:12, `screen_calibration/btv/harvest_20261030_184454.jsonl`)
+
+The command of section d (overnight settings, `--hide offscreen`, stopped early by the user with the game's quit:
+`quit how=term`). What it answered:
+
+* **Live/Prestige is accepted** (11 to 23 entries per answer, Live/Any always 30). 116 polls of both lists, 17 rounds of
+  Popular + Trending. One refusal in the whole run (the first list, 1 s after launch: `not ready`, retried itself).
+* **Pro matches seen live: 266** (ZOMG 93, BFB_Club 92, BFB 81); 3516 non-pro entries skipped by room, 1 by mode
+  (Card Battle / Defense). Maps: snowy_castle 14, interchange 13, the_rift 13, offside 11, yellow_brick 11, park 10, ...
+* **Fetches: 288, 273 saved, 15 empty.** The 15 empty answers (`nk_error=1`, 0 bytes, attempt 1 = the replay not
+  uploaded yet) were all saved on attempt 2 ten minutes later. No partial file, no error body on disk, no id dropped.
+  Of the live ids 258 were fetched (243 on the first attempt), 9 were still pending at the end (carried over in
+  `pending_live.json`). So `--live-min-s 900 --live-retry-s 600,900,1200` is right: a 5 % first-attempt miss, nothing
+  lost.
+* An id left the Live lists at a median match age of 510 s (p10 300 s, p90 1025 s); 88 of 265 were pushed out by
+  newer matches rather than ended. Its file was fetched a median 524 s after it left (p10 90 s, p90 775 s).
+* **The machine slept.** The log's monotonic clock advanced 4.1 h over 8.5 h of wall time: 16 sleep stretches of 5 to
+  34 min between 21:53 and 02:24 (`python3 -I <scratch>/harvest_gaps.py <log>`: wall gap vs monotonic gap per row).
+  While awake the watch saved about 70 replays an hour (65 / 79 / 68 / 45 in the four full hours). The next overnight
+  run must keep the Mac awake: prefix the command with `caffeinate -i` (or `caffeinate -s` on mains power), e.g.
+  `caffeinate -i python3 -I tools/venv_run.py . -m bloonsim.btv harvest --watch-live ...`.
+* The replays folder after the run: 310 files, 35 MB (ZOMG 98, BFB_Club 92, BFB 86, Current_Tournament 7,
+  Boss_Dreadbloon 1, ZOMG_Club 1 = 285 pro; 25 non-pro from the earlier plain-harvest runs). A pro match's replay
+  file is 85 to 340 KB.
+* `offscreen` behaved as in section 7e (the hide row says `ok=false ... visible=1` because the frame stays 1089 x 770
+  at (-1049, -742): clamped, but off the user's way). `invisible` is the default now and is still unverified in the game.
