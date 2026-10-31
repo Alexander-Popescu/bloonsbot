@@ -7,7 +7,13 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
-                    [--behaviour NAME] [--log-dir DIR]
+                    [--behaviour NAME] [--log-dir DIR] [--dataset DIR] [--mode MODE] [--ruleset RULESET]
+
+--mode / --ruleset: the rules of every game (Arena / Default for the Arena ladder); default the MatchConfig defaults
+(Assault / FreePowerups_BoostsOnly: every summary before 2026-10-31), except a pro game, which plays its record's own.
+Every game record and the summary header carry the rules played.
+--bot-powers a,b,c | none: the bot's powers under rules that force none (default the three boosts its PowerPolicy
+uses: TowerPower_Boost, BloonPower_Boost, TrackPower_RedHotSpikes); forcing rules (BoostsOnly) give their set.
                     [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
 
 --obs-noise / --obs-noise-opponent / --belief-noise (training and robustness runs only; docs/training/NOISE.md):
@@ -29,7 +35,8 @@ tools/analysis_table.py renders one).
 
 Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>][@<behaviour>],
 br[:killfinder|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
-factory). See bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
+factory), pro[:<match_id>/<slot>][,k=v] (a recorded pro slot's inputs replayed open loop, sampled per game from the
+--dataset's pro slots of the map; bloonsim/players/pro.py). See bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
 opponent-model / decider hashes, the engine stamp and the champion id (decision/champions.json).
 
 Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,
@@ -61,6 +68,15 @@ def belief_noise_bot(bot: str, behaviour: str | None, belief_noise: str) -> tupl
     if not text:
         return bot, behaviour
     return variant_spec(with_behaviour(bot, behaviour), f"belief_noise={text}"), None
+
+
+def bot_powers(text: str | None) -> tuple[str, ...] | None:
+    """``--bot-powers``: None (not given) -> None (the harness default), ``none`` -> (), ``a,b,c`` -> the tuple."""
+    if text is None:
+        return None
+    if text.strip().lower() in ("", "none"):
+        return ()
+    return tuple(p.strip() for p in text.split(",") if p.strip())
 
 
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -100,6 +116,15 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--obs-noise-opponent", default="", help="observation noise of the opponent (same grammar)")
     ap.add_argument("--belief-noise", default="", help="belief noise of a search bot (decision/noise.py), e.g. "
                                                        "cash:0.10,income:0.05 (SearchConfig.belief_noise)")
+    ap.add_argument("--dataset", default=None, help="real-match dataset of the pro opponent (matches.jsonl + inputs/; "
+                                                    "default: game_data/datasets/real_matches)")
+    ap.add_argument("--mode", default=None, help="game mode of every game (e.g. Arena); default: the MatchConfig "
+                                                 "default (Assault), a pro game: its record's mode")
+    ap.add_argument("--ruleset", default=None, help="ruleset of every game (e.g. Default); default: the MatchConfig "
+                                                    "default (FreePowerups_BoostsOnly), a pro game: its record's")
+    ap.add_argument("--bot-powers", default=None, help="the bot's powers under rules that force none (a,b,c or none; "
+                                                       "default TowerPower_Boost,BloonPower_Boost,"
+                                                       "TrackPower_RedHotSpikes); forcing rules give their set")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -121,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
                       latency_s=_pair(A.latency, float)),
         check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
         visibility=A.visibility, behaviour=behaviour, log_dir=A.log_dir, obs_noise=A.obs_noise,
-        obs_noise_opponent=A.obs_noise_opponent)
+        obs_noise_opponent=A.obs_noise_opponent, dataset=A.dataset, mode=A.mode, ruleset=A.ruleset,
+        bot_powers=bot_powers(A.bot_powers))
     print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
           f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
           flush=True)

@@ -13,7 +13,9 @@
   ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
   first two, :class:`~bloonsim.eval.killfinder.GreedyKillFinder` arguments for the stub);
 * ``factory``: ``params["factory"]`` (``"module:function"``) called as ``fn(spec, gd)`` -- any other player;
-* ``replay``: interface stub (:class:`ReplayPlayer`).
+* ``replay``: interface stub (:class:`ReplayPlayer`);
+* ``pro``: :class:`bloonsim.players.pro.ProReplayPlayer` on the record / slot the harness chose (``dataset``,
+  ``match_id``, ``slot``, ``name``, ``rank``, ``side`` and the spec's options).
 
 Every player is wrapped in a :class:`Recorder`, whose ``eval_report()`` (returned by the pool in
 ``MatchOutcome.reports``) holds the player's leaks and, for a best-response player, its attempts. Reports are
@@ -443,6 +445,10 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
         return resolve(p["factory"])(spec, gd)
     if kind == "replay":
         return ReplayPlayer(p.get("path", ""), gd=gd)
+    if kind == "pro":  # one recorded pro slot's inputs, open loop (players/pro.py; the harness picked the record)
+        from bloonsim.players.pro import ProReplayPlayer
+
+        return ProReplayPlayer.from_params(p, gd)
     raise ValueError(f"unknown player kind {kind!r}")
 
 
