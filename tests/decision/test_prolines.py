@@ -129,10 +129,11 @@ def test_line_shape_gates_and_describe():
 
 def test_eco_windows_store_the_rate():
     """[pro-eco-rate] Each window's policy carries the eco-send rate of its first round (eco sends per member still
-    playing, 2 decimals) as ``sends_per_round``: r3 2 + 2 sends of 2 members = 2.0, r6 one send = 0.5."""
+    playing, 2 decimals) as ``sends_per_round``: r3 2 + 2 sends of 2 members = 2.0, r6 one send = 0.5; the windows
+    without eco store none (a planner ``eco_toggle`` turning one on must not get a quota of zero)."""
     _, line, _ = _top([player_a(), player_b(), player_other()])
     assert [(w.from_round, w.policy.sends_per_round) for w in line.eco] == [
-        (0, 0.0), (3, 2.0), (5, 0.0), (6, 0.5), (7, 0.0)]
+        (0, None), (3, 2.0), (5, None), (6, 0.5), (7, None)]
     members = [PL.seq_row(r) for r in (player_a(), player_b(), {**player_b(), "match_id": "m9", "eco_sends": [
         _eco(3, 450.0)]})]
     from bloonsim.players.scripted import EcoPolicy
@@ -150,9 +151,10 @@ def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
     built = PL.build_all([player_a(), player_b()], price=price)
     PL.write_lines(built, tmp_path)
     d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
-    assert [w["policy"]["sends_per_round"] for w in d["eco"]] == [0.0, 2.0, 0.0, 0.5, 0.0]
+    assert [w["policy"].get("sends_per_round") for w in d["eco"]] == [None, 2.0, None, 0.5, None]
+    assert "sends_per_round" not in d["eco"][0]["policy"]
     back = load_line(tmp_path / "park" / f"{KEY}.json")
-    assert [w.policy.sends_per_round for w in back.eco] == [0.0, 2.0, 0.0, 0.5, 0.0]
+    assert [w.policy.sends_per_round for w in back.eco] == [None, 2.0, None, 0.5, None]
     meta = strategy_line("meta", rushes=False)
     dm = line_to_dict(meta)
     assert all("sends_per_round" not in w["policy"] for w in dm["eco"]) and "sends_per_round" not in dm["base"]["eco"]
