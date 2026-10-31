@@ -410,6 +410,67 @@ def test_eco_respects_reserve_and_visible_queue():
     assert len(of_type(p.act(h.obs(tick=6, round_=2, phase="in_round", cash=500, incoming=q3)), SendBloons)) == 1
 
 
+def _quota_line_player():
+    """[pro-eco-rate] A line: no eco before round 2, a window of 1.5 sends per round from round 2, one of 1.0 from
+    round 4 (RedGroup1 is the only eco send unlocked in rounds 2-3 of the fixture menu)."""
+    from bloonsim.decision.lines import EcoWindow, Line, LinePlayer
+
+    line = Line(name="quota", build=(), base=ScriptConfig(towers=("DartMonkey",)),
+                eco=(EcoWindow(0, EcoPolicy(enabled=False)), EcoWindow(2, EcoPolicy(sends_per_round=1.5)),
+                     EcoWindow(4, EcoPolicy(sends_per_round=1.0))))
+    p = LinePlayer(line, knowledge=h.knowledge())
+    p.reset(h.match_info(("DartMonkey",)))
+    return p
+
+
+def test_eco_quota_per_round_of_the_window():
+    """``EcoPolicy.sends_per_round`` = 1.5: 1 eco send in the window's first round, 3 by the end of its second, none
+    more within a round once the quota is used; a new window restarts the count (1.0: one send in its first
+    round). Decisions 1000 ticks apart: the queue and the pending sends have cleared."""
+    p = _quota_line_player()
+    t = iter(range(0, 100000, 1000))
+
+    def sends(rnd):
+        return len(of_type(p.act(h.obs(tick=next(t), round_=rnd, phase="in_round", cash=5000)), SendBloons))
+
+    assert sends(1) == 0  # the disabled window
+    assert sends(2) == 1 and sends(2) == 0
+    assert p._eco_quota_from == 2 and p._eco_quota_sent == 1
+    assert sends(3) == 2 and sends(3) == 0
+    assert p._eco_quota_sent == 3
+    assert sends(4) == 1 and sends(4) == 0  # the r4 window: the count restarted
+    assert p._eco_quota_from == 4 and p._eco_quota_sent == 1
+    assert sends(5) == 1
+    p.reset(h.match_info(("DartMonkey",)))
+    assert p._eco_quota_from == 0 and p._eco_quota_sent == 0
+
+
+def test_eco_quota_without_a_rate_is_the_per_decision_limit():
+    """No ``sends_per_round`` (every policy before pro-eco-rate): the per-decision limit only, every decision."""
+    p = _eco_only(max_sends_per_decision=2)
+    for tick in (0, 1000, 2000):
+        assert len(of_type(p.act(h.obs(tick=tick, round_=2, phase="in_round", cash=5000)), SendBloons)) == 2
+    assert p._eco_quota_left(h.obs(round_=2)) is None
+
+
+def test_eco_quota_binds_the_margin_eco_option():
+    """``actions.EcoOneAction`` (the margin arbiter's eco option) obeys the same quota and counter."""
+    from bloonsim.decision.actions import Actuation, EcoOneAction
+    from bloonsim.players.scripted import _Budget
+
+    p = _quota_line_player()
+
+    def emit(tick, rnd):
+        act = Actuation(player=p, budget=_Budget(5000.0), out=[])
+        a = EcoOneAction(bloonsets=("RedGroup1",), choice="one", reserve=0.0, max_sends=5, open=True)
+        return len(a.emit(h.obs(tick=tick, round_=rnd, phase="in_round", cash=5000), act))
+
+    assert emit(0, 2) == 1 and emit(1000, 2) == 0 and emit(2000, 3) == 2 and emit(3000, 3) == 0
+    c = p._eco_candidate(h.obs(tick=3000, round_=3, phase="in_round", cash=5000))
+    assert c.max_sends == 0 and not c.open  # the candidate shows the used-up quota
+    assert emit(4000, 4) == 1
+
+
 def test_queue_full_rejection_backs_off():
     p = _eco_only()
     sends = p.act(h.obs(tick=0, round_=2, phase="in_round", cash=100))

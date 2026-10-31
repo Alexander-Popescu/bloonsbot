@@ -30,7 +30,10 @@ Section 3.2, as implemented:
   and the median kept-back cash (``cash_before - cost`` of the eco sends); a new window starts where the rate turns
   on / off or changes by more than a factor :data:`RATE_FACTOR` = 2, or where the kept-back cash moves by more than
   one payout (median ``income_before`` of that round's eco sends). ``reserve`` = the window's kept-back median
-  (>= 0), ``enabled`` = rate > 0, ``start_round`` = the first round with an eco send (all windows);
+  (>= 0), ``enabled`` = rate > 0, ``start_round`` = the first round with an eco send (all windows), and the rate is
+  stored and enforced: ``sends_per_round`` = the rate of the window's first round (2 decimals), which both players
+  enforce as a quota over the window (at most ``floor(sends_per_round x (r - from_round + 1))`` eco sends by the end
+  of round ``r``: ``ScriptedPlayer._eco_quota_left``, the scripted eco sends and ``actions.EcoOneAction``);
 * ``base`` = the ``meta`` line's base (reactions, boosts, no scheduled rushes) with ``towers`` = the loadout key's
   towers, validated through ``line_from_dict`` -> ``to_config``.
 
@@ -392,7 +395,9 @@ def eco_windows(members: Sequence[Seq], policy: Any) -> tuple[EcoWindow, ...]:
         change = change or (res is not None and payout[r] is not None and abs(res - cres) > payout[r])
         if change:
             bounds.append((r, x, res if res is not None else (0.0 if x == 0 else cres)))
-    return tuple(EcoWindow(fr, replace(base, enabled=x > 0), round(res, 2)) for fr, x, res in bounds)
+    # [pro-eco-rate] the window's rate is the quota both players enforce (EcoPolicy.sends_per_round)
+    return tuple(EcoWindow(fr, replace(base, enabled=x > 0, sends_per_round=round(x, 2)), round(res, 2))
+                 for fr, x, res in bounds)
 
 
 # =====================================================================================================
