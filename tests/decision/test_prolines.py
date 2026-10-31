@@ -215,6 +215,77 @@ def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
     assert line_from_dict(json.loads(json.dumps(line_to_dict(two)))) == two
 
 
+def _with_spots(row, spots):
+    """``row`` with ``spots[k]`` = (x, y) on its k-th place step (the ``sequences`` place-step ``x`` / ``y``)."""
+    row = dict(row)
+    places = iter(spots)
+    row["steps"] = [dict(s, **dict(zip(("x", "y"), next(places)))) if s["kind"] == "place" else s
+                    for s in row["steps"]]
+    return row
+
+
+def test_place_steps_carry_the_medoids_spot_and_side():
+    """[pro-line-spots] A per-map line's place steps carry the medoid's recorded spot (``position``) and side
+    (``position_side``); ``book_slot`` stays (the fallback). The pooled line carries none (its medoid's map is not
+    the map it is played on); a medoid step without a recorded spot carries none."""
+    a = _with_spots(player_a(), [(30.0, 40.0), (55.5, 60.0), (5.0, 5.0)])
+    b = _with_spots(player_b(), [(99.0, 99.0), (98.0, 98.0)])
+    s = PL.seq_row(a)
+    assert (s.steps[0].x, s.steps[0].y, s.steps[2].x) == (30.0, 40.0, None)
+    built = PL.build_all([a, b], price=price)
+    line = next(ln for c, ln, _ in built if c.map == "park")
+    places = [st for st in line.build if st.kind == "place"]
+    assert [(st.tower, st.position, st.position_side, st.book_slot) for st in places] == [
+        ("BananaFarm", (30.0, 40.0), "left", 0), ("NinjaMonkey", (55.5, 60.0), "left", 0)]
+    assert all(st.position is None and st.position_side is None for st in line.build if st.kind != "place")
+    assert [st.build_step().position_side for st in places] == ["left", "left"]
+    pool = next(ln for c, ln, _ in built if c.map == "")
+    assert all(st.position is None and st.position_side is None for st in pool.build)
+    # the medoid (m1) without spots: none, though the other member has them
+    line2 = next(ln for c, ln, _ in PL.build_all([player_a(), b], price=price) if c.map == "park")
+    assert all(st.position is None and st.position_side is None for st in line2.build)
+
+
+def test_position_side_round_trips_and_is_omitted_while_none(tmp_path):
+    """``position_side`` is written while set and read back; a step without it writes no key, so every line stored
+    before it (and the meta strategy's line) serialises unchanged."""
+    from bloonsim.decision.lines import line_from_dict, line_to_dict, strategy_line
+
+    a = _with_spots(player_a(), [(30.0, 40.0), (55.5, 60.0), (5.0, 5.0)])
+    PL.write_lines(PL.build_all([a, player_b()], price=price), tmp_path)
+    d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
+    assert [(st["position"], st.get("position_side")) for st in d["build"] if st["kind"] == "place"] == [
+        ([30.0, 40.0], "left"), ([55.5, 60.0], "left")]
+    assert all("position_side" not in st for st in d["build"] if st["kind"] != "place")
+    back = load_line(tmp_path / "park" / f"{KEY}.json")
+    assert back.build[0].position == (30.0, 40.0) and back.build[0].position_side == "left"
+    assert back.to_config().build[0].position_side == "left"
+    dp = json.loads((tmp_path / "_pool" / f"{KEY}.json").read_text())
+    assert all("position_side" not in st for st in dp["build"])
+    meta = strategy_line("meta", rushes=False)
+    dm = line_to_dict(meta)
+    assert all("position_side" not in st for st in dm["build"]) and line_from_dict(dm) == meta
+
+
+def test_a_stale_tables_file_is_refused(tmp_path):
+    """``load_rows`` refuses a tables file of another ``TABLES_VERSION`` (before 6 the place steps carry no x / y);
+    a hand-made table without a version is read."""
+    from bloonsim.trace.dataset_tables import TABLES_VERSION
+
+    rows = [player_a()]
+    for v, ok in ((TABLES_VERSION - 1, False), (TABLES_VERSION, True), (None, True)):
+        t = tmp_path / f"t{v}.json"
+        d = {"groups": {PL.GROUP: {"sequences": rows}}}
+        if v is not None:
+            d["version"] = v
+        t.write_text(json.dumps(d))
+        if ok:
+            assert PL.load_rows(table=t)[0] == rows
+        else:
+            with pytest.raises(ValueError, match="tables version"):
+                PL.load_rows(table=t)
+
+
 def test_two_lines_of_one_cluster_keep_the_steps():
     """A third member with the medoid's keys and other timings joins the cluster: the medoid and so the build order
     stay, only the gates move (the line can replace the other mid-match, ``LineMixin.replace_line``)."""

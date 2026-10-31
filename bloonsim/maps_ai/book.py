@@ -299,13 +299,20 @@ def side_spots(book: Mapping[str, Any], map_name: str, side: str) -> dict[str, l
     return {t: [(float(x), float(y)) for x, y in pts] for t, pts in entry.items()}
 
 
+def _fixed_position(step: Any) -> bool:
+    """An explicit ``position`` that applies on every side (no ``position_side``)."""
+    return _get(step, "position") is not None and _get(step, "position_side") is None
+
+
 def assign_refs(book: Mapping[str, Any], map_name: str, side: str, build: Sequence[Any]) -> dict[str, tuple[float, float]]:
-    """ref -> book spot: the k-th place step of a tower type gets that type's k-th book spot (if any)."""
+    """ref -> book spot: the k-th place step of a tower type gets that type's k-th book spot (if any). A step with an
+    explicit ``position`` takes none, unless the position is sided (``position_side``, a pro line's recorded spot):
+    such a step counts as a step without a position, the book spot being its fallback (other side, refused spot)."""
     spots = side_spots(book, map_name, side)
     count: dict[str, int] = {}
     out = {}
     for s in build:
-        if _get(s, "kind") != "place" or _get(s, "position") is not None:
+        if _get(s, "kind") != "place" or _fixed_position(s):
             continue
         tower = _get(s, "tower")
         k = count.get(tower, 0)
@@ -329,7 +336,7 @@ def assign_targeting(book: Mapping[str, Any], map_name: str, side: str, build: S
     count: dict[str, int] = {}
     out: dict[str, str] = {}
     for s in build:
-        if _get(s, "kind") != "place" or _get(s, "position") is not None:
+        if _get(s, "kind") != "place" or _fixed_position(s):
             continue
         tower = _get(s, "tower")
         k = count.get(tower, 0)

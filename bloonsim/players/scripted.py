@@ -93,6 +93,11 @@ class BuildStep:
     mode: str = ""  # targeting mode for "target"
     timing: str = "any"  # "any" | "between_rounds" (e.g. farm buys that should pay out next round)
     max_attempts: int = 4  # rejected/failed attempts before the step is skipped
+    #: [pro-line-spots] the map side ("left" | "right") ``position`` was recorded on (a pro line's place step: the
+    #: two sides of a map do not share legal spots). Set: ``position`` is used only by a player on that side and only
+    #: until the engine refuses it (the next attempt chooses automatically); other sides choose automatically. None =
+    #: ``position`` applies on every side (today's rule). Omitted from the JSON while None (``lines._plain``)
+    position_side: str | None = field(default=None, metadata={"omit_none": True})
 
     def deadline(self) -> int:
         return self.min_round if self.by_round is None else self.by_round
@@ -1270,29 +1275,36 @@ class ScriptedPlayer:
         return occ
 
     def _choose_spot(self, obs: "Observation", s: BuildStep) -> Point | None:
-        """The spot of a place step: the legal candidates in order (the step's explicit position, else its book
+        """The spot of a place step: the legal candidates in order (the step's explicit position, a sided one only on
+        its side and until refused, :meth:`_sided_position`; else its book
         spot: ``maps_ai/book.json``, or ``book_sim.json`` when the decision player's behaviour says
         ``spot_rank.book = "simscore"``) go through the ``spot_rank`` hook (decision/behaviour.py; the default takes
         the first, i.e. the rule of main); none legal: the ``SpotPlanner``'s coverage choice, then a finer grid."""
         planner = self.planner
-        if planner is None:
-            return s.position
-        occupied = self._occupied(obs)
         black = self._blacklist.get(s.tower, [])
+        if planner is None:
+            return s.position if s.position_side is None else self._sided_position(s, black)
+        occupied = self._occupied(obs)
 
         def legal(p: Point) -> bool:
             return bool(self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
                         and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black))
 
         cands: list[tuple[str, Point]] = []
-        if s.position is not None:
+        if s.position is not None and s.position_side is None:
             p = (float(s.position[0]), float(s.position[1]))
             if legal(p):
                 cands.append(("explicit", p))
         else:
-            p = self._book_spots.get(s.ref)
+            # [pro-line-spots] a sided position (a pro's recorded spot) on its side while not refused; otherwise
+            # (other side, illegal here, refused once: blacklisted) the automatic choice: book spot, then SpotPlanner
+            p = self._sided_position(s, black) if s.position is not None else None
             if p is not None and legal(p):
-                cands.append(("book", p))
+                cands.append(("explicit", p))
+            else:
+                p = self._book_spots.get(s.ref)
+                if p is not None and legal(p):
+                    cands.append(("book", p))
         if cands:
             b = getattr(self, "behaviour", None)
             return b.hooks.spot_rank(s, cands) if b is not None else cands[0][1]
@@ -1306,6 +1318,17 @@ class ScriptedPlayer:
             if self._fine_planner is None:
                 self._fine_planner = SpotPlanner(planner.geom, self.cfg.grid_step / 2.0)
             p = self._fine_planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
+        return p
+
+    def _sided_position(self, s: BuildStep, black: Sequence[Point]) -> Point | None:
+        """[pro-line-spots] ``s.position`` of a step with ``position_side``: None when this player is on another map
+        side or the engine already refused the point (``INVALID_PLACEMENT`` blacklists it, :meth:`_on_result`), so
+        the step chooses automatically from then on."""
+        if s.position is None or self.info is None or self.info.my_map_side != s.position_side:
+            return None
+        p = (float(s.position[0]), float(s.position[1]))
+        if any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
+            return None
         return p
 
     def _book_targeting_pending(self, obs: "Observation") -> list[_Pending]:

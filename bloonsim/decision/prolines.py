@@ -24,7 +24,10 @@ Section 3.2, as implemented:
 * gates per medoid step from the members' aligned steps (the ``o``-th occurrence of the same step key in each
   member): ``min_round`` = floor of the linear p25 of ``r``, ``by_round`` = ceil of the linear p75; ``min_cash`` =
   p50 of ``cash_before`` minus the step's price when positive, only when ``by_round > min_round`` (else 0);
-  ``book_slot`` = the step's ordinal among the line's place steps of its type; ``target`` steps take the members'
+  ``book_slot`` = the step's ordinal among the line's place steps of its type; a per-map line's place step also
+  carries the medoid's recorded spot (``position``) and side (``position_side``: the player uses the spot on that
+  side only and until the engine refuses it, ``book_slot`` being the fallback; a pooled line carries none, its
+  medoid's map not being the map it is played on); ``target`` steps take the members'
   majority mode (ties: the medoid's);
 * eco windows from the members' sends: per round the eco-send rate (eco sends per member still playing that round),
   smoothed over a centred :data:`SMOOTH` = 3-round window (rounds ``r-1 .. r+1`` clipped to [first eco round,
@@ -114,6 +117,10 @@ class Step:
     path: int | None
     tier: int | None
     mode: str | None
+    #: [pro-line-spots] a place step's recorded position (on the row's ``side``); None for the other kinds / a table
+    #: without it
+    x: float | None = None
+    y: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +162,7 @@ def seq_row(row: Mapping[str, Any]) -> Seq:
     """One ``dataset_tables.sequences`` row (``SEQUENCE_COLUMNS``) as a :class:`Seq`."""
     steps = tuple(Step(kind=str(s["kind"]), key=str(s["key"]), r=int(s["r"]), cash_before=_f(s.get("cash_before")),
                        tower=_i(s.get("tower")), tower_type=s.get("tower_type"), path=_i(s.get("path")),
-                       tier=_i(s.get("tier")), mode=s.get("mode"))
+                       tier=_i(s.get("tier")), mode=s.get("mode"), x=_f(s.get("x")), y=_f(s.get("y")))
                   for s in row["steps"] if s["kind"] in STEP_KINDS)
     eco = tuple(EcoSend(r=int(s["r"]), cost=float(s.get("cost") or 0.0), cash_before=_f(s.get("cash_before")),
                         income_before=_f(s.get("income_before"))) for s in row.get("eco_sends") or ())
@@ -315,8 +322,11 @@ def _ref(ordinal: int) -> str:
 
 
 def build_steps(med: Seq, members: Sequence[Seq], towers: Sequence[str],
-                price: PriceFn | None = None) -> tuple[LineStep, ...]:
-    """The medoid's steps with the members' gates (module docstring)."""
+                price: PriceFn | None = None, *, spots: bool = True) -> tuple[LineStep, ...]:
+    """The medoid's steps with the members' gates (module docstring). ``spots``: a place step carries the medoid's
+    recorded spot (``position``) and side (``position_side``) when the record has one (``book_slot`` stays, the
+    fallback on the other side or once the spot is refused); False for a pooled line (its medoid's map is not the
+    map the line is played on)."""
     keep = set(towers)
     member_occ = [_occurrences(m.steps) for m in members]
     placed: set[int] = set()
@@ -358,8 +368,11 @@ def build_steps(med: Seq, members: Sequence[Seq], towers: Sequence[str],
                 min_cash = max(0.0, round(quantile(cash, 0.5) - p, 2))
         ref = _ref(s.tower)
         if s.kind == "place":
+            spot = spots and s.x is not None and s.y is not None and bool(med.side)
             out.append(LineStep(kind="place", tower=types[s.tower], ref=ref, min_round=lo, by_round=hi,
-                                min_cash=min_cash, book_slot=slots[types[s.tower]]))
+                                min_cash=min_cash, book_slot=slots[types[s.tower]],
+                                position=(float(s.x), float(s.y)) if spot else None,  # type: ignore[arg-type]
+                                position_side=med.side if spot else None))
             slots[types[s.tower]] += 1
         elif s.kind == "upgrade":
             if s.path not in (0, 1):
@@ -442,7 +455,7 @@ def build_line(c: Cluster, *, price: PriceFn | None = None, base: Line | None = 
     ref = base if base is not None else strategy_line("meta", rushes=False)
     med = medoid(c)
     towers = c.towers
-    build = build_steps(med, c.members, towers, price)
+    build = build_steps(med, c.members, towers, price, spots=bool(c.map))
     eco = eco_windows(c.members, ref.eco[0].policy)
     meta = {"pro": {"cluster": c.id, "map": c.map or POOL, "loadout_key": c.key, "group": group,
                     "weight": round(c.weight, 4), "gates": "arena",
@@ -666,6 +679,13 @@ def load_rows(*, dataset: str | Path | None = None, table: str | Path | None = N
         p = Path(ds) / "pro_tables.json"
         prov = {"dir": Path(ds).name, "manifest_sha256": _sha256(Path(ds) / "manifest.json")}
     d = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(d, dict) and "version" in d:
+        from bloonsim.trace.dataset_tables import TABLES_VERSION
+
+        # [pro-line-spots] a tables file of another version (before 6: place steps without the recorded x / y)
+        if d.get("version") != TABLES_VERSION:
+            raise ValueError(f"{p}: tables version {d.get('version')!r}, this code reads {TABLES_VERSION}: rebuild "
+                             "the dataset tables (tools/build_dataset.py) first")
     rows = d if isinstance(d, list) else d.get("groups", {}).get(group, {}).get("sequences", [])
     return list(rows), prov
 

@@ -66,8 +66,9 @@ from numpy.random import Generator  # the caller's seeded generator; this module
 #: 2: placements, sequences, per-group ``slots`` and ``rank_max``; 3: ``duplicates`` (later recordings of one match
 #: are left out of the tables, :func:`duplicates`); 4: ``sends_unattributed`` (Play With Fire matches stay out of the
 #: send / rush / reaction tables, :func:`sends_attributed`); 5: replay records (``battles_tv_replay``, a traced
-#: match's replay is a duplicate of the trace), ``pro_rooms`` / ``room_excluded`` (the pro-room filter)
-TABLES_VERSION = 5
+#: match's replay is a duplicate of the trace), ``pro_rooms`` / ``room_excluded`` (the pro-room filter); 6: a
+#: ``sequences`` place step carries the recorded ``x`` / ``y`` (``prolines`` puts the pro's spot on the line)
+TABLES_VERSION = 6
 RUSH_GAP_TICKS = 180
 RUSH_MIN_COST = 250.0
 RUSH_INCOME_MULT = 1.0
@@ -798,7 +799,7 @@ def placements(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list
 SEQUENCE_COLUMNS = ("match_id", "map", "side", "slot", "name", "rank", "loadout", "loadout_key", "lottery", "weight",
                     "result", "last_round", "purchase_key", "steps", "eco_sends", "sends_by_round")
 STEP_COLUMNS = ("i", "kind", "key", "tick", "r", "dt", "cash_before", "income_before", "tower", "tower_type", "path",
-                "tier", "upgrade", "mode", "sacrificed")
+                "tier", "upgrade", "mode", "sacrificed", "x", "y")
 ECO_SEND_COLUMNS = ("tick", "r", "dt", "bloonset", "cost", "eco", "cash_before", "income_before")
 
 
@@ -818,7 +819,8 @@ def step_key(step: dict[str, Any]) -> str:
 
 def sequences(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[dict[str, Any]]:
     """One row per player (:data:`SEQUENCE_COLUMNS`): ``steps`` = every place / upgrade / sell / target action in
-    purchase order (:data:`STEP_COLUMNS`; absent fields None), ``purchase_key`` = the keys of the first
+    purchase order (:data:`STEP_COLUMNS`; absent fields None; ``x`` / ``y`` = a place step's recorded position on the
+    row's ``side``, None on the other kinds), ``purchase_key`` = the keys of the first
     :data:`SEQUENCE_KEY_N` place / upgrade steps, ``eco_sends`` = the player's eco sends from the queue scan
     (:data:`ECO_SEND_COLUMNS`, :data:`ECO_SEND_MIN_RATIO`), ``sends_by_round`` = ``{round: {sends, cost, eco_sends,
     eco_cost, eco}}`` over all the player's sends (both None when the match's sends are not attributed,
@@ -833,6 +835,8 @@ def sequences(recs: Sequence[dict[str, Any]], keep: Keep | None = None) -> list[
                     continue
                 s = {c: a.get(c) for c in STEP_COLUMNS}
                 s.update(i=len(steps), kind=kind, sacrificed=bool(a.get("sacrificed")) if kind == "sell" else None)
+                if kind != "place":  # the recorded spot of a PlaceTower only (on the row's ``side``)
+                    s.update(x=None, y=None)
                 s["key"] = step_key(s)
                 steps.append(s)
             attributed = sends_attributed(rec)  # [pwf] unattributed: eco_sends / sends_by_round None

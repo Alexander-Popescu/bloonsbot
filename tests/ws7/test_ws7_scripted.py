@@ -315,6 +315,54 @@ def test_insufficient_cash_rejection_retries_and_invalid_placement_moves():
     assert len(acts) == 1 and (acts[0].x, acts[0].y) != (first.x, first.y)
 
 
+def _sided(side):
+    """[pro-line-spots] one Dart place step at a recorded spot (40, 50) recorded on ``side`` (the player is left)."""
+    cfg = ScriptConfig(towers=("DartMonkey",), eco=EcoPolicy(enabled=False),
+                       build=(BuildStep("place", "DartMonkey", "d1", position=(40.0, 50.0), position_side=side),))
+    return make(cfg, towers=("DartMonkey",))
+
+
+def test_sided_position_is_used_on_its_side_only():
+    """A place step's recorded spot is used by a player on the recorded side; on the other side the step chooses
+    automatically (the SpotPlanner here: no book under a knowledge override), as a step without a position does."""
+    (a,) = _sided("left").act(h.obs(tick=0))
+    assert (a.x, a.y) == (40.0, 50.0)
+    (b,) = _sided("right").act(h.obs(tick=0))
+    auto = make(ScriptConfig(towers=("DartMonkey",), eco=EcoPolicy(enabled=False),
+                             build=(BuildStep("place", "DartMonkey", "d1"),)), towers=("DartMonkey",))
+    assert (b.x, b.y) != (40.0, 50.0) and b == auto.act(h.obs(tick=0))[0]
+    (c,) = _sided(None).act(h.obs(tick=0))  # no side: the position applies on every side (today's rule)
+    assert (c.x, c.y) == (40.0, 50.0)
+
+
+def test_refused_sided_position_falls_back_to_the_automatic_choice():
+    """The engine refuses the recorded spot (INVALID_PLACEMENT: illegal / overlapping there): the next attempt is the
+    automatic choice, not the same point again; one attempt is spent, the step is not skipped."""
+    p = _sided("left")
+    (first,) = p.act(h.obs(tick=0))
+    (again,) = p.act(h.obs(tick=1, results=[h.rejected(first, 1, RejectReason.INVALID_PLACEMENT)]))
+    assert (first.x, first.y) == (40.0, 50.0) and (again.x, again.y) != (40.0, 50.0)
+    assert p._step_attempts[0] == 1 and not p._step_skipped[0]
+    assert p._sided_position(p.cfg.build[0], p._blacklist.get("DartMonkey", [])) is None
+    # a step without position_side keeps its rule: the refused point is blacklisted, the planner chooses
+    q = _sided(None)
+    (f2,) = q.act(h.obs(tick=0))
+    (a2,) = q.act(h.obs(tick=1, results=[h.rejected(f2, 1, RejectReason.INVALID_PLACEMENT)]))
+    assert (a2.x, a2.y) == (again.x, again.y)
+
+
+def test_sided_position_keeps_the_book_spot_as_fallback():
+    """``maps_ai.book.assign_refs``: a step with an explicit position takes no book spot, a sided one counts as a step
+    without a position (its book spot is the fallback on the other side / after a refusal)."""
+    from bloonsim.maps_ai.book import assign_refs
+
+    book = {"maps": {"m": {"left": {"DartMonkey": [[1, 2], [3, 4]]}}}}
+    build = (BuildStep("place", "DartMonkey", "a", position=(9.0, 9.0)),
+             BuildStep("place", "DartMonkey", "b", position=(8.0, 8.0), position_side="right"),
+             BuildStep("place", "DartMonkey", "c"))
+    assert assign_refs(book, "m", "left", build) == {"b": (1.0, 2.0), "c": (3.0, 4.0)}
+
+
 def test_step_skipped_after_max_attempts_and_fatal_rejections():
     cfg = ScriptConfig(towers=("DartMonkey",), eco=EcoPolicy(enabled=False),
                        build=(BuildStep("place", "DartMonkey", "d1"), BuildStep("upgrade", ref="d1", path=0),

@@ -77,6 +77,9 @@ class LineStep:
     max_attempts: int = 4
     min_cash: float = 0.0
     book_slot: int | None = None
+    #: [pro-line-spots] the map side ``position`` was recorded on (``BuildStep.position_side``: used on that side
+    #: only, until refused; ``book_slot`` is the fallback); omitted from the JSON while None
+    position_side: str | None = field(default=None, metadata={"omit_none": True})
 
     def deadline(self) -> int:
         return self.min_round if self.by_round is None else self.by_round
@@ -84,7 +87,7 @@ class LineStep:
     def build_step(self) -> BuildStep:
         return BuildStep(kind=self.kind, tower=self.tower, ref=self.ref, path=self.path, position=self.position,
                          min_round=self.min_round, by_round=self.by_round, spot=self.spot, mode=self.mode,
-                         timing=self.timing, max_attempts=self.max_attempts)
+                         timing=self.timing, max_attempts=self.max_attempts, position_side=self.position_side)
 
     @classmethod
     def from_build_step(cls, s: BuildStep) -> "LineStep":

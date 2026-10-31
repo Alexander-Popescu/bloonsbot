@@ -235,6 +235,10 @@ def test_sequences_steps_purchase_key_and_eco_sends():
         "upgrade", 2, 50, 1, 0, 1, 700.0)
     assert s0["steps"][1]["cash_before"] == 650.0 and s0["steps"][0]["cash_before"] is None
     assert s0["steps"][5]["kind"] == "sell" and s0["steps"][5]["sacrificed"] is False
+    # [pro-line-spots] a place step carries the recorded spot (on the row's side); the other kinds none
+    assert (s0["steps"][1]["x"], s0["steps"][1]["y"]) == (30.0, 40.0)
+    assert s0["side"] == _rich_record()["sides"][0]
+    assert all(st["x"] is None and st["y"] is None for st in s0["steps"] if st["kind"] != "place")
     # player 0's ten Yellow sends are eco sends (3 / 75 = 0.04 >= 0.035)
     assert len(s0["eco_sends"]) == 10 and set(s0["eco_sends"][0]) == set(DT.ECO_SEND_COLUMNS)
     assert s0["sends_by_round"] == {"2": {"sends": 10, "cost": 750.0, "eco_sends": 10, "eco_cost": 750.0,
