@@ -49,6 +49,15 @@ def test_parse_spec_loadout_param():
     # an ablation arm keeps the loadout
     assert variant_spec("search:default,loadout=map", "vuln_finder=0") == "search:default,vuln_finder=0,loadout=map"
     assert variant_spec("search:default", "vuln_finder=0") == "search:default,vuln_finder=0"
+    # [pro-defaults] the ablation may set the variant's loadout param: ``loadout=none`` drops it (champion 0's arm of
+    # the paired run keeps the strategy's fixed loadout), ``loadout=map`` adds it; other values are refused
+    v = variant_spec("search:default,behaviour=pro,loadout=map", "behaviour=default,loadout=none")
+    assert v == "search:default,behaviour=pro,behaviour=default"  # the preset's last behaviour= wins: default
+    assert parse_spec(v)[0][1] == {"kind": "search", "preset": "default,behaviour=pro,behaviour=default"}
+    assert variant_spec("search:default", "loadout=map") == "search:default,loadout=map"
+    assert variant_spec("search:default,loadout=map", "loadout=") == "search:default"
+    with pytest.raises(ValueError, match="loadout"):
+        variant_spec("search:default", "loadout=side")
 
 
 def _jobs(gd, bot, maps=("park", "the_rift"), opponent="meta", n=4):

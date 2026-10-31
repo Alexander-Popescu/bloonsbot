@@ -235,8 +235,12 @@ def variant_spec(bot: str, ablate: str) -> str:
     from bloonsim.decision.config import preset
 
     parts = []
+    loadout_override: str | None = None  # [pro-defaults] ``loadout=map|none`` in --ablate: the variant's player param
     for p in ablate.split(","):
         k, _, v = p.partition("=")
+        if k.strip() == "loadout":
+            loadout_override = v.strip() or "none"
+            continue
         if beh and k.strip() == "behaviour":
             # [train-followups] the @ suffix is appended after the ablation's behaviour= and the preset's last
             # value wins: the variant would play the base arm's behaviour too (a paired run of one arm twice)
@@ -246,7 +250,7 @@ def variant_spec(bot: str, ablate: str) -> str:
         if k.startswith("b:") and k[2:] in ALIASES:
             k = "b:" + ALIASES[k[2:]]
         parts.append(f"{k}={v}" if _ else k)
-    spec = f"{params['preset']},{','.join(parts)}"
+    spec = f"{params['preset']},{','.join(parts)}" if parts else str(params["preset"])  # loadout-only ablation
     scfg = preset(spec)  # validates the SearchConfig keys and values
     if beh:
         scfg = dataclasses.replace(scfg, behaviour=beh)
@@ -254,7 +258,18 @@ def variant_spec(bot: str, ablate: str) -> str:
         behaviour_for(scfg)  # validates the behaviour file and its ``b:`` parameters
     except KeyError as e:
         raise ValueError(f"--ablate {ablate!r}: {e.args[0]}") from None
-    lo = f",loadout={params['loadout']}" if params.get("loadout") is not None else ""  # the arm keeps its loadout
+    # the variant keeps the base arm's loadout param unless the ablation names one: ``loadout=none`` drops it (the
+    # strategy's fixed loadout, champion 0's arm of the pro-defaults paired run), ``loadout=map`` adds it
+    if loadout_override is not None:
+        lo_val: str | None = None if loadout_override == "none" else loadout_override
+        if lo_val is not None:
+            from bloonsim.decision.loadouts import MODES
+
+            if lo_val not in MODES:
+                raise ValueError(f"--ablate loadout={lo_val!r}: expected one of {sorted(MODES)} or none")
+    else:
+        lo_val = params.get("loadout")
+    lo = f",loadout={lo_val}" if lo_val is not None else ""
     return f"search:{spec}{lo}" + (f"@{beh}" if beh else "")
 
 
