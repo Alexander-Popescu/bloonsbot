@@ -5,6 +5,7 @@ powers outside the match's loadout dropped, the counters."""
 
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -111,6 +112,11 @@ class FakeEngine:
                 self.cash -= c
                 t[3 + a.path] += 1
                 self._result(tick, a, True)
+            elif isinstance(a, A.SellTower):
+                if self.towers.pop(a.tower_id, None) is None:
+                    self._result(tick, a, False, A.RejectReason.NO_SUCH_TOWER)
+                    continue
+                self._result(tick, a, True)
             elif isinstance(a, A.SendBloons):
                 if a.bloonset == "BlueGroup1" and not self.blue_refused:
                     self.blue_refused = True
@@ -164,8 +170,8 @@ def test_planted_record_ticks_refs_deferral_and_counters(info_ids: bool) -> None
     assert all(not isinstance(a, (A.HoverCollect, A.SetCash)) for _, a in log)
     s = p.stats()
     assert s == {"actions": 12, "submitted": 10, "accepted": 9, "deferred": 4, "deferred_done": 2, "dropped": 3,
-                 "dropped_by": {"cash": 1, "power": 1, "ref": 1}, "refused": 0, "refused_by": {}, "retried": 1,
-                 "skipped": 1, "unplayed": 0}
+                 "dropped_by": {"cash": 1, "power": 1, "ref": 1}, "refused": 0, "refused_by": {},
+                 "refused_by_kind": {}, "retried": 1, "skipped": 1, "unplayed": 0}
     rep = p.eval_report()["pro"]
     assert rep["match_id"] == "PLANTED" and rep["slot"] == 0 and rep["name"] == "A Pro" and rep["dropped"] == 3
 
@@ -201,4 +207,87 @@ def test_engine_refusal_and_open_loop() -> None:
     p2.act(dataclasses.replace(o, tick=2, action_results=(bad,)))
     assert p2.act(dataclasses.replace(o, tick=3, action_results=())) == ()
     assert p2.stats()["refused_by"] == {"invalid_placement": 1} and p2.stats()["dropped_by"] == {"ref": 1}
+    assert p2.stats()["refused_by_kind"] == {"invalid_placement:place": 1}
     assert p.stats()["submitted"] == 3
+
+
+# ------------------------------------------------------------------------------------- fidelity (2026-10-31)
+
+def _drive(inputs: list[TimedAction], until: int, eng: FakeEngine | None = None) -> tuple[ProReplayPlayer, dict]:
+    eng = eng or FakeEngine()
+    p = ProReplayPlayer(inputs, 0, gd=GD, max_defer_ticks=300)
+    p.reset(INFO)
+    for t in range(until):
+        eng.apply(t, tuple(p.act(eng.obs(t))))
+    by_tick: dict[int, list] = {}
+    for t, a in eng.log:
+        by_tick.setdefault(t, []).append(a)
+    return p, by_tick
+
+
+def _spent() -> list[TimedAction]:
+    """Three placements that spend the fake engine's 1000 (ordinal 0 = the Tack), cash 0 until the income at 199."""
+    return [_ta(1, A.PlaceTower("TackShooter", 10.0, 10.0)), _ta(2, A.PlaceTower("NinjaMonkey", 20.0, 20.0)),
+            _ta(3, A.PlaceTower("DartMonkey", 30.0, 30.0))]
+
+
+def test_refused_counter_is_keyed_by_reason_and_input_kind() -> None:
+    from bloonsim.players.pro import input_kind
+
+    assert [input_kind(a) for a in (A.PlaceTower("X", 0, 0), A.UpgradeTower(1, 0), A.SetTargeting(1, "First"),
+                                    A.UseAbility(1), A.TowerCommand(1, "flight_mode"), A.ActivatePower("P"),
+                                    A.SendBloons("RedGroup1"), A.SetAimPoint(1, 0, 0), A.SellTower(1))] == [
+        "place", "upgrade", "targeting", "ability", "command", "power", "send", "aim", "sell"]
+    o = FakeEngine().obs(0)
+    p = ProReplayPlayer([_ta(1, A.PlaceTower("TackShooter", 1.0, 1.0)), _ta(1, A.UseAbility(77, 2)),
+                         _ta(1, A.TowerCommand(77, "flight_mode", ("Patrol",)))], 0, gd=GD)
+    p.reset(INFO)
+    sent = p.act(dataclasses.replace(o, tick=1))
+    assert len(sent) == 3
+    rs = tuple(A.ActionResult(tick=1, player=1, seq=i, action=a, accepted=False, reason=A.RejectReason.INVALID_ARGUMENT
+                              if i else A.RejectReason.INVALID_PLACEMENT) for i, a in enumerate(sent))
+    p.act(dataclasses.replace(o, tick=2, action_results=rs))
+    s = p.stats()
+    assert s["refused_by_kind"] == {"invalid_argument:ability": 1, "invalid_argument:command": 1,
+                                    "invalid_placement:place": 1}
+    assert s["refused_by"] == {"invalid_argument": 2, "invalid_placement": 1} and s["refused"] == 3
+
+
+def test_sale_supersedes_an_upgrade_still_waiting_for_cash() -> None:
+    # (g) DUDODGR slot 0: an upgrade recorded 100 ticks before the sale of the same tower, unaffordable here; before,
+    # it was bought after the sale and refused no_such_tower (and an input after the accepted sale too)
+    tack = ordinal_ref(0)
+    p, by_tick = _drive(_spent() + [_ta(10, A.UpgradeTower(tack, 0)), _ta(20, A.SellTower(tack)),
+                                    _ta(30, A.UpgradeTower(tack, 1))], 260)
+    assert by_tick[20] == [A.SellTower(100)]
+    assert not any(isinstance(a, A.UpgradeTower) for v in by_tick.values() for a in v)
+    s = p.stats()
+    assert s["dropped_by"] == {"sold": 2} and s["refused"] == 0 and s["accepted"] == 4
+
+
+def test_upgrade_granted_inputs_wait_for_the_earlier_upgrade_of_their_tower() -> None:
+    # (f) DUEKFTC slot 1: an ability recorded right after the upgrades that grant it, the upgrades waiting for cash;
+    # before, the ability went at its recorded tick and was refused no_ability
+    tack = ordinal_ref(0)
+    p, by_tick = _drive(_spent() + [_ta(10, A.UpgradeTower(tack, 0)), _ta(12, A.UseAbility(tack, 2)),
+                                    _ta(13, A.SetTargeting(tack, "First")), _ta(14, A.SetTargeting(tack, "Submerged")),
+                                    _ta(15, A.TowerCommand(tack, "move_target", (5.0, 5.0))),
+                                    _ta(16, A.TowerCommand(tack, "flight_mode", ("Pursuit",))),
+                                    _ta(17, A.SetAimPoint(tack, 1.0, 1.0))], 260)
+    # tier-0 inputs keep their recorded ticks
+    assert by_tick[13] == [A.SetTargeting(100, "First")]
+    assert by_tick[15] == [A.TowerCommand(100, "move_target", (5.0, 5.0))]
+    assert by_tick[17] == [A.SetAimPoint(100, 1.0, 1.0)]
+    # the upgrade fits after the income (tick 200); the inputs it may grant follow once its result is in
+    assert by_tick[200] == [A.UpgradeTower(100, 0)]
+    assert by_tick[201] == [A.UseAbility(100, 2), A.SetTargeting(100, "Submerged"),
+                            A.TowerCommand(100, "flight_mode", ("Pursuit",))]
+    s = p.stats()
+    assert s["refused"] == 0 and s["dropped"] == 0 and s["accepted"] == 10
+
+
+def test_upgrade_granted_input_after_the_upgrade_does_not_wait() -> None:
+    # an ability recorded before a later upgrade of its tower is not held by that upgrade
+    tack = ordinal_ref(0)
+    _, by_tick = _drive(_spent() + [_ta(10, A.UseAbility(tack, 2)), _ta(12, A.UpgradeTower(tack, 0))], 210)
+    assert by_tick[10] == [A.UseAbility(100, 2)] and by_tick[200] == [A.UpgradeTower(100, 0)]

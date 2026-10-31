@@ -42,11 +42,19 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   first submission, then counted refused;
 * (d) ``ActivatePower`` passes through when the power is in ``MatchInfo.my_powers``, else it is dropped
   (``dropped_by["power"]``);
-* (e) open loop, by design.
+* (e) open loop, by design;
+* (f) per-tower order: an ability, a bank withdrawal, a targeting mode beyond First / Last / Close / Strong or a
+  flight mode on tower k waits while an earlier upgrade of k is still waiting (or has no result yet): the upgrade
+  may grant the ability slot / mode it uses (``docs/strategy/results/pro_replay_fidelity_2026-10-31.md``); it waits
+  under the same cap (``dropped_by["order"]``);
+* (g) a sale supersedes: when the ``SellTower`` of k is submitted, the earlier inputs on k still waiting (an upgrade
+  the pro bought just before selling and the player could not afford here) are dropped (``dropped_by["sold"]``), and
+  so is any input on k after the sale was accepted, instead of being refused ``no_such_tower``.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
-accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (final engine refusals by reason),
+accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (final engine refusals by reason) /
+``refused_by_kind`` (by ``<reason>:<input kind>``, :func:`input_kind`; ``refused_by`` is its sum per reason),
 ``retried`` (queue-full resubmissions), ``skipped`` (recorded banana pulls), ``unplayed`` (inputs not yet due or
 still waiting when the match ended).
 """
@@ -81,6 +89,42 @@ _SETTLE_PX = 0.5
 _EXPIRY_MARGIN_S = 1.0
 _RECLICK_TICKS = 30
 _COLLECT_TYPES = (A.CollectAt, A.HoverCollect)
+
+
+#: the input kind of an action type in the ``refused_by`` keys (other types: the type name, lower case)
+_KINDS = {"PlaceTower": "place", "UpgradeTower": "upgrade", "SellTower": "sell", "SetTargeting": "targeting",
+          "SetAimPoint": "aim", "UseAbility": "ability", "TowerCommand": "command", "SendBloons": "send",
+          "ActivatePower": "power", "WithdrawBank": "withdraw", "CollectAt": "collect", "HoverCollect": "hover"}
+
+
+def input_kind(a: Any) -> str:
+    """The short kind of an input (``place``, ``upgrade``, ``targeting``, ``ability``, ``power``, ``send``, ...)."""
+    name = type(a).__name__
+    return _KINDS.get(name, name.lower())
+
+
+#: the targeting modes every targeting tower has from tier 0
+_BASE_TARGET_MODES = frozenset(("First", "Last", "Close", "Strong"))
+_NEVER = 1 << 62
+
+
+def _after_upgrade(a: Any) -> bool:
+    """(f) an input that may need an upgrade of its tower: an ability (every ability slot comes from an upgrade), a
+    bank withdrawal, a targeting mode other than the four tier-0 ones, a flight mode. Aim points, aircraft move
+    targets / patrols / paths and the tier-0 targeting modes do not wait (they are frequent and need no upgrade)."""
+    if isinstance(a, (A.UseAbility, A.WithdrawBank)):
+        return True
+    if isinstance(a, A.SetTargeting):
+        return str(a.mode) not in _BASE_TARGET_MODES
+    return isinstance(a, A.TowerCommand) and a.command == "flight_mode"
+
+
+def _ref_of(a: Any) -> int | None:
+    """The placement ordinal k of an input's ``tower_id`` ordinal ref ``-(k+1)``, else None."""
+    tid = getattr(a, "tower_id", None)
+    if isinstance(tid, int) and not isinstance(tid, bool) and tid < 0:
+        return -tid - 1
+    return None
 
 
 @dataclass(slots=True)
@@ -150,6 +194,8 @@ class ProReplayPlayer:
         self._sent: list[_Sent] = []
         #: placement ordinal -> sim tower id (None: dropped / refused); absent: not placed yet
         self._placed: dict[int, int | None] = {}
+        #: placement ordinals the player sold (its SellTower accepted)
+        self._sold: set[int] = set()
         self._towers: frozenset[str] = frozenset()
         self._powers: frozenset[str] = frozenset()
         self._collect_prev: dict[int, tuple[float, float]] = {}
@@ -157,6 +203,7 @@ class ProReplayPlayer:
         self.n_submitted = self.n_accepted = self.n_deferred = self.n_deferred_done = 0
         self.n_retried = self.n_skipped = 0
         self.dropped_by: Counter[str] = Counter()
+        #: final engine refusals keyed ``<reason>:<input kind>`` (:func:`input_kind`); ``stats`` sums them per reason
         self.refused_by: Counter[str] = Counter()
 
     def _load(self) -> list["TimedAction"]:
@@ -241,6 +288,8 @@ class ProReplayPlayer:
                     if tid is None:
                         tid = self._board_id(obs, s.action)
                     self._placed[it.ordinal] = int(tid) if tid is not None else None
+                if isinstance(s.action, A.SellTower) and _ref_of(it.action) is not None:
+                    self._sold.add(int(_ref_of(it.action)))  # type: ignore[arg-type]
                 continue
             reason = r.reason.value if r.reason is not None else "unknown"
             if (reason == "queue_full" and isinstance(s.action, A.SendBloons) and it.first_submit is not None
@@ -257,7 +306,7 @@ class ProReplayPlayer:
                 else:
                     self._drop(it, "cash" if reason == "insufficient_cash" else "locked")
                 continue
-            self.refused_by[reason] += 1
+            self.refused_by[f"{reason}:{input_kind(s.action)}"] += 1
             if it.ordinal is not None:
                 self._placed[it.ordinal] = None
 
@@ -275,12 +324,14 @@ class ProReplayPlayer:
         return float(int(math.floor(p / 5.0 + 0.5)) * 5)
 
     def _resolve(self, a: Any) -> tuple[Any, str | None]:
-        """(the action with its ordinal refs replaced, None) or (None, "wait" | "dead")."""
+        """(the action with its ordinal refs replaced, None) or (None, "wait" | "dead" | "sold")."""
         changes: dict[str, Any] = {}
         for f in ("tower_id", "target_tower_id"):
             tid = getattr(a, f, None)
             if isinstance(tid, int) and not isinstance(tid, bool) and tid < 0:
                 k = -tid - 1
+                if k in self._sold:
+                    return None, "sold"
                 if k not in self._placed:
                     return None, "wait"
                 real = self._placed[k]
@@ -334,20 +385,31 @@ class ProReplayPlayer:
         out: list[Any] = []
         cash = float(obs.me.cash or 0.0) - sum(s.cost for s in self._sent)
         keep: list[_Item] = []
+        # (f) ordinal -> the lowest input index of an upgrade of that tower still waiting or without a result
+        upgrading: dict[int, int] = {}
+        for s in self._sent:
+            k = _ref_of(s.item.action)
+            if k is not None and isinstance(s.action, A.UpgradeTower):
+                upgrading[k] = min(upgrading.get(k, _NEVER), s.item.idx)
         for it in self._open:
             a = it.action
             if isinstance(a, A.ActivatePower) and a.power not in self._powers:
                 self._drop(it, "power")
                 continue
             act, why = self._resolve(a)
-            if why == "dead":
-                self._drop(it, "ref")
+            if why in ("dead", "sold"):
+                self._drop(it, "ref" if why == "dead" else "sold")
                 continue
+            k = _ref_of(a)
+            if isinstance(a, A.UpgradeTower) and k is not None and t - it.tick <= self.max_defer_ticks:
+                upgrading[k] = min(upgrading.get(k, _NEVER), it.idx)  # kept or submitted below
             cost = 0.0
             if act is not None:
                 cost, why = self._cost(obs, act)
                 if why is None and cost > cash + 1e-6:
                     why = "cash"
+            if why is None and k is not None and upgrading.get(k, _NEVER) < it.idx and _after_upgrade(a):
+                why = "order"
             if why is not None:
                 if t - it.tick > self.max_defer_ticks:
                     self._drop(it, why if why != "wait" else "ref")
@@ -357,6 +419,16 @@ class ProReplayPlayer:
                     self.n_deferred += 1
                 keep.append(it)
                 continue
+            if isinstance(a, A.SellTower) and k is not None:
+                # (g) the sale supersedes the earlier inputs on that tower still waiting (the recorded upgrade
+                # before the sale is one the player could not afford here): dropped, not refused as no_such_tower
+                kept = []
+                for o in keep:
+                    if _ref_of(o.action) == k:
+                        self._drop(o, "sold")
+                    else:
+                        kept.append(o)
+                keep = kept
             cash -= cost
             out.append(act)
             self._sent.append(_Sent(it, act, cost))
@@ -392,10 +464,14 @@ class ProReplayPlayer:
     # ------------------------------------------------------------------------------------------------ report
     def stats(self) -> dict[str, Any]:
         unplayed = (len(self._todo) - self._qi) + len(self._open)
+        by_reason: Counter[str] = Counter()
+        for key, n in self.refused_by.items():
+            by_reason[key.split(":", 1)[0]] += n
         return {"actions": len(self._todo), "submitted": self.n_submitted, "accepted": self.n_accepted,
                 "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),
-                "refused": sum(self.refused_by.values()), "refused_by": dict(sorted(self.refused_by.items())),
+                "refused": sum(self.refused_by.values()), "refused_by": dict(sorted(by_reason.items())),
+                "refused_by_kind": dict(sorted(self.refused_by.items())),
                 "retried": self.n_retried, "skipped": self.n_skipped, "unplayed": unplayed}
 
     def eval_report(self) -> dict[str, Any]:

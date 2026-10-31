@@ -790,12 +790,15 @@ def _pro_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     tot = {k: sum(int((r.get("pro_stats") or {}).get(k) or 0) for r in rs) for k in PRO_TOTALS}
     dropped: Counter[str] = Counter()
     refused: Counter[str] = Counter()
+    refused_kind: Counter[str] = Counter()  # ``<reason>:<input kind>`` (players/pro.py ``input_kind``)
     for r in rs:
         dropped.update((r.get("pro_stats") or {}).get("dropped_by") or {})
         refused.update((r.get("pro_stats") or {}).get("refused_by") or {})
+        refused_kind.update((r.get("pro_stats") or {}).get("refused_by_kind") or {})
     return {"games": len(rs), "records": len({r["pro_match_id"] for r in rs}),
             "slots": len({(r["pro_match_id"], r.get("pro_slot")) for r in rs}), "totals": tot,
-            "dropped_by": dict(dropped.most_common()), "refused_by": dict(refused.most_common())}
+            "dropped_by": dict(dropped.most_common()), "refused_by": dict(refused.most_common()),
+            "refused_by_kind": dict(refused_kind.most_common())}
 
 
 def _bot_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
