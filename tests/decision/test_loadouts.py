@@ -22,10 +22,11 @@ K_TACK = "GlueGunner+NinjaMonkey+TackTower"
 META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
 
 
-def _rec(mid, map_name, p0, p1, winner=None, kind="battles_tv", ruleset="Default"):
+def _rec(mid, map_name, p0, p1, winner=None, kind="battles_tv", ruleset="Default", room="ZOMG Superdome",
+         mode="Arena"):
     """A dataset record with only the fields the table reads; ``p0`` / ``p1`` = (towers, rank)."""
-    return {"match_id": mid, "kind": kind, "map": map_name, "sides": ["left", "right"], "mode": "Arena",
-            "ruleset": ruleset,
+    return {"match_id": mid, "kind": kind, "map": map_name, "sides": ["left", "right"], "mode": mode,
+            "ruleset": ruleset, "room": {"name": room, "icon": ""} if room else None,
             "players": [{"slot": 0, "side": "left", "towers": list(p0[0]), "rank": p0[1]},
                         {"slot": 1, "side": "right", "towers": list(p1[0]), "rank": p1[1]}],
             "result": {"winner": winner, "final_round": 20, "ended": "lives" if winner is not None else "trace_end"}}
@@ -53,9 +54,11 @@ def _verdicts(refuse: str | None = None):
 
 
 def test_rows_weights_and_playable_flags():
-    t = L.build_table(_records(), verdicts=_verdicts(refuse="DartlingGun"), manifest_sha256="abc")
-    assert t["source"] == {"dataset": "real_matches", "manifest_sha256": "abc", "group": "Arena/Default",
-                           "rank_max": 100, "matches": 4, "players": 6}
+    t = L.build_table(_records(), verdicts=_verdicts(refuse="DartlingGun"), manifest_sha256="abc", rank_max=100)
+    assert t["source"] == {"dataset": "real_matches", "manifest_sha256": "abc",
+                           "group": "Arena/Default,Arena/FreePowerups_BoostsOnly",
+                           "groups": ["Arena/Default", "Arena/FreePowerups_BoostsOnly"],
+                           "pro_rooms": L.PRO_ROOMS, "rank_max": 100, "matches": 4, "players": 6}
     park = t["maps"]["park"]
     assert park["n"] == 4 and "left" not in park and "right" not in park
     ninja, glue = park["any"]
@@ -77,15 +80,33 @@ def test_rows_weights_and_playable_flags():
     assert all(r["lines"] == f"pro/_pool/{r['key']}" for r in pool["any"])
 
 
-def test_unranked_and_out_of_rank_players_never_enter():
-    players = L.pro_players(_records())
+def test_the_optional_rank_filter_drops_unranked_and_out_of_rank_players():
+    players = L.pro_players(_records(), rank_max=100)
     assert {(p["match"], p["slot"]) for p in players} == {("m1", 0), ("m1", 1), ("m2", 0), ("m3", 1), ("m6", 0),
                                                          ("m6", 1)}
     assert len(L.pro_players(_records(), rank_max=4)) == 3  # m3 slot 1 (3), m6 both (1, 2)
 
 
+def test_pro_room_gate_is_the_default_and_ranks_are_not_needed():
+    """[pro-rooms] Default: every player of a pro-room match of the pooled Arena groups, rank None or not; a
+    Ceramic room, a roomless record and a Card Battle match never enter; ``pro_rooms=None`` drops the gate."""
+    players = L.pro_players(_records())
+    assert {(p["match"], p["slot"]) for p in players} == {(m, s) for m in ("m1", "m2", "m3", "m6") for s in (0, 1)}
+    unranked = _rec("u1", "park", (NINJA, None), (GLUE, None), winner=0)
+    boosts = _rec("u2", "park", (NINJA, None), (GLUE, None), ruleset="FreePowerups_BoostsOnly")
+    assert len(L.pro_players([unranked, boosts])) == 4  # both Arena groups pooled
+    assert len(L.pro_players([boosts], group="Arena/Default")) == 0
+    out = [_rec("c1", "park", (NINJA, None), (GLUE, None), room="Ceramic Crucible"),
+           _rec("c2", "park", (NINJA, None), (GLUE, None), room=None),
+           _rec("c3", "park", (NINJA, None), (GLUE, None), mode="CardBattle", ruleset="Default")]
+    assert L.pro_players(out) == []
+    assert len(L.pro_players(out[:2], pro_rooms=None)) == 4  # no gate: the room does not matter
+    t = L.build_table([unranked, boosts], verdicts=_verdicts())
+    assert t["source"]["rank_max"] is None and t["source"]["players"] == 4 and t["maps"]["park"]["n"] == 4
+
+
 def test_choice_rule_min_n_pool_and_fixed_fallback():
-    t = L.build_table(_records(), verdicts=_verdicts(refuse="DartlingGun"))
+    t = L.build_table(_records(), verdicts=_verdicts(refuse="DartlingGun"), rank_max=100)
     # park has 4 players < MIN_N 5: the pooled row (6 players), the first playable one
     c = L.choice("park", "left", table=t)
     assert c["source"] == "pool" and c["towers"] == tuple(sorted(NINJA))

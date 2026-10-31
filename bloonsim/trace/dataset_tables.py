@@ -371,6 +371,18 @@ def kept_slots(rec: dict[str, Any], rank_max: int | None) -> tuple[int, ...]:
     return tuple(out)
 
 
+def pro_slots(rec: dict[str, Any], rank_max: int | None = None,
+              pro_rooms: str | None = PRO_ROOM_WORDS) -> tuple[int, ...]:
+    """[pro-rooms] The slots of ``rec`` that are pro data (user 2026-10-31: pro = a match in a pro arena room, not a
+    leaderboard rank). With ``pro_rooms`` (comma-separated words): both slots when :func:`room_is_pro` is True and
+    the mode is not in :data:`NON_PRO_MODES`, none otherwise (a record without a room is not pro, as in the pro
+    tables); ``rank_max`` additionally applies :func:`kept_slots`' rank rule. ``pro_rooms=None``: :func:`kept_slots`.
+    A caller that judges a roomless trace by its replay twin passes ``{**rec, "room": known_rooms(...)[id]}``."""
+    if pro_rooms is not None and (room_is_pro(rec, pro_rooms) is not True or rec.get("mode") in NON_PRO_MODES):
+        return ()
+    return kept_slots(rec, rank_max)
+
+
 def _slots(rec: dict[str, Any], keep: Keep | None) -> Sequence[int]:
     return (0, 1) if keep is None else keep.get(rec["match_id"], ())
 

@@ -3,8 +3,13 @@
  "source": {
   "dataset": "real_matches",
   "manifest_sha256": null,
-  "group": "Arena/Default",
-  "rank_max": 100,
+  "group": "Arena/Default,Arena/FreePowerups_BoostsOnly",
+  "groups": [
+   "Arena/Default",
+   "Arena/FreePowerups_BoostsOnly"
+  ],
+  "pro_rooms": "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament",
+  "rank_max": null,
   "matches": 0,
   "players": 0
  },

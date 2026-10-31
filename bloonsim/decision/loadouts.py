@@ -1,11 +1,13 @@
-"""The per-map loadout table: which three towers the bot brings to a map, from the recorded top-100 players.
+"""The per-map loadout table: which three towers the bot brings to a map, from the recorded pro matches.
 
-Design: ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 1A (branch ``pro-loadout``, brief B0).
+Design: ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 1A (branch ``pro-loadout``, brief B0); the pro
+gate is the arena room since 2026-10-31 (section 8).
 
 Table (``bloonsim/decision/loadouts.json``, written by ``python -m bloonsim.decision.loadouts build``)::
 
     {"version": 1,
-     "source": {"dataset", "manifest_sha256", "group", "rank_max", "matches", "players"},
+     "source": {"dataset", "manifest_sha256", "group" (comma list), "groups", "pro_rooms", "rank_max", "matches",
+                "players"},
      "weights": {"winner": 1.0, "loser": 0.25, "unknown": 0.5},
      "params": {"min_n": 5, "split_min_n": 10, "split_share": 0.25, "selectable": 3},
      "maps": {"<map>": {"n": .., "any": [row, ...], "left": [...], "right": [...]},   # left/right: split rule
@@ -15,9 +17,11 @@ Table (``bloonsim/decision/loadouts.json``, written by ``python -m bloonsim.deci
            "wins": .., "losses": .., "unknown": .., "lottery_seen": {"<tower>": count}, "playable": bool,
            "refused": ["<tower> <purchase order>: <reason>", ...], "lines": "pro/<map>/<key>" | "pro/_pool/<key>"}
 
-* **Players**: one per (match, slot) of a human match (``dataset_tables.HUMAN_KINDS``) of the group (``mode/ruleset``,
-  default ``Arena/Default``) whose ``players[slot].rank`` (the auto-recorder's session log, section 1.3) is not None
-  and ``<= rank_max``; unranked players never enter.
+* **Players**: both players of every human match (``dataset_tables.HUMAN_KINDS``) of the groups (``mode/ruleset``,
+  default ``Arena/Default`` and ``Arena/FreePowerups_BoostsOnly`` pooled) played in a pro arena room
+  (``dataset_tables.pro_slots``: the room holds one of ``pro_rooms``; Card Battle / Defense and roomless records
+  never enter; later recordings of one match are left out). ``rank_max`` (default None) additionally keeps only the
+  players ranked at most ``rank_max``; ``pro_rooms=None`` drops the room gate.
 * **Loadout key** = the first :data:`SELECTABLE` towers of the record's loadout, sorted, joined by ``+``; a longer
   loadout's extra tower is the lobby's lottery roll (it is appended last) and counts in the row's ``lottery_seen``.
 * **Weight** = sum of the players' result weights: winner 1.0, loser 0.25, both 0.5 when ``result.winner`` is None.
@@ -48,10 +52,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from bloonsim.trace.dataset_tables import PRO_ROOM_WORDS
+
 LOADOUTS_PATH = Path(__file__).with_name("loadouts.json")
 VERDICTS_PATH = Path(__file__).resolve().parents[2] / "tests" / "fast" / "sweep_verdicts.json"
 VERSION = 1
-#: a map needs this many recorded top-100 players before its own rows decide (else the pooled row)
+#: a map needs this many recorded pro players before its own rows decide (else the pooled row)
 MIN_N = 5
 #: the per-side split: players per side, and the share difference of a side's top loadout
 SPLIT_MIN_N = 10
@@ -59,8 +65,12 @@ SPLIT_SHARE = 0.25
 #: towers chosen in the lobby (``LobbyRules.SelectableTowerCount``, Default.mode); a longer loadout holds the roll
 SELECTABLE = 3
 WEIGHTS = {"winner": 1.0, "loser": 0.25, "unknown": 0.5}
-GROUP = "Arena/Default"
-RANK_MAX = 100
+#: [pro-rooms] the groups pooled by default (comma list; a loadout is rule-neutral, user 2026-10-31)
+GROUP = "Arena/Default,Arena/FreePowerups_BoostsOnly"
+#: the optional leaderboard-rank filter on top of the room gate (None = off: replay records carry no rank)
+RANK_MAX: int | None = None
+#: the pro arena room words (``dataset_tables.PRO_ROOM_WORDS``; None = every room, rank rule only)
+PRO_ROOMS: str | None = PRO_ROOM_WORDS
 POOL = "*"
 SIDES = ("left", "right")
 #: values of the ``loadout=`` player-spec param
@@ -103,23 +113,36 @@ def _group_of(rec: Mapping[str, Any]) -> str:
     return f"{rec.get('mode')}/{rec.get('ruleset')}"
 
 
-def pro_players(recs: Iterable[Mapping[str, Any]], *, group: str = GROUP,
-                rank_max: int = RANK_MAX) -> list[dict[str, Any]]:
-    """One entry per ranked player: ``{match, slot, map, side, towers (chosen, sorted), lottery, result}``
-    (``result`` = "winner" / "loser" / "unknown")."""
-    from bloonsim.trace.dataset_tables import HUMAN_KINDS
+def split_groups(group: str | Iterable[str]) -> tuple[str, ...]:
+    """``"Arena/Default,Arena/FreePowerups_BoostsOnly"`` (or a list) -> the ``mode/ruleset`` names, in order."""
+    parts = str(group).split(",") if isinstance(group, str) else [str(g) for g in group]
+    return tuple(dict.fromkeys(g.strip() for g in parts if g.strip()))
 
+
+def pro_players(recs: Iterable[Mapping[str, Any]], *, group: str | Iterable[str] = GROUP,
+                rank_max: int | None = RANK_MAX,
+                pro_rooms: str | None = PRO_ROOMS) -> list[dict[str, Any]]:
+    """One entry per pro player: ``{match, slot, map, side, towers (chosen, sorted), lottery, result}``
+    (``result`` = "winner" / "loser" / "unknown"). Pro = ``dataset_tables.pro_slots`` (a match in a pro arena room,
+    judged as the pro tables judge it: later recordings of one match left out, a roomless trace by its replay
+    twin's room; ``rank_max`` optional on top); ``group`` = one or several ``mode/ruleset`` names, pooled."""
+    from bloonsim.trace import dataset_tables as DT
+
+    recs = list(recs)
+    groups = set(split_groups(group))
+    dups = DT.duplicates(recs)  # type: ignore[arg-type]
+    rooms = DT.known_rooms(recs, dups)  # type: ignore[arg-type]
     out: list[dict[str, Any]] = []
     for rec in recs:
-        if rec.get("kind") not in HUMAN_KINDS or _group_of(rec) != group:
+        if rec.get("kind") not in DT.HUMAN_KINDS or _group_of(rec) not in groups or rec.get("match_id") in dups:
             continue
+        slots = DT.pro_slots({**rec, "room": rooms.get(rec.get("match_id"))}, rank_max, pro_rooms)
         winner = (rec.get("result") or {}).get("winner")
         sides = rec.get("sides") or list(SIDES)
         for p in rec.get("players") or ():
-            rank = p.get("rank")
-            if rank is None or int(rank) > int(rank_max):
-                continue
             slot = int(p.get("slot", 0))
+            if slot not in slots:
+                continue
             towers = [str(t) for t in p.get("towers") or ()]
             if len(towers) < SELECTABLE:
                 continue
@@ -167,11 +190,13 @@ def sides_differ(left: Sequence[Mapping[str, Any]], right: Sequence[Mapping[str,
 
 
 def build_table(recs: Iterable[Mapping[str, Any]], *, verdicts: Mapping[str, Any] | None = None,
-                group: str = GROUP, rank_max: int = RANK_MAX, dataset: str = "real_matches",
+                group: str | Iterable[str] = GROUP, rank_max: int | None = RANK_MAX,
+                pro_rooms: str | None = PRO_ROOMS, dataset: str = "real_matches",
                 manifest_sha256: str | None = None) -> dict[str, Any]:
     """The loadout table of the records (see the module docstring); ``verdicts`` None = the committed file."""
     vd = load_verdicts() if verdicts is None else verdicts
-    players = pro_players(recs, group=group, rank_max=rank_max)
+    groups = split_groups(group)
+    players = pro_players(recs, group=groups, rank_max=rank_max, pro_rooms=pro_rooms)
     maps: dict[str, Any] = {}
     for m in sorted({str(p["map"]) for p in players}):
         mp = [p for p in players if p["map"] == m]
@@ -185,7 +210,9 @@ def build_table(recs: Iterable[Mapping[str, Any]], *, verdicts: Mapping[str, Any
         maps[POOL] = {"n": len(players), "any": _rows(players, vd, "_pool")}
     return {
         "version": VERSION,
-        "source": {"dataset": dataset, "manifest_sha256": manifest_sha256, "group": group, "rank_max": int(rank_max),
+        "source": {"dataset": dataset, "manifest_sha256": manifest_sha256, "group": ",".join(groups),
+                   "groups": list(groups), "pro_rooms": pro_rooms,
+                   "rank_max": None if rank_max is None else int(rank_max),
                    "matches": len({p["match"] for p in players}), "players": len(players)},
         "weights": dict(WEIGHTS),
         "params": {"min_n": MIN_N, "split_min_n": SPLIT_MIN_N, "split_share": SPLIT_SHARE, "selectable": SELECTABLE},
@@ -333,8 +360,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
     b = sub.add_parser("build", help=f"build the table from the dataset (writes {LOADOUTS_PATH.name})")
     b.add_argument("--dataset", type=Path, default=None, help="dataset directory (default game_data/datasets/"
                                                               "real_matches)")
-    b.add_argument("--group", default=GROUP)
-    b.add_argument("--rank-max", type=int, default=RANK_MAX)
+    b.add_argument("--group", default=GROUP, help="mode/ruleset group(s), comma-separated, pooled (default "
+                                                  "%(default)s)")
+    b.add_argument("--rank-max", type=int, default=RANK_MAX,
+                   help="optional leaderboard-rank filter on top of the room gate (default off)")
+    b.add_argument("--pro-rooms", default=PRO_ROOMS, help="pro arena room words (default %(default)s)")
+    b.add_argument("--all-rooms", action="store_true", help="no room gate (every human match; rank rule only)")
     b.add_argument("--verdicts", type=Path, default=None)
     b.add_argument("--out", type=Path, default=LOADOUTS_PATH)
     b.add_argument("--dry-run", action="store_true", help="print the table, write nothing")
@@ -347,7 +378,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
         ds = Path(a.dataset) if a.dataset is not None else default_dataset_dir()
         recs = load_matches(ds)
         table = build_table(recs, verdicts=load_verdicts(a.verdicts), group=a.group, rank_max=a.rank_max,
-                            dataset=ds.name, manifest_sha256=_sha256_file(ds / MANIFEST))
+                            pro_rooms=None if a.all_rooms else a.pro_rooms, dataset=ds.name,
+                            manifest_sha256=_sha256_file(ds / MANIFEST))
         text = dumps(table)
         if a.dry_run:
             print(text, end="")

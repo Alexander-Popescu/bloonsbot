@@ -275,17 +275,29 @@ the base comes from pro data.
 
 ## G5: defaults from pro play (2026-10-25)
 
-Goal: champion-candidate defaults (per-map loadout, spot book, opening lines, opponent priors) built from top-100
-leaderboard players' recorded matches, validated on held-out matches, and adopted only through one paired evaluation.
-Code is on main (ROADMAP D5, D10, E9). Run order after the user's go (each step a coordinator command; design §5 of
-the auto-recorder doc for the first five): D0 asset extraction (`tools/extract_assets.py --all-atlases`); D1 / D2 dry
-runs (`-m bloonsim.btv dryrun --phase 0|1`); the user's click-map approval (`"approved": true`); D3 first recorded
-matches (`run --matches 2 --discover --armed --ff-trial`); S4 unattended sessions (`run --hours 3 --armed`, 15-27
-matches per 3 h at 1x); then `tools/build_dataset.py` (+ `--check`), `loadouts build`, `book build --pro`,
-`prolines build`, `evaluate_lines` on `plans/pro`, `bounds fit --loo` (Assault group only), write `pro.json`
-(`write_behaviour`), one paired evaluation
-`search:default,behaviour=pro,loadout=map` vs today's default, and champion registration (`decision/champions.json`)
-if it wins.
+Goal: champion-candidate defaults (per-map loadout, spot book, opening lines, opponent priors) built from pro
+matches (since 2026-10-31: matches played in pro arena rooms, `dataset_tables.pro_slots`; the leaderboard rank is an
+optional extra; design §8), validated on held-out matches, and adopted only through one paired evaluation. Code is on
+main (ROADMAP D5, D10, E9). The recorder steps D0-S4 are replaced by the headless replay harvest
+(`docs/live/BTV_HEADLESS_2026-10-29.md` §d; no clicks, the game invisible). Coordinator commands in order
+(`R` = `python3 -I "<repo>/tools/venv_run.py" "<repo>"`, `DS` = `game_data/datasets/real_matches`):
+
+1. harvest (needs the user's go to launch the game): `R -m bloonsim.btv harvest --watch-live --watch-s 28800
+   --rooms pro --lists popular,trending,live/prestige --live-poll-s 120 --every-s 900 --settle-s 90
+   --live-min-s 900 --live-retry-s 600,900,1200 --pace-s 25`;
+2. `R tools/build_dataset.py` then `R tools/build_dataset.py --check` (ingests `<traces>/replays`, writes the pro
+   tables with `--pro-rooms` = `PRO_ROOM_WORDS`);
+3. `R -m bloonsim.decision.loadouts build --dataset DS --dry-run`, then without `--dry-run` (groups
+   `Arena/Default,Arena/FreePowerups_BoostsOnly` pooled, no rank gate);
+4. `R -m bloonsim.maps_ai.book build --pro --dataset DS --dry-run`, then without `--dry-run` (reads
+   `DS/pro_tables.json`, same pooled groups; add `--score` for the scorer, engine forks);
+5. `R tools/pro_holdout.py --dataset DS` (checks 1 and 3; check 1 over the pooled groups, check 3 per group);
+6. `R -m bloonsim.decision.prolines build --dataset DS` (`Arena/Default`; another group needs `--out`, §8),
+   then `evaluate_lines` on `plans/pro`;
+7. `R -m bloonsim.decision.bounds fit --loo --dataset DS --group <group>` (pro-room matches; `--write` only for an
+   Assault / Boosts Only group);
+8. write `pro.json` (`write_behaviour`), one paired evaluation `search:default,behaviour=pro,loadout=map` vs today's
+   default, and champion registration (`decision/champions.json`) if it wins.
 
 ## Sequencing
 

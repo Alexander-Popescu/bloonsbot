@@ -216,11 +216,12 @@ SYNTH_GROUP = {"rush_size": {"cost_over_income": _q(1.1, 1.6, 2.4, 3.5, 6.0), "c
                              "bank_rate": _q(0.2, 0.4, 0.7, 0.9, 1.0)}}
 
 
-def _loo_record(mid, rush_cash, eco_cash=300.0, *, mode="Assault", ruleset="FreePowerups_BoostsOnly", inc=300.0):
+def _loo_record(mid, rush_cash, eco_cash=300.0, *, mode="Assault", ruleset="FreePowerups_BoostsOnly", inc=300.0,
+                room="ZOMG Superdome"):
     """One human match (every key build_tables / build_priors read): player 0 sends three GreenGroup1 eco sends
     (cash ``eco_cash`` before each) one payout apart from tick 1000, then four payouts after the last one a 6-send
     ZebraGroup1 rush (1320 dollars) holding ``rush_cash`` at its first send, income ``inc`` throughout; both
-    players ranked (the pro filter keeps them)."""
+    players ranked, played in ``room`` (the pro filters keep them)."""
     def send(t, r, bloonset, bloon, cost, eco, cash):
         return {"tick": t, "p": 0, "r": r, "dt": t - 360 * r, "bloonset": bloonset, "bloon": bloon, "count": 6,
                 "interval": 0.1, "camo": False, "regen": False, "cost": cost, "eco": eco, "cash_before": cash,
@@ -232,7 +233,7 @@ def _loo_record(mid, rush_cash, eco_cash=300.0, *, mode="Assault", ruleset="Free
     st = {str(p): {str(r): {"tick": 360 * r, "cash": 500.0, "income": inc, "lives": 150, "board_spent": 0,
                             "towers": 0, "farms": 0} for r in (1, 2, 3, 4)} for p in (0, 1)}
     return {"match_id": mid, "kind": "private", "map": "park", "sides": ["left", "right"], "mode": mode,
-            "ruleset": ruleset, "rules": [], "ticks": [0, 9000],
+            "ruleset": ruleset, "rules": [], "ticks": [0, 9000], "room": {"name": room, "icon": ""} if room else None,
             "players": [{"slot": s, "side": side, "towers": [], "powers": [], "rank": 5 + s, "name": f"p{s}"}
                         for s, side in ((0, "left"), (1, "right"))],
             "rounds": [{"round": r, "start": [360 * r, 360 * r]} for r in (1, 2, 3, 4)],
@@ -329,6 +330,16 @@ def test_bounds_fit_loo_cli_refuses_and_writes(tmp_path, monkeypatch, capsys):
     d = json.loads(target.read_text(encoding="utf-8"))
     assert d["presets"]["lenient"]["rush_income_mult"] == pytest.approx(round(4.6667 + 0.75 * 0.3333, 3), abs=1e-3)
     assert "leave-one-match-out coverage 1.000 (min 0.85)" in d["fit"]["source"] and "(max 0.25)" in d["fit"]["source"]
+    assert "(pro arena rooms)" in d["fit"]["source"]
+    # [pro-rooms] the fit reads pro-room matches only: a Ceramic-room / roomless dataset has no fold unless
+    # --all-rooms is given
+    capsys.readouterr()
+    low = dataset("low", [_loo_record("a", 1400.0, room="Ceramic Crucible"), _loo_record("b", 1450.0, room=None),
+                          _loo_record("c", 1500.0)])
+    assert bd._main(["fit", "--loo", "--dataset", low]) == 0
+    assert ": 1 matches," in capsys.readouterr().out
+    assert bd._main(["fit", "--loo", "--all-rooms", "--dataset", low]) == 0
+    assert ": 3 matches," in capsys.readouterr().out
     bd.clear_cache()
     assert bd.writable_group("Assault/FreePowerups_BoostsOnly") and bd.writable_group("Assault/BoostsOnly")
     assert not bd.writable_group("Arena/Default") and not bd.writable_group("Assault/Default")

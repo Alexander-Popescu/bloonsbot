@@ -1,11 +1,14 @@
-"""[pro-book] The pro spot book: tower centres clustered from top-100 players' recorded placements.  [MAPS]
+"""[pro-book] The pro spot book: tower centres clustered from pro matches' recorded placements.  [MAPS]
 
 Design: ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2 (brief B2). Input is the ``placements`` table
 of the real-match dataset (section 2.2; built by ``bloonsim.trace.dataset_tables``, branch ``pro-extract``): one row
 per recorded ``PlaceTower`` of a Default-rules human match with ``map, side, slot, tower, x, y, r, dt, cash_before,
 stage_tiers_by_round, sold_round, kept, final_tiers, targeting_modes, weight`` and the player's leaderboard ``rank``.
-The rows are read through one adapter (:func:`placement_rows`), so a renamed column changes one place. Only
-top-100 players enter (``rank is not None and rank <= RANK_MAX``); unranked rows never do. Medals are not used.
+The rows are read through one adapter (:func:`placement_rows`), so a renamed column changes one place. [pro-rooms]
+Pro = the match was played in a pro arena room (2026-10-31, section 8): the input is the pro tables
+(``pro_tables.json``, built with ``pro_rooms=PRO_ROOM_WORDS``), so every row enters (:func:`pro_rows`); the old
+leaderboard gate (``rank is not None and rank <= rank_max``) is an optional extra. The two Arena groups are pooled
+by default (:data:`GROUP`). Medals are not used.
 
 Steps (per ``(map, side, tower)``):
 
@@ -60,10 +63,11 @@ if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
 
 SIDES = ("left", "right")
-#: the Default-rules group of the dataset tables (``dataset_tables.group_of``: ``mode/ruleset``)
-GROUP = "Arena/Default"
-#: only top-100 leaderboard players' placements enter (section 1.3); not a CLI option
-RANK_MAX = 100
+#: [pro-rooms] the groups of the dataset tables pooled by default (``dataset_tables.group_of``: ``mode/ruleset``;
+#: comma list; spots are rule-neutral, user 2026-10-31)
+GROUP = "Arena/Default,Arena/FreePowerups_BoostsOnly"
+#: the optional leaderboard-rank filter (None = off: the pro tables are already room-filtered, section 8)
+RANK_MAX: int | None = None
 MIN_SUPPORT = 2.0
 MIN_MATCHES = 2
 WEIGHTS = {"winner": 1.0, "loser": 0.25, "unknown": 0.5}
@@ -139,15 +143,24 @@ def _row(raw: Mapping[str, Any]) -> Placement:
                      ordinal=None if ordinal is None else int(ordinal))
 
 
-def placement_rows(table: Any, group: str = GROUP) -> list[Placement]:
+def split_groups(group: str | Iterable[str]) -> tuple[str, ...]:
+    """``"Arena/Default,Arena/FreePowerups_BoostsOnly"`` (or a list) -> the group names, in order."""
+    parts = str(group).split(",") if isinstance(group, str) else [str(g) for g in group]
+    return tuple(dict.fromkeys(g.strip() for g in parts if g.strip()))
+
+
+def placement_rows(table: Any, group: str | Iterable[str] = GROUP) -> list[Placement]:
     """The rows of a placements table: a list of rows, ``{"placements": [...]}``, or a ``tables.json`` dict (its
-    ``groups[group]["placements"]``). Rows carrying a ``group`` column are kept only for ``group``. Each row gets
-    its ``type_k`` (index among the same player's placements of that type, by ordinal, then round and dt)."""
+    ``groups[g]["placements"]`` for every ``g`` of ``group``, a comma list pooled). Rows carrying a ``group`` column
+    are kept only for those groups. Each row gets its ``type_k`` (index among the same player's placements of that
+    type, by ordinal, then round and dt)."""
+    groups = split_groups(group)
     if isinstance(table, Mapping) and "groups" in table:
-        table = (table.get("groups") or {}).get(group) or {}
+        tg = table.get("groups") or {}
+        table = [r for g in groups for r in ((tg.get(g) or {}).get("placements") or [])]
     if isinstance(table, Mapping):
         table = table.get("placements") or []
-    raws = [r for r in table if r.get("group") in (None, group)]
+    raws = [r for r in table if r.get("group") is None or r.get("group") in groups]
     rows = [_row(r) for r in raws]
     by_player: dict[tuple[str, int, str], list[int]] = defaultdict(list)
     for i, p in enumerate(rows):
@@ -164,8 +177,11 @@ def _replace_k(p: Placement, k: int) -> Placement:
     return replace(p, type_k=k)
 
 
-def top_players(rows: Iterable[Placement], rank_max: int = RANK_MAX) -> list[Placement]:
-    """The rows of top-``rank_max`` leaderboard players (unranked rows never enter)."""
+def pro_rows(rows: Iterable[Placement], rank_max: int | None = RANK_MAX) -> list[Placement]:
+    """[pro-rooms] The rows that enter the book: every row (``rank_max`` None, the default: the pro tables are
+    already room-filtered), else the rows of players ranked at most ``rank_max`` (unranked rows never enter)."""
+    if rank_max is None:
+        return list(rows)
     return [p for p in rows if p.rank is not None and p.rank <= rank_max]
 
 
@@ -727,11 +743,15 @@ def _transfer_source(clusters: Mapping[tuple[str, str, str], list[dict]], tower:
 
 def build_pro_book(table: Any, base: Mapping[str, Any], geo: Geometry, *, maps: Sequence[str] | None = None,
                    towers: Sequence[str] | None = None, scorer: Scorer | None = None,
-                   min_support: float = MIN_SUPPORT, min_matches: int = MIN_MATCHES, group: str = GROUP,
+                   min_support: float = MIN_SUPPORT, min_matches: int = MIN_MATCHES,
+                   group: str | Iterable[str] = GROUP, rank_max: int | None = RANK_MAX,
                    dataset: Mapping[str, Any] | None = None, built: str | None = None) -> dict[str, Any]:
     """The pro book (section 2.4): ``base`` (``book_sim.json``'s content) with every (map, side) of ``maps``
-    (default: the maps with top-100 data) rebuilt from the placements ``table`` (:func:`placement_rows`)."""
-    rows = top_players(placement_rows(table, group), RANK_MAX)
+    (default: the maps with pro data) rebuilt from the placements ``table`` (:func:`placement_rows` of the pooled
+    ``group`` list, :func:`pro_rows` with ``rank_max``). ``pro.pro_rooms`` = the table's ``pro_rooms`` (a
+    ``tables.json`` dict; None for a bare row list or the unfiltered tables)."""
+    groups = split_groups(group)
+    rows = pro_rows(placement_rows(table, groups), rank_max)
     clusters = clusters_of(geo, rows)
     book = copy.deepcopy(dict(base))
     book["version"] = int(book.get("version", 1) or 1)
@@ -759,11 +779,14 @@ def build_pro_book(table: Any, base: Mapping[str, Any], geo: Geometry, *, maps: 
             candidates.setdefault(m, {}).setdefault(side, {})[t] = weak
     sim["maps"] = sorted(set(sim.get("maps") or ()) | set(todo))
     ds = dict(dataset or {})
-    ds.setdefault("group", group)
+    ds.setdefault("group", ",".join(groups))
+    ds["groups"] = list(groups)
     ds["matches"] = len({p.match_id for p in rows})
     ds["rows"] = len(rows)
+    rooms = table.get("pro_rooms") if isinstance(table, Mapping) else None
     book["pro"] = {"dataset": ds, "built": built, "min_support": min_support, "min_matches": min_matches,
-                   "rank_max": RANK_MAX, "weights": dict(WEIGHTS), "scorer": scorer is not None, "maps": todo,
+                   "rank_max": rank_max, "pro_rooms": rooms, "weights": dict(WEIGHTS), "scorer": scorer is not None,
+                   "maps": todo,
                    "clusters": prov, "candidates": candidates, "dropped": dropped}
     return book
 

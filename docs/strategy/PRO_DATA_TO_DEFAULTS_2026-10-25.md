@@ -769,7 +769,23 @@ Decided by the user on 2026-10-25 and folded in above:
   (`plans/park.json`, `plans/the_rift.json`) stay champion 0's and are the comparison arm only.
 * **Data source = top-100 leaderboard players' matches only**, tagged by name and leaderboard rank in the
   auto-recorder's session log (section 1.3); result-weighted where a winner exists (1.0 / 0.25), equal weights (0.5)
-  otherwise; no medals, no rank weighting inside the top 100.
+  otherwise; no medals, no rank weighting inside the top 100. *Superseded 2026-10-31, next paragraph.*
+
+**2026-10-31: data source = matches in pro arena rooms, not leaderboard rank.** The dataset is now replay files
+harvested headlessly from Battles TV (285 matches on 2026-10-31), whose records carry the arena room but no rank
+(`rank: None` for every player), so the top-100 gate kept nothing. Pro = the match was played in a pro arena room
+(`dataset_tables.PRO_ROOM_WORDS`: the boss arenas, ZOMG Superdome, BFB Colosseum, tournaments; MOAB Pit and Ceramic
+Crucible are below pro level; Card Battle / Defense and roomless records never count; the user's arena order of
+2026-10-29), both players of the match, result weights unchanged. One helper decides it everywhere,
+`dataset_tables.pro_slots(rec, rank_max=None, pro_rooms=PRO_ROOM_WORDS)`; the leaderboard rank stays an optional extra
+(`--rank-max N`, default off) in `decision.loadouts`, `maps_ai.book build --pro` (`probook.pro_rows`),
+`tools/pro_holdout.py`. The loadout table and the spot book pool the two Arena groups by default
+(`--group Arena/Default,Arena/FreePowerups_BoostsOnly`: a loadout and a spot are rule-neutral); the book reads
+`<dataset>/pro_tables.json` (already room-filtered). Pro lines (`prolines build`, default `Arena/Default`) and the
+priors stay per group (sequences and rush timing depend on the rules); a second group's lines would land in the same
+`plans/pro/<map>/<key>.json`, so build them with `--out <another plans dir>` until the planner reads per-group lines.
+`bounds fit [--loo]` reads the pro rooms by default (`pro_priors.json`; `--loo` over the pro-room matches;
+`--all-rooms` = every human match).
 
 Still open:
 

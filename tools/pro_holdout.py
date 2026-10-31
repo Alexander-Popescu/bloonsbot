@@ -3,19 +3,19 @@ section 6 (brief B5, branch ``pro-validate``), one command over the real-match d
 
 Run from any checkout (``<repo>`` = the checkout root)::
 
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_holdout.py [--dataset DIR] [--all-ranks | --rank-max N]
-        [--group Arena/Default] [--min-support 2] [--min-matches 2] [--json PATH] [--md PATH]
+    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_holdout.py [--dataset DIR] [--pro-rooms W | --all-rooms]
+        [--rank-max N] [--group Arena/Default,Arena/FreePowerups_BoostsOnly] [--min-support 2] [--min-matches 2]
+        [--json PATH] [--md PATH]
 
-* **Player filter.** Only players ranked at most ``--rank-max`` (default 100) on the leaderboard
-  (``players[slot].rank``, the auto-recorder's attribution) enter, the filter of ``dataset_tables.build_tables``
-  (``kept_slots``): their placements are the book's training rows and the held-out rows, and only matches with such a
-  player are folds of both checks. ``--all-ranks`` turns the filter off (every human player, ranked or not); the
-  output says so in its first lines, and its numbers are plumbing, not pro evidence. The pro book's own top-100 filter
-  (``probook.build_pro_book``) would drop the rows the upstream filter kept on purpose (unranked with
-  ``--all-ranks``, ranks above 100 with a larger ``--rank-max``): those training rows are passed with ``rank`` 1
-  stamped (counted in the output as ``rank_stamped``), as ``tests/maps_ai/test_probook.py`` does for its plumbing run.
+* **Match filter** (2026-10-31, design section 8). Only matches played in a pro arena room enter
+  (``dataset_tables.pro_slots``: the room holds one of ``--pro-rooms``, default ``PRO_ROOM_WORDS``; Card Battle /
+  Defense and roomless records never do; later recordings of one match are left out), both players of each: their
+  placements are the book's training rows and the held-out rows, and only those matches are folds of both checks.
+  ``--rank-max N`` additionally keeps only players ranked at most N (replay records carry no rank, so it is off by
+  default; ``--all-ranks`` is the default's alias). ``--all-rooms`` drops the room gate; the output says so in its
+  first lines, and its numbers are plumbing, not pro evidence.
 * **Check 1, the book reproduces the pros** (section 6 item 1). Leave-one-match-out over the matches of ``--group``
-  (Default rules; the book is built from that group only): for each held-out match the pro book is built from the
+  (a comma list, pooled as ``build --pro`` pools it): for each held-out match the pro book is built from the
   other matches' placements (``probook.build_pro_book`` on ``book_sim.json``, the ``build --pro`` base, without the
   scorer), and every held-out placement of a tower type the book covers on that side is scored by the distance in px
   to the nearest book spot of that type on that map / side. Reported pooled, per fold, per ``map/side/tower`` and per
@@ -26,8 +26,8 @@ Run from any checkout (``<repo>`` = the checkout root)::
   baselines; ``pro_smaller`` = the pro book's median and p90 both strictly smaller on the placements both books
   cover. Placements of a type without a spot on that side are counted as ``uncovered``.
 * **Check 3, the priors predict held-out rush cash** (section 6 item 3, the leave-one-match-out fit of 4.2):
-  ``dataset_tables.loo_fit`` per ``mode/ruleset`` group of the kept matches with the same rank filter for the
-  training tables, the pooled coverage, the fold spread and ``decision.bounds.loo_verdict`` (coverage >= 0.85,
+  ``dataset_tables.loo_fit`` per ``mode/ruleset`` group of the kept matches (never pooled) with the same rank filter
+  for the training tables, the pooled coverage, the fold spread and ``decision.bounds.loo_verdict`` (coverage >= 0.85,
   ``rush_income_mult`` spread <= 0.20). ``loo_fit`` scores every rush of the held-out match, whoever sent it.
 
 Output: the markdown report on stdout and in ``--md`` (default ``DIR/pro_holdout.md``), the JSON report in ``--json``
@@ -59,16 +59,23 @@ REPORT_VERSION = 1
 
 # ------------------------------------------------------------------------------------------------------------------
 # helpers
-def kept_matches(recs: Sequence[dict[str, Any]], rank_max: int | None,
-                 group: str | None = None) -> tuple[list[dict[str, Any]], dict[str, tuple[int, ...]]]:
-    """The human matches (of ``group`` when given) with at least one player passing the rank filter, sorted by match
-    id, and their kept slots (``dataset_tables.kept_slots``)."""
+def kept_matches(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
+                 group: str | Sequence[str] | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS
+                 ) -> tuple[list[dict[str, Any]], dict[str, tuple[int, ...]]]:
+    """The human matches (of ``group`` when given: one name or a comma list) with at least one pro slot
+    (``dataset_tables.pro_slots``: a pro arena room, then the optional rank filter; judged as the pro tables judge
+    it: later recordings of one match left out, a roomless trace by its replay twin's room), sorted by match id, and
+    their kept slots."""
+    groups = None if group is None else set(PB.split_groups(group))
+    dups = DT.duplicates(recs)
+    rooms = DT.known_rooms(recs, dups)
     keep: dict[str, tuple[int, ...]] = {}
     out = []
     for r in recs:
-        if r.get("kind") not in DT.HUMAN_KINDS or (group is not None and DT.group_of(r) != group):
+        if (r.get("kind") not in DT.HUMAN_KINDS or (groups is not None and DT.group_of(r) not in groups)
+                or r["match_id"] in dups):
             continue
-        s = DT.kept_slots(r, rank_max)
+        s = DT.pro_slots({**r, "room": rooms.get(r["match_id"])}, rank_max, pro_rooms)
         if s:
             keep[r["match_id"]] = s
             out.append(r)
@@ -116,40 +123,28 @@ def _is_pro_source(src: Any) -> bool:
     return src in ("data", "mirror") or str(src).startswith("transfer:")
 
 
-def _stamp(rows: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Training rows with ``rank`` 1 where the pro book's own filter would drop a row the upstream filter kept."""
-    out, n = [], 0
-    for r in rows:
-        rk = r.get("rank")
-        if rk is None or int(rk) > PB.RANK_MAX:
-            out.append(dict(r, rank=1))
-            n += 1
-        else:
-            out.append(r)
-    return out, n
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # check 1
 def book_holdout(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping[str, Any], *,
                  baselines: Mapping[str, Mapping[str, Any]] | None = None, group: str = GROUP,
-                 rank_max: int | None = DT.PRO_RANK_MAX, min_support: float = PB.MIN_SUPPORT,
-                 min_matches: int = PB.MIN_MATCHES) -> dict[str, Any]:
-    """Check 1 (module docstring): leave-one-match-out over ``group``'s kept matches; ``geo`` / ``base`` /
-    ``baselines`` as ``probook.build_pro_book`` takes them (``baselines``: name -> book; default ``{"base": base}``)."""
+                 rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS,
+                 min_support: float = PB.MIN_SUPPORT, min_matches: int = PB.MIN_MATCHES) -> dict[str, Any]:
+    """Check 1 (module docstring): leave-one-match-out over the kept matches of ``group`` (a comma list is pooled,
+    as ``build --pro`` pools it); ``geo`` / ``base`` / ``baselines`` as ``probook.build_pro_book`` takes them
+    (``baselines``: name -> book; default ``{"base": base}``). The training rows are already filtered here
+    (:func:`kept_matches`), so the book is built without its own rank filter."""
     baselines = dict(baselines) if baselines is not None else {"base": base}
-    rs, keep = kept_matches(recs, rank_max, group)
+    rs, keep = kept_matches(recs, rank_max, group, pro_rooms)
     rows = DT.placements(rs, keep)
     by_match: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
         by_match[r["match_id"]].append(r)
     scored: list[dict[str, Any]] = []
     folds = []
-    stamped_max = 0
     for m in [r["match_id"] for r in rs]:
-        train, stamped = _stamp([r for r in rows if r["match_id"] != m])
-        stamped_max = max(stamped_max, stamped)
-        book = PB.build_pro_book(train, base, geo, min_support=min_support, min_matches=min_matches, group=group)
+        train = [r for r in rows if r["match_id"] != m]
+        book = PB.build_pro_book(train, base, geo, min_support=min_support, min_matches=min_matches, group=group,
+                                 rank_max=None)
         fold_rows = []
         for r in by_match.get(m, []):
             got = nearest(book, r["map"], r["side"], r["tower"], r["x"], r["y"])
@@ -167,7 +162,7 @@ def book_holdout(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping
             fold_rows.append(e)
         pro = book["pro"]
         folds.append({"match_id": m, "train_matches": len({r["match_id"] for r in train}), "train_rows": len(train),
-                      "rank_stamped": stamped, "rebuilt_maps": list(pro["maps"]),
+                      "rebuilt_maps": list(pro["maps"]),
                       "pro_spots": sum(1 for sides in pro["clusters"].values() for ts in sides.values()
                                        for cs in ts.values() for c in cs if _is_pro_source(c.get("side_source"))),
                       "placements": len(fold_rows), "uncovered": sum(1 for e in fold_rows if not e["covered"]),
@@ -191,7 +186,7 @@ def book_holdout(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping
                           "uncovered": sum(1 for e in scored if e["baselines"][name] is None)}
     return {"group": group, "matches": [r["match_id"] for r in rs], "placements": len(scored),
             "covered": len(cov), "uncovered": len(scored) - len(cov), "min_support": min_support,
-            "min_matches": min_matches, "rank_stamped_max": stamped_max,
+            "min_matches": min_matches,
             "tolerance": {"median_px": TOL_MEDIAN_PX, "p90_px": TOL_P90_PX},
             "stats": stats([e["dist"] for e in cov]),
             "by_key": {k: stats(v) for k, v in sorted(by_key.items())},
@@ -201,13 +196,15 @@ def book_holdout(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping
 
 # ------------------------------------------------------------------------------------------------------------------
 # check 3
-def priors_holdout(recs: Sequence[dict[str, Any]], *, rank_max: int | None = DT.PRO_RANK_MAX,
-                   groups: Sequence[str] | None = None, **loo_kw: Any) -> dict[str, Any]:
+def priors_holdout(recs: Sequence[dict[str, Any]], *, rank_max: int | None = None,
+                   pro_rooms: str | None = DT.PRO_ROOM_WORDS, groups: Sequence[str] | None = None,
+                   **loo_kw: Any) -> dict[str, Any]:
     """Check 3 (module docstring): ``{group: loo_fit result + "verdict" (the refusal reasons, [] = accepted)}`` over
-    the kept matches; ``loo_kw`` goes to ``dataset_tables.loo_fit`` (``base`` / ``fit`` / ``priors_of`` in tests)."""
+    the kept matches, one fit per group (never pooled); ``loo_kw`` goes to ``dataset_tables.loo_fit`` (``base`` /
+    ``fit`` / ``priors_of`` in tests)."""
     from bloonsim.decision.bounds import loo_verdict
 
-    rs, _ = kept_matches(recs, rank_max)
+    rs, _ = kept_matches(recs, rank_max, None, pro_rooms)
     names = sorted({DT.group_of(r) for r in rs}) if groups is None else list(groups)
     out = {}
     for g in names:
@@ -220,20 +217,21 @@ def priors_holdout(recs: Sequence[dict[str, Any]], *, rank_max: int | None = DT.
 # ------------------------------------------------------------------------------------------------------------------
 def report(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping[str, Any], *,
            baselines: Mapping[str, Mapping[str, Any]] | None = None, group: str = GROUP,
-           rank_max: int | None = DT.PRO_RANK_MAX, min_support: float = PB.MIN_SUPPORT,
-           min_matches: int = PB.MIN_MATCHES, dataset: Mapping[str, Any] | None = None,
-           **loo_kw: Any) -> dict[str, Any]:
+           rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS,
+           min_support: float = PB.MIN_SUPPORT, min_matches: int = PB.MIN_MATCHES,
+           dataset: Mapping[str, Any] | None = None, **loo_kw: Any) -> dict[str, Any]:
     """Both checks and the filter / dataset header (the JSON report)."""
     human = [r for r in recs if r.get("kind") in DT.HUMAN_KINDS]
     ranks = [DT._player(r, s).get("rank") for r in human for s in (0, 1)]
     return {"version": REPORT_VERSION, "dataset": dict(dataset or {}),
-            "filter": {"rank_max": rank_max, "all_ranks": rank_max is None},
-            "players": {"human_matches": len(human), "ranked": sum(1 for k in ranks if k is not None),
+            "filter": {"pro_rooms": pro_rooms, "rank_max": rank_max, "all_ranks": rank_max is None},
+            "players": {"human_matches": len(human), "room_matches": len(kept_matches(recs, None, None, pro_rooms)[0]),
+                        "ranked": sum(1 for k in ranks if k is not None),
                         "unranked": sum(1 for k in ranks if k is None),
                         "top": sum(1 for k in ranks if k is not None and int(k) <= DT.PRO_RANK_MAX)},
             "book": book_holdout(recs, geo, base, baselines=baselines, group=group, rank_max=rank_max,
-                                 min_support=min_support, min_matches=min_matches),
-            "priors": priors_holdout(recs, rank_max=rank_max, **loo_kw)}
+                                 pro_rooms=pro_rooms, min_support=min_support, min_matches=min_matches),
+            "priors": priors_holdout(recs, rank_max=rank_max, pro_rooms=pro_rooms, **loo_kw)}
 
 
 def _f(x: Any, nd: int = 1) -> str:
@@ -267,22 +265,23 @@ def markdown(rep: Mapping[str, Any]) -> str:
     ds = rep.get("dataset") or {}
     if ds:
         out.append("Dataset: " + ", ".join(f"{k} `{v}`" for k, v in ds.items()) + ".")
-    if flt["all_ranks"]:
-        out.append("**Player filter: `--all-ranks` was used: every human player enters, ranked or not. These numbers "
-                   "are plumbing, not pro evidence.**")
+    if flt.get("pro_rooms"):
+        out.append(f"Match filter: pro arena rooms ({flt['pro_rooms']}); Card Battle / Defense and matches without a "
+                   "room never enter.")
     else:
+        out.append("**Match filter: `--all-rooms` was used: every human match enters, whatever its room. These "
+                   "numbers are plumbing, not pro evidence.**")
+    if flt["rank_max"] is not None:
         out.append(f"Player filter: leaderboard rank <= {flt['rank_max']} (players without a rank never enter).")
-    out.append(f"Human matches {pl['human_matches']}; players ranked {pl['ranked']}, unranked {pl['unranked']}, "
-               f"top-{DT.PRO_RANK_MAX} {pl['top']}.")
-    if not flt["all_ranks"] and not b["matches"] and not rep["priors"]:
-        out.append("No match has a player passing the filter: both checks are empty (`--all-ranks` runs the "
-                   "plumbing on unranked traces).")
+    out.append(f"Human matches {pl['human_matches']}, in the filter's rooms {pl.get('room_matches', '-')}; players "
+               f"ranked {pl['ranked']}, unranked {pl['unranked']}, top-{DT.PRO_RANK_MAX} {pl['top']}.")
+    if not b["matches"] and not rep["priors"]:
+        out.append("No match passes the filter: both checks are empty.")
     out += ["", f"## Check 1: the pro book reproduces held-out placements ({b['group']})", "",
             f"Leave-one-match-out over {len(b['matches'])} matches; book = `probook.build_pro_book` of the other "
             f"matches on `book_sim.json` (no scorer), min support {b['min_support']:g}, min matches "
-            f"{b['min_matches']}; training rows with rank stamped (filter bypass): up to {b['rank_stamped_max']} per "
-            f"fold. Placements {b['placements']}, covered {b['covered']}, uncovered (no spot of the type on that "
-            f"side) {b['uncovered']}. Target: median <= {tol['median_px']:g} px and p90 <= {tol['p90_px']:g} px, "
+            f"{b['min_matches']}. Placements {b['placements']}, covered {b['covered']}, uncovered (no spot of the "
+            f"type on that side) {b['uncovered']}. Target: median <= {tol['median_px']:g} px and p90 <= {tol['p90_px']:g} px, "
             "strictly below the baselines.", "", head, sep, _stat_row("pro book", b["stats"])]
     for name, v in b["baselines"].items():
         out.append(_stat_row(f"{name} (all, {v['uncovered']} uncovered)", v["all"]))
@@ -332,9 +331,12 @@ def main(argv: Sequence[str] | None = None, *, geo: PB.Geometry | None = None, b
 
     ap = argparse.ArgumentParser(prog="tools/pro_holdout.py", description=__doc__.split("\n")[0])
     ap.add_argument("--dataset", type=Path, default=None, help="dataset dir with matches.jsonl (default real_matches)")
-    ap.add_argument("--rank-max", type=int, default=DT.PRO_RANK_MAX, help="leaderboard rank filter (default %(default)s)")
-    ap.add_argument("--all-ranks", action="store_true", help="no rank filter (plumbing runs on unranked traces)")
-    ap.add_argument("--group", default=GROUP, help="check 1's group (default %(default)s)")
+    ap.add_argument("--pro-rooms", default=DT.PRO_ROOM_WORDS, help="pro arena room words (default %(default)s)")
+    ap.add_argument("--all-rooms", action="store_true", help="no room gate (every human match: plumbing)")
+    ap.add_argument("--rank-max", type=int, default=None, help="optional leaderboard rank filter (default off)")
+    ap.add_argument("--all-ranks", action="store_true", help="no rank filter (the default; kept as an alias)")
+    ap.add_argument("--group", default=GROUP, help="check 1's group(s), a comma list pooled as build --pro pools "
+                                                   "it (default %(default)s); check 3 runs per group")
     ap.add_argument("--min-support", type=float, default=PB.MIN_SUPPORT)
     ap.add_argument("--min-matches", type=int, default=PB.MIN_MATCHES)
     ap.add_argument("--json", type=Path, default=None, help="JSON report (default DIR/pro_holdout.json)")
@@ -356,7 +358,8 @@ def main(argv: Sequence[str] | None = None, *, geo: PB.Geometry | None = None, b
     rank_max = None if a.all_ranks else a.rank_max
     dataset = {"dir": str(ds), "matches": len(recs), "manifest_sha256": PB.manifest_sha256(ds)}
     rep = report(recs, geo, base, baselines=baselines, group=a.group, rank_max=rank_max,
-                 min_support=a.min_support, min_matches=a.min_matches, dataset=dataset)
+                 pro_rooms=None if a.all_rooms else a.pro_rooms, min_support=a.min_support,
+                 min_matches=a.min_matches, dataset=dataset)
     md = markdown(rep)
     print(md, end="")
     jp, mp = a.json or ds / "pro_holdout.json", a.md or ds / "pro_holdout.md"
