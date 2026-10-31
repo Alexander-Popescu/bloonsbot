@@ -68,6 +68,12 @@ recorded sends as the plan; none: the no-rush baseline's natural leaks); ``place
 ``SearchPlayer`` (the behaviour asked for, champion 0 by default) dropped into the actor's seat for
 :data:`DECISION_WINDOW_S` seconds with the opponent idle: its first build action (tower type, spot distance, timing
 delta) and the rank of the human action in its candidate rows.
+
+[follow-loadout] ``follow_loadout=True`` (``score --follow-loadout``): the seat plays the actor's recorded loadout
+(:func:`position_loadout`: the line's ``loadouts``, else the record's ``players[actor].towers``, first three) and the
+pro line of ``(map, loadout)`` (``loadouts.follow`` on a ``Planner``, :func:`follow_seat`); a position without a
+loadout keeps the bare seat and is counted ``no_loadout``. Default False: the bare seat playing its strategy's fixed
+loadout (the committed 2026-10-31 numbers).
 """
 
 from __future__ import annotations
@@ -533,6 +539,7 @@ def position_line(rec: dict[str, Any], pos: dict[str, Any], recon: Recon | None,
         **{k: v for k, v in pos.items()},
         "recorded": [_sample_rows(rec, s, int(pos["frame"]) + 1) for s in (0, 1)],
         "lottery": [p.get("lottery") for p in rec["players"][:2]],
+        "loadouts": [[str(t) for t in (p.get("towers") or ())] for p in rec["players"][:2]],
         "names": [p.get("name") for p in rec["players"][:2]],
         "winner": (rec.get("result") or {}).get("winner"),
     }
@@ -841,10 +848,52 @@ def _cand_type(c: dict[str, Any]) -> str:
     return " ".join(str(c.get(k) or "") for k in ("kind", "key", "label", "source"))
 
 
+def position_loadout(line: dict[str, Any], rec: dict[str, Any] | None = None) -> tuple[str, ...] | None:
+    """[follow-loadout] The actor's loadout at a position: the first ``loadouts.SELECTABLE`` towers the recorded
+    player chose (a longer list's extra tower is the lobby's lottery roll), from the position line's ``loadouts``
+    (written by :func:`position_line`) or, for a file built before that field, the record's ``players[actor].towers``.
+    None = the record has no such loadout (fewer towers)."""
+    from bloonsim.decision.loadouts import SELECTABLE
+
+    me = int(line["actor"])
+    los = line.get("loadouts")
+    towers: Sequence[Any] = ()
+    if los and me < len(los) and los[me]:
+        towers = los[me]
+    elif rec is not None:
+        ps = [p for p in rec.get("players") or () if int(p.get("slot", -1)) == me] or \
+            list(rec.get("players") or ())[me:me + 1]
+        towers = (ps[0].get("towers") or ()) if ps else ()
+    out = tuple(str(t) for t in towers)[:SELECTABLE]
+    return out if len(out) == SELECTABLE else None
+
+
+def follow_seat(player: Any, towers: Sequence[str]) -> bool:
+    """[follow-loadout] Make the seated decision player play ``towers`` and the pro line of ``(map, towers)``
+    (``loadouts.follow``; call before ``reset``). A player without a ``Planner`` gets one of its base strategy first
+    (as ``loadouts.follow`` builds it), also when its strategy already brings that loadout: the yardstick asks what
+    the pro line plays (``Planner.line_for(map, towers)``), and ``follow`` alone would leave such a player on its
+    strategy's build order."""
+    from bloonsim.decision.loadouts import follow
+
+    if getattr(player, "line_planner", None) is None:
+        from bloonsim.decision.planner import Planner
+
+        player.line_planner = Planner(fallback=str(player.scfg.base))
+    return follow(player, towers)
+
+
 def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, behaviour: str = "default",
-                   window_s: int = DECISION_WINDOW_S, preset_name: str = DECISION_PRESET) -> dict[str, Any]:
-    """The SearchPlayer (``behaviour``) in the actor's seat at the position for ``window_s`` seconds, the opponent
-    idle: its first build action vs the human's, and where the human's tower type sits in its candidate rows."""
+                   window_s: int | None = None, preset_name: str = DECISION_PRESET, follow_loadout: bool = False,
+                   towers: Sequence[str] | None = None) -> dict[str, Any]:
+    """The SearchPlayer (``behaviour``) in the actor's seat at the position for ``window_s`` seconds (None:
+    :data:`DECISION_WINDOW_S`), the opponent idle: its first build action vs the human's, and where the human's tower
+    type sits in its candidate rows.
+
+    [follow-loadout] ``follow_loadout``: the seat plays the actor's recorded loadout (``towers``, else
+    :func:`position_loadout` of the line) and its pro line (:func:`follow_seat`, before the player's ``reset``); the
+    row's ``loadout`` says what was followed (``towers`` None: the position has no loadout, the seat plays its
+    strategy's fixed loadout as with ``follow_loadout`` False). False (default): the bare seat, rows unchanged."""
     from bloonsim.decision.config import preset
     from bloonsim.decision.declog import MemorySink
     from bloonsim.decision.player import SearchPlayer
@@ -860,6 +909,10 @@ def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, be
     sink = MemorySink()
     p = SearchPlayer(scfg, gd=gd, log_sink=sink)
     p.log_match_id = line["pid"]
+    lo: dict[str, Any] | None = None
+    if follow_loadout:
+        tw = tuple(towers) if towers else position_loadout(line)
+        lo = {"towers": list(tw) if tw else None, "following": bool(tw) and follow_seat(p, tw)}
     rec = _Recorder(p)
     m = Match.from_state(clone_state(fs), gd)
     p.bind_match(m, me)
@@ -867,8 +920,10 @@ def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, be
     players[me] = rec
     slots = tuple(PlayerSlot(player=x, decision_period_ticks=DECISION_PERIOD) for x in players)
     start_players(m, slots)  # type: ignore[arg-type]
+    if lo is not None:
+        lo["line"] = getattr(p.line_planner, "source", None) if p.line_planner is not None else None
     S = int(m.state.tick)
-    end = S + int(window_s) * 60
+    end = S + int(DECISION_WINDOW_S if window_s is None else window_s) * 60
     first = None
     while m.result is None and m.state.tick < end and first is None:
         drive(m, slots, DECISION_PERIOD)  # type: ignore[arg-type]
@@ -884,6 +939,8 @@ def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, be
     out: dict[str, Any] = {"human": {"kind": human_key(act)[0], "tower": human_key(act)[1], "x": act.get("x"),
                                      "y": act.get("y"), "path": act.get("path"), "tick": S},
                            "wall_s": None}
+    if lo is not None:
+        out["loadout"] = lo
     if first is None:
         out["bot"] = None
     else:
@@ -937,11 +994,17 @@ def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, be
     return out
 
 
-def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, behaviour: str = "default"
-                   ) -> dict[str, Any]:
-    """Every verdict of one position (module docstring "Scores"); errors are results."""
+def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, behaviour: str = "default",
+                   follow_loadout: bool = False, towers: Sequence[str] | None = None) -> dict[str, Any]:
+    """Every verdict of one position (module docstring "Scores"); errors are results. [follow-loadout]
+    ``follow_loadout`` / ``towers``: :func:`score_decision`'s; a decision position without a loadout is scored with
+    the bare seat and marked ``no_loadout``."""
     fs = fork_base(ms)
     out: dict[str, Any] = {"pid": line["pid"], "kind": line["kind"]}
+    if follow_loadout and line["kind"] in DECISION_KINDS.values():
+        towers = tuple(towers) if towers else position_loadout(line)
+        if not towers:
+            out["no_loadout"] = True
     t0 = time.perf_counter()
     try:
         if line["kind"] == "rush":
@@ -950,7 +1013,8 @@ def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, be
         elif line["kind"] == "leak":
             out["vuln"] = score_vuln(line, fs, gd)
         else:
-            out["decision"] = score_decision(line, fs, gd, behaviour=behaviour)
+            out["decision"] = score_decision(line, fs, gd, behaviour=behaviour, follow_loadout=follow_loadout,
+                                             towers=towers)
     except Exception as e:  # noqa: BLE001 - one position's failure is a result
         import traceback
 

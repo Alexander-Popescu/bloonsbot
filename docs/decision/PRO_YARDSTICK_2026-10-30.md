@@ -421,3 +421,12 @@ scored here until the seat resolves `Planner.line_for(map, towers)` for the reco
 open); (2) two decision positions raised `reactions.py` "own_field_sends head with an unknown first tick (interval
 spawn modifier)" (`errors: 2`; a send whose first spawn tick is -1 in the belief's own-field view; open).
 Full report: `positions/pro_score_pro.md`.
+
+Limit (1) addressed on branch `yard-pro-seat` (2026-10-31): `score --follow-loadout` (`propos.score_decision(...,
+follow_loadout=True)`) seats the SearchPlayer with the actor's recorded loadout (the position line's new `loadouts`
+field, else the record's `players[actor].towers`, first three) through `loadouts.follow` on a `Planner` (one is
+installed when the preset has none, also when the strategy already brings that loadout, so the pro line of `(map,
+loadout)` is what plays); each decision row carries `loadout {towers, following, line}` (the planner's line source,
+e.g. `pro:<map>/<key>`), a position without a loadout keeps the bare seat and is counted in the report's
+`no_loadout`. The files are `<tag>_score_<behaviour>_follow.json` / `.md`; the default (off) reproduces the numbers
+above. The full follow score is the coordinator's run.
