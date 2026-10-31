@@ -218,8 +218,9 @@ manifest (entry `source_kind "replay"`, the file's and the `.meta.json`'s sha256
 | `inputs/<id>.json` | every mapped action (SetAimPoint included) in the timed-actions format, placement-ordinal tower refs; ids never placed stay the game's ids |
 | `fingerprint`, `source` | inputs / actions / sends sha256; `source.replay`, size, game, uuid (`game_build`), `unix_time` (createdAt), `meta`, header, message count, sha256, tick base |
 
-**Null / absent** (not in a replay; `record.NULL_FIELDS`): `actions[].cash_before` / `income_before` (the GT
-samples can be ~2 s old, a purchase in between would be missed: DUAHLFW round 2 cash 220 vs the trace's 340),
+**Null / absent** (not in a replay; `record.NULL_FIELDS`): `actions[].cash_before` / `income_before` (2026-10-31:
+filled since extractor version 3, §7g; the GT samples can be ~2 s old, a purchase in between would be missed: DUAHLFW
+round 2 cash 220 vs the trace's 340),
 `sends[].arrive` / `head` / `end` / `queue_pos` / `interval` / `cash_before` / `income_before` (no receiver queue;
 `dataset_tables.rush_events` takes a wave to spawn the tick after it was sent), `round_state[].board_spent`,
 `players[].rank` / `rank_date` / `rank_board`, `attribution` (`no_entry`), `spectating`, `local_slot`,
@@ -289,3 +290,56 @@ Arena/Speed_Bananza 2, Assault/Tournament_Assault 1.
    (`SMatchMetadata + 0x18`) into the meta file (recorder.cpp, not edited here), which would make the mode exact.
 4. `decision.loadouts.pro_players` and `tools/pro_holdout.py` read `HUMAN_KINDS` (now with replays) but select by
    rank, so replay records (no rank) do not reach them; neither skips duplicates.
+
+### g. cash_before / income_before from the GT series (branch replay-cash, 2026-10-31)
+
+Before: every replay send and action had `cash_before = income_before = None`, so all 4357 rush events of the 310
+replay records were unscorable (`bounds fit --loo`: "no held-out rush scored") and the pro lines had no cash gates.
+Now (`record.py` [cash], `REPLAY_EXTRACTOR_VERSION` 3, so the next `build_dataset.py` re-extracts every replay): for a
+decision of player p, the last GT of p before it **in message order** (a decision's tick comes from its arrival time
+and can lie a few ticks past the GT that already holds it; by tick order, validation 1's no-farm row is 85.6 %
+exact instead of 88.4 %), plus
+p's own decisions after that GT: placements / upgrades at the GameData price (`buy_price`, x1.5 inside the
+opponent's 15 s Price Gouge), sells at SellPriceModifier of the priced spend, sends' cost and eco x
+BloonSpawnIncomeMul x BonusIncomeMul (income clamped), plus each payout crossed (the GiveCashTimer recurrence with its
+phase fitted per player on the GT intervals, `fit_payout_shift`: shift 0 for 335 players, +1 for 252, 60-120 ticks for
+13); before the first GT the ruleset's starting cash / income. A span with an unpriced purchase leaves None. Fill on
+the 310 replays: 122109 of 122109 sends (121365 with a positive income), 224611 of 224632 actions; rush events
+3436, of which 3249 have cash_before and a positive income_before (cash / income at the rush p25 1.2, p50 2.6, p75
+4.7). Not seen: bananas and other cash from towers / powers between the GT and the decision, aura discounts,
+Defense-mode eco buys, CardBattle prices.
+
+**Validation 1, the sender's own ledger** (scratch `selfcheck2.py`): predict every GT of a player from the previous
+one with the same model (the worst case of a cash_before: ~120 ticks stale), 310 replays:
+
+| GT interval | n | exact (< $1) | within $50 | median | p90 | mean (signed) |
+|---|---|---|---|---|---|---|
+| players without a farm | 44090 | 88.4 % | 90.8 % | 0 | 30 | -8 |
+| same, Arena / Assault only | 42405 | 89.1 % | 91.3 % | 0 | 5 | -8 |
+| players with a BananaFarm / MonkeyFarmer | 93323 | 57.4 % | 58.0 % | 0 | 600 | +451 |
+| income, all players | 137413 | 95.4 % | 97.8 % | 0 | 0 | +5 |
+
+A farm player's cash_before is low by the bananas collected since the GT (+$451 per 2 s interval on average). Of
+179175 priced purchases / sends, 3862 (2.2 %, 3171 of them by farm players) have a cash_before below their own price.
+
+**Validation 2, the three traced twins** (scratch `validate.py`; sends paired by player, bloonset and tick within 40
+after the crosscheck offset; place / upgrade by type, tower and tiers), |replay - trace|:
+
+| | n | median | p90 | max | within $50 |
+|---|---|---|---|---|---|
+| DUAHLFW sends / place+upgrade cash | 1 / 269 | 15660 / 5950 | - / 14100 | 15660 / 21275 | 0 / 4.8 % |
+| DUAXCUA sends / place+upgrade cash | 78 / 71 | 90 / 210 | 1000 / 740 | 1900 / 2400 | 46.2 / 33.8 % |
+| DUCURTR sends / place+upgrade cash | 2582 / 2101 | 450 / 1700 | 6648 / 18240 | 18690 / 71100 | 12.0 / 23.0 % |
+| pooled sends cash / income | 2661 | 414 / 28.8 | 6216 / 57.6 | 18690 / 93.6 | 13.0 / 74.9 % |
+| pooled place+upgrade cash / income | 2441 | 1900 / 0 | 17670 / 0 | 71100 / 60 | 21.3 / 100 % |
+
+**The trace is not the reference here**: all three are spectated (`battles_tv`), and a spectator's cash for a player
+is its network copy, which shows a purchase only when the next GT arrives. Without the own-purchase correction (the
+bare GT plus payouts) the replay values agree with the trace within $50 for 80.0 % of the sends and 77.1 % of the
+place / upgrade actions (median 0), against 13.0 / 21.3 % corrected. Example: DUAHLFW slot 0 buys two $250 Heli
+upgrades at replay ticks 855 and 893 after a GT of 700; the trace says 700 before both, the corrected values are 700
+and 450, and the next GT (959) says 200 = 700 - 250 - 250. The exact check is validation 1 on the sender's own GT.
+
+Unlocks: the opponent priors' rush threshold, `cash_over_income` and `bounds fit --loo` on replay groups; the pro
+lines' cash gates (`prolines`, sequences `cash_before`). Open: banana income (no value in event 31); a nearer-sample
+choice (backward from the next GT) would halve the farm bias's staleness.

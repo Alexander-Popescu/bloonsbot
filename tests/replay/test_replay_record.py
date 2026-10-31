@@ -81,7 +81,10 @@ def test_record_of_a_synthetic_replay(tmp_path):
     assert sell["p"] == 0 and sell["tower"] == 0 and sell["tower_type"] == "DartMonkey"
     up = [a for a in acts if a["type"] == "UpgradeTower" and a["p"] == 0]
     assert [a["tiers"] for a in up] == [[1, 0], [2, 0], [2, 1]] and all(a.get("upgrade") for a in up)
-    assert all(a.get("cash_before") is None for a in acts)  # not known from a replay (NULL_FIELDS)
+    # [cash] every decision and send has its cash from the GT series ("before any sample": the starting cash)
+    assert all(a.get("cash_before") is not None and a.get("income_before") is not None for a in acts)
+    assert all(s.get("cash_before") is not None and s.get("income_before") for s in rec["sends"])
+    assert any(n.startswith("[cash] ") and "4 of 4 sends" in n for n in rec["derive_notes"])
     boost = next(a for a in acts if a["type"] == "ActivatePower" and a["power"].startswith("TowerPower"))
     assert boost["power"] == "TowerPower_Boost" and boost["category"] == "Tower"
     assert [s["p"] for s in rec["sends"]] == [0, 1, 1, 1] and rec["sends"][1]["bloonset"] == "MOABSpaced1"
@@ -263,6 +266,127 @@ def test_build_dataset_ingests_replays_up_to_date_and_check(tmp_path, bd, capsys
     (traces / "replays" / "BAD.btdbreplay").write_bytes(b"\x01\x00")
     assert bd.main(["--traces", str(traces), "--out", str(out)]) == 1
     assert "FAILED BAD.btdbreplay" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [cash] cash_before / income_before from the GT series
+
+
+def _d(tick: int, typ: str, p: int = 0, **kw) -> dict:
+    return {"tick": tick, "p": p, "type": typ, **kw}
+
+
+def test_cash_before_from_the_series_corrected_by_own_decisions_and_payouts():
+    """Hand-computed: the first decision before any sample takes the starting cash; a decision right after a sample
+    takes it as is; a purchase, a sell and sends in between are applied; an eco send raises the income of the later
+    ones and of the payout crossed; a decision at a sample's tick is already in that sample (it takes the one before);
+    a span holding an unpriced purchase leaves the fields None until the next sample. The other player's decisions
+    never count."""
+    series = {"0": [[100, 1000.0, 250.0, 150], [220, 900.0, 250.0, 150], [340, 400.0, 250.0, 150]],
+              "1": [[100, 5000.0, 300.0, 150]]}
+    dec = [_d(50, "SendBloons", cost=25.0, eco=1.0),               # 0: before any sample -> start
+           _d(101, "PlaceTower", tower=0, _price=300.0),           # 1: right after the sample at 100
+           _d(105, "PlaceTower", p=1, tower=0, _price=4000.0),     # the opponent: never in p0's spans
+           _d(120, "SellTower", tower=0),                          # 3: sells for 2/3 of its 300 = 200
+           _d(130, "SendBloons", cost=100.0, eco=4.0),             # 4
+           _d(150, "SendBloons", cost=50.0, eco=2.0),              # 5
+           _d(220, "SendBloons", cost=100.0, eco=0.0),             # 6: at the sample's tick -> sample 100 + payout
+           _d(230, "SendBloons", cost=10.0, eco=0.0),              # 7: after the sample at 220 (holds 6)
+           _d(240, "PlaceTower", tower=1, _price=None),            # 8: unpriced
+           _d(250, "SendBloons", cost=10.0, eco=0.0),              # 9: its span holds 8 -> None
+           _d(345, "SendBloons", cost=10.0, eco=0.0)]              # 10: the next sample: known again
+    deltas = RR.cash_deltas(dec, lambda e: e.get("_price"), lambda spent: spent * 2 / 3)
+    assert deltas[3] == (200.0, 0.0) and deltas[4] == (-100.0, 4.0) and deltas[8] == (None, 0.0)
+    n = RR.fill_cash(dec, series, deltas, start=(650.0, 250.0), payouts={0: [200], 1: []})
+    got = [(e.get("cash_before"), e.get("income_before")) for e in dec]
+    assert got[0] == (650.0, 250.0)
+    assert got[1] == (1000.0, 250.0)
+    assert got[2] == (5000.0, 300.0)
+    assert got[3] == (700.0, 250.0)
+    assert got[4] == (900.0, 250.0)
+    assert got[5] == (800.0, 254.0)
+    assert got[6] == (750.0 + 256.0, 256.0)  # the payout at 200 pays the income after both eco sends
+    assert got[7] == (900.0, 250.0)
+    assert got[8] == (890.0, 250.0) and got[9] == (None, None)
+    assert got[10] == (400.0, 250.0)
+    assert n == len(dec) - 1
+
+
+def test_cash_before_in_message_order():
+    """A decision's tick comes from its arrival time: one stamped after a GT but sent before it is already in that
+    GT (message order), where the tick order would subtract it a second time."""
+    series = {"0": [[100, 1000.0, 250.0, 150], [120, 700.0, 250.0, 150]], "1": []}
+    dec = [_d(125, "PlaceTower", tower=0, _price=300.0), _d(130, "SendBloons", cost=10.0, eco=0.0)]
+    deltas = RR.cash_deltas(dec, lambda e: e.get("_price"), lambda s: s)
+    order = {"decisions": [5, 7], "samples": {0: [1, 6], 1: []}}
+    RR.fill_cash(dec, series, deltas, (650.0, 250.0), None, order=order)
+    assert [e["cash_before"] for e in dec] == [1000.0, 700.0]
+    RR.fill_cash(dec, series, deltas, (650.0, 250.0), None)
+    assert [e["cash_before"] for e in dec] == [700.0, 400.0]
+
+
+def test_buy_price_rounding_and_price_gouge():
+    from types import SimpleNamespace as NS
+
+    rules = NS(price_modifier=1.0, round_price_modifier=0.0)
+    towers = {"T": NS(base_cost=173.0, upgrade_prices=[[90.0, 120.0], [400.0]])}
+    assert RR.buy_price(rules, towers, "place", "T") == 175.0  # multiples of 5
+    assert RR.buy_price(rules, towers, "place", "T", cost_mult=1.5) == 260.0  # 259.5 -> 260
+    assert RR.buy_price(rules, towers, "upgrade", "T", 0, 2) == 120.0
+    assert RR.buy_price(rules, towers, "upgrade", "T", 0, 2, cost_mult=1.5) == 180.0
+    assert RR.buy_price(rules, towers, "upgrade", "T", 1, 2) is None and RR.buy_price(rules, towers, "place", "X") is None
+    # cash_model: the opponent's Price Gouge makes p's purchases cost x1.5 for 15 s
+    from bloonsim.data.gamedata import load_game_data
+
+    gd = load_game_data()
+    name = "DartMonkey"
+    dec = [_d(100, "ActivatePower", p=1, power=RR.PRICE_GOUGE[0]),
+           _d(200, "PlaceTower", tower=0, tower_type=name, r=1),
+           _d(100 + RR.PRICE_GOUGE[2], "PlaceTower", tower=1, tower_type=name, r=1)]
+    cm = RR.cash_model(dec, {"0": [], "1": []}, gd)
+    base = RR.buy_price(gd.rules, gd.towers, "place", name)
+    assert base and cm["deltas"][1][0] == -RR.buy_price(gd.rules, gd.towers, "place", name, cost_mult=1.5)
+    assert cm["deltas"][2][0] == -base and cm["deltas"][1][0] < -base
+
+
+def test_payout_phase_fit():
+    """Payouts on ticks 360, 720, ... (one tick after the zero-timer recurrence's 359, 719, ...): the samples at 359,
+    719, ... do not hold them, the next ones do. The fit finds shift +1 (the smallest of the shifts that agree)."""
+    from bloonsim.analysis.eco import payout_ticks
+
+    base = payout_ticks(0.0, 0, 3000, period=6.0)
+    assert base[:3] == [359, 719, 1079]
+    rows, cash = [], 650.0
+    for t in range(119, 2400, 120):
+        cash += 250.0 * sum(1 for q in base if t - 120 < q + 1 <= t)
+        rows.append([t, cash, 250.0, 150])
+    series = {"0": rows, "1": []}
+    shift, ok, n = RR.fit_payout_shift([], series, [], 0, base, 360)
+    assert (shift, ok) == (1, n) and n == len(rows) - 1
+    assert RR.fit_payout_shift([], {"0": [], "1": []}, [], 0, base, 360) == (0, 0, 0)  # no evidence: 0
+
+
+def test_cash_of_the_synthetic_replay(tmp_path):
+    """The extractor fills the fields from the GT series of the synthetic replay: client 0's first placement right
+    after its first GT (650 / 250), the upgrade after it pays the placement; client 1's first send after its farm,
+    the farm's upgrade and the round-1 payout (tick 359)."""
+    from bloonsim.data.gamedata import load_game_data
+
+    gd = load_game_data()
+    p = _dump(tmp_path / "replays")
+    rec, _ = RR.extract(load_replay(p), p)
+    acts = rec["actions"]
+    a0 = [a for a in acts if a["p"] == 0 and a["type"] in ("PlaceTower", "UpgradeTower")]
+    assert (a0[0]["cash_before"], a0[0]["income_before"]) == (650.0, 250.0)
+    place = RR.buy_price(gd.rules, gd.towers, "place", a0[0]["tower_type"])
+    assert a0[1]["cash_before"] == 650.0 - place
+    a1 = [a for a in acts if a["p"] == 1 and a["type"] in ("PlaceTower", "UpgradeTower")]
+    cost1 = (RR.buy_price(gd.rules, gd.towers, "place", a1[0]["tower_type"])
+             + RR.buy_price(gd.rules, gd.towers, "upgrade", a1[1]["tower_type"], a1[1]["path"], a1[1]["tier"]))
+    s1 = [s for s in rec["sends"] if s["p"] == 1]
+    assert s1[0]["tick"] > 359 and s1[0]["cash_before"] == 650.0 - cost1 + 250.0 and s1[0]["income_before"] == 250.0
+    assert s1[1]["cash_before"] == s1[0]["cash_before"] - s1[0]["cost"]
+    assert s1[1]["income_before"] == 250.0 + s1[0]["eco"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
