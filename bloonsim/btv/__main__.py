@@ -123,6 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "icon, but this game QUITS then (2026-10-29); none = as today. While a hidden window's frame "
                         "stalls the dylib pumps the game's network answers itself (docs/live/"
                         "BTV_HEADLESS_2026-10-29.md, Hidden window)")
+    h.add_argument("--no-awake", action="store_true",
+                   help="do not run 'caffeinate -i -w <game pid>' (by default the Mac is kept from idle sleep while "
+                        "the game runs: the 2026-10-30 overnight watch lost 4.4 of 8.5 h to system sleep)")
     h.add_argument("--watch-live", action="store_true",
                    help="live watch: poll Live/Any (+ the live/* entries of --lists) every --live-poll-s, keep the "
                         "matching running ids in <traces>/replays/pending_live.json and fetch each once it left the "
@@ -195,7 +198,7 @@ def harvest_config(a: argparse.Namespace):
                            pages=max(1, min(H.MAX_PAGE + 1, a.pages)), limit=max(0, min(H.MAX_LIMIT, a.limit)),
                            pace_s=max(H.MIN_GAP_S + 1.0, a.pace_s), list_pace_s=max(H.MIN_GAP_S + 1.0, a.list_pace_s),
                            max_fetches=a.max_fetches, dry=a.dry, rooms=rooms, include_live=a.include_live,
-                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s, hide=a.hide,
+                           stop_file=a.stop_file, ready_wait_s=a.ready_wait_s, hide=a.hide, awake=not a.no_awake,
                            watch_live=a.watch_live, watch_s=a.watch_s, live_poll_s=max(30.0, a.live_poll_s),
                            every_s=max(60.0, a.every_s), settle_s=max(0.0, a.settle_s),
                            live_min_s=max(0.0, a.live_min_s), live_retry_s=retry)

@@ -507,6 +507,9 @@ class HarvestConfig:
     stop_file: Path | None = None
     features: str = HARVEST_FEATURES
     hide: str = DEFAULT_HIDE  # BTDB_HIDE of the launch (HIDE_MODES)
+    #: keep the Mac from idle-sleeping while the game runs (``caffeinate -i -w <game pid>``): the 2026-10-30
+    #: overnight watch lost 4.4 of 8.5 h to system sleep (docs/live/BTV_HEADLESS_2026-10-29.md section 8f)
+    awake: bool = True
     recorder_wait_s: float = 30.0
     armed_wait_s: float = 30.0
     ready_wait_s: float = 240.0  # NOT_READY retried this long (the game loads, logs in, reads the BTV settings)
@@ -556,10 +559,13 @@ class Harvester:
 
     def __init__(self, cfg: HarvestConfig, *, launch: Callable[[], Any], attach: Callable[[str], HarvestSeg],
                  log: Any, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-                 now_ns: Callable[[], int] = uptime_ns, wall: Callable[[], float] = time.time) -> None:
+                 now_ns: Callable[[], int] = uptime_ns, wall: Callable[[], float] = time.time,
+                 keep_awake: Callable[[int], Any] | None = None) -> None:
         self.cfg = cfg
         self._launch = launch
         self._attach = attach
+        self._keep_awake = keep_awake  # ``keep_awake(game pid) -> process-like (poll(), terminate()) | None``
+        self.awake_proc: Any = None
         self.log = log
         self.sleep = sleep
         self.clock = clock
@@ -705,6 +711,11 @@ class Harvester:
     def start(self) -> None:
         self.proc = self._launch()
         self.log.row("launched", pid=getattr(self.proc, "pid", None), features=self.cfg.features, hide=self.cfg.hide)
+        pid = getattr(self.proc, "pid", None)
+        if self.cfg.awake and self._keep_awake is not None and pid is not None:
+            self.awake_proc = self._keep_awake(int(pid))
+            self.log.row("awake", ok=self.awake_proc is not None, pid=pid,
+                         note="" if self.awake_proc is not None else "caffeinate not started: the Mac may sleep")
         # Every recorder.log line is read through pump() so none is lost: GameProcess.wait_recorder_ready returns
         # at the `hooks armed` line and drops the rest of that poll batch, which on 2026-10-29 20:21 held the
         # `replay hook armed` and `harvest ... armed` lines written in the same second (the run then timed out).
@@ -813,6 +824,13 @@ class Harvester:
                 how = self.proc.quit(cfg.quit_grace_s)
                 self.pump()
                 self.log.row("quit", how=how)
+            if self.awake_proc is not None:  # ``caffeinate -w`` exits with the game anyway; do not leave it behind
+                try:
+                    if self.awake_proc.poll() is None:
+                        self.awake_proc.terminate()
+                except OSError:
+                    pass
+                self.awake_proc = None
             if self.seg is not None:
                 self.seg.close()
             if cfg.watch_live:
@@ -1075,7 +1093,19 @@ def real_harvester(cfg: HarvestConfig, log: Any) -> Harvester:
     def launch() -> Any:
         return P.launch(dir=str(cfg.traces), recorder=True, features=cfg.features, hide=cfg.hide)
 
-    return Harvester(cfg, launch=launch, attach=HarvestSeg.attach, log=log)
+    return Harvester(cfg, launch=launch, attach=HarvestSeg.attach, log=log, keep_awake=caffeinate)
+
+
+def caffeinate(pid: int) -> Any:
+    """``caffeinate -i -w <pid>``: no idle system sleep while the game process lives (the display may still sleep);
+    ``None`` when it cannot be started (not macOS, no binary)."""
+    import subprocess
+
+    try:
+        return subprocess.Popen(["caffeinate", "-i", "-w", str(int(pid))], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return None
 
 
 def preconditions(cfg: HarvestConfig) -> list[str]:

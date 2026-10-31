@@ -484,6 +484,46 @@ def test_not_ready_is_retried(tmp_path):
     assert s["exit"] == H.EXIT_OK and s["entries"] == 4 and len(log.kinds("refused")) == 2
 
 
+class _FakeCaffeinate:
+    def __init__(self) -> None:
+        self.pids: list[int] = []
+        self.terminated = 0
+        self.exited = False
+
+    def __call__(self, pid: int):
+        self.pids.append(pid)
+        return self
+
+    def poll(self):
+        return 0 if self.exited else None
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+
+def test_keep_awake_runs_for_the_game_pid_and_is_stopped_at_quit(tmp_path):
+    game = FakeGame(tmp_path, ENTRIES)
+    caf = _FakeCaffeinate()
+    h, log = _harvester(game, H.HarvestConfig(traces=tmp_path, lists=[(3, 1)], dry=True))
+    h._keep_awake = caf
+    s = h.run()
+    assert s["exit"] == H.EXIT_OK and caf.pids == [game.pid] and caf.terminated == 1 and h.awake_proc is None
+    row = log.kinds("awake")[0]
+    assert row["ok"] is True and row["pid"] == game.pid
+    # --no-awake / awake=False: never started; a keep-awake that cannot start is logged, the run goes on
+    game2 = FakeGame(tmp_path, ENTRIES)
+    caf2 = _FakeCaffeinate()
+    h2, log2 = _harvester(game2, H.HarvestConfig(traces=tmp_path, lists=[(3, 1)], dry=True, awake=False))
+    h2._keep_awake = caf2
+    assert h2.run()["exit"] == H.EXIT_OK and caf2.pids == [] and log2.kinds("awake") == []
+    game3 = FakeGame(tmp_path, ENTRIES)
+    h3, log3 = _harvester(game3, H.HarvestConfig(traces=tmp_path, lists=[(3, 1)], dry=True))
+    h3._keep_awake = lambda pid: None
+    assert h3.run()["exit"] == H.EXIT_OK and log3.kinds("awake")[0]["ok"] is False
+    assert H.HarvestConfig(traces=tmp_path).awake is True
+    assert H.real_harvester(H.HarvestConfig(traces=tmp_path), log)._keep_awake is H.caffeinate
+
+
 def test_cli_harvest(tmp_path, capsys):
     from bloonsim.btv.__main__ import main
 
@@ -496,8 +536,10 @@ def test_cli_harvest(tmp_path, capsys):
                            now_ns=game.now_ns)
 
     rc = main(["harvest", "--dry", "--lists", "popular/any", "--traces", str(tmp_path), "--log",
-               str(tmp_path / "h.jsonl"), "--quiet", "--rooms", "pro", "--pace-s", "1"], harvester=factory)
+               str(tmp_path / "h.jsonl"), "--quiet", "--rooms", "pro", "--pace-s", "1", "--no-awake"],
+              harvester=factory)
     assert rc == 0
+    assert made["cfg"].awake is False
     cfg = made["cfg"]
     assert cfg.lists == [(3, 1)] and cfg.dry and cfg.pace_s == H.MIN_GAP_S + 1.0  # floor above the dylib's 5 s
     assert "zomg" in cfg.rooms

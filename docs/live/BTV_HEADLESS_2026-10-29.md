@@ -554,9 +554,9 @@ The command of section d (overnight settings, `--hide offscreen`, stopped early 
   newer matches rather than ended. Its file was fetched a median 524 s after it left (p10 90 s, p90 775 s).
 * **The machine slept.** The log's monotonic clock advanced 4.1 h over 8.5 h of wall time: 16 sleep stretches of 5 to
   34 min between 21:53 and 02:24 (`python3 -I <scratch>/harvest_gaps.py <log>`: wall gap vs monotonic gap per row).
-  While awake the watch saved about 70 replays an hour (65 / 79 / 68 / 45 in the four full hours). The next overnight
-  run must keep the Mac awake: prefix the command with `caffeinate -i` (or `caffeinate -s` on mains power), e.g.
-  `caffeinate -i python3 -I tools/venv_run.py . -m bloonsim.btv harvest --watch-live ...`.
+  While awake the watch saved about 70 replays an hour (65 / 79 / 68 / 45 in the four full hours). Since 2026-10-31
+  the harvest itself starts `caffeinate -i -w <game pid>` after the launch (`HarvestConfig.awake`, row `awake`
+  ok / pid; `--no-awake` turns it off), so the Mac cannot idle-sleep while the game runs; the display may still sleep.
 * The replays folder after the run: 310 files, 35 MB (ZOMG 98, BFB_Club 92, BFB 86, Current_Tournament 7,
   Boss_Dreadbloon 1, ZOMG_Club 1 = 285 pro; 25 non-pro from the earlier plain-harvest runs). A pro match's replay
   file is 85 to 340 KB.
