@@ -10,10 +10,11 @@ defence hold against a real pro's send schedule and build.
 What is reproduced and what is not
 ----------------------------------
 
-* Only the slot's **inputs**. The match configuration is the harness's own (its mode / ruleset, map sides, the
-  visibility preset, no lottery tower): the record's own mode, ruleset, lives, starting cash and round timers are not
-  reproduced. The loadout is the record's (its three towers; a lottery tower is dropped, and the engine refuses its
-  placements: ``refused_by["not_in_loadout"]``), and the pro plays the map side it was recorded on (placements are side-local and the two sides' masks differ:
+* The slot's **inputs**, under the record's rules (mode / ruleset, unless the harness's ``--mode`` / ``--ruleset``
+  override them) with the record's loadout (its three towers, its recorded powers; a lottery tower is dropped and the
+  engine refuses its placements: ``refused_by["not_in_loadout"]``). The rest of the match configuration is the
+  harness's own (map sides, visibility preset, no lottery tower); the record's lives / cash samples and round timers
+  are not reproduced (the sim's own economy runs), and the pro plays the map side it was recorded on (placements are side-local and the two sides' masks differ:
   the harness picks a candidate on the game's side, or swaps the map sides).
 * The inputs are loaded with :func:`bloonsim.trace.dataset.load_inputs`, the loader ``trace.propos.replay_record``
   plays: engine ticks (the record's ``tick_offset`` already applied: it maps the record's own tick fields, the
@@ -412,7 +413,7 @@ _POOL: dict[str, tuple[Any, dict[str, dict[str, Any]]]] = {}
 def record_slot(rec: dict[str, Any], slot: int) -> dict[str, Any]:
     """One slot of a dataset record as a candidate row: ``match_id``, ``slot``, ``map``, ``side`` (the recorded map
     side), ``towers`` (the record's loadout without its lottery tower, in record order, at most 3), ``name``,
-    ``rank``."""
+    ``rank``, ``mode`` / ``ruleset`` / ``powers`` (the fields ``trace.propos.record_config`` reads)."""
     from bloonsim.trace import dataset_tables as DT
 
     pl = DT._player(rec, slot)
@@ -421,7 +422,10 @@ def record_slot(rec: dict[str, Any], slot: int) -> dict[str, Any]:
     towers = [t for t in (pl.get("towers") or []) if t != lottery][:3]
     return {"match_id": str(rec["match_id"]), "slot": int(slot), "map": str(rec.get("map")),
             "side": str(pl.get("side") or sides[slot]), "towers": tuple(towers), "name": pl.get("name"),
-            "rank": pl.get("rank")}
+            "rank": pl.get("rank"),
+            # the record's rules and powers as ``trace.propos.record_config`` reads them
+            "mode": str(rec.get("mode") or "Arena"), "ruleset": str(rec.get("ruleset") or "Default"),
+            "powers": tuple(pl.get("powers_sim") or pl.get("powers") or ())}
 
 
 def load_records(dataset: str | Path) -> dict[str, dict[str, Any]]:

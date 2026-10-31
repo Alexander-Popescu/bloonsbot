@@ -19,6 +19,7 @@ from bloonsim.trace import inputs as I
 
 META = ["Bloonchipper", "BananaFarm", "MonkeyApprentice"]
 OTHER = ["BananaFarm", "BoomerangThrower", "NinjaMonkey"]
+POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +40,7 @@ def _rec(mid: str, map_name: str, room: str = "ZOMG Arena", attributed: bool = T
             "players": [{"slot": 0, "side": "left", "towers": META, "name": f"{mid}-left", "rank": None,
                          "lottery": None},
                         {"slot": 1, "side": "right", "towers": OTHER, "name": f"{mid}-right", "rank": 7,
-                         "lottery": None}]}
+                         "lottery": None, "powers_sim": list(POWERS)}]}
 
 
 def _inputs() -> list[I.TimedAction]:
@@ -168,5 +169,47 @@ def test_one_short_harness_game_against_the_pro(cgd, dataset: Path) -> None:
         assert st["deferred"] == st["deferred_done"] == 2 and st["dropped"] == st["refused"] == 0
         assert r["rejected"] == 0
     assert s["pro"]["games"] == 2 and 1 <= s["pro"]["records"] <= 2
+    # no --mode / --ruleset: the record's own Arena / Default, stamped in the records and the header
+    assert all((r["mode"], r["ruleset"], r["pro_mode"], r["pro_ruleset"]) == ("Arena", "Default", "Arena", "Default")
+               for r in s["records"])
+    assert s["rules"] == {"Arena/Default": 2}
     md = to_markdown(s)
-    assert "Pro opponent: " in md and "distinct records" in md
+    assert "Pro opponent: " in md and "distinct records" in md and "Rules: Arena/Default (2 games)." in md
+    # --mode Assault: the pro game plays Assault (the record's ruleset kept), its record's rules still stamped
+    s2 = evaluate(dataclasses.replace(cfg, mode="Assault"), cgd)
+    assert all((r["mode"], r["ruleset"], r["pro_mode"]) == ("Assault", "Default", "Arena") for r in s2["records"])
+    assert s2["rules"] == {"Assault/Default": 2}
+
+
+# ------------------------------------------------------------------------------------------------- rules (mode / ruleset)
+
+@pytest.mark.needs_game_data
+def test_rules_flags_reach_the_match_config_and_defaults_are_unchanged(cgd, dataset: Path) -> None:
+    from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
+    from bloonsim.match.config import MatchConfig
+
+    base = EvalConfig(bot="meta", opponent="br:greedy", maps=("park",), seed=3)
+    jobs, metas = build_jobs(base, cgd, 0, 4)
+    d = MatchConfig(map_name="park", loadouts=jobs[0].config.loadouts)
+    for j, m in zip(jobs, metas):  # no flags: today's defaults, the configs equal to the ones built before the flags
+        assert (j.config.mode, j.config.ruleset) == (d.mode, d.ruleset) == (DEFAULT_MODE, DEFAULT_RULESET)
+        assert (m.mode, m.ruleset, m.pro_rules) == (DEFAULT_MODE, DEFAULT_RULESET, None)
+        assert "mode=" not in repr(m)  # the pinned meta reprs (tests/decision/test_mixture.py) do not move
+    arena, ametas = build_jobs(dataclasses.replace(base, mode="Arena", ruleset="Default"), cgd, 0, 4)
+    assert {(j.config.mode, j.config.ruleset) for j in arena} == {("Arena", "Default")}
+    assert [m.seed for m in ametas] == [m.seed for m in metas]  # only the rules change
+    pro, pmetas = build_jobs(dataclasses.replace(base, opponent="pro", dataset=str(dataset)), cgd, 0, 4)
+    assert {(j.config.mode, j.config.ruleset) for j in pro} == {("Arena", "Default")}
+    assert all(m.pro_rules == ("Arena", "Default") for m in pmetas)
+    # the pro slot keeps its recorded powers under the record's rules (Arena Default: free choice, up to 3)
+    for j, m in zip(pro, pmetas):
+        assert j.config.loadouts[m.bot_side].powers == ()
+        opp = 1 - m.bot_side
+        want = POWERS if dict(j.players[opp].params)["slot"] == 1 else ()
+        assert tuple(j.config.loadouts[opp].powers) == want
+    forced, _ = build_jobs(dataclasses.replace(base, opponent="pro", dataset=str(dataset), mode="Assault",
+                                               ruleset="FreePowerups_BoostsOnly"), cgd, 0, 2)
+    assert {(j.config.mode, j.config.ruleset) for j in forced} == {("Assault", "FreePowerups_BoostsOnly")}
+    for bad, word in (("mode", "Nope"), ("ruleset", "Nope")):
+        with pytest.raises(PoolError, match="Nope"):
+            build_jobs(dataclasses.replace(base, **{bad: word}), cgd, 0, 2)

@@ -43,8 +43,9 @@ Player specs (bot and opponent, :func:`parse_spec`)
   map side the opponent has in that game; when the chosen slot was recorded on the other side the game's
   ``map_sides`` are swapped so the pro plays its own side (placements are side-local, the masks differ). With a match
   id every game of that record's map plays it (another map: ``PoolError``). A map without a candidate fails the run
-  with a ``PoolError`` naming the map. The loadout is the record's, the match configuration the harness's own (the
-  record's mode / lives / cash are not reproduced). The pro acts every tick with no reaction delay (its recorded
+  with a ``PoolError`` naming the map. The loadout (towers, and its recorded powers under the game's rules; option
+  ``powers=0``: none) and the rules (mode / ruleset, unless ``--mode`` / ``--ruleset``) are the record's; the rest of
+  the match configuration is the harness's own (the record's lives / cash samples are not reproduced). The pro acts every tick with no reaction delay (its recorded
   ticks already carry the human's timing; the opponent's jitter draws are still made, so every other draw is as
   before) unless ``jitter=1``; options ``max_defer_s`` (10), ``queue_retry_ticks`` (60), ``collect`` (1: click its
   own settled pickups, recorded banana pulls skipped). Every game record carries ``pro_match_id``, ``pro_slot``,
@@ -77,6 +78,12 @@ game, a loss when less, a draw when equal; the pair Elo, its interval and the SP
 paired comparison through a common opponent, not a direct match), plus the mean score difference with a normal 95%
 interval.
 
+Rules (``EvalConfig.mode`` / ``ruleset``, ``--mode`` / ``--ruleset``): None = the ``MatchConfig`` defaults (Assault /
+FreePowerups_BoostsOnly, every result before 2026-10-31), a ``pro`` game its record's own. Each game is checked with
+``match.match.validate_config`` under its rules' GameData when its job is built (``PoolError`` "config" naming the
+rules); a batch with several rules runs ``run_matches`` once per rules (:func:`run_grouped`). Every game record has
+``mode`` / ``ruleset``, the summary ``rules`` (``"<mode>/<ruleset>" -> games``) and the markdown header names them.
+
 A game that reaches the round / tick limit is adjudicated (``adjudicate="lives"``: more lives wins, equal lives is a
 draw; ``"draw"``: every limit is a draw).
 
@@ -103,6 +110,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
 from bloonsim.eval.stats import SPRT, WDL, Z95, elo, fmt_elo, fmt_rate, quantiles, rate
 
 FACTORY = "bloonsim.eval.players:player"
@@ -171,6 +179,10 @@ class EvalConfig:
     #: the real-match dataset of ``pro`` opponents (``matches.jsonl`` + ``inputs/``); None = the default dataset
     #: (``bloonsim.trace.dataset.default_dataset_dir``)
     dataset: str | None = None
+    #: the rules of every game (``MatchConfig.mode`` / ``ruleset``, ``--mode`` / ``--ruleset``); None = the
+    #: MatchConfig defaults (Assault / FreePowerups_BoostsOnly), except a ``pro`` game, which plays its record's own
+    mode: str | None = None
+    ruleset: str | None = None
 
     @property
     def block(self) -> int:
@@ -376,7 +388,7 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 #: the options of a ``pro`` spec (``pro[:<match_id>/<slot>][,k=v]``)
-PRO_OPTIONS = ("max_defer_s", "queue_retry_ticks", "collect", "jitter")
+PRO_OPTIONS = ("max_defer_s", "queue_retry_ticks", "collect", "jitter", "powers")
 #: the extra entropy word of a ``pro`` game's sample (``SeedSequence([match seed, PRO_SALT])``)
 PRO_SALT = 0x5052
 
@@ -448,7 +460,29 @@ def pro_game(cfg: EvalConfig, gd: Any, params: dict[str, Any], map_name: str, bo
     sides = ("left", "right") if row["side"] == default else ("right", "left")
     out = {**params, "match_id": row["match_id"], "slot": int(row["slot"]), "dataset": str(ds), "name": row["name"],
            "rank": row["rank"], "side": row["side"]}
-    return out, tuple(row["towers"]), sides  # type: ignore[return-value]
+    return out, tuple(row["towers"]), sides, row  # type: ignore[return-value]
+
+
+_GD_RULES: dict[tuple[str, str, str], Any] = {}
+
+
+def game_data_for(gd: Any, mode: str, ruleset: str) -> Any:
+    """The GameData of ``mode`` / ``ruleset`` from ``gd``'s data root (``gd`` itself when its rules are those; the
+    pool's workers get it pickled). ``PoolError`` ("config") naming the rules when they cannot be loaded."""
+    r = getattr(gd, "rules", None)
+    if r is not None and getattr(r, "mode", None) == mode and getattr(r, "ruleset", None) == ruleset:
+        return gd
+    key = (str(getattr(gd, "root", "")), mode, ruleset)
+    if key not in _GD_RULES:
+        from bloonsim.data.gamedata import load_game_data
+        from bloonsim.match.pool import PoolError
+
+        try:
+            _GD_RULES[key] = load_game_data(getattr(gd, "root", None), mode, ruleset)
+        except Exception as e:  # noqa: BLE001 - an unknown mode / ruleset
+            raise PoolError("config", f"rules {mode}/{ruleset}: the simulator cannot load them "
+                                      f"({type(e).__name__}: {e})") from e
+    return _GD_RULES[key]
 
 
 def player_spec(params: dict[str, Any], period: int, phase: int, delay: int,
@@ -482,6 +516,12 @@ class GameMeta:
     opponent: str
     jitter: tuple[tuple[int, int, int], tuple[int, int, int]]  # per player index: (period, phase, delay)
     latency_s: float
+    #: the rules the game is played under (``MatchConfig.mode`` / ``ruleset``); repr=False: the job / meta reprs
+    #: some tests pin stay as they were
+    mode: str = field(default="", repr=False)
+    ruleset: str = field(default="", repr=False)
+    #: a ``pro`` game: the record's own (mode, ruleset)
+    pro_rules: tuple[str, str] | None = field(default=None, repr=False)
 
 
 def _draw_player(rng: np.random.Generator, j: Jitter) -> tuple[int, int, int]:
@@ -549,10 +589,15 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         opp_label, opp_params = opps[k]
         sides: tuple[str, str] = ("left", "right")
         pro_towers: tuple[str, ...] | None = None
+        pro_row: dict[str, Any] | None = None
         if opp_params.get("kind") == "pro":  # the record of this game (players/pro.py), after every other draw
-            opp_params, pro_towers, sides = pro_game(cfg, gd, opp_params, map_name, bot_side, mseed)
+            opp_params, pro_towers, sides, pro_row = pro_game(cfg, gd, opp_params, map_name, bot_side, mseed)
             if not opp_params.get("jitter"):
                 jo = (1, 0, 0)  # every tick, no reaction delay: the recorded ticks carry the human's timing
+        # the rules: --mode / --ruleset, else a pro game's record's own, else the MatchConfig defaults
+        mode = cfg.mode or (pro_row["mode"] if pro_row is not None else DEFAULT_MODE)
+        ruleset = cfg.ruleset or (pro_row["ruleset"] if pro_row is not None else DEFAULT_RULESET)
+        gdm = game_data_for(gd, mode, ruleset)
         game = f"g{i}_{map_name}_bot{bot_side}" + (f"_{log_tag}" if log_tag else "")
         pb = player_spec(bot_params, *jb, log=(cfg.log_dir, game, mseed) if cfg.log_dir else None,
                          noise=(noise_b, mseed) if noise_b else None)
@@ -564,18 +609,60 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
                 return pro_towers
             return towers(bot_params if slot == bot_side else opp_params, map_name, slot, sides[slot])
 
-        lo0 = Loadout(slot_towers(0))
-        lo1 = Loadout(slot_towers(1))
+        def slot_powers(slot: int) -> tuple[str, ...]:
+            # a pro slot keeps its recorded powers (``trace.diff._rules_powers`` under the game's rules, as
+            # ``trace.propos.record_config``; ``powers=0`` in the spec: none); every other loadout names none
+            if slot == bot_side or pro_row is None or not opp_params.get("powers", 1):
+                return ()
+            from bloonsim.trace import diff as D
+
+            return tuple(D._rules_powers(list(pro_row["powers"]), gdm, slot, []))
+
+        lo0 = Loadout(slot_towers(0), slot_powers(0))
+        lo1 = Loadout(slot_towers(1), slot_powers(1))
         unk = dataclasses.replace(UnknownsConfig(), network_latency_s=lat) if lat > 0 else UnknownsConfig()
         mc = MatchConfig(map_name=map_name, loadouts=(lo0, lo1), seed=mseed, max_round=cfg.rounds, map_sides=sides,
                          max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full",
-                         visibility=visibility_preset(cfg.visibility))
+                         visibility=visibility_preset(cfg.visibility), mode=mode, ruleset=ruleset)
+        _validate(mc, gdm, f"g{i}:{map_name}:bot{bot_side}:{opp_label}")
         jit = (jb, jo) if bot_side == 0 else (jo, jb)
         jobs.append(MatchJob(config=mc, players=players, tag=f"g{i}:{map_name}:bot{bot_side}:{opp_label}",
                              record_actions=bool(cfg.record_actions)))
         metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
-                              jitter=jit, latency_s=lat))
+                              jitter=jit, latency_s=lat, mode=mode, ruleset=ruleset,
+                              pro_rules=(pro_row["mode"], pro_row["ruleset"]) if pro_row is not None else None))
     return jobs, metas
+
+
+def _validate(mc: Any, gd: Any, tag: str) -> None:
+    """``match.match.validate_config`` (what ``Match.new`` / the pool's state builder check) up front: a
+    configuration the simulator cannot play under its rules is a ``PoolError`` ("config") naming the rules."""
+    from bloonsim.match.match import validate_config
+    from bloonsim.match.pool import PoolError
+
+    try:
+        validate_config(mc, gd)
+    except ValueError as e:
+        raise PoolError("config", f"rules {mc.mode}/{mc.ruleset} on {mc.map_name}: {e}", tag=tag) from e
+
+
+def run_grouped(jobs: Sequence[Any], gd: Any, **kw: Any) -> list[Any]:
+    """``run_matches`` once per (mode, ruleset) of ``jobs`` with that rules' GameData (one run, as before, when every
+    job plays ``gd``'s rules); outcomes in job order, ``index`` = the job's position."""
+    from bloonsim.match.pool import run_matches
+
+    groups: dict[tuple[str, str], list[int]] = {}
+    for i, j in enumerate(jobs):
+        groups.setdefault((j.config.mode, j.config.ruleset), []).append(i)
+    r = getattr(gd, "rules", None)
+    if len(groups) == 1 and next(iter(groups)) == (getattr(r, "mode", None), getattr(r, "ruleset", None)):
+        return run_matches(list(jobs), gd=gd, **kw)
+    out: list[Any] = [None] * len(jobs)
+    for (mode, ruleset), idx in groups.items():
+        res = run_matches([jobs[i] for i in idx], gd=game_data_for(gd, mode, ruleset), **kw)
+        for i, o in zip(idx, res):
+            out[i] = dataclasses.replace(o, index=i)
+    return out
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -604,7 +691,10 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
         "jitter": {"bot": list(m.jitter[b]), "opp": list(m.jitter[1 - b])}, "latency_s": m.latency_s,
         "bot_leaks": rb.get("leaks", []), "state_hash": o.state_hash, "rejected": o.rejected,
         "visibility": cfg.visibility, "versions": game_versions(cfg.bot_spec, m.jitter[b][2]),
+        "mode": m.mode or DEFAULT_MODE, "ruleset": m.ruleset or DEFAULT_RULESET,
     }
+    if m.pro_rules is not None:  # the pro record's own rules (played unless --mode / --ruleset said otherwise)
+        rec["pro_mode"], rec["pro_ruleset"] = m.pro_rules
     if rb.get("decision_log"):
         rec["decision_log"] = rb["decision_log"]
     noise = {k: r["noise"] for k, r in (("bot", rb), ("opp", ro)) if r.get("noise")}
@@ -659,6 +749,9 @@ def summarize(cfg: EvalConfig, records: Sequence[dict[str, Any]], *, wall_s: flo
         "overall": {"rate": rate(x), "elo": elo(x)}, "sprt": cfg.sprt.as_dict(x), "cells": cells, "sides": sides,
         "by_opponent": by_opp, "adjudicated": sum(1 for r in records if r["adjudicated"]),
         "bot": _bot_summary(records), "exploitability": _exploit_summary(records),
+        #: the rules the games were played under ("<mode>/<ruleset>" -> games)
+        "rules": dict(sorted(Counter(f"{r.get('mode') or DEFAULT_MODE}/{r.get('ruleset') or DEFAULT_RULESET}"
+                                     for r in records).items())),
     }
     pro = _pro_summary(records)
     if pro is not None:
@@ -852,8 +945,6 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
     ``record_actions``. ``resume``: an earlier summary of the same configuration (its ``records``; no ablation):
     its games are kept and the run continues at the next game index up to ``max_games`` (game ``i`` depends only
     on ``(seed, i)``, so the result equals one run to ``max_games``)."""
-    from bloonsim.match.pool import run_matches
-
     if gd is None:
         from bloonsim.data.gamedata import load_game_data
 
@@ -881,8 +972,7 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
         jobs, metas = build_jobs(cfg, gd, len(records), n, loadouts)
         for k, cb in enumerate(cfg_bs):  # the same games (seed, map, side, jitter, opponent) with the flags flipped
             jobs = jobs + build_jobs(cb, gd, len(records), n, loadouts, log_tag=f"v{k + 1}")[0]
-        outs = run_matches(jobs, workers=cfg.workers, gd=gd, check_fraction=cfg.check_fraction,
-                           timeout=cfg.timeout_s)
+        outs = run_grouped(jobs, gd, workers=cfg.workers, check_fraction=cfg.check_fraction, timeout=cfg.timeout_s)
         records.extend(make_record(cfg, m, o) for m, o in zip(metas, outs[:n]))
         if on_batch is not None:
             on_batch(list(jobs[:n]), list(outs[:n]))
@@ -975,7 +1065,9 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
              f"Jitter per player: decision period U{{{j['period'][0]}..{j['period'][1]}}} ticks"
              f"{', random phase' if j['phase'] else ''}, reaction delay U{{{j['delay'][0]}..{j['delay'][1]}}} ticks"
              + (f", network latency U[{j['latency_s'][0]:g}, {j['latency_s'][1]:g}] s" if j["latency_s"][1] > 0
-                else ", no network latency") + f". Visibility: {c.get('visibility', 'hidden')}.",
+                else ", no network latency") + f". Visibility: {c.get('visibility', 'hidden')}."
+             + (" Rules: " + ", ".join(f"{k} ({v} games)" for k, v in s["rules"].items()) + "."
+                if s.get("rules") else ""),
              fmt_versions(s.get("versions")),
              "",
              f"**Overall: {fmt_rate(ov['rate'])} (W-D-L, score [95% CI]), Elo {fmt_elo(ov['elo'])}.** "

@@ -7,7 +7,11 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
-                    [--behaviour NAME] [--log-dir DIR] [--dataset DIR]
+                    [--behaviour NAME] [--log-dir DIR] [--dataset DIR] [--mode MODE] [--ruleset RULESET]
+
+--mode / --ruleset: the rules of every game (Arena / Default for the Arena ladder); default the MatchConfig defaults
+(Assault / FreePowerups_BoostsOnly: every summary before 2026-10-31), except a pro game, which plays its record's own.
+Every game record and the summary header carry the rules played.
                     [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
 
 --obs-noise / --obs-noise-opponent / --belief-noise (training and robustness runs only; docs/training/NOISE.md):
@@ -103,6 +107,10 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
                                                        "cash:0.10,income:0.05 (SearchConfig.belief_noise)")
     ap.add_argument("--dataset", default=None, help="real-match dataset of the pro opponent (matches.jsonl + inputs/; "
                                                     "default: game_data/datasets/real_matches)")
+    ap.add_argument("--mode", default=None, help="game mode of every game (e.g. Arena); default: the MatchConfig "
+                                                 "default (Assault), a pro game: its record's mode")
+    ap.add_argument("--ruleset", default=None, help="ruleset of every game (e.g. Default); default: the MatchConfig "
+                                                    "default (FreePowerups_BoostsOnly), a pro game: its record's")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -124,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
                       latency_s=_pair(A.latency, float)),
         check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
         visibility=A.visibility, behaviour=behaviour, log_dir=A.log_dir, obs_noise=A.obs_noise,
-        obs_noise_opponent=A.obs_noise_opponent, dataset=A.dataset)
+        obs_noise_opponent=A.obs_noise_opponent, dataset=A.dataset, mode=A.mode, ruleset=A.ruleset)
     print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
           f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
           flush=True)
