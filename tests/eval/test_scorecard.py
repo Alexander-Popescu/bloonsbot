@@ -65,6 +65,7 @@ def test_scorecard_at_round_and_ended_before(cgd, plain, at2) -> None:
         assert {k: v for k, v in r.items() if k != "scorecard"} == p
     assert s["scorecard"]["games"] == 2 and s["scorecard"]["score_round"] == 2
     assert s["scorecard"]["ended_before"] == 0 and s["scorecard"]["survival"] == 1.0
+    assert s["scorecard"]["both_alive"] == 2 and s["scorecard"]["bot_dead_before"] == s["scorecard"]["opp_dead_before"] == 0
     assert "Scorecard at round 2" in to_markdown(s)
 
     late = evaluate(_cfg(score_round=10), cgd)  # the 3-round games end before round 10: their final state
@@ -74,6 +75,9 @@ def test_scorecard_at_round_and_ended_before(cgd, plain, at2) -> None:
         assert c["round"] == r["end_round"] < 10 and c["tick"] == r["end_tick"]
         assert c["bot"]["lives"] == r["bot_lives"] and c["opp"]["lives"] == r["opp_lives"]
     assert late["scorecard"]["ended_before"] == 2
+    lc = late["scorecard"]  # each seat's dead-before count is its not-alive games among those
+    assert lc["bot_dead_before"] == sum(not r["scorecard"]["bot"]["alive"] for r in late["records"])
+    assert lc["opp_dead_before"] == sum(not r["scorecard"]["opp"]["alive"] for r in late["records"])
 
 
 def _card(bot: dict, opp: dict, ended: bool = False) -> dict:
@@ -87,20 +91,26 @@ def test_aggregation_on_hand_made_records() -> None:
                   {"lives": 100, "cash": 100.0, "income": 300.0, "tower_value": 2000.0, "towers": 2, "tiers": 2}),
             _card({"lives": 0, "alive": False, "income": 250.0}, {"lives": 50}, ended=True),
             _card({"lives": 80, "income": 600.0, "towers": 1}, {"lives": 20, "income": 200.0, "alive": True}),
-            {"score": 1.0}]  # a record without a scorecard is left out
+            {"score": 1.0},  # a record without a scorecard is left out
+            _card({"lives": 100, "income": 900.0}, {"lives": 0, "alive": False}, ended=True)]  # the rushed pro
     s = scorecard_summary(recs)
-    assert s["games"] == 3 and s["score_round"] == 14 and s["ended_before"] == 1
-    assert (s["bot_alive"], s["opp_alive"]) == (2, 3)
-    assert s["survival"] == pytest.approx(2 / 3) and s["opp_survival"] == 1.0
+    assert s["games"] == 4 and s["score_round"] == 14 and s["ended_before"] == 2
+    assert (s["bot_dead_before"], s["opp_dead_before"]) == (1, 1)
+    assert (s["bot_alive"], s["opp_alive"], s["both_alive"]) == (3, 3, 2)
+    assert s["survival"] == pytest.approx(3 / 4) and s["opp_survival"] == pytest.approx(3 / 4)
     assert set(s["diff"]) == set(SCORECARD_FIELDS)
-    # lives: -10, -50, +60; income: +100, 0, +400; cash: +400, 0, 0; tower_value: +1000, 0, 0; towers: 1, 0, 1
-    assert s["diff"]["lives"] == {"mean": pytest.approx(0.0), "median": -10.0}
-    assert s["diff"]["income"] == {"mean": pytest.approx(500 / 3), "median": 100.0}
-    assert s["diff"]["cash"] == {"mean": pytest.approx(400 / 3), "median": 0.0}
-    assert s["diff"]["tower_value"]["mean"] == pytest.approx(1000 / 3)
-    assert s["diff"]["towers"] == {"mean": pytest.approx(2 / 3), "median": 1.0}
-    assert s["diff"]["tiers"] == {"mean": pytest.approx(2 / 3), "median": 0.0}
+    # over the two games with both alive only (games 1 and 3): lives -10, +60; income +100, +400; cash +400, 0;
+    # tower_value +1000, 0; towers 1, 1; tiers 2, 0
+    assert s["diff"]["lives"] == {"mean": pytest.approx(25.0), "median": 25.0}
+    assert s["diff"]["income"] == {"mean": pytest.approx(250.0), "median": 250.0}
+    assert s["diff"]["cash"] == {"mean": pytest.approx(200.0), "median": 200.0}
+    assert s["diff"]["tower_value"]["mean"] == pytest.approx(500.0)
+    assert s["diff"]["towers"] == {"mean": pytest.approx(1.0), "median": 1.0}
+    assert s["diff"]["tiers"] == {"mean": pytest.approx(1.0), "median": 1.0}
     assert scorecard_summary([{"score": 0.5}]) is None
+    none_alive = scorecard_summary([recs[1], recs[4]])  # every game has a dead seat: no field statistics
+    assert none_alive["both_alive"] == 0 and all(v is None for v in none_alive["diff"].values())
+    assert "| income | - | - |" in fmt_scorecard(none_alive)
 
     # the variant on the same games: survives game 1 (bot dead in the base), income difference +100 / +50 / +200
     var = [_card({"income": 300.0}, {"income": 300.0}),  # income diff 0 (base +100): worse
@@ -115,9 +125,11 @@ def test_aggregation_on_hand_made_records() -> None:
     assert scorecard_pairs([{"score": 1.0}], [{"score": 1.0}]) is None
 
     md = fmt_scorecard(s)
-    assert md[1].startswith("Scorecard at round 14 (bot minus opponent, 3 games, 1 ended before")
-    assert "bot alive 2/3 (67%), opponent alive 3/3." in md[1]
-    assert "| income | +166.7 | +100.0 |" in md and "| lives | +0.0 | -10.0 |" in md
+    assert md[1].startswith("Scorecard at round 14 (4 games, 2 ended before the round: bot dead before it in 1, "
+                            "opponent in 1): bot alive 3/4 (75%), opponent alive 3/4;")
+    assert md[1].endswith("bot minus opponent over the 2 games with both alive at the round:")
+    assert "| field | mean diff (n=2) | median diff (n=2) |" in md
+    assert "| income | +250.0 | +250.0 |" in md and "| lives | +25.0 | +25.0 |" in md
     assert fmt_scorecard(None) == []
 
 
@@ -130,5 +142,5 @@ def test_markdown_ablation_lines(at2) -> None:
           "pair_elo": s["overall"]["elo"], "mean_score_diff": 0.0, "mean_score_diff_ci": [0.0, 0.0],
           "scorecard_pairs": cp}
     md = to_markdown({**s, "ablations": [ab]})
-    assert "Scorecard at round 2 (variant minus opponent" in md
+    assert "Scorecard at round 2 (2 games" in md and "variant minus opponent over the 2 games" in md
     assert "Scorecard pairs (variant vs bot on the same 2 games): survival better / equal / worse 0 / 2 / 0" in md

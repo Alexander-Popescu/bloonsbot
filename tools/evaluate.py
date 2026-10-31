@@ -16,7 +16,10 @@ Every game record and the summary header carry the rules played.
 --score-round R: every game record gets "scorecard", both seats' state (alive, lives, cash, income, tower value, towers,
 tiers) at the first tick of round R (a game that ended before R: its final state, ended_before true); the summary and
 the markdown add the bot-minus-opponent mean / median, the survival at R and, with --ablate, the paired survival and
-income-difference counts (bloonsim/eval/harness.py "Scorecard"). Off by default (records unchanged).
+income-difference counts (bloonsim/eval/harness.py "Scorecard"). Off by default (records unchanged). Field means /
+medians are over the games with both seats alive at R (n stated); each seat's dead-before-R count is reported. Meant
+for a bot that does not rush (attack=0: preset defence_only, or attack=0 in the bot spec) vs --opponent pro at round
+14, so the pro's recorded sends arrive on schedule.
 --bot-powers a,b,c | none: the bot's powers under rules that force none (default the three boosts its PowerPolicy
 uses: TowerPower_Boost, BloonPower_Boost, TrackPower_RedHotSpikes); forcing rules (BoostsOnly) give their set.
                     [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
@@ -131,7 +134,9 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
                                                        "default TowerPower_Boost,BloonPower_Boost,"
                                                        "TrackPower_RedHotSpikes); forcing rules give their set")
     ap.add_argument("--score-round", type=int, default=None,
-                    help="score both seats' state at the first tick of this round (records' scorecard, summary table)")
+                    help="score both seats' state at the first tick of this round (records' scorecard, summary table); "
+                         "intended with a bot that does not rush (attack=0, e.g. --bot search:defence_only) vs "
+                         "--opponent pro at round 14, so the pro's recorded sends arrive on schedule")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)

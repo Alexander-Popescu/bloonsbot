@@ -96,10 +96,14 @@ does not separate bots against an opponent that never reacts (the ``pro`` replay
 at the first tick of round R (``match.pool.scorecard_of``: ``alive``, ``lives``, ``cash``, ``income`` per round,
 ``tower_value`` = cash paid for the placed towers and their upgrades, ``towers``, ``tiers``); a game that ended before
 R is scored on its final state (``ended_before: true``, ``round`` = its end round). The summary's ``scorecard``
-(:func:`scorecard_summary`, the variants' too) has the mean / median of every field's bot-minus-opponent difference
-and the survival at R; an ablation's ``scorecard_pairs`` (:func:`scorecard_pairs`) counts the pairs where the variant
+(:func:`scorecard_summary`, the variants' too) has the survival at R over all games, per seat the games it ended
+dead before R, and the mean / median of every field's bot-minus-opponent difference over the games with both seats
+alive at R (that n stated: an early rush kills a replayed pro that cannot react, so the opponent is often dead by
+R); an ablation's ``scorecard_pairs`` (:func:`scorecard_pairs`) counts the pairs where the variant
 is better / equal / worse on survival and on the income difference. The markdown has one table per bot and one
-pairs line per variant.
+pairs line per variant. The intended pairing is a bot that does not rush (``SearchConfig.attack=False``: preset
+``defence_only`` or ``attack=0`` in the bot spec) against ``pro``, so the pro's recorded sends arrive on schedule:
+the scorecard's measure is the bot at ``attack=0`` vs the pro's recorded sends at round 14.
 
 Version stamps (:func:`versions_of`, :func:`game_versions`): the summary's ``versions`` block names the bot's
 behaviour (name, hash, registered ``champion_id`` of ``decision/champions.json``), its compute and opponent-model
@@ -805,24 +809,30 @@ SCORECARD_FIELDS = ("lives", "cash", "income", "tower_value", "towers", "tiers")
 
 
 def scorecard_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
-    """The records' ``scorecard`` s (``EvalConfig.score_round``): per field of :data:`SCORECARD_FIELDS` the mean and
-    median of bot minus opponent, the bot's and the opponent's survival (alive at the scorecard; a game that ended
-    before the round is scored on its final state) and the games that ended before it. None: no scorecard."""
+    """The records' ``scorecard`` s (``EvalConfig.score_round``): the bot's and the opponent's survival over all games
+    (alive at the scorecard; a game that ended before the round is scored on its final state), the games that ended
+    before the round (``ended_before``) and, per seat, those it ended dead before the round (``bot_dead_before`` /
+    ``opp_dead_before``: an early rush kills a replayed pro that cannot react); and per field of
+    :data:`SCORECARD_FIELDS` the mean and median of bot minus opponent over the ``both_alive`` games only (both seats
+    alive at the round; None when there is none). None: no scorecard."""
     import statistics
 
     cs = [r["scorecard"] for r in records if r.get("scorecard") is not None]
     if not cs:
         return None
     n = len(cs)
-    diff = {}
+    both = [c for c in cs if c["bot"]["alive"] and c["opp"]["alive"]]
+    diff: dict[str, Any] = {}
     for f in SCORECARD_FIELDS:
-        d = [float(c["bot"][f]) - float(c["opp"][f]) for c in cs]
-        diff[f] = {"mean": sum(d) / n, "median": float(statistics.median(d))}
+        d = [float(c["bot"][f]) - float(c["opp"][f]) for c in both]
+        diff[f] = {"mean": sum(d) / len(d), "median": float(statistics.median(d))} if d else None
     bot_alive = sum(1 for c in cs if c["bot"]["alive"])
     opp_alive = sum(1 for c in cs if c["opp"]["alive"])
     return {"games": n, "score_round": cs[0]["score_round"], "ended_before": sum(1 for c in cs if c["ended_before"]),
+            "bot_dead_before": sum(1 for c in cs if c["ended_before"] and not c["bot"]["alive"]),
+            "opp_dead_before": sum(1 for c in cs if c["ended_before"] and not c["opp"]["alive"]),
             "bot_alive": bot_alive, "opp_alive": opp_alive, "survival": bot_alive / n, "opp_survival": opp_alive / n,
-            "diff": diff}
+            "both_alive": len(both), "diff": diff}
 
 
 def scorecard_pairs(base: Sequence[dict[str, Any]], variant: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
@@ -850,12 +860,14 @@ def fmt_scorecard(card: dict[str, Any] | None, who: str = "bot") -> list[str]:
     """The markdown lines of a :func:`scorecard_summary` (none for None): one header line and one table."""
     if not card:
         return []
-    n = card["games"]
-    lines = ["", f"Scorecard at round {card['score_round']} ({who} minus opponent, {n} games, {card['ended_before']} "
-                 f"ended before the round and are scored at the end): {who} alive {card['bot_alive']}/{n} "
-                 f"({100 * card['survival']:.0f}%), opponent alive {card['opp_alive']}/{n}.",
-             "", "| field | mean diff | median diff |", "|---|---|---|"]
-    lines += [f"| {f} | {d['mean']:+.1f} | {d['median']:+.1f} |" for f, d in card["diff"].items()]
+    n, nb = card["games"], card["both_alive"]
+    lines = ["", f"Scorecard at round {card['score_round']} ({n} games, {card['ended_before']} ended before the round: "
+                 f"{who} dead before it in {card['bot_dead_before']}, opponent in {card['opp_dead_before']}): {who} "
+                 f"alive {card['bot_alive']}/{n} ({100 * card['survival']:.0f}%), opponent alive "
+                 f"{card['opp_alive']}/{n}; {who} minus opponent over the {nb} games with both alive at the round:",
+             "", f"| field | mean diff (n={nb}) | median diff (n={nb}) |", "|---|---|---|"]
+    lines += [f"| {f} | {d['mean']:+.1f} | {d['median']:+.1f} |" if d else f"| {f} | - | - |"
+              for f, d in card["diff"].items()]
     return lines
 
 

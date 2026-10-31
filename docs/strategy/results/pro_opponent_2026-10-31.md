@@ -51,6 +51,12 @@ the bot causes, and the bot sees its exact cash and income (memory visibility). 
 so this opponent as built does not separate bots. The user's question "does the bot beat most pros?" is not
 answered by it: the only reacting opponents are the best-response rusher (harder than any human) and the ladder.
 
+The harness now has a scorecard for this (branch `eval-pro-r14`, `tools/evaluate.py --score-round 14`): both seats'
+alive / lives / cash / income / tower value at the first tick of round 14, survival over all games, each seat's
+dead-before-14 count, and the bot-minus-opponent mean and median over the games with both alive (n stated). The
+scorecard's measure is the bot at `attack=0` vs the pro's recorded sends at round 14 (`--bot search:defence_only`, so
+the bot's rushes do not kill the pro early); the next pro-opponent run is measured by it, not by the win (not run yet).
+
 What it does say:
 - **The replay is mostly faithful.** 30280 submissions of 29704 inputs, 10918 accepted after 18985 queue-full
   retries (pros hold the send button; the sim's queue frees a few ticks later), 1730 deferred for cash of which
@@ -70,9 +76,3 @@ To make the opponent informative: (1) a reacting layer on top of the replay (the
 but sends and defence fixes chosen by the bot's own finders when the recorded ones no longer fit), or (2) the
 replay restricted to the pro's eco and build while the bot is scored on survival and income at round 14, not on
 the win. (2) is a report change only and is the next step; (1) is a design item.
-
-The harness now has that scorecard (branch `eval-pro-r14`): `tools/evaluate.py --score-round 14` records both seats'
-alive / lives / cash / income / tower value at the first tick of round 14 (a game over before it scored on its final
-state) and the summary gives the bot-minus-opponent mean and median, the survival at round 14 and, with `--ablate`,
-the paired survival and income-difference counts. The next pro-opponent run is measured by it, not by the win
-(not run yet).
