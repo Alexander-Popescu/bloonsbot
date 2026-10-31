@@ -410,3 +410,14 @@ conservative about what counts as a threat rather than wrong about the ones it f
 planner's placements agree with the pros on tower type 23 % of the time with the hand-built line; the same score
 with `--behaviour pro` (pro book + per-map loadout + pro openings) is the comparison that matters next. Full
 report: `game_data/datasets/real_matches/positions/pro_score_default.md` (not committed).
+
+`score --behaviour pro --max-positions 1000` (same positions, 886 s): **every finder number identical** (the
+behaviour file changes spot choice and targeting only; the finders never read the book), placements same tower type
+0.232 as before and spot 45.5 px median against 43.5 px: at the human decision positions the pro book's spot is no
+closer to the human's than the hand book's, on the 33 same-type cases. Two things limit this comparison: (1) the
+yardstick seats a bare `SearchPlayer(scfg, behaviour)` (`propos.decision_position`) without `loadouts.follow`, so
+the planner plays its own strategy line, never the pro line of the position's loadout; the pro openings are not
+scored here until the seat resolves `Planner.line_for(map, towers)` for the recorded loadout (a small propos change,
+open); (2) two decision positions raised `reactions.py` "own_field_sends head with an unknown first tick (interval
+spawn modifier)" (`errors: 2`; a send whose first spawn tick is -1 in the belief's own-field view; open).
+Full report: `positions/pro_score_pro.md`.
