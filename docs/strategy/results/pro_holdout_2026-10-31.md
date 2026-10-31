@@ -30,12 +30,31 @@ map). More matches per map and the side transfer (2.3) are the levers; per-map s
 
 ## Check 3: leave-one-match-out opponent priors
 
-Refused for every group. `Arena/Default`: 4 scored rushes (the four traced matches), coverage 0.75 < 0.85.
-`Arena/FreePowerups_BoostsOnly` and the small groups: 0 scored rushes. Cause: replay records carry no
-`cash_before` / `income_before` on sends (`bloonsim/replay/record.py` `NULL_FIELDS`), so `rush_events` cannot size a
-rush against the sender's income and `loo_fit` scores nothing. Branch `replay-cash` (2026-10-31) fills the fields
-from the replay's GT series (cash / income samples every ~2 s per slot) corrected by the player's own purchases,
-sells and sends in between; the check is rerun after the dataset is re-extracted.
+First run (extractor 2): refused for every group. `Arena/Default`: 4 scored rushes (the four traced matches),
+coverage 0.75 < 0.85; `Arena/FreePowerups_BoostsOnly` and the small groups: 0 scored rushes. Cause: replay records
+carried no `cash_before` / `income_before` on sends (`bloonsim/replay/record.py` `NULL_FIELDS`), so `rush_events`
+could not size a rush against the sender's income and `loo_fit` scored nothing.
+
+Second run, after branch `replay-cash` (extractor 3: the fields from the replay's GT series, cash / income samples
+every ~2 s per slot, corrected by the player's own purchases, sells and sends in between; `docs/live/
+REPLAY_DUMP_2026-10-29.md` §7g: exact for 88 % of non-farm intervals, income 95 %, farm players biased by the bananas
+collected between two samples). `python -m bloonsim.decision.bounds fit --loo --group <group> [--quantile p90]`:
+
+| group | scored rushes | quantile | rush_income_mult | coverage (slack 0.15) | spread | bank prediction | verdict |
+|---|---|---|---|---|---|---|---|
+| Arena/Default (165 matches) | 1900 | p75 (design) | 4.23 | 0.789 | 0.029 | 0.743 | refused: coverage < 0.85 |
+| Arena/Default | 1900 | p90 | 9.75 | 0.918 | 0.064 | 0.743 | accepted |
+| Arena/FreePowerups_BoostsOnly (99) | 1100 | p75 (design) | 5.05 | 0.802 | 0.028 | 0.755 | refused: coverage < 0.85 |
+| Arena/FreePowerups_BoostsOnly | 1100 | p90 | 10.28 | 0.913 | 0.151 | 0.755 | accepted |
+
+Reading: the design fits `rush_income_mult` at p75 of cash / income and gates writing on 85 % held-out coverage; with
+the 15 % slack a p75 fit covers about 0.79 to 0.80 by construction, so the gate and the fit disagree, not the data (the
+multiplier itself is very stable across folds: spread 0.03). The quantile is now a fit option (`--quantile`). p90
+passes the gate but doubles the bound (10 x income): the tail is late-game farm cash, which the vulnerability finder
+would then treat as always affordable. `bank_k` 4 to 4.5 payouts and `bank_frac` 0.28 / 0.36 are the first real
+bank-up numbers (the design's defaults were 3.0 / 0.6). Nothing is written into `bounds.json`: `--write` is still
+Assault-only by the design rule, and a change of the lenient preset moves both arms of the paired evaluation, so it is
+a separate decision (p75 as designed, p90, or a per-regime bound keyed on the farm count the belief already tracks).
 
 ## What was built from the same data (committed on main)
 

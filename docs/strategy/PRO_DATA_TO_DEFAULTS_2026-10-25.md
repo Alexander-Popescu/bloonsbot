@@ -804,6 +804,11 @@ so no replay rush is scored and the sequences carry no cash gates. Branch `repla
 GT series (per-slot cash / income samples every ~2 s) corrected by the player's own purchases, sells and sends in
 between, validated against the three traced matches that also exist as replay files; then the dataset is re-extracted
 (extractor 3) and lines, priors and the hold-out check are rebuilt.
+*Done the same day:* `replay-cash` merged (`docs/live/REPLAY_DUMP_2026-10-29.md` §7g), dataset re-extracted, lines
+rebuilt with cash gates, `bounds fit --loo` scores 1900 / 1100 rushes: p75 multiplier 4.2 / 5.0 with coverage 0.79 /
+0.80 (refused by the 0.85 gate, which a p75 fit cannot reach with 15 % slack), p90 (`--quantile p90`, new option) 9.8 /
+10.3 with coverage 0.92 / 0.91 (accepted). Numbers and the open decision (which quantile, or a farm-keyed bound) in
+`docs/strategy/results/pro_holdout_2026-10-31.md`.
 
 Still open:
 
