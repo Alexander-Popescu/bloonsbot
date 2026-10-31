@@ -891,6 +891,10 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   Assault / Boosts Only match, so the numbers are plumbing, not evidence. Needs about 10 default-rules matches per
   competitive map and private Assault / Boosts Only matches (user, RUNBOOK §10). Nothing in `bloonsim/decision/`
   reads the priors yet.
+  Status 2026-10-31: the volume is there. 285 pro matches (replay files from the headless harvest, E9; `Arena/Default`
+  168, `Arena/FreePowerups_BoostsOnly` 106) in `game_data/datasets/real_matches` (`pro_tables.json`, pro by arena
+  room); replay-file reconstruction fidelity 60 % through round 25 (`docs/decision/PRO_YARDSTICK_2026-10-30.md`).
+  The defaults tools are being moved from the rank gate to the room gate (branch `pro-rooms-defaults`).
   Audit 2026-10-21 (`roadmap-audit`): **stays partial.** Met: the builder writes the four outputs plus priors as
   versioned files (`tools/build_dataset.py`; `tests/trace_real/test_dataset_real.py`, slow). Now read by: the kill
   finder's defender reaction delay (`SearchPlayer.priors` through `Decider.opponent_model.priors`,
@@ -1157,6 +1161,12 @@ the last net tick) instead of perceived spending.
   `btv-seams`), 209 tests with fakes; recorder v6 plus the `players` record and the `/btdb_screen` segment
   (`tools/trace/gen_layout.py` 450/450 static checks). The gated commands D0-D3 and S4 (design §5, gates §7) wait for
   the user's go.
+  Status 2026-10-31: **superseded by the headless replay harvest** (`-m bloonsim.btv harvest`, `docs/live/
+  BTV_HEADLESS_2026-10-29.md`): the dylib calls the client's own Battles TV list / download functions from the main
+  menu, no clicks, no screen; the replay FILES are the dataset (`docs/live/REPLAY_DUMP_2026-10-29.md` §7). The gate is
+  the arena room (bosses / ZOMG / BFB / tournaments, user's arena order 2026-10-29), not the leaderboard rank. The
+  overnight watch of 2026-10-30 saved 273 replays (section 8f); 285 pro matches are in the dataset. The screen-driven
+  recorder (`script` mode) stays as the fallback route.
 
 ## Why this order
 
