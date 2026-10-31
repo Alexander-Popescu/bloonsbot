@@ -19,7 +19,7 @@
   },
   {
    "from_round": 4,
-   "reserve": 0.0,
+   "reserve": 235.3,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -34,7 +34,7 @@
   },
   {
    "from_round": 5,
-   "reserve": 0.0,
+   "reserve": 287.3,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -49,7 +49,7 @@
   },
   {
    "from_round": 6,
-   "reserve": 0.0,
+   "reserve": 113.6,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -79,7 +79,7 @@
   },
   {
    "from_round": 10,
-   "reserve": 0.0,
+   "reserve": 763.1,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -109,7 +109,7 @@
   },
   {
    "from_round": 25,
-   "reserve": 0.0,
+   "reserve": 10096.3,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -124,7 +124,37 @@
   },
   {
    "from_round": 26,
-   "reserve": 0.0,
+   "reserve": 12373.7,
+   "policy": {
+    "enabled": true,
+    "start_round": 4,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 28,
+   "reserve": 35245.1,
+   "policy": {
+    "enabled": true,
+    "start_round": 4,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 29,
+   "reserve": 63583.5,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -154,7 +184,22 @@
   },
   {
    "from_round": 32,
-   "reserve": 0.0,
+   "reserve": 248352.7,
+   "policy": {
+    "enabled": true,
+    "start_round": 4,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 33,
+   "reserve": 293145.9,
    "policy": {
     "enabled": true,
     "start_round": 4,
@@ -8564,7 +8609,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 875.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +34,7 @@
   },
   {
    "from_round": 4,
-   "reserve": 0.0,
+   "reserve": 754.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -49,7 +49,7 @@
   },
   {
    "from_round": 5,
-   "reserve": 0.0,
+   "reserve": 730.45,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -64,7 +64,7 @@
   },
   {
    "from_round": 8,
-   "reserve": 0.0,
+   "reserve": 1499.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -94,7 +94,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 0.0,
+   "reserve": 876.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -109,7 +109,7 @@
   },
   {
    "from_round": 14,
-   "reserve": 0.0,
+   "reserve": 1751.45,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -139,7 +139,7 @@
   },
   {
    "from_round": 19,
-   "reserve": 0.0,
+   "reserve": 1692.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +154,7 @@
   },
   {
    "from_round": 20,
-   "reserve": 0.0,
+   "reserve": 51.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -1034,7 +1034,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

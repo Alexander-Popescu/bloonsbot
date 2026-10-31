@@ -199,7 +199,8 @@ class OpponentCashModel:
         return replace(self, **kw)
 
     @classmethod
-    def from_priors(cls, priors: Any, base: "OpponentCashModel | None" = None) -> "OpponentCashModel":
+    def from_priors(cls, priors: Any, base: "OpponentCashModel | None" = None, *,
+                    quantile: str = "p75") -> "OpponentCashModel":
         """The lenient model with the real-match fit (``priors``: a ``dataset_tables.OpponentPriors`` or its group
         dict; table ``priors.json`` -> group -> ``rush_size``, built by ``dataset_tables.build_priors`` from the
         ``rushes`` table):
@@ -213,6 +214,10 @@ class OpponentCashModel:
         * ``bank_frac`` = median of ``bank_rate`` (cash gained between that eco send and the rush over income x
           those payouts: the share of income they banked), clipped to [0.1, 1].
 
+        ``quantile`` (``bounds fit --quantile``, 2026-10-31): the ``cash_over_income`` quantile that sets
+        ``rush_income_mult`` (``p75`` as designed, ``p90`` for a bound that covers more of pro play; on the 2026-10-31
+        pro dataset p75 x (1 + slack 0.15) covered 0.79-0.80 of held-out rushes, below the 0.85 gate by construction).
+
         A statistic missing from the priors (an older ``priors.json``) keeps ``base``. Not fitted (not identifiable
         from match records, DESIGN 9.4): ``income_pos``, ``slack_frac``, ``horizon_rounds``, ``powers``,
         ``reserve_cap_*``, ``eco_send_min_ratio``, ``bank_k_full``, ``bank_min_round``."""
@@ -223,8 +228,8 @@ class OpponentCashModel:
         bp = rs.get("bank_payouts") or {}
         br = rs.get("bank_rate") or {}
         kw: dict[str, Any] = {}
-        if coi.get("p75") is not None:
-            kw["rush_income_mult"] = round(float(coi["p75"]), 3)
+        if coi.get(quantile) is not None:
+            kw["rush_income_mult"] = round(float(coi[quantile]), 3)
         if bp.get("p50") is not None:
             k = max(1.0, round(float(bp["p50"]), 1))
             kw["bank_k"] = k
@@ -638,6 +643,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
     f.add_argument("--max-spread", type=float, default=LOO_MAX_SPREAD,
                    help=f"--write refuses when a gated parameter's fold spread exceeds this (default "
                         f"{LOO_MAX_SPREAD}; gated: {', '.join(LOO_SPREAD_PARAMS)})")
+    f.add_argument("--quantile", default="p75", choices=("p50", "p75", "p90"),
+                   help="the cash_over_income quantile that sets rush_income_mult (default p75, the design; p90 covers "
+                        "more of pro play: on 2026-10-31 p75 covered 0.79-0.80 of held-out pro rushes)")
     a = ap.parse_args(argv)
     if a.cmd == "show":
         d = load_bounds()
@@ -651,12 +659,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
     ds = Path(a.dataset) if a.dataset else default_dataset_dir()
     if a.loo or a.write:
         return _fit_loo(ds, a.group, write=a.write, min_coverage=a.min_coverage, max_spread=a.max_spread,
-                        pro=not a.all_rooms)
+                        pro=not a.all_rooms, quantile=a.quantile)
     raw = json.loads((ds / ("priors.json" if a.all_rooms else "pro_priors.json")).read_text(encoding="utf-8"))
     groups = sorted(raw["groups"])
     group = a.group or next((g for g in groups if g.startswith("Assault")), groups[0])
     pri = OpponentPriors(raw["groups"][group], group)
-    m = OpponentCashModel.from_priors(pri)
+    m = OpponentCashModel.from_priors(pri, quantile=a.quantile)
     print(f"group {group}: rush_income_mult {m.rush_income_mult} bank_frac {m.bank_frac} bank_k {m.bank_k} "
           f"bank_k_full {m.bank_k_full} (rush_size {json.dumps(pri.data.get('rush_size'))})")
     return 0
@@ -741,18 +749,23 @@ def pro_room_matches(recs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _fit_loo(ds: Path, group: str | None, *, write: bool, min_coverage: float, max_spread: float,
-             pro: bool = True) -> int:
+             pro: bool = True, quantile: str = "p75") -> int:
     """``bounds fit --loo [--write]``: the leave-one-match-out table over ``matches.jsonl`` (``pro``: the matches in
-    pro arena rooms only, :func:`pro_room_matches`); with ``--write`` the full fit goes into the ``lenient`` preset
+    pro arena rooms only, :func:`pro_room_matches`; ``quantile``: the ``cash_over_income`` quantile of
+    :meth:`OpponentCashModel.from_priors`); with ``--write`` the full fit goes into the ``lenient`` preset
     only for an Assault / Boosts Only group whose result passes :func:`loo_verdict`, with the thresholds recorded in
     ``fit.source`` (exit 2 = refused)."""
     from bloonsim.trace.dataset import load_matches
-    from bloonsim.trace.dataset_tables import loo_fit
+    from bloonsim.trace.dataset_tables import OpponentPriors, loo_fit
 
     recs = load_matches(ds)
     if pro:
         recs = pro_room_matches(recs)
-    res = loo_fit(recs, group)
+
+    def fit(gp: dict[str, Any], b: Any) -> Any:
+        return OpponentCashModel.from_priors(OpponentPriors(gp, str(group)), b, quantile=quantile)
+
+    res = loo_fit(recs, group, fit=fit)
     print(loo_table(res))
     why = loo_verdict(res, min_coverage=min_coverage, max_spread=max_spread)
     print("loo verdict:", "accepted" if not why else "refused: " + "; ".join(why))
@@ -773,7 +786,8 @@ def _fit_loo(ds: Path, group: str | None, *, write: bool, min_coverage: float, m
     sp = res["spread"]
     d["fit"]["source"] = (f"{ds.name}/matches.jsonl group {res['group']}"
                           f"{' (pro arena rooms)' if pro else ' (every room)'}, {res['matches']} matches, "
-                          f"{res['fit_rushes']} rushes; leave-one-match-out coverage {res['coverage']:.3f} "
+                          f"{res['fit_rushes']} rushes, rush_income_mult = {quantile}; leave-one-match-out coverage "
+                          f"{res['coverage']:.3f} "
                           f"(min {min_coverage:g}), spread "
                           + ", ".join(f"{k} {sp[k]:.3f}" for k in LOO_SPREAD_PARAMS)
                           + f" (max {max_spread:g})")

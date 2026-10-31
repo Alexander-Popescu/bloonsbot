@@ -19,7 +19,22 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 454.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 3,
+   "reserve": 778.5,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +49,7 @@
   },
   {
    "from_round": 9,
-   "reserve": 0.0,
+   "reserve": 146.8,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -64,7 +79,7 @@
   },
   {
    "from_round": 11,
-   "reserve": 0.0,
+   "reserve": 1634.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -79,7 +94,7 @@
   },
   {
    "from_round": 12,
-   "reserve": 0.0,
+   "reserve": 1112.7,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -94,7 +109,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 0.0,
+   "reserve": 488.7,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -109,7 +124,37 @@
   },
   {
    "from_round": 14,
-   "reserve": 0.0,
+   "reserve": 1053.4,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 16,
+   "reserve": 2605.9,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 17,
+   "reserve": 854.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -124,7 +169,7 @@
   },
   {
    "from_round": 18,
-   "reserve": 0.0,
+   "reserve": 914.5,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -139,7 +184,7 @@
   },
   {
    "from_round": 19,
-   "reserve": 0.0,
+   "reserve": 1291.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +199,7 @@
   },
   {
    "from_round": 22,
-   "reserve": 0.0,
+   "reserve": 2631.2,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -169,7 +214,7 @@
   },
   {
    "from_round": 23,
-   "reserve": 0.0,
+   "reserve": 2893.5,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -184,7 +229,157 @@
   },
   {
    "from_round": 24,
-   "reserve": 0.0,
+   "reserve": 9061.9,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 25,
+   "reserve": 18031.74,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 26,
+   "reserve": 31286.22,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 27,
+   "reserve": 43169.42,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 28,
+   "reserve": 57860.93,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 29,
+   "reserve": 69250.73,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 30,
+   "reserve": 83875.15,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 32,
+   "reserve": 99697.25,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 33,
+   "reserve": 118259.25,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 34,
+   "reserve": 71321.2,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 36,
+   "reserve": 98551.68,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -199,7 +394,7 @@
   },
   {
    "from_round": 37,
-   "reserve": 0.0,
+   "reserve": 118205.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -4139,7 +4334,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

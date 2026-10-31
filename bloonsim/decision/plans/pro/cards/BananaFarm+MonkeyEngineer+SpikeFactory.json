@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 552.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +34,7 @@
   },
   {
    "from_round": 3,
-   "reserve": 0.0,
+   "reserve": 314.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -49,7 +49,7 @@
   },
   {
    "from_round": 4,
-   "reserve": 0.0,
+   "reserve": 374.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -79,7 +79,22 @@
   },
   {
    "from_round": 6,
-   "reserve": 0.0,
+   "reserve": 482.75,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 8,
+   "reserve": 946.8,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -109,7 +124,7 @@
   },
   {
    "from_round": 11,
-   "reserve": 0.0,
+   "reserve": 521.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -124,7 +139,7 @@
   },
   {
    "from_round": 12,
-   "reserve": 0.0,
+   "reserve": 944.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -139,7 +154,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 0.0,
+   "reserve": 1123.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +169,7 @@
   },
   {
    "from_round": 14,
-   "reserve": 0.0,
+   "reserve": 295.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -184,7 +199,7 @@
   },
   {
    "from_round": 16,
-   "reserve": 0.0,
+   "reserve": 2220.7,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -214,7 +229,7 @@
   },
   {
    "from_round": 18,
-   "reserve": 0.0,
+   "reserve": 4810.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -331,7 +346,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 47.5,
    "book_slot": null
   },
   {
@@ -346,7 +361,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 522.95,
    "book_slot": 1
   },
   {
@@ -361,7 +376,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 476.6,
    "book_slot": null
   },
   {
@@ -376,7 +391,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 899.65,
    "book_slot": 1
   },
   {
@@ -391,7 +406,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 399.65,
    "book_slot": null
   },
   {
@@ -406,7 +421,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 464.15,
    "book_slot": null
   },
   {
@@ -421,7 +436,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 361.9,
    "book_slot": null
   },
   {
@@ -436,7 +451,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 161.9,
    "book_slot": null
   },
   {
@@ -511,7 +526,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 141.45,
    "book_slot": null
   },
   {
@@ -541,7 +556,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 317.8,
    "book_slot": null
   },
   {
@@ -556,7 +571,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 538.2,
    "book_slot": null
   },
   {
@@ -571,7 +586,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 807.45,
    "book_slot": 0
   },
   {
@@ -586,7 +601,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 913.7,
    "book_slot": null
   },
   {
@@ -601,7 +616,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1585.0,
    "book_slot": null
   },
   {
@@ -616,7 +631,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 663.7,
    "book_slot": null
   }
  ],
@@ -743,7 +758,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

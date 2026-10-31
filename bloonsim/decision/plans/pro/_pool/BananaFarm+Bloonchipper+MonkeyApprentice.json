@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 195.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +34,7 @@
   },
   {
    "from_round": 3,
-   "reserve": 0.0,
+   "reserve": 925.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -49,7 +49,7 @@
   },
   {
    "from_round": 5,
-   "reserve": 0.0,
+   "reserve": 579.45,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -79,7 +79,7 @@
   },
   {
    "from_round": 7,
-   "reserve": 0.0,
+   "reserve": 683.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -94,7 +94,22 @@
   },
   {
    "from_round": 8,
-   "reserve": 0.0,
+   "reserve": 289.85,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 11,
+   "reserve": 979.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -124,7 +139,7 @@
   },
   {
    "from_round": 14,
-   "reserve": 0.0,
+   "reserve": 2125.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -139,7 +154,7 @@
   },
   {
    "from_round": 15,
-   "reserve": 0.0,
+   "reserve": 1063.2,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +169,7 @@
   },
   {
    "from_round": 16,
-   "reserve": 0.0,
+   "reserve": 2635.5,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -184,7 +199,22 @@
   },
   {
    "from_round": 19,
-   "reserve": 0.0,
+   "reserve": 7142.1,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 20,
+   "reserve": 5217.8,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -271,7 +301,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 80.0,
    "book_slot": null
   },
   {
@@ -286,7 +316,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 140.0,
    "book_slot": null
   },
   {
@@ -301,7 +331,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 160.0,
    "book_slot": null
   },
   {
@@ -316,7 +346,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 170.0,
    "book_slot": 0
   },
   {
@@ -376,7 +406,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 108.2,
    "book_slot": 1
   },
   {
@@ -391,7 +421,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 68.3,
    "book_slot": null
   },
   {
@@ -421,7 +451,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 170.6,
    "book_slot": null
   },
   {
@@ -436,7 +466,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 308.4,
    "book_slot": 2
   },
   {
@@ -451,7 +481,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 296.3,
    "book_slot": null
   },
   {
@@ -466,7 +496,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1428.0,
    "book_slot": 1
   },
   {
@@ -481,7 +511,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 568.0,
    "book_slot": null
   },
   {
@@ -496,7 +526,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 362.9,
    "book_slot": null
   },
   {
@@ -511,7 +541,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1756.95,
    "book_slot": null
   },
   {
@@ -541,7 +571,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 30.85,
    "book_slot": null
   },
   {
@@ -571,7 +601,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2245.8,
    "book_slot": 2
   },
   {
@@ -586,7 +616,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 150.0,
    "book_slot": null
   },
   {
@@ -601,7 +631,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2912.8,
    "book_slot": null
   },
   {
@@ -616,7 +646,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 825.0,
    "book_slot": null
   },
   {
@@ -631,7 +661,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 664.85,
    "book_slot": null
   },
   {
@@ -661,7 +691,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3475.5,
    "book_slot": 3
   },
   {
@@ -676,7 +706,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3032.05,
    "book_slot": null
   },
   {
@@ -691,7 +721,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5155.0,
    "book_slot": null
   },
   {
@@ -706,7 +736,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1055.0,
    "book_slot": null
   },
   {
@@ -721,7 +751,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1890.0,
    "book_slot": null
   },
   {
@@ -781,7 +811,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5799.6,
    "book_slot": 4
   },
   {
@@ -796,7 +826,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3138.8,
    "book_slot": null
   },
   {
@@ -811,7 +841,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2638.8,
    "book_slot": null
   },
   {
@@ -826,7 +856,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2361.4,
    "book_slot": null
   },
   {
@@ -841,7 +871,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1110.1,
    "book_slot": null
   },
   {
@@ -856,7 +886,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 16080.4,
    "book_slot": 5
   },
   {
@@ -871,7 +901,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1835.4,
    "book_slot": null
   },
   {
@@ -886,7 +916,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1335.4,
    "book_slot": null
   },
   {
@@ -901,7 +931,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 7126.4,
    "book_slot": null
   },
   {
@@ -916,7 +946,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 992.0,
    "book_slot": null
   },
   {
@@ -991,7 +1021,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 13395.0,
    "book_slot": 6
   },
   {
@@ -1006,7 +1036,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4396.65,
    "book_slot": null
   },
   {
@@ -1021,7 +1051,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3236.8,
    "book_slot": null
   },
   {
@@ -1036,7 +1066,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 6549.2,
    "book_slot": null
   },
   {
@@ -1051,7 +1081,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3726.4,
    "book_slot": null
   }
  ],
@@ -1223,7 +1253,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

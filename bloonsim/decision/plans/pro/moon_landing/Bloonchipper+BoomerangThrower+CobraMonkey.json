@@ -19,7 +19,7 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 603.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +34,7 @@
   },
   {
    "from_round": 3,
-   "reserve": 0.0,
+   "reserve": 1005.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -49,7 +49,37 @@
   },
   {
    "from_round": 4,
-   "reserve": 0.0,
+   "reserve": 139.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 5,
+   "reserve": 1432.5,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 6,
+   "reserve": 1764.75,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -64,7 +94,22 @@
   },
   {
    "from_round": 7,
-   "reserve": 0.0,
+   "reserve": 2026.35,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 8,
+   "reserve": 1330.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -79,7 +124,7 @@
   },
   {
    "from_round": 9,
-   "reserve": 0.0,
+   "reserve": 2712.9,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -94,7 +139,7 @@
   },
   {
    "from_round": 10,
-   "reserve": 0.0,
+   "reserve": 1256.85,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -124,7 +169,7 @@
   },
   {
    "from_round": 16,
-   "reserve": 0.0,
+   "reserve": 283.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +199,7 @@
   },
   {
    "from_round": 19,
-   "reserve": 0.0,
+   "reserve": 4724.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -169,7 +214,7 @@
   },
   {
    "from_round": 20,
-   "reserve": 0.0,
+   "reserve": 4759.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -1064,7 +1109,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

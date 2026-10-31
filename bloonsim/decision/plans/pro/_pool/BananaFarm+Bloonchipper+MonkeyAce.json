@@ -19,7 +19,22 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 245.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 3,
+   "reserve": 554.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +49,7 @@
   },
   {
    "from_round": 4,
-   "reserve": 0.0,
+   "reserve": 276.85,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -49,7 +64,7 @@
   },
   {
    "from_round": 5,
-   "reserve": 0.0,
+   "reserve": 41.2,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -64,7 +79,7 @@
   },
   {
    "from_round": 6,
-   "reserve": 0.0,
+   "reserve": 383.2,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -79,7 +94,7 @@
   },
   {
    "from_round": 8,
-   "reserve": 0.0,
+   "reserve": 444.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -109,7 +124,7 @@
   },
   {
    "from_round": 10,
-   "reserve": 0.0,
+   "reserve": 695.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -124,7 +139,7 @@
   },
   {
    "from_round": 12,
-   "reserve": 0.0,
+   "reserve": 820.2,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -139,7 +154,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 0.0,
+   "reserve": 380.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +169,7 @@
   },
   {
    "from_round": 14,
-   "reserve": 0.0,
+   "reserve": 783.1,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -184,7 +199,7 @@
   },
   {
    "from_round": 16,
-   "reserve": 0.0,
+   "reserve": 1764.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -199,7 +214,7 @@
   },
   {
    "from_round": 17,
-   "reserve": 0.0,
+   "reserve": 11315.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -229,7 +244,7 @@
   },
   {
    "from_round": 19,
-   "reserve": 0.0,
+   "reserve": 9091.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -259,7 +274,7 @@
   },
   {
    "from_round": 22,
-   "reserve": 0.0,
+   "reserve": 2664.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -274,7 +289,52 @@
   },
   {
    "from_round": 23,
-   "reserve": 0.0,
+   "reserve": 4983.8,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 24,
+   "reserve": 9480.8,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 25,
+   "reserve": 22116.8,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 26,
+   "reserve": 39922.8,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -289,7 +349,67 @@
   },
   {
    "from_round": 27,
-   "reserve": 0.0,
+   "reserve": 117234.8,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 28,
+   "reserve": 76965.2,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 29,
+   "reserve": 100015.6,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 30,
+   "reserve": 130615.4,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 31,
+   "reserve": 155668.8,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -319,7 +439,7 @@
   },
   {
    "from_round": 39,
-   "reserve": 0.0,
+   "reserve": 444120.99,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -334,7 +454,22 @@
   },
   {
    "from_round": 40,
-   "reserve": 0.0,
+   "reserve": 528907.59,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 41,
+   "reserve": 631249.59,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -526,7 +661,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4.2,
    "book_slot": null
   },
   {
@@ -541,7 +676,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 205.7,
    "book_slot": 2
   },
   {
@@ -556,7 +691,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 114.35,
    "book_slot": null
   },
   {
@@ -571,7 +706,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 27.85,
    "book_slot": null
   },
   {
@@ -586,7 +721,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 733.8,
    "book_slot": 3
   },
   {
@@ -601,7 +736,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 964.15,
    "book_slot": null
   },
   {
@@ -616,7 +751,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 115.6,
    "book_slot": null
   },
   {
@@ -631,7 +766,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 135.6,
    "book_slot": null
   },
   {
@@ -646,7 +781,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 710.4,
    "book_slot": null
   },
   {
@@ -661,7 +796,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 445.6,
    "book_slot": 4
   },
   {
@@ -676,7 +811,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 980.0,
    "book_slot": null
   },
   {
@@ -766,7 +901,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1043.15,
    "book_slot": null
   },
   {
@@ -796,7 +931,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1745.6,
    "book_slot": null
   },
   {
@@ -841,7 +976,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2160.0,
    "book_slot": null
   },
   {
@@ -856,7 +991,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1810.0,
    "book_slot": null
   },
   {
@@ -871,7 +1006,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 182.3,
    "book_slot": 1
   },
   {
@@ -886,7 +1021,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2440.9,
    "book_slot": null
   },
   {
@@ -901,7 +1036,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1840.5,
    "book_slot": null
   },
   {
@@ -916,7 +1051,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 760.4,
    "book_slot": null
   },
   {
@@ -946,7 +1081,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9610.15,
    "book_slot": null
   },
   {
@@ -961,7 +1096,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3152.4,
    "book_slot": null
   },
   {
@@ -976,7 +1111,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2502.4,
    "book_slot": null
   },
   {
@@ -991,7 +1126,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3252.85,
    "book_slot": null
   },
   {
@@ -1006,7 +1141,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 7738.65,
    "book_slot": null
   },
   {
@@ -1021,7 +1156,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 345.25,
    "book_slot": null
   },
   {
@@ -1081,7 +1216,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4362.6,
    "book_slot": 5
   },
   {
@@ -1096,7 +1231,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3962.6,
    "book_slot": null
   },
   {
@@ -1111,7 +1246,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8144.7,
    "book_slot": null
   },
   {
@@ -1126,7 +1261,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4594.7,
    "book_slot": null
   },
   {
@@ -1141,7 +1276,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 6670.6,
    "book_slot": null
   },
   {
@@ -1171,7 +1306,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2462.6,
    "book_slot": null
   },
   {
@@ -1186,7 +1321,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 432.5,
    "book_slot": null
   },
   {
@@ -1201,7 +1336,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 6016.85,
    "book_slot": 6
   },
   {
@@ -1216,7 +1351,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1442.6,
    "book_slot": null
   },
   {
@@ -1231,7 +1366,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5442.6,
    "book_slot": null
   },
   {
@@ -1246,7 +1381,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1992.6,
    "book_slot": null
   },
   {
@@ -1306,7 +1441,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 55.6,
    "book_slot": null
   },
   {
@@ -1321,7 +1456,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 855.6,
    "book_slot": 2
   },
   {
@@ -1336,7 +1471,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5294.35,
    "book_slot": null
   },
   {
@@ -1351,7 +1486,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4819.35,
    "book_slot": null
   },
   {
@@ -1441,7 +1576,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1240.9,
    "book_slot": null
   },
   {
@@ -1531,7 +1666,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1315.85,
    "book_slot": null
   },
   {
@@ -1576,7 +1711,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5885.1,
    "book_slot": null
   },
   {
@@ -1591,7 +1726,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5285.1,
    "book_slot": null
   },
   {
@@ -1681,7 +1816,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 6269.35,
    "book_slot": null
   },
   {
@@ -1696,7 +1831,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2794.35,
    "book_slot": null
   },
   {
@@ -1726,7 +1861,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3344.35,
    "book_slot": null
   },
   {
@@ -1741,7 +1876,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1794.35,
    "book_slot": null
   },
   {
@@ -1876,7 +2011,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3130.2,
    "book_slot": 1
   },
   {
@@ -2146,7 +2281,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 65959.85,
    "book_slot": null
   },
   {
@@ -2161,7 +2296,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 64916.85,
    "book_slot": null
   },
   {
@@ -2806,7 +2941,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5417.8,
    "book_slot": 2
   },
   {
@@ -19625,7 +19760,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }

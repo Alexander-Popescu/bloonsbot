@@ -169,6 +169,10 @@ def test_from_priors_sets_the_parameters():
     assert m.bank_k_full > m.bank_k
     assert m.bank_frac == pytest.approx(round(min(1.0, max(0.1, rs["bank_rate"]["p50"])), 3))
     assert m.name == "lenient+priors"
+    # [pro-priors 2026-10-31] the quantile is a fit option: p90 for a bound that covers more of pro play
+    m90 = OpponentCashModel.from_priors(pri, quantile="p90")
+    assert m90.rush_income_mult == pytest.approx(round(rs["cash_over_income"]["p90"], 3))
+    assert m90.rush_income_mult >= m.rush_income_mult and (m90.bank_k, m90.bank_frac) == (m.bank_k, m.bank_frac)
     changed = {k for k in base.to_dict() if getattr(m, k) != getattr(base, k)}
     assert changed <= set(FITTED), changed  # slack_frac, income_pos, ... are never "fitted"
     # an older priors.json (cost_over_income only) fits nothing: cost / income is truncated by the rush definition

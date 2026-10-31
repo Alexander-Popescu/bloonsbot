@@ -19,7 +19,52 @@
   },
   {
    "from_round": 2,
-   "reserve": 0.0,
+   "reserve": 1297.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 3,
+   "reserve": 1695.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 4,
+   "reserve": 1158.5,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 6,
+   "reserve": 2234.9,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -34,7 +79,22 @@
   },
   {
    "from_round": 7,
-   "reserve": 0.0,
+   "reserve": 1763.5,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 8,
+   "reserve": 764.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -49,7 +109,7 @@
   },
   {
    "from_round": 9,
-   "reserve": 0.0,
+   "reserve": 365.9,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -64,7 +124,7 @@
   },
   {
    "from_round": 11,
-   "reserve": 0.0,
+   "reserve": 2003.7,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -79,7 +139,7 @@
   },
   {
    "from_round": 12,
-   "reserve": 0.0,
+   "reserve": 3210.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -94,7 +154,7 @@
   },
   {
    "from_round": 13,
-   "reserve": 0.0,
+   "reserve": 3773.95,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -109,7 +169,7 @@
   },
   {
    "from_round": 14,
-   "reserve": 0.0,
+   "reserve": 2211.4,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -124,7 +184,7 @@
   },
   {
    "from_round": 15,
-   "reserve": 0.0,
+   "reserve": 1773.3,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -139,7 +199,22 @@
   },
   {
    "from_round": 16,
-   "reserve": 0.0,
+   "reserve": 1338.6,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 18,
+   "reserve": 3982.35,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -154,7 +229,7 @@
   },
   {
    "from_round": 19,
-   "reserve": 0.0,
+   "reserve": 2685.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -169,7 +244,7 @@
   },
   {
    "from_round": 20,
-   "reserve": 0.0,
+   "reserve": 4657.7,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -184,7 +259,7 @@
   },
   {
    "from_round": 21,
-   "reserve": 0.0,
+   "reserve": 2983.35,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -199,7 +274,7 @@
   },
   {
    "from_round": 22,
-   "reserve": 0.0,
+   "reserve": 6249.0,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -214,7 +289,7 @@
   },
   {
    "from_round": 23,
-   "reserve": 0.0,
+   "reserve": 10626.6,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -229,7 +304,22 @@
   },
   {
    "from_round": 24,
-   "reserve": 0.0,
+   "reserve": 7467.1,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 26,
+   "reserve": 17629.5,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -259,7 +349,7 @@
   },
   {
    "from_round": 34,
-   "reserve": 0.0,
+   "reserve": 8438.49,
    "policy": {
     "enabled": true,
     "start_round": 2,
@@ -9029,7 +9119,7 @@
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "c262389036c8c835bce613ff3946469441b742875bfc4395f6f3c2f88a516ff9"
+    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
    }
   }
  }
