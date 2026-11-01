@@ -30,6 +30,10 @@ subagents know and the docs prevent wasting time like this".
   ask the coordinator; if another agent is running matches, do not start yours.
 - **Do not commit per-game JSON results** (`docs/decision/results/diag_br_*`): 30 MB landed in one merge.
   Commit the summary (`*_summary.md/json`) only.
+- **Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §7.11):** at most **one 40-game paired run per week** on the whole machine, by the
+  coordinator. Every other measurement is the D9 pro-position score (`tools/pro_positions.py score`, minutes) or
+  a planted position. No attribution runs (a second 80-game run to split one effect from another); no re-runs
+  to confirm a first batch; no `prolines evaluate` sweeps (the stored-lines gate is retired with ROADMAP B10).
 
 ## 2. What a report must contain instead of a win count
 
@@ -58,6 +62,15 @@ The bot is never evaluated against its own scripted mirror (the user ruled that 
 the best-response search (a rusher that uses the kill finder against the bot) and, later, real human recordings
 (`docs/ROADMAP.md` B5, D5). That yardstick is run by the coordinator once per wave, with the sample size the
 question needs (200 paired games for a 5-point difference), not by every agent after every edit.
+
+**Changed 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §7.3; owner question 8 pending).** `br` is a smoke test and a once-per-wave regression
+check, not the champion gate: it is the hand-built meta script plus the exact kill finder with the bot's cash
+visible, its eco sits between the pro p25 and p50, and it shaped both champion 0 and the pro arm's eco keys. The
+gate is (a) the **D9 pro-position score** (`tools/pro_positions.py score`, about 1000 positions): kill-robust
+precision, vulnerability recall, placement and upgrade agreement with the recorded loadout; (b) the **round-14
+and round-20 scorecard against `proline`** (survival; income within one send of the pro p50 of
+`docs/decision/ECO_INCOME_TARGET_2026-11-01.md` §2); (c) from ROADMAP E10 on, **the live record**. A change
+that does not move (a) or (b) is not evaluated against `br` at all.
 
 A paired run's base arm names its behaviour inside the preset, `--bot search:default,behaviour=<c>` (plain
 `search` for champion 0), never `--bot search@<c> --ablate behaviour=<x>`: the `@<c>` suffix overrides the

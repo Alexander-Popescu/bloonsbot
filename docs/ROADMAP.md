@@ -9,8 +9,22 @@ Status: 2026-10-18. Sources: the user's restated goal of 2026-10-18 (below and i
 layer: `docs/decision/DESIGN.md` "Design of record (2026-10-18)". **Rules for agents (compute budget: unit tests
 only, no per-fix match evaluations; one evaluation per wave by the coordinator): `docs/AGENT_RULES.md`.**
 
-Scope: Steam Bloons TD Battles 1 v6.24, Assault, Boosts Only rules (Tower Boost, Bloon Boost, Red Hot Spikes),
-competitive map rotation.
+**Review 2026-11-01.** An independent read-only review of the whole project (`docs/REVIEW_FRESH_2026-11-01.md`) found the project tuning
+strength against a simulator-internal rusher with no closed loop to the real game, the pro-data outputs
+statistically thin (303 of 339 lines from one game each), the finders' calibration against pro play never fed
+back, and the live path blocked on owner decisions since 2026-10-22. Its section 7 re-orders this plan: **Phase E
+(E4 -> E5 -> E10, first online Arena matches) is the critical path**; the champion gate moves from `br` to the
+pro-position score and the reacting pro (`docs/AGENT_RULES.md` §4); lines become openings and the pro knowledge
+moves into per-round profiles (`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §3, §3b); B2, B10, D3, D4, D11,
+D12 and H8 are retired; the eight owner questions of its section 8 are listed under "Pending owner decisions"
+at the end of this file. Four-week order (review §7): week 1 owner sessions (E4, E5) + data filters + ladder doc,
+no evaluation run; week 2 profiles + B8 human reaction delays on the D9 score; week 3 lobby and session
+automation; week 4 E10.
+
+Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder at ZOMG and above** (decisions log 2026-10-28 /
+2026-10-29; the earlier Assault / Boosts Only scope is superseded). The ladder's ruleset and power choice at that
+level, the map pool and the lottery slot are **not written down yet** (review 2026-11-01 §4.6, owner question 3);
+until they are, every harness run states its `--mode/--ruleset`, and every pro table states its rule-group filter.
 
 ## Goal (user, 2026-10-18)
 
@@ -47,6 +61,11 @@ How to use this file:
   model of B4b) run on the Python spec's economy until A2-A10 are done, and are re-checked when they land. The
   economy is the unverified layer (review 2 §1: the old tuned plan says eco out-earns farms until round 17, every
   human source says farm first). No scripted parameter is tuned at all.
+- **Documentation diet (review 2026-11-01 §7.10):** from 2026-11-01 an item's status is one line (state, date,
+  commit, link to the result file), not a dated paragraph per branch; the accreted status history below moves to
+  `docs/archive/ROADMAP_HISTORY.md` (hygiene H9, not yet done); results files keep the header, the overall line,
+  the per-map table and the Reading, never the full exploitability dump or 300-row tables; `docs/decision/DESIGN.md`
+  is frozen except its "Design of record" section.
 
 ---
 
@@ -87,6 +106,13 @@ Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passe
   recaim, seg-a). Done when: the note lists only click collection, bank withdrawal, tower commands (aircraft flight
   modes) and targets of tower-less powers. Depends on: nothing.
 - [ ] **H8 Rename test folders by behaviour** (`ws1`..`ws9`, `re_*`, `verify`, `trace_real` are branch names).
+  **Retired 2026-11-01** (review §5: no bearing on the goal; the id is not reused).
+- [ ] **H9 Roadmap history to an archive** (review 2026-11-01 §7.10). Move every dated status paragraph of this
+  file to `docs/archive/ROADMAP_HISTORY.md` and leave one status line per item. Done when: this file is under 400
+  lines and every item has one status line.
+- [ ] **H10 Training docs to an archive** (review 2026-11-01 §7.8). Move `docs/training/LEAGUE.md`, `MIXTURE.md`,
+  `DISTIL.md`, `MACRO.md`, `VALUE.md`, `OPTYPE.md` to `docs/training/archive/` with a one-line pointer each; the
+  code stays. Done when: `docs/README.md` lists them under archive.
   Done when: folders are named after what they test and the CI script still passes. Depends on: H2. Low priority.
 - [x] **H9 Research speed numbers.** (`9833556`, 2026-10-21: speed = f32(45 x (SpeedMultiplier + 0.05)) with BaseSpeed
   70 x f32(9/14) and `speed_modifier` 0.05; 272 route rows of `research/maps/*.md`, `_index.md`, `research/bloons.md`
@@ -541,7 +567,8 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   cannot both pass": no test, and under the per-round table two leaks inside it both pass by design. Proposed:
   (2) -> "the leak tolerance is the `bounds.json` per-round table with one parser; the fraction fields are legacy
   presets only"; (3) dropped, or made cumulative over a round window (needs the user).
-- [~] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
+- [ ] **B2 Reserve schedule per checkpoint** (**retired 2026-11-01**, review §7.8: the pro profile tracker of
+  `PRO_DATA_TO_DEFAULTS` §3b replaces the reserve schedule; the code stays, off by default) (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
   and `latest_safe_buy` (line 505). Done when: B9 and B10 consume R(t), and a test with a banking opponent no longer
@@ -587,7 +614,9 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   policy, i.e. a preset with the vulnerability finder; a match per run, coordinator's call). One diagnostic match
   (main + this branch, seed 1): `search:default,checkpoint_reserve=1` reaches the round-17 limit with 146 lives, its
   fixes mostly from the vulnerability finder; the run without R(t) was not played, so R(t)'s share is not separated.
-- [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
+- [ ] **B10 Lines and planner** (**retired 2026-11-01**, review §7.8: the searched line and the stored-lines gate are
+  replaced by the pro opening book (K=6 purchases) and the profile tracker, `PRO_DATA_TO_DEFAULTS` §3 / §3b; the
+  in-match `Planner` stays as the opening player; no more `prolines evaluate` or line searches) (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
   C++ forks through a process pool), (1+8) search per map, stored lines `decision/plans/park.json` /
@@ -988,7 +1017,8 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   those rounds on purpose; `pro_scorecard_2026-11-01.md`); the reacting `proline` opponent replaces it (first run
   queued). Next lever if the floor build still loses: the eco income target
   (`docs/decision/ECO_INCOME_TARGET_2026-11-01.md`, the pro income curve's p50 as the floor's licence).
-- [ ] **D3 League of exploiters** (G4 stage 4; subject changed 2026-10-21: a PSRO loop with a search oracle and a
+- [ ] **D3 League of exploiters** (**retired 2026-11-01**, review §7.8: null training results, no training before a
+  live record exists; code kept) (G4 stage 4; subject changed 2026-10-21: a PSRO loop with a search oracle and a
   distilled champion, over the full decision player). Exploiter oracles searched or trained against the current
   champion (lines, send timing, power use that beat it); the champion re-planned against the meta-solver's mixture of
   past exploiters; an acceptance gate per generation; exploitability tracked per generation (B5) on held-out maps and
@@ -1011,7 +1041,8 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   `DISTIL.md`); step 0 done (`xs_g1_8` duplicate of `br_10x`, mixture `lg0`). Generation 1 waits for stage 2's `c1`
   (from champion 0 the candidate's counter hooks are off); one generation = a day job (~4 h) + a night job (~11 h)
   at 8 workers.
-- [ ] **D4 Learned policy and value over macro actions** (G4 stage 3; subject changed 2026-10-21: was "orders and
+- [ ] **D4 Learned policy and value over macro actions** (**retired 2026-11-01**, review §7.8: stage-3 policy ranking
+  at chance, tau -0.007; no training before a live record exists; code kept) (G4 stage 3; subject changed 2026-10-21: was "orders and
   prunes, never overrides"). A value head (P(win), lives at +60 s) and a policy head over the enumerated
   `MacroAction` candidates, trained by thinks-off self-play (semi-MDP over options, sparse event forks, jitter and seed
   variation) against the stage-1 pool mixture and human data (D5). It proposes and values options on the eco margin
@@ -1026,7 +1057,8 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   `docs/training/MACRO.md`, `VALUE.md`; `s3_base.json` (margin arbiter in act mode, priority policy, no weights).
   Measured: a thinks-off self-play game about 47 s to round 9 per core, so the §5.3 loop is sized from the bench
   (about 512 games per generation at 8 workers). Runs pending: bench, loop, rank check, three paired evaluations.
-- [ ] **D11 Strategic value and macro-action policy by fast self-play** (added 2026-10-21; G4 stage 3's
+- [ ] **D11 Strategic value and macro-action policy by fast self-play** (**retired 2026-11-01**, review §7.8; code
+  kept) (added 2026-10-21; G4 stage 3's
   infrastructure, branches `train-macro`, `train-value`, `train-noise`). The option interface over the action layer
   (initiation, termination, query binding), the semi-MDP environment stepping the pool between option boundaries, the
   thinks-off player with sparse event forks, the self-play trainer (torch for training, numpy-only inference; user
@@ -1042,7 +1074,8 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   `rhs` board, the option that sells the defence) and the next option is taken; the planted economy set ranks save
   above eco exactly when the exact kill curve kills (6 / 6 with a planted linear policy). The trained value's
   held-out ranking is stage 3's run.
-- [~] **D12 Decision log and champion distillation** (added 2026-10-21; G4 stage 0 and 4). The decision log, fork
+- [~] **D12 Decision log and champion distillation** (**distillation retired 2026-11-01**, review §7.8; the decision
+  log, fork log, position dataset and champion registry stay as infrastructure) (added 2026-10-21; G4 stage 0 and 4). The decision log, fork
   log, position dataset, batch forker and champion registry are **done with G2** (`decision/declog.py`,
   `decision/positions.py`, `match/forks.py`, `decision/champions.py`; `docs/decision/DESIGN.md` "Decision and fork
   logs", "Batch forker", "Harness, registry and analysis table"). Open: champion distillation (behaviour cloning of
@@ -1085,6 +1118,15 @@ E3's perception input) is now a **fallback and cross-check** of that feed, never
 actuator (E2) and the latency work (E6) stay. E3's opponent economy reads the memory Observation (cash / income as of
 the last net tick) instead of perceived spending.
 
+**Review 2026-11-01: Phase E is the critical path** (`docs/REVIEW_FRESH_2026-11-01.md` §1, §2f, §7.1-7.2). The bot has played zero matches on
+the real client; E1, E4 and E5 have waited on the owner since 2026-10-22; the memory feed's path to the ladder
+(the recorder armed in matchmaking) is forbidden by `docs/ground_truth/RUNBOOK.md` §0 until the owner decides
+otherwise (owner question 1). Order: **E4 (armed Training run) -> E5 (private match, both sides) -> E10 (first
+online Arena matches)**. If the answer to question 1 is no, E8 becomes an offline validation tool and E0 / E1 / E3
+(screen) return to the critical path. New items that E10 needs and nothing provides (review §6): the lobby and
+session automation (`FEATURE_QUEUE` §7), the ladder model (`docs/strategy/LADDER_2026-11.md`), an account-risk
+policy (owner question 2), a real-frame calibration set (E1).
+
 - [x] **E0 Perception to ≥ 0.9 on the synthetic bench** (merged from `live-e`). Bloons: recall 0.956, precision
   0.928, type 0.993 on the harder bench (`tests/screen/test_screen_bench.py` requires ≥ 0.92 / 0.9 / 0.95, 2x
   recall ≥ 0.9, detection CPU < 150 ms). Weak spots: White on the white path (0.65 recall), bloons under 30 %
@@ -1097,6 +1139,7 @@ the last net tick) instead of perceived spending.
   really shows is checked (B4a, `FEATURE_QUEUE.md` §2). Done when: perception accuracy is measured on recorded real
   frames and the layout is no longer provisional. Depends on: the user's recordings. Still missing on our side: a
   labelling and overlay tool for scoring real frames.
+  Status 2026-11-01: blocked on the owner since 2026-10-22 (review §7.1); next session date open (owner question 6).
 - [x] **E2 Asynchronous actuation with measured latency** (merged from `live-e`, synthetic real-time loop).
   `actuator.AsyncExecutor` runs on its own thread and is verified by later frames; the loop spends at most 0.15 ms
   per frame in actuator calls and holds 9.99 Hz during 20 actions. Click-to-screen 43 ms mean (p95 109),
@@ -1146,6 +1189,8 @@ the last net tick) instead of perceived spending.
   User decision 2026-10-22: this run is also the E8 / E1 / E6 validation (no separate sessions). Blocked on the
   calibration: no `screen_calibration/` exists; the user's screenshots of a Training match (shot1 mandatory) come
   first, an agent builds the layout from them.
+  Status 2026-11-01: blocked on the owner since 2026-10-22 (review §7.1); first step of the critical path E4 -> E5
+  -> E10; next session date open (owner question 6).
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.
@@ -1153,6 +1198,8 @@ the last net tick) instead of perceived spending.
   the match layer's client mode); the self-check on a spectated trace is informational only (1 clean row of 74: the
   real players' actions disturb every fork window). Waits on E4 and the user's §7 answers (E5 mode, account B's
   recorder, the recorder in matchmaking).
+  Status 2026-11-01: blocked on the owner (review §7.1); second step of the critical path; the account and the
+  recorder's arming are owner questions 1-2.
 - [~] **E8 Memory feed** (branch `live-memory`, offline half done; `docs/io/LIVE_MEMORY.md`). One importer
   (`bloonsim/live/importer.py`: recorder snapshot -> engine `MatchState`, with synthesised SEND_STARTED and other
   events, tick renumbering, upgrade order) and the engine's own `build_observation` on it under
@@ -1171,6 +1218,9 @@ the last net tick) instead of perceived spending.
   (377/377 static checks), importer exact on v6, opponent cash = the raw `NET_SYNCED` value (316/316 ticks equal to
   the harness). Still dormant in matchmaking (user decision §7 Q1 of the G3 plan). The ring has never run against the
   live game: the armed Training run (E4) is its validation (user decision 2026-10-22, no separate session).
+  Status 2026-11-01 (review §7.2): primary live feed only if the owner answers question 1 (armed in matchmaking)
+  yes; otherwise an offline validation tool, with E0 / E1 / E3 back on the critical path. Note the harness default
+  `visibility = "memory"` presumes the yes (review §4.9).
 - [~] **E9 Battles TV auto-recorder** (added 2026-10-25; design `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`;
   feeds D5 / D10). Unattended: launch the game with the recorder, read the top-100 leaderboard, open those players'
   Battles TV matches (never chosen by medals), record each to the end, quit, run `tools/build_dataset.py --check`.
@@ -1185,7 +1235,14 @@ the last net tick) instead of perceived spending.
   menu, no clicks, no screen; the replay FILES are the dataset (`docs/live/REPLAY_DUMP_2026-10-29.md` §7). The gate is
   the arena room (bosses / ZOMG / BFB / tournaments, user's arena order 2026-10-29), not the leaderboard rank. The
   overnight watch of 2026-10-30 saved 273 replays (section 8f); 285 pro matches are in the dataset. The screen-driven
-  recorder (`script` mode) stays as the fallback route.
+  recorder (`script` mode) is **not maintained any more** (review 2026-11-01 §5: superseded four days after it was
+  built; the harvest is the only route).
+- [ ] **E10 First online Arena matches (owner go)** (added 2026-11-01, review §7.1). Done when: the bot has played
+  10 recorded Arena matches on an account the owner designates (owner question 2), at the lowest arena the owner
+  allows, with every loss replayed in the sim and classified (perception / actuation / verdict / strategy), and
+  the plan rewritten from those losses. Depends on: E4, E5, the lobby and session automation (`FEATURE_QUEUE` §7),
+  the ladder model (`docs/strategy/LADDER_2026-11.md`), owner questions 1-2. Nothing is sent to an online match
+  without the owner's explicit go.
 
 ## Why this order
 
@@ -1200,6 +1257,13 @@ evaluation that measures exploitability (B5) and a player side fast enough to ge
 dataset starts now because it needs only traces. Live play (Phase E) proceeds in parallel on perception and
 latency, the real bottleneck for reacting in time, and reaches the real client only through the user's calibration,
 offline inputs and the private match.
+
+**Re-ordered 2026-11-01** (`docs/REVIEW_FRESH_2026-11-01.md` §7): the order above produced an exact engine, a decision layer and a pro-data
+pipeline, and no match on the real client. From 2026-11-01 Phase E is the critical path (E4 -> E5 -> E10); Phase B
+work is limited to what the D9 pro-position score and the `proline` scorecard can measure in minutes (the
+profile tracker, B8's human reaction delays, the finders' calibration), one 40-game paired run a week at most;
+Phase D is retired until a live record exists; Phase A's open economy items (A7, rules, boss rounds) are read
+against the ladder's actual mode once it is written down.
 
 ---
 
@@ -1229,3 +1293,15 @@ Settled decisions only; reopen one only with the user. Dates are when the user d
 | 2026-10-28 | Goal restated: farm medallions in the Battle Arena ladder and reach rank 1. Not Assault-only; Arena matches at ZOMG and above are the study material. Recordings need only placements, ability uses and bloon sends (the sim is verified; behaviour is what is analysed). Data from all pro play, not from chosen players. | user |
 | 2026-10-29 | Pro = the arena room: bosses, ZOMG Superdome, BFB Colosseum, tournaments (MOAB Pit and Ceramic Crucible are below pro level; Card Battle / Defense never). The dataset is the replay files the client downloads, harvested headlessly by the dylib calling the client's own Battles TV functions (no clicks, no screen); no parallel recordings; the leaderboard rank is not the gate. | user; `docs/live/BTV_HEADLESS_2026-10-29.md`, `docs/live/REPLAY_DUMP_2026-10-29.md`, `PRO_DATA_TO_DEFAULTS` §8 |
 
+**Pending owner decisions (review 2026-11-01, `docs/REVIEW_FRESH_2026-11-01.md` §8).** Not settled; each one changes the plan above.
+
+| # | Question | Plan items it decides |
+|---|---|---|
+| 1 | May the recorder dylib stay armed in a matchmaking Arena match (RUNBOOK §0 forbids it; ban risk)? | E8 primary or offline tool; E0 / E1 / E3 on or off the critical path; harness `visibility` default |
+| 2 | Which account plays online, and can it be lost? | E5, E10 |
+| 3 | Which ruleset and power choice does the ladder use at ZOMG+ (Default with free powers, or BoostsOnly)? May the bot pick Economy / Sabotage powers? | Scope line; harness mode; dataset rule-group filter; A7 |
+| 4 | Exclude boss-arena matches (unmodelled boss rounds) from the economy data and openings? | `PRO_DATA_TO_DEFAULTS` §3 / §3b filters |
+| 5 | What is "rank 1" numerically (arena, win rate, matches per day, medallion budget for losses)? | `docs/strategy/LADDER_2026-11.md`, E10's stop rules |
+| 6 | When are the E4 (Training) and E5 (private) sessions? | E4, E5, E10 dates |
+| 7 | Does "play from pro recordings, no training on the hand-built base" permit behaviour cloning of pro decisions from the replays as a policy prior? | whether a pro-cloned opponent / prior is ever built (review §2c) |
+| 8 | Retire `br` as the champion gate (pro-position score + `proline` instead) and move the roadmap history to an archive? | `AGENT_RULES` §4, DESIGN "Design of record", H9 |

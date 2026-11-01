@@ -10,6 +10,8 @@ facts, but its plan or framing gives way to the ROADMAP.
 | File | What it is |
 |---|---|
 | [ROADMAP.md](ROADMAP.md) | Authoritative plan: the 2026-10-18 goal (always-on kill and vulnerability checks, no scripted play), phases A (ground truth for the Battles layer), B (decision layer), C (exact and fast C++ engine), D (learning), E (live play), hygiene, decisions log |
+| [REVIEW_FRESH_2026-11-01.md](REVIEW_FRESH_2026-11-01.md) | Independent read-only review of the whole project against the ladder goal (2026-11-01): verdict, methodology critique, what is good / bad / wasted / missing, twelve plan changes (applied to the plan docs the same day), eight owner questions (ROADMAP "Pending owner decisions") |
+| [strategy/LADDER_2026-11.md](strategy/LADDER_2026-11.md) | Stub: the Battle Arena ladder as numbers (arenas, medallions, matchmaking, opponent distribution, matches per day, the target behind "rank 1"); review §7.12, not filled yet |
 | [README.md](README.md) | This index |
 | [AGENT_RULES.md](AGENT_RULES.md) | **Read before doing any work as an agent.** Compute budget (unit tests only; no per-fix match evaluations; the coordinator runs one evaluation per wave), what a report must contain, command and repo rules |
 | [backlog/FEATURE_QUEUE.md](backlog/FEATURE_QUEUE.md) | User feature requests (live cursor overlay, opponent visibility, analysis table); read at session start |

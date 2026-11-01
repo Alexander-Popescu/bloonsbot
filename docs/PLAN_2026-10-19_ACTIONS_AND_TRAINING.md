@@ -22,6 +22,14 @@ Four goals. Goals 1 to 3 are the foundation and run in parallel where their inpu
 user's recording sessions; goal 2 does not). Goal 4 starts only when 1 to 3 are ticked, and then nothing but training
 remains.
 
+**Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §2e, §7.8).** G1 and G2 landed; G3 is the critical path and has waited on the owner's
+sessions since 2026-10-22; **G4 is retired** (stages 2, 3 and 5 gave null results: prior saves 1-3 % of forks, policy
+ranking at chance, 36 % six-way; no training before a live record exists; ROADMAP D3 / D4 / D11 / D12 retired, the
+code kept, the `train-*` docs to be archived under H10); G5 continues as openings + per-round profiles
+(`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §3, §3b). The sequencing table at the end is superseded by
+ROADMAP "Review 2026-11-01" (four weeks: owner sessions and data filters; profiles and B8 on the D9 score; lobby
+and session automation; E10).
+
 **G1. The simulator is exact to the game and fast enough for training.**
 Done when: (a) the Battles-layer economy is verified against real traces: ROADMAP A0 to A14 ticked (income timer, send
 cost and eco, round start, boosts, camo / regrow unlock, farm and bank payouts, farm vs eco in Sandbox, the R1 to R8
@@ -313,3 +321,8 @@ main (ROADMAP D5, D10, E9). The recorder steps D0-S4 are replaced by the headles
 ROADMAP edits when confirmed: Phase D becomes G4 (D1 retired; D3 -> stage 4; D4 -> stage 3; D5, D9, D10 kept; D11
 strategic policy and D12 decision log added); B11's logging requirement is met by G2; Phase A, C8 / C9 and Phase E are
 G1 and G3 unchanged in content, re-ordered ahead of training.
+
+## Review 2026-11-01
+
+Superseded sequencing: see `docs/REVIEW_FRESH_2026-11-01.md` §7 and `docs/ROADMAP.md` "Review 2026-11-01". G4 retired; G3 (E4 -> E5) then
+ROADMAP E10 is the order; G5's carrier changes from lines to openings and per-round profiles.

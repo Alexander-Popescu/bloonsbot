@@ -145,3 +145,13 @@ draws) the fallback is `"p25"`, one key change, no code.
 * The floor still yields to field danger and a kill order; it does **not** yield to the fix hold or the danger pause
   (that is the eco floor's point, `pro_eco_floor_2026-10-31.md` §2). The §5 risk there (a fix unaffordable when the
   rush comes) grows with a larger licence; the decisive run's death rounds measure it.
+
+## 8. Plan change (review 2026-11-01)
+
+`docs/REVIEW_FRESH_2026-11-01.md` §7.5 promotes this design from one eco key to **the profile tracker**: the same per-round table carries income,
+tower value, farm count, lives and lives lost, first-rush round and rush rate / size, and the modal eco send
+(`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §3b); the arbiter tracks the income and tower-value floors, the
+finders' tolerance and lattice prior read lives and rush rates. The curve file becomes the profile file (`prolines
+income_curve` -> `profile`); its filters follow owner questions 3-4 (rule group, boss arenas). Judged by the D9
+pro-position score and the `proline` scorecard before any paired run (`docs/AGENT_RULES.md` §4). Section 6's run is
+the one weekly paired run when it comes, not before the filters are settled.

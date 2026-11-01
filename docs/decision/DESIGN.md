@@ -25,6 +25,15 @@ vulnerabilities, as an always-on instant-win condition next to optimal play. Con
   line and a smoke-test opponent; it takes no decision.
 * Strength is measured against best-response and exploiter opponents and real human play, not scripted mirrors
   (the §5 tables are deterministic single outcomes, not evidence).
+* **Review 2026-11-01** (`docs/REVIEW_FRESH_2026-11-01.md` §7.3, §7.7): the champion gate moves from `br` to the D9 pro-position score and
+  the `proline` scorecard, then the live record (`docs/AGENT_RULES.md` §4; owner question 8 pending);
+  `rng_samples = 5` becomes the default compute preset and every harness summary stamps the sample count and
+  the latency model (`latency_ticks` / `rush_latency_ticks`); **B8's recorded human reaction delays in the robust
+  kill test is the one open finder item** before any further eco key (on pro positions the robust kill is refuted
+  by human reactions 22 of 23 times, `docs/decision/PRO_YARDSTICK_2026-10-30.md` §9); the finders' tolerance and
+  lattice prior are to read the pro profiles (`PRO_DATA_TO_DEFAULTS` §3b: lives lost and rush rate by round)
+  instead of the hand `leak_tolerance` table and the `lenient` 4x bound alone. The checkpoint reserve (B2) and
+  the searched lines (B10) are retired; their sections below are history.
 * Forks run on the exact C++ engine: a clone is 12 µs, a 30 s fork 6-40 ms per core depending on the round
   (`docs/simulator/PERFORMANCE.md` §10.9, branch `cpp-perf`). Reacting in time is a perception and actuation latency
   problem (ROADMAP Phase E), not a search-speed one.
@@ -1256,6 +1265,11 @@ family held without reactions infers them held (subset pruning), so they cost a 
 Two choices that belong to the opponent were fixed in the forks: when a rush starts (threat side: the verdict was a
 function of the start tick, "Cached vs fresh: the timing floor" above) and how the defender builds while our rush
 crosses (kill side: the frozen defender, and 40 of 52 bot kill orders in DIAG_BR_2026-10-19 cost br no life).
+
+**Plan change 2026-11-01** (`docs/REVIEW_FRESH_2026-11-01.md` §7.7): the 5-sample RNG vote decided in `PLAN_2026-10-19` G1(c) is only in the
+`pool` preset today (1 sample by default) while planted holds flip 75-83 % and kills 25-31 % on a redraw; the
+default compute preset is to carry `rng_samples = 5`, and the harness summary is to stamp the sample count and
+the latency model. Not implemented yet; recorded here as the design of record.
 
 **Start offsets** (`vulnfinder.find_vulnerabilities(start_offsets=)`, `SearchConfig.threat_start_offsets` = "0,6,18,36":
 the decision cadence and the measured sensitivity range). A fork that holds is re-forked with the plan started each

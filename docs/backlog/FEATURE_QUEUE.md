@@ -34,6 +34,8 @@ Show, live, what the bot is doing with the mouse, so a human watching can follow
   at every action of `Match.action_log`; `c` toggles. Display only. Still open: the **live-play overlay**
   (`bloonsim/screen/`, planned vs executed cursor from the actuator), drag paths beyond the trail, the click
   timeline strip.
+- **Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §7.9): deferred until ROADMAP E10** (first online matches). Display only; no bearing
+  on the goal before the bot plays.
 
 ## 2. Remove hiding of one side's bloons / towers
 
@@ -52,6 +54,8 @@ to both players. Check what is still hidden and remove it.
 - Status 2026-10-18: opponent lives and power activations come from the Observation (ROADMAP B4a, done); what the
   real client shows is checked in the live calibration (ROADMAP E1, the user runs it); the belief rewrite (B4b,
   branch `dec-belief`) models the hidden opponent cash as an interval.
+- **Review 2026-11-01 (§7.9): closed.** Memory visibility is settled (the opponent's exact cash is the one hidden
+  field; `VisibilityConfig.memory()`); what the real client shows is read in E1 when it runs.
 
 ## 3. Real-time board analysis table in a corner
 
@@ -92,6 +96,8 @@ A small, always-on status table in a screen corner showing the bot's live analys
   dimmed after 15 s. `--bot --record` also writes `<name>.decisions.jsonl`, and `--replay` shows it against the
   replay's clock (`TimelineSource`, or `--decisions LOG` for any harness log). Still open: the **live-play overlay**
   table.
+- **Review 2026-11-01 (§7.9): deferred until ROADMAP E10.** The data side is done; the live overlay waits for live
+  play.
 
 ## 4. Tune bounds.json from real matches (user recordings)
 
@@ -108,6 +114,9 @@ matches against players" (`docs/decision/DESIGN.md` §9 "Opponent cash model"). 
   rush's round start (DESIGN §9 "Fitting"), and the leak table against the lives humans lose to rushes they survive.
 - After a refit: re-run the planner search (DESIGN §8.3) and the B5 evaluation; the stored lines are only as good as
   these numbers.
+- **Review 2026-11-01 (§7.9): done.** The leave-one-out fit on the pro dataset gave multiplier 4.2 with fold spread
+  0.03 (the hand value 4.0 kept, `PRO_DATA_TO_DEFAULTS` §4); the leak table's successor is the pro profile's lives
+  by round (§3b), not a refit of this file.
 
 ## 5. Tower placements must be tuned correctly (user request 2026-10-19)
 
@@ -149,6 +158,9 @@ line of sight, no projectile geometry, no human/pro reference. This is not good 
   the tower stands (`maps_ai.book.assign_targeting`, `ScriptedPlayer._book_targeting_pending`; tested on
   `behaviours/test_alt.json`). The default behaviour keeps the book, so nothing changes until a behaviour is chosen
   for play (the wave's one evaluation, AGENT_RULES §1). Still open: planner position mutations, the pro reference.
+- **Review 2026-11-01 (§7.9): done with the pro spot book** (`book_pro.json`, 589 spots from 285 pro-room
+  matches; held-out median 33.7 px vs 38.4 px for the hand book, `results/pro_holdout_2026-10-31.md`). Planner
+  position mutations are retired with ROADMAP B10.
 
 ## 6. Opponent cash belief started mid-match (found 2026-10-21, branch `live-predict`)
 
@@ -170,3 +182,19 @@ byte-equal. Pinned by `tests/decision/test_belief_late.py` (four opponent lines 
 22: true cash inside, `hi > 0`, lenient estimate > 0); the B3 fixtures re-recorded (DESIGN "Belief and checkpoints",
 "Late start"). Still open: a `match.scenario` position starts at tick 0 whatever its round (`build_state` sets no
 tick), so a belief bound to one is not detected as late (the spend fixtures avoid it with `p.model = None`).
+
+## 7. Lobby and session automation (added 2026-11-01, review §6.3, §7.9)
+
+What ROADMAP E10 needs and nothing in `bloonsim/live/` performs: the loadout pick from the loadout table
+(`PRO_DATA_TO_DEFAULTS` §1A, D5), the map skip, the power choice (the ladder's rules decide which; owner question 3),
+entering the queue, detecting the match result, stop rules (matches per session, a loss-streak stop, the medallion
+budget of `docs/strategy/LADDER_2026-11.md`), reconnect and disconnect handling, and what the bot does on an unknown
+screen. Display nothing, send nothing without the owner's go. Depends on: E4, E5, owner questions 1-2.
+
+## 8. Ladder model (added 2026-11-01, review §6.1, §7.12)
+
+`docs/strategy/LADDER_2026-11.md`: the arena tiers, medallion entry cost and reward per arena, rank points, how
+matchmaking pairs players, the opponent distribution at ZOMG+ (Battles TV names and rooms), match length and
+matches per hour, what a loss streak costs, and the numeric target behind "rank 1" (win rate x matches per day x
+medallion delta; owner question 5). Half a day of reading the client's data files and the Battles TV listings. The
+stub exists; the numbers do not.

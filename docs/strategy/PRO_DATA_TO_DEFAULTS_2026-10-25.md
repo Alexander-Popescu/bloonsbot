@@ -204,6 +204,15 @@ one loadout on every map, fixed by the strategy file. This section replaces that
 the recorded top-100 players; the book, the lines and the priors of sections 2-4 are then built per map for that
 map's loadout.
 
+**Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §7.6).** The table's support is thin: 528 players over 49 maps, the top row has 1
+game on 8 maps and 2 on 19, and the two per-side splits (interchange, snowy_castle) rest on right-side top rows of
+2 games and produced the side-1 cells that went 0-12 in `results/pro_paired_2026-11-01.md`. Plan: a per-map row
+is played only with `n >= 10` (below that the pooled row, today Farm + Dartling + Glue, 60 players); no per-side
+split until both sides' top rows have real support (`split_top_min_n`); per-map rows below the threshold are
+reports, not play. The games counted are filtered by the ladder's rule group and exclude boss-arena matches once
+owner questions 3-4 are answered. (The `min_n` = 10 rule supersedes the `min_n` = 5 of §1A.2 and the 2026-11-01
+note in §8 that said not to raise it: the review's reading is that a 1-2 game row is not a loadout choice.)
+
 ### 1A.1 Where the fixed loadout lives today
 
 * The loadout is a property of the **scripted strategy**, not of the map: `ScriptConfig.towers` from the strategy
@@ -459,6 +468,18 @@ The park right player set Glue Gunner #7 to Strong at round 11 and #9 to Strong 
 
 ## 3. Openings / lines -> default lines
 
+**Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §2c, §7.4): the line abstraction is retired as the carrier of pro knowledge.** The
+data say pros agree on the first 4-6 purchases and then diverge (§8): 303 of 339 lines have one member, 24 rest
+on games shorter than 10 rounds, and a one-member line is one player's habit in one game enforced as a
+schedule the arbiter fights (`results/pro_eco_floor_2026-10-31.md` §4, `results/pro_paired_2026-11-01.md`
+Reading). From 2026-11-01 a **line is an opening**: the K = 6 purchases of the cluster medoid with their book
+spots and targeting modes, **no `min_cash`, no eco windows**; everything after the opening (eco, farms, tower
+value, defence tolerance) comes from the per-round profiles of §3b. Kept from §8: the game-length gate
+(`--min-rounds 10`). Added: a rule-group filter and a boss-room exclusion for everything economic (owner
+questions 3-4). Retired with it: `prolines evaluate`, the 128-fork line evaluation, the stored-lines gate,
+`meta.eval` (ROADMAP B10 retired). Sections 3.1-3.4 below describe the line builder as built; they are history
+where they contradict this paragraph.
+
 ### 3.1 What the opening cluster must hold
 
 DESIGN §7 defines `opening_clusters` as smoothed frequencies of the opening key (first three tower types) per map
@@ -570,6 +591,31 @@ gate therefore judges each pro line with its own loadout; sequences of loadouts 
 converted (they are the alternatives the choice rule falls back to when the top row is not playable) and also feed
 the opponent model (what a T100 board looks like at round r: `eco[map][round].board_spent`,
 `dataset_tables.py:368-389`).
+
+## 3b. Pro profiles per round (added 2026-11-01, review §7.5)
+
+The one pro statistic with support (n >= 200 slots per round through round 22; 320 matches, 640 slots) is the
+per-round state of a pro, not the sequence of one pro. `docs/decision/ECO_INCOME_TARGET_2026-11-01.md` built the
+first field of it (income at round start, p10-p90, and the modal eco send per round). This section generalises
+it to **the profile**: one table, per round 1..30, with `n`, built by the same `prolines income_curve` path (to be
+renamed `profile`) from `matches.jsonl`, filtered by the ladder's rule group and without boss-arena matches once
+owner questions 3-4 are answered, pooled over maps (per loadout where n allows):
+
+| field (per round, p25 / p50 / p75 unless noted) | consumer |
+|---|---|
+| income at round start | the eco floor's licence (`eco.target`, the profile tracker: branch `dec-eco-target`) |
+| tower value (cash paid for towers and upgrades) | the tracker's build floor: a round where the bot is under the pro p25 tower value licenses the next opening / fix purchase before eco |
+| farm count and farm tier | the tracker's farm step (income excludes farm cash, review §6.7) |
+| lives at round start, lives lost in the round | the vulnerability finder's leak tolerance by round, replacing the hand `leak_tolerance` table (`behaviours/pro.json`) |
+| first-rush round, rush rate and rush size by round (from the rush events) | the vulnerability finder's lattice prior: what an opponent at this round is likely to send, not only what it can afford |
+| modal eco send | the floor's send when the opening carries no eco (ECO_INCOME_TARGET §3.2) |
+
+**Promotion.** `dec-eco-target` is **the profile tracker**, not a fourth eco key: the arbiter tracks the profile's
+income and tower-value floors, and the finders' tolerance and prior read the profile's lives and rush rates. The
+earlier eco keys (`eco.above_fix_hold`, `eco.in_danger`, `eco.floor`) stay as they are until the tracker
+replaces them in one paired run (`AGENT_RULES` §1: one a week). Owner-constraint check: every field comes from the
+pro recordings. Judged by the D9 pro-position score and the `proline` scorecard first (`AGENT_RULES` §4), the
+paired run last.
 
 ## 4. Rush timing and cash priors -> the opponent model
 
@@ -885,6 +931,11 @@ opponent replaces it.
 
 Still open:
 
+* **Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md`) re-ordered everything below.** Lines are openings (§3), the pro knowledge moves
+  into the per-round profiles (§3b), the loadout table plays per-map rows only at `n >= 10` (§1A), the champion
+  gate leaves `br` (`AGENT_RULES` §4), and no evaluation run happens before the mode, the data filters and the
+  live path are settled (owner questions 1-6 in ROADMAP "Pending owner decisions"). The two 2026-11-01 items
+  below (eco income target, game-length gate) continue as parts of §3b and §3 respectively.
 * **D3 Arena-derived gates in shipped lines.** Ship pro lines with Arena timing gates flagged `gates = "arena"` and
   let the paired evaluation judge, or hold the lines until private Assault matches exist (section 5)? Recommendation:
   ship flagged; the book, the loadout and the order are rule-neutral and the finders' gate catches a timing that
