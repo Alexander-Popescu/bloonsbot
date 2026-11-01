@@ -483,6 +483,12 @@ where they contradict this paragraph. **Status 2026-11-01: implemented on branch
 dropped, all in `meta.pro.params` / `meta.pro.filter`; an opening's eco is the player's own: `meta.pro.eco` =
 `default`, filled by `Planner._loadout_line` from the fallback strategy line; the loadout table's same gate with
 `min_n` 10 and `split_top_min_n` 3, §1A); the lines and the table are rebuilt on main by the coordinator.
+**Status 2026-11-01, branch `pro-opening-cash`: the "no `min_cash`" rule above is reverted.** Each opening step's
+`min_cash` is again the medoid's recorded `cash_before` capped at 1.5x the step's price (`prolines._capped`, as the
+full recorded lines; `meta.pro.params.min_cash_cap`; `build --no-opening-min-cash` gives the 0 rule), because with 0
+nothing was ever saved for, the default eco spent every dollar between purchases and the bot could not pay for a
+rush fix (`results/pro_paired_threat_2026-11-01.md` Reading, cause A). Never urgent and the player's own eco are
+unchanged; `plans/pro/**` is rebuilt on main by the coordinator.
 
 ### 3.1 What the opening cluster must hold
 

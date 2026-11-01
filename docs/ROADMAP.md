@@ -677,7 +677,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `--opening-k`; no `min_cash`; no eco windows: the `Planner` plays them with its fallback strategy's eco) from rows
   gated to normal rules, no boss rooms and games of 10+ rounds (`--min-rounds`); the loadout table counts the same
   games (`min_n` 10, `split_top_min_n` 3); the two stored-lines tests are skipped; `plans/pro/**` and `loadouts.json`
-  to be rebuilt by the coordinator. Status
+  to be rebuilt by the coordinator. **Status 2026-11-01 (branch `pro-opening-cash`):** the openings' steps carry
+  `min_cash` again (the medoid's recorded `cash_before` capped at 1.5x the price, as the full recorded lines;
+  `meta.pro.params.min_cash_cap`; `--no-opening-min-cash` gives the 0 rule): with 0 the default eco spent every
+  dollar between purchases and the bot had no cash for a rush fix (`results/pro_paired_threat_2026-11-01.md`
+  Reading, cause A); `plans/pro/**` to be rebuilt by the coordinator. Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
   C++ forks through a process pool), (1+8) search per map, stored lines `decision/plans/park.json` /

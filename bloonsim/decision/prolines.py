@@ -24,8 +24,12 @@ Readings). A built line is now an **opening**:
   ``meta.pro.params``); ``--report`` prints the counts;
 * the build order is the first :data:`OPENING_K` = 6 purchases (place / upgrade steps, ``--opening-k``) of the
   medoid's steps, with the target steps between them (:func:`opening_steps`), their book slots, recorded spots /
-  ``position_side`` (per-map lines) and targeting modes; **no** ``min_cash`` (0 on every step); ``min_round`` = the
-  members' p25 and ``by_round`` = :data:`NEVER_ROUND` as below;
+  ``position_side`` (per-map lines) and targeting modes; ``min_cash`` = the medoid's recorded ``cash_before`` capped
+  at :data:`MIN_CASH_CAP` x the step's price, as below (branch ``pro-opening-cash``, 2026-11-01: with 0 on every
+  step, as the openings were built first, nothing was ever saved for, the player's default eco spent every dollar
+  between purchases and no rush fix could be paid, ``results/pro_paired_threat_2026-11-01.md`` Reading, cause A;
+  ``--no-opening-min-cash`` builds the 0 rule; ``meta.pro.params.min_cash_cap``); ``min_round`` = the members' p25
+  and ``by_round`` = :data:`NEVER_ROUND` as below;
 * **no eco windows**: ``eco`` = one window from round 0 holding the base line's default eco policy (a placeholder:
   a line needs one) and ``meta.pro.eco`` = ``lines.OPENING_ECO``; the ``Planner`` plays an opening with its
   fallback strategy line's eco (``lines.with_default_eco``), the player's own default eco policy, never the
@@ -78,8 +82,8 @@ Section 3.2, as implemented:
   towers, validated through ``line_from_dict`` -> ``to_config``.
 
 Builder: ``python -m bloonsim.decision.prolines build [--dataset DIR | --table FILE] [--group G] [--out DIR]
-[--maps ...] [--report] [--k N --k0 N --max-edit N] [--min-rounds 10] [--opening-k 6] [--boss-rooms WORDS |
---keep-boss-rooms]`` (with ``--table``, the rooms come from the rows, or from ``--dataset`` when it is given too).
+[--maps ...] [--report] [--k N --k0 N --max-edit N] [--min-rounds 10] [--opening-k 6]
+[--opening-min-cash | --no-opening-min-cash] [--boss-rooms WORDS | --keep-boss-rooms]`` (with ``--table``, the rooms come from the rows, or from ``--dataset`` when it is given too).
 
 Evaluation (2026-10-31, the planner owner's step of section 3.4; **retired 2026-11-01 with ROADMAP B10**, the code
 kept): ``python -m bloonsim.decision.prolines evaluate
@@ -560,33 +564,39 @@ def eco_windows(members: Sequence[Seq], policy: Any) -> tuple[EcoWindow, ...]:
 # lines
 # =====================================================================================================
 
-def opening_steps(steps: Sequence[LineStep], k: int = OPENING_K) -> tuple[LineStep, ...]:
+def opening_steps(steps: Sequence[LineStep], k: int = OPENING_K, *,
+                  min_cash: bool = True) -> tuple[LineStep, ...]:
     """[pro-openings] The opening of a built order: its prefix that ends with the ``k``-th purchase (place / upgrade
-    step), the target / sell steps between the purchases included, nothing after it (``k <= 0``: every step), each
-    step with ``min_cash`` 0."""
+    step), the target / sell steps between the purchases included, nothing after it (``k <= 0``: every step).
+    [pro-opening-cash] Each step keeps its ``min_cash`` as :func:`build_steps` computed it (the medoid's recorded
+    ``cash_before`` capped at :data:`MIN_CASH_CAP` x the price, :func:`_capped`); ``min_cash=False`` sets it to 0 on
+    every step (the rule of 2026-11-01 before this branch)."""
     out: list[LineStep] = []
     bought = 0
     for s in steps:
         if 0 < k <= bought:
             break
         bought += s.kind in PURCHASE_KINDS
-        out.append(replace(s, min_cash=0.0))
+        out.append(s if min_cash else replace(s, min_cash=0.0))
     return tuple(out)
 
 
 def build_line(c: Cluster, *, price: PriceFn | None = None, base: Line | None = None,
                dataset: Mapping[str, Any] | None = None, group: str | None = GROUP, opening_k: int = OPENING_K,
                min_rounds: int = MIN_ROUNDS, boss_rooms: str | None = BOSS_ROOMS,
-               gate: Mapping[str, int] | None = None) -> Line:
+               gate: Mapping[str, int] | None = None, opening_min_cash: bool = True) -> Line:
     """The validated opening of cluster ``c`` (module docstring; ``meta.pro`` provenance, no ``meta.eval``):
     :func:`opening_steps` of the medoid's built order, one eco window from round 0 (``base``'s first window, a
     placeholder: ``meta.pro.eco`` = ``lines.OPENING_ECO``). ``group`` / ``min_rounds`` / ``boss_rooms`` / ``gate``
-    (the :func:`gate_rows` counts) are recorded in ``meta.pro.filter``."""
+    (the :func:`gate_rows` counts) are recorded in ``meta.pro.filter``. ``opening_min_cash`` (default True): the
+    steps keep the medoid's capped recorded cash as ``min_cash`` (``meta.pro.params.min_cash_cap``); False: 0 on
+    every step (``meta.pro.params.min_cash`` = 0)."""
     ref = base if base is not None else strategy_line("meta", rushes=False)
     med = medoid(c)
     towers = c.towers
     full = build_steps(med, c.members, towers, price, spots=bool(c.map))
-    build = opening_steps(full, opening_k)
+    build = opening_steps(full, opening_k, min_cash=opening_min_cash)
+    cash = {"min_cash_cap": MIN_CASH_CAP} if opening_min_cash else {"min_cash": 0}
     eco = (replace(ref.eco[0], from_round=0),)
     meta = {"pro": {"cluster": c.id, "map": c.map or POOL, "loadout_key": c.key, "group": group,
                     "weight": round(c.weight, 4), "gates": "arena", "eco": OPENING_ECO,
@@ -597,7 +607,7 @@ def build_line(c: Cluster, *, price: PriceFn | None = None, base: Line | None = 
                                  "rank": m.rank, "weight": m.weight, "result": m.result,
                                  "last_round": m.last_round} for m in c.members],
                     "params": {"K": K, "K0": K0, "max_edit": MAX_EDIT, "opening_k": int(opening_k),
-                               "min_rounds": int(min_rounds), "never_round": NEVER_ROUND, "min_cash": 0},
+                               "min_rounds": int(min_rounds), "never_round": NEVER_ROUND, **cash},
                     "filter": {"group": group, "min_rounds": int(min_rounds), "boss_rooms": boss_rooms,
                                "dropped": dict(gate) if gate is not None else None},
                     "dataset": dict(dataset or {})}}
@@ -616,9 +626,10 @@ def build_all(rows: Iterable[Mapping[str, Any]], *, maps: Sequence[str] | None =
               price: PriceFn | None = None, dataset: Mapping[str, Any] | None = None,
               group: str | None = GROUP, min_rounds: int = MIN_ROUNDS, opening_k: int = OPENING_K,
               boss_rooms: str | None = BOSS_ROOMS, rooms: Mapping[str, Any] | None = None,
-              ) -> list[tuple[Cluster, Line, list[Cluster]]]:
+              opening_min_cash: bool = True) -> list[tuple[Cluster, Line, list[Cluster]]]:
     """Per ``(map, loadout)`` (and pooled loadout): ``(top cluster, its opening, every cluster of that key)``, from
-    the rows that pass :func:`gate_rows` (``rooms``: ``match_id -> room`` for the rows that carry none)."""
+    the rows that pass :func:`gate_rows` (``rooms``: ``match_id -> room`` for the rows that carry none;
+    ``opening_min_cash``: :func:`build_line`)."""
     seqs, n = gate_rows((seq_row(r) for r in rows), group=group, min_rounds=min_rounds, boss_rooms=boss_rooms,
                         rooms=rooms)
     cs = clusters_by_loadout(seqs, maps=maps, pool=pool)
@@ -626,7 +637,8 @@ def build_all(rows: Iterable[Mapping[str, Any]], *, maps: Sequence[str] | None =
     for c in cs:
         by.setdefault((c.map, c.key), []).append(c)
     return [(v[0], build_line(v[0], price=price, dataset=dataset, group=group, opening_k=opening_k,
-                              min_rounds=min_rounds, boss_rooms=boss_rooms, gate=n), v) for v in by.values()]
+                              min_rounds=min_rounds, boss_rooms=boss_rooms, gate=n,
+                              opening_min_cash=opening_min_cash), v) for v in by.values()]
 
 
 def write_lines(built: Sequence[tuple[Cluster, Line, Any]], out_dir: str | Path | None = None) -> list[Path]:
@@ -1317,6 +1329,10 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
                    help="drop rows whose game ended before this round (default %(default)s)")
     b.add_argument("--opening-k", type=int, default=OPENING_K,
                    help="purchases of the medoid an opening keeps (default %(default)s; 0 = all)")
+    # [pro-opening-cash] 2026-11-01: the opening's steps keep the pro's capped recorded cash as min_cash (default)
+    b.add_argument("--opening-min-cash", action=argparse.BooleanOptionalAction, default=True,
+                   help=f"steps keep the medoid's recorded cash_before, capped at {MIN_CASH_CAP} x the price, as "
+                        "min_cash (default on; --no-opening-min-cash: 0 on every step)")
     bg = b.add_mutually_exclusive_group()
     bg.add_argument("--boss-rooms", default=BOSS_ROOMS, help="boss-arena room words whose rows are dropped "
                                                              "(default %(default)s)")
@@ -1380,7 +1396,7 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
 
     price = price_from_gd(load_game_data())
     built = build_all(rows, maps=a.maps, pool=not a.no_pool, price=price, dataset=prov, opening_k=a.opening_k,
-                      rooms=rooms, **gate)
+                      rooms=rooms, opening_min_cash=a.opening_min_cash, **gate)
     print(report(built))
     if not a.report:
         for p in write_lines(built, a.out):
