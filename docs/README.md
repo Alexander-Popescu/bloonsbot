@@ -21,6 +21,7 @@ facts, but its plan or framing gives way to the ROADMAP.
 | [ground_truth/TOWER_AGENT_BRIEF.md](ground_truth/TOWER_AGENT_BRIEF.md) | Brief for the per-tower trace verification agents (round 2) |
 | [io/README.md](io/README.md) | Screen I/O layer `bloonsim/screen/`: perception, estimators, actuation; accuracy on synthetic frames |
 | [io/LIVE_CALIBRATION.md](io/LIVE_CALIBRATION.md) | Runbook for the first steps against the real client (read-only, then offline input) |
+| [live/ACCOUNT_SAFETY_2026-11-01.md](live/ACCOUNT_SAFETY_2026-11-01.md) | Scouting report before the first online match: how input and the dylib reach the game today, what is public about Ninja Kiwi's cheat detection and flags, threat model per channel, recommended integration (in-process input, human-shaped timing, volume limits, account), checklist, owner questions |
 | [review/strategic_review.md](review/strategic_review.md) | **(historical)** Review 1 (2026-10-11): option analysis for test environments and paths to the goal still valid; its roadmap is superseded |
 | [review/strategic_review_2.md](review/strategic_review_2.md) | Review 2 (2026-10-17): fidelity claims, decision-layer horizon bug, C++ plan; source of the 2026-10-17 roadmap (its Phase B / D plan is superseded by the 2026-10-18 rewrite) |
 | [review/python_reference_audit_2026-10-18.md](review/python_reference_audit_2026-10-18.md) | Audit of the Python reference oddities flagged by the C++ porters and the open trace items: verdicts, recordings R1-R8 and trace tests that would settle them (ROADMAP A14) |
