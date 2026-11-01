@@ -45,6 +45,7 @@ plus ``arbitrate``: :meth:`Behaviour.arbiter` builds the arbiter of ``arbiter.ki
 |---|---|---|
 | ``eco.above_fix_hold`` | ``actions.PriorityArbiter._margin``: a fix need in its ``hold`` state no longer blocks eco (rung 6 sends from the free cash above the fix ``HoldAction``; a fix being bought still blocks) | False |
 | ``eco.in_danger`` | ``actions.PriorityArbiter._margin``: the no-fix danger pause no longer blocks eco | False |
+| ``eco.floor`` | ``actions.PriorityArbiter._eco_floor``: the eco window's sends up to its quota (``EcoPolicy.sends_per_round``) go out right after the reactions, before every hold, except while sends are on our field (an event re-check's danger pause or fix need) or a kill order is out; no quota, no floor | False |
 
 **Aliases.** The behaviour-class fields of ``SearchConfig`` (:data:`ALIASES`) are pass-through aliases:
 :func:`behaviour_for` loads ``SearchConfig.behaviour`` and overlays every alias field whose value differs from the

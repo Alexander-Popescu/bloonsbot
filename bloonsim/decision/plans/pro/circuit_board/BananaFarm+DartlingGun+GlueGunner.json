@@ -91,12 +91,12 @@
     24.24
    ],
    "min_round": 1,
-   "by_round": 1,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1150.0,
    "book_slot": 0,
    "position_side": "left"
   },
@@ -107,12 +107,12 @@
    "path": 0,
    "position": null,
    "min_round": 1,
-   "by_round": 1,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -125,12 +125,12 @@
     14.3
    ],
    "min_round": 2,
-   "by_round": 2,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 950.0,
    "book_slot": 0,
    "position_side": "left"
   },
@@ -141,12 +141,12 @@
    "path": 0,
    "position": null,
    "min_round": 3,
-   "by_round": 3,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1630.0,
    "book_slot": null
   },
   {
@@ -156,12 +156,12 @@
    "path": 1,
    "position": null,
    "min_round": 4,
-   "by_round": 4,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 944.2,
    "book_slot": null
   },
   {
@@ -174,12 +174,12 @@
     65.45
    ],
    "min_round": 5,
-   "by_round": 5,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1159.5,
    "book_slot": 1,
    "position_side": "left"
   },
@@ -190,12 +190,12 @@
    "path": 0,
    "position": null,
    "min_round": 5,
-   "by_round": 5,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 434.6,
    "book_slot": null
   },
   {
@@ -205,12 +205,12 @@
    "path": 0,
    "position": null,
    "min_round": 6,
-   "by_round": 6,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1519.9,
    "book_slot": null
   },
   {
@@ -223,12 +223,12 @@
     105.94
    ],
    "min_round": 7,
-   "by_round": 7,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1385.2,
    "book_slot": 2,
    "position_side": "left"
   },
@@ -239,12 +239,12 @@
    "path": 0,
    "position": null,
    "min_round": 7,
-   "by_round": 7,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 345.2,
    "book_slot": null
   },
   {
@@ -257,12 +257,12 @@
     226.18
    ],
    "min_round": 7,
-   "by_round": 7,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 380.3,
    "book_slot": 0,
    "position_side": "left"
   },
@@ -273,12 +273,12 @@
    "path": 0,
    "position": null,
    "min_round": 7,
-   "by_round": 7,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 115.3,
    "book_slot": null
   },
   {
@@ -288,7 +288,7 @@
    "path": 0,
    "position": null,
    "min_round": 7,
-   "by_round": 7,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "Strong",
    "timing": "any",
@@ -303,12 +303,12 @@
    "path": 0,
    "position": null,
    "min_round": 7,
-   "by_round": 7,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 400.4,
    "book_slot": null
   },
   {
@@ -318,12 +318,12 @@
    "path": 0,
    "position": null,
    "min_round": 8,
-   "by_round": 8,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1465.7,
    "book_slot": null
   },
   {
@@ -336,12 +336,12 @@
     25.7
    ],
    "min_round": 9,
-   "by_round": 9,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1135.9,
    "book_slot": 3,
    "position_side": "left"
   },
@@ -352,12 +352,12 @@
    "path": 0,
    "position": null,
    "min_round": 9,
-   "by_round": 9,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 275.9,
    "book_slot": null
   },
   {
@@ -367,12 +367,12 @@
    "path": 0,
    "position": null,
    "min_round": 10,
-   "by_round": 10,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2197.0,
    "book_slot": null
   },
   {
@@ -385,12 +385,12 @@
     45.09
    ],
    "min_round": 11,
-   "by_round": 11,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 1,
    "position_side": "left"
   },
@@ -401,12 +401,12 @@
    "path": 1,
    "position": null,
    "min_round": 11,
-   "by_round": 11,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1200.0,
    "book_slot": null
   },
   {
@@ -416,12 +416,12 @@
    "path": 0,
    "position": null,
    "min_round": 11,
-   "by_round": 11,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -431,12 +431,12 @@
    "path": 0,
    "position": null,
    "min_round": 11,
-   "by_round": 11,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -446,12 +446,12 @@
    "path": 1,
    "position": null,
    "min_round": 12,
-   "by_round": 12,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 180.0,
    "book_slot": null
   },
   {
@@ -461,12 +461,12 @@
    "path": 1,
    "position": null,
    "min_round": 12,
-   "by_round": 12,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 900.0,
    "book_slot": null
   },
   {
@@ -479,12 +479,12 @@
     26.18
    ],
    "min_round": 13,
-   "by_round": 13,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 4,
    "position_side": "left"
   },
@@ -495,12 +495,12 @@
    "path": 0,
    "position": null,
    "min_round": 13,
-   "by_round": 13,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -510,12 +510,12 @@
    "path": 0,
    "position": null,
    "min_round": 13,
-   "by_round": 13,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -525,7 +525,7 @@
    "path": 0,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -540,7 +540,7 @@
    "path": 0,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -555,12 +555,12 @@
    "path": 1,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -570,12 +570,12 @@
    "path": 1,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -585,12 +585,12 @@
    "path": 1,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -600,7 +600,7 @@
    "path": 0,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -615,12 +615,12 @@
    "path": 1,
    "position": null,
    "min_round": 14,
-   "by_round": 14,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 6262.8,
    "book_slot": null
   },
   {
@@ -630,12 +630,12 @@
    "path": 1,
    "position": null,
    "min_round": 15,
-   "by_round": 15,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1088.7,
    "book_slot": null
   },
   {
@@ -645,12 +645,12 @@
    "path": 1,
    "position": null,
    "min_round": 17,
-   "by_round": 17,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -660,12 +660,12 @@
    "path": 1,
    "position": null,
    "min_round": 17,
-   "by_round": 17,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -675,12 +675,12 @@
    "path": 1,
    "position": null,
    "min_round": 17,
-   "by_round": 17,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -690,7 +690,7 @@
    "path": 0,
    "position": null,
    "min_round": 17,
-   "by_round": 17,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -705,12 +705,12 @@
    "path": 1,
    "position": null,
    "min_round": 17,
-   "by_round": 17,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 6596.9,
    "book_slot": null
   },
   {
@@ -723,12 +723,12 @@
     42.18
    ],
    "min_round": 18,
-   "by_round": 18,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 896.9,
    "book_slot": 2,
    "position_side": "left"
   },
@@ -739,12 +739,12 @@
    "path": 1,
    "position": null,
    "min_round": 18,
-   "by_round": 18,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 872.8,
    "book_slot": null
   },
   {
@@ -754,12 +754,12 @@
    "path": 0,
    "position": null,
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -769,12 +769,12 @@
    "path": 0,
    "position": null,
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -787,12 +787,12 @@
     21.09
    ],
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 5,
    "position_side": "left"
   },
@@ -806,12 +806,12 @@
     66.18
    ],
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 3,
    "position_side": "left"
   },
@@ -822,12 +822,12 @@
    "path": 1,
    "position": null,
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -837,12 +837,12 @@
    "path": 0,
    "position": null,
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -852,12 +852,12 @@
    "path": 1,
    "position": null,
    "min_round": 19,
-   "by_round": 19,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2590.0,
    "book_slot": null
   },
   {
@@ -867,12 +867,12 @@
    "path": 0,
    "position": null,
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1495.9,
    "book_slot": null
   },
   {
@@ -885,12 +885,12 @@
     91.15
    ],
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 4,
    "position_side": "left"
   },
@@ -901,12 +901,12 @@
    "path": 1,
    "position": null,
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -916,12 +916,12 @@
    "path": 0,
    "position": null,
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -931,12 +931,12 @@
    "path": 0,
    "position": null,
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -949,12 +949,12 @@
     113.94
    ],
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 843.6,
    "book_slot": 5,
    "position_side": "left"
   },
@@ -965,12 +965,12 @@
    "path": 1,
    "position": null,
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1139.5,
    "book_slot": null
   },
   {
@@ -980,12 +980,12 @@
    "path": 0,
    "position": null,
    "min_round": 20,
-   "by_round": 20,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 349.5,
    "book_slot": null
   },
   {
@@ -995,12 +995,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1010,12 +1010,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1025,12 +1025,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -1040,12 +1040,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -1055,12 +1055,12 @@
    "path": 0,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1070,12 +1070,12 @@
    "path": 0,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -1088,12 +1088,12 @@
     62.06
    ],
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 6,
    "position_side": "left"
   },
@@ -1104,12 +1104,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1119,12 +1119,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1134,12 +1134,12 @@
    "path": 1,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -1149,12 +1149,12 @@
    "path": 0,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1164,7 +1164,7 @@
    "path": 0,
    "position": null,
    "min_round": 21,
-   "by_round": 21,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -1179,12 +1179,12 @@
    "path": 1,
    "position": null,
    "min_round": 22,
-   "by_round": 22,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 7165.9,
    "book_slot": null
   },
   {
@@ -1197,12 +1197,12 @@
     113.7
    ],
    "min_round": 22,
-   "by_round": 22,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 6,
    "position_side": "left"
   },
@@ -1213,12 +1213,12 @@
    "path": 1,
    "position": null,
    "min_round": 22,
-   "by_round": 22,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -1228,12 +1228,12 @@
    "path": 0,
    "position": null,
    "min_round": 22,
-   "by_round": 22,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1243,12 +1243,12 @@
    "path": 0,
    "position": null,
    "min_round": 22,
-   "by_round": 22,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -1261,12 +1261,12 @@
     141.33
    ],
    "min_round": 22,
-   "by_round": 22,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 7,
    "position_side": "left"
   },
@@ -1277,12 +1277,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1292,12 +1292,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -1307,12 +1307,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -1325,12 +1325,12 @@
     171.64
    ],
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 8,
    "position_side": "left"
   },
@@ -1341,12 +1341,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -1356,12 +1356,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1371,12 +1371,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -1389,12 +1389,12 @@
     197.09
    ],
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 9,
    "position_side": "left"
   },
@@ -1408,12 +1408,12 @@
     102.79
    ],
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 7,
    "position_side": "left"
   },
@@ -1424,12 +1424,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1439,12 +1439,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1454,12 +1454,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1469,12 +1469,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -1484,12 +1484,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -1499,12 +1499,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -1517,12 +1517,12 @@
     144.48
    ],
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 8,
    "position_side": "left"
   },
@@ -1533,12 +1533,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1548,12 +1548,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1563,12 +1563,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4100.9,
    "book_slot": null
   },
   {
@@ -1578,12 +1578,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1593,12 +1593,12 @@
    "path": 1,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -1608,12 +1608,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1623,12 +1623,12 @@
    "path": 0,
    "position": null,
    "min_round": 23,
-   "by_round": 23,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -1638,12 +1638,12 @@
    "path": 1,
    "position": null,
    "min_round": 24,
-   "by_round": 24,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -1656,12 +1656,12 @@
     188.36
    ],
    "min_round": 24,
-   "by_round": 24,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 9,
    "position_side": "left"
   },
@@ -1672,12 +1672,12 @@
    "path": 1,
    "position": null,
    "min_round": 24,
-   "by_round": 24,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1687,12 +1687,12 @@
    "path": 1,
    "position": null,
    "min_round": 24,
-   "by_round": 24,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1702,12 +1702,12 @@
    "path": 0,
    "position": null,
    "min_round": 24,
-   "by_round": 24,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1717,12 +1717,12 @@
    "path": 1,
    "position": null,
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3715.4,
    "book_slot": null
   },
   {
@@ -1735,12 +1735,12 @@
     185.7
    ],
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 10,
    "position_side": "left"
   },
@@ -1751,12 +1751,12 @@
    "path": 1,
    "position": null,
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 7933.1,
    "book_slot": null
   },
   {
@@ -1766,12 +1766,12 @@
    "path": 1,
    "position": null,
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1781,12 +1781,12 @@
    "path": 1,
    "position": null,
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4689.0,
    "book_slot": null
   },
   {
@@ -1796,12 +1796,12 @@
    "path": 0,
    "position": null,
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1811,12 +1811,12 @@
    "path": 1,
    "position": null,
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3494.9,
    "book_slot": null
   },
   {
@@ -1829,12 +1829,12 @@
     80.73
    ],
    "min_round": 25,
-   "by_round": 25,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 11,
    "position_side": "left"
   },
@@ -1845,12 +1845,12 @@
    "path": 1,
    "position": null,
    "min_round": 26,
-   "by_round": 26,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 7802.6,
    "book_slot": null
   },
   {
@@ -1863,12 +1863,12 @@
     121.21
    ],
    "min_round": 26,
-   "by_round": 26,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 12,
    "position_side": "left"
   },
@@ -1879,12 +1879,12 @@
    "path": 1,
    "position": null,
    "min_round": 26,
-   "by_round": 26,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1894,12 +1894,12 @@
    "path": 1,
    "position": null,
    "min_round": 26,
-   "by_round": 26,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1909,12 +1909,12 @@
    "path": 1,
    "position": null,
    "min_round": 26,
-   "by_round": 26,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -1924,12 +1924,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -1939,12 +1939,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -1954,12 +1954,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -1969,12 +1969,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -1984,12 +1984,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -1999,12 +1999,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -2014,12 +2014,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9750.0,
    "book_slot": null
   },
   {
@@ -2029,12 +2029,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 24000.0,
    "book_slot": null
   },
   {
@@ -2047,12 +2047,12 @@
     221.82
    ],
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 10,
    "position_side": "left"
   },
@@ -2063,12 +2063,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -2078,12 +2078,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2093,12 +2093,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -2111,12 +2111,12 @@
     249.7
    ],
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 11,
    "position_side": "left"
   },
@@ -2127,12 +2127,12 @@
    "path": 1,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -2142,12 +2142,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2157,12 +2157,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -2172,12 +2172,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -2187,12 +2187,12 @@
    "path": 0,
    "position": null,
    "min_round": 27,
-   "by_round": 27,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -2205,12 +2205,12 @@
     161.45
    ],
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 13,
    "position_side": "left"
   },
@@ -2221,12 +2221,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2236,12 +2236,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -2251,12 +2251,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -2266,12 +2266,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -2281,12 +2281,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -2296,12 +2296,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -2311,12 +2311,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -2329,12 +2329,12 @@
     103.27
    ],
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 487.5,
    "book_slot": 1,
    "position_side": "left"
   },
@@ -2345,12 +2345,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 180.0,
    "book_slot": null
   },
   {
@@ -2360,12 +2360,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 900.0,
    "book_slot": null
   },
   {
@@ -2375,12 +2375,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3300.0,
    "book_slot": null
   },
   {
@@ -2390,12 +2390,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 225.0,
    "book_slot": null
   },
   {
@@ -2405,12 +2405,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 450.0,
    "book_slot": null
   },
   {
@@ -2420,7 +2420,7 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "Strong",
    "timing": "any",
@@ -2438,12 +2438,12 @@
     232.97
    ],
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 12,
    "position_side": "left"
   },
@@ -2454,12 +2454,12 @@
    "path": 1,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -2469,12 +2469,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2484,12 +2484,12 @@
    "path": 0,
    "position": null,
    "min_round": 28,
-   "by_round": 28,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -2502,12 +2502,12 @@
     202.91
    ],
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 14,
    "position_side": "left"
   },
@@ -2518,12 +2518,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2533,12 +2533,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -2548,12 +2548,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -2563,12 +2563,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -2578,12 +2578,12 @@
    "path": 0,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -2593,12 +2593,12 @@
    "path": 0,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -2611,12 +2611,12 @@
     294.3
    ],
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 15,
    "position_side": "left"
   },
@@ -2627,12 +2627,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2642,12 +2642,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -2657,12 +2657,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -2672,12 +2672,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -2687,12 +2687,12 @@
    "path": 0,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -2702,12 +2702,12 @@
    "path": 0,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -2720,12 +2720,12 @@
     295.76
    ],
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 16,
    "position_side": "left"
   },
@@ -2736,12 +2736,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2751,12 +2751,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -2766,12 +2766,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -2781,12 +2781,12 @@
    "path": 1,
    "position": null,
    "min_round": 29,
-   "by_round": 29,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -2796,12 +2796,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -2811,12 +2811,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -2826,7 +2826,7 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -2844,12 +2844,12 @@
     245.58
    ],
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 17,
    "position_side": "left"
   },
@@ -2860,12 +2860,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -2875,12 +2875,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -2890,12 +2890,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -2905,12 +2905,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -2920,12 +2920,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -2935,12 +2935,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -2953,12 +2953,12 @@
     255.52
    ],
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 487.5,
    "book_slot": 2,
    "position_side": "left"
   },
@@ -2969,12 +2969,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 180.0,
    "book_slot": null
   },
   {
@@ -2984,12 +2984,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 900.0,
    "book_slot": null
   },
   {
@@ -2999,12 +2999,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 225.0,
    "book_slot": null
   },
   {
@@ -3014,12 +3014,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 450.0,
    "book_slot": null
   },
   {
@@ -3029,7 +3029,7 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "Strong",
    "timing": "any",
@@ -3044,12 +3044,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 3300.0,
    "book_slot": null
   },
   {
@@ -3062,12 +3062,12 @@
     298.18
    ],
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 18,
    "position_side": "left"
   },
@@ -3078,12 +3078,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3093,12 +3093,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -3108,12 +3108,12 @@
    "path": 1,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -3123,12 +3123,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -3138,12 +3138,12 @@
    "path": 0,
    "position": null,
    "min_round": 30,
-   "by_round": 30,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -3153,12 +3153,12 @@
    "path": 1,
    "position": null,
    "min_round": 31,
-   "by_round": 31,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -3168,12 +3168,12 @@
    "path": 0,
    "position": null,
    "min_round": 31,
-   "by_round": 31,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 68825.3,
    "book_slot": null
   },
   {
@@ -3183,12 +3183,12 @@
    "path": 0,
    "position": null,
    "min_round": 32,
-   "by_round": 32,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3198,12 +3198,12 @@
    "path": 0,
    "position": null,
    "min_round": 32,
-   "by_round": 32,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -3213,12 +3213,12 @@
    "path": 0,
    "position": null,
    "min_round": 32,
-   "by_round": 32,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3228,12 +3228,12 @@
    "path": 0,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -3243,12 +3243,12 @@
    "path": 0,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3258,12 +3258,12 @@
    "path": 0,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3276,12 +3276,12 @@
     229.58
    ],
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 13,
    "position_side": "left"
   },
@@ -3292,12 +3292,12 @@
    "path": 1,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1275.0,
    "book_slot": null
   },
   {
@@ -3307,12 +3307,12 @@
    "path": 0,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3322,12 +3322,12 @@
    "path": 0,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -3337,12 +3337,12 @@
    "path": 1,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1200.0,
    "book_slot": null
   },
   {
@@ -3352,12 +3352,12 @@
    "path": 1,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9750.0,
    "book_slot": null
   },
   {
@@ -3367,12 +3367,12 @@
    "path": 1,
    "position": null,
    "min_round": 33,
-   "by_round": 33,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 24000.0,
    "book_slot": null
   },
   {
@@ -3382,12 +3382,12 @@
    "path": 0,
    "position": null,
    "min_round": 34,
-   "by_round": 34,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3397,12 +3397,12 @@
    "path": 0,
    "position": null,
    "min_round": 34,
-   "by_round": 34,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -3412,12 +3412,12 @@
    "path": 0,
    "position": null,
    "min_round": 34,
-   "by_round": 34,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 60607.6,
    "book_slot": null
   },
   {
@@ -3430,12 +3430,12 @@
     266.67
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 14,
    "position_side": "left"
   },
@@ -3446,12 +3446,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3461,12 +3461,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -3476,12 +3476,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3491,12 +3491,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -3509,12 +3509,12 @@
     300.36
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 15,
    "position_side": "left"
   },
@@ -3525,12 +3525,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3540,12 +3540,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -3555,12 +3555,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3570,12 +3570,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -3588,12 +3588,12 @@
     264.48
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 16,
    "position_side": "left"
   },
@@ -3604,12 +3604,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3619,12 +3619,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -3634,12 +3634,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3649,12 +3649,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 56810.1,
    "book_slot": null
   },
   {
@@ -3667,12 +3667,12 @@
     240.48
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 17,
    "position_side": "left"
   },
@@ -3683,12 +3683,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3698,12 +3698,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -3713,12 +3713,12 @@
    "path": 0,
    "position": null,
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -3731,12 +3731,12 @@
     214.79
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 18,
    "position_side": "left"
   },
@@ -3750,12 +3750,12 @@
     188.36
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 19,
    "position_side": "left"
   },
@@ -3769,12 +3769,12 @@
     161.45
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 20,
    "position_side": "left"
   },
@@ -3788,12 +3788,12 @@
     134.79
    ],
    "min_round": 35,
-   "by_round": 35,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 21,
    "position_side": "left"
   },
@@ -3807,12 +3807,12 @@
     109.33
    ],
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 22,
    "position_side": "left"
   },
@@ -3826,12 +3826,12 @@
     82.91
    ],
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1125.0,
    "book_slot": 23,
    "position_side": "left"
   },
@@ -3842,7 +3842,7 @@
    "path": 0,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -3857,7 +3857,7 @@
    "path": 0,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -3872,7 +3872,7 @@
    "path": 0,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -3887,7 +3887,7 @@
    "path": 0,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -3905,12 +3905,12 @@
     75.39
    ],
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 19,
    "position_side": "left"
   },
@@ -3921,12 +3921,12 @@
    "path": 1,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -3936,12 +3936,12 @@
    "path": 1,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -3951,12 +3951,12 @@
    "path": 1,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -3966,12 +3966,12 @@
    "path": 1,
    "position": null,
    "min_round": 36,
-   "by_round": 36,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -3981,12 +3981,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -3996,12 +3996,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -4014,12 +4014,12 @@
     32.48
    ],
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1650.0,
    "book_slot": 20,
    "position_side": "left"
   },
@@ -4030,12 +4030,12 @@
    "path": 1,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -4045,12 +4045,12 @@
    "path": 1,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 5250.0,
    "book_slot": null
   },
   {
@@ -4060,12 +4060,12 @@
    "path": 1,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 4200.0,
    "book_slot": null
   },
   {
@@ -4075,12 +4075,12 @@
    "path": 1,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 8550.0,
    "book_slot": null
   },
   {
@@ -4090,12 +4090,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -4105,12 +4105,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 2250.0,
    "book_slot": null
   },
   {
@@ -4120,12 +4120,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -4135,12 +4135,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -4150,12 +4150,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -4165,12 +4165,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -4180,12 +4180,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -4195,12 +4195,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -4210,12 +4210,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -4225,12 +4225,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -4240,12 +4240,12 @@
    "path": 0,
    "position": null,
    "min_round": 37,
-   "by_round": 37,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 75000.0,
    "book_slot": null
   },
   {
@@ -4255,12 +4255,12 @@
    "path": 0,
    "position": null,
    "min_round": 38,
-   "by_round": 38,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 375.0,
    "book_slot": null
   },
   {
@@ -4270,12 +4270,12 @@
    "path": 0,
    "position": null,
    "min_round": 38,
-   "by_round": 38,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1500.0,
    "book_slot": null
   },
   {
@@ -4285,12 +4285,12 @@
    "path": 0,
    "position": null,
    "min_round": 38,
-   "by_round": 38,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 9000.0,
    "book_slot": null
   },
   {
@@ -4300,7 +4300,7 @@
    "path": 0,
    "position": null,
    "min_round": 38,
-   "by_round": 38,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4315,7 +4315,7 @@
    "path": 0,
    "position": null,
    "min_round": 38,
-   "by_round": 38,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4330,7 +4330,7 @@
    "path": 0,
    "position": null,
    "min_round": 39,
-   "by_round": 39,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4345,7 +4345,7 @@
    "path": 0,
    "position": null,
    "min_round": 39,
-   "by_round": 39,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4360,7 +4360,7 @@
    "path": 0,
    "position": null,
    "min_round": 39,
-   "by_round": 39,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4375,7 +4375,7 @@
    "path": 0,
    "position": null,
    "min_round": 39,
-   "by_round": 39,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4390,7 +4390,7 @@
    "path": 0,
    "position": null,
    "min_round": 39,
-   "by_round": 39,
+   "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
@@ -4509,489 +4509,14 @@
     "K": 6,
     "K0": 3,
     "max_edit": 2,
-    "rate_factor": 2.0
+    "rate_factor": 2.0,
+    "never_round": 999,
+    "min_cash_cap": 1.5
    },
    "dataset": {
     "dir": "real_matches",
-    "manifest_sha256": "3202677388f081a7bbef1f7aa975678b349d980f0b55d06102a6cb9dd91d7d9c"
+    "manifest_sha256": "8ce6aaddbbaa9fe10b52987476753385af31c0ba4fc94d7e3a3a2b2f5465814b"
    }
-  },
-  "eval": {
-   "start": {
-    "map": "circuit_board",
-    "broken": 5,
-    "violation": 79,
-    "first_break": 4,
-    "lives_within": 26,
-    "eco_adv": -10729.5,
-    "win_rate": 0.333,
-    "worst": [
-     [
-      4,
-      "17xPinkSpaced1|allout|boost:first",
-      39,
-      "BROKEN"
-     ],
-     [
-      8,
-      "8xPinkSpaced1+r|allout|boost:first",
-      1,
-      "held"
-     ],
-     [
-      10,
-      "11xBlackSpaced1+r|allout|boost:first [armed target:Strong+sell_buy]",
-      1,
-      "held"
-     ],
-     [
-      12,
-      "23xPinkSpaced1|allout|boost:first [armed sell_buy]",
-      3,
-      "held"
-     ],
-     [
-      13,
-      "2xZebraSpaced1+c+r|allout|boost:first [armed target:Strong+sell_buy]",
-      1,
-      "held"
-     ],
-     [
-      15,
-      "1xCeramicSpaced1+c+r|allout [armed target:First+sell_buy]",
-      13,
-      "BROKEN"
-     ],
-     [
-      18,
-      "1xCeramicSpaced1+c+r|allout|boost:first [armed target:First+sell_buy]",
-      73,
-      "BROKEN"
-     ],
-     [
-      20,
-      "dead",
-      0,
-      "BROKEN"
-     ],
-     [
-      22,
-      "dead",
-      0,
-      "BROKEN"
-     ]
-    ],
-    "checkpoints": [
-     {
-      "round": 4,
-      "lives": 121,
-      "max_lost": 39,
-      "tolerance": 38,
-      "cash": 683,
-      "opp_cash": 627,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 28
-     },
-     {
-      "round": 8,
-      "lives": 113,
-      "max_lost": 17,
-      "tolerance": 35,
-      "cash": 186,
-      "opp_cash": 6,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 17
-     },
-     {
-      "round": 10,
-      "lives": 113,
-      "max_lost": 1,
-      "tolerance": 15,
-      "cash": 694,
-      "opp_cash": 203,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 41
-     },
-     {
-      "round": 12,
-      "lives": 113,
-      "max_lost": 7,
-      "tolerance": 15,
-      "cash": 350,
-      "opp_cash": 13,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 41
-     },
-     {
-      "round": 13,
-      "lives": 113,
-      "max_lost": 1,
-      "tolerance": 5,
-      "cash": 430,
-      "opp_cash": 93,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 60
-     },
-     {
-      "round": 15,
-      "lives": 98,
-      "max_lost": 13,
-      "tolerance": 11,
-      "cash": 905,
-      "opp_cash": 97,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 65
-     },
-     {
-      "round": 18,
-      "lives": 73,
-      "max_lost": 73,
-      "tolerance": 11,
-      "cash": 1536,
-      "opp_cash": 983,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 55
-     },
-     {
-      "round": 20,
-      "lives": 0,
-      "max_lost": 0,
-      "tolerance": 0,
-      "cash": 0,
-      "opp_cash": 162,
-      "preset": "",
-      "complete": true,
-      "judged": "0/0",
-      "exhausted": false,
-      "forks": 0
-     },
-     {
-      "round": 22,
-      "lives": 0,
-      "max_lost": 0,
-      "tolerance": 0,
-      "cash": 0,
-      "opp_cash": 162,
-      "preset": "",
-      "complete": true,
-      "judged": "0/0",
-      "exhausted": false,
-      "forks": 0
-     }
-    ],
-    "trajs": {
-     "adversary": {
-      "winner": 1,
-      "end_round": 19,
-      "lives": [
-       0,
-       150
-      ],
-      "eco_adv": -12380.4
-     },
-     "mirror": {
-      "winner": 0,
-      "end_round": 23,
-      "lives": [
-       144,
-       0
-      ],
-      "eco_adv": 1759.4
-     },
-     "eco": {
-      "winner": 1,
-      "end_round": 30,
-      "lives": [
-       0,
-       150
-      ],
-      "eco_adv": -9078.6
-     }
-    },
-    "forks": 307,
-    "wall_s": 89.52
-   },
-   "best": {
-    "map": "circuit_board",
-    "broken": 5,
-    "violation": 79,
-    "first_break": 4,
-    "lives_within": 26,
-    "eco_adv": -10729.5,
-    "win_rate": 0.333,
-    "worst": [
-     [
-      4,
-      "17xPinkSpaced1|allout|boost:first",
-      39,
-      "BROKEN"
-     ],
-     [
-      8,
-      "8xPinkSpaced1+r|allout|boost:first",
-      1,
-      "held"
-     ],
-     [
-      10,
-      "11xBlackSpaced1+r|allout|boost:first [armed target:Strong+sell_buy]",
-      1,
-      "held"
-     ],
-     [
-      12,
-      "23xPinkSpaced1|allout|boost:first [armed sell_buy]",
-      3,
-      "held"
-     ],
-     [
-      13,
-      "2xZebraSpaced1+c+r|allout|boost:first [armed target:Strong+sell_buy]",
-      1,
-      "held"
-     ],
-     [
-      15,
-      "1xCeramicSpaced1+c+r|allout [armed target:First+sell_buy]",
-      13,
-      "BROKEN"
-     ],
-     [
-      18,
-      "1xCeramicSpaced1+c+r|allout|boost:first [armed target:First+sell_buy]",
-      73,
-      "BROKEN"
-     ],
-     [
-      20,
-      "dead",
-      0,
-      "BROKEN"
-     ],
-     [
-      22,
-      "dead",
-      0,
-      "BROKEN"
-     ]
-    ],
-    "checkpoints": [
-     {
-      "round": 4,
-      "lives": 121,
-      "max_lost": 39,
-      "tolerance": 38,
-      "cash": 683,
-      "opp_cash": 627,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 28
-     },
-     {
-      "round": 8,
-      "lives": 113,
-      "max_lost": 17,
-      "tolerance": 35,
-      "cash": 186,
-      "opp_cash": 6,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 17
-     },
-     {
-      "round": 10,
-      "lives": 113,
-      "max_lost": 1,
-      "tolerance": 15,
-      "cash": 694,
-      "opp_cash": 203,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 41
-     },
-     {
-      "round": 12,
-      "lives": 113,
-      "max_lost": 7,
-      "tolerance": 15,
-      "cash": 350,
-      "opp_cash": 13,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 41
-     },
-     {
-      "round": 13,
-      "lives": 113,
-      "max_lost": 1,
-      "tolerance": 5,
-      "cash": 430,
-      "opp_cash": 93,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 60
-     },
-     {
-      "round": 15,
-      "lives": 98,
-      "max_lost": 13,
-      "tolerance": 11,
-      "cash": 905,
-      "opp_cash": 97,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 65
-     },
-     {
-      "round": 18,
-      "lives": 73,
-      "max_lost": 73,
-      "tolerance": 11,
-      "cash": 1536,
-      "opp_cash": 983,
-      "preset": "lenient",
-      "complete": true,
-      "judged": "16/16",
-      "exhausted": false,
-      "forks": 55
-     },
-     {
-      "round": 20,
-      "lives": 0,
-      "max_lost": 0,
-      "tolerance": 0,
-      "cash": 0,
-      "opp_cash": 162,
-      "preset": "",
-      "complete": true,
-      "judged": "0/0",
-      "exhausted": false,
-      "forks": 0
-     },
-     {
-      "round": 22,
-      "lives": 0,
-      "max_lost": 0,
-      "tolerance": 0,
-      "cash": 0,
-      "opp_cash": 162,
-      "preset": "",
-      "complete": true,
-      "judged": "0/0",
-      "exhausted": false,
-      "forks": 0
-     }
-    ],
-    "trajs": {
-     "adversary": {
-      "winner": 1,
-      "end_round": 19,
-      "lives": [
-       0,
-       150
-      ],
-      "eco_adv": -12380.4
-     },
-     "mirror": {
-      "winner": 0,
-      "end_round": 23,
-      "lives": [
-       144,
-       0
-      ],
-      "eco_adv": 1759.4
-     },
-     "eco": {
-      "winner": 1,
-      "end_round": 30,
-      "lives": [
-       0,
-       150
-      ],
-      "eco_adv": -9078.6
-     }
-    },
-    "forks": 307,
-    "wall_s": 89.52
-   }
-  },
-  "eval_config": {
-   "checkpoints": [
-    4,
-    8,
-    10,
-    12,
-    13,
-    15,
-    18,
-    20,
-    22
-   ],
-   "probes": [
-    13,
-    22,
-    30
-   ],
-   "kinds": [
-    "adversary",
-    "mirror",
-    "eco"
-   ],
-   "max_round": 30,
-   "seed": 1,
-   "side": 0,
-   "opponent": "meta",
-   "decision_period_ticks": 6,
-   "bank_rounds": 2,
-   "cash_source": "model",
-   "cash_preset": "lenient",
-   "leak_tolerance": "table",
-   "respect_reserve": true,
-   "threat_horizon_s": 6.0,
-   "threat_sim_s": 15.0,
-   "threat_variants": 8,
-   "adversary_plans": 16,
-   "adversary_pairs": 6,
-   "adversary_spacings": "allout,spaced:2",
-   "vuln_forks": 128,
-   "vuln_pairs": 3,
-   "tolerance_frac": 0.1,
-   "tolerance_max": 1000,
-   "react_steps": 4
-  },
-  "eval_note": "pro line, no search: 'start' and 'best' are both the line's own evaluation (prolines evaluate, 2026-10-31)"
+  }
  }
 }
