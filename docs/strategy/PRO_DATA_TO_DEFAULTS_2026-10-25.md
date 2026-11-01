@@ -906,4 +906,9 @@ Still open:
   14 in 84 (dataset: 29 surrenders, 24 disconnects of 320). Fix: `prolines build --min-rounds N` (default 10;
   recorded in `meta.pro.params`) drops rows with `last_round < N` before clustering, and the loadout table's
   `build` drops the same games; then rebuild the lines and the table, `prolines evaluate`, and the paired run.
-  Opus branch `pro-min-rounds`, queued behind `dec-eco-target` (core cap).
+  Scan of the 339 lines (2026-11-01): 9 lines have no eco window, 8 of them from games of 1-4 rounds; a gate at
+  10 rounds drops 24 lines (20 per-map, 4 pool) and keeps 315, at 14 it would drop 84. The loadout table's two
+  per-side splits (interchange, snowy_castle) rest on right-side top rows of 2 games; the same branch adds a
+  split guard (`split_top_min_n` = 3: both sides' top rows need 3 games) and leaves `min_n` alone (the top `any`
+  row has 1 game on 8 of the 50 maps and 2 on 19). Opus branch `pro-min-rounds`, queued behind `dec-eco-target`
+  (core cap).
