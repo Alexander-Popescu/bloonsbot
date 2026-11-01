@@ -452,3 +452,11 @@ the line's place steps decide the spot (the medoid's `slot`, resolved by the pla
 consulted, so the 110 px is a property of the lines, not of either book. Fix to make: a pro line's place step
 carries the medoid's recorded (x, y) and the player places there (snapped to a legal spot), falling back to the
 slot; then the follow seat should approach the bare seat's 33.7 px pro-book median.
+
+*Spots fix landed (2026-11-01, lines rebuilt with the medoid's recorded spot and side, `pro-line-spots`; same 1000
+positions, `--behaviour pro --follow-loadout`):* place bot acted 216 / 250, same tower 0.435, human tower in
+candidates 0.372, **spot median 41.8 px** (was 106); upgrade 233 / 250, same tower 0.502. The spot distance fell
+by 60 % with every other column unchanged, as the diagnosis predicted: the follow seat now places where the
+recorded pro did whenever it places the same tower, and the remaining 42 px (vs the bare seat's 33.7 px) is the
+one-member lines whose medoid is another match than the position's. Tower choice (0.435) is now the follow seat's
+open column: it is the line's step order, not the spot.
