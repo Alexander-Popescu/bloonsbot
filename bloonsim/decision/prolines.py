@@ -824,6 +824,9 @@ RUSH_WINDOW_SLACK_S = 2.0
 #: windows drop a median 50 % of a slot's steps: section 8's "above ~40 % the window is eating the plan"); True: the
 #: design's literal rule (every ``rush_events`` event)
 ECO_RUSHES = False
+#: [proline-eco] a scheduled eco send of a full line (:func:`full_eco_schedule`) waits at most this long for cash and
+#: a queue slot once its recorded tick has come, then it is skipped (never queued for later)
+ECO_SEND_MAX_WAIT_S = 3.0
 _TICK_S = 1.0 / 60.0
 
 
@@ -988,23 +991,89 @@ def full_rushes(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]], slo
     return tuple(sorted(out, key=lambda r: r.round))
 
 
+def _round_starts(rec: Mapping[str, Any], slot: int) -> dict[int, int]:
+    """``{round: start tick}`` of ``slot`` from the record's ``rounds`` (rounds without a start left out)."""
+    out: dict[int, int] = {}
+    for e in rec.get("rounds") or ():
+        st = e.get("start") or ()
+        if int(slot) < len(st) and st[int(slot)] is not None:
+            out[int(e["round"])] = int(st[int(slot)])
+    return out
+
+
+def full_eco_schedule(rec: Mapping[str, Any], slot: int, *, run_ticks: int = 6) -> tuple[Any, ...]:
+    """[proline-eco] The slot's own eco sends (the record's ``sends`` rows with ``p == slot`` that
+    ``dataset_tables._is_eco_send`` calls eco sends) as scheduled sends at the pro's tick: one ``players.scripted.Rush``
+    per run of identical sends (bloonset, camo, regrow) each at most ``run_ticks`` (the player's decision period,
+    ``ScriptConfig.think_every_ticks``) after the run's previous one, ``count`` = the run's length. A run is the sends
+    one decision of ours would issue together; nothing is merged across a longer gap, so every send keeps its own
+    tick. ``round`` = the recorded round (at least 1: the scripted rush machinery waits out round 0), ``delay_s`` =
+    the run's first tick less the round's start tick in ``rec["rounds"]`` for the slot (the row's ``dt`` without
+    one), ``name`` = ``decision.player.LINE_ECO_PREFIX`` + the first tick, ``min_cash`` 0, ``max_wait_s`` =
+    :data:`ECO_SEND_MAX_WAIT_S` and ``window_s`` = the run's span + :data:`ECO_SEND_MAX_WAIT_S`: a send the pro could
+    afford and we cannot (or with the send queue full) is skipped after that wait, never queued for later. Ordered by
+    tick."""
+    from bloonsim.decision.player import LINE_ECO_PREFIX
+    from bloonsim.players.scripted import Rush, RushSend
+    from bloonsim.trace import dataset_tables as DT
+
+    starts = _round_starts(rec, slot)
+    rows = sorted((s for s in rec.get("sends") or () if int(s["p"]) == int(slot) and s.get("bloonset")
+                   and DT._is_eco_send(dict(s))), key=lambda s: int(s["tick"]))
+    runs: list[list[Any]] = []  # [key, first row, last tick, count]
+    for s in rows:
+        key = (str(s["bloonset"]), bool(s.get("camo")), bool(s.get("regen")))
+        t = int(s["tick"])
+        if runs and runs[-1][0] == key and t - runs[-1][2] <= int(run_ticks) and int(s["r"]) == int(runs[-1][1]["r"]):
+            runs[-1][2] = t
+            runs[-1][3] += 1
+        else:
+            runs.append([key, s, t, 1])
+    out = []
+    for (b, c, g), s, t1, k in runs:
+        t0, r = int(s["tick"]), int(s["r"])
+        if r < 1:
+            r, delay = 1, 0
+        elif r in starts:
+            delay = max(0, t0 - starts[r])
+        else:
+            delay = max(0, int(s.get("dt") or 0))
+        out.append(Rush(round=r, name=f"{LINE_ECO_PREFIX}{t0}", sends=(RushSend(bloonset=b, camo=c, regrow=g, count=k),),
+                        delay_s=round(delay * _TICK_S, 2), min_cash=0.0, max_wait_s=ECO_SEND_MAX_WAIT_S,
+                        window_s=round((t1 - t0) * _TICK_S + ECO_SEND_MAX_WAIT_S, 2)))
+    return tuple(out)
+
+
 def full_line(rec: Mapping[str, Any], slot: int, *, price: PriceFn | None = None, base: Line | None = None,
-              dataset: Mapping[str, Any] | None = None, eco_rushes: bool | None = None) -> Line:
+              dataset: Mapping[str, Any] | None = None, eco_rushes: bool | None = None,
+              eco_schedule: bool = True) -> Line:
     """The full recorded line of ``rec``'s ``slot`` (design section 3): the slot's whole purchase sequence as steps
-    (:func:`full_steps`, the opponent's rush windows' steps dropped), its eco windows (:func:`eco_windows` of the one
-    row), its rush events as scheduled rushes (:func:`full_rushes`), ``base.towers`` = the record's loadout without
-    the lottery tower (``players.pro.record_slot``). ``eco_rushes`` (default :data:`ECO_RUSHES`): False = only the
-    rush events with a wave that is not an eco send count (:func:`attack_events`), both for the opponent's
-    reactive windows and for the slot's own scheduled rushes; True = every ``dataset_tables.rush_events`` event
-    (the design's literal rule). ``meta.pro``: ``match_id``, ``slot``, ``name``, ``rank``, ``side``, ``map``,
-    ``mode`` / ``ruleset``, ``reactive_steps`` (steps left out as reactions), ``steps`` (the recorded / kept /
-    dropped counts and the reactive share), ``rush_events`` (the slot's events, the eco-only ones among them, the
-    rushes made, the opponent's windows), ``opp_rush_windows``, ``params``, ``dataset``. Validated as a stored line
-    is."""
+    (:func:`full_steps`, the opponent's rush windows' steps dropped), its rush events as scheduled rushes
+    (:func:`full_rushes`), its eco (below), ``base.towers`` = the record's loadout without the lottery tower
+    (``players.pro.record_slot``). ``eco_rushes`` (default :data:`ECO_RUSHES`): False = only the rush events with a
+    wave that is not an eco send count (:func:`attack_events`), both for the opponent's reactive windows and for the
+    slot's own scheduled rushes; True = every ``dataset_tables.rush_events`` event (the design's literal rule).
+
+    ``eco_schedule`` (default True; branch ``proline-eco``, ROADMAP forward order item 4): the record's eco sends are
+    replayed as a schedule (:func:`full_eco_schedule`: each send at the pro's tick, cash permitting, skipped after
+    :data:`ECO_SEND_MAX_WAIT_S`; runs of identical sends within one decision period merged), placed among the
+    scheduled rushes in tick order, and the eco windows are off (one window from round 0, policy ``enabled`` False):
+    nothing runs as a quota, and the attack rushes never carry eco waves (``eco_rushes`` then only decides the
+    windows). The decision player fires them above its holds except while sends are on our field or a kill order is
+    out (``decision.player.SearchPlayer._fire_rush``); the reactions stay the bot's. False: the eco windows of the one
+    row (:func:`eco_windows`, a per-round quota the decision player's holds veto), the line as before the branch.
+
+    ``meta.pro``: ``match_id``, ``slot``, ``name``, ``rank``, ``side``, ``map``, ``mode`` / ``ruleset``,
+    ``reactive_steps`` (steps left out as reactions), ``steps`` (the recorded / kept / dropped counts and the reactive
+    share), ``rush_events`` (the slot's events, the eco-only ones among them, the attack rushes made and their rounds,
+    the opponent's windows; with ``eco_schedule`` also ``eco_sends`` / ``eco_entries``: the scheduled eco sends and
+    the entries they make), ``opp_rush_windows``, ``params`` (``eco_schedule`` and ``eco_send_max_wait_s`` among
+    them), ``dataset``. Validated as a stored line is."""
     from bloonsim.players.pro import record_slot
     from bloonsim.trace import dataset_tables as DT
 
     eco_rushes = ECO_RUSHES if eco_rushes is None else bool(eco_rushes)
+    eco_schedule = bool(eco_schedule)
     rec = dict(rec)
     slot = int(slot)
     mid = str(rec["match_id"])
@@ -1017,27 +1086,40 @@ def full_line(rec: Mapping[str, Any], slot: int, *, price: PriceFn | None = None
     windows = _rush_windows(events, slot)
     build, counts = full_steps(row["steps"], seq.side, towers, price, windows)
     ref = base if base is not None else strategy_line("meta", rushes=False)
-    eco = eco_windows([seq], ref.eco[0].policy)
-    rushes = full_rushes(rec, events, slot, eco_waves=eco_rushes)
+    rushes = full_rushes(rec, events, slot, eco_waves=eco_rushes and not eco_schedule)
+    if eco_schedule:
+        sched = full_eco_schedule(rec, slot, run_ticks=max(1, int(ref.base.think_every_ticks)))
+        eco: tuple[EcoWindow, ...] = (EcoWindow(from_round=0, policy=replace(ref.eco[0].policy, enabled=False)),)
+        # attack rushes and eco sends in one tick order (the scripted machinery plays one at a time, by round)
+        played = tuple(sorted(rushes + sched, key=lambda r: (r.round, r.delay_s)))
+    else:
+        sched = ()
+        eco = eco_windows([seq], ref.eco[0].policy)
+        played = rushes
     name = f"pro_full_{mid}_{slot}"
     own_all = [e for e in every if int(e["sender"]) == slot]
     own = [e for e in events if int(e["sender"]) == slot]
     rec_n = counts["recorded"]
+    re_meta: dict[str, Any] = {"own": len(own_all), "eco_only": len(own_all) - len(own), "rushes": len(rushes),
+                               "rounds": [int(r.round) for r in rushes], "opponent": len(windows),
+                               "opponent_eco_only": sum(1 for e in every if int(e["sender"]) != slot) - len(windows)}
+    params: dict[str, Any] = {"min_cash_cap": MIN_CASH_CAP, "never_round": NEVER_ROUND, "eco_rushes": eco_rushes,
+                              "rush_window_ticks": DT.RUSH_WINDOW_TICKS, "rush_max_wait_s": RUSH_MAX_WAIT_S,
+                              "rush_window_slack_s": RUSH_WINDOW_SLACK_S, "eco_schedule": eco_schedule}
+    if eco_schedule:
+        re_meta["eco_sends"] = sum(s.count for r in sched for s in r.sends)
+        re_meta["eco_entries"] = len(sched)
+        params["eco_send_max_wait_s"] = ECO_SEND_MAX_WAIT_S
     meta = {"pro": {"match_id": mid, "slot": slot, "name": cand["name"], "rank": cand["rank"], "side": seq.side,
                     "map": str(rec.get("map")), "mode": cand["mode"], "ruleset": cand["ruleset"],
                     "towers": list(towers), "reactive_steps": counts["reactive"],
                     "steps": {**counts, "reactive_share": round(counts["reactive"] / rec_n, 4) if rec_n else 0.0},
-                    "rush_events": {"own": len(own_all), "eco_only": len(own_all) - len(own), "rushes": len(rushes),
-                                    "rounds": [int(r.round) for r in rushes], "opponent": len(windows),
-                                    "opponent_eco_only": sum(1 for e in every if int(e["sender"]) != slot)
-                                    - len(windows)},
+                    "rush_events": re_meta,
                     "opp_rush_windows": [list(w) for w in windows],
-                    "params": {"min_cash_cap": MIN_CASH_CAP, "never_round": NEVER_ROUND, "eco_rushes": eco_rushes,
-                               "rush_window_ticks": DT.RUSH_WINDOW_TICKS, "rush_max_wait_s": RUSH_MAX_WAIT_S,
-                               "rush_window_slack_s": RUSH_WINDOW_SLACK_S},
+                    "params": params,
                     "dataset": dict(dataset or {})}}
     line = Line(name=name, eco=eco, build=build,
-                base=replace(ref.base, towers=towers, name=name, rushes=rushes, rush_schedule=()),
+                base=replace(ref.base, towers=towers, name=name, rushes=played, rush_schedule=()),
                 map_name=str(rec.get("map") or ""), meta=meta)
     return line_from_dict(json.loads(json.dumps(line_to_dict(line))))  # validated as a stored line is
 
@@ -1098,11 +1180,22 @@ def _save_atomic(line: Line, p: Path) -> Path:
 
 def ensure_full(match_id: str, slot: int, *, dataset: str | Path | None = None,
                 out_dir: str | Path | None = None) -> Path:
-    """The path of the full line of ``(match_id, slot)``, built first when the file is missing."""
+    """The path of the full line of ``(match_id, slot)``, built first when the file is missing or was built before
+    the eco schedule (``meta.pro.params.eco_schedule`` not true: [proline-eco], the stored line still has the
+    record's eco as quota windows)."""
     p = full_line_path(str(match_id), int(slot), out_dir)
-    if not p.is_file():
+    if not p.is_file() or not _has_eco_schedule(p):
         build_full(match_id, slot, dataset=dataset, out_dir=out_dir)
     return p
+
+
+def _has_eco_schedule(p: Path) -> bool:
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    params = ((d.get("meta") or {}).get("pro") or {}).get("params") or {}
+    return params.get("eco_schedule") is True
 
 
 def resolve_line(ref: str, *, dataset: str | Path | None = None) -> tuple[Line, str]:
@@ -1133,6 +1226,8 @@ def full_summary(line: Line) -> str:
     re_ = pro.get("rush_events") or {}
     eco = ", ".join(f"r{w.from_round}+:{'on' if w.policy.enabled else 'off'}"
                     + (f"@{w.policy.sends_per_round:g}" if w.policy.sends_per_round else "") for w in line.eco)
+    if "eco_sends" in re_:  # [proline-eco] the record's eco sends as a schedule
+        eco += f", schedule {re_['eco_sends']} sends in {re_.get('eco_entries')} entries"
     return (f"{pro.get('match_id')}/{pro.get('slot')} {pro.get('map')} {pro.get('side')} {pro.get('name')!r} "
             f"{'+'.join(line.towers)}: steps {st.get('kept')} kept of {st.get('recorded')} (reactive "
             f"{st.get('reactive')} = {100 * float(st.get('reactive_share') or 0):.0f}%, outside the loadout "
