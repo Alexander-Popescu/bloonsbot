@@ -32,6 +32,14 @@ the measured reaction window. (2) B8: the human reaction model in the robust kil
 (`PRO_DATA_TO_DEFAULTS` §3, §3b) so the economy stops being frozen by the lines. (4) `proline` replays the record's
 eco as a schedule, then one paired run. (5) In parallel and owner-gated: E4 -> E5 -> E10. No evaluation run before
 (1)-(3) land; the D9 score is the loop.
+**Status 2026-11-01 evening:** (1)-(3) landed (branches dec-threat-classes, dec-kill-human, pro-openings, dec-eco-target)
+and the week's one paired run went 0-0-40 against the rusher, median death round 4, where the morning's run of the
+old full lines was 6-0-34 (`docs/strategy/results/pro_paired_threat_2026-11-01.md`, Reading). Two logged games show
+why: (A) the rebuilt openings have `min_cash` 0 and the player's default eco, so eco spends every dollar between
+purchases and the bot cannot pay for a rush fix (branch `pro-opening-cash`: openings keep the pro's capped
+`min_cash`); (B) nobody aims the Dartling Gun, so Dartling-first openings leak plain reds (branch `dec-aim`: an
+auto-aim stand-in in the engine plus the live aim action). (4) is in progress on branch `proline-eco`. The eco income
+target (`eco.target`) stays unset in pro.json until (A) is fixed. Next paired run: next week, same arms.
 
 Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder: every top arena** (ZOMG Superdome, BFB
 Colosseum, the boss arenas, tournaments; decisions log 2026-10-28 / 2026-10-29 / 2026-11-01), played under
