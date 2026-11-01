@@ -121,3 +121,15 @@ the two measures can be read side by side.
 * Two Engineers / sentries, Ace re-path bursts, Knock Out targets: not line steps; the decision player's own
   commands replace them (the Ace stays on its default path: a small coverage loss, see
   `replay_ace_modes_2026-10-31.md`).
+
+## Status 2026-11-01 (first run)
+
+`docs/strategy/results/pro_reacting_2026-11-01.md`: the bot with the kill finder off beat the reacting pro 77-0-3.
+The pro-copy's income at round 14 is a median $153 below the recorded pro's own at that tick (median $322 vs $477,
+49 games): the one-row eco windows run as a quota the decision player's holds veto, so the record's eco is not
+reproduced, and the seat over-builds (tower value $8-10k at round 14) and loses in rounds 19-32. **Open item before
+`proline` is part of the champion gate (review 2026-11-01, `AGENT_RULES` §4 (b)):** replay the record's eco sends
+as a schedule (the send the pro made, at the pro's tick, cash permitting), never as a quota; keep the reactions
+the bot's. Acceptance: pro-copy income at round 14 within one send of the record's on the records that reached
+round 14. Also seen: the bot without the pro lines ecos to $508 at round 14 (above the pro median), which confirms
+that the stored lines, not the finders, froze the pro arm's income in the paired runs.
