@@ -98,11 +98,12 @@ default eco instead of the pro's eco windows) and the threat classes (4a702c6).
   pro had when buying it, e.g. $1125 before the Dartling), so eco paused while the line saved for its next
   purchase. The rebuilt openings have `min_cash` 0 and the meta strategy's default eco (start round 2,
   throughput, no quota), so between purchases the eco rung spends every dollar and the bot never has the cash
-  to react to a rush. This hits every map (interchange and snowy_castle play Bloonchipper openings and died 0-4
-  too, where the morning run died at rounds 14-23). The threat classes are not the cause: the holds in the log
-  are ordinary fix holds that cannot be paid.
-* **B. Nobody aims the Dartling Gun.** Park, the_rift and offside play the pooled row BananaFarm+DartlingGun+
-  GlueGunner, whose opening is Dartling first. In the real game a Dartling fires at the mouse pointer; the pros
+  to react to a rush. The threat classes are not the cause: the holds in the log are ordinary fix holds that
+  cannot be paid.
+* **B. Nobody aims the Dartling Gun.** With the rebuilt loadout table every one of the 39 maps plays the pooled
+  row BananaFarm+DartlingGun+GlueGunner (a per-map row needs 10 games, the per-map rows have 2-5), whose opening
+  is Dartling first, so all 40 games opened with a Dartling; 60 of the 319 stored openings open with a Dartling
+  and 92 carry a Dartling or Mortar. In the real game a Dartling fires at the mouse pointer; the pros
   in the recordings aim it by hand all game (the D9 yardstick lists "Dartling aim x30" among the human
   reactions). No bot player ever sends a `SetAimPoint` action, and the engine's stand-in for an un-aimed manual
   tower is "fire at the first bloon anywhere on the track" (global First, no range check), so most darts fly at

@@ -37,7 +37,8 @@ and the week's one paired run went 0-0-40 against the rusher, median death round
 old full lines was 6-0-34 (`docs/strategy/results/pro_paired_threat_2026-11-01.md`, Reading). Two logged games show
 why: (A) the rebuilt openings have `min_cash` 0 and the player's default eco, so eco spends every dollar between
 purchases and the bot cannot pay for a rush fix (branch `pro-opening-cash`: openings keep the pro's capped
-`min_cash`); (B) nobody aims the Dartling Gun, so Dartling-first openings leak plain reds (branch `dec-aim`: an
+`min_cash`); (B) nobody aims the Dartling Gun, and the loadout table sends every map to the pooled Dartling-first row (per-map
+rows have 2-5 games, a row needs 10), so all 40 games leaked plain reds past a Dartling (branch `dec-aim`: an
 auto-aim stand-in in the engine plus the live aim action). (4) is in progress on branch `proline-eco`. The eco income
 target (`eco.target`) stays unset in pro.json until (A) is fixed. Next paired run: next week, same arms.
 
