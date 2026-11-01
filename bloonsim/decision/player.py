@@ -773,6 +773,66 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         need = self._need
         return need is not None and need.source == "event"
 
+    # ---- [dec-eco-target] the eco floor's income target (behaviour key ``eco.target``) ----
+    def _eco_target(self) -> str | None:
+        """The behaviour key ``eco.target`` (``"p25"`` / ``"p50"`` / ``"p75"``; None when absent or empty)."""
+        b = getattr(self, "behaviour", None)
+        v = b.get("eco.target") if b is not None else None
+        return str(v) if v else None
+
+    def _target_income(self, r: int) -> float | None:
+        """``target_income(r)``: the pro income curve (``decision/income_curve.json``) at the start of round ``r``
+        for the key's quantile, flat from the file's ``flat_from_round`` on; None when the key is off."""
+        q = self._eco_target()
+        if q is None:
+            return None
+        from bloonsim.decision.income_curve import load_income_curve, target_income
+
+        return target_income(load_income_curve(), q, int(r))
+
+    def _eco_target_deficit(self, obs: "Observation", gain: float | None, extra: Sequence[Any] = ()) -> int | None:
+        """The eco sends needed to bring our income up to ``target_income(round + 1)``: ``ceil((target - income) /
+        gain)``, 0 when the income is at or above it; None when the key is off, the income is unknown or ``gain`` (the
+        ``income_change`` of the send the floor would make) is not positive. ``income`` counts the sends issued but
+        not yet acknowledged (``_pending`` and ``extra``, this decision's out list): their income is not in the
+        Observation yet, and the deficit must not be paid twice."""
+        target = self._target_income(int(obs.round) + 1)
+        if target is None or obs.me.income is None:
+            return None
+        menu = {o.bloonset: o for o in obs.send_menu}
+        income = float(obs.me.income)
+        for q in (*self._pending, *extra):
+            if q.kind == "send":
+                o = menu.get(getattr(q.action, "bloonset", ""))
+                if o is not None:
+                    income += float(o.income_change)
+        if income >= target:
+            return 0
+        if gain is None or gain <= 0:
+            return None
+        return int(math.ceil((target - income) / float(gain) - 1e-9))
+
+    def _eco_target_send(self, obs: "Observation") -> Any:
+        """The window-off floor's send (design §3.2): the pros' modal send of the round (``eco_send`` of the curve
+        file) when it is unlocked and passes ``min_eco_per_dollar`` (the behaviour's ``eco_choice`` value, else the
+        window policy's); otherwise the unlocked option with the highest ``income_change / cost`` passing it (menu
+        order on ties). None: no option passes."""
+        from bloonsim.decision.income_curve import eco_send, load_income_curve
+
+        b = getattr(self, "behaviour", None)
+        v = b.get("eco_choice.min_eco_per_dollar") if b is not None else None
+        ratio = float(v) if v is not None else float(self.cfg.eco.min_eco_per_dollar)
+        ok = [o for o in obs.send_menu if o.unlocked and o.cost > 0 and o.income_change > 0
+              and o.income_change / o.cost >= ratio]
+        if not ok:
+            return None
+        modal = eco_send(load_income_curve(), int(obs.round))
+        hit = next((o for o in ok if o.bloonset == modal), None)
+        if hit is not None:
+            return hit
+        best = max(o.income_change / o.cost for o in ok)
+        return next(o for o in ok if o.income_change / o.cost == best)
+
     def _candidates(self, obs: "Observation", react: Sequence[Any], react_costs: Sequence[float]) -> Candidates:
         """The macro actions this decision can choose from (scoping §2.1): the reaction policy's actions, the fix
         need, the kill order, the save-for-kill hold, the line's next step, the eco reserves (R(t), a pending kill)

@@ -1275,6 +1275,25 @@ def _main_evaluate(a: argparse.Namespace, evaluate: Callable[..., Any] | None = 
     return 1 if failed else 0
 
 
+def _main_income_curve(a: argparse.Namespace) -> int:
+    """[dec-eco-target] ``income_curve``: the pro income curve of the dataset's match records
+    (``decision.income_curve.build_income_curve``), written to ``--out`` (default the checked-in file)."""
+    from bloonsim.decision import income_curve as IC
+    from bloonsim.trace import dataset as DS
+
+    ds = _dataset_dir(a.dataset)
+    curve = IC.build_income_curve(DS.load_matches(ds), dataset=_dataset_prov(ds),
+                                  min_slots=a.min_slots if a.min_slots is not None else IC.MIN_SLOTS)
+    m = curve["meta"]
+    print(f"{m['matches']} matches, {m['slots']} slots, flat from round {m['flat_from_round']} "
+          f"(min slots {m['min_slots']})", flush=True)
+    for row in curve["rounds"]:
+        qs = " ".join(f"{k} {row[k]:g}" if row[k] is not None else f"{k} -" for k in IC.QUANTILES)
+        print(f"r{row['round']:>2} n {row['n']:>3} {qs} eco {row['eco_send']} ({row['eco_send_share']})", flush=True)
+    print("saved", IC.write_income_curve(curve, a.out), flush=True)
+    return 0
+
+
 def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | None = None) -> int:
     """``evaluate``: the ``evaluate_lines`` stand-in of the ``evaluate`` command (tests); None = the real one."""
     ap = argparse.ArgumentParser(prog="python -m bloonsim.decision.prolines")
@@ -1334,11 +1353,20 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
                                                    "dataset)")
     f.add_argument("--out", default=None, help=f"output directory (default {PRO_FULL_DIR})")
     f.add_argument("--dry", action="store_true", help="print the summaries; write nothing")
+    ic = sub.add_parser("income_curve", help="the pro income curve by round (decision/income_curve.json: the eco "
+                                             "floor's target, behaviour key eco.target)")
+    ic.add_argument("--dataset", default=None, help="dataset directory (matches.jsonl; default the real-match "
+                                                    "dataset)")
+    ic.add_argument("--out", default=None, help="output path (default bloonsim/decision/income_curve.json)")
+    ic.add_argument("--min-slots", type=int, default=None, help="the curve is flat from the first round with fewer "
+                                                                "alive slots (default 200)")
     a = ap.parse_args(argv)
     if a.cmd == "evaluate":
         return _main_evaluate(a, evaluate)
     if a.cmd == "full":
         return _main_full(a)
+    if a.cmd == "income_curve":
+        return _main_income_curve(a)
     set_cluster_params(k=a.k, k0=a.k0, max_edit=a.max_edit)
     rows, prov = load_rows(dataset=a.dataset, table=a.table, group=a.group)
     # [pro-openings] the rooms of rows that carry none: the dataset's matches (with --table only when --dataset is

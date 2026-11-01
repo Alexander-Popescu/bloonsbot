@@ -513,3 +513,19 @@ def test_behaviour_code_has_no_nondeterministic_imports_or_hash_calls():
                 nets = fn.nets.values() if hasattr(fn, "nets") else [fn.net]
                 ws = [layer.w for n in nets for layer in n.layers]
             assert ws and all(w.dtype.name == "float32" for w in ws), name
+
+
+def test_plain_keys_are_documented_and_absent_from_champion_0():
+    """[dec-eco-target] Every plain key of the eco rungs is a row of the module doc's plain-key table, and champion
+    0 (``default.json``) has none of them (its digest pins hold)."""
+    import bloonsim.decision.behaviour as B
+
+    doc = B.__doc__ or ""
+    table = doc.split("**Plain keys**", 1)[1].split("**Aliases.**", 1)[0]
+    keys = ("eco.above_fix_hold", "eco.in_danger", "eco.floor", "eco.target")
+    for k in keys:
+        assert f"| ``{k}`` |" in table, k
+    d = load_behaviour("default")
+    assert all(d.get(k) is None for k in keys)
+    raw = json.loads((B.BEHAVIOURS_DIR / "default.json").read_text())
+    assert "target" not in (raw.get("eco") or {}) and "eco.target" not in raw
