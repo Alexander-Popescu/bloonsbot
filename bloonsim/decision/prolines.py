@@ -59,6 +59,19 @@ line (``<map>/<key>.json`` on its map, ``_pool/<key>.json`` on ``--pool-map``) a
 ``meta.eval_config`` and, for a pool line, ``meta.eval_map``: what ``test_planner.test_stored_lines_record_the_
 default_budget[plans/pro]`` and the slow regression gate read. A line whose evaluation raises ``PlanError`` is left
 unchanged and reported as failed.
+
+Full recorded lines (2026-10-31, the reacting pro opponent: ``docs/decision/PRO_OPPONENT_REACTING_2026-10-31.md``
+sections 3-4, :func:`full_line`): one recorded slot's whole game as a line, the spend prior of the decision player
+that plays the harness's ``proline`` opponent (``search:defence_only,line=pro_full:<match>/<slot>``). Built from the
+slot's ``sequences`` row and the match's rush events, both computed from the match record (``matches.jsonl``) by
+``dataset_tables.sequences`` / ``rush_events``, so the rows are those of the pro tables: every place / upgrade /
+sell / target step at its recorded round, never urgent, ``min_cash`` = the recorded ``cash_before`` capped at
+:data:`MIN_CASH_CAP` x its price, the recorded spot and side, the recorded targeting mode; the steps inside the
+opponent's rush windows dropped as reactions (``meta.pro.reactive_steps``); the one-row eco windows; one scheduled
+rush per rush event of the slot. Rush events made of eco sends only are not rushes (:data:`ECO_RUSHES`). Builder:
+``python -m bloonsim.decision.prolines full --match <id> --slot <k> [--out DIR] [--dataset DIR] [--dry]`` or
+``full --all`` -> ``decision/plans/pro_full/<match>_<slot>.json``; ``prolines evaluate`` is not run on them (they are
+opponents, not candidates).
 """
 
 from __future__ import annotations
@@ -658,6 +671,371 @@ def eval_report(outcomes: Sequence[EvalOutcome], *, skipped: Sequence[ProEntry] 
 
 
 # =====================================================================================================
+# full recorded lines (the reacting pro opponent, docs/decision/PRO_OPPONENT_REACTING_2026-10-31.md sections 3-4)
+# =====================================================================================================
+
+#: the plans directory of the full recorded lines (``<match>_<slot>.json``); read at call time (tests patch it)
+PRO_FULL_DIR = PLANS_DIR / "pro_full"
+#: the player-spec reference prefix of a full line (``line=pro_full:<match>/<slot>``)
+FULL_REF = "pro_full:"
+#: section 8: a step's ``min_cash`` (the recorded ``cash_before``) is capped at this multiple of its price
+MIN_CASH_CAP = 1.5
+#: "never urgent" (section 3, step ``by_round``): ``LineStep.deadline()`` of a step with ``by_round=None`` is its
+#: ``min_round`` (urgent from then on: its cost reserved, eco held, ``min_cash`` ignored), so the design's "None,
+#: never urgent" is written as a deadline no game reaches
+NEVER_ROUND = 999
+#: a scheduled rush of the line waits at most this long for cash once its delay in the round has passed
+RUSH_MAX_WAIT_S = 5.0
+#: a rush's firing window = the recorded span plus this slack (the queue limit and the decision cadence spread a
+#: burst the pro sent in one second; a span of 0 would end the window at its first decision)
+RUSH_WINDOW_SLACK_S = 2.0
+#: False: a rush event made of eco sends only (``dataset_tables._is_eco_send``; a cluster of eco sends passes the
+#: rush rule's cost test, cost >= income) is not a rush, neither as the opponent's reactive window nor as a scheduled
+#: rush of the line (on the real dataset 61 % of the pro slots' rush events are eco-only, and with them the reactive
+#: windows drop a median 50 % of a slot's steps: section 8's "above ~40 % the window is eating the plan"); True: the
+#: design's literal rule (every ``rush_events`` event)
+ECO_RUSHES = False
+_TICK_S = 1.0 / 60.0
+
+
+def full_line_path(match_id: str, slot: int, out_dir: str | Path | None = None) -> Path:
+    """``<out_dir or PRO_FULL_DIR>/<match>_<slot>.json``."""
+    root = Path(out_dir) if out_dir is not None else PRO_FULL_DIR
+    return root / f"{match_id}_{int(slot)}.json"
+
+
+def parse_full_ref(ref: str) -> tuple[str, int]:
+    """``pro_full:<match>/<slot>`` (or ``<match>/<slot>``) -> ``(match_id, slot)``; ValueError otherwise."""
+    body = ref[len(FULL_REF):] if ref.startswith(FULL_REF) else ref
+    mid, sep, s = body.strip().rpartition("/")
+    if not sep or not mid or s.strip() not in ("0", "1"):
+        raise ValueError(f"full line ref {ref!r}: expected {FULL_REF}<match_id>/<slot> with slot 0 or 1")
+    return mid.strip(), int(s)
+
+
+def _rush_windows(events: Sequence[Mapping[str, Any]], slot: int) -> list[tuple[int, int]]:
+    """The opponent's rush windows against ``slot``: per rush event of the other slot, from its first wave's spawn
+    (``first_spawn``, where the dataset's reaction samples start) to ``window_end`` (``RUSH_WINDOW_TICKS`` after
+    its last wave finished spawning)."""
+    return [(int(e["first_spawn"]), int(e["window_end"])) for e in events if int(e["sender"]) != int(slot)]
+
+
+def _event_waves(rec: Mapping[str, Any], e: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The sender's sends of rush event ``e`` (its first to its last tick: a cluster is contiguous in tick)."""
+    t0, t1 = int(e["tick"]), int(e["tick"]) + int(e["span"])
+    return [s for s in rec.get("sends") or () if int(s["p"]) == int(e["sender"]) and t0 <= int(s["tick"]) <= t1]
+
+
+def attack_events(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The rush events with at least one wave that is not an eco send (``dataset_tables._is_eco_send``): a
+    cluster of eco sends alone passes the rush rule's cost test (cost >= income) but threatens nothing and is
+    already in the eco windows."""
+    from bloonsim.trace import dataset_tables as DT
+
+    return [e for e in events if any(not DT._is_eco_send(dict(s)) for s in _event_waves(rec, e))]
+
+
+def full_steps(rows: Sequence[Mapping[str, Any]], side: str, towers: Sequence[str], price: PriceFn | None,
+               windows: Sequence[tuple[int, int]] = ()) -> tuple[tuple[LineStep, ...], dict[str, int]]:
+    """Every place / upgrade / sell / target step of one recorded slot (``rows`` = its ``sequences`` row's
+    ``steps``) in order, as line steps: ``min_round`` = the recorded round, never urgent (``by_round`` =
+    :data:`NEVER_ROUND`), ``min_cash`` = the recorded ``cash_before`` capped at :data:`MIN_CASH_CAP` x the step's
+    price (0 for sells / targets, or without a price or cash), a place step's recorded spot and side
+    (``position`` / ``position_side``) with ``book_slot`` the fallback, a target step's recorded mode. A step whose
+    ``tick`` lies in one of ``windows`` (the opponent's rush windows) is a reaction: left out (``reactive``). A
+    place of a tower outside ``towers`` (the lottery tower) is dropped (``outside_loadout``); every later step on a
+    dropped placement (reactive or outside the loadout) is dropped with it (``dependent``); third-path upgrades,
+    target steps without a mode and steps without a tower ordinal are dropped too (``other``). Counts: ``recorded``
+    = every step of the four kinds, ``kept`` = the line's steps. Returns ``(steps, counts)``."""
+    keep = set(towers)
+    placed: set[int] = set()
+    dropped: set[int] = set()
+    tiers: dict[int, list[int]] = {}
+    types: dict[int, str] = {}
+    slots: Counter = Counter()
+    n = Counter({"recorded": 0, "reactive": 0, "outside_loadout": 0, "dependent": 0, "other": 0})
+    out: list[LineStep] = []
+    for raw in rows:
+        kind = str(raw["kind"])
+        if kind not in STEP_KINDS:
+            continue
+        n["recorded"] += 1
+        tick = raw.get("tick")
+        if tick is not None and any(a <= int(tick) <= b for a, b in windows):
+            n["reactive"] += 1
+            if kind == "place" and raw.get("tower") is not None:
+                dropped.add(int(raw["tower"]))
+            continue
+        k = _i(raw.get("tower"))
+        if k is None:
+            n["other"] += 1
+            continue
+        if k in dropped:
+            n["dependent"] += 1
+            continue
+        r = int(raw["r"])
+        cash = _f(raw.get("cash_before"))
+        ref = _ref(k)
+        if kind == "place":
+            tt = raw.get("tower_type")
+            if tt not in keep or k in placed:
+                dropped.add(k)
+                n["outside_loadout" if tt not in keep else "other"] += 1
+                continue
+            placed.add(k)
+            types[k] = str(tt)
+            tiers[k] = [0, 0]
+            p = price("place", str(tt), 0, 0) if price else None
+            x, y = _f(raw.get("x")), _f(raw.get("y"))
+            spot = x is not None and y is not None and bool(side)
+            out.append(LineStep(kind="place", tower=str(tt), ref=ref, min_round=r, by_round=NEVER_ROUND,
+                                min_cash=_capped(cash, p), book_slot=slots[str(tt)],
+                                position=(float(x), float(y)) if spot else None,  # type: ignore[arg-type]
+                                position_side=side if spot else None))
+            slots[str(tt)] += 1
+            continue
+        if k not in placed:
+            n["other"] += 1
+            continue
+        if kind == "upgrade":
+            path = _i(raw.get("path"))
+            if path not in (0, 1):
+                n["other"] += 1
+                continue
+            p = price("upgrade", types[k], int(path), tiers[k][int(path)] + 1) if price else None
+            tiers[k][int(path)] += 1
+            out.append(LineStep(kind="upgrade", ref=ref, path=int(path), min_round=r, by_round=NEVER_ROUND,
+                                min_cash=_capped(cash, p)))
+        elif kind == "sell":
+            out.append(LineStep(kind="sell", ref=ref, min_round=r, by_round=NEVER_ROUND))
+            dropped.add(k)
+        else:  # target
+            mode = raw.get("mode")
+            if not mode:
+                n["other"] += 1
+                continue
+            out.append(LineStep(kind="target", ref=ref, mode=str(mode), min_round=r, by_round=NEVER_ROUND))
+    n["kept"] = len(out)
+    return tuple(out), dict(n)
+
+
+def _capped(cash: float | None, price: float | None) -> float:
+    if cash is None or price is None or price <= 0:
+        return 0.0
+    return round(max(0.0, min(float(cash), MIN_CASH_CAP * float(price))), 2)
+
+
+def full_rushes(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]], slot: int, *,
+                eco_waves: bool = False) -> tuple[Any, ...]:
+    """One ``players.scripted.Rush`` per rush event the slot sent (``dataset_tables.rush_events``): ``round`` = the
+    event's round, ``delay_s`` = its offset in the round, ``sends`` = its waves in order (the slot's sends from the
+    event's first to its last tick; consecutive equal waves merged into one ``RushSend`` with a count; its eco sends
+    left out unless ``eco_waves``: they are in the eco windows already), ``window_s`` = its span plus
+    :data:`RUSH_WINDOW_SLACK_S`, ``min_cash`` 0, ``max_wait_s`` :data:`RUSH_MAX_WAIT_S`. An event without a wave
+    left makes no rush."""
+    from bloonsim.players.scripted import Rush, RushSend
+    from bloonsim.trace import dataset_tables as DT
+
+    out = []
+    for e in events:
+        if int(e["sender"]) != int(slot):
+            continue
+        t0 = int(e["tick"])
+        waves: list[list[Any]] = []
+        for s in _event_waves(rec, e):
+            if not s.get("bloonset") or (not eco_waves and DT._is_eco_send(dict(s))):
+                continue
+            key = (str(s["bloonset"]), bool(s.get("camo")), bool(s.get("regen")))
+            if waves and waves[-1][0] == key:
+                waves[-1][1] += 1
+            else:
+                waves.append([key, 1])
+        if not waves:
+            continue
+        out.append(Rush(round=int(e["round"]), name=f"pro@{t0}",
+                        sends=tuple(RushSend(bloonset=b, camo=c, regrow=g, count=k) for (b, c, g), k in waves),
+                        delay_s=round(max(0, int(e.get("dt") or 0)) * _TICK_S, 2), min_cash=0.0,
+                        max_wait_s=RUSH_MAX_WAIT_S, window_s=round(int(e["span"]) * _TICK_S + RUSH_WINDOW_SLACK_S, 2)))
+    return tuple(sorted(out, key=lambda r: r.round))
+
+
+def full_line(rec: Mapping[str, Any], slot: int, *, price: PriceFn | None = None, base: Line | None = None,
+              dataset: Mapping[str, Any] | None = None, eco_rushes: bool | None = None) -> Line:
+    """The full recorded line of ``rec``'s ``slot`` (design section 3): the slot's whole purchase sequence as steps
+    (:func:`full_steps`, the opponent's rush windows' steps dropped), its eco windows (:func:`eco_windows` of the one
+    row), its rush events as scheduled rushes (:func:`full_rushes`), ``base.towers`` = the record's loadout without
+    the lottery tower (``players.pro.record_slot``). ``eco_rushes`` (default :data:`ECO_RUSHES`): False = only the
+    rush events with a wave that is not an eco send count (:func:`attack_events`), both for the opponent's
+    reactive windows and for the slot's own scheduled rushes; True = every ``dataset_tables.rush_events`` event
+    (the design's literal rule). ``meta.pro``: ``match_id``, ``slot``, ``name``, ``rank``, ``side``, ``map``,
+    ``mode`` / ``ruleset``, ``reactive_steps`` (steps left out as reactions), ``steps`` (the recorded / kept /
+    dropped counts and the reactive share), ``rush_events`` (the slot's events, the eco-only ones among them, the
+    rushes made, the opponent's windows), ``opp_rush_windows``, ``params``, ``dataset``. Validated as a stored line
+    is."""
+    from bloonsim.players.pro import record_slot
+    from bloonsim.trace import dataset_tables as DT
+
+    eco_rushes = ECO_RUSHES if eco_rushes is None else bool(eco_rushes)
+    rec = dict(rec)
+    slot = int(slot)
+    mid = str(rec["match_id"])
+    row = DT.sequences([rec], {mid: (slot,)})[0]
+    seq = seq_row(row)
+    every = DT.rush_events(rec)
+    events = every if eco_rushes else attack_events(rec, every)
+    cand = record_slot(rec, slot)
+    towers = tuple(cand["towers"])
+    windows = _rush_windows(events, slot)
+    build, counts = full_steps(row["steps"], seq.side, towers, price, windows)
+    ref = base if base is not None else strategy_line("meta", rushes=False)
+    eco = eco_windows([seq], ref.eco[0].policy)
+    rushes = full_rushes(rec, events, slot, eco_waves=eco_rushes)
+    name = f"pro_full_{mid}_{slot}"
+    own_all = [e for e in every if int(e["sender"]) == slot]
+    own = [e for e in events if int(e["sender"]) == slot]
+    rec_n = counts["recorded"]
+    meta = {"pro": {"match_id": mid, "slot": slot, "name": cand["name"], "rank": cand["rank"], "side": seq.side,
+                    "map": str(rec.get("map")), "mode": cand["mode"], "ruleset": cand["ruleset"],
+                    "towers": list(towers), "reactive_steps": counts["reactive"],
+                    "steps": {**counts, "reactive_share": round(counts["reactive"] / rec_n, 4) if rec_n else 0.0},
+                    "rush_events": {"own": len(own_all), "eco_only": len(own_all) - len(own), "rushes": len(rushes),
+                                    "rounds": [int(r.round) for r in rushes], "opponent": len(windows),
+                                    "opponent_eco_only": sum(1 for e in every if int(e["sender"]) != slot)
+                                    - len(windows)},
+                    "opp_rush_windows": [list(w) for w in windows],
+                    "params": {"min_cash_cap": MIN_CASH_CAP, "never_round": NEVER_ROUND, "eco_rushes": eco_rushes,
+                               "rush_window_ticks": DT.RUSH_WINDOW_TICKS, "rush_max_wait_s": RUSH_MAX_WAIT_S,
+                               "rush_window_slack_s": RUSH_WINDOW_SLACK_S},
+                    "dataset": dict(dataset or {})}}
+    line = Line(name=name, eco=eco, build=build,
+                base=replace(ref.base, towers=towers, name=name, rushes=rushes, rush_schedule=()),
+                map_name=str(rec.get("map") or ""), meta=meta)
+    return line_from_dict(json.loads(json.dumps(line_to_dict(line))))  # validated as a stored line is
+
+
+_PRICES: dict[tuple[str, str], PriceFn] = {}
+
+
+def record_price(rec: Mapping[str, Any]) -> PriceFn:
+    """:func:`price_from_gd` under the record's rules (cached per mode / ruleset)."""
+    key = (str(rec.get("mode") or "Arena"), str(rec.get("ruleset") or "Default"))
+    if key not in _PRICES:
+        from bloonsim.data.gamedata import load_game_data
+
+        _PRICES[key] = price_from_gd(load_game_data(None, *key))
+    return _PRICES[key]
+
+
+def _dataset_prov(ds: Path) -> dict[str, Any]:
+    from bloonsim.trace import dataset as DS
+
+    return {"dir": ds.name, "manifest_sha256": _sha256(ds / DS.MANIFEST)}
+
+
+def build_full(match_id: str, slot: int, *, dataset: str | Path | None = None, out_dir: str | Path | None = None,
+               write: bool = True) -> tuple[Line, Path]:
+    """The full line of one recorded slot from the dataset (default ``trace.dataset.default_dataset_dir()``),
+    written (atomically) to :func:`full_line_path` unless ``write`` is False. KeyError: no such record."""
+    from bloonsim.players.pro import load_records
+
+    ds = _dataset_dir(dataset)
+    rec = load_records(ds).get(str(match_id))
+    if rec is None:
+        raise KeyError(f"no record {match_id!r} in the dataset {ds}")
+    line = full_line(rec, int(slot), price=record_price(rec), dataset=_dataset_prov(ds))
+    p = full_line_path(str(match_id), int(slot), out_dir)
+    if write:
+        _save_atomic(line, p)
+    return line, p
+
+
+def _dataset_dir(dataset: str | Path | None) -> Path:
+    if dataset is not None:
+        return Path(dataset).expanduser()
+    from bloonsim.trace.dataset import default_dataset_dir
+
+    return default_dataset_dir()
+
+
+def _save_atomic(line: Line, p: Path) -> Path:
+    import os
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    save_line(line, tmp)
+    os.replace(tmp, p)
+    return p
+
+
+def ensure_full(match_id: str, slot: int, *, dataset: str | Path | None = None,
+                out_dir: str | Path | None = None) -> Path:
+    """The path of the full line of ``(match_id, slot)``, built first when the file is missing."""
+    p = full_line_path(str(match_id), int(slot), out_dir)
+    if not p.is_file():
+        build_full(match_id, slot, dataset=dataset, out_dir=out_dir)
+    return p
+
+
+def resolve_line(ref: str, *, dataset: str | Path | None = None) -> tuple[Line, str]:
+    """The line a ``line=`` player param names: ``pro_full:<match>/<slot>`` (the stored full line, built on demand
+    from the dataset when missing) or a line JSON path. Returns ``(line, source label)``."""
+    from bloonsim.decision.lines import load_line
+
+    ref = str(ref).strip()
+    if ref.startswith(FULL_REF):
+        mid, slot = parse_full_ref(ref)
+        return load_line(ensure_full(mid, slot, dataset=dataset)), ref
+    p = Path(ref).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"line={ref!r}: no line file {p} (or give {FULL_REF}<match_id>/<slot>)")
+    return load_line(p), str(p)
+
+
+def full_slots(dataset: str | Path | None = None) -> list[tuple[str, int]]:
+    """Every pro slot of the dataset (``players.pro.pro_candidates`` over all maps), by (match_id, slot)."""
+    from bloonsim.players.pro import pro_candidates
+
+    return [(c["match_id"], int(c["slot"])) for c in pro_candidates(_dataset_dir(dataset), None)]
+
+
+def full_summary(line: Line) -> str:
+    pro = line.meta.get("pro") or {}
+    st = pro.get("steps") or {}
+    re_ = pro.get("rush_events") or {}
+    eco = ", ".join(f"r{w.from_round}+:{'on' if w.policy.enabled else 'off'}"
+                    + (f"@{w.policy.sends_per_round:g}" if w.policy.sends_per_round else "") for w in line.eco)
+    return (f"{pro.get('match_id')}/{pro.get('slot')} {pro.get('map')} {pro.get('side')} {pro.get('name')!r} "
+            f"{'+'.join(line.towers)}: steps {st.get('kept')} kept of {st.get('recorded')} (reactive "
+            f"{st.get('reactive')} = {100 * float(st.get('reactive_share') or 0):.0f}%, outside the loadout "
+            f"{st.get('outside_loadout')}, dependent {st.get('dependent')}, other {st.get('other')}); rush events "
+            f"{re_.get('own')} ({re_.get('eco_only')} eco-only) -> {re_.get('rushes')} rushes (rounds "
+            f"{re_.get('rounds')}), opponent windows {re_.get('opponent')}; eco {eco}")
+
+
+def _main_full(a: argparse.Namespace) -> int:
+    if a.all:
+        todo = full_slots(a.dataset)
+    elif a.match is not None and a.slot is not None:
+        todo = [(str(a.match), int(a.slot))]
+    else:
+        print("full: give --match <id> --slot <k>, or --all", flush=True)
+        return 2
+    failed = 0
+    for mid, slot in todo:
+        try:
+            line, p = build_full(mid, slot, dataset=a.dataset, out_dir=a.out, write=not a.dry)
+        except (KeyError, ValueError) as e:
+            failed += 1
+            print(f"failed {mid}/{slot}: {type(e).__name__}: {e}", flush=True)
+            continue
+        print(full_summary(line), flush=True)
+        if not a.dry:
+            print("saved", p, flush=True)
+    print(f"done: {len(todo) - failed} lines, {failed} failed", flush=True)
+    return 1 if failed else 0
+
+
+# =====================================================================================================
 # CLI
 # =====================================================================================================
 
@@ -790,9 +1168,20 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
     e.add_argument("--cash-preset", default=None, help="cash model preset (decision/bounds.json; default lenient)")
     e.add_argument("--leak-tolerance", choices=("table", "frac"), default=None)
     e.add_argument("--no-reserve", action="store_true", help="the plain line (no checkpoint reserve R(t))")
+    f = sub.add_parser("full", help="the full recorded line of one pro slot (or --all) -> plans/pro_full/"
+                                    "<match>_<slot>.json (the reacting pro opponent's line; never evaluated)")
+    f.add_argument("--match", default=None)
+    f.add_argument("--slot", type=int, choices=(0, 1), default=None)
+    f.add_argument("--all", action="store_true", help="every pro slot of the dataset (players.pro.pro_candidates)")
+    f.add_argument("--dataset", default=None, help="dataset directory (matches.jsonl; default the real-match "
+                                                   "dataset)")
+    f.add_argument("--out", default=None, help=f"output directory (default {PRO_FULL_DIR})")
+    f.add_argument("--dry", action="store_true", help="print the summaries; write nothing")
     a = ap.parse_args(argv)
     if a.cmd == "evaluate":
         return _main_evaluate(a, evaluate)
+    if a.cmd == "full":
+        return _main_full(a)
     set_cluster_params(k=a.k, k0=a.k0, max_edit=a.max_edit)
     rows, prov = load_rows(dataset=a.dataset, table=a.table, group=a.group)
     from bloonsim.data.gamedata import load_game_data

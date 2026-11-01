@@ -20,6 +20,8 @@ Player specs (bot and opponent, :func:`parse_spec`)
   inside the preset is a player param, not a ``SearchConfig`` field: the job's loadout for that player is the
   per-map choice of :mod:`bloonsim.decision.loadouts` (``search:default,behaviour=pro,loadout=map``; the strategy's
   tower list when the table has no row for the map) and the player plays it; without it every job is as before;
+  ``line=<path>`` / ``line=pro_full:<match_id>/<slot>`` (:func:`split_line`) is a player param too: the player plays
+  that stored line on every map with its scheduled rushes and brings its towers (``eval/players.py``);
 * ``br[:killfinder|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
   aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
   exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
@@ -52,6 +54,17 @@ Player specs (bot and opponent, :func:`parse_spec`)
   plane's phase, ``players/pro.py`` rule (i); 0: at the recorded ticks). Every game record carries ``pro_match_id``, ``pro_slot``,
   ``pro_name``, ``pro_rank``, ``pro_side`` and the player's counters (``pro_stats``); the summary's ``pro`` block and
   its markdown line count the distinct records used;
+* ``proline[:<match_id>/<slot>][,k=v...]`` -- the reacting pro (``docs/decision/PRO_OPPONENT_REACTING_2026-10-31.md``):
+  the record is drawn exactly as for ``pro`` (:func:`pro_game`: the seeded candidate of the map and side, the side
+  swap, the record's rules, loadout and powers; option ``powers=0``: none), and the opponent is the decision player
+  ``search:defence_only,line=pro_full:<match_id>/<slot>`` (option ``preset=<name>`` replaces ``defence_only``): the
+  slot's full recorded line (``decision.prolines.full_line``: every place / upgrade / sell / target step at its
+  recorded round and cash, the reactive steps dropped, the eco windows, the recorded rush events as scheduled rushes)
+  as its spend prior, with its scheduled rushes; the finders buy the fixes. The line file
+  (``decision/plans/pro_full/<match>_<slot>.json``) is built when the job is built if it is missing. The opponent
+  keeps the harness's jitter draws (a decision player, not recorded ticks). Every game record carries
+  ``pro_match_id``, ``pro_slot``, ``pro_name``, ``pro_rank``, ``pro_side``, ``pro_mode`` / ``pro_ruleset`` and
+  ``pro_line`` (no ``pro_stats``); the summary's ``pro`` block counts its games under ``lines``;
 * ``<module>:<function>`` -- any ``PlayerSpec`` factory ``fn(spec, gd)`` (its player needs ``cfg.towers``).
 
 Randomisation (per game ``i``, all drawn from ``numpy.random.SeedSequence([seed, i])``)
@@ -268,6 +281,30 @@ def split_behaviour(text: str) -> tuple[str, str | None]:
     return head, (beh.strip() or None)
 
 
+def split_line(text: str) -> tuple[str, str | None]:
+    """A ``search`` spec -> (the spec without its ``line=`` option, the option's value or None): the stored line the
+    decision player plays with its rushes (``line=<path>`` / ``line=pro_full:<match>/<slot>``, ``eval/players.py``).
+    Any other spec, and a ``search`` spec without the option, is returned as is."""
+    t = text.strip()
+    if not t.startswith("search") or "line=" not in t:
+        return t, None
+    head, at, beh = t.rpartition("@") if "@" in t else (t, "", "")
+    name, colon, rest = head.partition(":")
+    keep, value = [], None
+    for part in (rest.split(",") if colon else []):
+        k, eq, v = part.partition("=")
+        if eq and k.strip() == "line":
+            value = v.strip()
+        else:
+            keep.append(part)
+    if value is None:
+        return t, None
+    if not value:
+        raise ValueError(f"line= in {text!r}: give a line path or pro_full:<match_id>/<slot>")
+    out = f"{name}:{','.join(keep)}" if keep else name
+    return out + (f"@{beh}" if at else ""), value
+
+
 def with_behaviour(bot: str, behaviour: str | None) -> str:
     """``bot`` with ``@<behaviour>`` appended (a ``search`` spec without its own ``@``; None = ``bot``)."""
     if not behaviour:
@@ -328,6 +365,7 @@ def variant_spec(bot: str, ablate: str) -> str:
     else:
         lo_val = params.get("loadout")
     lo = f",loadout={lo_val}" if lo_val is not None else ""
+    lo += f",line={params['line']}" if params.get("line") else ""  # [proline] the base arm's stored line
     return f"search:{spec}{lo}" + (f"@{beh}" if beh else "")
 
 
@@ -374,8 +412,10 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
     if t.startswith("search") and (len(t) == 6 or t[6] in ":@"):
         from bloonsim.decision.loadouts import split_loadout
 
-        # ``loadout=map`` is a player param next to the preset (decision/loadouts.py), not a SearchConfig field
+        # ``loadout=map`` is a player param next to the preset (decision/loadouts.py), not a SearchConfig field;
+        # so is ``line=<path | pro_full:<match>/<slot>>`` (eval/players.py: the stored line with its rushes)
         u, lo = split_loadout(t)
+        u, ln = split_line(u)
         base, beh = split_behaviour(u)
         spec = base[len("search"):].lstrip(":") or "default"
         if beh:
@@ -384,7 +424,8 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
             if not resolve_path(beh).exists():
                 raise ValueError(f"no behaviour {beh!r} in {t!r} (have {available()})")
             spec = f"{spec},behaviour={beh}"
-        return [(t, {"kind": "search", "preset": spec, **({"loadout": lo} if lo is not None else {})})]
+        return [(t, {"kind": "search", "preset": spec, **({"loadout": lo} if lo is not None else {}),
+                     **({"line": ln} if ln is not None else {})})]
     head, _, rest = t.partition(":")
     if head == "scripted":
         strat, *opts = rest.split(",")
@@ -408,6 +449,8 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
         return [(t, {"kind": "replay", "path": rest})]
     if t == "pro" or t.startswith(("pro:", "pro,")):
         return [(t, parse_pro(t))]
+    if t == "proline" or t.startswith(("proline:", "proline,")):
+        return [(t, parse_proline(t))]
     if rest and "." in head:
         return [(t, {"kind": "factory", "factory": t})]
     if head == "pool" and rest:  # bloonsim.decision.arena naming
@@ -421,11 +464,12 @@ PRO_OPTIONS = ("max_defer_s", "queue_retry_ticks", "collect", "jitter", "powers"
 PRO_SALT = 0x5052
 
 
-def parse_pro(text: str) -> dict[str, Any]:
+def parse_pro(text: str, kind: str = "pro", options: Sequence[str] = PRO_OPTIONS) -> dict[str, Any]:
     """``pro[:<match_id>/<slot>][,k=v...]`` -> the params ``{"kind": "pro", "match_id", "slot", **options}``
-    (``match_id`` / ``slot`` None = sampled per game; options :data:`PRO_OPTIONS`)."""
+    (``match_id`` / ``slot`` None = sampled per game; options :data:`PRO_OPTIONS`). ``kind`` / ``options``: the
+    same grammar under another head (:func:`parse_proline`)."""
     t = text.strip()
-    rest = t[3:]
+    rest = t[len(kind):]
     head, *opts = rest.split(",")
     mid: str | None = None
     slot: int | None = None
@@ -434,15 +478,45 @@ def parse_pro(text: str) -> dict[str, Any]:
         if body:
             m, sep, s = body.rpartition("/")
             if not sep or not m or s.strip() not in ("0", "1"):
-                raise ValueError(f"pro spec {text!r}: expected pro:<match_id>/<slot> with slot 0 or 1")
+                raise ValueError(f"{kind} spec {text!r}: expected {kind}:<match_id>/<slot> with slot 0 or 1")
             mid, slot = m.strip(), int(s)
     elif head:
         raise ValueError(f"unknown player spec {text!r}")
     o = _options(opts)
-    bad = sorted(set(o) - set(PRO_OPTIONS))
+    bad = sorted(set(o) - set(options))
     if bad:
-        raise ValueError(f"pro spec {text!r}: unknown options {bad} (have {list(PRO_OPTIONS)})")
-    return {"kind": "pro", "match_id": mid, "slot": slot, **o}
+        raise ValueError(f"{kind} spec {text!r}: unknown options {bad} (have {list(options)})")
+    return {"kind": kind, "match_id": mid, "slot": slot, **o}
+
+
+#: the options of a ``proline`` spec (``proline[:<match_id>/<slot>][,k=v]``): ``powers`` (1: the record's powers,
+#: 0: none), ``preset`` (the decision player's preset, default :data:`PROLINE_PRESET`; one preset name, no commas)
+PROLINE_OPTIONS = ("powers", "preset")
+#: the reacting pro's decision player: no attack (its sends are the line's scheduled rushes), the finders' fixes
+PROLINE_PRESET = "defence_only"
+
+
+def parse_proline(text: str) -> dict[str, Any]:
+    """``proline[:<match_id>/<slot>][,k=v...]`` -> ``{"kind": "proline", "match_id", "slot", **options}`` (the
+    grammar of :func:`parse_pro`; options :data:`PROLINE_OPTIONS`)."""
+    return parse_pro(text, "proline", PROLINE_OPTIONS)
+
+
+def proline_player(cfg: EvalConfig, params: dict[str, Any]) -> dict[str, Any]:
+    """The ``proline`` opponent's player params for its drawn record (``params``: :func:`pro_game`'s): the decision
+    player ``search:<preset>,line=pro_full:<match>/<slot>``, its line file built now when missing (in this process,
+    before the pool's workers read it; ``decision.prolines.ensure_full``)."""
+    from bloonsim.decision import prolines as PL
+    from bloonsim.match.pool import PoolError
+
+    mid, slot = str(params["match_id"]), int(params["slot"])
+    try:
+        PL.ensure_full(mid, slot, dataset=params.get("dataset"))
+    except (KeyError, ValueError) as e:
+        raise PoolError("config", f"proline opponent: the full line of {mid}/{slot} cannot be built: {e}") from e
+    spec = f"search:{params.get('preset') or PROLINE_PRESET},line={PL.FULL_REF}{mid}/{slot}"
+    (_, out), = parse_spec(spec)
+    return out
 
 
 def pro_dataset(cfg: EvalConfig) -> Path:
@@ -552,6 +626,8 @@ class GameMeta:
     pro_rules: tuple[str, str] | None = field(default=None, repr=False)
     #: the bot's powers in this game (the rules' forced set, else its loadout's)
     bot_powers: tuple[str, ...] = field(default=(), repr=False)
+    #: a ``proline`` game: (match_id, slot, name, rank, side, line ref) of the record its decision player plays
+    pro: tuple[Any, ...] | None = field(default=None, repr=False)
 
 
 def _draw_player(rng: np.random.Generator, j: Jitter) -> tuple[int, int, int]:
@@ -620,10 +696,19 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         sides: tuple[str, str] = ("left", "right")
         pro_towers: tuple[str, ...] | None = None
         pro_row: dict[str, Any] | None = None
+        pro_powers = bool(opp_params.get("powers", 1))
+        pro_id: tuple[Any, ...] | None = None
         if opp_params.get("kind") == "pro":  # the record of this game (players/pro.py), after every other draw
             opp_params, pro_towers, sides, pro_row = pro_game(cfg, gd, opp_params, map_name, bot_side, mseed)
             if not opp_params.get("jitter"):
                 jo = (1, 0, 0)  # every tick, no reaction delay: the recorded ticks carry the human's timing
+        elif opp_params.get("kind") == "proline":
+            # the reacting pro: the record drawn as for ``pro`` (same seeded candidate, side swap, rules, loadout
+            # and powers), played by the decision player on its full recorded line (with the opponent's jitter)
+            drawn, pro_towers, sides, pro_row = pro_game(cfg, gd, opp_params, map_name, bot_side, mseed)
+            opp_params = proline_player(cfg, drawn)
+            pro_id = (drawn["match_id"], int(drawn["slot"]), drawn["name"], drawn["rank"], drawn["side"],
+                      str(opp_params["line"]))
         # the rules: --mode / --ruleset, else a pro game's record's own, else the MatchConfig defaults
         mode = cfg.mode or (pro_row["mode"] if pro_row is not None else DEFAULT_MODE)
         ruleset = cfg.ruleset or (pro_row["ruleset"] if pro_row is not None else DEFAULT_RULESET)
@@ -648,7 +733,7 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
                 if gdm.rules.forced_powers:
                     return ()
                 return tuple(BOT_POWERS if cfg.bot_powers is None else cfg.bot_powers)
-            if pro_row is None or not opp_params.get("powers", 1):
+            if pro_row is None or not pro_powers:
                 return ()
             from bloonsim.trace import diff as D
 
@@ -667,7 +752,8 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
                               jitter=jit, latency_s=lat, mode=mode, ruleset=ruleset,
                               pro_rules=(pro_row["mode"], pro_row["ruleset"]) if pro_row is not None else None,
-                              bot_powers=tuple(gdm.rules.forced_powers or mc.loadouts[bot_side].powers)))
+                              bot_powers=tuple(gdm.rules.forced_powers or mc.loadouts[bot_side].powers),
+                              pro=pro_id))
     return jobs, metas
 
 
@@ -746,6 +832,9 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
         rec.update(pro_match_id=pro.get("match_id"), pro_slot=pro.get("slot"), pro_name=pro.get("name"),
                    pro_rank=pro.get("rank"), pro_side=pro.get("side"))
         rec["pro_stats"] = {k: v for k, v in pro.items() if k not in ("match_id", "slot", "name", "rank", "side")}
+    elif m.pro is not None:  # a ``proline`` opponent: the record its decision player's line comes from
+        mid, slot, name, rank, side, line = m.pro
+        rec.update(pro_match_id=mid, pro_slot=slot, pro_name=name, pro_rank=rank, pro_side=side, pro_line=line)
     br = ro.get("br")
     if br is not None:
         attempts = br.get("attempts", [])
@@ -877,10 +966,13 @@ PRO_TOTALS = ("actions", "submitted", "accepted", "deferred", "deferred_done", "
 
 
 def _pro_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
-    """The ``pro`` opponents' games: distinct records / slots used and the totals of their counters (None: none)."""
+    """The ``pro`` opponents' games: distinct records / slots used and the totals of their counters (None: none).
+    A ``proline`` game's record has no ``pro_stats`` (its counters count 0) and a ``pro_line``: ``lines`` = those
+    games (the key only when there are any)."""
     rs = [r for r in records if r.get("pro_match_id") is not None]
     if not rs:
         return None
+    n_lines = sum(1 for r in rs if r.get("pro_line"))
     tot = {k: sum(int((r.get("pro_stats") or {}).get(k) or 0) for r in rs) for k in PRO_TOTALS}
     dropped: Counter[str] = Counter()
     refused: Counter[str] = Counter()
@@ -889,10 +981,13 @@ def _pro_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
         dropped.update((r.get("pro_stats") or {}).get("dropped_by") or {})
         refused.update((r.get("pro_stats") or {}).get("refused_by") or {})
         refused_kind.update((r.get("pro_stats") or {}).get("refused_by_kind") or {})
-    return {"games": len(rs), "records": len({r["pro_match_id"] for r in rs}),
-            "slots": len({(r["pro_match_id"], r.get("pro_slot")) for r in rs}), "totals": tot,
-            "dropped_by": dict(dropped.most_common()), "refused_by": dict(refused.most_common()),
-            "refused_by_kind": dict(refused_kind.most_common())}
+    out = {"games": len(rs), "records": len({r["pro_match_id"] for r in rs}),
+           "slots": len({(r["pro_match_id"], r.get("pro_slot")) for r in rs}), "totals": tot,
+           "dropped_by": dict(dropped.most_common()), "refused_by": dict(refused.most_common()),
+           "refused_by_kind": dict(refused_kind.most_common())}
+    if n_lines:
+        out["lines"] = n_lines
+    return out
 
 
 def _bot_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -1225,7 +1320,10 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
                            if ex["attempt_success"] is not None else "") + "), "
                         f"families tried {ex['attempt_families']}."]
     pro = s.get("pro")
-    if pro:
+    if pro and pro.get("lines") == pro["games"]:  # every game a ``proline`` one: no replay counters
+        lines += ["", f"Pro opponent (proline: the decision player on the recorded slot's full line): "
+                      f"{pro['records']} distinct records ({pro['slots']} slots) in {pro['games']} games."]
+    elif pro:
         t = pro["totals"]
         lines += ["", f"Pro opponent: {pro['records']} distinct records ({pro['slots']} slots) in {pro['games']} games; "
                       f"inputs {t['actions']}, submitted {t['submitted']}, accepted {t['accepted']}, deferred "

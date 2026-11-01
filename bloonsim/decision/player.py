@@ -132,6 +132,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     #: reference fork only (today's behaviour); K > 1 = the reference plus K - 1 RNG redraws, voted. Set on the
     #: instance before the match (a ``SearchConfig`` field belongs to branch ``act-behaviour``'s config split)
     rng_samples: int = 1
+    #: [proline] the spend decision fires the line's scheduled rushes (:meth:`_line_rush`): set by
+    #: ``Planner.attach`` for a line installed with its rushes (``planner.install_line``; the ``line=`` player
+    #: param); False (every other player): the line's rushes are dropped at attach, as before
+    line_rushes: bool = False
 
     def __init__(self, scfg: SearchConfig | None = None, *, gd: "GameData | None" = None, executor: Any = None,
                  name: str | None = None, fork_executor: Any = None, log_sink: Any = None,
@@ -379,6 +383,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.optype: Any = None
         self._optype_tracker: Any = None
         self._optype_grant: dict[str, Any] | None = None
+        #: [proline] the sends the line's scheduled rushes issued (:meth:`_line_rush`)
+        self.line_rush_sends = 0
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -715,6 +721,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         out: list[_Pending] = []
         self._decision_out = out  # sends_per_decision counts this decision's sends
         cash0 = budget.cash
+        if self.line_rushes and self._rushes:
+            self._line_rush(obs, budget, out, react_costs)
         act = Actuation(self, budget, out)
         cands = self._candidates(obs, react, react_costs)
         res = self.arbiter.run(obs, cands, act)
@@ -722,6 +730,27 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._trace_spend(obs, cash0, out, res.held_text, res.eco_held)
         self._record_decision(obs, cash0, cands, res)
         return out
+
+    def _line_rush(self, obs: "Observation", budget: _Budget, out: list[_Pending],
+                   react_costs: Sequence[float]) -> None:
+        """[proline] The line's scheduled rushes (``line_rushes``: a stored line installed with its rushes, the
+        reacting pro opponent's recorded rush events; ``ScriptedPlayer._rush``: round, delay in the round, waves in
+        order, the firing window) before the arbiter's rungs, from the cash this decision's reaction actions leave
+        (their costs are kept for them); what the sends cost leaves ``budget``. One rush at a time, a wave waits for
+        its cash inside the window, a rush whose round has passed is missed (as in the scripted player)."""
+        rb = _Budget(budget.cash - float(sum(react_costs)))
+        rb.reserve = budget.reserve
+        n0 = len(out)
+        before = [st.phase for st in self._rush_state]
+        self._rush(obs, rb, out)
+        spent = sum(float(p.cost) for p in out[n0:])
+        budget.spend(spent)
+        for i, st in enumerate(self._rush_state):
+            if st.phase != before[i] and st.phase in ("firing", "done"):
+                r = self._rushes[i]
+                what = "missed" if st.phase == "done" and before[i] != "firing" and st.fired_at is None else st.phase
+                self.orders.append(f"t{obs.tick} r{obs.round} line rush {r.name or r.round} {what}")
+        self.line_rush_sends += len(out) - n0
 
     def _responding(self, now: int) -> bool:
         """The reaction policy responds to a rush at ``now`` (the forks assume no other spending meanwhile)."""
@@ -3539,6 +3568,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                "kill_curve": [c for c in self.kill_curve if c.get("kill")][:40]}
         if self.line_planner is not None:
             out["plan"] = self.line_planner.changes[:60]
+        if self.line_rushes:  # [proline] the line's scheduled rushes (absent for every other player)
+            out["line_rushes"] = {"rushes": len(self._rushes), "sends": int(self.line_rush_sends),
+                                  "fired": sum(1 for st in self._rush_state if st.fired_at is not None),
+                                  "missed": sum(1 for st in self._rush_state
+                                                if st.phase == "done" and st.fired_at is None)}
         return out
 
 

@@ -1099,7 +1099,12 @@ class Planner:
     then the line of ``line_for(map)`` (its stored line only when that line brings the same loadout, else the
     ``fallback`` strategy's) with ``base.towers`` replaced (``loadouts.retarget_line``) when its loadout differs.
     ``towers`` (set by ``loadouts.follow`` for a ``loadout=map`` player) is what :meth:`attach` passes; None = the
-    line's own loadout (today's Planner exactly)."""
+    line's own loadout (today's Planner exactly).
+
+    ``fixed`` (the ``line=`` player param, :func:`install_line`; the reacting pro opponent's full recorded line,
+    ``decision.prolines.full_line``): ``line_for`` returns that line on every map (retargeted when ``towers`` names
+    another loadout), and with ``rushes`` the line keeps its scheduled rushes, which :meth:`attach` then plays
+    (``player.line_rushes``). None (the default): as above."""
 
     def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", reserve_fn: Any = None,
                  pro_dir: str | None = None) -> None:
@@ -1108,11 +1113,22 @@ class Planner:
         self.reserve_fn = reserve_fn
         self.pro_dir = pro_dir
         self.towers: tuple[str, ...] | None = None
+        self.fixed: Line | None = None
+        self.fixed_source = ""
+        self.rushes = False
         self.changes: list[str] = []
         self.source = ""
 
     def line_for(self, map_name: str, towers: Sequence[str] | None = None, *, rushes: bool = False) -> Line:
-        if towers is not None:
+        if self.fixed is not None:
+            from bloonsim.decision.loadouts import loadout_key, retarget_line
+
+            line = self.fixed
+            self.source = f"line:{self.fixed_source or line.name}"
+            if towers is not None and loadout_key(towers) != loadout_key(line.towers):
+                line = retarget_line(line, tuple(towers))
+                self.source += f"+loadout:{loadout_key(towers)}"
+        elif towers is not None:
             line = self._loadout_line(map_name, tuple(towers))
         else:
             line = stored_line(map_name, self.plans_dir)
@@ -1153,12 +1169,35 @@ class Planner:
         return line
 
     def attach(self, player: Any, map_name: str, *, rushes: bool = False) -> Line:
+        rushes = bool(rushes or self.rushes)
         line = self.line_for(map_name, rushes=rushes) if self.towers is None else \
             self.line_for(map_name, self.towers, rushes=rushes)
         player.set_line(line)
         player.line_reserve_fn = self.reserve_fn
+        if rushes or getattr(player, "line_rushes", False):
+            player.line_rushes = rushes  # SearchPlayer: the spend decision fires the line's scheduled rushes
         self.changes = [f"line {line.name} ({self.source})"]
         return line
+
+
+def install_line(player: Any, line: Line, *, source: str = "", rushes: bool = True) -> Any:
+    """Make the decision ``player`` play ``line`` (the ``line=`` player param; call before its ``reset``): its
+    ``Planner`` (built from its base strategy when it has none) returns ``line`` at every ``reset``, with its
+    scheduled rushes when ``rushes``, and the player's config is the line's now (``cfg.towers`` = the line's towers:
+    the harness's loadout of the player, ``eval.players.loadout``). Returns the Planner."""
+    if not hasattr(player, "set_line"):
+        raise ValueError(f"line=: player {getattr(player, 'name', player)!r} plays no line (a decision player spec "
+                         f"is needed)")
+    lp = getattr(player, "line_planner", None)
+    if lp is None:
+        scfg = getattr(player, "scfg", None)
+        lp = Planner(fallback=str(getattr(scfg, "base", "meta")))
+        player.line_planner = lp
+    lp.fixed = line
+    lp.fixed_source = source
+    lp.rushes = bool(rushes)
+    player.set_line(line if rushes else line.without_rushes())
+    return lp
 
 
 # =====================================================================================================

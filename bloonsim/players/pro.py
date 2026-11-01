@@ -742,18 +742,18 @@ def load_records(dataset: str | Path) -> dict[str, dict[str, Any]]:
     return recs
 
 
-def pro_candidates(dataset: str | Path, map_name: str, gd: "GameData | None" = None) -> list[dict[str, Any]]:
-    """The candidate slots on ``map_name``: every slot ``dataset_tables.pro_slots`` accepts (both slots of a pro-room
-    match), of a record whose sends are attributed to their sender (``sends_attributed``: not Play With Fire), whose
-    loadout's towers are all in the native tower set (the harness runs on the C++ pool) and in ``gd.towers``; sorted by
-    (match_id, slot)."""
+def pro_candidates(dataset: str | Path, map_name: str | None, gd: "GameData | None" = None) -> list[dict[str, Any]]:
+    """The candidate slots on ``map_name`` (None: every map): every slot ``dataset_tables.pro_slots`` accepts (both
+    slots of a pro-room match), of a record whose sends are attributed to their sender (``sends_attributed``: not
+    Play With Fire), whose loadout's towers are all in the native tower set (the harness runs on the C++ pool) and in
+    ``gd.towers``; sorted by (match_id, slot)."""
     from bloonsim.fast.bridge import native_tower_types
     from bloonsim.trace import dataset_tables as DT
 
     nat = native_tower_types()
     out = []
     for mid, rec in sorted(load_records(dataset).items()):
-        if rec.get("map") != map_name or not DT.sends_attributed(rec):
+        if (map_name is not None and rec.get("map") != map_name) or not DT.sends_attributed(rec):
             continue
         for s in DT.pro_slots(rec):
             row = record_slot(rec, s)
