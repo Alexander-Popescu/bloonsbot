@@ -152,6 +152,6 @@ draws) the fallback is `"p25"`, one key change, no code.
 tower value, farm count, lives and lives lost, first-rush round and rush rate / size, and the modal eco send
 (`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §3b); the arbiter tracks the income and tower-value floors, the
 finders' tolerance and lattice prior read lives and rush rates. The curve file becomes the profile file (`prolines
-income_curve` -> `profile`); its filters follow owner questions 3-4 (rule group, boss arenas). Judged by the D9
+income_curve` -> `profile`); its filters follow the 2026-11-01 rules decision (normal-rules games; special-rules matches excluded, to confirm). Judged by the D9
 pro-position score and the `proline` scorecard before any paired run (`docs/AGENT_RULES.md` §4). Section 6's run is
 the one weekly paired run when it comes, not before the filters are settled.

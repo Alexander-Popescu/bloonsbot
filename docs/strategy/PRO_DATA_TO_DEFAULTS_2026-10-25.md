@@ -209,8 +209,8 @@ game on 8 maps and 2 on 19, and the two per-side splits (interchange, snowy_cast
 2 games and produced the side-1 cells that went 0-12 in `results/pro_paired_2026-11-01.md`. Plan: a per-map row
 is played only with `n >= 10` (below that the pooled row, today Farm + Dartling + Glue, 60 players); no per-side
 split until both sides' top rows have real support (`split_top_min_n`); per-map rows below the threshold are
-reports, not play. The games counted are filtered by the ladder's rule group and exclude boss-arena matches once
-owner questions 3-4 are answered. (The `min_n` = 10 rule supersedes the `min_n` = 5 of §1A.2 and the 2026-11-01
+reports, not play. The games counted are filtered to normal-rules games and exclude special-rules (boss-round) matches (owner decision 2026-11-01, ROADMAP
+decisions log; the boss exclusion is the coordinator's reading of it, to confirm). (The `min_n` = 10 rule supersedes the `min_n` = 5 of §1A.2 and the 2026-11-01
 note in §8 that said not to raise it: the review's reading is that a 1-2 game row is not a loadout choice.)
 
 ### 1A.1 Where the fixed loadout lives today
@@ -475,8 +475,8 @@ schedule the arbiter fights (`results/pro_eco_floor_2026-10-31.md` §4, `results
 Reading). From 2026-11-01 a **line is an opening**: the K = 6 purchases of the cluster medoid with their book
 spots and targeting modes, **no `min_cash`, no eco windows**; everything after the opening (eco, farms, tower
 value, defence tolerance) comes from the per-round profiles of §3b. Kept from §8: the game-length gate
-(`--min-rounds 10`). Added: a rule-group filter and a boss-room exclusion for everything economic (owner
-questions 3-4). Retired with it: `prolines evaluate`, the 128-fork line evaluation, the stored-lines gate,
+(`--min-rounds 10`). Added: a rule-group filter (normal rules) and a boss-room exclusion for everything economic (owner decision 2026-11-01;
+the boss exclusion is the coordinator's reading, to confirm). Retired with it: `prolines evaluate`, the 128-fork line evaluation, the stored-lines gate,
 `meta.eval` (ROADMAP B10 retired). Sections 3.1-3.4 below describe the line builder as built; they are history
 where they contradict this paragraph.
 
@@ -598,8 +598,8 @@ The one pro statistic with support (n >= 200 slots per round through round 22; 3
 per-round state of a pro, not the sequence of one pro. `docs/decision/ECO_INCOME_TARGET_2026-11-01.md` built the
 first field of it (income at round start, p10-p90, and the modal eco send per round). This section generalises
 it to **the profile**: one table, per round 1..30, with `n`, built by the same `prolines income_curve` path (to be
-renamed `profile`) from `matches.jsonl`, filtered by the ladder's rule group and without boss-arena matches once
-owner questions 3-4 are answered, pooled over maps (per loadout where n allows):
+renamed `profile`) from `matches.jsonl`, filtered to normal-rules games and without special-rules (boss-round) matches (owner decision 2026-11-01, to
+confirm the boss exclusion), pooled over maps (per loadout where n allows):
 
 | field (per round, p25 / p50 / p75 unless noted) | consumer |
 |---|---|

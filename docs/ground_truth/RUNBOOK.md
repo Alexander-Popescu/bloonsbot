@@ -14,6 +14,12 @@ the read-only recorder: Tutorial/offline, Sandbox, Battles TV, and private match
 (allowed, read-only, with `--allow-private-match`). What to record in each is the [Phase A checklist](#9-phase-a-checklist).
 
 * **Never** run the recorder or lldb in competitive online matches (matchmaking, ranked, arenas, events).
+  **Changed 2026-11-01 (user decision, ROADMAP decisions log):** when **the bot itself plays** an online Arena
+  match, the dylib is armed, read-only: it feeds the bot the game state from memory and carries the bot's inputs
+  through the in-process ring (ROADMAP E8, E10; branch `live-armed`). It still never writes game memory and never
+  changes gameplay. The never-rule above stays for every session where the bot is not the player (spectating,
+  harvesting, a human playing). The flag or ban risk is the owner's accepted risk; use the account the owner
+  designates (ROADMAP owner question 2).
 * **Never** change gameplay while connected to multiplayer. Online sessions (Battles TV, or a private match against
   your own second account) are recorded read-only only; the recorder never writes game memory. It calls game code
   in one place only: with the `input` feature (`BTDB_TRACE_FEATURES`, off by default; the Battles TV
@@ -49,7 +55,7 @@ the read-only recorder: Tutorial/offline, Sandbox, Battles TV, and private match
 | Sandbox (Club members only) | local | records | all checks; best for `swap29` | Unlimited cash and free choice of towers and upgrades. Use it only if your account has Club; never bypass the gate. |
 | Battles TV (watch replays) | streamed | records read-only (spectating, so not dormant) | read-only checks at your own risk (see caveats) | Both fields are mirrors. Good source of real players' inputs for the diff. |
 | Private match vs your own second account | online | records with `--allow-private-match` (allowed since 2026-10-17; dormant without the flag) | not recommended | Read-only recording only. The only source for two-client facts (host slot, round-start rule, send latency). Never queue for matchmaking in that session. |
-| Matchmaking / ranked / events | online | **dormant (forced)** | **never** | Out of scope. |
+| Matchmaking / ranked / events | online | dormant unless **the bot is the player** (armed read-only, user decision 2026-11-01; `live-armed`) | the bot's own live matches (ROADMAP E10) | The live target since 2026-11-01. A human playing with the recorder armed: still never. |
 
 ## 2. One-time setup (about 1 minute)
 

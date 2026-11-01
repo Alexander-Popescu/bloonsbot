@@ -21,10 +21,11 @@ at the end of this file. Four-week order (review §7): week 1 owner sessions (E4
 no evaluation run; week 2 profiles + B8 human reaction delays on the D9 score; week 3 lobby and session
 automation; week 4 E10.
 
-Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder at ZOMG and above** (decisions log 2026-10-28 /
-2026-10-29; the earlier Assault / Boosts Only scope is superseded). The ladder's ruleset and power choice at that
-level, the map pool and the lottery slot are **not written down yet** (review 2026-11-01 §4.6, owner question 3);
-until they are, every harness run states its `--mode/--ruleset`, and every pro table states its rule-group filter.
+Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder: every top arena** (ZOMG Superdome, BFB
+Colosseum, the boss arenas, tournaments; decisions log 2026-10-28 / 2026-10-29 / 2026-11-01), played under
+**normal rules** (the standard Arena ruleset, no special arena rules modelled; user 2026-11-01). The earlier
+Assault / Boosts Only scope is superseded. Every harness run states its `--mode/--ruleset` and every pro table
+states its rule-group filter (normal rules).
 
 ## Goal (user, 2026-10-18)
 
@@ -1119,11 +1120,10 @@ actuator (E2) and the latency work (E6) stay. E3's opponent economy reads the me
 the last net tick) instead of perceived spending.
 
 **Review 2026-11-01: Phase E is the critical path** (`docs/REVIEW_FRESH_2026-11-01.md` §1, §2f, §7.1-7.2). The bot has played zero matches on
-the real client; E1, E4 and E5 have waited on the owner since 2026-10-22; the memory feed's path to the ladder
-(the recorder armed in matchmaking) is forbidden by `docs/ground_truth/RUNBOOK.md` §0 until the owner decides
-otherwise (owner question 1). Order: **E4 (armed Training run) -> E5 (private match, both sides) -> E10 (first
-online Arena matches)**. If the answer to question 1 is no, E8 becomes an offline validation tool and E0 / E1 / E3
-(screen) return to the critical path. New items that E10 needs and nothing provides (review §6): the lobby and
+the real client; E1, E4 and E5 have waited on the owner since 2026-10-22. The memory feed's path to the ladder is
+settled: **the owner decided 2026-11-01 that the bot reads the game's memory in its real online matches**
+(decisions log; `docs/ground_truth/RUNBOOK.md` §0 note), so E8 is the primary live feed and `live-armed` can be
+merged. Order: **E4 (armed Training run) -> E5 (private match, both sides) -> E10 (first online Arena matches)**. New items that E10 needs and nothing provides (review §6): the lobby and
 session automation (`FEATURE_QUEUE` §7), the ladder model (`docs/strategy/LADDER_2026-11.md`), an account-risk
 policy (owner question 2), a real-frame calibration set (E1).
 
@@ -1198,8 +1198,8 @@ policy (owner question 2), a real-frame calibration set (E1).
   the match layer's client mode); the self-check on a spectated trace is informational only (1 clean row of 74: the
   real players' actions disturb every fork window). Waits on E4 and the user's §7 answers (E5 mode, account B's
   recorder, the recorder in matchmaking).
-  Status 2026-11-01: blocked on the owner (review §7.1); second step of the critical path; the account and the
-  recorder's arming are owner questions 1-2.
+  Status 2026-11-01: blocked on the owner (review §7.1); second step of the critical path; the recorder's arming is
+  settled (decisions log 2026-11-01), the account is owner question 2.
 - [~] **E8 Memory feed** (branch `live-memory`, offline half done; `docs/io/LIVE_MEMORY.md`). One importer
   (`bloonsim/live/importer.py`: recorder snapshot -> engine `MatchState`, with synthesised SEND_STARTED and other
   events, tick renumbering, upgrade order) and the engine's own `build_observation` on it under
@@ -1218,9 +1218,9 @@ policy (owner question 2), a real-frame calibration set (E1).
   (377/377 static checks), importer exact on v6, opponent cash = the raw `NET_SYNCED` value (316/316 ticks equal to
   the harness). Still dormant in matchmaking (user decision §7 Q1 of the G3 plan). The ring has never run against the
   live game: the armed Training run (E4) is its validation (user decision 2026-10-22, no separate session).
-  Status 2026-11-01 (review §7.2): primary live feed only if the owner answers question 1 (armed in matchmaking)
-  yes; otherwise an offline validation tool, with E0 / E1 / E3 back on the critical path. Note the harness default
-  `visibility = "memory"` presumes the yes (review §4.9).
+  Status 2026-11-01: **the primary live feed** (owner decision 2026-11-01: the bot reads memory in real online
+  matches; decisions log). `live-armed` (the recorder armed in matchmaking behind its two locks) is no longer held
+  on a decision; it waits only for E4. The harness default `visibility = "memory"` is right.
 - [~] **E9 Battles TV auto-recorder** (added 2026-10-25; design `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`;
   feeds D5 / D10). Unattended: launch the game with the recorder, read the top-100 leaderboard, open those players'
   Battles TV matches (never chosen by medals), record each to the end, quit, run `tools/build_dataset.py --check`.
@@ -1241,7 +1241,7 @@ policy (owner question 2), a real-frame calibration set (E1).
   10 recorded Arena matches on an account the owner designates (owner question 2), at the lowest arena the owner
   allows, with every loss replayed in the sim and classified (perception / actuation / verdict / strategy), and
   the plan rewritten from those losses. Depends on: E4, E5, the lobby and session automation (`FEATURE_QUEUE` §7),
-  the ladder model (`docs/strategy/LADDER_2026-11.md`), owner questions 1-2. Nothing is sent to an online match
+  the ladder model (`docs/strategy/LADDER_2026-11.md`), owner question 2 (the account). Nothing is sent to an online match
   without the owner's explicit go.
 
 ## Why this order
@@ -1292,15 +1292,17 @@ Settled decisions only; reopen one only with the user. Dates are when the user d
 | 2026-10-25 | Redirect: no more training on the hand-built strategy. The defaults (strategy lines, loadouts, placements) are pulled from the Battles TV matches of top-100 leaderboard players; medals are never used; the loadout is per map and data-driven. No game launch or recording without the user's explicit go. | user; `docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`, `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md` |
 | 2026-10-28 | Goal restated: farm medallions in the Battle Arena ladder and reach rank 1. Not Assault-only; Arena matches at ZOMG and above are the study material. Recordings need only placements, ability uses and bloon sends (the sim is verified; behaviour is what is analysed). Data from all pro play, not from chosen players. | user |
 | 2026-10-29 | Pro = the arena room: bosses, ZOMG Superdome, BFB Colosseum, tournaments (MOAB Pit and Ceramic Crucible are below pro level; Card Battle / Defense never). The dataset is the replay files the client downloads, harvested headlessly by the dylib calling the client's own Battles TV functions (no clicks, no screen); no parallel recordings; the leaderboard rank is not the gate. | user; `docs/live/BTV_HEADLESS_2026-10-29.md`, `docs/live/REPLAY_DUMP_2026-10-29.md`, `PRO_DATA_TO_DEFAULTS` §8 |
+| 2026-11-01 | **The bot reads the game's memory during real online matches.** The injected dylib stays armed (read-only memory feed, in-process input ring) in the bot's own Arena matches; this restates the 2026-10-19 memory-read decision, which the runbook's "dormant in matchmaking" rule had contradicted. The recorder still never writes game memory, and the rule stays for every session where the bot is not the player. The ban risk is the owner's accepted risk. | user ("obviously it can read memory during a real match"); review 2026-11-01 Q1; `docs/ground_truth/RUNBOOK.md` §0 note |
+| 2026-11-01 | **All top arenas, normal rules.** The bot must be able to play every top arena (ZOMG Superdome, BFB Colosseum, boss arenas, tournaments); the plan assumes the normal Arena ruleset and models no special arena rules (boss rounds and other modifiers are out of scope). Coordinator reading, to confirm: the pro tables (openings, profiles, loadouts) are built from normal-rules games, so matches with special rules (boss rounds) are excluded from the economic statistics; powers follow the normal rules. | user ("it should be able to play all top arenas but assume no special rules just normal"); review 2026-11-01 Q3-Q4 |
 
 **Pending owner decisions (review 2026-11-01, `docs/REVIEW_FRESH_2026-11-01.md` §8).** Not settled; each one changes the plan above.
 
 | # | Question | Plan items it decides |
 |---|---|---|
-| 1 | May the recorder dylib stay armed in a matchmaking Arena match (RUNBOOK §0 forbids it; ban risk)? | E8 primary or offline tool; E0 / E1 / E3 on or off the critical path; harness `visibility` default |
+| 1 | ~~May the recorder dylib stay armed in a matchmaking Arena match?~~ **Answered 2026-11-01: yes** (decisions log). E8 stays the primary live feed; E0 / E1 / E3 stay the fallback; the harness `visibility = "memory"` default stands. | settled |
 | 2 | Which account plays online, and can it be lost? | E5, E10 |
-| 3 | Which ruleset and power choice does the ladder use at ZOMG+ (Default with free powers, or BoostsOnly)? May the bot pick Economy / Sabotage powers? | Scope line; harness mode; dataset rule-group filter; A7 |
-| 4 | Exclude boss-arena matches (unmodelled boss rounds) from the economy data and openings? | `PRO_DATA_TO_DEFAULTS` §3 / §3b filters |
+| 3 | ~~Which ruleset and power choice does the ladder use at ZOMG+?~~ **Answered 2026-11-01: all top arenas, normal rules, no special rules modelled** (decisions log). Open detail: which powers the bot itself picks under normal rules (today the three boosts). | settled; harness mode and dataset filter = normal rules |
+| 4 | Exclude boss-arena matches (unmodelled boss rounds) from the economy data and openings? **Coordinator reading of the 2026-11-01 rules decision: yes, special-rules matches leave the economic tables; one word from the owner confirms or reverses.** | `PRO_DATA_TO_DEFAULTS` §3 / §3b filters |
 | 5 | What is "rank 1" numerically (arena, win rate, matches per day, medallion budget for losses)? | `docs/strategy/LADDER_2026-11.md`, E10's stop rules |
 | 6 | When are the E4 (Training) and E5 (private) sessions? | E4, E5, E10 dates |
 | 7 | Does "play from pro recordings, no training on the hand-built base" permit behaviour cloning of pro decisions from the replays as a policy prior? | whether a pro-cloned opponent / prior is ever built (review §2c) |
