@@ -975,6 +975,19 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   traces (`docs/strategy/results/pro_holdout_2026-10-25.md`, `--all-ranks`): the current book has no spot of the right
   tower for 19 of the 34 human placements and a median 61 px distance on the other 15. The `place_sim` paired
   evaluation (simulated vs path-coverage book) was stopped: without pro placements it answers the wrong question.
+  Status 2026-11-01 (coordinator; `docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §8 and the result files under
+  `docs/strategy/results/`): **built from data.** 589 pro spots from the 285 pro-room matches (`book_pro.json`, read
+  by `behaviours/pro.json`), the per-map loadout table, 339 pro opening lines (`plans/pro`, floor build: steps
+  never urgent, `min_cash` = the recorded cash; evaluated offline, neutral against the earlier builds). Paired Arena
+  runs against the best-response rusher: the pro book alone is a gain (`pro_paired_A_book_2026-10-31.md`); pro
+  behaviour + map loadout + lines lost 0-40 where champion 0 scored 22-18 on the same draws
+  (`pro_paired_2026-10-31.md`): a frozen economy ($299 at round 20), not the build order. Fixes landed since: eco
+  above the fix hold / danger pause, the eco floor (the line's quota before every hold), reaction cash; their
+  paired run is in progress (`pro_paired_2026-11-01.md`). The open-loop recorded-pro opponent is retired as a
+  strength yardstick (72-0-8 with the kill finder off: the bot's round 2-3 eco stream kills openings that leaked
+  those rounds on purpose; `pro_scorecard_2026-11-01.md`); the reacting `proline` opponent replaces it (first run
+  queued). Next lever if the floor build still loses: the eco income target
+  (`docs/decision/ECO_INCOME_TARGET_2026-11-01.md`, the pro income curve's p50 as the floor's licence).
 - [ ] **D3 League of exploiters** (G4 stage 4; subject changed 2026-10-21: a PSRO loop with a search oracle and a
   distilled champion, over the full decision player). Exploiter oracles searched or trained against the current
   champion (lines, send timing, power use that beat it); the champion re-planned against the meta-solver's mixture of
