@@ -875,6 +875,13 @@ replay's inability to react. All six losses (and both of champion 0's) are side-
 send after no earlier leaks; in two of them champion 0 held the same send with no leak, so the eco-above-holds keys
 of `pro.json` are a suspect and the Arena paired run ablates them separately from the book. The next pro-opponent
 measure is a scorecard at round 14 (branch `eval-pro-r14`) with the bot at `attack=0`, so the recorded sends arrive.
+*Scorecard run read (2026-11-01, `pro_scorecard_2026-11-01.md`):* with the kill finder off the replayed pro still
+dies before round 14 in 36 of 80 games (21 by round 6) with the bot at 150 lives: the bot's eco stream through
+rounds 2-3 beats openings that leaked those rounds because the real opponent did not send, so the early deaths were
+eco pressure, not the rush. Where both are alive at round 14 the bot has +58 lives (median) with -2300 tower value
+and +105 income; the pro book and champion 0's book play 75 of 80 pairs identically with the kill finder off. The
+recorded-pro opponent is retired as a strength yardstick (it measures replay fidelity); the reacting `proline`
+opponent replaces it.
 
 Still open:
 

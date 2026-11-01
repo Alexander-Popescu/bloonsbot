@@ -10,7 +10,9 @@ loop. The first run showed what that measures: 22 of the bot's 74 wins ended by 
 and hundreds of its inputs unplayed. The recorded pro built eco-first against an opponent who did not rush at
 round 3-4; the bot's early rush kills a defence that was never meant to hold it, and the replay cannot answer.
 The pro reached round 14 in about 39 of 80 games. So the win rate measures the replay's inability to react, not
-the bot.
+the bot. (Measure 1 below, run 2026-11-01 as `docs/strategy/results/pro_scorecard_2026-11-01.md`, corrected the
+killer: with the kill finder off the same records die at the same rounds to the bot's eco stream through rounds
+2-3, which their openings leaked on purpose because the real opponent did not send. The conclusion is the same.)
 
 Two measures follow from that, in order:
 

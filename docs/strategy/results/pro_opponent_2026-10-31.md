@@ -106,6 +106,10 @@ the bot's early rush kills a defence that was never meant to hold it, and the op
 pro reaches round 14 in about 39 of 80 games. The win rate therefore measures the replay's inability to react
 far more than the bot's strength, and a scorecard at round 14 inherits the problem unless the pro is still alive.
 
+Correction (2026-11-01, `pro_scorecard_2026-11-01.md`): the killer is not the rush. With the kill finder off the same
+early deaths happen (21 of 80 games by round 6, 15 at round 4, the bot at 150 lives in all of them): the bot's eco
+stream through rounds 2-3 beats openings that leaked those rounds on purpose because the real opponent did not send.
+
 **What the next pro-opponent run should be.** Pair the round-14 scorecard (branch `eval-pro-r14`) with a bot that
 does not rush: `SearchConfig.attack=False` (preset `defence_only`, or `attack=0` in the bot spec) keeps the eco
 sends and the fixes but plays no kill. Then the pro's recorded sends arrive on schedule, and the scorecard compares
