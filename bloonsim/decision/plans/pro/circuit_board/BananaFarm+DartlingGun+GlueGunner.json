@@ -4517,6 +4517,483 @@
     "dir": "real_matches",
     "manifest_sha256": "8ce6aaddbbaa9fe10b52987476753385af31c0ba4fc94d7e3a3a2b2f5465814b"
    }
-  }
+  },
+  "eval": {
+   "start": {
+    "map": "circuit_board",
+    "broken": 5,
+    "violation": 194,
+    "first_break": 4,
+    "lives_within": 26,
+    "eco_adv": -11169.1,
+    "win_rate": 0.333,
+    "worst": [
+     [
+      4,
+      "17xPinkSpaced1|allout|boost:first",
+      39,
+      "BROKEN"
+     ],
+     [
+      8,
+      "8xPinkSpaced1+r|allout|boost:first",
+      1,
+      "held"
+     ],
+     [
+      10,
+      "11xBlackSpaced1+r|allout|boost:first [armed target:Strong+sell_buy]",
+      1,
+      "held"
+     ],
+     [
+      12,
+      "23xPinkSpaced1|allout|boost:first [armed sell_buy]",
+      3,
+      "held"
+     ],
+     [
+      13,
+      "2xZebraSpaced1+c+r|allout|boost:first [armed target:Strong+sell_buy]",
+      1,
+      "held"
+     ],
+     [
+      15,
+      "1xCeramicSpaced1+c+r|allout [armed target:First+sell_buy]",
+      98,
+      "BROKEN"
+     ],
+     [
+      18,
+      "1xCeramicSpaced1+c+r|allout|boost:first [armed target:First+sell_buy]",
+      91,
+      "BROKEN"
+     ],
+     [
+      20,
+      "dead",
+      0,
+      "BROKEN"
+     ],
+     [
+      22,
+      "dead",
+      0,
+      "BROKEN"
+     ]
+    ],
+    "checkpoints": [
+     {
+      "round": 4,
+      "lives": 121,
+      "max_lost": 39,
+      "tolerance": 38,
+      "cash": 683,
+      "opp_cash": 627,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 28
+     },
+     {
+      "round": 8,
+      "lives": 113,
+      "max_lost": 17,
+      "tolerance": 35,
+      "cash": 186,
+      "opp_cash": 6,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 17
+     },
+     {
+      "round": 10,
+      "lives": 113,
+      "max_lost": 1,
+      "tolerance": 15,
+      "cash": 694,
+      "opp_cash": 203,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 41
+     },
+     {
+      "round": 12,
+      "lives": 113,
+      "max_lost": 7,
+      "tolerance": 15,
+      "cash": 350,
+      "opp_cash": 13,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 41
+     },
+     {
+      "round": 13,
+      "lives": 113,
+      "max_lost": 1,
+      "tolerance": 5,
+      "cash": 430,
+      "opp_cash": 93,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 60
+     },
+     {
+      "round": 15,
+      "lives": 98,
+      "max_lost": 98,
+      "tolerance": 11,
+      "cash": 526,
+      "opp_cash": 1,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 89
+     },
+     {
+      "round": 18,
+      "lives": 91,
+      "max_lost": 91,
+      "tolerance": 13,
+      "cash": 1278,
+      "opp_cash": 747,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 53
+     },
+     {
+      "round": 20,
+      "lives": 0,
+      "max_lost": 0,
+      "tolerance": 0,
+      "cash": 0,
+      "opp_cash": 626,
+      "preset": "",
+      "complete": true,
+      "judged": "0/0",
+      "exhausted": false,
+      "forks": 0
+     },
+     {
+      "round": 22,
+      "lives": 0,
+      "max_lost": 0,
+      "tolerance": 0,
+      "cash": 0,
+      "opp_cash": 626,
+      "preset": "",
+      "complete": true,
+      "judged": "0/0",
+      "exhausted": false,
+      "forks": 0
+     }
+    ],
+    "trajs": {
+     "adversary": {
+      "winner": 1,
+      "end_round": 19,
+      "lives": [
+       0,
+       150
+      ],
+      "eco_adv": -12378.6
+     },
+     "mirror": {
+      "winner": 0,
+      "end_round": 23,
+      "lives": [
+       145,
+       0
+      ],
+      "eco_adv": 569.6
+     },
+     "eco": {
+      "winner": 1,
+      "end_round": 30,
+      "lives": [
+       0,
+       150
+      ],
+      "eco_adv": -9959.6
+     }
+    },
+    "forks": 329,
+    "wall_s": 89.7
+   },
+   "best": {
+    "map": "circuit_board",
+    "broken": 5,
+    "violation": 194,
+    "first_break": 4,
+    "lives_within": 26,
+    "eco_adv": -11169.1,
+    "win_rate": 0.333,
+    "worst": [
+     [
+      4,
+      "17xPinkSpaced1|allout|boost:first",
+      39,
+      "BROKEN"
+     ],
+     [
+      8,
+      "8xPinkSpaced1+r|allout|boost:first",
+      1,
+      "held"
+     ],
+     [
+      10,
+      "11xBlackSpaced1+r|allout|boost:first [armed target:Strong+sell_buy]",
+      1,
+      "held"
+     ],
+     [
+      12,
+      "23xPinkSpaced1|allout|boost:first [armed sell_buy]",
+      3,
+      "held"
+     ],
+     [
+      13,
+      "2xZebraSpaced1+c+r|allout|boost:first [armed target:Strong+sell_buy]",
+      1,
+      "held"
+     ],
+     [
+      15,
+      "1xCeramicSpaced1+c+r|allout [armed target:First+sell_buy]",
+      98,
+      "BROKEN"
+     ],
+     [
+      18,
+      "1xCeramicSpaced1+c+r|allout|boost:first [armed target:First+sell_buy]",
+      91,
+      "BROKEN"
+     ],
+     [
+      20,
+      "dead",
+      0,
+      "BROKEN"
+     ],
+     [
+      22,
+      "dead",
+      0,
+      "BROKEN"
+     ]
+    ],
+    "checkpoints": [
+     {
+      "round": 4,
+      "lives": 121,
+      "max_lost": 39,
+      "tolerance": 38,
+      "cash": 683,
+      "opp_cash": 627,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 28
+     },
+     {
+      "round": 8,
+      "lives": 113,
+      "max_lost": 17,
+      "tolerance": 35,
+      "cash": 186,
+      "opp_cash": 6,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 17
+     },
+     {
+      "round": 10,
+      "lives": 113,
+      "max_lost": 1,
+      "tolerance": 15,
+      "cash": 694,
+      "opp_cash": 203,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 41
+     },
+     {
+      "round": 12,
+      "lives": 113,
+      "max_lost": 7,
+      "tolerance": 15,
+      "cash": 350,
+      "opp_cash": 13,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 41
+     },
+     {
+      "round": 13,
+      "lives": 113,
+      "max_lost": 1,
+      "tolerance": 5,
+      "cash": 430,
+      "opp_cash": 93,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 60
+     },
+     {
+      "round": 15,
+      "lives": 98,
+      "max_lost": 98,
+      "tolerance": 11,
+      "cash": 526,
+      "opp_cash": 1,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 89
+     },
+     {
+      "round": 18,
+      "lives": 91,
+      "max_lost": 91,
+      "tolerance": 13,
+      "cash": 1278,
+      "opp_cash": 747,
+      "preset": "lenient",
+      "complete": true,
+      "judged": "16/16",
+      "exhausted": false,
+      "forks": 53
+     },
+     {
+      "round": 20,
+      "lives": 0,
+      "max_lost": 0,
+      "tolerance": 0,
+      "cash": 0,
+      "opp_cash": 626,
+      "preset": "",
+      "complete": true,
+      "judged": "0/0",
+      "exhausted": false,
+      "forks": 0
+     },
+     {
+      "round": 22,
+      "lives": 0,
+      "max_lost": 0,
+      "tolerance": 0,
+      "cash": 0,
+      "opp_cash": 626,
+      "preset": "",
+      "complete": true,
+      "judged": "0/0",
+      "exhausted": false,
+      "forks": 0
+     }
+    ],
+    "trajs": {
+     "adversary": {
+      "winner": 1,
+      "end_round": 19,
+      "lives": [
+       0,
+       150
+      ],
+      "eco_adv": -12378.6
+     },
+     "mirror": {
+      "winner": 0,
+      "end_round": 23,
+      "lives": [
+       145,
+       0
+      ],
+      "eco_adv": 569.6
+     },
+     "eco": {
+      "winner": 1,
+      "end_round": 30,
+      "lives": [
+       0,
+       150
+      ],
+      "eco_adv": -9959.6
+     }
+    },
+    "forks": 329,
+    "wall_s": 89.7
+   }
+  },
+  "eval_config": {
+   "checkpoints": [
+    4,
+    8,
+    10,
+    12,
+    13,
+    15,
+    18,
+    20,
+    22
+   ],
+   "probes": [
+    13,
+    22,
+    30
+   ],
+   "kinds": [
+    "adversary",
+    "mirror",
+    "eco"
+   ],
+   "max_round": 30,
+   "seed": 1,
+   "side": 0,
+   "opponent": "meta",
+   "decision_period_ticks": 6,
+   "bank_rounds": 2,
+   "cash_source": "model",
+   "cash_preset": "lenient",
+   "leak_tolerance": "table",
+   "respect_reserve": true,
+   "threat_horizon_s": 6.0,
+   "threat_sim_s": 15.0,
+   "threat_variants": 8,
+   "adversary_plans": 16,
+   "adversary_pairs": 6,
+   "adversary_spacings": "allout,spaced:2",
+   "vuln_forks": 128,
+   "vuln_pairs": 3,
+   "tolerance_frac": 0.1,
+   "tolerance_max": 1000,
+   "react_steps": 4
+  },
+  "eval_note": "pro line, no search: 'start' and 'best' are both the line's own evaluation (prolines evaluate, 2026-10-31)"
  }
 }
