@@ -898,3 +898,12 @@ Still open:
   licence becomes the deficit against the pro income curve's p50 at the next round's start (behaviour key
   `eco.target`, flat past round 22; curve in `bloonsim/decision/income_curve.json`), Opus branch `dec-eco-target`,
   judged by the same paired run.
+* **Game-length gate for line members and loadout rows** (found 2026-11-01, `pro_paired_2026-11-01.md`
+  Reading): the line builder clusters every pro sequence whatever its length, and a one-member cluster wins the
+  line on weight = the result weight, so a 4-round game the opponent surrendered is a full line (the_rift
+  `BananaFarm+Bloonchipper+MonkeyAce`: no eco window, the bot's income stays $250 for 14 rounds, side 1 dies at
+  round 3). Over the 339 lines: 303 have one member; the medoid game ended before round 10 in 24 and before round
+  14 in 84 (dataset: 29 surrenders, 24 disconnects of 320). Fix: `prolines build --min-rounds N` (default 10;
+  recorded in `meta.pro.params`) drops rows with `last_round < N` before clustering, and the loadout table's
+  `build` drops the same games; then rebuild the lines and the table, `prolines evaluate`, and the paired run.
+  Opus branch `pro-min-rounds`, queued behind `dec-eco-target` (core cap).
