@@ -48,12 +48,12 @@ Built from the dataset's `sequences` row of the slot (`dataset_tables.SEQUENCE_C
 |---|---|---|
 | `build` (place / upgrade / sell / target) | every step of the slot in recorded order | not the k=6 opening: the whole game |
 | step `min_round` | the step's recorded round `r` | eligible from the round the pro bought it |
-| step `by_round` | None | never urgent: the pro's purchase is a prior, the finders' fixes are the urgent buys |
+| step `by_round` | `NEVER_ROUND` = 999 (decided 2026-11-01; None would make the step urgent at once in `LineStep.deadline()`) | never urgent: the pro's purchase is a prior, the finders' fixes are the urgent buys |
 | step `min_cash` | the step's recorded `cash_before` | reproduces the pro's saving: a step is bought when the free cash reaches what the pro had when buying it |
 | step `position`, `position_side` | the recorded `x`, `y` and side | as the pro-line-spots branch does; `book_slot` fallback |
 | step `mode` | recorded targeting mode | |
 | `eco` windows | `prolines.eco_windows([slot])` | the one-member rate windows (3-round smoothing, off windows for 3-round gaps) |
-| `base.rushes` | one `Rush` per rush event of the slot | `round` = the event's round, `delay_s` = its offset in the round, `sends` = the event's waves (bloonset, camo, regrow, count), `window_s` = the event's span, `min_cash` = 0, `max_wait_s` short (the pro sent when it sent) |
+| `base.rushes` | one `Rush` per rush event of the slot | `round` = the event's round, `delay_s` = its offset in the round, `sends` = the event's waves (bloonset, camo, regrow, count), `window_s` = the event's span, `min_cash` = 0, `max_wait_s` short (the pro sent when it sent). Decided 2026-11-01: eco-only events are not rushes (`ECO_RUSHES = False`); 1974 of the 3245 own rush events are eco-only, and counting them as rushes would drop a median 47 % of the steps as reactive (10.8 % without them), see `pro_reacting_build_2026-10-31.md` |
 | `base.towers` | the slot's loadout | lottery tower dropped as in `pro.py` |
 
 **Reactive steps are dropped.** A recorded placement, upgrade, sell or power use made in answer to the recorded
