@@ -93,3 +93,38 @@ timing gates only, with the eco policy taken from the eco the members actually s
 windows at the 2.0x change threshold) and the planner's reserve rule, or the opening should be played with the meta
 line's eco policy; and the threat finder's permanent "unsafe" at low income is itself a question for the finder (it
 asks for fixes the human never bought and still held).
+
+## Arena rerun with the rebuilt lines (2026-10-31 evening, first batch, then stopped)
+
+Command: `tools/evaluate.py --bot "search:default,behaviour=pro,loadout=map" --opponent br --ablate
+"behaviour=default,loadout=none;behaviour=pro_book" --mode Arena --ruleset FreePowerups_BoostsOnly --max-games 120
+--batch 40 --workers 7`. The lines were the rebuilt ones (per-round eco rate windows, the medoid's recorded spots,
+commit of the same evening); `pro_book` is `pro.json` with `eco.above_fix_hold` / `eco.in_danger` back to False.
+
+| arm, 40 games on the same draws | result | pairs vs the pro arm |
+|---|---|---|
+| pro behaviour + map loadout + rebuilt pro lines | 0-0-40 | |
+| champion 0 (`behaviour=default,loadout=none`) | 22-0-18 | 22 better / 18 equal / 0 worse, Elo +215 [+89, +341] |
+| pro book, eco keys off, map loadout | 0-0-40 | 0 / 40 / 0 |
+
+Stopped after the batch (2 h): the result cannot turn. Two readings: the eco-above-holds keys change nothing (the
+two pro arms lose identically), and the rebuilt lines did not touch the cause of the first refusal.
+
+**Two-game diagnostic under Arena (park and offside, both sides, decision logs; `tools/analysis_table.py --every
+20`).** The same picture as the first refusal: the pro arm's income is $250 at round 1, $261 at round 9 and $264 at
+round 19 on park ($299 on offside) while the rusher's reaches $606 / $735. In 100 of 106 sampled decision rows on
+park eco is held: `fix` (a fix need being bought or held), `danger` (the no-fix pause after a rush event), or
+`response` (a reaction response), and the line's own steps hold cash ("hold step line:7:place:BananaFarm $1100"):
+a pro line step becomes urgent at its recorded round, reserves its price and stops eco, while the fixes keep eating
+the cash, so the farm is never bought. `eco.above_fix_hold` / `eco.in_danger` are True in this behaviour and still
+nearly every row reads "eco held": the keys do not reach the holds that matter (the fix in its buy state, the
+response hold, and whichever danger pause this is). The bot buys Dartling / Glue fixes every round against the
+rusher's theoretical breaks (Pink / Black / Zebra / Ceramic spaced + boost) and dies at round 17-21 to the real
+Ceramic / MOAB sends with 142 lives and a $264 income.
+
+So the pro-derived bot fails the way a pro would fail if a best-response searcher dictated every dollar: it never
+ecos. A pro ecos from round 1-2 and defends thinly against what the opponent actually sends. Fix in flight (branch
+`dec-eco-floor`): an eco floor (the line's per-round quota runs above the fix / response / cash-only danger holds),
+and pro line steps that are never urgent (`by_round` far, `min_cash` = the recorded cash at purchase). Then this
+run again, and the reacting pro opponent (`proline`) as the second yardstick, since the br rusher is harder than
+any human and punishes exactly the thin-defence eco play pros win with.
