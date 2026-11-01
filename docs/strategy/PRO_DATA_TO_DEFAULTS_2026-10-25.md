@@ -892,3 +892,9 @@ Still open:
 * **D5 Lobby pick live.** The per-map loadout is chosen by `loadouts.choose()`; in a live match the lobby pick is a
   UI step nothing in `bloonsim/live/` performs (1A.1). Does the user pick from the table by hand, or does the live
   actuator get a lobby step? Not needed for the paired evaluation.
+* **Eco income target** (designed 2026-11-01, `docs/decision/ECO_INCOME_TARGET_2026-11-01.md`): the pro arm has
+  lost every paired Arena run on income (frozen at $299 by round 9 without the floor; $381 at round 17 with it,
+  rusher $634). If the floor build's run (`pro_paired_2026-11-01.md`) still loses to champion 0, the eco floor's
+  licence becomes the deficit against the pro income curve's p50 at the next round's start (behaviour key
+  `eco.target`, flat past round 22; curve in `bloonsim/decision/income_curve.json`), Opus branch `dec-eco-target`,
+  judged by the same paired run.
