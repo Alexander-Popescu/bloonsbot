@@ -73,6 +73,9 @@ GATE_REACT = GateRef("react", "policy", "armed")
 GATE_ECO = GateRef("eco", "", "no_hold")
 #: the eco floor's sends (behaviour key ``eco.floor``): licensed by the window's quota, not by "no hold applies"
 GATE_FLOOR = GateRef("eco", "floor", "quota")
+#: [dec-eco-target] the eco floor's sends above the quota (behaviour key ``eco.target``): licensed by the income
+#: deficit against the pro income curve (``decision/income_curve.json``)
+GATE_TARGET = GateRef("eco", "floor", "target")
 
 
 class Actuation:
@@ -840,7 +843,13 @@ class EcoOneAction(EcoSendAction):
     """[train-macro] A margin ``eco:<bloonset>`` option's internal policy: the eco window's sends of that one
     bloonset (``bloonsets[0]``), up to the window's per-decision limit and its eco quota (``EcoPolicy.
     sends_per_round``, ``ScriptedPlayer._eco_quota_left``), above the eco reserve. Not in :data:`ACTIONS` (its kind
-    is ``eco_send``)."""
+    is ``eco_send``).
+
+    ``licence`` (dec-eco-target: the eco floor's income-target sends, :meth:`PriorityArbiter._eco_floor`): when set,
+    the sends this action may make in place of the quota (still capped by the per-decision limit); the sends count
+    in the quota's send count all the same."""
+
+    licence: int | None = None
 
     def emit(self, obs: "Observation", act: Actuation) -> list["Action"]:
         from bloonsim.decision.behaviour import eco_sends_limit
@@ -855,7 +864,7 @@ class EcoOneAction(EcoSendAction):
             return []
         cap = p._queue_capacity(obs)
         limit = eco_sends_limit(pol, getattr(p, "behaviour", None))
-        left = p._eco_quota_left(obs)  # [pro-eco-rate] the eco window's quota (EcoPolicy.sends_per_round)
+        left = p._eco_quota_left(obs) if self.licence is None else int(self.licence)  # [pro-eco-rate] the quota
         if left is not None:
             limit = min(limit, left)
         sent = 0
@@ -924,9 +933,14 @@ class PriorityArbiter:
         window without a quota (None) has no floor. Above the quota the rungs' rules apply unchanged (rung 6 takes
         what the quota leaves, which is nothing once the floor sent it). Returns the sends made;
         ``spend_stats["eco_floor_off_field"]`` / ``["eco_floor_off_order"]`` count the decisions the floor stood
-        down with quota left (created on first use)."""
+        down with quota left (created on first use).
+
+        With the behaviour key ``eco.target`` (dec-eco-target, :meth:`_eco_target_floor`) the licence is the larger
+        of the quota and the income deficit against the pro income curve."""
         p = act.player
         b = getattr(p, "behaviour", None)
+        if b is not None and b.get("eco.target"):
+            return PriorityArbiter._eco_target_floor(obs, c, act)
         if b is None or not bool(b.get("eco.floor", False)) or c.eco is None or not c.eco.open:
             return 0
         left = p._eco_quota_left(obs)
@@ -940,6 +954,55 @@ class PriorityArbiter:
         n = len(act.out)
         act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
         return sum(1 for q in act.out[n:] if q.kind == "send")
+
+    @staticmethod
+    def _eco_target_floor(obs: "Observation", c: Candidates, act: Actuation) -> int:
+        """[dec-eco-target] The eco floor under ``eco.target`` (``docs/decision/ECO_INCOME_TARGET_2026-11-01.md``
+        §3; the key alone turns the floor on). The licence is ``max(quota left, deficit)``: the quota as in
+        :meth:`_eco_floor` (only while the window's candidate is open), the deficit
+        ``SearchPlayer._eco_target_deficit`` (the eco sends that bring the income to the pro curve's quantile at the
+        next round's start). The send: the window's candidate's first option when the window has one, else (the
+        window off or no option of it passing its filter) ``SearchPlayer._eco_target_send`` (§3.2: the pros' modal
+        send of the round, else the best ``income_change / cost``); the deficit's gain is that send's
+        ``income_change``. Emission: the quota's sends first (the window's candidate, gate ``eco/floor/quota``), then
+        the rest of the licence as an :class:`EcoOneAction` of the target send (gate ``eco/floor/target``), both
+        within the per-decision limit ``eco_sends_limit``, above ``eco_reserve``, counted in the quota's send count.
+        Stands down exactly as the quota floor (field danger, a kill order out). The deficit is a licence, not an
+        order: what the cash does not allow stays for the next decision. ``spend_stats["eco_floor_target"]`` counts
+        the target's sends (created on first use)."""
+        from bloonsim.decision.behaviour import eco_sends_limit
+
+        p = act.player
+        menu = {o.bloonset: o for o in obs.send_menu}
+        window = c.eco is not None and bool(c.eco.bloonsets)
+        quota = p._eco_quota_left(obs) if window and c.eco.open else None
+        quota_n = max(0, int(quota)) if quota is not None else 0
+        opt = menu.get(c.eco.bloonsets[0]) if window else p._eco_target_send(obs)
+        gain = float(opt.income_change) if opt is not None else None
+        deficit = p._eco_target_deficit(obs, gain, act.out) or 0
+        left = max(quota_n, deficit)
+        if left <= 0:
+            return 0
+        off = "field" if p._field_danger(obs) else "order" if getattr(p, "_kill", None) is not None else ""
+        if off:
+            k = f"eco_floor_off_{off}"
+            p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
+            return 0
+        n = len(act.out)
+        if quota_n > 0:
+            act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
+        sent = sum(1 for q in act.out[n:] if q.kind == "send")
+        limit = eco_sends_limit(p.cfg.eco, getattr(p, "behaviour", None))
+        rest = min(left, limit) - sent
+        if rest > 0 and opt is not None:
+            n_t = len(act.out)
+            act.emit(obs, EcoOneAction(bloonsets=(opt.bloonset,), choice="target", reserve=float(p.cfg.eco_reserve),
+                                       max_sends=rest, open=True, gate=GATE_TARGET, licence=rest))
+            t = sum(1 for q in act.out[n_t:] if q.kind == "send")
+            if t:
+                p.spend_stats["eco_floor_target"] = p.spend_stats.get("eco_floor_target", 0) + t
+            sent += t
+        return sent
 
     def _margin(self, obs: "Observation", c: Candidates, act: Actuation, ex: Exact) -> Arbitration:
         """[train-macro] Rungs 4-6 (save-for-kill applied, the line step, eco above R(t)) and bananas: the walk

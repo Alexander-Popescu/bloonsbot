@@ -1,0 +1,353 @@
+{
+ "version": 1,
+ "meta": {
+  "dataset": {
+   "dir": "real_matches",
+   "manifest_sha256": "4697fac498836ef6e2c25968d41b1d8fb08fdc6a4ef7709fab14882b5f47d32f"
+  },
+  "matches": 320,
+  "slots": 639,
+  "min_slots": 200,
+  "flat_from_round": 22,
+  "quantiles": [
+   "p10",
+   "p25",
+   "p50",
+   "p75",
+   "p90"
+  ],
+  "method": "income at the round's start tick (series row at or before rounds[].start[0]) over the slots with lives > 0; numpy-linear quantiles; eco_send = the modal bloonset of the round's sends"
+ },
+ "rounds": [
+  {
+   "round": 1,
+   "n": 639,
+   "p10": 250.0,
+   "p25": 250.0,
+   "p50": 250.0,
+   "p75": 250.0,
+   "p90": 250.0,
+   "eco_send": "RedGroup1",
+   "eco_send_share": 0.9167
+  },
+  {
+   "round": 2,
+   "n": 636,
+   "p10": 250.0,
+   "p25": 250.0,
+   "p50": 250.0,
+   "p75": 250.0,
+   "p90": 250.0,
+   "eco_send": "RedGroup1",
+   "eco_send_share": 0.7344
+  },
+  {
+   "round": 3,
+   "n": 636,
+   "p10": 250.0,
+   "p25": 250.0,
+   "p50": 257.0,
+   "p75": 266.0,
+   "p90": 277.15,
+   "eco_send": "RedGroup1",
+   "eco_send_share": 0.7859
+  },
+  {
+   "round": 4,
+   "n": 636,
+   "p10": 250.0,
+   "p25": 251.0,
+   "p50": 262.0,
+   "p75": 284.0,
+   "p90": 311.5,
+   "eco_send": "BlueGroup1",
+   "eco_send_share": 0.5413
+  },
+  {
+   "round": 5,
+   "n": 628,
+   "p10": 251.49,
+   "p25": 260.2,
+   "p50": 275.65,
+   "p75": 315.68,
+   "p90": 370.35,
+   "eco_send": "BlueGroup1",
+   "eco_send_share": 0.7172
+  },
+  {
+   "round": 6,
+   "n": 624,
+   "p10": 255.1,
+   "p25": 265.0,
+   "p50": 287.9,
+   "p75": 346.97,
+   "p90": 417.69,
+   "eco_send": "GreenGroup1",
+   "eco_send_share": 0.6111
+  },
+  {
+   "round": 7,
+   "n": 624,
+   "p10": 260.2,
+   "p25": 273.77,
+   "p50": 309.6,
+   "p75": 379.02,
+   "p90": 482.58,
+   "eco_send": "GreenGroup1",
+   "eco_send_share": 0.6328
+  },
+  {
+   "round": 8,
+   "n": 614,
+   "p10": 264.12,
+   "p25": 282.52,
+   "p50": 335.25,
+   "p75": 421.5,
+   "p90": 544.33,
+   "eco_send": "YellowGroup1",
+   "eco_send_share": 0.877
+  },
+  {
+   "round": 9,
+   "n": 590,
+   "p10": 272.8,
+   "p25": 310.0,
+   "p50": 374.6,
+   "p75": 496.98,
+   "p90": 610.06,
+   "eco_send": "YellowGroup1",
+   "eco_send_share": 0.8943
+  },
+  {
+   "round": 10,
+   "n": 578,
+   "p10": 277.75,
+   "p25": 316.32,
+   "p50": 394.35,
+   "p75": 510.82,
+   "p90": 648.37,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.5964
+  },
+  {
+   "round": 11,
+   "n": 564,
+   "p10": 287.43,
+   "p25": 328.6,
+   "p50": 413.45,
+   "p75": 549.7,
+   "p90": 695.17,
+   "eco_send": "WhiteGroup1",
+   "eco_send_share": 0.4111
+  },
+  {
+   "round": 12,
+   "n": 548,
+   "p10": 300.76,
+   "p25": 352.75,
+   "p50": 436.25,
+   "p75": 570.59,
+   "p90": 753.67,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.3563
+  },
+  {
+   "round": 13,
+   "n": 534,
+   "p10": 310.27,
+   "p25": 367.3,
+   "p50": 454.55,
+   "p75": 590.7,
+   "p90": 787.96,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.3514
+  },
+  {
+   "round": 14,
+   "n": 482,
+   "p10": 327.91,
+   "p25": 386.27,
+   "p50": 487.95,
+   "p75": 628.42,
+   "p90": 861.84,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.424
+  },
+  {
+   "round": 15,
+   "n": 421,
+   "p10": 332.3,
+   "p25": 410.2,
+   "p50": 530.7,
+   "p75": 715.8,
+   "p90": 1000.6,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.5049
+  },
+  {
+   "round": 16,
+   "n": 402,
+   "p10": 355.06,
+   "p25": 439.85,
+   "p50": 574.21,
+   "p75": 791.42,
+   "p90": 1121.44,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.5127
+  },
+  {
+   "round": 17,
+   "n": 386,
+   "p10": 382.1,
+   "p25": 488.45,
+   "p50": 641.05,
+   "p75": 843.72,
+   "p90": 1198.25,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.6239
+  },
+  {
+   "round": 18,
+   "n": 354,
+   "p10": 394.05,
+   "p25": 534.0,
+   "p50": 688.6,
+   "p75": 916.6,
+   "p90": 1314.29,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.4899
+  },
+  {
+   "round": 19,
+   "n": 340,
+   "p10": 429.31,
+   "p25": 566.65,
+   "p50": 746.65,
+   "p75": 1009.43,
+   "p90": 1434.98,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.6445
+  },
+  {
+   "round": 20,
+   "n": 290,
+   "p10": 466.51,
+   "p25": 624.38,
+   "p50": 823.9,
+   "p75": 1152.85,
+   "p90": 1782.64,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.6515
+  },
+  {
+   "round": 21,
+   "n": 244,
+   "p10": 433.05,
+   "p25": 650.2,
+   "p50": 917.85,
+   "p75": 1367.0,
+   "p90": 2296.11,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.7354
+  },
+  {
+   "round": 22,
+   "n": 198,
+   "p10": 445.54,
+   "p25": 693.58,
+   "p50": 1093.45,
+   "p75": 1734.47,
+   "p90": 2700.0,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.6593
+  },
+  {
+   "round": 23,
+   "n": 190,
+   "p10": 368.49,
+   "p25": 728.77,
+   "p50": 1164.5,
+   "p75": 1938.47,
+   "p90": 2920.6,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.8174
+  },
+  {
+   "round": 24,
+   "n": 166,
+   "p10": 282.2,
+   "p25": 726.25,
+   "p50": 1472.8,
+   "p75": 2417.82,
+   "p90": 3971.56,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.8487
+  },
+  {
+   "round": 25,
+   "n": 154,
+   "p10": 274.57,
+   "p25": 832.62,
+   "p50": 1759.3,
+   "p75": 2891.0,
+   "p90": 4600.45,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.891
+  },
+  {
+   "round": 26,
+   "n": 124,
+   "p10": 268.69,
+   "p25": 1000.8,
+   "p50": 2306.9,
+   "p75": 3645.1,
+   "p90": 7521.2,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.9272
+  },
+  {
+   "round": 27,
+   "n": 116,
+   "p10": 316.55,
+   "p25": 1200.05,
+   "p50": 2861.5,
+   "p75": 4324.33,
+   "p90": 8392.0,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.9241
+  },
+  {
+   "round": 28,
+   "n": 110,
+   "p10": 246.32,
+   "p25": 1255.4,
+   "p50": 3274.4,
+   "p75": 5083.0,
+   "p90": 9510.0,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.9355
+  },
+  {
+   "round": 29,
+   "n": 108,
+   "p10": 200.09,
+   "p25": 1299.57,
+   "p50": 3688.8,
+   "p75": 5503.6,
+   "p90": 10122.0,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.9719
+  },
+  {
+   "round": 30,
+   "n": 100,
+   "p10": 246.32,
+   "p25": 1367.8,
+   "p50": 4087.7,
+   "p75": 6338.8,
+   "p90": 10999.98,
+   "eco_send": "PinkGroup1",
+   "eco_send_share": 0.9479
+  }
+ ]
+}

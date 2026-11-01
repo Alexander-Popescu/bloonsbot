@@ -1,8 +1,11 @@
 # Eco income target: the pro income curve as the eco floor's licence (design, 2026-11-01)
 
-Status: designed, not implemented. Decided by the coordinator (Fable) while the Arena paired run of the floor build
+Status: designed, implemented (last line of this paragraph). Decided by the coordinator (Fable) while the Arena paired run of the floor build
 (`docs/strategy/results/pro_paired_2026-11-01.md`) was running; it is the next lever if that run still loses to
 champion 0. Implementation goes to an Opus branch `dec-eco-target` after the run (rules: `docs/AGENT_RULES.md`).
+Implemented 2026-11-01 on `dec-eco-target` (`decision/income_curve.py` + `.json`, `PriorityArbiter._eco_target_floor`,
+`tests/decision/test_eco_target.py`); the n >= 200 rule gives `flat_from_round` 22, not 23 (round 22 has n = 198 in the
+table above), so the plateau is round 21's value (p50 918, not 1093); `--min-slots 198` rebuilds the 23 cut-off.
 
 ## 1. Why
 

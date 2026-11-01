@@ -88,6 +88,16 @@ leave, above the window's `eco_reserve` (choice gate `eco/floor/quota`). It stan
 (`SearchPlayer._field_danger`: a danger pause or a fix need set by a rush event's re-check, not by the periodic threat
 think) and while a kill order is out; a window without a quota has no floor. Above the quota the rungs are unchanged.
 `spend_stats` `eco_floor_<why>` (the hold it went above; `none`) and `eco_floor_off_field` / `eco_floor_off_order`.
+Income target (2026-11-01, branch `dec-eco-target`, `docs/decision/ECO_INCOME_TARGET_2026-11-01.md`; behaviour key
+`eco.target` = `"p25"` / `"p50"` / `"p75"`, absent by default, the key alone turns the floor on): the floor's licence is
+`max(quota left, deficit)`, the deficit = the eco sends (`ceil((target - income) / gain)`, the income counting our sends
+not yet acknowledged) that bring `income` to that quantile of the pro income curve (`decision/income_curve.json`,
+built by `python -m bloonsim.decision.prolines income_curve`) at the next round's start, flat from the file's
+`flat_from_round`. The quota's sends go first (the window's candidate, gate `eco/floor/quota`), the rest as an
+`EcoOneAction` (gate `eco/floor/target`) on the window's first option, or, with the window off or none of its options
+passing, on the round's pro `eco_send` from the curve file when it is unlocked and passes `min_eco_per_dollar`, else the
+best `income_change / cost`; both within `eco_sends_limit`, counted in the quota's send count, with the same
+stand-downs; `spend_stats` `eco_floor_target` counts the target's sends.
 
 Rules: a FixNeed whose next report holds without it is dropped (the money was held, not spent: `fix dropped`);
 the same fix keeps the earlier deadline across reports (no deferral loop: a plan the opponent affords now is due
