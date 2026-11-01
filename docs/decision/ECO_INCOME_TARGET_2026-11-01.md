@@ -38,6 +38,14 @@ tick; `scratchpad income_curve.py`, to be re-done by the builder of §4):
 | 14 | 482 | 328 | 386 | 488 | 628 | 862 | | 29 | 108 | 200 | 1300 | 3689 | 5504 | 10122 |
 | 15 | 421 | 332 | 410 | 531 | 716 | 1001 | | 30 | 100 | 246 | 1368 | 4088 | 6339 | 11000 |
 
+The pros' **eco send by round** (the most frequent bloonset of all sends in the round, same dataset; the share is
+of all sends that round, rushes included): r0-3 `RedGroup1` (94 / 92 / 73 / 79 %), r4-5 `BlueGroup1` (54 / 72 %,
+`PinkSpaced1` second at 40 / 23 %), r6-7 `GreenGroup1` (61 / 63 %, `BlackSpaced1` second at 29 / 27 %), r8-9
+`YellowGroup1` (88 / 89 %), r10 `PinkGroup1` (60 %, `YellowGroup1` 21 %), r11 `WhiteGroup1` (41 %, `PinkGroup1`
+35 %), r12-14 `PinkGroup1` (36-42 %, `WhiteGroup1` / `ZebraGroup1` / `RainbowGroup1` 15-18 % each), r15-30
+`PinkGroup1` (50-98 %, `WhiteGroup1` / `LeadGroup1` / `BlackGroup1` the rest). So pros climb to the newest cheap
+group send as it unlocks and settle on Pink groups from round 10 (Pink groups stay the eco send to round 30).
+
 Reading: the median pro ecos slowly to round 8 (+$85 over 7 rounds), then about +$20-30 a round to round 15 and
 +$50-90 a round to round 22; the best-response rusher's $650 at round 20 sits between the pro p25 and p50. Past
 round 22 fewer than 200 slots are alive, the interquartile range is wider than the median and the growth comes from
@@ -83,6 +91,11 @@ window's `reserve` / `max_sends` and gate `GATE_TARGET = GateRef("eco", "floor",
 decision log tells the two licences apart; the quota's sends keep `GATE_FLOOR`). `_eco_quota_sent` counts these
 sends too (the quota, when there is one, is consumed first).
 
+**Which send.** The pros' modal eco send of the round (§2's ladder, stored per round in the curve file as
+`eco_send`) when it is unlocked and passes `min_eco_per_dollar`; otherwise the unlocked option with the highest
+`income_change / cost` that passes it. The deficit's `gain` is that send's `income_change`. (When the window is on,
+the window's own candidate is the send, as today: the line's members chose it.)
+
 ### 3.3 What does not change
 
 The rungs, the quota, `eco.above_fix_hold` / `eco.in_danger`, champion 0 (`default.json` never has the key, so the
@@ -94,7 +107,8 @@ digest pins hold: this must be shown by `test_actions`' non-slow digest check in
 `bloonsim/decision/income_curve.json` (next to `bounds.json` / `loadouts.json`), built by a new sub-command
 `python -m bloonsim.decision.prolines income_curve [--dataset DIR] [--out PATH] [--min-slots 200]`, from the match
 records' `rounds` (start tick) and `series` (tick, cash, income, lives): one row per round 1..30 with `n` and the
-quantiles p10/p25/p50/p75/p90 (nearest-rank with linear interpolation, as `scratchpad income_curve.py`), plus
+quantiles p10/p25/p50/p75/p90 (nearest-rank with linear interpolation, as `scratchpad income_curve.py`) and
+`eco_send` = the round's most frequent sent bloonset over the `sends` rows with `r` = that round (§2's ladder), plus
 `meta` = dataset manifest sha (as `meta.pro.dataset` of the lines), the slot and match counts, `min_slots` and the
 resulting `flat_from_round` (23 today). Loaded once per process (cached, hashed into the behaviour hash through the
 key's value only: the file is data of record, like `bounds.json`). A test asserts the checked-in file matches the §2
