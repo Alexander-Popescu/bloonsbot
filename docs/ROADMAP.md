@@ -17,9 +17,21 @@ back, and the live path blocked on owner decisions since 2026-10-22. Its section
 pro-position score and the reacting pro (`docs/AGENT_RULES.md` §4); lines become openings and the pro knowledge
 moves into per-round profiles (`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §3, §3b); B2, B10, D3, D4, D11,
 D12 and H8 are retired; the eight owner questions of its section 8 are listed under "Pending owner decisions"
-at the end of this file. Four-week order (review §7): week 1 owner sessions (E4, E5) + data filters + ladder doc,
-no evaluation run; week 2 profiles + B8 human reaction delays on the D9 score; week 3 lobby and session
-automation; week 4 E10.
+at the end of this file.
+
+**The core, restated by the owner 2026-11-01:** "the bot should know what rushes an opponent could send, and react
+accordingly either in real time or preemptively." That is B9 + B8 + B3 as designed; what today's numbers say is
+that the machinery exists and is miscalibrated: the vulnerability finder treats every affordable rush as a must-hold
+(100 of 106 sampled pro-opening decisions held eco for a threat; on real pro positions it is right about what it
+flags, precision 0.80, and misses most leaks pros took, recall 0.43), and the kill finder's "robust kill" ignores
+the human's reaction (wrong 22 of 23 times on pro positions). The forward plan is on B9 and B8 below (status
+2026-11-01), measured on the D9 pro positions in minutes, not on 80-game runs. **Order:** (1) B9 calibration: the
+threat set split into *must hold now* / *hold by its checkpoint* / *watch*, from the opponent's exact cash (memory
+read, settled) and the pro rush profile; the leak tolerance from the pro profile; the pre-empt-or-react rule from
+the measured reaction window. (2) B8: the human reaction model in the robust kill test. (3) Openings + profiles
+(`PRO_DATA_TO_DEFAULTS` §3, §3b) so the economy stops being frozen by the lines. (4) `proline` replays the record's
+eco as a schedule, then one paired run. (5) In parallel and owner-gated: E4 -> E5 -> E10. No evaluation run before
+(1)-(3) land; the D9 score is the loop.
 
 Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder: every top arena** (ZOMG Superdome, BFB
 Colosseum, the boss arenas, tournaments; decisions log 2026-10-28 / 2026-10-29 / 2026-11-01), played under
@@ -375,7 +387,14 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Audit 2026-10-21 (`roadmap-audit`): still done. `test_vulnfinder.py` (fork == played match for the boost-dependent,
   Red Hot Spikes and sell-and-upgrade rushes) passes on main `6f6a84d` (with `test_robust`, `test_forkpool`,
   `test_spend`: 40 passed).
-- [~] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). Forks each B7 plan on the
+- [~] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). **Status 2026-11-01, the
+  forward plan (owner's core restated; review §6.6):** the one open finder item is the **human reaction in the
+  robust test**: a kill is robust only if it still kills when the opponent reacts as the recorded pros did (the
+  dataset's rush events carry the defender's reaction delay, the power delay and what was bought; fit the delay
+  distribution and the reaction catalogue from them, play them on the opponent's side in the kill fork). Measured
+  on the D9 positions: precision of "robust kill" against what happened, today 0.04 (1 of 23). Done when: precision
+>= 0.5 on the reproducible positions with recall kept >= 0.8 on the recorded kills, and no bot death to a rush it
+  judged held in the paired run. Then the kill check is switched on in every run again. Forks each B7 plan on the
   exact engine against the opponent's board from the belief; verdict kill / not kill / unresolved. Robust to the
   opponent's reactions: the B3 policy on their side, with emergency buys and sells up to the belief's cash upper
   bound. An unresolved fork escalates to a longer fork and never counts as a kill. Runs every decision tick within a
@@ -462,7 +481,23 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   2026-10-19) the visible path is the design of record and the interval is the hidden-path fallback. Proposed: keep
   the interval clause for the hidden path (add a heavy sender), and replace the lag clause by "the visible cash is the
   shown value aged by the measured mirror lag (E8 importer), with a sim test that samples that lag".
-- [~] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). The opponent's affordable rushes (B7 over the
+- [~] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). **Status 2026-11-01, the forward plan (owner's
+  core restated; review §2d, §6.5):** the finder is kept as the always-on check and re-calibrated, in this order,
+  each step measured on the D9 pro positions (`tools/pro_positions.py score`: recall on the leaks pros took,
+  precision on the holds, minutes per run) before any match run. (a) **Three verdict classes instead of one**: a
+  rush the opponent can afford *now* (exact cash from the memory read; the belief only when the feed is absent) is
+  *must hold now*; one affordable only by a later checkpoint is *hold by then* (buy the fix when it is needed, not
+  now); one affordable but outside the pro rush profile for that round (`PRO_DATA_TO_DEFAULTS` §3b: rush rate,
+  size and composition by round from the 320 matches' rush events) is *watch* (no hold, re-checked every decision).
+  (b) **Leak tolerance from the pro profile** (lives pros lose by round) replaces the hand `leak_tolerance` table: a
+  pro holds thinly and takes small leaks on purpose. (c) **Pre-empt or react, decided per threat**: the reaction
+  window = the sent rush's travel time to the first leak minus the measured live latency (think results land
+  42-122 ticks late, E6); if the holding reaction (B3) fits in the window after the send appears, the threat is
+  handled in real time and no cash is held; if not, the fix is pre-bought by the tick it is needed. The window and
+  the fix's placement time come from forks, not constants. (d) **Verdicts voted over 5 RNG samples** by default
+  (holds flip 75-83 % on one sample). Done when: on the D9 positions, recall on pros' leaks >= 0.8 at precision
+>= 0.8 with the three classes, and the share of pro-opening decisions that hold eco for a threat falls from 94 % to
+  the pros' own rate (from the profile); then the finders' first paired run. The opponent's affordable rushes (B7 over the
   belief's cash upper bound and their powers) forked against the bot's board with the bot's B3 reactions; verdict
   held / not held, with the reaction that holds; a hole is closed by a reaction, a buy, or by dropping the line step
   that opened it. Replaces the 30 % lives tolerance (`decision/config.py` `threat_tolerance_frac = 0.30`): a leak is
