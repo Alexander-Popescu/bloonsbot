@@ -288,8 +288,9 @@ def policy_key(policy: Any, tick: int) -> tuple:
         win = tuple(tuple(w[1:]) for w in policy.window if t - int(w[0]) <= span)
     trigger = getattr(policy, "trigger", None)
     tkey = trigger.describe() if trigger is not None and hasattr(trigger, "describe") else None
+    cw = tuple(w[0].key for w in getattr(policy, "cash_wait", ()))  # [dec-react-cash] reactions held for cash
     return (bool(policy.responding_at(t)), trig, tuple(sorted(policy.fired_keys)), win, len(policy.queue),
-            len(policy.waiting), tkey) + ((wait,) if wait else ())
+            len(policy.waiting), tkey) + ((wait,) if wait else ()) + ((("cash_wait",) + cw,) if cw else ())
 
 
 def cash_need(policy: Any, obs: "Observation") -> float | None:

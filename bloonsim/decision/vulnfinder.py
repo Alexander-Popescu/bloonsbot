@@ -593,8 +593,10 @@ class VulnForker(KillFinder):
                 active = policy is not None and not policy.idle
                 if active and now >= dec:
                     new_waves = started_now(now)
+                    # [dec-react-cash] the defender's cash: the policy holds a reaction its cash does not cover, as
+                    # the live player's does (fork == live)
                     view = ReactionView(tick=now, lives=r.lives(d), started=[w[0] for w in new_waves],
-                                        results=pol_results, names=[w[1] for w in new_waves])
+                                        results=pol_results, names=[w[1] for w in new_waves], cash=r.cash(d))
                     pol_results = []
                     for act in policy.decide(view):
                         sa = r.submit(d, act, at_tick=now + self.stamp_delay)

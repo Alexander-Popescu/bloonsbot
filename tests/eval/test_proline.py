@@ -171,8 +171,9 @@ def test_one_short_harness_game_against_the_proline(cgd, dataset: Path) -> None:
         assert r["pro_line"] == f"pro_full:{r['pro_match_id']}/{r['pro_slot']}"
         assert r["pro_name"] == f"{r['pro_match_id']}-{r['pro_side']}"
         assert (r["mode"], r["ruleset"], r["pro_mode"], r["pro_ruleset"]) == ("Arena", "Default", "Arena", "Default")
-        # (no rejected-count check: the decision player's own reactions may be refused, e.g. a reaction placement
-        # re-issued while the cash is short; the line's steps and rush are checked on the action log below)
+        # no refused action (branch dec-react-cash, docs/strategy/results/react_cash_2026-10-31.md: before it, nine
+        # insufficient_cash + one invalid_placement in one game, one power_locked in the other)
+        assert r["rejected"] == 0
         assert r["end_round"] >= 3
     assert s["pro"]["games"] == 2 and s["pro"]["lines"] == 2 and s["pro"]["totals"]["actions"] == 0
     assert "Pro opponent (proline: " in to_markdown(s)
