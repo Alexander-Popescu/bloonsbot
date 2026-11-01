@@ -133,3 +133,47 @@ as a schedule (the send the pro made, at the pro's tick, cash permitting), never
 the bot's. Acceptance: pro-copy income at round 14 within one send of the record's on the records that reached
 round 14. Also seen: the bot without the pro lines ecos to $508 at round 14 (above the pro median), which confirms
 that the stored lines, not the finders, froze the pro arm's income in the paired runs.
+
+## Status 2026-11-01 (eco schedule)
+
+Branch `proline-eco` (the open item above; ROADMAP forward order item 4). What changed:
+
+* **The line.** `prolines.full_line(..., eco_schedule=True)` (the default; the only callers are `prolines full` and
+  `resolve_line("pro_full:...")` through `build_full` / `ensure_full`, so no other stored line changes) turns the
+  slot's own eco sends (the record's `sends` rows with `p` = slot that `dataset_tables._is_eco_send` calls eco) into
+  scheduled sends (`full_eco_schedule`): one `Rush` per run of identical sends (bloonset, camo, regrow) each at most
+  one decision period (`think_every_ticks`, 6 ticks) after the previous one in the same round, `count` = the run's
+  length. A run is what one decision of ours would send together anyway; nothing is merged across a longer gap, so
+  every send keeps the pro's tick. `round` = the recorded round, `delay_s` = the run's first tick less the round's
+  start tick in the record's `rounds` (the row's `dt` when the round has no start), `min_cash` 0,
+  `max_wait_s` = `ECO_SEND_MAX_WAIT_S` (3 s), `window_s` = the run's span + 3 s: a send the pro could afford and we
+  cannot (or with our send queue full) is skipped after 3 s, never queued. The entries sit with the attack rushes
+  in one (round, delay) order and are named `pro_eco@<tick>` (`decision.player.LINE_ECO_PREFIX`). The eco windows
+  are off (one window from round 0, policy `enabled` False): nothing runs as a quota. The attack rushes
+  (`full_rushes`) are unchanged, except that they never carry an eco wave now (the schedule has it; with
+  `eco_rushes=True` an eco-only cluster still opens an opponent window but makes no rush). `meta.pro.params`
+  records `eco_schedule` and `eco_send_max_wait_s`, `meta.pro.rush_events` the scheduled `eco_sends` and their
+  `eco_entries`. `eco_schedule=False` builds the line as before the branch.
+* **Stored lines.** `ensure_full` rebuilds a stored `decision/plans/pro_full/<match>_<slot>.json` whose
+  `meta.pro.params.eco_schedule` is not true, so the lines built for the first run are rebuilt (from the dataset,
+  in the harness's process) the first time a `proline` run draws them; nothing to delete by hand.
+* **The player.** The line's scheduled rushes already fired before the arbiter's rungs (`SearchPlayer._line_rush`,
+  from the cash the reaction actions leave), so no hold (fix hold or buy, save-for-kill, the danger pause, the
+  rush response) ever vetoed them. New: a scheduled eco send stands down while sends are on our field
+  (`_field_danger`: a rush event's danger pause or the fix need it created) or a kill order is out, the eco floor's
+  stand-downs (`SearchPlayer._fire_rush`, only for `pro_eco@` entries; it sends nothing on that decision and its
+  3 s wait goes on; `spend_stats["line_eco_off_field"]` / `["line_eco_off_order"]`). Attack rushes keep today's
+  rule. `actions.py` is unchanged. The player report's `line_rushes.eco` gives the entries, the sends scheduled /
+  sent, and the entries missed (their round passed before they started) / skipped (their wait ran out with sends
+  left); an orders line `line eco pro_eco@<tick> skipped|missed` marks each.
+* **Known limit.** The scripted rush machinery plays one rush at a time: while an attack rush fires (its span +
+  2 s) the eco entries after it wait and then go out late, and an eco entry waiting for cash (at most 3 s) holds
+  the next entry back. The schedule slips under a cash shortage instead of dropping everything; an entry whose
+  round is two rounds past is missed.
+
+**Measurement (the coordinator, one `proline` run as in the first run; not run on the branch).** On the records
+that reached round 14, the round-14 scorecard's pro-copy income against the recorded pro's income at the same
+tick (the first run's median $322 vs $477). Acceptance: the median difference within one eco send's income gain
+(the `eco` of the record's own eco sends in rounds 12-14). Read with it the seat's `line_rushes.eco`
+(sent / scheduled; the skipped share says whether cash, i.e. the over-building, is what still holds the income
+down) and the tower value at round 14 against the record's.

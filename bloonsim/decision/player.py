@@ -60,6 +60,11 @@ __all__ = ["FixNeed", "KillOrder", "ScriptedBasePlayer", "SearchPlayer", "ThinkR
 # ``KillOrder`` and ``FixNeed`` (the progress records of a kill order and a fix need) live in decision/actions.py since
 # ``act-actions``; they are re-exported here for their users (eval/players.py, the tests).
 
+#: [proline-eco] the ``Rush.name`` prefix of a line's scheduled eco send (``decision.prolines.full_eco_schedule``: the
+#: record's eco sends replayed at the pro's tick): :meth:`SearchPlayer._fire_rush` stands it down while sends are on
+#: our field or a kill order is out; every other scheduled rush keeps the scripted rule
+LINE_ECO_PREFIX = "pro_eco@"
+
 
 @dataclass(slots=True)
 class ThinkRecord:
@@ -757,8 +762,29 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if st.phase != before[i] and st.phase in ("firing", "done"):
                 r = self._rushes[i]
                 what = "missed" if st.phase == "done" and before[i] != "firing" and st.fired_at is None else st.phase
+                if r.name.startswith(LINE_ECO_PREFIX):
+                    # [proline-eco] a scheduled eco send: only a miss or a skip (its wait over, sends left) is an order
+                    if what == "missed" or (st.phase == "done" and any(n > 0 for n in st.remaining)):
+                        self.orders.append(f"t{obs.tick} r{obs.round} line eco {r.name} "
+                                           f"{'missed' if what == 'missed' else 'skipped'}")
+                    continue
                 self.orders.append(f"t{obs.tick} r{obs.round} line rush {r.name or r.round} {what}")
         self.line_rush_sends += len(out) - n0
+
+    def _fire_rush(self, obs: "Observation", rush: Any, st: Any, budget: _Budget, out: list[_Pending]) -> None:
+        """[proline-eco] A line's scheduled eco send (``Rush.name`` starting with :data:`LINE_ECO_PREFIX`) goes out
+        above every hold of the spend decision (:meth:`_line_rush` runs before the arbiter's rungs) except while sends
+        are on our field (:meth:`_field_danger`) or a kill order is out: the eco floor's stand-downs
+        (``actions.PriorityArbiter._eco_floor``). Standing down it sends nothing on this decision and its wait goes on
+        (at the end of its window it is skipped); ``spend_stats["line_eco_off_field"]`` / ``["line_eco_off_order"]``
+        count those decisions (created on first use). Every other scheduled rush: ``ScriptedPlayer._fire_rush``."""
+        if rush.name.startswith(LINE_ECO_PREFIX):
+            off = "field" if self._field_danger(obs) else "order" if getattr(self, "_kill", None) is not None else ""
+            if off:
+                k = f"line_eco_off_{off}"
+                self.spend_stats[k] = self.spend_stats.get(k, 0) + 1
+                return
+        super()._fire_rush(obs, rush, st, budget, out)
 
     def _responding(self, now: int) -> bool:
         """The reaction policy responds to a rush at ``now`` (the forks assume no other spending meanwhile)."""
@@ -3730,6 +3756,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                   "fired": sum(1 for st in self._rush_state if st.fired_at is not None),
                                   "missed": sum(1 for st in self._rush_state
                                                 if st.phase == "done" and st.fired_at is None)}
+            eco = [i for i, r in enumerate(self._rushes) if r.name.startswith(LINE_ECO_PREFIX)]
+            if eco:  # [proline-eco] the scheduled eco sends among them (absent for a line without any)
+                sts = [self._rush_state[i] for i in eco]
+                out["line_rushes"]["eco"] = {
+                    "entries": len(eco), "scheduled": sum(sum(s.count for s in self._rushes[i].sends) for i in eco),
+                    "sent": sum(sum(s.count for s in self._rushes[i].sends) - sum(max(0, n) for n in st.remaining)
+                                for i, st in zip(eco, sts)),
+                    "missed": sum(1 for st in sts if st.phase == "done" and st.fired_at is None),
+                    "skipped": sum(1 for st in sts if st.fired_at is not None and any(n > 0 for n in st.remaining))}
         return out
 
 
