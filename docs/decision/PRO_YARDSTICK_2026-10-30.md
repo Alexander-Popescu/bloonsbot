@@ -460,3 +460,41 @@ by 60 % with every other column unchanged, as the diagnosis predicted: the follo
 recorded pro did whenever it places the same tower, and the remaining 42 px (vs the bare seat's 33.7 px) is the
 one-member lines whose medoid is another match than the position's. Tower choice (0.435) is now the follow seat's
 open column: it is the line's step order, not the spot.
+
+## 10. The false robust kills, diagnosed (2026-11-01, branch `dec-kill-human`)
+
+The 23 "robust kills" of the 1000-position run (§9; 1 true) and the recorded deaths, rebuilt once (the same resync
+replay and `fork_base` as `score`), with two replays of the record over the kill fork's own horizon: the human's own
+inputs (`human`), and the same with the defender's inputs from S dropped (`frozen`). Leaks are the field's leaked lives
+(spectator mode), lives = the defender's at S.
+
+| cause | n | positions (human / frozen leak vs lives) |
+|---|---|---|
+| (a) the human's reaction held (replay with the human holds, frozen dies) | 10 | DUDDXBF:rush08 (8/120 of 120: Buccaneer at 4 s), DUDOHMX:rush18 (0/616 of 150: Ninja + Sabotage at 22 s), DUDOLLS:rush07 (8/87: Dart + Boost at 3 s), DUDOSKS:rush19 (4/45 of 17), DUDOTOR:rush05 (0/3760: Dartling aim x30 + upgrades), DUDOKRY:rush22 (0/6328: Ace Ground Zero spam), DUDOYHT:rush14 (0/148 of 146: MonkeyAcid at 1.5 s, nothing else), DUEFPKC:rush09 (2/68 of 67), DUEKHAP:rush00 (0/156 of 145: heli move_target x54), DUEKVVV:rush05 (12/110 of 106: farm sell, Ace to Spectre, DamageBoost) |
+| (c) the fork kills, the frozen replay holds | 5 | DUDLVRV:rush02 (143 of 150), DUEKGRF:rush28 (115 of 132), DUEKKHE:rush09 (4 of 6), DUEKBGX:rush12 (0, Engineer sentries), DUEKWHY:rush06 (0, Spike Factory) |
+| (b) engine: the replay with the human's own inputs dies too | 4 | DUEKAUU:rush09, DUEFPVE:rush25, DUEKDSV:rush21, DUEKDTO:rush62 |
+| (d) the record's window: the match ends / the death comes after the D5 window | 3 | DUAFLPX:rush14 (match over 226 ticks before the fork's death), DUDOKDK:rush40 (died 267 ticks after the fork's death: a real kill), DUEKFTC:rush31 (died 40 s later) |
+
+The fit (`decision/humanreact.py`, `human_reactions.json`): pro defenders spent within the window in 95 % of 3245
+rushes; first-spend delay p10 / p50 / p90 = 24 / 227 / 844 ticks (Blimp 9 / 174 / 800, RBG 60 / 382 / 1134);
+upgrades 91 %, placements 72 %, eco sells 18 % (Rainbow 34 %), a defensive power when holding one 39 % (Rainbow 77 %),
+abilities 14 % (Blimp 43 %), heli / aircraft commands 19 %, targeting 29 %.
+
+Kill question re-scored on the same positions (the 52 rebuilt rush positions whose no-reaction fork killed or that
+ended in a death; every other judged position keeps "not lethal" under any defender model), 198 judged:
+
+| defender model | tp | fp | fn | precision | recall | reproducible (no b / d): precision / recall |
+|---|---|---|---|---|---|---|
+| D9 default (powers + sell-and-upgrade at the first spawn) | 1 | 22 | 4 | 0.043 | 0.20 | 0.062 / 0.25 |
+| the player's (+ income, placements, lookahead, p10 72 ticks) | 1 | 16 | 4 | 0.059 | 0.20 | 0.083 / 0.25 |
+| pro model, p50 class delay, min share 0.25 (`--kill-model human`) | 1 | 16 | 4 | 0.059 | 0.20 | 0.077 / 0.25 |
+| pro model, p10 class delay | 1 | 15 | 4 | 0.062 | 0.20 | 0.091 / 0.25 |
+
+Reading: the delay and the reaction kinds are not what the forks miss. In 7 of the 10 (a) cases the modelled defender
+reacts sooner than the human and with more cash, and still dies: what saved the human is how the reaction was
+executed (a heli flown onto the rush, Dartlings aimed at the blimp, MonkeyAcid placed where the rush is, a Ninja / Ace
+bought where the model buys the loadout's cheapest tower). The recorded deaths the model calls fragile (DUEKDOX,
+DUEKULT) died with almost no reaction (one upgrade + Lightning; none at all): the joint model's instant eco sell holds
+them. Next: the execution reactions (`TowerCommand move_target` / `SetAimPoint` toward the lead rush bloon, the
+human's own track spot from the catalogue), then the label window (fork horizon vs the D5 window) and the 5 (c) fork
+fidelity cases.

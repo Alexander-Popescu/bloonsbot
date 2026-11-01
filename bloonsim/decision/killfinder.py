@@ -40,6 +40,19 @@ trackers: the belief derives them from the activations seen; ``assume_ready`` ma
 and a kill is robust only if it survives every set of :meth:`KillFinder.robust_sets` (the joint reactions, and the
 income model without the eco sell).
 
+**The pro reaction model** (2026-11-01, branch ``dec-kill-human``; :mod:`.humanreact`, opt-in, every default as
+before): fitted from 3245 pro rush events, it passes the reactions the pros of the rush's threat class used (at least
+``min_freq`` of them), the class's median first-spend delay (``delay_by_class``: each plan reacts at its class's
+delay, :meth:`KillFinder.delay_of`) and the pro build. Its reactions besides the catalogue above: ``powers`` (every
+other defensive power with a use left, Tower / Track category, native, at the reaction or when ready; track powers at
+``reactions.track_point``), ``abilities`` (every ready tower ability of the defender, its purchases included, checked
+every :data:`ABILITY_TICKS`), and ``focus`` (the ``income`` reaction pumps the tower it placed, dearest upgrade
+first; ``defender_towers`` = the type pros place most against the class). Measured on the D9 pro positions (22 false
+"robust kills"): 10 were held by the human's reaction, 5 the fork disagrees with the replay of the human's own inputs,
+4 the engine (the replay with the human's inputs dies too), 3 the record's window; the model takes precision 0.043 ->
+0.059: what is missing is the reactions' execution (heli ``move_target`` onto the rush, Dartling aim, where a track
+power lands, the tower a pro picks), not their delay (``PRO_YARDSTICK_2026-10-30.md`` §10).
+
 Search (:func:`find_kill`): plans in the given order (the cheap prior of :func:`.rushes.enumerate_sends`), one
 no-reaction fork each; a kill there is re-checked against all reactions together (one fork); if it survives, the
 kill is **robust** (the single reactions are not run: reactions are assumed to be jointly at least as strong as
@@ -89,8 +102,11 @@ if TYPE_CHECKING:
     from bloonsim.match.state import MatchState
 
 REACTIONS: tuple[str, ...] = ("tower_boost", "red_hot_spikes", "sell_buy")
-#: every reaction the forks know (``income``: opt-in, on in ``SearchConfig.kill_finder_reactions``)
-KNOWN_REACTIONS: tuple[str, ...] = REACTIONS + ("income",)
+#: every reaction the forks know (``income``: opt-in, on in ``SearchConfig.kill_finder_reactions``; ``powers`` /
+#: ``abilities``: the human reaction model's, :mod:`.humanreact`)
+KNOWN_REACTIONS: tuple[str, ...] = REACTIONS + ("income", "powers", "abilities")
+#: ticks between the ``abilities`` reaction's checks for a ready tower ability
+ABILITY_TICKS = 60
 #: ticks between "rush gone" checks once every send is bought
 CHECK_TICKS = 30
 #: the ``income`` reaction: ticks between the defender's checks for an affordable upgrade from the first spawn on
@@ -350,7 +366,8 @@ class KillFinder:
                  attacker_cash: float | None = None, executor: Any = None, escalate: float = 0.0,
                  reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
                  defender_towers: Sequence[str] | None = None,
-                 defender_fixes: Sequence[tuple[str, Any]] = ()) -> None:
+                 defender_fixes: Sequence[tuple[str, Any]] = (),
+                 delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False) -> None:
         from bloonsim.decision.forkpool import Recipe, root_of, seal_recipe
         from bloonsim.fast.rollout import Rollout
 
@@ -371,6 +388,17 @@ class KillFinder:
             for lb, acts in defender_fixes)
         if self.defender_fixes:
             self._recipe.ctor_kwargs["defender_fixes"] = self.defender_fixes
+        #: [dec-kill-human] the human reaction model's delay per threat class ((family, ticks); a plan of a listed
+        #: class reacts at its class's delay, any other at ``reaction_delay``); empty = one delay (and no recipe entry)
+        self.delay_by_class: tuple[tuple[str, int], ...] = tuple((str(c), int(t)) for c, t in delay_by_class)
+        if self.delay_by_class:
+            self._recipe.ctor_kwargs["delay_by_class"] = self.delay_by_class
+        #: [dec-kill-human] the ``income`` reaction builds like a pro: once it placed a tower, its options include
+        #: "focus" (the cash on that tower's dearest upgrades first) and, past the lookahead budget, it takes focus
+        #: first (False: the rule before, and no recipe entry)
+        self.focus = bool(focus)
+        if self.focus:
+            self._recipe.ctor_kwargs["focus"] = True
         #: the recipe still describes ``base`` (cleared by an edit of ``_ms`` / ``base`` outside a recorded op:
         #: ``forkpool.recipe_op``; such a forker ships its full base)
         self._recipe_ok = False
@@ -419,6 +447,7 @@ class KillFinder:
         self.lives0 = int(pl.lives)
         self._ms = ms  # read-only template: the base Rollout adopts it but is never stepped (only cloned)
         self.base = Rollout(ms, gd, copy=False, require_native=require_native)
+        self._requested = reactions
         self.reactions = tuple(r for r in reactions if r in KNOWN_REACTIONS and self._available(ms, r))
         self.forks = 0
         self.ticks = 0
@@ -450,7 +479,42 @@ class KillFinder:
             return bool(self._sell_buy_actions(ms)[1])
         if reaction == "income":  # any attack tower with a legal upgrade left
             return _cheapest_upgrade(ms, self.gd, self.side) is not None
+        if reaction == "powers":  # [dec-kill-human] a defensive power other than Tower Boost / Red Hot Spikes
+            return bool(self._power_actions(ms))
+        if reaction == "abilities":  # a tower ability now, or (with the income reaction) one a purchase may bring
+            return bool(_ability_actions(ms, self.gd, self.side, ready_only=False)) or "income" in self._requested
         return False
+
+    def _power_actions(self, ms: "MatchState") -> list[tuple[str, Any]]:
+        """[dec-kill-human] (power, ActivatePower) of every defensive power of the defender besides Tower Boost and
+        Red Hot Spikes (their own reactions) with a use left that the native forks run: Tower / Track category,
+        self-targeted, an instant use or a track placement (``reactions.track_point``, as the vulnerability
+        finder's policy places them)."""
+        from bloonsim.fast.powers import native_power
+        from bloonsim.match.actions import ActivatePower
+
+        from bloonsim.decision.reactions import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
+
+        d = self.side
+        sd = ms.sides[d]
+        frac = float(ReactionConfig().track_fraction)
+        out = []
+        for t in ms.players[d].powers:
+            if t.power in (TOWER_BOOST, RED_HOT_SPIKES) or t.uses >= t.max_uses:
+                continue
+            pd = self.gd.powers.get(t.power)
+            if pd is None or pd.category not in DEFENSIVE_CATEGORIES or pd.targeting_side not in ("Self", ""):
+                continue
+            if not native_power(self.gd, t.power):
+                continue
+            if pd.placement_mode == "Tower":
+                pt = track_point(self.gd, sd.map_name, sd.map_side, t.power, frac)
+                if pt is None:
+                    continue
+                out.append((t.power, ActivatePower(t.power, x=pt[0], y=pt[1])))
+            elif pd.placement_mode in ("InstantUse", ""):
+                out.append((t.power, ActivatePower(t.power)))
+        return out
 
     def robust_sets(self) -> tuple[tuple[str, ...], ...]:
         """The reaction sets a kill must survive to be robust ("Defender model"): every available reaction together
@@ -590,7 +654,7 @@ class KillFinder:
                                shadow_ref is not None and shadow_learned(self, plan))
         start = r.tick
         lives0 = r.lives(d)
-        delay =max(0, int(self.reaction_delay)) if reactions else 0
+        delay = max(0, int(self.delay_of(plan))) if reactions else 0
         # events: (tick, order, player, action, kind) -- kind "send" (index) / "power" / "react"
         ev: list[tuple[int, int, int, Any, Any]] = []
         k = 0
@@ -622,6 +686,10 @@ class KillFinder:
                     for u in ups:
                         ev.append((first + 1, k, d, u, ("react", 0)))
                         k += 1
+                elif name == "powers":  # [dec-kill-human] every other defensive power at the reaction (or when ready)
+                    for pw, act in self._power_actions(self._ms):
+                        ev.append((max(first, self._ready_tick(pw)), k, d, act, ("react", _POWER_RETRIES)))
+                        k += 1
                 k += 1
         ev.sort(key=lambda e: (e[0], e[1]))
         st = _KillRun(r=r, ev=ev, sent_total=len(plan.sends) if plan is not None else 0, lives0=lives0,
@@ -634,6 +702,8 @@ class KillFinder:
             st.inc_next = max(plan.first_spawn_tick, start) + delay + 2
             st.place_min = self._place_min() if self.places else None
         st.look = max(0, int(self.defender_forks)) if plan is not None and "income" in reactions else 0
+        if plan is not None and "abilities" in reactions:  # [dec-kill-human] ready tower abilities from the reaction on
+            st.abil_next = max(plan.first_spawn_tick, start) + delay
         try:
             self._drive(st, plan, end)
         except NativeRequired as e:
@@ -658,6 +728,26 @@ class KillFinder:
         if reference and plan is None and st.r.shadow_slot is None:
             f.shadow_ref = st.r.reference()  # None when the fork left the C++ engine
         return f
+
+    def _new_towers(self, ms: "MatchState") -> list[int]:
+        """[dec-kill-human] Ids of the defender's attack towers placed in this fork (not on the fork base)."""
+        base = self._ms.sides[self.side].towers
+        return [int(t.id) for t in ms.sides[self.side].towers.values()
+                if t.kind == "tower" and t.id not in base and t.type_name not in ECO_TOWERS]
+
+    def delay_of(self, plan: RushPlan | None) -> int:
+        """The defender's reaction delay against ``plan``: its threat class's delay (``delay_by_class``,
+        :func:`.humanreact.threat_class`) when listed, else ``reaction_delay``."""
+        if not self.delay_by_class or plan is None or not plan.sends:
+            return int(self.reaction_delay)
+        memo = self.__dict__.setdefault("_class_memo", {})
+        key = tuple(s.bloonset for s in plan.sends)
+        cls = memo.get(key)
+        if cls is None:
+            from bloonsim.decision.humanreact import threat_class
+
+            cls = memo[key] = threat_class(plan.sends, self.gd) or ""
+        return int(dict(self.delay_by_class).get(cls, self.reaction_delay))
 
     def _place_min(self) -> float | None:
         """Price of the cheapest useful tower of the defender's loadout (the placement gate), None without one."""
@@ -750,12 +840,19 @@ class KillFinder:
                     if pc is not None:
                         opts["place"] = [pc[1]] + list(sell_buy_actions(ms, self.gd, d, cash=cash - pc[0],
                                                                         sell=False)[1])
+                    if self.focus:  # [dec-kill-human] pump the tower it placed in this fork, dearest upgrade first
+                        new = self._new_towers(ms)
+                        fu = _upgrades_dearest_first(ms, self.gd, d, cash, only=new) if new else []
+                        if fu:
+                            opts["focus"] = fu
                     choice = next(iter(opts), "")
                     if len(opts) >= 2:
                         if st.look >= len(opts):  # one lookahead sub-fork per option: the defender takes the best
                             choice = self._lookahead(st, plan, end, opts)
                         elif "fix" in opts:  # [train-counter] else the table's fix first
                             choice = "fix"
+                        elif "focus" in opts:  # [dec-kill-human] else the new tower first
+                            choice = "focus"
                         elif "place" in opts:  # else the cheaper of an upgrade and a placement
                             up_price = _cheapest_upgrade(ms, self.gd, d)
                             choice = "place" if pc[0] < (up_price if up_price is not None else math.inf) else "up"
@@ -771,13 +868,24 @@ class KillFinder:
                         st.choices.append((now, "big:" + ",".join(f"{u.tower_id}.{u.path}" for u in acts)))
                     elif choice == "fix":
                         st.choices.append((now, "fix:" + fx[0]))
+                    elif choice == "focus":
+                        st.choices.append((now, "focus:" + ",".join(f"{u.tower_id}.{u.path}" for u in acts)))
                     # prices only rise; a new tower brings new upgrades (no id yet): check again next time
                     st.inc_min = 0.0 if choice in ("place", "fix") else _cheapest_upgrade(ms, self.gd, d, after=acts)
                     if st.inc_min is None and st.place_min is None and not (fx_ok and self._fixes_left(st)):
                         st.inc_next = None  # nothing left to upgrade or place
+            if st.abil_next is not None and now >= st.abil_next:
+                # [dec-kill-human] the ``abilities`` reaction: every ready tower ability of the defender (bought
+                # ones included), checked every ABILITY_TICKS (a pro fires them as they come off cooldown)
+                st.abil_next = now + ABILITY_TICKS
+                for u in _ability_actions(r.state, self.gd, d, ready_only=True):
+                    sa = r.submit(d, u)
+                    st.out_seq[sa.seq] = (-1, d, u, ("react", 0))
             nxt = ev[st.ei][0] if st.ei < len(ev) else end
             if st.inc_next is not None:
                 nxt = min(nxt, st.inc_next)
+            if st.abil_next is not None:
+                nxt = min(nxt, st.abil_next)
             all_in = st.sends_in()
             n = min(nxt, end) - now
             if all_in:
@@ -848,7 +956,7 @@ class _KillRun:
 
     __slots__ = ("r", "ev", "ei", "out_seq", "bought", "rejected", "leak", "death", "stop", "verdict", "note",
                  "sent_total", "lives0", "inc_next", "inc_min", "place_min", "look", "subforks", "sub_ticks",
-                 "choices")
+                 "choices", "abil_next")
 
     def __init__(self, r: Any, ev: list, sent_total: int, lives0: int, stop: Any) -> None:
         self.r = r
@@ -871,6 +979,7 @@ class _KillRun:
         self.subforks = 0
         self.sub_ticks = 0
         self.choices: list[tuple[int, str]] = []
+        self.abil_next: int | None = None  # next ``abilities`` check (None: no ability reaction)
 
     def clone(self) -> "_KillRun":
         c = _KillRun.__new__(_KillRun)
@@ -893,7 +1002,34 @@ class _KillRun:
         return r.queue_len(d) == 0 and r.inflight_sends(a) == 0 and not r.sent_alive(d)
 
 
-def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: float) -> list[Any]:
+def _ability_actions(ms: "MatchState", gd: "GameData", side: int, *, ready_only: bool) -> list[Any]:
+    """[dec-kill-human] ``UseAbility`` of every ability slot of ``side``'s placed towers (``engine.abilities``:
+    their own slots, else their aircraft's); ``ready_only``: only the slots whose weapon waits ready (own slots:
+    ``ability_ready``; aircraft slots: the aircraft ``aircraft_user`` picks is ready)."""
+    from bloonsim.engine.abilities import ability_ready, aircraft_user, tower_ability_slots, usable_ability_slots
+    from bloonsim.match.actions import UseAbility
+
+    sd = ms.sides[side]
+    out = []
+    for t in sorted(sd.towers.values(), key=lambda t: t.id):
+        if t.kind != "tower":
+            continue
+        own = tower_ability_slots(gd, t)
+        for slot in usable_ability_slots(sd, gd, t):
+            if ready_only:
+                if slot in own:
+                    if not ability_ready(t, slot):
+                        continue
+                else:
+                    u = aircraft_user(sd, gd, t, slot)
+                    if u is None or not (u[0].enabled and ability_ready(u[0], u[1])):
+                        continue
+            out.append(UseAbility(t.id, slot))
+    return out
+
+
+def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: float,
+                            only: Iterable[int] | None = None) -> list[Any]:
     """The upgrades ``cash`` buys on ``side``'s attack towers, the dearest affordable legal upgrade first,
     repeatedly (the ``income`` reaction's "big" option: one big upgrade instead of many cheap tiers). Never an
     upgrade the C++ engine refuses (``bridge.upgrade_native``, as ``reactions.sell_buy_actions``: an opponent Heli
@@ -903,8 +1039,10 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
     from bloonsim.match.actions import UpgradeTower
 
     pm = float(gd.rules.price_modifier)
+    keep = None if only is None else {int(i) for i in only}
     towers = [t for t in ms.sides[side].towers.values()
-              if t.kind == "tower" and t.type_name in gd.towers and t.type_name not in ECO_TOWERS]
+              if t.kind == "tower" and t.type_name in gd.towers and t.type_name not in ECO_TOWERS
+              and (keep is None or int(t.id) in keep)]
     tiers = {t.id: list(tiers_of(tuple(t.upgrade_seq))) for t in towers}
     types = {t.id: t.type_name for t in towers}
     seqs = {t.id: tuple(t.upgrade_seq) for t in towers}  # purchase orders (upgrade_native)
@@ -990,7 +1128,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0,
               reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
               defender_towers: Sequence[str] | None = None, defender_fixes: Sequence[tuple[str, Any]] = (),
-              should_stop: Callable[[], bool] | None = None, shadow: bool = False) -> KillResult:
+              should_stop: Callable[[], bool] | None = None, shadow: bool = False,
+              delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -1012,7 +1151,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                               require_native=require_native, attacker_cash=attacker_cash, executor=executor,
                               escalate=escalate, reaction_delay=reaction_delay, places=places,
                               defender_forks=defender_forks, defender_towers=defender_towers,
-                              defender_fixes=defender_fixes)
+                              defender_fixes=defender_fixes, delay_by_class=delay_by_class, focus=focus)
     if shadow:
         kf.shadow = True
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,

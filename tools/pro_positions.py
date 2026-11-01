@@ -127,6 +127,7 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
     ds_s, lines, behaviour, rec, acts = args[:5]
     resync = bool(args[5]) if len(args) > 5 else P.RESYNC
     follow = bool(args[6]) if len(args) > 6 else False
+    kill_model = str(args[7]) if len(args) > 7 else "d9"
     from bloonsim.trace import dataset as DS
 
     ds = Path(ds_s)
@@ -142,7 +143,7 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
             continue
         diffs = P.state_check(x, ms)
         row = P.score_position(x, ms, gd, behaviour=behaviour, follow_loadout=follow,
-                               towers=P.position_loadout(x, rec) if follow else None)
+                               towers=P.position_loadout(x, rec) if follow else None, kill_model=kill_model)
         if diffs:
             row["state_diffs"] = diffs
         out.append(row)
@@ -151,22 +152,34 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
 
 def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "default",
           max_positions: int = P.MAX_POSITIONS, workers: int = 0, recs: list[dict[str, Any]] | None = None,
-          inputs: dict[str, Any] | None = None, write: bool = True, follow_loadout: bool = False) -> dict[str, Any]:
+          inputs: dict[str, Any] | None = None, write: bool = True, follow_loadout: bool = False,
+          kill_model: str = "d9", kinds: list[str] | None = None, pids_from: str | None = None) -> dict[str, Any]:
     """The score command (module docstring); ``follow_loadout``: the seat plays the actor's loadout and pro line
-    (``propos.score_decision``), the output files get the :data:`FOLLOW_SUFFIX`."""
+    (``propos.score_decision``), the output files get the :data:`FOLLOW_SUFFIX`. [dec-kill-human] ``kill_model``:
+    the kill question's defender model (``propos.KILL_MODELS``; not "d9": the files get ``_kill<model>``);
+    ``kinds``: score only these position kinds of the chosen set; ``pids_from``: a score JSON, only the chosen
+    positions whose no-reaction kill fork killed there or that ended in a recorded death (the only positions a
+    defender model can change: the no-reaction fork does not depend on it)."""
     from bloonsim.decision.declog import git_ref
     from bloonsim.trace import dataset as DS
 
     t0 = time.perf_counter()
     header, lines = P.read_positions(pos_dir / f"{tag}.jsonl")
     chosen = P.choose(lines, max_positions)
+    if kinds:
+        chosen = [x for x in chosen if x["kind"] in set(kinds)]
+    if pids_from:
+        prev = json.loads(Path(pids_from).read_text(encoding="utf-8"))
+        keep = {r["pid"] for r in prev.get("rows", []) if r.get("kill")
+                and (r["kill"].get("fork_verdict") == "kill" or r["kill"].get("recorded", {}).get("died"))}
+        chosen = [x for x in chosen if x["pid"] in keep]
     by_match: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for x in chosen:
         by_match[x["match_id"]].append(x)
     rec_of = {r["match_id"]: r for r in (recs if recs is not None else DS.load_matches(ds))}
     resync = bool(header.get("resync", False))  # the build's mode (positions built before [resync]: participant)
     jobs = [(str(ds), xs, behaviour, rec_of[m], inputs[m] if inputs is not None else None, resync,
-             bool(follow_loadout)) for m, xs in sorted(by_match.items())]
+             bool(follow_loadout), str(kill_model)) for m, xs in sorted(by_match.items())]
     rows: list[dict[str, Any]] = []
     print(f"scoring {len(chosen)} of {len(lines)} positions ({len(jobs)} matches, {workers} workers)")
     if int(workers) > 0 and len(jobs) > 1:
@@ -187,8 +200,12 @@ def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "defaul
     line_of = {x["pid"]: x for x in lines}
     rep = report(rows, line_of, lines, header=header, behaviour=behaviour, wall_s=wall, workers=workers,
                  max_positions=max_positions, commit=git_ref("HEAD", short=True), follow_loadout=follow_loadout)
+    rep["kill_model"] = str(kill_model)
     if write:
         jp, mp_ = score_paths(pos_dir, tag, behaviour, follow_loadout)
+        if kill_model != "d9" or kinds or pids_from:  # never overwrite the full score's files
+            sfx = f"_kill{kill_model}" + ("_sub" if kinds or pids_from else "")
+            jp, mp_ = jp.with_name(jp.stem + sfx + jp.suffix), mp_.with_name(mp_.stem + sfx + mp_.suffix)
         jp.write_text(json.dumps(rep, indent=1, sort_keys=True, default=P._json) + "\n", encoding="utf-8")
         mp_.write_text(markdown(rep), encoding="utf-8")
         print(f"wrote {jp} and {mp_} ({wall} s)")
@@ -429,6 +446,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--tag", default=None)
     s.add_argument("--follow-loadout", action="store_true",
                    help="the seat plays the actor's recorded loadout and its pro line (files get the _follow suffix)")
+    s.add_argument("--kill-model", default="d9", choices=P.KILL_MODELS,
+                   help="the kill question's defender model (human: decision/humanreact.py)")
+    s.add_argument("--kinds", nargs="*", default=None, help="score only these position kinds (e.g. rush)")
+    s.add_argument("--pids-from", default=None,
+                   help="a score JSON: only its positions whose no-reaction kill fork killed or that ended in a death")
     a = ap.parse_args(argv)
     ds = _dataset(a)
     if a.cmd == "build":
@@ -437,7 +459,8 @@ def main(argv: list[str] | None = None) -> int:
               resync=not a.no_resync)
         return 0
     rep = score(ds, _out_dir(a, ds), tag=_tag(a), behaviour=a.behaviour, max_positions=a.max_positions,
-                workers=a.workers, follow_loadout=a.follow_loadout)
+                workers=a.workers, follow_loadout=a.follow_loadout, kill_model=a.kill_model, kinds=a.kinds,
+                pids_from=a.pids_from)
     print(markdown(rep))
     return 0
 
