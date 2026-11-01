@@ -423,9 +423,10 @@ def fake_mark_damage(side: SideState, row: int, new_health: float) -> None:
 # ------------------------------------------------------------------------------------------------ match + driver
 
 
-def make_state(unknowns: UnknownsConfig | None = None, seed: int = 3) -> MatchState:
+def make_state(unknowns: UnknownsConfig | None = None, seed: int = 3, hand_aim: str = "auto") -> MatchState:
     lo = Loadout(("DartMonkey",))
-    cfg = MatchConfig(map_name="fake", loadouts=(lo, lo), seed=seed, unknowns=unknowns or UnknownsConfig())
+    cfg = MatchConfig(map_name="fake", loadouts=(lo, lo), seed=seed, unknowns=unknowns or UnknownsConfig(),
+                      hand_aim=hand_aim)
     players = [PlayerState(index=i, loadout=lo, cash=650.0, income=250.0, lives=150) for i in (0, 1)]
     sides = [SideState(index=i, map_name="fake", map_side=s) for i, s in ((0, "left"), (1, "right"))]
     for s in sides:

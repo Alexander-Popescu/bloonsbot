@@ -137,6 +137,8 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
         raise ValueError("max_round must be >= 0")
     if config.max_ticks is not None and config.max_ticks <= 0:
         raise ValueError("max_ticks must be > 0")
+    if getattr(config, "hand_aim", "auto") not in ("auto", "off"):
+        raise ValueError(f"hand_aim must be 'auto' or 'off', got {config.hand_aim!r}")
 
 
 def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
@@ -812,6 +814,10 @@ def _do_aim(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine.towers import set_manual_target
 
     set_manual_target(t, f32(a.x), f32(a.y))  # [tv2-dartling] also turns the tower (SetManualTargetPosition)
+    if getattr(ms.config, "hand_aim", "auto") == "auto":
+        # [dec-aim] an explicit aim ends the auto-aim stand-in for this tower (engine.weapons.auto_aim_point); not
+        # set under hand_aim "off", so real-trace replays keep the state they had
+        t.flags["hand_aimed"] = True
     return _ok(ctx, sa, tower_id=t.id)
 
 

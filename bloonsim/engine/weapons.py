@@ -47,6 +47,9 @@ WS3 implementation notes:
   any tower: their own mode, range and live position ([RE-AIR] CONFIRMED, ES §4.2). ``ForwardFiring`` (Heli)
   fires along the tower's facing.
 * The modifier snapshot is WS4's ``modifiers.snapshot(tower)`` (``engine.tasks.take_snapshot``).
+* [dec-aim] Hand-aimed towers (ManualActive / ManualPassive): with ``MatchConfig.hand_aim`` "auto" (default) a placed
+  tower that no ``SetAimPoint`` aimed is re-aimed before each shot by :func:`auto_aim_point`, the bot's aim policy
+  stand-in (NOT real-game behaviour: the game keeps the placement default, ``towers._default_manual_target``).
 """
 
 from __future__ import annotations
@@ -556,6 +559,69 @@ def _update_aim(side: "SideState", tower: "TowerState", ws: "WeaponState") -> No
     ws.aim_angle = heading_to(tower.x, tower.y, float(side.bloons.x[r]), float(side.bloons.y[r]))
 
 
+#: [dec-aim] the hand-aimed targeting modes (CBaseTower +0x244 & 0xc0)
+MANUAL_MODES: frozenset[str] = frozenset({"ManualActive", "ManualPassive"})
+
+
+def wants_auto_aim(ctx: "StepContext", tower: "TowerState", spec: "WeaponSpec") -> bool:
+    """[dec-aim] Whether :func:`fire` re-aims ``tower`` with :func:`auto_aim_point` before this shot: the match's
+    ``MatchConfig.hand_aim`` is ``"auto"``, the tower is a placed tower (kind "tower", no parent) in a manual mode,
+    the weapon is not ForwardFiring, and no ``SetAimPoint`` has aimed the tower (``flags["hand_aimed"]``)."""
+    return (tower.targeting in MANUAL_MODES and tower.kind == "tower" and tower.parent_id is None
+            and not spec.params.get("ForwardFiring") and not tower.flags.get("hand_aimed")
+            and getattr(ctx.ms.config, "hand_aim", "auto") == "auto")
+
+
+def auto_aim_point(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
+                   spec: "WeaponSpec") -> tuple[float, float] | None:
+    """[dec-aim] The bot's aim policy for a hand-aimed tower (a stand-in for the player's pointer, NOT real-game
+    behaviour; ``MatchConfig.hand_aim``; ``bloonsim.live.aim`` sends the same point to the real game).
+
+    Reach = the firing weapon's ``Mod.TargetRange(TargetRange)`` (:func:`weapon_range`; Dartling Gun 625, which covers
+    the whole field; the dart's own CutOffDistance 781.25 is longer and is not used). The point is:
+
+    1. the position of the first bloon (``First``: least distance to the end, ties -> higher file RBE) within reach,
+       with the weapon's camo / underground / TargetingFilter eligibility (:func:`targeting.select_target`, the
+       range-limited First getter, so both engines share the scan);
+    2. else the track point furthest along the track within reach: over the side's routes in ascending start-node
+       order, the polyline vertex with ``(x - tx)^2 + (y - ty)^2 <= reach^2`` (side-local float32 points, compared
+       in double) and the least ``length - cum`` (first one kept on ties);
+    3. else None (the aim is left as it is)."""
+    from bloonsim.engine import paths
+    from bloonsim.engine import targeting as T
+
+    reach = float(weapon_range(tower, spec))
+    tgt = T.select_target(side, gd, ctx, tower.x, tower.y, reach, camo_ok=weapon_camo(gd, tower, spec),
+                          underground_ok=_underground_ok(ctx, spec), targeting_filter=spec.params.get("TargetingFilter"),
+                          mode="First", origin=(tower.x, tower.y))
+    row = T.row_of(side, tgt)
+    if row is not None:
+        return float(side.bloons.x[row]), float(side.bloons.y[row])
+    routes = paths.side_routes(gd, side.map_name, side.map_side, ctx.unknowns.link_flag_underground_bit)
+    return furthest_track_point(routes, float(tower.x), float(tower.y), reach)
+
+
+def furthest_track_point(routes: Any, x: float, y: float, reach: float) -> tuple[float, float] | None:
+    """[dec-aim] Step 2 of :func:`auto_aim_point` (also ``bloonsim.live.aim``): over ``routes`` (start node ->
+    ``engine.paths.RuntimeRoute``) in ascending key order, the side-local vertex within ``reach`` of ``(x, y)``
+    (``dx^2 + dy^2 <= reach^2`` in double) with the least ``length - cum``, the first one on ties; None when no vertex
+    is in reach."""
+    rr = reach * reach
+    best: tuple[float, float, float] | None = None
+    for key in sorted(routes):
+        r = routes[key]
+        xs, ys, cum = r.xs.tolist(), r.ys.tolist(), r.cum.tolist()
+        length = float(r.length)
+        for i in range(len(xs)):
+            dx, dy = xs[i] - x, ys[i] - y
+            if dx * dx + dy * dy > rr:
+                continue
+            left = length - cum[i]
+            if best is None or left < best[0]:
+                best = (left, xs[i], ys[i])
+    return None if best is None else (best[1], best[2])
+
+
 def with_fire_modifiers(snapshot: tuple[Any, ...], ws: "WeaponState") -> tuple[Any, ...]:
     """[WS9] ``CWeapon::Fire`` 0x10036dc93-0x10036dcf8 (CONFIRMED): after copying the tower's stack, every entry
     ``(period, modifier)`` of the weapon's per-fire map (+0x148, ``CWeapon::AddFireCountModifier`` @0x10036db48) with
@@ -586,6 +652,13 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
         # btdb_20261017_001524_p99111_m1: the Buccaneer's Crows Nest (MaxShots 1, fired by PlacementFiringSequence)
         # keeps cycling every 62 ticks with shots = 1.
         return
+    if wants_auto_aim(ctx, tower, spec):
+        # [dec-aim] the bot's hand-aim stand-in (MatchConfig.hand_aim "auto"): re-aim before the shot
+        pt = auto_aim_point(side, gd, ctx, tower, spec)
+        if pt is not None:
+            from bloonsim.engine.towers import set_manual_target
+
+            set_manual_target(tower, pt[0], pt[1])
     b = side.bloons
     row = row_of(side, ws.target)
     if row is not None and not bool(b.alive[row]):

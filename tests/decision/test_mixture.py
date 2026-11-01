@@ -55,7 +55,9 @@ def gd():
 
 
 def _jobs_sha(jobs, metas) -> str:
-    return hashlib.sha256((repr(jobs) + repr(metas)).encode()).hexdigest()[:16]
+    # [dec-aim] MatchConfig.hand_aim (default "auto") postdates the pinned hashes: its repr is dropped, so the hashes
+    # still say "the same jobs as main's"
+    return hashlib.sha256((repr(jobs) + repr(metas)).replace(", hand_aim='auto'", "").encode()).hexdigest()[:16]
 
 
 def _schema2(pool: dict) -> dict:

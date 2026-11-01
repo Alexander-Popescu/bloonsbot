@@ -157,6 +157,16 @@ class MatchConfig:
     #: the mirror's queue in the purchase tick (``SendBloonWave(sendNet=1)``) and are queue-checked against that
     #: mirror. None = lockstep (both fields authoritative, the default); exclusive with ``spectator``.
     local_slot: int | None = field(default=None, metadata={"digest": "unless_default"})
+    #: [dec-aim] Hand-aimed towers (ManualPassive Dartling Gun, ManualActive Mortar). In the real game the player
+    #: aims them by hand (the pointer / a ground target); a tower nobody aimed keeps its placement default and fires
+    #: at (x + 1, y) (Dartling) or (x, y - 1) (Mortar) forever. ``"auto"`` (default): the **bot's aim policy stand-in**,
+    #: not real-game behaviour: a manual-mode tower that no ``SetAimPoint`` ever aimed is re-aimed at every shot
+    #: (``engine.weapons.auto_aim_point``: the first bloon within the firing weapon's range, else the reachable
+    #: track point furthest along the track), so every simulated player aims like a human; the live game gets the
+    #: same point through ``bloonsim.live.aim.aim_policy``. A tower aimed once by ``SetAimPoint`` keeps its explicit
+    #: aim (recorded pro inputs replay unchanged). ``"off"``: the real game's default only (real-trace replays and
+    #: verification: ``bloonsim.trace``); Python engine only (``bloonsim.fast.bridge.config_reason``).
+    hand_aim: str = field(default="auto", metadata={"digest": "unless_default"})
     #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | "cpp_full" (whole ticks in C++ while the state
     #: is supported, ``bloonsim.fast``) | None = BLOONSIM_CORE / cpp when built
     #: (``bloonsim.core``). It never changes results, so it is excluded from equality and from the state digest.

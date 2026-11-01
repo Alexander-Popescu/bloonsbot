@@ -1078,6 +1078,8 @@ static ActionRes do_aim(Ctx& c, const PendingAction& a) {
     Tower* t = find_tower(c, (int)a.player, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
     set_manual_target(*t, f32(a.x), f32(a.y));  // [tv2-dartling] also turns the tower
+    // [dec-aim] match._do_aim under hand_aim "auto" (the only native setting): the explicit aim ends the auto-aim
+    dset(t->flags, K2::hand_aimed, Val::bo(true));
     ActionRes res = make_result(c, a, true, -1);
     res.info.push_back(KV{KA::tower_id, Val::in(t->id)});
     return res;

@@ -396,7 +396,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   vs the replay of the human's own inputs, 4 engine fidelity, 3 the record's window; with the model "robust kill"
   precision 0.043 -> 0.059 (0.062 -> 0.077 reproducible), recall unchanged 0.2: the missing reactions are the
   *execution* kinds (heli move_target, Dartling aim, track-power placement, the pro's tower choice), not the delay.
-  The one open finder item is the **human reaction in the
+  Status 2026-11-01 (`dec-aim`, not merged): the Dartling / Mortar aim is in as an engine stand-in for every
+  player's hand aim (`MatchConfig.hand_aim` "auto", default; `engine.weapons.auto_aim_point`, Python and
+  `fs_weapons.cpp`; real-trace replays run "off"), plus `live/aim.py` `AimPolicy` for the live game (not wired:
+  the actuator has no SetAimPoint input). Park, 0-0 Dartling at the book spot, 24 sent Reds: nobody aims 14 popped /
+  10 leaked; fixed aim at the nearest track point 24 / 0; re-aim every 6 ticks 24 / 0; the stand-in 24 / 0
+  (DESIGN.md "Hand-aimed towers"). The one open finder item is the **human reaction in the
   robust test**: a kill is robust only if it still kills when the opponent reacts as the recorded pros did (the
   dataset's rush events carry the defender's reaction delay, the power delay and what was bought; fit the delay
   distribution and the reaction catalogue from them, play them on the opponent's side in the kill fork). Measured

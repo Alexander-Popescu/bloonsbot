@@ -496,6 +496,24 @@ actions. **Keep-last rule** (`power_allowed`, from the base strategy's `tower_bo
 `emergency_lives` (meta: Tower Boost 14 / 40, Red Hot Spikes 12 / 30). This is the one boost policy of B3: the
 scripted reflexes (`ScriptedPlayer._powers`) are off when the finder is on.
 
+**Hand-aimed towers** (2026-11-01, branch `dec-aim`). A Dartling Gun (ManualPassive) fires toward the pointer and a
+Mortar (ManualActive) at a ground target; the pros aim them all game (D9 lists "Dartling aim" among the human
+execution kinds), but no decision player sends `SetAimPoint`, and an un-aimed tower keeps its placement default
+((x + 1, y): the darts fly due right). Measured on park (0-0 Dartling at the book spot (174, 14), three RedGroup1, 24
+Reds): nobody aims 14 popped / 10 leaked; one fixed aim at the nearest track point 24 / 0; re-aimed every 6 ticks at
+the first bloon in reach 24 / 0 (`tests/decision/test_dartling_aim.py`). The aim is therefore an execution kind
+handled below the decision layer, as the **bot's aim policy, not real-game behaviour**: with `MatchConfig.hand_aim`
+"auto" (the default) the engine re-aims, before each shot, every placed manual-mode tower that no `SetAimPoint` has
+aimed (`flags["hand_aimed"]`) at the first bloon within the firing weapon's `TargetRange` (625 for the Dartling: the
+whole field; the dart's CutOffDistance 781.25 is not used), else at the reachable track vertex furthest along the
+track (`engine.weapons.auto_aim_point`; `fs_weapons.cpp` the same, digest-equal). With it the same board pops 24 / 0,
+as fast as the 6-tick hand tracking. Every fork, every opponent model and the rusher get the same aim, so verdicts
+assume an aimed Dartling; an explicit `SetAimPoint` (the pro replayer's recorded aims) switches the stand-in off for
+that tower; real-trace replays and verification run `hand_aim` "off" (Python only). Live, `bloonsim.live.aim.AimPolicy`
+computes the same point from the Observation and emits a `SetAimPoint` when it moved more than 8 px (once per decision
+per tower); the actuator cannot press that input yet (an E10 precondition, `docs/live/G3_PLAN_2026-10-21.md`), and
+until it can the live mirror over-predicts an un-aimed Dartling.
+
 **The policy** (`ReactionPolicy.decide(ReactionView)`, called at the player's decision ticks, live and in forks):
 
 * *trigger*: each opponent send whose first bloon appeared on our track (`Observation.own_field_sends` entries

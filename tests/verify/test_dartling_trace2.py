@@ -92,7 +92,8 @@ def _replay(F, cls, gd, tid):
     lo, hi, skip = WINDOWS[tid]
     aims = _aims(F, cls, tid, skip)
     cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("DartlingGun",))),
-                      map_sides=("left", "right"), mode="Sandbox", ruleset=gd.rules.ruleset, sandbox=True)
+                      map_sides=("left", "right"), mode="Sandbox", ruleset=gd.rules.ruleset, sandbox=True,
+                      hand_aim="off")  # [dec-aim] a real trace: recorded aims only
     tindex = eb.tables(gd).index
     st = {"sim": None, "prev_hp": {}, "tick": None}
     dmg = []
@@ -271,7 +272,8 @@ def test_placement_aim_and_no_rotation(sgd):
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
 
     cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("DartlingGun", "MortarTower"))),
-                      map_sides=("left", "right"), mode="Sandbox", ruleset=sgd.rules.ruleset, sandbox=True)
+                      map_sides=("left", "right"), mode="Sandbox", ruleset=sgd.rules.ruleset, sandbox=True,
+                      hand_aim="off")  # [dec-aim] the real game's default aim
     sc = Scenario(config=cfg, round=0, time_into_round=0.0, natural_waves="none", trust_positions=True,
                   players=(PlayerSpec(0.0, 0.0, 100), PlayerSpec(0.0, 0.0, 100, towers=(
                       TowerSpec("DartlingGun", 200.0, 250.0, ()), TowerSpec("MortarTower", 100.0, 100.0, ())))))

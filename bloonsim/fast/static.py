@@ -269,7 +269,8 @@ PACKAGE2_TOWER_TYPES: frozenset[str] = frozenset({"BoomerangThrower", "Bloonchip
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing", "sold",  # [C3] sold: fs_towers removal
                                                 "prev_target_pos",  # [package 3] RandomFire path search
-                                                "unsellable", "sacrificed", "removed_slots"})  # [package 3] Temple
+                                                "unsellable", "sacrificed", "removed_slots",  # [package 3] Temple
+                                                "hand_aimed"})  # [dec-aim] fs_weapons.cpp wants_auto_aim
 #: [package 6] TowerState.flags keys of a list aircraft (engine.towers.create_tower parent_type, engine.aircraft
 #: _new_state air / rotates_to_target, set_rotation rotation_deg / facing): fs_aircraft.cpp
 NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "air", "rotates_to_target", "rotation_deg",
