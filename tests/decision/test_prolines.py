@@ -108,14 +108,18 @@ def test_line_shape_gates_and_describe():
     assert [(s.kind, s.tower or s.ref, s.path) for s in b] == [
         ("place", "BananaFarm", 0), ("place", "NinjaMonkey", 0), ("upgrade", "t0", 0), ("upgrade", "t1", 1),
         ("upgrade", "t1", 1), ("upgrade", "t0", 0), ("target", "t1", 0)]
+    # [dec-eco-floor] never urgent (by_round NEVER_ROUND, as the full builder); min_cash = the medoid's recorded
+    # cash_before capped at 1.5 x the step's price (min_round stays the members' p25)
+    N = PL.NEVER_ROUND
     assert [(s.min_round, s.by_round, s.min_cash) for s in b] == [
-        (1, 1, 0.0),           # r [1, 1]
-        (1, 2, 300.0),         # r [1, 2]: p25 1.25 -> 1, p75 1.75 -> 2; cash p50 700 - 400
-        (2, 3, 750.0),         # cash p50 850 - 100
-        (2, 2, 0.0),           # deadline step: no min_cash
-        (3, 5, 850.0),         # r [3, 5]: 3.5 -> 3, 4.5 -> 5; cash p50 1050 - 200 (tier 2)
-        (4, 4, 0.0),
-        (4, 6, 0.0)]
+        (1, N, 300.0),         # r [1, 1]; cash 300 < 1.5 x 250
+        (1, N, 600.0),         # r [1, 2]: p25 1.25 -> 1; cash 600 = 1.5 x 400 (the cap)
+        (2, N, 150.0),         # cash 700 capped at 1.5 x 100
+        (2, N, 150.0),         # cash 500 capped at 1.5 x 100
+        (3, N, 300.0),         # r [3, 5]: 3.5 -> 3; cash 900 capped at 1.5 x 200 (tier 2)
+        (4, N, 300.0),         # cash 1000 capped at 1.5 x 200
+        (4, N, 0.0)]           # a target step: no price, no min_cash
+    assert all(s.deadline() == N for s in b)
     assert b[0].book_slot == 0 and b[1].book_slot == 0 and b[6].mode == "Strong"
     # eco windows (rates smoothed over 3 rounds: r3 2.0, r4 1.33, r5 0.83, r6 0.17, r7 0.17, r8 0): off, on from r3
     # (the one-round r5 gap stays inside), a slower window at r6 to the end (the r7-r8 gap is short and trails the
@@ -125,8 +129,22 @@ def test_line_shape_gates_and_describe():
     assert all(w.policy.start_round == 3 for w in line.eco)
     assert line.describe() == (
         f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3, r6+:eco>=3; first steps: "
-        "place BananaFarm@r1 slot0, place NinjaMonkey@r1-2 $300 slot0, upgrade t0.0@r2-3 $750, upgrade t1.1@r2")
+        "place BananaFarm@r1-999 $300 slot0, place NinjaMonkey@r1-999 $600 slot0, upgrade t0.0@r2-999 $150, "
+        "upgrade t1.1@r2-999 $150")
     assert not line.base.rushes and not line.base.rush_schedule
+
+
+def test_opening_min_cash_is_the_medoids_recorded_cash_never_the_members():
+    """[dec-eco-floor] The opening builder's ``min_cash`` reads the medoid's own ``cash_before`` (the full builder's
+    rule, :func:`prolines._capped`): no recorded cash, no ``min_cash``; the members' richer cash changes nothing."""
+    a = player_a()
+    a["steps"][0]["cash_before"] = None
+    b = player_b()
+    b["steps"][1]["cash_before"] = 5000.0
+    _, line, _ = _top([a, b])
+    assert PL.medoid(_top([a, b])[0]).match_id == "m1"
+    assert line.build[0].min_cash == 0.0 and line.build[1].min_cash == 600.0
+    assert all(s.by_round == PL.NEVER_ROUND for s in line.build)
 
 
 def test_eco_windows_store_the_rate():
@@ -342,7 +360,8 @@ def test_cluster_window_is_settable(monkeypatch):
     c = PL.cluster([a, b, o], map_name="park", key=KEY)
     assert [len(x.members) for x in c] == [2, 1]
     line = PL.build_line(c[0], price=price)
-    assert line.meta["pro"]["params"] == {"K": 6, "K0": 3, "max_edit": 0, "rate_factor": PL.RATE_FACTOR}
+    assert line.meta["pro"]["params"] == {"K": 6, "K0": 3, "max_edit": 0, "rate_factor": PL.RATE_FACTOR,
+                                          "never_round": PL.NEVER_ROUND, "min_cash_cap": PL.MIN_CASH_CAP}
 
 
 def test_report_lists_clusters():

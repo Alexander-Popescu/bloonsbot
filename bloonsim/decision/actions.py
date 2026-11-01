@@ -71,6 +71,8 @@ class GateRef:
 
 GATE_REACT = GateRef("react", "policy", "armed")
 GATE_ECO = GateRef("eco", "", "no_hold")
+#: the eco floor's sends (behaviour key ``eco.floor``): licensed by the window's quota, not by "no hold applies"
+GATE_FLOOR = GateRef("eco", "floor", "quota")
 
 
 class Actuation:
@@ -761,13 +763,15 @@ class Arbitration:
 class Exact:
     """What the exact rungs of a decision did (:meth:`PriorityArbiter._exact`): the rush response, the fix rung's
     outcome ("" | "hold" | "buy"), a kill order out, the offered save-for-kill hold (checked, not applied), the
-    no-fix danger pause."""
+    no-fix danger pause; ``floor``: the eco floor's sends this decision (behaviour key ``eco.floor``,
+    :meth:`PriorityArbiter._eco_floor`; 0 when off)."""
 
     responding: bool
     fix: str
     holding: bool
     save: HoldAction | None
     danger: bool
+    floor: int = 0
 
     @property
     def at_margin(self) -> bool:
@@ -880,6 +884,9 @@ class PriorityArbiter:
        the danger pause stop blocking it (:meth:`_margin`);
     7. bananas (no cash).
 
+    The eco floor (behaviour key ``eco.floor``, default off; :meth:`_eco_floor`): right after rung 1, before every
+    hold, the eco window's sends up to its quota (``EcoPolicy.sends_per_round``), unless sends are on our field.
+
     Rung k's condition reads rung k-1's outcome (an order that expires on this decision frees the line step), so
     the arbiter emits as it walks the rungs; a later arbiter may reorder only within what the gates allow (§2.4)."""
 
@@ -895,12 +902,44 @@ class PriorityArbiter:
         now = int(obs.tick)
         if c.reaction is not None and c.reaction.initiation(obs):
             act.emit(obs, c.reaction)
+        floor = self._eco_floor(obs, c, act)
         responding = bool(p._responding(now))
         fix = p._fix_step(obs, act)
         holding = p._kill_orders(obs, act)
         # a fix need drops it (no survival verdict)
         save = None if holding else p._save_for_kill(obs, act, apply=False)
-        return Exact(responding=responding, fix=fix, holding=holding, save=save, danger=now <= p._danger_until)
+        return Exact(responding=responding, fix=fix, holding=holding, save=save, danger=now <= p._danger_until,
+                     floor=floor)
+
+    @staticmethod
+    def _eco_floor(obs: "Observation", c: Candidates, act: Actuation) -> int:
+        """The eco floor (behaviour key ``eco.floor``, default off: champion 0 never reaches past the key check).
+        On, the eco window's sends up to its quota (``EcoPolicy.sends_per_round``, ``ScriptedPlayer._eco_quota_left``:
+        the per-round rate the pro lines carry) go out before every hold of the walk (the fix in its hold and its buy
+        state, the rush response, the save-for-kill hold, the no-fix danger pause the periodic threat think set
+        because the opponent *could* afford a kill, an urgent line step), from the cash the reaction actions leave
+        and above the window's ``eco_reserve``; the choice is the eco candidate with the gate ``eco/floor/quota``.
+        Not while sends are on our field (``SearchPlayer._field_danger``: a danger pause or a fix need set by a rush
+        event's re-check) nor while a kill order is out (our own rush: the floor would spend the order's cash). A
+        window without a quota (None) has no floor. Above the quota the rungs' rules apply unchanged (rung 6 takes
+        what the quota leaves, which is nothing once the floor sent it). Returns the sends made;
+        ``spend_stats["eco_floor_off_field"]`` / ``["eco_floor_off_order"]`` count the decisions the floor stood
+        down with quota left (created on first use)."""
+        p = act.player
+        b = getattr(p, "behaviour", None)
+        if b is None or not bool(b.get("eco.floor", False)) or c.eco is None or not c.eco.open:
+            return 0
+        left = p._eco_quota_left(obs)
+        if left is None or left <= 0:
+            return 0
+        off = "field" if p._field_danger(obs) else "order" if getattr(p, "_kill", None) is not None else ""
+        if off:
+            k = f"eco_floor_off_{off}"
+            p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
+            return 0
+        n = len(act.out)
+        act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
+        return sum(1 for q in act.out[n:] if q.kind == "send")
 
     def _margin(self, obs: "Observation", c: Candidates, act: Actuation, ex: Exact) -> Arbitration:
         """[train-macro] Rungs 4-6 (save-for-kill applied, the line step, eco above R(t)) and bananas: the walk
@@ -908,13 +947,18 @@ class PriorityArbiter:
         need in its ``hold`` state no longer blocks eco (its ``HoldAction`` is already out of the budget's free cash,
         so eco spends only the cash above it; a fix being bought still blocks), with ``eco.in_danger`` the no-fix
         danger pause no longer blocks it (a fix hold during a danger pause needs both keys). ``eco_held`` stays the
-        reason that would have held eco; ``spend_stats["eco_above_<why>"]`` counts these decisions."""
+        reason that would have held eco; ``spend_stats["eco_above_<why>"]`` counts these decisions. A decision whose
+        eco floor sent (``ex.floor``, :meth:`_eco_floor`) counts ``spend_stats["eco_floor_<why>"]`` (``none``: no
+        hold applied, the floor only went before the line step)."""
         p = act.player
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
         if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None:
             act.emit(obs, c.line)
         why = ("order" if ex.holding else "response" if ex.responding else "fix" if ex.fix else "kill"
                if save is not None else "danger" if ex.danger else "")
+        if ex.floor:  # created on first use (champion 0 never has the key)
+            k = f"eco_floor_{why or 'none'}"
+            p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
         b = getattr(p, "behaviour", None)
         in_danger = b is not None and bool(b.get("eco.in_danger", False))
         above = b is not None and (

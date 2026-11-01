@@ -22,8 +22,11 @@ Section 3.2, as implemented:
   the build order. Its place / upgrade / sell / target steps become ``LineStep``s; a place of a tower outside the
   loadout (``MonkeyFarmer``, a lottery tower) is dropped with every later step on its ordinal;
 * gates per medoid step from the members' aligned steps (the ``o``-th occurrence of the same step key in each
-  member): ``min_round`` = floor of the linear p25 of ``r``, ``by_round`` = ceil of the linear p75; ``min_cash`` =
-  p50 of ``cash_before`` minus the step's price when positive, only when ``by_round > min_round`` (else 0);
+  member): ``min_round`` = floor of the linear p25 of ``r``; never urgent (2026-10-31, branch ``dec-eco-floor``:
+  ``by_round`` = :data:`NEVER_ROUND`, as the full builder; before, the ceil of the p75, from which the step reserved
+  its price and held eco); ``min_cash`` = the medoid step's recorded ``cash_before`` capped at :data:`MIN_CASH_CAP` x
+  the step's price (0 for sells / targets or without a price / cash: :func:`_capped`, as the full builder), so a
+  step is bought when the free cash reaches what the pro had;
   ``book_slot`` = the step's ordinal among the line's place steps of its type; a per-map line's place step also
   carries the medoid's recorded spot (``position``) and side (``position_side``: the player uses the spot on that
   side only and until the engine refuses it, ``book_slot`` being the fallback; a pooled line carries none, its
@@ -366,19 +369,18 @@ def build_steps(med: Seq, members: Sequence[Seq], towers: Sequence[str],
             continue
         aligned = [o[occ] for o in member_occ if occ in o]
         rs = [float(a.r) for a in aligned] or [float(s.r)]
-        lo, hi = math.floor(quantile(rs, 0.25)), math.ceil(quantile(rs, 0.75))
-        min_cash = 0.0
-        if hi > lo:
-            cash = [a.cash_before for a in aligned if a.cash_before is not None]
-            tt = types[s.tower]
-            if s.kind == "place":
-                p = price("place", tt, 0, 0) if price else None
-            elif s.kind == "upgrade" and s.path in (0, 1):
-                p = price("upgrade", tt, int(s.path), tiers[s.tower][int(s.path)] + 1) if price else None
-            else:
-                p = None
-            if cash and p is not None:
-                min_cash = max(0.0, round(quantile(cash, 0.5) - p, 2))
+        lo = math.floor(quantile(rs, 0.25))
+        # [dec-eco-floor] never urgent (an urgent step reserves its price and holds eco from its deadline on): the
+        # step is bought once the free cash reaches what the medoid pro had when it bought it, capped
+        hi = NEVER_ROUND
+        tt = types[s.tower]
+        if s.kind == "place":
+            p = price("place", tt, 0, 0) if price else None
+        elif s.kind == "upgrade" and s.path in (0, 1):
+            p = price("upgrade", tt, int(s.path), tiers[s.tower][int(s.path)] + 1) if price else None
+        else:
+            p = None
+        min_cash = _capped(s.cash_before, p)
         ref = _ref(s.tower)
         if s.kind == "place":
             spot = spots and s.x is not None and s.y is not None and bool(med.side)
@@ -475,7 +477,8 @@ def build_line(c: Cluster, *, price: PriceFn | None = None, base: Line | None = 
                     "medoid": {"match_id": med.match_id, "slot": med.slot},
                     "members": [{"match_id": m.match_id, "slot": m.slot, "side": m.side, "name": m.name,
                                  "rank": m.rank, "weight": m.weight, "result": m.result} for m in c.members],
-                    "params": {"K": K, "K0": K0, "max_edit": MAX_EDIT, "rate_factor": RATE_FACTOR},
+                    "params": {"K": K, "K0": K0, "max_edit": MAX_EDIT, "rate_factor": RATE_FACTOR,
+                               "never_round": NEVER_ROUND, "min_cash_cap": MIN_CASH_CAP},
                     "dataset": dict(dataset or {})}}
     name = f"pro_{c.map or POOL}_{c.key}"
     line = Line(name=name, eco=eco, build=build, base=replace(ref.base, towers=towers, name=name),

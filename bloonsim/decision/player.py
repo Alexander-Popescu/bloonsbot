@@ -244,6 +244,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._need: FixNeed | None = None
         #: a failing report found no fix: eco is held until this tick (the cash may buy a fix the next think finds)
         self._danger_until = -1
+        #: the same pause when a rush event's re-check set it (sends on our field, not only an affordable plan): the
+        #: eco floor stands down until this tick (``_field_danger``)
+        self._danger_field_until = -1
         #: the status of the latest applied vulnerability report: "" (none yet), "safe", "unsafe", "unresolved"
         #: (B1: incomplete, neither a hold nor a break), "accept" (failing plans the early defence rule left open)
         self._threat_status = ""
@@ -350,7 +353,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                             "eco_held_response": 0, "eco_held_order": 0}
         # "eco_above_fix" / "eco_above_danger" (behaviour keys eco.above_fix_hold / eco.in_danger: decisions whose
         # eco ran above a fix hold / in a danger pause) are added by PriorityArbiter._margin on first use, so a
-        # behaviour without the keys keeps the spend_stats of the digest fixtures (actions_digests.json, declog)
+        # behaviour without the keys keeps the spend_stats of the digest fixtures (actions_digests.json, declog);
+        # likewise "eco_floor_<why>" / "eco_floor_off_field" / "eco_floor_off_order" (behaviour key eco.floor)
         self._early_logged: set[tuple[int, str]] = set()  # (round, plan key): an early skip logged once per round
         #: think_mode="deferred" (branch live-async): the submitted thinks not finished yet (query id -> (ticket,
         #: input, finish)), the first act at or after their ready tick that missed them (late_ticks), this act's
@@ -755,6 +759,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     def _responding(self, now: int) -> bool:
         """The reaction policy responds to a rush at ``now`` (the forks assume no other spending meanwhile)."""
         return bool(self.reactions is not None and self.searching and self.reactions.responding_at(now))
+
+    def _field_danger(self, obs: "Observation") -> bool:
+        """Sends on our field put us in danger (the eco floor stands down, ``actions.PriorityArbiter._eco_floor``):
+        the no-fix danger pause set by a rush event's re-check (not the periodic threat think's "the opponent could
+        afford a break"), or a fix need created by one (``FixNeed.source == "event"``)."""
+        if int(obs.tick) <= self._danger_field_until:
+            return True
+        need = self._need
+        return need is not None and need.source == "event"
 
     def _candidates(self, obs: "Observation", react: Sequence[Any], react_costs: Sequence[float]) -> Candidates:
         """The macro actions this decision can choose from (scoping §2.1): the reaction policy's actions, the fix
@@ -2545,6 +2558,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     # need not bought yet is no longer needed (the latest safe moment: it was held, not spent)
                     self._threat_status = "safe" if rep.safe else "accept"
                     self._danger_until = -1
+                    self._danger_field_until = -1
                     if self._need is not None and self._need.source != "checkpoint":
                         self._drop_need(obs, f"the report at t{rep.tick} holds without it")
                     continue
@@ -2561,6 +2575,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                    "event" if event is not None else "threat", plans)
                 else:
                     self._danger_until = obs.tick + int(round(self.scfg.threat_period_s / dt))
+                    if event is not None:  # the event re-check's verdict: the rush is on our field
+                        self._danger_field_until = self._danger_until
             elif d.kind == "kill":
                 self._kill_busy = False
                 res = d.payload

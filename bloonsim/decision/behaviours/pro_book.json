@@ -118,8 +118,9 @@
  },
  "eco": {
   "above_fix_hold": false,
+  "floor": true,
   "in_danger": false
  },
- "doc": "Pro book only (2026-10-31, docs/strategy/results/pro_opponent_2026-10-31.md 'Losses and early ends'): the pro behaviour (spot_rank.book = 'pro', spot_rank.targeting = true) with eco.above_fix_hold and eco.in_danger back to False, i.e. champion 0's eco holds. Ablation partner of 'pro' in the Arena paired run: the two eco keys are a suspect for the round 13-14 wipes the pro behaviour took where champion 0 held.",
- "note": "written by bloonsim.train.behaviours.write_behaviour from pro (786fca0577eda91b)"
+ "doc": "Pro book only (2026-10-31, docs/strategy/results/pro_opponent_2026-10-31.md 'Losses and early ends'): the pro behaviour (spot_rank.book = 'pro', spot_rank.targeting = true) with eco.above_fix_hold and eco.in_danger back to False, i.e. champion 0's eco holds. Ablation partner of 'pro' in the Arena paired run: the two eco keys are a suspect for the round 13-14 wipes the pro behaviour took where champion 0 held. 2026-11-01 (branch dec-eco-floor): regenerated from pro with eco.floor = true kept (the floor is not one of the two eco keys this ablation turns off).",
+ "note": "written by bloonsim.train.behaviours.write_behaviour from pro (cba955ccd803e00c)"
 }

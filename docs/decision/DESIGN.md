@@ -80,6 +80,15 @@ above the fix `HoldAction`; a fix being bought still blocks) and with `eco.in_da
 longer blocks it, both default False (champion 0 unchanged; `eco_held` still names the hold, `spend_stats`
 `eco_above_fix` / `eco_above_danger` count those decisions).
 
+Eco floor (2026-11-01, branch `dec-eco-floor`, `docs/strategy/results/pro_eco_floor_2026-10-31.md`; behaviour key
+`eco.floor`, default False, True in `pro.json` / `pro_book.json`): right after rung 1, before every hold of the walk
+(the fix in its hold and buy states, the rush response, save-for-kill, the danger pause, an urgent line step), the eco
+window's sends up to its quota (`EcoPolicy.sends_per_round`, `_eco_quota_left`) go out from the cash the reactions
+leave, above the window's `eco_reserve` (choice gate `eco/floor/quota`). It stands down while sends are on our field
+(`SearchPlayer._field_danger`: a danger pause or a fix need set by a rush event's re-check, not by the periodic threat
+think) and while a kill order is out; a window without a quota has no floor. Above the quota the rungs are unchanged.
+`spend_stats` `eco_floor_<why>` (the hold it went above; `none`) and `eco_floor_off_field` / `eco_floor_off_order`.
+
 Rules: a FixNeed whose next report holds without it is dropped (the money was held, not spent: `fix dropped`);
 the same fix keeps the earlier deadline across reports (no deferral loop: a plan the opponent affords now is due
 now); the hold reserves the fix's cost less our income until the due tick. The save-for-kill hold ends with the kill
