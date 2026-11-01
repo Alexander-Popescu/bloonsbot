@@ -388,7 +388,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Red Hot Spikes and sell-and-upgrade rushes) passes on main `6f6a84d` (with `test_robust`, `test_forkpool`,
   `test_spend`: 40 passed).
 - [~] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). **Status 2026-11-01, the
-  forward plan (owner's core restated; review §6.6):** the one open finder item is the **human reaction in the
+  forward plan (owner's core restated; review §6.6):** Status 2026-11-01 (`dec-kill-human`, not merged): the
+  pro reaction model is in (`decision/humanreact.py` + `human_reactions.json`, 3245 pro rush events: first-spend
+  delay and catalogue per threat class; new fork reactions `powers` / `abilities`, class delays, the pro build
+  `focus`; `pro_positions.py score --kill-model human`); off by default (champion 0 unchanged; the player hook in
+  `SearchPlayer._defender_model` is not wired). Diagnosis of the 22 false kills: 10 the human's reaction, 5 the fork
+  vs the replay of the human's own inputs, 4 engine fidelity, 3 the record's window; with the model "robust kill"
+  precision 0.043 -> 0.059 (0.062 -> 0.077 reproducible), recall unchanged 0.2: the missing reactions are the
+  *execution* kinds (heli move_target, Dartling aim, track-power placement, the pro's tower choice), not the delay.
+  The one open finder item is the **human reaction in the
   robust test**: a kill is robust only if it still kills when the opponent reacts as the recorded pros did (the
   dataset's rush events carry the defender's reaction delay, the power delay and what was bought; fit the delay
   distribution and the reaction catalogue from them, play them on the opponent's side in the kill fork). Measured

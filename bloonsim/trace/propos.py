@@ -726,8 +726,28 @@ def _plan(line: dict[str, Any], fs: "MatchState", gd: "GameData") -> Any:
     return recorded_plan({**ev, "sends": fill_waves(ev.get("sends") or [], gd)}, fs, gd)
 
 
-def score_kill(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks: int = KILL_FORKS) -> dict[str, Any]:
-    """``find_kill`` on the recorded rush from the attacker's side vs the recorded outcome of the rush window."""
+#: [dec-kill-human] the defender models of the kill question: "d9" the finder's default reactions at the first
+#: spawn (the committed 2026-10-31 numbers), "human" the pro reaction model (``decision.humanreact``)
+KILL_MODELS = ("d9", "human")
+
+
+def kill_model_kwargs(model: str, line: dict[str, Any], plan: Any, gd: "GameData") -> dict[str, Any]:
+    """``find_kill`` keyword arguments of the defender model ``model`` at a rush position (:data:`KILL_MODELS`)."""
+    if model == "d9":
+        return {}
+    if model != "human":
+        raise ValueError(f"unknown kill model {model!r} (one of {KILL_MODELS})")
+    from bloonsim.decision import humanreact as HR
+
+    d = int(line["event"]["defender"])
+    lo = (line.get("loadouts") or [[], []])[d] or None
+    return HR.finder_kwargs(HR.load_model(), cls=HR.threat_class(plan.sends, gd), loadout=lo, gd=gd)
+
+
+def score_kill(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks: int = KILL_FORKS,
+               kill_model: str = "d9") -> dict[str, Any]:
+    """``find_kill`` on the recorded rush from the attacker's side vs the recorded outcome of the rush window
+    (``kill_model``: the defender model, :data:`KILL_MODELS`)."""
     from bloonsim.decision.killfinder import KillBudget, find_kill
 
     ev = line["event"]
@@ -738,7 +758,8 @@ def score_kill(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks:
     if plan is None:
         return {"status": "unjudged", "why": "no recorded sends", "recorded": rec}
     cash = max(float(fs.players[1 - d].cash), float(plan.cost) + 1.0)
-    res = find_kill(fs, d, [plan], KillBudget(max_forks=int(forks)), gd=gd, sim_s=FORK_SIM_S, attacker_cash=cash)
+    res = find_kill(fs, d, [plan], KillBudget(max_forks=int(forks)), gd=gd, sim_s=FORK_SIM_S, attacker_cash=cash,
+                    **kill_model_kwargs(kill_model, line, plan, gd))
     pv = res.evaluated[0] if res.evaluated else None
     out: dict[str, Any] = {"recorded": rec, "verdict": res.verdict, "forks": res.forks, "wall_s": round(res.wall_s, 3),
                            "plan": plan.key, "plan_cost": round(float(plan.cost), 1), "attacker_cash": round(cash, 1),
@@ -995,7 +1016,8 @@ def score_decision(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, be
 
 
 def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, behaviour: str = "default",
-                   follow_loadout: bool = False, towers: Sequence[str] | None = None) -> dict[str, Any]:
+                   follow_loadout: bool = False, towers: Sequence[str] | None = None,
+                   kill_model: str = "d9") -> dict[str, Any]:
     """Every verdict of one position (module docstring "Scores"); errors are results. [follow-loadout]
     ``follow_loadout`` / ``towers``: :func:`score_decision`'s; a decision position without a loadout is scored with
     the bare seat and marked ``no_loadout``."""
@@ -1008,7 +1030,7 @@ def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, be
     t0 = time.perf_counter()
     try:
         if line["kind"] == "rush":
-            out["kill"] = score_kill(line, fs, gd)
+            out["kill"] = score_kill(line, fs, gd, kill_model=kill_model)
             out["vuln"] = score_vuln(line, fs, gd)
         elif line["kind"] == "leak":
             out["vuln"] = score_vuln(line, fs, gd)
