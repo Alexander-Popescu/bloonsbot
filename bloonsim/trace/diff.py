@@ -920,7 +920,7 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     # [a0] the game's round-start timer list (AddTimer drop, erase in the next pass): the trace's timers are compared
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
                          map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery,
-                         spectator=spectator, local_slot=client_slot,
+                         spectator=spectator, local_slot=client_slot, hand_aim="off",  # [dec-aim] recorded aims only
                          unknowns=UnknownsConfig(round_timer_list=GAME_TIMER_LIST))
     ignore = list(a.ignore)
     if sandbox:

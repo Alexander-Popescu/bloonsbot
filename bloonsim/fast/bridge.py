@@ -571,6 +571,10 @@ def config_reason(config: Any, gd: "GameData") -> FallbackReason | None:
         return FallbackReason("config", "spectator match")  # [spectator] mirror round flow / lives are Python-only
     if getattr(config, "local_slot", None) is not None:
         return FallbackReason("config", "client match (local_slot)")  # [client] mirror field / guest round flow
+    if getattr(config, "hand_aim", "auto") != "auto":
+        # [dec-aim] fs_weapons.cpp always runs the auto-aim stand-in (MatchConfig.hand_aim "auto"); "off" (real-trace
+        # replays) is Python-only
+        return FallbackReason("config", "hand_aim off")
     return None
 
 

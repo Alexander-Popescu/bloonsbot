@@ -253,12 +253,74 @@ FS_SPLIT static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const Tower
 // Fire (engine.weapons.fire)
 // ------------------------------------------------------------------------------------------------------------
 
+// [dec-aim] engine.weapons.wants_auto_aim / auto_aim_point / furthest_track_point: the bot's hand-aim stand-in
+// (MatchConfig.hand_aim "auto"; "off" never runs natively: bridge.config_reason). A placed manual-mode tower that no
+// SetAimPoint aimed (flags["hand_aimed"]) is re-aimed before each shot at the first bloon within the firing weapon's
+// range, else at the reachable track vertex furthest along the track; then SetManualTargetPosition
+// (fs_actions.cpp set_manual_target, repeated here: that one is static there)
+static bool wants_auto_aim(const Tower& t, const WeaponSpec& w) {
+    if (!(t.targeting == K2::ManualActive || t.targeting == K2::ManualPassive)) return false;
+    if (t.kind != K2::k_tower || t.has_parent || w.forward_firing) return false;
+    const Val* h = dget(t.flags, K2::hand_aimed);
+    return !(h && h->truthy());
+}
+
+static bool auto_aim_point(Ctx& c, Side& side, const Tower& t, const TowerSpec& ts, const WeaponSpec& w, double* px,
+                           double* py) {
+    const double reach = weapon_range(t, w);
+    i64 tgt = select_target(c, side, t.x, t.y, reach, weapon_camo(t, ts, w), w.can_target_underground, w.filter,
+                            K2::First, t.x, t.y, 0.0, 0.0);
+    if (tgt >= 0) {
+        const Bloons& b = side.bloons;
+        i64 r = b.row_of(tgt);
+        if (r >= 0) {
+            *px = (double)b.x[r];
+            *py = (double)b.y[r];
+            return true;
+        }
+    }
+    const MapSide& m = *side.ms;
+    const double rr = reach * reach;
+    bool found = false;
+    double best = 0.0;
+    for (i64 node : m.route_nodes) {  // ascending start nodes = sorted(side_routes)
+        const Route* rt = m.route(node);
+        if (!rt) continue;
+        const size_t n = rt->lxs.size();
+        for (size_t i = 0; i < n && i < rt->cum.size(); i++) {
+            double dx = (double)rt->lxs[i] - t.x, dy = (double)rt->lys[i] - t.y;
+            if (dx * dx + dy * dy > rr) continue;
+            double left = (double)rt->length - (double)rt->cum[i];
+            if (!found || left < best) {
+                found = true;
+                best = left;
+                *px = (double)rt->lxs[i];
+                *py = (double)rt->lys[i];
+            }
+        }
+    }
+    return found;
+}
+
+static void auto_set_manual_target(Tower& t, double x, double y) {
+    t.has_aim = true;
+    t.aim_x = f32(x);
+    t.aim_y = f32(y);
+    double dx = f32(t.aim_x - t.x), dy = f32(t.aim_y - t.y);
+    dset(t.flags, K2::rot_game, Val::fl(angle_from_dir(dx, dy)));
+    dset(t.flags, K2::rotation_deg, Val::fl(f32(py_mod(heading_to(0.0, 0.0, dx, dy) * RAD_TO_DEG, 360.0))));
+}
+
 void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool count_shot) {
     FS_PROF(PR_FIRE);
     // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
     // counted (the caller still enters cooldown)
     if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;
     const TowerSpec& ts = spec_of(c.s, t);
+    if (wants_auto_aim(t, w)) {  // [dec-aim] engine.weapons.fire: re-aim before the shot
+        double ax, ay;
+        if (auto_aim_point(c, side, t, ts, w, &ax, &ay)) auto_set_manual_target(t, ax, ay);
+    }
     const Bloons& b = side.bloons;
     i64 row = ws.has_target ? b.row_of(ws.target) : -1;
     if (row >= 0 && !b.alive[row]) row = -1;

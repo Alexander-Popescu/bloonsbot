@@ -64,7 +64,8 @@ def _replay(park, round_active: bool):
 
     F, _, gd, (mode, ruleset) = park
     lo_ = Loadout(("GlueGunner", "BananaFarm", "DartlingGun"))
-    cfg = MatchConfig(map_name="park", loadouts=(lo_, lo_), map_sides=("left", "right"), mode=mode, ruleset=ruleset)
+    cfg = MatchConfig(map_name="park", loadouts=(lo_, lo_), map_sides=("left", "right"), mode=mode, ruleset=ruleset,
+                      hand_aim="off")  # [dec-aim] a real trace: recorded aims only
     tindex = eb.tables(gd).index
     st = {"sim": None, "tick": None}
 

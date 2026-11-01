@@ -1212,7 +1212,7 @@ extern int tower_rng_without_tower, tower_rng_detail;
 extern int First, Last, Close, AnyInRange, Strong, Any, ManualActive, ManualPassive, Arc, None_, Submerged;
 extern int k_tower, k_subtower, k_aircraft, k_power, Forward;
 extern int Ice, Piercing;
-extern int rot_game, sprite_rot, aim_dir, wpos, fdir;
+extern int rot_game, sprite_rot, aim_dir, wpos, fdir, hand_aimed;  // [dec-aim] flags["hand_aimed"]
 extern int sold, gone_tower, weapon_detached;
 extern int disabled_tasks;  // [C8-5] ws.private["disabled_tasks"] (ChangeSubtaskEnabled)
 }  // namespace K2

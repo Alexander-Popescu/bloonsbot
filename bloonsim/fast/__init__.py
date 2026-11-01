@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 19  # [C8-5] weapon private disabled_tasks (Heli x/4 ChangeSubtaskEnabled)
+ABI = 20  # [dec-aim] the hand-aim stand-in in Fire (MatchConfig.hand_aim "auto", flags["hand_aimed"])
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

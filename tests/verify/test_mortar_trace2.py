@@ -142,7 +142,8 @@ def _run(F, cls, gd, tid, monkeypatch):
     monkeypatch.setattr(DM, "apply_damage", dmg)
     T = _tw(F[T0], tid)
     cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("MortarTower",))),
-                      map_sides=("left", "right"), mode="Sandbox", ruleset=gd.rules.ruleset, sandbox=True)
+                      map_sides=("left", "right"), mode="Sandbox", ruleset=gd.rules.ruleset, sandbox=True,
+                      hand_aim="off")  # [dec-aim] a real trace: recorded aims only
     sc = Scenario(config=cfg, round=0, time_into_round=0.0, natural_waves="none", trust_positions=True,
                   players=(PlayerSpec(0.0, 0.0, 100), PlayerSpec(1e6, 0.0, 100, towers=(
                       TowerSpec("MortarTower", T["x"] - OX, T["y"], (), targeting=MODE_BY_FLAG[T["target_mode"]],
@@ -217,7 +218,8 @@ def test_placed_mortar_default_target(sgd):
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
 
     cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("MortarTower",))),
-                      map_sides=("left", "right"), mode="Sandbox", ruleset=sgd.rules.ruleset, sandbox=True)
+                      map_sides=("left", "right"), mode="Sandbox", ruleset=sgd.rules.ruleset, sandbox=True,
+                      hand_aim="off")  # [dec-aim] the real game's default aim
     sc = Scenario(config=cfg, round=0, time_into_round=0.0, natural_waves="none", trust_positions=True,
                   players=(PlayerSpec(0.0, 0.0, 100),
                            PlayerSpec(1e6, 0.0, 100, towers=(TowerSpec("MortarTower", 197.3341, 242.6909),))))

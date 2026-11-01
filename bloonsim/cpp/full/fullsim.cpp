@@ -1529,6 +1529,6 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // flags bloon_adjustment / boost_reducer / bloon_round_reducer and the "player_damage" message run natively;
     // 19: [C8-5] weapon private "disabled_tasks" carried and read (the WeaponSt mirror: a build without it would
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
-    PyModule_AddIntConstant(m, "ABI", 19);
+    PyModule_AddIntConstant(m, "ABI", 20);
     return m;
 }

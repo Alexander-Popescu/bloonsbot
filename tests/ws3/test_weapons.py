@@ -155,7 +155,7 @@ def test_manual_passive_fires_on_empty_field_while_round_active(fgd):
     goes IDLE at the next cooldown end once the flag is clear (the park trace 5296-5340 pattern)."""
     w = {**DART, "CooldownTime": 0.2, "FireDelayTime": 0.0, "CanFireWithNoTargetsAndRoundInProgress": True}
     F.simple_tower(fgd, "Dartling", w, mode="ManualPassive")
-    sim = F.Sim(fgd)
+    sim = F.Sim(fgd, F.make_state(hand_aim="off"))  # [dec-aim] the real game's un-aimed tower, no auto-aim stand-in
     tw = _place(sim, "Dartling")
     assert tw.targeting == "ManualPassive" and tw.aim_point == (101.0, 100.0)  # placement default aim pos + (1, 0)
     ws = tw.weapons[0]
