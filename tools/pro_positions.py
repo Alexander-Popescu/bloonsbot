@@ -151,15 +151,20 @@ def _score_match(args: tuple[Any, ...]) -> list[dict]:
 
 def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "default",
           max_positions: int = P.MAX_POSITIONS, workers: int = 0, recs: list[dict[str, Any]] | None = None,
-          inputs: dict[str, Any] | None = None, write: bool = True, follow_loadout: bool = False) -> dict[str, Any]:
+          inputs: dict[str, Any] | None = None, write: bool = True, follow_loadout: bool = False,
+          kinds: tuple[str, ...] = ()) -> dict[str, Any]:
     """The score command (module docstring); ``follow_loadout``: the seat plays the actor's loadout and pro line
-    (``propos.score_decision``), the output files get the :data:`FOLLOW_SUFFIX`."""
+    (``propos.score_decision``), the output files get the :data:`FOLLOW_SUFFIX`; ``kinds`` (``--kinds rush,leak``):
+    only the chosen positions of these kinds are scored (the choice itself is the full one, so the finder rows are
+    those of a full score)."""
     from bloonsim.decision.declog import git_ref
     from bloonsim.trace import dataset as DS
 
     t0 = time.perf_counter()
     header, lines = P.read_positions(pos_dir / f"{tag}.jsonl")
     chosen = P.choose(lines, max_positions)
+    if kinds:  # [dec-threat-classes] after the choice: the same positions of these kinds as a full score
+        chosen = [x for x in chosen if x["kind"] in set(kinds)]
     by_match: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for x in chosen:
         by_match[x["match_id"]].append(x)
@@ -434,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--tag", default=None)
     s.add_argument("--follow-loadout", action="store_true",
                    help="the seat plays the actor's recorded loadout and its pro line (files get the _follow suffix)")
+    s.add_argument("--kinds", default="", help="score only the chosen positions of these kinds (e.g. rush,leak)")
     a = ap.parse_args(argv)
     ds = _dataset(a)
     if a.cmd == "build":
@@ -442,7 +448,8 @@ def main(argv: list[str] | None = None) -> int:
               resync=not a.no_resync)
         return 0
     rep = score(ds, _out_dir(a, ds), tag=_tag(a), behaviour=a.behaviour, max_positions=a.max_positions,
-                workers=a.workers, follow_loadout=a.follow_loadout)
+                workers=a.workers, follow_loadout=a.follow_loadout,
+                kinds=tuple(k.strip() for k in a.kinds.split(",") if k.strip()))
     print(markdown(rep))
     return 0
 

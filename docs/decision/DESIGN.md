@@ -1393,7 +1393,9 @@ class` row of the vulnerability trace. `leak_tolerance.source = profile` takes t
 (the per-round p75 of the lives pros lost, 0 from round 22): stricter than the hand table (0 to 12 lives where the
 hand table allows 35 before round 10), because pros lose nothing in most rounds. `threat.rng_samples` /
 `threat.vote = majority` vote the threat verdicts over 5 RNG samples, held / not held by the majority (the failing
-plans re-forked too; `strict` is the earlier hold-only rule). Measured: see ROADMAP B9 status 2026-11-01 (b).
+plans re-forked too; `strict` is the earlier hold-only rule). Measured (ROADMAP B9 status 2026-11-01): D9 vulnerability
+precision / recall 0.866 / 0.439 -> 0.855 / 0.447 with `pro` (0.789 / 0.413 at the profile tolerance); a planted
+pro-opening log holds eco for a threat at 38 % of rounds 3-14 decisions instead of 100 %.
 
 ### Verdict flip rate across seeds and start offsets (2026-10-19, branch `sim-flips`)
 

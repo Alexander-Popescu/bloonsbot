@@ -506,6 +506,18 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `SearchConfig`, tests show holes found and closed (including a blimp hole and one that is open only while Tower
   Boost is on cooldown), two consecutive leaks cannot both pass, and B8 and B9 share one measured fork budget.
   Depends on: B7, B3, B4b.
+  Status 2026-11-01 (`dec-threat-classes`, (a)-(d) built behind behaviour keys, set in `behaviours/pro.json`; champion 0
+  unchanged; DESIGN.md "Threat classes"): the profile `decision/rush_profile.json` (165 normal-rules pro matches of the
+  320), the classes watch / must (pre-empt or react by the window rule) / hold_by, the profile tolerance and the 5-sample
+  majority vote. **Measured, target not met:** D9 (400 positions, 194 vulnerability rows) with reactions precision /
+  recall 0.866 / 0.439 (champion 0) -> 0.855 / 0.447 (`pro`: the vote changed 2 verdicts); at the profile tolerance
+  (breaks beyond it vs pros who lost more than it) 0.789 / 0.413. The classes do not touch these verdicts (they decide
+  what is held, not what breaks); the misses are small early leaks (49 of 74 at most 12 lives, 29 in rounds 1-2) that
+  the 30 s forks do not reproduce, so recall is a fork-fidelity question next, not a threshold one. Planted pro-opening
+  log (`tests/decision/test_threat_classes.py`, rounds 3-14, 24 decisions): decisions holding eco for a threat 100 % ->
+  38 % (rounds 3-18: 100 % -> 53 %); the pros face a rush in about 27 % of their player-rounds 3-14 (profile rate).
+  The profile tolerance is stricter than the hand table (0-12 lives; pros lose 0 in most rounds). Open: the react
+  class trusts the cash on hand when the send appears (no reserve), unmeasured in a match; the paired run.
   Status 2026-10-18 (`dec-vuln`): first version. `decision/vulnfinder.py` `find_vulnerabilities` (opponent lattice
   from `rushes.enumerate_for_state` with the belief's cash bound and Bloon Boost window, strict native forks with
   the B3 policy, no-reaction / monotone-joint / cheapest-holding / rescue sets, the armed set, report worst first),
