@@ -868,8 +868,9 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
 
 static ActionRes reject(Ctx& c, const PendingAction& a, int reason) { return make_result(c, a, false, reason); }
 
-// match.match._find_tower -> the tower or nullptr with *reason
-static Tower* find_tower(Ctx& c, int player, i64 id, int* reason) {
+// match.match._find_tower -> the tower or nullptr with *reason; subtower: an Engineer sentry also qualifies
+// ([sentry-target] SetTargeting only)
+static Tower* find_tower(Ctx& c, int player, i64 id, int* reason, bool subtower = false) {
     Tower* t = c.s.sides[player].tower(id);
     if (!t) {
         *reason = c.s.sides[1 - player].tower(id) ? KA::R_NOT_OWNER : KA::R_NO_SUCH_TOWER;
@@ -877,7 +878,8 @@ static Tower* find_tower(Ctx& c, int player, i64 id, int* reason) {
     }
     if (t->owner != player) { *reason = KA::R_NOT_OWNER; return nullptr; }
     const Val* sold = dget(t->flags, K2::sold);
-    if (t->kind != K2::k_tower || (sold && sold->truthy())) { *reason = KA::R_NO_SUCH_TOWER; return nullptr; }
+    bool kind_ok = t->kind == K2::k_tower || (subtower && t->kind == K2::k_subtower);
+    if (!kind_ok || (sold && sold->truthy())) { *reason = KA::R_NO_SUCH_TOWER; return nullptr; }
     return t;
 }
 
@@ -1052,7 +1054,7 @@ static ActionRes do_sell(Ctx& c, const PendingAction& a) {
 static ActionRes do_targeting(Ctx& c, const PendingAction& a) {
     int p = (int)a.player;
     int reason;
-    Tower* t = find_tower(c, p, a.tower_id, &reason);
+    Tower* t = find_tower(c, p, a.tower_id, &reason, true);  // [sentry-target] a sentry's targeting too
     if (!t) return reject(c, a, reason);
     const TowerSpec& ts = spec_of(c.s, *t);
     if (!contains(c.d.act.target_modes, a.str_arg) || !contains(ts.life.allowed, a.str_arg))

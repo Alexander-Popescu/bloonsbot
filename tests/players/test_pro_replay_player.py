@@ -6,6 +6,7 @@ powers outside the match's loadout dropped, the counters."""
 from __future__ import annotations
 
 import dataclasses
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -171,7 +172,8 @@ def test_planted_record_ticks_refs_deferral_and_counters(info_ids: bool) -> None
     s = p.stats()
     assert s == {"actions": 12, "submitted": 10, "accepted": 9, "deferred": 4, "deferred_done": 2, "dropped": 3,
                  "dropped_by": {"cash": 1, "power": 1, "ref": 1}, "refused": 0, "refused_by": {},
-                 "refused_by_kind": {}, "retried": 1, "skipped": 1, "unplayed": 0}
+                 "refused_by_kind": {}, "retried": 1, "skipped": 1, "unplayed": 0, "phase_locked": 0,
+                 "phase_fallback": 0}
     rep = p.eval_report()["pro"]
     assert rep["match_id"] == "PLANTED" and rep["slot"] == 0 and rep["name"] == "A Pro" and rep["dropped"] == 3
 
@@ -328,3 +330,85 @@ def test_sentry_refs_bind_to_own_subtowers_in_recorded_id_order() -> None:
     assert by_tick[70] == [A.SetTargeting(506, "First")]  # between 502 and 508: the newest of 504 / 506
     assert 80 not in by_tick and 100 not in by_tick  # 11392: none after 508 (508 gone at 60); 11386: 502 gone
     assert p.stats()["dropped_by"] == {"subtower": 2}
+
+
+def _ace_run(ace_phase: bool) -> tuple[ProReplayPlayer, dict[int, list]]:
+    """(i) [ace-phase] a tower (ordinal 0, sim id 100 at (100, 100)) whose plane (id 101) circles it, radius 50, one
+    lap every 250 ticks (counter-clockwise, at its reference point at ticks 300 + 250 n); a decoy aircraft id 99 (an
+    older tower's plane). The plane is out of sight over ticks 900-1199. Re-path bursts (3 presses, 15 ticks apart)
+    recorded at 300 (the series head), 590 (+40 on the plane's pass), 740 (-60), 1050 (plane hidden), 1290 (-10),
+    and 4000 (after a 2.7k-tick gap: a new series head)."""
+    eng = FakeEngine()
+    period, r = 250, 50.0
+
+    def obs(t: int) -> Observation:
+        o = eng.obs(t)
+        tv = list(o.my_board.towers or ())
+        if 100 in eng.towers and not 900 <= t < 1200:
+            a = 2.0 * math.pi * (t - 300) / period
+            tv.append(TowerView(id=101, type_name="Plane", x=100.0 + r * math.cos(a), y=100.0 + r * math.sin(a),
+                                p1=0, p2=0, kind="aircraft", targeting=None, ability_ready=(), sell_value=None))
+        tv.append(TowerView(id=99, type_name="Plane", x=150.0, y=100.0, p1=0, p2=0, kind="aircraft", targeting=None,
+                            ability_ready=(), sell_value=None))
+        return dataclasses.replace(o, my_board=dataclasses.replace(o.my_board, towers=tuple(tv)))
+
+    ace = ordinal_ref(0)
+    inputs = [_ta(10, A.PlaceTower("NinjaMonkey", 100.0, 100.0))]
+    for rec in (300, 590, 740, 1050, 1290, 4000):
+        inputs += [_ta(rec + d, A.TowerCommand(ace, "flight_path", (1,))) for d in (0, 15, 30)]
+    p = ProReplayPlayer(inputs, 0, gd=GD, ace_phase=ace_phase)
+    p.reset(INFO)
+    for t in range(4100):
+        eng.apply(t, tuple(p.act(obs(t))))
+    by_tick: dict[int, list] = {}
+    for t, a in eng.log:
+        if isinstance(a, A.TowerCommand):
+            by_tick.setdefault(t, []).append(a)
+    return p, by_tick
+
+
+def test_ace_repath_bursts_fire_on_their_planes_phase() -> None:
+    # (i) DUDOAVB slot 1: the bursts follow the plane's loop, not a clock; replayed at the recorded ticks they drift out
+    # of phase. Each later burst of a series fires (presses keep their spacing) when its own plane passes the point
+    # it was at on the series' first burst, within +-120 ticks of its recorded tick
+    p, by_tick = _ace_run(True)
+    starts = sorted(t for t in by_tick if t - 15 not in by_tick)
+    assert starts == [300, 550, 800, 1050, 1300, 4000], starts
+    for s in starts:
+        assert by_tick[s] == by_tick[s + 15] == by_tick[s + 30] == [A.TowerCommand(100, "flight_path", (1,))]
+    st = p.stats()
+    # 550 / 800 / 1300 on the pass (the decoy plane 99 is not the tower's); 1050: no plane in sight, recorded tick
+    assert st["phase_locked"] == 3 and st["phase_fallback"] == 1, st
+    assert st["actions"] == 19 and st["accepted"] == 19 and st["unplayed"] == 0 and st["refused"] == 0
+
+
+def test_ace_phase_off_keeps_the_recorded_ticks() -> None:
+    p, by_tick = _ace_run(False)
+    assert sorted(t for t in by_tick if t - 15 not in by_tick) == [300, 590, 740, 1050, 1290, 4000]
+    assert p.stats()["phase_locked"] == p.stats()["phase_fallback"] == 0
+
+
+def test_ace_burst_without_a_pass_in_its_window_fires_at_the_window_end() -> None:
+    # the plane parked away from the reference point after the head: the later burst waits its window out
+    eng = FakeEngine()
+
+    def obs(t: int) -> Observation:
+        o = eng.obs(t)
+        tv = list(o.my_board.towers or ())
+        if 100 in eng.towers:
+            x = 100.0 + (t - 300) * (1.0 if t <= 300 else -0.2)  # flies right, then turns back for good
+            tv.append(TowerView(id=101, type_name="Plane", x=x, y=60.0, p1=0, p2=0, kind="aircraft", targeting=None,
+                                ability_ready=(), sell_value=None))
+        return dataclasses.replace(o, my_board=dataclasses.replace(o.my_board, towers=tuple(tv)))
+
+    ace = ordinal_ref(0)
+    inputs = [_ta(10, A.PlaceTower("NinjaMonkey", 100.0, 100.0)), _ta(300, A.TowerCommand(ace, "flight_path", (1,))),
+              _ta(600, A.TowerCommand(ace, "flight_path", (2,)))]
+    p = ProReplayPlayer(inputs, 0, gd=GD)
+    p.reset(INFO)
+    fired = []
+    for t in range(800):
+        acts = tuple(p.act(obs(t)))
+        fired += [t for a in acts if isinstance(a, A.TowerCommand)]
+        eng.apply(t, acts)
+    assert fired == [300, 720] and p.stats()["phase_fallback"] == 1

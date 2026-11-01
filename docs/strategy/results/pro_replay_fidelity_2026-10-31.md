@@ -101,3 +101,65 @@ What remains:
   would check it.
 - A sentry's parent is not on the wire, so with two Engineers the binding does not tell their sentries apart.
 - Rebuild the dataset (coordinator), then rerun the 15-record table.
+
+#### Phase-locked Ace re-path, sentry targeting (branch `replay-ace-phase`)
+
+Branch `replay-ace-phase`, from `replay-subtower-ids`. Method as above: one record re-extracted from its
+`.btdbreplay` (extractor 5), the pro player on both seats, record rules / loadouts / sides, C++ engine, default
+unknowns, one process, run to the last input + 600 ticks. No evaluation was run.
+
+**1. Phase-locked Ace re-path** (`players/pro.py` rule (i), spec option `ace_phase=1` default, `ace_phase=0` = the
+recorded ticks; counters `phase_locked` / `phase_fallback`). The records carry no plane position, so the phase is the
+sim's own:
+- A burst is a run of `flight_path` presses on one tower at most 45 ticks apart. A series is a run of bursts at most
+  900 ticks apart.
+- The series head keeps its recorded tick. Its plane's position relative to the tower and its direction there are
+  the reference.
+- Each later burst fires as a whole (the presses keep their spacing) at the first tick the plane passes the reference
+  point: within 12 px, flying within 45° of the reference direction, at most half a tick's flight before the point.
+  The pass must fall within ±120 ticks of the burst's recorded tick and at least half the recorded gap after the
+  previous burst fired.
+- With no pass in the window, the burst fires at the window's end. With no plane or reference in sight, it fires at
+  the recorded tick (`phase_fallback`).
+- The plane is the own aircraft with the lowest id above the tower's. The list aircraft is created right after its
+  tower, and the Observation has no parent id.
+
+DUDOAVB slot 1, the Ace's 67 bursts (micro window ticks 2396-20825):
+
+| | `ace_phase=0` (recorded ticks) | `ace_phase=1` |
+|---|---|---|
+| bursts locked / fallback | - | **66 / 0** (+ the head at 2396) |
+| shift from the recorded tick | 0 | median -4.5, -54 to +25 ticks |
+| burst start, plane relative to the tower (median) | (-58.0, -48.1) | (-59.9, -63.8); the head: (-59.9, -63.6) |
+| bursts landing low (plane y > -20) | 14 (ticks 8234-11556) | **0** |
+| upper-half share (y < c.y), 2396-8200 | 1.000 | 1.000 |
+| upper-half share, 8200-20825 | 0.752 | **0.937** |
+| upper-half share, 2396-20825 | 0.830 | **0.957** (mean y -42.8 -> -59.2 px) |
+
+No refusal or drop count changed on either slot. Both arms run the same engine model; the off-path join is still not
+trace-verified for the Ace (`replay_ace_modes_2026-10-31.md`).
+
+**2. SetTargeting on an Engineer sentry.** `match._find_tower(..., subtower=True)` and its C++ counterpart
+`fs_actions.cpp find_tower(..., subtower)` now accept a tower of kind `subtower`, for `SetTargeting` only. The
+validation is unchanged. A sentry's `.tower` (`MonkeyEngineerSentry` / `...Tier4`) has `TargetingMode` First and no
+`AvailableTargetModes`, so `allowed_target_modes` gives it the four basic modes; any other mode is
+`invalid_target_mode`. Upgrade, sell, ability, aim point and tower command on a sentry stay `no_such_tower`.
+
+| DUEKFFT | before (`replay-subtower-ids`) | after |
+|---|---|---|
+| `no_such_tower:targeting` | 6 (+1 `dropped_by["subtower"]`) | **0** (+1 `dropped_by["subtower"]`) |
+
+The other counts after the change: slot 0 refused `power_invalid_target:power` 3 and `queue_full:send` 12; slot 1
+refused nothing.
+
+Tests:
+- `tests/players/test_pro_replay_player.py::test_ace_repath_bursts_fire_on_their_planes_phase`, `::test_ace_phase_off_keeps_the_recorded_ticks` and `::test_ace_burst_without_a_pass_in_its_window_fires_at_the_window_end`. A hand-made circling plane and a decoy aircraft: bursts recorded +40 / -60 / -10 ticks off the plane's pass fire on the pass, a hidden plane falls back to the recorded tick, a burst after a long gap starts a new series.
+- `tests/fast/test_subtowers_native.py::test_sentry_targeting_accepted_other_commands_refused`. Real data, Python vs C++ digest-equal every tick with no Python tick. Sentry targeting is accepted and applied, an invalid mode is refused, the other commands get `no_such_tower`, and the opponent's sentry gets `not_owner`. The upgrade on a sentry is checked with the bridge's Python fallback tick, because the sentry's upgraded spec is not compiled; it is still `no_such_tower` in both engines.
+
+Left open:
+- The phase reference is the sim's plane at the first burst, because the records hold no aircraft position. A
+  traced Ace re-path would check both the reference and the off-path join.
+- A burst is "fired at the window's end" when no pass comes in its window. None did on DUDOAVB; other Ace records
+  (58 in the replays) were not replayed here.
+- The plane binding (lowest aircraft id above the tower) assumes one list aircraft per tower. That holds for the Ace
+  and the Heli.
