@@ -652,7 +652,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   fixes mostly from the vulnerability finder; the run without R(t) was not played, so R(t)'s share is not separated.
 - [ ] **B10 Lines and planner** (**retired 2026-11-01**, review §7.8: the searched line and the stored-lines gate are
   replaced by the pro opening book (K=6 purchases) and the profile tracker, `PRO_DATA_TO_DEFAULTS` §3 / §3b; the
-  in-match `Planner` stays as the opening player; no more `prolines evaluate` or line searches) (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
+  in-match `Planner` stays as the opening player; no more `prolines evaluate` or line searches) (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8).
+  **Status 2026-11-01 (branch `pro-openings`):** `prolines build` writes openings (the medoid's first 6 purchases,
+  `--opening-k`; no `min_cash`; no eco windows: the `Planner` plays them with its fallback strategy's eco) from rows
+  gated to normal rules, no boss rooms and games of 10+ rounds (`--min-rounds`); the loadout table counts the same
+  games (`min_n` 10, `split_top_min_n` 3); the two stored-lines tests are skipped; `plans/pro/**` and `loadouts.json`
+  to be rebuilt by the coordinator. Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
   C++ forks through a process pool), (1+8) search per map, stored lines `decision/plans/park.json` /

@@ -56,10 +56,14 @@ def _verdicts(refuse: str | None = None):
 
 def test_rows_weights_and_playable_flags():
     t = L.build_table(_records(), verdicts=_verdicts(refuse="DartlingGun"), manifest_sha256="abc", rank_max=100)
+    # [pro-openings] the normal-rules group only (before: Default and FreePowerups_BoostsOnly pooled), the boss
+    # rooms excluded, the dropped counts and the new params recorded
     assert t["source"] == {"dataset": "real_matches", "manifest_sha256": "abc",
-                           "group": "Arena/Default,Arena/FreePowerups_BoostsOnly",
-                           "groups": ["Arena/Default", "Arena/FreePowerups_BoostsOnly"],
-                           "pro_rooms": L.PRO_ROOMS, "rank_max": 100, "matches": 4, "players": 6}
+                           "group": "Arena/Default", "groups": ["Arena/Default"],
+                           "pro_rooms": L.PRO_ROOMS, "exclude_rooms": L.EXCLUDE_ROOMS, "rank_max": 100,
+                           "matches": 4, "players": 6, "dropped": {"boss_room_matches": 0, "short_players": 0}}
+    assert t["params"] == {"min_n": 10, "row_min_n": 10, "split_min_n": 10, "split_share": 0.25,
+                           "split_top_min_n": 3, "min_rounds": 10, "selectable": 3}
     park = t["maps"]["park"]
     assert park["n"] == 4 and "left" not in park and "right" not in park
     ninja, glue = park["any"]
@@ -89,13 +93,15 @@ def test_the_optional_rank_filter_drops_unranked_and_out_of_rank_players():
 
 
 def test_pro_room_gate_is_the_default_and_ranks_are_not_needed():
-    """[pro-rooms] Default: every player of a pro-room match of the pooled Arena groups, rank None or not; a
-    Ceramic room, a roomless record and a Card Battle match never enter; ``pro_rooms=None`` drops the gate."""
+    """[pro-rooms] Default: every player of a pro-room match of the normal-rules group, rank None or not; a
+    Ceramic room, a roomless record and a Card Battle match never enter; ``pro_rooms=None`` drops the gate.
+    [pro-openings] The default group is ``Arena/Default`` only (before: both Arena groups pooled)."""
     players = L.pro_players(_records())
     assert {(p["match"], p["slot"]) for p in players} == {(m, s) for m in ("m1", "m2", "m3", "m6") for s in (0, 1)}
     unranked = _rec("u1", "park", (NINJA, None), (GLUE, None), winner=0)
     boosts = _rec("u2", "park", (NINJA, None), (GLUE, None), ruleset="FreePowerups_BoostsOnly")
-    assert len(L.pro_players([unranked, boosts])) == 4  # both Arena groups pooled
+    assert len(L.pro_players([unranked, boosts])) == 2  # the normal rules only
+    assert len(L.pro_players([unranked, boosts], group="Arena/Default,Arena/FreePowerups_BoostsOnly")) == 4
     assert len(L.pro_players([boosts], group="Arena/Default")) == 0
     out = [_rec("c1", "park", (NINJA, None), (GLUE, None), room="Ceramic Crucible"),
            _rec("c2", "park", (NINJA, None), (GLUE, None), room=None),
@@ -103,12 +109,40 @@ def test_pro_room_gate_is_the_default_and_ranks_are_not_needed():
     assert L.pro_players(out) == []
     assert len(L.pro_players(out[:2], pro_rooms=None)) == 4  # no gate: the room does not matter
     t = L.build_table([unranked, boosts], verdicts=_verdicts())
-    assert t["source"]["rank_max"] is None and t["source"]["players"] == 4 and t["maps"]["park"]["n"] == 4
+    assert t["source"]["rank_max"] is None and t["source"]["players"] == 2 and t["maps"]["park"]["n"] == 2
+
+
+def test_boss_rooms_and_short_games_are_not_counted():
+    """[pro-openings] A match in a boss arena (room words ``dataset_tables.BOSS_ROOM_WORDS``) is not counted, nor a
+    player whose game ended before round 10 (``round_state`` to r6 for slot 1; the record's ``final_round`` when it
+    has no round state), as ``prolines build`` drops the same sequences rows; both counted in ``source.dropped``;
+    ``exclude_rooms=None`` / ``min_rounds=0`` turn the gates off."""
+    zomg = _rec("z1", "park", (NINJA, None), (GLUE, None), winner=0)
+    boss = _rec("b1", "park", (NINJA, None), (GLUE, None), room="Bloonarius Boss Arena")
+    vortex = _rec("b2", "park", (NINJA, None), (GLUE, None), room="Vortex Arena")
+    short = {**_rec("s1", "park", (NINJA, None), (GLUE, None)),
+             "round_state": {"0": {str(r): {} for r in range(1, 13)}, "1": {str(r): {} for r in range(1, 7)}}}
+    quit_ = {**_rec("s2", "park", (NINJA, None), (GLUE, None)), "result": {"winner": 0, "final_round": 4}}
+    recs = [zomg, boss, vortex, short, quit_]
+    got = {(p["match"], p["slot"]) for p in L.pro_players(recs)}
+    assert got == {("z1", 0), ("z1", 1), ("s1", 0)}
+    t = L.build_table(recs, verdicts=_verdicts())
+    assert t["source"]["dropped"] == {"boss_room_matches": 2, "short_players": 3}
+    assert t["source"]["players"] == 3 and t["source"]["exclude_rooms"] == L.EXCLUDE_ROOMS
+    assert len(L.pro_players(recs, exclude_rooms=None)) == 7
+    assert len(L.pro_players(recs, min_rounds=0)) == 6
+    assert len(L.pro_players(recs, min_rounds=0, exclude_rooms=None)) == 10
 
 
 def test_choice_rule_min_n_pool_and_fixed_fallback():
     t = L.build_table(_records(), verdicts=_verdicts(refuse="DartlingGun"), rank_max=100)
-    # park has 4 players < MIN_N 5: the pooled row (6 players), the first playable one
+    # [pro-openings] min_n 10 (was 5): park's 4 players and the pool's 6 are both below it: the fixed loadout
+    assert t["params"]["min_n"] == L.MIN_N == 10
+    assert L.choice("park", "left", table=t) is None
+    assert L.choose("park", "left", fallback=META, table=t) == META
+    # with min_n 5 (a table built before 2026-11-01): park has 4 players < 5: the pooled row (6 players), the first
+    # playable one
+    t = {**t, "params": {**t["params"], "min_n": 5}}
     c = L.choice("park", "left", table=t)
     assert c["source"] == "pool" and c["towers"] == tuple(sorted(NINJA))
     assert L.choose("park", "left", fallback=META, table=t) == tuple(sorted(NINJA))
@@ -125,6 +159,24 @@ def test_choice_rule_min_n_pool_and_fixed_fallback():
     # a chosen row with the fallback's towers returns the fallback in its own order
     assert L.choose("park", None, fallback=("NinjaMonkey", "BoomerangThrower", "BananaFarm"), table=own) == (
         "NinjaMonkey", "BoomerangThrower", "BananaFarm")
+
+
+def test_a_map_row_needs_its_own_support():
+    """[pro-openings] ``row_min_n``: a map with 12 players whose top playable row has 2 of them plays the pooled
+    row; with 10 on the row it plays the map's row; a table without ``row_min_n`` (built before 2026-11-01) keeps
+    the old rule (any row of a map with ``min_n`` players)."""
+    t = L.build_table(_records(), verdicts=_verdicts(), rank_max=100)
+    pool = t["maps"]["*"]
+    many = {**pool, "n": 60}
+    thin_row = {"n": 12, "any": [{**t["maps"]["park"]["any"][1], "n": 2}]}  # glue, 2 players
+    fat_row = {"n": 12, "any": [{**t["maps"]["park"]["any"][1], "n": 10}]}
+    tab = {**t, "maps": {"park": thin_row, "mine": fat_row, "*": many}}
+    assert tab["params"]["row_min_n"] == L.ROW_MIN_N == 10
+    assert L.choice("park", "left", table=tab)["source"] == "pool"
+    assert L.choice("mine", "left", table=tab) == {"towers": tuple(sorted(GLUE)), "source": "map:mine",
+                                                   "row": fat_row["any"][0]}
+    old = {**tab, "params": {k: v for k, v in tab["params"].items() if k != "row_min_n"}}
+    assert L.choice("park", "left", table=old)["source"] == "map:park"
 
 
 def test_split_rule_fires_only_when_the_sides_differ():
@@ -147,6 +199,22 @@ def test_split_rule_fires_only_when_the_sides_differ():
     assert L.choice("agree", "right", table=t)["source"] == "map:agree"
 
 
+def test_split_guard_needs_three_players_on_both_top_rows():
+    """[pro-openings] ``split_top_min_n`` = 3: left 10 x Ninja, right five loadouts of 2 players each (the top row
+    2 players): the shares differ by 100 points, but the right top row is too thin, so no split (the 2026-11-01
+    interchange / snowy_castle splits rested on 2-game right rows); with right rows of 3+ the split stands."""
+    five = [GLUE, ["MonkeyApprentice", "BananaFarm", "GlueGunner"], ["NinjaMonkey", "TackTower", "GlueGunner"],
+            ["DartlingGun", "TackTower", "HeliPilot"], ["MortarTower", "TackTower", "BananaFarm"]]
+    thin = [_rec(f"t{i}", "thin_top", (NINJA, 1), (five[i // 2], 2)) for i in range(10)]
+    fat = [_rec(f"f{i}", "fat_top", (NINJA, 1), (five[0] if i < 4 else five[1 + (i - 4) // 2], 2)) for i in range(10)]
+    t = L.build_table(thin + fat, verdicts=_verdicts())
+    assert "left" not in t["maps"]["thin_top"] and "right" not in t["maps"]["thin_top"]
+    assert t["maps"]["fat_top"]["right"][0]["n"] == 4 and "left" in t["maps"]["fat_top"]
+    left = [{"key": "a", "n": 10, "weight": 5.0}]
+    right = [{"key": "b", "n": 2, "weight": 1.0}] + [{"key": f"c{i}", "n": 2, "weight": 1.0} for i in range(4)]
+    assert not L.sides_differ(left, right) and L.sides_differ(left, right, top_min_n=2)
+
+
 def test_every_recorded_loadout_is_playable_on_the_committed_verdicts():
     """Section 1.2: the loadouts of the three traces (lottery towers included) compile at every purchase order."""
     vd = L.load_verdicts()
@@ -166,14 +234,20 @@ def test_every_recorded_loadout_is_playable_on_the_committed_verdicts():
 
 def test_committed_table_is_a_pro_room_build_and_decides_the_choice():
     """Since 2026-10-31 the committed table is the real build from the pro-room matches (`loadouts build`): room
-    gate on, no rank gate, the two Arena groups pooled, a pool row, and every row three sorted towers with a
+    gate on, no rank gate, the normal-rules group (the two Arena groups pooled before 2026-11-01), a pool row, and
+    every row three sorted towers with a
     playable flag; a map in the table decides the choice, an unknown map falls back to the pool, and `choose` keeps
     the fallback's order when the choice is the fallback's loadout."""
     t = L.load_table()
     assert t["version"] == L.VERSION and t == json.loads(L.dumps(t))
     src = t["source"]
     assert src["pro_rooms"] == L.PRO_ROOMS and src["rank_max"] is None and src["matches"] > 0 and src["players"] > 0
-    assert src["groups"] == list(L.split_groups(L.GROUP)) and src["group"] == ",".join(src["groups"])
+    assert src["group"] == ",".join(src["groups"])
+    if "min_rounds" in t["params"]:  # [pro-openings] built by this code: normal rules, boss rooms out, the gates
+        assert src["groups"] == list(L.split_groups(L.GROUP)) and src["exclude_rooms"] == L.EXCLUDE_ROOMS
+        assert t["params"]["min_n"] == L.MIN_N and t["params"]["split_top_min_n"] == L.SPLIT_TOP_MIN_N
+    else:  # the table committed before 2026-11-01 (the coordinator rebuilds it on main after the merge)
+        assert src["groups"] == ["Arena/Default", "Arena/FreePowerups_BoostsOnly"]
     maps = t["maps"]
     assert L.POOL in maps and maps[L.POOL]["n"] == src["players"] and len(maps) > 10
     for m, entry in maps.items():

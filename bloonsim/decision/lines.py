@@ -266,6 +266,23 @@ def load_line(path: str | Path) -> Line:
     return line_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
+#: [pro-openings] ``meta.pro.eco`` of a pro opening (``decision.prolines build``, 2026-11-01): the line carries no
+#: eco of its own; its one window is a placeholder (the builder's base line's), and the player plays its own default
+#: eco policy, the eco of its fallback strategy's line (``planner.Planner._loadout_line``: :func:`with_default_eco`)
+OPENING_ECO = "default"
+
+
+def is_opening(line: Line) -> bool:
+    """A pro opening (``meta.pro.eco`` == :data:`OPENING_ECO`): its eco is the player's own default eco."""
+    return (line.meta.get("pro") or {}).get("eco") == OPENING_ECO
+
+
+def with_default_eco(line: Line, default: Line) -> Line:
+    """``line`` with the eco windows of ``default`` (the player's fallback strategy line: one window from round 0,
+    its eco policy and ``eco_reserve``)."""
+    return replace(line, eco=tuple(default.eco))
+
+
 def plan_path(map_name: str, plans_dir: str | Path | None = None) -> Path:
     return (Path(plans_dir) if plans_dir is not None else PLANS_DIR) / f"{map_name}.json"
 

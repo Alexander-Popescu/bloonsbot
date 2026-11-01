@@ -1,15 +1,22 @@
 """The per-map loadout table: which three towers the bot brings to a map, from the recorded pro matches.
 
 Design: ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 1A (branch ``pro-loadout``, brief B0); the pro
-gate is the arena room since 2026-10-31 (section 8).
+gate is the arena room since 2026-10-31 (section 8). Since 2026-11-01 (review §7.6, branch ``pro-openings``) the
+counted games are those of ``prolines build``: the normal-rules group only (:data:`GROUP` = ``Arena/Default``), no
+boss-arena room (:data:`EXCLUDE_ROOMS`), no game that ended before round :data:`MIN_ROUNDS` = 10; a per-map row
+decides only on a map with ``n >= min_n`` = 10 players (:data:`MIN_N`, was 5) and with ``n >= row_min_n`` = 10
+players of its own (:data:`ROW_MIN_N`; below either the pooled row) and a per-side split needs
+both sides' top rows at ``>= split_top_min_n`` = 3 players (:data:`SPLIT_TOP_MIN_N`).
 
-Table (``bloonsim/decision/loadouts.json``, written by ``python -m bloonsim.decision.loadouts build``)::
+Table (``bloonsim/decision/loadouts.json``, written by ``python -m bloonsim.decision.loadouts build [--group G]
+[--min-rounds 10] [--exclude-rooms WORDS | --keep-boss-rooms] ...``)::
 
     {"version": 1,
-     "source": {"dataset", "manifest_sha256", "group" (comma list), "groups", "pro_rooms", "rank_max", "matches",
-                "players"},
+     "source": {"dataset", "manifest_sha256", "group" (comma list), "groups", "pro_rooms", "exclude_rooms",
+                "rank_max", "matches", "players", "dropped": {"boss_room_matches", "short_players"}},
      "weights": {"winner": 1.0, "loser": 0.25, "unknown": 0.5},
-     "params": {"min_n": 5, "split_min_n": 10, "split_share": 0.25, "selectable": 3},
+     "params": {"min_n": 10, "row_min_n": 10, "split_min_n": 10, "split_share": 0.25, "split_top_min_n": 3,
+                "min_rounds": 10, "selectable": 3},
      "maps": {"<map>": {"n": .., "any": [row, ...], "left": [...], "right": [...]},   # left/right: split rule
               "*": {"n": .., "any": [row, ...]}}}                                     # pooled over maps
 
@@ -18,21 +25,24 @@ Table (``bloonsim/decision/loadouts.json``, written by ``python -m bloonsim.deci
            "refused": ["<tower> <purchase order>: <reason>", ...], "lines": "pro/<map>/<key>" | "pro/_pool/<key>"}
 
 * **Players**: both players of every human match (``dataset_tables.HUMAN_KINDS``) of the groups (``mode/ruleset``,
-  default ``Arena/Default`` and ``Arena/FreePowerups_BoostsOnly`` pooled) played in a pro arena room
+  default ``Arena/Default``, the normal rules; several are pooled) played in a pro arena room
   (``dataset_tables.pro_slots``: the room holds one of ``pro_rooms``; Card Battle / Defense and roomless records
-  never enter; later recordings of one match are left out). ``rank_max`` (default None) additionally keeps only the
-  players ranked at most ``rank_max``; ``pro_rooms=None`` drops the room gate.
+  never enter; later recordings of one match are left out) that is not a boss arena (the room holds none of
+  ``exclude_rooms``), each player only when the game reached round ``min_rounds`` (``dataset_tables._last_round``,
+  the ``sequences`` row's ``last_round``). ``rank_max`` (default None) additionally keeps only the players ranked at
+  most ``rank_max``; ``pro_rooms=None`` drops the room gate.
 * **Loadout key** = the first :data:`SELECTABLE` towers of the record's loadout, sorted, joined by ``+``; a longer
   loadout's extra tower is the lobby's lottery roll (it is appended last) and counts in the row's ``lottery_seen``.
 * **Weight** = sum of the players' result weights: winner 1.0, loser 0.25, both 0.5 when ``result.winner`` is None.
   Rows are ordered by weight, then ``n``, then key (descending, descending, ascending).
-* **Sides**: ``"left"`` / ``"right"`` lists are written only when both sides have ``>= split_min_n`` players and the
-  share of the side's weight of either side's top loadout differs between the sides by more than ``split_share``.
+* **Sides**: ``"left"`` / ``"right"`` lists are written only when both sides have ``>= split_min_n`` players, both
+  sides' top rows ``>= split_top_min_n`` players, and the share of the side's weight of either side's top loadout
+  differs between the sides by more than ``split_share``.
 * **Playable**: every tower of the row has every purchase order of ``tests/fast/sweep_verdicts.json`` in ``ok``
   (recomputed at build time, injectable in tests); a refused row keeps its weight and is skipped by the choice.
 
 Choice (:func:`choose`): on a map with ``n >= min_n`` players, the first playable row (of the side's list when the
-map has one); else the first playable row of the pooled ``"*"`` entry when it has ``n >= min_n``; else the caller's
+map has one) when that row itself has ``n >= row_min_n`` players (a table without ``row_min_n``: any); else the first playable row of the pooled ``"*"`` entry when it has ``n >= min_n``; else the caller's
 fixed loadout (the strategy's tower list: today's behaviour). A chosen row with the fixed loadout's towers returns
 the fixed loadout itself (its order), so a player whose strategy already brings that loadout is not touched.
 
@@ -52,21 +62,34 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from bloonsim.trace.dataset_tables import PRO_ROOM_WORDS
+from bloonsim.trace.dataset_tables import BOSS_ROOM_WORDS, PRO_ROOM_WORDS
 
 LOADOUTS_PATH = Path(__file__).with_name("loadouts.json")
 VERDICTS_PATH = Path(__file__).resolve().parents[2] / "tests" / "fast" / "sweep_verdicts.json"
 VERSION = 1
-#: a map needs this many recorded pro players before its own rows decide (else the pooled row)
-MIN_N = 5
+#: a map needs this many recorded pro players before its own rows decide (else the pooled row; the pool needs it too).
+#: [pro-openings] 10 since 2026-11-01 (review §7.6: a 1-2 game row is not a loadout choice; was 5)
+MIN_N = 10
+#: [pro-openings] the per-map (or per-side) row the choice plays needs this many players itself, else the pooled
+#: row (review §7.6: "a per-map row is played only with n >= 10"; the map's player count alone let 1-game rows
+#: decide). The pooled row is exempt (it is the fallback)
+ROW_MIN_N = MIN_N
 #: the per-side split: players per side, and the share difference of a side's top loadout
 SPLIT_MIN_N = 10
 SPLIT_SHARE = 0.25
+#: [pro-openings] the split guard: both sides' top rows need this many players (the 2026-11-01 splits rested on 2)
+SPLIT_TOP_MIN_N = 3
+#: [pro-openings] a player whose game ended before this round is not counted (``prolines.MIN_ROUNDS``'s gate)
+MIN_ROUNDS = 10
+#: [pro-openings] the boss-arena room words whose matches are not counted (``dataset_tables.BOSS_ROOM_WORDS``;
+#: None = counted)
+EXCLUDE_ROOMS: str | None = BOSS_ROOM_WORDS
 #: towers chosen in the lobby (``LobbyRules.SelectableTowerCount``, Default.mode); a longer loadout holds the roll
 SELECTABLE = 3
 WEIGHTS = {"winner": 1.0, "loser": 0.25, "unknown": 0.5}
-#: [pro-rooms] the groups pooled by default (comma list; a loadout is rule-neutral, user 2026-10-31)
-GROUP = "Arena/Default,Arena/FreePowerups_BoostsOnly"
+#: [pro-rooms] the groups counted (comma list). [pro-openings] 2026-11-01: the normal-rules group only (the standard
+#: Arena ruleset, ROADMAP scope; before, ``Arena/Default,Arena/FreePowerups_BoostsOnly`` pooled, user 2026-10-31)
+GROUP = "Arena/Default"
 #: the optional leaderboard-rank filter on top of the room gate (None = off: replay records carry no rank)
 RANK_MAX: int | None = None
 #: the pro arena room words (``dataset_tables.PRO_ROOM_WORDS``; None = every room, rank rule only)
@@ -120,12 +143,23 @@ def split_groups(group: str | Iterable[str]) -> tuple[str, ...]:
 
 
 def pro_players(recs: Iterable[Mapping[str, Any]], *, group: str | Iterable[str] = GROUP,
-                rank_max: int | None = RANK_MAX,
-                pro_rooms: str | None = PRO_ROOMS) -> list[dict[str, Any]]:
+                rank_max: int | None = RANK_MAX, pro_rooms: str | None = PRO_ROOMS,
+                min_rounds: int = MIN_ROUNDS, exclude_rooms: str | None = EXCLUDE_ROOMS) -> list[dict[str, Any]]:
     """One entry per pro player: ``{match, slot, map, side, towers (chosen, sorted), lottery, result}``
     (``result`` = "winner" / "loser" / "unknown"). Pro = ``dataset_tables.pro_slots`` (a match in a pro arena room,
     judged as the pro tables judge it: later recordings of one match left out, a roomless trace by its replay
-    twin's room; ``rank_max`` optional on top); ``group`` = one or several ``mode/ruleset`` names, pooled."""
+    twin's room; ``rank_max`` optional on top); ``group`` = one or several ``mode/ruleset`` names, pooled.
+    [pro-openings] Not counted: a match in a boss-arena room (its room holds one of ``exclude_rooms``; None = no
+    check) and a player whose game ended before round ``min_rounds`` (the ``sequences`` row's ``last_round``:
+    ``prolines build`` drops the same rows)."""
+    return _pro_players(recs, group=group, rank_max=rank_max, pro_rooms=pro_rooms, min_rounds=min_rounds,
+                        exclude_rooms=exclude_rooms)[0]
+
+
+def _pro_players(recs: Iterable[Mapping[str, Any]], *, group: str | Iterable[str], rank_max: int | None,
+                 pro_rooms: str | None, min_rounds: int,
+                 exclude_rooms: str | None) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """:func:`pro_players` and the dropped counts ``{boss_room: matches, short: players}``."""
     from bloonsim.trace import dataset_tables as DT
 
     recs = list(recs)
@@ -133,10 +167,17 @@ def pro_players(recs: Iterable[Mapping[str, Any]], *, group: str | Iterable[str]
     dups = DT.duplicates(recs)  # type: ignore[arg-type]
     rooms = DT.known_rooms(recs, dups)  # type: ignore[arg-type]
     out: list[dict[str, Any]] = []
+    dropped = {"boss_room": 0, "short": 0}
     for rec in recs:
         if rec.get("kind") not in DT.HUMAN_KINDS or _group_of(rec) not in groups or rec.get("match_id") in dups:
             continue
-        slots = DT.pro_slots({**rec, "room": rooms.get(rec.get("match_id"))}, rank_max, pro_rooms)
+        room = {"room": rooms.get(rec.get("match_id"))}
+        slots = DT.pro_slots({**rec, **room}, rank_max, pro_rooms)
+        if not slots:
+            continue
+        if exclude_rooms and DT.room_is_pro(room, exclude_rooms):  # type: ignore[arg-type]
+            dropped["boss_room"] += 1
+            continue
         winner = (rec.get("result") or {}).get("winner")
         sides = rec.get("sides") or list(SIDES)
         for p in rec.get("players") or ():
@@ -146,11 +187,14 @@ def pro_players(recs: Iterable[Mapping[str, Any]], *, group: str | Iterable[str]
             towers = [str(t) for t in p.get("towers") or ()]
             if len(towers) < SELECTABLE:
                 continue
+            if DT._last_round(rec, slot) < int(min_rounds):  # type: ignore[arg-type]
+                dropped["short"] += 1
+                continue
             res = "unknown" if winner is None else ("winner" if int(winner) == slot else "loser")
             out.append({"match": rec.get("match_id"), "slot": slot, "map": rec.get("map"),
                         "side": p.get("side") or sides[slot], "towers": sorted(towers[:SELECTABLE]),
                         "lottery": towers[SELECTABLE:], "result": res})
-    return out
+    return out, dropped
 
 
 def _rows(players: Sequence[Mapping[str, Any]], verdicts: Mapping[str, Any], lines_dir: str) -> list[dict[str, Any]]:
@@ -180,10 +224,13 @@ def _share(rows: Sequence[Mapping[str, Any]], key: str) -> float:
 
 
 def sides_differ(left: Sequence[Mapping[str, Any]], right: Sequence[Mapping[str, Any]], *,
-                 min_n: int = SPLIT_MIN_N, share: float = SPLIT_SHARE) -> bool:
-    """The split rule: both sides have ``>= min_n`` players and the top loadout of either side takes a share of its
-    side's weight that differs from its share on the other side by more than ``share``."""
+                 min_n: int = SPLIT_MIN_N, share: float = SPLIT_SHARE, top_min_n: int = SPLIT_TOP_MIN_N) -> bool:
+    """The split rule: both sides have ``>= min_n`` players, both sides' top rows ``>= top_min_n`` players (the
+    split guard), and the top loadout of either side takes a share of its side's weight that differs from its share
+    on the other side by more than ``share``."""
     if sum(r["n"] for r in left) < min_n or sum(r["n"] for r in right) < min_n:
+        return False
+    if not left or not right or left[0]["n"] < top_min_n or right[0]["n"] < top_min_n:
         return False
     tops = {rows[0]["key"] for rows in (left, right) if rows}
     return any(abs(_share(left, k) - _share(right, k)) > share for k in tops)
@@ -192,11 +239,13 @@ def sides_differ(left: Sequence[Mapping[str, Any]], right: Sequence[Mapping[str,
 def build_table(recs: Iterable[Mapping[str, Any]], *, verdicts: Mapping[str, Any] | None = None,
                 group: str | Iterable[str] = GROUP, rank_max: int | None = RANK_MAX,
                 pro_rooms: str | None = PRO_ROOMS, dataset: str = "real_matches",
-                manifest_sha256: str | None = None) -> dict[str, Any]:
+                manifest_sha256: str | None = None, min_rounds: int = MIN_ROUNDS,
+                exclude_rooms: str | None = EXCLUDE_ROOMS) -> dict[str, Any]:
     """The loadout table of the records (see the module docstring); ``verdicts`` None = the committed file."""
     vd = load_verdicts() if verdicts is None else verdicts
     groups = split_groups(group)
-    players = pro_players(recs, group=groups, rank_max=rank_max, pro_rooms=pro_rooms)
+    players, dropped = _pro_players(recs, group=groups, rank_max=rank_max, pro_rooms=pro_rooms,
+                                    min_rounds=min_rounds, exclude_rooms=exclude_rooms)
     maps: dict[str, Any] = {}
     for m in sorted({str(p["map"]) for p in players}):
         mp = [p for p in players if p["map"] == m]
@@ -211,11 +260,13 @@ def build_table(recs: Iterable[Mapping[str, Any]], *, verdicts: Mapping[str, Any
     return {
         "version": VERSION,
         "source": {"dataset": dataset, "manifest_sha256": manifest_sha256, "group": ",".join(groups),
-                   "groups": list(groups), "pro_rooms": pro_rooms,
+                   "groups": list(groups), "pro_rooms": pro_rooms, "exclude_rooms": exclude_rooms,
                    "rank_max": None if rank_max is None else int(rank_max),
-                   "matches": len({p["match"] for p in players}), "players": len(players)},
+                   "matches": len({p["match"] for p in players}), "players": len(players),
+                   "dropped": {"boss_room_matches": dropped["boss_room"], "short_players": dropped["short"]}},
         "weights": dict(WEIGHTS),
-        "params": {"min_n": MIN_N, "split_min_n": SPLIT_MIN_N, "split_share": SPLIT_SHARE, "selectable": SELECTABLE},
+        "params": {"min_n": MIN_N, "row_min_n": ROW_MIN_N, "split_min_n": SPLIT_MIN_N, "split_share": SPLIT_SHARE,
+                   "split_top_min_n": SPLIT_TOP_MIN_N, "min_rounds": int(min_rounds), "selectable": SELECTABLE},
         "maps": maps,
     }
 
@@ -252,13 +303,15 @@ def choice(map_name: str, side: str | None = None, *, table: Mapping[str, Any] |
     """``{"towers", "source", "row"}`` of the table's choice for ``map_name`` (and ``side``), None = no row applies
     (the caller's fixed loadout). ``source``: ``map:<map>``, ``side:<map>/<side>`` or ``pool``."""
     t = load_table() if table is None else table
-    min_n = int((t.get("params") or {}).get("min_n", MIN_N))
+    params = t.get("params") or {}
+    min_n = int(params.get("min_n", MIN_N))
+    row_min_n = int(params.get("row_min_n", 0))  # [pro-openings] absent in a table built before 2026-11-01
     maps = t.get("maps") or {}
     m = maps.get(map_name)
     if m is not None and int(m.get("n", 0)) >= min_n:
         own = side in SIDES and side in m
         r = _first_playable(m[side] if own else m.get("any", ()))
-        if r is not None:
+        if r is not None and int(r.get("n", 0)) >= row_min_n:
             return {"towers": tuple(r["towers"]), "source": f"side:{map_name}/{side}" if own else f"map:{map_name}",
                     "row": dict(r)}
     pool = maps.get(POOL)
@@ -366,6 +419,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
                    help="optional leaderboard-rank filter on top of the room gate (default off)")
     b.add_argument("--pro-rooms", default=PRO_ROOMS, help="pro arena room words (default %(default)s)")
     b.add_argument("--all-rooms", action="store_true", help="no room gate (every human match; rank rule only)")
+    # [pro-openings] 2026-11-01: the same game-length and boss-room gate as `prolines build`
+    b.add_argument("--min-rounds", type=int, default=MIN_ROUNDS,
+                   help="do not count a player whose game ended before this round (default %(default)s)")
+    xg = b.add_mutually_exclusive_group()
+    xg.add_argument("--exclude-rooms", default=EXCLUDE_ROOMS, help="boss-arena room words whose matches are not "
+                                                                   "counted (default %(default)s)")
+    xg.add_argument("--keep-boss-rooms", action="store_true", help="no boss-room exclusion")
     b.add_argument("--verdicts", type=Path, default=None)
     b.add_argument("--out", type=Path, default=LOADOUTS_PATH)
     b.add_argument("--dry-run", action="store_true", help="print the table, write nothing")
@@ -379,14 +439,17 @@ def _main(argv: Sequence[str] | None = None) -> int:
         recs = load_matches(ds)
         table = build_table(recs, verdicts=load_verdicts(a.verdicts), group=a.group, rank_max=a.rank_max,
                             pro_rooms=None if a.all_rooms else a.pro_rooms, dataset=ds.name,
-                            manifest_sha256=_sha256_file(ds / MANIFEST))
+                            manifest_sha256=_sha256_file(ds / MANIFEST), min_rounds=a.min_rounds,
+                            exclude_rooms=None if a.keep_boss_rooms else (a.exclude_rooms or None))
         text = dumps(table)
         if a.dry_run:
             print(text, end="")
         else:
             Path(a.out).write_text(text, encoding="utf-8")
+            dr = table["source"]["dropped"]
             print(f"{a.out}: {table['source']['players']} players of {table['source']['matches']} matches, "
-                  f"{len([m for m in table['maps'] if m != POOL])} maps")
+                  f"{len([m for m in table['maps'] if m != POOL])} maps; not counted: {dr['boss_room_matches']} "
+                  f"boss-room matches, {dr['short_players']} players of games shorter than {a.min_rounds} rounds")
         return 0
     from bloonsim.eval.harness import COMPETITIVE_MAPS
 

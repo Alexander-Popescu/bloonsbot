@@ -478,7 +478,11 @@ value, defence tolerance) comes from the per-round profiles of §3b. Kept from �
 (`--min-rounds 10`). Added: a rule-group filter (normal rules) and a boss-room exclusion for everything economic (owner decision 2026-11-01;
 the boss exclusion is the coordinator's reading, to confirm). Retired with it: `prolines evaluate`, the 128-fork line evaluation, the stored-lines gate,
 `meta.eval` (ROADMAP B10 retired). Sections 3.1-3.4 below describe the line builder as built; they are history
-where they contradict this paragraph.
+where they contradict this paragraph. **Status 2026-11-01: implemented on branch `pro-openings`** (`prolines build
+--min-rounds 10 --opening-k 6`, normal-rules group `Arena/Default`, boss rooms `dataset_tables.BOSS_ROOM_WORDS`
+dropped, all in `meta.pro.params` / `meta.pro.filter`; an opening's eco is the player's own: `meta.pro.eco` =
+`default`, filled by `Planner._loadout_line` from the fallback strategy line; the loadout table's same gate with
+`min_n` 10 and `split_top_min_n` 3, §1A); the lines and the table are rebuilt on main by the coordinator.
 
 ### 3.1 What the opening cluster must hold
 
