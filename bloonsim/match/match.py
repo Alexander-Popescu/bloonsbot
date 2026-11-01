@@ -497,7 +497,10 @@ def check_match_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> Non
 
 # ---- action application ----
 
-def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerState | None, RejectReason | None]":
+def _find_tower(ms: "MatchState", player: int, tower_id: int,
+                subtower: bool = False) -> "tuple[TowerState | None, RejectReason | None]":
+    """The player's placed tower ``tower_id``; ``subtower``: a sub-tower (an Engineer sentry, ``kind == "subtower"``)
+    also qualifies (``SetTargeting`` only: the game's sentry upgrade screen has the targeting button)."""
     from bloonsim.match.actions import RejectReason
 
     t = ms.sides[player].towers.get(tower_id)
@@ -507,7 +510,7 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
         return None, RejectReason.NO_SUCH_TOWER
     if t.owner != player:
         return None, RejectReason.NOT_OWNER
-    if t.kind != "tower" or t.flags.get("sold"):
+    if (t.kind != "tower" and not (subtower and t.kind == "subtower")) or t.flags.get("sold"):
         return None, RejectReason.NO_SUCH_TOWER  # [tv2-chipper] a sold tower stays until the TOWERS phase
     return t, None
 
@@ -777,7 +780,10 @@ def _do_targeting(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.events import Event, EventKind
 
     a = sa.action
-    t, why = _find_tower(ms, sa.player, a.tower_id)
+    # [sentry-target] the game accepts a targeting change on an Engineer sentry (137 recorded event 23s on sentry ids,
+    # docs/strategy/results/pro_replay_fidelity_2026-10-31.md); a sentry has the four basic modes (its .tower:
+    # TargetingMode First, no AvailableTargetModes -> allowed_target_modes' defaults). Other commands stay refused.
+    t, why = _find_tower(ms, sa.player, a.tower_id, subtower=True)
     if t is None:
         return reject(why)
     if a.mode not in TARGET_MODE_FLAGS or a.mode not in allowed_target_modes(ms, gd, t):

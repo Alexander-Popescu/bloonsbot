@@ -48,7 +48,8 @@ Player specs (bot and opponent, :func:`parse_spec`)
   the match configuration is the harness's own (the record's lives / cash samples are not reproduced). The pro acts every tick with no reaction delay (its recorded
   ticks already carry the human's timing; the opponent's jitter draws are still made, so every other draw is as
   before) unless ``jitter=1``; options ``max_defer_s`` (10), ``queue_retry_ticks`` (60), ``collect`` (1: click its
-  own settled pickups, recorded banana pulls skipped). Every game record carries ``pro_match_id``, ``pro_slot``,
+  own settled pickups, recorded banana pulls skipped), ``ace_phase`` (1: the Ace's re-path bursts fire on their
+  plane's phase, ``players/pro.py`` rule (i); 0: at the recorded ticks). Every game record carries ``pro_match_id``, ``pro_slot``,
   ``pro_name``, ``pro_rank``, ``pro_side`` and the player's counters (``pro_stats``); the summary's ``pro`` block and
   its markdown line count the distinct records used;
 * ``<module>:<function>`` -- any ``PlayerSpec`` factory ``fn(spec, gd)`` (its player needs ``cfg.towers``).
@@ -415,7 +416,7 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 #: the options of a ``pro`` spec (``pro[:<match_id>/<slot>][,k=v]``)
-PRO_OPTIONS = ("max_defer_s", "queue_retry_ticks", "collect", "jitter", "powers")
+PRO_OPTIONS = ("max_defer_s", "queue_retry_ticks", "collect", "jitter", "powers", "ace_phase")
 #: the extra entropy word of a ``pro`` game's sample (``SeedSequence([match seed, PRO_SALT])``)
 PRO_SALT = 0x5052
 

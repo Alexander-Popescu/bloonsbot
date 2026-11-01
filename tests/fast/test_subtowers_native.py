@@ -548,6 +548,47 @@ def test_every_ability_through_native_use_ability(gd, egd, cfull, subset):
     assert sum(used.values()) >= 20 and used["MonkeyEngineer"] and used["DartMonkey"], used
 
 
+def test_sentry_targeting_accepted_other_commands_refused(gd, cfull, subset):
+    """[sentry-target] SetTargeting on an Engineer sentry (kind ``subtower``) is accepted and applied by both engines
+    (the game accepts it: the 137 recorded event 23s on sentry ids, ``pro_replay_fidelity_2026-10-31.md``), with the
+    same mode validation (a sentry has the four basic modes); an upgrade, a sale, an ability, an aim point and a tower
+    command on the sentry stay ``no_such_tower``; the opponent's sentry is ``not_owner``. Digest-equal every tick."""
+    from bloonsim.match.actions import SellTower, SetAimPoint, SetTargeting, TowerCommand, UpgradeTower, UseAbility
+    from bloonsim.match.match import allowed_target_modes
+
+    ms = _eng_zoo(gd, ("MonkeyEngineer@2/0", "DartMonkey@2/2", "MonkeyEngineer@2/0", "DartMonkey@2/2"))
+    m = Match.from_state(ms, gd)
+    while not all(any(t.kind == "subtower" for t in s.towers.values()) for s in m.state.sides):
+        m.step(10)
+        assert m.tick < ms.tick + 3000
+    s0 = next(t for t in m.state.sides[0].towers.values() if t.kind == "subtower")
+    s1 = next(t.id for t in m.state.sides[1].towers.values() if t.kind == "subtower")
+    assert s0.type_name.startswith("MonkeyEngineerSentry") and s0.targeting == "First"
+    assert set(allowed_target_modes(m.state, gd, s0)) == {"First", "Last", "Close", "Strong"}
+    sid = s0.id
+    plan = {1: [(0, SetTargeting(sid, "Strong")), (0, SetTargeting(sid, "Submerged")),
+                (0, SellTower(sid)), (0, UseAbility(sid)), (0, SetAimPoint(sid, 50.0, 50.0)),
+                (0, TowerCommand(sid, "flight_path", (1,))), (0, SetTargeting(s1, "Last")),
+                (1, SetTargeting(s1, "Close"))]}
+    n0 = len(m.state.action_results)
+    start = m.state
+    _, m, r = _lockstep(gd, start, 60, 1, plan)  # strict: no Python tick
+    got = [(type(a.action).__name__, a.accepted, a.reason.value if a.reason else None)
+           for a in m.state.action_results[n0:]]
+    assert got == [("SetTargeting", True, None), ("SetTargeting", False, "invalid_target_mode"),
+                   ("SellTower", False, "no_such_tower"),
+                   ("UseAbility", False, "no_such_tower"), ("SetAimPoint", False, "no_such_tower"),
+                   ("TowerCommand", False, "no_such_tower"), ("SetTargeting", False, "not_owner"),
+                   ("SetTargeting", True, None)], got
+    assert m.state.sides[0].towers[sid].targeting == "Strong" and m.state.sides[1].towers[s1].targeting == "Close"
+    assert r.state.sides[0].towers[sid].targeting == "Strong" and r.state.action_results == m.state.action_results
+    # an upgrade on the sentry: still refused (the bridge runs that tick on Python: the sentry's upgraded spec is not
+    # compiled), both engines digest-equal
+    n1 = len(m.state.action_results)
+    _, m2, _ = _lockstep(gd, m.state, 10, 1, {1: [(0, UpgradeTower(sid, 0))]}, require=False)
+    assert [(a.accepted, a.reason.value) for a in m2.state.action_results[n1:]] == [(False, "no_such_tower")]
+
+
 def test_default_native_set():
     from bloonsim.fast import bridge, static
 
