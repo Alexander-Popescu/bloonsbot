@@ -190,8 +190,9 @@ def test_stored_lines_pass_the_regression_gate(gd, plans_dir, tmp_path):
         evs = gate([m], plans_dir=str(d), workers=8, gd=gd)
         rec = load_line(path).meta["eval"]["best"]
         assert evs[m].broken == rec["broken"] and round(evs[m].eco_adv, 1) == rec["eco_adv"]  # deterministic
-        # B1: every checkpoint judged completely under the recorded budget (an exhausted report is never held)
-        cut = [(c.round, c.evaluated, c.plans_total) for c in evs[m].checkpoints if not c.complete]
+        # B1: every held checkpoint judged completely under the recorded budget (an exhausted report is never held;
+        # a checkpoint broken before the budget ran out may stay incomplete)
+        cut = [(c.round, c.evaluated, c.plans_total) for c in evs[m].checkpoints if not c.complete and c.held]
         assert not cut, (path, cut)
         assert [c.round for c in evs[m].checkpoints if c.held] == \
                [int(w[0]) for w in rec["worst"] if w[3] == "held"], path
@@ -200,9 +201,11 @@ def test_stored_lines_pass_the_regression_gate(gd, plans_dir, tmp_path):
 @pytest.mark.parametrize("plans_dir", PLANS_DIRS)
 def test_stored_lines_record_the_default_budget(plans_dir):
     """The stored lines were evaluated with the planner's default vulnerability-finder budget, and their recorded
-    evaluation is complete at every checkpoint (DESIGN §9.5: 128 forks complete every checkpoint, 32 did not). A
-    pro line written by ``prolines build`` has no ``meta.eval`` until the planner owner evaluates it: it fails
-    here, so an unevaluated pro line is never shipped."""
+    evaluation is complete at every held checkpoint (DESIGN §9.5: 128 forks complete every checkpoint, 32 did not;
+    B1: an incomplete report is never a hold). A checkpoint the finder broke before its budget ran out may stay
+    incomplete: the unjudged start offsets could only add breaks (first seen 2026-11-01, one pool line's round 18
+    under the floor build). A pro line written by ``prolines build`` has no ``meta.eval`` until the planner owner
+    evaluates it: it fails here, so an unevaluated pro line is never shipped."""
     from bloonsim.decision.lines import load_line
     from bloonsim.decision.planner import eval_config_from_dict
 
@@ -213,8 +216,11 @@ def test_stored_lines_record_the_default_budget(plans_dir):
         meta = load_line(path).meta
         assert "eval_config" in meta and "eval" in meta, (path, "not evaluated (planner owner's step)")
         assert eval_config_from_dict(meta["eval_config"]).vuln_forks == EvalConfig().vuln_forks, m
-        cps = meta["eval"]["best"]["checkpoints"]
-        assert cps and all(c.get("complete") is True for c in cps), (m, cps)
+        best = meta["eval"]["best"]
+        cps = best["checkpoints"]
+        broken_rounds = {int(w[0]) for w in best["worst"] if w[3] == "BROKEN"}
+        incomplete_holds = [c for c in cps if c.get("complete") is not True and int(c["round"]) not in broken_rounds]
+        assert cps and not incomplete_holds, (m, incomplete_holds)
 
 
 @pytest.mark.needs_game_data

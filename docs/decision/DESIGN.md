@@ -2882,7 +2882,11 @@ require_native=True)`, forks inside `strict_native()` / `KillFinder(require_nati
   (32 until 2026-10-19: too small for a complete report, §9.5). Held = the finder's report is safe and complete:
   every enumerated plan judged, and every plan held by the armed reaction set within the round's leak tolerance
   (§9.3; 10 % of our lives before 2026-10-19) plus the no-rush baseline's natural leaks. A Python tick is a
-  `PlanError`. A checkpoint not reached because the line died is broken.
+  `PlanError`. A checkpoint not reached because the line died is broken. The stored-lines gates
+  (`tests/decision/test_planner.py`) require a complete report at every *held* checkpoint; a checkpoint the finder
+  broke before its budget ran out may stay incomplete, since the unjudged start offsets could only add breaks
+  (2026-11-01: one pool line's round 18 under the floor build exhausted 128 forks with all 16 plans judged and the
+  checkpoint already broken).
 
 **R(t)** (`EvalConfig.respect_reserve`, default on): the line under evaluation is played by a `SearchPlayer` with
 its threat / kill thinks off and `checkpoint_reserve` on (`planner.line_player`): eco keeps
