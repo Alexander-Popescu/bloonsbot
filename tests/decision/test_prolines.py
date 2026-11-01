@@ -104,9 +104,10 @@ def test_clusters_per_map_and_loadout_and_pool():
 def test_opening_shape_gates_and_describe():
     """[pro-openings] A built line is an opening: the medoid's first six purchases (MonkeyFarmer, outside the
     loadout, dropped; the target step after the sixth purchase left out), never urgent, ``min_round`` the members'
-    p25, **no** ``min_cash``, one eco window from round 0 holding the base line's default eco (``meta.pro.eco`` =
-    ``default``: the Planner plays the player's own eco). Before 2026-11-01 the line carried the medoid's capped
-    ``cash_before`` as ``min_cash`` and the members' eco windows (off to r3, a 2.0 quota, a 0.17 quota from r6)."""
+    p25, ``min_cash`` the medoid's capped ``cash_before`` ([pro-opening-cash]; 0 in branch ``pro-openings``), one
+    eco window from round 0 holding the base line's default eco (``meta.pro.eco`` = ``default``: the Planner plays
+    the player's own eco). Before 2026-11-01 the line carried the members' eco windows (off to r3, a 2.0 quota, a
+    0.17 quota from r6)."""
     from bloonsim.decision.lines import OPENING_ECO, is_opening
 
     c, line, _ = _top([player_a(), player_b(), player_other()])
@@ -117,12 +118,12 @@ def test_opening_shape_gates_and_describe():
         ("upgrade", "t1", 1), ("upgrade", "t0", 0)]
     N = PL.NEVER_ROUND
     assert [(s.min_round, s.by_round, s.min_cash) for s in b] == [
-        (1, N, 0.0),           # r [1, 1]
-        (1, N, 0.0),           # r [1, 2]: p25 1.25 -> 1
-        (2, N, 0.0),
-        (2, N, 0.0),
-        (3, N, 0.0),           # r [3, 5]: 3.5 -> 3
-        (4, N, 0.0)]
+        (1, N, 300.0),         # r [1, 1]; $300 recorded, under 1.5 x $250
+        (1, N, 600.0),         # r [1, 2]: p25 1.25 -> 1; $600 = 1.5 x $400
+        (2, N, 150.0),         # $700 capped at 1.5 x $100
+        (2, N, 150.0),
+        (3, N, 300.0),         # r [3, 5]: 3.5 -> 3; $900 capped at 1.5 x $200
+        (4, N, 300.0)]
     assert all(s.deadline() == N for s in b)
     assert b[0].book_slot == 0 and b[1].book_slot == 0
     meta_eco = PL.strategy_line("meta", rushes=False).eco
@@ -132,22 +133,36 @@ def test_opening_shape_gates_and_describe():
     assert pro["eco"] == OPENING_ECO and is_opening(line)
     assert pro["opening"] == {"purchases": 6, "steps": 6, "medoid_steps": 7}
     assert line.describe().startswith(f"pro_park_{KEY} [park] eco: r0+:") and line.describe().endswith(
-        "first steps: place BananaFarm@r1-999 slot0, place NinjaMonkey@r1-999 slot0, upgrade t0.0@r2-999, "
-        "upgrade t1.1@r2-999")
+        "first steps: place BananaFarm@r1-999 $300 slot0, place NinjaMonkey@r1-999 $600 slot0, upgrade t0.0@r2-999 "
+        "$150, upgrade t1.1@r2-999 $150")
     assert not line.base.rushes and not line.base.rush_schedule
 
 
-def test_opening_has_no_min_cash_whatever_the_recorded_cash():
-    """[pro-openings] ``min_cash`` is 0 on every step (before: the medoid's ``cash_before`` capped at 1.5 x the
-    price, ``prolines._capped``, which the full recorded lines keep)."""
+def test_opening_min_cash_is_the_medoids_recorded_cash():
+    """[pro-opening-cash] ``min_cash`` = the medoid's ``cash_before`` capped at 1.5 x the price (``prolines._capped``,
+    as the full recorded lines): 0 where the medoid recorded no cash, a member's cash never used (b's $5000 is not
+    the medoid's); ``opening_min_cash=False`` (``build --no-opening-min-cash``) gives 0 on every step, the rule of
+    branch ``pro-openings``."""
     a = player_a()
     a["steps"][0]["cash_before"] = None
     b = player_b()
     b["steps"][1]["cash_before"] = 5000.0
     _, line, _ = _top([a, b])
     assert PL.medoid(_top([a, b])[0]).match_id == "m1"
-    assert all(s.min_cash == 0.0 for s in line.build)
+    assert [s.min_cash for s in line.build] == [0.0, 600.0, 150.0, 150.0, 300.0, 300.0]
     assert all(s.by_round == PL.NEVER_ROUND for s in line.build)
+    off = next(ln for c, ln, _ in PL.build_all([a, b], price=price, opening_min_cash=False) if c.map == "park")
+    assert all(s.min_cash == 0.0 for s in off.build) and len(off.build) == len(line.build)
+
+
+def test_opening_min_cash_is_capped_at_one_and_a_half_prices():
+    """[pro-opening-cash] A medoid step bought with far more cash than its price (the Banana Farm, $250, bought
+    holding $5000) waits only for 1.5 x its price ($375), not for the pro's whole bank."""
+    a = player_a()
+    a["steps"][0]["cash_before"] = 5000.0
+    _, line, _ = _top([a, player_b()])
+    assert line.build[0].tower == "BananaFarm" and line.build[0].min_cash == 375.0 == PL.MIN_CASH_CAP * 250.0
+    assert line.build[0].by_round == PL.NEVER_ROUND
 
 
 def _long_medoid(match_id="L1", **kw):
@@ -173,12 +188,13 @@ def test_opening_keeps_k_purchases_with_spots_and_modes():
     assert sum(s.kind in ("place", "upgrade") for s in line.build) == PL.OPENING_K == 6
     assert [(s.position, s.position_side) for s in line.build if s.kind == "place"] == [
         ((30.0, 40.0), "left"), ((55.5, 60.0), "left"), ((70.0, 80.0), "left")]
-    assert all(s.min_cash == 0.0 for s in line.build) and len(line.eco) == 1
+    # [pro-opening-cash] the recorded cash capped at 1.5 x the price (Boomerang 900 -> 450), 0 on the target step
+    assert [s.min_cash for s in line.build] == [300.0, 600.0, 0.0, 150.0, 150.0, 450.0, 300.0] and len(line.eco) == 1
     assert line.meta["pro"]["params"]["opening_k"] == 6 and line.meta["pro"]["opening"]["medoid_steps"] == 9
     short = next(ln for c, ln, _ in PL.build_all([row], price=price, opening_k=2) if c.map == "park")
     assert [s.kind for s in short.build] == ["place", "place"] and short.meta["pro"]["params"]["opening_k"] == 2
     every = next(ln for c, ln, _ in PL.build_all([row], price=price, opening_k=0) if c.map == "park")
-    assert len(every.build) == 9 and all(s.min_cash == 0.0 for s in every.build)
+    assert len(every.build) == 9 and [s.min_cash for s in every.build][7:] == [150.0, 300.0]
 
 
 # ---------------------------------------------------------------------------------------------------- the gate
@@ -314,7 +330,7 @@ def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
     PL.write_lines(built, tmp_path)
     d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
     assert len(d["eco"]) == 1 and "sends_per_round" not in d["eco"][0]["policy"] and d["eco"][0]["from_round"] == 0
-    assert all(st["min_cash"] == 0.0 for st in d["build"])
+    assert [st["min_cash"] for st in d["build"]] == [300.0, 600.0, 150.0, 150.0, 300.0, 300.0]  # [pro-opening-cash]
     back = load_line(tmp_path / "park" / f"{KEY}.json")
     assert [w.policy.sends_per_round for w in back.eco] == [None] and is_opening(back)
     meta = strategy_line("meta", rushes=False)
@@ -472,10 +488,13 @@ def test_cluster_window_is_settable(monkeypatch):
     c = PL.cluster([a, b, o], map_name="park", key=KEY)
     assert [len(x.members) for x in c] == [2, 1]
     line = PL.build_line(c[0], price=price)
-    # [pro-openings] rate_factor / min_cash_cap left the params (no eco windows, no min_cash); opening_k / min_rounds
-    # joined them
+    # [pro-openings] rate_factor left the params (no eco windows); opening_k / min_rounds joined them.
+    # [pro-opening-cash] min_cash_cap is back (the steps keep the capped recorded cash); "min_cash": 0 without it
     assert line.meta["pro"]["params"] == {"K": 6, "K0": 3, "max_edit": 0, "opening_k": PL.OPENING_K,
-                                          "min_rounds": PL.MIN_ROUNDS, "never_round": PL.NEVER_ROUND, "min_cash": 0}
+                                          "min_rounds": PL.MIN_ROUNDS, "never_round": PL.NEVER_ROUND,
+                                          "min_cash_cap": PL.MIN_CASH_CAP}
+    off = PL.build_line(c[0], price=price, opening_min_cash=False)
+    assert off.meta["pro"]["params"]["min_cash"] == 0 and "min_cash_cap" not in off.meta["pro"]["params"]
 
 
 def test_report_lists_clusters():
