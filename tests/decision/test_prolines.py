@@ -553,3 +553,154 @@ def test_line_player_plays_the_pro_line_to_round_6(gd, tmp_path):
     out = play_match(replace(job, config=cfg, players=(spec, spec), record_actions=True), gd)
     assert out.end_round >= 6 and min(out.lives) > 0, out
     assert out.actions > 0 and out.rejected == 0, out
+
+
+# ---------------------------------------------------------------------------------------------------- full lines
+# the reacting pro opponent's full recorded line (docs/decision/PRO_OPPONENT_REACTING_2026-10-31.md sections 3-4):
+# a hand-made two-slot match record; its sequences row and rush events are those dataset_tables computes from it
+
+def _act(tick, p, r, typ, **kw):
+    return {"tick": tick, "p": p, "r": r, "dt": 30, "type": typ, "cash_before": kw.pop("cash", None),
+            "income_before": 300.0, **kw}
+
+
+def _send(tick, p, r, bloonset, cost, eco, *, camo=False, regen=False, dt=60, income=300.0):
+    return {"tick": tick, "p": p, "r": r, "dt": dt, "bloonset": bloonset, "bloon": bloonset.rstrip("0123456789"),
+            "count": 1, "camo": camo, "regen": regen, "cost": cost, "eco": eco, "arrive": tick + 1,
+            "head": tick + 60, "end": tick + 150, "cash_before": 1000.0, "income_before": income}
+
+
+def full_record():
+    """Slot 0 (left, the pro under test; lottery tower MonkeySub): Ninja r1 ($650 before, price 400: capped at
+    600), its upgrade r2, its path-1 upgrade at tick 2200 (inside slot 1's eco-only send cluster), a MonkeySub (the
+    lottery tower) and its upgrade, a farm and its upgrade inside slot 1's rush window (reactive), Strong targeting
+    r8 and a sale r8 (outside). Sends: an eco-only cluster r2 (ticks 1000-1100), eco r4, a rush r7 (2 x Ceramic, then
+    a camo Ceramic). Slot 1: a farm r1, an eco-only cluster r3 (2000-2100), a Rainbow rush r6 (4800-4900: spawning
+    4860-5050, window to 6850)."""
+    lot = LOADOUT + ["MonkeySub"]
+    acts = [_act(300, 1, 1, "PlaceTower", tower=0, tower_type="BananaFarm", x=500.0, y=40.0, cash=650.0),
+            _act(600, 0, 1, "PlaceTower", tower=0, tower_type="NinjaMonkey", x=100.0, y=200.0, cash=650.0),
+            _act(900, 0, 2, "UpgradeTower", tower=0, tower_type="NinjaMonkey", path=0, tier=1, cash=320.0),
+            _act(1500, 0, 3, "PlaceTower", tower=1, tower_type="MonkeySub", x=150.0, y=90.0, cash=500.0),
+            _act(1600, 0, 3, "UpgradeTower", tower=1, tower_type="MonkeySub", path=0, tier=1, cash=400.0),
+            _act(2200, 0, 3, "UpgradeTower", tower=0, tower_type="NinjaMonkey", path=1, tier=1, cash=2000.0),
+            _act(5000, 0, 6, "PlaceTower", tower=2, tower_type="BananaFarm", x=60.0, y=30.0, cash=900.0),
+            _act(5050, 0, 6, "ActivatePower", power="TowerPower_Boost", category="Tower"),
+            _act(5100, 0, 6, "UpgradeTower", tower=2, tower_type="BananaFarm", path=0, tier=1, cash=700.0),
+            _act(8000, 0, 8, "SetTargeting", tower=0, tower_type="NinjaMonkey", mode="Strong"),
+            _act(8500, 0, 8, "SellTower", tower=0, tower_type="NinjaMonkey")]
+    sends = [_send(1000, 0, 2, "GroupedRed1", 150.0, 10.0), _send(1100, 0, 2, "GroupedRed1", 150.0, 10.0),
+             _send(2000, 1, 3, "GroupedRed1", 150.0, 10.0), _send(2100, 1, 3, "GroupedRed1", 150.0, 10.0),
+             _send(3000, 0, 4, "GroupedRed1", 150.0, 10.0),
+             _send(4800, 1, 6, "RainbowGroup1", 400.0, 0.0), _send(4850, 1, 6, "RainbowGroup1", 400.0, 0.0),
+             _send(4900, 1, 6, "RainbowGroup1", 400.0, 0.0),
+             _send(7000, 0, 7, "CeramicGroup1", 500.0, 0.0, dt=400), _send(7100, 0, 7, "CeramicGroup1", 500.0, 0.0),
+             _send(7150, 0, 7, "CeramicGroup1", 600.0, 0.0, camo=True)]
+    sends.sort(key=lambda s: (s["tick"], s["p"]))
+    return {"match_id": "FULL1", "map": "park", "kind": "battles_tv_replay", "mode": "Arena", "ruleset": "Default",
+            "room": {"name": "ZOMG Arena", "icon": None}, "sides": ["left", "right"], "sends_attributed": True,
+            "tick_offset": 0, "lottery_tower": True, "ticks": [0, 9000],
+            "result": {"winner": 0, "final_round": 8},
+            "round_state": {"0": {str(r): {} for r in range(1, 9)}, "1": {str(r): {} for r in range(1, 9)}},
+            "lives": {"0": [[0, 150]], "1": [[0, 150]]},
+            "players": [{"slot": 0, "side": "left", "towers": lot, "name": "HAZE", "rank": 3, "lottery": "MonkeySub"},
+                        {"slot": 1, "side": "right", "towers": OTHER_FULL, "name": "OPP", "rank": None,
+                         "lottery": None}],
+            "actions": acts, "sends": sends}
+
+
+OTHER_FULL = ["BananaFarm", "BoomerangThrower", "NinjaMonkey"]
+
+
+def full_price(kind, tower, path, tier):
+    return {"place": 400.0, "upgrade": 300.0}.get(kind)
+
+
+def test_full_line_keeps_the_recorded_plan_and_drops_the_reactions():
+    line = PL.full_line(full_record(), 0, price=full_price, dataset={"dir": "synthetic"})
+    b = line.build
+    # Ninja, its upgrade, its path-1 upgrade (the opponent's eco-only cluster is no rush), Strong, the sale: the
+    # MonkeySub (lottery) and its upgrade dropped, the farm and its upgrade (in the Rainbow rush's window) reactive
+    assert [(s.kind, s.ref, s.tower, s.path, s.mode) for s in b] == [
+        ("place", "t0", "NinjaMonkey", 0, ""), ("upgrade", "t0", "", 0, ""), ("upgrade", "t0", "", 1, ""),
+        ("target", "t0", "", 0, "Strong"), ("sell", "t0", "", 0, "")]
+    assert [s.min_round for s in b] == [1, 2, 3, 8, 8]
+    assert all(s.by_round == PL.NEVER_ROUND and s.deadline() == PL.NEVER_ROUND for s in b)  # never urgent
+    # min_cash = the recorded cash_before, capped at 1.5 x the price (place 400 -> 600; upgrade 300 -> 450)
+    assert [s.min_cash for s in b] == [600.0, 320.0, 450.0, 0.0, 0.0]
+    assert b[0].position == (100.0, 200.0) and b[0].position_side == "left" and b[0].book_slot == 0
+    assert line.towers == tuple(LOADOUT)  # the record's loadout without its lottery tower, in record order
+    pro = line.meta["pro"]
+    assert (pro["match_id"], pro["slot"], pro["name"], pro["rank"], pro["side"]) == ("FULL1", 0, "HAZE", 3, "left")
+    assert pro["reactive_steps"] == 2
+    assert pro["steps"] == {"recorded": 9, "reactive": 2, "outside_loadout": 1, "dependent": 1, "other": 0,
+                            "kept": 5, "reactive_share": round(2 / 9, 4)}
+    assert pro["rush_events"] == {"own": 2, "eco_only": 1, "rushes": 1, "rounds": [7], "opponent": 1,
+                                  "opponent_eco_only": 1}
+    assert pro["opp_rush_windows"] == [[4860, 5050 + 1800]]
+    # the eco windows are those of the one-member row
+    from bloonsim.trace import dataset_tables as DT
+
+    row = DT.sequences([full_record()], {"FULL1": (0,)})[0]
+    assert line.eco == PL.eco_windows([PL.seq_row(row)], PL.strategy_line("meta").eco[0].policy)
+    assert [(w.from_round, w.policy.enabled, w.policy.sends_per_round) for w in line.eco] == [
+        (0, False, None), (2, True, 1.0), (4, True, 0.33)]
+
+
+def test_full_line_schedules_the_recorded_rush():
+    line = PL.full_line(full_record(), 0, price=full_price)
+    (r,) = line.base.rushes  # the eco-only cluster of round 2 makes no rush
+    assert r.round == 7 and r.min_cash == 0.0 and r.max_wait_s == PL.RUSH_MAX_WAIT_S
+    assert r.delay_s == round(400 / 60, 2) and r.window_s == round(150 / 60 + PL.RUSH_WINDOW_SLACK_S, 2)
+    assert [(s.bloonset, s.camo, s.regrow, s.count) for s in r.sends] == [
+        ("CeramicGroup1", False, False, 2), ("CeramicGroup1", True, False, 1)]
+    assert not r.bloon_boost and r.sell_refs == ()
+    assert line.to_config().all_rushes() == (r,)  # the scripted rush machinery plays it
+    assert line.without_rushes().base.rushes == ()
+
+
+def test_full_line_literal_rule_counts_eco_only_clusters():
+    line = PL.full_line(full_record(), 0, price=full_price, eco_rushes=True)
+    pro = line.meta["pro"]
+    # slot 1's eco-only cluster is an opponent window now: the path-1 upgrade at tick 2200 is a reaction too
+    assert pro["reactive_steps"] == 3 and len(line.build) == 4
+    assert pro["rush_events"]["rushes"] == 2 and pro["rush_events"]["opponent"] == 2
+    assert line.base.rushes[0].sends[0].bloonset == "GroupedRed1" and line.base.rushes[0].sends[0].count == 2
+
+
+def test_full_line_of_the_other_slot_and_the_round_trip(tmp_path):
+    line = PL.full_line(full_record(), 1, price=full_price)
+    assert [(s.kind, s.tower) for s in line.build] == [("place", "BananaFarm")]
+    assert line.build[0].position_side == "right" and line.meta["pro"]["reactive_steps"] == 0
+    assert [r.round for r in line.base.rushes] == [6]  # its Rainbow rush; its eco-only cluster is none
+    p = PL._save_atomic(line, PL.full_line_path("FULL1", 1, tmp_path))
+    assert p.name == "FULL1_1.json" and load_line(p) == line and load_line(p).base.rushes == line.base.rushes
+    assert [x.name for x in tmp_path.iterdir()] == ["FULL1_1.json"]  # no temporary file left
+
+
+def test_full_refs_and_the_builder_cli(tmp_path, monkeypatch, capsys):
+    assert PL.parse_full_ref("pro_full:DUAATBU/1") == ("DUAATBU", 1) == PL.parse_full_ref("DUAATBU/1")
+    for bad in ("pro_full:DUAATBU", "pro_full:/1", "pro_full:X/2"):
+        with pytest.raises(ValueError):
+            PL.parse_full_ref(bad)
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    (ds / "matches.jsonl").write_text(json.dumps(full_record()) + "\n", encoding="utf-8")
+    monkeypatch.setattr(PL, "record_price", lambda rec: full_price)
+    monkeypatch.setattr(PL, "PRO_FULL_DIR", tmp_path / "pro_full")
+    out = tmp_path / "out"
+    assert PL._main(["full", "--match", "FULL1", "--slot", "0", "--dataset", str(ds), "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "FULL1/0 park left 'HAZE'" in text and "steps 5 kept of 9 (reactive 2 = 22%" in text
+    line = load_line(out / "FULL1_0.json")
+    assert line == PL.full_line(full_record(), 0, price=full_price)
+    assert line.meta["pro"]["dataset"]["dir"] == "ds"
+    assert PL._main(["full", "--match", "NOPE", "--slot", "0", "--dataset", str(ds), "--out", str(out)]) == 1
+    # resolve_line: a pro_full ref is built on demand into PRO_FULL_DIR, then read from there
+    got, src = PL.resolve_line("pro_full:FULL1/1", dataset=ds)
+    assert src == "pro_full:FULL1/1" and (tmp_path / "pro_full" / "FULL1_1.json").is_file()
+    assert got == PL.full_line(full_record(), 1, price=full_price)
+    again, src2 = PL.resolve_line(str(out / "FULL1_0.json"))
+    assert again == line and src2 == str(out / "FULL1_0.json")
+    with pytest.raises(FileNotFoundError):
+        PL.resolve_line(str(tmp_path / "missing.json"))

@@ -9,6 +9,10 @@ replayDumps/
 scratch/
 wt/
 bloonsim/maps_ai/cache/
+# the reacting pro opponent's full recorded lines (python -m bloonsim.decision.prolines full; built on demand from the
+# local dataset by the harness's proline opponent): generated, never committed
+bloonsim/decision/plans/pro_full/
+tmp_scratch/
 # G4 training data (streams, positions, fork labels) and run shards: never committed (docs/AGENT_RULES.md §1,
 # docs/training/G4_PLAN_2026-10-21.md §4.8)
 docs/training/data/

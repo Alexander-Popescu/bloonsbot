@@ -9,6 +9,9 @@
   :func:`bloonsim.decision.config.preset` string such as ``"default"`` or ``"default,kill_save_payouts=3"``);
   thinks run inline, bound to the match's Rollout by the pool; ``loadout="map"`` makes it play the match's loadout
   (the per-map table of :mod:`bloonsim.decision.loadouts`, set by the harness; :func:`loadout` with the map);
+  ``line="<path>" | "pro_full:<match>/<slot>"`` makes it play that stored line on every map, with the line's
+  scheduled rushes, and bring the line's towers (``decision.planner.install_line``; a ``pro_full:`` line is the
+  full recorded line of a pro slot, ``decision.prolines.full_line``, built on demand when its file is missing);
 * ``br``: :class:`BestResponsePlayer` with ``finder`` (``killfinder`` = the exact kill finder, default |
   ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
   first two, :class:`~bloonsim.eval.killfinder.GreedyKillFinder` arguments for the stub);
@@ -467,9 +470,20 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
     lo = p.pop("loadout", None)  # ``loadout=map``: decision/loadouts.py (the Recorder makes the player follow it)
     if lo is not None and (lo != "map" or p.get("kind") != "search"):
         raise ValueError(f"player param loadout={lo!r}: only 'map', on a decision-player (search) spec")
+    line_ref = p.pop("line", None)  # ``line=<path | pro_full:<match>/<slot>>``: a stored line with its rushes
+    if line_ref is not None and (p.get("kind") != "search" or lo is not None):
+        raise ValueError(f"player param line={line_ref!r}: only on a decision-player (search) spec, without loadout=")
     if len(p) != len(spec.params):
         spec = dataclasses.replace(spec, params=tuple(sorted(p.items())))
     inner = build_inner(spec, gd)
+    if line_ref is not None:
+        # the player plays that line with its scheduled rushes and brings its towers (``cfg.towers``: the
+        # harness's loadout of this player, :func:`loadout`); a ``pro_full:`` line missing on disk is built first
+        from bloonsim.decision.planner import install_line
+        from bloonsim.decision.prolines import resolve_line
+
+        line, source = resolve_line(str(line_ref))
+        install_line(inner, line, source=source, rushes=True)
     if obs_noise:
         from bloonsim.eval.noise import wrap
 

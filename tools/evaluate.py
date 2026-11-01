@@ -44,7 +44,12 @@ tools/analysis_table.py renders one).
 Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>][@<behaviour>],
 br[:killfinder|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
 factory), pro[:<match_id>/<slot>][,k=v] (a recorded pro slot's inputs replayed open loop, sampled per game from the
---dataset's pro slots of the map; bloonsim/players/pro.py). See bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
+--dataset's pro slots of the map; bloonsim/players/pro.py), proline[:<match_id>/<slot>][,powers=0|1,preset=<name>]
+(the reacting pro: the record drawn as for pro, played by the decision player search:defence_only,line=pro_full:
+<match_id>/<slot> on the slot's full recorded line with its recorded rushes, the finders buying the fixes;
+bloonsim/decision/prolines.py full_line, the file built on demand). A search spec takes line=<path> or
+line=pro_full:<match_id>/<slot> (play that stored line with its rushes, bring its towers). See
+bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
 opponent-model / decider hashes, the engine stamp and the champion id (decision/champions.json).
 
 Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,
