@@ -79,11 +79,22 @@ the deficit the 10-31 run diagnosed is smaller, not gone. Deaths: 4 at round 3 (
 lives lost in rounds 1-5 over 40 games), then rounds 14-23 to boosted Zebra / Lead rushes (median death round 17,
 as before; the rusher's first predicted kill round moves from 12 to 17).
 
-**Side 1 loses every game (0-0-20 on all five maps; side 0 is 6-0-14 with 3-1 on interchange and snowy_castle).**
-Champion 0 has no such split (park 1-3 / 0-4, the others even or better on side 1). The per-map pro lines carry
-their medoid's recorded spot with its side (`position_side`): on the other side the step falls back to the book
-slot, so the two sides play different placements from the same line. To check with one diagnostic pair of games on
-park (side 0 vs side 1, decision logs) before touching the lines.
+**Per cell (map x side), from the run's JSON: the games of a cell play alike (same income at round 14 to the
+dollar across its four seeds), and the result follows the line's eco.** Income at round 14 and the cell's result:
+interchange side 0 **$526-559, 3-1**; snowy_castle side 0 **$494-522, 3-1** (wins at round 28-32, no leak before
+round 32); park $313-319 both sides, 0-8; offside $295 both sides, 0-8; interchange side 1 $267, 0-4; snowy_castle
+side 1 $274, 0-4; the_rift **$250 on both sides** (not one eco send in 14 rounds), side 0 0-4 (dead at round 19 to
+boosted Zebras), side 1 **dead at round 3 in all four games** (tower value $3450, the opening leaks from round 1 and
+the bot's own eco stream finishes it, the DUDOSAR/0 pattern of `pro_scorecard_2026-11-01.md`). So: the two cells
+whose income reaches about the pro median at round 14 (p50 $488, `docs/decision/ECO_INCOME_TARGET_2026-11-01.md` §2)
+win 6 of 8; the eight cells whose income stays at $250-320 win 0 of 32 (how the two cells got there, the
+quota alone cannot explain: snowy_castle's line carries 1 send a round from round 4; a decision log will say). The side split is the
+loadout table's per-side rows (`loadouts.json`): interchange and snowy_castle have `right` rows whose top loadout
+rests on 2 pro games each (left: 5 and 2) and resolves to a one-member line with eco off from round 3 or 4
+(interchange right `BananaFarm+MonkeyApprentice+SuperMonkey`: eco r2 at 10 a round, off r3, 0.67 from r10;
+snowy_castle right: the pool line `BananaFarm+MonkeyBuccaneer+MortarTower`); park, offside and the_rift have one
+`any` row for both sides, and the_rift's line (`BananaFarm+Bloonchipper+MonkeyAce`, one member) has **no eco
+window at all**. The recorded spots' `position_side` fallback is not the first suspect any more.
 
 **Decision.** The pro behaviour is not registered as a champion candidate. The next lever is the one designed while
 this run was going: the eco income target (`docs/decision/ECO_INCOME_TARGET_2026-11-01.md`, branch
