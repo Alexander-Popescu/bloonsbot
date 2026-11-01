@@ -649,7 +649,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if event is not None:
                     self._event_rec["react_wall_ms"] = round((time.perf_counter() - self._act_t0) * 1000.0, 2)
                     need = self._need
-                    if need is not None and need.state == "hold":
+                    if need is not None and need.state == "react":  # [dec-threat-classes] the armed fix fires
+                        need.state = "new"
+                        self.orders.append(f"t{obs.tick} r{obs.round} fix react {need.cand.label}: rush event")
+                        need.needed_by = int(obs.tick) + int(self.scfg.fix_lead_ticks)
+                    elif need is not None and need.state == "hold":
                         # the opponent rushes now: a fix held for a later start (the belief's estimate of when they
                         # can afford it) is due on this decision (the latest safe moment has come)
                         need.needed_by = min(int(need.needed_by), int(obs.tick) + int(self.scfg.fix_lead_ticks))
@@ -903,6 +907,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if now > need.expires:
             self._drop_need(obs, "expired")
             return ""
+        if need.state == "react":  # [dec-threat-classes] armed for the send: no hold, no buy until a rush event
+            return ""
         fa = FixAction.of(need, int(self.scfg.fix_lead_ticks))
         due = fa.due
         if now < due:
@@ -920,13 +926,24 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._buy_need(obs, act)
         return "buy"
 
-    def _set_need(self, obs: "Observation", cand: Any, needed_by: int, source: str, plans: Sequence[str]) -> None:
-        """A report's fix becomes the need (the same fix keeps its progress and the earlier deadline)."""
+    def _set_need(self, obs: "Observation", cand: Any, needed_by: int, source: str, plans: Sequence[str],
+                  react: bool = False) -> None:
+        """A report's fix becomes the need (the same fix keeps its progress and the earlier deadline). ``react``
+        ([dec-threat-classes] behaviour key ``threat.react``): the fix is for plans the opponent can afford now whose
+        reaction window fits (``decision/threats.py``): the need waits in the ``react`` state (no hold, no buy) until
+        a rush event makes it due; a pre-empt verdict on the same fix ends the wait."""
         now = int(obs.tick)
         cur = self._need
         span = int(round(self.scfg.defence_order_s / self._dt()))
+        if react:
+            needed_by = now + span  # not due before a send appears (the rush event moves it to now)
         if cur is not None and cur.cand.label == cand.label:
-            cur.needed_by = min(int(cur.needed_by), int(needed_by))
+            if react and cur.state == "react":
+                cur.needed_by = int(needed_by)
+            elif not react and cur.state == "react":
+                cur.state, cur.needed_by = "new", int(needed_by)
+            else:
+                cur.needed_by = min(int(cur.needed_by), int(needed_by))
             cur.expires = max(cur.expires, now + span)
             return
         if cur is not None:  # another fix replaces it: the option ends
@@ -934,6 +951,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                              cur.spent)
         self._need = FixNeed(cand=cand, created=now, expires=max(now, int(needed_by)) + span,
                              needed_by=int(needed_by), source=source, plans=tuple(plans))
+        if react:
+            self._need.state = "react"
+            self.spend_stats["fix_react"] = self.spend_stats.get("fix_react", 0) + 1  # created on first use
         self.spend_stats["fix_needs"] += 1
         self.orders.append(f"t{now} r{obs.round} fix need {cand.label} ${cand.cost:.0f} by t{needed_by} ({source}: "
                            f"{','.join(plans[:3]) or '-'})")
@@ -970,7 +990,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         """The vulnerability side allows holding cash for a kill: no fix need, no no-fix danger, no rush response,
         and the latest report held (``safe``, or every failing plan accepted by the early rule); with the defence
         off there is no report to wait for."""
-        if self._need is not None or obs.tick <= self._danger_until:
+        if (self._need is not None and self._need.state != "react") or obs.tick <= self._danger_until:
             return False
         if self.reactions is not None and self.reactions.responding_at(obs.tick):
             return False
@@ -2114,6 +2134,28 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             out["payouts"] = tuple(getattr(self.model, "payouts", ()) or ())
         return out
 
+    def _threat_class_inputs(self, obs: "Observation", opp_cash: float) -> Any:
+        """[dec-threat-classes] The threat classes' inputs (``threats.ThreatInputs``, frozen at prep): the opponent's
+        cash now (the belief's ``cash()``: the exact value when the Observation shows it, the upper bound when it is
+        hidden), the cash model's income estimate, the belief's payout schedule, the latency and the behaviour's
+        ``threat.*`` keys."""
+        from bloonsim.decision.threats import ThreatInputs
+
+        b, m = self.behaviour, self.model
+        cash_now = float(opp_cash)
+        cb = getattr(m, "cash", None)
+        if callable(cb):
+            cash_now = float(cb().hi)
+        _, inc = self._opp_estimate(opp_cash)
+        pays = (tuple(int(t) for t in (getattr(m, "payouts", ()) or ()))
+                if getattr(m, "_payouts_between", None) is not None else None)
+        return ThreatInputs(round_=int(obs.round), now=int(obs.tick), opp_cash=cash_now, opp_income=float(inc),
+                            payouts=pays, latency_ticks=int(self.scfg.latency_ticks),
+                            margin_ticks=int(b.get("threat.react_margin_ticks", 60)),
+                            react=bool(b.get("threat.react", False)), pct=float(b.get("threat.profile_pct", 10.0)),
+                            min_rushes=int(b.get("threat.profile_min_rushes", 20)),
+                            profile_path=b.get("threat.profile") or None)
+
     def _log_early(self, obs: "Observation", early: dict[str, Any]) -> None:
         """Count an early-rule think and log each skipped plan with its reason (once per round and plan: the
         periodic thinks repeat it)."""
@@ -2205,7 +2247,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         cfg = self.scfg
         if cfg.leak_tolerance_lives is None:  # the behaviour's table (the default behaviour's = bounds.tolerance_table)
-            cfg = replace(cfg, leak_tolerance_lives=str(self.behaviour.get("leak_tolerance.lives", "")))
+            if str(self.behaviour.get("leak_tolerance.source", "table")) == "profile":
+                # [dec-threat-classes] B9 (b): the per-round p75 of the lives pros lose (decision/rush_profile.json)
+                from bloonsim.decision.profiles import load_profile
+
+                table = load_profile(self.behaviour.get("threat.profile") or None).tolerance_table()
+            else:
+                table = str(self.behaviour.get("leak_tolerance.lives", ""))
+            cfg = replace(cfg, leak_tolerance_lives=table)
         return vuln_tolerance(cfg, int(obs.round), int(obs.me.lives or 0))
 
     def _field_plan(self, belief: Any, me: int, event: Any) -> tuple[Any, float]:
@@ -2362,6 +2411,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                      plan_discount=cfg.fix_plan_discount, common=common, race_ok=race_ok,
                      race=self._race_inputs(obs, belief, me, sim_s=sim_s, opp_cash=opp_cash, period=period,
                                             policy=policy) if race_ok else {})
+        if not survive and bool(self.behaviour.get("threat.classes", False)):
+            extra["classes"] = self._threat_class_inputs(obs, opp_cash)  # [dec-threat-classes] decision/threats.py
         rec = self._event_rec if self._event_rec is not None and self._event_rec.get("tick") == obs.tick else None
         if rec is None and event is not None and c is not None and c.get("rec") is not None:
             rec = c["rec"]  # a counter-rush re-check: the event's record
@@ -2400,6 +2451,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.orders.append(f"t{tick} r{rnd} early-defence prefer {fix.choice.label} "
                                f"${fix.choice.cost:.0f} (a held base-plan step over a catalogue purchase)")
         early_accept = early is not None and early["rep"] is None  # every failing plan skipped: no fix, no pause
+        classes = ex.get("classes")  # [dec-threat-classes] behaviour key threat.classes (decision/threats.py)
+        if classes is not None and ex.get("class_accept"):
+            early_accept = True  # nothing to act on now: no fix, no danger pause (watch / react / later only)
         if race is not None:
             for r, plan in ex["race_trace"]:
                 self._trace_append("vuln", r, plan, base=base)
@@ -2414,6 +2468,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         plan_of = {v.plan.key: v.plan for v in rep.vulns}
         for rec in rep.trace:
             self._trace_append("vuln", {**head, **rec}, plan_of.get(rec.get("plan")), base=base)
+        if classes is not None:  # one row per failing plan: its class, action and react window (decision log)
+            for row in classes.rows:
+                self._trace_append("vuln", {**head, "mode": "class", **row.as_dict()}, plan_of.get(row.plan),
+                                   base=base)
         if not survive:
             self._threat_safe = rep.safe
         worst = rep.failing[0] if rep.failing else None
@@ -2429,6 +2487,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                    + (f" [early-defence: {len(early['skipped'])} of {len(rep.failing)} failing skipped]"
                       if early is not None and early["skipped"] and not early_accept else "")
                    + (f" [rush event t{event.tick}]" if event is not None else "")
+                   + (" [classes " + " ".join(f"{k}:{n}" for k, n in sorted(classes.counts().items())) + "]"
+                      if classes is not None else "")
                    + (f" [survive check: >= {lives_left} lives left]" if survive else "")
                    + ((f" [race: K {race['K']} D {race['D']}{'' if race['exact'] else '+'}]" if race["resolved"]
                        else f" [race unresolved: {race['why']}]") if race is not None else ""))
@@ -2452,10 +2512,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._due.append(_Due(tick + latency, "survive", (rep, event, lives_left, race)))
             return
         needed_by = None
+        react = False
         if fix is not None and fix.choice is not None and fix_rep is not None:  # the latest safe moment to buy it
-            needed_by = self._needed_by(tv, [v for v in fix_rep.failing if v.verdict != "error"]
-                                        [: max(1, cfg.fix_threats)])
-        self._due.append(_Due(tick + latency, "vuln", (rep, fix, event, tol, early_accept, needed_by)))
+            worst_fix = [v for v in fix_rep.failing if v.verdict != "error"][: max(1, cfg.fix_threats)]
+            if classes is not None:  # a hold_by plan's moved deadline; a react-only fix waits for the send
+                from bloonsim.decision.threats import needed_by as class_needed_by
+
+                needed_by = class_needed_by(classes.rows, worst_fix, lambda v: self._needed_by(tv, [v]), tick)
+                react = bool(classes.react)
+            else:
+                needed_by = self._needed_by(tv, worst_fix)
+        payload = (rep, fix, event, tol, early_accept, needed_by) + ((True,) if react else ())
+        self._due.append(_Due(tick + latency, "vuln", payload))
 
     def _trigger_args(self, obs: "Observation", event: Any, plans: Sequence[Any]) -> dict[str, Any]:
         """The arming trigger of this think (``react_trigger``; DESIGN.md "Reaction triggers"): "class" = the bloon
@@ -2543,6 +2611,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 continue
             if d.kind == "vuln":
                 rep, fix, event, tol, early_accept, needed_by = (*d.payload, False, None)[:6]
+                react = bool(d.payload[6]) if len(d.payload) > 6 else False  # [dec-threat-classes] a react fix
                 if self.reactions is not None:
                     self.reactions.arm(rep.armed, obs.tick, rep.trigger if rep.trigger is not None else rep.gate_rbe)
                 self._accept_leaks(obs, rep, fix, tol)
@@ -2557,10 +2626,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     rec = self._record_of(event)
                     if rec is not None and rec.get("vuln") and "applied" not in rec["vuln"][-1]:
                         rec["vuln"][-1]["applied"] = obs.tick
-                d = _Due(d.ready, "threat", (rep, fix, early_accept, needed_by, event))
+                d = _Due(d.ready, "threat", (rep, fix, early_accept, needed_by, event) + ((True,) if react else ()))
             if d.kind == "threat":
                 self._threat_busy = False
                 rep, fix, early_accept, needed_by, event = (*d.payload, False, None, None)[:5]
+                react = bool(d.payload[5]) if len(d.payload) > 5 else False
                 self._last_vuln_report = rep  # [train-macro] the GATE query's report (read only by the gate)
                 self._gate_cache = {}
                 if rep.safe or early_accept:
@@ -2583,7 +2653,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if fix is not None and fix.choice is not None:
                     plans = tuple(v.plan.key for v in rep.failing[: max(1, self.scfg.fix_threats)])
                     self._set_need(obs, fix.choice, int(needed_by if needed_by is not None else obs.tick),
-                                   "event" if event is not None else "threat", plans)
+                                   "event" if event is not None else "threat", plans, react=react)
                 else:
                     self._danger_until = obs.tick + int(round(self.scfg.threat_period_s / dt))
                     if event is not None:  # the event re-check's verdict: the rush is on our field

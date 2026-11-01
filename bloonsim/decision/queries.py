@@ -693,7 +693,12 @@ def _vote_threat(rep: Any, spec: QuerySpec, state: Any, me: int, gd: Any, logex:
     from bloonsim.decision.vulnfinder import VulnForker, shift_plan
 
     K = int(spec.rng_samples)
+    #: [dec-threat-classes] "strict" (above) or "majority": held / not held by more than half of the K samples, the
+    #: failing plans (broken / dead under their final set) re-forked too (behaviour key ``threat.vote``)
+    rule = str(spec.params.get("vote_rule", "strict") or "strict")
     vote: dict[str, Any] = {"samples": K, "plans": {}, "changed": []}
+    if rule != "strict":
+        vote["rule"] = rule
     entries = list(logex.log)
     if K <= 1 or not entries:
         return vote
@@ -701,7 +706,12 @@ def _vote_threat(rep: Any, spec: QuerySpec, state: Any, me: int, gd: Any, logex:
     base_job = next((j for f, j, r, _ in entries if j.plan is None and j.set_key == "baseline"), None)
     cands: list[tuple[Any, Any, Any]] = []
     for v in rep.vulns:
-        if v.inferred or v.verdict != HELD:
+        if rule == "majority" and v.verdict in ("broken", "dead"):
+            # a failing plan's ``inferred`` is mostly a note on its own fork ("nothing holds it", "armed ... not
+            # forked"): only a pruning inference (no fork of its own) is left out
+            if v.inferred.startswith(("broken:", "held:")):
+                continue
+        elif v.inferred or v.verdict != HELD:
             continue
         o = v.outcome or v.base
         if o is None:
@@ -771,11 +781,32 @@ def _vote_threat(rep: Any, spec: QuerySpec, state: Any, me: int, gd: Any, logex:
     changed: list[str] = []
     for i, (v, o, job) in enumerate(cands):
         recs = [results[s][i] for s, _ in forkers if s in results and len(results[s]) > i]
-        held_n = 1 + sum(1 for r in recs if r.verdict == HELD)
+        ref_held = v.verdict == HELD
+        held_n = int(ref_held) + sum(1 for r in recs if r.verdict == HELD)
         dead = any(r.verdict == "dead" for r in recs)
-        samples = [{"sample": 0, "verdict": HELD, "lives_lost": int(o.lives_lost)}]
+        samples = [{"sample": 0, "verdict": v.verdict, "lives_lost": int(o.lives_lost)}]
         samples += [{"sample": s, "verdict": r.verdict, "lives_lost": int(r.lives_lost)}
                     for (s, _), r in zip(forkers, recs)]
+        if rule == "majority":
+            n = 1 + len(recs)
+            dead_n = int(v.verdict == "dead") + sum(1 for r in recs if r.verdict == "dead")
+            held = 2 * held_n > n and len(recs) == K - 1
+            verdict = HELD if held else ("dead" if 2 * dead_n > n else "broken")
+            vote["plans"][v.plan.key] = {"ref": v.verdict, "set": o.set_key, "samples": samples, "verdict": verdict}
+            if verdict == v.verdict:
+                continue
+            note = f"rng vote (majority): held in {held_n} of {n} samples"
+            if held:  # the held sample with the most lives lost is the plan's outcome
+                hs = [r for r in recs if r.verdict == HELD]
+                w = max(hs, key=lambda r: r.lives_lost)
+                v.outcome = replace(w, set_key=o.set_key, offset=int(o.offset),
+                                    note=(w.note + "; " if w.note else "") + note)
+            else:
+                v.outcome = replace(o, verdict=verdict, note=(o.note + "; " if o.note else "") + note)
+            v.verdict = verdict
+            v.tried[o.set_key] = verdict
+            changed.append(v.plan.key)
+            continue
         ok = held_n >= K - 1 and not dead and len(recs) == K - 1
         vote["plans"][v.plan.key] = {"ref": HELD, "set": o.set_key, "samples": samples,
                                      "verdict": HELD if ok else "unresolved"}

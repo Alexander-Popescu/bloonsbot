@@ -765,27 +765,93 @@ def score_kill(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks:
     return out
 
 
-def score_vuln(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks: int = VULN_FORKS) -> dict[str, Any]:
-    """``find_vulnerabilities`` from the defender's side on the recorded sends (none: the no-rush baseline) vs the
-    recorded lives lost (tolerance 0: any life lost is a leak)."""
+def threat_keys(behaviour: Any) -> tuple[int, str, int | None]:
+    """[dec-threat-classes] (vote size, vote rule, None or the round -> tolerance function's marker) of a behaviour
+    name for :func:`score_vuln`: ``threat.rng_samples`` / ``threat.vote`` (``thinks.threat_vote``, default 1 /
+    strict) and whether ``leak_tolerance.source`` is ``profile`` (1) or not (None). Champion 0: (1, "strict", None),
+    today's score exactly."""
+    if not behaviour:
+        return 1, "strict", None
+    from bloonsim.decision.behaviour import behaviour_source
+    from bloonsim.decision.thinks import threat_vote
+
+    b = behaviour_source(behaviour)
+    k, rule = threat_vote(b, 1)
+    return k, rule, (1 if str(b.get("leak_tolerance.source", "table")) == "profile" else None)
+
+
+def _vuln_report(fs: "MatchState", d: int, plan: Any, gd: "GameData", *, forks: int, cash: float, tolerance: int,
+                 k: int, rule: str) -> tuple[Any, dict[str, Any] | None]:
+    """The finder's report on ``plan`` (None: the baseline only): a direct ``find_vulnerabilities`` with ``k`` 1, a
+    THREAT query with the ``k``-sample vote otherwise (``queries._vote_threat``, ``rule``); (report, vote)."""
     from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
     from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities
 
+    pol = ReactionPolicy(gd, d, ReactionConfig())
+    plans = [plan] if plan is not None else []
+    if int(k) <= 1:
+        return find_vulnerabilities(fs, d, plans, pol, VulnBudget(max_forks=int(forks)), gd=gd, opp_cash=cash,
+                                    tolerance=int(tolerance), sim_s=FORK_SIM_S), None
+    from bloonsim.decision.queries import Budget, Query, QuerySpec
+
+    params: dict[str, Any] = {"me": d, "plans": plans, "policy": pol, "opp_cash": cash, "tolerance": int(tolerance),
+                              "sim_s": FORK_SIM_S}
+    if rule != "strict":
+        params["vote_rule"] = rule
+    q = Query.run(fs, QuerySpec("THREAT", params, Budget(int(forks), VulnBudget().max_ticks), rng_samples=int(k)),
+                  gd=gd)
+    return q.answer, q.vote
+
+
+def score_vuln(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks: int = VULN_FORKS,
+               behaviour: Any = None) -> dict[str, Any]:
+    """``find_vulnerabilities`` from the defender's side on the recorded sends (none: the no-rush baseline) vs the
+    recorded lives lost (tolerance 0: any life lost is a leak). [dec-threat-classes] ``behaviour``: its
+    ``threat.rng_samples`` / ``threat.vote`` vote the verdict (:func:`threat_keys`); with ``leak_tolerance.source =
+    profile`` the row also carries ``tol``: the same question at the profile's tolerance of the position's round
+    (predicted: the finder breaks beyond it; recorded: the defender lost more than it)."""
     ev = line["event"]
     d = int(ev["defender"])
     plan = _plan(line, fs, gd)
     o = ev["outcome"]
     leaked = int(o["lives_lost"] or 0) > 0
     rec = {"leaked": leaked, "lives_lost": o["lives_lost"], "died": bool(o["died"])}
-    pol = ReactionPolicy(gd, d, ReactionConfig())
+    k, rule, prof = threat_keys(behaviour if behaviour not in (None, "default") else None)
     cash = max(float(fs.players[1 - d].cash), (float(plan.cost) + 1.0) if plan is not None else 0.0)
-    rep = find_vulnerabilities(fs, d, [plan] if plan is not None else [], pol, VulnBudget(max_forks=int(forks)),
-                               gd=gd, opp_cash=cash, tolerance=0, sim_s=FORK_SIM_S)
+    rep, vote = _vuln_report(fs, d, plan, gd, forks=forks, cash=cash, tolerance=0, k=k, rule=rule)
+    out = _vuln_row(rep, plan, rec, leaked, line, d, o)
+    if vote is not None:
+        out["vote"] = {"samples": vote.get("samples"), "rule": vote.get("rule", "strict"),
+                       "changed": list(vote.get("changed") or [])}
+    if prof is not None:
+        from bloonsim.decision.profiles import load_profile
+
+        tol = int(_tolerance_at(load_profile().tolerance_table(), int(line.get("round") or 0)))
+        rep_t = rep if tol == 0 else _vuln_report(fs, d, plan, gd, forks=forks, cash=cash, tolerance=tol, k=k,
+                                                  rule=rule)[0]
+        lost = int(o["lives_lost"] or 0)
+        row_t = _vuln_row(rep_t, plan, {**rec, "leaked": lost > tol}, lost > tol, line, d, o, tolerance=tol)
+        out["tol"] = {"tolerance": tol, "status": row_t.get("status"),
+                      "predicted_leak": row_t.get("predicted_leak"), "recorded_leak": lost > tol,
+                      "verdict": row_t.get("verdict")}
+    return out
+
+
+def _tolerance_at(table: str, round_: int) -> int:
+    from bloonsim.decision.config import leak_tolerance
+
+    return leak_tolerance(table, round_)
+
+
+def _vuln_row(rep: Any, plan: Any, rec: dict[str, Any], leaked: bool, line: dict[str, Any], d: int,
+              o: dict[str, Any], tolerance: int = 0) -> dict[str, Any]:
+    """One vulnerability score row of a report (``score_vuln``; ``tolerance``: the baseline's natural leaks above it
+    are a predicted leak)."""
     out: dict[str, Any] = {"recorded": rec, "forks": rep.forks, "wall_s": round(rep.wall_s, 3),
                            "baseline_lost": int(rep.baseline_lost), "already": bool(rep.already),
                            "plan": plan.key if plan is not None else None, "replay_lost": _replay_lost(line, d)}
     if plan is None:
-        pred = bool(rep.already or rep.baseline_lost > 0)
+        pred = bool(rep.already or rep.baseline_lost > int(tolerance))
         out.update(predicted_leak=pred, predicted_leak_bare=pred, verdict="baseline",
                    lives_pred=int(rep.baseline_lost))
     else:
@@ -797,7 +863,8 @@ def score_vuln(line: dict[str, Any], fs: "MatchState", gd: "GameData", *, forks:
         o2 = v.outcome or v.base
         out.update(verdict=v.verdict, held_by=v.held_by,
                    predicted_leak=v.verdict in ("broken", "dead"),
-                   predicted_leak_bare=bool(base is not None and (base.lives_lost > 0 or base.verdict != "held")),
+                   predicted_leak_bare=bool(base is not None and (base.lives_lost > int(tolerance)
+                                                                  or base.verdict != "held")),
                    lives_pred=int(o2.lives_lost) if o2 is not None else None,
                    lives_pred_bare=int(base.lives_lost) if base is not None else None)
     out["status"] = "agree" if out["predicted_leak"] == leaked else "disagree"
@@ -1009,9 +1076,9 @@ def score_position(line: dict[str, Any], ms: "MatchState", gd: "GameData", *, be
     try:
         if line["kind"] == "rush":
             out["kill"] = score_kill(line, fs, gd)
-            out["vuln"] = score_vuln(line, fs, gd)
+            out["vuln"] = score_vuln(line, fs, gd, behaviour=behaviour)
         elif line["kind"] == "leak":
-            out["vuln"] = score_vuln(line, fs, gd)
+            out["vuln"] = score_vuln(line, fs, gd, behaviour=behaviour)
         else:
             out["decision"] = score_decision(line, fs, gd, behaviour=behaviour, follow_loadout=follow_loadout,
                                              towers=towers)
@@ -1109,6 +1176,15 @@ def metrics(scored: Sequence[dict[str, Any]]) -> dict[str, Any]:
                    "leak_positions_recall": _pr([(v["predicted_leak"], v["recorded"]["leaked"]) for v in vuln_l]),
                    "lives_mae_bare": _mean(abs(v["lives_error"]) for v in allv if v.get("lives_error") is not None),
                    "unjudged": sum(1 for s in scored if s.get("vuln") and s["vuln"].get("status") == "unjudged")}
+    # [dec-threat-classes] the behaviour's profile tolerance (score_vuln "tol"): breaks beyond it vs lost more than it
+    tolv = [s["vuln"]["tol"] for s in scored if s.get("vuln") and (s["vuln"].get("tol") or {}).get("status")
+            in ("agree", "disagree")]
+    if tolv:
+        out["vuln"]["profile_tolerance"] = _pr([(t["predicted_leak"], t["recorded_leak"]) for t in tolv])
+    voted = [s["vuln"]["vote"] for s in scored if s.get("vuln") and s["vuln"].get("vote")]
+    if voted:
+        out["vuln"]["vote"] = {"samples": voted[0].get("samples"), "rule": voted[0].get("rule"),
+                               "changed": sum(1 for v in voted if v.get("changed"))}
     for kind in ("place", "upgrade"):
         d = [x for s, x in ((s, s.get("decision")) for s in scored) if x and s["kind"] == kind]
         acted = [x for x in d if x.get("bot")]

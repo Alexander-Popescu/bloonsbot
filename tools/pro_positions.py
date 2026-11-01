@@ -360,7 +360,12 @@ def markdown(rep: dict[str, Any]) -> str:
          _pr_row("breaks with the bot's reactions vs leaked", m["vuln"]["with_reactions"]),
          _pr_row("breaks without reactions vs leaked", m["vuln"]["bare"]),
          _pr_row("rush positions (with reactions)", m["vuln"]["rush_positions"]),
-         _pr_row("leak positions (with reactions; all leaked)", m["vuln"]["leak_positions_recall"]), "",
+         _pr_row("leak positions (with reactions; all leaked)", m["vuln"]["leak_positions_recall"]),
+         *([_pr_row("profile tolerance: breaks beyond it vs lost more than it", m["vuln"]["profile_tolerance"])]
+           if m["vuln"].get("profile_tolerance") else []), "",
+         *([f"Vote: {m['vuln']['vote']['samples']} RNG samples, rule {m['vuln']['vote']['rule']}, "
+            f"{m['vuln']['vote']['changed']} positions whose verdict the vote changed.", ""]
+           if m["vuln"].get("vote") else []),
          f"Unjudged {m['vuln']['unjudged']}. (No lives error here: a vulnerability fork stops once the tolerance "
          "breaks, so its lives lost are a lower bound, not a prediction.)", "",
          "## SearchPlayer at the human decisions", "",
