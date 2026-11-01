@@ -34,7 +34,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 650.0,
    "book_slot": 0,
    "position_side": "left"
   },
@@ -53,7 +53,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1200.0,
    "book_slot": 0,
    "position_side": "left"
   },
@@ -129,7 +129,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 660.0,
    "book_slot": null
   },
   {
@@ -144,7 +144,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
@@ -159,7 +159,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 530.0,
    "book_slot": null
   },
   {
@@ -174,7 +174,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 1620.0,
    "book_slot": null
   }
  ],
@@ -298,7 +298,7 @@
     "opening_k": 6,
     "min_rounds": 10,
     "never_round": 999,
-    "min_cash": 0
+    "min_cash_cap": 1.5
    },
    "filter": {
     "group": "Arena/Default",
