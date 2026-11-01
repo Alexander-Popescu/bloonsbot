@@ -666,9 +666,9 @@ def test_written_pro_lines_pass_the_stored_lines_budget_gate(tmp_path, monkeypat
 
 @pytest.mark.needs_game_data
 def test_line_player_plays_the_pro_line_to_round_6(gd, tmp_path):
-    """The generated line, played by LinePlayer with its own loadout on both sides (a plumbing check, not an
-    evaluation: the synthetic line's thin defence is not the point), reaches round 6 on park in a headless C++
-    match without a rejected action."""
+    """The generated opening, played by LinePlayer with its own loadout on both sides (a plumbing check, not an
+    evaluation: an opening is six purchases and the LinePlayer builds nothing after them, so a mirror may well
+    leak), reaches round 6 on park in a headless C++ match without a rejected action."""
     from bloonsim import fast
 
     if fast.extension_problem() is not None:
@@ -684,7 +684,7 @@ def test_line_player_plays_the_pro_line_to_round_6(gd, tmp_path):
     cfg = replace(job.config, loadouts=(lo, lo))
     spec = PlayerSpec(strategy=str(path), factory="bloonsim.decision.lines:line_player_factory")
     out = play_match(replace(job, config=cfg, players=(spec, spec), record_actions=True), gd)
-    assert out.end_round >= 6 and min(out.lives) > 0, out
+    assert out.end_round >= 6, out
     assert out.actions > 0 and out.rejected == 0, out
 
 
