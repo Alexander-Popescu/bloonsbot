@@ -147,6 +147,10 @@ def test_incomplete_checkpoint_is_not_held(gd):
 #: the plans directories the stored-lines tests gate: the searched lines and the pro lines (PRO_DATA_TO_DEFAULTS
 #: section 3.4: ``plans/pro/<map>/<loadout key>.json`` and ``plans/pro/_pool/<key>.json``)
 PLANS_DIRS = ("plans", "plans/pro")
+#: [pro-openings] 2026-11-01: the stored-lines gates are retired with the searched lines (docs/ROADMAP.md B10,
+#: review §7.8); the pro lines are openings built without ``meta.eval`` (no ``prolines evaluate`` sweep)
+B10_RETIRED = ("ROADMAP B10 retired 2026-11-01: the stored lines are openings without meta.eval "
+               "(docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 3, Review 2026-11-01)")
 
 
 def stored_lines(plans_dir: str) -> list[tuple[str, "object"]]:
@@ -167,6 +171,7 @@ def stored_lines(plans_dir: str) -> list[tuple[str, "object"]]:
     return out
 
 
+@pytest.mark.skip(reason=B10_RETIRED)
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("plans_dir", PLANS_DIRS)
@@ -198,6 +203,7 @@ def test_stored_lines_pass_the_regression_gate(gd, plans_dir, tmp_path):
                [int(w[0]) for w in rec["worst"] if w[3] == "held"], path
 
 
+@pytest.mark.skip(reason=B10_RETIRED)
 @pytest.mark.parametrize("plans_dir", PLANS_DIRS)
 def test_stored_lines_record_the_default_budget(plans_dir):
     """The stored lines were evaluated with the planner's default vulnerability-finder budget, and their recorded

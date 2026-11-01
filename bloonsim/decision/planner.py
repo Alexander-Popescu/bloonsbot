@@ -1099,7 +1099,9 @@ class Planner:
     then the line of ``line_for(map)`` (its stored line only when that line brings the same loadout, else the
     ``fallback`` strategy's) with ``base.towers`` replaced (``loadouts.retarget_line``) when its loadout differs.
     ``towers`` (set by ``loadouts.follow`` for a ``loadout=map`` player) is what :meth:`attach` passes; None = the
-    line's own loadout (today's Planner exactly).
+    line's own loadout (today's Planner exactly). A pro file that is an opening (``lines.is_opening``, ``prolines
+    build`` since 2026-11-01: six purchases, no ``min_cash``, no eco of its own) is played with the ``fallback``
+    strategy line's eco windows (``lines.with_default_eco``): the player's own default eco policy.
 
     ``fixed`` (the ``line=`` player param, :func:`install_line`; the reacting pro opponent's full recorded line,
     ``decision.prolines.full_line``): ``line_for`` returns that line on every map (retargeted when ``towers`` names
@@ -1144,7 +1146,7 @@ class Planner:
     def _loadout_line(self, map_name: str, towers: tuple[str, ...]) -> Line:
         from pathlib import Path
 
-        from bloonsim.decision.lines import PLANS_DIR, load_line
+        from bloonsim.decision.lines import PLANS_DIR, is_opening, load_line, with_default_eco
         from bloonsim.decision.loadouts import loadout_key, retarget_line
 
         key = loadout_key(towers)
@@ -1156,6 +1158,8 @@ class Planner:
                 if loadout_key(line.towers) != key:
                     raise ValueError(f"{p}: the line brings {loadout_key(line.towers)}, not {key}")
                 self.source = f"pro:{where}/{key}"
+                if is_opening(line):  # [pro-openings] the player's own default eco, not the stored placeholder
+                    line = with_default_eco(line, strategy_line(self.fallback))
                 return line
         line = stored_line(map_name, self.plans_dir)
         if line is not None and loadout_key(line.towers) == key:

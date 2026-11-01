@@ -109,6 +109,11 @@ REPLAY_KIND = "battles_tv_replay"
 #: ZOMG Superdome, BFB Colosseum and tournaments (MOAB Pit and Ceramic Crucible are below pro level, user
 #: 2026-10-29); a record without a room (traces before recorder v8) is left out and counted as "room unknown"
 PRO_ROOM_WORDS = "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
+#: [pro-openings] the boss arenas among the pro rooms (boss rounds the sim does not model): left out of everything
+#: economic, the pro openings (``decision.prolines build``) and the loadout table (``decision.loadouts build``); owner
+#: decision 2026-11-01 (normal rules), the boss exclusion being the coordinator's reading of it, to confirm. Matched
+#: as :data:`PRO_ROOM_WORDS` is (:func:`room_is_pro` with these words)
+BOSS_ROOM_WORDS = "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos"
 #: "pro" = a top-100 leaderboard player at recording time (the auto-recorder's rule)
 PRO_RANK_MAX = 100
 #: row weights by the match result (section 2.2 of docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md)

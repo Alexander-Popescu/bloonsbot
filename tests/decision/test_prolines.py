@@ -31,7 +31,8 @@ def _eco(r, cash, cost=100.0, income=300.0):
             "income_before": income}
 
 
-def _row(match_id, slot, weight, result, steps, eco, last_round=8, map_name="park", loadout=LOADOUT):
+def _row(match_id, slot, weight, result, steps, eco, last_round=12, map_name="park", loadout=LOADOUT):
+    """[pro-openings] ``last_round`` 12 by default: the build gate drops rows of games shorter than 10 rounds."""
     by_round = {}
     for s in eco:
         c = by_round.setdefault(str(s["r"]), {"sends": 0, "cost": 0.0, "eco_sends": 0, "eco_cost": 0.0, "eco": 0.0})
@@ -100,60 +101,153 @@ def test_clusters_per_map_and_loadout_and_pool():
     assert PL.edit_distance(PL.seq_row(player_a()).purchase_key, PL.seq_row(player_b()).purchase_key) == 1
 
 
-def test_line_shape_gates_and_describe():
+def test_opening_shape_gates_and_describe():
+    """[pro-openings] A built line is an opening: the medoid's first six purchases (MonkeyFarmer, outside the
+    loadout, dropped; the target step after the sixth purchase left out), never urgent, ``min_round`` the members'
+    p25, **no** ``min_cash``, one eco window from round 0 holding the base line's default eco (``meta.pro.eco`` =
+    ``default``: the Planner plays the player's own eco). Before 2026-11-01 the line carried the medoid's capped
+    ``cash_before`` as ``min_cash`` and the members' eco windows (off to r3, a 2.0 quota, a 0.17 quota from r6)."""
+    from bloonsim.decision.lines import OPENING_ECO, is_opening
+
     c, line, _ = _top([player_a(), player_b(), player_other()])
     assert line.towers == tuple(KEY.split("+")) and line.map_name == "park"
     b = line.build
-    # MonkeyFarmer (outside the loadout) dropped; the target step's tie goes to the medoid's mode
     assert [(s.kind, s.tower or s.ref, s.path) for s in b] == [
         ("place", "BananaFarm", 0), ("place", "NinjaMonkey", 0), ("upgrade", "t0", 0), ("upgrade", "t1", 1),
-        ("upgrade", "t1", 1), ("upgrade", "t0", 0), ("target", "t1", 0)]
-    # [dec-eco-floor] never urgent (by_round NEVER_ROUND, as the full builder); min_cash = the medoid's recorded
-    # cash_before capped at 1.5 x the step's price (min_round stays the members' p25)
+        ("upgrade", "t1", 1), ("upgrade", "t0", 0)]
     N = PL.NEVER_ROUND
     assert [(s.min_round, s.by_round, s.min_cash) for s in b] == [
-        (1, N, 300.0),         # r [1, 1]; cash 300 < 1.5 x 250
-        (1, N, 600.0),         # r [1, 2]: p25 1.25 -> 1; cash 600 = 1.5 x 400 (the cap)
-        (2, N, 150.0),         # cash 700 capped at 1.5 x 100
-        (2, N, 150.0),         # cash 500 capped at 1.5 x 100
-        (3, N, 300.0),         # r [3, 5]: 3.5 -> 3; cash 900 capped at 1.5 x 200 (tier 2)
-        (4, N, 300.0),         # cash 1000 capped at 1.5 x 200
-        (4, N, 0.0)]           # a target step: no price, no min_cash
+        (1, N, 0.0),           # r [1, 1]
+        (1, N, 0.0),           # r [1, 2]: p25 1.25 -> 1
+        (2, N, 0.0),
+        (2, N, 0.0),
+        (3, N, 0.0),           # r [3, 5]: 3.5 -> 3
+        (4, N, 0.0)]
     assert all(s.deadline() == N for s in b)
-    assert b[0].book_slot == 0 and b[1].book_slot == 0 and b[6].mode == "Strong"
-    # eco windows (rates smoothed over 3 rounds: r3 2.0, r4 1.33, r5 0.83, r6 0.17, r7 0.17, r8 0): off, on from r3
-    # (the one-round r5 gap stays inside), a slower window at r6 to the end (the r7-r8 gap is short and trails the
-    # data); no reserve: the kept-back cash ($325 in r3-r4, $1400 in r6) neither splits a window nor is kept back
-    assert [(w.from_round, w.policy.enabled, w.reserve) for w in line.eco] == [
-        (0, False, 0.0), (3, True, 0.0), (6, True, 0.0)]
-    assert all(w.policy.start_round == 3 for w in line.eco)
-    assert line.describe() == (
-        f"pro_park_{KEY} [park] eco: r0+:off>=3, r3+:eco>=3, r6+:eco>=3; first steps: "
-        "place BananaFarm@r1-999 $300 slot0, place NinjaMonkey@r1-999 $600 slot0, upgrade t0.0@r2-999 $150, "
-        "upgrade t1.1@r2-999 $150")
+    assert b[0].book_slot == 0 and b[1].book_slot == 0
+    meta_eco = PL.strategy_line("meta", rushes=False).eco
+    assert line.eco == meta_eco and len(line.eco) == 1 and line.eco[0].from_round == 0
+    assert line.eco[0].policy.sends_per_round is None  # never the members' quota
+    pro = line.meta["pro"]
+    assert pro["eco"] == OPENING_ECO and is_opening(line)
+    assert pro["opening"] == {"purchases": 6, "steps": 6, "medoid_steps": 7}
+    assert line.describe().startswith(f"pro_park_{KEY} [park] eco: r0+:") and line.describe().endswith(
+        "first steps: place BananaFarm@r1-999 slot0, place NinjaMonkey@r1-999 slot0, upgrade t0.0@r2-999, "
+        "upgrade t1.1@r2-999")
     assert not line.base.rushes and not line.base.rush_schedule
 
 
-def test_opening_min_cash_is_the_medoids_recorded_cash_never_the_members():
-    """[dec-eco-floor] The opening builder's ``min_cash`` reads the medoid's own ``cash_before`` (the full builder's
-    rule, :func:`prolines._capped`): no recorded cash, no ``min_cash``; the members' richer cash changes nothing."""
+def test_opening_has_no_min_cash_whatever_the_recorded_cash():
+    """[pro-openings] ``min_cash`` is 0 on every step (before: the medoid's ``cash_before`` capped at 1.5 x the
+    price, ``prolines._capped``, which the full recorded lines keep)."""
     a = player_a()
     a["steps"][0]["cash_before"] = None
     b = player_b()
     b["steps"][1]["cash_before"] = 5000.0
     _, line, _ = _top([a, b])
     assert PL.medoid(_top([a, b])[0]).match_id == "m1"
-    assert line.build[0].min_cash == 0.0 and line.build[1].min_cash == 600.0
+    assert all(s.min_cash == 0.0 for s in line.build)
     assert all(s.by_round == PL.NEVER_ROUND for s in line.build)
+
+
+def _long_medoid(match_id="L1", **kw):
+    """Eight purchases with a targeting change between the second and third (Ninja -> Strong at r2)."""
+    steps = [_step(0, "place", 1, 300.0, 0, "BananaFarm"), _step(1, "place", 1, 600.0, 1, "NinjaMonkey"),
+             _step(2, "target", 2, None, 1, mode="Strong"),
+             _step(3, "upgrade", 2, 700.0, 0, path=0, tier=1), _step(4, "upgrade", 2, 500.0, 1, path=1, tier=1),
+             _step(5, "place", 3, 900.0, 2, "BoomerangThrower"), _step(6, "upgrade", 4, 1000.0, 0, path=0, tier=2),
+             _step(7, "upgrade", 5, 1000.0, 2, path=0, tier=1), _step(8, "upgrade", 6, 1500.0, 1, path=1, tier=2)]
+    return _row(match_id, 0, 1.0, "win", steps, [_eco(3, 400.0), _eco(4, 400.0)], **kw)
+
+
+def test_opening_keeps_k_purchases_with_spots_and_modes():
+    """[pro-openings] The opening is the built order's prefix ending at the sixth purchase: the target step between
+    the purchases kept with its mode, the recorded spot / side on the place steps, the last two upgrades left out;
+    ``opening_k`` sets the length (0 = every step) and is recorded in ``meta.pro.params``."""
+    row = _with_spots(_long_medoid(), [(30.0, 40.0), (55.5, 60.0), (70.0, 80.0)])
+    built = PL.build_all([row], price=price)
+    line = next(ln for c, ln, _ in built if c.map == "park")
+    assert [(s.kind, s.ref, s.mode) for s in line.build] == [
+        ("place", "t0", ""), ("place", "t1", ""), ("target", "t1", "Strong"), ("upgrade", "t0", ""),
+        ("upgrade", "t1", ""), ("place", "t2", ""), ("upgrade", "t0", "")]
+    assert sum(s.kind in ("place", "upgrade") for s in line.build) == PL.OPENING_K == 6
+    assert [(s.position, s.position_side) for s in line.build if s.kind == "place"] == [
+        ((30.0, 40.0), "left"), ((55.5, 60.0), "left"), ((70.0, 80.0), "left")]
+    assert all(s.min_cash == 0.0 for s in line.build) and len(line.eco) == 1
+    assert line.meta["pro"]["params"]["opening_k"] == 6 and line.meta["pro"]["opening"]["medoid_steps"] == 9
+    short = next(ln for c, ln, _ in PL.build_all([row], price=price, opening_k=2) if c.map == "park")
+    assert [s.kind for s in short.build] == ["place", "place"] and short.meta["pro"]["params"]["opening_k"] == 2
+    every = next(ln for c, ln, _ in PL.build_all([row], price=price, opening_k=0) if c.map == "park")
+    assert len(every.build) == 9 and all(s.min_cash == 0.0 for s in every.build)
+
+
+# ---------------------------------------------------------------------------------------------------- the gate
+
+def _boss(row, room="Bloonarius Boss Arena"):
+    return {**row, "room": {"name": room, "icon": ""}}
+
+
+def test_gate_drops_short_games_boss_rooms_and_other_rules():
+    """[pro-openings] One long row (r12), one short row (r6 < MIN_ROUNDS 10), one boss-room row (its own room), one
+    row whose match is a boss room in the dataset's rooms, one row of another rule group: only the long row and a
+    ZOMG row enter; the counts are recorded in every line's ``meta.pro.filter``."""
+    long_ = player_a()
+    short = {**player_b(), "last_round": 6}
+    boss = _boss({**player_a(), "match_id": "m7"})
+    lych = {**player_a(), "match_id": "m8"}  # no room of its own: the dataset's
+    boosts = {**player_a(), "match_id": "m9", "mode": "Arena", "ruleset": "FreePowerups_BoostsOnly"}
+    zomg = _boss({**player_b(), "match_id": "m10"}, room="ZOMG Superdome")
+    rows = [long_, short, boss, lych, boosts, zomg]
+    rooms = {"m1": "ZOMG Superdome", "m8": "Lych Boss Arena"}
+    kept, n = PL.gate_rows([PL.seq_row(r) for r in rows], rooms=rooms)
+    assert [(s.match_id, s.slot) for s in kept] == [("m1", 0), ("m10", 1)]
+    assert n == {"rows": 6, "other_rules": 1, "boss_room": 2, "short": 1, "kept": 2, "room_unknown": 0}
+    # without the dataset's rooms m8 is kept (room unknown); --keep-boss-rooms / min_rounds 0 / no group check
+    kept2, n2 = PL.gate_rows([PL.seq_row(r) for r in rows])
+    assert ("m8", 0) in [(s.match_id, s.slot) for s in kept2] and n2["room_unknown"] == 2 and n2["boss_room"] == 1
+    assert PL.gate_rows([PL.seq_row(r) for r in rows], rooms=rooms, boss_rooms=None)[1]["boss_room"] == 0
+    assert PL.gate_rows([PL.seq_row(r) for r in rows], rooms=rooms, min_rounds=0)[1]["short"] == 0
+    assert PL.gate_rows([PL.seq_row(r) for r in rows], rooms=rooms, group=None)[1]["other_rules"] == 0
+    built = PL.build_all(rows, price=price, rooms=rooms)
+    c, line, _ = next(x for x in built if x[0].map == "park")
+    assert sorted(m.match_id for cl in next(x[2] for x in built if x[0].map == "park") for m in cl.members) == \
+        ["m1", "m10"]
+    pro = line.meta["pro"]
+    assert pro["params"]["min_rounds"] == PL.MIN_ROUNDS == 10
+    assert pro["filter"] == {"group": "Arena/Default", "min_rounds": 10, "boss_rooms": PL.BOSS_ROOMS, "dropped": n}
+    assert "bloonarius" in PL.BOSS_ROOMS and "zomg" not in PL.BOSS_ROOMS
+    assert pro["members"][0]["last_round"] == 12
+
+
+def test_cli_report_prints_the_gate(tmp_path, capsys):
+    pytest.importorskip("bloonsim.data.gamedata")
+    from bloonsim.data import gamedata
+
+    try:
+        gamedata.load_game_data()
+    except Exception:  # noqa: BLE001
+        pytest.skip("game data not available")
+    rows = [player_a(), {**player_b(), "last_round": 6}, _boss({**player_a(), "match_id": "m7"})]
+    t = tmp_path / "seq.json"
+    t.write_text(json.dumps({"groups": {"Arena/Default": {"sequences": rows}}}))
+    out = tmp_path / "plans"
+    assert PL._main(["build", "--table", str(t), "--out", str(out), "--report"]) == 0
+    text = capsys.readouterr().out
+    assert "gate: 3 rows, 1 kept; dropped 2 (other rules 0 [group Arena/Default], boss room 1" in text
+    assert "shorter than 10 rounds 1)" in text and "rooms: the rows' own only" in text and not out.exists()
+    assert PL._main(["build", "--table", str(t), "--out", str(out), "--report", "--min-rounds", "4",
+                     "--keep-boss-rooms"]) == 0
+    assert "gate: 3 rows, 3 kept" in capsys.readouterr().out
 
 
 def test_eco_windows_store_the_rate():
     """[pro-eco-rate] Each window's policy carries the smoothed eco-send rate of its first round (eco sends per
     member still playing, mean over rounds r-1..r+1 clipped to [first eco round, last], 2 decimals) as
     ``sends_per_round``; the windows without eco store none (a planner ``eco_toggle`` turning one on must not get a
-    quota of zero)."""
-    _, line, _ = _top([player_a(), player_b(), player_other()])
-    assert [(w.from_round, w.policy.sends_per_round) for w in line.eco] == [
+    quota of zero). [pro-openings] The openings carry no eco windows; :func:`eco_windows` builds the full recorded
+    lines' (one member) and is checked on the members directly."""
+    eight = [PL.seq_row({**r, "last_round": 8}) for r in (player_a(), player_b())]  # the park cluster's members
+    assert [(w.from_round, w.policy.sends_per_round) for w in PL.eco_windows(eight, EcoPolicy())] == [
         (0, None), (3, 2.0), (6, 0.17)]
     members = [PL.seq_row(r) for r in (player_a(), player_b(), {**player_b(), "match_id": "m9", "eco_sends": [
         _eco(3, 450.0)]})]
@@ -211,17 +305,18 @@ def test_a_trailing_off_window_is_dropped():
 
 def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
     """``sends_per_round`` is written to and read from the line JSON (``EcoWindow.policy``); a policy without it
-    (None) writes no key, so every line stored before it serialises unchanged."""
-    from bloonsim.decision.lines import line_from_dict, line_to_dict, strategy_line
+    (None) writes no key, so every line stored before it serialises unchanged. [pro-openings] A stored opening has
+    one eco window without a quota (before: the members' windows, ``[None, 2.0, 0.17]``)."""
+    from bloonsim.decision.lines import is_opening, line_from_dict, line_to_dict, strategy_line
     from bloonsim.players.scripted import config_from_dict
 
     built = PL.build_all([player_a(), player_b()], price=price)
     PL.write_lines(built, tmp_path)
     d = json.loads((tmp_path / "park" / f"{KEY}.json").read_text())
-    assert [w["policy"].get("sends_per_round") for w in d["eco"]] == [None, 2.0, 0.17]
-    assert "sends_per_round" not in d["eco"][0]["policy"]
+    assert len(d["eco"]) == 1 and "sends_per_round" not in d["eco"][0]["policy"] and d["eco"][0]["from_round"] == 0
+    assert all(st["min_cash"] == 0.0 for st in d["build"])
     back = load_line(tmp_path / "park" / f"{KEY}.json")
-    assert [w.policy.sends_per_round for w in back.eco] == [None, 2.0, 0.17]
+    assert [w.policy.sends_per_round for w in back.eco] == [None] and is_opening(back)
     meta = strategy_line("meta", rushes=False)
     dm = line_to_dict(meta)
     assert all("sends_per_round" not in w["policy"] for w in dm["eco"]) and "sends_per_round" not in dm["base"]["eco"]
@@ -342,6 +437,23 @@ def test_planner_resolves_the_written_line(tmp_path):
     assert pooled.name == f"pro__pool_{KEY}"
 
 
+def test_planner_plays_an_opening_with_the_players_own_eco(tmp_path):
+    """[pro-openings] The Planner replaces an opening's placeholder eco window by its fallback strategy line's eco
+    (the player's own default eco policy); the build order is the opening's. A line that is not an opening keeps
+    its own eco (``test_loadouts.test_planner_line_for_resolves_map_then_pool_then_fallback``)."""
+    from bloonsim.decision.lines import strategy_line
+    from bloonsim.decision.planner import Planner
+
+    PL.write_lines(PL.build_all([player_a(), player_b()], price=price), tmp_path)
+    stored = load_line(tmp_path / "park" / f"{KEY}.json")
+    for fallback in ("meta", "easy"):
+        p = Planner(pro_dir=str(tmp_path), fallback=fallback)
+        line = p.line_for("park", LOADOUT)
+        assert line.eco == strategy_line(fallback).eco and line.build == stored.build, fallback
+        assert line.to_config().eco == strategy_line(fallback).eco[0].policy
+    assert strategy_line("easy").eco != strategy_line("meta").eco  # the two fallbacks differ
+
+
 def test_cluster_window_is_settable(monkeypatch):
     """[pro-openings] ``set_cluster_params`` / ``build --k --k0 --max-edit``: player_other differs from player_a in
     the first purchase, so the two never merge; players a and b share six purchases and differ by one edit later: at
@@ -360,8 +472,10 @@ def test_cluster_window_is_settable(monkeypatch):
     c = PL.cluster([a, b, o], map_name="park", key=KEY)
     assert [len(x.members) for x in c] == [2, 1]
     line = PL.build_line(c[0], price=price)
-    assert line.meta["pro"]["params"] == {"K": 6, "K0": 3, "max_edit": 0, "rate_factor": PL.RATE_FACTOR,
-                                          "never_round": PL.NEVER_ROUND, "min_cash_cap": PL.MIN_CASH_CAP}
+    # [pro-openings] rate_factor / min_cash_cap left the params (no eco windows, no min_cash); opening_k / min_rounds
+    # joined them
+    assert line.meta["pro"]["params"] == {"K": 6, "K0": 3, "max_edit": 0, "opening_k": PL.OPENING_K,
+                                          "min_rounds": PL.MIN_ROUNDS, "never_round": PL.NEVER_ROUND, "min_cash": 0}
 
 
 def test_report_lists_clusters():

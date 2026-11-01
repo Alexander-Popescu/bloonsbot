@@ -1,13 +1,39 @@
-"""Pro opening lines from recorded top-100 players' purchase sequences (branch ``pro-lines``, brief B3 of
-``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 3).
+"""Pro openings from recorded pro players' purchase sequences (branch ``pro-lines``, brief B3 of
+``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 3; openings since 2026-11-01, branch ``pro-openings``).
 
 Input: the ``sequences`` table of ``trace.dataset_tables`` (one row per player; columns
 ``dataset_tables.SEQUENCE_COLUMNS`` / ``STEP_COLUMNS`` / ``ECO_SEND_COLUMNS``), read only through :func:`seq_row`
 so a column rename lands in one place. Output: one :class:`~bloonsim.decision.lines.Line` per ``(map, loadout)``
 cluster, written to ``decision/plans/pro/<map>/<loadout key>.json`` (the pooled fallback per loadout to
 ``plans/pro/_pool/<key>.json``), the layout ``planner.Planner.line_for(map, towers)`` resolves (branch
-``pro-loadout``). Lines carry ``meta.pro`` provenance and **no** ``meta.eval``: the slow ``evaluate_lines`` gate is the
-planner owner's step (section 3.4), the ``evaluate`` command below.
+``pro-loadout``). Lines carry ``meta.pro`` provenance and **no** ``meta.eval`` (ROADMAP B10 retired: no stored-lines
+gate, no ``prolines evaluate`` sweep).
+
+**Openings (2026-11-01, review ``docs/REVIEW_FRESH_2026-11-01.md`` §7.4; section 3 "Review 2026-11-01").** 303 of
+the 339 lines built before rested on one game, 24 on games shorter than 10 rounds, and their ``min_cash`` gates and
+eco windows froze the bot's income (``results/pro_paired_2026-11-01.md``, ``pro_reacting_2026-11-01.md``
+Readings). A built line is now an **opening**:
+
+* the **gate** before clustering (per map and pool alike, :func:`gate_rows`): a row of another rule group than
+  ``--group`` (default :data:`GROUP` = :data:`NORMAL_RULES`, the standard Arena ruleset; a tables file is read by
+  group already, a row that names its ``mode`` / ``ruleset`` is checked too), a row whose game ended before round
+  :data:`MIN_ROUNDS` = 10 (``last_round < N``, ``--min-rounds N``) and a row from a boss arena (room name words
+  ``dataset_tables.BOSS_ROOM_WORDS``; the row's ``room`` or the dataset's ``matches.jsonl`` room of its match,
+  :func:`load_rooms`; ``--keep-boss-rooms`` turns it off) never enter a cluster. The rule group, ``min_rounds``, the
+  boss words and the dropped counts are recorded in ``meta.pro.filter`` (``min_rounds`` and ``opening_k`` also in
+  ``meta.pro.params``); ``--report`` prints the counts;
+* the build order is the first :data:`OPENING_K` = 6 purchases (place / upgrade steps, ``--opening-k``) of the
+  medoid's steps, with the target steps between them (:func:`opening_steps`), their book slots, recorded spots /
+  ``position_side`` (per-map lines) and targeting modes; **no** ``min_cash`` (0 on every step); ``min_round`` = the
+  members' p25 and ``by_round`` = :data:`NEVER_ROUND` as below;
+* **no eco windows**: ``eco`` = one window from round 0 holding the base line's default eco policy (a placeholder:
+  a line needs one) and ``meta.pro.eco`` = ``lines.OPENING_ECO``; the ``Planner`` plays an opening with its
+  fallback strategy line's eco (``lines.with_default_eco``), the player's own default eco policy, never the
+  members' quota. :func:`eco_windows` stays for the full recorded lines.
+
+Everything after the opening (eco, farms, tower value, defence) is the player's own (section 3b's per-round profiles
+when they land). The bullet list below is the clustering as implemented; its gate and eco paragraphs are history
+where they contradict the paragraph above.
 
 Section 3.2, as implemented:
 
@@ -52,9 +78,11 @@ Section 3.2, as implemented:
   towers, validated through ``line_from_dict`` -> ``to_config``.
 
 Builder: ``python -m bloonsim.decision.prolines build [--dataset DIR | --table FILE] [--group G] [--out DIR]
-[--maps ...] [--report]``.
+[--maps ...] [--report] [--k N --k0 N --max-edit N] [--min-rounds 10] [--opening-k 6] [--boss-rooms WORDS |
+--keep-boss-rooms]`` (with ``--table``, the rooms come from the rows, or from ``--dataset`` when it is given too).
 
-Evaluation (2026-10-31, the planner owner's step of section 3.4): ``python -m bloonsim.decision.prolines evaluate
+Evaluation (2026-10-31, the planner owner's step of section 3.4; **retired 2026-11-01 with ROADMAP B10**, the code
+kept): ``python -m bloonsim.decision.prolines evaluate
 [--plans-dir DIR] [--maps a,b] [--pool-only | --no-pool] [--pool-map park] [--min-members N] [--workers 8]
 [--batch 8] [--limit N] [--dry] [--report PATH] [EvalConfig flags]`` runs ``planner.evaluate_lines`` on every pro
 line (``<map>/<key>.json`` on its map, ``_pool/<key>.json`` on ``--pool-map``) and writes back the same file with
@@ -89,8 +117,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from bloonsim.decision.lines import PLANS_DIR, EcoWindow, Line, LineStep, line_from_dict, line_to_dict, save_line, \
-    strategy_line
+from bloonsim.decision.lines import OPENING_ECO, PLANS_DIR, EcoWindow, Line, LineStep, line_from_dict, line_to_dict, \
+    save_line, strategy_line
+from bloonsim.trace.dataset_tables import BOSS_ROOM_WORDS
 
 #: purchases in the purchase key, the prefix that must agree, the edit distance allowed inside a cluster
 K = 12
@@ -106,8 +135,17 @@ TAIL_ROUNDS = 3
 #: the plans directory of the pro lines and the pooled sub-directory
 PRO_DIR = PLANS_DIR / "pro"
 POOL = "_pool"
-GROUP = "Arena/Default"
+#: [pro-openings] the normal-rules group (the standard Arena ruleset, ROADMAP scope 2026-11-01): the only rows built
+NORMAL_RULES = "Arena/Default"
+GROUP = NORMAL_RULES
 STEP_KINDS = ("place", "upgrade", "sell", "target")
+#: [pro-openings] a row whose game ended before this round never enters a cluster (``build --min-rounds``)
+MIN_ROUNDS = 10
+#: [pro-openings] the purchases (place / upgrade steps) of the medoid an opening keeps (``build --opening-k``)
+OPENING_K = 6
+#: [pro-openings] the boss-arena room words whose rows never enter a cluster (None = keep them)
+BOSS_ROOMS: str | None = BOSS_ROOM_WORDS
+PURCHASE_KINDS = ("place", "upgrade")
 
 #: ``price(kind, tower_type, path, tier) -> dollars | None`` (``tier`` = the tier bought, 1-based)
 PriceFn = Callable[[str, str, int, int], "float | None"]
@@ -164,6 +202,18 @@ class Seq:
     steps: tuple[Step, ...]
     eco_sends: tuple[EcoSend, ...]
     eco_by_round: Mapping[int, int] = field(default_factory=dict)
+    #: [pro-openings] the row's own room text (name + icon) and ``mode/ruleset`` when it names them (the dataset's
+    #: ``sequences`` rows do not: the room then comes from :func:`load_rooms`, the group from the tables file)
+    room: str | None = None
+    rules: str | None = None
+
+
+def _room_text(v: Any) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, Mapping):
+        return f"{v.get('name') or ''} {v.get('icon') or ''}".strip() or None
+    return str(v).strip() or None
 
 
 def _f(v: Any) -> float | None:
@@ -188,7 +238,53 @@ def seq_row(row: Mapping[str, Any]) -> Seq:
                slot=int(row["slot"]), name=row.get("name"), rank=_i(row.get("rank")), loadout=loadout,
                key=str(row.get("loadout_key") or loadout_key(loadout)), weight=float(row["weight"]),
                result=row.get("result"), last_round=int(row.get("last_round") or 0),
-               purchase_key=tuple(row["purchase_key"]), steps=steps, eco_sends=eco, eco_by_round=by_round)
+               purchase_key=tuple(row["purchase_key"]), steps=steps, eco_sends=eco, eco_by_round=by_round,
+               room=_room_text(row.get("room")),
+               rules=f"{row.get('mode')}/{row.get('ruleset')}" if row.get("mode") or row.get("ruleset") else None)
+
+
+# =====================================================================================================
+# the gate: normal rules, whole games, no boss arenas (2026-11-01)
+# =====================================================================================================
+
+GATE_KEYS = ("rows", "other_rules", "boss_room", "short", "kept", "room_unknown")
+
+
+def gate_rows(seqs: Iterable[Seq], *, group: str | None = GROUP, min_rounds: int = MIN_ROUNDS,
+              boss_rooms: str | None = BOSS_ROOMS,
+              rooms: Mapping[str, str | None] | None = None) -> tuple[list[Seq], dict[str, int]]:
+    """``(kept, counts)``: the rows that enter the clustering. Dropped, each under its first reason: a row that names
+    another ``mode/ruleset`` than ``group`` (``other_rules``; None = no check), a row from a boss-arena room
+    (``boss_room``: its room text, else ``rooms[match_id]``, holds one of the comma-separated ``boss_rooms`` words,
+    case-insensitive, ``dataset_tables.room_is_pro``'s rule; None = no check) and a row whose game ended before
+    round ``min_rounds`` (``short``: ``last_round < min_rounds``). ``room_unknown`` counts the kept rows whose room is
+    not known (kept: the pro tables admit only rows of known pro rooms)."""
+    from bloonsim.trace.dataset_tables import room_is_pro
+
+    n = dict.fromkeys(GATE_KEYS, 0)
+    kept: list[Seq] = []
+    for s in seqs:
+        n["rows"] += 1
+        if group is not None and s.rules is not None and s.rules != group:
+            n["other_rules"] += 1
+            continue
+        room = s.room if s.room is not None else _room_text((rooms or {}).get(s.match_id))
+        if boss_rooms and room and room_is_pro({"room": {"name": room}}, boss_rooms):
+            n["boss_room"] += 1
+            continue
+        if s.last_round < int(min_rounds):
+            n["short"] += 1
+            continue
+        n["room_unknown"] += room is None
+        kept.append(s)
+    n["kept"] = len(kept)
+    return kept, n
+
+
+def gate_summary(n: Mapping[str, int], *, group: str | None, min_rounds: int, boss_rooms: str | None) -> str:
+    return (f"gate: {n['rows']} rows, {n['kept']} kept; dropped {n['rows'] - n['kept']} (other rules "
+            f"{n['other_rules']} [group {group}], boss room {n['boss_room']} [{boss_rooms or 'off'}], shorter than "
+            f"{min_rounds} rounds {n['short']}); room unknown {n['room_unknown']} (kept)")
 
 
 # =====================================================================================================
@@ -464,21 +560,46 @@ def eco_windows(members: Sequence[Seq], policy: Any) -> tuple[EcoWindow, ...]:
 # lines
 # =====================================================================================================
 
+def opening_steps(steps: Sequence[LineStep], k: int = OPENING_K) -> tuple[LineStep, ...]:
+    """[pro-openings] The opening of a built order: its prefix that ends with the ``k``-th purchase (place / upgrade
+    step), the target / sell steps between the purchases included, nothing after it (``k <= 0``: every step), each
+    step with ``min_cash`` 0."""
+    out: list[LineStep] = []
+    bought = 0
+    for s in steps:
+        if 0 < k <= bought:
+            break
+        bought += s.kind in PURCHASE_KINDS
+        out.append(replace(s, min_cash=0.0))
+    return tuple(out)
+
+
 def build_line(c: Cluster, *, price: PriceFn | None = None, base: Line | None = None,
-               dataset: Mapping[str, Any] | None = None, group: str = GROUP) -> Line:
-    """The validated line of cluster ``c`` (``meta.pro`` provenance, no ``meta.eval``)."""
+               dataset: Mapping[str, Any] | None = None, group: str | None = GROUP, opening_k: int = OPENING_K,
+               min_rounds: int = MIN_ROUNDS, boss_rooms: str | None = BOSS_ROOMS,
+               gate: Mapping[str, int] | None = None) -> Line:
+    """The validated opening of cluster ``c`` (module docstring; ``meta.pro`` provenance, no ``meta.eval``):
+    :func:`opening_steps` of the medoid's built order, one eco window from round 0 (``base``'s first window, a
+    placeholder: ``meta.pro.eco`` = ``lines.OPENING_ECO``). ``group`` / ``min_rounds`` / ``boss_rooms`` / ``gate``
+    (the :func:`gate_rows` counts) are recorded in ``meta.pro.filter``."""
     ref = base if base is not None else strategy_line("meta", rushes=False)
     med = medoid(c)
     towers = c.towers
-    build = build_steps(med, c.members, towers, price, spots=bool(c.map))
-    eco = eco_windows(c.members, ref.eco[0].policy)
+    full = build_steps(med, c.members, towers, price, spots=bool(c.map))
+    build = opening_steps(full, opening_k)
+    eco = (replace(ref.eco[0], from_round=0),)
     meta = {"pro": {"cluster": c.id, "map": c.map or POOL, "loadout_key": c.key, "group": group,
-                    "weight": round(c.weight, 4), "gates": "arena",
+                    "weight": round(c.weight, 4), "gates": "arena", "eco": OPENING_ECO,
+                    "opening": {"purchases": sum(1 for s in build if s.kind in PURCHASE_KINDS), "steps": len(build),
+                                "medoid_steps": len(full)},
                     "medoid": {"match_id": med.match_id, "slot": med.slot},
                     "members": [{"match_id": m.match_id, "slot": m.slot, "side": m.side, "name": m.name,
-                                 "rank": m.rank, "weight": m.weight, "result": m.result} for m in c.members],
-                    "params": {"K": K, "K0": K0, "max_edit": MAX_EDIT, "rate_factor": RATE_FACTOR,
-                               "never_round": NEVER_ROUND, "min_cash_cap": MIN_CASH_CAP},
+                                 "rank": m.rank, "weight": m.weight, "result": m.result,
+                                 "last_round": m.last_round} for m in c.members],
+                    "params": {"K": K, "K0": K0, "max_edit": MAX_EDIT, "opening_k": int(opening_k),
+                               "min_rounds": int(min_rounds), "never_round": NEVER_ROUND, "min_cash": 0},
+                    "filter": {"group": group, "min_rounds": int(min_rounds), "boss_rooms": boss_rooms,
+                               "dropped": dict(gate) if gate is not None else None},
                     "dataset": dict(dataset or {})}}
     name = f"pro_{c.map or POOL}_{c.key}"
     line = Line(name=name, eco=eco, build=build, base=replace(ref.base, towers=towers, name=name),
@@ -493,14 +614,19 @@ def line_path(c: Cluster, out_dir: str | Path | None = None) -> Path:
 
 def build_all(rows: Iterable[Mapping[str, Any]], *, maps: Sequence[str] | None = None, pool: bool = True,
               price: PriceFn | None = None, dataset: Mapping[str, Any] | None = None,
-              group: str = GROUP) -> list[tuple[Cluster, Line, list[Cluster]]]:
-    """Per ``(map, loadout)`` (and pooled loadout): ``(top cluster, its line, every cluster of that key)``."""
-    seqs = [seq_row(r) for r in rows]
+              group: str | None = GROUP, min_rounds: int = MIN_ROUNDS, opening_k: int = OPENING_K,
+              boss_rooms: str | None = BOSS_ROOMS, rooms: Mapping[str, Any] | None = None,
+              ) -> list[tuple[Cluster, Line, list[Cluster]]]:
+    """Per ``(map, loadout)`` (and pooled loadout): ``(top cluster, its opening, every cluster of that key)``, from
+    the rows that pass :func:`gate_rows` (``rooms``: ``match_id -> room`` for the rows that carry none)."""
+    seqs, n = gate_rows((seq_row(r) for r in rows), group=group, min_rounds=min_rounds, boss_rooms=boss_rooms,
+                        rooms=rooms)
     cs = clusters_by_loadout(seqs, maps=maps, pool=pool)
     by: dict[tuple[str, str], list[Cluster]] = {}
     for c in cs:
         by.setdefault((c.map, c.key), []).append(c)
-    return [(v[0], build_line(v[0], price=price, dataset=dataset, group=group), v) for v in by.values()]
+    return [(v[0], build_line(v[0], price=price, dataset=dataset, group=group, opening_k=opening_k,
+                              min_rounds=min_rounds, boss_rooms=boss_rooms, gate=n), v) for v in by.values()]
 
 
 def write_lines(built: Sequence[tuple[Cluster, Line, Any]], out_dir: str | Path | None = None) -> list[Path]:
@@ -1071,6 +1197,25 @@ def load_rows(*, dataset: str | Path | None = None, table: str | Path | None = N
     return list(rows), prov
 
 
+def load_rooms(dataset: str | Path | None = None) -> dict[str, str | None] | None:
+    """[pro-openings] ``match_id -> room text`` of the dataset's matches (``matches.jsonl``), a roomless trace judged
+    by its replay twin's room (``dataset_tables.known_rooms``, with the ``duplicates`` of ``pro_tables.json`` when it
+    has them); None when the dataset has no matches file."""
+    from bloonsim.trace import dataset as DS
+    from bloonsim.trace import dataset_tables as DT
+
+    ds = Path(dataset) if dataset is not None else DS.default_dataset_dir()
+    if not (ds / DS.MATCHES).is_file():
+        return None
+    recs = DS.load_matches(ds)
+    dups = None
+    t = ds / "pro_tables.json"
+    if t.is_file():
+        d = json.loads(t.read_text(encoding="utf-8"))
+        dups = d.get("duplicates") if isinstance(d, dict) else None
+    return {mid: _room_text(r) for mid, r in DT.known_rooms(recs, dups).items()}
+
+
 def _eval_config(a: argparse.Namespace) -> Any:
     """The planner ``eval`` command's EvalConfig flags; every default is ``EvalConfig()``'s (the stored-lines test
     gate requires the default ``vuln_forks``)."""
@@ -1148,6 +1293,15 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
     b.add_argument("--k", type=int, default=None, help=f"purchases in the purchase key (default {K})")
     b.add_argument("--k0", type=int, default=None, help=f"prefix that must agree (default {K0})")
     b.add_argument("--max-edit", type=int, default=None, help=f"edit distance allowed inside a cluster (default {MAX_EDIT})")
+    # [pro-openings] 2026-11-01: the gate before clustering and the opening's length
+    b.add_argument("--min-rounds", type=int, default=MIN_ROUNDS,
+                   help="drop rows whose game ended before this round (default %(default)s)")
+    b.add_argument("--opening-k", type=int, default=OPENING_K,
+                   help="purchases of the medoid an opening keeps (default %(default)s; 0 = all)")
+    bg = b.add_mutually_exclusive_group()
+    bg.add_argument("--boss-rooms", default=BOSS_ROOMS, help="boss-arena room words whose rows are dropped "
+                                                             "(default %(default)s)")
+    bg.add_argument("--keep-boss-rooms", action="store_true", help="no boss-room exclusion")
     e = sub.add_parser("evaluate", help="evaluate the stored pro lines (planner.evaluate_lines) and record meta.eval / "
                                         "meta.eval_config in each file (the planner owner's step, section 3.4)")
     e.add_argument("--plans-dir", default=None, help=f"pro plans directory (default {PRO_DIR})")
@@ -1187,10 +1341,18 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
         return _main_full(a)
     set_cluster_params(k=a.k, k0=a.k0, max_edit=a.max_edit)
     rows, prov = load_rows(dataset=a.dataset, table=a.table, group=a.group)
+    # [pro-openings] the rooms of rows that carry none: the dataset's matches (with --table only when --dataset is
+    # given too)
+    rooms = load_rooms(a.dataset) if a.table is None or a.dataset is not None else None
+    boss = None if a.keep_boss_rooms else (a.boss_rooms or None)
+    gate = dict(group=a.group, min_rounds=a.min_rounds, boss_rooms=boss)
+    _, counts = gate_rows((seq_row(r) for r in rows), rooms=rooms, **gate)
+    print(gate_summary(counts, **gate) + ("" if rooms is not None else "; rooms: the rows' own only"))
     from bloonsim.data.gamedata import load_game_data
 
     price = price_from_gd(load_game_data())
-    built = build_all(rows, maps=a.maps, pool=not a.no_pool, price=price, dataset=prov, group=a.group)
+    built = build_all(rows, maps=a.maps, pool=not a.no_pool, price=price, dataset=prov, opening_k=a.opening_k,
+                      rooms=rooms, **gate)
     print(report(built))
     if not a.report:
         for p in write_lines(built, a.out):
