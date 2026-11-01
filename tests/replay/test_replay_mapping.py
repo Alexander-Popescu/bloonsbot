@@ -104,7 +104,7 @@ def test_aircraft_commands_name_the_placed_tower_with_the_sim_commands():
         (1.5, 0, synth.ev(24, "II", 2750, 32)),          # Pursuit
         (1.6, 0, synth.ev(28, "Iffff", 2750, 1.0, 2.0, 3.0, 4.0)),
         (1.7, 0, synth.ev(24, "II", 2750, 3)),           # not one mode bit: kept as the replay names it
-        (1.8, 0, synth.ev(27, "Iff", 4444, 1.0, 1.0)),   # an aircraft of a tower never seen
+        (1.8, 0, synth.ev(24, "II", 4444, 8)),           # an aircraft of a tower never seen
     ]
     r = parse_replay(synth.container(msgs))
     acts = [a for a in r.actions if isinstance(a.action, A.TowerCommand)]
@@ -116,8 +116,9 @@ def test_aircraft_commands_name_the_placed_tower_with_the_sim_commands():
         A.TowerCommand(2749, "flight_mode", ("Pursuit",)),
         A.TowerCommand(2749, "patrol", (bx + 1.0, by + 2.0, bx + 3.0, by + 4.0)),
         A.TowerCommand(2749, "flight_path", (3,)),
-        A.TowerCommand(4444, "move_target", (121.0, 161.0)),
+        A.TowerCommand(4444, "flight_mode", ("LockInPlace",)),
     ]
+    assert r.mapping_counts == {"aircraft_unresolved": 1}
     place = next(i for i, a in enumerate(r.actions) if isinstance(a.action, A.PlaceTower))
     assert all(a.place_ref == place and a.game_tower_id == 2749 for a in acts[:6])
     assert acts[6].place_ref is None and acts[6].note
@@ -171,6 +172,67 @@ def test_heli_event_24_stays_a_mode_bit():
         A.TowerCommand(2749, "flight_mode", ("FollowPlayer",)),
         A.TowerCommand(2749, "flight_mode", ("FollowPath",)),
     ]
+
+
+def test_opponent_echo_of_a_build_time_target_is_dropped():
+    """[sub-ids] case 3: both clients send the build-time event 27 (0, -15) of a new Ace / Heli Pilot plane. The
+    owner's copy names its own 15-message sub-tower (-> the placed tower, unchanged); the opponent's copy names an id
+    its own stream never listed. Before: ``move_target`` on that raw id, refused ``no_such_tower`` (DUDOAVB 2)."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.0, 1, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 1, synth.built(1310, "MonkeyAce", 10.0, 20.0, subs=(1311,))),
+        (1.2, 1, synth.ev(27, "Iff", 1311, 0.0, -15.0)),  # the owner's own copy
+        (1.25, 0, synth.ev(27, "Iff", 1311, 0.0, -15.0)),  # the opponent's echo
+    ]
+    r = parse_replay(synth.container(msgs))
+    cmds = [(a.player, a.action) for a in r.actions if isinstance(a.action, A.TowerCommand)]
+    assert cmds == [(1, A.TowerCommand(1310, "move_target", (130.0, 165.0)))]  # no command of player 0 on 1311
+    assert r.mapping_counts == {"move_target_echo": 1}
+
+
+def test_launched_plane_creation_target_is_dropped():
+    """[sub-ids] case 1: a launched plane (Aircraft Carrier, Phoenix: CLaunchAircraftTask) is never in a 15 message;
+    each client sends one event 27 per plane at its creation, in its own ids (DUEFRCU 925 / 691). The sim's launch sets
+    the same target. Before: ``move_target`` on the raw id, refused ``no_such_tower``. A 24 / 28 on such an id (none in
+    the 310 replays) stays as the replay names it, counted."""
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.0, 1, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.1, 0, synth.built(900, "DartMonkey", 10.0, 20.0)),
+        (1.2, 0, synth.ev(27, "Iff", 925, -237.5, -272.6)),
+        (1.21, 1, synth.ev(27, "Iff", 691, -227.5, -272.6)),
+        (1.3, 0, synth.ev(27, "Iff", 926, -237.5, -272.6)),
+    ]
+    r = parse_replay(synth.container(msgs))
+    assert not any(isinstance(a.action, A.TowerCommand) for a in r.actions)
+    assert r.mapping_counts == {"move_target_launched": 3}
+
+
+def test_engineer_sentry_targeting_names_a_subtower_ref():
+    """[sub-ids] case 2: an Engineer sentry (CreateTower) is never in a 15 message; its id is the client's own
+    (DUEKFFT 11384-11390). Event 23 on it -> ``SetTargeting(subtower_ref(raw))``, which the pro player binds to its own
+    sentries in recorded-id order. Before: ``SetTargeting(11386)``, refused ``no_such_tower``. Without an Engineer the
+    id stays as the replay names it."""
+    from bloonsim.trace.inputs import ordinal_ref, ref_ordinal, ref_subtower, subtower_ref
+
+    msgs = [
+        (1.0, 0, synth.gt(1.0, rnd=0, cash=650.0, income=250.0)),
+        (1.05, 0, synth.ev(23, "II", 11380, synth.TARGET["Strong"])),  # no Engineer yet: unchanged
+        (1.1, 0, synth.built(1376, "MonkeyEngineer", -33.0, 76.0)),
+        (1.2, 0, synth.ev(23, "II", 11386, synth.TARGET["Strong"])),
+        (1.3, 0, synth.ev(23, "II", 11386, synth.TARGET["First"])),
+        (1.4, 0, synth.ev(23, "II", 1376, synth.TARGET["Strong"])),  # the Engineer itself
+    ]
+    r = parse_replay(synth.container(msgs))
+    tg = [a.action for a in r.actions if isinstance(a.action, A.SetTargeting)]
+    assert tg == [A.SetTargeting(11380, "Strong"), A.SetTargeting(subtower_ref(11386), "Strong"),
+                  A.SetTargeting(subtower_ref(11386), "First"), A.SetTargeting(1376, "Strong")]
+    assert r.mapping_counts == {"sentry_targeting": 2}
+    # the ref survives the inputs file's ordinal remap and is no placement ordinal
+    assert remap_tower_ids(tg[1], {1376: -1}).tower_id == subtower_ref(11386)
+    assert ref_subtower(subtower_ref(11386)) == 11386 and ref_ordinal(subtower_ref(11386)) is None
+    assert ref_ordinal(ordinal_ref(5)) == 5 and ref_subtower(ordinal_ref(5)) is None
 
 
 def test_overclock_pick_is_a_targeted_ability_use():

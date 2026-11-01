@@ -11,7 +11,7 @@ from __future__ import annotations
 import struct
 
 TOWER = {"DartMonkey": 1 << 1, "MonkeyAce": 1 << 10, "BananaFarm": 1 << 14, "MortarTower": 1 << 15,
-         "HeliPilot": 1 << 18}
+         "HeliPilot": 1 << 18, "MonkeyEngineer": 1 << 19}
 BLOONSET = {"RedGroup1": 1 << 1, "BlueGroup1": 1 << 3, "MOABSpaced1": 1 << 20, "MOABGroup1": 1 << 21}
 TARGET = {"First": 1, "Strong": 8}
 POWER_INDEX = {"TrackPower_RedHotSpikes": 10, "TowerPower_Boost": 38}

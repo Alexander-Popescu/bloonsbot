@@ -291,3 +291,40 @@ def test_upgrade_granted_input_after_the_upgrade_does_not_wait() -> None:
     tack = ordinal_ref(0)
     _, by_tick = _drive(_spent() + [_ta(10, A.UseAbility(tack, 2)), _ta(12, A.UpgradeTower(tack, 0))], 210)
     assert by_tick[10] == [A.UseAbility(100, 2)] and by_tick[200] == [A.UpgradeTower(100, 0)]
+
+
+def test_sentry_refs_bind_to_own_subtowers_in_recorded_id_order() -> None:
+    # (h) [sub-ids] DUEKFFT slot 1: targeting on recorded sentry ids 11386, 11390, 11384, 11388 (in that order), the
+    # sentries never announced on the wire. Before: SetTargeting(11386, ...) refused no_such_tower. Each binds to a
+    # standing own sub-tower between the ones bound to its recorded neighbours, the newest of them; a ref with none
+    # waits, and is dropped at the cap; a ref whose sentry is gone is dropped
+    from bloonsim.trace.inputs import subtower_ref
+
+    eng = FakeEngine()
+    subs: dict[int, tuple[int, int]] = {500: (0, 400), 502: (0, 400), 504: (40, 400), 506: (40, 400), 508: (40, 60)}
+
+    def obs(t: int) -> Observation:
+        o = eng.obs(t)
+        tv = tuple(TowerView(id=i, type_name="Sentry", x=0.0, y=0.0, p1=0, p2=0, kind="subtower", targeting=None,
+                             ability_ready=(), sell_value=None) for i, (a, b) in subs.items() if a <= t < b)
+        return dataclasses.replace(o, my_board=dataclasses.replace(o.my_board, towers=tv))
+
+    s = subtower_ref
+    inputs = [_ta(10, A.SetTargeting(s(11386), "Strong")), _ta(50, A.SetTargeting(s(11390), "Strong")),
+              _ta(60, A.SetTargeting(s(11384), "Strong")), _ta(70, A.SetTargeting(s(11388), "First")),
+              _ta(80, A.SetTargeting(s(11392), "First")), _ta(100, A.SetTargeting(s(11386), "Last"))]
+    p = ProReplayPlayer(inputs, slot=0, gd=GD)  # type: ignore[arg-type]
+    p.reset(INFO)
+    by_tick: dict[int, list] = {}
+    for t in range(0, 1000):
+        if t == 90:
+            subs[502] = (0, 90)  # the sentry bound to 11386 expires
+        acts = p.act(obs(t))
+        if acts:
+            by_tick[t] = list(acts)
+    assert by_tick[10] == [A.SetTargeting(502, "Strong")]  # the newest standing at tick 10
+    assert by_tick[50] == [A.SetTargeting(508, "Strong")]  # the newest, after 502
+    assert by_tick[60] == [A.SetTargeting(500, "Strong")]  # below 11386: before 502
+    assert by_tick[70] == [A.SetTargeting(506, "First")]  # between 502 and 508: the newest of 504 / 506
+    assert 80 not in by_tick and 100 not in by_tick  # 11392: none after 508 (508 gone at 60); 11386: 502 gone
+    assert p.stats()["dropped_by"] == {"subtower": 2}

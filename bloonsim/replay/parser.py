@@ -106,6 +106,8 @@ class ParsedReplay:
     metadata: MatchMetadata
     messages: list[DecodedMessage]
     actions: list["ReplayAction"] = field(default_factory=list)
+    #: [sub-ids] events ``replay.mapping.map_actions`` left out or rewrote, by key (engine echoes, sentry refs)
+    mapping_counts: dict[str, int] = field(default_factory=dict)
 
     # ---- the interface consumed by the game-vs-sim diff tool ----
 
@@ -324,7 +326,7 @@ def parse_replay(data: bytes, *, sidecar: dict[str, Any] | None = None, tick_bas
     if with_actions:
         from bloonsim.replay.mapping import map_actions
 
-        rep.actions = map_actions(msgs)
+        rep.actions = map_actions(msgs, rep.mapping_counts)
     return rep
 
 

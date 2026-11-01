@@ -49,7 +49,11 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   under the same cap (``dropped_by["order"]``);
 * (g) a sale supersedes: when the ``SellTower`` of k is submitted, the earlier inputs on k still waiting (an upgrade
   the pro bought just before selling and the player could not afford here) are dropped (``dropped_by["sold"]``), and
-  so is any input on k after the sale was accepted, instead of being refused ``no_such_tower``.
+  so is any input on k after the sale was accepted, instead of being refused ``no_such_tower``;
+* (h) [sub-ids] a sub-tower ref (``trace.inputs.subtower_ref``: an Engineer sentry's targeting, named by the
+  recording's own id) binds to one of the player's own standing sub-towers in recorded-id order
+  (:meth:`ProReplayPlayer._bind_sub`); it waits while none fits and is dropped at the cap, or when its bound sentry is
+  gone (``dropped_by["subtower"]``).
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -70,6 +74,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 from bloonsim.constants import TICK_RATE_HZ
 from bloonsim.match import actions as A
+from bloonsim.trace.inputs import SUBTOWER_REF_BASE, ref_subtower
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -122,8 +127,15 @@ def _after_upgrade(a: Any) -> bool:
 def _ref_of(a: Any) -> int | None:
     """The placement ordinal k of an input's ``tower_id`` ordinal ref ``-(k+1)``, else None."""
     tid = getattr(a, "tower_id", None)
-    if isinstance(tid, int) and not isinstance(tid, bool) and tid < 0:
+    if isinstance(tid, int) and not isinstance(tid, bool) and SUBTOWER_REF_BASE < tid < 0:
         return -tid - 1
+    return None
+
+
+def _sub_of(tid: Any) -> int | None:
+    """[sub-ids] the recorded sub-tower id of a sub-tower ref (``trace.inputs.subtower_ref``), else None."""
+    if isinstance(tid, int) and not isinstance(tid, bool):
+        return ref_subtower(tid)
     return None
 
 
@@ -196,6 +208,9 @@ class ProReplayPlayer:
         self._placed: dict[int, int | None] = {}
         #: placement ordinals the player sold (its SellTower accepted)
         self._sold: set[int] = set()
+        #: [sub-ids] recorded sub-tower id -> the own sub-tower it is bound to; the own sub-towers standing now
+        self._sub_bind: dict[int, int] = {}
+        self._subs_alive: frozenset[int] = frozenset()
         self._towers: frozenset[str] = frozenset()
         self._powers: frozenset[str] = frozenset()
         self._collect_prev: dict[int, tuple[float, float]] = {}
@@ -328,6 +343,15 @@ class ProReplayPlayer:
         changes: dict[str, Any] = {}
         for f in ("tower_id", "target_tower_id"):
             tid = getattr(a, f, None)
+            raw = _sub_of(tid)
+            if raw is not None:
+                if raw in self._sub_bind and self._sub_bind[raw] not in self._subs_alive:
+                    return None, "sub_gone"
+                sim = self._bind_sub(raw)
+                if sim is None:
+                    return None, "wait_sub"
+                changes[f] = sim
+                continue
             if isinstance(tid, int) and not isinstance(tid, bool) and tid < 0:
                 k = -tid - 1
                 if k in self._sold:
@@ -341,6 +365,23 @@ class ProReplayPlayer:
         if isinstance(a, A.UpgradeTower) and a.rng_state is not None:  # a mirror's RNG copy, never an input
             changes["rng_state"] = None
         return (dataclasses.replace(a, **changes) if changes else a), None
+
+    def _bind_sub(self, raw: int) -> int | None:
+        """[sub-ids] the own sub-tower (an Engineer sentry) the recorded sub-tower id ``raw`` names. The recording
+        gives neither its parent nor its creation ordinal, only the id order (a counter: creation order), so the
+        binding keeps that order: ``raw`` binds to a standing own sub-tower not bound yet, created after the one bound
+        to the next lower recorded id and before the one bound to the next higher id; of those the newest (a pro
+        retargets a sentry right after it spawns). None while there is none (the input waits)."""
+        if raw in self._sub_bind:
+            return self._sub_bind[raw]
+        lo = max((s for r, s in self._sub_bind.items() if r < raw), default=-1)
+        hi = min((s for r, s in self._sub_bind.items() if r > raw), default=_NEVER)
+        used = set(self._sub_bind.values())
+        cands = [s for s in self._subs_alive if lo < s < hi and s not in used]
+        if not cands:
+            return None
+        self._sub_bind[raw] = max(cands)
+        return self._sub_bind[raw]
 
     def _cost(self, obs: "Observation", a: Any) -> tuple[float, str | None]:
         """(estimated price, None) or (0, a wait reason)."""
@@ -383,6 +424,7 @@ class ProReplayPlayer:
             self._reopen(self._todo[self._qi])
             self._qi += 1
         out: list[Any] = []
+        self._subs_alive = frozenset(int(tv.id) for tv in obs.my_board.towers or () if tv.kind == "subtower")
         cash = float(obs.me.cash or 0.0) - sum(s.cost for s in self._sent)
         keep: list[_Item] = []
         # (f) ordinal -> the lowest input index of an upgrade of that tower still waiting or without a result
@@ -397,8 +439,8 @@ class ProReplayPlayer:
                 self._drop(it, "power")
                 continue
             act, why = self._resolve(a)
-            if why in ("dead", "sold"):
-                self._drop(it, "ref" if why == "dead" else "sold")
+            if why in ("dead", "sold", "sub_gone"):
+                self._drop(it, {"dead": "ref", "sold": "sold", "sub_gone": "subtower"}[why])
                 continue
             k = _ref_of(a)
             if isinstance(a, A.UpgradeTower) and k is not None and t - it.tick <= self.max_defer_ticks:
@@ -412,7 +454,7 @@ class ProReplayPlayer:
                 why = "order"
             if why is not None:
                 if t - it.tick > self.max_defer_ticks:
-                    self._drop(it, why if why != "wait" else "ref")
+                    self._drop(it, {"wait": "ref", "wait_sub": "subtower"}.get(why, why))
                     continue
                 if not it.waited:
                     it.waited = True

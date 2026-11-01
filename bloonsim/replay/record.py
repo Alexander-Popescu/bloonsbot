@@ -76,7 +76,11 @@ KIND = "battles_tv_replay"
 #: corrected by the player's own purchases, sells, sends and payouts in between ([cash])
 #: 4 (2026-10-31, replay-ace-modes): an Ace's event 24 is its path button -> ``flight_path <delta>`` (``mapping``
 #: [ace-path]), no longer ``flight_mode FollowPath / Patrol`` and ``flight_path 0``
-REPLAY_EXTRACTOR_VERSION = 4
+#: 5 (2026-10-31, replay-subtower-ids): the engine-side event 27s on aircraft ids the stream never listed (the
+#: opponent's echo of an Ace / Heli Pilot build-time target, launched planes) are not inputs; an Engineer sentry's
+#: targeting names a sub-tower ref (``trace.inputs.subtower_ref``) (``mapping`` [sub-ids]); the counts are a
+#: ``derive_notes`` line
+REPLAY_EXTRACTOR_VERSION = 5
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -601,6 +605,8 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
     mode, mode_how = mode_of_room(room)
     inf = infer_ruleset(rep, mode, gd)
     notes = [f"mode: {mode_how}"] + [f"ruleset: {n}" for n in inf["notes"]]
+    if getattr(rep, "mapping_counts", None):
+        notes.append("mapping [sub-ids]: " + ", ".join(f"{k} {v}" for k, v in sorted(rep.mapping_counts.items())))
     map_name = resolve_map_name(md.map, [m[0] for m in gd.map_list]) if md.map else None
     if md.map and map_name is None:
         map_name = md.map

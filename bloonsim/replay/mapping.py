@@ -70,6 +70,16 @@ FOLLOW_PATH_TOWERS = frozenset({"MonkeyAce"})
 N_FLIGHT_PATHS = 3
 #: [overclock] largest |dx| + |dy| (px) between an Overclock's picked point and a standing tower
 OVERCLOCK_PICK_TOL = 1.0
+#: [sub-ids] towers whose sub-towers (``CreateTower``: Engineer sentries) the player can retarget; the sentries are
+#: never in a 15 message, so their ids are the client's own (10600-13400 over the 310 replays)
+SUBTOWER_PARENTS = frozenset({"MonkeyEngineer"})
+#: [sub-ids] ``map_actions(dropped=...)`` keys: engine-side event 27s that are not player inputs
+DROP_ECHO = "move_target_echo"
+DROP_LAUNCHED = "move_target_launched"
+#: [sub-ids] counted, kept as before: an aircraft event 24 / 28 on an id the stream never listed
+KEPT_UNRESOLVED = "aircraft_unresolved"
+#: [sub-ids] counted: event 23 on an Engineer sentry -> a sub-tower ref (``trace.inputs.subtower_ref``)
+MAPPED_SENTRY = "sentry_targeting"
 
 
 def _u32_f32(u: Any) -> float:
@@ -84,9 +94,17 @@ def _local(x: float, y: float) -> tuple[float, float]:
     return float(x) + cx, float(y) + cy
 
 
-def map_actions(msgs: Iterable[DecodedMessage]) -> list[ReplayAction]:
-    """Decoded messages -> sim actions, sorted by (tick, player, message index)."""
+def map_actions(msgs: Iterable[DecodedMessage], dropped: dict[str, int] | None = None) -> list[ReplayAction]:
+    """Decoded messages -> sim actions, sorted by (tick, player, message index). ``dropped`` (updated in place)
+    counts the events left out or rewritten by [sub-ids] (:data:`DROP_ECHO`, :data:`DROP_LAUNCHED`,
+    :data:`KEPT_UNRESOLVED`, :data:`MAPPED_SENTRY`)."""
+    from bloonsim.trace.inputs import subtower_ref
+
     states = {0: _PlayerState(), 1: _PlayerState()}
+    counts: dict[str, int] = dropped if dropped is not None else {}
+
+    def count(key: str) -> None:
+        counts[key] = counts.get(key, 0) + 1
     out: list[ReplayAction] = []
 
     def add(m: DecodedMessage, act: A.Action, tid: int | None = None, ref: int | None = None,
@@ -143,8 +161,20 @@ def map_actions(msgs: Iterable[DecodedMessage]) -> list[ReplayAction]:
                 st.towers[tid] = _Tower("?", 0.0, 0.0, old, -1)
         elif t == ET.OpponentTowerTargetModeChanged:
             mode = F.target_mode_name(f["mode_flag"])
-            if mode is not None:
-                add(m, A.SetTargeting(tid, mode), tid, ref)
+            if mode is None:
+                continue
+            if tw is None and tid not in st.sub_to_parent and any(o.name in SUBTOWER_PARENTS
+                                                                   for o in st.towers.values()):
+                # [sub-ids] an Engineer sentry (CreateTower: never in a 15 message, its id is the client's own; 137
+                # event 23s over the 310 replays, each from an Engineer owner's stream, 1-4 taps per sentry right
+                # after it spawns). The replay holds no creation event for it, and its ids skip (10885 / 10888 /
+                # 10890, 10931 / 10933 / 10937: the counter is shared with other local objects), so neither its
+                # parent nor its creation ordinal is on the wire; only the id order is (a counter: creation order).
+                # -> a sub-tower ref the player binds to its own sentries in that order (players.pro [sub-ids]).
+                count(MAPPED_SENTRY)
+                add(m, A.SetTargeting(subtower_ref(int(tid)), mode), tid, None, note="engineer sentry (raw id)")
+                continue
+            add(m, A.SetTargeting(tid, mode), tid, ref)
         elif t == ET.OpponentTargetPositionChanged:
             # handler @0x10021d2a6: SetManualTargetPosition(net + tower position)
             known = tw is not None and tw.place_ref >= 0
@@ -161,6 +191,21 @@ def map_actions(msgs: Iterable[DecodedMessage]) -> list[ReplayAction]:
             # [air-ref] the aircraft commands name the aircraft (a sub-tower id of the 15 message, never built
             # itself: DUSFVMK 2295 of 2314 TowerCommands, all refused as no_such_tower before); the sim's
             # TowerCommand takes the placed tower and acts on its first aircraft (engine.subtowers.tower_command)
+            if tid not in st.towers and tid not in st.sub_to_parent:
+                other = states[1 - m.client]
+                if t == ET.OpponentMovementPositionChanged:
+                    # [sub-ids] an event 27 on an aircraft id the stream never built or listed is the engine's
+                    # SetMovementTarget at the plane's creation, sent by both clients, not a player input (310
+                    # replays: 4415 of 4436 such ids get exactly one, the rest two):
+                    # * on the other stream's 15-message sub-tower: the build-time (0, -15) of the opponent's Ace /
+                    #   Heli Pilot echoed (544 of 561 are (0, -15); the owner's own copy maps to the placed tower);
+                    # * else a launched plane (Aircraft Carrier, Phoenix, Supply Drop: CLaunchAircraftTask), one per
+                    #   plane in each stream in that client's own ids, at the same tower-relative point on both
+                    #   (DUEFRCU: 925 / 691 at (-237.5, -272.6) / (-227.5, -272.6)); the sim's launch sets the same
+                    #   target itself (engine.aircraft.launch: move_target).
+                    count(DROP_ECHO if tid in other.sub_to_parent else DROP_LAUNCHED)
+                    continue
+                count(KEPT_UNRESOLVED)  # none in the 310 replays: kept as the replay names it
             parent = st.sub_to_parent.get(tid, tid)
             ptw = st.towers.get(parent)
             pref = ptw.place_ref if ptw is not None and ptw.place_ref >= 0 else None
