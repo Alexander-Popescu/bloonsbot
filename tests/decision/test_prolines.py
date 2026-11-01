@@ -769,7 +769,9 @@ def full_price(kind, tower, path, tier):
 
 
 def test_full_line_keeps_the_recorded_plan_and_drops_the_reactions():
-    line = PL.full_line(full_record(), 0, price=full_price, dataset={"dir": "synthetic"})
+    # eco_schedule=False: these tests check the eco-window form of the full line (the proline opponent's default is
+    # the eco schedule, tests/decision/test_proline_eco.py)
+    line = PL.full_line(full_record(), 0, price=full_price, dataset={"dir": "synthetic"}, eco_schedule=False)
     b = line.build
     # Ninja, its upgrade, its path-1 upgrade (the opponent's eco-only cluster is no rush), Strong, the sale: the
     # MonkeySub (lottery) and its upgrade dropped, the farm and its upgrade (in the Rainbow rush's window) reactive
@@ -800,7 +802,7 @@ def test_full_line_keeps_the_recorded_plan_and_drops_the_reactions():
 
 
 def test_full_line_schedules_the_recorded_rush():
-    line = PL.full_line(full_record(), 0, price=full_price)
+    line = PL.full_line(full_record(), 0, price=full_price, eco_schedule=False)
     (r,) = line.base.rushes  # the eco-only cluster of round 2 makes no rush
     assert r.round == 7 and r.min_cash == 0.0 and r.max_wait_s == PL.RUSH_MAX_WAIT_S
     assert r.delay_s == round(400 / 60, 2) and r.window_s == round(150 / 60 + PL.RUSH_WINDOW_SLACK_S, 2)
@@ -812,7 +814,7 @@ def test_full_line_schedules_the_recorded_rush():
 
 
 def test_full_line_literal_rule_counts_eco_only_clusters():
-    line = PL.full_line(full_record(), 0, price=full_price, eco_rushes=True)
+    line = PL.full_line(full_record(), 0, price=full_price, eco_rushes=True, eco_schedule=False)
     pro = line.meta["pro"]
     # slot 1's eco-only cluster is an opponent window now: the path-1 upgrade at tick 2200 is a reaction too
     assert pro["reactive_steps"] == 3 and len(line.build) == 4
@@ -821,7 +823,7 @@ def test_full_line_literal_rule_counts_eco_only_clusters():
 
 
 def test_full_line_of_the_other_slot_and_the_round_trip(tmp_path):
-    line = PL.full_line(full_record(), 1, price=full_price)
+    line = PL.full_line(full_record(), 1, price=full_price, eco_schedule=False)
     assert [(s.kind, s.tower) for s in line.build] == [("place", "BananaFarm")]
     assert line.build[0].position_side == "right" and line.meta["pro"]["reactive_steps"] == 0
     assert [r.round for r in line.base.rushes] == [6]  # its Rainbow rush; its eco-only cluster is none
