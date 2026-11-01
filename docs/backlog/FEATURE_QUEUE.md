@@ -185,13 +185,14 @@ tick), so a belief bound to one is not detected as late (the spend fixtures avoi
 
 ## 7. Lobby and session automation (added 2026-11-01, review §6.3, §7.9)
 
-What ROADMAP E10 needs and nothing in `bloonsim/live/` performs: the loadout pick from the loadout table
-(`PRO_DATA_TO_DEFAULTS` §1A, D5), the map skip, the power choice (normal rules, owner decision 2026-11-01),
-entering the queue, detecting the match result, stop rules (matches per session, a loss-streak stop, the medallion
-budget of `docs/strategy/LADDER_2026-11.md`), reconnect and disconnect handling, and what the bot does on an unknown
-screen. Display nothing, send nothing without the owner's go. Depends on: E4, E5, owner questions 1-2.
+What ROADMAP E10 needs and nothing in `bloonsim/live/` performs, **reduced 2026-11-01 to the in-match part** (the
+owner: "I will worry about rank / queuing etc."): the loadout pick from the loadout table (`PRO_DATA_TO_DEFAULTS`
+§1A, D5), the map skip, the power choice (normal rules), detecting the match result, reconnect and disconnect
+handling inside a match, and what the bot does on an unknown screen. Queuing, matches per session, loss-streak
+stops and the medallion budget are the owner's. Display nothing, send nothing without the owner's go. Depends on:
+E4, E5.
 
-## 8. Ladder model (added 2026-11-01, review §6.1, §7.12)
+## 8. Ladder model (added 2026-11-01, review §6.1, §7.12; **the owner's, not a plan item, since 2026-11-01**)
 
 `docs/strategy/LADDER_2026-11.md`: the arena tiers, medallion entry cost and reward per arena, rank points, how
 matchmaking pairs players, the opponent distribution at ZOMG+ (Battles TV names and rooms), match length and

@@ -617,6 +617,12 @@ replaces them in one paired run (`AGENT_RULES` §1: one a week). Owner-constrain
 pro recordings. Judged by the D9 pro-position score and the `proline` scorecard first (`AGENT_RULES` §4), the
 paired run last.
 
+**Copying pros is allowed (owner 2026-11-01).** Imitating pro decisions from the replays is in scope whenever it
+wins: the review's other carrier (§2c), behaviour cloning of pro decisions as a policy prior, and pro-cloned
+opponents for evaluation, are plan options next to the openings and the profiles. The 2026-10-25 rule forbade
+training on the hand-built strategy, not learning from pros. Not started; the profiles come first because they
+need no model.
+
 ## 4. Rush timing and cash priors -> the opponent model
 
 ### 4.1 Which fields the fit sets
