@@ -46,6 +46,15 @@ plus ``arbitrate``: :meth:`Behaviour.arbiter` builds the arbiter of ``arbiter.ki
 | ``eco.above_fix_hold`` | ``actions.PriorityArbiter._margin``: a fix need in its ``hold`` state no longer blocks eco (rung 6 sends from the free cash above the fix ``HoldAction``; a fix being bought still blocks) | False |
 | ``eco.in_danger`` | ``actions.PriorityArbiter._margin``: the no-fix danger pause no longer blocks eco | False |
 | ``eco.floor`` | ``actions.PriorityArbiter._eco_floor``: the eco window's sends up to its quota (``EcoPolicy.sends_per_round``) go out right after the reactions, before every hold, except while sends are on our field (an event re-check's danger pause or fix need) or a kill order is out; no quota, no floor | False |
+| ``threat.classes`` | ``player._prep_threat`` -> ``thinks.run_threat`` (``decision/threats.py``): the failing plans of a threat think are classed *watch* (outside the pro rush profile: no hold), *must* (the opponent's cash now affords it: pre-empt, or react with ``threat.react``) or *hold_by* (affordable only after more payouts: the fix deadline moves to that payout); the fix search runs for the pre-empted and later plans, nothing to act on = no fix and no danger pause; one ``mode: class`` vuln trace row per failing plan | False |
+| ``threat.react`` | ``threats.classify``: a *must* plan whose no-reaction fork first leaks at least ``latency_ticks`` + ``threat.react_margin_ticks`` after its first spawn is *react*: its fix need waits in the ``react`` state (no hold, no buy) until a rush event makes it due | False |
+| ``threat.react_margin_ticks`` | ``threats.classify``: the react window's margin over ``SearchConfig.latency_ticks`` | 60 |
+| ``threat.profile_pct`` | ``threats.classify`` -> ``profiles.RushProfile.outside``: *watch* when fewer than this % of the round's pro rushes are of the plan's family or reach its size (cost / opponent income) | 10.0 |
+| ``threat.profile_min_rushes`` | ``profiles.RushProfile.pooled``: a round with fewer pro rushes is pooled with its neighbours; never enough = never *watch* | 20 |
+| ``threat.profile`` | ``profiles.load_profile``: the rush profile file (``""`` = ``decision/rush_profile.json``) | "" |
+| ``leak_tolerance.source`` | ``player._tolerance``, ``propos.score_vuln``: ``"profile"`` = the per-round p75 of the lives pros lose (``RushProfile.tolerance_table``, 0 from round 22) replaces ``leak_tolerance.lives`` | "table" |
+| ``threat.rng_samples`` | ``thinks.run_query`` (THREAT / THREAT_EVENT / SURVIVE), ``propos.score_vuln``, the harness ``versions`` stamp: the threat verdicts' vote size; 0 = the compute preset's ``rng_samples`` | 0 |
+| ``threat.vote`` | ``queries._vote_threat``: ``"strict"`` (a hold holds in K - 1 of K samples and dies in none) or ``"majority"`` (held / not held by the majority, the failing plans re-forked too) | "strict" |
 
 **Aliases.** The behaviour-class fields of ``SearchConfig`` (:data:`ALIASES`) are pass-through aliases:
 :func:`behaviour_for` loads ``SearchConfig.behaviour`` and overlays every alias field whose value differs from the

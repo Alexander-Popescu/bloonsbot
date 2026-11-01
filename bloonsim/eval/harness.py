@@ -1063,10 +1063,15 @@ def stamp_spec(text: str) -> dict[str, Any] | None:
         else:
             from bloonsim.decision.decider import Decider
 
+            from bloonsim.decision.thinks import threat_vote
+
             d = Decider.from_preset(params["preset"])
+            rng = int(getattr(d.compute, "rng_samples", 1) or 1)
+            tk, rule = threat_vote(d.behaviour, rng)  # [dec-threat-classes] the threat verdicts' vote (B9 (d))
             out = {"spec": label, "kind": "search", "preset": d.compute.name,
                    "behaviour": getattr(d.behaviour, "name", None),
-                   "behaviour_version": getattr(d.behaviour, "version", None), **d.hashes}
+                   "behaviour_version": getattr(d.behaviour, "version", None), **d.hashes,
+                   "rng_samples": rng, "threat_rng_samples": tk, "threat_vote": rule}
     _STAMPS[text] = out
     return out
 
@@ -1124,6 +1129,9 @@ def fmt_versions(v: dict[str, Any] | None) -> str:
         parts.append(f"behaviour `{b.get('behaviour')}` `{str(b.get('behaviour_hash', ''))[:16]}`"
                      + (f" (champion {ch})" if ch is not None else " (not a registered champion)"))
         parts.append(f"compute `{b.get('preset')}` `{b.get('compute_hash')}`")
+        if b.get("rng_samples") is not None:  # summaries before dec-threat-classes have no vote stamp
+            parts.append(f"vote {b.get('rng_samples')} samples (threat {b.get('threat_rng_samples')}, "
+                         f"{b.get('threat_vote')})")
         parts.append(f"opponent model `{b.get('opponent_model_hash')}`")
         parts.append(f"decider `{b.get('decider_hash')}`")
     o = v.get("opponent") or {}

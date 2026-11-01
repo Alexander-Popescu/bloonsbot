@@ -157,16 +157,17 @@ def score(ds: Path, pos_dir: Path, *, tag: str = "pro", behaviour: str = "defaul
     """The score command (module docstring); ``follow_loadout``: the seat plays the actor's loadout and pro line
     (``propos.score_decision``), the output files get the :data:`FOLLOW_SUFFIX`. [dec-kill-human] ``kill_model``:
     the kill question's defender model (``propos.KILL_MODELS``; not "d9": the files get ``_kill<model>``);
-    ``kinds``: score only these position kinds of the chosen set; ``pids_from``: a score JSON, only the chosen
-    positions whose no-reaction kill fork killed there or that ended in a recorded death (the only positions a
-    defender model can change: the no-reaction fork does not depend on it)."""
+    ``kinds`` (``--kinds rush leak`` or ``rush,leak``): score only the chosen positions of these kinds (the choice
+    itself is the full one, so the finder rows are those of a full score); ``pids_from``: a score JSON, only the
+    chosen positions whose no-reaction kill fork killed there or that ended in a recorded death (the only
+    positions a defender model can change: the no-reaction fork does not depend on it)."""
     from bloonsim.decision.declog import git_ref
     from bloonsim.trace import dataset as DS
 
     t0 = time.perf_counter()
     header, lines = P.read_positions(pos_dir / f"{tag}.jsonl")
     chosen = P.choose(lines, max_positions)
-    if kinds:
+    if kinds:  # after the choice: the same positions of these kinds as a full score
         chosen = [x for x in chosen if x["kind"] in set(kinds)]
     if pids_from:
         prev = json.loads(Path(pids_from).read_text(encoding="utf-8"))
@@ -377,7 +378,12 @@ def markdown(rep: dict[str, Any]) -> str:
          _pr_row("breaks with the bot's reactions vs leaked", m["vuln"]["with_reactions"]),
          _pr_row("breaks without reactions vs leaked", m["vuln"]["bare"]),
          _pr_row("rush positions (with reactions)", m["vuln"]["rush_positions"]),
-         _pr_row("leak positions (with reactions; all leaked)", m["vuln"]["leak_positions_recall"]), "",
+         _pr_row("leak positions (with reactions; all leaked)", m["vuln"]["leak_positions_recall"]),
+         *([_pr_row("profile tolerance: breaks beyond it vs lost more than it", m["vuln"]["profile_tolerance"])]
+           if m["vuln"].get("profile_tolerance") else []), "",
+         *([f"Vote: {m['vuln']['vote']['samples']} RNG samples, rule {m['vuln']['vote']['rule']}, "
+            f"{m['vuln']['vote']['changed']} positions whose verdict the vote changed.", ""]
+           if m["vuln"].get("vote") else []),
          f"Unjudged {m['vuln']['unjudged']}. (No lives error here: a vulnerability fork stops once the tolerance "
          "breaks, so its lives lost are a lower bound, not a prediction.)", "",
          "## SearchPlayer at the human decisions", "",
@@ -448,7 +454,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="the seat plays the actor's recorded loadout and its pro line (files get the _follow suffix)")
     s.add_argument("--kill-model", default="d9", choices=P.KILL_MODELS,
                    help="the kill question's defender model (human: decision/humanreact.py)")
-    s.add_argument("--kinds", nargs="*", default=None, help="score only these position kinds (e.g. rush)")
+    s.add_argument("--kinds", nargs="*", default=None,
+                   help="score only the chosen positions of these kinds (e.g. rush leak, or rush,leak)")
     s.add_argument("--pids-from", default=None,
                    help="a score JSON: only its positions whose no-reaction kill fork killed or that ended in a death")
     a = ap.parse_args(argv)
@@ -459,7 +466,8 @@ def main(argv: list[str] | None = None) -> int:
               resync=not a.no_resync)
         return 0
     rep = score(ds, _out_dir(a, ds), tag=_tag(a), behaviour=a.behaviour, max_positions=a.max_positions,
-                workers=a.workers, follow_loadout=a.follow_loadout, kill_model=a.kill_model, kinds=a.kinds,
+                workers=a.workers, follow_loadout=a.follow_loadout, kill_model=a.kill_model,
+                kinds=[k.strip() for item in (a.kinds or []) for k in item.split(",") if k.strip()] or None,
                 pids_from=a.pids_from)
     print(markdown(rep))
     return 0

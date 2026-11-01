@@ -39,6 +39,7 @@
  "leak_tolerance": {
   "lives": "0:35,10:15,13:5,22:0",
   "max": 1000,
+  "source": "profile",
   "note": "lives a rush may take at a round (\"from_round:lives,...\", SearchConfig.leak_tolerance_lives alias; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline on top. Hard cap outside the learnable domain (scoping 2.4): the tolerance from round 22 must be 0 (load_behaviour refuses otherwise). Was bounds.json leak_tolerance"
  },
  "power_policy": {
@@ -122,5 +123,16 @@
   "above_fix_hold": true,
   "floor": true,
   "in_danger": true
+ },
+ "threat": {
+  "classes": true,
+  "react": true,
+  "react_margin_ticks": 60,
+  "profile_pct": 10.0,
+  "profile_min_rushes": 20,
+  "profile": "",
+  "rng_samples": 5,
+  "vote": "majority",
+  "note": "2026-11-01 (branch dec-threat-classes, ROADMAP B9 forward plan; decision/threats.py, decision/profiles.py): the failing plans of a threat think are classed watch (outside the pro rush profile of the round: family or size reached by fewer than profile_pct % of the pros' rushes; no hold) / must (the opponent's cash now affords it: pre-empt, or react when the no-reaction fork's first leak comes at least latency_ticks + react_margin_ticks after its first spawn: the fix waits for the send) / hold_by (affordable only after more payouts: the fix deadline moves to that payout); profile '' = decision/rush_profile.json. rng_samples / vote: the threat verdicts voted over 5 RNG samples, held / not held by the majority"
  }
 }

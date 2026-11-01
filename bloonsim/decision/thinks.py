@@ -186,6 +186,22 @@ class ThinkOutput:
         return sum(int(s[2]) for s in self.spends)
 
 
+#: [dec-threat-classes] the query kinds whose vote the behaviour's ``threat.rng_samples`` / ``threat.vote`` set
+THREAT_VOTE_KINDS = frozenset({"THREAT", "THREAT_EVENT", "SURVIVE"})
+
+
+def threat_vote(behaviour: Any, default: int) -> tuple[int, str]:
+    """(vote size, rule) of the threat queries (ROADMAP B9 (d)): the behaviour key ``threat.rng_samples`` (absent
+    or 0: ``default``, the compute preset's ``rng_samples``) and ``threat.vote`` (``"strict"``: a hold must hold in
+    K - 1 of K samples and die in none, ``queries._vote_threat``; ``"majority"``: held / not held by the majority of
+    the K samples, the failing plans re-forked too)."""
+    get = getattr(behaviour, "get", None)
+    if get is None:
+        return int(default), "strict"
+    k = int(get("threat.rng_samples", 0) or 0)
+    return (k if k > 0 else int(default)), str(get("threat.vote", "strict") or "strict")
+
+
 def run_query(ctx: ThinkContext, kind: str, state: Any, params: Mapping[str, Any], budget: Any = None, *, tick: int,
               applies_at: int | None = None, anytime: bool = False, stop: Any = None,
               notes: list[dict[str, Any]] | None = None) -> Any:
@@ -196,8 +212,12 @@ def run_query(ctx: ThinkContext, kind: str, state: Any, params: Mapping[str, Any
 
     if kind == "LATTICE" and "prior" not in params:
         params = {**params, "prior": ctx.behaviour.plan_prior}  # the plan_prior hook orders every lattice
-    spec = QuerySpec(kind, {**params, "applies_at": applies_at}, budget or Budget(),
-                     rng_samples=int(ctx.rng_samples) if kind in GATE_KINDS else 1, anytime=anytime,
+    k = int(ctx.rng_samples) if kind in GATE_KINDS else 1
+    if kind in THREAT_VOTE_KINDS:
+        k, rule = threat_vote(ctx.behaviour, k)
+        if rule != "strict":  # [dec-threat-classes] threat.vote: only then in the params (champion 0's unchanged)
+            params = {**params, "vote_rule": rule}
+    spec = QuerySpec(kind, {**params, "applies_at": applies_at}, budget or Budget(), rng_samples=k, anytime=anytime,
                      query_id=f"{kind}@{int(tick)}")
     q = Query.run(state, spec, executor=ctx.forks, should_stop=stop, gd=ctx.gd, behaviour=ctx.behaviour)
     if notes is not None:
@@ -419,6 +439,14 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
     if rep.failing and not survive:
         early = early_defence(rep, **x["early"])
     fix_rep = rep if early is None else early["rep"]  # the early rule: only the plans a fix may be bought for
+    classes = None
+    if x.get("classes") is not None and not survive and fix_rep is not None and fix_rep.failing:
+        # [dec-threat-classes] behaviour key threat.classes (decision/threats.py): watch / must (pre-empt or react) /
+        # hold_by; the fix search runs for the plans to act on, a react-only fix waits for the send
+        from bloonsim.decision.threats import classify, decide, restrict
+
+        classes = decide(classify(fix_rep.failing, x["classes"], ctx.gd))
+        fix_rep = restrict(fix_rep, classes.targets) if classes.targets else None
     cands = x["cands"]
     if fix_rep is not None and fix_rep.failing and cands and not survive:
         fix_forks = x["fix_forks"]
@@ -441,6 +469,11 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
     out.answer = rep
     out.extra = {"fix": fix, "early": early, "fix_rep": fix_rep, "switched": switched, "race": race,
                  "race_trace": race_trace}
+    if classes is not None:
+        # nothing to act on now: no plan to pre-empt and no fix found (or nothing targeted at all): no danger pause
+        preempt = any(r.action == "preempt" and r.plan in classes.targets for r in classes.rows)
+        out.extra["classes"] = classes
+        out.extra["class_accept"] = bool(classes.accept or (not preempt and (fix is None or fix.choice is None)))
     return out
 
 

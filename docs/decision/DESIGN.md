@@ -1371,6 +1371,32 @@ on the current code (the dec-fixes income reaction changed the bot's earlier pla
 without reactions), so `test_diag_br_repro` is inverted on the replay's first sent robust kill instead. Park search
 vs meta to r22 (`test_sent_kills_match_the_played_outcome`): no kill sent, as before.
 
+**Threat classes (2026-11-01, branch `dec-threat-classes`, ROADMAP B9 forward plan; `decision/threats.py`,
+`decision/profiles.py`; behaviour keys in `behaviour.py`'s plain-key table, all off in champion 0).** The opponent
+also controls *whether* it rushes, and pros mostly do not send what they could afford: the robust verdict says
+whether a plan breaks us, the class says what we do about it. With `threat.classes` the threat think's failing plans
+(after the early rule) are classed: *watch* when the plan's composition family or its size (cost over the opponent's
+income) is reached by fewer than `threat.profile_pct` (10) % of the pro rushes of that round in
+`decision/rush_profile.json` (`python -m bloonsim.decision.profiles build`: 165 normal-rules Arena pro-room matches
+of the 320, no boss arenas, per round rush rate, size quantiles, families and lives lost, with n and the dataset
+manifest sha; a round with fewer than 20 rushes is pooled with its neighbours, never enough = never watch): no hold,
+re-judged at every think, and the rush event's re-check judges it if it is sent; *must* when the opponent's cash now
+(exact under memory visibility, the belief's upper bound when hidden) pays it; *hold_by* otherwise: the fix's
+`needed_by` moves to the first payout at which their cash + k x income reaches the plan's cost (plus the plan's own
+lead and failing offset), so the hold is the fix cost less our income until then. With `threat.react` a *must* plan
+is *react* when its reaction window, the no-reaction fork's first spawn to first leak minus `latency_ticks` +
+`threat.react_margin_ticks` (60), is at least 0: its fix need waits in the `react` state (no hold, no buy) until a
+rush event makes it due (the purchase lands on that decision); otherwise *pre-empt* (bought by its due tick, as
+before). The fix search runs for the pre-empted and the later plans (the react ones only when nothing else needs a
+fix); nothing to pre-empt and no fix = no danger pause. Each failing plan's class, action and window is a `mode:
+class` row of the vulnerability trace. `leak_tolerance.source = profile` takes the tolerance table from the profile
+(the per-round p75 of the lives pros lost, 0 from round 22): stricter than the hand table (0 to 12 lives where the
+hand table allows 35 before round 10), because pros lose nothing in most rounds. `threat.rng_samples` /
+`threat.vote = majority` vote the threat verdicts over 5 RNG samples, held / not held by the majority (the failing
+plans re-forked too; `strict` is the earlier hold-only rule). Measured (ROADMAP B9 status 2026-11-01): D9 vulnerability
+precision / recall 0.866 / 0.439 -> 0.855 / 0.447 with `pro` (0.789 / 0.413 at the profile tolerance); a planted
+pro-opening log holds eco for a threat at 38 % of rounds 3-14 decisions instead of 100 %.
+
 ### Verdict flip rate across seeds and start offsets (2026-10-19, branch `sim-flips`)
 
 PLAN_2026-10-19 G1 (c), REVIEW_PLAN_2026-10-19 item 8. A fork is one sample of the engine's randomness: the game's
