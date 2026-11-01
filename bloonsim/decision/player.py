@@ -1886,7 +1886,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.reactions is None:
             return []
         before = len(self.reactions.log)
-        acts = self.reactions.live(obs)
+        need = self._need
+        if need is not None and need.done > 0:
+            # [dec-react-cash] the fix need is being bought: the armed buy of the same candidate is not to buy it again
+            self.reactions.forget(f"buy:{need.cand.label}", int(obs.tick), "the fix need buys it")
+        # [dec-react-cash] our cash less what our issued purchases will take: a reaction the cash does not cover waits
+        # for it (a buy armed when the cash was there, spent since by a line step) instead of being refused for cash
+        cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        acts = self.reactions.live(obs, cash=cash)
+        if need is not None and self._need is need and f"buy:{need.cand.label}" in self.reactions.issued_keys:
+            # [dec-react-cash] the reaction bought the fix need's candidate (one think armed the buy and set the
+            # need): the fix rung would place it again (refused invalid_placement) or buy the upgrade twice
+            self._drop_need(obs, f"bought by the reaction buy:{need.cand.label}")
         for entry in self.reactions.log[before:]:
             if not entry.what.startswith("arm"):
                 self.orders.append(f"t{entry.tick} r{obs.round} react {entry.what}")

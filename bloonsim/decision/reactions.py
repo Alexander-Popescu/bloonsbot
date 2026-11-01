@@ -29,7 +29,11 @@ Two parts:
     cadence; the armed set is active only from ``armed_from`` (the tick the think's result applies);
   - *actions*: every armed reaction's actions, in order (sells before purchases), once; an action refused because
     it was not possible yet (power cooling down, cash, ability not ready) is re-issued at the next decision, at most
-    ``retries`` times;
+    ``retries`` times; [dec-react-cash, 2026-10-31] with our cash in the view (``ReactionView.cash``: the live player
+    and the forks) a ``buy`` / ``sell_buy`` whose ``cash_need`` the cash does not cover waits whole (sells included)
+    until it does, an action refused ``insufficient_cash`` is re-issued only once the cash covers its price, both at
+    most ``retries`` decisions and dropped by a re-arming that leaves their reaction out; a second power waits out
+    the rules' global power cooldown (Arena) instead of being refused ``power_locked``;
   - *keep-last rule* (the scripted boost policy, ``meta.json`` ``keep_one_until_round``): a power's last use is not
     in the catalogue before that round unless our lives are at most ``emergency_lives``; the fork and the live
     player read the rule from the same :class:`ReactionConfig`.
@@ -115,10 +119,11 @@ def sell_values(ms: "MatchState", gd: "GameData", side: int, types: Iterable[str
 
 
 def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: Iterable[str] = ECO_TOWERS,
-                     cash: float | None = None, sell: bool = True) -> tuple[list[Any], list[Any]]:
+                     cash: float | None = None, sell: bool = True, with_cost: bool = False) -> Any:
     """(sells, upgrades): the eco towers' SellTower actions and the upgrades ``side`` can then afford (its cash, or
     ``cash``, plus the sell values), cheapest legal upgrade first (repeatedly, over every attack tower).
-    ``sell=False``: no sells, the upgrades the cash alone buys (the kill finder's ``income`` reaction)."""
+    ``sell=False``: no sells, the upgrades the cash alone buys (the kill finder's ``income`` reaction).
+    ``with_cost``: (sells, upgrades, each upgrade's price in order)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
     from bloonsim.fast.bridge import upgrade_native
     from bloonsim.match.actions import SellTower, UpgradeTower
@@ -135,6 +140,7 @@ def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: 
     types = {t.id: t.type_name for t in towers}
     seqs = {t.id: tuple(t.upgrade_seq) for t in towers}  # [dec-native-guard] purchase orders (upgrade_native)
     ups = []
+    prices_out: list[float] = []
     while True:
         best = None
         for tid, (p1, p2) in tiers.items():
@@ -152,9 +158,12 @@ def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: 
             break
         c, tid, path = best
         total -= c
+        prices_out.append(float(c))
         tiers[tid][path] += 1
         seqs[tid] = seqs[tid] + (path,)
         ups.append(UpgradeTower(tid, path))
+    if with_cost:
+        return sells, ups, prices_out
     return sells, ups
 
 
@@ -407,6 +416,10 @@ class Reaction:
     power: str | None = None
     cost: float = 0.0  # cash spent (buy / sell_buy upgrades), sell value given up included in ``note``
     note: str = ""
+    #: [dec-react-cash] the cash on hand the reaction needs when it fires, beyond what its own sells return (a buy: its
+    #: price less the eco sells it carries; a sell_buy: its first upgrade's price less the sell values): a policy given our
+    #: cash (``ReactionView.cash``) holds the whole reaction back, sells included, until the cash is there
+    cash_need: float = 0.0
     #: a power use the scarcity reserve keeps (``ReactionConfig.reserve_round`` / ``reserve_uses``): the finder offers
     #: it only against a plan that kills us without reactions
     reserved: bool = False
@@ -489,22 +502,27 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
     sv = sell_values(ms, gd, side, eco)
     cash = float(pl.cash)
     if cfg.sell_buy and sv:
-        sells, ups = sell_buy_actions(ms, gd, side, eco_types=eco)
+        sells, ups, prices = sell_buy_actions(ms, gd, side, eco_types=eco, with_cost=True)
         if ups:
             out.append(Reaction(key="sell_buy", kind="sell_buy", actions=tuple(sells) + tuple(ups),
                                 price=float(cfg.price_sell_buy) + float(cfg.price_sell_buy_per_sell) * len(sells),
                                 cost=sum(v for _, v in sv) + cash,
-                                note=f"sell {len(sells)} for {sum(v for _, v in sv):.0f}, {len(ups)} upgrades"))
+                                note=f"sell {len(sells)} for {sum(v for _, v in sv):.0f}, {len(ups)} upgrades",
+                                # the sale must at least buy the first upgrade (never a sale that buys nothing);
+                                # the later ones go as the cash allows (refused ones wait for their price)
+                                cash_need=max(0.0, float(prices[0]) - sum(v for _, v in sv))))
     if cfg.buys:
         for c in candidates:
             cost = float(c.cost)
             sells_needed: list[Any] = []
             have = cash
+            freed = 0.0
             for tid, v in sorted(sv, key=lambda x: (x[1], x[0])):  # cheapest eco first
                 if have >= cost:
                     break
                 sells_needed.append(SellTower(tid))
                 have += v
+                freed += v
             if have < cost:
                 continue
             if not upgrades_native(ms, gd, side, c.actions):
@@ -512,7 +530,7 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             out.append(Reaction(key=f"buy:{c.label}", kind="buy", actions=tuple(sells_needed) + tuple(c.actions),
                                 price=float(cfg.price_buy) + cost / float(cfg.price_buy_cost_div)
                                 + float(cfg.price_buy_per_sell) * len(sells_needed), cost=cost,
-                                note=f"{len(sells_needed)} eco sells"))
+                                note=f"{len(sells_needed)} eco sells", cash_need=max(0.0, cost - freed)))
     out.sort(key=lambda r: (r.price, r.key))
     return out
 
@@ -793,19 +811,27 @@ class ReactionView:
     """What the policy reads at one decision: the tick, our lives, the RBE of each opponent send whose first bloon
     appeared on our track since the previous decision (before ``tick``), their bloonsets (``names``, parallel to
     ``started``; empty when unknown: the class and price triggers then see nothing), and the results of our own
-    actions since then ((action, accepted, reason))."""
+    actions since then ((action, accepted, reason) or (action, accepted, reason, cost): ``cost`` the price the engine
+    asked, e.g. of an ``insufficient_cash`` refusal). ``cash``: our cash now less what our purchases already issued
+    will take ([dec-react-cash]; None = not known: no cash gate, the rules before 2026-10-31)."""
 
     tick: int
     lives: int
     started: Sequence[int] = ()
-    results: Sequence[tuple[Any, bool, str | None]] = ()
+    results: Sequence[tuple[Any, ...]] = ()
     names: Sequence[str] = ()
+    cash: float | None = None
 
 
 @dataclass(slots=True)
 class _Issued:
     action: Any
     retries: int
+    #: [dec-react-cash] the reaction it belongs to ("" = unknown) and, for an action refused for cash, the price to
+    #: wait for (it is issued again only once the view's cash covers it)
+    key: str = ""
+    need: float = 0.0
+    cash_wait: bool = False
 
 
 @dataclass(slots=True)
@@ -845,6 +871,19 @@ class ReactionPolicy:
         self.stream: list[tuple[int, str]] = []
         self.queue: list[_Issued] = []  # to issue at the next decision (retries)
         self.waiting: list[_Issued] = []  # issued, result not seen yet
+        #: [dec-react-cash] fired reactions held back whole (sells included) until the view's cash covers their
+        #: ``cash_need``: [reaction, decisions left] (``cfg.retries`` decisions, then dropped; a re-arming that leaves
+        #: the reaction out drops it too)
+        self.cash_wait: list[list[Any]] = []
+        #: [dec-react-cash] the first tick the next power may be issued (the rules' global power cooldown, Arena: a
+        #: second power issued with the first is refused ``power_locked``)
+        self.power_next = -1
+        #: [dec-react-cash] the reaction keys whose actions went out at the last decision (the player drops a fix need
+        #: a ``buy:<label>`` reaction just bought)
+        self.issued_keys: tuple[str, ...] = ()
+        #: [dec-react-cash] live: the results of our actions in the observations read since the previous decision
+        #: (an observation between two decisions carries results too; they were lost before 2026-10-31)
+        self._results: list[tuple[Any, ...]] = []
         self.log: list[PolicyLog] = []
         #: fork copies: (set, tick, gate or trigger) armed at the first decision at or after tick
         self._next_arm: tuple[tuple[Reaction, ...], int, "float | Trigger | None"] | None = None
@@ -944,6 +983,7 @@ class ReactionPolicy:
         gate = (f"gate {self.gate_rbe:.0f}" if self.trigger.kind == "rbe"
                 else f"gate {self.gate_rbe:.0f} trigger {self.trigger.describe()}")
         self.power_wait = ()  # recomputed when the new set fires
+        self._rejudge_cash_wait(t, carry)
         if carry:
             self.fired = False  # the new set's reactions not fired yet go out at the next decision
             self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate} (response "
@@ -953,6 +993,50 @@ class ReactionPolicy:
         self.fired = False
         self.fired_keys = frozenset()
         self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate}"))
+
+    def _rejudge_cash_wait(self, t: int, carry: bool) -> None:
+        """[dec-react-cash] A re-arming re-judges what waits for cash (a reaction held back whole, an action refused
+        ``insufficient_cash``): during a response (``carry``) what the new set still holds keeps waiting (a held
+        reaction as the new set's copy of it); otherwise, and for a reaction the new set leaves out, it is dropped
+        (the new set fires at its own trigger)."""
+        if not self.cash_wait and not any(i.cash_wait for i in self.queue):
+            return
+        new = {r.key: r for r in self.armed}
+        keep_w: list[list[Any]] = []
+        for r, left in self.cash_wait:
+            if carry and r.key in new:
+                keep_w.append([new[r.key], left])
+            else:
+                self.log.append(PolicyLog(t, f"cash wait dropped {r.key}: re-armed"))
+        self.cash_wait = keep_w
+        q = []
+        for i in self.queue:
+            if i.cash_wait and not (carry and i.key in new):
+                self.log.append(PolicyLog(t, f"cash retry dropped {type(i.action).__name__} ({i.key}): re-armed"))
+                continue
+            q.append(i)
+        self.queue = q
+
+    def forget(self, key: str, tick: int, why: str = "") -> bool:
+        """[dec-react-cash] The armed reaction ``key`` is not to fire any more in this arming (the player bought what
+        it would buy: a fix need of the same label): out of the cash wait and the power wait, its unissued actions
+        out of the queue, counted as fired. True when something was dropped or the key was armed."""
+        hit = False
+        if any(r.key == key for r, _ in self.cash_wait):
+            self.cash_wait = [w for w in self.cash_wait if w[0].key != key]
+            hit = True
+        if any(i.key == key for i in self.queue):
+            self.queue = [i for i in self.queue if i.key != key]
+            hit = True
+        if any(r.key == key for r in self.power_wait):
+            self.power_wait = tuple(r for r in self.power_wait if r.key != key)
+            hit = True
+        if any(r.key == key for r in self.armed) and key not in self.fired_keys:
+            self.fired_keys = self.fired_keys | {key}
+            hit = True
+        if hit:
+            self.log.append(PolicyLog(int(tick), f"forget {key}" + (f": {why}" if why else "")))
+        return hit
 
     def fork_copy(self, reactions: Sequence[Reaction] | None = None, from_tick: int | None = None,
                   gate_rbe: "float | Trigger | None" = None) -> "ReactionPolicy":
@@ -971,8 +1055,12 @@ class ReactionPolicy:
         p.triggered_at, p.fired, p.fired_keys = self.triggered_at, self.fired, self.fired_keys
         p.power_wait = self.power_wait
         p.stream = []  # the eco stream is read from the live policy only (vulnfinder.eco_stream)
-        p.queue = [_Issued(i.action, i.retries) for i in self.queue]
-        p.waiting = [_Issued(i.action, i.retries) for i in self.waiting]
+        p.queue = [_Issued(i.action, i.retries, i.key, i.need, i.cash_wait) for i in self.queue]
+        p.waiting = [_Issued(i.action, i.retries, i.key, i.need, i.cash_wait) for i in self.waiting]
+        p.cash_wait = [[r, n] for r, n in self.cash_wait]
+        p.power_next = self.power_next
+        p.issued_keys = ()
+        p._results = []  # the live observations' results are the live policy's (a fork gets its own in its views)
         p.log = []
         p._next_arm = self._next_arm
         p._pending, p._obs_tick, p._rbe = list(self._pending), self._obs_tick, self._rbe
@@ -988,7 +1076,8 @@ class ReactionPolicy:
         scheduled with a non-empty set."""
         if self._next_arm is not None and self._next_arm[0]:
             return False
-        return (not self.armed or (self.fired and not self.power_wait)) and not self.queue and not self.waiting
+        return ((not self.armed or (self.fired and not self.power_wait)) and not self.queue and not self.waiting
+                and not self.cash_wait)
 
     @property
     def responding(self) -> bool:
@@ -1000,7 +1089,7 @@ class ReactionPolicy:
         back by the power gate do not count: they may wait for a rush that never comes)."""
         if self.triggered_at is None or not self.armed:
             return False
-        busy = (not self.fired or bool(self.queue) or bool(self.waiting)
+        busy = (not self.fired or bool(self.queue) or bool(self.waiting) or bool(self.cash_wait)
                 or (self._next_arm is not None and bool(self._next_arm[0])))
         return busy or int(tick) - self.triggered_at <= int(round(self.cfg.window_s * 60.0))
 
@@ -1018,14 +1107,24 @@ class ReactionPolicy:
             self.window = [w for w in self.window if t - w[0] <= span]
         leak = self.last_lives is not None and view.lives < self.last_lives
         self.last_lives = int(view.lives)
+        self.issued_keys = ()
+        #: [dec-react-cash] the cash this decision may still spend (None: not known, no cash gate)
+        avail = None if view.cash is None else float(view.cash)
         if view.results and self.waiting:
-            for act, ok, why in view.results:
+            for res in view.results:
+                act, ok, why = res[0], res[1], res[2]
                 k = action_key(act)
                 for i, w in enumerate(self.waiting):
                     if action_key(w.action) == k:
                         self.waiting.pop(i)
                         if not ok and w.retries > 0 and why in RETRY_REASONS:
-                            self.queue.append(_Issued(w.action, w.retries - 1))
+                            if why == "insufficient_cash" and avail is not None:
+                                # [dec-react-cash] not re-issued unchanged at the next decision: it waits until the
+                                # cash covers the price the engine asked (else what the policy can price)
+                                cost = res[3] if len(res) > 3 and res[3] is not None else self._price_of(w)
+                                self.queue.append(_Issued(w.action, w.retries - 1, w.key, float(cost), True))
+                            else:
+                                self.queue.append(_Issued(w.action, w.retries - 1, w.key))
                         break
         if not self.armed or t < self.armed_from:
             return []
@@ -1038,6 +1137,29 @@ class ReactionPolicy:
                 return []
         if t < self.triggered_at + cfg.delay_ticks:
             return []
+        keys: list[str] = []
+
+        def enqueue(r: Reaction) -> None:
+            """``r``'s actions to the queue, from the cash it needs (a buy or sell_buy whose cash is not there waits
+            whole, sells included: never a sale whose purchase then fails for cash)."""
+            nonlocal avail
+            for a in r.actions:
+                self.queue.append(_Issued(a, cfg.retries, r.key))
+            keys.append(r.key)
+            if avail is not None:
+                avail -= float(r.cash_need)
+
+        if self.cash_wait:  # [dec-react-cash] the reactions held back for cash, oldest first
+            keep: list[list[Any]] = []
+            for r, left in self.cash_wait:
+                if avail is None or float(r.cash_need) <= avail + 1e-6:
+                    self.log.append(PolicyLog(t, f"cash ok {r.key}"))
+                    enqueue(r)
+                elif left > 0:
+                    keep.append([r, left - 1])
+                else:
+                    self.log.append(PolicyLog(t, f"cash wait expired {r.key}"))
+            self.cash_wait = keep
         if not self.fired:
             self.fired = True
             # the power gate (Trigger.power_*): powers wait for the judged rush, the other reactions go out now
@@ -1049,8 +1171,13 @@ class ReactionPolicy:
                 if gated and r.kind == "power":
                     wait.append(r)
                     continue
-                for a in r.actions:
-                    self.queue.append(_Issued(a, cfg.retries))
+                if avail is not None and float(r.cash_need) > avail + 1e-6:
+                    # [dec-react-cash] the cash is not there (spent since the arming): the reaction waits for it
+                    self.cash_wait.append([r, int(cfg.retries)])
+                    self.log.append(PolicyLog(t, f"cash wait {r.key} need {float(r.cash_need):.0f} have "
+                                                 f"{avail:.0f}"))
+                    continue
+                enqueue(r)
             self.power_wait = tuple(wait)
             self.fired_keys = self.fired_keys | {r.key for r in self.armed if r not in self.power_wait}
             if wait:
@@ -1059,18 +1186,59 @@ class ReactionPolicy:
             ok, why = self._power_fires()
             if ok:
                 for r in self.power_wait:
-                    for a in r.actions:
-                        self.queue.append(_Issued(a, cfg.retries))
+                    enqueue(r)
                 self.fired_keys = self.fired_keys | {r.key for r in self.power_wait}
                 self.log.append(PolicyLog(t, f"powers {reaction_set_key(self.power_wait)} on {why}"))
                 self.power_wait = ()
         if not self.queue:
             return []
-        out = [i.action for i in self.queue]
-        self.waiting.extend(self.queue)
-        self.queue = []
+        gap = self._power_gap()
+        go: list[_Issued] = []
+        rest: list[_Issued] = []
+        for i in self.queue:
+            if i.cash_wait and avail is not None:  # [dec-react-cash] refused for cash: only once the cash is there
+                if float(i.need) > avail + 1e-6:
+                    if i.retries > 0:
+                        rest.append(_Issued(i.action, i.retries - 1, i.key, i.need, True))
+                    else:
+                        self.log.append(PolicyLog(t, f"cash retry expired {type(i.action).__name__} ({i.key})"))
+                    continue
+                avail -= float(i.need)
+            if gap > 0 and type(i.action).__name__ == "ActivatePower":
+                # [dec-react-cash] the rules' global power cooldown (Arena): one power per cooldown, the next waits
+                if t < self.power_next:
+                    rest.append(i)
+                    continue
+                self.power_next = t + gap
+            go.append(i)
+        self.queue = rest
+        self.issued_keys = tuple(dict.fromkeys(keys))
+        if not go:
+            return []
+        out = [i.action for i in go]
+        self.waiting.extend(go)
         self.log.append(PolicyLog(t, "issue " + ",".join(type(a).__name__ for a in out)))
         return out
+
+    def _power_gap(self) -> int:
+        """Ticks between two power uses the rules allow (``rules.power_global_cooldown``, seconds; 0 in Boosts
+        Only), plus one tick of float32 slack; 0 = no gap."""
+        cd = float(getattr(getattr(self.gd, "rules", None), "power_global_cooldown", 0.0) or 0.0)
+        return int(math.ceil(cd * 60.0 - 1e-9)) + 1 if cd > 0.0 else 0
+
+    def _price_of(self, item: _Issued) -> float:
+        """What a purchase refused for cash costs, when the engine did not say (a fork's results): a placement's
+        price, else the cash its reaction needed; 0 = not known (issued again at the next decision)."""
+        a = item.action
+        if type(a).__name__ == "PlaceTower":
+            td = getattr(self.gd, "towers", {}).get(getattr(a, "tower", None))
+            if td is not None:
+                pm = float(getattr(getattr(self.gd, "rules", None), "price_modifier", 1.0) or 1.0)
+                return float(td.base_cost) * pm
+        for r in self.armed:
+            if r.key == item.key:
+                return float(r.cash_need)
+        return 0.0
 
     # ---- live ----
     def observe(self, obs: "Observation") -> None:
@@ -1085,6 +1253,11 @@ class ReactionPolicy:
         if int(obs.tick) <= self._obs_tick:
             return
         self._obs_tick = t = int(obs.tick)
+        if self.waiting:  # [dec-react-cash] our results of this observation, kept for the next decision
+            for r in obs.action_results:
+                info = getattr(r, "info", None) or {}
+                self._results.append((r.action, bool(r.accepted), r.reason.value if r.reason is not None else None,
+                                      info.get("cost")))
         for e in self.heads.entries(obs):
             if e[5]:
                 name = e[1]
@@ -1098,19 +1271,22 @@ class ReactionPolicy:
         if self.stream and t - self.stream[0][0] > ECO_MEMORY_TICKS:
             self.stream = [s for s in self.stream if t - s[0] <= ECO_MEMORY_TICKS]
 
-    def live_view(self, obs: "Observation") -> ReactionView:
+    def live_view(self, obs: "Observation", cash: float | None = None) -> ReactionView:
         """The view from the Observation alone: the waves seen since the previous decision, our lives and the
-        results of our actions."""
+        results of our actions in every observation since the previous decision (``observe`` keeps them: a result
+        shown between two decisions used to be lost, so the action stayed ``waiting`` and was never retried).
+        ``cash``: what the caller can spend now (the live player: our cash less its pending purchases); None = no
+        cash gate."""
         self.observe(obs)
         pend, self._pending = self._pending, []
-        results = [(r.action, bool(r.accepted), r.reason.value if r.reason is not None else None)
-                   for r in obs.action_results]
+        results, self._results = self._results, []
         return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=[r for r, _ in pend],
-                            results=results, names=[n for _, n in pend])
+                            results=results, names=[n for _, n in pend],
+                            cash=None if cash is None else float(cash))
 
-    def live(self, obs: "Observation") -> list[Any]:
-        """One live decision: the actions to submit now."""
-        return self.decide(self.live_view(obs))
+    def live(self, obs: "Observation", cash: float | None = None) -> list[Any]:
+        """One live decision: the actions to submit now (``cash``: :meth:`live_view`)."""
+        return self.decide(self.live_view(obs, cash))
 
 
 # ------------------------------------------------------------------------------------------------------------------
