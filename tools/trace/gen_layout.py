@@ -633,6 +633,61 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("hide.drawview_app", 0x1008B8ABC, r"call\s+qword ptr \[rax \+ 0x30\]", "-[NSGLView drawView]: CApp::StartFrame, the app's DrawView (vtbl+0x30), CApp::EndFrame"),
     ("hide.startframe_barrier", 0x10074834E, r"call\s+0x1007fe980", "CApp::StartFrame: boost::barrier::wait() (a whole frame is not ours to run)"),
     ("hide.drawrect_animating", 0x1008B8B11, r"cmp\s+byte ptr \[rdi \+ rax\], 0x0", "-[NSGLView drawRect:]: drawView only while NSGLView.animating"),
+    # trace-detector (docs/live/DETECTOR_STATIC_2026-11-01.md): the mouse -> CInput path and the manual aim (B3)
+    ("input.mousedown_slot", 0x1008B9088, r"call\s+qword ptr \[rax \+ 0x10\]", "-[NSGLView mouseDown:] -> CInput vtbl+0x10 SetFirstTouch(0, x, y, 0xff, pointer type 1, 1.0)"),
+    ("input.mousedown_pointer", 0x1008B9083, r"mov\s+ecx, 0x1", "mouseDown: ePointerType 1 = mouse"),
+    ("input.mousedragged_slot", 0x1008B930E, r"mov\s+rax, qword ptr \[rax \+ 0x18\]", "-[NSGLView mouseDragged:] -> CInput vtbl+0x18 SetContinuedTouch (tail jump)"),
+    ("input.mousemoved_slot", 0x1008B93BA, r"call\s+qword ptr \[rax \+ 0x18\]", "-[NSGLView mouseMoved:] -> the same CInput vtbl+0x18 SetContinuedTouch: a hover move is a continued touch"),
+    ("input.rightmousedown_empty", 0x1008B914D, r"pop\s+rbp", "-[NSGLView rightMouseDown:] does nothing (push rbp; mov rbp, rsp; pop rbp; ret)"),
+    ("input.first_state", 0x100850D03, r"or\s+eax, 0x3", "CInput::SetFirstTouch: state = pressed 1 | held 2 (the hover bit 4 cleared by the and -8 before)"),
+    ("input.first_pos", 0x100850D15, r"movupd\s+xmmword ptr \[rbx \+ r15 \+ 0x10\], xmm0", "SetFirstTouch: the point is written to position types 0 and 1 (+0x10, +0x18)"),
+    ("input.cont_hover_flag", 0x100850E5D, r"or\s+ecx, 0x4", "CInput::SetContinuedTouch: pointer type 1 and not held (state bit 2 clear) -> state |= 4 (hover)"),
+    ("input.cont_hover_type", 0x100850E62, r"mov\s+r12d, 0x2", "SetContinuedTouch: the hover point goes to position type 2 (+0x20); a held touch writes type 1 (+0x18)"),
+    ("input.cont_pos", 0x100850E84, r"movss\s+dword ptr \[r13 \+ 8\*r12 \+ 0x10\], xmm0", "SetContinuedTouch: position type r12 at +0x10 + 8 r12"),
+    ("input.eof_release_hover", 0x100851484, r"mov\s+dword ptr \[rcx\], 0x4", "CInput::EndOfFrame: a released mouse touch (pointer type 1) stays in hover state 4"),
+    ("tm.input_point", 0x10016E258, r"call\s+0x100850a92", "CTowerManager::Input: point = GetPosition(0, type 1)"),
+    ("tm.input_hover_state", 0x10016E286, r"call\s+0x100850a7e", "CTowerManager::Input: IsTouch(0, state 4 = hover)?"),
+    ("tm.input_hover_point", 0x10016E29A, r"call\s+0x100850a92", "... then point = GetPosition(0, type 2), the hover point (it overwrites the manual-target point)"),
+    ("tm.input_manual_mode", 0x10016E306, r"cmp\s+dword ptr \[rsi \+ 0x244\], 0x80", "CTowerManager::Input: every tower in target mode 0x80 (ManualPassive) ..."),
+    ("tm.input_manual_set", 0x10016E33E, r"call\s+0x1002b2430", "... gets SetManualTargetPosition(point, false) unless the point is on the tower itself; no selection check"),
+    ("am.input_hover_point", 0x100101F0C, r"call\s+0x100850a92", "CAircraftManager::Input: the same rule: IsTouch(0, 4) -> GetPosition(0, 2) for FollowPlayer aircraft"),
+    ("mts.input_set", 0x1004E4D43, r"call\s+0x1002b2430", "CManualTargetScreen::Input (ManualActive 0x40, the Mortar): the reticle point is set when the touch is neither held nor hovering, then the screen unloads"),
+    ("tower.manual_net_send", 0x1002B448A, r"call\s+0x10005d43f", "CBaseTower::NetworkTick: the manual point is sent as a network event when +0x108 is dirty"),
+    # trace-detector: the client's own hack detector (B1)
+    ("hack.cryptvar_cmp", 0x1000105FD, r"cmp\s+ebx, eax", "CCryptVar<int>::Get: the two XOR-keyed copies (+0x0 key +0x4, +0x8 key +0xc) must agree ..."),
+    ("hack.cryptvar_call", 0x100010617, r"call\s+0x10074e5c5", "... else CryptVar_HackDetected(name)"),
+    ("hack.cryptvar_limit", 0x10074E5D2, r"cmp\s+dword ptr \[rip \+ 0x5f7817\], 0x2", "CryptVar_HackDetected: at most 3 events per process (nMemoryHackTriggers)"),
+    ("hack.cryptvar_bit", 0x10074E5FF, r"mov\s+dword ptr \[rbp - 0x1c\], 0x8", "CryptVar_HackDetected: CEvent_HackDetected bit 8"),
+    ("hack.event_or", 0x10002C471, r"or\s+r12d, r15d", "CBloonsTD5Game::HandleEvent(CEvent_HackDetected): *_hackPointer |= the event's bits"),
+    ("hack.first_time", 0x10002C887, r"lea\s+rdx, \[rip \+ 0xbbe4d2\]", "... a bit not seen before raises CEvent_FirstTimeHackerDetected (vtable 0x100bead50)"),
+    ("hack.surrender_online", 0x1004DB0FA, r"cmp\s+byte ptr \[rdi \+ 0x6c4\], 0x0", "CGameScreen::HandleEvent(CEvent_FirstTimeHackerDetected): in an online match (+0x6c4) ..."),
+    ("hack.surrender_event", 0x1004DB139, r"lea\s+rax, \[rip \+ 0x755100\]", "... -> CLostGameEvent: the automatic surrender"),
+    ("hack.treat_cached", 0x10002CE4C, r"cmp\s+byte ptr \[rip \+ 0xc3f389\], 0x1", "CBloonsTD5Game::GetTreatPlayerAsHacker: cached per frame (gs_bRefreshHacker, cleared in DrawView)"),
+    ("hack.treat_bank", 0x10002CEC5, r"call\s+0x100523996", "GetTreatPlayerAsHacker_Internal: CBankData::GetValueGetExists('NK_ACCDATA', '0x0A'): the server's value (< 0 amnesty, > 0 hacker)"),
+    ("hack.treat_local", 0x10002CF08, r"cmp\s+dword ptr \[rax\], 0x0", "... without a server value: *_hackPointer != 0"),
+    ("hack.spotcheck_cap", 0x100035564, r"cmp\s+rax, 0x5571c795", "CBloonsTD5Game::DataSpotCheck: profile CCryptVar<u64> values above fixed caps -> 'InvalidData1' / 'InvalidData2', bit 0x100"),
+    ("hack.spotcheck_endgame", 0x1001DE2B9, r"call\s+0x1000354ba", "CEndGameScreen::Init -> DataSpotCheck(int&) (CWinScreen::Init too): end of match only"),
+    ("hack.upgrade_cash", 0x10066A01E, r"ucomisd\s+xmm0, xmm1", "CTowerUpgradeScreen_Phone::ButtonPressed: cash unchanged after RemoveMoney -> hack bit 0x100"),
+    ("hack.upgrade_cap", 0x10066AA15, r"cmp\s+r14d, 0x493e1", "CTowerUpgradeScreen_Phone::ButtonPressed: a value of 300001 or more -> hack ('tu_p')"),
+    ("hack.money_task_cap", 0x1005976C6, r"ucomiss\s+xmm0, dword ptr \[rip \+ 0x58d023\]", "CMoneyChangeTask::FireAt: an amount above 300000 -> hack ('ic')"),
+    ("hack.addhealth_cap", 0x100247FB9, r"cmp\s+esi, 0x3e9", "CGameProfile::AddHealth: 1001 or more lives at once -> hack ('AddHealth')"),
+    ("hack.bank_event", 0x10002AC75, r"call\s+0x10024fb2c", "CBloonsTD5Game::HandleEvent(CBankDataAvailable): the server's bank data can raise CEvent_HackDetected itself"),
+    ("hack.matchmaking_flag", 0x1002927D8, r"lea\s+rax, \[rip \+ 0xadf521\]", "CLiNKMatchmakingScreen::LookForQuickMatch: *_hackPointer goes into the CMatchmakingBlueprint (the hacker pool is client-reported)"),
+    ("hack.save", 0x10026A983, r"lea\s+rax, \[rip \+ 0xb07376\]", "CPlayerProfileV1::Save: 'DetectedHacks' = *_hackPointer in the profile JSON"),
+    ("hack.version_bit", 0x10002CF97, r"test\s+r12b, 0x20", "CBloonsTD5Game::UpdateVersionString: bit 0x20 of the flags changes the shown version string"),
+    ("hack.amnesty_clear", 0x1005BD455, r"call\s+0x1000eca68", "CMainMenuScreen::ProcessHackerAmnesty -> ClearDetectedHacks(mask) from the server's amnesty event"),
+    # trace-detector: the data file hash (B2) and the analytics that carry it (B4)
+    ("hash.open_file", 0x10001CAFF, r"call\s+0x100843756", "CBloonsTD5Game::CalculateDataHash: OpenFile('Assets/data.jet') ..."),
+    ("hash.md5_update", 0x10001CB53, r"call\s+0x1007fab7a", "... MD5Update over the whole file in 1 KiB reads ..."),
+    ("hash.salt", 0x10001CBD7, r"movabs\s+rsi, 0x11797c280815fb56", "... then the hex digest + 0xbaadf00d + 0x11797c280815fb56 is hashed again (GetDataHash)"),
+    ("hash.partial_set", 0x10001D5A8, r"call\s+0x1000ec9f4", "CBloonsTD5Game::LoadContent: SetDataHashPartial(HexStringToValue(part of the hash)) -> _g_DataHashPartial"),
+    ("hash.partial_matchmaking", 0x10007EC08, r"call\s+0x1000eca26", "MatchmakingBuckets::CExpansionSchedule::GetBucketsAtTime reads GetDataHashPartial"),
+    ("hash.partial_leaderboard", 0x1006D3D2D, r"call\s+0x1000eca26", "NLeaderboard::SubmitScore reads GetDataHashPartial (sent with the score)"),
+    ("hash.analytics_key", 0x10001D5E6, r"call\s+0x10080a3e8", "LoadContent: DGAnalytics::SetKey('Build', the data hash partial) on every analytics event"),
+    ("anal.detected_hack", 0x10002C4CA, r"call\s+0x100912c38", "HandleEvent(CEvent_HackDetected): DGAnalyticsData('DetectedHack') with 'Hacks' = the bitmask and 'varname'"),
+    ("anal.start_session_flags", 0x1005C35D2, r"lea\s+rax, \[rip \+ 0x7ae727\]", "CMainMenuScreen::SendStartSessionEvent: *_hackPointer in the 'startSession' analytics event"),
+    ("anal.sent_wave", 0x1004DD54E, r"call\s+0x100912c38", "CGameScreen::SendSentWaveAnalytic: 'receivedBloonWave' (type, count, camo, regen, current_round, send_offset, opponent_id, ...)"),
+    ("anal.round_time_check", 0x1004DC3D2, r"call\s+0x100912c38", "CGameScreen::HandleGameNetTick: 'roundTimeCheck' (game_duration, myRound, myGameTime, opponentRound, opponentGameTime) at the configured rounds"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -678,6 +733,24 @@ STRINGS: dict[int, str] = {
     0x100B5E231: "limit",
     0x100B9C8F0: "offset",
     0x100B9C8EB: "hint",
+    # trace-detector: the detector's names and keys (docs/live/DETECTOR_STATIC_2026-11-01.md)
+    0x100B4CD29: "DetectedHack",
+    0x100B4CD36: "Hacks",
+    0x100B4CDEE: "varname",
+    0x100B4CD19: "NK_ACCDATA",
+    0x100B4CD24: "0x0A",
+    0x100B4C3FF: "Assets/data.jet",
+    0x100B4DD8C: "InvalidData1",
+    0x100B4DD99: "InvalidData2",
+    0x100B63C7C: "InvalidData3",
+    0x100B69787: "AddHealth",
+    0x100B8869A: "tu_p",
+    0x100B6ABC2: "DetectedHacks",
+    0x100B4C499: "Build",
+    0x100B7CFB2: "roundTimeCheck",
+    0x100B7CED5: "gameTimeCheck",
+    0x100B7D0BD: "receivedBloonWave",
+    0x100B7FD9B: "towerPlaced",
 }
 
 # Pointer tables of strings: name -> (address, expected strings in index order)
@@ -935,6 +1008,11 @@ VTABLE_SLOTS: list[tuple[str, int, int]] = [
     ("CCurlHttpRequestManager vtbl+0x20 = Process", 0x100C560E8 + 0x10 + 0x20, 0x10088B49E),
     ("HttpCallbackFunctor vtbl+0x10 = HttpComplete", 0x100C52D58 + 0x10 + 0x10, 0x1007C1CAC),
     ("HttpCallbackFunctor vtbl+0x18 = HttpFailed", 0x100C52D58 + 0x10 + 0x18, 0x1007C1CD6),
+    # trace-detector: the CInput slots the NSGLView mouse handlers call (mouseDown: +0x10, mouseDragged: and
+    # mouseMoved: +0x18, mouseUp: +0x20)
+    ("CInput vtbl+0x10 = SetFirstTouch", 0x100C55D30 + 0x10 + 0x10, 0x100850C9E),
+    ("CInput vtbl+0x18 = SetContinuedTouch", 0x100C55D30 + 0x10 + 0x18, 0x100850DD2),
+    ("CInput vtbl+0x20 = SetReleasedTouch", 0x100C55D30 + 0x10 + 0x20, 0x100850EB8),
 ]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -961,6 +1039,8 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "uf_case_followed": (0x100387A1C, "<i", 0x100387801 - 0x100387A10),
     # btv-hide: -[NSGLView prepareOpenGL]'s frame timer interval (2 ms; drawRect: then runs at the display's rate)
     "frame_timer_interval": (0x100B43720, "<d", 0.002),
+    # trace-detector: the money-change cap of CMoneyChangeTask / CIncomeChangeTask::FireAt (hack 'ic')
+    "hack_money_change_cap": (0x100B246F0, "<f", 300000.0),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by
