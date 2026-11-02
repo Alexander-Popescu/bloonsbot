@@ -207,8 +207,9 @@ E4, E5.
   Tests `tests/live/test_lobby.py`, `test_flagsign.py`. Open: the detector for the lobby states (templates or memory
   class names, from the same screenshots), the guesses listed in the `lobby.py` docstring (tower list opened from a
   slot, a `ready` button, one `ok` on the connection-lost dialog), wiring the hook into the live runner.
-- **Screenshots the owner takes** (one window size for all; `screen_calibration/lobby/`; capture as in
-  `docs/io/LIVE_CALIBRATION.md` §2; the same list is §9 there):
+- **Screenshots the owner takes** (one window size for all; `screen_calibration/lobby/`; guided capture:
+  `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`, read-only, opens the game and captures at each
+  Enter; the same list is `docs/io/LIVE_CALIBRATION.md` §9):
 
   | file | screen | what must be visible |
   |---|---|---|
@@ -224,6 +225,8 @@ E4, E5.
   | `end_loss.png` | end of a lost match | the defeat screen, before any click |
   | `weekly_leaderboard.png` | Weekly Competition leaderboard (flag check) | the board as this account sees it (rows, or "No data found") |
   | `settings_version.png` | settings screen (flag check) | the version string |
+  | `in_match_mortar_target.png` | a match with a Mortar placed and selected, its panel open | the target button that opens the aim screen (the aim actuator's `aim` placeholder) |
+  | `in_match_mortar_aim_screen.png` | the Mortar's aim screen, before any click | the reticle over the map |
 
 ## 8. Ladder model (added 2026-11-01, review §6.1, §7.12; **the owner's, not a plan item, since 2026-11-01**)
 

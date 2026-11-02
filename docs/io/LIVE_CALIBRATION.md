@@ -466,7 +466,9 @@ the pro p10 is flagged **below pro p10**. Hold times are "not logged" until the 
 
 The lobby state machine (`bloonsim/live/lobby.py`) and the flag-sign reader (`bloonsim/live/flagsign.py`) wait for
 these screenshots: the click maps' points and the reading areas come from them. Take them all at one window size
-(the maps refuse mixed frame sizes), with the capture of §2 (`--out screen_calibration/lobby/<file>`). Nothing is
+(the maps refuse mixed frame sizes). The guided tool `tools/take_lobby_shots.py` (read-only: it opens the game
+through Steam, then captures the window at each Enter; `--no-launch`, `--only`, `--list`) writes every file below
+plus `shots.json` (window points, backing scale, frame px per shot) into `screen_calibration/lobby/`. Nothing is
 clicked by the bot for this; the owner plays the screens by hand. The three disconnect screens come from the E5
 private match against the second account.
 
@@ -484,6 +486,8 @@ private match against the second account.
 | `end_loss.png` | end of a lost match | the defeat screen, before any click |
 | `weekly_leaderboard.png` | Weekly Competition leaderboard (flag check) | the board as this account sees it (rows, or "No data found") |
 | `settings_version.png` | settings screen (flag check) | the version string |
+| `in_match_mortar_target.png` | a match with a Mortar placed and selected, its panel open | the target button that opens the aim screen (the aim actuator's `aim` placeholder) |
+| `in_match_mortar_aim_screen.png` | the Mortar's aim screen, before any click | the reticle over the map |
 
 Then `python3 -I tools/venv_run.py . -m bloonsim.live.lobby --init-maps` writes the placeholder maps
 (`screen_calibration/lobby/<state>.json`, each naming its screenshot), the rectangles are filled from the shots,
