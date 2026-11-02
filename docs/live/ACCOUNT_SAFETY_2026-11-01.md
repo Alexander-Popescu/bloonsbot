@@ -345,11 +345,17 @@ flagging every quantile below the pro p10 (docs/io/LIVE_CALIBRATION.md §7b "Ses
 logged yet: click hold times (the backends do not report them), the dylib build hash, net tick records, the Battles TV replay id / opponent / result / medallions, the daily flag check
 and the account ledger.
 
-### 4.7 Code that must change before E10 (not done here)
+### 4.7 Code that must change before E10 (status as of the night of 2026-11-01)
 
 1. `recorder.cpp`: a matchmaking mode behind a compile flag (G3 §3.10 design): a live online match stays armed,
    ring only, and `input_refusing()` allows commands in the bot's own live match. This inverts the safety rule
    that protected recordings; it must be a separate build with its own mode file and launch flag.
+   **Done 2026-11-01 (branch `live-armed`):** `build.py --matchmaking-mode` (define `BTDB_MATCHMAKING_MODE`,
+   mode file `matchmaking`; the default build writes `default` and compiles the code out), `launch_traced.py
+   --allow-matchmaking` (refuses without the mode file, prints the RUNBOOK §0 caveats, needs the typed line `I
+   accept the ban risk`); the armed match is ring only unless `BTDB_TRACE_ONLINE_FILE=1`; spectating and
+   replays stay refused in every build. Unconfirmed until the first online match: the game accepting the
+   in-process input online and no disconnect from staying hooked.
 2. `bloonsim/live/actuate.py` / `run.py`: `ScreenActuator` over `InProcBackend` with a window-coordinate
    adapter; `QuartzBackend` no longer constructed for online play; `OfflineGuard` gains an explicit online mode
    that accepts Arena only with the mode file, the launch flag and a typed line.
@@ -357,16 +363,25 @@ and the account ledger.
    `WindowInput` (screen points minus the window origin) for every armed run, offline included; no `QuartzBackend`
    anywhere in `bloonsim/live/`. `OfflineGuard(allow_online=True)` (`--online`) accepts a live online Arena match
    only with `tools/trace/build/btdb_recorder.mode` = `matchmaking` and the typed line `I accept the ban risk`. It
-   cannot work before item 1 (the dylib still refuses input in any live match and writes no mode file).
+   Item 1 is merged too; the main checkout's dylib is built in mode `default`, so `--online` is refused until
+   the matchmaking build is made on purpose before an online session.
    **Hand aim (Dartling Gun / Mortar), same branch: wired.** One pointer move per decision to the Dartlings' shared
    hover point (no click); a Mortar is select + target button + one click (refused until the layout has the
    button); verified by the tower's `manual_x/y`. Note for this report's threat model: every aim change reaches the
    opponent as a tick-stamped network event (15) per tower, so a Dartling re-aimed on most decisions is visible in
-   the replay as a stream of aim events; how often humans re-aim is not measured yet.
+   the replay as a stream of aim events. Measured since (`docs/strategy/results/pro_timing_2026-11-01.md`):
+   47 % of pro Dartlings are ever re-aimed; those that are send a median 6.2 aim gestures per minute, 77 px per
+   gesture; the actuator aims only on idle decisions, which is still more often than that.
 3. A human-timing layer between the planner's steps and the backend: paths, holds, gaps, reaction sampling as in
    4.1, with its parameters in one JSON file and every sampled value logged.
-4. The finders' defender delay and the policy's reaction delay drawn from the same sample (B3).
+   **Parked by the owner 2026-11-01 ("human timing later").** The pro numbers it will read are in
+   `bloonsim/decision/human_timing.json` (gaps, upgrade delay, eco bursts, aim cadence) and
+   `human_reactions.json` (reaction delays per threat class).
+4. The finders' defender delay and the policy's reaction delay drawn from the same sample (B3). Parked with 3.
 5. The in-match lobby steps (`FEATURE_QUEUE` §7) and the flag-sign reader (leaderboard "No data", version string).
+   **Done 2026-11-01 (branch `live-lobby`), logic only:** `bloonsim/live/lobby.py` (state machine on the
+   Battles TV navigator's gate; refuses armed runs while any click map is a placeholder) and
+   `bloonsim/live/flagsign.py`; the twelve screenshots the click maps need are listed in `FEATURE_QUEUE` §7.
 6. **Done 2026-11-01:** the static pass on `CEvent_FirstTimeHackerDetected` callers and `CalculateDataHash` inputs
    is `docs/live/DETECTOR_STATIC_2026-11-01.md` (branch `trace-detector`); the triggers are named and pinned.
    It also settles the aim gesture for item 4 (a mouse move alone aims the Dartling and steers the Heli).

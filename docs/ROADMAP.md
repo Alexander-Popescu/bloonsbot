@@ -41,6 +41,23 @@ purchases and the bot cannot pay for a rush fix (branch `pro-opening-cash`: open
 rows have 2-5 games, a row needs 10), so all 40 games leaked plain reds past a Dartling (branch `dec-aim`: an
 auto-aim stand-in in the engine plus the live aim action). (4) is in progress on branch `proline-eco`. The eco income
 target (`eco.target`) stays unset in pro.json until (A) is fixed. Next paired run: next week, same arms.
+**Status 2026-11-01 night (owner goal: the offline half of real-match play, with existing data; sim yardsticks
+parked):** six branches merged the same night. `trace-detector`: static read of the 6.24 binary
+(`docs/live/DETECTOR_STATIC_2026-11-01.md`): the client's hacker detector has six triggers, all about changed values
+(encrypted-copy mismatch, profile counters over caps, cash not dropping after a purchase, money or income jumps over
+300000, health over 1000, a server flag); nothing checks code, loaded libraries, vtables, timing or input; the data
+hash is an MD5 of data.jet the dylib never touches; the 139 analytics events carry no mouse or timing keys; the
+Dartling aims by a bare cursor hover, the Mortar by its target screen. `live-armed`: the recorder's matchmaking build
+(compiled out by default; mode file + launch flag + typed line; ring only, input allowed in the bot's own match).
+`live-aim-act`: the live actuator runs on the in-process ring (`QuartzBackend` gone from `bloonsim/live/`), `--online`
+guard, `SetAimPoint` planned (Dartling: one shared hover point; Mortar: target screen, button pending the owner's
+screenshot) and verified by the tower's manual aim point. `data-timing`: pro gap / upgrade / eco / aim tables
+(`bloonsim/decision/human_timing.json`, `docs/strategy/results/pro_timing_2026-11-01.md`). `live-session-log`: one
+session id across every live log and `tools/live_session_report.py` (bot vs pro quantiles, below-p10 flags).
+`live-lobby`: the in-match lobby state machine and the flag-sign reader, click maps generated as placeholders
+naming the twelve screenshots the owner must take (`FEATURE_QUEUE` §7). Parked by the owner: the human-timing layer
+(ACCOUNT_SAFETY §4.7 items 3-4). Everything else before E10 now needs the game: the screenshots, the first armed
+Training run (window offset, the hover gesture, click latency), then the private match.
 
 Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder: every top arena** (ZOMG Superdome, BFB
 Colosseum, the boss arenas, tournaments; decisions log 2026-10-28 / 2026-10-29 / 2026-11-01), played under
