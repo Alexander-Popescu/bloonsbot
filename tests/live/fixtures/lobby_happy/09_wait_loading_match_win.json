@@ -1,0 +1,6 @@
+[
+ {"state": "LOBBY_WAIT", "polls": 2},
+ {"state": "LOADING", "polls": 2},
+ {"state": "IN_MATCH", "polls": 5},
+ {"state": "END_WIN"}
+]
