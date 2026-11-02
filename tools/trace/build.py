@@ -1,7 +1,7 @@
 """Build the trace recorder dylib (x86_64, for the Rosetta-translated BTDB-Steam process).
 
 Usage:
-  python3 -I tools/venv_run.py <worktree> tools/trace/build.py [--regen] [--trace-dir DIR]
+  python3 -I tools/venv_run.py <worktree> tools/trace/build.py [--regen] [--trace-dir DIR] [--matchmaking-mode]
 
 Steps:
 1. (--regen) re-run gen_layout.py: statically re-verify every offset against the binary copy and rewrite
@@ -9,6 +9,11 @@ Steps:
 2. clang++ -arch x86_64 -dynamiclib recorder.cpp -lz -lobjc -framework CoreFoundation
    -> tools/trace/build/btdb_recorder.dylib
 3. Check the result: architecture, exported constructor, linked libraries.
+4. Write the mode file tools/trace/build/btdb_recorder.mode: ``default``, or ``matchmaking`` with
+   ``--matchmaking-mode`` (live-armed: ``-DBTDB_MATCHMAKING_MODE=1``, the build that honours
+   ``BTDB_TRACE_ALLOW_ONLINE=matchmaking``; docs/ground_truth/RUNBOOK.md section 0). The file is removed before the
+   compile and written only after a build whose checks pass, so a failed build leaves no mode file
+   (``launch_traced.py --allow-matchmaking`` then refuses).
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 OUT_DIR = os.path.join(HERE, "build")
 DYLIB = os.path.join(OUT_DIR, "btdb_recorder.dylib")
+#: live-armed: which recorder build the dylib is (``default`` / ``matchmaking``; launch_traced.py reads it)
+MODE_FILE = os.path.join(OUT_DIR, "btdb_recorder.mode")
 
 
 def repo_game_data(rel: str) -> str:
@@ -62,6 +69,10 @@ def main() -> int:
     ap.add_argument("--regen", action="store_true", help="re-verify offsets and regenerate btdb_layout.h first")
     ap.add_argument("--trace-dir", default=DEFAULT_TRACE_DIR, help="compiled-in default for BTDB_TRACE_DIR")
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--matchmaking-mode", action="store_true",
+                    help="build with -DBTDB_MATCHMAKING_MODE=1 (honours BTDB_TRACE_ALLOW_ONLINE=matchmaking: the bot's "
+                         "own live online match stays armed with input; RUNBOOK section 0) and write the mode file "
+                         "'matchmaking'")
     a = ap.parse_args()
 
     if a.regen:
@@ -70,10 +81,14 @@ def main() -> int:
             print("gen_layout.py failed: not building")
             return 1
     os.makedirs(OUT_DIR, exist_ok=True)
+    if os.path.exists(MODE_FILE):  # a failed build must not leave the previous build's mode behind
+        os.remove(MODE_FILE)
+    mode = "matchmaking" if a.matchmaking_mode else "default"
     cmd = ["xcrun", "clang++", "-arch", "x86_64", "-std=c++17", "-dynamiclib", "-fvisibility=hidden",
            "-Wall", "-Wextra", "-Wno-unused-parameter", "-mmacosx-version-min=10.13",
            "-O0" if a.debug else "-O2", "-g" if a.debug else "-DNDEBUG",
            f'-DBTDB_DEFAULT_TRACE_DIR="{a.trace_dir}"',
+           f"-DBTDB_MATCHMAKING_MODE={1 if a.matchmaking_mode else 0}",
            "-I", HERE, os.path.join(HERE, "recorder.cpp"), "-lz", "-lobjc", "-framework", "CoreFoundation",
            "-o", DYLIB]
     r = run(cmd)
@@ -89,7 +104,10 @@ def main() -> int:
     ok &= all(n in libs.stdout for n in ("libz", "libc++", "libobjc", "CoreFoundation"))
     ctor = run(["xcrun", "otool", "-l", DYLIB], quiet=True)
     ok &= "__mod_init_func" in ctor.stdout or "__init_offsets" in ctor.stdout
-    print(("OK " if ok else "CHECK FAILED ") + DYLIB)
+    if ok:
+        with open(MODE_FILE, "w") as f:
+            f.write(mode + "\n")
+    print(("OK " if ok else "CHECK FAILED ") + DYLIB + (f" (mode {mode}: {MODE_FILE})" if ok else ""))
     return 0 if ok else 1
 
 
