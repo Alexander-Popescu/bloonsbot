@@ -685,7 +685,8 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
         _close_player(lp)
     asum = act.summary()
     rep = {"session": session_block(a, header=_file_header(a.trace), cfg=cfg, slot=slot, t_start=t_start,
-                                    recorder=None, stop="max ticks" if a.max_ticks else "end of trace",
+                                    recorder=None, stop="max ticks" if a.max_ticks and int(
+                                        summary.get("ticks") or 0) >= a.max_ticks else "end of trace",
                                     actuator=asum),
            "trace": str(a.trace), "map": cfg.map_name, "mode": str(cfg.mode), "player": slot, "fast": a.fast,
            "guard": {"ok": guard.ok, "reason": guard.reason}, "calibration_problems": problems,
