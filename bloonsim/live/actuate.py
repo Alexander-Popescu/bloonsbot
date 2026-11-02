@@ -11,6 +11,9 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   accepts a live online match whose recorder note says ``live online private match`` and whose setups carry
   ``Modes/Private.mode``; never anything else. ``Modes/Private.mode`` alone is not a refusal: the offline Training
   practice lobby carries it too (``btdb_20261017_163257_park_Training``; ``trace.setup``: a lobby-only rule).
+  ``allow_online`` (``live.run --online``, ROADMAP E10; ``docs/live/ACCOUNT_SAFETY_2026-11-01.md`` §4.7 item 2)
+  accepts a live online **Arena** match only when the dylib's mode file (:data:`DEFAULT_MODE_FILE`) says
+  ``matchmaking`` and the typed line :data:`ONLINE_CONFIRM` was given; any other online match is refused as before.
 * :class:`MemoryActionPlanner`: ``screen.actuator.ActionPlanner``'s click steps with every ``verify`` replaced by a
   memory-exact predicate (:class:`MemCheck`) over the importer's synthesised events of the frames after the plan
   (each event seen once: :class:`EventLog`): PlaceTower -> ``tower_placed`` of that type within ``place_tol`` units
@@ -18,8 +21,13 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   ``targeting_changed`` to the mode; SendBloons -> ``send_queued`` of the bloonset by us on the opponent's field
   (the mirror queue holds our sends from purchase; its camo / regrow flags verify the toggles); ActivatePower ->
   ``power_activated``; UseAbility -> the tower's ability timer rising (the importer synthesises no
-  ``ability_used``); CollectAt / WithdrawBank -> none. The select step's "upgrade panel open" check becomes a fixed
-  wait (memory cannot see the panel) unless a screen estimator is given. No predicate reads cash: the events are
+  ``ability_used``); SetAimPoint -> the tower's manual aim point (the frame's tower record ``manual_x/y``,
+  CBaseTower+0x264, trace format v3+) within ``aim_tol`` (8) units of the target; CollectAt / WithdrawBank -> none.
+  SetAimPoint's gesture (static analysis of the 6.24 binary, ``live.aim``): a Dartling Gun (ManualPassive) is a plain
+  pointer move to the field point (the client's hover point, applied to every Dartling); a Mortar (ManualActive) is
+  select, the panel's target button (layout key ``aim``: refused with a PlanError until the layout has it), one
+  press-and-release on the field point, deselect. The point is clamped to the map rect. The select step's "upgrade
+  panel open" check becomes a fixed wait (memory cannot see the panel) unless a screen estimator is given. No predicate reads cash: the events are
   exact, so the E2 one-payout cash slack is gone (the event's cost is logged).
 * :class:`ToggleTracker`: the send menu's camo / regrow toggle state (assumed off at match start, §7 Q6), flipped by
   our own clicks on the toggle buttons (seen by the input gate, on the executor thread) and corrected from the flags
@@ -51,11 +59,19 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, RejectReason, SellTower,
-                                    SendBloons, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
+                                    SendBloons, SetAimPoint, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.actuator import ActionPlanner, ActionTicket, DryRunBackend, PlanError, Step
 
 #: the guard's defaults (§3.9)
 DEFAULT_ALLOW_MODES: tuple[str, ...] = ("Training",)
+#: the typed confirmation of ``live.run --armed --online`` (a live online Arena match)
+ONLINE_CONFIRM = "I accept the ban risk"
+#: the dylib's mode file and the word that allows ``--online`` (written by the matchmaking build of recorder.cpp,
+#: ACCOUNT_SAFETY §4.7 item 1; absent today: every online match is refused)
+DEFAULT_MODE_FILE = Path(__file__).resolve().parents[2] / "tools" / "trace" / "build" / "btdb_recorder.mode"
+MATCHMAKING_MODE = "matchmaking"
+#: the layout key of the tower panel's target button (Mortar: opens CManualTargetScreen)
+AIM_BUTTON = "aim"
 #: the recorder's note for a live online private match (tools/trace/recorder.cpp ``begin_match``)
 PRIVATE_NOTE = "live online private match"
 #: the setup rule of a private lobby (offline Training / Sandbox lobbies carry it too)
@@ -120,9 +136,12 @@ class OfflineGuard:
     @staticmethod
     def check(header: Mapping[str, Any] | None, setups: Sequence[Mapping[str, Any]] | None, *,
               allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False,
-              match: Mapping[str, Any] | None = None, notes: Sequence[str] = ()) -> GuardResult:
+              match: Mapping[str, Any] | None = None, notes: Sequence[str] = (), allow_online: bool = False,
+              online_line: str | None = None, mode_file: str | Path | None = None) -> GuardResult:
         """``header``: the trace header JSON (file or ring); ``setups``: the setup records (``trace.reader``
-        dicts, any slot); ``match``: the ``match`` record when read; ``notes``: the recorder's notes."""
+        dicts, any slot); ``match``: the ``match`` record when read; ``notes``: the recorder's notes.
+        ``allow_online`` / ``online_line`` (the line the user typed) / ``mode_file`` (default
+        :data:`DEFAULT_MODE_FILE`): the ``--online`` acceptance of a live online Arena match (module docstring)."""
         hm = (header or {}).get("match") if isinstance(header, Mapping) else None
         modes = sorted({str(s.get("game_mode_name")) for s in (setups or ())})
         rules = [list(s.get("rules") or ()) for s in (setups or ())]
@@ -132,7 +151,7 @@ class OfflineGuard:
                                                                "skip_connection")},
                                  "modes": modes, "private_rule": bool(rules) and all(PRIVATE_RULE in r for r in rules),
                                  "notes": [str(n) for n in notes][:4], "allow_modes": list(allow_modes),
-                                 "allow_private": bool(allow_private)}
+                                 "allow_private": bool(allow_private), "allow_online": bool(allow_online)}
 
         def refuse(why: str, **kw: Any) -> GuardResult:
             return GuardResult(False, why, facts=facts, **kw)
@@ -153,38 +172,66 @@ class OfflineGuard:
         online = bool(hm.get("live_online"))
         if match is not None and int(match.get("online_flag") or 0) and not int(match.get("skip_connection") or 0):
             online = True  # the recorder's own classification (begin_match): online flag without skip-connection
-        private = False
+        private = arena = False
         if online:
-            if not allow_private:
+            noted = any(PRIVATE_NOTE in str(n) for n in notes)
+            if allow_private and noted and facts["private_rule"]:
+                private = True
+            elif allow_online:
+                mf = read_mode_file(mode_file)
+                facts["mode_file"] = {"path": str(mode_file or DEFAULT_MODE_FILE), "mode": mf}
+                if mf != MATCHMAKING_MODE:
+                    return refuse(f"--online: the dylib mode file {mode_file or DEFAULT_MODE_FILE} says {mf!r}, not "
+                                  f"'{MATCHMAKING_MODE}' (the matchmaking build is not running)")
+                if str(online_line or "").strip() != ONLINE_CONFIRM:
+                    return refuse(f"--online: the typed line '{ONLINE_CONFIRM}' was not given")
+                arena = True
+            elif not allow_private:
                 return refuse("live online match: input automation is offline only")
-            if not any(PRIVATE_NOTE in str(n) for n in notes):
+            elif not noted:
                 return refuse(f"live online match whose recorder note does not say '{PRIVATE_NOTE}'")
-            if not facts["private_rule"]:
+            else:
                 return refuse(f"live online match without {PRIVATE_RULE} in every setup")
-            private = True
         if not setups:
             return refuse("no setup record: the game mode is unknown")
         if len(modes) != 1 or modes[0] not in KNOWN_MODES:
             return refuse(f"game mode unknown or inconsistent: {modes}")
         mode = modes[0]
-        if mode not in tuple(allow_modes):
+        if arena:
+            if mode != "Arena":
+                return refuse(f"--online accepts a live online Arena match only, not {mode}", mode=mode)
+        elif mode not in tuple(allow_modes):
             return refuse(f"game mode {mode} not in {list(allow_modes)}", mode=mode, private=private)
-        what = "live online private match (allow_private)" if private else "offline match"
+        what = ("live online private match (allow_private)" if private else
+                "live online Arena match (allow_online: mode file matchmaking, typed line)" if arena else
+                "offline match")
         return GuardResult(True, f"{what}, mode {mode}, local slot {slot}", mode=mode, private=private, facts=facts)
 
     @classmethod
     def check_trace(cls, path: str | Path, *, header: Mapping[str, Any] | None = None,
-                    allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False) -> GuardResult:
-        """:meth:`check` on a trace file's records (``header``: e.g. the ring's; default the file's)."""
+                    allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False,
+                    **online: Any) -> GuardResult:
+        """:meth:`check` on a trace file's records (``header``: e.g. the ring's; default the file's; ``online``:
+        :meth:`check`'s ``allow_online`` / ``online_line`` / ``mode_file``)."""
         from bloonsim.trace.reader import Trace
 
         try:
             tr = Trace.open(path)
             setups = [s for ss in tr.setups.values() for s in ss]
             return cls.check(header if header is not None else tr.header, setups, allow_modes=allow_modes,
-                             allow_private=allow_private, match=tr.match, notes=tr.notes)
+                             allow_private=allow_private, match=tr.match, notes=tr.notes, **online)
         except Exception as e:  # noqa: BLE001 - an unreadable trace is refused, never accepted
             return GuardResult(False, f"cannot read the match records of {path}: {type(e).__name__}: {e}")
+
+
+def read_mode_file(path: str | Path | None = None) -> str | None:
+    """The dylib's mode word (the file's first line, stripped, lower case; None when the file is absent)."""
+    try:
+        text = Path(path or DEFAULT_MODE_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = text.strip().splitlines()
+    return lines[0].strip().lower() if lines else ""
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -405,18 +452,20 @@ def _ev_kind(e: Any) -> str:
 class MemCheck:
     """One ``verify`` step's predicate (``Step.check``) on a :class:`MemEstimateShim`: the effect of one action in
     the frames after its plan's frame (``since_tick``: events with ``tick >= since_tick``, i.e. produced by a later
-    step). Either an event ``match`` (the first unclaimed matching event is claimed) or a ``state`` predicate on
-    the Observation. Once true it stays true; ``event`` / ``frame_tick`` / ``info`` / ``mismatch`` say what memory
-    saw (the actuation row's ``effect``)."""
+    step). Either an event ``match`` (the first unclaimed matching event is claimed), a ``state`` predicate on
+    the Observation or a ``frame`` predicate on the estimate (its ``snapshot``: the raw records). Once true it stays
+    true; ``event`` / ``frame_tick`` / ``info`` / ``mismatch`` say what memory saw (the actuation row's ``effect``)."""
 
     def __init__(self, kind: str, note: str, since_tick: int, *, match: Callable[[Any], bool] | None = None,
                  state: Callable[[Any], bool] | None = None,
-                 after: Callable[["MemCheck", Any], None] | None = None) -> None:
+                 after: Callable[["MemCheck", Any], None] | None = None,
+                 frame: Callable[[Any], bool] | None = None) -> None:
         self.kind = kind
         self.note = note
         self.since_tick = int(since_tick)
         self._match = match
         self._state = state
+        self._frame = frame
         self._after = after
         self.event: Any = None
         self.frame_tick: int | None = None
@@ -454,6 +503,9 @@ class MemCheck:
         if self._state is not None and self._state(obs):
             self.frame_tick = int(obs.tick)
             return True
+        if self._frame is not None and int(obs.tick) > self.since_tick and self._frame(est):
+            self.frame_tick = int(obs.tick)
+            return True
         return False
 
     def effect(self) -> dict[str, Any] | None:
@@ -475,6 +527,29 @@ def _ability_left(tv: Any, slot: int | None) -> float | None:
     return None
 
 
+def manual_aim(est: Any, importer: Any, slot: int, tower_id: int) -> tuple[float, float] | None:
+    """Our tower ``tower_id``'s manual aim point (side-local) in the estimate's newest frame: the tower record's
+    ``manual_x/y`` (CBaseTower+0x264/+0x268, trace format v3+), found through the importer's game id -> tower id
+    map. None: no snapshot, no record or no aim field (NaN: a v2 trace)."""
+    snap = getattr(est, "snapshot", None)
+    frame = getattr(snap, "frame", None)
+    fr = frame(int(slot)) if callable(frame) else None
+    ids = getattr(importer, "tower_ids", None)
+    if fr is None or ids is None:
+        return None
+    gid = next((g for g, s in ids[int(slot)].items() if s == tower_id), None)
+    if gid is None:
+        return None
+    for rec in getattr(fr, "towers", ()) or ():
+        if int(rec["id"]) != gid:
+            continue
+        mx, my = rec.get("manual_x"), rec.get("manual_y")
+        if mx is None or my is None or math.isnan(float(mx)) or math.isnan(float(my)):
+            return None
+        return tuple(float(v) for v in importer.ctx.xy(int(slot), float(mx), float(my)))  # type: ignore[return-value]
+    return None
+
+
 @dataclass
 class MemoryActionPlanner(ActionPlanner):
     """``ActionPlanner`` with memory-exact verification (module docstring). ``tracker`` / ``events``: set by
@@ -490,8 +565,40 @@ class MemoryActionPlanner(ActionPlanner):
     place_tol: float = 2.0
     #: UseAbility: the ability timer must rise by this many seconds over its value at plan time
     ability_rise_s: float = 0.5
+    #: SetAimPoint: the importer (``tower_ids``, ``ctx.xy``) the frame's tower record is read through
+    importer: Any = None
+    #: SetAimPoint: the manual aim point must come within this many units of the target
+    aim_tol: float = 8.0
 
     _DESELECTED = (UpgradeTower, SetTargeting, UseAbility, WithdrawBank)
+
+    def can_aim_mortar(self) -> bool:
+        """Whether the layout places the Mortar's target button (``aim``, not in ``pending_buttons``)."""
+        return (AIM_BUTTON not in tuple(self.opt.get("pending_buttons") or ())
+                and self.calib.resolved.button_centre(AIM_BUTTON) is not None)
+
+    def _aim_steps(self, action: SetAimPoint, est: Any) -> list[Step]:
+        """SetAimPoint's gesture (module docstring); the ``verify`` placeholder marks where the memory predicate
+        goes (``plan``)."""
+        from bloonsim.live.aim import ACTIVE, PASSIVE, clamp_to_map
+
+        tv = self._tower(est, action.tower_id)
+        x, y = clamp_to_map(action.x, action.y)
+        pt = self.field_pt(x, y)
+        mark = Step("verify", note="aim")
+        if tv.targeting == PASSIVE:  # the hover point: every Dartling takes it, no click
+            return [Step("move", pt, note=f"aim the Dartlings at {x:.1f},{y:.1f}"), mark]
+        if tv.targeting == ACTIVE:
+            if not self.can_aim_mortar():
+                raise PlanError(f"Mortar aim: layout {self.calib.layout.name!r} has no '{AIM_BUTTON}' button (the "
+                                f"tower panel's target button: needs the owner's screenshot, LIVE_CALIBRATION §7b)")
+            return (self._select(est, action.tower_id)
+                    + [Step("click", self.button_pt(AIM_BUTTON), note="target button"),
+                       Step("wait", seconds=self.timing.after_click),
+                       Step("click", pt, note=f"target {x:.1f},{y:.1f}"),
+                       Step("wait", seconds=self.timing.after_click), mark]
+                    + self._deselect())
+        raise PlanError(f"SetAimPoint on tower {action.tower_id} in mode {tv.targeting!r} (not a manual mode)")
 
     def plan(self, action: Any, est: Any) -> list[Step]:
         if isinstance(action, ActivatePower):  # the engine's own checks first: a refused power is not clicked
@@ -501,7 +608,10 @@ class MemoryActionPlanner(ActionPlanner):
                 detail = action.power if pv is None else \
                     f"{action.power} uses left {int(pv.uses_left)}, ready in {float(pv.ready_in):.3f} s"
                 raise GameRefusal(why, f"{detail} at tick {int(est.observation.tick)}")
-        steps = list(super().plan(action, est))
+        if isinstance(action, SetAimPoint):
+            steps = self._aim_steps(action, est)
+        else:
+            steps = list(super().plan(action, est))
         check = self.memory_check(action, est)
         out: list[Step] = []
         at: int | None = None
@@ -615,6 +725,26 @@ class MemoryActionPlanner(ActionPlanner):
                 return left is not None and left > left0 + rise
 
             return MemCheck("ability", f"ability timer of {tid} rises above {left0 + rise:.1f} s", t0, state=s_ability)
+        if isinstance(action, SetAimPoint):
+            from bloonsim.live.aim import clamp_to_map
+
+            tid = int(action.tower_id)
+            self._tower(est, tid)
+            ax, ay = clamp_to_map(action.x, action.y)
+            tol, imp = float(self.aim_tol), self.importer
+            if imp is None:
+                return None
+            chk = MemCheck("aim", f"manual aim of {tid} within {tol:g} of {ax:.1f},{ay:.1f}", t0)
+
+            def f_aim(e: Any) -> bool:
+                p = manual_aim(e, imp, me, tid)
+                if p is None or math.hypot(p[0] - ax, p[1] - ay) > tol:
+                    return False
+                chk.info = {"tower_id": tid, "manual_x": round(p[0], 3), "manual_y": round(p[1], 3)}
+                return True
+
+            chk._frame = f_aim
+            return chk
         if isinstance(action, (CollectAt, WithdrawBank)):
             return None
         return None
@@ -668,6 +798,7 @@ class InputGate:
     def move(self, x: float, y: float) -> None:
         self._gate()
         self.inner.move(x, y)
+        self._stamp()  # a Dartling's aim is a move only
 
     def click(self, x: float, y: float, button: str = "left") -> None:
         self._gate()
@@ -771,6 +902,7 @@ class ScreenActuator:
         self._first = True
         self._ev_cursor = 0
         self.submitted = 0
+        self._counted = 0  # the submits the caps count (``_counts``)
         self.refused = 0
         self.notes: list[str] = []
         self.plan_errors: dict[str, int] = {}
@@ -798,9 +930,16 @@ class ScreenActuator:
             self._submits.popleft()
         if self.max_rate_s and len(self._submits) > self.max_rate_s * self.rate_window_s:
             return f"rate cap: {len(self._submits)} actions in {self.rate_window_s:g} s (> {self.max_rate_s:g}/s)"
-        if self.max_actions and self.submitted > self.max_actions:
+        if self.max_actions and self._counted > self.max_actions:
             return f"action cap: more than {self.max_actions} actions"
         return None
+
+    @staticmethod
+    def _counts(action: Any) -> bool:
+        """Whether ``action`` counts towards the caps: not a hand aim (``live.aim``: up to one per decision by
+        design, and ``LiveLoop`` issues one only while the actuator is idle, so aims cannot burst; a Mortar aim the
+        planner refuses clicks nothing and would otherwise trip the rate cap within a second)."""
+        return not isinstance(action, SetAimPoint)
 
     # ---- loop.Actuator ----
     def submit(self, action: Any, *, decision: int, tick: int, early: bool) -> ActionTicket | None:
@@ -808,7 +947,8 @@ class ScreenActuator:
         meta = _Meta(int(decision), int(tick), bool(early), self._src.get(int(tick)))
         self.submitted += 1
         why = self.disarm_reason()
-        if why is None:
+        if why is None and self._counts(action):
+            self._counted += 1
             cap = self._rate_ok(now)
             if cap is not None:
                 self.disarm(cap)
@@ -1055,7 +1195,8 @@ def read_actuation(path: str | Path) -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "DEFAULT_ALLOW_MODES", "Disarmed", "EventLog", "GameRefusal",
-           "GuardResult", "InputGate", "MemCheck", "MemEstimateShim", "MemoryActionPlanner", "OfflineGuard",
-           "PRIVATE_NOTE", "PRIVATE_RULE", "PowerReadiness", "REFUSED_PREFIX", "ScreenActuator", "ToggleTracker",
-           "power_refusal", "read_actuation"]
+__all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "AIM_BUTTON", "DEFAULT_ALLOW_MODES", "DEFAULT_MODE_FILE",
+           "Disarmed", "EventLog", "GameRefusal", "GuardResult", "InputGate", "MATCHMAKING_MODE", "MemCheck",
+           "MemEstimateShim", "MemoryActionPlanner", "ONLINE_CONFIRM", "OfflineGuard", "PRIVATE_NOTE", "PRIVATE_RULE",
+           "PowerReadiness", "REFUSED_PREFIX", "ScreenActuator", "ToggleTracker", "manual_aim", "power_refusal",
+           "read_actuation", "read_mode_file"]

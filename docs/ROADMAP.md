@@ -407,8 +407,9 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   *execution* kinds (heli move_target, Dartling aim, track-power placement, the pro's tower choice), not the delay.
   Status 2026-11-01 (`dec-aim`, not merged): the Dartling / Mortar aim is in as an engine stand-in for every
   player's hand aim (`MatchConfig.hand_aim` "auto", default; `engine.weapons.auto_aim_point`, Python and
-  `fs_weapons.cpp`; real-trace replays run "off"), plus `live/aim.py` `AimPolicy` for the live game (not wired:
-  the actuator has no SetAimPoint input). Park, 0-0 Dartling at the book spot, 24 sent Reds: nobody aims 14 popped /
+  `fs_weapons.cpp`; real-trace replays run "off"), plus `live/aim.py` `AimPolicy` for the live game (wired
+  2026-11-01 by `live-aim-act`: `LiveLoop._decide` appends it, the actuator moves the pointer for the Dartlings'
+  shared hover point and clicks the Mortar's target screen; see E2). Park, 0-0 Dartling at the book spot, 24 sent Reds: nobody aims 14 popped /
   10 leaked; fixed aim at the nearest track point 24 / 0; re-aim every 6 ticks 24 / 0; the stand-in 24 / 0
   (DESIGN.md "Hand-aimed towers"). The one open finder item is the **human reaction in the
   robust test**: a kill is robust only if it still kills when the opponent reacts as the recorded pros did (the
@@ -1228,6 +1229,16 @@ calibration set (E1).
   §7b), a send's camo / regrow flags included; a power the engine would refuse (no use left, cooling down) is refused
   before any click and handed back to the policy as the engine's reject. Dry runs on the recorded traces: 0 plan
   errors (mine 156 / 158 + 2 rejected by design, swamp 219 / 219).
+  Status 2026-11-01 (`live-aim-act`): the armed backend is the in-process ring (`btv/inproc.py` `InProcBackend`
+  behind `live/run.py` `WindowInput`: screen points minus the window origin; refused unless the `/btdb_input`
+  segment is live); `QuartzBackend` is no longer constructed anywhere in `bloonsim/live/` (owner rule 2026-10-26).
+  SetAimPoint is planned and verified: a Dartling's aim is one pointer move to the shared hover point (no click), a
+  Mortar's is select + target button (layout key `aim`, a placeholder in `live_guess` until the owner's screenshot)
+  + one click on the point; verified by the tower record's `manual_x/y` (CBaseTower+0x264) within 8 units. The
+  loop appends `AimPolicy` on decisions that issued nothing while the actuator is idle (so aims never queue ahead
+  of the player's actions and cannot burst); aims do not count towards the rate / action caps. Dry run on the Dartling trace (interchange, Battles TV slot 0): 0 plan errors.
+  Unconfirmed until the first Training launch: the window offset and scale, the gesture on the real client, the
+  move-to-aim latency.
 - [~] **E6 End-to-end observation latency** (synthetic half merged from `live-e`). `screen/live.py` timestamps
   capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
   delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
@@ -1299,6 +1310,10 @@ calibration set (E1).
   Status 2026-11-01: **the primary live feed** (owner decision 2026-11-01: the bot reads memory in real online
   matches; decisions log). `live-armed` (the recorder armed in matchmaking behind its two locks) is no longer held
   on a decision; it waits only for E4. The harness default `visibility = "memory"` is right.
+  Status 2026-11-01 (`live-aim-act`): `live.run live --armed --online` exists on the Python side: `OfflineGuard`
+  `allow_online` accepts a live online Arena match only when `tools/trace/build/btdb_recorder.mode` says
+  `matchmaking` and the typed line `I accept the ban risk` was given. The mode file and the dylib's matchmaking
+  build (ACCOUNT_SAFETY §4.7 item 1) do not exist yet, so every online match is still refused.
 - [~] **E9 Battles TV auto-recorder** (added 2026-10-25; design `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`;
   feeds D5 / D10). Unattended: launch the game with the recorder, read the top-100 leaderboard, open those players'
   Battles TV matches (never chosen by medals), record each to the end, quit, run `tools/build_dataset.py --check`.

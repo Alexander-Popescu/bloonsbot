@@ -299,6 +299,13 @@ the repository root (`python3 -I tools/venv_run.py . -m bloonsim.live.run ...`).
 
 * **A dry run is the default.** Without `--armed` the input backend is `DryRunBackend`: it prints every click and
   key, and nothing reaches the game.
+* **Armed input is in-process** (branch `live-aim-act`; owner rule 2026-10-26). `--armed` sends every event through
+  the recorder dylib's `/btdb_input` ring (`bloonsim/btv/inproc.py` `InProcBackend`, the game must run with the
+  recorder's `input` feature): the dylib calls the game view's own mouse / key handlers, the system cursor does not
+  move, no other window can get a click and no Accessibility permission is needed. The planner's screen points are
+  turned into window points by subtracting the window origin (`live/run.py` `WindowInput`; a point outside the
+  window is refused). `--armed` exits 3 when the segment is absent, inactive, dormant or has no heartbeat. The
+  global-event `QuartzBackend` of §7 is not used by `bloonsim/live`.
 * **The offline guard** (`OfflineGuard.check`) reads the trace header (`match.live_online`, `match.spectating`,
   `match.local_slot`), the `match` record (`online_flag`, `skip_connection`, `spectating`), the recorder's note and
   every setup record's game mode. `--armed` exits with code 3 and prints the reason, **before any input backend
@@ -311,6 +318,11 @@ the repository root (`python3 -I tools/venv_run.py . -m bloonsim.live.run ...`).
   `private match against my own second account`. It never widens the modes: that match is Assault, so option b also
   needs `--allow-mode Assault`. `Modes/Private.mode` alone is not a refusal: the offline Training practice lobby
   carries it too.
+* `--online` (ROADMAP E10; `docs/live/ACCOUNT_SAFETY_2026-11-01.md` §4.7 item 2) also accepts a **live online Arena
+  match**, and only when the dylib's mode file `tools/trace/build/btdb_recorder.mode` says `matchmaking` (written by
+  the separate matchmaking build of the recorder, §4.7 item 1: not built yet, so today every online match is still
+  refused) and you type `I accept the ban risk` at the prompt. Any other online mode, a spectated match or a missing
+  file is refused. Read ACCOUNT_SAFETY before using it.
 * **Stopping.** Ctrl-C disarms the actuator first (no further input event), then stops. From another terminal,
   `touch game_data/traces/STOP` disarms it at the next input event and ends the run (an armed run refuses to start
   while that file exists: delete it first). More than 4 actions per second on average over 5 s (`--max-rate`) or
@@ -333,7 +345,17 @@ the repository root (`python3 -I tools/venv_run.py . -m bloonsim.live.run ...`).
 | SendBloons | `send_queued` of that bloonset by us on the opponent's field (the mirror queue holds our sends from purchase); its camo / regrow flags must be the wanted ones, else the row fails with "modifiers ..." and the toggle tracker is corrected |
 | ActivatePower | `power_activated` of that power by us |
 | UseAbility | the tower's ability timer rises (memory has no ability event) |
+| SetAimPoint | the tower's manual aim point (`manual_x/y` in its frame record, trace v3+) within 8 units of the target |
 | CollectAt, WithdrawBank | not verified (no effect in memory) |
+
+**Hand aim** (Dartling Gun / Mortar, `bloonsim/live/aim.py`). The loop adds the aim to decisions that issued nothing
+while no action is pending. A Dartling's aim is one pointer move (no click) to the point every Dartling shares;
+nothing is aimed while a Heli Pilot follows the pointer. A Mortar's aim is: select the Mortar, click its target
+button, click the point, deselect. **The target button is not in the layout yet**: add its rect as `aim` to
+`layout_live.json` from a screenshot of a selected Mortar's panel and remove `aim` from the layout's
+`pending_buttons`; until then the loop does not aim the Mortars (a Mortar `SetAimPoint` would be a plan error,
+nothing clicked). Aims do not count towards
+`--max-rate` / `--max-actions` (at most one per decision, and only while nothing else is pending).
 
 No check reads cash any more (the E2 cash slack is gone); the selection step's "upgrade panel open" check is a fixed
 0.15 s wait (memory cannot see the panel).
@@ -372,7 +394,7 @@ held:
    ```
    Hover a few printed points: they must land on the intended button or field spot. Ctrl-C.
 2. Leave and start a new **Training** match; wait before round 1 with the game window in front, a hand on the mouse.
-3. The probe (moves the mouse; Training only; about 30 s): a cheap loadout tower on the first legal book spot, a
+3. The probe (real input through the in-process ring; Training only; about 30 s): a cheap loadout tower on the first legal book spot, a
    targeting change on it, its sale, one action every 2 s, 10 actions:
    ```
    python3 -I tools/venv_run.py . -m bloonsim.live.run probe --calib screen_calibration/calib.json --armed --count 10 \

@@ -1,13 +1,15 @@
 """The live bot on the real client, offline: ``live`` (E4), ``probe`` (E1 / E6) and ``replay`` (the dry-run chain).  [IO]
 
 docs/live/G3_PLAN_2026-10-21.md §3.9 is the design, docs/io/LIVE_CALIBRATION.md §7b the user's steps. **This is the
-only module that constructs an armed input backend** (``QuartzBackend(armed=True)``, in :func:`_input_backend`), and
-only after :meth:`actuate.OfflineGuard.check` passed for the match being played. A dry run is the default: the
-``DryRunBackend`` prints every click and nothing reaches the game.
+only module that constructs an armed input backend** (the in-process ring, ``btv.inproc.InProcBackend`` behind
+:class:`WindowInput`, in :func:`_input_backend`), and only after :meth:`actuate.OfflineGuard.check` passed for the
+match being played. No global OS event is posted (owner rule 2026-10-26: input goes through the dylib's
+``/btdb_input`` ring); ``QuartzBackend`` is not used here. A dry run is the default: the ``DryRunBackend`` prints
+every click and nothing reaches the game.
 
     python -m bloonsim.live.run live --calib CALIB [--dry-run | --armed] [--channel auto] [--workers 8]
         [--preset default] --latency-log L --decision-log D --actuation-log A --summary S
-        [--allow-mode Training] [--allow-private]
+        [--allow-mode Training] [--allow-private] [--online]
     python -m bloonsim.live.run probe --calib CALIB [--armed] [--count 10] [--actions place,sell,target]
         --actuation-log A --latency-log L
     python -m bloonsim.live.run replay TRACE --calib CALIB|synthetic [--fast] [--workers 0]
@@ -15,8 +17,10 @@ only after :meth:`actuate.OfflineGuard.check` passed for the match being played.
 * ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
   -> ``LiveLoop(feed, player, ScreenActuator(...))``. ``--armed`` exits 3 with the guard's reason unless the guard
   passes (and, with ``--allow-private``, unless the typed line ``private match against my own second account`` is
-  entered); the calibration must name the trace's map and our map side, and the game window must still have the
-  calibrated size. The run ends at the end of the match (ring flag), after ``--idle-s`` without a frame, on the stop
+  entered; with ``--online``, unless the dylib's mode file says ``matchmaking``, the match is a live online Arena
+  match and the typed line ``I accept the ban risk`` is entered: ``actuate.OfflineGuard`` ``allow_online``); the
+  calibration must name the trace's map and our map side, the game window must still have the calibrated size and
+  the in-process input segment must be live (``InProcBackend.status``). The run ends at the end of the match (ring flag), after ``--idle-s`` without a frame, on the stop
   file (``<trace dir>/STOP``), on Ctrl-C (which first disarms the actuator) or when the match header changes.
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
   tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
@@ -43,10 +47,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from bloonsim.live.actuate import (DEFAULT_ALLOW_MODES, GuardResult, MemoryActionPlanner, OfflineGuard,
-                                   ScreenActuator, ToggleTracker)
+from bloonsim.btv.inproc import InProcBackend
+from bloonsim.live.actuate import (DEFAULT_ALLOW_MODES, ONLINE_CONFIRM, GuardResult, MemoryActionPlanner,
+                                   OfflineGuard, ScreenActuator, ToggleTracker)
 from bloonsim.screen.actuator import AsyncExecutor, DryRunBackend, Timing
-from bloonsim.screen.backends import QuartzBackend
 
 #: the typed confirmation of ``--armed --allow-private`` (E5 option b, §7 Q2)
 PRIVATE_CONFIRM = "private match against my own second account"
@@ -65,30 +69,78 @@ class Refused(RuntimeError):
 # the guard for a live reader
 # ------------------------------------------------------------------------------------------------------------------
 def guard_reader(reader: Any, *, allow_modes: Sequence[str] = DEFAULT_ALLOW_MODES, allow_private: bool = False,
-                 retries: int = 10, wait_s: float = 0.5) -> GuardResult:
+                 retries: int = 10, wait_s: float = 0.5, **online: Any) -> GuardResult:
     """``OfflineGuard.check`` for the match ``reader`` (``open_live``'s) delivers: the live header (ring or file)
-    and the trace file's match record, notes and setup records (re-read a few times: the file is being written)."""
+    and the trace file's match record, notes and setup records (re-read a few times: the file is being written).
+    ``online``: the guard's ``allow_online`` / ``online_line`` / ``mode_file``."""
     path = getattr(reader, "path", None)
     if path is None:
         return GuardResult(False, "the feed has no trace file: the match records cannot be read")
     header = getattr(reader, "header", None)
-    res = OfflineGuard.check_trace(path, header=header, allow_modes=allow_modes, allow_private=allow_private)
+    res = OfflineGuard.check_trace(path, header=header, allow_modes=allow_modes, allow_private=allow_private,
+                                   **online)
     k = 0
     while not res.ok and res.reason.startswith("cannot read") and k < retries:
         time.sleep(wait_s)
         k += 1
-        res = OfflineGuard.check_trace(path, header=header, allow_modes=allow_modes, allow_private=allow_private)
+        res = OfflineGuard.check_trace(path, header=header, allow_modes=allow_modes, allow_private=allow_private,
+                                       **online)
     return res
 
 
-def _input_backend(armed: bool, guard: GuardResult | None, *, echo: bool = True) -> Any:
+class WindowInput:
+    """The armed backend: the planner's screen points (global pt) -> the in-process ring's window points
+    (``InProcBackend.coords == "window"``: the capture frame's top-left = the CGWindow bounds with the title bar), i.e.
+    ``pt - (window.x_pt, window.y_pt)`` with ``window()`` = the calibration's current ``geometry.WindowInfo`` (moved
+    to the live window by :func:`refresh_window`). A point outside the window is refused (``ValueError``), never
+    sent."""
+
+    def __init__(self, inner: Any, window: Callable[[], Any]) -> None:
+        self.inner = inner
+        self.window = window
+
+    def _pt(self, x: float, y: float) -> tuple[float, float]:
+        w = self.window()
+        if w.w_pt and w.h_pt and not w.contains_pt(x, y):
+            raise ValueError(f"input point {x:.1f},{y:.1f} outside the game window "
+                             f"({w.x_pt:.0f},{w.y_pt:.0f} {w.w_pt:.0f}x{w.h_pt:.0f})")
+        return float(x) - float(w.x_pt), float(y) - float(w.y_pt)
+
+    def move(self, x: float, y: float) -> None:
+        self.inner.move(*self._pt(x, y))
+
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self.inner.click(*self._pt(x, y), button)
+
+    def down(self, x: float, y: float) -> None:
+        self.inner.down(*self._pt(x, y))
+
+    def up(self, x: float, y: float) -> None:
+        self.inner.up(*self._pt(x, y))
+
+    def key(self, name: str) -> None:
+        self.inner.key(name)
+
+    def sleep(self, seconds: float) -> None:
+        self.inner.sleep(seconds)
+
+
+def _input_backend(armed: bool, guard: GuardResult | None, *, echo: bool = True,
+                   window: Callable[[], Any] | None = None) -> Any:
     """The input backend: ``DryRunBackend`` unless ``armed``; armed only for a match whose ``OfflineGuard.check``
-    passed (the only ``QuartzBackend(armed=True)`` of ``bloonsim/live``)."""
+    passed: the in-process ring (the only ``InProcBackend`` of ``bloonsim/live``) behind :class:`WindowInput`, once
+    its segment is live (``InProcBackend.status``: attached, active, not dormant, heartbeat)."""
     if not armed:
         return DryRunBackend(echo=echo)
     if guard is None or not guard.ok:
         raise Refused(f"refusing --armed: {guard.reason if guard is not None else 'no guard result'}")
-    return QuartzBackend(armed=True)
+    if window is None:
+        raise Refused("refusing --armed: no game window (the in-process input needs the window origin)")
+    inner = InProcBackend()
+    ok, why = inner.status()
+    if not ok:
+        raise Refused(f"refusing --armed: the in-process input (/btdb_input) is not ready: {why}")
+    return WindowInput(inner, window)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -165,7 +217,7 @@ def planner_for(cal: Any, gd: Any, importer: Any, slot: int, *, verify_timeout_s
     loadout = tuple(cfg.loadouts[slot].towers)
     powers = tuple(t.power for t in importer.ms.players[slot].powers)
     return MemoryActionPlanner(cal, gd, loadout, powers, Timing(), tracker=ToggleTracker(toggles_start),
-                               verify_timeout_s=verify_timeout_s)
+                               verify_timeout_s=verify_timeout_s, importer=importer)
 
 
 def build_actuator(feed: Any, planner: MemoryActionPlanner, backend: Any, *, dry_run: bool,
@@ -437,6 +489,15 @@ def _session(a: Any, *, probe: bool, opener: Callable[..., Any] | None, confirm:
         if str(line).strip() != PRIVATE_CONFIRM:
             out("refusing --armed --allow-private: the confirmation line was not typed")
             return EXIT_REFUSED
+    if armed and getattr(a, "online", False):
+        try:
+            line = confirm(f"armed in a live online Arena match: type '{ONLINE_CONFIRM}' to go on: ")
+        except EOFError:
+            line = ""
+        if str(line).strip() != ONLINE_CONFIRM:
+            out("refusing --armed --online: the confirmation line was not typed")
+            return EXIT_REFUSED
+        a.online_line = str(line).strip()  # the guard checks it again for every match
     out(f"{'ARMED: real input' if armed else 'dry run: no input reaches the game'}; stop: Ctrl-C or touch {stop_file}")
     summaries = []
     rc = EXIT_OK
@@ -468,7 +529,8 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     from bloonsim.match.match import match_info
     from bloonsim.screen.live import FreshnessLog
 
-    guard = guard_reader(reader, allow_modes=allow_modes, allow_private=bool(getattr(a, "allow_private", False)))
+    guard = guard_reader(reader, allow_modes=allow_modes, allow_private=bool(getattr(a, "allow_private", False)),
+                         allow_online=bool(getattr(a, "online", False)), online_line=getattr(a, "online_line", None))
     out(guard.line())
     summ: dict[str, Any] = {"guard": {"ok": guard.ok, "reason": guard.reason, "facts": dict(guard.facts)},
                             "armed": armed, "trace": str(getattr(reader, "path", None))}
@@ -500,7 +562,7 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         summ["ended"] = "refused"
         return EXIT_REFUSED, summ
     try:
-        backend = _input_backend(armed, guard, echo=not armed and not a.quiet)
+        backend = _input_backend(armed, guard, echo=not armed and not a.quiet, window=lambda: cal.geometry.window)
     except Refused as e:
         out(str(e))
         summ["ended"] = "refused"
@@ -647,7 +709,8 @@ def _session_args(p: Any, *, probe: bool) -> None:
         p.add_argument("--actions", default="place,sell,target", help="of place, target, sell (cycle order "
                                                                       "place -> target -> sell)")
         p.add_argument("--interval-s", type=float, default=2.0)
-        p.set_defaults(workers=0, preset="default", think_mode=None, decision_log=None, allow_private=False)
+        p.set_defaults(workers=0, preset="default", think_mode=None, decision_log=None, allow_private=False,
+                       online=False)
     else:
         p.add_argument("--workers", type=int, default=8)
         p.add_argument("--preset", default="default")
@@ -655,6 +718,9 @@ def _session_args(p: Any, *, probe: bool) -> None:
         p.add_argument("--decision-log", default=None, help="the player's decision / fork log (.jsonl[.gz])")
         p.add_argument("--allow-private", action="store_true",
                        help="E5 option b only: also accept a live online private match (asks for a typed line)")
+        p.add_argument("--online", action="store_true",
+                       help="E10: also accept a live online Arena match, only with the dylib's mode file "
+                            "'matchmaking' and the typed line (asks for it)")
 
 
 def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,

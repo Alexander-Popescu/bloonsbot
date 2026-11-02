@@ -520,9 +520,16 @@ track (`engine.weapons.auto_aim_point`; `fs_weapons.cpp` the same, digest-equal)
 as fast as the 6-tick hand tracking. Every fork, every opponent model and the rusher get the same aim, so verdicts
 assume an aimed Dartling; an explicit `SetAimPoint` (the pro replayer's recorded aims) switches the stand-in off for
 that tower; real-trace replays and verification run `hand_aim` "off" (Python only). Live, `bloonsim.live.aim.AimPolicy`
-computes the same point from the Observation and emits a `SetAimPoint` when it moved more than 8 px (once per decision
-per tower); the actuator cannot press that input yet (an E10 precondition, `docs/live/G3_PLAN_2026-10-21.md`), and
-until it can the live mirror over-predicts an un-aimed Dartling.
+computes the same point from the Observation and emits a `SetAimPoint` when it moved more than 8 px (once per
+decision); since 2026-11-01 (`live-aim-act`) the live actuator presses it (`docs/live/G3_PLAN_2026-10-21.md` §0).
+**Known gap (accepted, the simulator is not changed):** the engine stand-in aims each Dartling separately, but the
+client has **one shared point**: a pointer move over the map is a hover point that `CTowerManager::Input` applies
+every frame to every ManualPassive tower whose own footprint does not contain it (static analysis of the 6.24 binary,
+`docs/live/DETECTOR_STATIC_2026-11-01.md`, CBaseTower+0x264). Live, all Dartlings therefore get one point (the first
+bloon in reach of any of them, else the first Dartling's furthest reachable track point, clamped to the map), so with
+two or more Dartlings far apart the forks assume a better aim than the client delivers. Mortars are aimed one by one
+(their own target screen), as in the engine. Also live only: no aim while a Heli Pilot follows the pointer (the same
+hover point steers it).
 
 **The policy** (`ReactionPolicy.decide(ReactionView)`, called at the player's decision ticks, live and in forks):
 
