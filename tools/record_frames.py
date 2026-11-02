@@ -147,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print("screen recording allowed:", B.screen_capture_allowed())
         print("game window guess:", B.find_game_window())
+        print("game window anywhere (other Space / off-screen / minimised):", B.find_game_window(onscreen_only=False))
         for w in B.list_windows()[:40]:
             print("   ", w)
         return 0

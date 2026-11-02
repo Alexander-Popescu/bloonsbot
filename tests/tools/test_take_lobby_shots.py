@@ -611,3 +611,20 @@ def test_wait_window_onscreen_without_pid_never_activates():
         TL.wait_window_onscreen(None, lambda: None, timeout_s=3.0, activate=lambda pid: calls.append(pid), sleep=sleep,
                                 clock=clock)
     assert calls == []
+
+
+def test_wait_window_onscreen_falls_back_to_a_window_that_exists_off_screen():
+    """Run 5 (2026-11-02 16:04): the menu was reached but the on-screen list never showed the window; it existed in
+    the all-windows list (other Space / off-screen position). After 6 s that window is returned for capture."""
+    clock = Clock()
+    acts: list = []
+
+    def sleep(s):
+        clock.now += s
+
+    w = TL.wait_window_onscreen(9, lambda pid=None: None, timeout_s=20.0, activate=lambda pid: acts.append(pid),
+                                sleep=sleep, clock=clock,
+                                find_all=lambda pid=None: {"id": 3, "x": -1800.0, "y": 50.0, "w": 1089.0, "h": 770.0})
+    assert w["id"] == 3
+    assert acts == [9]
+    assert 6.0 <= clock.now < 8.0

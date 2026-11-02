@@ -96,25 +96,44 @@ def activate_pid(pid: int) -> None:
     """Bring the game's process to the front (switches to its Space when it runs full-screen there). Not an input
     to the game: a System Events call, the same as clicking its Dock icon."""
     script = f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'
-    subprocess.run(["osascript", "-e", script], check=False, capture_output=True, timeout=10)
+    r = subprocess.run(["osascript", "-e", script], check=False, capture_output=True, timeout=10, text=True)
+    if r.returncode != 0:  # usually: the terminal has no Automation / Accessibility permission for System Events
+        print(f"  activation failed (osascript exit {r.returncode}): {r.stderr.strip()[:200]}", flush=True)
+
+
+def _fmt_window(w: dict) -> str:
+    return f"id {w.get('id')} at ({w.get('x', 0):.0f}, {w.get('y', 0):.0f}) {w.get('w', 0):.0f}x{w.get('h', 0):.0f}"
 
 
 def wait_window_onscreen(pid: int | None, find, *, timeout_s: float = WINDOW_WAIT_S, activate=activate_pid,
-                         sleep=time.sleep, clock=time.monotonic) -> dict:
+                         sleep=time.sleep, clock=time.monotonic, find_all=None, fallback_after_s: float = 6.0
+                         ) -> dict:
     """The game window as the on-screen window list reports it. Right after launch the window may not exist yet, or
-    it sits on another Space (full-screen game, the terminal's Space in front): after 2 s without it the game is
-    brought to the front once, then we keep polling until ``timeout_s``."""
+    it sits on another Space (full-screen game, the terminal's Space in front) or at an off-screen position (the
+    coordinates of a display that is no longer connected): after 2 s without it the game is brought to the front
+    once; after ``fallback_after_s`` a window that exists in the ALL-windows list (``find_all``) is returned anyway,
+    since the capture of a window by id works on another Space too; then we keep polling until ``timeout_s``."""
     t0 = clock()
     activated = False
+    reported = False
     while True:
         w = find(pid=pid) if pid is not None else find()
         if w is not None:
             return w
         el = clock() - t0
+        anywhere = None
+        if find_all is not None and el >= 2.0:
+            anywhere = find_all(pid=pid) if pid is not None else find_all()
+            if anywhere is not None and not reported:
+                print(f"  the game window exists but is not on screen: {_fmt_window(anywhere)}", flush=True)
+                reported = True
         if not activated and el >= 2.0 and pid is not None:
             print(f"game window not on screen after {el:.0f} s: bringing the game to the front", flush=True)
             activate(pid)
             activated = True
+        if anywhere is not None and el >= fallback_after_s:
+            print("  capturing it where it is", flush=True)
+            return anywhere
         if el >= timeout_s:
             raise RuntimeError(f"the game window is not on screen after {timeout_s:.0f} s (full-screen on another "
                                "Space, minimised, or no window yet; tools/record_frames.py --list-windows shows "
@@ -1054,7 +1073,8 @@ def real_world(proc: Any, *, stop_file: Path, log: Any, max_clicks: int = 80) ->
     def grab() -> tuple[Any, Any]:
         cap = holder.get("cap")
         if cap is None:
-            w = wait_window_onscreen(getattr(proc, "pid", None), B.find_game_window)
+            w = wait_window_onscreen(getattr(proc, "pid", None), B.find_game_window,
+                                     find_all=lambda **kw: B.find_game_window(onscreen_only=False, **kw))
             cap = holder["cap"] = B.QuartzCapture(int(w["id"]))
         return cap.grab()
 

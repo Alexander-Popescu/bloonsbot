@@ -163,8 +163,10 @@ class _Quartz:
         self.cf.CFNumberGetValue(ref, 4, ctypes.byref(v))  # kCFNumberSInt64Type
         return int(v.value)
 
-    def windows(self) -> list[dict[str, Any]]:
-        arr = self.cg.CGWindowListCopyWindowInfo(1 | 16, 0)  # on screen only, exclude desktop elements
+    def windows(self, onscreen_only: bool = True) -> list[dict[str, Any]]:
+        # on screen only (1) or every window (0: other Spaces, off-screen positions, minimised); exclude desktop
+        # elements (16)
+        arr = self.cg.CGWindowListCopyWindowInfo((1 if onscreen_only else 0) | 16, 0)
         if not arr:
             return []
         out = []
@@ -185,12 +187,15 @@ class _Quartz:
         return out
 
 
-def list_windows() -> list[dict[str, Any]]:
-    return _Quartz.get().windows()
+def list_windows(onscreen_only: bool = True) -> list[dict[str, Any]]:
+    return _Quartz.get().windows(onscreen_only)
 
 
-def find_game_window(hints=GAME_OWNER_HINTS, pid: int | None = None) -> dict[str, Any] | None:
-    return pick_window(list_windows(), hints, pid)
+def find_game_window(hints=GAME_OWNER_HINTS, pid: int | None = None, onscreen_only: bool = True
+                     ) -> dict[str, Any] | None:
+    """The game window among the on-screen windows; ``onscreen_only=False`` also finds it on another Space, at an
+    off-screen position (a disconnected display's coordinates) or minimised."""
+    return pick_window(list_windows(onscreen_only), hints, pid)
 
 
 def screen_capture_allowed() -> bool | None:
@@ -255,13 +260,20 @@ class QuartzCapture:
     def grab(self) -> tuple[np.ndarray, WindowInfo]:
         q = _Quartz.get()
         win = next((w for w in q.windows() if w["id"] == self.window_id), None)
-        if win is None:
-            raise RuntimeError(f"window {self.window_id} is not on screen")
+        offscreen = False
+        if win is None:  # not on screen: on another Space, off-screen or minimised; the capture may still work
+            win = next((w for w in q.windows(onscreen_only=False) if w["id"] == self.window_id), None)
+            offscreen = True
+            if win is None:
+                raise RuntimeError(f"window {self.window_id} does not exist any more")
         null = _CGRect(_CGPoint(float("inf"), float("inf")), _CGSize(0.0, 0.0))
         opts = 1 | (8 if self.best_resolution else 16)  # ignore framing | best (or nominal) resolution
         img = q.cg.CGWindowListCreateImage(null, 8, self.window_id, opts)  # including window
         if not img:
-            raise RuntimeError("CGWindowListCreateImage returned NULL (Screen Recording permission? API removed?)")
+            where = (f" (window not on screen: at ({win['x']:.0f}, {win['y']:.0f}) {win['w']:.0f}x{win['h']:.0f}, "
+                     "another Space / off-screen / minimised)" if offscreen else "")
+            raise RuntimeError("CGWindowListCreateImage returned NULL (Screen Recording permission? API removed?)"
+                               + where)
         try:
             w, h = q.cg.CGImageGetWidth(img), q.cg.CGImageGetHeight(img)
             bpr = q.cg.CGImageGetBytesPerRow(img)
