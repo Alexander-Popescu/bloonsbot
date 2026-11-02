@@ -96,11 +96,18 @@
 //   * A live online match (not spectating, CGameScreen+0x6c4 set and _g_bSkipGameConnection clear) puts the recorder
 //     permanently dormant: every hooked vtable entry is restored and nothing is recorded, unless the user explicitly
 //     sets BTDB_TRACE_ALLOW_ONLINE=private (only for a private match against their own second account).
+//   * (live-armed) The matchmaking build (-DBTDB_MATCHMAKING_MODE=1, `build.py --matchmaking-mode`, mode file
+//     build/btdb_recorder.mode = matchmaking; owner decision 2026-11-01: the bot reads memory and sends input in its
+//     own real online matches) also honours BTDB_TRACE_ALLOW_ONLINE=matchmaking: a live online match the local player
+//     is PLAYING (local slot 0 or 1; never spectating, never a Battles TV replay) stays armed, ring only (no trace
+//     file unless BTDB_TRACE_ONLINE_FILE=1), the trace note `live online matchmaking (opt-in)`, and the input drain
+//     delivers commands in that match. The harvest, the replay writer and the hidden-window pump still refuse. Any
+//     other build ignores the value (logged) and goes dormant as above.
 //   * The recorder only reads memory and never writes game state. It calls game code in one place only: with the
 //     `input` feature on, the drain calls the game view's AppKit input handlers (mouse / key), only for a command the
 //     auto-recorder issued, only for UI navigation (the commands are menu clicks, list drags and search-field keys),
 //     and never during a live online match: dormant (or a live private match under BTDB_TRACE_ALLOW_ONLINE) refuses
-//     every command. A command older than 2 s is refused (stale); at most 20 commands per 10 ms tick.
+//     every command (the one exception: the bot's own match in the matchmaking build, above). A command older than 2 s is refused (stale); at most 20 commands per 10 ms tick.
 //     With the `harvest` feature it also calls two of the client's own Battles TV request functions on the app's
 //     CReplayManager (SearchReplays, RequestReplayData), on the main thread between frames, only for a command the
 //     harvest loop issued, with the dormant / live-match refusal, one request outstanding and one per 5 s.
@@ -121,6 +128,9 @@
 //   BTDB_TRACE_INPUT      input segment name (default btdb_input, i.e. /btdb_input); "off" = no input even when the
 //                         feature is on
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
+//   BTDB_TRACE_ALLOW_ONLINE=matchmaking  (matchmaking build only; ignored otherwise) stay armed in the bot's own live
+//                         online match, ring only, input allowed (see Safety)
+//   BTDB_TRACE_ONLINE_FILE=1  (matchmaking build only) also write the trace file of such a match
 //   BTDB_TRACE_ZLEVEL     zlib level 0..9 (default 1)
 //   BTDB_TRACE_RING       shared-memory ring name (default btdb_live, i.e. /btdb_live); "off" = file channel only
 //   BTDB_TRACE_RING_SLOTS ring slot count (default 64)
@@ -173,6 +183,11 @@ extern "C" void objc_autoreleasePoolPop(void* pool);
 
 #ifndef BTDB_DEFAULT_TRACE_DIR
 #define BTDB_DEFAULT_TRACE_DIR "/tmp/btdb_traces"
+#endif
+
+// live-armed: 1 = the matchmaking build (tools/trace/build.py --matchmaking-mode); 0 = every other build
+#ifndef BTDB_MATCHMAKING_MODE
+#define BTDB_MATCHMAKING_MODE 0
 #endif
 
 namespace {
@@ -290,6 +305,12 @@ int g_every = 1;
 int g_zlevel = 1;
 bool g_allow_online = false;
 std::atomic<bool> g_live_online{false};  // a live online (private) match is running: the input drain refuses
+bool g_matchmaking_ignored = false;  // BTDB_TRACE_ALLOW_ONLINE=matchmaking in a build without BTDB_MATCHMAKING_MODE
+#if BTDB_MATCHMAKING_MODE
+bool g_allow_matchmaking = false;  // BTDB_TRACE_ALLOW_ONLINE=matchmaking (recorder_init)
+bool g_online_file = false;        // BTDB_TRACE_ONLINE_FILE=1: the matchmaking match also gets a trace file
+std::atomic<bool> g_live_matchmaking{false};  // the bot's own live online match is running: input is delivered
+#endif
 // BTDB_TRACE_FEATURES (recorder_init); unset = trace,ring,screen
 bool g_feat_trace = true;
 bool g_feat_ring = true;
@@ -1213,7 +1234,13 @@ void input_complete(InpCmd* slot, uint64_t seq, uint32_t res) {
     __atomic_store_n(&s->done_seq, seq, __ATOMIC_RELEASE);
 }
 
-bool input_refusing() { return g_dormant || g_live_online; }
+bool input_refusing() {
+#if BTDB_MATCHMAKING_MODE
+    // live-armed: the bot's own live online match (begin_match, BTDB_TRACE_ALLOW_ONLINE=matchmaking) takes input
+    if (!g_dormant && g_live_matchmaking) return false;
+#endif
+    return g_dormant || g_live_online;
+}
 
 // one command (main thread). CLICK / KEY leave their second half pending (g_inp.pending) and return kInpOk.
 uint32_t input_deliver(const InpCmd& c, uint64_t now) {
@@ -3380,6 +3407,9 @@ void end_match(const char* why) {
     g_frame.clear();  // a net tick emitted after the last frame belongs to no frame of the next match
     g_match = MatchState();
     g_live_online = false;
+#if BTDB_MATCHMAKING_MODE
+    g_live_matchmaking = false;
+#endif
 }
 
 // <dir>/battles_tv/ when spectating, else <dir>/validation/; btdb_<date>_<time>_<map>_<mode>_m<n>.btrace
@@ -3419,20 +3449,36 @@ void begin_match(uintptr_t gs) {
     logf("match %u detected: local_slot=%d spectating=%d online_flag=%d skip_connection=%d ghost=%d", g_match.index,
          local, spectating, online, skip, ghost);
     if (live_online && !g_allow_online) {
-        go_dormant("live online match detected (not spectating, CGameScreen+0x6c4 set, no skip-connection flag). "
-                   "The recorder never runs in online matches; set BTDB_TRACE_ALLOW_ONLINE=private only for a private "
-                   "match against your own second account");
+        go_dormant(g_matchmaking_ignored
+                       ? "live online match detected (not spectating, CGameScreen+0x6c4 set, no skip-connection "
+                         "flag). BTDB_TRACE_ALLOW_ONLINE=matchmaking is ignored: this dylib was built without "
+                         "-DBTDB_MATCHMAKING_MODE=1 (tools/trace/build.py --matchmaking-mode)"
+                       : "live online match detected (not spectating, CGameScreen+0x6c4 set, no skip-connection flag). "
+                         "The recorder never runs in online matches; set BTDB_TRACE_ALLOW_ONLINE=private only for a "
+                         "private match against your own second account");
         return;
     }
-    g_live_online = live_online;  // (only a private match gets here) the input drain refuses while it runs
+    bool to_file = true;  // the trace file (every match but the matchmaking build's ring-only live match)
+#if BTDB_MATCHMAKING_MODE
+    // live-armed: the bot's own live online match (the local player is playing slot 0 or 1; spectating and Battles
+    // TV replays are never live_online) stays armed with BTDB_TRACE_ALLOW_ONLINE=matchmaking; input is delivered
+    bool mm = live_online && g_allow_matchmaking && (local == 0 || local == 1);
+    if (mm) {
+        to_file = g_online_file;
+        logf("match %u: live online matchmaking (opt-in): armed, input allowed, %s", g_match.index,
+             to_file ? "ring + trace file (BTDB_TRACE_ONLINE_FILE=1)" : "ring only (no trace file)");
+    }
+    g_live_matchmaking = mm;
+#endif
+    g_live_online = live_online;  // a private match: the input drain refuses while it runs (matchmaking: above)
     if (!g_feat_trace) return;    // features without `trace`: the match is classified (the dormant rule), not recorded
-    std::string path = trace_path(g_match.games[0], spectating);
+    std::string path = to_file ? trace_path(g_match.games[0], spectating) : std::string();
     uintptr_t gw = rd<uintptr_t>(slid(D_CGlobalVariables_pInstance), 0);
     std::string extra = ",\"match\":{\"index\":" + std::to_string(g_match.index) +
                         ",\"local_slot\":" + std::to_string(local) + ",\"spectating\":" + (spectating ? "true" : "false") +
                         ",\"live_online\":" + (live_online ? "true" : "false") + "}";
     std::string js = header_json(extra);
-    if (!out_open(path, js)) {
+    if (to_file && !out_open(path, js)) {
         logf("cannot open %s: recording disabled for this match", path.c_str());
         return;
     }
@@ -3463,12 +3509,21 @@ void begin_match(uintptr_t gs) {
         }
         for (int s = 0; s < 2; ++s) r.u8(g_match.games[s] ? rd<uint8_t>(g_match.games[s], GAME_SIMTYPE) : 0xff);
         emit(R_MATCH, r);
-        note(live_online ? "live online private match (BTDB_TRACE_ALLOW_ONLINE=private); read-only recording"
-                         : (spectating ? "spectating (both fields are mirrors)" : "offline/local match"));
+        const char* what =
+            live_online ? "live online private match (BTDB_TRACE_ALLOW_ONLINE=private); read-only recording"
+                        : (spectating ? "spectating (both fields are mirrors)" : "offline/local match");
+#if BTDB_MATCHMAKING_MODE
+        if (mm) what = "live online matchmaking (opt-in)";
+#endif
+        note(what);
         commit_frame(kRingNoSlot, 0, wall_now_ns());
     }
     install_fixed_hooks();
-    logf("recording match %u to %s", g_match.index, path.c_str());
+    if (to_file)
+        logf("recording match %u to %s", g_match.index, path.c_str());
+    else
+        logf("match %u recorded to the ring only (no trace file)%s", g_match.index,
+             g_ring.recording ? "" : ": the ring is not recording, nothing is recorded");
 }
 
 void hk_gs_process(void* self, const void* gt) {
@@ -3612,11 +3667,32 @@ void recorder_init() {
     const char* zl = getenv("BTDB_TRACE_ZLEVEL");
     g_zlevel = zl ? std::min(9, std::max(0, atoi(zl))) : 1;
     const char* ao = getenv("BTDB_TRACE_ALLOW_ONLINE");
+#if BTDB_MATCHMAKING_MODE
+    // live-armed: the matchmaking build honours =matchmaking (the bot's own live online match, ring only, input)
+    g_allow_matchmaking = ao && strcmp(ao, "matchmaking") == 0;
+    const char* of = getenv("BTDB_TRACE_ONLINE_FILE");
+    g_online_file = of && strcmp(of, "1") == 0;
+    g_allow_online = ao && (strcmp(ao, "private") == 0 || g_allow_matchmaking);
+#else
     g_allow_online = ao && strcmp(ao, "private") == 0;
+    g_matchmaking_ignored = ao && strcmp(ao, "matchmaking") == 0;
+#endif
     std::string unknown;
     std::string features = parse_features(&unknown);
     const char* img = _dyld_get_image_name(0);
     logf("recorder loaded into pid %d image %s", getpid(), img ? img : "?");
+#if BTDB_MATCHMAKING_MODE
+    logf("matchmaking build (BTDB_MATCHMAKING_MODE=1): %s", g_allow_matchmaking
+             ? (g_online_file ? "BTDB_TRACE_ALLOW_ONLINE=matchmaking honoured: the bot's own live online match stays "
+                                "armed, input allowed, ring + trace file (BTDB_TRACE_ONLINE_FILE=1)"
+                              : "BTDB_TRACE_ALLOW_ONLINE=matchmaking honoured: the bot's own live online match stays "
+                                "armed, input allowed, ring only")
+             : "BTDB_TRACE_ALLOW_ONLINE is not matchmaking: a live online match is handled as in the default build");
+#else
+    if (g_matchmaking_ignored)
+        logf("BTDB_TRACE_ALLOW_ONLINE=matchmaking ignored: this dylib was built without -DBTDB_MATCHMAKING_MODE=1 "
+             "(a live online match makes the recorder dormant)");
+#endif
     logf("features %s (BTDB_TRACE_FEATURES %s)", features.c_str(), getenv("BTDB_TRACE_FEATURES") ? "set" : "unset");
     if (!unknown.empty()) logf("features: unknown name(s) '%s' ignored", unknown.c_str());
     if (!img || !strstr(img, "BTDB-Steam")) {

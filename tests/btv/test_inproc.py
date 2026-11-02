@@ -76,7 +76,10 @@ def test_drain_runs_on_the_main_run_loop_and_refuses_when_dormant():
     assert "CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes)" in op
     assert "shm_open(shm.c_str(), O_CREAT | O_RDWR, 0600)" in op and "shm_unlink(shm.c_str());" in op
     assert op.index("s->flags = kInpFlagActive;") < op.index("__atomic_store_n(reinterpret_cast<uint64_t*>(s->magic)")
-    assert "bool input_refusing() { return g_dormant || g_live_online; }" in src
+    # (live-armed: the one relaxation, the bot's own matchmaking match, is compiled only into the matchmaking build;
+    # tests/trace/test_live_armed.py pins it)
+    ir = _fn(src, "bool input_refusing() {", "uint32_t input_deliver(")
+    assert "#endif\n    return g_dormant || g_live_online;\n}" in ir
     tick = _fn(src, "void input_tick(", "void input_open()")
     assert "pthread_main_np() == 1" in tick and "kInpMaxPerTick" in tick and "heartbeat_wall_ns" in tick
     assert "g_inp.on_main ? input_deliver(c, now) : kInpNoWindow" in tick  # nothing off the main thread

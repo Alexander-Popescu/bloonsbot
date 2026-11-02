@@ -1299,6 +1299,10 @@ calibration set (E1).
   Status 2026-11-01: **the primary live feed** (owner decision 2026-11-01: the bot reads memory in real online
   matches; decisions log). `live-armed` (the recorder armed in matchmaking behind its two locks) is no longer held
   on a decision; it waits only for E4. The harness default `visibility = "memory"` is right.
+  Status 2026-11-01 (branch `live-armed`): built and unit-tested: `build.py --matchmaking-mode` (mode file
+  `matchmaking`) + `launch_traced.py --allow-matchmaking` + the typed line keep the bot's own live online match armed,
+  ring only, in-process input allowed (RUNBOOK §0); both builds compile, 753/753 static checks. Unconfirmed until the
+  first real launch: the game accepting in-process input online, and no disconnect from staying hooked.
 - [~] **E9 Battles TV auto-recorder** (added 2026-10-25; design `docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`;
   feeds D5 / D10). Unattended: launch the game with the recorder, read the top-100 leaderboard, open those players'
   Battles TV matches (never chosen by medals), record each to the end, quit, run `tools/build_dataset.py --check`.

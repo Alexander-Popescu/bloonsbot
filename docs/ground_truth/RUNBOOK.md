@@ -20,19 +20,41 @@ the read-only recorder: Tutorial/offline, Sandbox, Battles TV, and private match
   changes gameplay. The never-rule above stays for every session where the bot is not the player (spectating,
   harvesting, a human playing). The flag or ban risk is the owner's accepted risk; use the account the owner
   designates (ROADMAP owner question 2).
+  **How (branch `live-armed`, the decision: owner 2026-11-01, the bot reads memory and sends input in its own real
+  online matches).** Two locks, both needed:
+  1. the matchmaking build: `python3 -I tools/venv_run.py . tools/trace/build.py --regen --matchmaking-mode`
+     compiles `recorder.cpp` with `-DBTDB_MATCHMAKING_MODE=1` and writes `tools/trace/build/btdb_recorder.mode` =
+     `matchmaking` (the default build writes `default`; a failed build leaves no mode file). Rebuild without the flag
+     to go back;
+  2. the launch flag: `launch_traced.py --allow-matchmaking` refuses (exit 2) unless the mode file says
+     `matchmaking`, prints these caveats and requires the typed line `I accept the ban risk`, then sets
+     `BTDB_TRACE_ALLOW_ONLINE=matchmaking` (never inherited, never set without the flag). `--online-file` adds
+     `BTDB_TRACE_ONLINE_FILE=1`.
+
+  With both, a live online match that the local player **plays** (slot 0 or 1; spectating and Battles TV replays
+  never qualify, in any build) stays armed: ring only (no trace file unless `BTDB_TRACE_ONLINE_FILE=1`), the trace
+  note `live online matchmaking (opt-in)`, `recorder.log` `match N: live online matchmaking (opt-in): armed, input
+  allowed, ring only (no trace file)`, and the in-process input drain delivers commands in that match. The harvest,
+  the replay writer and the hidden-window pump still refuse during it. A default build ignores
+  `BTDB_TRACE_ALLOW_ONLINE=matchmaking` (`recorder.log`: `BTDB_TRACE_ALLOW_ONLINE=matchmaking ignored ...`) and goes
+  dormant as before. Not yet confirmed on the real client: that the game accepts the in-process input during an
+  online match, and that staying hooked in one causes no disconnect (the first real launch checks both). The Python
+  side still refuses online input (`bloonsim/live/actuate.py` `OfflineGuard`;
+  `docs/live/ACCOUNT_SAFETY_2026-11-01.md` §4.7 item 2).
 * **Never** change gameplay while connected to multiplayer. Online sessions (Battles TV, or a private match against
   your own second account) are recorded read-only only; the recorder never writes game memory. It calls game code
   in one place only: with the `input` feature (`BTDB_TRACE_FEATURES`, off by default; the Battles TV
   auto-recorder's launches turn it on), it calls the game view's own AppKit input handlers on the main thread, only
   for a UI-navigation command the auto-recorder issued (menu clicks, list drags, search-field keys), and never
   during a live online match: dormant, or a live private match, refuses every command
-  (`docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md` section 1g).
+  (`docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md` section 1g). The one exception is the bot's own match in the
+  matchmaking build (above).
 * **Never** unlock paid content. Sandbox needs Club membership, and the gate must not be patched or bypassed.
 * The recorder enforces the online rule itself. When it sees a live online match (you are a player, not a spectator,
   `CGameScreen+0x6c4` is set, and `_g_bSkipGameConnection` is clear), it restores every pointer it swapped, goes
-  dormant until the game restarts, and writes `DORMANT: ...` to `recorder.log`. The only exception is
+  dormant until the game restarts, and writes `DORMANT: ...` to `recorder.log`. The exceptions are
   `launch_traced.py --allow-private-match`, which is for a private match against your own second account and is
-  still read-only.
+  still read-only, and the matchmaking build under `--allow-matchmaking` (above: the bot's own matches only).
 
 ### Ban-risk caveats
 
@@ -55,7 +77,7 @@ the read-only recorder: Tutorial/offline, Sandbox, Battles TV, and private match
 | Sandbox (Club members only) | local | records | all checks; best for `swap29` | Unlimited cash and free choice of towers and upgrades. Use it only if your account has Club; never bypass the gate. |
 | Battles TV (watch replays) | streamed | records read-only (spectating, so not dormant) | read-only checks at your own risk (see caveats) | Both fields are mirrors. Good source of real players' inputs for the diff. |
 | Private match vs your own second account | online | records with `--allow-private-match` (allowed since 2026-10-17; dormant without the flag) | not recommended | Read-only recording only. The only source for two-client facts (host slot, round-start rule, send latency). Never queue for matchmaking in that session. |
-| Matchmaking / ranked / events | online | dormant unless **the bot is the player** (armed read-only, user decision 2026-11-01; `live-armed`) | the bot's own live matches (ROADMAP E10) | The live target since 2026-11-01. A human playing with the recorder armed: still never. |
+| Matchmaking / ranked / events | online | dormant unless **the bot is the player**: the `build.py --matchmaking-mode` dylib + `launch_traced.py --allow-matchmaking` + the typed line (section 0) keep it armed, ring only, memory read-only, in-process input allowed (user decision 2026-11-01; `live-armed`) | the bot's own live matches (ROADMAP E10) | The live target since 2026-11-01. A human playing with the recorder armed: still never. Default build: dormant, `BTDB_TRACE_ALLOW_ONLINE=matchmaking` ignored. |
 
 ## 2. One-time setup (about 1 minute)
 
@@ -106,7 +128,7 @@ it; `BTDB_TRACE_RING_SLOTS` / `BTDB_TRACE_RING_SLOT_KB` change its size. `record
 `ring_overflows` (a commit larger than a slot is written as an overflow marker; the reader then falls back to the
 file). The segment is removed when the game exits (and an earlier run's stale one when the recorder starts). The
 ring follows the online rule like everything else: in a live online match the recorder is dormant and the ring
-says so (flag `dormant`).
+says so (flag `dormant`); in the matchmaking build's armed match (section 0) the ring is the only channel.
 
 1. Make sure Steam is running.
 2. Launch the game with the recorder:

@@ -38,6 +38,11 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
                  only in the trace's ``setup`` record), towers, powers (counts)
   ended          index, why, ticks (slot0, slot1), net_ticks, ring_commits, ring_overflows
   dormant        reason
+  matchmaking    index, file (bool: ring + trace file, else ring only), note: live-armed, the matchmaking build kept
+                 the bot's own live online match armed (``live online matchmaking (opt-in)``, input allowed)
+  ring_only      index, ring (False: the ring is not recording either): that match has no trace file
+  matchmaking_build  honoured (bool: ``BTDB_TRACE_ALLOW_ONLINE=matchmaking`` set), note (the dylib is the
+                 ``-DBTDB_MATCHMAKING_MODE=1`` build); a default build that ignored the value logs a ``warning``
   unloaded       net_off_thread (None on the older line without it)
   screen_armed   name, bytes (the screen segment, btv-memscreen); screen_off: reason
   players        slot, names (the two SMatchMetadata names)
@@ -148,7 +153,12 @@ _ENDED = re.compile(r"^match (\d+) ended \((.*)\): ticks slot0=(\d+) slot1=(\d+)
                     r"ring_overflows=(\d+)$")
 _DORMANT = re.compile(r"^DORMANT: (.*?)(?:\. All hooked vtable entries restored.*)?$")
 _UNLOADED = re.compile(r"^recorder unloaded(?: \(net ticks off the game thread: (\d+)\))?$")
-_WARNINGS = ("zlib compress failed", "net tick handled off the game thread", "features: unknown name")
+_WARNINGS = ("zlib compress failed", "net tick handled off the game thread", "features: unknown name",
+             "BTDB_TRACE_ALLOW_ONLINE=matchmaking ignored")
+#: live-armed: the matchmaking build (recorder.cpp recorder_init / begin_match)
+_MM_BUILD = re.compile(r"^matchmaking build \(BTDB_MATCHMAKING_MODE=1\): (.*)$")
+_MM_MATCH = re.compile(r"^match (\d+): live online matchmaking \(opt-in\): armed, input allowed, (.*)$")
+_RING_ONLY = re.compile(r"^match (\d+) recorded to the ring only \(no trace file\)(.*)$")
 _HOOK_SKIPPED = re.compile(r"^(?:net-tick )?vtable entry .* hook (?:\d+ )?skipped$")
 #: the screen-state segment (btv-memscreen): ``screen <name> armed (DrawView hook, <n> bytes)`` / ``... screen
 #: segment off`` / ``... screen hook skipped|off`` (kind ``screen_off``), and the ``players`` record's names (``players slot N: 'a' vs 'b'``)
@@ -253,6 +263,12 @@ def parse_line(line: str) -> LogEvent | None:
     if m := _DETECTED.match(text):
         return ev("match_detected", index=int(m.group(1)), local_slot=int(m.group(2)), spectating=m.group(3) != "0",
                   online_flag=m.group(4) != "0", skip_connection=m.group(5) != "0", ghost=m.group(6) != "0")
+    if m := _MM_MATCH.match(text):
+        return ev("matchmaking", index=int(m.group(1)), file=m.group(2).startswith("ring + trace file"), note=m.group(2))
+    if m := _RING_ONLY.match(text):
+        return ev("ring_only", index=int(m.group(1)), ring=not m.group(2))
+    if m := _MM_BUILD.match(text):
+        return ev("matchmaking_build", honoured="honoured" in m.group(1), note=m.group(1))
     if m := _CANNOT_OPEN.match(text):
         return ev("cannot_open", path=m.group(1))
     if m := _RECORDING.match(text):
