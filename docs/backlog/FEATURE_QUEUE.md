@@ -211,12 +211,13 @@ E4, E5.
   `docs/io/LIVE_CALIBRATION.md` §9). `python3 -I tools/venv_run.py . tools/take_lobby_shots.py` (branch
   `shots-nav`) now walks the game **by itself** and quits it when done: it launches the game with the recorder
   (`trace,screen,input`, no online variable), reads the screen from the dylib's screen segment, clicks through the
-  in-process ring only, and takes `settings_version.png`, `weekly_leaderboard.png` and, in an offline Training match,
-  `in_match.png`, `in_match_mortar_target.png` (when the loadout holds a Mortar), `in_match_mortar_aim_screen.png`
+  in-process ring only, and takes `settings_version.png`, `weekly_leaderboard.png` and, in an offline Training match
+  (reached through Quick Play -> BATTLE ARENAS -> the practice button on the arena screen; run 3 2026-11-01: not
+  behind Quick Play's mode menu or Social Play), `in_match.png`, `in_match_mortar_target.png` (when the loadout holds a Mortar), `in_match_mortar_aim_screen.png`
   (only with `--mortar-target X,Y`) and `end_training.png`. `--arena` (off by default; real matchmaking, the match
   runs with no input and is lost) adds `lobby_loadout.png`, `lobby_wait.png`, `end_loss.png`, and the two select
-  screens once the lobby maps hold `slot[0]` / `power_slot[0]`; it needs `--arena-room X,Y` from a first run's
-  `nav_arena_rooms.png`. `end_win.png` and the three disconnect screens stay `--guided` (Enter captures). Any
+  screens once the lobby maps hold `slot[0]` / `power_slot[0]`; it needs `--arena-room X,Y` from an earlier run's
+  `nav_arena.png`. `end_win.png` and the three disconnect screens stay `--guided` (Enter captures). Any
   unknown screen or timeout saves `unknown_<state>_<time>.png`, logs it in `nav.jsonl` and quits the game.
 
   | file | screen | what must be visible |

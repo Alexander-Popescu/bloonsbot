@@ -20,7 +20,8 @@ Usage (from the repo root)::
 **Autonomous (default).** Launches the game binary with the recorder dylib (``bloonsim.btv.process.launch``,
 features ``trace,screen,input``; no online variable is set), waits for the dylib, the window and the main menu, then
 walks: settings (``settings_version.png``), the Weekly Boards (``weekly_leaderboard.png``, the Battles TV script's
-route), a Training match (Social Play, else Quick Play, -> the practice button -> ready -> ``in_match.png``; a Mortar
+route), a Training match (Quick Play -> BATTLE ARENAS -> ``nav_arena.png`` -> the practice button on the arena screen,
+by its art or its word, nothing else there is clicked -> ready -> ``in_match.png``; a Mortar
 from the match's own loadout (the trace's setup record) placed on our field, selected (``in_match_mortar_target.png``),
 its target button when ``--mortar-target X,Y`` gives it (``in_match_mortar_aim_screen.png``), Escape; then the pause
 menu's home button -> ``end_training.png``), and quits the game. Which screen the game is on comes from the dylib's
@@ -32,8 +33,8 @@ stops after 30 s. Input goes only through the dylib's in-process ring (``InProcB
 stop file ``game_data/traces/STOP``, pacing, a click cap). Any timeout or unexpected screen saves
 ``unknown_<state>_<time>.png``, logs it and quits the game; Ctrl-C and errors quit it too.
 
-**``--arena``** (off by default; matchmaking against a real opponent): Quick Play -> Battle Arena -> the room at
-``--arena-room X,Y`` (window points, read from ``nav_arena_rooms.png`` of a first run; without it the run stops
+**``--arena``** (off by default; matchmaking against a real opponent): Quick Play -> BATTLE ARENAS -> the room at
+``--arena-room X,Y`` (window points, read from ``nav_arena.png`` of an earlier run; without it the run stops
 there) -> the lobby: ``lobby_loadout.png``; ``lobby_tower_select.png`` / ``lobby_power_select.png`` only when the lobby
 click maps (``python -m bloonsim.live.lobby --status``) hold ``slot[0]`` / ``power_slot[0]``; ready ->
 ``lobby_wait.png``; then NO input at all until the end screen: ``end_loss.png``; quit. Nothing is placed or sent.
@@ -239,6 +240,8 @@ NEWS_BACK = (68.0, 705.0)
 SETTINGS_FIXED = (43.6, 628.9)
 SOCIAL_FIXED = (341.0, 524.8)
 QUICK_FIXED = (340.9, 387.7)
+#: Quick Play's BATTLE ARENAS button (CSelectPlayScreen, run 3 2026-11-01: the top of five, highlighted)
+ARENAS_FIXED = (540.0, 364.0)
 PAUSE_FIXED = (542.0, 708.5)
 SHOP_CARDS = ((129.0, 681.0), (188.0, 681.0), (248.0, 681.0), (307.0, 681.0))
 #: candidate Mortar spots on our (left) field, tried in order until the trace shows a new tower of ours
@@ -256,6 +259,14 @@ T_PAUSE = ("in_game_hud/pause_icon",)
 T_HOME = ("in_game_pop_ups/home_icon", "lobby_screen/home_icon")
 #: a template counts as found at this masked NCC (the real main-menu buttons score 0.86-0.96, look-alikes <= 0.64)
 FIND_SCORE = 0.8
+#: the practice button's label as a word (the game's bitmap fonts). Words are a weaker vote than the art: on the real
+#: main menu 'NEWS' scored 0.96 in oetztype_30_yellow_grey_stroke at its label but 0.90 in another font on the title,
+#: and a wrong click on the arena screen could join a room, so a word counts only at WORD_SCORE
+PRACTICE_WORDS = tuple(f"word:{f}:{t}" for t in ("PRACTICE", "TRAINING")
+                       for f in ("oetztype_30_yellow_grey_stroke", "banner_red_stroke"))
+WORD_SCORE = 0.92
+#: Quick Play's mode menu (its class, run 3)
+SELECT_PLAY = "CSelectPlayScreen"
 
 #: screen classes seen on the real client (memscreen, demangled; first autonomous run 2026-11-01): the launch splash,
 #: the main menu with its two overlay children, the news / events panel the client opens over the menu ~4 s later
@@ -265,6 +276,10 @@ SEEN_CLASSES = {
     "CTitleOverlayScreen": "a child of the main menu",
     "CPlayerStatsOverlayScreen": "a child of the main menu",
     "CEventsPanelPopup": "the news / events panel on top of the main menu (dismissed with its BACK)",
+    # run 3 (2026-11-01)
+    "CSelectPlayScreen": "Quick Play's mode menu: BATTLE ARENAS, CARD BATTLES, ASSAULT MODE, DEFENSE MODE, BATTLE "
+                         "SCHOOL (no practice button)",
+    "CSocialPlayScreen": "Social Play: TOURNAMENTS, PLAY WITH FRIENDS (no practice button)",
 }
 #: screens a wait passes through without a verdict (memscreen LOADING = CTransitionScreen)
 TRANSIENT = r"^(CDGSplashScreen|CTransitionScreen)$"
@@ -483,7 +498,8 @@ class Nav:
         return Abort(f"{step}: {why}", st)
 
     def wait(self, step: str, pattern: str | None = None, timeout: float | None = None, *,
-             change_from: tuple[str, ...] | None = None, popups: bool = False) -> ScreenRead:
+             change_from: tuple[str, ...] | None = None, popups: bool = False,
+             not_top: str | None = None) -> ScreenRead:
         """Poll the screen segment until a non-transient screen whose classes match ``pattern`` (and differ from
         ``change_from``) is on top. DISCONNECT / LOGIN stop at once; with ``popups`` (the menu waits) a news panel or
         popup on top is dismissed (:meth:`dismiss`, at most 4 times); the timeout stops (unknown shot). A line is
@@ -507,7 +523,8 @@ class Nav:
                 self.sleep(2.0)
                 continue
             transient = r.state == "LOADING" or (bool(r.classes) and re.search(TRANSIENT, r.classes[0]) is not None)
-            if not transient and r.classes and (change_from is None or r.classes != change_from) and r.has(pattern):
+            if not transient and r.classes and (change_from is None or r.classes != change_from) and r.has(pattern) \
+                    and (not_top is None or r.classes[0] != not_top):
                 return r
             now = self.w.clock()
             if now > deadline:
@@ -624,27 +641,44 @@ class Nav:
         self.click(BOARD_BACK[0], BOARD_BACK[1], "leaderboard.back", "fixed")
         self.main_menu("weekly: back to the main menu")
 
+    def open_arenas(self, step: str) -> ScreenRead:
+        """Main menu -> Quick Play (CSelectPlayScreen) -> BATTLE ARENAS -> the arena screen (its class is not known
+        yet: any new top screen that is not CSelectPlayScreen, logged), saved as ``nav_arena.png``. Nothing on the
+        arena screen is clicked here: a room click starts matchmaking."""
+        base = self.main_menu(f"{step}: main menu")
+        self.press("main_menu.quick_play", T_QUICK, QUICK_FIXED)
+        r = self.wait(f"{step}: quick play menu", None, change_from=base.classes)
+        if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
+            raise self.unknown(f"{step}: quick play", r, "a matchmaking / lobby / game screen right after Quick Play "
+                                                          "(expected the mode menu; stopped before anything queued)")
+        self.sleep(1.5)
+        self.save("nav_quick_play.png", shows="what Quick Play opens (CSelectPlayScreen)", diagnostic=True)
+        self.press("quick_play.battle_arenas", T_ARENA, ARENAS_FIXED)
+        r = self.wait(f"{step}: arena screen", None, change_from=r.classes, not_top=SELECT_PLAY)
+        self.log.row("arena_screen", classes=list(r.classes))
+        if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
+            raise self.unknown(f"{step}: arena screen", r, "a matchmaking / lobby / game screen right after BATTLE "
+                                                            "ARENAS (stopped)")
+        self.sleep(2.0)
+        self.save("nav_arena.png", shows="the Battle Arenas screen (rooms; --arena-room is read from it)",
+                  diagnostic=True)
+        return r
+
     def open_practice(self) -> ScreenRead:
-        """Main menu -> the practice button behind Social Play, else behind Quick Play (a matchmaking or lobby
-        screen right after Quick Play stops the run). Returns the read before the practice click."""
-        for name, tpl, fixed in (("social_play", T_SOCIAL, SOCIAL_FIXED), ("quick_play", T_QUICK, QUICK_FIXED)):
-            base = self.main_menu(f"training: main menu ({name})")
-            self.press(f"main_menu.{name}", tpl, fixed)
-            r = self.wait(f"training: {name} menu", None, change_from=base.classes)
-            if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
-                raise self.unknown(f"training: {name}", r, "a matchmaking / lobby / game screen right after the menu "
-                                                            "button: not a menu (stopped before anything queued)")
-            self.sleep(1.5)
-            self.save(f"nav_{name}.png", shows=f"what {name} opens", diagnostic=True)
-            hit = self.find(f"training: practice in {name}", T_PRACTICE)
-            if hit is not None:
-                self.click(hit[0], hit[1], f"{name}.practice", "discovered", template=hit[3], score=round(hit[2], 3))
-                return r
-            self.log.row("practice_missing", menu=name)
-            if not self.press(f"{name}.back", T_BACK, BOARD_BACK):
-                self.key("escape", f"{name}: back")
-        raise self.unknown("training: practice button", self.read(), "no practice button behind Social Play or "
-                                                                     "Quick Play")
+        """Main menu -> Quick Play -> BATTLE ARENAS -> the practice button (run 3, 2026-11-01: neither Quick Play's
+        CSelectPlayScreen nor Social Play's CSocialPlayScreen has one; as on the mobile client it sits on the arena
+        screen). Found by its art, else by the word PRACTICE / TRAINING at :data:`WORD_SCORE`; nothing else on the
+        arena screen is ever clicked. Returns the arena screen's read (before the practice click)."""
+        r = self.open_arenas("training")
+        hit = self.find("training: practice on the arena screen", T_PRACTICE)
+        if hit is None:
+            hit = self.find("training: practice word on the arena screen", PRACTICE_WORDS, min_score=WORD_SCORE)
+        if hit is None:
+            self.log.row("practice_missing", menu="arena")
+            raise self.unknown("training: practice button", self.read(), "no practice button on the arena screen "
+                                                                         "(art or word); see nav_arena.png")
+        self.click(hit[0], hit[1], "arena.practice", "discovered", template=hit[3], score=round(hit[2], 3))
+        return r
 
     def training(self) -> None:
         self.say("training match ...")
@@ -751,21 +785,10 @@ class Nav:
 
     def arena_route(self) -> None:
         self.say("battle arena (--arena) ...")
-        base = self.main_menu("arena: main menu")
-        self.press("main_menu.quick_play", T_QUICK, QUICK_FIXED)
-        r = self.wait("arena: quick play menu", None, change_from=base.classes)
-        if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]):
-            raise self.unknown("arena: quick play", r, "matchmaking right after Quick Play (expected the mode menu)")
-        self.sleep(1.5)
-        self.save("nav_quick_play.png", shows="what Quick Play opens", diagnostic=True)
-        if not self.press("quick_play.battle_arena", T_ARENA):
-            raise self.unknown("arena: quick play menu", r, "no Battle Arena button")
-        r = self.wait("arena: rooms", None, change_from=r.classes)
-        self.sleep(2.0)
-        self.save("nav_arena_rooms.png", shows="the Battle Arena rooms", diagnostic=True)
+        r = self.open_arenas("arena")
         if self.arena_room is None:
             raise self.unknown("arena: rooms", r, "no --arena-room X,Y: read the lowest room's point from "
-                                                  "nav_arena_rooms.png and rerun with it")
+                                                  "nav_arena.png and rerun with it")
         self.click(self.arena_room[0], self.arena_room[1], "arena.room", "option")
         r = self.wait("arena: matchmaking -> lobby", CLASSES["lobby"], self.t.queue_s, change_from=r.classes)
         self.shot("lobby_loadout.png")

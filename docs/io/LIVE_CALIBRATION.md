@@ -473,8 +473,10 @@ shot, `--only` picks some, `--no-launch` uses a game already running with the dy
 **Autonomous (the default):** `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`. It launches the game
 binary with the recorder dylib (features `trace,screen,input`; no online variable), waits for the dylib, the
 in-process input, the window and the main menu, and walks by itself: settings -> `settings_version.png`, Weekly Boards
--> `weekly_leaderboard.png`, then a **Training** match (Social Play, else Quick Play, -> the practice button -> ready):
-`in_match.png`; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
+-> `weekly_leaderboard.png`, then a **Training** match: Quick Play (`CSelectPlayScreen`) -> BATTLE ARENAS -> the arena
+screen, saved as `nav_arena.png` -> its practice button (art `lobby_screen/practice_icon`, else the word PRACTICE /
+TRAINING at 0.92; run 3 showed neither Quick Play's five modes nor Social Play's `CSocialPlayScreen` has one; nothing
+else on the arena screen is ever clicked, a room click would queue) -> ready: `in_match.png`; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
 change the loadout) on our field at the first spot the trace confirms -> selected -> `in_match_mortar_target.png`;
 with `--mortar-target X,Y` (window points of its target button, read from that shot) the aim screen ->
 `in_match_mortar_aim_screen.png`; Escape; the pause menu's home -> `end_training.png`; then it quits the game. Which
@@ -485,8 +487,8 @@ dylib's ring (stop file `game_data/traces/STOP`, pacing, a click cap). Every scr
 `fixed` / `discovered` / `click_map` / `option`) and capture is a row of `nav.jsonl`; the in-between screens are saved
 as `nav_*.png` (diagnostics).
 
-**`--arena`** (off by default; real matchmaking): Quick Play -> Battle Arena -> the room at `--arena-room X,Y` (window
-points; the first `--arena` run stops at the rooms screen and saves `nav_arena_rooms.png` to read it from) -> the
+**`--arena`** (off by default; real matchmaking): Quick Play -> BATTLE ARENAS -> the room at `--arena-room X,Y` (window
+points, read from `nav_arena.png`, which every run past Quick Play saves; without it the run stops there) -> the
 lobby: `lobby_loadout.png`; `lobby_tower_select.png` / `lobby_power_select.png` (slot click, Escape back) only once the
 lobby maps hold `slot[0]` / `power_slot[0]`; ready -> `lobby_wait.png`; from there **no input at all**: the match is
 lost without towers, `end_loss.png` is taken from the end screen, the game is quit. Nothing is placed or sent.
