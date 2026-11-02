@@ -133,8 +133,9 @@ def world(game: FakeGame, clock: Clock, trace=None, lobby_points=None):
 
 def run(game: FakeGame, tmp_path: Path, wanted, trace=None, **kw):
     clock, log = Clock(), Log()
+    kw.setdefault("echo", None)
     summary = TL.run_autonomous(world(game, clock, trace, kw.pop("lobby_points", None)), tmp_path, log,
-                                wanted=wanted, echo=None, **kw)
+                                wanted=wanted, **kw)
     return summary, log
 
 
@@ -197,6 +198,68 @@ def test_offline_route_happy_path(tmp_path):
     assert index["in_match.png"]["classes"] == list(GAME) and index["in_match.png"]["frame_w"] == 12
     assert index["nav_social_play.png"]["diagnostic"] is True
     assert game.quit_calls == 1 and log.kinds("quit")
+
+
+#: the first real run (2026-11-01, nav.jsonl): splash at 1.6 s, the menu with its two overlay children at 6.1 s, the
+#: events panel alone on top at 10.1 s (memscreen state UNKNOWN then: the class was not in the table)
+MENU_REAL = ("CMainMenuScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen")
+EVENTS = ("CEventsPanelPopup",)
+
+
+def test_events_panel_over_the_menu_is_dismissed_and_the_run_proceeds(tmp_path):
+    steps = [
+        S("UNKNOWN", ("CDGSplashScreen",), polls=4),
+        S("MAIN_MENU", MENU_REAL, detect="MAIN_MENU", polls=1),  # the panel comes up while the tool settles
+        S("UNKNOWN", EVENTS, detect="UNKNOWN", finds={"lobby_screen/back_icon": (68.0, 705.0, 0.93)}),
+        S("MAIN_MENU", MENU_REAL, detect="MAIN_MENU", finds={"shared_sheet/settings_icon": SETTINGS}),
+        S("UNKNOWN", ("CSettingsScreen",), finds={"lobby_screen/back_icon": (60.0, 700.0, 0.9)}),
+        S("MAIN_MENU", MENU_REAL, detect="MAIN_MENU"),
+    ]
+    game = FakeGame(steps)
+    lines: list[str] = []
+    summary, log = run(game, tmp_path, ["settings_version.png"], echo=lines.append)
+    assert summary["ok"], summary
+    assert summary["taken"] == ["settings_version.png"]
+    assert [(r["name"], r["source"]) for r in log.kinds("click")] == [
+        ("news.back", "discovered"), ("main_menu.settings", "discovered"), ("settings.back", "discovered")]
+    ov = log.kinds("overlay")
+    assert len(ov) == 1 and ov[0]["classes"] == list(EVENTS) and ov[0]["overlay"] == "news"
+    # every screen change is printed (the terminal never shows a stale line)
+    assert any("CDGSplashScreen" in s for s in lines) and any("CEventsPanelPopup" in s for s in lines)
+    assert any(s.startswith("  overlay on top (CEventsPanelPopup)") for s in lines)
+    assert game.quit_calls == 1
+
+
+def test_events_panel_as_memscreen_news_state():
+    from bloonsim.btv import memscreen as M
+
+    assert M.class_state("CEventsPanelPopup") == "NEWS" and M.class_state("CDGSplashScreen") == "LOADING"
+    assert TL.Nav.overlay(TL.ScreenRead("NEWS", EVENTS)) and TL.Nav.overlay(TL.ScreenRead("UNKNOWN", EVENTS))
+    assert not TL.Nav.overlay(TL.ScreenRead("MAIN_MENU", MENU_REAL))
+    assert TL.Nav.overlay(TL.ScreenRead("MAIN_MENU", MENU_REAL), "NEWS")  # the detector's verdict counts too
+
+
+def test_a_panel_that_never_closes_stops_within_the_menu_timeout(tmp_path):
+    assert TL.Timeouts().menu_s <= 30.0
+    game = FakeGame([S("UNKNOWN", EVENTS)])  # BACK does nothing
+    clock, log, lines = Clock(), Log(), []
+    summary = TL.run_autonomous(world(game, clock), tmp_path, log, wanted=["settings_version.png"],
+                                echo=lines.append)
+    assert not summary["ok"] and "after 4 dismissals" in summary["stop"]
+    assert len(log.kinds("overlay")) == 4 and clock.now < 60.0
+    assert any(f.name.startswith("unknown_CEventsPanelPopup_") for f in tmp_path.iterdir())
+    assert game.quit_calls == 1
+
+
+def test_waiting_prints_a_line_every_few_seconds(tmp_path):
+    game = FakeGame([S("UNKNOWN", ("CDGSplashScreen",))])  # the menu never comes
+    clock, log, lines = Clock(), Log(), []
+    summary = TL.run_autonomous(world(game, clock), tmp_path, log, wanted=["settings_version.png"],
+                                echo=lines.append)
+    assert not summary["ok"] and "within 30 s" in summary["stop"]
+    waits = [s for s in lines if s.startswith("  waiting for")]
+    assert len(waits) >= 6 and "top screen CDGSplashScreen" in waits[0]
+    assert clock.now <= 31.0
 
 
 def test_window_size_scales_fixed_points(tmp_path):

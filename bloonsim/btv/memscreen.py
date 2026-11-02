@@ -96,9 +96,14 @@ CLASS_STATES: dict[str, str] = {
     "CTransitionScreen": "LOADING",  # (the design's CLoadingScreen has no typeinfo in this build)
     "CLoginScreen": "LOGIN",
     "CAlreadyOnlineScreen": "LOGIN",
+    # seen on the real client (tools/take_lobby_shots.py, first autonomous run 2026-11-01): the launch splash, and the
+    # news / events panel the client puts on top of the main menu ~4 s after it appears (the main menu itself is
+    # CMainMenuScreen with the children CTitleOverlayScreen and CPlayerStatsOverlayScreen)
+    "CDGSplashScreen": "LOADING",
+    "CEventsPanelPopup": "NEWS",
 }
 #: which state wins when several screens of the top screen's subtree map to one (an overlay beats its host)
-STATE_PRIORITY: tuple[str, ...] = ("DISCONNECT", "LOGIN", "POPUP", "END_GAME", "LOADING", "SPECTATE_WAIT",
+STATE_PRIORITY: tuple[str, ...] = ("DISCONNECT", "LOGIN", "POPUP", "NEWS", "END_GAME", "LOADING", "SPECTATE_WAIT",
                                    "SPECTATING", "REPLAY_LIST", "PLAYER_STATS", "LEADERBOARD", "MAIN_MENU")
 
 

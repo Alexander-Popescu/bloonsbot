@@ -497,7 +497,14 @@ three disconnect screens (the E5 private match against the second account) are g
 **First run.** It may stop at a screen it does not know (the practice button behind neither menu, a popup, a class
 name the tables do not have, the Mortar spot): it then saves `unknown_<state>_<time>.png`, logs the reason and the
 screen's classes in `nav.jsonl` and quits the game. That shot and the log are the input for the fix (a class pattern,
-a fixed point); send both back.
+a fixed point); send both back. The terminal prints every screen change and, every 4 s, what a wait is waiting for and
+the screen on top; no wait lasts more than its timeout (30 s for the main menu, 25 s per menu step).
+
+Real classes seen so far (first run 2026-11-01): `CDGSplashScreen` (launch splash, waited through),
+`CMainMenuScreen` with the children `CTitleOverlayScreen` and `CPlayerStatsOverlayScreen`, and `CEventsPanelPopup`,
+the news / events panel the client opens over the menu about 4 s after it appears (memscreen state `NEWS`): it is
+dismissed with its BACK button (art, else the news panel's fixed point) before every menu step, as are popups (their
+close / no / ok).
 
 | file | screen | what must be visible |
 |---|---|---|

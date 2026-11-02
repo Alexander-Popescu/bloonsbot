@@ -26,7 +26,9 @@ its target button when ``--mortar-target X,Y`` gives it (``in_match_mortar_aim_s
 menu's home button -> ``end_training.png``), and quits the game. Which screen the game is on comes from the dylib's
 screen segment (``bloonsim.btv.memscreen``: the top screen's classes) with fixed waits; buttons are found by the
 game's own art (``screenstate.Detector.locate``) or are fixed window points of the 1089 x 770 window (scaled to the
-real window). Input goes only through the dylib's in-process ring (``InProcBackend`` behind ``GuardedBackend``: the
+real window). The news / events panel (``CEventsPanelPopup``) and popups over the main menu are dismissed (BACK /
+close / no / ok) before every menu step; every screen change and every 4 s of waiting is printed; the main-menu wait
+stops after 30 s. Input goes only through the dylib's in-process ring (``InProcBackend`` behind ``GuardedBackend``: the
 stop file ``game_data/traces/STOP``, pacing, a click cap). Any timeout or unexpected screen saves
 ``unknown_<state>_<time>.png``, logs it and quits the game; Ctrl-C and errors quit it too.
 
@@ -222,6 +224,20 @@ T_HOME = ("in_game_pop_ups/home_icon", "lobby_screen/home_icon")
 #: a template counts as found at this masked NCC (the real main-menu buttons score 0.86-0.96, look-alikes <= 0.64)
 FIND_SCORE = 0.8
 
+#: screen classes seen on the real client (memscreen, demangled; first autonomous run 2026-11-01): the launch splash,
+#: the main menu with its two overlay children, the news / events panel the client opens over the menu ~4 s later
+SEEN_CLASSES = {
+    "CDGSplashScreen": "the splash at launch (transient: waited through)",
+    "CMainMenuScreen": "the main menu (top screen; children CTitleOverlayScreen, CPlayerStatsOverlayScreen)",
+    "CTitleOverlayScreen": "a child of the main menu",
+    "CPlayerStatsOverlayScreen": "a child of the main menu",
+    "CEventsPanelPopup": "the news / events panel on top of the main menu (dismissed with its BACK)",
+}
+#: screens a wait passes through without a verdict (memscreen LOADING = CTransitionScreen)
+TRANSIENT = r"^(CDGSplashScreen|CTransitionScreen)$"
+#: overlays dismissed whenever they are on top during a menu wait (memscreen POPUP / NEWS and the detector's verdict
+#: route there too)
+NEWS_PANEL = r"^CEventsPanelPopup$"
 #: screen classes (memscreen, demangled) by role; a role matches when any class of the top screen's subtree does
 CLASSES = {
     "main_menu": r"^CMainMenuScreen$",
@@ -291,7 +307,7 @@ class World:
 
 @dataclass
 class Timeouts:
-    menu_s: float = 150.0  # launch -> main menu
+    menu_s: float = 30.0  # launch -> main menu (6 s on the first real run), and every later main-menu wait
     step_s: float = 25.0  # one menu transition
     match_start_s: float = 120.0  # ready -> the game screen
     place_s: float = 150.0  # waiting for the cash / a legal spot for the Mortar
@@ -346,6 +362,7 @@ class Nav:
         r = self.w.read_screen()
         if r.classes != self._last_classes:
             self.log.row("state", state=r.state, classes=list(r.classes), why=r.why)
+            self.say(f"  screen: {r.state} {list(r.classes)}" + (f" ({r.why})" if r.why else ""))
             self._last_classes = r.classes
         return r
 
@@ -434,30 +451,64 @@ class Nav:
 
     def wait(self, step: str, pattern: str | None = None, timeout: float | None = None, *,
              change_from: tuple[str, ...] | None = None, popups: bool = False) -> ScreenRead:
-        """Poll the screen segment until a non-LOADING screen whose classes match ``pattern`` (and differ from
-        ``change_from``) is on top; DISCONNECT / LOGIN stop at once, the timeout stops (unknown shot)."""
-        deadline = self.w.clock() + (self.t.step_s if timeout is None else timeout)
+        """Poll the screen segment until a non-transient screen whose classes match ``pattern`` (and differ from
+        ``change_from``) is on top. DISCONNECT / LOGIN stop at once; with ``popups`` (the menu waits) a news panel or
+        popup on top is dismissed (:meth:`dismiss`, at most 4 times); the timeout stops (unknown shot). A line is
+        printed on every screen change (:meth:`read`) and every 4 s of waiting."""
+        limit = self.t.step_s if timeout is None else timeout
+        start = self.w.clock()
+        deadline, note = start + limit, start + 4.0
+        want = f"/{pattern}/" if pattern else "a new screen"
         dismissed = 0
         while True:
             self.check_alive()
             r = self.read()
             if r.state in STOP_STATES:
                 raise self.unknown(step, r, f"{r.state} screen")
-            if r.state == "POPUP" and popups and dismissed < 3 and self.w.popup_button is not None:
-                frame, win = self.grab()
-                b = self.w.popup_button(frame, win)
-                if b is not None:
-                    dismissed += 1
-                    self.click(b[1], b[2], f"popup.{b[0]}", "discovered")
-                    self.sleep(1.5)
-                    continue
-            if r.state != "LOADING" and r.classes and (change_from is None or r.classes != change_from) \
-                    and r.has(pattern):
+            if popups and self.overlay(r):
+                if dismissed >= 4:
+                    raise self.unknown(step, r, "the overlay is still on top after 4 dismissals")
+                if not self.dismiss(step, r):
+                    raise self.unknown(step, r, "an overlay without a known close button")
+                dismissed += 1
+                self.sleep(2.0)
+                continue
+            transient = r.state == "LOADING" or (bool(r.classes) and re.search(TRANSIENT, r.classes[0]) is not None)
+            if not transient and r.classes and (change_from is None or r.classes != change_from) and r.has(pattern):
                 return r
-            if self.w.clock() > deadline:
-                want = f"classes /{pattern}/" if pattern else "a new screen"
-                raise self.unknown(step, r, f"no {want} within {timeout or self.t.step_s:g} s")
+            now = self.w.clock()
+            if now > deadline:
+                raise self.unknown(step, r, f"no {want} within {limit:g} s")
+            if now >= note:
+                note += 4.0
+                top = r.classes[0] if r.classes else (r.why or r.state)
+                self.say(f"  waiting for {want} ({step}), top screen {top}, {now - start:.0f} s of {limit:g} ...")
             self.sleep(self.t.poll_s)
+
+    @staticmethod
+    def overlay(r: ScreenRead, detected: str | None = None) -> bool:
+        """A news panel or popup on top (memscreen POPUP / NEWS, the events panel's class, the detector's verdict)."""
+        return (r.state in ("POPUP", "NEWS") or (bool(r.classes) and r.has(NEWS_PANEL))
+                or detected in ("NEWS", "POPUP"))
+
+    def dismiss(self, step: str, r: ScreenRead, detected: str | None = None) -> bool:
+        """Close the overlay on top the way the Battles TV navigator does: the news / events panel with its BACK
+        (art, else the fixed NEWS_BACK point), a popup with its close / no / ok (the art's discovery); False when
+        the popup has none."""
+        news = r.state == "NEWS" or (bool(r.classes) and r.has(NEWS_PANEL)) or detected == "NEWS"
+        self.log.row("overlay", step=step, state=r.state, classes=list(r.classes), detected=detected,
+                     overlay="news" if news else "popup")
+        self.say(f"  overlay on top ({r.classes[0] if r.classes else detected or r.state}): dismissing")
+        if news:
+            return self.press("news.back", T_BACK, NEWS_BACK)
+        if self.w.popup_button is None:
+            return False
+        frame, win = self.grab()
+        b = self.w.popup_button(frame, win)
+        if b is None:
+            return False
+        self.click(b[1], b[2], f"popup.{b[0]}", "discovered")
+        return True
 
     def find(self, step: str, templates: Sequence[str], *, min_score: float = FIND_SCORE,
              region: tuple[float, float, float, float] | None = None) -> tuple[float, float, float, str] | None:
@@ -493,19 +544,30 @@ class Nav:
         return False
 
     # ---- the main menu ----
-    def main_menu(self, step: str, timeout: float | None = None) -> ScreenRead:
-        r = self.wait(step, CLASSES["main_menu"], timeout, popups=True)
-        self.sleep(self.t.settle_s)  # the menu animates in; the news panel opens by itself ~3 s later
-        if self.w.detect is not None:
-            for _ in range(2):
+    def main_menu(self, step: str, timeout: float | None = None, settle_s: float | None = None) -> ScreenRead:
+        """The main menu, settled and with no overlay on top: the events panel opens by itself ~4 s after the menu
+        (first real run: menu at 6.1 s, CEventsPanelPopup at 10.1 s), so after the wait and the settle the screen is
+        checked again (memscreen, then the detector) and any overlay dismissed before the menu step runs."""
+        limit = self.t.menu_s if timeout is None else timeout
+        r = self.wait(step, CLASSES["main_menu"], limit, popups=True)
+        self.sleep(self.t.settle_s if settle_s is None else settle_s)
+        for _ in range(4):
+            r = self.read()
+            det = None
+            if not self.overlay(r) and self.w.detect is not None:
                 frame, _win = self.grab()
-                st = self.w.detect(frame)
-                self.log.row("detect", step=step, state=st)
-                if st != "NEWS":
-                    break
-                self.click(NEWS_BACK[0], NEWS_BACK[1], "news.back", "fixed")
-                self.sleep(2.0)
-        return self.wait(step, CLASSES["main_menu"], timeout, popups=True)
+                det = self.w.detect(frame)
+                self.log.row("detect", step=step, state=det)
+            if not self.overlay(r, det):
+                if r.has(CLASSES["main_menu"]) and r.classes:
+                    return r
+                return self.wait(step, CLASSES["main_menu"], limit, popups=True)
+            if not self.dismiss(step, r, det):
+                raise self.unknown(step, r, f"an overlay ({det or r.state}) without a known close button")
+            self.sleep(2.0)
+            self.wait(step, CLASSES["main_menu"], limit, popups=True)
+            self.sleep(1.0)
+        raise self.unknown(step, self.read(), "overlays kept coming over the main menu")
 
     # ---- routes ----
     def settings(self) -> None:
@@ -719,7 +781,7 @@ class Nav:
         """The whole walk; the caller quits the game. Returns the summary (``ok``, ``taken``, ``skipped``, ``stop``)."""
         stop = None
         try:
-            self.main_menu("launch: main menu", self.t.menu_s)
+            self.main_menu("launch: main menu", settle_s=self.t.settle_s + 3.0)  # the events panel's own delay
             if "settings_version.png" in self.wanted:
                 self.settings()
             if "weekly_leaderboard.png" in self.wanted:
@@ -728,7 +790,7 @@ class Nav:
                     "end_training.png"} & self.wanted:
                 self.training()
             if self.arena and set(ARENA_SHOTS) & self.wanted:
-                self.main_menu("arena: back at the main menu", 60.0)
+                self.main_menu("arena: back at the main menu")
                 self.arena_route()
         except Abort as e:
             stop = f"{e} (screen {e.state})"
@@ -992,6 +1054,7 @@ def autonomous(a: argparse.Namespace, wanted: list[str]) -> int:
         print(f"in-process input not ready: {why}; quitting the game")
         proc.quit(10.0)
         return 4
+    print("input ready; waiting for the main menu (screen changes and waits are printed below) ...", flush=True)
     def on_term(*_: Any) -> None:
         raise KeyboardInterrupt  # a SIGTERM to this tool stops the walk like Ctrl-C (the game is still quit)
 
@@ -999,7 +1062,8 @@ def autonomous(a: argparse.Namespace, wanted: list[str]) -> int:
     signal.signal(signal.SIGTERM, on_term)
     try:
         summary = run_autonomous(world, out, log, wanted=wanted, arena=a.arena, arena_room=_point(a.arena_room),
-                                 mortar_target=_point(a.mortar_target))
+                                 mortar_target=_point(a.mortar_target),
+                                 echo=lambda s: print(time.strftime("%H:%M:%S ") + s, flush=True))
     finally:
         signal.signal(signal.SIGTERM, old)
         log.close()
