@@ -16,6 +16,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Sequence
 
 import numpy as np
 import pytest
@@ -92,7 +93,8 @@ class FakeGame:
         return r
 
     def grab(self):
-        return np.full((8, 12, 3), (self.i * 37) % 256, np.uint8), WIN  # every screen a clearly different frame
+        v = self.cur.get("frame", (self.i * 37) % 256)  # every screen a clearly different frame unless planted
+        return np.full((8, 12, 3), v, np.uint8), WIN
 
     def locate(self, frame, win, template):
         return self.cur.get("finds", {}).get(template)
@@ -148,6 +150,11 @@ QUICK = (340.9, 387.7, 0.9)
 #: run 3 (2026-11-01): Quick Play opens CSelectPlayScreen; run 4: BATTLE ARENAS opens CRoomSelectScreen under the menu
 SELECT_PLAY = ("CSelectPlayScreen",)
 ARENA = ("CMainMenuScreen", "CRoomSelectScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen")
+#: run 6: Training is the private (friends) lobby's practice option; the friends screen's class is not known yet
+SOCIAL = (341.0, 524.8, 0.86)
+SOCIAL_PLAY = ("CSocialPlayScreen",)
+FRIENDS = ("CPlayWithFriendsScreen",)
+TRAINING = ("CTrainingScreen",)
 
 
 def offline_steps() -> list[dict]:
@@ -157,10 +164,10 @@ def offline_steps() -> list[dict]:
         S("UNKNOWN", ("CSettingsScreen",), finds={"lobby_screen/back_icon": (60.0, 700.0, 0.9)}),  # 2
         S("MAIN_MENU", MM, detect="MAIN_MENU"),  # 3: weekly boards (fixed point)
         S("LEADERBOARD", ("CLeaderboardScreen",)),  # 4: back (fixed point)
-        S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),  # 5
-        S("UNKNOWN", SELECT_PLAY),  # 6: Quick Play's modes; BATTLE ARENAS by its fixed point
-        S("UNKNOWN", ARENA, finds={"lobby_screen/practice_icon": (500.0, 650.0, 0.9)}),  # 7: the arena screen
-        S("UNKNOWN", ("CLobbyScreen",), finds={"lobby_screen/ready_icon": (900.0, 700.0, 0.92)}),  # 8
+        S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),  # 5
+        S("UNKNOWN", SOCIAL_PLAY),  # 6: Social Play; PLAY WITH FRIENDS by its fixed point
+        S("UNKNOWN", FRIENDS, finds={"lobby_screen/practice_icon": (300.0, 650.0, 0.9)}),  # 7: the friends screen
+        S("UNKNOWN", TRAINING, finds={"lobby_screen/ready_icon": (900.0, 700.0, 0.92)}),  # 8: CTrainingScreen
         S("UNKNOWN", GAME),  # 9: in_match; the Mortar's shop card
         S("UNKNOWN", GAME + ("CTowerPlacementScreen",)),  # 10: the field click places it
         S("UNKNOWN", GAME),  # 11: select it
@@ -184,25 +191,28 @@ def test_offline_route_happy_path(tmp_path):
     assert clicks == [
         ("news.back", "fixed"), ("main_menu.settings", "discovered"), ("settings.back", "discovered"),
         ("main_menu.weekly_boards", "fixed"), ("leaderboard.back", "fixed"),
-        ("main_menu.quick_play", "discovered"), ("quick_play.battle_arenas", "fixed"),
-        ("arena.practice", "discovered"), ("training.ready (0)", "discovered"), ("shop[1] MortarTower", "fixed"), ("place mortar", "fixed"),
-        ("select mortar", "fixed"), ("hud.pause", "discovered"), ("pause.home", "discovered")]
+        ("main_menu.social_play", "discovered"), ("social_play.play_with_friends", "fixed"),
+        ("friends.practice", "discovered"), ("training.ready (0)", "discovered"), ("shop[1] MortarTower", "fixed"),
+        ("place mortar", "fixed"), ("select mortar", "fixed"), ("hud.pause", "discovered"), ("pause.home", "discovered")]
     assert [r["name"] for r in log.kinds("key")] == ["escape"]
     # fixed points are REF_WINDOW points (identity at 1089 x 770); discovered ones are the art's window points
     pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
     assert pts["main_menu.weekly_boards"] == TL.WEEKLY_BOARDS and pts["main_menu.settings"] == SETTINGS[:2]
     assert pts["shop[1] MortarTower"] == TL.SHOP_CARDS[1] and pts["place mortar"] == TL.FIELD_POINTS[0]
-    assert pts["select mortar"] == TL.FIELD_POINTS[0] and pts["quick_play.battle_arenas"] == TL.ARENAS_FIXED
+    assert pts["select mortar"] == TL.FIELD_POINTS[0] and pts["social_play.play_with_friends"] == TL.FRIENDS_FIXED
+    assert TL.TOURNAMENTS_AT not in pts.values()
     caps = [r["file"] for r in log.kinds("capture")]
-    assert caps == ["settings_version.png", "weekly_leaderboard.png", "nav_quick_play.png", "nav_arena.png",
+    assert caps == ["settings_version.png", "weekly_leaderboard.png", "nav_social_play.png", "nav_friends.png",
                     "nav_training_0.png", "in_match.png", "in_match_mortar_target.png", "nav_pause_menu.png",
                     "end_training.png"]
     for f in caps:
         assert (tmp_path / f).is_file()
     index = json.loads((tmp_path / "shots.json").read_text(encoding="utf-8"))
     assert index["in_match.png"]["classes"] == list(GAME) and index["in_match.png"]["frame_w"] == 12
-    assert index["nav_arena.png"]["diagnostic"] is True and index["nav_arena.png"]["classes"] == list(ARENA)
-    assert log.kinds("arena_screen")[0]["classes"] == list(ARENA)
+    assert index["nav_friends.png"]["diagnostic"] is True and index["nav_friends.png"]["classes"] == list(FRIENDS)
+    assert log.kinds("friends_screen")[0]["classes"] == list(FRIENDS)
+    ts = log.kinds("training_screen")
+    assert ts[0]["classes"] == list(TRAINING) and ts[0]["training"] is True
     assert game.quit_calls == 1 and log.kinds("quit")
 
 
@@ -325,13 +335,18 @@ def test_exception_and_ctrl_c_quit_the_game(tmp_path):
     assert summary["stop"] == "interrupted (Ctrl-C)" and game.quit_calls == 1
 
 
+def friends_route(after=(), friends_finds=None, social_extra=()) -> list[dict]:
+    """Main menu -> Social Play -> (``social_extra``) -> the friends screen (practice art there by default)."""
+    finds = {"lobby_screen/practice_icon": (300.0, 650.0, 0.9)} if friends_finds is None else friends_finds
+    return [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),
+            S("UNKNOWN", SOCIAL_PLAY), *social_extra, S("UNKNOWN", FRIENDS, finds=finds), *after]
+
+
 def test_no_mortar_in_the_loadout_skips_the_mortar_shots(tmp_path):
-    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
-             S("UNKNOWN", SELECT_PLAY),
-             S("UNKNOWN", ARENA, finds={"lobby_screen/practice_icon": (500.0, 650.0, 0.9)}),
-             S("UNKNOWN", GAME, finds={"in_game_hud/pause_icon": (542.0, 708.0, 0.9)}),
-             S("UNKNOWN", GAME + ("CPauseScreen",), finds={"in_game_pop_ups/home_icon": (480.0, 500.0, 0.9)}),
-             S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    steps = friends_route([
+        S("UNKNOWN", GAME, finds={"in_game_hud/pause_icon": (542.0, 708.0, 0.9)}),
+        S("UNKNOWN", GAME + ("CPauseScreen",), finds={"in_game_pop_ups/home_icon": (480.0, 500.0, 0.9)}),
+        S("MAIN_MENU", MM, detect="MAIN_MENU")])
     game = FakeGame(steps)
     summary, log = run(game, tmp_path, ["in_match.png", "in_match_mortar_target.png", "end_training.png"],
                        trace=FakeTrace(game, ["DartMonkey", "BananaFarm", "TackTower"], place_after=99))
@@ -341,98 +356,110 @@ def test_no_mortar_in_the_loadout_skips_the_mortar_shots(tmp_path):
     assert not [r for r in log.kinds("click") if "mortar" in r["name"].lower()]
 
 
-def arena_pages(n: int, practice_on: int | None, *, after=()) -> list[dict]:
-    """Main menu -> Quick Play -> the carousel opened on its LAST page (n pages; each left turn shows the previous
-    one, a new frame each time); practice art on page ``practice_on`` (1 = the first page)."""
-    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
-             S("UNKNOWN", SELECT_PLAY)]
-    for p in range(n, 0, -1):
-        finds = {"lobby_screen/practice_icon": (500.0, 650.0, 0.9 if p == practice_on else 0.44),
-                 "word:oetztype_30_yellow_grey_stroke:PRACTICE": (520.0, 690.0, 0.54)}
-        steps.append(S("UNKNOWN", ARENA, finds=finds, page=p))
-    return steps + list(after)
-
-
-def test_carousel_pages_left_to_the_practice_button(tmp_path):
-    game = FakeGame(arena_pages(3, 1, after=[S("UNKNOWN", GAME)]))
+def test_no_practice_on_the_friends_screen_stops_without_another_click(tmp_path):
+    # invite / create / join buttons would be there: none is ever clicked; a low practice art / word is no hit
+    finds = {"lobby_screen/practice_icon": (300.0, 650.0, 0.45),
+             "word:oetztype_30_yellow_grey_stroke:PRACTICE": (300.0, 650.0, 0.88)}
+    game = FakeGame(friends_route(friends_finds=finds))
     summary, log = run(game, tmp_path, ["in_match.png"])
-    clicks = [(r["name"], r["source"]) for r in log.kinds("click")]
-    assert clicks[:5] == [("main_menu.quick_play", "discovered"), ("quick_play.battle_arenas", "fixed"),
-                          ("arena.page_left", "fixed"), ("arena.page_left", "fixed"), ("arena.practice", "discovered")]
-    left = [r for r in log.kinds("click") if r["name"] == "arena.page_left"]
-    assert all((r["x"], r["y"]) == TL.ARENA_LEFT for r in left)
-    assert log.kinds("click")[4]["page"] == 2
-    for f in ("nav_arena.png", "nav_arena_1.png", "nav_arena_2.png"):
-        assert (tmp_path / f).is_file()
+    assert not summary["ok"] and "no practice button on the friends screen" in summary["stop"]
+    assert [(r["name"], r["source"]) for r in log.kinds("click")] == [
+        ("main_menu.social_play", "discovered"), ("social_play.play_with_friends", "fixed")]
+    assert game.i == 2 and (tmp_path / "nav_friends.png").is_file()
+    unk = log.kinds("unknown")[0]
+    assert unk["classes"] == list(FRIENDS) and (tmp_path / unk["screenshot"]).is_file()
+    assert game.quit_calls == 1
+
+
+def test_practice_found_by_its_word_on_the_friends_screen(tmp_path):
+    finds = {"word:oetztype_30_yellow_grey_stroke:PRACTICE MODE": (300.0, 690.0, 0.95)}
+    game = FakeGame(friends_route([S("UNKNOWN", ("CLiNKMatchmakingScreen",))], friends_finds=finds))
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    c = log.kinds("click")[-1]
+    assert c["name"] == "friends.practice" and c["template"] == "word:oetztype_30_yellow_grey_stroke:PRACTICE MODE"
+    # Training must be offline: a matchmaking screen after the practice click stops the run
+    assert not summary["ok"] and "matchmaking" in summary["stop"] and game.quit_calls == 1
+
+
+def test_friends_screen_is_a_new_screen_not_a_child_of_social_play(tmp_path):
+    # a child appearing under CSocialPlayScreen (a highlight) is not the friends screen: keep waiting
+    game = FakeGame(friends_route([S("UNKNOWN", GAME)], social_extra=[S("UNKNOWN", SOCIAL_PLAY + ("CHighlight",),
+                                                                         polls=3)]))
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    assert log.kinds("friends_screen")[0]["classes"] == list(FRIENDS)
+    assert "friends.practice" in [r["name"] for r in log.kinds("click")]
     assert "in_match.png" in summary["taken"]
 
 
-def test_carousel_that_does_not_change_stops_without_a_room_click(tmp_path):
-    # the last screen of the fake game stays: the page turn changes nothing -> the first page, no practice -> stop
-    game = FakeGame(arena_pages(1, None))
+def test_social_play_that_is_not_social_play_stops(tmp_path):
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),
+             S("UNKNOWN", ("CTournamentsScreen",))]
+    game = FakeGame(steps)
     summary, log = run(game, tmp_path, ["in_match.png"])
-    assert not summary["ok"] and "no practice button on the arena screen" in summary["stop"]
-    assert [(r["name"], r["source"]) for r in log.kinds("click")] == [
-        ("main_menu.quick_play", "discovered"), ("quick_play.battle_arenas", "fixed"), ("arena.page_left", "fixed")]
-    assert log.kinds("arena_page")[0]["diff"] == 0.0
-    assert (tmp_path / "nav_arena.png").is_file() and (tmp_path / "nav_arena_1.png").is_file()
-    unk = log.kinds("unknown")[0]
-    assert unk["classes"] == list(ARENA) and (tmp_path / unk["screenshot"]).is_file()
+    assert not summary["ok"] and "CSocialPlayScreen" in summary["stop"]
+    assert [r["name"] for r in log.kinds("click")] == ["main_menu.social_play"]
     assert game.quit_calls == 1
 
 
-def test_carousel_page_cap(tmp_path):
-    game = FakeGame(arena_pages(12, None))
-    summary, log = run(game, tmp_path, ["in_match.png"])
-    assert not summary["ok"] and "page cap" in summary["stop"]
+def test_an_unexpected_matchmaking_screen_stops_at_once(tmp_path):
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),
+             S("UNKNOWN", ("CLiNKMatchmakingScreen",))]
+    game = FakeGame(steps)
+    clock, log = Clock(), Log()
+    summary = TL.run_autonomous(world(game, clock), tmp_path, log, wanted=["in_match.png"], echo=None)
+    assert not summary["ok"] and "matchmaking" in summary["stop"]
+    assert [r["name"] for r in log.kinds("click")] == ["main_menu.social_play"]
+    assert game.quit_calls == 1 and clock.now < 15.0  # no 25 s step timeout in the queue
+
+
+# ---- --arena without --arena-room: the room carousel is paged and saved, nothing else is clicked ----
+def carousel(frames: Sequence[int], after=()) -> list[dict]:
+    """Main menu -> Quick Play -> the carousel; each left turn shows the next ``frames`` value as its picture."""
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
+             S("UNKNOWN", SELECT_PLAY)]
+    steps += [S("UNKNOWN", ARENA, frame=v) for v in frames]
+    return steps + list(after)
+
+
+def test_arena_carousel_stops_when_it_wraps(tmp_path):
+    # five pages, then the carousel shows the first one again (run 6): a match with ANY earlier page stops paging
+    game = FakeGame(carousel([10, 60, 110, 160, 210, 10, 60]))
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True)
+    assert not summary["ok"] and "--arena-room" in summary["stop"] and "5 carousel page(s)" in summary["stop"]
+    names = [r["name"] for r in log.kinds("click")]
+    assert names == ["main_menu.quick_play", "quick_play.battle_arenas"] + ["arena.page_left"] * 5
+    assert all((r["x"], r["y"]) == TL.ARENA_LEFT for r in log.kinds("click")[2:])
+    assert log.kinds("arena_wrap")[0]["same_as"] == 0
+    for f in ["nav_arena.png"] + [f"nav_arena_{k}.png" for k in range(1, 6)]:
+        assert (tmp_path / f).is_file()
+    assert game.quit_calls == 1
+
+
+def test_arena_carousel_page_cap(tmp_path):
+    game = FakeGame(carousel([5 + 20 * k for k in range(12)]))
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True)
+    assert not summary["ok"] and f"{TL.MAX_ARENA_PAGES} carousel page(s)" in summary["stop"]
     names = [r["name"] for r in log.kinds("click")]
     assert names.count("arena.page_left") == TL.MAX_ARENA_PAGES - 1
     assert set(names) == {"main_menu.quick_play", "quick_play.battle_arenas", "arena.page_left"}
-    assert (tmp_path / f"nav_arena_{TL.MAX_ARENA_PAGES - 1}.png").is_file()
     assert game.quit_calls == 1
 
 
-def test_a_page_turn_that_leaves_the_arena_screen_stops(tmp_path):
-    steps = arena_pages(1, None) + [S("UNKNOWN", ("CLiNKMatchmakingScreen",))]
-    game = FakeGame(steps)
-    summary, log = run(game, tmp_path, ["in_match.png"])
+def test_arena_page_turn_that_leaves_the_screen_stops(tmp_path):
+    game = FakeGame(carousel([10], after=[S("UNKNOWN", ("CLiNKMatchmakingScreen",))]))
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True)
     assert not summary["ok"] and "left the arena screen" in summary["stop"]
     assert [r["name"] for r in log.kinds("click")][-1] == "arena.page_left" and game.quit_calls == 1
-
-
-def test_practice_found_by_its_word_at_the_word_score(tmp_path):
-    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
-             S("UNKNOWN", SELECT_PLAY),
-             S("UNKNOWN", ARENA, finds={"word:oetztype_30_yellow_grey_stroke:PRACTICE": (520.0, 690.0, 0.95)}),
-             S("UNKNOWN", ("CLiNKMatchmakingScreen",))]  # (had it been a room) the run stops, nothing queued further
-    game = FakeGame(steps)
-    summary, log = run(game, tmp_path, ["in_match.png"])
-    c = log.kinds("click")[-1]
-    assert c["name"] == "arena.practice" and c["template"] == "word:oetztype_30_yellow_grey_stroke:PRACTICE"
-    assert not summary["ok"] and "matchmaking" in summary["stop"] and game.quit_calls == 1
 
 
 def test_quick_play_that_queues_stops_before_battle_arenas(tmp_path):
     steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
              S("UNKNOWN", ("CLiNKMatchmakingScreen",))]
     game = FakeGame(steps)
-    summary, log = run(game, tmp_path, ["in_match.png"])
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True)
     assert not summary["ok"] and "matchmaking" in summary["stop"]
     assert [r["name"] for r in log.kinds("click")] == ["main_menu.quick_play"]
     assert game.quit_calls == 1
-
-
-def test_arena_screen_waits_for_a_new_top_screen(tmp_path):
-    # a child appearing under CSelectPlayScreen (a highlight) is not the arena screen: keep waiting
-    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
-             S("UNKNOWN", SELECT_PLAY),
-             S("UNKNOWN", SELECT_PLAY + ("CHighlight",), polls=3),
-             S("UNKNOWN", ARENA, finds={"lobby_screen/practice_icon": (500.0, 650.0, 0.9)}),
-             S("UNKNOWN", GAME)]
-    game = FakeGame(steps)
-    summary, log = run(game, tmp_path, ["in_match.png"])
-    assert log.kinds("arena_screen")[0]["classes"] == list(ARENA)
-    assert "arena.practice" in [r["name"] for r in log.kinds("click")]
 
 
 def test_arena_is_off_by_default(tmp_path):
@@ -501,15 +528,6 @@ def test_arena_lobby_slots_from_the_click_map_then_closed_input(tmp_path):
     seq = [(r["kind"], r.get("name")) for r in log.rows if r["kind"] in ("click", "key")]
     assert seq[-5:] == [("click", "lobby.slot[0]"), ("key", "escape"), ("click", "lobby.power_slot[0]"),
                         ("key", "escape"), ("click", "lobby.ready")]
-
-
-def test_arena_without_room_stops_at_the_rooms_screen(tmp_path):
-    game = FakeGame(arena_steps())
-    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True)
-    assert not summary["ok"] and "--arena-room" in summary["stop"]
-    assert (tmp_path / "nav_arena.png").is_file()
-    assert [r["name"] for r in log.kinds("click")] == ["main_menu.quick_play", "quick_play.battle_arenas"]
-    assert game.quit_calls == 1
 
 
 def test_input_after_close_is_refused(tmp_path):

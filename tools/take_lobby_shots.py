@@ -20,9 +20,8 @@ Usage (from the repo root)::
 **Autonomous (default).** Launches the game binary with the recorder dylib (``bloonsim.btv.process.launch``,
 features ``trace,screen,input``; no online variable is set), waits for the dylib, the window and the main menu, then
 walks: settings (``settings_version.png``), the Weekly Boards (``weekly_leaderboard.png``, the Battles TV script's
-route), a Training match (Quick Play -> BATTLE ARENAS -> ``nav_arena.png`` -> the practice button on the arena
-carousel, by its art or its word, paging left with the chevron (``nav_arena_<n>.png``) until found, the first page or
-8 pages; nothing else there is clicked -> ready -> ``in_match.png``; a Mortar
+route), a Training match (Social Play -> PLAY WITH FRIENDS -> ``nav_friends.png`` -> the practice button of the private
+lobby, by its art or its word; nothing else there is clicked -> CTrainingScreen / ready -> ``in_match.png``; a Mortar
 from the match's own loadout (the trace's setup record) placed on our field, selected (``in_match_mortar_target.png``),
 its target button when ``--mortar-target X,Y`` gives it (``in_match_mortar_aim_screen.png``), Escape; then the pause
 menu's home button -> ``end_training.png``), and quits the game. Which screen the game is on comes from the dylib's
@@ -35,8 +34,9 @@ stop file ``game_data/traces/STOP``, pacing, a click cap). Any timeout or unexpe
 ``unknown_<state>_<time>.png``, logs it and quits the game; Ctrl-C and errors quit it too.
 
 **``--arena``** (off by default; matchmaking against a real opponent): Quick Play -> BATTLE ARENAS -> the room at
-``--arena-room X,Y`` (window points, read from ``nav_arena.png`` of an earlier run; without it the run stops
-there) -> the lobby: ``lobby_loadout.png``; ``lobby_tower_select.png`` / ``lobby_power_select.png`` only when the lobby
+``--arena-room X,Y`` (window points, read from ``nav_arena.png`` of an earlier run; without it every carousel page is
+saved as ``nav_arena_<n>.png``, paging left until a page repeats (it wraps) or 8 pages, and the run stops there) -> the
+lobby: ``lobby_loadout.png``; ``lobby_tower_select.png`` / ``lobby_power_select.png`` only when the lobby
 click maps (``python -m bloonsim.live.lobby --status``) hold ``slot[0]`` / ``power_slot[0]``; ready ->
 ``lobby_wait.png``; then NO input at all until the end screen: ``end_loss.png``; quit. Nothing is placed or sent.
 
@@ -266,10 +266,16 @@ ARENAS_FIXED = (540.0, 364.0)
 #: left one is ever clicked (paging); the room cards, BACK and WEEKLY COMPETITION never are
 ARENA_LEFT = (63.0, 401.0)
 ARENA_RIGHT = (1025.0, 401.0)
-#: pages of the arena carousel looked at for the practice button (run 4: six pages, opened on the last one used)
+#: pages of the arena carousel saved by ``--arena`` without ``--arena-room`` (run 4: 5-6 pages, opened on the last one
+#: used; run 6: the carousel wraps around and holds only room cards, no practice entry)
 MAX_ARENA_PAGES = 8
-#: a page click that changes the frame less than this (mean absolute difference, 0-255) hit the carousel's end
+#: a page whose frame differs from an earlier page's by less than this (mean absolute difference, 0-255) is that page
+#: again: the carousel wrapped
 PAGE_DIFF = 2.0
+#: Social Play's two buttons (CSocialPlayScreen, run 3): PLAY WITH FRIENDS (the lower one, clicked for Training) and
+#: TOURNAMENTS (the upper one: never clicked)
+FRIENDS_FIXED = (540.0, 490.0)
+TOURNAMENTS_AT = (540.0, 418.0)
 PAUSE_FIXED = (542.0, 708.5)
 SHOP_CARDS = ((129.0, 681.0), (188.0, 681.0), (248.0, 681.0), (307.0, 681.0))
 #: candidate Mortar spots on our (left) field, tried in order until the trace shows a new tower of ours
@@ -289,7 +295,7 @@ T_HOME = ("in_game_pop_ups/home_icon", "lobby_screen/home_icon")
 FIND_SCORE = 0.8
 #: the practice button's label as a word (the game's bitmap fonts). Words are a weaker vote than the art: on the real
 #: main menu 'NEWS' scored 0.96 in oetztype_30_yellow_grey_stroke at its label but 0.90 in another font on the title,
-#: and a wrong click on the arena screen could join a room, so a word counts only at WORD_SCORE
+#: and a wrong click on the friends screen could invite / join someone, so a word counts only at WORD_SCORE
 PRACTICE_WORDS = tuple(f"word:{f}:{t}" for t in ("PRACTICE", "TRAINING", "PRACTICE MODE", "TRAINING MODE")
                        for f in ("oetztype_30_yellow_grey_stroke", "banner_red_stroke"))
 WORD_SCORE = 0.92
@@ -307,11 +313,15 @@ SEEN_CLASSES = {
     # run 3 (2026-11-01)
     "CSelectPlayScreen": "Quick Play's mode menu: BATTLE ARENAS, CARD BATTLES, ASSAULT MODE, DEFENSE MODE, BATTLE "
                          "SCHOOL (no practice button)",
-    "CSocialPlayScreen": "Social Play: TOURNAMENTS, PLAY WITH FRIENDS (no practice button)",
-    # run 4 (2026-11-01)
-    "CRoomSelectScreen": "BATTLE ARENAS' room carousel, a child of CMainMenuScreen: room cards, 6 pages (opened on the "
-                         "last page used), chevrons left (63, 401) / right (1025, 401), BACK bottom-left, WEEKLY "
-                         "COMPETITION bottom-right; the practice entry is on another page",
+    "CSocialPlayScreen": "Social Play: TOURNAMENTS (upper, ~(540, 418), never clicked), PLAY WITH FRIENDS (lower, "
+                         "~(540, 490): the way to Training)",
+    # runs 4 and 6 (2026-11-01)
+    "CRoomSelectScreen": "BATTLE ARENAS' room carousel, a child of CMainMenuScreen: only room cards (three per page, the "
+                         "centre one highlighted), 5-6 pages that wrap around, opened on the last page used, chevrons "
+                         "left (63, 401) / right (1025, 401), BACK bottom-left, WEEKLY COMPETITION bottom-right; no "
+                         "practice entry",
+    # in the binary (not seen yet): the Training screen the private lobby's practice option opens
+    "CTrainingScreen": "Training (expected after the friends screen's practice button)",
 }
 #: screens a wait passes through without a verdict (memscreen LOADING = CTransitionScreen)
 TRANSIENT = r"^(CDGSplashScreen|CTransitionScreen)$"
@@ -325,6 +335,8 @@ CLASSES = {
     "game": r"^CGameScreen$|GameHud",
     "lobby": r"Lobby",
     "rooms": r"^CRoomSelectScreen$",  # BATTLE ARENAS' carousel (run 4), a child of CMainMenuScreen
+    "social": r"^CSocialPlayScreen$",
+    "training": r"^CTrainingScreen$",
     "matchmaking": r"Matchmak",
     "end": r"^(CEndGameScreen|CWinScreen|CGameOverScreen)$",
     "target": r"ManualTarget",
@@ -543,9 +555,12 @@ class Nav:
 
     def wait(self, step: str, pattern: str | None = None, timeout: float | None = None, *,
              change_from: tuple[str, ...] | None = None, popups: bool = False,
-             not_top: str | None = None) -> ScreenRead:
+             not_top: str | None = None, new_class: tuple[str, ...] | None = None,
+             queue_ok: bool = False) -> ScreenRead:
         """Poll the screen segment until a non-transient screen whose classes match ``pattern`` (and differ from
-        ``change_from``) is on top. DISCONNECT / LOGIN stop at once; with ``popups`` (the menu waits) a news panel or
+        ``change_from``; the top is not ``not_top``; with ``new_class``, at least one class is not in that earlier
+        list: a screen whose name is not known yet) is on top. DISCONNECT / LOGIN stop at once; with ``popups`` (the
+        menu waits) a news panel or
         popup on top is dismissed (:meth:`dismiss`, at most 4 times); the timeout stops (unknown shot). A line is
         printed on every screen change (:meth:`read`) and every 4 s of waiting."""
         limit = self.t.step_s if timeout is None else timeout
@@ -558,6 +573,9 @@ class Nav:
             r = self.read()
             if r.state in STOP_STATES:
                 raise self.unknown(step, r, f"{r.state} screen")
+            if not queue_ok and r.has(CLASSES["matchmaking"]) and r.classes:
+                # matchmaking anywhere but the arena's own queue wait: quit before an opponent is found
+                raise self.unknown(step, r, "a matchmaking screen (not expected here: stopped at once)")
             if popups and self.overlay(r):
                 if dismissed >= 4:
                     raise self.unknown(step, r, "the overlay is still on top after 4 dismissals")
@@ -568,7 +586,8 @@ class Nav:
                 continue
             transient = r.state == "LOADING" or (bool(r.classes) and re.search(TRANSIENT, r.classes[0]) is not None)
             if not transient and r.classes and (change_from is None or r.classes != change_from) and r.has(pattern) \
-                    and (not_top is None or r.classes[0] != not_top):
+                    and (not_top is None or r.classes[0] != not_top) \
+                    and (new_class is None or any(c not in new_class for c in r.classes)):
                 return r
             now = self.w.clock()
             if now > deadline:
@@ -708,59 +727,75 @@ class Nav:
                   diagnostic=True)
         return r
 
-    def open_practice(self) -> ScreenRead:
-        """Main menu -> Quick Play -> BATTLE ARENAS -> the practice button (run 3, 2026-11-01: neither Quick Play's
-        CSelectPlayScreen nor Social Play's CSocialPlayScreen has one; as on the mobile client it sits on the arena
-        screen). Found by its art, else by the word PRACTICE / TRAINING at :data:`WORD_SCORE`; nothing else on the
-        arena screen is ever clicked. Returns the arena screen's read (before the practice click).
-
-        Run 4: the arena screen (CRoomSelectScreen) is a carousel of room pages opened on the last page used; the
-        practice entry is on another page. So each page is searched, then the LEFT chevron (fixed point) turns to the
-        previous page, ``nav_arena_<n>.png`` is saved, and the walk ends when a turn no longer changes the frame
-        (mean absolute difference < :data:`PAGE_DIFF`: the first page) or after :data:`MAX_ARENA_PAGES` pages. The
-        chevron is the only other click on that screen; a turn that leaves the screen stops the run."""
-        r = self.open_arenas("training")
-        prev = self.last_frame
-        why = ""
-        for page in range(MAX_ARENA_PAGES):
-            hit = self.find(f"training: practice on arena page {page}", T_PRACTICE)
-            if hit is None:
-                hit = self.find(f"training: practice word on arena page {page}", PRACTICE_WORDS,
-                                min_score=WORD_SCORE)
-            if hit is not None:
-                self.click(hit[0], hit[1], "arena.practice", "discovered", template=hit[3], score=round(hit[2], 3),
-                           page=page)
-                return r
-            if page == MAX_ARENA_PAGES - 1:
-                why = f"no practice button on the arena screen ({MAX_ARENA_PAGES} pages seen: the page cap)"
-                break
+    def page_arenas(self, r: ScreenRead) -> int:
+        """``--arena`` without ``--arena-room``: every page of the room carousel (CRoomSelectScreen, run 4: three cards
+        per page, the centre one highlighted, 5-6 pages, opened on the last page used) saved as
+        ``nav_arena_<n>.png`` for the owner to pick the room from. Only the LEFT chevron is clicked. Paging ends when
+        a page's frame matches ANY earlier page (mean absolute difference < :data:`PAGE_DIFF`: the carousel wraps
+        around, run 6) or after :data:`MAX_ARENA_PAGES` pages; a turn that leaves the screen stops the run. Returns
+        the number of distinct pages seen."""
+        frames = [self.last_frame]
+        for page in range(1, MAX_ARENA_PAGES):
             self.click(ARENA_LEFT[0], ARENA_LEFT[1], "arena.page_left", "fixed", page=page)
             self.sleep(1.5)
             now = self.read()
             if now.classes != r.classes or now.has(CLASSES["matchmaking"]) or now.has(CLASSES["lobby"]):
-                raise self.unknown("training: arena pages", now, "the page turn left the arena screen (stopped)")
-            self.save(f"nav_arena_{page + 1}.png", shows=f"arena page {page + 1} to the left of the first one",
+                raise self.unknown("arena pages", now, "the page turn left the arena screen (stopped)")
+            self.save(f"nav_arena_{page}.png", shows=f"arena page {page} to the left of the opened one",
                       diagnostic=True)
-            diff = frame_diff(prev, self.last_frame)
-            self.log.row("arena_page", page=page + 1, diff=None if diff is None else round(diff, 2))
-            if diff is not None and diff < PAGE_DIFF:
-                why = (f"no practice button on the arena screen ({page + 1} page(s) seen; the last page turn changed "
-                       f"nothing: the carousel's first page)")
-                break
-            prev = self.last_frame
-        self.log.row("practice_missing", menu="arena")
-        raise self.unknown("training: practice button", self.read(), f"{why}; see nav_arena*.png")
+            diffs = [d for d in (frame_diff(f, self.last_frame) for f in frames) if d is not None]
+            low = min(diffs) if diffs else None
+            self.log.row("arena_page", page=page, diff=None if low is None else round(low, 2))
+            if low is not None and low < PAGE_DIFF:
+                self.log.row("arena_wrap", page=page, same_as=diffs.index(low))
+                return len(frames)
+            frames.append(self.last_frame)
+        return len(frames)
+
+    def open_practice(self) -> ScreenRead:
+        """Main menu -> Social Play (CSocialPlayScreen) -> PLAY WITH FRIENDS (the lower button; TOURNAMENTS above it is
+        never clicked) -> the friends / private lobby screen (class not known yet: any new class, logged, saved as
+        ``nav_friends.png``) -> its practice button (art, else the words at :data:`WORD_SCORE`). Training runs under
+        ``Modes/Private.mode`` (LIVE_CALIBRATION §7b), the private lobby's practice option; runs 3-6 showed no
+        practice entry on Quick Play's modes nor on any BATTLE ARENAS page. Nothing else on the friends screen is
+        ever clicked (no invite / create / join). Returns the friends screen's read (before the practice click)."""
+        base = self.main_menu("training: main menu")
+        self.press("main_menu.social_play", T_SOCIAL, SOCIAL_FIXED)
+        r = self.wait("training: social play", CLASSES["social"], change_from=base.classes)
+        self.sleep(1.5)
+        self.save("nav_social_play.png", shows="Social Play (CSocialPlayScreen): TOURNAMENTS, PLAY WITH FRIENDS",
+                  diagnostic=True)
+        self.click(FRIENDS_FIXED[0], FRIENDS_FIXED[1], "social_play.play_with_friends", "fixed")
+        r = self.wait("training: friends screen", None, change_from=r.classes, new_class=r.classes,
+                      not_top="CSocialPlayScreen")
+        self.log.row("friends_screen", classes=list(r.classes))
+        if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["game"]):
+            raise self.unknown("training: friends screen", r, "a matchmaking / game screen right after PLAY WITH "
+                                                               "FRIENDS (stopped)")
+        self.sleep(2.0)
+        self.save("nav_friends.png", shows="what PLAY WITH FRIENDS opens (the private lobby)", diagnostic=True)
+        hit = self.find("training: practice on the friends screen", T_PRACTICE)
+        if hit is None:
+            hit = self.find("training: practice word on the friends screen", PRACTICE_WORDS, min_score=WORD_SCORE)
+        if hit is None:
+            self.log.row("practice_missing", menu="friends")
+            raise self.unknown("training: practice button", r, "no practice button on the friends screen (art or "
+                                                               "word); see nav_friends.png")
+        self.click(hit[0], hit[1], "friends.practice", "discovered", template=hit[3], score=round(hit[2], 3))
+        return r
 
     def training(self) -> None:
         self.say("training match ...")
         prev = self.open_practice().classes
         r = None
         lobby_ready = False
-        for k in range(4):  # the screens between the practice button and the match (lobby, mode, confirmation)
+        for k in range(4):  # the screens between the practice button and the match (CTrainingScreen, lobby, ...)
             if lobby_ready:  # ready pressed in the lobby: it may count down on the same screen
                 r = self.wait("training: match start", CLASSES["game"], self.t.match_start_s)
             else:
                 r = self.wait(f"training: after practice ({k})", None, self.t.match_start_s, change_from=prev)
+            self.log.row("training_screen", step=k, classes=list(r.classes),
+                         training=r.has(CLASSES["training"]))
             if r.has(CLASSES["game"]):
                 break
             if r.has(CLASSES["matchmaking"]):
@@ -770,7 +805,7 @@ class Nav:
                       diagnostic=True)
             if not self.press(f"training.ready ({k})", T_READY):
                 raise self.unknown("training", r, "no ready / ok button on this screen")
-            lobby_ready = r.has(CLASSES["lobby"])
+            lobby_ready = r.has(CLASSES["lobby"]) or r.has(CLASSES["training"])
             prev = r.classes
         if r is None or not r.has(CLASSES["game"]):
             raise self.unknown("training: match start", r, "no game screen after 4 screens")
@@ -858,10 +893,13 @@ class Nav:
         self.say("battle arena (--arena) ...")
         r = self.open_arenas("arena")
         if self.arena_room is None:
-            raise self.unknown("arena: rooms", r, "no --arena-room X,Y: read the lowest room's point from "
-                                                  "nav_arena.png and rerun with it")
+            n = self.page_arenas(r)
+            raise self.unknown("arena: rooms", r, f"no --arena-room X,Y: {n} carousel page(s) saved as nav_arena*.png; "
+                                                  "read the lowest room's point from the page the game opens on "
+                                                  "(nav_arena.png) and rerun with it")
         self.click(self.arena_room[0], self.arena_room[1], "arena.room", "option")
-        r = self.wait("arena: matchmaking -> lobby", CLASSES["lobby"], self.t.queue_s, change_from=r.classes)
+        r = self.wait("arena: matchmaking -> lobby", CLASSES["lobby"], self.t.queue_s, change_from=r.classes,
+                      queue_ok=True)
         self.shot("lobby_loadout.png")
         for slot, name in (("slot[0]", "lobby_tower_select.png"), ("power_slot[0]", "lobby_power_select.png")):
             pt = self.w.lobby_points.get(slot)

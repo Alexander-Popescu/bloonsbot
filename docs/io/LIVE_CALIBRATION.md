@@ -473,14 +473,14 @@ shot, `--only` picks some, `--no-launch` uses a game already running with the dy
 **Autonomous (the default):** `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`. It launches the game
 binary with the recorder dylib (features `trace,screen,input`; no online variable), waits for the dylib, the
 in-process input, the window and the main menu, and walks by itself: settings -> `settings_version.png`, Weekly Boards
--> `weekly_leaderboard.png`, then a **Training** match: Quick Play (`CSelectPlayScreen`) -> BATTLE ARENAS -> the arena
-screen (`CRoomSelectScreen` under `CMainMenuScreen`: a carousel of room pages, opened on the last page used), saved as
-`nav_arena.png` -> its practice button (art `lobby_screen/practice_icon`, else the word PRACTICE / TRAINING /
-PRACTICE MODE / TRAINING MODE at 0.92), searched page by page: the LEFT chevron (fixed point (63, 401)) turns to the
-previous page, each saved as `nav_arena_<n>.png`, until a turn changes nothing (the first page) or 8 pages; run 3
-showed neither Quick Play's five modes nor Social Play's `CSocialPlayScreen` has one, run 4 that the opened page has
-none. Nothing but the chevron and the practice button is ever clicked there (a room click would queue) -> ready:
-`in_match.png`; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
+-> `weekly_leaderboard.png`, then a **Training** match. Training is the practice option of the private (friends) lobby
+(it runs under `Modes/Private.mode`, §7b): Social Play (`CSocialPlayScreen`, `nav_social_play.png`) -> PLAY WITH
+FRIENDS (the lower button, fixed point (540, 490); TOURNAMENTS above it is never clicked) -> the friends screen (its
+class is logged; `nav_friends.png`) -> its practice button (art `lobby_screen/practice_icon`, else the word PRACTICE /
+TRAINING / PRACTICE MODE / TRAINING MODE at 0.92) -> `CTrainingScreen` (expected; logged) -> ready: `in_match.png`.
+Nothing else on the friends screen is ever clicked (no invite / create / join). Runs 3-6 showed no practice entry on
+Quick Play's five modes nor on any page of BATTLE ARENAS' room carousel (`CRoomSelectScreen`, rooms only). A matchmaking
+screen anywhere but the arena's own queue stops the run at once; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
 change the loadout) on our field at the first spot the trace confirms -> selected -> `in_match_mortar_target.png`;
 with `--mortar-target X,Y` (window points of its target button, read from that shot) the aim screen ->
 `in_match_mortar_aim_screen.png`; Escape; the pause menu's home -> `end_training.png`; then it quits the game. Which
@@ -491,8 +491,10 @@ dylib's ring (stop file `game_data/traces/STOP`, pacing, a click cap). Every scr
 `fixed` / `discovered` / `click_map` / `option`) and capture is a row of `nav.jsonl`; the in-between screens are saved
 as `nav_*.png` (diagnostics).
 
-**`--arena`** (off by default; real matchmaking): Quick Play -> BATTLE ARENAS -> the room at `--arena-room X,Y` (window
-points, read from `nav_arena.png`, which every run past Quick Play saves; without it the run stops there) -> the
+**`--arena`** (off by default; real matchmaking): Quick Play -> BATTLE ARENAS (fixed point (540, 364)) -> the room
+carousel (`CRoomSelectScreen`, `nav_arena.png`) -> the room at `--arena-room X,Y` (window points on the page the game
+opens on). Without `--arena-room` every page is saved (`nav_arena_<n>.png`, paging with the LEFT chevron (63, 401)
+until a page matches any earlier one, the carousel wraps, or 8 pages) and the run stops there. Then the
 lobby: `lobby_loadout.png`; `lobby_tower_select.png` / `lobby_power_select.png` (slot click, Escape back) only once the
 lobby maps hold `slot[0]` / `power_slot[0]`; ready -> `lobby_wait.png`; from there **no input at all**: the match is
 lost without towers, `end_loss.png` is taken from the end screen, the game is quit. Nothing is placed or sent.
