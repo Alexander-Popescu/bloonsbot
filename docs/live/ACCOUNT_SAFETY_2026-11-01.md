@@ -12,14 +12,16 @@ are the recommendation, a checklist, open questions and sources. Every public cl
    says Ninja Kiwi detects injected code or memory reading as such; what it detects is changed game values and
    changed data files, which the dylib never does.
 2. The game has its own client-side detector (symbols `CEvent_FirstTimeHackerDetected`, `GetTreatPlayerAsHacker`,
-   `CalculateDataHash`, encrypted `CCryptVar` fields). Its triggers are not known; finding them in the binary is
-   the one piece of work that would turn "probably fine" into "known fine".
+   `CalculateDataHash`, encrypted `CCryptVar` fields). **Settled 2026-11-01 (`DETECTOR_STATIC_2026-11-01.md`):**
+   its six triggers are a memory-edited encrypted value, profile counters above fixed caps, cash that did not
+   drop after a purchase, a money change above 300000, a lives gift of 1001+, and a flag sent by the server.
+   Nothing checks code, vtables, loaded libraries, frame timing or input. The read-only dylib cannot trip it.
 3. Ninja Kiwi's terms forbid "autoplay" and "bot" explicitly and require an "unmodified client". A flag is
    contractually justified whatever the technique. The owner has accepted this (decisions log 2026-11-01).
 4. The realistic risk, in order: (a) a human watching the match or its Battles TV replay reports the account, and
-   support flags it by hand (confirmed to exist); (b) the client's own detector reacting to the dylib's vtable
-   swaps or to the frame-timing it adds (unknown, no evidence either way); (c) server statistics (volume, win
-   rate, play around the clock) on an account climbing to rank 1 (no public evidence; inference).
+   support flags it by hand (confirmed to exist); (b) server statistics (volume, win rate, play around the clock,
+   the per-action analytics stream) on an account climbing to rank 1 (no public evidence; inference). The client's
+   own detector reacting to the dylib is **ruled out** by the static read (`DETECTOR_STATIC_2026-11-01.md`).
 5. Input telemetry (mouse paths, click timing) is not sent to Ninja Kiwi as far as anything public says. What the
    opponent and the replay do see is the timing of every placement, upgrade, send and power, tick-exact.
 6. The bot as built reacts far faster than any human: powers fire on the decision that sees the wave (about 0.1 to
@@ -152,6 +154,13 @@ The owner decided that queuing, rank and session rules are theirs (decisions log
 steps are open items depending on E4 and E5.
 
 ## 3. Threat model
+
+**Status 2026-11-01:** the client-side detector, the data hash and the client's telemetry were read from the binary
+in `docs/live/DETECTOR_STATIC_2026-11-01.md` (addresses pinned in `tools/trace/gen_layout.py`). Result: the
+"client integrity / injection" row below is **low, known** (no code, library, vtable or timing check exists; the
+six triggers are values the dylib never writes or a server decision); the "input telemetry" row is **low, known**
+(139 analytics events, none about mouse, clicks or reaction times; actions are reported with game time and
+position, as for every human). The other rows are unchanged.
 
 ### Confirmed facts that frame every channel
 
@@ -335,8 +344,9 @@ Per launch and per match, kept together under one session id:
    4.1, with its parameters in one JSON file and every sampled value logged.
 4. The finders' defender delay and the policy's reaction delay drawn from the same sample (B3).
 5. The in-match lobby steps (`FEATURE_QUEUE` §7) and the flag-sign reader (leaderboard "No data", version string).
-6. Optional but valuable: a static pass on `CEvent_FirstTimeHackerDetected` callers and `CalculateDataHash` inputs
-   in the 6.24 binary (half a day with the existing `gen_layout.py` tooling), to name the triggers.
+6. **Done 2026-11-01:** the static pass on `CEvent_FirstTimeHackerDetected` callers and `CalculateDataHash` inputs
+   is `docs/live/DETECTOR_STATIC_2026-11-01.md` (branch `trace-detector`); the triggers are named and pinned.
+   It also settles the aim gesture for item 4 (a mouse move alone aims the Dartling and steers the Heli).
 
 ## 5. Checklist: watch out for this before doing anything (in order)
 
