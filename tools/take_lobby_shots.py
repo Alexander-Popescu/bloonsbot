@@ -87,6 +87,39 @@ ARENA_SHOTS = ("lobby_loadout.png", "lobby_tower_select.png", "lobby_power_selec
 GUIDED_ONLY = ("end_win.png", "opponent_disconnected.png", "reconnecting.png", "disconnect.png")
 
 
+WINDOW_WAIT_S = 20.0
+
+
+def activate_pid(pid: int) -> None:
+    """Bring the game's process to the front (switches to its Space when it runs full-screen there). Not an input
+    to the game: a System Events call, the same as clicking its Dock icon."""
+    script = f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'
+    subprocess.run(["osascript", "-e", script], check=False, capture_output=True, timeout=10)
+
+
+def wait_window_onscreen(pid: int | None, find, *, timeout_s: float = WINDOW_WAIT_S, activate=activate_pid,
+                         sleep=time.sleep, clock=time.monotonic) -> dict:
+    """The game window as the on-screen window list reports it. Right after launch the window may not exist yet, or
+    it sits on another Space (full-screen game, the terminal's Space in front): after 2 s without it the game is
+    brought to the front once, then we keep polling until ``timeout_s``."""
+    t0 = clock()
+    activated = False
+    while True:
+        w = find(pid=pid) if pid is not None else find()
+        if w is not None:
+            return w
+        el = clock() - t0
+        if not activated and el >= 2.0 and pid is not None:
+            print(f"game window not on screen after {el:.0f} s: bringing the game to the front", flush=True)
+            activate(pid)
+            activated = True
+        if el >= timeout_s:
+            raise RuntimeError(f"the game window is not on screen after {timeout_s:.0f} s (full-screen on another "
+                               "Space, minimised, or no window yet; tools/record_frames.py --list-windows shows "
+                               "what the on-screen list holds)")
+        sleep(0.5)
+
+
 def shot_list() -> list[tuple[str, str]]:
     from bloonsim.live.lobby import SCREENS
 
@@ -946,9 +979,7 @@ def real_world(proc: Any, *, stop_file: Path, log: Any, max_clicks: int = 80) ->
     def grab() -> tuple[Any, Any]:
         cap = holder.get("cap")
         if cap is None:
-            w = B.find_game_window(pid=getattr(proc, "pid", None))
-            if w is None:
-                raise RuntimeError("the game window is not on screen")
+            w = wait_window_onscreen(getattr(proc, "pid", None), B.find_game_window)
             cap = holder["cap"] = B.QuartzCapture(int(w["id"]))
         return cap.grab()
 

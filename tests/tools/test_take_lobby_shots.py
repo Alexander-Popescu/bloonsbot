@@ -476,3 +476,50 @@ def test_real_main_menu_buttons_are_found_by_their_art():
         # the practice button is not on the main menu (it is behind Social Play or Quick Play)
         h = det.locate(frame, "lobby_screen/practice_icon")
         assert h is None or h.score < TL.FIND_SCORE
+
+
+def test_wait_window_onscreen_activates_once_then_finds_the_window():
+    """Run 2 (2026-11-01 23:16): the main menu was reached but the on-screen window list had no game window (the
+    game on another Space). The helper brings the game to the front once after 2 s, then keeps polling."""
+    clock = Clock()
+    seen: list = []
+    acts: list = []
+
+    def find(pid=None):
+        seen.append(clock.now)
+        return {"id": 7, "w": 1089.0} if acts and clock.now >= acts[0] + 1.0 else None
+
+    def sleep(s):
+        clock.now += s
+
+    w = TL.wait_window_onscreen(4242, find, timeout_s=20.0, activate=lambda pid: acts.append(clock.now), sleep=sleep,
+                                clock=clock)
+    assert w["id"] == 7
+    assert len(acts) == 1 and 2.0 <= acts[0] < 3.0
+    assert clock.now < 5.0
+
+
+def test_wait_window_onscreen_times_out_with_a_clear_reason():
+    clock = Clock()
+    acts: list = []
+
+    def sleep(s):
+        clock.now += s
+
+    with pytest.raises(RuntimeError, match="not on screen after 20 s"):
+        TL.wait_window_onscreen(1, lambda pid=None: None, timeout_s=20.0, activate=lambda pid: acts.append(pid),
+                                sleep=sleep, clock=clock)
+    assert acts == [1]
+
+
+def test_wait_window_onscreen_without_pid_never_activates():
+    clock = Clock()
+    calls: list = []
+
+    def sleep(s):
+        clock.now += s
+
+    with pytest.raises(RuntimeError):
+        TL.wait_window_onscreen(None, lambda: None, timeout_s=3.0, activate=lambda pid: calls.append(pid), sleep=sleep,
+                                clock=clock)
+    assert calls == []
