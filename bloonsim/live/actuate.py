@@ -756,6 +756,8 @@ class ScreenActuator:
         self.synchronous = bool(synchronous)
         self.echo = echo
         self.screen_hud = screen_hud
+        #: ``live.run``'s session id, the ``session`` field of every row when set (ACCOUNT_SAFETY §4.6)
+        self.session: str | None = None
         self.disarmed: str | None = None
         self.rows: list[dict[str, Any]] = []
         self._fh: Any = None
@@ -983,6 +985,8 @@ class ScreenActuator:
                 "plan_error": False, "rejected": None, "effect": None}
 
     def _write(self, row: dict[str, Any]) -> None:
+        if self.session is not None:
+            row = {"session": self.session, **row}
         with self._lock:
             self.rows.append(row)
             if self._fh is not None:

@@ -31,13 +31,21 @@ only after :meth:`actuate.OfflineGuard.check` passed for the match being played.
 
 Exit codes: 0 done, 1 replay plan errors, 2 no feed / bad calibration file, 3 refused (guard, confirmation,
 calibration or window mismatch, stop file present).
+
+**Session log** (docs/live/ACCOUNT_SAFETY_2026-11-01.md §4.6): every invocation makes one session id
+(:func:`new_session_id`); it is the ``session`` field of every latency and actuation row, of the decision log's
+``header`` / ``summary`` records, and the summary's ``session`` block (:func:`session_block`: the dylib mode file,
+the recorder log's path and byte range, the trace header, map / mode / live_online / our slot, start and end wall
+time, actions by kind, the stop reason, the log paths). ``tools/live_session_report.py`` reads it.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import secrets
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -55,6 +63,8 @@ EXIT_OK, EXIT_PLAN_ERRORS, EXIT_NO_FEED, EXIT_REFUSED = 0, 1, 2, 3
 #: verification waits for frames published up to this long after the timeout (the file channel delivers 0.5-1.5 s
 #: late; the ring 0-2 ticks)
 PUBLISH_SLACK_S = {"ring": 0.5, "ring>file": 2.0, "file": 2.0}
+#: the recorder build's mode file (``build.py --matchmaking-mode`` writes ``matchmaking``; absent today)
+MODE_FILE = Path(__file__).resolve().parents[2] / "tools" / "trace" / "build" / "btdb_recorder.mode"
 
 
 class Refused(RuntimeError):
@@ -172,14 +182,16 @@ def build_actuator(feed: Any, planner: MemoryActionPlanner, backend: Any, *, dry
                    guard: GuardResult | None, log_path: str | None, stop_file: str | Path | None, clock: Callable[[], float],
                    max_rate_s: float | None = 4.0, max_actions: int | None = 400, synchronous: bool = False,
                    verify: bool = True, sleep: Callable[[float], None] = time.sleep, publish_slack: float = 1.0,
-                   echo: Callable[[str], None] | None = None) -> ScreenActuator:
+                   echo: Callable[[str], None] | None = None, session: str | None = None) -> ScreenActuator:
     """``AsyncExecutor`` (no retry: an unverified action may have happened; the next decision sees the truth) on
-    ``backend`` behind the actuator's input gate."""
+    ``backend`` behind the actuator's input gate; ``session``: the id every actuation row carries."""
     ex = AsyncExecutor(backend, planner, retries=0, clock=clock, sleep=sleep, verify=verify,
                        start=not synchronous, publish_slack=publish_slack)
-    return ScreenActuator(feed, ex, log_path=log_path, max_rate_s=max_rate_s, max_actions=max_actions,
-                          stop_file=stop_file, dry_run=dry_run, guard=guard, clock=clock, synchronous=synchronous,
-                          echo=echo)
+    act = ScreenActuator(feed, ex, log_path=log_path, max_rate_s=max_rate_s, max_actions=max_actions,
+                         stop_file=stop_file, dry_run=dry_run, guard=guard, clock=clock, synchronous=synchronous,
+                         echo=echo)
+    act.session = session
+    return act
 
 
 class RunFeed:
@@ -391,6 +403,74 @@ class ProbePlayer:
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# the session log (ACCOUNT_SAFETY §4.6)
+# ------------------------------------------------------------------------------------------------------------------
+def new_session_id(now: float | None = None) -> str:
+    """One id per invocation: the UTC start time and a short random suffix (``20261101T183005Z-3f9a1c``)."""
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now)) + "-" + secrets.token_hex(3)
+
+
+def _utc(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+class SessionSink:
+    """The decision log's sink with the session id in its ``header`` and ``summary`` records."""
+
+    def __init__(self, inner: Any, session: str | None) -> None:
+        self.inner = inner
+        self.session = session
+
+    def write(self, record: dict[str, Any]) -> None:
+        if self.session is not None and record.get("type") in ("header", "summary"):
+            record = {**record, "session": self.session}
+        self.inner.write(record)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+def _recorder_log(trace_dir: str | None, trace: Any) -> dict[str, Any] | None:
+    """The recorder's ``recorder.log`` (``<trace dir>/recorder.log``; the trace's folder or its parent) and its size
+    now: the run does not write to it, the byte range ``size_at_start`` .. ``size_at_end`` holds this session's lines."""
+    cands = [Path(trace_dir) / "recorder.log"] if trace_dir else []
+    if trace:
+        cands += [Path(str(trace)).parent / "recorder.log", Path(str(trace)).parent.parent / "recorder.log"]
+    for p in cands:
+        if p.is_file():
+            return {"path": str(p), "size_at_start": p.stat().st_size, "size_at_end": None}
+    return None
+
+
+def session_block(a: Any, *, header: Any, cfg: Any, slot: int | None, t_start: float, recorder: Any,
+                  stop: str | None, actuator: dict[str, Any] | None) -> dict[str, Any]:
+    """The summary's ``session`` block (module docstring). ``header``: the trace / ring header; ``cfg``: the match's
+    ``MatchConfig`` (None when the run was refused before the importer was read)."""
+    h = header if isinstance(header, dict) else {}
+    m = h.get("match") if isinstance(h.get("match"), dict) else {}
+    replay = next((x[k] for x in (m, h) for k in ("replay_id", "match_id", "battles_tv_id") if x.get(k) is not None),
+                  None)
+    try:
+        mode_file = MODE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        mode_file = None
+    t_end = time.time()
+    if recorder is not None and Path(recorder["path"]).is_file():
+        recorder["size_at_end"] = Path(recorder["path"]).stat().st_size
+    act = actuator or {}
+    return {"id": getattr(a, "session", None), "cmd": getattr(a, "cmd", None), "argv": getattr(a, "argv", None),
+            "start_utc": _utc(t_start), "end_utc": _utc(t_end), "start_unix": round(t_start, 3),
+            "end_unix": round(t_end, 3), "mode_file": mode_file, "mode_file_path": str(MODE_FILE),
+            "recorder_log": recorder,
+            "trace_header": {k: h.get(k) for k in ("format", "version", "game", "uuid", "pid", "unix_time")},
+            "match": dict(m), "replay_id": replay, "map": getattr(cfg, "map_name", None),
+            "mode": None if cfg is None else str(cfg.mode), "live_online": m.get("live_online"), "slot": slot,
+            "actions": int(act.get("rows", 0)), "by_kind": dict(act.get("by_kind") or {}), "stop": stop,
+            "logs": {"latency": getattr(a, "latency_log", None), "decision": getattr(a, "decision_log", None),
+                     "actuation": getattr(a, "actuation_log", None), "summary": getattr(a, "summary", None)}}
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # commands
 # ------------------------------------------------------------------------------------------------------------------
 def _write_json(path: str | None, obj: Any) -> None:
@@ -445,6 +525,8 @@ def _session(a: Any, *, probe: bool, opener: Callable[..., Any] | None, confirm:
         if opened is None:
             return EXIT_NO_FEED
         reader, imp, slot = opened
+        t_start = time.time()
+        recorder = _recorder_log(a.trace_dir, getattr(reader, "path", None))
         try:
             rc, summ = _one_match(a, reader, imp, slot, armed=armed, probe=probe, allow_modes=allow_modes,
                                   stop_file=stop_file, out=out, window_finder=window_finder)
@@ -452,10 +534,14 @@ def _session(a: Any, *, probe: bool, opener: Callable[..., Any] | None, confirm:
             close = getattr(reader, "close", None)
             if close is not None:
                 close()
+        summ["session"] = session_block(a, header=getattr(reader, "header", None),
+                                        cfg=getattr(getattr(imp, "ctx", None), "config", None), slot=slot,
+                                        t_start=t_start, recorder=recorder, stop=summ.get("ended"),
+                                        actuator=summ.get("actuator"))
         summaries.append(summ)
         if rc != EXIT_OK or summ.get("ended") in ("interrupted",) or stop_file.exists():
             break
-    _write_json(a.summary, summaries[0] if len(summaries) == 1 else {"matches": summaries})
+    _write_json(a.summary, summaries[0] if len(summaries) == 1 else {"session": a.session, "matches": summaries})
     return rc
 
 
@@ -512,7 +598,7 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     act = build_actuator(feed, planner, backend, dry_run=not armed, guard=guard if armed else None,
                          log_path=a.actuation_log, stop_file=stop_file, clock=feed.clock,
                          max_rate_s=a.max_rate or None, max_actions=a.max_actions or None, verify=armed,
-                         publish_slack=slack, echo=None if a.quiet else out)
+                         publish_slack=slack, echo=None if a.quiet else out, session=a.session)
     sink = None
     if probe:
         lp: Any = ProbePlayer(gd, slot, kinds=[k.strip() for k in a.actions.split(",") if k.strip()],
@@ -521,7 +607,7 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         if a.decision_log:
             from bloonsim.decision.declog import FileSink
 
-            sink = FileSink(a.decision_log)
+            sink = SessionSink(FileSink(a.decision_log), a.session)
         ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
         lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                                 clock=feed.clock, overrides=ov, log_sink=sink,
@@ -529,6 +615,7 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
     loop = LiveLoop(rfeed, lp, act, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe)
+    loop.log.session = a.session
     t0 = time.monotonic()
     ended = None
     try:
@@ -558,9 +645,11 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
 
 def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     """The dry-run chain on a recorded trace (module docstring)."""
+    from bloonsim.live.feed import _file_header
     from bloonsim.live.loop import LiveLoop, make_search_player, replay_feed
     from bloonsim.match.match import match_info
 
+    t_start = time.time()
     feed, clock, slot = replay_feed(a.trace, speed=a.speed, fast=a.fast, skip_ticks=a.skip_ticks)
     imp = feed.importer
     gd = imp.gd
@@ -576,25 +665,29 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     act = build_actuator(feed, planner, DryRunBackend(echo=a.echo), dry_run=True, guard=None,
                          log_path=a.actuation_log, stop_file=None, clock=clock, max_rate_s=a.max_rate or None,
                          max_actions=a.max_actions or None, synchronous=a.fast, verify=False,
-                         sleep=(lambda s: None) if a.fast else time.sleep)
+                         sleep=(lambda s: None) if a.fast else time.sleep, session=a.session)
     sink = None
     if a.decision_log:
         from bloonsim.decision.declog import FileSink
 
-        sink = FileSink(a.decision_log)
+        sink = SessionSink(FileSink(a.decision_log), a.session)
     ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
                             think_mode=a.think_mode)
     # the fork bases are plain matches (spectator / sandbox / local_slot cleared: loop.fork_base)
     loop = LiveLoop(feed, lp, act, clock, realtime=not a.fast, log_path=a.latency_log)
+    loop.log.session = a.session
     try:
         summary = loop.run(max_ticks=a.max_ticks)
     finally:
         act.close()
         _close_player(lp)
     asum = act.summary()
-    rep = {"trace": str(a.trace), "map": cfg.map_name, "mode": str(cfg.mode), "player": slot, "fast": a.fast,
+    rep = {"session": session_block(a, header=_file_header(a.trace), cfg=cfg, slot=slot, t_start=t_start,
+                                    recorder=None, stop="max ticks" if a.max_ticks else "end of trace",
+                                    actuator=asum),
+           "trace": str(a.trace), "map": cfg.map_name, "mode": str(cfg.mode), "player": slot, "fast": a.fast,
            "guard": {"ok": guard.ok, "reason": guard.reason}, "calibration_problems": problems,
            "actions": asum["rows"],
            "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"] - asum["rejected_total"],
@@ -682,6 +775,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     r.add_argument("--echo", action="store_true", help="print every planned click")
     r.set_defaults(max_rate=0.0, max_actions=0)
     a = ap.parse_args(argv)
+    a.session = new_session_id()
+    a.argv = list(sys.argv[1:] if argv is None else argv)
+    out(f"session {a.session}")
     if a.cmd == "replay":
         return cmd_replay(a, out=out)
     return _session(a, probe=a.cmd == "probe", opener=opener, confirm=confirm, out=out, window_finder=window_finder)
