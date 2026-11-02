@@ -335,6 +335,15 @@ Per launch and per match, kept together under one session id:
 * A daily flag check (Part 5 item 1) with a screenshot of the leaderboard and settings version string.
 * Account ledger: medallions, rank, arena, matches per day, hours per day, so volume can be shown.
 
+**Status 2026-11-01 (branch `live-session-log`):** `bloonsim/live/run.py` makes one session id per invocation and
+writes it into every latency / actuation row, the decision log's header and summary, and the summary's `session`
+block (mode file, `recorder.log` path and byte range, trace header with the game UUID, map / mode / live_online / slot,
+start and end wall time, actions by kind, stop reason); `tools/live_session_report.py` prints actions by kind and the
+reaction delay / action gap / hold quantiles against `human_reactions.json` (and `human_timing.json` when present),
+flagging every quantile below the pro p10 (docs/io/LIVE_CALIBRATION.md §7b "Session log and timing report"). Not
+logged yet: click hold times (the backends do not report them), the dylib build hash, net tick records, the Battles TV replay id / opponent / result / medallions, the daily flag check
+and the account ledger.
+
 ### 4.7 Code that must change before E10 (not done here)
 
 1. `recorder.cpp`: a matchmaking mode behind a compile flag (G3 §3.10 design): a live online match stays armed,

@@ -511,15 +511,18 @@ def dist(xs: Sequence[float]) -> dict[str, Any]:
 
 class LatencyLog:
     """One JSON row per decision (:data:`LATENCY_FIELDS`), kept in memory for the summary and appended to ``path``
-    (JSON lines) when given."""
+    (JSON lines) when given. ``session``: when set, every row's ``session`` field (``live.run``'s session id)."""
 
     def __init__(self, path: str | None = None) -> None:
         self.path = path
         self.rows: list[dict[str, Any]] = []
         self._fh: Any = open(path, "w", encoding="utf-8") if path else None
         self._lock = threading.Lock()
+        self.session: str | None = None
 
     def write(self, row: dict[str, Any]) -> None:
+        if self.session is not None:
+            row = {"session": self.session, **row}
         with self._lock:
             self.rows.append(row)
             if self._fh is not None:
