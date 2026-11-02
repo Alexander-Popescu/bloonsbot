@@ -402,6 +402,33 @@ through the decision player, the memory planner and `DryRunBackend` and counts t
 there is one; game rule refusals are counted apart under `rejected`; `--calib synthetic` is the bloonsim UI layout
 on the trace's map, or pass a real calibration file).
 
+### Session log and timing report (docs/live/ACCOUNT_SAFETY_2026-11-01.md §4.6, §2.4)
+
+Every `bloonsim.live.run` invocation prints `session <id>` (UTC start time + 6 hex characters,
+`20261101T183005Z-3f9a1c`) and writes that id as the `session` field of every latency and actuation row and of the
+decision log's `header` and `summary` records. The summary (`--summary`) gets a `session` block: `id`, `cmd`,
+`argv`, `start_utc` / `end_utc` (and unix times), `mode_file` (the content of `tools/trace/build/btdb_recorder.mode`,
+None when absent), `recorder_log` (the run never writes to `recorder.log`: its path and `size_at_start` /
+`size_at_end`, the byte range holding this session's lines), `trace_header` (format, version, game, uuid, pid,
+unix_time), `match` (the header's match block), `replay_id` (when the header carries one; the recorder's does not
+today), `map`, `mode`, `live_online`, `slot`, `actions`, `by_kind`, `stop` (the end reason) and `logs` (the four
+paths). A refused armed run writes the block too. With `--matches N` the summary is `{"session", "matches": [...]}`,
+one block per match (the log files are reopened per match: keep one match per invocation when the logs matter).
+
+The report (offline, no game):
+
+```
+python3 -I tools/venv_run.py . tools/live_session_report.py game_data/traces/e4_sum.json [--md e4_report.md]
+```
+
+takes a summary or a folder (its summaries, else its logs grouped by session id) and prints per session the actions
+by kind and p10 / p50 / p90 / n of the reaction delay (rush first spawn to the first spending action, the pros'
+definition in `bloonsim/decision/humanreact.py`), the gap between consecutive actions and the click hold time, next to
+the pro numbers of `bloonsim/decision/human_reactions.json` (pooled and per threat class when the game data is found;
+`--no-classes` skips it) and of `bloonsim/decision/human_timing.json` when that file exists. Every bot quantile below
+the pro p10 is flagged **below pro p10**. Hold times are "not logged" until the input backend reports them
+(`hold_ms` / `hold_s` on the actuation rows); gaps have no pro numbers until `human_timing.json` lands.
+
 ## 8. What to report back
 
 * Whether `CGWindowListCreateImage` works or only `--cli` does.
