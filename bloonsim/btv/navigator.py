@@ -445,6 +445,12 @@ def _action_fields(a: Any) -> dict[str, Any]:
 # the navigator
 # ------------------------------------------------------------------------------------------------------------------
 class Navigator:
+    #: the states, the click allowlist and the drags the gate checks (class attributes so a navigator over other
+    #: screens, ``bloonsim.live.lobby.LobbyNavigator``, brings its own tables; the Battles TV ones by default)
+    states: tuple[str, ...] = STATES
+    transitions: Mapping[tuple[str, str], frozenset[str]] = TRANSITIONS
+    drags: frozenset[tuple[str, str]] = DRAGS
+
     def __init__(self, detector: Any, clickmap: Any, backend: Backend, log: Any = None, *,
                  stop_file: Path | str = DEFAULT_STOP_FILE, grab: Callable[[], Any] | None = None,
                  layouts: Mapping[str, Any] | str | Path | None = DEFAULT_LAYOUTS,
@@ -643,14 +649,14 @@ class Navigator:
         if self.disarmed:
             raise Disarmed(f"disarmed: {self.disarmed}", seen.state)
         st = seen.state
-        if st == UNKNOWN or st not in STATES:
+        if st == UNKNOWN or st not in self.states:
             raise self._refuse(f"state {st} is not recognised: no click", st, button)
         if st in HUMAN_STATES:
             raise self._refuse(f"state {st} needs the user: no click", st, button)
         if drag:
-            if (st, button) not in DRAGS:
+            if (st, button) not in self.drags:
                 raise self._refuse(f"drag {button} is not allowed in {st}", st, button)
-        elif _table_key(st, button) not in TRANSITIONS:
+        elif _table_key(st, button) not in self.transitions:
             raise self._refuse(f"click {button} is not allowed in {st}", st, button)
         e = self.entry(st, button)
         if e is None:
@@ -804,7 +810,8 @@ class Navigator:
         """``source --button--> expect``: detect, assert ``source``, click once, wait, re-detect; up to ``tries``
         clicks while the screen stays on ``source``; then one back and the UNKNOWN handling. Returns the reached
         state or raises."""
-        exp = frozenset(expect) if expect is not None else TRANSITIONS.get(_table_key(source, button), frozenset())
+        exp = frozenset(expect) if expect is not None else self.transitions.get(_table_key(source, button),
+                                                                                 frozenset())
         s = seen if seen is not None else self.observe()
         if s.state == NEWS and source != NEWS:
             s = self._clear_news(s)
@@ -850,7 +857,7 @@ class Navigator:
     def _back(self, s: Seen) -> str:
         """One back: the state's ``back`` button when it is allowed and mapped (returns ``"click"``), else the
         escape key (``"escape"``)."""
-        if (s.state, "back") in TRANSITIONS and self.entry(s.state, "back") is not None:
+        if (s.state, "back") in self.transitions and self.entry(s.state, "back") is not None:
             try:
                 self._click(s, "back")
                 return "click"

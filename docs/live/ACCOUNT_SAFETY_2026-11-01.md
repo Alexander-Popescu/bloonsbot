@@ -149,7 +149,10 @@ not a server, unless the server checks the final report against its own ledger (
 
 No code enters a lobby, picks a loadout, skips a map or queues (`docs/backlog/FEATURE_QUEUE.md` §7, review §6).
 The owner decided that queuing, rank and session rules are theirs (decisions log 2026-11-01); the in-match lobby
-steps are open items depending on E4 and E5.
+steps are open items depending on E4 and E5. **Update 2026-11-01 (branch `live-lobby`):** the in-match lobby machine
+(`bloonsim/live/lobby.py`: loadout, map skip, powers, handoff, result, no input under the opponent-disconnected dialog,
+stop with a screenshot on any unknown screen) and the flag-sign reader of §5 item 8 (`bloonsim/live/flagsign.py`)
+exist, dry run only; their click maps wait for the owner's screenshots (`FEATURE_QUEUE` §7).
 
 ## 3. Threat model
 

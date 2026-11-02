@@ -192,6 +192,39 @@ handling inside a match, and what the bot does on an unknown screen. Queuing, ma
 stops and the medallion budget are the owner's. Display nothing, send nothing without the owner's go. Depends on:
 E4, E5.
 
+- **Status 2026-11-01 (branch `live-lobby`): machine and flag reader built, dry run only; blocked on the owner's
+  screenshots.** `bloonsim/live/lobby.py`: `LobbyMachine` over the Battles TV navigator's gate (`LobbyNavigator`,
+  its own `STATES` / `TRANSITIONS`): the loadout row (`decision/loadouts.choice` for the offered map), one map skip
+  when the map is not one of the row's maps (`loadout_maps`), the tower slots, the row's powers (no row names any
+  today: none), `ready`, the `on_match_start(MatchStart)` handoff to the live runner, then no input but the
+  connection-lost dialog's `ok`; result `win` / `loss` / `disconnect` / `stopped`; an unknown or out-of-place screen
+  stops with a screenshot in the session dir and a log row, never a click or key. Click maps
+  `screen_calibration/lobby/<state>.json` (git-ignored; `--init-maps` writes the PLACEHOLDERs, `--status` lists what
+  is missing); an armed machine is refused while any map is a placeholder or unapproved. `python -m
+  bloonsim.live.lobby --dry-run --screens tests/live/fixtures/lobby_happy --table tests/live/fixtures/lobby_table.json`
+  prints every would-be click. `bloonsim/live/flagsign.py`: `check(texts, wait_s)` -> `FlagReport` for "No data
+  found" on the leaderboard, a space in the version string, a matchmaking wait above a threshold; `--from-json`.
+  Tests `tests/live/test_lobby.py`, `test_flagsign.py`. Open: the detector for the lobby states (templates or memory
+  class names, from the same screenshots), the guesses listed in the `lobby.py` docstring (tower list opened from a
+  slot, a `ready` button, one `ok` on the connection-lost dialog), wiring the hook into the live runner.
+- **Screenshots the owner takes** (one window size for all; `screen_calibration/lobby/`; capture as in
+  `docs/io/LIVE_CALIBRATION.md` §2; the same list is §9 there):
+
+  | file | screen | what must be visible |
+  |---|---|---|
+  | `lobby_loadout.png` | arena lobby, opponent just found, nothing clicked | the offered map and its name, the map-skip button, the three tower slots, the power slots, the ready button, the countdown |
+  | `lobby_tower_select.png` (+ `_2`, ... per page) | what a click on a tower slot opens | every selectable tower icon |
+  | `lobby_power_select.png` | what a click on a power slot opens | Tower Boost, Bloon Boost, Red Hot Spikes |
+  | `lobby_wait.png` | lobby after ready | the waiting / countdown state with ready pressed |
+  | `in_match.png` | our own arena match | the HUD (cash, lives, round), no panel open |
+  | `opponent_disconnected.png` | in a match (E5: drop the second account's network) | the "Your opponent has disconnected, waiting for their response" dialog |
+  | `reconnecting.png` | in a match (E5: our network off a few seconds) | what the client shows while reconnecting |
+  | `disconnect.png` | in a match (E5: our network off until it ends) | the connection-lost dialog and its OK button |
+  | `end_win.png` | end of a won match | the victory screen, before any click |
+  | `end_loss.png` | end of a lost match | the defeat screen, before any click |
+  | `weekly_leaderboard.png` | Weekly Competition leaderboard (flag check) | the board as this account sees it (rows, or "No data found") |
+  | `settings_version.png` | settings screen (flag check) | the version string |
+
 ## 8. Ladder model (added 2026-11-01, review §6.1, §7.12; **the owner's, not a plan item, since 2026-11-01**)
 
 `docs/strategy/LADDER_2026-11.md`: the arena tiers, medallion entry cost and reward per arena, rank points, how

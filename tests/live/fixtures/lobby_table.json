@@ -1,0 +1,18 @@
+{
+ "version": 1,
+ "source": {"dataset": "planted (tests/live/test_lobby.py)"},
+ "params": {"min_n": 10, "row_min_n": 10, "selectable": 3},
+ "maps": {
+  "park": {"n": 12, "any": [
+   {"key": "BananaFarm+DartlingGun+GlueGunner", "towers": ["BananaFarm", "DartlingGun", "GlueGunner"], "n": 10,
+    "weight": 8.0, "playable": true}]},
+  "logs": {"n": 3, "any": [
+   {"key": "BoomerangThrower+CobraMonkey+DartlingGun", "towers": ["BoomerangThrower", "CobraMonkey", "DartlingGun"],
+    "n": 3, "weight": 2.0, "playable": true}]},
+  "*": {"n": 40, "any": [
+   {"key": "BoomerangThrower+CobraMonkey+DartlingGun", "towers": ["BoomerangThrower", "CobraMonkey", "DartlingGun"],
+    "n": 20, "weight": 15.0, "playable": true},
+   {"key": "BananaFarm+DartlingGun+GlueGunner", "towers": ["BananaFarm", "DartlingGun", "GlueGunner"], "n": 10,
+    "weight": 8.0, "playable": true}]}
+ }
+}

@@ -412,3 +412,31 @@ on the trace's map, or pass a real calibration file).
 * The recordings of step 6b (they stay in `screen_calibration/`; tell us where they are and what each `--label`
   says), including the `t1_timing` capture rate.
 * For step 7: which actions verified, and any that needed different timing or hotkeys.
+
+## 9. Lobby screenshots (in-match lobby and flag check; `docs/backlog/FEATURE_QUEUE.md` §7)
+
+The lobby state machine (`bloonsim/live/lobby.py`) and the flag-sign reader (`bloonsim/live/flagsign.py`) wait for
+these screenshots: the click maps' points and the reading areas come from them. Take them all at one window size
+(the maps refuse mixed frame sizes), with the capture of §2 (`--out screen_calibration/lobby/<file>`). Nothing is
+clicked by the bot for this; the owner plays the screens by hand. The three disconnect screens come from the E5
+private match against the second account.
+
+| file | screen | what must be visible |
+|---|---|---|
+| `lobby_loadout.png` | arena lobby, opponent just found, nothing clicked | the offered map and its name, the map-skip button, the three tower slots, the power slots, the ready button, the countdown |
+| `lobby_tower_select.png` (+ `_2`, ... per page) | what a click on a tower slot opens | every selectable tower icon |
+| `lobby_power_select.png` | what a click on a power slot opens | Tower Boost, Bloon Boost, Red Hot Spikes |
+| `lobby_wait.png` | lobby after ready | the waiting / countdown state with ready pressed |
+| `in_match.png` | our own arena match | the HUD (cash, lives, round), no panel open |
+| `opponent_disconnected.png` | in a match (E5: drop the second account's network) | the "Your opponent has disconnected, waiting for their response" dialog |
+| `reconnecting.png` | in a match (E5: our network off a few seconds) | what the client shows while reconnecting |
+| `disconnect.png` | in a match (E5: our network off until it ends) | the connection-lost dialog and its OK button |
+| `end_win.png` | end of a won match | the victory screen, before any click |
+| `end_loss.png` | end of a lost match | the defeat screen, before any click |
+| `weekly_leaderboard.png` | Weekly Competition leaderboard (flag check) | the board as this account sees it (rows, or "No data found") |
+| `settings_version.png` | settings screen (flag check) | the version string |
+
+Then `python3 -I tools/venv_run.py . -m bloonsim.live.lobby --init-maps` writes the placeholder maps
+(`screen_calibration/lobby/<state>.json`, each naming its screenshot), the rectangles are filled from the shots,
+and `--status` lists what is still missing. The owner alone sets `"approved": true` and `"approved_by"` in each map;
+until then an armed lobby is refused.
