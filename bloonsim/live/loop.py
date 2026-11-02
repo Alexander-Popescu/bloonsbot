@@ -95,6 +95,7 @@ LATENCY_FIELDS: dict[str, str] = {
     "preempted": "a new opponent send cancelled this decision's deadline",
     "actions": "actions handed to the actuator by this decision",
     "early": "of which before the thinks (SearchPlayer.early_submit: the reaction policy)",
+    "aims": "of which hand aim (SetAimPoint of live.aim.AimPolicy; only on a decision without a player action)",
     "issue_delay_ms": "act start -> first action handed to the actuator (null: no action)",
     "issue_age_ms": "first action handed to the actuator - the client time of the decision's frame",
     "thinks": "the thinks of this act: [kind, forks, ticks, wall_ms, deadline-stopped, outcome]",
@@ -621,9 +622,13 @@ class LiveLoop:
                  period_ticks: int = 6, realtime: bool = True, deadline_s: float | None = None,
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
-                 warm_up: bool = True, think_mode: str | None = None) -> None:
+                 warm_up: bool = True, think_mode: str | None = None, aim: Any = None) -> None:
         self.feed = feed
         self.player = player
+        #: [live-aim-act] the hand aim (``live.aim.AimPolicy``, :meth:`_aims`) issued after the player's decide:
+        #: None = built at the first decision when our loadout has a Dartling / Mortar (the feed importer's map),
+        #: False = off
+        self.aim = aim
         self.clock = clock or getattr(feed, "clock", time.monotonic)
         self.actuator = actuator if actuator is not None else DryRunActuator(self.clock)
         self.period_ticks = max(1, int(period_ticks))
@@ -723,6 +728,31 @@ class LiveLoop:
         if req is not None:
             self._issue(actions, req, True)
 
+    def _actuator_idle(self) -> bool:
+        idle = getattr(self.actuator, "idle", None)
+        return bool(idle()) if callable(idle) else True
+
+    def _aims(self, obs: Any) -> list[Any]:
+        """[live-aim-act] ``AimPolicy(obs)`` (one per match: ``LiveLoop`` is built per match; the map from the feed
+        importer's match config) when our loadout has a manual-mode tower; else nothing. ``_decide`` asks only on a
+        decision that issued nothing (early actions included) while the actuator is idle, so an aim (a pointer move
+        and its verification, up to the verify timeout) never delays one of the player's actions in the queue; the
+        next decision recomputes the point anyway."""
+        if self.aim is False:
+            return []
+        if self.aim is None:
+            from bloonsim.live.aim import AimPolicy, loadout_aims
+
+            imp = getattr(self.feed, "importer", None)
+            gd = getattr(imp, "gd", None)
+            cfg = getattr(getattr(imp, "ctx", None), "config", None)
+            if gd is None or cfg is None or not loadout_aims(gd, tuple(obs.me.loadout_towers or ())):
+                self.aim = False
+                return []
+            can = getattr(getattr(self.actuator, "planner", None), "can_aim_mortar", None)
+            self.aim = AimPolicy(gd, cfg.map_name, mortars=bool(can()) if callable(can) else True)
+        return list(self.aim(obs))
+
     def _decide(self, req: DecisionRequest) -> None:
         c = self.clock
         armed = self.forks is not None and self.think_mode == "inline"  # deferred: the act never forks
@@ -735,8 +765,13 @@ class LiveLoop:
         err = None
         info: dict[str, Any] = {}
         acts: Sequence[Any] = ()
+        aims: list[Any] = []
         try:
             acts, info = self.player.decide(req)
+            if not acts and not req.issued and self._actuator_idle():  # aims never queue ahead of a real action
+                aims = self._aims(req.obs)
+                if aims:
+                    acts = list(aims)
         except Exception as e:  # noqa: BLE001 - reported in the row
             err = f"{type(e).__name__}: {e}"
         finally:
@@ -758,7 +793,7 @@ class LiveLoop:
             "deadline_ms": None if req.deadline is None else round(ms * (req.deadline - t0), 2),
             "deadline_hit": bool(stops), "overrun_ms": None if req.deadline is None or req.deadline == -math.inf
             else round(max(0.0, ms * (t1 - req.deadline)), 2),
-            "preempted": req.preempted, "actions": len(req.issued), "early": req.early,
+            "preempted": req.preempted, "actions": len(req.issued), "early": req.early, "aims": len(aims),
             "issue_delay_ms": round(ms * (req.issued[0] - t0), 2) if req.issued else None,
             "issue_age_ms": round(ms * (req.issued[0] - req.t_frame_source), 2) if req.issued else None,
             "thinks": info.get("thinks", []), "rush_event": bool(info.get("rush_event")),

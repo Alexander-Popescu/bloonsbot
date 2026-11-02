@@ -84,7 +84,8 @@ Two paths exist, and they are not the same.
   permission. **This is the backend `bloonsim/live/run.py` arms** (`_input_backend`: `QuartzBackend(armed=True)`
   after `OfflineGuard.check`). The live actuator (`bloonsim/live/actuate.py` `ScreenActuator`) has never been
   wired to the in-process ring. This contradicts the 2026-10-26 decision ("no system-wide mouse or keyboard
-  events") for the live bot; the decision was applied to the Battles TV recorder only.
+  events") for the live bot; the decision was applied to the Battles TV recorder only. (Changed the same day by
+  branch `live-aim-act`: the live bot arms the in-process ring; §4.7 item 2.)
 * **Guards on the live path.** `OfflineGuard` accepts only Training matches (plus a private match with
   `--allow-private` and a typed confirmation line). An Arena match is refused. The stop file
   `game_data/traces/STOP` disarms everything.
@@ -352,6 +353,16 @@ and the account ledger.
 2. `bloonsim/live/actuate.py` / `run.py`: `ScreenActuator` over `InProcBackend` with a window-coordinate
    adapter; `QuartzBackend` no longer constructed for online play; `OfflineGuard` gains an explicit online mode
    that accepts Arena only with the mode file, the launch flag and a typed line.
+   **Status 2026-11-01 (branch `live-aim-act`): done on the Python side.** `run.py` arms `InProcBackend` behind
+   `WindowInput` (screen points minus the window origin) for every armed run, offline included; no `QuartzBackend`
+   anywhere in `bloonsim/live/`. `OfflineGuard(allow_online=True)` (`--online`) accepts a live online Arena match
+   only with `tools/trace/build/btdb_recorder.mode` = `matchmaking` and the typed line `I accept the ban risk`. It
+   cannot work before item 1 (the dylib still refuses input in any live match and writes no mode file).
+   **Hand aim (Dartling Gun / Mortar), same branch: wired.** One pointer move per decision to the Dartlings' shared
+   hover point (no click); a Mortar is select + target button + one click (refused until the layout has the
+   button); verified by the tower's `manual_x/y`. Note for this report's threat model: every aim change reaches the
+   opponent as a tick-stamped network event (15) per tower, so a Dartling re-aimed on most decisions is visible in
+   the replay as a stream of aim events; how often humans re-aim is not measured yet.
 3. A human-timing layer between the planner's steps and the backend: paths, holds, gaps, reaction sampling as in
    4.1, with its parameters in one JSON file and every sampled value logged.
 4. The finders' defender delay and the policy's reaction delay drawn from the same sample (B3).

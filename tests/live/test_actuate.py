@@ -768,3 +768,186 @@ def test_dry_run_chain_plans_every_action(gd, export, tmp_path):
     lat = {r["seq"]: r for r in map(json.loads, (tmp_path / "lat.jsonl").read_text().splitlines())}
     assert all(r["decision"] in lat and lat[r["decision"]]["decision_id"] == r["decision_id"] for r in rows)
     assert backend.log, "the clicks were planned and 'posted' to the dry-run backend"
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [live-aim-act] --online, the aim gesture on the in-process ring, the aim predicate
+# ------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["Arena", "Training", "Assault"])
+@pytest.mark.parametrize("line", ["I accept the ban risk", "yes", None])
+@pytest.mark.parametrize("word", ["matchmaking", "recording", None])
+def test_guard_allow_online_matrix(tmp_path, mode, line, word):
+    """A live online match is accepted with ``allow_online`` only when the mode file says matchmaking, the typed
+    line was given and the match is an Arena match; without ``allow_online`` it is refused as before."""
+    from bloonsim.live.actuate import ONLINE_CONFIRM
+
+    mf = tmp_path / "btdb_recorder.mode"
+    if word is not None:
+        mf.write_text(word + "\n")
+    kw = dict(match=_rec(online_flag=1), notes=OFFLINE_NOTE, online_line=line, mode_file=mf)
+    r = OfflineGuard.check(_hdr(live_online=True), _setups(mode), allow_online=True, **kw)
+    want = word == "matchmaking" and line == ONLINE_CONFIRM and mode == "Arena"
+    assert r.ok == want, r
+    if want:
+        assert r.mode == "Arena" and "Arena" in r.reason and r.facts["mode_file"]["mode"] == "matchmaking"
+    elif word != "matchmaking":
+        assert "mode file" in r.reason, r
+    r0 = OfflineGuard.check(_hdr(live_online=True), _setups(mode), allow_online=False, **kw)
+    assert not r0.ok and "online" in r0.reason
+
+
+def test_guard_allow_online_refuses_spectating_and_changes_nothing_offline(tmp_path):
+    from bloonsim.live.actuate import DEFAULT_MODE_FILE, ONLINE_CONFIRM
+
+    mf = tmp_path / "btdb_recorder.mode"
+    mf.write_text("matchmaking")
+    on = dict(allow_online=True, online_line=ONLINE_CONFIRM, mode_file=mf)
+    r = OfflineGuard.check(_hdr(live_online=True, spectating=True, local_slot=-1), _setups("Arena"), notes=OFFLINE_NOTE,
+                           **on)
+    assert not r.ok and "spectating" in r.reason
+    assert not OfflineGuard.check(_hdr(live_online=True), _setups("Arena"), match=_rec(online_flag=1, spectating=1),
+                                  **on).ok
+    assert OfflineGuard.check(_hdr(), _setups(), match=_rec(), notes=OFFLINE_NOTE, **on).ok  # offline Training: as today
+    r = OfflineGuard.check(_hdr(), _setups("Arena"), match=_rec(), notes=OFFLINE_NOTE, **on)
+    assert not r.ok and "not in" in r.reason  # allow_online is for a live online match only
+    # this checkout's dylib is the default build (mode file absent or 'default'): --online refuses every online match
+    from bloonsim.live.actuate import read_mode_file
+    assert read_mode_file(DEFAULT_MODE_FILE) != "matchmaking"
+    r = OfflineGuard.check(_hdr(live_online=True), _setups("Arena"), match=_rec(online_flag=1),
+                           allow_online=True, online_line=ONLINE_CONFIRM)
+    assert not r.ok and "mode file" in r.reason
+    # the recorded private match still needs allow_private (allow_online does not take Assault)
+    hdr, rec = _hdr(live_online=True, local_slot=1), _rec(online_flag=1, local_slot=1)
+    assert not OfflineGuard.check(hdr, _setups("Assault", PRIVATE_RULES), match=rec, notes=PRIVATE_NOTES,
+                                  allow_modes=("Assault",), **on).ok
+    assert OfflineGuard.check(hdr, _setups("Assault", PRIVATE_RULES), match=rec, notes=PRIVATE_NOTES,
+                              allow_modes=("Assault",), allow_private=True, **on).ok
+
+
+def _aim_setup(*, aim_button=True, pending=False, importer=None):
+    from dataclasses import replace
+
+    from bloonsim.match.observation import TowerView
+    from bloonsim.screen.calibrate import Calibration
+    from bloonsim.screen.geometry import WindowInfo, sim_ui_geometry
+    from bloonsim.screen.layout import sim_ui_layout
+
+    lay = sim_ui_layout()
+    buttons = dict(lay.buttons)
+    if aim_button:
+        buttons["aim"] = buttons["target"]  # a stand-in rect (the real one comes from the owner's screenshot)
+    lay = replace(lay, buttons=buttons, options=dict(lay.options, pending_buttons=["aim"] if pending else []))
+    fw, fh = sim_ui_geometry().frame_size
+    cal = Calibration(sim_ui_geometry(window=WindowInfo(10.0, 20.0, float(fw), float(fh), 1.0, 1, "BTDB", "")), lay,
+                      "park", "left")
+    towers = (TowerView(1, "DartlingGun", 100.0, 100.0, 0, 0, "tower", "ManualPassive", (), 0),
+              TowerView(2, "MortarTower", 60.0, 250.0, 0, 0, "tower", "ManualActive", (), 0),
+              TowerView(3, "DartMonkey", 30.0, 30.0, 0, 0, "tower", "First", (), 0))
+
+    def obs(tick=100):
+        return SimpleNamespace(tick=tick, player=0, my_board=SimpleNamespace(towers=towers, map_side="left"))
+
+    planner = MemoryActionPlanner(cal, None, ("DartlingGun", "MortarTower", "DartMonkey"), (), importer=importer)
+    return cal, planner, obs
+
+
+def _through_the_ring(steps, cal):
+    """Run ``steps`` through ``WindowInput`` -> ``InProcBackend`` -> the drain's Python mirror; the handler events."""
+    from bloonsim.btv.inproc import InProcBackend, InputDrain, InputSeg
+    from bloonsim.live.run import WindowInput
+    from bloonsim.screen.actuator import Executor
+
+    drain = InputDrain()
+    inner = InProcBackend(seg=InputSeg(drain.buf), hold_ms=0, sleep=lambda s: drain.tick(), poll_s=0.0)
+    ex = Executor(WindowInput(inner, lambda: cal.geometry.window), None)
+    for s in steps:
+        ex._do(s)
+    return drain.delivered
+
+
+def test_dartling_aim_is_one_pointer_move_at_the_window_point():
+    from bloonsim.match.actions import SetAimPoint
+
+    cal, planner, obs = _aim_setup()
+    steps = planner.plan(SetAimPoint(1, 150.0, 200.0), SimpleNamespace(observation=obs()))
+    assert [s.kind for s in steps] == ["move"], steps  # no importer: no predicate; no click, no selection
+    ev = _through_the_ring(steps, cal)
+    wx, wy = cal.geometry.side_to_frame("left", 150.0, 200.0)  # window points = frame px at backing scale 1
+    assert [e[0] for e in ev] == ["mouseMoved"]
+    assert (ev[0][1], ev[0][2]) == pytest.approx((wx, wy), abs=1e-3)
+    sx, sy = cal.geometry.side_to_screen("left", 150.0, 200.0)
+    assert (sx - 10.0, sy - 20.0) == pytest.approx((wx, wy))  # the screen point minus the window origin
+    # a point outside the map is clamped into it (the client ignores the pointer there)
+    ev = _through_the_ring(planner.plan(SetAimPoint(1, 152.0, 368.0), SimpleNamespace(observation=obs())), cal)
+    assert (ev[0][1], ev[0][2]) == pytest.approx(cal.geometry.side_to_frame("left", 152.0, 319.5), abs=1e-3)
+
+
+def test_mortar_aim_selects_clicks_the_target_button_then_the_field_point():
+    from bloonsim.match.actions import SetAimPoint
+
+    cal, planner, obs = _aim_setup()
+    ev = _through_the_ring(planner.plan(SetAimPoint(2, 120.0, 90.0), SimpleNamespace(observation=obs())), cal)
+    names = [e[0] for e in ev]
+    click = ["mouseMoved", "mouseDown", "mouseUp"]
+    assert names == click * 3 + ["keyDown", "keyUp"], names  # select, target button, field point, Escape
+    g = cal.geometry
+    want = [g.side_to_frame("left", 60.0, 250.0), g.canon_to_frame(*cal.resolved.button_centre("aim")),
+            g.side_to_frame("left", 120.0, 90.0)]
+    for k, (wx, wy) in enumerate(want):
+        for e in ev[3 * k:3 * k + 3]:
+            assert (e[1], e[2]) == pytest.approx((wx, wy), abs=1e-3), (k, e)
+
+
+def test_mortar_aim_is_refused_until_the_layout_has_the_target_button():
+    from bloonsim.match.actions import SetAimPoint
+    from bloonsim.screen.actuator import PlanError
+    from bloonsim.screen.layout import live_guess_layout
+
+    assert _aim_setup()[1].can_aim_mortar()
+    for kw in ({"aim_button": False}, {"pending": True}):
+        _cal, planner, obs = _aim_setup(**kw)
+        assert not planner.can_aim_mortar()
+        with pytest.raises(PlanError, match="target button"):
+            planner.plan(SetAimPoint(2, 120.0, 90.0), SimpleNamespace(observation=obs()))
+        assert planner.plan(SetAimPoint(1, 120.0, 90.0), SimpleNamespace(observation=obs()))  # the Dartling: a move
+    assert "aim" in live_guess_layout().options["pending_buttons"] and "aim" not in live_guess_layout().buttons
+    _cal, planner, obs = _aim_setup()
+    with pytest.raises(PlanError, match="not a manual mode"):
+        planner.plan(SetAimPoint(3, 120.0, 90.0), SimpleNamespace(observation=obs()))
+
+
+def test_aim_predicate_reads_the_manual_aim_point():
+    """True once a later frame's tower record carries ``manual_x/y`` within 8 units of the target; false on the plan's
+    own frame, without the move, on a v2 record (NaN) and on the opponent's frame."""
+    from bloonsim.live.memstate import LiveSnapshot
+    from bloonsim.match.actions import SetAimPoint
+
+    nan = float("nan")
+    imp = SimpleNamespace(tower_ids=[{901: 1, 902: 2}, {901: 7}], ctx=SimpleNamespace(xy=lambda s, x, y: (x, y)))
+    _cal, planner, obs = _aim_setup(importer=imp)
+
+    def est(tick, mx, my, other=(40.0, 40.0)):
+        recs = [{"id": 901, "manual_x": mx, "manual_y": my}, {"id": 902, "manual_x": 5.0, "manual_y": 5.0}]
+        frames = {0: SimpleNamespace(towers=recs),
+                  1: SimpleNamespace(towers=[{"id": 901, "manual_x": other[0], "manual_y": other[1]}])}
+        return SimpleNamespace(observation=obs(tick), snapshot=LiveSnapshot(tick=tick, frames=frames))
+
+    steps = planner.plan(SetAimPoint(1, 150.0, 200.0), est(100, 40.0, 40.0))
+    assert [s.kind for s in steps] == ["move", "verify"]
+    chk = _check_of(steps)
+    assert not chk(est(100, 150.0, 200.0)), "the plan's own frame is not an effect"
+    assert not chk(est(101, 40.0, 40.0)), "not moved"
+    assert not chk(est(102, nan, nan)), "no aim field (v2)"
+    assert not chk(est(103, 40.0, 40.0, other=(150.0, 200.0))), "the opponent's tower 901 (slot 1's frame)"
+    assert not chk(est(104, 158.1, 200.0)), "8.1 units off"
+    assert chk(est(105, 155.0, 204.0)) and chk.frame_tick == 105
+    assert chk.effect() == {"tower_id": 1, "manual_x": 155.0, "manual_y": 204.0}
+    # the Mortar's predicate is the same field, on its own tower record
+    m = _check_of(planner.plan(SetAimPoint(2, 5.0, 5.0), est(100, 40.0, 40.0)))
+    assert m(est(101, 40.0, 40.0))
+
+
+def test_aims_do_not_count_towards_the_caps():
+    from bloonsim.match.actions import SetAimPoint
+
+    assert not ScreenActuator._counts(SetAimPoint(1, 1.0, 1.0)) and ScreenActuator._counts(SellTower(3))

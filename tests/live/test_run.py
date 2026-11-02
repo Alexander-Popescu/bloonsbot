@@ -1,12 +1,14 @@
 """The live CLI (``bloonsim.live.run``, docs/live/G3_PLAN_2026-10-21.md §3.9, branch ``live-inputs``).
 
 Safety first: ``live --armed`` on a planted online header (and on every recorded non-Training trace) exits 3 and
-never constructs ``QuartzBackend`` (monkeypatched to raise); a source scan finds ``QuartzBackend(armed=True)`` in
-``bloonsim/live/`` only in ``run.py``, after ``OfflineGuard.check``; the typed line of ``--allow-private``, the stop
-file, a calibration of another map and a resized window refuse an armed run before any backend exists. Then the
-positive path on a planted offline Training trace with a fake backend (the guard runs before the backend is built,
-rows are armed rows), the dry-run ``probe``, ``replay`` on the synthetic trace (0 plan errors; the rows read by
-``live.budgets``) and ``ProbePlayer`` on a headless match.
+never constructs an input backend (``InProcBackend`` and ``QuartzBackend`` monkeypatched to raise); a source scan
+finds no ``QuartzBackend(...)`` call in ``bloonsim/live/`` and ``InProcBackend(...)`` only in ``run.py``
+``_input_backend``, after ``OfflineGuard.check`` [live-aim-act: the armed backend is the in-process ring]; the typed
+lines of ``--allow-private`` / ``--online``, the stop file, a calibration of another map and a resized window refuse
+an armed run before any backend exists. Then the positive path on a planted offline Training trace with a fake
+in-process backend (the guard runs before the backend is built, rows are armed rows, every event in window points),
+the dry-run ``probe``, ``replay`` on the synthetic trace (0 plan errors; the rows read by ``live.budgets``) and
+``ProbePlayer`` on a headless match.
 """
 
 from __future__ import annotations
@@ -36,18 +38,20 @@ TRAINING_RULES = ["Default/Default.mode", "Difficulty/Medium.mode", "Modes/Train
 
 
 class _NoQuartz:
-    """``QuartzBackend`` replaced: constructing it fails the test."""
+    """An input backend replaced: constructing it fails the test."""
 
     def __init__(self, *a, **kw):
-        raise AssertionError(f"QuartzBackend constructed: {a} {kw}")
+        raise AssertionError(f"input backend constructed: {a} {kw}")
 
 
 @pytest.fixture()
 def no_quartz(monkeypatch):
+    import bloonsim.btv.inproc as I
     import bloonsim.live.run as R
     import bloonsim.screen.backends as B
 
-    monkeypatch.setattr(R, "QuartzBackend", _NoQuartz)
+    monkeypatch.setattr(R, "InProcBackend", _NoQuartz)
+    monkeypatch.setattr(I, "InProcBackend", _NoQuartz)
     monkeypatch.setattr(B, "QuartzBackend", _NoQuartz)
 
     def no_window():
@@ -60,8 +64,8 @@ def no_quartz(monkeypatch):
 # ------------------------------------------------------------------------------------------------------------------
 # the source scan
 # ------------------------------------------------------------------------------------------------------------------
-def _armed_quartz_calls(path: Path) -> list[tuple[int, str | None]]:
-    """(line, enclosing function) of every ``QuartzBackend(...)`` call whose ``armed`` is not literally False."""
+def _backend_calls(path: Path, backend: str) -> list[tuple[int, str | None]]:
+    """(line, enclosing function) of every ``<backend>(...)`` call."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     out = []
 
@@ -70,19 +74,22 @@ def _armed_quartz_calls(path: Path) -> list[tuple[int, str | None]]:
             f = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
             if isinstance(ch, ast.Call):
                 name = ch.func.attr if isinstance(ch.func, ast.Attribute) else getattr(ch.func, "id", None)
-                if name == "QuartzBackend":
-                    kw = {k.arg: k.value for k in ch.keywords}
-                    armed = kw.get("armed", ch.args[0] if ch.args else None)
-                    if not (isinstance(armed, ast.Constant) and armed.value is False) and armed is not None:
-                        out.append((ch.lineno, fn))
+                if name == backend:
+                    out.append((ch.lineno, fn))
             visit(ch, f)
 
     visit(tree, None)
     return out
 
 
-def test_armed_quartz_only_in_run_after_the_guard():
-    found = {p.name: _armed_quartz_calls(p) for p in sorted(LIVE.glob("*.py"))}
+def test_armed_backend_is_the_inproc_ring_only_in_run_after_the_guard():
+    """[live-aim-act] the global-event backend is gone from ``bloonsim/live`` (owner rule 2026-10-26); the in-process
+    ring is built only in ``run._input_backend``, after the guard."""
+    assert not {p.name: c for p in sorted(LIVE.glob("*.py")) if (c := _backend_calls(p, "QuartzBackend"))}
+    imported = {p.name for p in LIVE.glob("*.py") for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+                if isinstance(n, ast.ImportFrom) and any(a.name == "QuartzBackend" for a in n.names)}
+    assert not imported, f"the global-event backend imported in {imported}"
+    found = {p.name: _backend_calls(p, "InProcBackend") for p in sorted(LIVE.glob("*.py"))}
     found = {k: v for k, v in found.items() if v}
     assert set(found) == {"run.py"}, found
     calls = found["run.py"]
@@ -181,6 +188,47 @@ def test_allow_private_needs_the_typed_line(no_quartz, tmp_path):
     rc = no_quartz.main(_live_args(tmp_path, "--armed", "--allow-private"), opener=opener, out=lines.append,
                         confirm=lambda prompt: "yes")
     assert rc == 3 and any("confirmation" in s for s in lines), lines
+
+
+def test_online_needs_the_typed_line(no_quartz, tmp_path):
+    def opener(*a, **kw):
+        raise AssertionError("the feed was opened before the confirmation")
+
+    lines = []
+    rc = no_quartz.main(_live_args(tmp_path, "--armed", "--online"), opener=opener, out=lines.append,
+                        confirm=lambda prompt: "yes")
+    assert rc == 3 and any("--online" in s and "confirmation" in s for s in lines), lines
+
+
+def test_online_with_the_line_still_refuses_without_the_mode_file(no_quartz, tmp_path):
+    """The typed line alone is not enough: the planted online Arena header is refused (no matchmaking mode file
+    in this checkout), exit 3, no backend."""
+    from bloonsim.live.actuate import DEFAULT_MODE_FILE, ONLINE_CONFIRM, read_mode_file
+
+    assert read_mode_file(DEFAULT_MODE_FILE) != "matchmaking"  # the checkout's dylib is the default build
+    p = _planted_header(tmp_path / "arena.btrace", mode="Arena")
+    lines = []
+    rc = no_quartz.main(_live_args(tmp_path, "--armed", "--online"), opener=_planted_opener(p), out=lines.append,
+                        confirm=lambda prompt: ONLINE_CONFIRM)
+    assert rc == 3 and any("mode file" in s for s in lines), lines
+
+
+def test_window_input_converts_screen_points_to_window_points():
+    from bloonsim.live.run import WindowInput
+    from bloonsim.screen.geometry import WindowInfo
+
+    inner = FakeQuartz()
+    w = WindowInput(inner, lambda: WindowInfo(100.0, 50.0, 800.0, 600.0, 2.0))
+    w.move(150.0, 80.0)
+    w.click(500.0, 400.0)
+    w.down(101.0, 51.0)
+    w.up(899.0, 649.0)
+    w.key("escape")
+    assert inner.events == [("move", 50.0, 30.0), ("click", 400.0, 350.0), ("down", 1.0, 1.0), ("up", 799.0, 599.0),
+                            ("key", "escape")]
+    with pytest.raises(ValueError):
+        w.click(99.0, 60.0)  # outside the window: never sent
+    assert len(inner.events) == 5
 
 
 def test_a_present_stop_file_refuses_arming(no_quartz, tmp_path):
@@ -312,15 +360,21 @@ def test_armed_refused_on_a_calibration_that_does_not_fit(no_quartz, gd, trainin
 
 
 class FakeQuartz:
-    """``QuartzBackend`` stand-in for the positive path: records its construction and every event, posts nothing."""
+    """``InProcBackend`` stand-in for the positive path: records its construction and every event (window points),
+    posts nothing; its segment is live."""
 
     made: list = []
     order: list = []
+    last = None
 
-    def __init__(self, armed=False, hold=0.02):
-        FakeQuartz.made.append(armed)
+    def __init__(self, *a, **kw):
+        FakeQuartz.made.append(True)
         FakeQuartz.order.append("backend")
+        FakeQuartz.last = self
         self.events = []
+
+    def status(self):
+        return True, ""
 
     def move(self, x, y):
         self.events.append(("move", x, y))
@@ -346,7 +400,7 @@ def test_armed_on_an_offline_training_match_builds_the_backend_after_the_guard(m
     import bloonsim.live.run as R
 
     FakeQuartz.made, FakeQuartz.order = [], []
-    monkeypatch.setattr(R, "QuartzBackend", FakeQuartz)
+    monkeypatch.setattr(R, "InProcBackend", FakeQuartz)
     inner_guard = R.guard_reader
 
     def guard(reader, **kw):
@@ -368,6 +422,9 @@ def test_armed_on_an_offline_training_match_builds_the_backend_after_the_guard(m
     rows = [json.loads(x) for x in (tmp_path / "act.jsonl").read_text().splitlines()] if (
         tmp_path / "act.jsonl").exists() else []
     assert all(r["dry_run"] is False for r in rows)
+    # the in-process ring gets window points: every event inside the 800 x 600 window (origin 10, 20 subtracted)
+    ev = [e for e in FakeQuartz.last.events if e[0] != "key"]
+    assert all(0.0 <= e[1] < 800.0 and 0.0 <= e[2] < 600.0 for e in ev), ev[:5]
     lat = [json.loads(x) for x in (tmp_path / "lat.jsonl").read_text().splitlines()]
     assert lat and summ["loop"]["decisions"] == len(lat)
     print(f"\narmed planted run: {len(lat)} decisions, {len(rows)} actuation rows "

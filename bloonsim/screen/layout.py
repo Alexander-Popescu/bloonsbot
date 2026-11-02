@@ -16,7 +16,10 @@ Two layouts ship with the code:
 
 Keys (shared with ``bloonsim.ui.hud.Hud.buttons`` where they exist): ``shop:<i>`` (loadout index), ``up:0``/``up:1``,
 ``sell``, ``target``, ``ability``, ``withdraw``, ``power:<i>`` (power index), ``toggle:camo``, ``toggle:regrow``,
-``send:<bloonset>``, ``send_panel`` (opens/closes the send menu when the client hides it).
+``send:<bloonset>``, ``send_panel`` (opens/closes the send menu when the client hides it), ``aim`` (the tower
+panel's target button of a Mortar: opens the client's target screen; ``live.actuate`` SetAimPoint). The option
+``pending_buttons`` lists keys whose position waits for the owner's screenshot: the planner refuses an action that
+needs one (``aim`` in :func:`live_guess_layout`).
 """
 
 from __future__ import annotations
@@ -274,7 +277,10 @@ def live_guess_layout() -> HudLayout:
         name="live_guess", anchors=anchors, texts=texts, buttons=buttons,
         button_anchor={"send_panel": "bloon_button", "shop:0": "tower_button", "power:0": "powers_button"},
         options={"place_mode": "click", "use_hotkeys": True, "send_panel_always_open": False,
-                 "deselect": "none", "max_shop": 4, "max_powers": 3},
+                 "deselect": "none", "max_shop": 4, "max_powers": 3,
+                 # PLACEHOLDER: the Mortar panel's target button ("aim") is not placed yet: add its rect to the
+                 # calibrated layout_live.json from the owner's screenshot and remove it from this list
+                 "pending_buttons": ["aim"]},
         provisional=True)
 
 
