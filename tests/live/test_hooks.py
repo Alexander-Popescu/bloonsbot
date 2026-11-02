@@ -316,7 +316,7 @@ def test_recorder_gaps_closed_by_v6():
     st = {g.name: g.status for g in RECORDER_GAPS}
     for name in ("low-latency live channel", "wall-clock stamp per frame", "net-tick arrival", "round-ended flag"):
         assert st[name] == CLOSED_V6 == "closed by recorder v6, static checks; live test: G3 session E8"
-    assert st["live online recording"] == "open: user decision, branch live-armed"
+    assert st["live online recording"].startswith("closed 2026-11-01 (branch live-armed")
     assert all(s == "open" for n, s in st.items() if n not in (
         "low-latency live channel", "wall-clock stamp per frame", "net-tick arrival", "round-ended flag",
         "live online recording"))

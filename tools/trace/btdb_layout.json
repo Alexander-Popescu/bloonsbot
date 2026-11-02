@@ -27,6 +27,7 @@
   "child_spacing_half": 0.5,
   "frame_timer_interval": 0.002,
   "gs_net_delegate_offset_to_top": -728,
+  "hack_money_change_cap": 300000.0,
   "nettick_ping_scale": 1000.0,
   "nettick_ping_send_scale": 1000.0,
   "ray_radius_add_moab": -20.0,
@@ -3230,6 +3231,318 @@
    "meaning": "-[NSGLView drawRect:]: drawView only while NSGLView.animating",
    "name": "hide.drawrect_animating",
    "pattern": "cmp\\s+byte ptr \\[rdi \\+ rax\\], 0x0"
+  },
+  {
+   "address": "0x1008b9088",
+   "meaning": "-[NSGLView mouseDown:] -> CInput vtbl+0x10 SetFirstTouch(0, x, y, 0xff, pointer type 1, 1.0)",
+   "name": "input.mousedown_slot",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x10\\]"
+  },
+  {
+   "address": "0x1008b9083",
+   "meaning": "mouseDown: ePointerType 1 = mouse",
+   "name": "input.mousedown_pointer",
+   "pattern": "mov\\s+ecx, 0x1"
+  },
+  {
+   "address": "0x1008b930e",
+   "meaning": "-[NSGLView mouseDragged:] -> CInput vtbl+0x18 SetContinuedTouch (tail jump)",
+   "name": "input.mousedragged_slot",
+   "pattern": "mov\\s+rax, qword ptr \\[rax \\+ 0x18\\]"
+  },
+  {
+   "address": "0x1008b93ba",
+   "meaning": "-[NSGLView mouseMoved:] -> the same CInput vtbl+0x18 SetContinuedTouch: a hover move is a continued touch",
+   "name": "input.mousemoved_slot",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x18\\]"
+  },
+  {
+   "address": "0x1008b914d",
+   "meaning": "-[NSGLView rightMouseDown:] does nothing (push rbp; mov rbp, rsp; pop rbp; ret)",
+   "name": "input.rightmousedown_empty",
+   "pattern": "pop\\s+rbp"
+  },
+  {
+   "address": "0x100850d03",
+   "meaning": "CInput::SetFirstTouch: state = pressed 1 | held 2 (the hover bit 4 cleared by the and -8 before)",
+   "name": "input.first_state",
+   "pattern": "or\\s+eax, 0x3"
+  },
+  {
+   "address": "0x100850d15",
+   "meaning": "SetFirstTouch: the point is written to position types 0 and 1 (+0x10, +0x18)",
+   "name": "input.first_pos",
+   "pattern": "movupd\\s+xmmword ptr \\[rbx \\+ r15 \\+ 0x10\\], xmm0"
+  },
+  {
+   "address": "0x100850e5d",
+   "meaning": "CInput::SetContinuedTouch: pointer type 1 and not held (state bit 2 clear) -> state |= 4 (hover)",
+   "name": "input.cont_hover_flag",
+   "pattern": "or\\s+ecx, 0x4"
+  },
+  {
+   "address": "0x100850e62",
+   "meaning": "SetContinuedTouch: the hover point goes to position type 2 (+0x20); a held touch writes type 1 (+0x18)",
+   "name": "input.cont_hover_type",
+   "pattern": "mov\\s+r12d, 0x2"
+  },
+  {
+   "address": "0x100850e84",
+   "meaning": "SetContinuedTouch: position type r12 at +0x10 + 8 r12",
+   "name": "input.cont_pos",
+   "pattern": "movss\\s+dword ptr \\[r13 \\+ 8\\*r12 \\+ 0x10\\], xmm0"
+  },
+  {
+   "address": "0x100851484",
+   "meaning": "CInput::EndOfFrame: a released mouse touch (pointer type 1) stays in hover state 4",
+   "name": "input.eof_release_hover",
+   "pattern": "mov\\s+dword ptr \\[rcx\\], 0x4"
+  },
+  {
+   "address": "0x10016e258",
+   "meaning": "CTowerManager::Input: point = GetPosition(0, type 1)",
+   "name": "tm.input_point",
+   "pattern": "call\\s+0x100850a92"
+  },
+  {
+   "address": "0x10016e286",
+   "meaning": "CTowerManager::Input: IsTouch(0, state 4 = hover)?",
+   "name": "tm.input_hover_state",
+   "pattern": "call\\s+0x100850a7e"
+  },
+  {
+   "address": "0x10016e29a",
+   "meaning": "... then point = GetPosition(0, type 2), the hover point (it overwrites the manual-target point)",
+   "name": "tm.input_hover_point",
+   "pattern": "call\\s+0x100850a92"
+  },
+  {
+   "address": "0x10016e306",
+   "meaning": "CTowerManager::Input: every tower in target mode 0x80 (ManualPassive) ...",
+   "name": "tm.input_manual_mode",
+   "pattern": "cmp\\s+dword ptr \\[rsi \\+ 0x244\\], 0x80"
+  },
+  {
+   "address": "0x10016e33e",
+   "meaning": "... gets SetManualTargetPosition(point, false) unless the point is on the tower itself; no selection check",
+   "name": "tm.input_manual_set",
+   "pattern": "call\\s+0x1002b2430"
+  },
+  {
+   "address": "0x100101f0c",
+   "meaning": "CAircraftManager::Input: the same rule: IsTouch(0, 4) -> GetPosition(0, 2) for FollowPlayer aircraft",
+   "name": "am.input_hover_point",
+   "pattern": "call\\s+0x100850a92"
+  },
+  {
+   "address": "0x1004e4d43",
+   "meaning": "CManualTargetScreen::Input (ManualActive 0x40, the Mortar): the reticle point is set when the touch is neither held nor hovering, then the screen unloads",
+   "name": "mts.input_set",
+   "pattern": "call\\s+0x1002b2430"
+  },
+  {
+   "address": "0x1002b448a",
+   "meaning": "CBaseTower::NetworkTick: the manual point is sent as a network event when +0x108 is dirty",
+   "name": "tower.manual_net_send",
+   "pattern": "call\\s+0x10005d43f"
+  },
+  {
+   "address": "0x1000105fd",
+   "meaning": "CCryptVar<int>::Get: the two XOR-keyed copies (+0x0 key +0x4, +0x8 key +0xc) must agree ...",
+   "name": "hack.cryptvar_cmp",
+   "pattern": "cmp\\s+ebx, eax"
+  },
+  {
+   "address": "0x100010617",
+   "meaning": "... else CryptVar_HackDetected(name)",
+   "name": "hack.cryptvar_call",
+   "pattern": "call\\s+0x10074e5c5"
+  },
+  {
+   "address": "0x10074e5d2",
+   "meaning": "CryptVar_HackDetected: at most 3 events per process (nMemoryHackTriggers)",
+   "name": "hack.cryptvar_limit",
+   "pattern": "cmp\\s+dword ptr \\[rip \\+ 0x5f7817\\], 0x2"
+  },
+  {
+   "address": "0x10074e5ff",
+   "meaning": "CryptVar_HackDetected: CEvent_HackDetected bit 8",
+   "name": "hack.cryptvar_bit",
+   "pattern": "mov\\s+dword ptr \\[rbp - 0x1c\\], 0x8"
+  },
+  {
+   "address": "0x10002c471",
+   "meaning": "CBloonsTD5Game::HandleEvent(CEvent_HackDetected): *_hackPointer |= the event's bits",
+   "name": "hack.event_or",
+   "pattern": "or\\s+r12d, r15d"
+  },
+  {
+   "address": "0x10002c887",
+   "meaning": "... a bit not seen before raises CEvent_FirstTimeHackerDetected (vtable 0x100bead50)",
+   "name": "hack.first_time",
+   "pattern": "lea\\s+rdx, \\[rip \\+ 0xbbe4d2\\]"
+  },
+  {
+   "address": "0x1004db0fa",
+   "meaning": "CGameScreen::HandleEvent(CEvent_FirstTimeHackerDetected): in an online match (+0x6c4) ...",
+   "name": "hack.surrender_online",
+   "pattern": "cmp\\s+byte ptr \\[rdi \\+ 0x6c4\\], 0x0"
+  },
+  {
+   "address": "0x1004db139",
+   "meaning": "... -> CLostGameEvent: the automatic surrender",
+   "name": "hack.surrender_event",
+   "pattern": "lea\\s+rax, \\[rip \\+ 0x755100\\]"
+  },
+  {
+   "address": "0x10002ce4c",
+   "meaning": "CBloonsTD5Game::GetTreatPlayerAsHacker: cached per frame (gs_bRefreshHacker, cleared in DrawView)",
+   "name": "hack.treat_cached",
+   "pattern": "cmp\\s+byte ptr \\[rip \\+ 0xc3f389\\], 0x1"
+  },
+  {
+   "address": "0x10002cec5",
+   "meaning": "GetTreatPlayerAsHacker_Internal: CBankData::GetValueGetExists('NK_ACCDATA', '0x0A'): the server's value (< 0 amnesty, > 0 hacker)",
+   "name": "hack.treat_bank",
+   "pattern": "call\\s+0x100523996"
+  },
+  {
+   "address": "0x10002cf08",
+   "meaning": "... without a server value: *_hackPointer != 0",
+   "name": "hack.treat_local",
+   "pattern": "cmp\\s+dword ptr \\[rax\\], 0x0"
+  },
+  {
+   "address": "0x100035564",
+   "meaning": "CBloonsTD5Game::DataSpotCheck: profile CCryptVar<u64> values above fixed caps -> 'InvalidData1' / 'InvalidData2', bit 0x100",
+   "name": "hack.spotcheck_cap",
+   "pattern": "cmp\\s+rax, 0x5571c795"
+  },
+  {
+   "address": "0x1001de2b9",
+   "meaning": "CEndGameScreen::Init -> DataSpotCheck(int&) (CWinScreen::Init too): end of match only",
+   "name": "hack.spotcheck_endgame",
+   "pattern": "call\\s+0x1000354ba"
+  },
+  {
+   "address": "0x10066a01e",
+   "meaning": "CTowerUpgradeScreen_Phone::ButtonPressed: cash unchanged after RemoveMoney -> hack bit 0x100",
+   "name": "hack.upgrade_cash",
+   "pattern": "ucomisd\\s+xmm0, xmm1"
+  },
+  {
+   "address": "0x10066aa15",
+   "meaning": "CTowerUpgradeScreen_Phone::ButtonPressed: a value of 300001 or more -> hack ('tu_p')",
+   "name": "hack.upgrade_cap",
+   "pattern": "cmp\\s+r14d, 0x493e1"
+  },
+  {
+   "address": "0x1005976c6",
+   "meaning": "CMoneyChangeTask::FireAt: an amount above 300000 -> hack ('ic')",
+   "name": "hack.money_task_cap",
+   "pattern": "ucomiss\\s+xmm0, dword ptr \\[rip \\+ 0x58d023\\]"
+  },
+  {
+   "address": "0x100247fb9",
+   "meaning": "CGameProfile::AddHealth: 1001 or more lives at once -> hack ('AddHealth')",
+   "name": "hack.addhealth_cap",
+   "pattern": "cmp\\s+esi, 0x3e9"
+  },
+  {
+   "address": "0x10002ac75",
+   "meaning": "CBloonsTD5Game::HandleEvent(CBankDataAvailable): the server's bank data can raise CEvent_HackDetected itself",
+   "name": "hack.bank_event",
+   "pattern": "call\\s+0x10024fb2c"
+  },
+  {
+   "address": "0x1002927d8",
+   "meaning": "CLiNKMatchmakingScreen::LookForQuickMatch: *_hackPointer goes into the CMatchmakingBlueprint (the hacker pool is client-reported)",
+   "name": "hack.matchmaking_flag",
+   "pattern": "lea\\s+rax, \\[rip \\+ 0xadf521\\]"
+  },
+  {
+   "address": "0x10026a983",
+   "meaning": "CPlayerProfileV1::Save: 'DetectedHacks' = *_hackPointer in the profile JSON",
+   "name": "hack.save",
+   "pattern": "lea\\s+rax, \\[rip \\+ 0xb07376\\]"
+  },
+  {
+   "address": "0x10002cf97",
+   "meaning": "CBloonsTD5Game::UpdateVersionString: bit 0x20 of the flags changes the shown version string",
+   "name": "hack.version_bit",
+   "pattern": "test\\s+r12b, 0x20"
+  },
+  {
+   "address": "0x1005bd455",
+   "meaning": "CMainMenuScreen::ProcessHackerAmnesty -> ClearDetectedHacks(mask) from the server's amnesty event",
+   "name": "hack.amnesty_clear",
+   "pattern": "call\\s+0x1000eca68"
+  },
+  {
+   "address": "0x10001caff",
+   "meaning": "CBloonsTD5Game::CalculateDataHash: OpenFile('Assets/data.jet') ...",
+   "name": "hash.open_file",
+   "pattern": "call\\s+0x100843756"
+  },
+  {
+   "address": "0x10001cb53",
+   "meaning": "... MD5Update over the whole file in 1 KiB reads ...",
+   "name": "hash.md5_update",
+   "pattern": "call\\s+0x1007fab7a"
+  },
+  {
+   "address": "0x10001cbd7",
+   "meaning": "... then the hex digest + 0xbaadf00d + 0x11797c280815fb56 is hashed again (GetDataHash)",
+   "name": "hash.salt",
+   "pattern": "movabs\\s+rsi, 0x11797c280815fb56"
+  },
+  {
+   "address": "0x10001d5a8",
+   "meaning": "CBloonsTD5Game::LoadContent: SetDataHashPartial(HexStringToValue(part of the hash)) -> _g_DataHashPartial",
+   "name": "hash.partial_set",
+   "pattern": "call\\s+0x1000ec9f4"
+  },
+  {
+   "address": "0x10007ec08",
+   "meaning": "MatchmakingBuckets::CExpansionSchedule::GetBucketsAtTime reads GetDataHashPartial",
+   "name": "hash.partial_matchmaking",
+   "pattern": "call\\s+0x1000eca26"
+  },
+  {
+   "address": "0x1006d3d2d",
+   "meaning": "NLeaderboard::SubmitScore reads GetDataHashPartial (sent with the score)",
+   "name": "hash.partial_leaderboard",
+   "pattern": "call\\s+0x1000eca26"
+  },
+  {
+   "address": "0x10001d5e6",
+   "meaning": "LoadContent: DGAnalytics::SetKey('Build', the data hash partial) on every analytics event",
+   "name": "hash.analytics_key",
+   "pattern": "call\\s+0x10080a3e8"
+  },
+  {
+   "address": "0x10002c4ca",
+   "meaning": "HandleEvent(CEvent_HackDetected): DGAnalyticsData('DetectedHack') with 'Hacks' = the bitmask and 'varname'",
+   "name": "anal.detected_hack",
+   "pattern": "call\\s+0x100912c38"
+  },
+  {
+   "address": "0x1005c35d2",
+   "meaning": "CMainMenuScreen::SendStartSessionEvent: *_hackPointer in the 'startSession' analytics event",
+   "name": "anal.start_session_flags",
+   "pattern": "lea\\s+rax, \\[rip \\+ 0x7ae727\\]"
+  },
+  {
+   "address": "0x1004dd54e",
+   "meaning": "CGameScreen::SendSentWaveAnalytic: 'receivedBloonWave' (type, count, camo, regen, current_round, send_offset, opponent_id, ...)",
+   "name": "anal.sent_wave",
+   "pattern": "call\\s+0x100912c38"
+  },
+  {
+   "address": "0x1004dc3d2",
+   "meaning": "CGameScreen::HandleGameNetTick: 'roundTimeCheck' (game_duration, myRound, myGameTime, opponentRound, opponentGameTime) at the configured rounds",
+   "name": "anal.round_time_check",
+   "pattern": "call\\s+0x100912c38"
   }
  ],
  "functions": {
@@ -3683,6 +3996,15 @@
  "strings": {
   "0x100b496dc": "Assault",
   "0x100b49bae": "map",
+  "0x100b4c3ff": "Assets/data.jet",
+  "0x100b4c499": "Build",
+  "0x100b4cd19": "NK_ACCDATA",
+  "0x100b4cd24": "0x0A",
+  "0x100b4cd29": "DetectedHack",
+  "0x100b4cd36": "Hacks",
+  "0x100b4cdee": "varname",
+  "0x100b4dd8c": "InvalidData1",
+  "0x100b4dd99": "InvalidData2",
   "0x100b506fb": "name",
   "0x100b581ba": "MaxMoney",
   "0x100b5a6e0": "likes",
@@ -3703,7 +4025,10 @@
   "0x100b60d21": "state",
   "0x100b62c6a": "left",
   "0x100b62c6f": "right",
+  "0x100b63c7c": "InvalidData3",
   "0x100b6799c": "Assets/JSON/LevelDefinitions/",
+  "0x100b69787": "AddHealth",
+  "0x100b6abc2": "DetectedHacks",
   "0x100b6cbf3": "createdAt:>%llu",
   "0x100b6cc62": "_exists_: (",
   "0x100b7091c": "metadata.matchmaking_version: (",
@@ -3718,6 +4043,11 @@
   "0x100b74239": "metadata.players.host.name",
   "0x100b74254": "metadata.players.guest.name",
   "0x100b74270": "running",
+  "0x100b7ced5": "gameTimeCheck",
+  "0x100b7cfb2": "roundTimeCheck",
+  "0x100b7d0bd": "receivedBloonWave",
+  "0x100b7fd9b": "towerPlaced",
+  "0x100b8869a": "tu_p",
   "0x100b988c0": "",
   "0x100b9c8eb": "hint",
   "0x100b9c8f0": "offset"

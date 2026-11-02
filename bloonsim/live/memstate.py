@@ -195,10 +195,11 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
         "live online recording",
         "everything (the bot plays matchmaking)",
         "recorder.cpp classify(): a live online match (not spectating, CGameScreen+0x6c4 set, "
-        "_g_bSkipGameConnection clear) puts the recorder DORMANT unless BTDB_TRACE_ALLOW_ONLINE=private. A live bot "
-        "needs a mode that stays armed in matchmaking (user decision; ban-risk caveats RUNBOOK §0 apply).",
-        "none: offline validation only until the user enables it",
-        "open: user decision, branch live-armed"),
+        "_g_bSkipGameConnection clear) puts the recorder DORMANT unless BTDB_TRACE_ALLOW_ONLINE=private, or "
+        "=matchmaking in a dylib built with build.py --matchmaking-mode (mode file; launch_traced.py "
+        "--allow-matchmaking + typed line; ring only, input allowed in the bot's own match; RUNBOOK §0).",
+        "none: static checks and launcher tests only; the first online match validates it",
+        "closed 2026-11-01 (branch live-armed, compiled out by default); live test: the first armed online match"),
     RecorderGap(
         "low-latency live channel",
         "Observation age (the decision layer's reaction delay)",
