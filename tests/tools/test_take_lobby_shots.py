@@ -92,7 +92,7 @@ class FakeGame:
         return r
 
     def grab(self):
-        return np.full((8, 12, 3), self.i % 255, np.uint8), WIN
+        return np.full((8, 12, 3), (self.i * 37) % 256, np.uint8), WIN  # every screen a clearly different frame
 
     def locate(self, frame, win, template):
         return self.cur.get("finds", {}).get(template)
@@ -145,9 +145,9 @@ def S(state: str = "UNKNOWN", classes=(), **kw) -> dict:
 
 SETTINGS = (43.6, 628.9, 0.96)
 QUICK = (340.9, 387.7, 0.9)
-#: run 3 (2026-11-01): Quick Play opens CSelectPlayScreen; the arena screen's class is not known yet
+#: run 3 (2026-11-01): Quick Play opens CSelectPlayScreen; run 4: BATTLE ARENAS opens CRoomSelectScreen under the menu
 SELECT_PLAY = ("CSelectPlayScreen",)
-ARENA = ("CArenaRoomsScreen",)
+ARENA = ("CMainMenuScreen", "CRoomSelectScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen")
 
 
 def offline_steps() -> list[dict]:
@@ -341,21 +341,63 @@ def test_no_mortar_in_the_loadout_skips_the_mortar_shots(tmp_path):
     assert not [r for r in log.kinds("click") if "mortar" in r["name"].lower()]
 
 
-def test_no_practice_on_the_arena_screen_stops_without_clicking_there(tmp_path):
-    # rooms on the arena screen (a room's art would score anything): no practice art, no practice word -> stop
+def arena_pages(n: int, practice_on: int | None, *, after=()) -> list[dict]:
+    """Main menu -> Quick Play -> the carousel opened on its LAST page (n pages; each left turn shows the previous
+    one, a new frame each time); practice art on page ``practice_on`` (1 = the first page)."""
     steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": QUICK}),
-             S("UNKNOWN", SELECT_PLAY, finds={"main_menu/icon_championship": (540.0, 364.0, 0.85)}),
-             S("UNKNOWN", ARENA, finds={"lobby_screen/practice_icon": (500.0, 650.0, 0.5),
-                                        "word:oetztype_30_yellow_grey_stroke:PRACTICE": (500.0, 650.0, 0.88)})]
-    game = FakeGame(steps)
+             S("UNKNOWN", SELECT_PLAY)]
+    for p in range(n, 0, -1):
+        finds = {"lobby_screen/practice_icon": (500.0, 650.0, 0.9 if p == practice_on else 0.44),
+                 "word:oetztype_30_yellow_grey_stroke:PRACTICE": (520.0, 690.0, 0.54)}
+        steps.append(S("UNKNOWN", ARENA, finds=finds, page=p))
+    return steps + list(after)
+
+
+def test_carousel_pages_left_to_the_practice_button(tmp_path):
+    game = FakeGame(arena_pages(3, 1, after=[S("UNKNOWN", GAME)]))
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    clicks = [(r["name"], r["source"]) for r in log.kinds("click")]
+    assert clicks[:5] == [("main_menu.quick_play", "discovered"), ("quick_play.battle_arenas", "fixed"),
+                          ("arena.page_left", "fixed"), ("arena.page_left", "fixed"), ("arena.practice", "discovered")]
+    left = [r for r in log.kinds("click") if r["name"] == "arena.page_left"]
+    assert all((r["x"], r["y"]) == TL.ARENA_LEFT for r in left)
+    assert log.kinds("click")[4]["page"] == 2
+    for f in ("nav_arena.png", "nav_arena_1.png", "nav_arena_2.png"):
+        assert (tmp_path / f).is_file()
+    assert "in_match.png" in summary["taken"]
+
+
+def test_carousel_that_does_not_change_stops_without_a_room_click(tmp_path):
+    # the last screen of the fake game stays: the page turn changes nothing -> the first page, no practice -> stop
+    game = FakeGame(arena_pages(1, None))
     summary, log = run(game, tmp_path, ["in_match.png"])
     assert not summary["ok"] and "no practice button on the arena screen" in summary["stop"]
     assert [(r["name"], r["source"]) for r in log.kinds("click")] == [
-        ("main_menu.quick_play", "discovered"), ("quick_play.battle_arenas", "discovered")]
-    assert (tmp_path / "nav_arena.png").is_file() and game.i == 2  # still on the arena screen: nothing clicked
+        ("main_menu.quick_play", "discovered"), ("quick_play.battle_arenas", "fixed"), ("arena.page_left", "fixed")]
+    assert log.kinds("arena_page")[0]["diff"] == 0.0
+    assert (tmp_path / "nav_arena.png").is_file() and (tmp_path / "nav_arena_1.png").is_file()
     unk = log.kinds("unknown")[0]
     assert unk["classes"] == list(ARENA) and (tmp_path / unk["screenshot"]).is_file()
     assert game.quit_calls == 1
+
+
+def test_carousel_page_cap(tmp_path):
+    game = FakeGame(arena_pages(12, None))
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    assert not summary["ok"] and "page cap" in summary["stop"]
+    names = [r["name"] for r in log.kinds("click")]
+    assert names.count("arena.page_left") == TL.MAX_ARENA_PAGES - 1
+    assert set(names) == {"main_menu.quick_play", "quick_play.battle_arenas", "arena.page_left"}
+    assert (tmp_path / f"nav_arena_{TL.MAX_ARENA_PAGES - 1}.png").is_file()
+    assert game.quit_calls == 1
+
+
+def test_a_page_turn_that_leaves_the_arena_screen_stops(tmp_path):
+    steps = arena_pages(1, None) + [S("UNKNOWN", ("CLiNKMatchmakingScreen",))]
+    game = FakeGame(steps)
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    assert not summary["ok"] and "left the arena screen" in summary["stop"]
+    assert [r["name"] for r in log.kinds("click")][-1] == "arena.page_left" and game.quit_calls == 1
 
 
 def test_practice_found_by_its_word_at_the_word_score(tmp_path):

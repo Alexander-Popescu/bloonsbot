@@ -474,9 +474,13 @@ shot, `--only` picks some, `--no-launch` uses a game already running with the dy
 binary with the recorder dylib (features `trace,screen,input`; no online variable), waits for the dylib, the
 in-process input, the window and the main menu, and walks by itself: settings -> `settings_version.png`, Weekly Boards
 -> `weekly_leaderboard.png`, then a **Training** match: Quick Play (`CSelectPlayScreen`) -> BATTLE ARENAS -> the arena
-screen, saved as `nav_arena.png` -> its practice button (art `lobby_screen/practice_icon`, else the word PRACTICE /
-TRAINING at 0.92; run 3 showed neither Quick Play's five modes nor Social Play's `CSocialPlayScreen` has one; nothing
-else on the arena screen is ever clicked, a room click would queue) -> ready: `in_match.png`; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
+screen (`CRoomSelectScreen` under `CMainMenuScreen`: a carousel of room pages, opened on the last page used), saved as
+`nav_arena.png` -> its practice button (art `lobby_screen/practice_icon`, else the word PRACTICE / TRAINING /
+PRACTICE MODE / TRAINING MODE at 0.92), searched page by page: the LEFT chevron (fixed point (63, 401)) turns to the
+previous page, each saved as `nav_arena_<n>.png`, until a turn changes nothing (the first page) or 8 pages; run 3
+showed neither Quick Play's five modes nor Social Play's `CSocialPlayScreen` has one, run 4 that the opened page has
+none. Nothing but the chevron and the practice button is ever clicked there (a room click would queue) -> ready:
+`in_match.png`; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
 change the loadout) on our field at the first spot the trace confirms -> selected -> `in_match_mortar_target.png`;
 with `--mortar-target X,Y` (window points of its target button, read from that shot) the aim screen ->
 `in_match_mortar_aim_screen.png`; Escape; the pause menu's home -> `end_training.png`; then it quits the game. Which

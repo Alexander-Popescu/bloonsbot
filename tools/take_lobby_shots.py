@@ -20,8 +20,9 @@ Usage (from the repo root)::
 **Autonomous (default).** Launches the game binary with the recorder dylib (``bloonsim.btv.process.launch``,
 features ``trace,screen,input``; no online variable is set), waits for the dylib, the window and the main menu, then
 walks: settings (``settings_version.png``), the Weekly Boards (``weekly_leaderboard.png``, the Battles TV script's
-route), a Training match (Quick Play -> BATTLE ARENAS -> ``nav_arena.png`` -> the practice button on the arena screen,
-by its art or its word, nothing else there is clicked -> ready -> ``in_match.png``; a Mortar
+route), a Training match (Quick Play -> BATTLE ARENAS -> ``nav_arena.png`` -> the practice button on the arena
+carousel, by its art or its word, paging left with the chevron (``nav_arena_<n>.png``) until found, the first page or
+8 pages; nothing else there is clicked -> ready -> ``in_match.png``; a Mortar
 from the match's own loadout (the trace's setup record) placed on our field, selected (``in_match_mortar_target.png``),
 its target button when ``--mortar-target X,Y`` gives it (``in_match_mortar_aim_screen.png``), Escape; then the pause
 menu's home button -> ``end_training.png``), and quits the game. Which screen the game is on comes from the dylib's
@@ -242,6 +243,14 @@ SOCIAL_FIXED = (341.0, 524.8)
 QUICK_FIXED = (340.9, 387.7)
 #: Quick Play's BATTLE ARENAS button (CSelectPlayScreen, run 3 2026-11-01: the top of five, highlighted)
 ARENAS_FIXED = (540.0, 364.0)
+#: the arena screen's carousel chevrons (CRoomSelectScreen, run 4 2026-11-01): left = towards the first page. Only the
+#: left one is ever clicked (paging); the room cards, BACK and WEEKLY COMPETITION never are
+ARENA_LEFT = (63.0, 401.0)
+ARENA_RIGHT = (1025.0, 401.0)
+#: pages of the arena carousel looked at for the practice button (run 4: six pages, opened on the last one used)
+MAX_ARENA_PAGES = 8
+#: a page click that changes the frame less than this (mean absolute difference, 0-255) hit the carousel's end
+PAGE_DIFF = 2.0
 PAUSE_FIXED = (542.0, 708.5)
 SHOP_CARDS = ((129.0, 681.0), (188.0, 681.0), (248.0, 681.0), (307.0, 681.0))
 #: candidate Mortar spots on our (left) field, tried in order until the trace shows a new tower of ours
@@ -262,7 +271,7 @@ FIND_SCORE = 0.8
 #: the practice button's label as a word (the game's bitmap fonts). Words are a weaker vote than the art: on the real
 #: main menu 'NEWS' scored 0.96 in oetztype_30_yellow_grey_stroke at its label but 0.90 in another font on the title,
 #: and a wrong click on the arena screen could join a room, so a word counts only at WORD_SCORE
-PRACTICE_WORDS = tuple(f"word:{f}:{t}" for t in ("PRACTICE", "TRAINING")
+PRACTICE_WORDS = tuple(f"word:{f}:{t}" for t in ("PRACTICE", "TRAINING", "PRACTICE MODE", "TRAINING MODE")
                        for f in ("oetztype_30_yellow_grey_stroke", "banner_red_stroke"))
 WORD_SCORE = 0.92
 #: Quick Play's mode menu (its class, run 3)
@@ -280,6 +289,10 @@ SEEN_CLASSES = {
     "CSelectPlayScreen": "Quick Play's mode menu: BATTLE ARENAS, CARD BATTLES, ASSAULT MODE, DEFENSE MODE, BATTLE "
                          "SCHOOL (no practice button)",
     "CSocialPlayScreen": "Social Play: TOURNAMENTS, PLAY WITH FRIENDS (no practice button)",
+    # run 4 (2026-11-01)
+    "CRoomSelectScreen": "BATTLE ARENAS' room carousel, a child of CMainMenuScreen: room cards, 6 pages (opened on the "
+                         "last page used), chevrons left (63, 401) / right (1025, 401), BACK bottom-left, WEEKLY "
+                         "COMPETITION bottom-right; the practice entry is on another page",
 }
 #: screens a wait passes through without a verdict (memscreen LOADING = CTransitionScreen)
 TRANSIENT = r"^(CDGSplashScreen|CTransitionScreen)$"
@@ -292,6 +305,7 @@ CLASSES = {
     "leaderboard": r"^CLeaderboardScreen$",
     "game": r"^CGameScreen$|GameHud",
     "lobby": r"Lobby",
+    "rooms": r"^CRoomSelectScreen$",  # BATTLE ARENAS' carousel (run 4), a child of CMainMenuScreen
     "matchmaking": r"Matchmak",
     "end": r"^(CEndGameScreen|CWinScreen|CGameOverScreen)$",
     "target": r"ManualTarget",
@@ -365,6 +379,15 @@ class Timeouts:
     settle_s: float = 3.0  # after a screen appears, before its shot (animations, rows loading)
 
 
+def frame_diff(a: Any, b: Any) -> float | None:
+    """Mean absolute difference of two frames (0-255); None when one is missing or the shapes differ."""
+    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
+        return None
+    import numpy as np
+
+    return float(np.mean(np.abs(a.astype(np.int16) - b.astype(np.int16))))
+
+
 def _pts(row: Any) -> str:
     return f"({row[0]:.1f}, {row[1]:.1f})"
 
@@ -390,6 +413,7 @@ class Nav:
         self.skipped: dict[str, str] = {}
         self.input_closed = False
         self.win: Any = None
+        self.last_frame: Any = None  # the frame of the last save()
         self._last_classes: tuple[str, ...] | None = None
 
     # ---- primitives ----
@@ -455,6 +479,7 @@ class Nav:
         from bloonsim.screen.imaging import save_png
 
         frame, win = self.grab()
+        self.last_frame = frame
         self.out.mkdir(parents=True, exist_ok=True)
         save_png(self.out / name, frame)
         row = shot_row(name, frame, win)
@@ -642,9 +667,9 @@ class Nav:
         self.main_menu("weekly: back to the main menu")
 
     def open_arenas(self, step: str) -> ScreenRead:
-        """Main menu -> Quick Play (CSelectPlayScreen) -> BATTLE ARENAS -> the arena screen (its class is not known
-        yet: any new top screen that is not CSelectPlayScreen, logged), saved as ``nav_arena.png``. Nothing on the
-        arena screen is clicked here: a room click starts matchmaking."""
+        """Main menu -> Quick Play (CSelectPlayScreen) -> BATTLE ARENAS -> the arena screen (CRoomSelectScreen under
+        CMainMenuScreen, run 4; logged), saved as ``nav_arena.png``. Nothing on the arena screen is clicked here: a
+        room click starts matchmaking."""
         base = self.main_menu(f"{step}: main menu")
         self.press("main_menu.quick_play", T_QUICK, QUICK_FIXED)
         r = self.wait(f"{step}: quick play menu", None, change_from=base.classes)
@@ -654,7 +679,7 @@ class Nav:
         self.sleep(1.5)
         self.save("nav_quick_play.png", shows="what Quick Play opens (CSelectPlayScreen)", diagnostic=True)
         self.press("quick_play.battle_arenas", T_ARENA, ARENAS_FIXED)
-        r = self.wait(f"{step}: arena screen", None, change_from=r.classes, not_top=SELECT_PLAY)
+        r = self.wait(f"{step}: arena screen", CLASSES["rooms"], change_from=r.classes, not_top=SELECT_PLAY)
         self.log.row("arena_screen", classes=list(r.classes))
         if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
             raise self.unknown(f"{step}: arena screen", r, "a matchmaking / lobby / game screen right after BATTLE "
@@ -668,17 +693,44 @@ class Nav:
         """Main menu -> Quick Play -> BATTLE ARENAS -> the practice button (run 3, 2026-11-01: neither Quick Play's
         CSelectPlayScreen nor Social Play's CSocialPlayScreen has one; as on the mobile client it sits on the arena
         screen). Found by its art, else by the word PRACTICE / TRAINING at :data:`WORD_SCORE`; nothing else on the
-        arena screen is ever clicked. Returns the arena screen's read (before the practice click)."""
+        arena screen is ever clicked. Returns the arena screen's read (before the practice click).
+
+        Run 4: the arena screen (CRoomSelectScreen) is a carousel of room pages opened on the last page used; the
+        practice entry is on another page. So each page is searched, then the LEFT chevron (fixed point) turns to the
+        previous page, ``nav_arena_<n>.png`` is saved, and the walk ends when a turn no longer changes the frame
+        (mean absolute difference < :data:`PAGE_DIFF`: the first page) or after :data:`MAX_ARENA_PAGES` pages. The
+        chevron is the only other click on that screen; a turn that leaves the screen stops the run."""
         r = self.open_arenas("training")
-        hit = self.find("training: practice on the arena screen", T_PRACTICE)
-        if hit is None:
-            hit = self.find("training: practice word on the arena screen", PRACTICE_WORDS, min_score=WORD_SCORE)
-        if hit is None:
-            self.log.row("practice_missing", menu="arena")
-            raise self.unknown("training: practice button", self.read(), "no practice button on the arena screen "
-                                                                         "(art or word); see nav_arena.png")
-        self.click(hit[0], hit[1], "arena.practice", "discovered", template=hit[3], score=round(hit[2], 3))
-        return r
+        prev = self.last_frame
+        why = ""
+        for page in range(MAX_ARENA_PAGES):
+            hit = self.find(f"training: practice on arena page {page}", T_PRACTICE)
+            if hit is None:
+                hit = self.find(f"training: practice word on arena page {page}", PRACTICE_WORDS,
+                                min_score=WORD_SCORE)
+            if hit is not None:
+                self.click(hit[0], hit[1], "arena.practice", "discovered", template=hit[3], score=round(hit[2], 3),
+                           page=page)
+                return r
+            if page == MAX_ARENA_PAGES - 1:
+                why = f"no practice button on the arena screen ({MAX_ARENA_PAGES} pages seen: the page cap)"
+                break
+            self.click(ARENA_LEFT[0], ARENA_LEFT[1], "arena.page_left", "fixed", page=page)
+            self.sleep(1.5)
+            now = self.read()
+            if now.classes != r.classes or now.has(CLASSES["matchmaking"]) or now.has(CLASSES["lobby"]):
+                raise self.unknown("training: arena pages", now, "the page turn left the arena screen (stopped)")
+            self.save(f"nav_arena_{page + 1}.png", shows=f"arena page {page + 1} to the left of the first one",
+                      diagnostic=True)
+            diff = frame_diff(prev, self.last_frame)
+            self.log.row("arena_page", page=page + 1, diff=None if diff is None else round(diff, 2))
+            if diff is not None and diff < PAGE_DIFF:
+                why = (f"no practice button on the arena screen ({page + 1} page(s) seen; the last page turn changed "
+                       f"nothing: the carousel's first page)")
+                break
+            prev = self.last_frame
+        self.log.row("practice_missing", menu="arena")
+        raise self.unknown("training: practice button", self.read(), f"{why}; see nav_arena*.png")
 
     def training(self) -> None:
         self.say("training match ...")
