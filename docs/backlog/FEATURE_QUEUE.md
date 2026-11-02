@@ -207,9 +207,17 @@ E4, E5.
   Tests `tests/live/test_lobby.py`, `test_flagsign.py`. Open: the detector for the lobby states (templates or memory
   class names, from the same screenshots), the guesses listed in the `lobby.py` docstring (tower list opened from a
   slot, a `ready` button, one `ok` on the connection-lost dialog), wiring the hook into the live runner.
-- **Screenshots the owner takes** (one window size for all; `screen_calibration/lobby/`; guided capture:
-  `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`, read-only, opens the game and captures at each
-  Enter; the same list is `docs/io/LIVE_CALIBRATION.md` §9):
+- **Screenshots** (one window size for all; `screen_calibration/lobby/`; the same list and the run notes are
+  `docs/io/LIVE_CALIBRATION.md` §9). `python3 -I tools/venv_run.py . tools/take_lobby_shots.py` (branch
+  `shots-nav`) now walks the game **by itself** and quits it when done: it launches the game with the recorder
+  (`trace,screen,input`, no online variable), reads the screen from the dylib's screen segment, clicks through the
+  in-process ring only, and takes `settings_version.png`, `weekly_leaderboard.png` and, in an offline Training match,
+  `in_match.png`, `in_match_mortar_target.png` (when the loadout holds a Mortar), `in_match_mortar_aim_screen.png`
+  (only with `--mortar-target X,Y`) and `end_training.png`. `--arena` (off by default; real matchmaking, the match
+  runs with no input and is lost) adds `lobby_loadout.png`, `lobby_wait.png`, `end_loss.png`, and the two select
+  screens once the lobby maps hold `slot[0]` / `power_slot[0]`; it needs `--arena-room X,Y` from a first run's
+  `nav_arena_rooms.png`. `end_win.png` and the three disconnect screens stay `--guided` (Enter captures). Any
+  unknown screen or timeout saves `unknown_<state>_<time>.png`, logs it in `nav.jsonl` and quits the game.
 
   | file | screen | what must be visible |
   |---|---|---|
@@ -227,6 +235,7 @@ E4, E5.
   | `settings_version.png` | settings screen (flag check) | the version string |
   | `in_match_mortar_target.png` | a match with a Mortar placed and selected, its panel open | the target button that opens the aim screen (the aim actuator's `aim` placeholder) |
   | `in_match_mortar_aim_screen.png` | the Mortar's aim screen, before any click | the reticle over the map |
+  | `end_training.png` | right after leaving a Training match through the pause menu's home | whatever the client shows then |
 
 ## 8. Ladder model (added 2026-11-01, review §6.1, §7.12; **the owner's, not a plan item, since 2026-11-01**)
 

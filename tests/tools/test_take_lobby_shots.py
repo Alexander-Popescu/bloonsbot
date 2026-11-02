@@ -1,0 +1,415 @@
+"""``tools/take_lobby_shots.py`` autonomous mode, on a fake game (nothing launches, nothing reaches a game).
+
+The fake game is a list of screens: each input (click / key) moves to the next one, a screen with ``polls`` also moves
+on after that many reads of the screen segment; the fake ``locate`` answers from the current screen's ``finds``
+(window points + score), the fake detector from its ``detect``; the fake trace reports our loadout and one placed
+tower once the game has had ``place_after`` inputs. Captures are written to ``tmp_path`` (tiny frames).
+
+The last test runs the real art locator on the real main-menu shots of ``screen_calibration/btv/shots/`` (git-ignored
+real-client data: skipped where the folder or ``assets_local/`` is absent).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+_TOOL = Path(__file__).resolve().parents[2] / "tools" / "take_lobby_shots.py"
+_spec = importlib.util.spec_from_file_location("_t_take_lobby_shots", _TOOL)
+TL = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = TL  # the tool's dataclasses look their module up
+_spec.loader.exec_module(TL)
+
+WIN = SimpleNamespace(x_pt=0.0, y_pt=0.0, w_pt=1089.0, h_pt=770.0, backing_scale=2.0)
+MM = ("CMainMenuScreen",)
+GAME = ("CGameScreen",)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, s: float) -> None:
+        self.now += max(0.0, float(s))
+
+
+class FakeGame:
+    """Process + backend + screen segment + capture of a planted screen sequence."""
+
+    pid = 4242
+
+    def __init__(self, steps: list[dict]) -> None:
+        self.steps = steps
+        self.i = 0
+        self.reads = 0
+        self.inputs: list[tuple] = []
+        self.quit_calls = 0
+        self._alive = True
+
+    @property
+    def cur(self) -> dict:
+        return self.steps[self.i]
+
+    def _next(self) -> None:
+        if self.i < len(self.steps) - 1:
+            self.i += 1
+        self.reads = 0
+
+    # backend
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self.inputs.append(("click", round(x, 1), round(y, 1)))
+        self._next()
+
+    def key(self, name: str) -> None:
+        self.inputs.append(("key", name))
+        self._next()
+
+    # process
+    def alive(self) -> bool:
+        return self._alive
+
+    def quit(self, grace_s: float = 10.0) -> str:
+        self.quit_calls += 1
+        self._alive = False
+        return "term"
+
+    # screen segment / capture / art
+    def read(self):
+        st = self.cur
+        r = TL.ScreenRead(st.get("state", "UNKNOWN"), tuple(st.get("classes", ())))
+        self.reads += 1
+        if st.get("polls") is not None and self.reads >= st["polls"]:
+            self._next()
+        return r
+
+    def grab(self):
+        return np.full((8, 12, 3), self.i % 255, np.uint8), WIN
+
+    def locate(self, frame, win, template):
+        return self.cur.get("finds", {}).get(template)
+
+    def detect(self, frame) -> str:
+        return self.cur.get("detect", "UNKNOWN")
+
+
+class FakeTrace:
+    def __init__(self, game: FakeGame, towers: list[str] | None, place_after: int) -> None:
+        self.game, self._towers, self.place_after = game, towers, place_after
+
+    def loadout(self):
+        return self._towers
+
+    def towers(self) -> int:
+        return 1 if len(self.game.inputs) >= self.place_after else 0
+
+
+class Log:
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def row(self, kind: str, **kw) -> dict:
+        r = {"kind": kind, **kw}
+        self.rows.append(r)
+        return r
+
+    def kinds(self, kind: str) -> list[dict]:
+        return [r for r in self.rows if r["kind"] == kind]
+
+
+def world(game: FakeGame, clock: Clock, trace=None, lobby_points=None):
+    return TL.World(proc=game, read_screen=game.read, grab=game.grab, backend=game, locate=game.locate,
+                    detect=game.detect, popup_button=None, trace=trace, lobby_points=lobby_points or {},
+                    sleep=clock.sleep, clock=clock)
+
+
+def run(game: FakeGame, tmp_path: Path, wanted, trace=None, **kw):
+    clock, log = Clock(), Log()
+    summary = TL.run_autonomous(world(game, clock, trace, kw.pop("lobby_points", None)), tmp_path, log,
+                                wanted=wanted, echo=None, **kw)
+    return summary, log
+
+
+def S(state: str = "UNKNOWN", classes=(), **kw) -> dict:
+    return {"state": state, "classes": classes, **kw}
+
+
+SETTINGS = (43.6, 628.9, 0.96)
+SOCIAL = (341.0, 524.8, 0.86)
+
+
+def offline_steps() -> list[dict]:
+    return [
+        S("MAIN_MENU", MM, detect="NEWS"),  # 0: the news panel over the menu -> its fixed BACK
+        S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"shared_sheet/settings_icon": SETTINGS}),  # 1
+        S("UNKNOWN", ("CSettingsScreen",), finds={"lobby_screen/back_icon": (60.0, 700.0, 0.9)}),  # 2
+        S("MAIN_MENU", MM, detect="MAIN_MENU"),  # 3: weekly boards (fixed point)
+        S("LEADERBOARD", ("CLeaderboardScreen",)),  # 4: back (fixed point)
+        S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),  # 5
+        S("UNKNOWN", ("CSocialScreen",), finds={"lobby_screen/practice_icon": (500.0, 400.0, 0.9)}),  # 6
+        S("UNKNOWN", ("CLobbyScreen",), finds={"lobby_screen/ready_icon": (900.0, 700.0, 0.92)}),  # 7
+        S("UNKNOWN", GAME),  # 8: in_match; the Mortar's shop card
+        S("UNKNOWN", GAME + ("CTowerPlacementScreen",)),  # 9: the field click places it
+        S("UNKNOWN", GAME),  # 10: select it
+        S("UNKNOWN", GAME + ("CUpgradeScreen",)),  # 11: target panel shot; escape
+        S("UNKNOWN", GAME, finds={"in_game_hud/pause_icon": (542.0, 708.0, 0.9)}),  # 12
+        S("UNKNOWN", GAME + ("CPauseScreen",), finds={"in_game_pop_ups/home_icon": (480.0, 500.0, 0.9)}),  # 13
+        S("MAIN_MENU", MM, detect="MAIN_MENU"),  # 14: end_training
+    ]
+
+
+def test_offline_route_happy_path(tmp_path):
+    game = FakeGame(offline_steps())
+    trace = FakeTrace(game, ["DartMonkey", "MortarTower", "DartlingGun"], place_after=10)
+    summary, log = run(game, tmp_path, TL.OFFLINE_SHOTS, trace=trace)
+
+    assert summary["ok"], summary
+    assert summary["taken"] == ["settings_version.png", "weekly_leaderboard.png", "in_match.png",
+                                "in_match_mortar_target.png", "end_training.png"]
+    assert set(summary["skipped"]) == {"in_match_mortar_aim_screen.png"}  # no --mortar-target
+    clicks = [(r["name"], r["source"]) for r in log.kinds("click")]
+    assert clicks == [
+        ("news.back", "fixed"), ("main_menu.settings", "discovered"), ("settings.back", "discovered"),
+        ("main_menu.weekly_boards", "fixed"), ("leaderboard.back", "fixed"),
+        ("main_menu.social_play", "discovered"), ("social_play.practice", "discovered"),
+        ("training.ready (0)", "discovered"), ("shop[1] MortarTower", "fixed"), ("place mortar", "fixed"),
+        ("select mortar", "fixed"), ("hud.pause", "discovered"), ("pause.home", "discovered")]
+    assert [r["name"] for r in log.kinds("key")] == ["escape"]
+    # fixed points are REF_WINDOW points (identity at 1089 x 770); discovered ones are the art's window points
+    pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
+    assert pts["main_menu.weekly_boards"] == TL.WEEKLY_BOARDS and pts["main_menu.settings"] == SETTINGS[:2]
+    assert pts["shop[1] MortarTower"] == TL.SHOP_CARDS[1] and pts["place mortar"] == TL.FIELD_POINTS[0]
+    assert pts["select mortar"] == TL.FIELD_POINTS[0]
+    caps = [r["file"] for r in log.kinds("capture")]
+    assert caps == ["settings_version.png", "weekly_leaderboard.png", "nav_social_play.png", "nav_training_0.png",
+                    "in_match.png", "in_match_mortar_target.png", "nav_pause_menu.png", "end_training.png"]
+    for f in caps:
+        assert (tmp_path / f).is_file()
+    index = json.loads((tmp_path / "shots.json").read_text(encoding="utf-8"))
+    assert index["in_match.png"]["classes"] == list(GAME) and index["in_match.png"]["frame_w"] == 12
+    assert index["nav_social_play.png"]["diagnostic"] is True
+    assert game.quit_calls == 1 and log.kinds("quit")
+
+
+def test_window_size_scales_fixed_points(tmp_path):
+    global WIN
+    old = WIN
+    WIN = SimpleNamespace(x_pt=0.0, y_pt=0.0, w_pt=1089.0 * 1.5, h_pt=770.0 * 1.5, backing_scale=2.0)
+    try:
+        game = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU"), S("LEADERBOARD", ("CLeaderboardScreen",)),
+                         S("MAIN_MENU", MM, detect="MAIN_MENU")])
+        summary, log = run(game, tmp_path, ["weekly_leaderboard.png"])
+    finally:
+        WIN = old
+    assert summary["ok"], summary
+    c = log.kinds("click")[0]
+    assert (c["x"], c["y"]) == (round(TL.WEEKLY_BOARDS[0] * 1.5, 1), round(TL.WEEKLY_BOARDS[1] * 1.5, 1))
+
+
+def test_unknown_screen_saves_the_shot_and_quits(tmp_path):
+    # the settings click changes nothing: the main menu stays -> timeout -> unknown shot, quit, no more input
+    game = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"shared_sheet/settings_icon": SETTINGS}),
+                     S("MAIN_MENU", MM, detect="MAIN_MENU")])
+    summary, log = run(game, tmp_path, ["settings_version.png", "weekly_leaderboard.png"])
+    assert not summary["ok"] and "settings screen" in summary["stop"]
+    unk = log.kinds("unknown")
+    assert len(unk) == 1 and unk[0]["state"] == "MAIN_MENU"
+    shot = unk[0]["screenshot"]
+    assert shot.startswith("unknown_MAIN_MENU_") and (tmp_path / shot).is_file()
+    assert game.quit_calls == 1
+    assert len(game.inputs) == 1  # only the settings click
+    assert summary["taken"] == [] and "weekly_leaderboard.png" in summary["missing"]
+
+
+def test_unmapped_class_names_the_unknown_shot_and_disconnect_stops_at_once(tmp_path):
+    game = FakeGame([S("UNKNOWN", ("CSomethingNewScreen",))])
+    clock = Clock()
+    Nav = TL.Nav(world(game, clock), tmp_path, Log(), wanted=["settings_version.png"], echo=None,
+                 timeouts=TL.Timeouts(menu_s=5.0))
+    summary = Nav.run()
+    assert not summary["ok"]
+    assert any(f.name.startswith("unknown_CSomethingNewScreen_") for f in tmp_path.iterdir())
+
+    game = FakeGame([S("DISCONNECT", ("CDisconnectScreen",))])
+    clock = Clock()
+    summary, log = run(game, tmp_path, ["settings_version.png"])
+    assert not summary["ok"] and "DISCONNECT" in summary["stop"]
+    assert game.quit_calls == 1
+
+
+def test_exception_and_ctrl_c_quit_the_game(tmp_path):
+    game = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU")])
+
+    def boom(*_a):
+        raise KeyboardInterrupt
+
+    game.locate = boom  # Ctrl-C while the settings button is looked for
+    summary, log = run(game, tmp_path, ["settings_version.png"])
+    assert summary["stop"] == "interrupted (Ctrl-C)" and game.quit_calls == 1
+
+
+def test_no_mortar_in_the_loadout_skips_the_mortar_shots(tmp_path):
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),
+             S("UNKNOWN", ("CSocialScreen",), finds={"lobby_screen/practice_icon": (500.0, 400.0, 0.9)}),
+             S("UNKNOWN", GAME, finds={"in_game_hud/pause_icon": (542.0, 708.0, 0.9)}),
+             S("UNKNOWN", GAME + ("CPauseScreen",), finds={"in_game_pop_ups/home_icon": (480.0, 500.0, 0.9)}),
+             S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    game = FakeGame(steps)
+    summary, log = run(game, tmp_path, ["in_match.png", "in_match_mortar_target.png", "end_training.png"],
+                       trace=FakeTrace(game, ["DartMonkey", "BananaFarm", "TackTower"], place_after=99))
+    assert summary["ok"], summary
+    assert summary["taken"] == ["in_match.png", "end_training.png"]
+    assert "no Mortar" in summary["skipped"]["in_match_mortar_target.png"]
+    assert not [r for r in log.kinds("click") if "mortar" in r["name"].lower()]
+
+
+def test_practice_missing_behind_social_play_tries_quick_play_and_stops_on_matchmaking(tmp_path):
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_with_friends_icon": SOCIAL}),
+             S("UNKNOWN", ("CSocialScreen",), finds={"lobby_screen/back_icon": (60.0, 700.0, 0.9)}),
+             S("MAIN_MENU", MM, detect="MAIN_MENU"),
+             S("UNKNOWN", ("CLiNKMatchmakingScreen",))]
+    game = FakeGame(steps)
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    assert not summary["ok"] and "matchmaking" in summary["stop"]
+    assert [r["name"] for r in log.kinds("click")] == ["main_menu.social_play", "social_play.back",
+                                                       "main_menu.quick_play"]
+    assert game.quit_calls == 1
+
+
+def test_arena_is_off_by_default(tmp_path):
+    assert not set(TL.ARENA_SHOTS) & set(TL.OFFLINE_SHOTS)
+    game = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (341.0, 388.0, 0.9)})])
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS))  # arena shots wanted, but arena=False
+    assert summary["ok"] and summary["taken"] == []
+    assert game.inputs == [] and game.quit_calls == 1
+
+
+def test_wanted_list_of_main(monkeypatch):
+    seen = {}
+
+    def fake_autonomous(a, wanted):
+        seen["wanted"], seen["arena"] = wanted, a.arena
+        return 0
+
+    monkeypatch.setattr(TL, "autonomous", fake_autonomous)
+    assert TL.main([]) == 0
+    assert set(seen["wanted"]) == set(TL.OFFLINE_SHOTS) and seen["arena"] is False
+    assert TL.main(["--arena"]) == 0
+    assert set(seen["wanted"]) == set(TL.OFFLINE_SHOTS) | set(TL.ARENA_SHOTS)
+    assert TL.main(["--only", "end_win.png"]) == 2  # guided only: nothing autonomous
+
+
+def arena_steps() -> list[dict]:
+    return [
+        S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (341.0, 388.0, 0.9)}),  # 0
+        S("UNKNOWN", ("CQuickPlayScreen",), finds={"main_menu/icon_championship": (700.0, 300.0, 0.88)}),  # 1
+        S("UNKNOWN", ("CArenaSelectScreen",)),  # 2: the room (--arena-room)
+        S("UNKNOWN", ("CLiNKMatchmakingScreen",), polls=3),  # 3: queue
+        S("UNKNOWN", ("CLobbyScreen",), finds={"lobby_screen/ready_icon": (900.0, 700.0, 0.9)}),  # 4
+        S("UNKNOWN", ("CLobbyScreen", "CCountdown"), polls=2),  # 5: lobby_wait
+        S("UNKNOWN", (), polls=4, detect="UNKNOWN"),  # 6: the recorder went dormant: no classes
+        S("UNKNOWN", (), detect="END_GAME"),  # 7: the defeat screen (detector)
+    ]
+
+
+def test_arena_route_sends_no_input_after_ready(tmp_path):
+    game = FakeGame(arena_steps())
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True, arena_room=(300.0, 650.0))
+    assert summary["ok"], summary
+    assert summary["taken"] == ["lobby_loadout.png", "lobby_wait.png", "end_loss.png"]
+    assert set(summary["skipped"]) == {"lobby_tower_select.png", "lobby_power_select.png"}
+    names = [r["name"] for r in log.kinds("click")]
+    assert names == ["main_menu.quick_play", "quick_play.battle_arena", "arena.room", "lobby.ready"]
+    ready_at = [i for i, r in enumerate(log.rows) if r["kind"] == "click" and r["name"] == "lobby.ready"][0]
+    after = [r for r in log.rows[ready_at + 1:] if r["kind"] in ("click", "key")]
+    assert after == [] and len(game.inputs) == 4
+    assert log.kinds("input_closed")
+    assert game.quit_calls == 1
+
+
+def test_arena_lobby_slots_from_the_click_map_then_closed_input(tmp_path):
+    steps = arena_steps()
+    lobby = steps[4]
+    steps[4:5] = [lobby, S("UNKNOWN", ("CLobbyScreen", "CTowerList")), dict(lobby),
+                  S("UNKNOWN", ("CLobbyScreen", "CPowerList")), dict(lobby)]
+    game = FakeGame(steps)
+    pts = {"slot[0]": (200.0, 500.0), "power_slot[0]": (600.0, 500.0)}
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True, arena_room=(300.0, 650.0),
+                       lobby_points=pts)
+    assert summary["ok"], summary
+    assert summary["taken"] == ["lobby_loadout.png", "lobby_tower_select.png", "lobby_power_select.png",
+                                "lobby_wait.png", "end_loss.png"]
+    seq = [(r["kind"], r.get("name")) for r in log.rows if r["kind"] in ("click", "key")]
+    assert seq[-5:] == [("click", "lobby.slot[0]"), ("key", "escape"), ("click", "lobby.power_slot[0]"),
+                        ("key", "escape"), ("click", "lobby.ready")]
+
+
+def test_arena_without_room_stops_at_the_rooms_screen(tmp_path):
+    game = FakeGame(arena_steps())
+    summary, log = run(game, tmp_path, list(TL.ARENA_SHOTS), arena=True)
+    assert not summary["ok"] and "--arena-room" in summary["stop"]
+    assert (tmp_path / "nav_arena_rooms.png").is_file()
+    assert [r["name"] for r in log.kinds("click")] == ["main_menu.quick_play", "quick_play.battle_arena"]
+    assert game.quit_calls == 1
+
+
+def test_input_after_close_is_refused(tmp_path):
+    game = FakeGame([S("MAIN_MENU", MM)])
+    nav = TL.Nav(world(game, Clock()), tmp_path, Log(), wanted=[], echo=None)
+    nav.input_closed = True
+    with pytest.raises(TL.InputClosed):
+        nav.click(1.0, 2.0, "x", "option")
+    with pytest.raises(TL.InputClosed):
+        nav.key("escape")
+    assert game.inputs == []
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# the art locator on the real main-menu shots (git-ignored real-client data)
+# ----------------------------------------------------------------------------------------------------------------------
+def _shots_dir() -> Path | None:
+    root = Path(__file__).resolve().parents[2]
+    for base in (root, root.parents[1]):  # the checkout, or the main checkout of a wt/<branch> worktree
+        d = base / "screen_calibration" / "btv" / "shots"
+        if d.is_dir() and list(d.glob("*_state_MAIN_MENU.png")):
+            return d
+    return None
+
+
+#: (template, window point) on the 1089 x 770 main menu: the art the run clicks, at the fixed fallback points
+MENU_BUTTONS = (("shared_sheet/settings_icon", TL.SETTINGS_FIXED), ("lobby_screen/play_with_friends_icon",
+                TL.SOCIAL_FIXED), ("lobby_screen/play_icon", TL.QUICK_FIXED),
+                ("lobby_screen/battles_tv_icon", (743.8, 592.5)))
+
+
+def test_real_main_menu_buttons_are_found_by_their_art():
+    d = _shots_dir()
+    if d is None:
+        pytest.skip("screen_calibration/btv/shots (real main-menu shots) absent")
+    from bloonsim.btv import screenstate as ss
+    from bloonsim.screen.art import default_art
+    from bloonsim.screen.imaging import load_png
+
+    if not default_art().available:
+        pytest.skip("assets_local/ not extracted")
+    det = ss.Detector()
+    for p in sorted(d.glob("*_state_MAIN_MENU.png")):
+        frame = load_png(p, "RGB")
+        k = frame.shape[1] / TL.REF_WINDOW[0]
+        assert det.detect(frame).state == "MAIN_MENU", p.name
+        for tpl, (x, y) in MENU_BUTTONS:
+            h = det.locate(frame, tpl)
+            assert h is not None and h.score >= TL.FIND_SCORE, (p.name, tpl, h)
+            cx, cy = h.centre
+            assert abs(cx / k - x) < 6 and abs(cy / k - y) < 6, (p.name, tpl, cx / k, cy / k)
+        # the practice button is not on the main menu (it is behind Social Play or Quick Play)
+        h = det.locate(frame, "lobby_screen/practice_icon")
+        assert h is None or h.score < TL.FIND_SCORE

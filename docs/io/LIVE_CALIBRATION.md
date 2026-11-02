@@ -466,11 +466,38 @@ the pro p10 is flagged **below pro p10**. Hold times are "not logged" until the 
 
 The lobby state machine (`bloonsim/live/lobby.py`) and the flag-sign reader (`bloonsim/live/flagsign.py`) wait for
 these screenshots: the click maps' points and the reading areas come from them. Take them all at one window size
-(the maps refuse mixed frame sizes). The guided tool `tools/take_lobby_shots.py` (read-only: it opens the game
-through Steam, then captures the window at each Enter; `--no-launch`, `--only`, `--list`) writes every file below
-plus `shots.json` (window points, backing scale, frame px per shot) into `screen_calibration/lobby/`. Nothing is
-clicked by the bot for this; the owner plays the screens by hand. The three disconnect screens come from the E5
-private match against the second account.
+(the maps refuse mixed frame sizes). `tools/take_lobby_shots.py` writes every file below plus `shots.json` (window
+points, backing scale, frame px per shot) into `screen_calibration/lobby/`; `--list` shows which mode takes which
+shot, `--only` picks some, `--no-launch` uses a game already running with the dylib.
+
+**Autonomous (the default):** `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`. It launches the game
+binary with the recorder dylib (features `trace,screen,input`; no online variable), waits for the dylib, the
+in-process input, the window and the main menu, and walks by itself: settings -> `settings_version.png`, Weekly Boards
+-> `weekly_leaderboard.png`, then a **Training** match (Social Play, else Quick Play, -> the practice button -> ready):
+`in_match.png`; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
+change the loadout) on our field at the first spot the trace confirms -> selected -> `in_match_mortar_target.png`;
+with `--mortar-target X,Y` (window points of its target button, read from that shot) the aim screen ->
+`in_match_mortar_aim_screen.png`; Escape; the pause menu's home -> `end_training.png`; then it quits the game. Which
+screen is up comes from the dylib's screen segment (`bloonsim/btv/memscreen.py`, the top screen's classes) with fixed
+waits; buttons are the game's own art (`screenstate.Detector.locate`: settings 0.96, Social Play 0.86, Quick Play 0.91
+on the real main-menu shots) or fixed points of the 1089 x 770 window (scaled to yours). Input goes only through the
+dylib's ring (stop file `game_data/traces/STOP`, pacing, a click cap). Every screen seen, click (point, name, source:
+`fixed` / `discovered` / `click_map` / `option`) and capture is a row of `nav.jsonl`; the in-between screens are saved
+as `nav_*.png` (diagnostics).
+
+**`--arena`** (off by default; real matchmaking): Quick Play -> Battle Arena -> the room at `--arena-room X,Y` (window
+points; the first `--arena` run stops at the rooms screen and saves `nav_arena_rooms.png` to read it from) -> the
+lobby: `lobby_loadout.png`; `lobby_tower_select.png` / `lobby_power_select.png` (slot click, Escape back) only once the
+lobby maps hold `slot[0]` / `power_slot[0]`; ready -> `lobby_wait.png`; from there **no input at all**: the match is
+lost without towers, `end_loss.png` is taken from the end screen, the game is quit. Nothing is placed or sent.
+
+**`--guided`**: the owner brings up each screen, Enter captures (`r` retake, `s` skip, `q` quit). `end_win.png` and the
+three disconnect screens (the E5 private match against the second account) are guided only.
+
+**First run.** It may stop at a screen it does not know (the practice button behind neither menu, a popup, a class
+name the tables do not have, the Mortar spot): it then saves `unknown_<state>_<time>.png`, logs the reason and the
+screen's classes in `nav.jsonl` and quits the game. That shot and the log are the input for the fix (a class pattern,
+a fixed point); send both back.
 
 | file | screen | what must be visible |
 |---|---|---|
@@ -488,6 +515,7 @@ private match against the second account.
 | `settings_version.png` | settings screen (flag check) | the version string |
 | `in_match_mortar_target.png` | a match with a Mortar placed and selected, its panel open | the target button that opens the aim screen (the aim actuator's `aim` placeholder) |
 | `in_match_mortar_aim_screen.png` | the Mortar's aim screen, before any click | the reticle over the map |
+| `end_training.png` | right after leaving a Training match through the pause menu's home | whatever the client shows then |
 
 Then `python3 -I tools/venv_run.py . -m bloonsim.live.lobby --init-maps` writes the placeholder maps
 (`screen_calibration/lobby/<state>.json`, each naming its screenshot), the rectangles are filled from the shots,
