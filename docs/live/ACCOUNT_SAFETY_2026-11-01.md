@@ -223,6 +223,10 @@ steps are open items depending on E4 and E5.
 
 ### 4.1 Input production
 
+**Status 2026-11-01:** the measured pro numbers for the gap, first-upgrade, eco-burst and aim items below are in
+`bloonsim/decision/human_timing.json` (`tools/timing_tables.py`; tables and reading in
+`docs/strategy/results/pro_timing_2026-11-01.md`); mouse path and click shape are not in the dataset.
+
 * **In-process ring, not OS events.** Build the live actuator's backend on `btv/inproc.py` `InProcBackend`
   (window coordinates; the planner's screen points converted with the window origin). Retire `QuartzBackend` from
   `bloonsim/live/run.py` for online play. Reasons: no Accessibility permission, no stray clicks into other
