@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 from collections import deque
 from dataclasses import dataclass, field, replace
@@ -83,6 +84,14 @@ DEFAULT_MODE_FILE = Path(__file__).resolve().parents[2] / "tools" / "trace" / "b
 MATCHMAKING_MODE = "matchmaking"
 #: the layout key of the tower panel's target button (Mortar: opens CManualTargetScreen)
 AIM_BUTTON = "aim"
+#: the tower-panel guard (``MemoryActionPlanner.before_click``): the screen classes of a selected tower's panel (the
+#: in-match tree is CGameScreen + CGameHudScreen_Tablet + CTowerSelectionScreen_Tablet (the shop, always there) +
+#: CBloonSpawningScreen_Tablet (arena); a selected tower adds CTowerUpgradeScreen_Tablet: e10_match2 nav.jsonl, the
+#: end screen with the BananaFarm still selected; the Mortar's aim adds CManualTargetScreen)
+TOWER_PANEL_CLASSES = r"^CTowerUpgradeScreen|^CManualTargetScreen$"
+#: layout keys the panel must not cover (Escape first) / keys of the panel itself (refused when it is not up)
+GUARD_FREE_PREFIXES = ("send:", "send_page_", "toggle:", "shop:", "power:", "income_boost:")
+GUARD_PANEL_KEYS = ("up:0", "up:1", "sell", "target", "aim", "tower_help")
 #: the recorder's note for a live online private match (tools/trace/recorder.cpp ``begin_match``)
 PRIVATE_NOTE = "live online private match"
 #: the setup rule of a private lobby (offline Training / Sandbox lobbies carry it too)
@@ -584,8 +593,111 @@ class MemoryActionPlanner(ActionPlanner):
     importer: Any = None
     #: SetAimPoint: the manual aim point must come within this many units of the target
     aim_tol: float = 8.0
+    #: the tower-panel guard's screen source (:meth:`before_click`): a callable -> the demangled classes of the top
+    #: screen's subtree (None: unreadable), "auto" = the dylib's ``/btdb_screen`` segment (attached lazily, only
+    #: behind a real backend), None = no guard
+    screen_classes: Any = "auto"
+    #: the guard's re-read: poll every ``panel_poll_s`` for at most ``panel_wait_s`` (the tree updates at each DrawView)
+    panel_poll_s: float = 0.05
+    panel_wait_s: float = 0.5
+    _roles: Any = field(default=None, init=False, repr=False)
+    _mem: Any = field(default=None, init=False, repr=False)
+    _mem_retry: float = field(default=0.0, init=False, repr=False)
 
     _DESELECTED = (UpgradeTower, SetTargeting, UseAbility, WithdrawBank)
+
+    # ---- the tower-panel guard ----------------------------------------------------------------------------------
+    def click_role(self, x: float, y: float) -> tuple[str, str] | None:
+        """``(layout key, "free" | "panel")`` of the button whose centre is the window point ``(x, y)``: "free" =
+        a HUD button a selected tower's panel covers or must not be open for (:data:`GUARD_FREE_PREFIXES`), "panel"
+        = a button of that panel (:data:`GUARD_PANEL_KEYS`); None for any other point (the field, Escape)."""
+        if self._roles is None:
+            roles = []
+            for key in self.calib.layout.buttons:
+                kind = ("free" if key.startswith(GUARD_FREE_PREFIXES) else
+                        "panel" if key in GUARD_PANEL_KEYS else None)
+                if kind is None:
+                    continue
+                try:
+                    roles.append((self.button_pt(key), key, kind))
+                except (PlanError, KeyError, AttributeError, TypeError):
+                    continue
+            self._roles = roles
+        for (px, py), key, kind in self._roles:
+            if abs(px - x) < 1e-6 and abs(py - y) < 1e-6:
+                return key, kind
+        return None
+
+    def _screen_source(self, io: Any) -> Callable[[], Sequence[str] | None] | None:
+        src = self.screen_classes
+        if src is None:
+            return None
+        if isinstance(src, str):  # "auto": the real game's segment, never behind a dry-run backend
+            return None if isinstance(getattr(io, "inner", io), DryRunBackend) else self._segment_classes
+        return src
+
+    def _segment_classes(self) -> tuple[str, ...] | None:
+        import time
+
+        from bloonsim.btv import memscreen as M
+
+        if self._mem is None:
+            now = time.monotonic()
+            if now < self._mem_retry:
+                return None
+            try:
+                self._mem = M.ScreenReader.attach(M.DEFAULT_NAME)
+            except OSError:
+                self._mem_retry = now + 5.0
+                return None
+        snap = self._mem.read()
+        if snap is None or snap.dormant or snap.age_s() > 2.0:
+            return None
+        return tuple(e.class_name for e in snap.top_subtree())
+
+    @staticmethod
+    def panel_in(classes: Sequence[str]) -> str | None:
+        """The selected tower's panel class among ``classes`` (:data:`TOWER_PANEL_CLASSES`), None when none is up."""
+        return next((c for c in classes if re.search(TOWER_PANEL_CLASSES, c)), None)
+
+    def _await_panel(self, read: Callable[[], Sequence[str] | None], io: Any, up: bool) -> bool:
+        """Re-read until the panel is ``up`` (True) / gone (False) or ``panel_wait_s`` passed; whether it is."""
+        waited = 0.0
+        while True:
+            classes = read()
+            if classes is not None and (self.panel_in(classes) is not None) == up:
+                return True
+            if waited >= self.panel_wait_s:
+                return False
+            io.sleep(self.panel_poll_s)
+            waited += self.panel_poll_s
+
+    def before_click(self, x: float, y: float, io: Any) -> dict[str, Any] | None:
+        """The guard, run by :class:`InputGate` right before every click (``io``: the gate). A "free" button while a
+        tower panel is up (arena match 2: a placed tower stays selected and its panel covers the send panel, so
+        send clicks bought its upgrades and a shop click hit Sell): Escape, re-read until the panel is gone (else
+        :class:`PanelGuardError`, nothing clicked); returns what it did. A "panel" button (up:0 / up:1 / sell /
+        target / aim) with no panel up after the re-read: :class:`PanelGuardError` (a click there would land on the
+        send panel or the shop). The segment names screen classes only, not the selected tower: the select click
+        before it is what makes the panel the intended tower's. Unreadable segment / no source: no guard (None)."""
+        role = self.click_role(x, y)
+        read = self._screen_source(io) if role is not None else None
+        classes = read() if read is not None else None
+        if classes is None:
+            return None
+        key, kind = role
+        panel = self.panel_in(classes)
+        if kind == "free":
+            if panel is None:
+                return None
+            io.key("escape")
+            if not self._await_panel(read, io, up=False):
+                raise PanelGuardError(f"panel guard: {panel} still up after Escape before {key}: not clicked")
+            return {"key": key, "panel": panel, "did": "escape"}
+        if panel is not None or self._await_panel(read, io, up=True):
+            return None
+        raise PanelGuardError(f"panel guard: no tower panel (CTowerUpgradeScreen_Tablet) up before {key}: "
+                              f"not clicked (it would land on the HUD under it)")
 
     def can_aim_mortar(self) -> bool:
         """Whether the layout places the Mortar's target button (``aim``, not in ``pending_buttons``)."""
@@ -732,14 +844,45 @@ class MemoryActionPlanner(ActionPlanner):
                 believed[k] = have.get(k)
             tracker = self.tracker
             moab = self._moab_class(bs)
+            opt = next((o for o in (getattr(obs, "send_menu", None) or ()) if o.bloonset == bs), None)
+            cash0 = getattr(getattr(obs, "me", None), "cash", None)
+            # the game's signal (e10_match2 trace, 15 of 15 landed sends): our cash drops by the set's price and the
+            # wave enters the opponent's field (our mirror of it: SendBloons charges and calls SendBloonWave in one
+            # call) on the click's tick or the next one; the importer turns the wave into ``send_queued`` (tick T-1
+            # of the frame it first shows in), so the event alone is the landed send and the 1 s verify window covers
+            # the observed 0-1 tick delay with the feed's frame period. The other own effects seen in the window are
+            # kept (``seen_meanwhile``): a click that landed on a tower panel (match 2: upgrades bought, a sale) or on
+            # another cell shows there instead of a bare "verify failed".
+            meanwhile: deque[str] = deque(maxlen=4)
 
             def m_send(e: Any) -> bool:
-                return (_ev_kind(e) == "send_queued" and e.player == me and e.side == opp
-                        and (e.data or {}).get("bloonset") == bs)
+                k, d = _ev_kind(e), (e.data or {})
+                if k == "send_queued" and e.player == me and e.side == opp and d.get("bloonset") == bs:
+                    return True
+                if e.player == me and k in ("send_queued", "tower_upgraded", "tower_sold", "tower_placed"):
+                    parts = [f"t{int(e.tick)}", k]
+                    if k == "send_queued":
+                        parts.append(str(d.get("bloonset")))
+                    else:
+                        parts += [str(x) for x in (d.get("type"), d.get("tower_id")) if x is not None]
+                        if k == "tower_upgraded":
+                            parts.append(f"path {d.get('path')} tier {d.get('tier')}")
+                        money = d.get("cost", d.get("value"))
+                        if money is not None:
+                            parts.append(f"${float(money):g}")
+                    what = " ".join(parts)
+                    if what not in meanwhile:
+                        meanwhile.append(what)
+                        chk_box[0].info["seen_meanwhile"] = list(meanwhile)
+                return False
 
             def after_send(chk: MemCheck, e: Any) -> None:
                 d = e.data or {}
                 actual = {"camo": bool(d.get("camo")), "regrow": bool(d.get("regrow"))}
+                if opt is not None:
+                    chk.info["price"] = float(opt.cost)
+                if cash0 is not None:
+                    chk.info["cash_at_plan"] = float(cash0)
                 chk.info["believed"] = dict(believed)
                 if moab:  # a MOAB-class send accepts the toggles but carries no modifier: nothing to compare
                     return
@@ -749,7 +892,9 @@ class MemoryActionPlanner(ActionPlanner):
                 if tracker is not None:
                     tracker.correct(believed, actual)
 
-            return MemCheck("send", f"send_queued {bs} on the opponent's field", t0, match=m_send, after=after_send)
+            chk_box = [MemCheck("send", f"send_queued {bs} on the opponent's field", t0, match=m_send,
+                                after=after_send)]
+            return chk_box[0]
         if isinstance(action, ActivatePower):
             pw = action.power
 
@@ -809,6 +954,11 @@ class Disarmed(RuntimeError):
     """An input event after the actuator was disarmed (never reaches the backend)."""
 
 
+class PanelGuardError(RuntimeError):
+    """The tower-panel guard refused a click (``MemoryActionPlanner.before_click``; the click never reaches the
+    backend, the action ends with ``error: PanelGuardError(...)``)."""
+
+
 class InputGate:
     """The executor's backend: every event is refused once the actuator is disarmed (checked before each event,
     the stop file included), clicks on the toggle buttons flip the :class:`ToggleTracker`, and the time of every
@@ -844,8 +994,24 @@ class InputGate:
         self.inner.move(x, y)
         self._stamp()  # a Dartling's aim is a move only
 
+    def _panel_guard(self, x: float, y: float) -> None:
+        """The planner's tower-panel guard before a click (``MemoryActionPlanner.before_click``); a row when it
+        fires (Escape pressed, or the click refused)."""
+        guard = getattr(self.owner.planner, "before_click", None)
+        if guard is None:
+            return
+        try:
+            did = guard(x, y, self)
+        except PanelGuardError as e:
+            self.owner.guard_row(str(e), ok=False)
+            raise
+        if did:
+            self.owner.guard_row(f"panel guard: {did['panel']} up before {did['key']}: Escape pressed, panel gone",
+                                 ok=True)
+
     def click(self, x: float, y: float, button: str = "left") -> None:
         self._gate()
+        self._panel_guard(x, y)
         self.inner.click(x, y, button)
         self._stamp()
         for key, (px, py) in self.toggle_pts.items():
@@ -1272,6 +1438,8 @@ class ScreenActuator:
         verified = (not self.dry_run) and chk is not None and chk.passed and t.t_verified is not None
         if ok and chk is not None and chk.mismatch:
             ok, reason = False, chk.mismatch
+        if not ok and chk is not None and reason.startswith("verify failed") and chk.info.get("seen_meanwhile"):
+            reason += f" (memory saw meanwhile: {'; '.join(chk.info['seen_meanwhile'])})"
         rejected = None
         if reason.startswith("plan: " + REFUSED_PREFIX):  # GameRefusal: the engine's rejection, nothing clicked
             reason = reason[len("plan: "):]
@@ -1320,6 +1488,17 @@ class ScreenActuator:
                 "t_frame_source": _r(meta.t_frame_source), "frame_to_input_ms": None, "frame_to_verified_ms": None,
                 "plan_error": False, "rejected": None, "effect": None, "dropped": False, "t_inputs_done": None,
                 "t_done": _r(now)}
+
+    def guard_row(self, reason: str, *, ok: bool) -> None:
+        """A ``PanelGuard`` row (the tower-panel guard fired: Escape pressed before a HUD click, or a click
+        refused), written by the input gate on the executor thread; ``tick`` = the newest frame's."""
+        obs = getattr(self._last, "observation", None)
+        tick = int(getattr(obs, "tick", -1)) if obs is not None else -1
+        row = self._row_refused(None, _Meta(-1, tick, False, None), self.clock(), reason)
+        row.update({"kind": "PanelGuard", "action": "PanelGuard()", "ok": bool(ok)})
+        self._write(row)
+        if self.echo is not None:
+            self.echo(reason)
 
     def _write(self, row: dict[str, Any]) -> None:
         if self.session is not None:

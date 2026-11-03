@@ -111,6 +111,7 @@ def _clicks(steps):
 
 def test_planner_plans_tower_actions_on_the_tablet_layout(gd):
     from bloonsim.live.actuate import MemoryActionPlanner
+    from bloonsim.screen.layout import sim_ui_layout
 
     cal = _ref_calibration()
     g = cal.geometry
@@ -125,6 +126,26 @@ def test_planner_plans_tower_actions_on_the_tablet_layout(gd):
     steps = planner.plan(PlaceTower("MortarTower", 100.0, 200.0), est)
     assert [p for p, _ in _clicks(steps)] == [pt("shop:1"), g.side_to_screen("left", 100.0, 200.0)]
     assert pt("shop:1") == pytest.approx(SHOP_PT[1], abs=5.0)
+    # a placed tower stays selected (arena match 2): Escape right after the placement click, before the check
+    kinds = [(s.kind, s.key) for s in steps if s.kind in ("click", "key", "verify")]
+    assert kinds[1:] == [("click", None), ("key", "escape"), ("verify", None)]
+    assert cal.layout.options["place_selects"] is True and planner.place_selects()
+    # a tablet calibration saved before the option existed (the calib_*.json files of 2026-11-02) still deselects
+    from dataclasses import replace
+
+    old = Calibration(cal.geometry, replace(cal.layout, options={k: v for k, v in cal.layout.options.items()
+                                                                 if k != "place_selects"}), "mondrian", "left")
+    assert ActionPlanner(old, gd, LOADOUT, ()).place_selects()
+    mem_steps = MemoryActionPlanner(old, gd, LOADOUT, ()).plan(PlaceTower("MortarTower", 100.0, 200.0), est)
+    keys = [s.kind for s in mem_steps if s.kind in ("click", "key", "verify")]
+    assert keys == ["click", "click", "key", "verify"] and "tower_placed" in mem_steps[-1].note
+    # place_selects off: no Escape
+    off = Calibration(cal.geometry, replace(cal.layout, options={**cal.layout.options, "place_selects": False}),
+                      "mondrian", "left")
+    assert not any(s.kind == "key" for s in ActionPlanner(off, gd, LOADOUT, ()).plan(
+        PlaceTower("MortarTower", 100.0, 200.0), est))
+    assert not ActionPlanner(Calibration(cal.geometry, sim_ui_layout(), "mondrian", "left"), gd, LOADOUT,
+                             ()).place_selects()  # the sim's UI: unchanged
     steps = planner.plan(UpgradeTower(2, 1), est)
     assert [p for p, _ in _clicks(steps)] == [g.side_to_screen("left", 120.0, 250.0), pt("up:1")]
     assert steps[-2].kind == "key" and steps[-2].key == "escape"
@@ -301,10 +322,13 @@ def _bbox_centre(mask: np.ndarray, x0: int, y0: int, x1: int, y1: int, frac: flo
 
 
 def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
-    """in_match_arena.png: the arena's pregame frame (a rules popup in the middle, the background dimmed; every send
-    cell locked). The field cannot be matched under the popup, so the practice frame's geometry is used (same
-    window, same HUD): the centre panel's anchors are where they were in practice. Every element is measured again
-    here from the pixels: the cells' grey boxes, the chevrons' blue, the toggles' green labels over their badges."""
+    """in_match_arena.png: arena match 2's first HUD frame (frozen_river, round 1, 00:06 on the timer, the rules popup
+    already closed; every send cell still locked: padlocks 2 / 4 / 6 / 8 on both rows). It replaced match 1's dimmed
+    pregame frame the layout was first measured on; the panel sits within 2 px of that measurement. The practice
+    frame's geometry is used (same window, same HUD) and the centre panel's anchors must be where they were in
+    practice. Every element is measured again here from the pixels: the cells' light grey boxes, the chevrons' blue,
+    the toggles' green labels over their badges. A frame without the send panel (another screen saved under the
+    name) is skipped with the reason."""
     from bloonsim.screen.calibrate import find_anchors, to_canon
     from bloonsim.screen.readers.hud import HudReader
 
@@ -313,13 +337,17 @@ def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
     base = _ref_calibration()
     canon = to_canon(frame, base.geometry)
     pos, scores = find_anchors(canon, base.layout, base.geometry, art=art)
-    for name in ("cash_icon", "quit_flag"):  # the hourglass is covered by the popup's "Don't show again"
+    a = frame[..., :3].astype(np.int32)
+    # the locked cells' boxes: a warm light grey (205, 180, 171) on the undimmed HUD
+    grey = np.abs(a - np.array([205, 180, 171])).max(axis=2) < 25
+    blue = (a[..., 2] > a[..., 0] + 40) & (a[..., 2] > 90)
+    hud0 = HudReader(Calibration(base.geometry, base.layout, "patch", "left", {}, pos, scores).resolved)
+    if hud0.word(canon, "send_camo_label")[0] != "Camo" or grey[1318:1416, 1352:1452].mean() < 0.3:
+        pytest.skip("in_match_arena.png does not show the arena's send panel (no Camo label / no cell box at the "
+                    "top-left cell): not the frame this test measures")
+    for name in ("hourglass", "cash_icon", "quit_flag"):
         assert scores[name] > 0.85 and pos[name] == pytest.approx(base.layout.anchors[name].pos, abs=2.0), name
     cal = Calibration(base.geometry, base.layout, "patch", "left", {}, pos, scores)
-    a = frame[..., :3].astype(np.int32)
-    mx, mn = a.max(axis=2), a.min(axis=2)
-    grey = (mx - mn < 20) & (mx > 70) & (mx < 140)  # the locked cells' boxes (dimmed)
-    blue = (a[..., 2] > a[..., 0] + 40) & (a[..., 2] > 90)
     green = (a[..., 1] > a[..., 0] + 40) & (a[..., 1] > a[..., 2] + 40) & (a[..., 1] > 90)
     t = send_page_table()
     for name, (page, row, col) in t.items():
@@ -329,8 +357,8 @@ def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
         sub = grey[y0:y0 + 116, x0:x0 + 128]
         cols = np.nonzero(sub.mean(axis=0) > 0.25)[0]
         rows = np.nonzero(sub.mean(axis=1) > 0.25)[0]
-        # the box's top-left corner + half its size (100 x 100 px): paint splashes cover the right / bottom edges of
-        # bottom columns 1 and 2
+        # the box's top-left corner + half its size (100 x 100 px): paint splashes cover parts of bottom columns 1
+        # and 2 (both frames)
         got = (x0 + cols.min() + 49.5, y0 + rows.min() + 49.5)
         assert got == pytest.approx((cx, cy), abs=8.0), (row, col, got)
     measured = {"send_page_left": _bbox_centre(blue, 1250, 1300, 1345, 1540),
@@ -347,6 +375,6 @@ def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
     # the reads: our HUD and the opponent's lives; nothing selected: the camo label says the tower panel is closed
     hud = HudReader(cal.resolved)
     nums = {k: v.value for k, v in hud.numbers(canon, ("cash", "income", "lives", "opp_lives")).items()}
-    assert nums == {"cash": 650, "income": 250, "lives": 150, "opp_lives": 150}
+    assert nums == {"cash": 900, "income": 250, "lives": 150, "opp_lives": 150}
     assert hud.word(canon, "send_camo_label")[0] == "Camo"
     assert not hud.upgrade_panel(canon).open
