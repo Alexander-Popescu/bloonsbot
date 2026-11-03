@@ -5,14 +5,18 @@
  "maps": {
   "park": {"n": 12, "any": [
    {"key": "BananaFarm+DartlingGun+GlueGunner", "towers": ["BananaFarm", "DartlingGun", "GlueGunner"], "n": 10,
+    "weight": 9.0, "playable": true},
+   {"key": "BananaFarm+Bloonchipper+GlueGunner", "towers": ["BananaFarm", "Bloonchipper", "GlueGunner"], "n": 10,
     "weight": 8.0, "playable": true}]},
   "logs": {"n": 3, "any": [
-   {"key": "BoomerangThrower+CobraMonkey+DartlingGun", "towers": ["BoomerangThrower", "CobraMonkey", "DartlingGun"],
+   {"key": "BoomerangThrower+CobraMonkey+DartMonkey", "towers": ["BoomerangThrower", "CobraMonkey", "DartMonkey"],
     "n": 3, "weight": 2.0, "playable": true}]},
   "*": {"n": 40, "any": [
    {"key": "BoomerangThrower+CobraMonkey+DartlingGun", "towers": ["BoomerangThrower", "CobraMonkey", "DartlingGun"],
+    "n": 25, "weight": 18.0, "playable": true},
+   {"key": "BoomerangThrower+CobraMonkey+DartMonkey", "towers": ["BoomerangThrower", "CobraMonkey", "DartMonkey"],
     "n": 20, "weight": 15.0, "playable": true},
-   {"key": "BananaFarm+DartlingGun+GlueGunner", "towers": ["BananaFarm", "DartlingGun", "GlueGunner"], "n": 10,
+   {"key": "BananaFarm+Bloonchipper+GlueGunner", "towers": ["BananaFarm", "Bloonchipper", "GlueGunner"], "n": 10,
     "weight": 8.0, "playable": true}]}
  }
 }

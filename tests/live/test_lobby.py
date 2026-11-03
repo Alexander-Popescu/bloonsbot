@@ -2,8 +2,11 @@
 
 Fakes only: ``PlantedScreens`` is the game (it moves on at each click), ``PlantedBackend`` the dry-run input,
 ``FakeClock`` the clock. The planted loadout table (``fixtures/lobby_table.json``): ``park`` has its own row
-(BananaFarm+DartlingGun+GlueGunner, n 10), every other map gets the pooled row BoomerangThrower+CobraMonkey+
-DartlingGun, which only ``logs`` holds: an offered ``swamp`` is skipped once, ``park`` is accepted.
+(BananaFarm+Bloonchipper+GlueGunner, n 10), every other map gets the pooled row BoomerangThrower+CobraMonkey+
+DartMonkey, which only ``logs`` holds: an offered ``swamp`` is skipped once, ``park`` is accepted.
+[live-no-manual-aim-2] Each list's top row holds a Dartling (BananaFarm+DartlingGun+GlueGunner on park,
+BoomerangThrower+CobraMonkey+DartlingGun in the pool): the lobby skips it (``loadouts.MANUAL_AIM_TOWERS``, owner rule
+2026-11-03) and plays the next row.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from bloonsim.live import lobby as L
 
 FIX = Path(__file__).resolve().parent / "fixtures"
 TABLE = json.loads((FIX / "lobby_table.json").read_text(encoding="utf-8"))
-PARK = ["BananaFarm", "DartlingGun", "GlueGunner"]
+PARK = ["BananaFarm", "Bloonchipper", "GlueGunner"]
 
 
 def fill_maps(d: Path, *, approved: bool = True) -> Path:
@@ -67,9 +70,10 @@ def test_happy_path_skip_loadout_handoff_win(tmp_path):
     assert out.result == "win", out.reason
     assert clicked(out) == ["LOBBY_LOADOUT.skip_map",
                             "LOBBY_LOADOUT.slot[0]", "LOBBY_TOWER_SELECT.tower[BananaFarm]",
-                            "LOBBY_LOADOUT.slot[1]", "LOBBY_TOWER_SELECT.tower[DartlingGun]",
+                            "LOBBY_LOADOUT.slot[1]", "LOBBY_TOWER_SELECT.tower[Bloonchipper]",
                             "LOBBY_LOADOUT.slot[2]", "LOBBY_TOWER_SELECT.tower[GlueGunner]",
                             "LOBBY_LOADOUT.ready"]
+    assert not any("DartlingGun" in c for c in clicked(out))  # park's top row (a Dartling) is skipped
     assert out.skipped and out.decision.map == "park" and out.decision.source == "map:park"
     assert out.decision.powers == ()  # the rows name no powers: none chosen
     # one handoff, with the loadout in slot order, after the last lobby click
@@ -84,8 +88,8 @@ def test_happy_path_skip_loadout_handoff_win(tmp_path):
 
 def test_accepted_map_no_skip_and_powers_from_the_row(tmp_path):
     t = copy.deepcopy(TABLE)
-    t["maps"]["park"]["any"][0]["powers"] = ["TowerPower_Boost"]
-    steps = [{"state": "LOBBY_LOADOUT", "info": {"map": "park", "towers": ["BananaFarm", "DartlingGun", "IceTower"]}},
+    t["maps"]["park"]["any"][1]["powers"] = ["TowerPower_Boost"]  # the row played ([0] holds the Dartling)
+    steps = [{"state": "LOBBY_LOADOUT", "info": {"map": "park", "towers": ["BananaFarm", "Bloonchipper", "IceTower"]}},
              {"state": "LOBBY_TOWER_SELECT"},
              {"state": "LOBBY_LOADOUT", "info": {"map": "park"}},
              {"state": "LOBBY_POWER_SELECT"},
@@ -104,11 +108,29 @@ def test_accepted_map_no_skip_and_powers_from_the_row(tmp_path):
 def test_pool_row_map_is_accepted_and_unknown_map_takes_the_pool_row(tmp_path):
     out, m, _ = run([{"state": "LOBBY_LOADOUT", "info": {"map": "logs"}}], tmp_path, lobby_timeout_s=5)
     d = out.decision
-    assert d.source == "pool" and not d.skip and d.towers == ("BoomerangThrower", "CobraMonkey", "DartlingGun")
+    assert d.source == "pool" and not d.skip and d.towers == ("BoomerangThrower", "CobraMonkey", "DartMonkey")
     # no map read: the pooled row, never a skip
     d2 = m.decide(None, None)
-    assert d2.source == "pool" and not d2.skip
-    assert L.loadout_maps(TABLE, "BoomerangThrower+CobraMonkey+DartlingGun") == {"logs"}
+    assert d2.source == "pool" and not d2.skip and d2.towers == d.towers
+    assert L.loadout_maps(TABLE, "BoomerangThrower+CobraMonkey+DartMonkey") == {"logs"}
+
+
+def test_manual_aim_rows_are_skipped(tmp_path):
+    """[live-no-manual-aim-2] The lobby's choice skips every row holding a Dartling / Mortar (the harness's
+    ``choice`` without ``exclude`` would take them); a table of only such rows: the caller's fallback."""
+    _out, m, _ = run([{"state": "LOBBY_LOADOUT", "info": {"map": "logs"}}], tmp_path, lobby_timeout_s=5)
+    assert Lo.choice("park", None, table=TABLE)["towers"] == ("BananaFarm", "DartlingGun", "GlueGunner")
+    assert Lo.choice("swamp", None, table=TABLE)["towers"] == ("BoomerangThrower", "CobraMonkey", "DartlingGun")
+    for mp in ("park", "swamp", "logs", None):
+        d = m.decide(mp, None)
+        assert not set(d.towers) & set(Lo.MANUAL_AIM_TOWERS), (mp, d)
+    assert m.decide("park", None).towers == tuple(PARK)
+    only = {"version": 1, "params": TABLE["params"],
+            "maps": {"*": {"n": 40, "any": [r for r in TABLE["maps"]["*"]["any"] if "DartlingGun" in r["towers"]]}}}
+    _out, m2, _ = run([{"state": "LOBBY_LOADOUT", "info": {"map": "logs"}}], tmp_path / "only", table=only,
+                      fallback=("DartMonkey", "TackTower", "BananaFarm"), lobby_timeout_s=5)
+    d = m2.decide("logs", None)
+    assert d.source == "fallback" and d.towers == ("DartMonkey", "TackTower", "BananaFarm")
 
 
 # ---------------------------------------------------------------------------------------------------------------

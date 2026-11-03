@@ -421,6 +421,51 @@ def test_nearest_pro_line_avoid_prefers_a_line_that_never_places_the_tower(tmp_p
     assert (near["key"], near["shared"], near["places_avoided"]) == (DARTLING_KEY, 1, True)
 
 
+def test_new_tower_types_skip_a_manual_aim_tower_the_line_left_out():
+    """[live-no-manual-aim-2] ``SearchPlayer._new_tower_types`` (the fix candidates' "new:<tower>" step and
+    ``warm_up``): ``info.my_towers`` without a manual-aim tower that ``cfg.towers`` leave out; a harness player
+    (``cfg.towers`` = its picks, Dartling included) keeps every tower; other lottery towers are kept."""
+    from bloonsim.decision.player import SearchPlayer
+
+    def types(my, line):
+        return SearchPlayer._new_tower_types(SimpleNamespace(info=SimpleNamespace(my_towers=my),
+                                                             cfg=SimpleNamespace(towers=line)))
+
+    assert types(DARTLING, DARTLING) == DARTLING  # harness: unchanged
+    assert types(DARTLING, ("BananaFarm", "GlueGunner")) == ("BananaFarm", "GlueGunner")  # live follow_loadout
+    assert types(TABLE + ("DartlingGun",), TABLE) == TABLE  # a lottery Dartling
+    assert types(TABLE + ("SniperMonkey",), TABLE) == TABLE + ("SniperMonkey",)  # another lottery tower: kept
+    assert types(("MortarTower", "TackTower", "BananaFarm"), ("TackTower", "BananaFarm")) == ("TackTower", "BananaFarm")
+    assert SearchPlayer._new_tower_types(SimpleNamespace(info=None, cfg=None)) == ()
+
+
+@pytest.mark.needs_game_data
+def test_live_dartling_player_fix_layer_never_offers_a_dartling(gd):
+    """[live-no-manual-aim-2] The live player of a Dartling loadout: the fix layer's new-tower types and its
+    defence candidates (the board's first position, defence on) name no Dartling."""
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, DARTLING)
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        sp = lp.player
+        assert "DartlingGun" in sp.info.my_towers and "DartlingGun" not in sp._new_tower_types()
+        acts, _info = lp.decide(_req(m, gd))
+        _no_dartling(lp, sink, acts)
+        req = _req(m, gd, seq=2)
+        assert sp.planner is not None and sp.knowledge is not None  # step 3 (new towers) runs
+
+        def dartling(cands):
+            return [c for c in cands if any(getattr(a, "tower", "") == "DartlingGun" for a in c.actions)
+                    or "Dartling" in str(c.label)]
+
+        assert not dartling(sp._defence_candidates(req.obs, m.state))
+        sp._new_tower_types = lambda: tuple(sp.info.my_towers)  # the gate off (before this branch): it is offered
+        assert dartling(sp._defence_candidates(req.obs, m.state))
+    finally:
+        _close(lp)
+
+
 def test_follow_loadout_without_a_map_drops_the_manual_aim_pick():
     """[live-no-manual-aim] No map known yet: ``loadouts.follow`` with the picks minus the Dartling."""
     from bloonsim.live.loop import LivePlayer

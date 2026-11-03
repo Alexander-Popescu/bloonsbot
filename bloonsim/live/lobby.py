@@ -10,7 +10,8 @@ screen capture on every unknown screen).
 tables: :data:`STATES`, :data:`TRANSITIONS` (:class:`LobbyNavigator`). :class:`LobbyMachine` walks one match:
 
 1. ``LOBBY_LOADOUT`` (the lobby the moment the opponent is found): the loadout row for the offered map
-   (``bloonsim.decision.loadouts.choice``: the map's row, else the pooled row; else the caller's ``fallback``); one
+   (``bloonsim.decision.loadouts.choice``: the map's row, else the pooled row, rows holding a manual-aim tower,
+   ``loadouts.MANUAL_AIM_TOWERS``, skipped; else the caller's ``fallback``); one
    map skip (``skip_map``) when the map is not one of the chosen row's maps (:func:`loadout_maps`: the maps whose
    rows hold that loadout), else accept; after a skip the row is chosen again for the new map and accepted. Then
    each tower slot: ``slot[i]`` -> ``LOBBY_TOWER_SELECT`` -> ``tower[<name>]`` (a slot whose tower the detection
@@ -445,7 +446,8 @@ class LobbyMachine:
         return out
 
     def decide(self, map_name: str | None, side: str | None) -> Decision:
-        c = L.choice(map_name, side, table=self.table)  # map None (not read): the pooled row
+        # map None (not read): the pooled row; [live-no-manual-aim-2] rows with a Dartling / Mortar skipped (owner rule)
+        c = L.choice(map_name, side, table=self.table, exclude=L.MANUAL_AIM_TOWERS)
         if c is None:
             towers, powers, source, key = self.fallback, (), "fallback", None
         else:

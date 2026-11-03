@@ -612,7 +612,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if planner is not None:
             if self.knowledge is not None and self.info is not None:
                 planner.min_dist()
-                for tower in self.info.my_towers:
+                for tower in self._new_tower_types():
                     planner.valid(tower)  # the mask-valid table of choose (``_defence_candidates`` step 3)
                     planner.coverage(self.knowledge.tower_range.get(tower, 0.0), "coverage")
                 for s in self.cfg.build:  # every place step's (tower, spot policy) tables of ``_choose_spot``
@@ -3564,6 +3564,20 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         return done(gv)
 
     # ------------------------------------------------------------------ defence candidates
+    def _new_tower_types(self) -> tuple[str, ...]:
+        """The loadout towers a fix may place new (``_defence_candidates`` step 3; ``warm_up`` warms their tables):
+        ``info.my_towers`` without a manual-aim tower (``loadouts.MANUAL_AIM_TOWERS``) that the line's towers
+        (``cfg.towers``) leave out. [live-no-manual-aim-2] The live line drops one from ``cfg.towers``
+        (``live.loop.LivePlayer.follow_loadout``, owner rule 2026-11-03); a harness player's ``cfg.towers`` are its
+        loadout's picks, so its candidates are unchanged (only a lottery Dartling / Mortar, outside the picks, is
+        left out there too)."""
+        if self.info is None:
+            return ()
+        from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
+
+        line = set(getattr(self.cfg, "towers", ()) or ())
+        return tuple(t for t in self.info.my_towers if t not in MANUAL_AIM_TOWERS or t in line)
+
     def _defence_candidates(self, obs: "Observation", belief: Any) -> list["DefenceCandidate"]:
         from bloonsim.analysis.eco import step_cost
         from bloonsim.decision.reactions import upgrades_native
@@ -3639,7 +3653,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         # 3. a new defence tower at the best coverage spot
         if self.planner is not None and self.knowledge is not None:
             occupied = self._occupied(obs)
-            for tower in self.info.my_towers if self.info is not None else ():
+            for tower in self._new_tower_types():
                 if tower in econ:
                     continue
                 rng = self.knowledge.tower_range.get(tower, 0.0)

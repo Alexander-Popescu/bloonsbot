@@ -1,6 +1,6 @@
 [
  {"state": "LOBBY_LOADOUT", "info": {"map": "park", "side": "right",
-                                     "towers": ["BananaFarm", "DartlingGun", "GlueGunner"]}},
+                                     "towers": ["BananaFarm", "Bloonchipper", "GlueGunner"]}},
  {"state": "LOBBY_WAIT", "polls": 1},
  {"state": "IN_MATCH", "polls": 3},
  {"state": "RECONNECTING", "polls": 2},
