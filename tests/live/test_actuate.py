@@ -18,6 +18,7 @@ import json
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -692,6 +693,7 @@ def test_the_gate_tracks_toggle_clicks(world):
     act = ScreenActuator(WorldFeed(world), _executor(pl, DryRunBackend(), start=False, verify=False,
                                                      sleep=lambda s: None), dry_run=True,
                          clock=time.monotonic, synchronous=True)
+    world.obs = replace(world.obs, round=12)  # the camo toggle unlocks at round 12
     act.observe(world.stamped(0.0))
     act.submit(SendBloons("GreenGroup1", camo=True), decision=1, tick=1, early=False)
     assert tracker.toggles()["camo"] is True and tracker.clicks == 1
