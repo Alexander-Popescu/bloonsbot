@@ -3,8 +3,9 @@
 
 * keys: board family / plan family / round bucket strings (hand-computed), equal from a state and from an
   observation of the same tick, both sides;
-* ``FixSpec`` records == ``vulnfinder.fix_with_reactions`` table rows (held, lives lost) on 2 meta positions x 2
-  failing plans x 3 candidates, inline and on 3 workers;
+* ``FixSpec`` records == ``vulnfinder.fix_with_reactions`` table rows (held, lives lost; ``past_break_ticks=0``,
+  the batch forker's forks stop at the break) on 2 meta positions x 2 failing plans x 3 candidates, inline and on
+  3 workers;
 * build / lookup / coverage on a synthetic label file (hand-computed cells), deterministic bytes and hash; the
   human-table check (``tools/counter_table.py check-human``) runs;
 * the hooks off = byte-equal (the B3 ``base`` and ``spend:fixhold`` plays: no candidate, choice, verdict, think or
@@ -156,9 +157,11 @@ def test_fix_spec_records_equal_fix_with_reactions_inline_and_on_three_workers(g
         rep = VulnReport(tick=int(u.ms.tick), me=ME, tolerance=int(u.forker.tolerance), armed=tuple(u.joint),
                          vulns=vulns, plans_total=len(vulns), trigger=u.fix_trigger,
                          baseline_lost=int(u.baseline.rec.lives_lost), baseline_leaks=tuple(u.leaks or ()))
+        # [dec-fork-horizon] the batch forker's fix lattice keeps the forks that stop at the break (the counter
+        # table's labels): it equals fix_with_reactions without the past-break ranking (past_break_ticks=0)
         fix = fix_with_reactions(u.ms, ME, rep, u.policy, u.cands, gd=gd, opp_cash=u.cash, threats=2,
                                  sim_s=float(spec.sim_s), period=int(spec.period), max_forks=2 * len(u.cands),
-                                 executor=InProcessExecutor(strict=True))
+                                 executor=InProcessExecutor(strict=True), past_break_ticks=0)
         got = _fix_rows(dicts, {str(it.plan.key) for it in worst})
         assert len(fix.table) == 3
         for label, cost, held, lost in fix.table:

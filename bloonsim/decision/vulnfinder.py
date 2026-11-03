@@ -18,7 +18,8 @@ will do, not of an idealised reaction.
 
 Verdict of one fork (our field):
 
-* ``dead``: we die; ``broken``: we lose more than ``tolerance`` lives (the fork stops there); ``held``: every send
+* ``dead``: we die; ``broken``: we lose more than ``tolerance`` lives (the fork stops there, except in the fix
+  grid, which runs on past the break to rank the candidates: :func:`fix_with_reactions`); ``held``: every send
   bought and spawned and no sent bloon (or child) left, with at most ``tolerance`` lives lost; ``unresolved``: the
   horizon cut the rush short (not a hold); ``error``: a tick needed the Python engine.
 
@@ -133,6 +134,9 @@ class ForkOutcome:
     offsets: tuple[tuple[int, str, int], ...] = ()
     #: offsets the budget left unforked after the offset-0 fork held: the plan has no verdict yet (unjudged)
     unjudged_offsets: tuple[int, ...] = ()
+    #: [dec-fork-horizon] the run ended at its tick limit (the horizon, or the cap past the break) with the rush still
+    #: on (not held, not dead, not stopped at the break): its loss is a loss so far (``fix_with_reactions``)
+    horizon_cut: bool = False
     #: [C10-1b] how the outcome was computed, never part of it (not in :meth:`as_dict` nor in any record; not
     #: compared): the baseline's ``ShadowRef``, the shadow status and the ticks run shadowed (``killfinder._Fork``)
     shadow_ref: Any = field(default=None, compare=False, metadata={"record": False})
@@ -406,6 +410,11 @@ class VulnForker(KillFinder):
         #: power scarcity: no-reaction forks ("none") of a plan run past "broken" to tell a lethal plan ("dead",
         #: which may spend a reserved power use) from one merely over the tolerance (set before the first fork)
         self.lethal_check = False
+        #: [dec-fork-horizon] the fix grid's forks of a plan run on past "broken" for at most this many ticks (0: they
+        #: stop at the break), recording every leak (``ForkOutcome.leaks``), so that candidates that do not hold are
+        #: ranked by the lives they lose, not by the break all of them reach (:func:`fix_with_reactions`); the verdict
+        #: stays "broken" (or "dead" when the run dies). Set before the first fork (shipped with the forker's spec)
+        self.past_break_ticks = 0
         #: the opponent's expected eco sends (absolute purchase tick, bloonset): :meth:`set_eco_stream`
         self._eco: tuple[tuple[int, str], ...] = ()
         self._eco_occ: dict[str, int] = {}  # bloonset -> queue occupancy ticks of the eco waves
@@ -531,7 +540,12 @@ class VulnForker(KillFinder):
         note = ""
         # power scarcity: a no-reaction fork runs on past "broken" (to "dead" or the horizon) when asked
         to_death = bool(getattr(self, "lethal_check", False)) and plan is not None and set_key == "none"
+        # [dec-fork-horizon] the fix grid: a broken fork runs on for at most ``past`` ticks (to the horizon at most),
+        # every leak recorded (lives lost by any tick: ``lost_by``)
+        past = max(0, int(getattr(self, "past_break_ticks", 0) or 0)) if plan is not None and not to_death else 0
         broke = False
+        break_at: tuple[int, int] | None = None  # past the break: (tick of the break, lives lost then)
+        cut = False  # the loop ended at ``end`` (ForkOutcome.horizon_cut)
         ei = 0
         dec = self.next_decision
         while dec < start:
@@ -582,6 +596,7 @@ class VulnForker(KillFinder):
                     break
                 now = r.tick
                 if now >= end:
+                    cut = True
                     break
                 sent_now = False
                 while ei < len(ev) and ev[ei][0] <= now:
@@ -644,14 +659,17 @@ class VulnForker(KillFinder):
                 if r.stopped is not None and r.stopped.startswith("lives"):
                     if leak is None:
                         leak = r.tick - 1
-                    if plan is None:  # the no-rush baseline records every leak (M1: per-plan allowance)
+                    if plan is None or past:  # the no-rush baseline records every leak (M1: per-plan allowance)
                         leaks.append((r.tick - 1 - start, lives0 - r.lives(d)))
                     if r.lives(d) < broken_at:
-                        if not to_death:
+                        if not to_death and not past:
                             verdict = "broken"
                             break
+                        if past and break_at is None:
+                            break_at = (r.tick - 1, lives0 - r.lives(d))
+                            end = min(end, r.tick + past)
                         broke = True
-                    nxt_stop = r.lives(d) if plan is None or broke else broken_at
+                    nxt_stop = r.lives(d) if plan is None or broke or past else broken_at
                     stop = StopWhen(lives_below=(None, nxt_stop) if d == 1 else (nxt_stop, None))
                 if r.over or r.game_over(d):
                     death = r.tick - 1
@@ -666,12 +684,18 @@ class VulnForker(KillFinder):
                 verdict = "broken"
             if broke and verdict != "dead":
                 verdict = "broken"
-                note = (note + "; " if note else "") + "lethal check: survives"
+                if break_at is not None:
+                    note = (note + "; " if note else "") + (f"past the break: {break_at[1]} lives at {break_at[0]}, "
+                                                            f"{lives0 - r.lives(d)} at {r.tick}")
+                else:
+                    note = (note + "; " if note else "") + "lethal check: survives"
             if verdict == HELD and rejected:
                 # M2: a send refused for good (not a full queue) means a weaker rush than the plan: never a hold
                 verdict = "unresolved"
                 note = (note + "; " if note else "") + f"send rejected: {','.join(rejected)}"
+            cut = cut and verdict in ("broken", "unresolved") and not (sends_in() and gone())
         except NativeRequired as e:
+            cut = False
             verdict, note = "error", f"NativeRequired: {e}"
         except _ShadowStop as e:  # [C10-1b] discard the shadow run: the same fork on both fields
             shadow_note(self, plan, False)  # the plan's other forks: two-field
@@ -684,7 +708,7 @@ class VulnForker(KillFinder):
         out = ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
                           lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
                           ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
-                          note=note, leaks=tuple(leaks), eco=eco_n)
+                          note=note, leaks=tuple(leaks), eco=eco_n, horizon_cut=bool(cut))
         if sh:
             out.shadow = sh
             if sh == "on":
@@ -1362,18 +1386,52 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
 # fix search: a defence purchase that makes the armed set hold the worst plans
 # ------------------------------------------------------------------------------------------------------------------
 
+#: [dec-fork-horizon] ticks a fix-grid fork runs past its break (:func:`fix_with_reactions` ``past_break_ticks``):
+#: 1200 = 20 s, a fixed count (not "the next wave of the family": the plans' spacing is not one number). E10 match 1's
+#: forks broke 697-952 ticks after the fork point; 20 s more covers the rest of an all-out rush of the early rounds
+#: on an empty board and the leak of the next waves on a board that holds a little. 0 = the rule before (stop at the
+#: break, candidates that do not hold tie with no purchase)
+FIX_PAST_BREAK_TICKS = 1200
+#: the no-purchase column's label in the fix grid's set keys (``<armed key>|-``; never a candidate label)
+NO_FIX_LABEL = "-"
+
+
+def lost_by(o: ForkOutcome, tick: int) -> int:
+    """Lives ``o`` had lost before ``tick`` (absolute): from its leak record (a fork past the break records every
+    leak; ``ForkOutcome.leaks`` are ticks after the fork point); ``o.lives_lost`` when it ended before ``tick``."""
+    if int(o.end_tick) <= int(tick):
+        return int(o.lives_lost)
+    start = int(o.end_tick) - int(o.ticks)
+    return max((int(n) for t, n in o.leaks if start + int(t) < int(tick)), default=0)
+
+
 def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy: ReactionPolicy,
                        candidates: Sequence[Any], *, gd: "GameData | None" = None, opp_cash: float | None = None,
                        threats: int = 2, sim_s: float = 15.0, armed_from: int | None = None,
                        next_decision: int | None = None, period: int = 6, stamp_delay: int = 0,
                        plan_discount: float = 0.5, strip_attacker: bool = False, max_forks: int = 24,
-                       executor: Any = None, should_stop: Any = None) -> Any:
+                       executor: Any = None, should_stop: Any = None, past_break_ticks: int | None = None) -> Any:
     """``search.fix_search`` for the vulnerability finder: each candidate purchase is bought at the fork point (its
     price given as extra cash, as ``fix_search`` does) and the worst ``threats`` failing plans are forked with the
     report's armed reaction set; the cheapest candidate that holds them all, else the one losing the fewest lives
-    (deaths and unresolved forks penalised as in ``search``). Returns a ``search.FixReport``. The forks are a fixed
-    grid (candidates x threats within ``max_forks``): on a pool (``executor``) they all start at once; they are not
-    escalated (an unresolved fork keeps its penalty)."""
+    (deaths and unresolved forks penalised as in ``search``), provided it loses fewer than no purchase. Returns a
+    ``search.FixReport``. The forks are a fixed grid (candidates x threats within ``max_forks``): on a pool
+    (``executor``) they all start at once; they are not escalated (an unresolved fork keeps its penalty).
+
+    [dec-fork-horizon] Past the break (``past_break_ticks``, None = :data:`FIX_PAST_BREAK_TICKS`; 0 = the rule
+    before): a fork stops at the break (more than tolerance + allowance lives lost), so every candidate that does not
+    hold used to lose exactly the break's lives, as no purchase did, and the search answered "no fix" (E10 match 1,
+    threat@2652: 19 lives under none and every candidate). When a worst plan's report fork broke, every grid fork runs
+    on past its break for at most ``past_break_ticks`` (to its horizon at most; ``VulnForker.past_break_ticks``), and
+    the no-purchase column (the armed set alone, ``set_key`` ``<armed>|`` :data:`NO_FIX_LABEL`; outside
+    ``max_forks``: at most ``threats`` more forks, consumed only when no candidate held them all: a hold wins
+    regardless, and the report's base stays) is forked the same way as the base. Each plan's forks are compared
+    at one tick, the earliest end among its forks the tick limit cut (``ForkOutcome.horizon_cut``; a fork that ended
+    on its own counts its final loss): the table's lives and ``baseline_lost`` are those. Held / not held is the
+    fork's verdict as before (a fork past the break stays "broken", or "dead" when it dies), so only the ranking of
+    the candidates that do not hold changes, and a candidate that loses fewer lives than no purchase is chosen. A
+    deadline (``should_stop``) before the no-purchase column leaves no base past the break: no choice unless one
+    held."""
     from bloonsim.analysis._core import get_gd
     from bloonsim.decision.search import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
 
@@ -1390,18 +1448,28 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     if not worst or not candidates:
         return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost)
     at = int(state.tick if armed_from is None else armed_from)
+    past = FIX_PAST_BREAK_TICKS if past_break_ticks is None else max(0, int(past_break_ticks))
+    # [dec-fork-horizon] a worst plan's report fork stopped at the break: every fork of the grid runs on past it, and
+    # the no-purchase column ("none": the armed set alone, re-forked the same way) is the base to beat
+    none_col = past > 0 and any((v.outcome or v.base) is not None and (v.outcome or v.base).verdict == "broken"
+                                for v in worst)
     table = []
     best: tuple | None = None
     n_cand = min(len(candidates), max_forks // len(worst))  # each candidate costs exactly len(worst) forks
     grid: list[tuple[VulnForker, list[Any]]] = []
     eco_rows = eco_stream(policy, state, me, gd)  # the same eco stream as the report's forks
-    for c in candidates[:n_cand]:
+    # the candidates, then the no-purchase column (outside ``max_forks``: at most ``threats`` forks; on a pool
+    # prefetched with the grid, consumed only when no candidate held)
+    for c in list(candidates[:n_cand]) + ([None] if none_col else []):
         vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=report.tolerance,
                         next_decision=next_decision, period=period, stamp_delay=stamp_delay,
-                        strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost), executor=executor)
+                        strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost) if c is not None else 0.0,
+                        executor=executor)
         vf.set_eco_stream(eco_rows)
         vf.allowance = report.baseline_lost
-        for a in c.actions:  # bought at the fork point, before any rush
+        if none_col:
+            vf.past_break_ticks = past
+        for a in (c.actions if c is not None else ()):  # bought at the fork point, before any rush
             vf.submit_base(me, a)
         def allow(p: RushPlan) -> int | None:  # M1: the report's natural leaks before the plan's horizon ends
             if not report.baseline_leaks:
@@ -1411,24 +1479,47 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
 
         # each failing plan at its worst start offset (the run that failed: "Start offsets")
         shifted = [shift_plan(v.plan, (v.outcome or v.base).offset if (v.outcome or v.base) else 0) for v in worst]
+        label = c.label if c is not None else NO_FIX_LABEL
         jobs = [vf.vuln_job(p, policy.fork_copy(report.armed, at, report.trigger if report.trigger is not None
                                                 else report.gate_rbe),
-                            set_key=report.armed_key + "|" + c.label, allowance=allow(p)) for p in shifted]
+                            set_key=report.armed_key + "|" + label, allowance=allow(p)) for p in shifted]
         if vf.lookahead:
             vf.session().prefetch_all(jobs)
         grid.append((vf, jobs))
     outs: list[list[ForkOutcome]] = []
+    none_outs: list[ForkOutcome] | None = None
+    cand_grid = grid[:-1] if none_col else grid
     try:
-        for vf, jobs in grid:  # per candidate: a live deadline (``should_stop``) ends the grid between candidates
+        for vf, jobs in cand_grid:  # per candidate: a live deadline (``should_stop``) ends the grid between candidates
             if should_stop is not None and should_stop():
                 break
             outs.append([vf.fork(j) for j in jobs])
+        if (none_col and outs and not any(all(o.held for o in os_) for os_ in outs)
+                and not (should_stop is not None and should_stop())):
+            vf, jobs = grid[-1]
+            none_outs = [vf.fork(j) for j in jobs]
     finally:
         for vf, _ in grid:
             vf.close()
+    ends: list[int | None] = [None] * len(worst)  # per plan: the tick its forks are compared at (None: final)
+
+    def loss_at(o: ForkOutcome, k: int) -> int:
+        t = ends[k]
+        if t is None or int(o.end_tick) <= t:
+            return loss(o)
+        return lost_by(o, t) + (UNRESOLVED_PENALTY if o.verdict == "unresolved" else 0)
+
+    if none_outs is not None:
+        # each plan is compared at one tick: the earliest end of its forks that the tick limit cut (a fork that
+        # ended on its own, the rush gone or dead, counts its final loss)
+        ends = [min((int(o.end_tick) for o in [none_outs[k]] + [os_[k] for os_ in outs] if o.horizon_cut),
+                    default=None) for k in range(len(worst))]
+        base_lost = sum(loss_at(o, k) for k, o in enumerate(none_outs))
+    # the deadline came before the no-purchase column: no base past the break, no choice (the table is kept)
+    no_base = none_col and none_outs is None and bool(outs) and not any(all(o.held for o in os_) for os_ in outs)
     for i, (c, os_) in enumerate(zip(candidates, outs)):
         held = all(o.held for o in os_)
-        lost = sum(loss(o) for o in os_)
+        lost = sum(loss_at(o, k) for k, o in enumerate(os_))
         table.append((c.label, c.cost, held, lost))
         rank_cost = c.cost * (float(plan_discount) if getattr(c, "kind", "") == "plan" else 1.0)
         key = (0 if held else 1, rank_cost if held else lost, rank_cost if not held else 0.0, i)
@@ -1437,7 +1528,7 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     if best is None:
         return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
     _, choice, held, lost = best
-    if not held and lost >= base_lost:
+    if not held and (no_base or lost >= base_lost):
         return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
     return FixReport(choice=choice, held_all=held, lives_lost=lost, baseline_lost=base_lost, table=table)
 
@@ -1605,6 +1696,6 @@ class PolicyPlayer:
         return acts
 
 
-__all__ = ["DEFAULT_START_OFFSETS", "ForkOutcome", "PlanSender", "PolicyPlayer", "RushVuln", "VulnBudget",
-           "VulnForker", "VulnReport", "eco_stream", "find_vulnerabilities", "fix_with_reactions", "parse_offsets",
-           "plain_prices", "reaction_sets", "shift_plan"]
+__all__ = ["DEFAULT_START_OFFSETS", "FIX_PAST_BREAK_TICKS", "ForkOutcome", "NO_FIX_LABEL", "PlanSender",
+           "PolicyPlayer", "RushVuln", "VulnBudget", "VulnForker", "VulnReport", "eco_stream", "find_vulnerabilities",
+           "fix_with_reactions", "lost_by", "parse_offsets", "plain_prices", "reaction_sets", "shift_plan"]
