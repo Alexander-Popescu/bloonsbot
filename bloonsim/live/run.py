@@ -97,6 +97,7 @@ from typing import Any, Callable, Sequence
 from bloonsim.btv.inproc import InProcBackend
 from bloonsim.live.actuate import (DEFAULT_ALLOW_MODES, ONLINE_CONFIRM, GuardResult, MemoryActionPlanner,
                                    OfflineGuard, ScreenActuator, ToggleTracker)
+from bloonsim.players.scripted import SPOT_MARGIN_PX  # [dec-spot-margin-2] the live bot's scored-spot margin
 from bloonsim.screen.actuator import AsyncExecutor, DryRunBackend, Timing
 
 #: the typed confirmation of ``--armed --allow-private`` (E5 option b, §7 Q2)
@@ -813,7 +814,8 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
         lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                                 clock=feed.clock, overrides=ov, log_sink=sink,
-                                match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode)
+                                match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
+                                spot_margin=SPOT_MARGIN_PX)
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
     loop = LiveLoop(rfeed, lp, act, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe)
@@ -1276,7 +1278,7 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
-                            think_mode=a.think_mode)
+                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX)
     # the fork bases are plain matches (spectator / sandbox / local_slot cleared: loop.fork_base)
     loop = LiveLoop(feed, lp, act, clock, realtime=not a.fast, log_path=a.latency_log)
     loop.log.session = a.session
