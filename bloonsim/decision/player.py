@@ -120,6 +120,110 @@ class _TickView:
     round: int
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# [dec-empty-board] the empty-board buy of the threat think (behaviour key threat.empty_board)
+# ------------------------------------------------------------------------------------------------------------------
+
+def tower_damage(gd: Any, tower: str, p1: int = 0, p2: int = 0) -> tuple[frozenset[str], bool] | None:
+    """(the damage types a tower at tiers ``p1``-``p2`` deals, whether it targets camo) from its resolved active
+    weapons and its aircraft: every ``Damage`` task reachable (a node's ``DisabledTasks`` children skipped: the base
+    Dart's terminate-explosion), ``""`` for a damage-over-time status (``DamageRate`` > 0: the Bloonchipper's shred,
+    typeless). Empty: the tower pops nothing (a farm, a village, the base Glue). None: not resolvable."""
+    try:
+        r = gd.resolved(tower, (0,) * int(p1) + (1,) * int(p2))
+    except Exception:  # noqa: BLE001 - an unknown tower or an illegal combo
+        return None
+    kinds: set[str] = set()
+
+    def walk(tasks: Sequence[Any]) -> None:
+        for t in tasks:
+            if t.type == "Damage":
+                kinds.add(str(t.params.get("DamageType", "") or ""))
+            elif t.type == "StatusEffect" and float(t.params.get("DamageRate", 0) or 0) > 0:
+                kinds.add("")
+            off = {int(i) for i in (t.params.get("DisabledTasks") or ())}
+            walk([c for i, c in enumerate(t.children) if i not in off])
+
+    camo = False
+    for rt in (r, getattr(r, "aircraft", None)):
+        if rt is None:
+            continue
+        camo = camo or bool(rt.can_target_camo)
+        for i, w in enumerate(rt.weapons):
+            if w is not None and (i >= len(rt.active_slots) or rt.active_slots[i]):
+                walk(w.tasks)
+    return frozenset(kinds), camo
+
+
+def pops(damage: tuple[frozenset[str], bool] | None, bloon: Any, camo: bool) -> bool:
+    """Whether a tower of ``damage`` (:func:`tower_damage`) can pop ``bloon`` (a ``BloonDef``; ``camo``: the camo
+    variant): it sees it and one of its damage types is typeless or outside the bloon's immunity. An unresolved tower
+    (None) counts as popping (the rule never fires on a tower it cannot read)."""
+    if damage is None:
+        return True
+    kinds, sees_camo = damage
+    if camo and not sees_camo:
+        return False
+    imm = getattr(bloon, "damage_immunity", frozenset())
+    return any(k == "" or k not in imm for k in kinds)
+
+
+def empty_board_fix(gd: Any, inp: dict[str, Any] | None, rep: Any, fix_rep: Any, fix: Any, event: Any) -> Any:
+    """[dec-empty-board] The threat think's buy when the board cannot pop the incoming bloons at all (DESIGN of the
+    branch: the commit message): None, or ``(candidate, reason)``.
+
+    Why: a broken fork stops at the break (``VulnForker``: lives below lives - tolerance - allowance), so every
+    candidate that does not hold loses the same lives as no reaction (tolerance + allowance + 1) and the fix search's
+    "no worse than none" rule (``fix_with_reactions``: not held and lost >= the base loss) answers no fix; with an
+    empty board the round's own bloons leak too (the baseline breaks), so a tower can never look useful once a wave
+    is on the track (E10 match 1: $2,400-3,400 unspent while 130 lives leaked).
+
+    The rule (inputs frozen at prep, ``inp`` = :meth:`SearchPlayer._empty_board_inputs`): the failing plans the
+    fix search was for (all failing plans when the board has no tower popping anything); the bloons they send (an
+    event's field plan: the waves seen); when no tower of ours (pending placements included) pops one of them, the
+    single-placement defence candidates that pop every such bloon and leave at least ``reserve`` of the cash we hold
+    now (one buy per think) are ranked: the pending need's tower first, then the fix search's table (fewest lives
+    lost), then the cost."""
+    if inp is None or rep is None or not rep.failing or (fix is not None and fix.choice is not None):
+        return None
+    board = [tower_damage(gd, t, p1, p2) for t, p1, p2 in inp["board"]]
+    empty = not any(d is None or d[0] for d in board)
+    plans = list(rep.failing) if empty or fix_rep is None else list(fix_rep.failing)
+    bloons: dict[tuple[str, bool], Any] = {}
+    for v in plans:
+        p = v.plan
+        sends = [(so.bloonset, bool(getattr(so, "camo", False))) for so in (getattr(p, "sends", ()) or ())]
+        if not sends and getattr(p, "spacing", "") == "seen" and event is not None:
+            sends = [(bs, False) for bs in event.waves if bs]
+        for bs, camo in sends:
+            try:
+                b = gd.bloons[gd.send(bs).bloon]
+            except KeyError:
+                continue
+            bloons.setdefault((b.name, camo), b)
+    uncovered = [(b, camo) for (_, camo), b in sorted(bloons.items()) if not any(pops(d, b, camo) for d in board)]
+    if not uncovered:
+        return None
+    budget = float(inp["cash"]) - float(inp["reserve"])
+    lost = {row[0]: int(row[3]) for row in (fix.table if fix is not None else ())}
+    best = None
+    for i, c in enumerate(inp["cands"]):
+        a = c.actions[0]
+        if c.cost > budget + 1e-6:
+            continue
+        d = tower_damage(gd, a.tower)
+        if d is None or not all(pops(d, b, camo) for b, camo in uncovered):
+            continue
+        key = (0 if c.label == inp.get("need") else 1, lost.get(c.label, 1 << 30), float(c.cost), i)
+        if best is None or key < best[0]:
+            best = (key, c)
+    if best is None:
+        return None
+    what = ",".join(f"{b.name}{'+camo' if camo else ''}" for b, camo in uncovered)
+    why = f"{'empty board' if empty else 'no tower pops'} {what}, ${float(inp['cash']):.0f} held"
+    return best[1], why
+
+
 class SearchPlayer(LineMixin, ScriptedPlayer):
     """See the module docstring. ``SearchPlayer(SearchConfig(), gd=gd)``; call :meth:`bind_match` before the match
     starts to enable the searches (``bloonsim.decision.arena.play`` does). Unbound (no belief state for the forks)
@@ -2220,6 +2324,21 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             out["payouts"] = tuple(getattr(self.model, "payouts", ()) or ())
         return out
 
+    def _empty_board_inputs(self, obs: "Observation", cands: Sequence[Any]) -> dict[str, Any] | None:
+        """[dec-empty-board] The empty-board rule's inputs (prep; :func:`empty_board_fix`), None with the behaviour
+        key ``threat.empty_board`` off: our towers ``(type, p1, p2)`` with the placements still pending, the cash we
+        hold now (pending purchases off), ``threat.empty_board_reserve``, the single-placement defence candidates,
+        the pending need's label."""
+        b = self.behaviour
+        if not bool(b.get("threat.empty_board", False)):
+            return None
+        board = [(t.type_name, int(t.p1), int(t.p2)) for t in self._my_towers(obs) if t.kind == "tower"]
+        board += [(p.action.tower, 0, 0) for p in self._pending if isinstance(p.action, PlaceTower)]
+        places = tuple(c for c in cands if len(c.actions) == 1 and isinstance(c.actions[0], PlaceTower))
+        return {"board": tuple(board), "cash": self._own_cash(obs), "cands": places,
+                "reserve": float(b.get("threat.empty_board_reserve", 0.0) or 0.0),
+                "need": self._need.cand.label if self._need is not None else None}
+
     def _threat_class_inputs(self, obs: "Observation", opp_cash: float) -> Any:
         """[dec-threat-classes] The threat classes' inputs (``threats.ThreatInputs``, frozen at prep): the opponent's
         cash now (the belief's ``cash()``: the exact value when the Observation shows it, the upper bound when it is
@@ -2503,7 +2622,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if rec is None and event is not None and c is not None and c.get("rec") is not None:
             rec = c["rec"]  # a counter-rush re-check: the event's record
         fin = dict(t0=t0, event=event, survive=survive, tol=tol, latency=int(latency), opp_cash=opp_cash,
-                   regime=regime, lives=int(obs.me.lives or 0), rec=rec, counter=c, base=self._base_hash())
+                   regime=regime, lives=int(obs.me.lives or 0), rec=rec, counter=c, base=self._base_hash(),
+                   empty_board=None if survive else self._empty_board_inputs(obs, cands))
         return tk, ThinkInput(kind=role, tick=int(obs.tick), round=int(obs.round), state=belief, qkind=kind,
                               params=params, budget=Budget(forks, ticks), applies_at=int(obs.tick) + int(latency),
                               extra=extra, fin=fin)
@@ -2540,6 +2660,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         classes = ex.get("classes")  # [dec-threat-classes] behaviour key threat.classes (decision/threats.py)
         if classes is not None and ex.get("class_accept"):
             early_accept = True  # nothing to act on now: no fix, no danger pause (watch / react / later only)
+        # [dec-empty-board] no fix found but no tower of ours pops the incoming bloons: buy one now (empty_board_fix)
+        empty = None if survive else empty_board_fix(self._gd_(), f.get("empty_board"), rep, fix_rep, fix, event)
+        if empty is not None:
+            from bloonsim.decision.search import FixReport
+
+            cand, empty_why = empty
+            fix = FixReport(choice=cand, held_all=False, lives_lost=fix.lives_lost if fix is not None else 0,
+                            baseline_lost=fix.baseline_lost if fix is not None else 0,
+                            table=list(fix.table) if fix is not None else [])
+            early_accept = False
+            self.spend_stats["empty_board_buys"] = self.spend_stats.get("empty_board_buys", 0) + 1
+            self.orders.append(f"t{tick} r{rnd} empty-board buy {cand.label} ${cand.cost:.0f}: {empty_why} (no fix "
+                               f"candidate forked better than none)")
         if race is not None:
             for r, plan in ex["race_trace"]:
                 self._trace_append("vuln", r, plan, base=base)
@@ -2570,6 +2703,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                    + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
                       if fix is not None and fix.choice is not None else
                       "early-defence accept: no plan beyond tolerance and affordable" if early_accept else "no fix"))
+                   + (f" [empty-board: {empty[1]}]" if empty is not None else "")
                    + (f" [early-defence: {len(early['skipped'])} of {len(rep.failing)} failing skipped]"
                       if early is not None and early["skipped"] and not early_accept else "")
                    + (f" [rush event t{event.tick}]" if event is not None else "")
@@ -2599,7 +2733,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         needed_by = None
         react = False
-        if fix is not None and fix.choice is not None and fix_rep is not None:  # the latest safe moment to buy it
+        if empty is not None:
+            needed_by = tick  # the empty-board buy: now (the round's own bloons leak too), never a react wait
+        elif fix is not None and fix.choice is not None and fix_rep is not None:  # the latest safe moment to buy it
             worst_fix = [v for v in fix_rep.failing if v.verdict != "error"][: max(1, cfg.fix_threats)]
             if classes is not None:  # a hold_by plan's moved deadline; a react-only fix waits for the send
                 from bloonsim.decision.threats import needed_by as class_needed_by
