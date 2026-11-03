@@ -318,8 +318,16 @@ def build_actuator(feed: Any, planner: MemoryActionPlanner, backend: Any, *, dry
 
 
 class RunFeed:
-    """The feed as ``LiveLoop`` sees it, plus ``done``: the stop file, the ring's match-ended flag, a changed match
-    header (the actuator is disarmed), ``idle_s`` without a frame, or ``until()`` (the probe is through)."""
+    """The feed as ``LiveLoop`` sees it, plus ``done``: the stop file, the ring's match-ended flag, a game-over frame,
+    a changed match header (the actuator is disarmed), ``idle_s`` without a frame, or ``until()`` (the probe is
+    through).
+
+    Game over: the recorder raises the ring's ended flag only from ``end_match``, i.e. when ``CGameScreen::Process``
+    next sees other game objects (the next match) or at exit, so in an online match it never fired (E10 match 1: no
+    "match ... ended" line, the run waited 30 s for ``idle_s``). A frame with ``over1`` / ``over2`` (CGame+0xe15 /
+    +0xe16) set, or a slot's lives at 0 after they were seen above 0, ends the run as "match ended" at that frame
+    (E10 match 1: over2 and lives 0 at tick 4155; the client kept stepping to 4358); ``end_detail`` says which.
+    ``idle_s`` stays the backstop."""
 
     def __init__(self, feed: Any, *, stop_file: Path | None = None, idle_s: float = 30.0,
                  actuator: ScreenActuator | None = None, until: Callable[[], bool] | None = None) -> None:
@@ -333,18 +341,36 @@ class RunFeed:
         self.match_header = (h or {}).get("match") if isinstance(h, dict) else None
         self.t_last = feed.clock()
         self.ended: str | None = None
+        self.end_detail: str | None = None
+        self._lives_seen: set[int] = set()
 
     def __getattr__(self, name: str) -> Any:
         if name == "feed":
             raise AttributeError(name)
         return getattr(self.feed, name)
 
-    def _end(self, why: str) -> bool:
+    def _end(self, why: str, detail: str | None = None) -> bool:
         if self.ended is None:
             self.ended = why
+            self.end_detail = detail
             if self.actuator is not None and why != "probe done":
-                self.actuator.disarm(why)
+                self.actuator.disarm(f"{why} ({detail})" if detail else why)
         return True
+
+    def _game_over(self, st: Any) -> str | None:
+        """The newest snapshot's game-over frame, described, or None."""
+        snap = getattr(getattr(st, "estimate", None), "snapshot", None)
+        frames = getattr(snap, "frames", None) or {}
+        for s in sorted(frames):
+            fr = frames[s]
+            f = getattr(fr, "frame", None) or {}
+            lives = (getattr(fr, "player", None) or {}).get("lives")
+            if lives is not None and lives > 0:
+                self._lives_seen.add(s)
+            o1, o2 = f.get("over1"), f.get("over2")
+            if o1 or o2 or (lives is not None and lives <= 0 and s in self._lives_seen):
+                return f"game over at tick {getattr(fr, 'tick', '?')}: slot {s} lives {lives}, over1 {o1} over2 {o2}"
+        return None
 
     @property
     def done(self) -> bool:
@@ -366,6 +392,10 @@ class RunFeed:
     def step(self, timeout: float = 5.0) -> Any:
         st = self.feed.step(timeout=min(float(timeout), max(0.05, self.idle_s)))
         self.t_last = self.feed.clock()
+        if self.ended is None:
+            over = self._game_over(st)
+            if over is not None:  # the actuator is disarmed before the loop sees this frame
+                self._end("match ended", over)
         return st
 
 
