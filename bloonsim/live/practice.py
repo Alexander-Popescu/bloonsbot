@@ -411,6 +411,32 @@ class ScreenRead:
         return pattern is None or any(re.search(pattern, c) for c in self.classes)
 
 
+def screen_once(name: str | None = None, reader: Any = None) -> dict[str, Any]:
+    """One read of the dylib's screen segment as a log record (read-only; attaching never unlinks the game's
+    segment): ``{"state", "classes", "why", "popups"}`` (``popups`` = the subtree's ``*Popup`` classes, e.g. the
+    arena's ``CRuleSetPopup``). ``reader``: a ``memscreen.ScreenReader`` (tests); else the segment ``name`` (default
+    ``memscreen.DEFAULT_NAME``) is attached for this read and closed. No segment: state UNKNOWN, why "no screen
+    segment". ``LiveLoop`` logs it once at the match's first PlaceTower (``screen_at_first_place``)."""
+    from bloonsim.btv import memscreen as M
+
+    rd = reader
+    if rd is None:
+        try:
+            rd = M.ScreenReader.attach(name or M.DEFAULT_NAME)
+        except FileNotFoundError:
+            return {"state": "UNKNOWN", "classes": [], "why": "no screen segment", "popups": []}
+        except OSError as e:
+            return {"state": "UNKNOWN", "classes": [], "why": f"screen segment: {e}", "popups": []}
+    try:
+        snap = rd.read()
+        state, why = M.memory_vote(snap)
+        classes = [] if snap is None or snap.dormant else [e.class_name for e in snap.top_subtree()]
+    finally:
+        if reader is None:
+            rd.close()
+    return {"state": state, "classes": classes, "why": why, "popups": [c for c in classes if c.endswith("Popup")]}
+
+
 @dataclass
 class World:
     """Everything the navigator talks to (tests pass fakes; :func:`real_world` builds the real ones).
