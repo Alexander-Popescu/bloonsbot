@@ -246,6 +246,26 @@ def test_meta_loadout_keeps_the_strategy_line_and_the_log(gd):
         assert not lp.line_pick["followed"] and lp.line_pick["source"].startswith("strategy:")
         assert [r["type"] for r in sink.records] == ["header"]  # no line record: the harness's log exactly
         assert len(said) == 1
+        assert "spot_margin" not in sink.records[0]  # [live-log-gaps] margin 0: the header as before
+    finally:
+        _close(lp)
+
+
+def test_live_margin_lands_in_the_header_and_the_loop_summary(gd):
+    """[live-log-gaps] ``make_search_player(spot_margin=SPOT_MARGIN_PX)`` (the live run's): the decision log's header
+    carries the margin (written at the reset, after the margin is set) and the loop summary reports it."""
+    from bloonsim.live.loop import LiveLoop
+    from bloonsim.match.match import match_info
+    from bloonsim.players.scripted import SPOT_MARGIN_PX
+
+    m = _match(gd, META, map_name="park")
+    lp, sink, _said = _player(gd, match_info(m.state, gd, 0), spot_margin=SPOT_MARGIN_PX)
+    try:
+        heads = [r for r in sink.records if r["type"] == "header"]
+        assert heads and all(h["spot_margin"] == SPOT_MARGIN_PX for h in heads)
+        loop = LiveLoop(SimpleNamespace(clock=lambda: 0.0, speed=1.0), lp, _Actuator(), lambda: 0.0, realtime=False,
+                        think_mode="inline", warm_up=False)
+        assert loop.summary()["spot_margin"] == SPOT_MARGIN_PX
     finally:
         _close(lp)
 
@@ -391,3 +411,56 @@ def test_screen_once_reads_a_segment_buffer():
     rd = M.ScreenReader(w.buf)
     rec = screen_once(reader=rd)
     assert set(rec) == {"state", "classes", "why", "popups"} and isinstance(rec["classes"], list)
+
+
+def test_replay_of_a_live_log_builds_the_player_with_the_logged_margin(tmp_path, monkeypatch):
+    """[live-log-gaps] ``run_trace(from_log=)`` (``python -m bloonsim.live.loop replay --from-log``): the player of a
+    replay of a live session is built with the ``spot_margin`` of the session's decision-log header (a planted log
+    with 8), so it scores the spots the live run scored; a log without the key, or no log, builds margin 0 (the
+    harness's spots, as before); an explicit ``spot_margin`` wins."""
+    import bloonsim.match.match as MM
+    from bloonsim.decision.declog import FileSink
+    from bloonsim.live import loop as L
+
+    def planted(name, header):
+        p = tmp_path / name
+        with FileSink(p) as w:
+            w.write({"type": "header", "schema": 1, "match": {"side": 0}, **header})
+            w.write({"type": "summary"})
+        return str(p)
+
+    live_log = planted("live.jsonl.gz", {"spot_margin": 8.0})
+    old_log = planted("old.jsonl.gz", {})
+    built = []
+    cfg = SimpleNamespace(map_name="park", mode="Arena")
+    feed = SimpleNamespace(importer=SimpleNamespace(gd=None, ms=None, ctx=SimpleNamespace(config=cfg)),
+                           decision_kwargs=lambda: {"react_stamp_ticks": 11})
+
+    def fake_player(gd, slot, info, **kw):
+        built.append(kw["spot_margin"])
+        return SimpleNamespace(forks=None, player=SimpleNamespace(log=None, scfg=SimpleNamespace(think_mode="deferred"),
+                                                                  report=lambda: {"thinks": {}}))
+
+    class FakeLoop:
+        def __init__(self, *a, **kw):
+            pass
+
+        def run(self, max_ticks=None):
+            return {}
+
+    monkeypatch.setattr(L, "replay_feed", lambda *a, **kw: (feed, lambda: 0.0, 0))
+    monkeypatch.setattr(L, "make_search_player", fake_player)
+    monkeypatch.setattr(L, "LiveLoop", FakeLoop)
+    monkeypatch.setattr(L, "fork_overrides", lambda c: {})
+    monkeypatch.setattr(MM, "match_info", lambda *a: SimpleNamespace())
+    out = L.run_trace("trace.btrace", workers=0, fast=True, from_log=live_log)
+    assert built == [8.0] and out["from_log"] == live_log
+    for kw, want in (({"from_log": old_log}, 0.0), ({}, 0.0), ({"from_log": live_log, "spot_margin": 3.0}, 3.0)):
+        built.clear()
+        L.run_trace("trace.btrace", workers=0, fast=True, **kw)
+        assert built == [want], kw
+    # the CLI flag reaches run_trace
+    seen = {}
+    monkeypatch.setattr(L, "run_trace", lambda trace, **kw: seen.update(kw) or {})
+    assert L.main(["replay", "trace.btrace", "--fast", "--from-log", live_log]) == 0
+    assert seen["from_log"] == live_log and seen["spot_margin"] is None

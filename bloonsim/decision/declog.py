@@ -16,7 +16,10 @@ Three record kinds, one JSONL file per game per player (gzip when the path ends 
 * :class:`PositionRecord` (the batch forker's input and the replay tool's position description).
 
 The file starts with a ``header`` record (schema, versions, match ids, position) and ends with a ``summary`` record
-(the complete rush-event records, the spend / kill-gate statistics).
+(the complete rush-event records, the spend / kill-gate statistics). [live-log-gaps] A player with a nonzero
+``ScriptedPlayer.spot_margin`` (the live bot's scored-spot margin, ``players.scripted.SPOT_MARGIN_PX``) adds
+``spot_margin`` to the header; a margin of 0 (every harness player) writes no such key, so those logs are unchanged.
+:func:`spot_margin_of` reads it back (0.0 when absent) for a replay that must build the player the live run had.
 
 **Determinism rule (§2.3).** A record depends on (Observation, belief, behaviour hash, ComputeConfig, seed) only.
 Wall times and worker ids are *volatile* fields (:data:`VOLATILE`): :func:`strip_volatile` nulls them, and the
@@ -572,6 +575,30 @@ def typed(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "forks": [ForkRecord.from_dict(r) for r in records if r.get("type") == "fork"]}
 
 
+def _player_spot_margin(player: Any) -> float:
+    """The player's ``spot_margin`` as a float (0.0 when it has none or it is not a number)."""
+    v = getattr(player, "spot_margin", 0.0)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else 0.0
+
+
+def spot_margin_of(log: Any) -> float:
+    """[live-log-gaps] The scored-spot margin the logged player placed with: the ``header`` record's ``spot_margin``
+    of ``log`` (a log path, a list of records or the header dict itself); 0.0 when the header has none (a harness
+    log, a log written before the key existed) or there is no header."""
+    if isinstance(log, (str, Path)):
+        head = next((r for r in iter_log(log, live=True) if r.get("type") == "header"), None)
+    elif isinstance(log, dict):
+        head = log
+    else:
+        head = next((r for r in log or () if isinstance(r, dict) and r.get("type") == "header"), None)
+    if not isinstance(head, dict):
+        return 0.0
+    try:
+        return float(head.get("spot_margin") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def record_key(rec: dict[str, Any]) -> str:
     """A stable name of a record for diffs: its type and ids."""
     t = rec.get("type")
@@ -707,6 +734,9 @@ class DecisionLogger:
                 "position": self.position.to_dict() if self.position is not None else None,
                 "compute": clean(dataclasses.asdict(self.scfg)) if dataclasses.is_dataclass(self.scfg) else None,
                 "player": getattr(player, "name", None)}
+        margin = _player_spot_margin(player)
+        if margin:  # [live-log-gaps] only when set: a margin-0 log stays byte-identical
+            head["spot_margin"] = margin
         self.sink.write(head)
         self.wall_s += time.perf_counter() - t0
 
@@ -1027,5 +1057,5 @@ class DecisionLogger:
 __all__ = ["BEHAVIOUR_FIELDS", "DecisionLogger", "DecisionRecord", "FileSink", "ForkRecord", "JsonlWriter",
            "KILL_MAP", "LogSink", "MemorySink", "POLICY_BLOCKS", "PositionRecord", "ROLES", "SCHEMA", "VOLATILE",
            "VULN_MAP", "behaviour_hash", "canonical_json", "clean", "compute_hash", "diff_records", "engine_stamp",
-           "git_ref", "iter_log", "opponent_model_hash", "read_log", "record_key", "strip_volatile", "typed",
-           "versions"]
+           "git_ref", "iter_log", "opponent_model_hash", "read_log", "record_key", "spot_margin_of", "strip_volatile",
+           "typed", "versions"]
