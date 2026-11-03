@@ -53,16 +53,20 @@ GD = SimpleNamespace(
 # ------------------------------------------------------------------------------------------------------------------
 # the schedule
 # ------------------------------------------------------------------------------------------------------------------
-PLANNED = ["place", "target", "upgrade", "power", "place", "place", "upgrade"] + ["boost"] * 4 + [
-    "send"] * 2 + ["toggle"] * 2 + ["ability", "collect", "sell"]
+PLANNED = ["place", "target", "upgrade", "power", "place", "place", "collect", "sell", "upgrade"] + [
+    "boost"] * 4 + ["send"] * 2 + ["toggle"] * 2 + ["ability"]
 
 
 def test_schedule_from_a_loadout_in_the_scripted_order():
     """bench_2: the farm-first serial cash waits starved the defence (round 5, lives 0, 15 rows never ran). The
     defence head (the cheapest popping tower, its targeting, its path-1 upgrade) leads, then the power, the farm,
-    the other towers, the second upgrade, the boosts; the collect slot is a fallback; the sell is last."""
+    the other towers; then (bench_3: the +70 / +700 waits ran out the match before them) the collect fallback slot
+    and the sell, then the second upgrade, the boosts, the sends."""
     items = EB.build_schedule(LOADOUT, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS, gd=GD)
     assert [i.kind for i in items] == PLANNED
+    glue = next(k for k, i in enumerate(items) if i.params.get("tower") == "GlueGunner")
+    assert [i.kind for i in items[glue + 1:glue + 3]] == ["collect", "sell"]
+    assert glue + 2 < min(k for k, i in enumerate(items) if i.kind == "boost" and i.params["cost"] >= 1000.0)
     assert [i.params["tower"] for i in items if i.kind == "place"] == ["BombTower", "BananaFarm", "GlueGunner"]
     assert [i.defence for i in items[:4]] == [True, True, True, False] and not any(i.defence for i in items[4:])
     assert [i.params["path"] for i in items if i.kind == "upgrade"] == [0, 1]
@@ -314,11 +318,12 @@ def verdicts(rows):
     return [(r["kind"], r["verdict"]) for r in rows if r["kind"] != "cleanup"]
 
 
-#: the planned order; the banana (5 frames after the farm) is collected inside the +70 button's cash wait
+#: the planned order; the banana (5 frames after the farm) is collected in its own slot right after the glue (the +2
+#: button runs inside that wait), then the sell, before the second upgrade and the slow boosts
 EXPECTED = ([("place", "landed"), ("target", "landed"), ("upgrade", "landed"), ("power", "landed")]
-            + [("place", "landed")] * 2 + [("upgrade", "landed")] + [("boost", "landed")] * 2
-            + [("collect", "landed")] + [("boost", "unavailable")] * 2 + [("send", "unavailable")] * 2
-            + [("toggle", "unavailable")] * 2 + [("ability", "skipped"), ("sell", "landed")])
+            + [("place", "landed")] * 2 + [("boost", "landed"), ("collect", "landed"), ("sell", "landed")]
+            + [("upgrade", "landed"), ("boost", "landed")] + [("boost", "unavailable")] * 2
+            + [("send", "unavailable")] * 2 + [("toggle", "unavailable")] * 2 + [("ability", "skipped")])
 
 
 def test_bench_core_runs_every_kind_and_judges_by_memory():
@@ -341,10 +346,10 @@ def test_bench_core_runs_every_kind_and_judges_by_memory():
     assert by["SetTargeting next mode on the first tower that targets"]["target"] == "BombTower #1 First -> Last"
     col = by["CollectAt the first banana of our field"]
     assert col["target"].startswith("banana 0xba7a")
-    assert col["during"] == "IncomeBoost +70 for $1000 (income_boost:2)"
-    # cash 3000 - 1975 (towers) - 500 (upgrades) - 350 (+2, +15) + 25 (banana) = 200 < 1000: not +70 / +700
+    assert col["during"] is None and by["IncomeBoost +2 for $50 (income_boost:0)"]["during"] == col["item"]
+    # cash 3000 - 1975 (towers) - 500 (upgrades) - 350 (+2, +15) + 25 (banana) + 227 (sale) = 427 < 1000
     b70 = by["IncomeBoost +70 for $1000 (income_boost:2)"]
-    assert b70["reason"].startswith("cash 200") and "waited 30 s" in b70["reason"]
+    assert b70["reason"].startswith("cash 427") and "waited 30 s" in b70["reason"]
     assert all("unavailable in practice" in r["reason"] for r in rows if r["kind"] in ("send", "toggle"))
     assert "CIncomeBoostScreen_Tablet" in by["SendBloons RedGroup1 (send panel page 0)"]["reason"]
     assert by["UseAbility on the first tower with an ability"]["reason"] == "no own tower with an ability"
@@ -417,10 +422,10 @@ def test_an_action_whose_verify_never_comes_is_failed_and_the_bench_goes_on():
                                   kinds=("place", "upgrade", "sell", "power", "target"))
     rows = bench.run(feed)
     assert verdicts(rows) == [("place", "landed"), ("target", "landed"), ("upgrade", "failed"), ("power", "landed"),
-                              ("place", "landed"), ("place", "landed"), ("upgrade", "failed"), ("sell", "failed")]
+                              ("place", "landed"), ("place", "landed"), ("sell", "failed"), ("upgrade", "failed")]
     up = rows[2]
     assert up["reason"] == "the actuator gave no result within 2 s" and up["evidence"] is None
-    assert rows[7]["reason"] == "verify failed: scripted"
+    assert rows[6]["reason"] == "verify failed: scripted"
     # the failed sale changed nothing: the glue gunner (the last tower) is still the bench's and on the board
     assert bench.sold == set() and 3 in w.towers
 
@@ -438,10 +443,10 @@ def test_dry_run_rows_are_dry_run_and_the_dependent_items_skip():
     w = FakeWorld(cash=3000.0)
     bench, feed, act = make_bench(w, dry_run=True, kinds=("place", "upgrade", "sell", "boost"))
     rows = bench.run(feed)
-    assert verdicts(rows)[:5] == [("place", "dry-run"), ("upgrade", "skipped"), ("place", "dry-run"),
-                                  ("place", "dry-run"), ("upgrade", "skipped")]
+    assert verdicts(rows)[:6] == [("place", "dry-run"), ("upgrade", "skipped"), ("place", "dry-run"),
+                                  ("place", "dry-run"), ("sell", "skipped"), ("upgrade", "skipped")]
     # the boosts the cash covers (no effect in a dry run: the cash stays 3000), not the 7500 one
-    assert verdicts(rows)[5:] == [("boost", "dry-run")] * 3 + [("boost", "unavailable"), ("sell", "skipped")]
+    assert verdicts(rows)[6:] == [("boost", "dry-run")] * 3 + [("boost", "unavailable")]
 
 
 def test_the_feed_ending_leaves_the_rest_not_run():

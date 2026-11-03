@@ -373,7 +373,7 @@ def test_an_edge_spot_is_moved_inward_before_the_clicks(gd):
     lx, ly = BENCH1_LANDED[(220.0, 300.0)]
     x, y = pl.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est)
     assert (x, y) != (220.0, 300.0) and x <= 220.0 and y <= 300.0
-    assert math.hypot(x - 220.0, y - 300.0) <= pl.place_tol  # within the verification's tolerance of the ask
+    assert math.hypot(x - 220.0, y - 300.0) <= pl.place_move_max
     # the same click error now lands inside, and so does one twice as large
     for k in (1.0, 2.0):
         assert can_place(side, gd, "bloon_circles", "BananaFarm", x + k * (lx - 220.0), y + k * (ly - 300.0)).ok
@@ -394,6 +394,105 @@ def test_an_edge_spot_is_moved_inward_before_the_clicks(gd):
     # no importer (no side state to test on): as asked
     pl0, est0, _ = _edge_setup(gd, importer=False)
     assert pl0.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est0) == (220.0, 300.0)
+
+
+#: bench_3's Training match on park (game_data/live_sessions/bench_3, trace btdb_20261103_174810_park_Training_m1):
+#: row 7's BananaFarm at the book spot (22, 20): shop touch at game point (102.55, 341.31) tick 6489, field touch at
+#: (37.94, 20.15) tick 6500 (= ours + 16, the left rect starts at x 16), cash 1112 >= 1100, no tower record; the
+#: guard BombTower clicked at the same point landed at (21.94, 20.15)
+BENCH3_FARM_CLICK = (21.94217681884766, 20.146438598632812)
+#: a pro's BananaFarm on park's left side near the spot (pro_tables.json placements): the client takes it
+PARK_PRO_FARM = (23.94, 20.96)
+#: bench_2 (shapes): the farm asked at (220, 20) landed at (219.09, 21.15) from the 1-unit move to (219, 21)
+BENCH2_FARM = ((220.0, 20.0), (219.0, 21.0), (219.08999633789062, 21.149999618530273))
+
+
+def _side_setup(gd, map_name, loadout):
+    from bloonsim.engine.state import SideState
+
+    sides = [SideState(index=0, map_name=map_name, map_side="left"),
+             SideState(index=1, map_name=map_name, map_side="right")]
+    imp = SimpleNamespace(ms=SimpleNamespace(sides=sides), ctx=SimpleNamespace(config=SimpleNamespace(map_name=map_name)))
+    pl = MemoryActionPlanner(_calib("left", map_name), gd, loadout, (), importer=imp)
+    obs = SimpleNamespace(player=0, tick=6485, me=SimpleNamespace(cash=1112.0), events=())
+    return pl, SimpleNamespace(observation=obs), sides[0]
+
+
+def _room(side, gd, map_name, tower, x, y, r, n=16):
+    """Whether ``tower``'s footprint is legal at (x, y) and at n points of the circle of radius r around it."""
+    from bloonsim.engine.placement import can_place
+
+    pts = [(x, y)] + [(x + r * math.cos(2 * math.pi * k / n), y + r * math.sin(2 * math.pi * k / n)) for k in range(n)]
+    return all(can_place(side, gd, map_name, tower, px, py).ok for px, py in pts)
+
+
+def test_bench3_park_farm_spot_is_in_the_rect_and_mask_corner(gd):
+    """The cause of bench_3 row 7: the sim and the client agree (the click point is mask-illegal in the sim, a pro's
+    farm 2.2 units away is legal in both); the spot had no 1-unit room within the old 3-unit search, so it was
+    clicked as asked and the click error (-0.06, +0.15) put the footprint across the 45-degree mask edge."""
+    from bloonsim.engine.placement import can_place
+    from bloonsim.maps_ai.book import load_book, side_spots
+
+    pl, est, side = _side_setup(gd, "park", ("BombTower", "BananaFarm", "GlueGunner", "MonkeyVillage"))
+    assert side_spots(load_book(), "park", "left")["BananaFarm"][0] == (22.0, 20.0)
+    assert can_place(side, gd, "park", "BananaFarm", 22.0, 20.0).ok
+    assert can_place(side, gd, "park", "BananaFarm", *BENCH3_FARM_CLICK).reason == "mask"
+    assert can_place(side, gd, "park", "BananaFarm", 22.0, 19.0).reason == "bounds"  # the top rect edge
+    assert can_place(side, gd, "park", "BananaFarm", *PARK_PRO_FARM).ok
+    assert can_place(side, gd, "park", "BombTower", *BENCH3_FARM_CLICK).ok  # the guard bomb landed there
+    # the old rule (1-unit square, 3 units of search) found no point and fell back to the ask
+    old = MemoryActionPlanner(pl.calib, gd, pl.loadout, (), importer=pl.importer, place_margin_big=0.0,
+                              place_move_max=3.0)
+    assert old.place_point(PlaceTower("BananaFarm", 22.0, 20.0), est) == (22.0, 20.0)
+
+
+def test_big_footprints_keep_the_big_margin_and_small_ones_are_unchanged(gd):
+    from bloonsim.live.actuate import PLACE_MARGIN_BIG
+
+    pl, est, side = _side_setup(gd, "park", ("BombTower", "BananaFarm", "GlueGunner", "MonkeyVillage"))
+    assert pl.place_margin_big == PLACE_MARGIN_BIG == 2.0 and pl.place_move_max == 6.0
+    x, y = pl.place_point(PlaceTower("BananaFarm", 22.0, 20.0), est)
+    assert (x, y) != (22.0, 20.0) and x > 22.0 and y > 20.0  # inward: right of the mask edge, below the top edge
+    assert math.hypot(x - 22.0, y - 20.0) <= pl.place_move_max
+    assert _room(side, gd, "park", "BananaFarm", x, y, PLACE_MARGIN_BIG - 0.05)
+    # bench_3's click error at the moved point, and three times it, still land inside
+    ex, ey = BENCH3_FARM_CLICK[0] - 22.0, BENCH3_FARM_CLICK[1] - 20.0
+    for k in (1.0, 3.0):
+        assert _room(side, gd, "park", "BananaFarm", x + k * ex, y + k * ey, 0.0)
+    steps = pl.plan(PlaceTower("BananaFarm", 22.0, 20.0), est)
+    assert [s.pt for s in steps if s.kind == "move"] == [pl.field_pt(x, y)]
+    assert "moved from the edge spot 22.0,20.0" in _check_of(steps).note
+    # the other farm spots of park's book keep the big room too (moved inward when they sit on an edge)
+    for p in ((62.0, 20.0), (20.0, 258.0), (220.0, 272.0)):
+        mx, my = pl.place_point(PlaceTower("BananaFarm", *p), est)
+        assert _room(side, gd, "park", "BananaFarm", mx, my, PLACE_MARGIN_BIG - 0.05), p
+    # small footprints: as before (the bomb at the farm spot and at the defence spot clicked as asked)
+    for tower, p in (("BombTower", (22.0, 20.0)), ("BombTower", (126.0, 146.0)), ("GlueGunner", (122.0, 128.0))):
+        q = pl.place_point(PlaceTower(tower, *p), est)
+        if tower == "BombTower":
+            assert q == p, tower
+        else:  # bench_3 row 8 moved it 1 unit (the bomb standing); here on the empty side the same 1-unit rule
+            assert math.hypot(q[0] - p[0], q[1] - p[1]) <= 1.5 and _room(side, gd, "park", tower, *q, 0.99)
+
+
+def test_bench1_and_bench2_farm_spots_with_the_big_margin(gd):
+    # bench_1 (bloon_circles (220, 300)): moved inward with 2 units of room, the click error lands inside
+    pl, est, side = _edge_setup(gd)
+    lx, ly = BENCH1_LANDED[(220.0, 300.0)]
+    x, y = pl.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est)
+    assert x < 220.0 and y < 300.0 and _room(side, gd, "bloon_circles", "BananaFarm", x, y, 1.95)
+    assert _room(side, gd, "bloon_circles", "BananaFarm", x + 3 * (lx - 220.0), y + 3 * (ly - 300.0), 0.0)
+    # bench_2 (shapes (220, 20)): the 1-unit move landed; the big margin moves it further in the same direction
+    (ax, ay), (ox, oy), (lx2, ly2) = BENCH2_FARM
+    pl2, est2, side2 = _side_setup(gd, "shapes", ("BombTower", "BananaFarm", "GlueGunner", "DartMonkey"))
+    x2, y2 = pl2.place_point(PlaceTower("BananaFarm", ax, ay), est2)
+    assert x2 <= ox and y2 >= oy and _room(side2, gd, "shapes", "BananaFarm", x2, y2, 1.95)
+    assert _room(side2, gd, "shapes", "BananaFarm", x2 + (lx2 - ox), y2 + (ly2 - oy), 0.0)
+    eff_chk = _check_of(pl2.plan(PlaceTower("BananaFarm", ax, ay), est2))
+    ev = SimpleNamespace(kind="tower_placed", player=0, side=0, tick=6490,
+                         data={"type": "BananaFarm", "x": x2 + 0.09, "y": y2 + 0.15, "tower_id": 7, "cost": 1100.0})
+    assert eff_chk(SimpleNamespace(observation=SimpleNamespace(tick=6500, events=[ev])))
+    assert (eff_chk.effect()["asked_x"], eff_chk.effect()["asked_y"]) == (ax, ay)
 
 
 def test_the_moved_placement_verifies_at_the_moved_point_and_names_the_ask(gd):

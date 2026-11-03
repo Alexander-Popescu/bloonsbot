@@ -34,9 +34,10 @@ lives up first:
 1. the **defence head**: ``PlaceTower`` of the cheapest loadout tower that pops bloons (not a BananaFarm /
    GlueGunner / MonkeyVillage; the game data's price, else the first such in loadout order) at its first legal
    book spot, then ``SetTargeting`` and ``UpgradeTower`` path 1 on it (cheap; they keep lives up);
-2. ``ActivatePower`` power:0; 3. the other placements (farms first, then loadout order); 4. ``UpgradeTower`` path 2
-   on the first tower; 5. the Income Boost buttons; 6. send / toggle / ability (unavailable in practice);
-7. ``CollectAt`` (only if it has not run earlier, see below); 8. ``SellTower`` on the last tower, last.
+2. ``ActivatePower`` power:0; 3. the other placements (farms first, then loadout order); 4. ``CollectAt`` (only if
+   it has not run earlier, see below); 5. ``SellTower`` on the last tower (bench_3: in their old slot at the end the
+   +70 / +700 cash waits ran out the match first); 6. ``UpgradeTower`` path 2 on the first tower; 7. the Income
+   Boost buttons; 8. send / toggle / ability (unavailable in practice).
    A loadout without a popping tower: the placements first, then the rest in the same order.
 
 A cash wait is a loop: while the current item waits (``Wait``), each frame the bench also services the **interleaved
@@ -273,9 +274,11 @@ def build_schedule(loadout: Sequence[str], kinds: Iterable[str] = KINDS, *,
         return Item(it.kind, it.label, it.params, defence=defended)
 
     first_places, later_places = (by["place"][:1], by["place"][1:]) if defended else (by["place"], [])
+    # bench_3: the +70 / +700 waits ran out the match before collect / sell (still unproven) ever ran: those two
+    # come right after the placements, before the second upgrade and the boosts
     return (first_places + [head_item(i) for i in by["target"]] + [head_item(i) for i in by["upgrade"][:1]]
-            + by["power"] + later_places + by["upgrade"][1:] + by["boost"] + by["send"] + by["toggle"]
-            + by["ability"] + by["collect"] + by["sell"])
+            + by["power"] + later_places + by["collect"] + by["sell"] + by["upgrade"][1:] + by["boost"]
+            + by["send"] + by["toggle"] + by["ability"])
 
 
 def parse_kinds(s: str) -> tuple[str, ...]:

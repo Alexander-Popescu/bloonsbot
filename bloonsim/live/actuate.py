@@ -25,8 +25,10 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   CBaseTower+0x264, trace format v3+) within ``aim_tol`` (8) units of the target; CollectAt (a hover, no click) ->
   a hovered pickup gone from the Observation before its expiry with the cash up; WithdrawBank -> none.
   A PlaceTower point whose footprint is legal only to within the click error (~0.35 units) of an edge is moved to
-  the nearest point with ``place_margin`` units of room on the importer's side state before the clicks
-  (:meth:`MemoryActionPlanner.place_point`; bench_1 row 1, the BananaFarm on the side rect's corner).
+  the nearest point with ``place_margin`` units of room (a big footprint: :data:`PLACE_MARGIN_BIG` in every
+  direction) on the importer's side state before the clicks, searching up to ``place_move_max`` (6) units
+  (:meth:`MemoryActionPlanner.place_point`; bench_1 row 1, the BananaFarm on the side rect's corner; bench_3 row 7,
+  the BananaFarm in park's top-left corner, where no point with room lay within the old 3 units).
   SetAimPoint's gesture (static analysis of the 6.24 binary, ``live.aim``): a Dartling Gun (ManualPassive) is a plain
   pointer move to the field point (the client's hover point, applied to every Dartling); a Mortar (ManualActive) is
   select, the panel's target button (layout key ``aim``: refused with a PlanError until the layout has it), one
@@ -88,6 +90,13 @@ DEFAULT_MODE_FILE = Path(__file__).resolve().parents[2] / "tools" / "trace" / "b
 MATCHMAKING_MODE = "matchmaking"
 #: the layout key of the tower panel's target button (Mortar: opens CManualTargetScreen)
 AIM_BUTTON = "aim"
+#: PlaceTower (``MemoryActionPlanner.place_point``): a footprint at least this many units across (a rect's larger
+#: side, a circle's diameter) is big (the BananaFarm's 39.9 x 39.9 rect; not the BombTower's radius-10 circle)
+PLACE_BIG_FOOTPRINT = 30.0
+#: the room a big footprint's click point keeps from every rect / mask edge, in any direction (8 points on the circle
+#: of this radius): the measured click errors are at most ~0.35 units (bench_1 +0.09 / +0.35, bench_3 -0.06 / +0.15,
+#: +0.02 / +0.23), and the sim's mask is pixel-quantised (1 unit), so 2 units cover both
+PLACE_MARGIN_BIG = 2.0
 #: the tower-panel guard (``MemoryActionPlanner.before_click``): the screen classes of a selected tower's panel (the
 #: in-match tree is CGameScreen + CGameHudScreen_Tablet + CTowerSelectionScreen_Tablet (the shop, always there) +
 #: CBloonSpawningScreen_Tablet (arena); a selected tower adds CTowerUpgradeScreen_Tablet: e10_match2 nav.jsonl, the
@@ -615,10 +624,13 @@ class MemoryActionPlanner(ActionPlanner):
     #: -> (220.09, 300.35); arena match 2: (22, 204) -> (21.94, 204.28)), so a point whose footprint is legal only
     #: to within that of the side rect / mask edge is refused by the client. Such a point is moved to the nearest
     #: one (``place_step`` grid, at most ``place_move_max`` units away) whose footprint stays legal ``place_margin``
-    #: units around it, on the importer's side state (no importer, or no such point: the point as asked)
+    #: units around it (a big footprint: ``place_margin_big``), on the importer's side state (no importer, or no
+    #: such point: the point as asked). bench_3 row 7: park's farm spot (22, 20) sits in the corner of the top rect
+    #: edge and a 45-degree mask edge, the nearest point with room was 3.16 units away, beyond the old 3
     place_margin: float = 1.0
+    place_margin_big: float = PLACE_MARGIN_BIG
     place_step: float = 0.5
-    place_move_max: float = 3.0
+    place_move_max: float = 6.0
     _roles: Any = field(default=None, init=False, repr=False)
     _mem: Any = field(default=None, init=False, repr=False)
     _mem_retry: float = field(default=0.0, init=False, repr=False)
@@ -735,34 +747,67 @@ class MemoryActionPlanner(ActionPlanner):
         gd = self.gd
         return lambda x, y: can_place(side, gd, map_name, tower, float(x), float(y)).ok
 
+    def _big_footprint(self, tower: str) -> bool:
+        """Whether ``tower``'s footprint is at least :data:`PLACE_BIG_FOOTPRINT` units across (no data: False)."""
+        try:
+            from bloonsim.engine.placement import footprint_of
+
+            fp = footprint_of(self.gd, tower)
+            size = 2.0 * float(fp.radius) if fp.use_radius else max(float(fp.w), float(fp.h))
+        except (AttributeError, ImportError, KeyError, TypeError, ValueError):
+            return False
+        return size >= PLACE_BIG_FOOTPRINT
+
+    def place_rings(self, tower: str) -> list[list[tuple[float, float]]]:
+        """The room tests :meth:`place_point` tries, strictest first: each a list of offsets at which the footprint
+        must be legal too. A small footprint: the 8 points of the square ``place_margin`` units around (as before).
+        A big one: first the 8 points of the circle of radius ``place_margin_big`` (a click error up to that in any
+        direction), then the small test."""
+        m = float(self.place_margin)
+        rings = []
+        if m > 0.0:
+            rings.append([(m * dx, m * dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy])
+        mb = float(self.place_margin_big)
+        if mb > 0.0 and self._big_footprint(tower):
+            d = mb / math.sqrt(2.0)
+            rings.insert(0, [(mb, 0.0), (-mb, 0.0), (0.0, mb), (0.0, -mb), (d, d), (d, -d), (-d, d), (-d, -d)])
+        return rings
+
     def place_point(self, action: PlaceTower, est: Any) -> tuple[float, float]:
-        """Where to click for ``action`` (``place_margin``): the asked point when its footprint is legal at every
-        point ``place_margin`` units around it (the 8 directions), else the nearest such point within
-        ``place_move_max``, else the asked point. Bench_1 row 1: the book's BananaFarm spot (220, 300) on
-        bloon_circles leaves 0.05 units to the side rect's right and bottom edges (40 x 40 footprint); the click
-        landed at (220.09, 300.35), out of the rect, and the client placed nothing (the BombTower's radius-10
-        circle at the same point fits)."""
+        """Where to click for ``action``: the nearest point (``place_step`` grid, at most ``place_move_max`` units
+        from the asked one; the asked point itself first) whose footprint is legal at every offset of the first
+        room test of :meth:`place_rings` that has such a point, else the asked point. Bench_1 row 1: the book's
+        BananaFarm spot (220, 300) on bloon_circles leaves 0.05 units to the side rect's right and bottom edges
+        (40 x 40 footprint); the click landed at (220.09, 300.35), out of the rect, and the client placed nothing
+        (the BombTower's radius-10 circle at the same point fits). Bench_3 row 7: park's farm spot (22, 20) leaves
+        0.05 units to the top rect edge and sits on the mask's 45-degree edge of the top-left corner; no point with
+        the 1-unit room lay within the then 3 units (the nearest, (25, 21), is 3.16 away), so the point went as
+        asked, the click landed at (21.94, 20.15), across the mask edge, and the client placed nothing (a pro's farm
+        at (23.94, 20.96) and the BombTower at (21.94, 20.15) landed)."""
         x0, y0 = float(action.x), float(action.y)
         ok = self._placeable(action.tower, est)
-        m = float(self.place_margin)
-        if ok is None or m <= 0.0:
+        rings = self.place_rings(action.tower) if ok is not None else []
+        if not rings:
             return x0, y0
-        ring = [(m * dx, m * dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+        seen: dict[tuple[float, float], bool] = {}
 
-        def clear(x: float, y: float) -> bool:
-            return ok(x, y) and all(ok(x + dx, y + dy) for dx, dy in ring)
+        def legal(x: float, y: float) -> bool:
+            k = (round(x, 6), round(y, 6))
+            if k not in seen:
+                seen[k] = bool(ok(x, y))
+            return seen[k]
 
+        step, top = float(self.place_step), float(self.place_move_max)
+        n = int(top / step + 1e-9)
+        offs = [(0.0, 0.0)] + sorted(((i * step, j * step) for i in range(-n, n + 1) for j in range(-n, n + 1)
+                                      if (i or j) and math.hypot(i, j) * step <= top + 1e-9),
+                                     key=lambda d: (math.hypot(*d), d))
         try:
-            if clear(x0, y0):
-                return x0, y0
-            step, top = float(self.place_step), float(self.place_move_max)
-            n = int(top / step + 1e-9)
-            offs = sorted(((i * step, j * step) for i in range(-n, n + 1) for j in range(-n, n + 1)
-                           if (i or j) and math.hypot(i, j) * step <= top + 1e-9),
-                          key=lambda d: (math.hypot(*d), d))
-            for dx, dy in offs:
-                if clear(x0 + dx, y0 + dy):
-                    return x0 + dx, y0 + dy
+            for ring in rings:
+                for dx, dy in offs:
+                    x, y = x0 + dx, y0 + dy
+                    if legal(x, y) and all(legal(x + rx, y + ry) for rx, ry in ring):
+                        return x, y
         except Exception:  # noqa: BLE001 - the importer's state changed under the check: the point as asked
             return x0, y0
         return x0, y0
