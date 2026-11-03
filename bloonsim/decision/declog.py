@@ -481,10 +481,17 @@ def _fixture_form(rec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+#: the record types after which :class:`JsonlWriter` flushes (a live reader, the overlay or the session report, sees
+#: a decision as soon as it is written; the fork rows before it ride along, one flush per decision, not per fork)
+FLUSH_TYPES = frozenset({"header", "decision", "summary"})
+
+
 class JsonlWriter:
     """Append-only JSONL writer (``.gz`` paths are gzip-compressed); ``volatile=False`` writes the fixture form.
     ``append=True`` keeps an existing file and adds to it (a ``.gz`` file gains a new gzip member, which
-    :func:`iter_log` reads transparently); the default truncates."""
+    :func:`iter_log` reads transparently); the default truncates. Flushed after every :data:`FLUSH_TYPES` record
+    (gzip: a sync flush, so the bytes on disk decompress up to that record; ``iter_log(path, live=True)`` reads a
+    file still being written)."""
 
     def __init__(self, path: str | Path, *, volatile: bool = True, append: bool = False) -> None:
         self.path = Path(path)
@@ -502,6 +509,8 @@ class JsonlWriter:
         self._fh.write(canonical_json(rec))
         self._fh.write("\n")
         self.lines += 1
+        if rec.get("type") in FLUSH_TYPES:
+            self._fh.flush()  # gzip text mode: TextIOWrapper -> GzipFile.flush (Z_SYNC_FLUSH) -> the file
 
     def flush(self) -> None:
         self._fh.flush()
@@ -521,19 +530,37 @@ class JsonlWriter:
 FileSink = JsonlWriter  # the player's file sink is the writer itself
 
 
-def iter_log(path: str | Path) -> Iterator[dict[str, Any]]:
+def iter_log(path: str | Path, *, live: bool = False) -> Iterator[dict[str, Any]]:
+    """The records of a log file in order. ``live``: the file may still be written (:class:`JsonlWriter` flushes
+    per decision): a gzip stream without its end marker ends the iteration and a cut last line is skipped, instead
+    of raising."""
     p = Path(path)
     opener = gzip.open if p.suffix == ".gz" else open
     with opener(p, "rt", encoding="utf-8") as fh:  # type: ignore[operator]
-        for line in fh:
+        it = iter(fh)
+        while True:
+            try:
+                line = next(it)
+            except StopIteration:
+                return
+            except EOFError:
+                if live:
+                    return
+                raise
             line = line.strip()
-            if line:
+            if not line:
+                continue
+            try:
                 yield json.loads(line)
+            except ValueError:
+                if not live:
+                    raise
+                return  # the writer's next bytes complete it
 
 
-def read_log(path: str | Path) -> list[dict[str, Any]]:
-    """Every record of a log file, in order."""
-    return list(iter_log(path))
+def read_log(path: str | Path, *, live: bool = False) -> list[dict[str, Any]]:
+    """Every record of a log file, in order (``live``: :func:`iter_log`'s, for a file still being written)."""
+    return list(iter_log(path, live=live))
 
 
 def typed(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
