@@ -8,8 +8,11 @@ before the reset that attaches the line, and the pick is logged (stdout, the dec
 
 * the table's loadout on patch (no per-map row): the pooled pro line ``plans/pro/_pool/BananaFarm+DartlingGun+
   GlueGunner.json``; the first act on a round-1 position with the cash for it places its first step's BananaFarm;
-* match 1's real (random) loadout, Bomb / Spike Factory / Ace + the lottery Sniper: no pro file for the three picks,
-  the fallback strategy line retargeted to them (no Wizard / Bloonchipper step), no crash;
+* match 1's real (random) loadout, Bomb / Spike Factory / Ace + the lottery Sniper: no pro file for the three picks;
+  [live-loadout-line-2] the pro line whose build places the most of its towers (``nearest_pro_line``; the meta
+  line retargeted to it had an empty build and the bot never placed: tests/live/test_fork_config.py's training feed,
+  Dart / Tack / Bomb / Ice on park), retargeted to the loadout; no pro line placing any of its towers: the player's
+  own strategy line exactly as before the branch;
 * the table's picks plus a lottery fourth tower: still the pooled pro line (the key is the first three towers);
 * a loadout known only from the first observation (``info.my_towers`` empty): followed before the first act;
 * the meta loadout (the player's own strategy's): nothing changes, no extra decision-log record (the loop and the
@@ -110,27 +113,32 @@ def test_table_loadout_plays_the_pooled_pro_line_on_patch(gd):
 
 
 @pytest.mark.needs_game_data
-def test_match1_loadout_without_a_pro_file_falls_back_retargeted(gd):
+def test_match1_loadout_without_a_pro_file_plays_the_nearest_pro_line(gd):
     from bloonsim.decision.lines import PLANS_DIR
     from bloonsim.decision.loadouts import loadout_key
+    from bloonsim.live.loop import nearest_pro_line
     from bloonsim.match.match import match_info
 
     picks = MATCH1[:3]  # the lottery roll (Sniper, appended last) is not part of the line's key
     key = loadout_key(picks)
     assert not (PLANS_DIR / "pro" / "_pool" / f"{key}.json").exists()
     assert not (PLANS_DIR / "pro" / "patch" / f"{key}.json").exists()
+    near = nearest_pro_line("patch", MATCH1)
+    assert near is not None and near["where"] == "_pool" and near["shared"] >= 1
     m = _match(gd, MATCH1)
     info = match_info(m.state, gd, 0)
     assert info.my_towers == MATCH1
     lp, sink, said = _player(gd, info)
     try:
         sp = lp.player
-        assert lp.loadout == MATCH1 and sp.line_planner.towers == picks
-        assert sp.line_planner.source == f"strategy:meta+loadout:{key}", sp.line_planner.source
-        assert tuple(sp.line.towers) == picks and tuple(sp.cfg.towers) == picks
-        assert {s.tower for s in sp.line.build if s.kind == "place"} <= set(picks)
-        assert lp.line_pick["file"] is None and lp.line_pick["loadout"] == list(MATCH1)
-        assert len(said) == 1
+        assert lp.loadout == MATCH1 and sp.line_planner.towers == MATCH1
+        assert sp.line_planner.source == f"line:nearest:_pool/{near['key']}+loadout:{loadout_key(MATCH1)}", \
+            sp.line_planner.source
+        assert tuple(sp.line.towers) == MATCH1 and tuple(sp.cfg.towers) == MATCH1
+        placed = {s.tower for s in sp.line.build if s.kind == "place"}
+        assert placed and placed <= set(MATCH1), placed  # not empty: the bot builds something it has
+        assert lp.line_pick["file"] == str(near["path"]) and lp.line_pick["loadout"] == list(MATCH1)
+        assert [r["type"] for r in sink.records[:2]] == ["header", "line"] and len(said) == 1
         acts, _info = lp.decide(_req(m, gd))  # no crash; nothing outside the loadout
         assert all(getattr(a, "tower", MATCH1[0]) in MATCH1 for a in acts if type(a).__name__ == "PlaceTower")
         for r in sink.records:
@@ -138,6 +146,54 @@ def test_match1_loadout_without_a_pro_file_falls_back_retargeted(gd):
                 assert not any("wiz" in c["key"] or "chip" in c["key"] for c in r["candidates"])
     finally:
         _close(lp)
+
+
+TRAINING_LOADOUT = ("DartMonkey", "TackTower", "BombTower", "IceTower")  # test_fork_config's Training trace
+
+
+@pytest.mark.needs_game_data
+def test_training_loadout_plays_the_nearest_line_and_places(gd):
+    """The Training trace's loadout on park: no pro file of Dart / Tack / Bomb; the retargeted meta line had no
+    step left (the first branch); now the nearest pro line places its Dart Monkey."""
+    from bloonsim.live.loop import nearest_pro_line
+    from bloonsim.match.match import match_info
+
+    near = nearest_pro_line("park", TRAINING_LOADOUT)
+    assert near["key"] == "BananaFarm+DartMonkey+SuperMonkey" and near["where"] == "_pool", near
+    m = _match(gd, TRAINING_LOADOUT, map_name="park")
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        assert lp.line_pick["steps"][0] == "0:place:DartMonkey", lp.line_pick
+        acts, _info = lp.decide(_req(m, gd))
+        placed = [a for a in acts if type(a).__name__ == "PlaceTower"]
+        assert placed and placed[0].tower == "DartMonkey", acts
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_no_pro_line_shares_a_tower_keeps_the_strategy_line_as_before(gd, monkeypatch):
+    from bloonsim.live import loop as LOOP
+    from bloonsim.match.match import match_info
+
+    monkeypatch.setattr(LOOP, "nearest_pro_line", lambda *a, **k: None)
+    m = _match(gd, TRAINING_LOADOUT, map_name="park")
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        sp = lp.player
+        assert lp.loadout == TRAINING_LOADOUT and sp.line_planner is None  # nothing installed: as before
+        assert tuple(sp.cfg.towers) == META_STRATEGY_TOWERS(sp)
+        assert not lp.line_pick["followed"] and lp.line_pick["source"] == "strategy:meta"
+        assert [r["type"] for r in sink.records] == ["header"]
+    finally:
+        _close(lp)
+
+
+def META_STRATEGY_TOWERS(sp):
+    """The player's own strategy's towers (the meta line's), as a player built without any loadout has them."""
+    from bloonsim.decision.lines import strategy_line
+
+    return tuple(strategy_line(sp.scfg.base).towers)
 
 
 @pytest.mark.needs_game_data
@@ -219,6 +275,43 @@ def test_follow_loadout_on_a_player_without_a_line():
     assert lp.follow_loadout(()) is False and lp.loadout == TABLE
     lp.reset(SimpleNamespace(map_name="patch", my_towers=TABLE))
     assert lp.line_pick["source"] == "strategy:?" and lp.line_pick["file"] is None
+    # a loadout without a pro file of its own: the nearest line cannot be installed either
+    assert lp.follow_loadout(("DartMonkey", "TackTower", "BombTower"), "park") is False
+
+
+def _plant(root, where, key, towers):
+    from bloonsim.decision.lines import save_line, strategy_line
+    from bloonsim.decision.loadouts import retarget_line
+
+    line = retarget_line(strategy_line("meta", rushes=False), tuple(towers))
+    save_line(line.with_(name=f"{where}_{key}"), root / where / f"{key}.json")
+
+
+def test_nearest_pro_line_counts_placed_towers_then_games_then_pool(tmp_path):
+    from bloonsim.live.loop import nearest_pro_line
+
+    # meta places Bloonchipper, BananaFarm, MonkeyApprentice: a retarget keeps the ones in its towers
+    _plant(tmp_path, "_pool", "BananaFarm+Bloonchipper+NinjaMonkey", ("BananaFarm", "Bloonchipper", "NinjaMonkey"))
+    _plant(tmp_path, "_pool", "BananaFarm+GlueGunner+NinjaMonkey", ("BananaFarm", "GlueGunner", "NinjaMonkey"))
+    _plant(tmp_path, "park", "BananaFarm+Bloonchipper+TackTower", ("BananaFarm", "Bloonchipper", "TackTower"))
+    # its key holds SniperMonkey but its build never places one (as a six-purchase opening may)
+    _plant(tmp_path, "_pool", "GlueGunner+NinjaMonkey+SniperMonkey", ("GlueGunner", "NinjaMonkey", "SniperMonkey"))
+    lo = ("Bloonchipper", "BananaFarm", "SniperMonkey")
+
+    def table(pool_n, map_n):
+        return {"maps": {"*": {"any": [{"key": "BananaFarm+Bloonchipper+NinjaMonkey", "n": pool_n}]},
+                         "park": {"any": [{"key": "BananaFarm+Bloonchipper+TackTower", "n": map_n}]}}}
+
+    near = nearest_pro_line("park", lo, pro_dir=str(tmp_path), table=table(3, 5))
+    assert (near["where"], near["key"], near["shared"], near["n"]) == ("park", "BananaFarm+Bloonchipper+TackTower",
+                                                                       2, 5)
+    near = nearest_pro_line("park", lo, pro_dir=str(tmp_path), table=table(5, 5))  # equal games: the pool row
+    assert (near["where"], near["key"]) == ("_pool", "BananaFarm+Bloonchipper+NinjaMonkey")
+    near = nearest_pro_line("the_rift", lo, pro_dir=str(tmp_path), table={})  # no map dir: the pool only
+    assert near["where"] == "_pool" and near["shared"] == 2
+    # the key shares SniperMonkey, the build places none of the loadout: no line
+    assert nearest_pro_line("park", ("SniperMonkey", "IceTower"), pro_dir=str(tmp_path), table={}) is None
+    assert nearest_pro_line("park", ("SuperMonkey",), pro_dir=str(tmp_path), table={}) is None
 
 
 def test_line_file_names_the_source_file(tmp_path):
@@ -231,6 +324,8 @@ def test_line_file_names_the_source_file(tmp_path):
     assert _line_file(pl, "plan:park", "park") == str(tmp_path / "park.json")
     assert _line_file(pl, "strategy:meta+loadout:X", "park") is None
     assert _line_file(pl, "line:proline", "park") is None
+    assert _line_file(pl, f"line:nearest:_pool/{POOL_KEY}+loadout:A+B", "park") == \
+        str(tmp_path / "_pool" / f"{POOL_KEY}.json")
 
 
 class _Actuator:

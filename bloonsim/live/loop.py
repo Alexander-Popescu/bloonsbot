@@ -391,25 +391,60 @@ class LivePlayer:
         self.player.reset(info)
         self._note_line()
 
-    def follow_loadout(self, towers: Sequence[str] | None) -> bool:
+    def follow_loadout(self, towers: Sequence[str] | None, map_name: str | None = None) -> bool:
         """[live-loadout-line] Make the player's line the line of the match's loadout ``towers`` (the memory
-        loadout: ``MatchInfo.my_towers`` of the importer's config, or the observation's ``me.loadout_towers``),
-        through the harness's ``loadout=map`` mechanism, ``decision.loadouts.follow``: its ``Planner`` resolves
-        ``<pro>/<map>/<key>.json``, then ``<pro>/_pool/<key>.json``, then the map's stored line / the fallback
-        strategy's line retargeted to ``towers`` (``Planner.line_for``) at the next :meth:`reset`. The line's key is
-        the first ``loadouts.SELECTABLE`` (3) towers, as in the loadout table and the pro lines: an arena loadout's
-        fourth tower is the lobby's lottery roll, appended last (E10 match 1: Bomb, Spike Factory, Ace + Sniper); the
-        fixes still see the whole loadout (``MatchInfo.my_towers``). Empty ``towers``: nothing (not known yet).
-        True = the line follows ``towers`` (False: the player's own strategy already brings that loadout, or the
-        player plays no line)."""
+        loadout: ``MatchInfo.my_towers`` of the importer's config, or the observation's ``me.loadout_towers``) on
+        ``map_name`` (default: the last reset's map). The line's key is the first ``loadouts.SELECTABLE`` (3) towers,
+        as in the loadout table and the pro lines: an arena loadout's fourth tower is the lobby's lottery roll,
+        appended last (E10 match 1: Bomb, Spike Factory, Ace + Sniper); the fixes still see the whole loadout
+        (``MatchInfo.my_towers``).
+
+        1. A line of exactly those picks (``<pro>/<map>/<key>.json``, ``<pro>/_pool/<key>.json``, the map's stored
+           line when it brings them): the harness's ``loadout=map`` mechanism, ``decision.loadouts.follow``
+           (``Planner.line_for(map, picks)`` at the next :meth:`reset`).
+        2. Else [live-loadout-line-2] the pro line that shares the most towers with the whole loadout
+           (:func:`nearest_pro_line`: per-map and pooled files; ties: the most games in the loadout table, the pool
+           row first), installed as the Planner's fixed line (``planner.install_line``, no rushes) and retargeted to
+           the loadout at reset (``Planner.line_for``: steps on towers outside it dropped).
+        3. Else (no pro line shares a tower): nothing; the player keeps its own strategy line as it is (before this
+           branch, every loadout; the meta strategy line retargeted to towers it does not share had no step left).
+
+        A player whose own strategy brings the picks is left alone in every case (``follow``'s False). Empty
+        ``towers``: nothing (not known yet). True = the line follows ``towers``."""
         towers = tuple(str(t) for t in (towers or ()) if t)
         if not towers:
             return False
-        from bloonsim.decision.loadouts import SELECTABLE, follow
+        from bloonsim.decision.loadouts import SELECTABLE, follow, loadout_key
 
         self.loadout = towers
+        picks = towers[:SELECTABLE]
+        p = self.player
+        if map_name is None:
+            map_name = str(getattr(self.info, "map_name", "") or "")
+        lp = getattr(p, "line_planner", None)
+        cfg = getattr(p, "cfg", None)
+        if lp is None and cfg is not None and loadout_key(getattr(cfg, "towers", ()) or ()) == loadout_key(picks):
+            return False  # the strategy brings the loadout (loadouts.follow's own rule)
+        if lp is not None:
+            lp.fixed = None  # a nearest line of an earlier call
+            lp.fixed_source = ""
         try:
-            return bool(follow(self.player, towers[:SELECTABLE]))
+            if not map_name or _exact_line(lp, map_name, picks):
+                return bool(follow(p, picks))
+            near = nearest_pro_line(map_name, towers, pro_dir=getattr(lp, "pro_dir", None))
+            if near is None:
+                if lp is not None:
+                    lp.towers = None
+                return False
+            from bloonsim.decision.lines import is_opening, load_line, with_default_eco
+            from bloonsim.decision.planner import install_line, strategy_line
+
+            line = load_line(near["path"])
+            if is_opening(line):  # as Planner._loadout_line: the player's own default eco
+                line = with_default_eco(line, strategy_line(str(getattr(getattr(p, "scfg", None), "base", "meta"))))
+            lp = install_line(p, line, source=f"nearest:{near['where']}/{near['key']}", rushes=False)
+            lp.towers = towers
+            return True
         except ValueError:  # a player without a line (a probe / scripted player): its own config
             return False
 
@@ -586,18 +621,96 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
     sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed, think_runner=runner)
     lp = LivePlayer(sp, index, forks)
     lp.echo = echo
-    lp.follow_loadout(tuple(getattr(info, "my_towers", None) or ()))
+    lp.follow_loadout(tuple(getattr(info, "my_towers", None) or ()), str(getattr(info, "map_name", "") or ""))
     lp.reset(info)
     return lp
+
+
+def _exact_line(planner: Any, map_name: str, picks: Sequence[str]) -> bool:
+    """``Planner.line_for(map, picks)`` has a line of exactly ``picks`` (``Planner._loadout_line``'s order:
+    ``<pro>/<map>/<key>.json``, ``<pro>/_pool/<key>.json``, the map's stored line when it brings ``picks``)."""
+    from pathlib import Path
+
+    from bloonsim.decision.lines import PLANS_DIR, stored_line
+    from bloonsim.decision.loadouts import loadout_key
+
+    key = loadout_key(picks)
+    pro = getattr(planner, "pro_dir", None)
+    root = Path(pro) if pro is not None else PLANS_DIR / "pro"
+    if (root / map_name / f"{key}.json").is_file() or (root / "_pool" / f"{key}.json").is_file():
+        return True
+    try:
+        line = stored_line(map_name, getattr(planner, "plans_dir", None))
+    except (OSError, ValueError, KeyError):
+        return False
+    return line is not None and loadout_key(line.towers) == key
+
+
+def nearest_pro_line(map_name: str, towers: Sequence[str], *, pro_dir: str | None = None,
+                     table: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """[live-loadout-line-2] The pro line closest to a loadout that has none of its own: among the files of
+    ``<pro>/<map>/`` and ``<pro>/_pool/`` (``pro`` = ``pro_dir``, default ``decision/plans/pro``), the one whose
+    build places the most towers of ``towers`` (the whole loadout, the lottery roll included; a tower in the key
+    that the line never places does not count: the pro openings are six purchases); ties: the most games
+    (``n`` of its row in the loadout table ``table``, default ``decision/loadouts.json``: the map's rows for a map
+    file, the pooled ``"*"`` rows for a pool file), then the pool file, then the key. None when no line places a
+    tower of the loadout. Returns ``{"path", "where", "key", "shared", "n"}``."""
+    from pathlib import Path
+
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.decision import loadouts as L
+
+    root = Path(pro_dir) if pro_dir is not None else PLANS_DIR / "pro"
+    want = set(towers)
+    if table is None:
+        try:
+            table = L.load_table()
+        except (OSError, ValueError):
+            table = {}
+    maps = (table or {}).get("maps", {}) or {}
+
+    def games(where: str, key: str) -> int:
+        entry = maps.get(L.POOL if where == "_pool" else where) or {}
+        best = 0
+        for side in ("any", "left", "right"):
+            for row in entry.get(side, ()) or ():
+                if row.get("key") == key:
+                    best = max(best, int(row.get("n", 0) or 0))
+        return best
+
+    from bloonsim.decision.lines import load_line
+
+    cands = []
+    for where in (map_name, "_pool"):
+        d = root / where
+        if not where or not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.json")):
+            key = f.stem
+            if not want & set(key.split("+")):
+                continue
+            try:
+                placed = {s.tower for s in load_line(f).build if s.kind == "place"}
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            shared = len(want & placed)  # a six-purchase opening may never place one of its key's towers
+            if shared:
+                cands.append({"path": f, "where": where, "key": key, "shared": shared, "n": games(where, key)})
+    if not cands:
+        return None
+    cands.sort(key=lambda c: (-c["shared"], -c["n"], c["where"] != "_pool", c["key"]))
+    return cands[0]
 
 
 def _line_file(planner: Any, source: str, map_name: str) -> str | None:
     """The file a ``Planner.source`` names: ``pro:<where>/<key>`` -> ``<pro_dir>/<where>/<key>.json``,
     ``plan:<map>`` -> the stored line of the map; None for a built-in strategy line (``strategy:<name>``) or a
-    fixed ``line=`` line."""
+    fixed ``line=`` line other than a nearest pro line (``line:nearest:<where>/<key>``, :func:`nearest_pro_line`)."""
     from pathlib import Path
 
     head = source.split("+loadout:", 1)[0]  # a loadout key itself joins its towers with '+'
+    if head.startswith("line:nearest:"):
+        head = "pro:" + head[len("line:nearest:"):]
     try:
         if head.startswith("pro:"):
             from bloonsim.decision.lines import PLANS_DIR
