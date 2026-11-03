@@ -953,3 +953,349 @@ def test_aims_do_not_count_towards_the_caps():
     from bloonsim.match.actions import SetAimPoint
 
     assert not ScreenActuator._counts(SetAimPoint(1, 1.0, 1.0)) and ScreenActuator._counts(SellTower(3))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [live-actuator-queue] the executor's queue rules (E10 match 2: 100 of 115 sends failed verification, each held the
+# queue ~2 s, frame -> first input p50 3.3 s / p90 9.3 s; 131 submitted, 130 rows)
+# ------------------------------------------------------------------------------------------------------------------
+SHOP_PT = (5.0, 5.0)
+
+
+class QueueGame:
+    """A fake client on the wall clock: a click on a send cell queues that send on the opponent's field (unless the
+    cell is ``broken``: the click lands, nothing happens), a shop click then a field click places a BananaFarm.
+    ``frame()`` is one engine tick: the effects clicked since the last tick become the importer's events."""
+
+    def __init__(self, planner, broken=()):
+        from bloonsim.match.events import Event, EventKind
+
+        self._E, self._K = Event, EventKind
+        self.planner = planner
+        self.broken = set(broken)
+        self.lock = threading.Lock()
+        self.clicks = []  # (t, x, y)
+        self._new = []
+        self._armed = False
+        self.tick = 100
+        self.round = 3
+
+    # the backend side (the executor's thread)
+    def move(self, x, y):
+        pass
+
+    def click(self, x, y, button="left"):
+        with self.lock:
+            self.clicks.append((time.monotonic(), x, y))
+            bs = self.planner.set_at.get((x, y))
+            if bs is not None:
+                if bs not in self.broken:
+                    self._new.append(("send", bs))
+            elif (x, y) == SHOP_PT:
+                self._armed = True
+            elif self._armed:
+                self._armed = False
+                self._new.append(("place", (x, y)))
+
+    def down(self, x, y):
+        pass
+
+    def up(self, x, y):
+        pass
+
+    def key(self, name):
+        pass
+
+    def sleep(self, s):
+        time.sleep(s)
+
+    def clicks_on(self, pt):
+        with self.lock:
+            return [c for c in self.clicks if (c[1], c[2]) == pt]
+
+    # the frame side (the test's loop thread)
+    def frame(self):
+        self.tick += 1
+        with self.lock:
+            new, self._new = self._new, []
+        evs = []
+        for what, v in new:
+            if what == "send":
+                evs.append(self._E(self._K.SEND_QUEUED, self.tick, 0, 1, {"bloonset": v, "camo": False,
+                                                                          "regrow": False}))
+            else:
+                evs.append(self._E(self._K.TOWER_PLACED, self.tick, 0, 0, {"type": "BananaFarm", "x": v[0],
+                                                                           "y": v[1], "tower_id": self.tick}))
+        obs = SimpleNamespace(tick=self.tick, round=self.round, player=0, events=tuple(evs), match_over=False,
+                              me=SimpleNamespace(cash=5000.0, powers=()),
+                              my_board=SimpleNamespace(map_side="left", towers=()))
+        t = time.monotonic()
+        return SimpleNamespace(seq=self.tick, observation=obs, estimate=SimpleNamespace(observation=obs),
+                               t_capture_start=t, t_capture_end=t, t_built=t, t_perceived=t, game_t=t)
+
+
+class QueuePlanner:
+    """Clicks only (a send: its cell; a placement: shop, ``place_wait_s``, field) and the real memory predicates
+    (``MemoryActionPlanner.memory_check``) as the order's one ``verify`` step."""
+
+    def __init__(self, place_wait_s=0.0):
+        from bloonsim.screen.actuator import Timing
+
+        self.timing = Timing()
+        self.place_wait_s = place_wait_s
+        self.set_at = {}
+        self._mem = SimpleNamespace(tracker=None, gd=None, _moab_class=lambda bs: False, place_tol=2.0,
+                                    locked_toggles=lambda o: {})
+
+    def cell(self, bs):
+        for pt, name in self.set_at.items():
+            if name == bs:
+                return pt
+        pt = (1000.0 + len(self.set_at), 0.0)
+        self.set_at[pt] = bs
+        return pt
+
+    def _deselect(self):
+        return []
+
+    def plan(self, action, est):
+        from bloonsim.screen.actuator import Step
+
+        chk = MemoryActionPlanner.memory_check(self._mem, action, est)
+        if isinstance(action, SendBloons):
+            steps = [Step("click", self.cell(action.bloonset), note=f"send {action.bloonset}"), Step("wait", seconds=0.02)]
+        else:
+            steps = [Step("click", SHOP_PT, note="shop"), Step("wait", seconds=self.place_wait_s),
+                     Step("click", (float(action.x), float(action.y)), note="place"), Step("wait", seconds=0.02)]
+        return steps + [Step("verify", note=chk.note, timeout=1.0, check=chk)]
+
+
+def _queue_actuator(broken=(), *, detach=True, place_wait_s=0.0, **kw):
+    from bloonsim.screen.actuator import AsyncExecutor
+
+    planner = QueuePlanner(place_wait_s)
+    game = QueueGame(planner, broken)
+    ex = AsyncExecutor(game, planner, retries=0, publish_slack=0.1)
+    act = ScreenActuator(SimpleNamespace(importer=None, note_results=lambda r: None), ex, dry_run=False,
+                         guard=OK_GUARD, clock=time.monotonic, max_rate_s=None, max_actions=None,
+                         detach_verify=detach, **kw)
+    return act, game, planner
+
+
+class _Frames:
+    """The loop thread: ``game.frame()`` -> ``act.observe`` at about 60 Hz until stopped."""
+
+    def __init__(self, act, game):
+        self.act, self.game = act, game
+        self._stop = threading.Event()
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        while not self._stop.is_set():
+            with self.lock:
+                self.act.observe(self.game.frame())
+            time.sleep(1 / 60)
+
+    def __enter__(self):
+        with self.lock:
+            self.act.observe(self.game.frame())
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self.thread.join(2.0)
+
+    def submit(self, action, decision):
+        """Submit on the newest frame (the decision's frame: its tick and source time)."""
+        with self.lock:
+            st = self.game.frame()
+            self.act.observe(st)
+            return self.act.submit(action, decision=decision, tick=int(st.observation.tick), early=False)
+
+    def wait_rows(self, n, seconds=10.0):
+        t_end = time.monotonic() + seconds
+        while time.monotonic() < t_end and len(self.act.rows) < n:
+            time.sleep(0.01)
+        return len(self.act.rows) >= n
+
+
+def _row_of(act, t):
+    return next(r for r in act.rows if r["seq"] == t.seq)
+
+
+def test_a_failing_send_does_not_delay_the_next_placement():
+    """The send's cell is broken: its verification runs its 2 s window, but the placement submitted right after it
+    is clicked at once and verified while the send is still open; the old blocking executor held it ~2 s."""
+    act, game, planner = _queue_actuator(broken={"BlueGroup1"})
+    with _Frames(act, game) as fr:
+        ts = fr.submit(SendBloons("BlueGroup1"), 1)
+        tp = fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 2)
+        assert tp.wait(1.5), "the placement is verified long before the send's window ends"
+        assert not ts.done.is_set(), "the send is still being verified"
+        assert act.idle(), "an open send verification does not hold LiveLoop's aims"
+        assert fr.wait_rows(2)
+    act.close()
+    rs, rp = _row_of(act, ts), _row_of(act, tp)
+    assert rs["reason"] == "verify failed: send_queued BlueGroup1 on the opponent's field"
+    assert rs["t_done"] - rs["t_last_input"] >= 1.9, "the send's window is its bound (2 s), not the 1 s step timeout"
+    assert rp["ok"] and rp["effect"]["event"] == "tower_placed"
+    issue = rp["t_first_input"] - rp["t_submit"]
+    assert issue < 0.5, f"the placement waited {issue:.2f} s behind the failing send"
+    assert rs["t_inputs_done"] <= rp["t_first_input"], "the send's clicks went out before the placement's"
+    # the old rule (verification blocks the queue): the same placement waits the send's whole verification
+    act, game, planner = _queue_actuator(broken={"BlueGroup1"}, detach=False)
+    with _Frames(act, game) as fr:
+        fr.submit(SendBloons("BlueGroup1"), 1)
+        tp = fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 2)
+        assert fr.wait_rows(2)
+    act.close()
+    rp = _row_of(act, tp)
+    assert rp["t_first_input"] - rp["t_submit"] > 0.9
+
+
+def test_a_broken_cell_is_replanned_once_then_refused_until_the_next_round():
+    act, game, planner = _queue_actuator(broken={"PinkGroup1"}, verify_bounds={"SendBloons": 0.3})
+    a = SendBloons("PinkGroup1")
+    with _Frames(act, game) as fr:
+        t1 = fr.submit(a, 1)
+        assert t1.wait(2.0) and fr.wait_rows(1)
+        assert act.rows[-1]["reason"].startswith("verify failed")
+        t2 = fr.submit(a, 2)  # the one re-plan
+        assert t2 is not None
+        assert fr.submit(a, 3) is None, "refused while the re-plan is open"
+        assert "re-plan" in act.rows[-1]["reason"] and act.rows[-1]["reason"].startswith("refused: ")
+        assert t2.wait(2.0) and fr.wait_rows(3)
+        assert fr.submit(a, 4) is None and fr.submit(a, 5) is None
+        assert "refused until round 4" in act.rows[-1]["reason"], act.rows[-1]["reason"]
+        # another set is not touched by PinkGroup1's strikes
+        tr = fr.submit(SendBloons("RedGroup1"), 6)
+        assert tr is not None and tr.wait(2.0)
+        assert tr.ok
+        game.round = 4  # the next round: one more try of the broken cell
+        t6 = fr.submit(a, 7)
+        assert t6 is not None and t6.wait(2.0)
+        assert fr.wait_rows(7)
+    act.close()
+    assert len(game.clicks_on(planner.cell("PinkGroup1"))) == 3, "d1, the re-plan d2, round 4's try: no more"
+    s = act.summary()
+    assert s["send_refused"] == {"PinkGroup1": 3} and s["refused_reasons"] == {"send_strikes": 3}
+    assert s["rows"] == s["submitted"] == 7
+
+
+def test_send_strikes_expire_after_the_retry_window():
+    """One failure, then no re-send for more than ``send_retry_decisions`` decisions: the strike is forgotten (a
+    later failure starts over at one)."""
+    act, game, planner = _queue_actuator(send_retry_decisions=5)
+    act.observe(game.frame())
+    a = SendBloons("PinkGroup1")
+    t = SimpleNamespace(action=a, seq=1, done=threading.Event(), ok=False)
+    act._strike(t, {"decision": 10, "reason": "verify failed: x", "ok": False, "verify_tick": None})
+    assert act.send_refusal(a, 12) is None  # the re-plan is allowed
+    act._strike(t, {"decision": 12, "reason": "verify failed: x", "ok": False, "verify_tick": None})
+    assert act.send_refusal(a, 30) is not None, "failed twice: refused for the round, whatever the decision"
+    game.round += 1
+    act.observe(game.frame())
+    assert act.send_refusal(a, 31) is None, "a new round"
+    act._strike(t, {"decision": 31, "reason": "verify failed: x", "ok": False, "verify_tick": None})
+    act._strike(t, {"decision": 40, "reason": "verify failed: x", "ok": False, "verify_tick": None})
+    assert act._send_strikes[("PinkGroup1", False, False)]["fails"] == 1, "the old strike expired (40 - 31 > 5)"
+    assert act.send_refusal(a, 41) is None, "one failure: the re-plan"
+    assert act.send_refusal(a, 47) is None and ("PinkGroup1", False, False) not in act._send_strikes, \
+        "no re-send within 5 decisions: forgotten"
+    # a verified send of the set clears its strikes; a modifier mismatch (verified) is not a broken cell either
+    act._strike(t, {"decision": 50, "reason": "verify failed: x", "ok": False, "verify_tick": None})
+    act._strike(t, {"decision": 51, "reason": "modifiers camo=True ...", "ok": False, "verify_tick": 999})
+    assert ("PinkGroup1", False, False) not in act._send_strikes
+    act.close()
+
+
+def test_stale_and_superseded_orders_are_dropped_with_their_reason():
+    # a placement whose clicks take 0.6 s holds the next orders: one goes stale, one is superseded
+    act, game, planner = _queue_actuator(place_wait_s=0.6, max_order_age_s=0.4)
+    with _Frames(act, game) as fr:
+        slow = fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 1)
+        stale = fr.submit(SendBloons("RedGroup1"), 2)
+        assert fr.wait_rows(2, seconds=5.0)
+        assert slow.wait(3.0)
+    act.close()
+    row = _row_of(act, stale)
+    assert row["dropped"] and row["reason"].startswith("dropped: stale: decision 2 is ")
+    assert row["t_first_input"] is None and not game.clicks_on(planner.cell("RedGroup1")), "nothing clicked"
+    assert act.summary()["dropped"] == 1 and act.summary()["refused_reasons"] == {"dropped": 1}
+    act, game, planner = _queue_actuator(place_wait_s=0.6, max_order_age_s=None)
+    with _Frames(act, game) as fr:
+        fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 1)
+        old = fr.submit(SendBloons("RedGroup1"), 2)
+        new = fr.submit(SendBloons("RedGroup1"), 3)
+        assert fr.wait_rows(3, seconds=5.0)
+    act.close()
+    assert _row_of(act, old)["reason"] == "dropped: superseded by decision 3 (SendBloons RedGroup1 False False)"
+    assert _row_of(act, new)["ok"] and len(game.clicks_on(planner.cell("RedGroup1"))) == 1
+
+
+def test_same_tower_orders_wait_for_the_first_ones_verification():
+    """Two orders on one tower conflict (the second one's plan reads the tier the first one changes): serialised on
+    the first one's detached verification; an order on another tower is not held."""
+    from bloonsim.screen.actuator import AsyncExecutor, Step, conflict_key
+
+    assert conflict_key(UpgradeTower(7, 0)) == conflict_key(SellTower(7)) == 7 and conflict_key(SendBloons("X")) is None
+
+    class P(QueuePlanner):
+        def plan(self, action, est):
+            pt = (float(action.tower_id), 9.0)
+            return [Step("click", pt), Step("verify", note=f"tower {action.tower_id}", timeout=0.5,
+                                            check=lambda e: False)]
+
+    planner = P()
+    game = QueueGame(planner)
+    ex = AsyncExecutor(game, planner, retries=0, publish_slack=0.05, async_verify=True, verify_bounds={"*": 0.5})
+    with _Frames(SimpleNamespace(observe=ex.observe), game):
+        t0 = time.monotonic()
+        a, b, c = ex.submit(UpgradeTower(7, 0)), ex.submit(UpgradeTower(8, 0)), ex.submit(UpgradeTower(7, 1))
+        for t in (a, b, c):
+            assert t.wait(5.0)
+    ex.close()
+    assert b.t_last_input - t0 < 0.4, "another tower: clicked at once"
+    assert c.t_last_input >= a.t_done - 0.02, "tower 7's second order waited for the first one's verification"
+    assert ex.conflict_wait_s > 0.2
+
+
+def test_close_writes_a_row_for_every_submitted_order():
+    """``close`` while the worker is busy and orders are queued: every one gets its row (match 2 lost one)."""
+    act, game, planner = _queue_actuator(place_wait_s=0.5)
+    with _Frames(act, game) as fr:
+        ts = [fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 1)]
+        ts += [fr.submit(SendBloons(f"Set{k}"), k + 2) for k in range(5)]
+    act.close()
+    assert len(act.rows) == act.submitted == 6
+    assert {r["seq"] for r in act.rows} == {t.seq for t in ts}
+    closed = [r for r in act.rows if r["reason"].startswith("executor closed")]
+    assert len(closed) >= 4, [r["reason"] for r in act.rows]
+
+
+def test_match2_shape_twenty_failing_sends_then_a_placement():
+    """E10 match 2's shape (act.jsonl seqs 27-46: 20 BlueGroup1 / PinkGroup1 sends that never verified, one per
+    decision, then the next placement): the placement is clicked within 0.5 s of its submit (match 2: 7.2 s), every
+    send has its row, and each broken cell is clicked at most 4 of its 10 times (time scaled by 10: a decision
+    every 0.1 s, the send window 0.2 s; match 2: 1 s and 2 s)."""
+    act, game, planner = _queue_actuator(broken={"BlueGroup1", "PinkGroup1"}, verify_bounds={"SendBloons": 0.2})
+    sets = ["BlueGroup1", "PinkGroup1"] * 10
+    with _Frames(act, game) as fr:
+        for k, bs in enumerate(sets):
+            fr.submit(SendBloons(bs), k + 1)
+            time.sleep(0.1)
+        tp = fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 21)
+        assert tp.wait(2.0) and tp.ok
+        assert fr.wait_rows(21, seconds=6.0)
+    act.close()
+    rp = _row_of(act, tp)
+    assert rp["t_first_input"] - rp["t_submit"] < 0.5
+    assert len(act.rows) == act.submitted == 21
+    sends = [r for r in act.rows if r["kind"] == "SendBloons"]
+    assert all(r["reason"].startswith(("verify failed", "refused: ")) for r in sends)
+    for bs in ("BlueGroup1", "PinkGroup1"):
+        n = len(game.clicks_on(planner.cell(bs)))
+        assert 2 <= n <= 4, (bs, n)  # the first, those in flight before its failure came back, the one re-plan
+    assert sum(1 for r in sends if r["reason"].startswith("refused: ")) >= 12
