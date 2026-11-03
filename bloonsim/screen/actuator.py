@@ -152,6 +152,11 @@ class ActionPlanner:
                     (pt[0], pt[1], 0, 0))[:2]), note="deselect"), Step("wait", seconds=self.timing.after_click)]
         return []
 
+    def place_selects(self) -> bool:
+        """Whether a placed tower stays selected (layout option ``place_selects``; a ``tablet`` calibration saved
+        before the option existed counts as True: arena match 2, ``layout.tablet_layout``)."""
+        return bool(self.opt.get("place_selects", self.calib.layout.name == "tablet"))
+
     def _tower(self, est: Any, tower_id: int) -> Any:
         for tv in est.observation.my_board.towers or ():
             if tv.id == tower_id:
@@ -204,6 +209,8 @@ class ActionPlanner:
                 steps += [Step("move", field_pt), Step("wait", seconds=0.04),
                           Step("click", field_pt, note=f"place at {action.x:.1f},{action.y:.1f}"),
                           Step("wait", seconds=self.timing.after_click)]
+            if self.place_selects():  # the placed tower's panel would cover the send panel / shop (layout option)
+                steps += self._deselect()
             steps.append(Step("verify", note=f"cash -{cost:.0f}", timeout=self.timing.verify_timeout,
                               check=lambda e, c0=cash0, c=cost: e.observation.me.cash is not None
                               and e.observation.me.cash <= c0 - 0.95 * c + 1e-6 + _income_slack(e)))

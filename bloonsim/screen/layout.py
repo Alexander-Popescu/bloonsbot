@@ -439,6 +439,13 @@ def tablet_layout() -> HudLayout:
                  # the arena's send panel is part of the HUD (no opener); a selected tower's panel replaces it
                  # (assumed as for the Income Boost panel), and every tower action ends with the deselect
                  "send_panel_always_open": True, "deselect": "escape", "max_shop": 4, "max_powers": 3,
+                 # a placed tower stays selected (its CTowerUpgradeScreen_Tablet panel covers the send panel and the
+                 # shop's bottom row) until Escape: arena match 2 (2026-11-03 e10_match2 trace + recorder.log) bought
+                 # Engineer path-0 tiers with "BlueGroup1" clicks at (765, 683) (t4399 / t4761 / t5486), BananaFarm
+                 # path-1 tiers with the "PinkGroup1" right chevron at (940.5, 708) (t10572 / t12263 / t15895) and
+                 # sold the GlueGunner with the next shop click (t3975); ActionPlanner presses the deselect after
+                 # every placement click
+                 "place_selects": True,
                  # bloonset -> right-chevron clicks from page 0 (ActionPlanner.plan pages there and back)
                  "send_pages": {k: p for k, (p, _r, _c) in send_page_table().items()},
                  # the opponent's field is covered in practice: calibrate mirrors ours about the frame centre
@@ -446,14 +453,18 @@ def tablet_layout() -> HudLayout:
                  "pending_buttons": ["ability", "withdraw"],
                  "unconfirmed": ["target (a tower without Set Target: assumed in the same box)",
                                  "power:0..2 order (left, centre, right)", "use_hotkeys",
-                                 "send:<set> cells (pregame frame only, every cell locked; the set per cell is the "
-                                 "data's order: confirmed by the first sent bloon of each page)",
-                                 "send_page_left / send_page_right (pages 1-3 never seen)",
+                                 "send:<set> cells other than page 0's top columns 0-2 (RedGroup1 (701, 683), "
+                                 "BlueGroup1 (765, 683) and GreenGroup1 (829, 683) bought their set at its price in "
+                                 "arena match 2; column 3, the bottom row and pages 1-3 were never clicked with the "
+                                 "send panel showing)",
+                                 "send_page_left / send_page_right (pages 1-3 never seen: match 2's chevron clicks "
+                                 "all landed on a selected BananaFarm's upgrade panel)",
                                  "toggle:camo / toggle:regrow (rects only; the on / off look is not known: state "
                                  "from the ToggleTracker and the sent wave's flags)",
                                  "send_camo_label (closed-panel probe: its absence with a tower selected not seen)"],
                  "reference_frame": "screen_calibration/lobby/in_match.png (2178x1540 px, 1089x770 pt, mondrian); "
-                                    "send panel: in_match_arena.png (same window, patch, pregame)"},
+                                    "send panel: in_match_arena.png (same window, patch; match 1's pregame frame, "
+                                    "re-measured within 2 px on match 2's round-1 frame, frozen_river)"},
         provisional=False)
 
 
