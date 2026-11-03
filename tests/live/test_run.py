@@ -528,6 +528,45 @@ def test_replay_on_the_synthetic_trace_plans_every_action(no_quartz, gd, tmp_pat
     assert bud.inputs["actuation_rows"] == len(rows) and bud.inputs["latency_rows"] == rep["loop"]["decisions"]
 
 
+def test_calibration_fallback_to_the_tablet_file(tmp_path):
+    """E4 armed run 3: a ``{map}`` spec whose file is missing falls back to ``calib_tablet.json`` beside it, set to
+    the match's map; our side differing from the calibrated one swaps the field origins (ours stays screen-left)."""
+    from bloonsim.live.run import calib_fallback, check_calibration, load_calibration, retarget_calibration
+
+    spec = str(tmp_path / "calib_{map}.json")
+    assert calib_fallback(spec, str(tmp_path / "calib_marsh.json")) is None, "no tablet file: no fallback"
+    _save_calib(tmp_path / "calib_tablet.json", map_name="mondrian")
+    _save_calib(tmp_path / "calib_park.json")
+    assert calib_fallback(spec, str(tmp_path / "calib_park.json")) is None, "the map's own file exists"
+    assert calib_fallback(str(tmp_path / "calib_marsh.json"), str(tmp_path / "calib_marsh.json")) is None, "plain"
+    fb = calib_fallback(spec, str(tmp_path / "calib_marsh.json"))
+    assert fb == str(tmp_path / "calib_tablet.json")
+    cal = load_calibration(fb, map_name="marsh", my_side="left")
+    assert retarget_calibration(cal, map_name="marsh", my_side="left") == ["map mondrian -> marsh"]
+    assert check_calibration(cal, map_name="marsh", my_side="left") == []
+    fo = dict(cal.geometry.field_origin)
+    notes = retarget_calibration(cal, map_name="marsh", my_side="right")
+    assert len(notes) == 1 and "side left -> right" in notes[0]
+    assert cal.geometry.field_origin["right"] == fo["left"] and cal.geometry.field_origin["left"] == fo["right"]
+    assert check_calibration(cal, map_name="marsh", my_side="right") == []
+
+
+@pytest.mark.needs_game_data
+def test_a_missing_map_calibration_runs_on_the_tablet_fallback(no_quartz, gd, training, tmp_path):
+    _save_calib(tmp_path / "calib_tablet.json", map_name="mondrian")
+    args = _live_args(tmp_path, "--dry-run", "--preset", _small_preset(), "--seconds", "1", "--idle-s", "1",
+                      "--quiet")
+    args[args.index("--calib") + 1] = str(tmp_path / "calib_{map}.json")
+    lines = []
+    rc = no_quartz.main(args, opener=_training_opener(gd, training, []), out=lines.append,
+                        window_finder=lambda: dict(WINDOW))
+    assert rc == 0, lines
+    summ = json.loads((tmp_path / "sum.json").read_text())
+    assert summ["calibration"] == str(tmp_path / "calib_tablet.json") and summ["calibration_problems"] == []
+    assert summ["calibration_fallback"]["changed"] == ["map mondrian -> park"]
+    assert any("using" in s and "calib_tablet.json" in s for s in lines), lines
+
+
 def test_load_calibration_overrides(tmp_path):
     from bloonsim.live.run import check_calibration, load_calibration
 

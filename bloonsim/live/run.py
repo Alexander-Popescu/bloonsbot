@@ -218,6 +218,39 @@ def calib_path(spec: str, *, map_name: str, my_side: str) -> str:
     return spec.replace("{map}", str(map_name)).replace("{side}", str(my_side))
 
 
+FALLBACK_CALIB = "calib_tablet.json"
+
+
+def calib_fallback(spec: str, path: str) -> str | None:
+    """The file to load when a ``{map}`` / ``{side}`` spec's file ``path`` is missing: ``calib_tablet.json`` beside it
+    (E4 armed run 3, 2026-11-02: the match was on marsh, no ``calib_marsh.json``; the tablet HUD and the field
+    rectangle are the same on every map). None: no fallback (a plain spec, the file exists, or no tablet file)."""
+    if ("{map}" not in spec and "{side}" not in spec) or Path(path).is_file():
+        return None
+    fb = Path(path).parent / FALLBACK_CALIB
+    return str(fb) if fb.is_file() else None
+
+
+def retarget_calibration(cal: Any, *, map_name: str, my_side: str) -> list[str]:
+    """A map-independent calibration (the fallback) set to this match: ``map_name`` = the match's map; when our map
+    side differs from the calibrated one, the two field origins are swapped so our field stays the screen-left one
+    (§3: our field is drawn on the left). Returns what changed (for the log)."""
+    from dataclasses import replace
+
+    notes = []
+    if str(cal.map_name) != str(map_name):
+        notes.append(f"map {cal.map_name} -> {map_name}")
+        cal.map_name = str(map_name)
+    if str(cal.my_map_side) != str(my_side):
+        fo = dict(cal.geometry.field_origin)
+        if set(fo) >= {"left", "right"}:
+            fo["left"], fo["right"] = fo["right"], fo["left"]
+            cal.geometry = replace(cal.geometry, field_origin=fo)
+        notes.append(f"side {cal.my_map_side} -> {my_side} (field origins swapped: ours stays screen-left)")
+        cal.my_map_side = str(my_side)
+    return notes
+
+
 def refresh_window(cal: Any, finder: Callable[[], Any] | None) -> str | None:
     """Move the calibration's window to where the game window is now (``finder``: ``backends.find_game_window``).
     Returns a problem (None: fine): no window, or a size other than the calibrated one (recalibrate)."""
@@ -656,6 +689,10 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     cfg = imp.ctx.config
     my_side = imp.ms.sides[slot].map_side
     calib = calib_path(a.calib, map_name=cfg.map_name, my_side=my_side)
+    fallback = calib_fallback(a.calib, calib)
+    if fallback is not None:
+        out(f"calibration: no {calib}; using {fallback} for map {cfg.map_name}")
+        calib = fallback
     summ["calibration"] = calib
     try:
         cal = load_calibration(calib, map_name=cfg.map_name, my_side=my_side, hotkeys=a.hotkeys,
@@ -664,6 +701,11 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         out(f"cannot load the calibration {calib}: {type(e).__name__}: {e}")
         summ["ended"] = "no calibration"
         return EXIT_NO_FEED, summ
+    if fallback is not None:
+        notes = retarget_calibration(cal, map_name=cfg.map_name, my_side=my_side)
+        summ["calibration_fallback"] = {"file": fallback, "changed": notes}
+        for n in notes:
+            out(f"calibration fallback: {n}")
     problems = check_calibration(cal, map_name=cfg.map_name, my_side=my_side)
     if calib != "synthetic":
         if window_finder is None:
