@@ -127,6 +127,10 @@ class ActionPlanner:
         return self.calib.geometry.side_to_screen(side or self.calib.my_map_side, x, y)
 
     def button_pt(self, key: str) -> Point:
+        from bloonsim.screen.layout import is_pending
+
+        if is_pending(self.calib.layout, key):
+            raise PlanError(f"layout {self.calib.layout.name!r}: button {key!r} is pending (not measured yet)")
         c = self.calib.resolved.button_centre(key)
         if c is None:
             raise PlanError(f"layout {self.calib.layout.name!r} has no button {key!r}")

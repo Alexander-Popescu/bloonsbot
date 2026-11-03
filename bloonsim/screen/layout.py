@@ -5,21 +5,22 @@ top-left of the screen-left field**, so one layout fits every window size once t
 An element may instead be relative to an *anchor*: a HUD sprite (``assets_local/hud`` frame) that calibration
 looks for; the element then moves with the anchor that was found.
 
-Two layouts ship with the code:
+Three layouts ship with the code:
 
 * :func:`sim_ui_layout` -- the bloonsim pygame UI (``bloonsim.ui.hud``), **exact**. Synthetic test frames are
   rendered with that UI, so every reader and the closed-loop actuator test run against it.
-* :func:`live_guess_layout` -- a **provisional** layout for the real Steam client. The on-screen arrangement of the
-  real HUD is UNKNOWN (assets.md §4.4/§6.8): only the field geometry is measured robustly (map-art match). The HUD
-  entries here are anchor-relative guesses that ``python -m bloonsim.screen calibrate`` checks and the user
-  corrects in ``screen_calibration/layout_live.json`` (docs/io/LIVE_CALIBRATION.md).
+* :func:`tablet_layout` -- the real Steam client's tablet HUD, **measured** on the practice match screenshots of
+  2026-11-02 (docs/io/LIVE_CALIBRATION.md §4); the arena's send panel is still pending.
+* :func:`live_guess_layout` -- the old **provisional** guess for the real client (before any screenshot), kept for
+  the tests that exercise anchor search at several scales.
 
 Keys (shared with ``bloonsim.ui.hud.Hud.buttons`` where they exist): ``shop:<i>`` (loadout index), ``up:0``/``up:1``,
 ``sell``, ``target``, ``ability``, ``withdraw``, ``power:<i>`` (power index), ``toggle:camo``, ``toggle:regrow``,
 ``send:<bloonset>``, ``send_panel`` (opens/closes the send menu when the client hides it), ``aim`` (the tower
 panel's target button of a Mortar: opens the client's target screen; ``live.actuate`` SetAimPoint). The option
-``pending_buttons`` lists keys whose position waits for the owner's screenshot: the planner refuses an action that
-needs one (``aim`` in :func:`live_guess_layout`).
+``pending_buttons`` lists keys whose position waits for the owner's screenshot (an entry ending in ``:`` covers a
+family, e.g. ``send:``): the planner refuses an action that needs one (``aim`` in :func:`live_guess_layout`, the
+send panel in :func:`tablet_layout`).
 """
 
 from __future__ import annotations
@@ -284,7 +285,112 @@ def live_guess_layout() -> HudLayout:
         provisional=True)
 
 
-BUILTIN = {"sim_ui": sim_ui_layout, "live_guess": live_guess_layout}
+#: the reference frame of :func:`tablet_layout`: ``screen_calibration/lobby/in_match.png`` (2178 x 1540 px = the
+#: 1089 x 770 pt window with its title bar, backing scale 2; map mondrian). Its calibration: the screen-left field's
+#: top-left in frame px and frame px per canonical px (``calibrate_fields``, NCC 0.74).
+TABLET_REF_FIELD_PX = (161.2134, 56.5085)
+TABLET_REF_PX_PER_CANON = 1.933727
+TABLET_REF_FRAME = (2178, 1540)
+
+
+def tablet_layout() -> HudLayout:
+    """The real Steam client's tablet HUD (CGameHudScreen_Tablet + CTowerSelectionScreen_Tablet +
+    CIncomeBoostScreen_Tablet; a selected tower: CTowerUpgradeScreen_Tablet), measured on the practice match frames
+    of 2026-11-02 (``screen_calibration/lobby/in_match.png``, ``in_match_mortar_target.png``; docs/io/
+    LIVE_CALIBRATION.md §4). Every rect below is written in **frame px of the reference frame**
+    (:data:`TABLET_REF_FRAME`) and converted here to layout coordinates (canonical px from the screen-left field),
+    so the numbers can be checked against the PNG directly.
+
+    Arrangement: our field is the screen-left half (the opponent's the right half; in practice covered by DO NOT
+    CROSS tape, so calibration mirrors it: option ``mirror_missing_field``); lives top-left; the round counter and
+    the three power buttons top centre; the centre-bottom blue panel holds the timer (hourglass), cash, income and
+    the Quit? flag; bottom-left the four shop cards (loadout order), replaced by the selected tower's panel (name,
+    Pops, Sell, Set Target / targeting, ?); bottom-right the Income Boost panel (practice), replaced by the two
+    upgrade paths (current tier box + pips, then the next upgrade's buy button). The bottom-row elements move with
+    the centre panel's art (anchors ``hourglass`` / ``cash_icon`` / ``quit_flag``, found by ``calibrate``); the top
+    ones are field-relative. Unconfirmed: the targeting button of a tower without Set Target (assumed in the same
+    box), the power index order (left, centre, right). Pending (``pending_buttons``): the arena's bloon send panel
+    and its camo / regrow toggles, ability / withdraw buttons; the power faces' cooldown look (``power_faces``
+    empty)."""
+    s = 1.0 / TABLET_REF_PX_PER_CANON
+    fx, fy = TABLET_REF_FIELD_PX
+    f30, f22 = "oetztype_30_black_stroke", "oetztype_22_black_stroke"
+    # anchors: sprite, top-left in reference frame px, sprite scale (canonical px per sprite px)
+    anchor_px = {"hourglass": ("hourglass_icon", (985.8, 1226.7), 1.2),
+                 "cash_icon": ("cash_icon", (983.5, 1307.2), 1.45),
+                 "quit_flag": ("quit_flag", (977.4, 1465.0), 0.5)}
+    anchors = {k: AnchorSpec(t, ((x - fx) * s, (y - fy) * s), sc, 40.0, 0.7) for k, (t, (x, y), sc) in anchor_px.items()}
+
+    def at(x: float, y: float, w: float, h: float, anchor: str | None = None) -> Rect:
+        ox, oy = (fx, fy) if anchor is None else anchor_px[anchor][1]
+        return ((x - ox) * s, (y - oy) * s, w * s, h * s)
+
+    buttons: dict[str, Rect] = {}
+    button_anchor: dict[str, str] = {}
+
+    def button(key: str, rect: tuple[float, float, float, float], anchor: str | None) -> None:
+        buttons[key] = at(*rect, anchor)
+        if anchor:
+            button_anchor[key] = anchor
+
+    for i, x0 in enumerate((288.0, 440.0, 596.0, 750.0)):  # the shop cards with their price, loadout order
+        button(f"shop:{i}", (x0, 1305.0, 112.0, 140.0), "hourglass")
+    button("sell", (612.0, 1375.0, 266.0, 53.0), "hourglass")
+    button("target", (350.0, 1437.0, 466.0, 76.0), "hourglass")  # targeting: assumed in the Set Target box
+    button("aim", (350.0, 1437.0, 466.0, 76.0), "hourglass")  # the Mortar's Set Target (CManualTargetScreen)
+    button("tower_help", (848.0, 1455.0, 52.0, 50.0), "hourglass")
+    button("up:0", (1449.0, 1328.0, 196.0, 192.0), "hourglass")
+    button("up:1", (1854.0, 1328.0, 198.0, 192.0), "hourglass")
+    for i, (x0, w) in enumerate(((1305.0, 167.0), (1502.0, 166.0), (1700.0, 165.0), (1900.0, 162.0))):
+        button(f"income_boost:{i}", (x0, 1355.0, w, 160.0), "hourglass")  # practice: +2 / +15 / +70 / +700
+    button("quit", (965.0, 1455.0, 210.0, 80.0), "quit_flag")
+    for i, (cx, cy) in enumerate(((965.0, 170.0), (1090.0, 250.0), (1215.0, 170.0))):
+        button(f"power:{i}", (cx - 58.0, cy - 58.0, 116.0, 116.0), None)
+    cells = {"0": tuple(at(x, 1492.0, w, 27.0, "hourglass")
+                        for x, w in ((1260.0, 47.0), (1308.0, 46.0), (1355.0, 46.0), (1402.0, 45.0))),
+             "1": tuple(at(x, 1492.0, w, 27.0, "hourglass")
+                        for x, w in ((1664.0, 47.0), (1712.0, 46.0), (1759.0, 46.0), (1806.0, 45.0)))}
+    texts = {
+        "cash": TextSpec(at(1040.0, 1310.0, 160.0, 58.0, "cash_icon"), f30, 0.75, "$0123456789,", "int", "cash_icon"),
+        "income": TextSpec(at(1040.0, 1388.0, 130.0, 54.0, "cash_icon"), f30, 0.75, "$+0123456789,", "int",
+                           "cash_icon"),
+        "lives": TextSpec(at(236.0, 64.0, 100.0, 56.0), f30, 0.75, "0123456789", "int"),
+        "round": TextSpec(at(1046.0, 126.0, 86.0, 52.0), f30, 0.75, "0123456789", "round"),
+        "timer": TextSpec(at(1052.0, 1238.0, 150.0, 56.0, "hourglass"), f30, 0.75, "0123456789:", "raw", "hourglass"),
+        "sell_value": TextSpec(at(612.0, 1375.0, 266.0, 53.0, "hourglass"), f30, 0.65, "Sel:$0123456789,", "int",
+                               "hourglass"),
+        "targeting": TextSpec(at(340.0, 1420.0, 486.0, 110.0, "hourglass"), f22, 1.0, "", "word", "hourglass",
+                              ("Set Target", "First", "Last", "Close", "Strong")),
+        "income_boost_title": TextSpec(at(1420.0, 1280.0, 370.0, 100.0, "hourglass"), f22, 1.0, "", "word",
+                                       "hourglass", ("Income Boost",)),
+    }
+    return HudLayout(
+        name="tablet", anchors=anchors, texts=texts, buttons=buttons, button_anchor=button_anchor,
+        upgrade_cells=cells, power_faces={},
+        # practice: the Income Boost title shows while no tower is selected (the arena's closed-panel probe: pending)
+        upgrade_closed_probe=("income_boost_title", "Income Boost"),
+        options={"place_mode": "click",  # shop card, then the field point (take_lobby_shots run 15-17)
+                 "use_hotkeys": False,  # unconfirmed on the Steam client
+                 "send_panel_always_open": False, "deselect": "escape", "max_shop": 4, "max_powers": 3,
+                 # the opponent's field is covered in practice: calibrate mirrors ours about the frame centre
+                 "mirror_missing_field": True,
+                 "pending_buttons": ["send_panel", "send:", "toggle:camo", "toggle:regrow", "ability", "withdraw"],
+                 "unconfirmed": ["target (a tower without Set Target: assumed in the same box)",
+                                 "power:0..2 order (left, centre, right)", "use_hotkeys"],
+                 "reference_frame": "screen_calibration/lobby/in_match.png (2178x1540 px, 1089x770 pt, mondrian)"},
+        provisional=False)
+
+
+BUILTIN = {"sim_ui": sim_ui_layout, "live_guess": live_guess_layout, "tablet": tablet_layout}
+
+
+def is_pending(layout: HudLayout, key: str) -> bool:
+    """Whether ``key`` waits for a screenshot (``pending_buttons``; an entry ending in ``:`` covers a key family,
+    e.g. ``send:``)."""
+    for p in layout.options.get("pending_buttons") or ():
+        if key == p or (str(p).endswith(":") and key.startswith(str(p))):
+            return True
+    return False
 
 
 def get_layout(name_or_path: str) -> HudLayout:

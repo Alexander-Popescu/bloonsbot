@@ -66,14 +66,21 @@ Retina screen).
 Replace `park` with the map you're on (the `assets_local/maps/<name>` folder name):
 
 ```
-python -m bloonsim.screen calibrate --frame screen_calibration/shot1.png --map park --layout live_guess \
-    --out screen_calibration/calib.json --overlay screen_calibration/overlay1.png
+python -m bloonsim.screen calibrate --frame screen_calibration/shot1.png --map park --layout tablet \
+    --backing-scale 2 --out screen_calibration/calib.json --overlay screen_calibration/overlay1.png
 ```
+
+`--backing-scale` is the frame's px per window point (2 on a Retina screen). It is stored in the calibration's
+window (size in points, scale); `live.run` keeps the scale when it moves the window and refuses a window of another
+size ("recalibrate"). Without it a Retina frame's clicks land at twice the distance.
 
 Check the printed JSON:
 
 * `field_scores`: both should be above about 0.6. Low scores mean the wrong map, a covered field, or a client that
-  draws the map differently from the extracted art.
+  draws the map differently from the extracted art. In a practice match the opponent's field is covered by DO NOT
+  CROSS tape: the `tablet` layout (option `mirror_missing_field`, or `--mirror-missing-field`) then places it at the
+  mirror image of ours about the frame centre and flags `"right_mirrored": 1.0` (on `in_match.png` our field's
+  right edge lies on the frame centre to 0.4 px, and the mirrored track lines follow the dark track under the tape).
 * `px_per_unit`: should be the same for both fields (calibration refuses if they differ by more than 2 %).
 
 Then check `overlay1.png`. The two field rectangles (yellow) must sit exactly on the playfields, and the route
@@ -86,11 +93,60 @@ the side our towers are on.
 
 ## 4. HUD layout
 
-The HUD arrangement of the real client is **unknown**, so `live_guess` is only a starting point. Anchors (cash and
-lives icons, round, bloon, tower and powers buttons) are searched over the whole frame. In the calibrate output,
-`anchors_found` and `anchor_scores` show which were found.
+**The `tablet` layout (measured 2026-11-02, branch `live-layout`).** The Steam client's match uses the tablet HUD
+(CGameScreen + CGameHudScreen_Tablet + CTowerSelectionScreen_Tablet + CIncomeBoostScreen_Tablet; a selected tower
+adds CTowerUpgradeScreen_Tablet, Set Target adds CManualTargetScreen). `bloonsim.screen.layout.tablet_layout()`
+(`--layout tablet`) was measured on the practice frames in `screen_calibration/lobby/` (git-ignored; 2178 x 1540 px =
+the 1089 x 770 pt window with its title bar, backing scale 2): `in_match.png` (map mondrian, trace
+`btdb_20261102_210538_mondrian_Training`; nothing selected) and `in_match_mortar_target.png` (a Mortar selected).
+The rects are written in that reference frame's px in the code, so they can be checked on the PNG.
 
-1. Write the guess out as an editable file:
+| element | frame px centre | window pt | layout key / anchor |
+|---|---|---|---|
+| our field (left half) | top-left (161.2, 56.5), 3.867 px per unit | | geometry (NCC 0.74) |
+| shop cards (loadout order) | (344, 1375) (496, 1375) (652, 1375) (806, 1375) | (172, 688) (248, 688) (326, 688) (403, 688) | `shop:0..3` / hourglass |
+| tower panel: Sell $600 | (745, 1402) | (372, 701) | `sell` / hourglass |
+| tower panel: Set Target | (583, 1475) | (292, 738) | `aim`, `target` / hourglass |
+| upgrade buy buttons | (1547, 1424) (1953, 1424) | (774, 712) (977, 712) | `up:0`, `up:1` / hourglass |
+| tier pips (4 per path) | y 1492-1519 under each current-tier box | | `upgrade_cells` |
+| Income Boost +2/+15/+70/+700 | y 1435, x 1389 / 1585 / 1783 / 1981 | y 718 | `income_boost:0..3` (practice) |
+| Quit? | (1070, 1495) | (535, 748) | `quit` / quit_flag |
+| powers (left, centre, right) | (965, 170) (1090, 250) (1215, 170) | (483, 85) (545, 125) (608, 85) | `power:0..2` |
+| cash / income / timer | (1120, 1339) / (1105, 1415) / (1127, 1266) | | texts / cash_icon, hourglass |
+| lives / round | (286, 92) / (1089, 152) | | texts (field-relative) |
+
+Anchors: the centre panel's `hourglass_icon` (sprite scale 1.2, NCC 0.92), `cash_icon` (1.45, 0.90) and
+`quit_flag` (0.5, 0.92); the bottom row moves with them, the top row (lives, round, powers) with the field. Texts
+read with `oetztype_30_black_stroke` at size 0.75 (Sell at 0.65) and the words ("Set Target", "Income Boost") with `oetztype_22_black_stroke` at 1.0: on the three in-match frames cash, income, lives, round,
+timer, sell value and the targeting word all read right (`tests/screen/test_screen_tablet.py`). The upgrade panel
+counts as closed while the "Income Boost" title is visible (`upgrade_closed_probe`). Options: `place_mode` click
+(shop card, then the field: the practice route placed its Mortar so), `use_hotkeys` false (unconfirmed),
+`deselect` escape (the practice route: Escape deselects; the aim screen closes on a field click).
+
+The practice calibration was built with the command of §3 and is the file `live.run --calib` loads:
+
+```
+python -m bloonsim.screen calibrate --frame screen_calibration/lobby/in_match.png --map mondrian --layout tablet \
+    --side left --backing-scale 2 --out screen_calibration/calib_tablet.json
+```
+
+It is valid for any practice map at this window size: the HUD does not depend on the map, and the field geometry
+of riverside (`in_match_mortar_aim_screen.png`) differs by about 1 px; `live.run` still checks the map name
+(`check_calibration`), so recalibrate on the match's map (one screenshot) or pass that map's frame.
+
+**Still pending (`pending_buttons`, refused by the planner with a PlanError):** the arena HUD's bloon send panel
+(`send_panel`, `send:<BloonSet>`, `toggle:camo`, `toggle:regrow`; in practice that corner is the Income Boost
+panel, and the arena's closed-panel probe is unknown too), `ability` / `withdraw`, and the power faces' cooldown
+look (`power_faces` empty: the readers report no power state). **Unconfirmed:** the targeting button of a tower
+without Set Target (assumed in the same box), the power index order (left, centre, right), the hotkeys. One arena
+screenshot with nothing selected and one with the send menu open settle the send panel; the same table and the
+reference-frame convention extend `tablet_layout()`.
+
+**Other clients / window sizes (the manual procedure).** For a HUD that is not measured yet, start from
+`live_guess` (a guess: anchors searched over the whole frame; `anchors_found` and `anchor_scores` in the output) or
+from `tablet`, and edit a copy:
+
+1. Write the layout out as an editable file:
    ```
    python -c "from bloonsim.screen.layout import live_guess_layout as g; g().save('screen_calibration/layout_live.json')"
    ```

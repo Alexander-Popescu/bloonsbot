@@ -1236,6 +1236,11 @@ calibration set (E1).
   frames and the layout is no longer provisional. Depends on: the user's recordings. Still missing on our side: a
   labelling and overlay tool for scoring real frames.
   Status 2026-11-01: blocked on the owner since 2026-10-22 (review §7.1); next session date open (owner question 6).
+  Status 2026-11-02 (`live-layout`): the practice match's tablet HUD is measured from the autonomous route's
+  screenshots (`screen/layout.py` `tablet_layout`, not provisional; LIVE_CALIBRATION §4): shop, tower panel (Sell,
+  Set Target = `aim`), upgrades, tier pips, powers, Quit, Income Boost; cash / income / lives / round / timer /
+  sell / targeting read right on 3 real frames; `screen_calibration/calib_tablet.json` (mondrian, our field
+  mirrored for the taped opponent field, backing scale 2). Pending: the arena send panel and toggles, power faces.
 - [x] **E2 Asynchronous actuation with measured latency** (merged from `live-e`, synthetic real-time loop).
   `actuator.AsyncExecutor` runs on its own thread and is verified by later frames; the loop spends at most 0.15 ms
   per frame in actuator calls and holds 9.99 Hz during 20 actions. Click-to-screen 43 ms mean (p95 109),

@@ -153,11 +153,19 @@ def _refine(frame_gray: np.ndarray, tmpl_gray: np.ndarray, cx: float, cy: float,
 
 
 def calibrate_fields(frame: np.ndarray, map_name: str, *, art: Art | None = None,
-                     window: WindowInfo | None = None, min_score: float = 0.5) -> tuple[FrameGeometry, dict[str, float]]:
-    """Locate both map sides; returns the geometry and the per-side NCC scores."""
+                     window: WindowInfo | None = None, min_score: float = 0.5,
+                     mirror_missing: bool = False) -> tuple[FrameGeometry, dict[str, float]]:
+    """Locate both map sides; returns the geometry and the per-side NCC scores.
+
+    ``mirror_missing``: when exactly one side is found, the other is placed at its mirror image about the frame's
+    vertical centre line (same y and scale). The real client's practice match covers the opponent's field with
+    DO NOT CROSS tape and a dark overlay (the tablet HUD, ``screen_calibration/lobby/in_match.png``: our field's
+    right edge lies on the frame centre to 0.4 px, so the two fields abut there). A mirrored side is flagged
+    ``"<side>_mirrored": 1.0`` in the scores (its own best, failed NCC stays under ``"<side>"``)."""
     art = art or default_art()
     fg = gray(frame)
     found: dict[str, FieldMatch] = {}
+    low: dict[str, float] = {}
     for side in SIDES:
         tm = _side_template(art, map_name, side)
         other = found.get("left")
@@ -165,8 +173,19 @@ def calibrate_fields(frame: np.ndarray, map_name: str, *, art: Art | None = None
             if other is not None else None
         m = locate_field(fg, tm, exclude=exclude)
         if m is None or m.score < min_score:
-            raise CalibrationError(f"{map_name}/{side}: field not found (score {None if m is None else m.score:.3})")
+            if not mirror_missing:
+                raise CalibrationError(f"{map_name}/{side}: field not found (score {None if m is None else m.score:.3})")
+            low[side] = 0.0 if m is None else float(m.score)
+            continue
         found[side] = FieldMatch(side, m.x, m.y, m.px_per_canon, m.score)
+    if low:
+        if len(found) != 1:
+            raise CalibrationError(f"{map_name}: no field found (scores {low})")
+        (have,) = found.values()
+        for side in low:
+            w = FIELD_W_CANON * have.px_per_canon
+            found[side] = FieldMatch(side, frame.shape[1] - have.x - w, have.y, have.px_per_canon, low[side])
+    scores_extra = {f"{s}_mirrored": 1.0 for s in low}
     scales = [found[s].px_per_canon for s in SIDES]
     if abs(scales[0] - scales[1]) > 0.02 * max(scales):
         raise CalibrationError(f"the two fields have different scales {scales}")
@@ -175,7 +194,7 @@ def calibrate_fields(frame: np.ndarray, map_name: str, *, art: Art | None = None
     origin = {s: (found[s].x * k, found[s].y * k) for s in SIDES}
     geo = FrameGeometry(k=k, field_origin=origin, frame_size=(frame.shape[1], frame.shape[0]),
                         window=window or WindowInfo())
-    return geo, {s: found[s].score for s in SIDES}
+    return geo, {**{s: found[s].score for s in SIDES}, **scores_extra}
 
 
 def to_canon(frame: np.ndarray, geo: FrameGeometry) -> np.ndarray:
@@ -227,13 +246,16 @@ def find_anchors(canon: np.ndarray, layout: HudLayout, geo: FrameGeometry, *, ar
 
 def calibrate(frame: np.ndarray, map_name: str, layout: HudLayout, *, my_map_side: str | None = None,
               art: Art | None = None, window: WindowInfo | None = None,
-              anchor_scales: tuple[float, ...] = (1.0,)) -> Calibration:
+              anchor_scales: tuple[float, ...] = (1.0,), mirror_missing: bool | None = None) -> Calibration:
     """Full calibration from one frame of a running match.
 
     ``my_map_side``: the map side the bot plays. ``None`` = the side drawn on the screen-left (an assumption; the
-    estimator re-checks it at the first placement, docs/io/LIVE_CALIBRATION.md)."""
+    estimator re-checks it at the first placement, docs/io/LIVE_CALIBRATION.md). ``mirror_missing``: see
+    :func:`calibrate_fields`; ``None`` = the layout's option ``mirror_missing_field``."""
     art = art or default_art()
-    geo, fscores = calibrate_fields(frame, map_name, art=art, window=window)
+    if mirror_missing is None:
+        mirror_missing = bool(layout.options.get("mirror_missing_field", False))
+    geo, fscores = calibrate_fields(frame, map_name, art=art, window=window, mirror_missing=mirror_missing)
     canon = to_canon(frame, geo)
     pos, ascores = find_anchors(canon, layout, geo, art=art, scales=anchor_scales)
     side = my_map_side or geo.screen_left_side

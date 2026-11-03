@@ -1,8 +1,8 @@
 """``python -m bloonsim.screen <command>`` -- the screen layer's tools (docs/io/LIVE_CALIBRATION.md).
 
 Offline (files only):
-  calibrate --frame shot.png --map park [--layout live_guess|sim_ui|<json>] [--side left] [--out calib.json]
-            [--overlay overlay.png]
+  calibrate --frame shot.png --map park [--layout tablet|live_guess|sim_ui|<json>] [--side left] [--out calib.json]
+            [--overlay overlay.png] [--backing-scale 2] [--mirror-missing-field]
   annotate  --calib calib.json --frame shot.png --out overlay.png
   read      --calib calib.json --frame shot.png --loadout DartMonkey,TackTower,BananaFarm
   dryrun    --calib calib.json --frame shot.png --loadout ... --action "PlaceTower:DartMonkey:120:200" ...
@@ -64,10 +64,17 @@ def cmd_calibrate(a: argparse.Namespace) -> int:
     from bloonsim.screen.imaging import load_png, save_png
     from bloonsim.screen.layout import get_layout
 
+    from bloonsim.screen.geometry import WindowInfo
+
     frame = load_png(a.frame)
     lay = get_layout(a.layout)
     scales = (0.8, 0.9, 1.0, 1.1, 1.25) if lay.provisional else (1.0,)
-    cal = calibrate(frame, a.map, lay, my_map_side=a.side, anchor_scales=scales)
+    h, w = frame.shape[:2]
+    # the window the frame was captured from: its size in points and the backing scale (live.run's refresh_window
+    # keeps the scale and checks the size); the origin is set live
+    win = WindowInfo(0.0, 0.0, w / a.backing_scale, h / a.backing_scale, a.backing_scale)
+    cal = calibrate(frame, a.map, lay, my_map_side=a.side, anchor_scales=scales, window=win,
+                    mirror_missing=True if a.mirror_missing_field else None)
     print(json.dumps({"k": cal.geometry.k, "px_per_unit": cal.geometry.px_per_unit,
                       "field_origin_canon": cal.geometry.field_origin, "field_scores": cal.field_scores,
                       "screen_left_side": cal.geometry.screen_left_side, "my_map_side": cal.my_map_side,
@@ -255,6 +262,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--side", default=None, help="the map side the bot plays (default: screen-left field)")
     s.add_argument("--out")
     s.add_argument("--overlay")
+    s.add_argument("--backing-scale", type=float, default=1.0,
+                   help="image px per window point of the frame (2 on a Retina display: the real client's frames)")
+    s.add_argument("--mirror-missing-field", action="store_true",
+                   help="place a field that is not found (practice: the opponent's, under tape) at the mirror image "
+                        "of the other (default: the layout's option mirror_missing_field)")
     s.set_defaults(fn=cmd_calibrate)
     s = sub.add_parser("annotate")
     s.add_argument("--calib", required=True)
