@@ -447,6 +447,39 @@ def test_collect_check_is_the_pickup_record_gone_or_expired():
     assert boost.effect()["income_after"] == 20.0
 
 
+@pytest.mark.needs_game_data
+def test_bench1_row1_farm_spot_is_moved_off_the_side_rect_edge(gd):
+    """bench_1 row 1 (game_data/live_sessions/bench_1): ``PlaceTower BananaFarm at (220, 300)`` on bloon_circles
+    failed verify: the spot leaves 0.05 units to the side rect's edges for the 40 x 40 footprint and the click
+    landed at (220.09, 300.35). The bench's planner (``MemoryActionPlanner.place_point`` through ``BenchPlanner``)
+    clicks a point with a margin and its check names the asked spot."""
+    from bloonsim.engine.placement import can_place
+    from bloonsim.engine.state import SideState
+    from bloonsim.screen.calibrate import Calibration
+    from bloonsim.screen.geometry import sim_ui_geometry
+    from bloonsim.screen.layout import sim_ui_layout
+
+    side = SideState(index=0, map_name="bloon_circles", map_side="left")
+    imp = SimpleNamespace(ms=SimpleNamespace(sides=[side, SideState(index=1, map_name="bloon_circles",
+                                                                     map_side="right")]),
+                          ctx=SimpleNamespace(config=SimpleNamespace(map_name="bloon_circles")))
+    cal = Calibration(sim_ui_geometry(), sim_ui_layout(), "bloon_circles", "left")
+    p = EB.BenchPlanner(cal, gd, ("BombTower", "BananaFarm", "GlueGunner", "DartMonkey"), (), importer=imp)
+    est = SimpleNamespace(observation=SimpleNamespace(player=0, tick=2187, me=SimpleNamespace(cash=1100.0),
+                                                      events=()))
+    steps = p.plan(PlaceTower("BananaFarm", 220.0, 300.0), est)
+    x, y = p.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est)
+    assert (x, y) != (220.0, 300.0)
+    assert [s.pt for s in steps if s.kind == "click"][-1] == p.field_pt(x, y)
+    assert can_place(side, gd, "bloon_circles", "BananaFarm", x + 0.09, y + 0.35).ok
+    chk = next(s.check for s in steps if s.kind == "verify")
+    assert "moved from the edge spot 220.0,300.0" in chk.note
+    ev = SimpleNamespace(kind="tower_placed", player=0, side=0, tick=2200,
+                         data={"type": "BananaFarm", "x": x + 0.09, "y": y + 0.35, "tower_id": 61, "cost": 1100.0})
+    assert chk(SimpleNamespace(observation=SimpleNamespace(tick=2210, events=[ev])))
+    assert (chk.effect()["asked_x"], chk.effect()["asked_y"]) == (220.0, 300.0)
+
+
 def test_read_pickups_from_task_records():
     vt_pick, vt_pull, vt_other = 1, 2, 3
     tasks = [{"vtable": vt_pick, "ptr": 0x10, "x": 10.0, "y": 20.0, "dead": 0, "elapsed": 1.0, "lifetime": 15.0,

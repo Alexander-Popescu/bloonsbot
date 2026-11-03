@@ -343,7 +343,7 @@ class BenchPlanner(MemoryActionPlanner):
             return steps + [Step("verify", note=chk.note, timeout=self.verify_timeout_s, check=chk)]
         return list(super().plan(action, est))
 
-    def memory_check(self, action: Any, est: Any) -> MemCheck | None:
+    def memory_check(self, action: Any, est: Any, *, asked: tuple[float, float] | None = None) -> MemCheck | None:
         obs = est.observation
         t0 = int(obs.tick)
         if isinstance(action, IncomeBoost):
@@ -395,7 +395,7 @@ class BenchPlanner(MemoryActionPlanner):
             return chk
         if isinstance(action, Deselect):
             return None
-        return super().memory_check(action, est)
+        return super().memory_check(action, est, asked=asked)
 
 
 # ------------------------------------------------------------------------------------------------------------------

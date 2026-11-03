@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import threading
 import time
@@ -324,6 +325,99 @@ def test_place_predicate(world):
     # a placement of the same type elsewhere does not verify
     chk2 = _check_of(pl.plan(PlaceTower("BananaFarm", (x + 60) % 220 + 10, y), world.shim()))
     assert not chk2(world.shim())
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the placement point: an edge spot is moved inward (bench_1 row 1, game_data/live_sessions/bench_1)
+# ------------------------------------------------------------------------------------------------------------------
+#: bench_1's Training match on bloon_circles, our slot 0 on the left side; the shop order of its setup record
+BENCH1_LOADOUT = ("BombTower", "BananaFarm", "GlueGunner", "DartMonkey")
+#: asked point -> the trace's tower record of the click (rows 2 / 3: GlueGunner and BombTower; row 1's BananaFarm
+#: clicked the same field point as row 3's BombTower and no tower record appeared)
+BENCH1_LANDED = {(220.0, 300.0): (220.08920288085938, 300.3543701171875),
+                 (90.0, 170.0): (89.99267578125, 170.25784301757812)}
+
+
+def _edge_setup(gd, *, importer=True):
+    from bloonsim.engine.state import SideState
+
+    sides = [SideState(index=0, map_name="bloon_circles", map_side="left"),
+             SideState(index=1, map_name="bloon_circles", map_side="right")]
+    imp = SimpleNamespace(ms=SimpleNamespace(sides=sides),
+                          ctx=SimpleNamespace(config=SimpleNamespace(map_name="bloon_circles"))) if importer else None
+    pl = MemoryActionPlanner(_calib("left", "bloon_circles"), gd, BENCH1_LOADOUT, (), importer=imp)
+    # the planted frame of row 1: tick 2187, cash 1100 (= the BananaFarm's price; the client's checks are cash >=
+    # price: CanAffordTower @0x100576e96 and tower_placement::can_place @0x10053bcce both setae)
+    obs = SimpleNamespace(player=0, tick=2187, me=SimpleNamespace(cash=1100.0), events=())
+    return pl, SimpleNamespace(observation=obs), sides[0]
+
+
+def test_bench1_farm_spot_is_on_the_side_rect_edge(gd):
+    """The cause of bench_1 row 1: the book's BananaFarm spot (220, 300) leaves 0.05 units to the side rect's right
+    and bottom edges (39.9 x 39.9 footprint); the click landed 0.09 / 0.35 units off, out of the rect."""
+    from bloonsim.engine.placement import can_place
+    from bloonsim.maps_ai.book import load_book, side_spots
+
+    _pl, _est, side = _edge_setup(gd)
+    assert side_spots(load_book(), "bloon_circles", "left")["BananaFarm"][0] == (220.0, 300.0)
+    lx, ly = BENCH1_LANDED[(220.0, 300.0)]
+    assert can_place(side, gd, "bloon_circles", "BananaFarm", 220.0, 300.0).ok
+    assert can_place(side, gd, "bloon_circles", "BananaFarm", lx, ly).reason == "bounds"
+    assert can_place(side, gd, "bloon_circles", "BombTower", lx, ly).ok  # row 3 landed there
+
+
+def test_an_edge_spot_is_moved_inward_before_the_clicks(gd):
+    from bloonsim.engine.placement import can_place
+
+    pl, est, side = _edge_setup(gd)
+    lx, ly = BENCH1_LANDED[(220.0, 300.0)]
+    x, y = pl.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est)
+    assert (x, y) != (220.0, 300.0) and x <= 220.0 and y <= 300.0
+    assert math.hypot(x - 220.0, y - 300.0) <= pl.place_tol  # within the verification's tolerance of the ask
+    # the same click error now lands inside, and so does one twice as large
+    for k in (1.0, 2.0):
+        assert can_place(side, gd, "bloon_circles", "BananaFarm", x + k * (lx - 220.0), y + k * (ly - 300.0)).ok
+    steps = pl.plan(PlaceTower("BananaFarm", 220.0, 300.0), est)
+    fields = [s.pt for s in steps if s.kind in ("move", "click") and s.pt == pl.field_pt(x, y)]
+    assert len(fields) == 2  # the hover and the placing click both at the moved point
+    assert not any(s.pt == pl.field_pt(220.0, 300.0) for s in steps if s.pt is not None)
+    assert "moved from the edge spot 220.0,300.0" in _check_of(steps).note
+    # points with room are clicked as asked: row 3's bomb, a farm 20 units inside the edge
+    for tower, p in (("BombTower", (220.0, 300.0)), ("BananaFarm", (200.0, 220.0))):
+        assert pl.place_point(PlaceTower(tower, *p), est) == p, tower
+    # row 2's glue sat 0.3 units from the mask edge below it (its click erred +0.26 in y, away from it): moved too
+    gx, gy = pl.place_point(PlaceTower("GlueGunner", 90.0, 170.0), est)
+    assert (gx, gy) != (90.0, 170.0) and math.hypot(gx - 90.0, gy - 170.0) <= pl.place_move_max
+    assert not can_place(side, gd, "bloon_circles", "GlueGunner", 90.0, 169.7).ok
+    assert all(can_place(side, gd, "bloon_circles", "GlueGunner", gx + dx, gy + dy).ok
+               for dx in (-1.0, 0.0, 1.0) for dy in (-1.0, 0.0, 1.0))
+    # no importer (no side state to test on): as asked
+    pl0, est0, _ = _edge_setup(gd, importer=False)
+    assert pl0.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est0) == (220.0, 300.0)
+
+
+def test_the_moved_placement_verifies_at_the_moved_point_and_names_the_ask(gd):
+    pl, est, _ = _edge_setup(gd)
+    x, y = pl.place_point(PlaceTower("BananaFarm", 220.0, 300.0), est)
+    chk = _check_of(pl.plan(PlaceTower("BananaFarm", 220.0, 300.0), est))
+
+    def later(*evs):
+        return SimpleNamespace(observation=SimpleNamespace(tick=2210, events=list(evs)))
+
+    def placed(px, py, player=0, tick=2200):
+        return SimpleNamespace(kind="tower_placed", player=player, side=player, tick=tick,
+                               data={"type": "BananaFarm", "x": px, "y": py, "tower_id": 61, "cost": 1100.0})
+
+    assert not chk(later(placed(x + 0.09, y + 0.35, player=1)))  # the opponent's
+    assert not chk(later(placed(x + 0.09, y + 0.35, tick=2100)))  # before the plan
+    assert chk(later(placed(x + 0.09, y + 0.35)))
+    eff = chk.effect()
+    assert eff["tower_id"] == 61 and (eff["asked_x"], eff["asked_y"]) == (220.0, 300.0)
+    # an unmoved placement's effect has no asked point
+    chk2 = _check_of(pl.plan(PlaceTower("BombTower", 220.0, 300.0), est))
+    ev = placed(220.09, 300.35)
+    ev.data["type"] = "BombTower"
+    assert chk2(later(ev)) and "asked_x" not in chk2.effect() and "moved" not in chk2.note
 
 
 def test_upgrade_sell_and_targeting_predicates(world):
