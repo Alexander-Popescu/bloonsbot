@@ -462,12 +462,15 @@ class ProbePlayer:
     ``place`` (the cheapest loadout tower on the first legal book spot of our side, else of a grid), ``target`` (the
     next targeting mode of the probe tower) and ``sell`` (the probe tower), in that cycle, restricted to ``kinds``;
     ``count`` actions in all. It decides from the request's Observation and its fork (the importer's state: the
-    placement check); actions wait while the placed tower is not yet in our board (unverified)."""
+    placement check); actions wait while the placed tower is not yet in our board (unverified). With ``ready`` (the
+    actuator's ``idle``) the next action also waits until the previous one has its result: each action is measured
+    on its own and the next targeting mode is read from the effect of the last, so an order is never issued while
+    the previous one is still queued (the executor would drop it as superseded: no row to measure)."""
 
     ORDER = ("place", "target", "sell")
 
     def __init__(self, gd: Any, slot: int, *, kinds: Sequence[str] = ORDER, count: int = 10,
-                 interval_ticks: int = 120, tol: float = 2.0) -> None:
+                 interval_ticks: int = 120, tol: float = 2.0, ready: Callable[[], bool] | None = None) -> None:
         bad = [k for k in kinds if k not in self.ORDER]
         if bad:
             raise ValueError(f"probe actions {bad}: one of {self.ORDER}")
@@ -477,6 +480,7 @@ class ProbePlayer:
         self.count = int(count)
         self.interval = int(interval_ticks)
         self.tol = float(tol)
+        self.ready = ready
         self.issued: list[tuple[int, str, Any]] = []
         self.next_tick: int | None = None
         self.k = 0
@@ -570,6 +574,9 @@ class ProbePlayer:
         tick = int(obs.tick)
         info = {"thinks": [], "rush_event": False, "decision_id": f"t{tick}", "decision_logged": None}
         if self.finished or (self.next_tick is not None and tick < self.next_tick):
+            return [], info
+        if self.ready is not None and self.issued and not self.ready():
+            self.waits += 1  # the previous action has no result yet
             return [], info
         for _ in range(len(self.kinds)):
             kind = self.kinds[self.k % len(self.kinds)]
@@ -812,7 +819,7 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     sink = None
     if probe:
         lp: Any = ProbePlayer(gd, slot, kinds=[k.strip() for k in a.actions.split(",") if k.strip()],
-                              count=a.count, interval_ticks=int(round(a.interval_s * 60)))
+                              count=a.count, interval_ticks=int(round(a.interval_s * 60)), ready=act.idle)
     else:
         if a.decision_log:
             from bloonsim.decision.declog import FileSink

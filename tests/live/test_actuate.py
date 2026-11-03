@@ -799,8 +799,9 @@ def test_guard_allow_online_matrix(tmp_path, mode, line, word):
     assert not r0.ok and "online" in r0.reason
 
 
-def test_guard_allow_online_refuses_spectating_and_changes_nothing_offline(tmp_path):
-    from bloonsim.live.actuate import DEFAULT_MODE_FILE, ONLINE_CONFIRM
+def test_guard_allow_online_refuses_spectating_and_changes_nothing_offline(tmp_path, monkeypatch):
+    import bloonsim.live.actuate as actuate
+    from bloonsim.live.actuate import ONLINE_CONFIRM, read_mode_file
 
     mf = tmp_path / "btdb_recorder.mode"
     mf.write_text("matchmaking")
@@ -813,12 +814,20 @@ def test_guard_allow_online_refuses_spectating_and_changes_nothing_offline(tmp_p
     assert OfflineGuard.check(_hdr(), _setups(), match=_rec(), notes=OFFLINE_NOTE, **on).ok  # offline Training: as today
     r = OfflineGuard.check(_hdr(), _setups("Arena"), match=_rec(), notes=OFFLINE_NOTE, **on)
     assert not r.ok and "not in" in r.reason  # allow_online is for a live online match only
-    # this checkout's dylib is the default build (mode file absent or 'default'): --online refuses every online match
-    from bloonsim.live.actuate import read_mode_file
-    assert read_mode_file(DEFAULT_MODE_FILE) != "matchmaking"
-    r = OfflineGuard.check(_hdr(live_online=True), _setups("Arena"), match=_rec(online_flag=1),
-                           allow_online=True, online_line=ONLINE_CONFIRM)
-    assert not r.ok and "mode file" in r.reason
+    # no mode_file given: the default path is read; a default build ('default' or no file) refuses every online
+    # match, a matchmaking build takes the Arena one (a temp file stands in for the build's)
+    default_mf = tmp_path / "default_build.mode"
+    monkeypatch.setattr(actuate, "DEFAULT_MODE_FILE", default_mf)
+    for word in (None, "default", "matchmaking"):
+        if word is not None:
+            default_mf.write_text(word + "\n")
+        assert read_mode_file() == word
+        r = OfflineGuard.check(_hdr(live_online=True), _setups("Arena"), match=_rec(online_flag=1),
+                               allow_online=True, online_line=ONLINE_CONFIRM)
+        if word == "matchmaking":
+            assert r.ok and r.facts["mode_file"]["path"] == str(default_mf), r
+        else:
+            assert not r.ok and "mode file" in r.reason and str(default_mf) in r.reason, r
     # the recorded private match still needs allow_private (allow_online does not take Assault)
     hdr, rec = _hdr(live_online=True, local_slot=1), _rec(online_flag=1, local_slot=1)
     assert not OfflineGuard.check(hdr, _setups("Assault", PRIVATE_RULES), match=rec, notes=PRIVATE_NOTES,

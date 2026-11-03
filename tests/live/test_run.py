@@ -206,12 +206,18 @@ def test_online_needs_the_typed_line(no_quartz, tmp_path):
     assert rc == 3 and any("--online" in s and "confirmation" in s for s in lines), lines
 
 
-def test_online_with_the_line_still_refuses_without_the_mode_file(no_quartz, tmp_path):
-    """The typed line alone is not enough: the planted online Arena header is refused (no matchmaking mode file
-    in this checkout), exit 3, no backend."""
-    from bloonsim.live.actuate import DEFAULT_MODE_FILE, ONLINE_CONFIRM, read_mode_file
+@pytest.mark.parametrize("word", ["default", None])
+def test_online_with_the_line_still_refuses_without_the_mode_file(no_quartz, tmp_path, monkeypatch, word):
+    """The typed line alone is not enough: the planted online Arena header is refused when the dylib mode file is
+    the default build's or missing (a temp file, not the checkout's build), exit 3, no backend."""
+    import bloonsim.live.actuate as actuate
+    from bloonsim.live.actuate import ONLINE_CONFIRM, read_mode_file
 
-    assert read_mode_file(DEFAULT_MODE_FILE) != "matchmaking"  # the checkout's dylib is the default build
+    mf = tmp_path / "btdb_recorder.mode"
+    if word is not None:
+        mf.write_text(word + "\n")
+    monkeypatch.setattr(actuate, "DEFAULT_MODE_FILE", mf)
+    assert read_mode_file() == word
     p = _planted_header(tmp_path / "arena.btrace", mode="Arena")
     lines = []
     rc = no_quartz.main(_live_args(tmp_path, "--armed", "--online"), opener=_planted_opener(p), out=lines.append,
