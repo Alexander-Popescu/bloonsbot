@@ -36,8 +36,23 @@ the finders a clone of the same state (the live fork base).
     mirror's current values: the decision layer adds the payouts since the value changed, which the mirror's own
     income timer already paid (counted twice otherwise).
 
+  - **pickups** ([live-collect]): every ``CCollectableTask`` record of a field (class from the trace's class table,
+    else :data:`PICKUP_VTABLES`) is an engine ``CollectableState`` in ``side.tasks`` (kind ``collectable``, so
+    ``Observation.my_board / opponent_board.collectables`` are built by the engine's own ``_collectable_views``, the
+    sim's contract): position side-local (``ctx.xy``), owner = the field's player, owner tower = the record's
+    ``owner_tower_id`` through the tower map, one id per pickup for its whole life (:data:`PICKUP_ID_BASE` + n;
+    a task pointer seen again after its record was dead or gone is a new pickup). The recorder reads neither the
+    pickup's money (+0x1e8) nor its elapsed (+0x268): ``value`` is the expected value of the owner tower's
+    Collectable task (``trunc(lerp(MoneyRange + round x MoneyRangeIncreasePerRound, 0.5) x CollectableIncomeMul)``,
+    0 without a known owner), ``elapsed`` = ``(T - T_first) x DT`` from the first frame that listed it (exact for
+    contiguous frames: a farm pickup is added during the TASKS pass and first processed next tick; a pickup already
+    there at a cold start counts from then), ``duration`` = the task's ``Duration`` (the ctor's -1 without one;
+    15 s when the owner tower is unknown). Dead records are not listed (the engine drops dead tasks at the end of
+    the tick).
+
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
-projectiles, statuses other than Camo / Regen, and collectables.
+projectiles, statuses other than Camo / Regen, and collectables (the imported pickups carry no task-tree reference
+for the fast core; a fork's player does not collect).
 """
 
 from __future__ import annotations
@@ -68,6 +83,17 @@ _REGEN = STATUS_FLAGS["Regen"]
 SPAWN_DISTANCE = 30.0
 #: :meth:`Importer.mirror_latency_s`: the median over this many most recent net-tick samples
 LATENCY_SAMPLES = 8
+#: [live-collect] the unslid vtables of the pickup task classes in the 6.24 binary, as the recorder's class records
+#: name them in every recorded trace (btdb_20261017_030424, btdb_20261021_120854, btdb_20261103_153445). The live
+#: context's class table is read at match start, before the first pickup exists, and the recorder writes a class
+#: record on first sight (``recorder.cpp`` ``ensure_class``), so a live importer may not know the name yet
+PICKUP_TASK = "CCollectableTask"
+PICKUP_VTABLES: dict[int, str] = {0x100C1E8E0: "16CCollectableTask", 0x100C1EB50: "23CCollectCollectableTask"}
+#: first engine id of the imported pickups (above every client id: the Observation's id stays the pickup's for its
+#: whole life, the decision layer tracks pickups between decisions by it)
+PICKUP_ID_BASE = 1 << 32
+#: a pickup's lifetime when its owner tower's Collectable task is not found (the farm's ``Duration``)
+PICKUP_DURATION_S = 15.0
 
 
 def _nan(v: Any) -> bool:
@@ -303,6 +329,10 @@ class Importer:
         self._lat_ping: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self._lat_clock: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self.skipped_towers: set[str] = set()
+        #: [live-collect] per field: task pointer -> (the pickup's CollectableState, engine tick of its first frame)
+        self.pickups: list[dict[int, tuple[Any, int]]] = [{}, {}]
+        self._pickup_n = 0
+        self._pickup_params: dict[tuple[str, tuple[int, ...]], dict[str, Any] | None] = {}
         self._ev_mark = 0  # index of this update's first event (_emit)
         self.n = 0
         self.tick: int | None = None
@@ -349,11 +379,13 @@ class Importer:
             self._towers(s, fr, ctx, T)
             self._queue(s, fr, ctx, T)
             self._round_completion(s, fr)
+            self._pickups_of(s, fr, T)
         self._synced()
         if self.synth_events:
             self._ev_mark = len(ms.events.events)  # _emit never inserts before this update's first event
             self._events(frames, T)
         self._drop_transient_tasks()
+        self._put_pickups()
         for s in (0, 1):
             if s in frames:
                 self.prev[s] = frames[s]
@@ -370,6 +402,9 @@ class Importer:
         from bloonsim.match.snapshot import clone_state
 
         fork = clone_state(self.ms, drop_events=drop_events)
+        for side in fork.sides:  # [live-collect] the imported pickups stay out of the fork (module docstring)
+            if any(getattr(t, "kind", None) == "collectable" for t in side.tasks.values()):
+                side.tasks = {k: t for k, t in side.tasks.items() if getattr(t, "kind", None) != "collectable"}
         # natural waves of the current round (not recorded): rebuilt from the round file and advanced by the exact
         # recurrence for the ticks since the round started (unknown after a cold start mid-round: left empty)
         ctx = StepContext(ms=fork, gd=self.gd, tick=fork.tick - 1)
@@ -1068,6 +1103,89 @@ class Importer:
                         if getattr(v, "kind", None) == "tower_modifier" and getattr(v, "duration", None) in (None, 0)}
                 side.tasks = keep
             side.pending_tasks = []
+
+    # ---- pickups ----------------------------------------------------------------------------------------------------
+    def _task_class(self, vtable: int) -> str:
+        classes = getattr(self.ctx.names, "classes", None) or {}
+        return str(classes.get(int(vtable)) or PICKUP_VTABLES.get(int(vtable), ""))
+
+    def _pickup_task(self, s: int, owner_gid: int) -> tuple[int, dict[str, Any] | None]:
+        """(engine id of the owner tower or 0, the params of its Collectable task or None)."""
+        sid = self.tower_ids[s].get(int(owner_gid)) if owner_gid else None
+        t = self.ms.sides[s].towers.get(sid) if sid is not None else None
+        if t is None:
+            return 0, None
+        key = (str(t.type_name), tuple(t.upgrade_seq))
+        if key not in self._pickup_params:
+            found: dict[str, Any] | None = None
+            try:
+                stack = [task for w in self.gd.resolved(*key).weapons if w is not None for task in w.tasks]
+            except Exception:  # noqa: BLE001 - a type the data cannot resolve: the defaults
+                stack = []
+            while stack and found is None:
+                task = stack.pop(0)
+                if task.type == "Collectable" and not task.params.get("Bank"):
+                    found = dict(task.params)
+                stack.extend(task.children)
+            self._pickup_params[key] = found
+        return int(t.id), self._pickup_params[key]
+
+    def _pickup_value(self, s: int, p: dict[str, Any] | None) -> float:
+        """The expected money of a pickup of the Collectable task ``p`` (module docstring; 0 without ``p``)."""
+        if not p:
+            return 0.0
+        rng = p.get("MoneyRange") or (0, 0)
+        lo, hi = f32(float(rng[0])), f32(float(rng[1]))
+        inc = p.get("MoneyRangeIncreasePerRound")
+        if inc is not None:
+            r = f32(float(int(self.ms.sides[s].round.round)))
+            lo, hi = f32(f32(r * f32(float(inc[0]))) + lo), f32(f32(r * f32(float(inc[1]))) + hi)
+        mul = f32(float(getattr(self.gd.rules, "collectable_income_mul", 1.0)))
+        return float(math.trunc(f32(f32(lo + f32(f32(hi - lo) * f32(0.5))) * mul)))
+
+    def _pickups_of(self, s: int, fr: "Frame", T: int) -> None:
+        """Field ``s``'s ``CCollectableTask`` records -> :attr:`pickups` (module docstring)."""
+        from bloonsim.engine.collectables import CollectableState
+
+        prev = self.pickups[s]
+        cur: dict[int, tuple[Any, int]] = {}
+        for k in getattr(fr, "tasks", None) or ():
+            if not self._task_class(int(k.get("vtable") or 0)).endswith(PICKUP_TASK):
+                continue  # (a sim export's task records carry no vtable)
+            ptr, dead = int(k.get("ptr") or 0), bool(k.get("dead"))
+            old = prev.get(ptr)
+            if old is not None and not old[0].alive:
+                old = None  # a dead pickup's memory reused by a new one
+            if old is None and dead:
+                continue  # never seen alive: nothing to collect
+            x, y = self.ctx.xy(s, float(k["x"]), float(k["y"]))
+            if old is None:
+                owner, found = self._pickup_task(s, int(k.get("owner_tower_id") or 0))
+                p = found or {}
+                self._pickup_n += 1
+                c = CollectableState(
+                    id=PICKUP_ID_BASE + self._pickup_n, owner_tower=owner, owner_player=s, x=x, y=y,
+                    value=self._pickup_value(s, p), money_multiplier=float(p.get("MoneyMultiplier", 1.0)),
+                    # the task's Duration (the ctor's -1 = never expires when it has none), else the farm's
+                    duration=f32(float(p.get("Duration", -1.0) if found is not None else PICKUP_DURATION_S)),
+                    collection_radius=f32(float(p.get("CollectionRadius", 0.0))),
+                    bonus_manual=f32(float(p.get("BonusMultiplierForManualCollection", 0.0))),
+                    click_only=bool(p.get("ClickOnly", False)), moving=False,
+                    params={k2: v for k2, v in p.items() if k2 not in ("Tasks", "Movement")})
+                old = (c, T)
+            c, born = old
+            c.x, c.y = x, y
+            c.elapsed = f32(float(max(0, T - born)) * float(DT))
+            c.alive = not dead
+            cur[ptr] = (c, born)
+        self.pickups[s] = cur
+
+    def _put_pickups(self) -> None:
+        """The alive pickups into ``side.tasks`` after the kept tasks, in the frame's task order."""
+        for s, side in enumerate(self.ms.sides):
+            for c, _born in self.pickups[s].values():
+                if c.alive:
+                    side.tasks[c.id] = c
 
 
 def _closest_send(gd: "GameData", bloon: str, count: int, interval: float) -> str:
