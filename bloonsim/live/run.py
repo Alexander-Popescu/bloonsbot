@@ -1,18 +1,27 @@
-"""The live bot on the real client, offline: ``live`` (E4), ``probe`` (E1 / E6) and ``replay`` (the dry-run chain).  [IO]
+"""The live bot on the real client, offline: ``live`` (E4), ``practice`` (E4 without hands), ``probe`` (E1 / E6) and
+``replay`` (the dry-run chain).  [IO]
 
 docs/live/G3_PLAN_2026-10-21.md §3.9 is the design, docs/io/LIVE_CALIBRATION.md §7b the user's steps. **This is the
-only module that constructs an armed input backend** (the in-process ring, ``btv.inproc.InProcBackend`` behind
+only module that constructs the bot's armed input backend** (the in-process ring, ``btv.inproc.InProcBackend`` behind
 :class:`WindowInput`, in :func:`_input_backend`), and only after :meth:`actuate.OfflineGuard.check` passed for the
-match being played. No global OS event is posted (owner rule 2026-10-26: input goes through the dylib's
-``/btdb_input`` ring); ``QuartzBackend`` is not used here. A dry run is the default: the ``DryRunBackend`` prints
-every click and nothing reaches the game.
+match being played. The other ``InProcBackend`` of ``bloonsim/live`` is ``practice.real_world``'s, behind
+``btv.session.GuardedBackend``: the menu / lobby / Quit?-flag clicks of the ``practice`` navigation, never a bot
+action. No global OS event is posted (owner rule 2026-10-26: input goes through the dylib's ``/btdb_input`` ring);
+``QuartzBackend`` is not used here. A dry run is the default: the ``DryRunBackend`` prints every click and nothing
+reaches the game.
 
     python -m bloonsim.live.run live --calib CALIB [--dry-run | --armed] [--channel auto] [--workers 8]
         [--preset default] --latency-log L --decision-log D --actuation-log A --summary S
         [--allow-mode Training] [--allow-private] [--online]
+    python -m bloonsim.live.run practice --calib CALIB [--dry-run | --armed] [--loadout DartMonkey,MortarTower,
+        DartlingGun] [--workers 8] [--max-ticks N] --latency-log L --decision-log D --actuation-log A --summary S
     python -m bloonsim.live.run probe --calib CALIB [--armed] [--count 10] [--actions place,sell,target]
         --actuation-log A --latency-log L
     python -m bloonsim.live.run replay TRACE --calib CALIB|synthetic [--fast] [--workers 0]
+
+``--calib`` may hold ``{map}`` / ``{side}`` (e.g. ``screen_calibration/calib_{map}.json``): filled with the match's
+map and our map side (a practice match's map is the lobby's choice: riverside, jungle, ink_blot, mondrian on
+2026-11-02).
 
 * ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
   -> ``LiveLoop(feed, player, ScreenActuator(...))``. ``--armed`` exits 3 with the guard's reason unless the guard
@@ -22,6 +31,14 @@ every click and nothing reaches the game.
   calibration must name the trace's map and our map side, the game window must still have the calibrated size and
   the in-process input segment must be live (``InProcBackend.status``). The run ends at the end of the match (ring flag), after ``--idle-s`` without a frame, on the stop
   file (``<trace dir>/STOP``), on Ctrl-C (which first disarms the actuator) or when the match header changes.
+* ``practice``: launches the game with the recorder dylib (``practice.PracticeGame.launch``, features
+  ``trace,ring,screen,input``, no online variable), walks it into a Battle School practice match with ``--loadout``
+  (``practice.Navigator.enter_practice``; the navigation's clicks happen also with ``--dry-run``), runs exactly what
+  ``live`` runs on that match (the guard must accept it: offline Training) until the match ends, ``--max-ticks`` or a
+  stop, then leaves the match (``leave_match``: the Quit? flag, SURRENDER? YES, home; on a match that ended by itself
+  only the end screen's home) and quits the game. An unknown screen anywhere: the ``unknown_*.png`` shot and the
+  ``nav.jsonl`` row in ``--nav-dir`` (default ``<trace dir>/practice_nav``), the game quit, exit 4. The summary gets a
+  ``practice`` block (loadout picked / seen, nav log, how it left, how the game was quit).
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
   tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
   ``--count`` actions; each actuation row holds the decision frame's source time, the input times and the verifying
@@ -34,7 +51,8 @@ every click and nothing reaches the game.
   synthetic``: the bloonsim UI layout (``screen.layout.sim_ui_layout``) on the trace's map, our side.
 
 Exit codes: 0 done, 1 replay plan errors, 2 no feed / bad calibration file, 3 refused (guard, confirmation,
-calibration or window mismatch, stop file present).
+calibration or window mismatch, stop file present), 4 ``practice``: the game could not be launched or navigated (the
+game was quit).
 
 **Session log** (docs/live/ACCOUNT_SAFETY_2026-11-01.md §4.6): every invocation makes one session id
 (:func:`new_session_id`); it is the ``session`` field of every latency and actuation row, of the decision log's
@@ -63,7 +81,7 @@ from bloonsim.screen.actuator import AsyncExecutor, DryRunBackend, Timing
 #: the typed confirmation of ``--armed --allow-private`` (E5 option b, §7 Q2)
 PRIVATE_CONFIRM = "private match against my own second account"
 DEFAULT_TRACE_DIR = "game_data/traces"
-EXIT_OK, EXIT_PLAN_ERRORS, EXIT_NO_FEED, EXIT_REFUSED = 0, 1, 2, 3
+EXIT_OK, EXIT_PLAN_ERRORS, EXIT_NO_FEED, EXIT_REFUSED, EXIT_NAV = 0, 1, 2, 3, 4
 #: verification waits for frames published up to this long after the timeout (the file channel delivers 0.5-1.5 s
 #: late; the ring 0-2 ticks)
 PUBLISH_SLACK_S = {"ring": 0.5, "ring>file": 2.0, "file": 2.0}
@@ -191,6 +209,13 @@ def check_calibration(cal: Any, *, map_name: str, my_side: str) -> list[str]:
     if str(cal.my_map_side) != str(my_side):
         out.append(f"calibration side {cal.my_map_side!r} != our field's map side {my_side!r}")
     return out
+
+
+def calib_path(spec: str, *, map_name: str, my_side: str) -> str:
+    """``--calib`` with ``{map}`` / ``{side}`` filled from the match (any other text unchanged)."""
+    if "{map}" not in spec and "{side}" not in spec:
+        return spec
+    return spec.replace("{map}", str(map_name)).replace("{side}", str(my_side))
 
 
 def refresh_window(cal: Any, finder: Callable[[], Any] | None) -> str | None:
@@ -553,8 +578,10 @@ def _open(a: Any, opener: Callable[..., Any] | None, out: Callable[[str], None])
 
 
 def _session(a: Any, *, probe: bool, opener: Callable[..., Any] | None, confirm: Callable[[str], str],
-             out: Callable[[str], None], window_finder: Callable[[], Any] | None) -> int:
-    """``live`` / ``probe``: one match after another (``--matches``), each guarded again."""
+             out: Callable[[str], None], window_finder: Callable[[], Any] | None,
+             sink: list[dict[str, Any]] | None = None) -> int:
+    """``live`` / ``probe`` / ``practice``: one match after another (``--matches``), each guarded again; ``sink``
+    receives each match's summary."""
     armed = bool(a.armed)
     allow_modes = tuple(a.allow_mode or DEFAULT_ALLOW_MODES)
     stop_file = Path(a.stop_file) if a.stop_file else Path(a.trace_dir) / "STOP"
@@ -600,6 +627,8 @@ def _session(a: Any, *, probe: bool, opener: Callable[..., Any] | None, confirm:
                                         t_start=t_start, recorder=recorder, stop=summ.get("ended"),
                                         actuator=summ.get("actuator"))
         summaries.append(summ)
+        if sink is not None:
+            sink.append(summ)
         if rc != EXIT_OK or summ.get("ended") in ("interrupted",) or stop_file.exists():
             break
     _write_json(a.summary, summaries[0] if len(summaries) == 1 else {"session": a.session, "matches": summaries})
@@ -626,15 +655,17 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         return EXIT_REFUSED, summ
     cfg = imp.ctx.config
     my_side = imp.ms.sides[slot].map_side
+    calib = calib_path(a.calib, map_name=cfg.map_name, my_side=my_side)
+    summ["calibration"] = calib
     try:
-        cal = load_calibration(a.calib, map_name=cfg.map_name, my_side=my_side, hotkeys=a.hotkeys,
+        cal = load_calibration(calib, map_name=cfg.map_name, my_side=my_side, hotkeys=a.hotkeys,
                                deselect=a.deselect)
     except (OSError, ValueError, KeyError) as e:
-        out(f"cannot load the calibration {a.calib}: {type(e).__name__}: {e}")
+        out(f"cannot load the calibration {calib}: {type(e).__name__}: {e}")
         summ["ended"] = "no calibration"
         return EXIT_NO_FEED, summ
     problems = check_calibration(cal, map_name=cfg.map_name, my_side=my_side)
-    if a.calib != "synthetic":
+    if calib != "synthetic":
         if window_finder is None:
             from bloonsim.screen.backends import find_game_window as window_finder
         w = refresh_window(cal, window_finder)
@@ -680,9 +711,14 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     loop.log.session = a.session
     t0 = time.monotonic()
     ended = None
+    max_ticks = getattr(a, "max_ticks", None)
     try:
         with _SigintDisarm(act):
-            loop.run(seconds=a.seconds)
+            loop.run(seconds=a.seconds, max_ticks=max_ticks)
+            if max_ticks and rfeed.ended is None:
+                ft, lt = getattr(loop, "first_tick", None), getattr(loop, "last_tick", None)
+                if ft is not None and lt is not None and lt - ft >= max_ticks:
+                    ended = f"max ticks {max_ticks}"
     except RingGap as g:
         ended = f"new match on the ring ({g.detail})"
     except KeyboardInterrupt:
@@ -703,6 +739,95 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     out(f"ended: {summ['ended']}; actions {act.summary()['rows']} (ok {act.summary()['ok']}), "
         f"disarmed: {act.disarmed}")
     return EXIT_OK, summ
+
+
+def _add_practice_block(path: str | None, block: dict[str, Any]) -> None:
+    """The ``practice`` block in the summary file (written by the session; created when the run stopped before)."""
+    if not path:
+        return
+    p = Path(path)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {"matches": d}
+    d["practice"] = block
+    _write_json(path, d)
+
+
+def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[str], str],
+                 out: Callable[[str], None], window_finder: Callable[[], Any] | None,
+                 practice_game: Callable[..., Any] | None = None) -> int:
+    """``practice`` (module docstring): launch -> the practice match -> the ``live`` session on it -> leave -> quit.
+    ``practice_game``: ``practice.PracticeGame.launch`` (tests pass a fake game's)."""
+    from bloonsim.live import practice as PR
+
+    if a.online or a.allow_private or a.allow_mode or int(a.matches) != 1:
+        out("refusing practice: it plays one offline Training match (no --online / --allow-private / --allow-mode / "
+            "--matches)")
+        return EXIT_REFUSED
+    stop_file = Path(a.stop_file) if a.stop_file else Path(a.trace_dir) / "STOP"
+    if stop_file.exists():
+        out(f"refusing practice: the stop file {stop_file} exists (remove it first)")
+        return EXIT_REFUSED
+    nav_dir = Path(a.nav_dir) if a.nav_dir else Path(a.trace_dir) / "practice_nav"
+
+    def stamp(s: str) -> None:
+        out(time.strftime("%H:%M:%S ") + s)
+
+    block: dict[str, Any] = {"nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
+                             "loadout": list(a.loadout), "loadout_seen": None, "entered": False, "left": None,
+                             "quit": None, "stop": None}
+    try:
+        game = (practice_game or PR.PracticeGame.launch)(nav_dir, stop_file=stop_file, trace_dir=a.trace_dir,
+                                                         ring=a.ring_name, echo=stamp)
+    except PR.LaunchRefused as e:
+        out(f"practice: {e}")
+        block["stop"] = str(e)
+        _add_practice_block(a.summary, block)
+        return EXIT_NAV
+    game.log.row("practice_session", session=a.session, armed=bool(a.armed), loadout=list(a.loadout))
+    rc = EXIT_NAV
+    sink: list[dict[str, Any]] = []
+    old_term = None
+    if threading.current_thread() is threading.main_thread():
+        def on_term(*_: Any) -> None:
+            raise KeyboardInterrupt  # a SIGTERM stops the run like Ctrl-C: the game is still left and quit
+
+        old_term = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, on_term)
+    try:
+        try:
+            game.enter_practice(a.loadout)
+        except PR.Abort as e:
+            block["stop"] = f"before the match: {e} (screen {e.state})"
+            out(f"practice: stopped before the match: {e} (screen {e.state})")
+            return EXIT_NAV
+        block["entered"] = True
+        block["loadout_seen"] = game.loadout
+        rc = _session(a, probe=False, opener=opener, confirm=confirm, out=out,
+                      window_finder=window_finder or game.find_window, sink=sink)
+        ended = sink[-1].get("ended") if sink else None
+        try:
+            game.leave_match(to_menu=True, wait_end_s=30.0 if ended == "match ended" else 0.0)
+            block["left"] = "ok"
+        except PR.Abort as e:
+            block["left"] = f"stopped: {e} (screen {e.state})"
+            out(f"practice: leaving the match stopped: {e} (screen {e.state})")
+            if rc == EXIT_OK:
+                rc = EXIT_NAV
+    except KeyboardInterrupt:
+        block["stop"] = "interrupted"
+        out("practice: interrupted")
+    finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
+        block["quit"] = game.quit()
+        game.log.row("practice_end", rc=rc, **{k: block[k] for k in ("entered", "left", "quit", "stop")})
+        _add_practice_block(a.summary, block)
+        out(f"practice: game quit ({block['quit']}); navigation log {block['nav_log']}")
+    return rc
 
 
 def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
@@ -817,15 +942,33 @@ def _session_args(p: Any, *, probe: bool) -> None:
                             "'matchmaking' and the typed line (asks for it)")
 
 
+def _loadout_arg(s: str) -> tuple[str, ...]:
+    import argparse
+
+    from bloonsim.live.practice import parse_loadout
+
+    try:
+        return parse_loadout(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+
+
 def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,
          confirm: Callable[[str], str] = input, out: Callable[[str], None] = print,
-         window_finder: Callable[[], Any] | None = None) -> int:
+         window_finder: Callable[[], Any] | None = None, practice_game: Callable[..., Any] | None = None) -> int:
     import argparse
 
     ap = argparse.ArgumentParser(description="the live bot on the real client (offline only; dry run by default)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     _session_args(sub.add_parser("live", help="E4: the bot plays the current match (dry run unless --armed)"),
                   probe=False)
+    pr = sub.add_parser("practice", help="E4: launch the game, enter a Battle School practice match, the bot plays "
+                                         "it (dry run unless --armed), leave, quit")
+    _session_args(pr, probe=False)
+    pr.add_argument("--loadout", type=_loadout_arg, default="DartMonkey,MortarTower,DartlingGun",
+                    help="up to three towers picked in the practice lobby (default %(default)s)")
+    pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
+    pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
     r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
     r.add_argument("trace")
@@ -847,6 +990,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     out(f"session {a.session}")
     if a.cmd == "replay":
         return cmd_replay(a, out=out)
+    if a.cmd == "practice":
+        return cmd_practice(a, opener=opener, confirm=confirm, out=out, window_finder=window_finder,
+                            practice_game=practice_game)
     return _session(a, probe=a.cmd == "probe", opener=opener, confirm=confirm, out=out, window_finder=window_finder)
 
 
