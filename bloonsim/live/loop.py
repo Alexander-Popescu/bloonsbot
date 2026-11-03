@@ -366,6 +366,15 @@ class LivePlayer:
         self.view = _MatchView()
         self.decider: Any = getattr(player, "decider", None)  # the Decider that built the player (decider.py)
         self.issue: Callable[[Sequence[Any]], None] | None = None  # set by the loop: early actions
+        #: [live-loadout-line] the match's loadout the line follows (:meth:`follow_loadout`; None = not known yet:
+        #: the first observation's ``me.loadout_towers`` then sets it before the first act), the ``MatchInfo`` of the
+        #: last reset, the line picked at that reset (:meth:`_note_line`; ``LiveLoop.summary``'s ``line``) and where
+        #: the pick is printed (None = nowhere)
+        self.loadout: tuple[str, ...] | None = None
+        self.info: Any = None
+        self.line_pick: dict[str, Any] | None = None
+        self.echo: Callable[[str], None] | None = None
+        self._acted = False
         bind = getattr(player, "bind_match", None)
         if bind is not None:
             bind(self.view, self.index)
@@ -377,12 +386,89 @@ class LivePlayer:
                 player.should_stop = forks.expired
 
     def reset(self, info: Any) -> None:
+        self.info = info
+        self._acted = False
         self.player.reset(info)
+        self._note_line()
+
+    def follow_loadout(self, towers: Sequence[str] | None) -> bool:
+        """[live-loadout-line] Make the player's line the line of the match's loadout ``towers`` (the memory
+        loadout: ``MatchInfo.my_towers`` of the importer's config, or the observation's ``me.loadout_towers``),
+        through the harness's ``loadout=map`` mechanism, ``decision.loadouts.follow``: its ``Planner`` resolves
+        ``<pro>/<map>/<key>.json``, then ``<pro>/_pool/<key>.json``, then the map's stored line / the fallback
+        strategy's line retargeted to ``towers`` (``Planner.line_for``) at the next :meth:`reset`. The line's key is
+        the first ``loadouts.SELECTABLE`` (3) towers, as in the loadout table and the pro lines: an arena loadout's
+        fourth tower is the lobby's lottery roll, appended last (E10 match 1: Bomb, Spike Factory, Ace + Sniper); the
+        fixes still see the whole loadout (``MatchInfo.my_towers``). Empty ``towers``: nothing (not known yet).
+        True = the line follows ``towers`` (False: the player's own strategy already brings that loadout, or the
+        player plays no line)."""
+        towers = tuple(str(t) for t in (towers or ()) if t)
+        if not towers:
+            return False
+        from bloonsim.decision.loadouts import SELECTABLE, follow
+
+        self.loadout = towers
+        try:
+            return bool(follow(self.player, towers[:SELECTABLE]))
+        except ValueError:  # a player without a line (a probe / scripted player): its own config
+            return False
+
+    def _follow_obs(self, obs: Any) -> None:
+        """Before the first act of a match: when the observation's own loadout is known and is not the one the line
+        follows, follow it and reset again (the line decides the build order, so it is attached before the step
+        state: ``SearchPlayer.reset``). Nothing after the first act."""
+        if self._acted or self.info is None:
+            return
+        towers = tuple(str(t) for t in (getattr(getattr(obs, "me", None), "loadout_towers", None) or ()) if t)
+        if not towers:
+            return
+        from bloonsim.decision.loadouts import SELECTABLE, loadout_key
+
+        if self.loadout is not None and \
+                loadout_key(self.loadout[:SELECTABLE]) == loadout_key(towers[:SELECTABLE]):
+            return  # the same picks: the line already follows them
+        followed = self.follow_loadout(towers)
+        if followed or getattr(self.player, "line_planner", None) is not None:
+            self.reset(self.info)
+
+    def _note_line(self) -> None:
+        """The line the last reset attached: ``line_pick`` (map, loadout, line name, ``Planner.source``, the file
+        it came from, its first steps), one printed line (``echo``) and, when the line follows the loadout, one
+        ``{"type": "line"}`` record in the decision log (after the header; a player whose own strategy brings the
+        loadout writes none, so its log is the harness's exactly)."""
+        p = self.player
+        info = self.info
+        lp = getattr(p, "line_planner", None)
+        line = getattr(p, "line", None)
+        if line is None:
+            line = getattr(p, "_line", None)
+        map_name = str(getattr(info, "map_name", "") or "")
+        source = str(getattr(lp, "source", "") or "") if lp is not None else \
+            f"strategy:{getattr(getattr(p, 'scfg', None), 'base', '?')}"
+        followed = lp is not None and getattr(lp, "towers", None) is not None
+        steps = []
+        for i, s in enumerate(getattr(line, "build", ()) or ()):
+            if i >= 6:
+                break
+            steps.append(f"{i}:{s.kind}:{s.tower or s.ref}" + (f":p{s.path}" if s.kind == "upgrade" else ""))
+        pick = {"type": "line", "map": map_name, "loadout": list(self.loadout or ()), "followed": followed,
+                "line": getattr(line, "name", None), "source": source, "file": _line_file(lp, source, map_name),
+                "towers": list(getattr(line, "towers", ()) or ()), "steps": steps}
+        self.line_pick = pick
+        if self.echo is not None:
+            self.echo(f"line: {pick['line']} ({source}) file {pick['file'] or '-'} for loadout "
+                      f"{'+'.join(pick['loadout']) or '?'} on {map_name}; first steps {', '.join(steps) or '-'}")
+        log = getattr(p, "log", None)
+        sink = getattr(log, "sink", None)
+        if followed and sink is not None:
+            sink.write(dict(pick))
 
     def warm_up(self, obs: Any, fork: Any) -> bool:
         """``SearchPlayer.warm_up`` on ``obs`` with ``fork`` as the match view's state (the importer's state before
         the loop's clock starts: exact caches only, no think, no order; :meth:`LiveLoop.run` calls it before
-        ``t_start``). False when the player has no ``warm_up``."""
+        ``t_start``). False when the player has no ``warm_up``. The observation's loadout is followed first
+        (:meth:`_follow_obs`)."""
+        self._follow_obs(obs)
         w = getattr(self.player, "warm_up", None)
         if w is None:
             return False
@@ -403,6 +489,8 @@ class LivePlayer:
             c.max_forks = 0
 
     def decide(self, req: DecisionRequest) -> tuple[Sequence[Any], dict[str, Any]]:
+        self._follow_obs(req.obs)  # [live-loadout-line] the line of our loadout before the first act
+        self._acted = True
         p = self.player
         self.view.state = req.fork
         urgent = req.kind == "event" and hasattr(p, "warm_up")  # SearchPlayer.act(obs, urgent=True)
@@ -458,7 +546,8 @@ class LivePlayer:
 def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "default", workers: int = 2,
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
                        pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
-                       seed: int | None = None, think_mode: str | None = None) -> LivePlayer:
+                       seed: int | None = None, think_mode: str | None = None,
+                       echo: Callable[[str], None] | None = print) -> LivePlayer:
     """A ``SearchPlayer`` for the loop, built by a ``decision.decider.Decider`` (the same object the evaluation
     harness builds its player with): ``decider`` as given, else ``Decider.from_preset(preset_name, overrides,
     workers=workers, pool=pool, shared=False)`` (forks on ``pool``, else an owned ``ForkPool`` of ``workers`` spawn
@@ -467,7 +556,14 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
     (``match.match.match_info`` of the importer's state). ``LiveLoop.run`` warms the player up before its clock
     starts. ``think_mode`` (branch ``live-async``): ``SearchConfig.think_mode`` put into the Decider's compute (None:
     the given decider's, else ``overrides``', else ``"deferred"``, the loop's default); deferred, the player gets a
-    ``live.thinker.ThreadRunner`` on ``clock`` (``LiveLoop`` binds its lockstep flag and tick clock)."""
+    ``live.thinker.ThreadRunner`` on ``clock`` (``LiveLoop`` binds its lockstep flag and tick clock).
+
+    [live-loadout-line] The line follows our loadout from memory (``info.my_towers``, the importer's match config;
+    when empty there, the first observation's ``me.loadout_towers``, :meth:`LivePlayer._follow_obs`): the pro line of
+    those towers (``plans/pro/<map>/<key>.json``, else ``plans/pro/_pool/<key>.json``), else the fallback strategy's
+    line retargeted to them (``LivePlayer.follow_loadout``, the harness's ``loadout=map``). E10 match 1 played the
+    meta line (Wizard / Bloonchipper steps) with neither tower in hand. The pick is printed on ``echo`` (None:
+    silent) and kept in ``LivePlayer.line_pick``."""
     from dataclasses import replace
 
     from bloonsim.decision.decider import Decider
@@ -489,8 +585,33 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
     forks = DeadlineForks(inner, clock)
     sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed, think_runner=runner)
     lp = LivePlayer(sp, index, forks)
+    lp.echo = echo
+    lp.follow_loadout(tuple(getattr(info, "my_towers", None) or ()))
     lp.reset(info)
     return lp
+
+
+def _line_file(planner: Any, source: str, map_name: str) -> str | None:
+    """The file a ``Planner.source`` names: ``pro:<where>/<key>`` -> ``<pro_dir>/<where>/<key>.json``,
+    ``plan:<map>`` -> the stored line of the map; None for a built-in strategy line (``strategy:<name>``) or a
+    fixed ``line=`` line."""
+    from pathlib import Path
+
+    head = source.split("+loadout:", 1)[0]  # a loadout key itself joins its towers with '+'
+    try:
+        if head.startswith("pro:"):
+            from bloonsim.decision.lines import PLANS_DIR
+
+            pro = getattr(planner, "pro_dir", None)
+            root = Path(pro) if pro is not None else PLANS_DIR / "pro"
+            return str(root / f"{head[4:]}.json")
+        if head.startswith("plan:"):
+            from bloonsim.decision.lines import plan_path
+
+            return str(plan_path(head[5:] or map_name, getattr(planner, "plans_dir", None)))
+    except Exception:  # noqa: BLE001 - a log line, never a failed player
+        return None
+    return None
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -630,9 +751,18 @@ class LiveLoop:
                  period_ticks: int = 6, realtime: bool = True, deadline_s: float | None = None,
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
-                 warm_up: bool = True, think_mode: str | None = None, aim: Any = None) -> None:
+                 warm_up: bool = True, think_mode: str | None = None, aim: Any = None,
+                 screen_probe: Any = None) -> None:
         self.feed = feed
         self.player = player
+        #: [live-loadout-line] read once right after the match's first PlaceTower is submitted (``fn() -> dict``;
+        #: E10 match 1 started under CRuleSetPopup and its placements never landed): the summary's
+        #: ``screen_at_first_place`` (the session summary's ``loop`` block). None = ``practice.screen_once`` (the
+        #: dylib's screen segment, read-only) when ``realtime``, else off; False = off
+        if screen_probe is None and realtime:
+            from bloonsim.live.practice import screen_once as screen_probe
+        self.screen_probe = screen_probe or None
+        self.screen_at_first_place: dict[str, Any] | None = None
         #: [live-aim-act] the hand aim (``live.aim.AimPolicy``, :meth:`_aims`) issued after the player's decide:
         #: None = built at the first decision when our loadout has a Dartling / Mortar (the feed importer's map),
         #: False = off
@@ -730,6 +860,19 @@ class LiveLoop:
             self.actuator.submit(a, decision=req.seq, tick=int(req.obs.tick), early=early)
             req.issued.append(self.clock())
             req.early += 1 if early else 0
+            if self.screen_probe is not None and self.screen_at_first_place is None \
+                    and type(a).__name__ == "PlaceTower":
+                self._probe_screen(a, req)
+
+    def _probe_screen(self, action: Any, req: DecisionRequest) -> None:
+        """The screen at the match's first PlaceTower (after its submit: the actuator places it on its own thread),
+        once: ``screen_at_first_place``; a failed read is kept as ``{"error": ...}``."""
+        try:
+            rec = dict(self.screen_probe())
+        except Exception as e:  # noqa: BLE001 - a diagnostic read never stops the loop
+            rec = {"error": f"{type(e).__name__}: {e}"}
+        rec.update(tick=int(req.obs.tick), decision=int(req.seq), tower=str(getattr(action, "tower", "")))
+        self.screen_at_first_place = rec
 
     def _issue_early(self, actions: Sequence[Any]) -> None:
         req = self._running
@@ -1000,6 +1143,11 @@ class LiveLoop:
         dec = getattr(self.player, "decider", None)
         if dec is not None:
             out["decider"] = dec.describe()
+        pick = getattr(self.player, "line_pick", None)  # [live-loadout-line] the line of our loadout
+        if isinstance(pick, dict):
+            out["line"] = {k: v for k, v in pick.items() if k != "type"}
+        if self.screen_at_first_place is not None:
+            out["screen_at_first_place"] = self.screen_at_first_place
         fr = getattr(self.feed, "freshness", None)
         if fr is not None and fr.rows:
             sm = fr.summary()

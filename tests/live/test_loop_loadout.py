@@ -1,0 +1,298 @@
+"""The live player's line follows our loadout from memory (branch ``live-loadout-line``).
+
+E10 match 1 (game_data/live_sessions/e10_match1/): ``make_search_player`` built the player from
+``Decider.from_preset`` without the harness's ``loadout=map``, so the Planner never got towers and the bot played
+the meta strategy line (candidates ``line:3:upgrade:wiz1`` / ``line:4:upgrade:chip1``, neither tower in hand). Now
+``LivePlayer.follow_loadout`` (``decision.loadouts.follow``) sets the line planner's towers to the match's loadout
+before the reset that attaches the line, and the pick is logged (stdout, the decision log, the loop summary).
+
+* the table's loadout on patch (no per-map row): the pooled pro line ``plans/pro/_pool/BananaFarm+DartlingGun+
+  GlueGunner.json``; the first act on a round-1 position with the cash for it places its first step's BananaFarm;
+* match 1's real (random) loadout, Bomb / Spike Factory / Ace + the lottery Sniper: no pro file for the three picks,
+  the fallback strategy line retargeted to them (no Wizard / Bloonchipper step), no crash;
+* the table's picks plus a lottery fourth tower: still the pooled pro line (the key is the first three towers);
+* a loadout known only from the first observation (``info.my_towers`` empty): followed before the first act;
+* the meta loadout (the player's own strategy's): nothing changes, no extra decision-log record (the loop and the
+  harness logs stay equal, tests/live/test_decider.py);
+* the screen probe runs once, right after the match's first PlaceTower, and lands in the loop summary.
+"""
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+
+import pytest
+
+from bloonsim.match.config import Loadout, MatchConfig
+
+TABLE = ("BananaFarm", "DartlingGun", "GlueGunner")
+MATCH1 = ("BombTower", "SpikeFactory", "MonkeyAce", "SniperMonkey")
+META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
+POOL_KEY = "BananaFarm+DartlingGun+GlueGunner"
+#: the thinks off: the line's step is the spend decision's first candidate, no fork is run
+QUIET = dict(think_mode="inline", kill_finder=False, attack=False, defence=False, counter_rush=False)
+
+
+def _match(gd, towers, *, cash=1500.0, map_name="patch"):
+    from bloonsim.match.match import Match
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
+
+    cfg = MatchConfig(map_name=map_name, loadouts=(Loadout(tuple(towers)), Loadout(META)), seed=1,
+                      lottery_tower=len(towers) > 3)  # match 1: three picks + the lobby's random roll
+    sc = Scenario(config=cfg, round=1, time_into_round=1.0,
+                  players=(PlayerSpec(cash=cash, income=250.0, lives=150),
+                           PlayerSpec(cash=650.0, income=250.0, lives=150)))
+    return Match.from_state(build_state(sc, gd), gd)
+
+
+def _player(gd, info, **kw):
+    from bloonsim.decision.declog import MemorySink
+    from bloonsim.live.loop import make_search_player
+
+    sink = MemorySink()
+    said: list[str] = []
+    lp = make_search_player(gd, 0, info, workers=0, overrides=dict(QUIET), log_sink=sink, match_id="t",
+                            think_mode="inline", echo=said.append, **kw)
+    return lp, sink, said
+
+
+def _req(m, gd, seq=1):
+    from bloonsim.live.loop import DecisionRequest
+    from bloonsim.live.memobs import memory_visibility
+    from bloonsim.match.observation import build_observation
+
+    tick = int(m.state.tick)
+    obs = build_observation(m.state, gd, 0, memory_visibility(), max(0, tick - 1))
+    return DecisionRequest(seq=seq, kind="periodic", obs=obs, fork=m.state, since=max(0, tick - 1), deadline=None,
+                           t_frame_source=0.0, t_frame_built=0.0, t_dispatch=0.0, dispatch_ms=0.0)
+
+
+def _close(lp):
+    if lp.forks is not None:
+        lp.forks.close()
+
+
+@pytest.mark.needs_game_data
+def test_table_loadout_plays_the_pooled_pro_line_on_patch(gd):
+    from bloonsim.decision.lines import PLANS_DIR, load_line
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, TABLE)
+    info = match_info(m.state, gd, 0)
+    assert info.my_towers == TABLE
+    lp, sink, said = _player(gd, info)
+    try:
+        pool = PLANS_DIR / "pro" / "_pool" / f"{POOL_KEY}.json"
+        assert not (PLANS_DIR / "pro" / "patch" / f"{POOL_KEY}.json").exists()  # patch has no row: the pool's
+        sp = lp.player
+        assert sp.line_planner.towers == TABLE and sp.line_planner.source == f"pro:_pool/{POOL_KEY}"
+        assert list(sp.line.build) == list(load_line(pool).build)
+        assert tuple(sp.cfg.towers) == TABLE
+        pick = lp.line_pick
+        assert pick["followed"] and pick["file"] == str(pool) and pick["source"] == f"pro:_pool/{POOL_KEY}"
+        assert pick["steps"][0] == "0:place:BananaFarm" and pick["loadout"] == list(TABLE)
+        assert len(said) == 1 and POOL_KEY in said[0] and "0:place:BananaFarm" in said[0]
+        # the decision log: the header, then the line record
+        assert [r["type"] for r in sink.records[:2]] == ["header", "line"]
+        assert sink.records[1]["source"] == f"pro:_pool/{POOL_KEY}"
+        # the first act: the line's first step (place BananaFarm), not the meta line's wiz / chip steps
+        acts, _info = lp.decide(_req(m, gd))
+        recs = [r for r in sink.records if r["type"] == "decision"]
+        assert recs, "the first act bought: a decision record"
+        keys = [c["key"] for c in recs[0]["candidates"]]
+        line_keys = [k for k in keys if k.startswith("line:")]
+        assert line_keys and line_keys[0] == "line:0:place:BananaFarm", keys
+        assert not any("wiz" in k or "chip" in k or "MonkeyApprentice" in k for k in keys), keys
+        placed = [a for a in acts if type(a).__name__ == "PlaceTower"]
+        assert placed and placed[0].tower == "BananaFarm", acts
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_match1_loadout_without_a_pro_file_falls_back_retargeted(gd):
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.decision.loadouts import loadout_key
+    from bloonsim.match.match import match_info
+
+    picks = MATCH1[:3]  # the lottery roll (Sniper, appended last) is not part of the line's key
+    key = loadout_key(picks)
+    assert not (PLANS_DIR / "pro" / "_pool" / f"{key}.json").exists()
+    assert not (PLANS_DIR / "pro" / "patch" / f"{key}.json").exists()
+    m = _match(gd, MATCH1)
+    info = match_info(m.state, gd, 0)
+    assert info.my_towers == MATCH1
+    lp, sink, said = _player(gd, info)
+    try:
+        sp = lp.player
+        assert lp.loadout == MATCH1 and sp.line_planner.towers == picks
+        assert sp.line_planner.source == f"strategy:meta+loadout:{key}", sp.line_planner.source
+        assert tuple(sp.line.towers) == picks and tuple(sp.cfg.towers) == picks
+        assert {s.tower for s in sp.line.build if s.kind == "place"} <= set(picks)
+        assert lp.line_pick["file"] is None and lp.line_pick["loadout"] == list(MATCH1)
+        assert len(said) == 1
+        acts, _info = lp.decide(_req(m, gd))  # no crash; nothing outside the loadout
+        assert all(getattr(a, "tower", MATCH1[0]) in MATCH1 for a in acts if type(a).__name__ == "PlaceTower")
+        for r in sink.records:
+            if r["type"] == "decision":
+                assert not any("wiz" in c["key"] or "chip" in c["key"] for c in r["candidates"])
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_table_picks_plus_the_lottery_roll_still_play_the_pool_line(gd):
+    """An arena loadout: the three picks plus the lobby's random fourth tower, appended last."""
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, TABLE + ("SniperMonkey",))
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        assert lp.player.line_planner.source == f"pro:_pool/{POOL_KEY}" and lp.player.line_planner.towers == TABLE
+        acts, _info = lp.decide(_req(m, gd))
+        placed = [a for a in acts if type(a).__name__ == "PlaceTower"]
+        assert placed and placed[0].tower == "BananaFarm", acts
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_loadout_known_only_from_the_first_observation(gd):
+    from dataclasses import replace
+
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, TABLE)
+    info = replace(match_info(m.state, gd, 0), my_towers=())
+    lp, sink, said = _player(gd, info)
+    try:
+        assert lp.loadout is None and lp.player.line_planner is None  # not known yet: the strategy's own line
+        lp.decide(_req(m, gd))
+        assert lp.loadout == TABLE and lp.player.line_planner.source == f"pro:_pool/{POOL_KEY}"
+        assert tuple(lp.player.cfg.towers) == TABLE and len(said) == 2
+        # once acted, a later observation never re-attaches
+        n = len(said)
+        lp.follow_loadout(())
+        lp.decide(_req(m, gd, seq=2))
+        assert len(said) == n
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_meta_loadout_keeps_the_strategy_line_and_the_log(gd):
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, META, map_name="park")
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        assert lp.loadout == META and lp.player.line_planner is None
+        assert not lp.line_pick["followed"] and lp.line_pick["source"].startswith("strategy:")
+        assert [r["type"] for r in sink.records] == ["header"]  # no line record: the harness's log exactly
+        assert len(said) == 1
+    finally:
+        _close(lp)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# fakes only
+# ------------------------------------------------------------------------------------------------------------------
+
+class _FakePlayer:
+    """No line (a probe / scripted player): follow_loadout must not raise."""
+
+    def __init__(self):
+        self.resets = 0
+
+    def reset(self, info):
+        self.resets += 1
+
+    def act(self, obs):
+        return []
+
+
+def test_follow_loadout_on_a_player_without_a_line():
+    from bloonsim.live.loop import LivePlayer
+
+    lp = LivePlayer(_FakePlayer(), 0)
+    assert lp.follow_loadout(TABLE) is False and lp.loadout == TABLE
+    assert lp.follow_loadout(()) is False and lp.loadout == TABLE
+    lp.reset(SimpleNamespace(map_name="patch", my_towers=TABLE))
+    assert lp.line_pick["source"] == "strategy:?" and lp.line_pick["file"] is None
+
+
+def test_line_file_names_the_source_file(tmp_path):
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.live.loop import _line_file
+
+    assert _line_file(None, f"pro:_pool/{POOL_KEY}", "patch") == str(PLANS_DIR / "pro" / "_pool" / f"{POOL_KEY}.json")
+    pl = SimpleNamespace(pro_dir=str(tmp_path), plans_dir=str(tmp_path))
+    assert _line_file(pl, f"pro:patch/{POOL_KEY}", "patch") == str(tmp_path / "patch" / f"{POOL_KEY}.json")
+    assert _line_file(pl, "plan:park", "park") == str(tmp_path / "park.json")
+    assert _line_file(pl, "strategy:meta+loadout:X", "park") is None
+    assert _line_file(pl, "line:proline", "park") is None
+
+
+class _Actuator:
+    def __init__(self):
+        self.sent = []
+
+    def submit(self, action, *, decision, tick, early):
+        self.sent.append(action)
+
+    def observe(self, st):
+        return []
+
+    def close(self):
+        pass
+
+
+def test_screen_probe_runs_once_at_the_first_place_tower():
+    from bloonsim.live.loop import DecisionRequest, LiveLoop
+    from bloonsim.match.actions import PlaceTower, SendBloons
+
+    calls = []
+
+    def probe():
+        calls.append(1)
+        return {"state": "IN_MATCH", "classes": ["CGameScreen", "CRuleSetPopup"], "why": "",
+                "popups": ["CRuleSetPopup"]}
+
+    player = SimpleNamespace(decide=lambda req: ([], {}))
+    feed = SimpleNamespace(clock=lambda: 0.0, speed=1.0)
+    loop = LiveLoop(feed, player, _Actuator(), lambda: 0.0, realtime=False, think_mode="inline",
+                    screen_probe=probe, warm_up=False)
+    req = DecisionRequest(seq=3, kind="periodic", obs=SimpleNamespace(tick=1922), fork=None, since=1916,
+                          deadline=None, t_frame_source=0.0, t_frame_built=0.0, t_dispatch=0.0, dispatch_ms=0.0)
+    loop._issue([SendBloons("RedGroup1")], req, False)
+    assert not calls and loop.screen_at_first_place is None
+    loop._issue([PlaceTower("BombTower", 126.0, 210.0), PlaceTower("BombTower", 126.0, 210.0)], req, False)
+    loop._issue([PlaceTower("BombTower", 126.0, 210.0)], req, False)
+    assert calls == [1]
+    rec = loop.screen_at_first_place
+    assert rec["popups"] == ["CRuleSetPopup"] and rec["tick"] == 1922 and rec["decision"] == 3
+    assert rec["tower"] == "BombTower"
+    assert loop.summary()["screen_at_first_place"] == rec
+    # off unless realtime (replays, tests) or asked; a failing read is kept, not raised
+    assert LiveLoop(feed, player, _Actuator(), lambda: 0.0, realtime=False, think_mode="inline").screen_probe is None
+
+    def bad():
+        raise OSError("gone")
+
+    loop2 = LiveLoop(feed, player, _Actuator(), lambda: 0.0, realtime=False, think_mode="inline", screen_probe=bad)
+    loop2._issue([PlaceTower("BombTower", 1.0, 2.0)], req, False)
+    assert loop2.screen_at_first_place["error"] == "OSError: gone"
+    assert math.isfinite(float(loop2.screen_at_first_place["tick"]))
+
+
+def test_screen_once_reads_a_segment_buffer():
+    from bloonsim.btv import memscreen as M
+    from bloonsim.live.practice import screen_once
+
+    rec = screen_once(name="btdb_nx_t")
+    assert rec == {"state": "UNKNOWN", "classes": [], "why": "no screen segment", "popups": []}
+    assert screen_once(name="btdb_" + "x" * 60)["state"] == "UNKNOWN"  # any attach error: a record, not a raise
+    w = M.ScreenWriter()
+    rd = M.ScreenReader(w.buf)
+    rec = screen_once(reader=rd)
+    assert set(rec) == {"state", "classes", "why", "popups"} and isinstance(rec["classes"], list)
