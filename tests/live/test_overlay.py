@@ -406,6 +406,176 @@ def test_render_cli_writes_a_png_from_a_session(tmp_path):
         assert im.size == (2178, 1540) and im.getpixel((20, 1500))[:3] == (40, 120, 40)
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# the arena run's session folder (live.run arena --session-dir)
+# ------------------------------------------------------------------------------------------------------------------
+E10_SESSION = "game_data/live_sessions/e10_match1"
+EMPTY_BOARD = ("armed none; break:9xBlueSpaced1|allout:broken (10 failing) -> fix new:TackShooter $280 held=False "
+               "[empty-board: no tower pops Blue (no tower)] [classes hold_by:2 preempt:8]")
+READING_MD = """<!-- written by `bloonsim.live.run arena` at the end of session s1, 2026-11-03 01:00:00Z -->
+
+> Automatic reading of session folder `x` with the trace `m.btrace` (the newest in traces/validation/).
+
+## 6. Classification
+
+The fatal moment: **leak00** (round 1, 0:26, lost 150, died). Class: **actuation**.
+
+* PlaceTower failed
+
+**First fix:** PlaceTower failed: verify failed: tower_placed BombTower at 126.0,210.0: find why.
+"""
+
+
+def _line_rec() -> dict:
+    return {"type": "line", "map": "Yellow Stadium", "loadout": ["BombTower", "DartMonkey", "TackShooter"],
+            "followed": True, "line": "bomb_dart_tack_yellow", "source": "prolines:pro", "file": "lines/x.json",
+            "towers": ["BombTower", "DartMonkey"], "steps": ["0:place:BombTower"]}
+
+
+def _think(tick: int, answer: str, role: str = "threat") -> dict:
+    return {"answer": answer, "kind": "threat", "role": role, "tick": tick, "query_id": f"{role}@{tick}"}
+
+
+def test_session_dir_names_first_and_explicit_paths_override(tmp_path):
+    import os
+
+    for name in ("lat.jsonl", "act.jsonl", "summary.json", "newer_latency.jsonl", "other_actuation.jsonl"):
+        (tmp_path / name).write_text('{"seq": 1}\n' if name.endswith("jsonl") else '{"ended": "x"}')
+    os.utime(tmp_path / "lat.jsonl", (1, 1))  # older than the glob match: the exact name still wins
+    from bloonsim.decision.declog import JsonlWriter
+
+    with JsonlWriter(tmp_path / "dec.jsonl.gz") as w:
+        w.write({"type": "header", "compute": {}})
+    sf = O.SessionFiles(tmp_path, actuation=str(tmp_path / "other_actuation.jsonl"))
+    assert sf.path("latency") == tmp_path / "lat.jsonl" and sf.path("decision") == tmp_path / "dec.jsonl.gz"
+    assert sf.path("actuation") == tmp_path / "other_actuation.jsonl"  # the explicit argument
+    assert sf.path("summary") == tmp_path / "summary.json" and sf.path("reading") is None
+    assert sorted(sf.resolve()) == ["actuation", "decision", "latency"]
+    got = sf.poll()
+    assert got["latency"] == [{"seq": 1}] and got["decision"][0]["type"] == "header"
+    a = O.build_parser().parse_args(["--session", str(tmp_path), "--decision-log", str(tmp_path / "d.jsonl")])
+    assert a.session == str(tmp_path) and a.decision_log == str(tmp_path / "d.jsonl")
+
+
+def test_gzip_decision_log_is_tailed_while_the_run_writes_it(tmp_path):
+    from bloonsim.decision.declog import JsonlWriter
+
+    p = tmp_path / "dec.jsonl.gz"
+    t = O.JsonlTail(p)
+    w = JsonlWriter(p)
+    w.write({"type": "header", "compute": {}})
+    w.write(_line_rec())  # no flush of its own: rides along with the next decision
+    assert [r["type"] for r in t.poll()] == ["header"]
+    w.write(_decision(600))
+    assert [r["type"] for r in t.poll()] == ["line", "decision"]
+    assert t.poll() == []
+    w.write(_decision(700))
+    got = t.poll()
+    assert [r["ids"]["tick"] for r in got] == [700]
+    w.close()
+    w2 = JsonlWriter(p, append=True)  # an appended run: a second gzip member
+    w2.write(_decision(800))
+    w2.close()
+    assert [r["ids"]["tick"] for r in t.poll()] == [800] and not t.restarted
+    w3 = JsonlWriter(p)  # a new run rewrote it
+    w3.write({"type": "header", "compute": {}})
+    w3.close()
+    assert [r["type"] for r in t.poll()] == ["header"] and t.restarted
+
+
+def test_line_pick_and_threat_verdict_in_the_decision_panel():
+    m = O.OverlayModel(clock=Clock(50.0))
+    m.on_decision_record({"type": "header", "compute": {}})
+    m.on_decision_record(_decision(600))
+    lines = [t for t, _l in m.decision_panel(50.0).lines]
+    assert not any(t.startswith(("line: ", "verdict ")) for t in lines)  # no line record, no think: no rows
+    assert any(t.startswith("bought: place:Dart") for t in lines)  # the table's own line row
+    m.on_decision_record(_line_rec())
+    m.on_decision_record(_decision(1922, thinks=[_think(1922, "armed none; break:13xBlueSpaced1|allout:broken (8 "
+                                                              "failing) -> fix new:BombTowe $550 held=False "
+                                                              "[classes preempt:8]")]))
+    p = m.decision_panel(50.0, width_chars=200)
+    lines = [t for t, _l in p.lines]
+    assert "line: bomb_dart_tack_yellow (prolines:pro)" in lines
+    v = next((t, lvl) for t, lvl in p.lines if t.startswith("verdict "))
+    assert v == ("verdict threat@1922: fix new:BombTowe $550 held=False | break:13xBlueSpaced1|allout:broken "
+                 "(8 failing) [classes preempt:8]", "alert")
+    # the newest threat / event think wins; an empty-board buy is visible first, cut to the panel width
+    m.on_decision_record(_decision(2700, thinks=[_think(2652, EMPTY_BOARD), _think(2410, "armed none; safe")]))
+    lay = O.layout(O.WindowGeom(0, 0, 1089, 770))
+    n = O.panel_chars(lay)
+    v, lvl = next(x for x in m.decision_panel(50.0, width_chars=n).lines if x[0].startswith("verdict "))
+    assert v.startswith("verdict threat@2652: EMPTY-BOARD BUY new:TackShooter $280 (no tower pops Blue (no tower)) | "
+                        "break:9xBlue") and lvl == "alert"
+    assert len(v) <= 2 * n and 55 <= n <= 75  # two strip lines at most
+    assert O.render(m.frame(lay, 50.0, live=False)).size == (2178, 1540)
+    assert any(e.text == "empty-board buy (threat@2652)" and e.level == "alert" for e in m.timeline)
+    m.on_decision_record(_decision(2900, thinks=[_think(2896, "armed buy:new:BombTowe; safe", role="event")]))
+    assert ("verdict event@2896: safe; armed buy:new:BombTowe", "ok") in m.decision_panel(50.0).lines
+    fr = m.frame(lay, 50.0, live=False)
+    assert any(t.startswith("verdict event@2896") for t, _l in fr.panels[1].lines)
+    m.on_decision_record({"type": "header", "compute": {}})  # a new match: both cleared
+    assert m.line_pick is None and m.verdict is None
+
+
+def test_compact_verdict_puts_the_fix_first():
+    assert O.compact_verdict("armed none; break:9xBlueSpaced1|allout:broken (10 failing) -> no fix [rush event t2896]"
+                             " [classes field:1 preempt:8]") == (
+        "no fix [rush event t2896] | break:9xBlueSpaced1|allout:broken (10 failing) [classes field:1 preempt:8]",
+        "alert")
+    assert O.compact_verdict("armed none; unresolved (3 of 9 plans unjudged: budget)")[1] == "warn"
+
+
+def test_reading_md_class_and_first_fix_in_the_state_panel(tmp_path):
+    a = O.build_parser().parse_args(["--session", str(tmp_path), "--state", "logs", "--input-name", "off",
+                                     "--screen-name", "off", "--trace-dir", str(tmp_path)])
+    clk = Clock(0.0)
+    ov = O.Overlay(a, clock=clk)
+    ov.poll(0.0)
+    assert ov.model.reading is None and not any(t.startswith("reading") for t, _l in ov.model.state_panel(0.0).lines)
+    (tmp_path / "reading.md").write_text(READING_MD)
+    clk.t = 1.5
+    ov.poll(1.5)
+    lines = ov.model.state_panel(1.5).lines
+    assert lines[0] == ("reading: class actuation", "alert")
+    assert lines[1] == ("first fix: PlaceTower failed: verify failed: tower_placed BombTower at 126.0,210.0: find "
+                        "why", "warn")
+    assert any(e.text == "reading.md written: class actuation" for e in ov.model.timeline)
+    ov.close()
+    assert O.parse_reading("> The reading failed: ValueError: no trace\n")["error"] == "ValueError: no trace"
+    m = O.OverlayModel(clock=Clock(0.0))
+    m.on_reading({**O.parse_reading("## 6. Classification\n\nNothing to classify: no life lost.\n"), "path": "r"})
+    assert m.state_panel(0.0).lines[0] == ("reading: no life lost (nothing to classify)", "ok")
+
+
+def _e10_session() -> Path | None:
+    here = Path(O.__file__).resolve().parents[2]
+    for root in (here, *here.parents[:2]):  # the checkout, or the main repo above wt/<branch>
+        d = root / E10_SESSION
+        if (d / "dec.jsonl.gz").is_file():
+            return d
+    return None
+
+
+@pytest.mark.skipif(_e10_session() is None, reason="the E10 match 1 session folder is not on this machine")
+def test_render_the_e10_match1_session_folder(tmp_path):
+    from PIL import Image
+
+    s = _e10_session()
+    out = tmp_path / "e10.png"
+    printed: list[str] = []
+    rc = O.main(["--session", str(s), "--state", "logs", "--input-name", "off", "--screen-name", "off",
+                 "--trace-dir", str(tmp_path), "--render", str(out)], out=printed.append)
+    assert rc == 0 and out.is_file()
+    info = json.loads(printed[-1])
+    assert {k: Path(v).name for k, v in info["logs"].items()} == {"latency": "lat.jsonl", "decision": "dec.jsonl.gz",
+                                                                  "actuation": "act.jsonl"}
+    assert info["decisions"] > 0 and info["actions"] > 0 and info["verdict"]
+    assert info["reading"] == "actuation"
+    with Image.open(out) as im:
+        assert im.size == (2178, 1540)
+
+
 def test_overlay_poll_feeds_the_model_from_all_sources(tmp_path):
     drain, seg = _ring()
     a = O.build_parser().parse_args(["--session", str(tmp_path), "--state", "logs", "--input-name", "off",

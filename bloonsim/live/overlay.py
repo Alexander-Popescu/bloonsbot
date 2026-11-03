@@ -15,10 +15,13 @@ segment or a log:
   waves on our track and the opponent's queue against us. ``--state logs`` takes them from the decision log instead
   (no import in this process; values as of the last decision record);
 * the live runner's logs (``live.run`` ``--latency-log`` / ``--decision-log`` / ``--actuation-log`` /
-  ``--summary``, tailed as they grow; ``--session DIR`` finds them in one folder): every decision (think latency vs
-  the ``budgets.json`` budgets), the decision log's records (the analysis-table rows of ``bloonsim.ui.table``, rush
-  events, the vulnerability forks' break ticks and threat classes, the fix need, the bot's own planned sends) and
-  every action with its result (labels the clicks: place / upgrade / sell / target / send / power / aim);
+  ``--summary``, tailed as they grow, the gzip decision log too; ``--session DIR`` finds them in one folder: the
+  arena run's ``--session-dir`` names ``lat.jsonl`` / ``dec.jsonl.gz`` / ``act.jsonl`` / ``summary.json``, else
+  the newest ``*latency*`` / ``*decision*`` / ``*actuation*`` / ``*summary*`` file): every decision (think latency vs
+  the ``budgets.json`` budgets), the decision log's records (the line pick, the newest threat / event verdict, the
+  analysis-table rows of ``bloonsim.ui.table``, rush events, the vulnerability forks' break ticks and threat
+  classes, the fix need, the bot's own planned sends) and every action with its result (labels the clicks: place /
+  upgrade / sell / target / send / power / aim); at the session's end ``<session>/reading.md``'s class and first fix;
 * the game window's bounds (``screen.backends.find_game_window``, refreshed every second) and the stop file.
 
 **Drawn** (window points: the capture frame's top-left, the input ring's own coordinates, so no mapping but the
@@ -70,9 +73,15 @@ ATTACH_BACKLOG = 4
 INPUT_STALE_S = 5.0
 #: a click joins the actuation row whose [t_first_input, t_last_input] holds its issue time, give or take this
 JOIN_SLACK_S = 0.02
-#: the logs' kinds and the file name patterns ``--session DIR`` looks for
+#: the logs' kinds and the file name patterns ``--session DIR`` looks for (the newest match; after the exact names)
 LOG_KINDS = {"latency": "*latency*.jsonl", "decision": "*decision*.jsonl", "actuation": "*actuation*.jsonl",
              "summary": "*summary*.json"}
+#: the exact names of the arena run's session folder (``live.run arena --session-dir``: ``run.ARENA_SESSION_PATHS``,
+#: ``run.READING_NAME``), taken first when present
+SESSION_NAMES = {"latency": ("lat.jsonl",), "decision": ("dec.jsonl.gz", "dec.jsonl"), "actuation": ("act.jsonl",),
+                 "summary": ("summary.json",), "reading": ("reading.md",)}
+#: the panel text's advance per character (SF Mono / Menlo: 0.60 em) at :func:`render`'s default 10.5 pt
+CHAR_PT = 0.61 * 10.5
 LEVELS: dict[str, tuple[int, int, int]] = {
     "alert": (255, 85, 75), "warn": (255, 190, 60), "go": (120, 235, 110), "ok": (150, 210, 255),
     "info": (235, 235, 235), "idle": (150, 150, 150), "dim": (120, 120, 120)}
@@ -327,8 +336,9 @@ class ScreenTap:
 
 class JsonlTail:
     """A JSON-lines file being written: the complete new lines since the last poll (a partial last line waits).
-    A file that shrank or was replaced is read from its start again (``restarted`` set). ``.gz`` cannot be tailed:
-    it is read once it stops growing."""
+    A file that shrank or was replaced is read from its start again (``restarted`` set). ``.gz`` is tailed too: the
+    decision log's writer (``declog.JsonlWriter``) sync-flushes after every decision, so the bytes on disk inflate up
+    to that record; the new bytes go through one streaming inflater per gzip member (an appended log adds members)."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -336,7 +346,8 @@ class JsonlTail:
         self.buf = b""
         self.ino: int | None = None
         self.restarted = False
-        self._gz_size: int | None = None
+        self._z: Any = None  # the gzip member being inflated
+        self._bad = False  # a corrupt gzip stream: nothing more until the file is replaced
 
     def poll(self) -> list[dict[str, Any]]:
         self.restarted = False
@@ -344,10 +355,8 @@ class JsonlTail:
             st = self.path.stat()
         except OSError:
             return []
-        if self.path.suffix == ".gz":
-            return self._poll_gz(st)
         if self.ino is not None and (st.st_ino != self.ino or st.st_size < self.pos):
-            self.pos, self.buf, self.restarted = 0, b"", True
+            self.pos, self.buf, self.restarted, self._z, self._bad = 0, b"", True, None, False
         self.ino = st.st_ino
         if st.st_size == self.pos:
             return []
@@ -355,24 +364,29 @@ class JsonlTail:
             fh.seek(self.pos)
             data = fh.read()
         self.pos += len(data)
+        if self.path.suffix == ".gz":
+            data = self._inflate(data)
         lines = (self.buf + data).split(b"\n")
         self.buf = lines.pop()
         return _parse_lines(lines)
 
-    def _poll_gz(self, st: os.stat_result) -> list[dict[str, Any]]:
-        if self._gz_size == st.st_size or self.pos:
-            if self._gz_size == st.st_size and not self.pos:
-                import gzip
+    def _inflate(self, data: bytes) -> bytes:
+        import zlib
 
-                self.pos = 1
-                try:
-                    with gzip.open(self.path, "rb") as fh:
-                        return _parse_lines(fh.read().split(b"\n"))
-                except (OSError, EOFError):
-                    self.pos = 0
-            return []
-        self._gz_size = st.st_size
-        return []
+        out = []
+        while data and not self._bad:
+            if self._z is None:
+                self._z = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                out.append(self._z.decompress(data))
+            except zlib.error:
+                self._bad, self._z = True, None
+                break
+            if self._z.eof:  # the member ended: the rest is the next member's
+                data, self._z = self._z.unused_data, None
+            else:
+                data = b""
+        return b"".join(out)
 
 
 def _parse_lines(lines: Iterable[bytes]) -> list[dict[str, Any]]:
@@ -391,19 +405,26 @@ def _parse_lines(lines: Iterable[bytes]) -> list[dict[str, Any]]:
 
 
 class SessionFiles:
-    """The runner's logs: the explicit paths, else the newest ``*latency*.jsonl`` / ``*decision*.jsonl`` /
-    ``*actuation*.jsonl`` / ``*summary*.json`` in ``session`` (re-resolved on every :meth:`resolve`: files appear when
-    the run starts)."""
+    """The runner's logs: the explicit paths, else in the folder ``session`` the arena run's names
+    (:data:`SESSION_NAMES`: ``lat.jsonl``, ``dec.jsonl.gz``, ``act.jsonl``, ``summary.json``, ``reading.md``), else
+    the newest ``*latency*.jsonl`` / ``*decision*.jsonl`` / ``*actuation*.jsonl`` / ``*summary*.json`` (re-resolved
+    on every :meth:`resolve`: files appear when the run starts)."""
 
     def __init__(self, session: str | Path | None = None, **paths: str | Path | None) -> None:
         self.session = Path(session) if session else None
         self.explicit = {k: Path(v) for k, v in paths.items() if v}
         self.tails: dict[str, JsonlTail] = {}
+        self._reading: tuple[Path, float, dict[str, Any]] | None = None
 
     def path(self, kind: str) -> Path | None:
         if kind in self.explicit:
             return self.explicit[kind]
         if self.session is None or not self.session.is_dir():
+            return None
+        for name in SESSION_NAMES.get(kind, ()):
+            if (self.session / name).is_file():
+                return self.session / name
+        if kind not in LOG_KINDS:
             return None
         files = [p for p in self.session.glob(LOG_KINDS[kind]) if p.is_file()]
         if kind != "summary":
@@ -439,6 +460,83 @@ class SessionFiles:
         except (OSError, ValueError):
             return None
         return d if isinstance(d, dict) else None
+
+    def reading(self) -> dict[str, Any] | None:
+        """``<session>/reading.md`` (written at the end of an arena session) parsed by :func:`parse_reading`, plus
+        its ``path``; None until it exists. Re-read when it changes."""
+        p = self.path("reading")
+        if p is None:
+            return None
+        try:
+            mt = p.stat().st_mtime
+            if self._reading is not None and self._reading[:2] == (p, mt):
+                return self._reading[2]
+            info = {**parse_reading(p.read_text(encoding="utf-8", errors="replace")), "path": str(p)}
+        except OSError:
+            return None
+        self._reading = (p, mt, info)
+        return info
+
+
+def parse_reading(text: str) -> dict[str, Any]:
+    """The class and the first fix of a match reading (``tools/match_reading.markdown`` section 6: ``Class:
+    **<class>**.`` and ``**First fix:** <fix>.``; ``Nothing to classify: no life lost.``), or the failure the arena
+    run's header names (``live.run.write_reading``: ``> The reading failed: <error>``)."""
+    import re
+
+    out: dict[str, Any] = {"class": None, "fix": None, "error": None, "no_loss": False}
+    m = re.search(r"Class: \*\*([^*]+)\*\*", text)
+    if m:
+        out["class"] = m.group(1).strip()
+    m = re.search(r"^\*\*First fix:\*\*\s*(.*)$", text, re.M)
+    if m:
+        out["fix"] = m.group(1).strip().removesuffix(".")
+    m = re.search(r"^> The reading failed: (.*)$", text, re.M)
+    if m:
+        out["error"] = m.group(1).strip()
+    out["no_loss"] = "Nothing to classify: no life lost" in text
+    return out
+
+
+def compact_verdict(answer: str) -> tuple[str, str]:
+    """A threat / event think's outcome (``player._threat_think``: ``armed <key>; break:<plan>:<verdict> (<n>
+    failing) -> <fix> [tags]``) with the actionable part first: ``<fix> [tags] | break:<plan>... [classes ...]``
+    (``; armed <key>`` when one is armed), and its level (alert: no held fix or an empty-board buy)."""
+    import re
+
+    s = str(answer or "").strip()
+    armed = ""
+    if s.startswith("armed ") and "; " in s:
+        armed, s = s[len("armed "):].split("; ", 1)
+    classes = ""
+    m = re.search(r" \[classes [^\]]*\]", s)
+    if m:
+        classes, s = m.group(0), s[:m.start()] + s[m.end():]
+    empty = None
+    i = s.find(" [empty-board: ")
+    if i >= 0:  # the tag's own text may hold brackets: up to its matching one
+        depth, j = 0, i + 1
+        for j in range(i + 1, len(s)):
+            depth += {"[": 1, "]": -1}.get(s[j], 0)
+            if depth == 0:
+                break
+        empty, s = s[i + len(" [empty-board: "):j], s[:i] + s[j + 1:]
+    if " -> " in s:
+        brk, fix = s.split(" -> ", 1)
+        if empty is not None:  # the buy first: "EMPTY-BOARD BUY new:<tower> $<cost> (<why>)"
+            fix = re.sub(r"^fix (.*?)(?: held=\w+)?(?= \[|$)", lambda g: f"EMPTY-BOARD BUY {g.group(1)} ({empty})",
+                         fix, count=1)
+        s = f"{fix} | {brk}"
+    elif empty is not None:
+        s = f"EMPTY-BOARD BUY ({empty}) {s}"
+    s += classes + (f"; armed {armed}" if armed and armed != "none" else "")
+    if empty is not None or "held=False" in s or s.startswith("no fix"):
+        lvl = "alert"
+    elif s.startswith("safe"):
+        lvl = "ok"
+    else:
+        lvl = "warn"
+    return s, lvl
 
 
 def obs_state(st: Any, *, channel: str = "ring") -> dict[str, Any]:
@@ -607,6 +705,9 @@ class OverlayModel:
         self.dry_run: bool | None = None
         self.disarmed: str | None = None
         self.summary: dict[str, Any] | None = None
+        self.line_pick: dict[str, Any] | None = None  # the decision log's {"type": "line"} record
+        self.verdict: dict[str, Any] | None = None  # the newest threat / event think: query_id, tick, answer
+        self.reading: dict[str, Any] | None = None  # <session>/reading.md (parse_reading)
         self.window: WindowGeom | None = None
         self.window_problem: str | None = None
         self.max_tick: int | None = None
@@ -692,6 +793,11 @@ class OverlayModel:
             self.table.reset()
             self.table.feed(rec)
             self.vuln.clear()
+            self.line_pick = self.verdict = None
+            return
+        if kind == "line":
+            self.line_pick = dict(rec)
+            self._tl(f"line: {rec.get('line')} ({rec.get('source')})", "info")
             return
         if kind == "fork":
             self._on_fork(rec)
@@ -705,6 +811,16 @@ class OverlayModel:
         self.decision, self.decision_t = rec, now
         tick = int((rec.get("ids") or {}).get("tick") or (rec.get("state") or {}).get("tick") or 0)
         self._see_tick(tick, now)
+        for t in rec.get("thinks") or []:
+            role = t.get("role") or t.get("kind")
+            if t.get("kind") != "threat" and role not in ("threat", "event") or t.get("answer") is None:
+                continue
+            ttick = int(t.get("tick") or tick)
+            if self.verdict is None or ttick >= int(self.verdict["tick"]):
+                self.verdict = {"tick": ttick, "role": role, "query_id": t.get("query_id") or f"{role}@{ttick}",
+                                "answer": str(t.get("answer"))}
+                if "[empty-board" in self.verdict["answer"]:
+                    self._tl(f"empty-board buy ({self.verdict['query_id']})", "alert", ttick)
         for ev in rec.get("events") or []:
             self.rush = dict(ev)
             waves = list(ev.get("waves") or [])
@@ -770,6 +886,27 @@ class OverlayModel:
         ended = summ.get("ended") or (summ.get("session") or {}).get("stop")
         self._tl(f"run over: {ended or 'summary written'}", "alert")
 
+    def on_reading(self, info: dict[str, Any] | None) -> None:
+        if info is None or info == self.reading:
+            return
+        self.reading = dict(info)
+        self._tl(f"reading.md written: {self.reading_lines()[0][0].removeprefix('reading: ')}", "warn")
+
+    def reading_lines(self) -> list[tuple[str, str]]:
+        """The status panel's lines of ``reading.md``: the class, then the first fix."""
+        r = self.reading
+        if r is None:
+            return []
+        if r.get("error"):
+            return [(f"reading FAILED: {r['error']}", "alert")]
+        if r.get("class") is None:
+            return [("reading: no life lost (nothing to classify)" if r.get("no_loss") else
+                     "reading: no class found in reading.md", "ok" if r.get("no_loss") else "warn")]
+        out = [(f"reading: class {r['class']}", "alert")]
+        if r.get("fix"):
+            out.append((f"first fix: {r['fix']}", "warn"))
+        return out
+
     # ---- the frame ----
     def frame(self, lay: Layout, now: float | None = None, *, live: bool = True) -> Frame:
         now = self.clock() if now is None else now
@@ -796,7 +933,8 @@ class OverlayModel:
                     fr.rings.append((*lay.to_overlay(c.x, c.y), max(0.0, age) / RING_S, lab, col))
         fr.banners = self.banners(now, live=live)
         fr.badge = self.badge()
-        fr.panels = [self.state_panel(now), self.decision_panel(now), self.rush_panel(now)]
+        fr.panels = [self.state_panel(now), self.decision_panel(now, width_chars=panel_chars(lay)),
+                     self.rush_panel(now)]
         fr.timeline = self.timeline_lines(now)
         return fr
 
@@ -830,6 +968,7 @@ class OverlayModel:
 
     def state_panel(self, now: float) -> Panel:
         p = Panel("state")
+        p.lines.extend(self.reading_lines())  # the session is over: its reading first
         scr = self.screen
         if scr.get("state") is not None:
             p.lines.append((f"screen {scr['state']} ({scr.get('top') or '-'})"
@@ -888,7 +1027,11 @@ class OverlayModel:
             p.lines.append((f"actions {c['rows']} (ok {c['ok']}, failed {c['failed']})", "dim"))
         return p
 
-    def decision_panel(self, now: float) -> Panel:
+    def decision_panel(self, now: float, *, width_chars: int = 66) -> Panel:
+        """The latency row, the line pick (``line: <name> (<source>)``, the decision log's line record; no line
+        without one), the newest threat / event verdict (:func:`compact_verdict`, cut to two strip lines of
+        ``width_chars``), then the
+        analysis-table rows (the table's ``line`` row, this decision's purchases, is labelled ``bought``)."""
         p = Panel("decision")
         row = self.latency
         if row is not None:
@@ -910,6 +1053,13 @@ class OverlayModel:
             over = (p95 is not None and act_b is not None and p95 > act_b) or any(
                 (x[5] or 0) > (b.get("think_late") or 0) for x in late)
             p.lines.append(("; ".join(parts), "warn" if over else "info"))
+        lp = self.line_pick
+        if lp is not None:
+            p.lines.append((_cut(f"line: {lp.get('line') or '-'} ({lp.get('source') or '?'})", width_chars), "info"))
+        v = self.verdict
+        if v is not None:
+            text, lvl = compact_verdict(v["answer"])
+            p.lines.append((_cut(f"verdict {v['query_id']}: {text}", 2 * width_chars), lvl))  # two strip lines
         rows = {r.key: r for r in self.table.rows}
         dtick = self.table.decision_tick
         nt = self.now_tick(now)
@@ -920,7 +1070,8 @@ class OverlayModel:
             age = r.age_s(nt) if nt is not None else 0.0
             lvl = "dim" if age > STALE_S else r.level
             eta = r.eta(nt) if nt is not None else ""
-            p.lines.append((f"{r.label}: {r.text}" + (f" [{eta}]" if eta else ""), lvl))
+            label = "bought" if key == "line" else r.label
+            p.lines.append((f"{label}: {r.text}" + (f" [{eta}]" if eta else ""), lvl))
         if not self.table.rows:
             p.lines.append(("no decision record yet" if dtick is None else "-", "idle"))
         return p
@@ -1052,6 +1203,11 @@ def _short_action(rep: Any) -> str:
             pass
         vals.append(v)
     return _cut(" ".join(vals), 40)
+
+
+def panel_chars(lay: Layout) -> int:
+    """The characters of panel text one strip line holds (:func:`render`'s 8 pt padding, :data:`CHAR_PT`)."""
+    return max(20, int((lay.strip[2] - lay.strip[0] - 16.0) / CHAR_PT))
 
 
 def _q(xs: list[float], q: float) -> float | None:
@@ -1270,6 +1426,7 @@ class Overlay:
                 m.on_actuation(row)
             if self._due("summary", 1.0, now):
                 m.on_summary(self.files.summary())
+                m.on_reading(self.files.reading())
         if self.state is not None and self._due("state", 0.1, now):
             m.on_state(self.state.latest(), self.state.status)
         if self.window_finder is not None and self._due("window", 1.0, now):
@@ -1333,7 +1490,10 @@ def cmd_render(a: Any, out: Callable[[str], None] = print) -> int:
         fr = m.frame(lay, now, live=False)
         out(json.dumps({"render": a.render, "size": img.size, "panels": {p.title: len(p.lines) for p in fr.panels},
                         "timeline": len(fr.timeline), "banners": [b for b, _l in fr.banners],
-                        "logs": {k: str(t.path) for k, t in ov.files.tails.items()}}))
+                        "logs": {k: str(t.path) for k, t in ov.files.tails.items()},
+                        "decisions": m.table.decisions, "actions": m.counts["rows"],
+                        "line": (m.line_pick or {}).get("line"), "verdict": (m.verdict or {}).get("query_id"),
+                        "reading": None if m.reading is None else m.reading.get("class")}))
     finally:
         ov.close()
     return 0
@@ -1392,13 +1552,15 @@ def build_parser() -> Any:
     import argparse
 
     ap = argparse.ArgumentParser(description="the live overlay: read-only view of the bot over the game window")
-    ap.add_argument("--session", default=None, help="the folder the runner writes its logs to (newest "
-                                                     "*latency*.jsonl / *decision*.jsonl / *actuation*.jsonl / "
-                                                     "*summary*.json)")
-    ap.add_argument("--latency-log", default=None)
-    ap.add_argument("--decision-log", default=None)
-    ap.add_argument("--actuation-log", default=None)
-    ap.add_argument("--summary", default=None)
+    ap.add_argument("--session", default=None,
+                    help="the run's session folder (live.run arena --session-dir): lat.jsonl, dec.jsonl.gz, "
+                         "act.jsonl, summary.json, reading.md, tailed while the run writes them (else the newest "
+                         "*latency*.jsonl / *decision*.jsonl / *actuation*.jsonl / *summary*.json in it); the path "
+                         "arguments below override")
+    ap.add_argument("--latency-log", default=None, help="default <session>/lat.jsonl")
+    ap.add_argument("--decision-log", default=None, help="default <session>/dec.jsonl.gz")
+    ap.add_argument("--actuation-log", default=None, help="default <session>/act.jsonl")
+    ap.add_argument("--summary", default=None, help="default <session>/summary.json")
     ap.add_argument("--pid", type=int, default=None, help="the game's pid (default: the input ring's)")
     ap.add_argument("--beside", action="store_true", help="the strip beside the window, not over it")
     ap.add_argument("--window-rect", default=None, help="x,y,w,h (global pt): a fixed rectangle instead of the game "
