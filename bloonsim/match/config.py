@@ -165,7 +165,9 @@ class MatchConfig:
     #: track point furthest along the track), so every simulated player aims like a human; the live game gets the
     #: same point through ``bloonsim.live.aim.aim_policy``. A tower aimed once by ``SetAimPoint`` keeps its explicit
     #: aim (recorded pro inputs replay unchanged). ``"off"``: the real game's default only (real-trace replays and
-    #: verification: ``bloonsim.trace``); Python engine only (``bloonsim.fast.bridge.config_reason``).
+    #: verification: ``bloonsim.trace``); Python engine only (``bloonsim.fast.bridge.config_reason``). [d9-aims]
+    #: ``SetAimPoint`` marks the tower (``flags["hand_aimed"]``) under both settings, so a fork base switched from
+    #: an "off" replay to "auto" (``trace.humanpos.FORK_CONFIG``) keeps every recorded aim.
     hand_aim: str = field(default="auto", metadata={"digest": "unless_default"})
     #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | "cpp_full" (whole ticks in C++ while the state
     #: is supported, ``bloonsim.fast``) | None = BLOONSIM_CORE / cpp when built

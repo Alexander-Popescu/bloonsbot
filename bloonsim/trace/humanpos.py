@@ -112,8 +112,13 @@ KIND = "human"
 LEAK_GAP_TICKS = 600
 #: a leak position is this many ticks before the episode's first lost life
 LEAK_LEAD_TICKS = 300
-#: the configuration fields cleared on a fork base (a participant's match; the native engine refuses the others)
-FORK_CONFIG: dict[str, Any] = {"spectator": False, "local_slot": None, "sandbox": False}
+#: the configuration fields cleared on a fork base (a participant's match; the native engine refuses the others).
+#: [d9-aims] ``hand_aim`` "auto": the replay runs "off" (:data:`REPLAY_CONFIG`, the real game's aims only); the fork
+#: plays the bot's aim stand-in for towers nobody aimed, while a tower a recorded ``SetAimPoint`` aimed carries
+#: ``flags["hand_aimed"]`` from the replay and keeps its recorded aim
+FORK_CONFIG: dict[str, Any] = {"spectator": False, "local_slot": None, "sandbox": False, "hand_aim": "auto"}
+#: [d9-aims] the configuration fields set on the replay alongside the trace (``trace.dataset.replay``'s rule)
+REPLAY_CONFIG: dict[str, Any] = {"hand_aim": "off"}
 #: the replay's ignores on top of the trace context's (D5 validation: a mirror's cash is a lagging network copy)
 REPLAY_IGNORE: tuple[str, ...] = ("player.cash", "player.income")
 #: the human traces of the recorder registry (``tests/trace_real/_traces.py``), relative to the traces root
@@ -363,7 +368,8 @@ def replay_snapshots(ctx: "TraceContext", actions: Sequence["TimedAction"], tick
     ig = list(ctx.ignore) + [p for p in ignore if p not in ctx.ignore]
     slot_ignore = {s: D.ignore_for_slot(ig, s) for s in (0, 1)}
     sim_xform = D.rect_inverse_xform(tr.match) if ctx.xform else None
-    match, _rr = D._new_match(ctx.config, gd, I.REF_ORDINAL, [a for a in actions if a.late],
+    match, _rr = D._new_match(dataclasses.replace(ctx.config, **REPLAY_CONFIG), gd, I.REF_ORDINAL,
+                              [a for a in actions if a.late],
                               [a for a in actions if a.rng_after])
     ms = match.state
     ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
@@ -1294,7 +1300,8 @@ def file_header(builds: Sequence[TraceBuild], *, params: dict[str, Any] | None =
     return {"type": "header", "schema": SCHEMA, "schema_version": SCHEMA_VERSION,
             "builder_version": BUILDER_VERSION, "code_commit": git_ref("HEAD", short=True),
             "params": {"leak_gap_ticks": LEAK_GAP_TICKS, "leak_lead_ticks": LEAK_LEAD_TICKS,
-                       "fork_config": FORK_CONFIG, "replay_ignore": list(REPLAY_IGNORE), **(params or {})},
+                       "fork_config": FORK_CONFIG, "replay_config": REPLAY_CONFIG,
+                       "replay_ignore": list(REPLAY_IGNORE), **(params or {})},
             "traces": {b.key: {**b.info, "replay": b.replay} for b in builds}, "rebuild": REBUILD,
             "note": "traces are git-ignored: this file holds positions and recorded outcomes only; the states are "
                     "rebuilt from the traces (bloonsim/trace/humanpos.py)"}

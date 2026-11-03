@@ -59,7 +59,9 @@ def test_events_from_the_trace_equal_the_stored_positions(key):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("key", [pytest.param("private_wattle_P1", marks=needs("private_wattle_P1")),
-                                 pytest.param("tv_mine_arena", marks=needs("tv_mine_arena"))])
+                                 pytest.param("tv_mine_arena", marks=needs("tv_mine_arena")),
+                                 # [d9-aims] reproducible again with the "off" replay / "auto" fork split
+                                 pytest.param("tv_park_arena", marks=needs("tv_park_arena"))])
 def test_rebuild_gives_the_stored_verdicts_and_labels(key):
     from pathlib import Path
 
@@ -78,3 +80,72 @@ def test_rebuild_gives_the_stored_verdicts_and_labels(key):
     recs, errors = H.label_positions(b)
     assert errors == []
     assert [strip_volatile(r, versions=True) for r in recs] == [strip_volatile(r, versions=True) for r in want]
+
+
+#: [d9-aims] park: player 1 places its first Dartling Gun at engine tick 2655 and aims it from 2658 on (602 recorded
+#: SetAimPoints); the fork tick is after the first aims, before the second Dartling (7797)
+PARK_FORK_TICK = 3000
+
+
+@pytest.mark.slow
+@needs("tv_park_arena")
+def test_park_replay_keeps_the_recorded_dartling_aims_and_the_fork_auto_aims_the_bots_own(monkeypatch):
+    """[d9-aims] The D9 replay runs hand_aim "off" (``humanpos.REPLAY_CONFIG``): park no longer diverges at trace
+    frame 2657 (the "auto" stand-in aimed the Dartling in the ticks between its placement and the first recorded
+    aim). The fork base (``fork_state``: "auto") keeps the human's last recorded aim (``flags["hand_aimed"]``) while
+    a Dartling the bot places in the fork is auto-aimed."""
+    import dataclasses
+
+    from bloonsim.match import actions as A
+    from bloonsim.match.match import Match
+    from bloonsim.trace import dataset as DS
+    from bloonsim.trace import inputs as I
+
+    p = path("tv_park_arena")
+    ctx = DS.open_context(p)
+    _rec, inputs_json = DS.extract(p, ctx)
+    actions, _ = I.from_json(inputs_json)
+    S = PARK_FORK_TICK
+    until = S + int(ctx.offset) + 600
+    # the replay with the stand-in (the pre-fix configuration) diverges at 2657 ...
+    with monkeypatch.context() as mp:
+        mp.setattr(H, "REPLAY_CONFIG", {})
+        auto = H.replay_snapshots(ctx, actions, [], until_frame=until)
+    assert auto.diverged and auto.frame == 2657, auto.divergence()
+    # ... the D9 replay does not
+    rr = H.replay_snapshots(ctx, actions, [S], until_frame=until)
+    assert not rr.diverged, rr.divergence()
+    aims = [a for a in actions if isinstance(a.action, A.SetAimPoint) and a.tick < S]
+    assert aims and {a.player for a in aims} == {1}
+    last = aims[-1].action
+    fs = H.fork_state(rr.states[S])
+    assert fs.config.hand_aim == "auto"
+    side = fs.sides[1]
+    human = [t for t in side.towers.values() if t.type_name == "DartlingGun"]
+    assert len(human) == 1 and human[0].flags.get("hand_aimed") is True
+    hid = human[0].id
+    want = (human[0].aim_point[0], human[0].aim_point[1])
+    assert want == pytest.approx((last.x, last.y), abs=1e-3)
+    fs.players[1].cash = 100000.0
+    fs.config = dataclasses.replace(fs.config, core="py")
+    f = Match.from_state(fs, ctx.gd)
+    spot = _free_spot(ctx.gd, f.state.sides[1], human[0].x, human[0].y)
+    f.submit(1, [A.PlaceTower("DartlingGun", *spot)])
+    f.step(240)
+    towers = f.state.sides[1].towers
+    assert (towers[hid].aim_point[0], towers[hid].aim_point[1]) == want, "the fork re-aimed the human's Dartling"
+    bot = [t for t in towers.values() if t.type_name == "DartlingGun" and t.id != hid]
+    assert len(bot) == 1, [r for r in f.state.action_results if not r.accepted]
+    assert "hand_aimed" not in bot[0].flags
+    assert (bot[0].aim_point[0], bot[0].aim_point[1]) != (bot[0].x + 1.0, bot[0].y), "the bot's Dartling un-aimed"
+
+
+def _free_spot(gd, side, x0, y0):
+    """A free Dartling spot near (x0, y0) on ``side`` (deterministic scan)."""
+    from bloonsim.engine.placement import can_place
+
+    for r in range(24, 120, 4):
+        for dx, dy in ((r, 0), (0, r), (0, -r), (-r, 0), (r, r), (r, -r)):
+            if can_place(side, gd, side.map_name, "DartlingGun", x0 + dx, y0 + dy).ok:
+                return (float(x0 + dx), float(y0 + dy))
+    raise AssertionError("no free Dartling spot")

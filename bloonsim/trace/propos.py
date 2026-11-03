@@ -201,9 +201,11 @@ def record_config(rec: dict[str, Any], gd: "GameData", *, resync: bool | None = 
     else:
         unk = UnknownsConfig(assist_auto_collect=True)
     sides = tuple(rec.get("sides") or ("left", "right"))
+    # [d9-aims] the replay of a real record plays the recorded aims only (hand_aim "off", trace.dataset.replay's
+    # rule); fork_base switches to "auto" (humanpos.FORK_CONFIG) and the recorded aims stay (flags["hand_aimed"])
     return MatchConfig(map_name=str(rec["map"]), loadouts=(los[0], los[1]), seed=0, map_sides=sides,  # type: ignore
                        mode=str(rec.get("mode") or "Arena"), ruleset=str(rec.get("ruleset") or "Default"),
-                       lottery_tower=bool(rec.get("lottery_tower")), spectator=spect, unknowns=unk)
+                       lottery_tower=bool(rec.get("lottery_tower")), spectator=spect, unknowns=unk, hand_aim="off")
 
 
 def game_data(rec: dict[str, Any]) -> "GameData":

@@ -814,10 +814,11 @@ def _do_aim(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine.towers import set_manual_target
 
     set_manual_target(t, f32(a.x), f32(a.y))  # [tv2-dartling] also turns the tower (SetManualTargetPosition)
-    if getattr(ms.config, "hand_aim", "auto") == "auto":
-        # [dec-aim] an explicit aim ends the auto-aim stand-in for this tower (engine.weapons.auto_aim_point); not
-        # set under hand_aim "off", so real-trace replays keep the state they had
-        t.flags["hand_aimed"] = True
+    # [dec-aim] an explicit aim ends the auto-aim stand-in for this tower (engine.weapons.auto_aim_point). [d9-aims]
+    # Set under hand_aim "off" too (inert there): a real-trace replay runs "off" and its fork bases run "auto"
+    # (trace.humanpos.FORK_CONFIG), so the human's recorded aims survive into the fork and only the towers nobody
+    # aimed (the bot's own fork placements) get the stand-in. fs_actions.cpp do_aim sets it the same way.
+    t.flags["hand_aimed"] = True
     return _ok(ctx, sa, tower_id=t.id)
 
 

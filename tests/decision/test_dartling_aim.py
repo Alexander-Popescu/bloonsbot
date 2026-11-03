@@ -32,7 +32,7 @@ MAX_TICKS = 3000
 pytestmark = pytest.mark.needs_game_data
 
 
-def _match(gd, *, hand_aim="auto", core="py", sends=N_SENDS, towers=None, bloons=()):
+def _match(gd, *, hand_aim="auto", core="py", sends=N_SENDS, towers=None, bloons=(), cash=0):
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
@@ -41,7 +41,8 @@ def _match(gd, *, hand_aim="auto", core="py", sends=N_SENDS, towers=None, bloons
     cfg = MatchConfig(map_name="park", loadouts=(lo, lo), seed=1, core=core, hand_aim=hand_aim)
     tw = towers if towers is not None else (TowerSpec("DartlingGun", *SPOT),)
     sc = Scenario(config=cfg, round=1, time_into_round=0.0,
-                  players=(PlayerSpec(cash=0, income=0, lives=200, towers=tw), PlayerSpec(cash=0, income=0, lives=200)),
+                  players=(PlayerSpec(cash=cash, income=0, lives=200, towers=tw),
+                           PlayerSpec(cash=0, income=0, lives=200)),
                   bloons=(tuple(bloons), ()), incoming_sends=(("RedGroup1",) * sends, ()), natural_waves="none")
     return Match.from_state(build_state(sc, gd), gd, digest_every=60)
 
@@ -182,6 +183,11 @@ def test_explicit_aim_and_hand_aim_off_are_unchanged(gd):
     t = next(iter(m.state.sides[0].towers.values()))
     m.step(200)
     assert t.aim_point == (SPOT[0] + 1.0, SPOT[1]) and "hand_aimed" not in t.flags
+    # [d9-aims] off: an explicit aim marks the tower too (inert under off; an auto fork of the state keeps the aim)
+    m.submit(0, [A.SetAimPoint(t.id, 120.0, 100.0)])
+    m.step(60)
+    t = next(iter(m.state.sides[0].towers.values()))
+    assert t.aim_point == (120.0, 100.0) and t.flags.get("hand_aimed") is True
     # auto: re-aimed while nobody aimed it ...
     m = _match(gd, sends=1)
     t = next(iter(m.state.sides[0].towers.values()))
@@ -211,4 +217,69 @@ def test_cpp_full_matches_py_with_the_stand_in(gd):
     a = play(gd, "track", core="py")["match"]
     b = play(gd, "track", core="cpp_full")["match"]
     assert not fallback_counts(b), dict(fallback_counts(b))
+    assert a.digest() == b.digest()
+
+
+RECORDED_AIM = (120.0, 100.0)
+
+
+def _bot_spot(gd, side):
+    """A free Dartling spot near SPOT on park left (deterministic scan)."""
+    from bloonsim.engine.placement import can_place
+
+    for r in range(24, 80, 4):
+        for dx, dy in ((0, r), (r, 0), (-r, 0), (0, -r), (r, r), (-r, r)):
+            x, y = SPOT[0] + dx, SPOT[1] + dy
+            if can_place(side, gd, "park", "DartlingGun", x, y).ok:
+                return (float(x), float(y))
+    raise AssertionError("no free Dartling spot near SPOT")
+
+
+def _replay_then_fork(gd, core):
+    """[d9-aims] A real-trace replay in miniature: the match runs hand_aim "off" with one recorded SetAimPoint on the
+    human's Dartling; the fork base (``trace.humanpos.fork_state``: hand_aim "auto") then plays ``core`` with a
+    Dartling the bot places in the fork."""
+    from bloonsim.match.match import Match
+    from bloonsim.trace.humanpos import fork_state
+
+    m = _match(gd, hand_aim="off", sends=2, cash=5000)
+    human = next(iter(m.state.sides[0].towers.values()))
+    m.submit(0, [A.SetAimPoint(human.id, *RECORDED_AIM)])
+    m.step(30)
+    fs = fork_state(m.state)
+    assert fs.config.hand_aim == "auto"
+    fs.config = dataclasses.replace(fs.config, core=core)
+    f = Match.from_state(fs, gd, digest_every=60)
+    spot = _bot_spot(gd, f.state.sides[0])
+    f.submit(0, [A.PlaceTower("DartlingGun", *spot)])
+    f.step(240)
+    return f, human.id, spot
+
+
+def test_a_fork_keeps_the_recorded_aim_and_auto_aims_the_bots_own_dartling(gd):
+    f, hid, spot = _replay_then_fork(gd, "py")
+    side = f.state.sides[0]
+    human = side.towers[hid]
+    assert human.flags.get("hand_aimed") is True and human.aim_point == RECORDED_AIM
+    bot = [t for t in side.towers.values() if t.id != hid and t.type_name == "DartlingGun"]
+    assert len(bot) == 1, "the bot's PlaceTower was refused"
+    assert "hand_aimed" not in bot[0].flags
+    assert bot[0].aim_point != (spot[0] + 1.0, spot[1]), "the stand-in never aimed the bot's own Dartling"
+
+
+def test_cpp_full_matches_py_on_a_fork_of_an_off_replay(gd):
+    """[d9-aims] The hand_aimed flag set under "off" crosses into the native engine (``fast.static``
+    NATIVE_TOWER_FLAGS) and the native stand-in skips the human's tower as the Python one does."""
+    from bloonsim import fast
+
+    if not fast.available():
+        pytest.skip("bloonsim._cfull is not built or stale (python tools/build_core.py)")
+    from bloonsim.fast.drive import fallback_counts
+
+    a, hid, _ = _replay_then_fork(gd, "py")
+    b, _, _ = _replay_then_fork(gd, "cpp_full")
+    assert not fallback_counts(b), dict(fallback_counts(b))  # every fork tick ran natively
+    assert b.state.sides[0].towers[hid].aim_point == RECORDED_AIM
+    diff = [k for k in sorted(set(a.digests) | set(b.digests)) if a.digests.get(k) != b.digests.get(k)]
+    assert diff == [], f"state_digest differs from tick {diff[0]}"
     assert a.digest() == b.digest()
