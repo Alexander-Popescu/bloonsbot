@@ -114,9 +114,9 @@ class HudReader:
         if not lay.upgrade_cells:
             return None
         probe_key, probe_word = lay.upgrade_closed_probe
-        if probe_key:
-            w, _s = self.word(canon, probe_key)
-            if w == probe_word:
+        # "a|b", "x|y": alternative probes (the tablet HUD: practice's Income Boost title, the arena's camo label)
+        for key, word in zip(probe_key.split("|"), probe_word.split("|")):
+            if key and self.word(canon, key)[0] == word:
                 return UpgradePanelRead(False, None, None, None, None)
         tiers = []
         for path in (0, 1):

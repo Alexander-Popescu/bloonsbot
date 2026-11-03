@@ -247,8 +247,17 @@ class ActionPlanner:
                 cost = float(opt.camo_cost)
             if opt is not None and action.regrow and opt.regrow_cost:
                 cost = float(opt.regrow_cost) if not action.camo else cost * float(opt.regrow_cost) / max(opt.cost, 1)
+            # a paged send menu (layout option ``send_pages``: bloonset -> right-chevron clicks from page 0): page
+            # there, click the cell, page back before the verification (a failed check still leaves page 0)
+            page = int((self.opt.get("send_pages") or {}).get(action.bloonset, 0))
+            for _ in range(page):
+                steps += [Step("click", self.button_pt("send_page_right"), note="send menu next page"),
+                          Step("wait", seconds=self.timing.after_click)]
             steps += [Step("click", self.button_pt(f"send:{action.bloonset}"), note=f"send {action.bloonset}"),
                       Step("wait", seconds=self.timing.after_click)]
+            for _ in range(page):
+                steps += [Step("click", self.button_pt("send_page_left"), note="send menu previous page"),
+                          Step("wait", seconds=self.timing.after_click)]
             if cost > 0:
                 steps.append(Step("verify", note=f"cash -{cost:.0f}", timeout=self.timing.verify_timeout,
                                   check=lambda e, c0=cash0, c=cost: e.observation.me.cash is not None

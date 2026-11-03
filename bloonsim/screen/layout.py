@@ -10,7 +10,7 @@ Three layouts ship with the code:
 * :func:`sim_ui_layout` -- the bloonsim pygame UI (``bloonsim.ui.hud``), **exact**. Synthetic test frames are
   rendered with that UI, so every reader and the closed-loop actuator test run against it.
 * :func:`tablet_layout` -- the real Steam client's tablet HUD, **measured** on the practice match screenshots of
-  2026-11-02 (docs/io/LIVE_CALIBRATION.md §4); the arena's send panel is still pending.
+  2026-11-02 (docs/io/LIVE_CALIBRATION.md §4), the arena's paged send panel on the arena's pregame frame.
 * :func:`live_guess_layout` -- the old **provisional** guess for the real client (before any screenshot), kept for
   the tests that exercise anchor search at several scales.
 
@@ -18,9 +18,10 @@ Keys (shared with ``bloonsim.ui.hud.Hud.buttons`` where they exist): ``shop:<i>`
 ``sell``, ``target``, ``ability``, ``withdraw``, ``power:<i>`` (power index), ``toggle:camo``, ``toggle:regrow``,
 ``send:<bloonset>``, ``send_panel`` (opens/closes the send menu when the client hides it), ``aim`` (the tower
 panel's target button of a Mortar: opens the client's target screen; ``live.actuate`` SetAimPoint). The option
-``pending_buttons`` lists keys whose position waits for the owner's screenshot (an entry ending in ``:`` covers a
-family, e.g. ``send:``): the planner refuses an action that needs one (``aim`` in :func:`live_guess_layout`, the
-send panel in :func:`tablet_layout`).
+``send_page_left`` / ``send_page_right`` (a paged send menu: option ``send_pages`` maps a bloonset to its page). The
+option ``pending_buttons`` lists keys whose position waits for the owner's screenshot (an entry ending in ``:``
+covers a family, e.g. ``send:``): the planner refuses an action that needs one (``aim`` in
+:func:`live_guess_layout`, ``ability`` / ``withdraw`` in :func:`tablet_layout`).
 """
 
 from __future__ import annotations
@@ -66,7 +67,8 @@ class HudLayout:
     upgrade_cells: Mapping[str, tuple[Rect, ...]] = field(default_factory=dict)
     #: per power index: the button face where a cooldown overlay is drawn
     power_faces: Mapping[str, Rect] = field(default_factory=dict)
-    #: how to tell that the upgrade panel is closed: (text key, word) of a placeholder text, or ("", "")
+    #: how to tell that the upgrade panel is closed: (text key, word) of a placeholder text, or ("", "");
+    #: alternatives joined by "|" in both ("a|b", "x|y": closed when text a reads x or text b reads y)
     upgrade_closed_probe: tuple[str, str] = ("", "")
     #: client behaviour options (see actuator)
     options: Mapping[str, Any] = field(default_factory=dict)
@@ -292,6 +294,47 @@ TABLET_REF_FIELD_PX = (161.2134, 56.5085)
 TABLET_REF_PX_PER_CANON = 1.933727
 TABLET_REF_FRAME = (2178, 1540)
 
+#: the arena's send menu (CBloonSpawningScreen_Tablet), ``ScreenDefinitions/BloonSpawningScreen/BloonSets.json``:
+#: column ``c`` of the scroller holds ``Top[c]`` (drawn at y -15 in its item, the upper row) over ``Bottom[c]`` (y +15)
+#: (``CBloonSpawningScreen_Tablet::CreateScroller`` @0x10069b586). Checked against the data file by a test.
+SEND_TOP = ("RedGroup1", "BlueGroup1", "GreenGroup1", "YellowGroup1", "PinkGroup1", "WhiteGroup1", "BlackGroup1",
+            "ZebraGroup1", "LeadGroup1", "CeramicGroup1", "MOABGroup1", "BFBGroup1", "ZOMGGroup1")
+SEND_BOTTOM = ("BlueSpaced1", "PinkSpaced1", "BlackSpaced1", "WhiteSpaced1", "LeadSpaced1", "ZebraSpaced1",
+               "RainbowSpaced1", "RainbowGroup1", "CeramicSpaced1", "MOABSpaced1", "BFBSpaced1", "ZOMGSpaced1")
+#: visible columns; columns per chevron click. ``CBloonSpawningScreen_Tablet::ButtonPressed`` @0x10069cbe2: "NextPage"
+#: sets the scroll to ``max(pos - 4, -1.5 - (ncols - 4 - 0.01))``, "PrevPage" to ``min(pos + 4, -1.5)``
+#: (``CDynamicScroller::SetIncrementalScroll``: immediate, no animation). So the pages start at columns 0, 4, 8 and
+#: the last one is clamped to the last four columns (9..12); the left chevron stops at page 0 (no wrap) and ``p``
+#: left clicks from page ``p`` always land on page 0 (from the clamped page 3: -10.49 -> -6.49 -> -2.49 -> -1.5).
+SEND_VISIBLE = 4
+SEND_PAGE_STEP = 4
+
+
+def send_page_table(top: tuple[str, ...] = SEND_TOP, bottom: tuple[str, ...] = SEND_BOTTOM,
+                    visible: int = SEND_VISIBLE, step: int = SEND_PAGE_STEP) -> dict[str, tuple[int, int, int]]:
+    """bloonset -> (page, row, visible column): the first page (right-chevron clicks from page 0) that shows it."""
+    ncol = max(len(top), len(bottom))
+    pages = 1 + max(0, -(-(ncol - visible) // step))
+    out: dict[str, tuple[int, int, int]] = {}
+    for page in range(pages):
+        start = min(step * page, max(0, ncol - visible))
+        for c in range(visible):
+            for row, names in enumerate((top, bottom)):
+                if start + c < len(names) and names[start + c] not in out:
+                    out[names[start + c]] = (page, row, c)
+    return out
+
+
+#: the send cells' centres in reference frame px (in_match_arena.png: grey boxes 100 px wide at x 1352 / 1480 / 1608 /
+#: 1737, rows y 1316-1415 and 1432-1531; window points x 701 / 765 / 829 / 893, y 683 / 741)
+SEND_CELL_X_PX = (1402.0, 1530.0, 1658.0, 1787.0)
+SEND_CELL_Y_PX = (1366.0, 1482.0)
+
+
+def send_cells_px() -> dict[str, tuple[float, float]]:
+    """bloonset -> its cell's centre (reference frame px) on the page that shows it."""
+    return {name: (SEND_CELL_X_PX[c], SEND_CELL_Y_PX[row]) for name, (_p, row, c) in send_page_table().items()}
+
 
 def tablet_layout() -> HudLayout:
     """The real Steam client's tablet HUD (CGameHudScreen_Tablet + CTowerSelectionScreen_Tablet +
@@ -306,12 +349,16 @@ def tablet_layout() -> HudLayout:
     the three power buttons top centre; the centre-bottom blue panel holds the timer (hourglass), cash, income and
     the Quit? flag; bottom-left the four shop cards (loadout order), replaced by the selected tower's panel (name,
     Pops, Sell, Set Target / targeting, ?); bottom-right the Income Boost panel (practice), replaced by the two
-    upgrade paths (current tier box + pips, then the next upgrade's buy button). The bottom-row elements move with
-    the centre panel's art (anchors ``hourglass`` / ``cash_icon`` / ``quit_flag``, found by ``calibrate``); the top
-    ones are field-relative. Unconfirmed: the targeting button of a tower without Set Target (assumed in the same
-    box), the power index order (left, centre, right). Pending (``pending_buttons``): the arena's bloon send panel
-    and its camo / regrow toggles, ability / withdraw buttons; the power faces' cooldown look (``power_faces``
-    empty)."""
+    upgrade paths (current tier box + pips, then the next upgrade's buy button). In an arena match the bottom-right
+    is the bloon send panel instead (``screen_calibration/lobby/in_match_arena.png``, pregame): a left chevron, a
+    grid of four columns x two rows (the Top sets over the Bottom sets of BloonSets.json, :data:`SEND_TOP` /
+    :data:`SEND_BOTTOM`), a right chevron, then the Camo and Regen toggles (their badges: the unlock rounds 12 / 8,
+    ``CamoUnlockRound`` / ``RegenUnlockRound``); the opponent's name and lives top-right. The bottom-row elements
+    move with the centre panel's art (anchors ``hourglass`` / ``cash_icon`` / ``quit_flag``, found by
+    ``calibrate``); the top ones are field-relative. Unconfirmed (option ``unconfirmed``): the targeting button of a
+    tower without Set Target (assumed in the same box), the power index order (left, centre, right), every send
+    panel element (one pregame frame). Pending (``pending_buttons``): ability / withdraw buttons; the power faces'
+    cooldown look (``power_faces`` empty)."""
     s = 1.0 / TABLET_REF_PX_PER_CANON
     fx, fy = TABLET_REF_FIELD_PX
     f30, f22 = "oetztype_30_black_stroke", "oetztype_22_black_stroke"
@@ -346,6 +393,15 @@ def tablet_layout() -> HudLayout:
     button("quit", (965.0, 1455.0, 210.0, 80.0), "quit_flag")
     for i, (cx, cy) in enumerate(((965.0, 170.0), (1090.0, 250.0), (1215.0, 170.0))):
         button(f"power:{i}", (cx - 58.0, cy - 58.0, 116.0, 116.0), None)
+    # the arena's send panel (in_match_arena.png, pregame: every cell locked), moving with the centre panel's cash
+    # icon (found on the arena frame; the hourglass is covered there by the rules popup's "Don't show again")
+    for key, (sx, sy) in send_cells_px().items():
+        button(f"send:{key}", (sx - 50.0, sy - 52.0, 100.0, 104.0), "cash_icon")
+    button("send_page_left", (1270.0, 1368.0, 60.0, 106.0), "cash_icon")  # "PrevPage"
+    button("send_page_right", (1852.0, 1366.0, 58.0, 100.0), "cash_icon")  # "NextPage"
+    button("toggle:camo", (1925.0, 1308.0, 125.0, 114.0), "cash_icon")  # "Camo" label over its unlock round (12)
+    button("toggle:regrow", (1925.0, 1424.0, 125.0, 114.0), "cash_icon")  # "Regen" over 8
+    button("send_panel", (1270.0, 1305.0, 790.0, 230.0), "cash_icon")  # extent only: always shown, never clicked
     cells = {"0": tuple(at(x, 1492.0, w, 27.0, "hourglass")
                         for x, w in ((1260.0, 47.0), (1308.0, 46.0), (1355.0, 46.0), (1402.0, 45.0))),
              "1": tuple(at(x, 1492.0, w, 27.0, "hourglass")
@@ -363,21 +419,38 @@ def tablet_layout() -> HudLayout:
                               ("Set Target", "First", "Last", "Close", "Strong")),
         "income_boost_title": TextSpec(at(1420.0, 1280.0, 370.0, 100.0, "hourglass"), f22, 1.0, "", "word",
                                        "hourglass", ("Income Boost",)),
+        # arena: the camo toggle's label, shown with the send panel (no tower selected)
+        "send_camo_label": TextSpec(at(1905.0, 1298.0, 170.0, 60.0, "cash_icon"), f30, 0.75, "", "word",
+                                    "cash_icon", ("Camo",)),
+        # arena: the opponent's lives, top-right (right-aligned after the opponent's name)
+        "opp_lives": TextSpec(at(1890.0, 62.0, 118.0, 58.0), f30, 0.75, "0123456789", "int"),
     }
     return HudLayout(
         name="tablet", anchors=anchors, texts=texts, buttons=buttons, button_anchor=button_anchor,
         upgrade_cells=cells, power_faces={},
-        # practice: the Income Boost title shows while no tower is selected (the arena's closed-panel probe: pending)
-        upgrade_closed_probe=("income_boost_title", "Income Boost"),
+        # no tower selected: the Income Boost title (practice) or the camo toggle's label (arena) shows; "|" separates
+        # the alternatives (readers.hud.HudReader.upgrade_panel)
+        upgrade_closed_probe=("income_boost_title|send_camo_label", "Income Boost|Camo"),
         options={"place_mode": "click",  # shop card, then the field point (take_lobby_shots run 15-17)
                  "use_hotkeys": False,  # unconfirmed on the Steam client
-                 "send_panel_always_open": False, "deselect": "escape", "max_shop": 4, "max_powers": 3,
+                 # the arena's send panel is part of the HUD (no opener); a selected tower's panel replaces it
+                 # (assumed as for the Income Boost panel), and every tower action ends with the deselect
+                 "send_panel_always_open": True, "deselect": "escape", "max_shop": 4, "max_powers": 3,
+                 # bloonset -> right-chevron clicks from page 0 (ActionPlanner.plan pages there and back)
+                 "send_pages": {k: p for k, (p, _r, _c) in send_page_table().items()},
                  # the opponent's field is covered in practice: calibrate mirrors ours about the frame centre
                  "mirror_missing_field": True,
-                 "pending_buttons": ["send_panel", "send:", "toggle:camo", "toggle:regrow", "ability", "withdraw"],
+                 "pending_buttons": ["ability", "withdraw"],
                  "unconfirmed": ["target (a tower without Set Target: assumed in the same box)",
-                                 "power:0..2 order (left, centre, right)", "use_hotkeys"],
-                 "reference_frame": "screen_calibration/lobby/in_match.png (2178x1540 px, 1089x770 pt, mondrian)"},
+                                 "power:0..2 order (left, centre, right)", "use_hotkeys",
+                                 "send:<set> cells (pregame frame only, every cell locked; the set per cell is the "
+                                 "data's order: confirmed by the first sent bloon of each page)",
+                                 "send_page_left / send_page_right (pages 1-3 never seen)",
+                                 "toggle:camo / toggle:regrow (rects only; the on / off look is not known: state "
+                                 "from the ToggleTracker and the sent wave's flags)",
+                                 "send_camo_label (closed-panel probe: its absence with a tower selected not seen)"],
+                 "reference_frame": "screen_calibration/lobby/in_match.png (2178x1540 px, 1089x770 pt, mondrian); "
+                                    "send panel: in_match_arena.png (same window, patch, pregame)"},
         provisional=False)
 
 
