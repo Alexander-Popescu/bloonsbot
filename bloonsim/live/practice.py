@@ -878,12 +878,13 @@ class Navigator:
 
     # ---- the arena (ROADMAP E10) ----
     def keep(self, name: str, shows: str) -> bool:
-        """A named shot into ``shots_dir`` (``screen_calibration/lobby/``, its ``shots.json`` updated) when the
-        capture is not black; False (logged ``skipped``) when blind or there is no ``shots_dir``."""
+        """A named shot into the navigation's own folder ``out`` (the session's nav dir; its ``shots.json`` updated)
+        when the capture is not black; False (logged ``skipped``) when blind or in the match. ``shots_dir``
+        (``screen_calibration/lobby/``) is a read-only reference set: a run never writes there (only
+        ``tools/take_lobby_shots.py`` does, on purpose; E10 match 2 overwrote ``lobby_loadout.png`` /
+        ``lobby_wait.png`` / ``end_loss.png`` there)."""
         from bloonsim.screen.imaging import save_png
 
-        if self.shots_dir is None:
-            return False
         if self.in_match:
             self.refuse_capture(f"shot {name}")
             self.skipped[name] = "in match: memscreen only"
@@ -894,15 +895,14 @@ class Navigator:
             self.log.row("skipped", file=name, reason="black capture (blind)")
             self.say(f"  skipped {name}: black capture (blind)")
             return False
-        d = Path(self.shots_dir)
+        d = self.out
         d.mkdir(parents=True, exist_ok=True)
         save_png(d / name, frame)
         r = self.read()
-        index = load_index(d)
         row = shot_row(name, frame, win)
         row.update(shows=shows, state=r.state, classes=list(r.classes), diagnostic=False, source="arena")
-        index[name] = row
-        (d / "shots.json").write_text(json.dumps(index, indent=1), encoding="utf-8")
+        self.index[name] = row
+        (d / "shots.json").write_text(json.dumps(self.index, indent=1), encoding="utf-8")
         self.log.row("capture", file=str(d / name), state=r.state, classes=list(r.classes),
                      frame=[row["frame_w"], row["frame_h"]], window=[row["w"], row["h"]])
         self.taken.append(name)
@@ -924,8 +924,8 @@ class Navigator:
                 and not r.has(CLASSES["lobby"]))
 
     def end_shot(self) -> None:
-        """The end screen's shot: ``end_training.png`` when wanted (the tool), and ``end_name`` into ``shots_dir``;
-        none in the arena match (:attr:`in_match`)."""
+        """The end screen's shot: ``end_training.png`` when wanted (the tool), and ``end_name`` into the nav folder
+        (:meth:`keep`); none in the arena match (:attr:`in_match`)."""
         if self.in_match:
             return
         self.shot("end_training.png")
@@ -1629,8 +1629,9 @@ class PracticeGame:
 
     def enter_arena(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT, *,
                     shots_dir: Path | None = None) -> ScreenRead:
-        """Main menu -> the Yellow Stadium arena match with ``loadout`` (:meth:`Navigator.enter_arena`); the named
-        shots go to ``shots_dir``. ``nav.lobby_reached`` / ``nav.started`` say how far it got."""
+        """Main menu -> the Yellow Stadium arena match with ``loadout`` (:meth:`Navigator.enter_arena`);
+        ``shots_dir``: the read-only reference set (the carousel's :data:`ARENA_REF`); the run's own shots go to the
+        nav folder. ``nav.lobby_reached`` / ``nav.started`` say how far it got."""
         if loadout:
             loadout_picks(loadout)
         self.nav.shots_dir = Path(shots_dir) if shots_dir is not None else None

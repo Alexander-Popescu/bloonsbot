@@ -214,10 +214,12 @@ def test_arena_route_pages_to_the_first_view_and_enters_the_match(tmp_path):
     assert log.kinds("arena_picker")[0]["visible"] is True and log.kinds("arena_picker")[0]["waited_s"] > 0
     assert log.kinds("rules_popup")[0]["closed"] is True and PR.RULES_POPUP not in fake.cur["classes"]
     assert pg.nav.lobby_reached and pg.nav.started
-    # the lobby's shot before READY only: nothing from the READY press on (memscreen only in the match)
-    assert {p.name for p in shots.iterdir()} == {"lobby_loadout.png", PR.ARENA_REF, "shots.json"}
+    # the lobby's shot before READY only (nothing from the READY press on: memscreen only in the match), into the
+    # nav folder: the reference set (--shots-dir) is read-only
+    assert {p.name for p in shots.iterdir()} == {PR.ARENA_REF}
+    assert {p.name for p in (tmp_path / "nav").glob("*.png")} == {"lobby_loadout.png"}
     assert pg.nav.in_match and log.kinds("in_match_guard")[0]["on"] is True
-    index = json.loads((shots / "shots.json").read_text())
+    index = json.loads((tmp_path / "nav" / "shots.json").read_text())
     assert index["lobby_loadout.png"]["source"] == "arena" and pg.loadout[:3] == list(LOADOUT)
 
 
@@ -340,21 +342,52 @@ def test_a_hard_stop_is_not_retried(tmp_path, why):
     assert not log.kinds("arena_retry")
 
 
-def test_picker_panel_on_the_real_lobby_shots():
-    d = _real_shots()
-    if d is None or not (d / "lobby_wait.png").is_file():
-        pytest.skip("screen_calibration/lobby/lobby_*.png not on disk (git-ignored)")
+def _shot_entry(d: Path, name: str) -> dict:
+    """The reference set's ``shots.json`` row of ``name`` (empty when there is none)."""
+    try:
+        return json.loads((d / "shots.json").read_text()).get(name) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _lobby_shot(d: Path, name: str):
+    """``name`` from the reference set when its recorded classes are the lobby's, else a skip that says why (E10
+    match 2, 2026-11-03, wrote the run's shots into the reference set before it became read-only: ``lobby_wait.png``
+    and ``end_loss.png`` are the CTransitionScreen loading frame now; match 1's lobby frames are lost)."""
     from bloonsim.screen.imaging import load_png
 
-    # match 1: lobby_loadout.png was taken during the intro (no picker), lobby_wait.png with the picker up
-    assert PR.picker_visible(load_png(d / "lobby_loadout.png")) is False
-    assert PR.picker_visible(load_png(d / "lobby_wait.png")) is True
+    if d is None or not (d / name).is_file():
+        pytest.skip(f"screen_calibration/lobby/{name} not on disk (git-ignored)")
+    classes = _shot_entry(d, name).get("classes") or []
+    if "CLobbyScreen" not in classes:
+        pytest.skip(f"{name} is not a lobby frame (recorded classes {classes}): the reference was overwritten by a "
+                    "run (E10 match 2); retake it with tools/take_lobby_shots.py")
+    return load_png(d / name)
+
+
+def test_picker_panel_on_the_real_lobby_shots():
+    """The picker is up on the arena run's ``lobby_loadout.png`` (E10 match 2: taken after :meth:`wait_picker`; match
+    1's intro frame without the picker was overwritten) and on the practice / private loadout stages; not on the
+    practice lobby's map picker."""
+    d = _real_shots()
+    frame = _lobby_shot(d, "lobby_loadout.png")
+    entry = _shot_entry(d, "lobby_loadout.png")
+    if entry.get("source") != "arena":
+        pytest.skip("lobby_loadout.png was not taken by the arena run after the picker wait (a tools/"
+                    "take_lobby_shots.py shot may show the intro)")
+    assert PR.picker_visible(frame) is True
     for n in ("nav_training_loadout.png", "nav_private_loadout.png"):
         if (d / n).is_file():
-            assert PR.picker_visible(load_png(d / n)) is True, n
-    for n in ("nav_training_0.png", "end_loss.png"):
-        if (d / n).is_file():
-            assert PR.picker_visible(load_png(d / n)) is False, n
+            assert PR.picker_visible(_lobby_shot(d, n)) is True, n
+    if (d / "nav_training_0.png").is_file():
+        assert PR.picker_visible(_lobby_shot(d, "nav_training_0.png")) is False
+
+
+def test_picker_panel_on_the_real_lobby_wait_shot():
+    """Match 1's ``lobby_wait.png`` (the lobby after READY!, the picker up). E10 match 2 overwrote it with the loading
+    frame and the run no longer takes it: skipped until the reference is retaken."""
+    frame = _lobby_shot(_real_shots(), "lobby_wait.png")
+    assert PR.picker_visible(frame) is True
 
 
 @pytest.mark.parametrize("how", ["blind", "never"])
@@ -463,7 +496,8 @@ def test_no_capture_from_ready_through_the_end_and_rematch_screens(monkeypatch, 
     assert fake.cur["classes"] == MM and log.kinds("left_match")[-1]["memscreen_only"] is True
     # before READY the lobby shot was taken (and the menu's detector may capture again once the match is left)
     assert any(r["kind"] == "seen" and r.get("file") == "lobby_loadout.png" for r in log.rows)
-    assert {p.name for p in shots.iterdir()} == {"lobby_loadout.png", PR.ARENA_REF, "shots.json"}
+    assert {p.name for p in shots.iterdir()} == {PR.ARENA_REF}  # the reference set is read-only
+    assert {p.name for p in (tmp_path / "nav").glob("*.png")} == {"lobby_loadout.png"}
 
 
 def test_a_capture_asked_for_in_the_match_is_refused_and_logged(tmp_path):
@@ -530,6 +564,9 @@ def test_the_game_exiting_on_the_rematch_screen_is_a_normal_end(monkeypatch, tmp
     assert block["left"] == "game exited after the match" and block["result"] == "loss"
     assert block["shots"] == ["lobby_loadout.png"] and block["end_shot"] is None
     assert "arena: the game exited after the match" in lines
+    # the session's nav dir holds the run's shot; the reference set (--shots-dir) is never written
+    assert {p.name for p in (tmp_path / "shots").iterdir()} == {PR.ARENA_REF}
+    assert (tmp_path / "nav" / "lobby_loadout.png").is_file()
 
 
 def test_no_opponent_within_the_queue_wait_stops_and_nothing_started(tmp_path):

@@ -53,7 +53,9 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   view (page dot 1 lit, the left card checked against ``nav_arena_7.png``; blind: stop) -> the left card (Yellow
   Stadium) -> matchmaking (``--queue-s``) -> the lobby (``--loadout`` picked, READY!) -> the match
   (``practice.Navigator.enter_arena``), runs what ``live --armed --online`` runs until the match ends, leaves, quits.
-  Shots (not when blind) into ``--shots-dir``: ``lobby_loadout.png`` only. From the READY press until the end /
+  ``--shots-dir`` (``screen_calibration/lobby/``) is a read-only reference set (``nav_arena_7.png``); the run's
+  shots (not when blind: ``lobby_loadout.png`` before READY, ``nav_*.png``, ``unknown_*.png``) go to the session's
+  nav dir; only ``tools/take_lobby_shots.py`` writes the reference set. From the READY press until the end /
   rematch screen is left the run reads the memscreen ring only: no capture, no PNG, no window listing (the session's
   window is the last pre-READY capture's, ``PracticeGame.match_window``), no activation (owner, 2026-11-03: "if you
   are using memory there is no reason to take a screenshot"); the game exiting after the match is a normal end
@@ -1411,8 +1413,8 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     ar.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     ar.add_argument("--nav-dir", default=None, help="the navigation's log (default <session dir>/nav)")
     ar.add_argument("--shots-dir", default="screen_calibration/lobby",
-                    help="the arena lobby's shot (lobby_loadout.png; none from READY to the end screen) and the "
-                         "reference first carousel view nav_arena_7.png")
+                    help="the read-only reference set (the first carousel view nav_arena_7.png); never written by a "
+                         "run: its shots go to the nav dir")
     ar.add_argument("--once-file", default=None, help="the attempt record that refuses a second match (default "
                                                       "<nav dir>/arena_once.json)")
     ar.add_argument("--queue-s", type=float, default=120.0, help="matchmaking: wait this long for an opponent")
