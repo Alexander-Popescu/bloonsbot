@@ -1372,7 +1372,12 @@ calibration set (E1).
   in the sim and classified (perception / actuation / verdict / strategy), and
   the plan rewritten from those losses. Depends on: E4, E5, the lobby and session automation (`FEATURE_QUEUE` §7),
   the in-match lobby steps of `FEATURE_QUEUE` §7 (queuing and rank are the owner's). Nothing is sent to an online match
-  without the owner's explicit go.
+  without the owner's explicit go. The reading of each match: `tools/match_reading.py --session <dir>` (branch
+  `match-reading`, 2026-11-02; `docs/io/LIVE_CALIBRATION.md` §8): rounds, actions, the decisions at each rush and leak,
+  the sim replay and the class of the fatal moment with the first fix (on E4 armed run 2: strategy, the line's
+  opening names towers the practice loadout lacks, nothing bought in 44 decisions; on `e10_match1`, patch Arena,
+  lost in round 3: actuation, all 4 BombTower placements failed verify and the trace shows none landed, 19 sends
+  refused by the pending `send_panel`).
 
 ## Why this order
 

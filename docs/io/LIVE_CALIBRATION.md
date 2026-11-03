@@ -540,6 +540,24 @@ the pro p10 is flagged **below pro p10**. Hold times are "not logged" until the 
 * The recordings of step 6b (they stay in `screen_calibration/`; tell us where they are and what each `--label`
   says), including the `t1_timing` capture rate.
 * For step 7: which actions verified, and any that needed different timing or hotkeys.
+* For every match the bot played (E4 / E5 / E10): the session folder (`summary.json`, `lat.jsonl`, `dec.jsonl.gz`,
+  `act.jsonl`) and its reading, written offline with no game:
+
+  ```
+  python3 -I tools/venv_run.py . tools/match_reading.py --session game_data/live_sessions/<name> [--md reading.md]
+  ```
+
+  The reading (ROADMAP E10) takes the trace the summary names (or `--trace`; a Battles TV trace alone works too, its
+  bot-side sections then say "no session logs") and writes, in plain words: the match header (map, mode, room, sides,
+  result, rounds, duration, replay id); a round-by-round table of both players (lives, cash, income, board with tiers,
+  the sends each made, the lives lost and the bloons that leaked); the bot's actions by kind (ok / failed / refused /
+  plan error, reasons, latency, every action that was not ok); the decision rows around every rush and leak against
+  us (threat thinks, fork verdicts and break tick, the fix need and whether it landed before the first lost life,
+  holds, licences, rushes without a rush event, sends the layout could not make); the sim's replay of the trace
+  (first divergence and lives timeline per slot, and the bot's own fork at the fatal moment through
+  `bloonsim.live.predict`); and the class of the fatal moment, the earliest of perception / actuation / verdict /
+  strategy with evidence, with the one fix to make first. `--no-sim` skips the replay, `--json` writes the reading as
+  data.
 
 ## 9. Lobby screenshots (in-match lobby and flag check; `docs/backlog/FEATURE_QUEUE.md` §7)
 

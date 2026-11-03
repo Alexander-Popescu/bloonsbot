@@ -94,6 +94,28 @@ def test_decision_and_position_records_round_trip(tmp_path):
         assert back == [clean(r) for r in recs]
         t = typed(back)
         assert t["header"]["match"] == {"match_id": "m"} and len(t["decisions"]) == 1 and len(t["forks"]) == 1
+    # a live reader (overlay, session report) sees a decision the moment it is written: one flush per decision row
+    # (header / summary too), the fork rows ride along with the next one; gzip via a sync flush (no end marker yet)
+    fork = recs[2]
+    for name in ("live.jsonl", "live.jsonl.gz"):
+        w = JsonlWriter(tmp_path / name)
+        w.write(recs[0])
+        assert read_log(tmp_path / name, live=True) == [clean(recs[0])]
+        w.write(fork)
+        assert read_log(tmp_path / name, live=True) == [clean(recs[0])]  # a fork row alone: not flushed
+        w.write(recs[1])
+        assert read_log(tmp_path / name, live=True) == [clean(r) for r in recs[:1] + [fork, recs[1]]]
+        w.close()
+        assert read_log(tmp_path / name) == [clean(r) for r in recs[:1] + [fork, recs[1]]]
+    gz = tmp_path / "cut.jsonl.gz"  # a cut tail: live stops quietly, the strict reader still raises
+    w = JsonlWriter(gz)
+    w.write(recs[1])
+    with pytest.raises(EOFError):
+        read_log(gz)
+    w.close()
+    plain = tmp_path / "cut.jsonl"
+    plain.write_text(canonical_json(clean(recs[1])) + "\n" + '{"type": "fo', encoding="utf-8")
+    assert read_log(plain, live=True) == [clean(recs[1])]
     with JsonlWriter(tmp_path / "fix.jsonl", volatile=False) as w:
         for r in recs:
             w.write(r)

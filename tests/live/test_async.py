@@ -164,6 +164,46 @@ def test_decisions_never_wait_for_thinks(realtime_run):
             assert len(t) == 4 and t[3] > t[2]
 
 
+def test_realtime_rush_event_think_is_not_cancelled(gd, export):
+    """Real time (the live match's mode, ``lockstep`` off), every new wave a rush event, the periodic think long
+    enough to be in flight at the event: the event cancels the periodic threat think (by design) but its own
+    re-check runs and applies; an event think is cancelled only by a newer rush event before its ready tick (the
+    newer re-check supersedes it). 2026-11-02: the "all threat thinks cancelled" finding on the Battles TV replays
+    was the periodic thinks only (interchange Arena, 20000 ticks, 2 workers: 20 of 61 periodic threat and 12 of 111
+    kill thinks cancelled, 33 of 33 event thinks finished)."""
+    from bloonsim.decision.forkpool import ForkPool
+    from bloonsim.live.loop import DryRunActuator, LiveLoop, make_search_player
+    from bloonsim.match.match import match_info
+
+    feed, clock = tl._feed(gd, export, fast=False, speed=1.0)
+    pool = _SlowForks(ForkPool(gd, 2, verify_recipes=True), 0.02)
+    lp = make_search_player(gd, 0, match_info(feed.importer.ms, gd, 0), clock=clock, pool=pool,
+                            overrides=dict(OVERRIDES, rush_trigger="any", latency_ticks=120), think_mode="deferred")
+    loop = LiveLoop(feed, lp, DryRunActuator(clock), clock, realtime=True)
+    try:
+        summary = loop.run()
+    finally:
+        pool.close()
+    rows = loop.log.rows
+    assert summary["errors"] == 0, summary.get("first_errors")
+    rush = sorted(r["tick"] for r in rows if r["rush_event"])
+    launched = {q[0]: q for r in rows for q in r["thinks_launched"]}
+    ended = {e[0]: (r["tick"], e) for r in rows for e in r["thinks_finished"]}
+    events = [q for q in launched.values() if q[1] == "event"]
+    assert rush and events, (rush, list(launched))
+    for qid, kind, launch, ready in events:
+        if qid not in ended:
+            continue  # in flight when the trace ended
+        tick, e = ended[qid]
+        if e[11]:  # cancelled: only by a newer rush event before its ready tick
+            assert tick in rush and launch < tick < ready, (qid, tick, rush)
+    assert summary["thinks_by_kind"]["event"]["finished"] >= 1, summary["thinks_by_kind"]
+    assert summary["thinks_by_kind"].get("threat", {}).get("cancelled", 0) >= 1, summary["thinks_by_kind"]
+    assert summary["thinks_time_stopped"] == sum(1 for r in rows for e in r["thinks_finished"] if e[10] and not e[11])
+    applied = [v for r in lp.player.rush_events for v in r.get("vuln", ()) if "applied" in v]
+    assert applied, lp.player.rush_events
+
+
 def test_no_fork_on_the_decider_thread(realtime_run):
     loop, lp, summary, pool = realtime_run
     p = lp.player

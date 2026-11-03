@@ -120,8 +120,10 @@ def test_demangle_and_class_table():
     for cls in M.CLASS_STATES:
         assert M.demangle_class(M.mangle_class(cls)) == cls
         assert M.class_state(M.mangle_class(cls)) == M.CLASS_STATES[cls]
-    assert M.class_state("11CGameScreen") == M.UNKNOWN
+    assert M.class_state("11CGameScreen") == "GAME"
+    assert M.class_state("19CSomethingNewScreen") == M.UNKNOWN
     assert set(M.CLASS_STATES.values()) <= set(M.STATE_PRIORITY)
+    assert M.STATE_PRIORITY[-1] == "GAME"  # the host of every in-match overlay: any other state of the subtree wins
 
 
 @pytest.mark.skipif(not BINARY.exists(), reason="binary copy game_data/bin/BTDB-Steam not present")
@@ -143,6 +145,24 @@ def test_overlay_in_the_top_subtree_wins_and_only_the_top_subtree_counts():
     assert M.ScreenReader(w.buf).read().state() == "SPECTATING"
     w.frame([(0, "Game", "CGameScreen"), (1, "Hud", "CSpectatorHudScreen"), (1, "End", "CEndGameScreen")])
     assert M.ScreenReader(w.buf).read().state() == "END_GAME"
+
+
+def test_own_match_classes_seen_on_the_real_client():
+    """Practice / arena runs 2026-11-02: our match is CGameScreen with the tablet HUD children (GAME, so the vote no
+    longer says "top screen not in the table"); its popups, end screen and transition outrank it."""
+    hud = [(0, "Game", "CGameScreen"), (1, "Hud", "CGameHudScreen_Tablet"), (2, "Sel", "CTowerSelectionScreen_Tablet"),
+           (2, "Inc", "CIncomeBoostScreen_Tablet"), (2, "Upg", "CTowerUpgradeScreen_Tablet"),
+           (2, "Aim", "CManualTargetScreen"), (1, "Borders", "CInGameBorders")]
+    w = M.ScreenWriter()
+    w.frame(hud, wall_ns=1_000)
+    s = M.ScreenReader(w.buf).read()
+    assert s.state() == "GAME" and M.memory_vote(s, now_ns=1_000) == ("GAME", "")
+    for cls, want in (("CConfirmationScreen", "POPUP"), ("CEndGameScreen", "END_GAME"),
+                      ("CTransitionScreen", "LOADING"), ("CSpectatorHudScreen", "SPECTATING")):
+        w.frame(hud + [(1, "X", cls)])
+        assert M.ScreenReader(w.buf).read().state() == want, cls
+    w.frame([(0, "Game", "CGameScreen")])  # the bare host, before its HUD is pushed
+    assert M.ScreenReader(w.buf).read().state() == "GAME"
 
 
 # ---- vote merge (design 1b.3: screen wins, memory-only never clicks) ---------------------------------------------
