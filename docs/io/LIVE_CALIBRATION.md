@@ -519,7 +519,7 @@ rematch screen's BACK -> quit. Shots: `lobby_loadout.png`, `lobby_wait.png`, `in
 `in_match_arena.png`, `end_win.png` / `end_loss.png`.
 
 Status 2026-11-02: **match 1 played** (Yellow Stadium, map patch, lost in round 3 with no tower:
-`docs/live/results/e10_match1_2026-11-02.md`). Navigation, the guard, the in-process input and the memory feed
+`game_data/live_sessions/e10_match1/reading.md`). Navigation, the guard, the in-process input and the memory feed
 worked online; the picks were lost in the lobby intro (random loadout) and the rules popup, never closed, most
 likely swallowed every placement. Both fixed on the branch (tests with fakes only); the send panel's measurements
 (4 x 2 tiles, chevrons, camo / regen) are in the reading's §0d, not yet in the layout (pending: sends refused at
