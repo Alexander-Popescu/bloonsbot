@@ -53,12 +53,21 @@ GD = SimpleNamespace(
 # ------------------------------------------------------------------------------------------------------------------
 # the schedule
 # ------------------------------------------------------------------------------------------------------------------
+PLANNED = ["place", "target", "upgrade", "power", "place", "place", "upgrade"] + ["boost"] * 4 + [
+    "send"] * 2 + ["toggle"] * 2 + ["ability", "collect", "sell"]
+
+
 def test_schedule_from_a_loadout_in_the_scripted_order():
-    items = EB.build_schedule(LOADOUT, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS)
-    assert [i.kind for i in items] == (["place"] * 3 + ["upgrade"] * 2 + ["sell", "collect"] + ["boost"] * 4
-                                       + ["send"] * 2 + ["toggle"] * 2 + ["ability", "power", "target"])
-    assert [i.params["tower"] for i in items[:3]] == list(LOADOUT)
-    assert [i.params["path"] for i in items[3:5]] == [0, 1]
+    """bench_2: the farm-first serial cash waits starved the defence (round 5, lives 0, 15 rows never ran). The
+    defence head (the cheapest popping tower, its targeting, its path-1 upgrade) leads, then the power, the farm,
+    the other towers, the second upgrade, the boosts; the collect slot is a fallback; the sell is last."""
+    items = EB.build_schedule(LOADOUT, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS, gd=GD)
+    assert [i.kind for i in items] == PLANNED
+    assert [i.params["tower"] for i in items if i.kind == "place"] == ["BombTower", "BananaFarm", "GlueGunner"]
+    assert [i.defence for i in items[:4]] == [True, True, True, False] and not any(i.defence for i in items[4:])
+    assert [i.params["path"] for i in items if i.kind == "upgrade"] == [0, 1]
+    # without game data the same order (the first popping tower of the loadout)
+    assert EB.build_schedule(LOADOUT, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS) == items
     boosts = [i.params for i in items if i.kind == "boost"]
     assert [(b["index"], b["cost"], b["boost"]) for b in boosts] == [(0, 50.0, 2.0), (1, 300.0, 15.0),
                                                                      (2, 1000.0, 70.0), (3, 7500.0, 700.0)]
@@ -72,9 +81,26 @@ def test_schedule_from_a_loadout_in_the_scripted_order():
     assert [(o["cost"], o["boost"]) for o in offers] == [(50.0, 2.0), (300.0, 15.0), (1000.0, 70.0), (7500.0, 700.0)]
 
 
+def test_defence_head_is_the_cheapest_popping_tower():
+    gd = SimpleNamespace(rules=GD.rules, powers=GD.powers,
+                         towers={**GD.towers, "DartMonkey": _td(200.0, ((90.0,), (100.0,)), "First")})
+    lo = ("BananaFarm", "BombTower", "GlueGunner", "DartMonkey")
+    assert EB.defence_tower(lo, gd) == "DartMonkey" and EB.defence_tower(lo) == "BombTower"
+    assert EB.defence_tower(("BananaFarm", "GlueGunner")) is None
+    items = EB.build_schedule(lo, kinds=("place",), offers=[], send_sets=SENDS, gd=gd)
+    assert [i.params["tower"] for i in items] == ["DartMonkey", "BananaFarm", "BombTower", "GlueGunner"]
+    # no popping tower: the placements first (farm first), then the rest of the order
+    items = EB.build_schedule(("GlueGunner", "BananaFarm"), kinds=("place", "power", "target", "upgrade"),
+                              offers=[], send_sets=SENDS, gd=gd)
+    assert [(i.kind, i.params.get("tower")) for i in items] == [
+        ("place", "BananaFarm"), ("place", "GlueGunner"), ("target", None), ("upgrade", None), ("power", None),
+        ("upgrade", None)]
+    assert not any(i.defence for i in items)
+
+
 def test_kinds_filter_keeps_the_order_and_refuses_unknown_kinds():
     items = EB.build_schedule(("DartMonkey",), kinds=("target", "place", "sell"), offers=[], send_sets=SENDS)
-    assert [i.kind for i in items] == ["place", "sell", "target"]
+    assert [i.kind for i in items] == ["place", "target", "sell"]
     with pytest.raises(ValueError, match="unknown kinds"):
         EB.build_schedule(LOADOUT, kinds=("place", "fly"), offers=[], send_sets=SENDS)
     import argparse
@@ -88,7 +114,8 @@ def test_kinds_filter_keeps_the_order_and_refuses_unknown_kinds():
 # a fake world: the Observation the scripted actuator changes as memory would show it
 # ------------------------------------------------------------------------------------------------------------------
 class FakeWorld:
-    def __init__(self, cash=3000.0, income=100.0, banana_after=5, powers=(("TowerPower_Boost", 2, 0.0),)):
+    def __init__(self, cash=3000.0, income=100.0, banana_after=5, powers=(("TowerPower_Boost", 2, 0.0),),
+                 cash_per_frame=0.0, lives=None, lives_plan=None):
         self.tick = 100
         self.cash, self.income = float(cash), float(income)
         self.towers: dict[int, SimpleNamespace] = {}
@@ -97,16 +124,23 @@ class FakeWorld:
         self.bananas: list[EB.Pickup] = []
         self.banana_after = banana_after
         self._farm_frames = 0
+        self.cash_per_frame = float(cash_per_frame)
+        #: lives (None: the Observation has none); ``lives_plan``: frame -> lives from that frame on
+        self.lives, self.lives_plan, self.frame = lives, dict(lives_plan or {}), 0
 
     def step(self):
         self.tick += 6
+        self.frame += 1
+        self.cash += self.cash_per_frame
+        if self.frame in self.lives_plan:
+            self.lives = self.lives_plan[self.frame]
         if any(t.type_name == "BananaFarm" for t in self.towers.values()):
             self._farm_frames += 1
             if self._farm_frames == self.banana_after and not self.bananas:
                 self.bananas.append(EB.Pickup(0xBA7A, 60.0, 90.0, False, 0.5, 15.0))
 
     def obs(self):
-        me = SimpleNamespace(cash=self.cash, income=self.income, loadout_towers=LOADOUT,
+        me = SimpleNamespace(cash=self.cash, income=self.income, loadout_towers=LOADOUT, lives=self.lives,
                              powers=tuple(SimpleNamespace(power=p, uses_left=u, ready_in=r) for p, u, r in self.powers))
         towers = tuple(SimpleNamespace(**vars(t)) for t in self.towers.values())
         return SimpleNamespace(tick=self.tick, round=3, player=0, me=me, my_board=SimpleNamespace(towers=towers),
@@ -270,8 +304,8 @@ def make_bench(w, *, script=None, dry_run=False, loadout=LOADOUT, kinds=EB.KINDS
     rec = EB.InputRecorder(_Inner(), None, clock)
     act = ScriptedActuator(w, clock, rec, script, dry_run)
     cfg.setdefault("ticket_timeout_s", 2.0)
-    bench = EB.Bench(EB.build_schedule(loadout, kinds, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS), act,
-                     gd=GD, slot=0, clock=clock, spot=lambda obs, t: (40.0 + 25.0 * len(w.towers), 120.0),
+    sched = EB.build_schedule(loadout, kinds, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS, gd=GD)
+    bench = EB.Bench(sched, act, gd=GD, slot=0, clock=clock, spot=lambda obs, t: (40.0 + 25.0 * len(w.towers), 120.0),
                      pickups=lambda st: w.pickups(), screen=screen, recorder=rec, cfg=EB.BenchConfig(**cfg))
     return bench, FakeFeed(w, clock, frames), act
 
@@ -280,9 +314,11 @@ def verdicts(rows):
     return [(r["kind"], r["verdict"]) for r in rows if r["kind"] != "cleanup"]
 
 
-EXPECTED = ([("place", "landed")] * 3 + [("upgrade", "landed")] * 2 + [("sell", "landed"), ("collect", "landed")]
-            + [("boost", "landed")] * 2 + [("boost", "unavailable")] * 2 + [("send", "unavailable")] * 2
-            + [("toggle", "unavailable")] * 2 + [("ability", "skipped"), ("power", "landed"), ("target", "landed")])
+#: the planned order; the banana (5 frames after the farm) is collected inside the +70 button's cash wait
+EXPECTED = ([("place", "landed"), ("target", "landed"), ("upgrade", "landed"), ("power", "landed")]
+            + [("place", "landed")] * 2 + [("upgrade", "landed")] + [("boost", "landed")] * 2
+            + [("collect", "landed")] + [("boost", "unavailable")] * 2 + [("send", "unavailable")] * 2
+            + [("toggle", "unavailable")] * 2 + [("ability", "skipped"), ("sell", "landed")])
 
 
 def test_bench_core_runs_every_kind_and_judges_by_memory():
@@ -291,24 +327,78 @@ def test_bench_core_runs_every_kind_and_judges_by_memory():
     rows = bench.run(feed)
     assert verdicts(rows) == EXPECTED, rows
     assert bench.ended == "schedule done"
+    assert [r["n"] for r in rows] == list(range(1, len(rows) + 1))
     by = {r["item"]: r for r in rows}
-    farm = by["PlaceTower BananaFarm"]
-    assert farm["evidence"]["event"] == "tower_placed" and farm["field"].startswith("event tower_placed")
-    assert farm["clicks"] == [{"t": farm["clicks"][0]["t"], "kind": "click", "x": 101.0, "y": 600.0}]
-    assert farm["t_submit"] <= farm["t_first_input"] <= farm["t_effect"]
-    assert bench.placed == [(1, "BananaFarm"), (2, "GlueGunner"), (3, "BombTower")]
-    # the first tower (the farm) is upgraded on both paths, the last (the bomb) sold, the glue gunner retargeted
-    assert by["UpgradeTower path 1 on the first tower"]["target"].startswith("BananaFarm #1 path 1")
-    assert by["SellTower on the last tower"]["evidence"] == {"event": "tower_sold", "tower_id": 3, "value": 385}
-    assert by["SetTargeting next mode on the first tower that targets"]["target"] == "GlueGunner #2 First -> Last"
-    assert by["CollectAt the first banana of our field"]["target"].startswith("banana 0xba7a")
-    # cash 3000 - 1975 (towers) - 650 (upgrades) + 385 (sale) + 25 (banana) = 785: +2 and +15 bought, not +70 / +700
+    bomb = by["PlaceTower BombTower"]
+    assert bomb["evidence"]["event"] == "tower_placed" and bomb["field"].startswith("event tower_placed")
+    assert bomb["clicks"] == [{"t": bomb["clicks"][0]["t"], "kind": "click", "x": 101.0, "y": 600.0}]
+    assert bomb["t_submit"] <= bomb["t_first_input"] <= bomb["t_effect"]
+    assert bench.placed == [(1, "BombTower"), (2, "BananaFarm"), (3, "GlueGunner")]
+    # the defence head (the bomb) is retargeted and upgraded on both paths, the last tower (the glue gunner) sold
+    assert by["UpgradeTower path 1 on the first tower"]["target"].startswith("BombTower #1 path 1")
+    assert by["UpgradeTower path 2 on the first tower"]["target"].startswith("BombTower #1 path 2")
+    assert by["SellTower on the last tower"]["evidence"] == {"event": "tower_sold", "tower_id": 3, "value": 227}
+    assert by["SetTargeting next mode on the first tower that targets"]["target"] == "BombTower #1 First -> Last"
+    col = by["CollectAt the first banana of our field"]
+    assert col["target"].startswith("banana 0xba7a")
+    assert col["during"] == "IncomeBoost +70 for $1000 (income_boost:2)"
+    # cash 3000 - 1975 (towers) - 500 (upgrades) - 350 (+2, +15) + 25 (banana) = 200 < 1000: not +70 / +700
     b70 = by["IncomeBoost +70 for $1000 (income_boost:2)"]
-    assert b70["reason"].startswith("cash") and "waited 30 s" in b70["reason"]
+    assert b70["reason"].startswith("cash 200") and "waited 30 s" in b70["reason"]
     assert all("unavailable in practice" in r["reason"] for r in rows if r["kind"] in ("send", "toggle"))
     assert "CIncomeBoostScreen_Tablet" in by["SendBloons RedGroup1 (send panel page 0)"]["reason"]
     assert by["UseAbility on the first tower with an ability"]["reason"] == "no own tower with an ability"
     assert w.income == 117.0 and act.closed is False
+    assert bench.planned_order()[0] == "1. PlaceTower BombTower [defence head]"
+    assert bench.planned_order()[-1].startswith("lives guard") and bench.guards == 0  # no lives in this world
+
+
+def test_collect_and_a_cheap_boost_run_inside_a_cash_wait():
+    """The cash wait is a loop: while the Glue Gunner waits for 325, the +2 button (affordable at once), the banana
+    (5 frames after the farm) and the +15 button run; the +70 button only in its own slot."""
+    w = FakeWorld(cash=1700.0, cash_per_frame=5.0)
+    bench, feed, act = make_bench(w, kinds=("place", "boost", "collect"))
+    rows = bench.run(feed)
+    assert [(r["kind"], r["item"].split(" (")[0]) for r in rows] == [
+        ("place", "PlaceTower BombTower"), ("place", "PlaceTower BananaFarm"), ("boost", "IncomeBoost +2 for $50"),
+        ("collect", "CollectAt the first banana of our field"), ("boost", "IncomeBoost +15 for $300"),
+        ("place", "PlaceTower GlueGunner"), ("boost", "IncomeBoost +70 for $1000"),
+        ("boost", "IncomeBoost +700 for $7500")]
+    assert [r["verdict"] for r in rows] == ["landed"] * 7 + ["unavailable"]
+    glue = rows[5]
+    assert all(r["during"] == "PlaceTower GlueGunner" for r in rows[2:5]) and glue["during"] is None
+    # the collect fired mid-wait: before the glue's input, well inside its 120 s window
+    assert rows[3]["t_effect"] < glue["t_submit"] and rows[3]["t_submit"] - rows[1]["t_effect"] < 1.0
+    assert rows[6]["during"] is None and rows[7]["reason"].startswith("cash")
+
+
+def test_collect_waits_in_its_slot_when_no_wait_came_first():
+    w = FakeWorld(cash=3000.0, banana_after=30)
+    bench, feed, act = make_bench(w, kinds=("place", "collect", "sell"))
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "landed")] * 3 + [("collect", "landed"), ("sell", "landed")]
+    assert rows[3]["during"] is None and rows[3]["waited_s"] > 1.0
+
+
+def test_lives_guard_places_a_second_defence_at_most_twice():
+    """Lives below 60 while rows remain: one more defence-head tower (the next spot) before going on; again only
+    when the lives fell further; never a third."""
+    w = FakeWorld(cash=600.0, cash_per_frame=5.0, lives=150, lives_plan={10: 55, 200: 40, 400: 30, 600: 20})
+    bench, feed, act = make_bench(w, kinds=("place", "upgrade"))
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "landed"), ("defence", "landed"), ("upgrade", "landed"),
+                              ("defence", "landed"), ("place", "landed"), ("place", "landed"), ("upgrade", "landed")]
+    g1, g2 = rows[1], rows[3]
+    assert g1["item"] == "PlaceTower BombTower (lives guard 1: lives 55 < 60)" and g1["target"] != rows[0]["target"]
+    assert g2["item"].startswith("PlaceTower BombTower (lives guard 2: lives 40")
+    assert g1["field"] == rows[0]["field"] and g1["evidence"]["type"] == "BombTower"
+    assert bench.guards == 2 and [t for _, t in bench.guard_placed] == ["BombTower"] * 2
+    # guard towers are not the schedule's: the upgrades stay on the first bomb
+    assert bench.placed[0] == (1, "BombTower") and w.towers[1].p1 == 1 and w.towers[1].p2 == 1
+    assert EB.counts(rows) == {"landed": 7}
+    md = EB.render_md({"rows": rows, "t0": bench.t0, "planned_order": bench.planned_order()})
+    assert "- planned order" in md and "lives guard: below 60 lives one more BombTower" in md
+    assert "| defence |" in md
 
 
 def test_ability_refused_by_the_pending_layout_button_is_unavailable():
@@ -326,12 +416,12 @@ def test_an_action_whose_verify_never_comes_is_failed_and_the_bench_goes_on():
     bench, feed, act = make_bench(w, script={"upgrade": "never", "sell": "verify_failed"},
                                   kinds=("place", "upgrade", "sell", "power", "target"))
     rows = bench.run(feed)
-    assert verdicts(rows) == [("place", "landed")] * 3 + [("upgrade", "failed")] * 2 + [
-        ("sell", "failed"), ("power", "landed"), ("target", "landed")]
-    up = rows[3]
+    assert verdicts(rows) == [("place", "landed"), ("target", "landed"), ("upgrade", "failed"), ("power", "landed"),
+                              ("place", "landed"), ("place", "landed"), ("upgrade", "failed"), ("sell", "failed")]
+    up = rows[2]
     assert up["reason"] == "the actuator gave no result within 2 s" and up["evidence"] is None
-    assert rows[5]["reason"] == "verify failed: scripted"
-    # the failed sale changed nothing: the bomb tower is still the bench's and on the board
+    assert rows[7]["reason"] == "verify failed: scripted"
+    # the failed sale changed nothing: the glue gunner (the last tower) is still the bench's and on the board
     assert bench.sold == set() and 3 in w.towers
 
 
@@ -339,7 +429,8 @@ def test_a_raising_action_is_failed_and_the_bench_goes_on():
     w = FakeWorld(cash=3000.0)
     bench, feed, act = make_bench(w, script={"place": "raise"}, kinds=("place", "upgrade", "power"))
     rows = bench.run(feed)
-    assert verdicts(rows) == [("place", "failed")] * 3 + [("upgrade", "skipped")] * 2 + [("power", "landed")]
+    assert verdicts(rows) == [("place", "failed"), ("upgrade", "skipped"), ("power", "landed"), ("place", "failed"),
+                              ("place", "failed"), ("upgrade", "skipped")]
     assert rows[0]["reason"] == "error: submit raised RuntimeError: scripted place error"
 
 
@@ -347,17 +438,17 @@ def test_dry_run_rows_are_dry_run_and_the_dependent_items_skip():
     w = FakeWorld(cash=3000.0)
     bench, feed, act = make_bench(w, dry_run=True, kinds=("place", "upgrade", "sell", "boost"))
     rows = bench.run(feed)
-    assert verdicts(rows)[:3] == [("place", "dry-run")] * 3
-    assert verdicts(rows)[3:6] == [("upgrade", "skipped")] * 2 + [("sell", "skipped")]
+    assert verdicts(rows)[:5] == [("place", "dry-run"), ("upgrade", "skipped"), ("place", "dry-run"),
+                                  ("place", "dry-run"), ("upgrade", "skipped")]
     # the boosts the cash covers (no effect in a dry run: the cash stays 3000), not the 7500 one
-    assert verdicts(rows)[6:] == [("boost", "dry-run")] * 3 + [("boost", "unavailable")]
+    assert verdicts(rows)[5:] == [("boost", "dry-run")] * 3 + [("boost", "unavailable"), ("sell", "skipped")]
 
 
 def test_the_feed_ending_leaves_the_rest_not_run():
     w = FakeWorld(cash=0.0, income=0.0)
     bench, feed, act = make_bench(w, kinds=("place", "target"), frames=20)
     rows = bench.run(feed)
-    assert verdicts(rows) == [("place", "not run")] * 3 + [("target", "not run")]
+    assert verdicts(rows) == [("place", "not run"), ("target", "not run"), ("place", "not run"), ("place", "not run")]
     assert "no frame for 30 s" in rows[0]["reason"] and bench.ended.startswith("no frame")
 
 
@@ -606,8 +697,13 @@ def test_command_kinds_filter(tmp_path):
                  practice_game=factory_for(store), session=fake_session(store))
     assert rc == 0
     rep = json.loads((tmp_path / "s" / "bench.json").read_text())
-    assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == [("place", "landed")] * 3 + [("target", "landed")]
+    assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == [("place", "landed"), ("target", "landed")] + [
+        ("place", "landed")] * 2
     assert rep["kinds"] == ["target", "place"]
+    assert rep["planned_order"][:2] == ["1. PlaceTower BombTower [defence head]",
+                                        "2. SetTargeting next mode on the first tower that targets [defence head]"]
+    md = (tmp_path / "s" / "bench.md").read_text()
+    assert "- planned order" in md and "  - 3. PlaceTower BananaFarm" in md
 
 
 def test_command_a_verify_that_never_comes_is_recorded_failed(tmp_path):
@@ -617,8 +713,8 @@ def test_command_a_verify_that_never_comes_is_recorded_failed(tmp_path):
                  practice_game=factory_for(store), session=fake_session(store, script={"collect": "never"}))
     assert rc == 0
     rows = json.loads((tmp_path / "s" / "bench.json").read_text())["rows"]
-    assert [(r["kind"], r["verdict"]) for r in rows] == [("place", "landed")] * 3 + [("collect", "failed"),
-                                                                                     ("power", "landed")]
+    assert [(r["kind"], r["verdict"]) for r in rows] == [("place", "landed"), ("power", "landed")] + [
+        ("place", "landed")] * 2 + [("collect", "failed")]
 
 
 @pytest.mark.parametrize("how", ["action", "bench", "interrupt"])
@@ -638,7 +734,8 @@ def test_the_quit_path_runs_when_the_bench_raises(tmp_path, how):
     assert Recorded.order == ["launch", "enter", "leave", "quit"] and rep["practice"]["left"] == "ok"
     if how == "action":
         assert rc == 0
-        assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == [("place", "failed")] * 3 + [("power", "landed")]
+        assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == [("place", "failed"), ("power", "landed")] + [
+            ("place", "failed")] * 2
     else:
         assert rc == EB.EXIT_NAV and rep["error"] == "RuntimeError: the bench broke"
         assert [r["verdict"] for r in rep["rows"]] == ["landed", "landed", "not run", "not run"]
@@ -714,7 +811,12 @@ def test_real_chain_on_the_planted_training_trace(monkeypatch, gd, training, tmp
     assert rep["guard"]["ok"] and rep["mode"] == "Training" and rep["map"] == "park"
     assert rep["calibration"] == str(tmp_path / "calib_park.json") and rep["calibration_problems"] == []
     kinds = [r["kind"] for r in rep["rows"]]
-    assert kinds == ["place"] + ["boost"] * 4 + ["send"] * 2 + ["power"], rep["rows"]
+    # a farm only: no defence head; the cheap boosts may run inside a cash wait (rows in finishing order)
+    assert sorted(kinds) == sorted(["place", "power"] + ["boost"] * 4 + ["send"] * 2), rep["rows"]
+    inside = [r["item"] for r in rep["rows"] if r["during"] is not None]
+    planned = [s.split(". ", 1)[1].split(" [")[0] for s in rep["planned_order"] if s[0].isdigit()]
+    assert [r["item"] for r in rep["rows"] if r["during"] is None] == [s for s in planned if s not in inside]
+    assert all("+2 " in s or "+15 " in s for s in inside), inside
     place = rep["rows"][0]
     allowed = {"unavailable", "not run"} | ({"failed"} if armed else {"dry-run"})
     assert place["verdict"] in allowed, place

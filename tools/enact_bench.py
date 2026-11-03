@@ -26,13 +26,35 @@ frame still ends as ``verify failed`` rather than holding the item. Then it leav
 also when an action or the bench raised. The screen is never captured in the match: the only screen input is the
 dylib's memscreen segment (``practice.World.read_screen``: the classes of the top screen's subtree).
 
-The schedule (:func:`build_schedule`, filtered by ``--kinds``), in order:
+The schedule (:func:`build_schedule`, filtered by ``--kinds``; ``bench.md``'s header prints the planned order). In
+bench_2 the old order (the three placements first, each waiting serially for its cash, farm first) starved the
+defence: the practice AI's bloons leaked, the match ended at round 5 and 15 rows never ran. The order now keeps
+lives up first:
 
-1. ``place``: ``PlaceTower`` of each loadout tower, in loadout order, at the first legal spot of the map book for
+1. the **defence head**: ``PlaceTower`` of the cheapest loadout tower that pops bloons (not a BananaFarm /
+   GlueGunner / MonkeyVillage; the game data's price, else the first such in loadout order) at its first legal
+   book spot, then ``SetTargeting`` and ``UpgradeTower`` path 1 on it (cheap; they keep lives up);
+2. ``ActivatePower`` power:0; 3. the other placements (farms first, then loadout order); 4. ``UpgradeTower`` path 2
+   on the first tower; 5. the Income Boost buttons; 6. send / toggle / ability (unavailable in practice);
+7. ``CollectAt`` (only if it has not run earlier, see below); 8. ``SellTower`` on the last tower, last.
+   A loadout without a popping tower: the placements first, then the rest in the same order.
+
+A cash wait is a loop: while the current item waits (``Wait``), each frame the bench also services the **interleaved
+rows**: ``CollectAt`` as soon as a farm stands and an own pickup appears, and the Income Boost buttons of cost at
+most ``interleave_boost_max_cost`` (300: the +2 / +15) as soon as the cash covers them, except while a defence-head
+item waits. Such a row runs at once (its ticket before the waiting item's next try) and is reported in finishing
+order. The +70 / +700 buttons only run in their own slot, within ``--boost-wait-s`` (else ``unavailable`` as
+before). The **lives guard**: when our lives drop below ``guard_lives`` (60) while rows remain, the bench places one
+more defence-head tower (the next legal book spot) before it goes on (a ``defence`` row; the waiting item restarts
+after it), at most ``max_guards`` (2) times, the second only when the lives fell further after the first.
+
+The kinds:
+
+1. ``place``: ``PlaceTower`` of each loadout tower at the first legal spot of the map book for
    that tower on our side (``live.run.ProbePlayer._spot``: book spots, then a grid; ``engine.placement.can_place``
    on the importer's live state), once the cash covers its price (``--cash-wait-s``).
 2. ``upgrade``: ``UpgradeTower`` path 1 then path 2 on the first tower the bench placed (cash wait).
-3. ``sell``: ``SellTower`` on the last tower the bench placed.
+3. ``sell``: ``SellTower`` on the last tower the bench placed (a lives-guard tower is never sold).
 4. ``collect``: ``CollectAt`` on the first banana of our field once one appears (``--collect-wait-s``). The live
    Observation has no collectables (``live/importer.py``: "collectables are not imported"; ``live/gate.py``
    ``my_board.collectables``) and ``MemoryActionPlanner.memory_check`` has no predicate for it (``live/actuate.py``,
@@ -76,6 +98,7 @@ Exit codes: 0 done, 2 no feed / bad calibration, 3 refused (stop file present, g
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import signal
@@ -95,9 +118,11 @@ from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, Reject
                                     SendBloons, SetTargeting, UpgradeTower, UseAbility)
 from bloonsim.screen.actuator import DryRunBackend, PlanError, Step  # noqa: E402
 
-#: the action kinds, in schedule order
+#: the action kinds (``--kinds``; the schedule's order is :func:`build_schedule`'s)
 KINDS: tuple[str, ...] = ("place", "upgrade", "sell", "collect", "boost", "send", "toggle", "ability", "power",
                           "target")
+#: towers that do not pop bloons (never the defence head)
+NON_DEFENCE: frozenset[str] = frozenset({"BananaFarm", "GlueGunner", "MonkeyVillage"})
 DEFAULT_LOADOUT: tuple[str, ...] = ("BananaFarm", "GlueGunner", "BombTower")
 #: verdicts
 LANDED, FAILED, UNAVAILABLE, SKIPPED, DRY_RUN, NOT_RUN, CLEANUP = (
@@ -105,6 +130,7 @@ LANDED, FAILED, UNAVAILABLE, SKIPPED, DRY_RUN, NOT_RUN, CLEANUP = (
 #: the memory field that confirms each kind (the row's ``field``)
 FIELDS: dict[str, str] = {
     "place": "event tower_placed (importer: a new tower record of our slot: type, x, y, spent)",
+    "defence": "event tower_placed (importer: a new tower record of our slot: type, x, y, spent)",
     "upgrade": "event tower_upgraded (tower record ul0 / ul1: the path's tier)",
     "sell": "event tower_sold (tower record removed)",
     "collect": "frame task record CCollectableTask of our slot gone or dead (cursor pull CCollectCollectableTask, "
@@ -154,6 +180,8 @@ class Item:
     kind: str
     label: str
     params: Mapping[str, Any] = field(default_factory=dict)
+    #: part of the defence head (or a lives-guard row): no Income Boost is interleaved while it waits
+    defence: bool = False
 
 
 def income_boost_offers(root: str | Path | None = None) -> tuple[list[dict[str, float]], str]:
@@ -188,10 +216,26 @@ def send_sets_by_page() -> dict[int, str]:
     return out
 
 
+def defence_tower(loadout: Sequence[str], gd: Any = None) -> str | None:
+    """The cheapest loadout tower that pops bloons (``gd``'s base cost; no ``gd`` / no price: loadout order)."""
+    cands = [(i, t) for i, t in enumerate(loadout) if t not in NON_DEFENCE]
+    if not cands:
+        return None
+
+    def price(it: tuple[int, str]) -> tuple[float, int]:
+        try:
+            return float(gd.towers[it[1]].base_cost), it[0]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return math.inf, it[0]
+
+    return min(cands, key=price)[1] if gd is not None else cands[0][1]
+
+
 def build_schedule(loadout: Sequence[str], kinds: Iterable[str] = KINDS, *,
                    offers: Sequence[Mapping[str, float]] | None = None,
-                   send_sets: Mapping[int, str] | None = None) -> list[Item]:
-    """The scripted actions for ``loadout`` (module docstring), restricted to ``kinds`` (schedule order kept)."""
+                   send_sets: Mapping[int, str] | None = None, gd: Any = None) -> list[Item]:
+    """The scripted actions for ``loadout`` in the planned order (module docstring), restricted to ``kinds``.
+    ``gd``: game data, for the cheapest defence tower."""
     want = set(kinds)
     bad = sorted(want - set(KINDS))
     if bad:
@@ -200,37 +244,38 @@ def build_schedule(loadout: Sequence[str], kinds: Iterable[str] = KINDS, *,
         offers = income_boost_offers()[0]
     if send_sets is None:
         send_sets = send_sets_by_page()
-    out: list[Item] = []
-    for kind in KINDS:
-        if kind not in want:
-            continue
-        if kind == "place":
-            out += [Item("place", f"PlaceTower {t}", {"tower": t, "index": i}) for i, t in enumerate(loadout)]
-        elif kind == "upgrade":
-            out += [Item("upgrade", f"UpgradeTower path {p + 1} on the first tower", {"path": p}) for p in (0, 1)]
-        elif kind == "sell":
-            out.append(Item("sell", "SellTower on the last tower"))
-        elif kind == "collect":
-            out.append(Item("collect", "CollectAt the first banana of our field"))
-        elif kind == "boost":
-            out += [Item("boost", f"IncomeBoost +{o['boost']:g} for ${o['cost']:g} (income_boost:{i})",
-                         {"index": i, "cost": float(o["cost"]), "boost": float(o["boost"])})
-                    for i, o in enumerate(offers)]
-        elif kind == "send":
-            out += [Item("send", f"SendBloons {send_sets[p]} (send panel page {p})", {"bloonset": send_sets[p],
-                                                                                      "page": p})
-                    for p in (0, 1) if p in send_sets]
-        elif kind == "toggle":
-            bs = send_sets.get(0, "RedGroup1")
-            out += [Item("toggle", f"toggle {k} (SendBloons {bs} with {k})", {"key": k, "bloonset": bs})
-                    for k in ("camo", "regrow")]
-        elif kind == "ability":
-            out.append(Item("ability", "UseAbility on the first tower with an ability"))
-        elif kind == "power":
-            out.append(Item("power", "ActivatePower power:0"))
-        elif kind == "target":
-            out.append(Item("target", "SetTargeting next mode on the first tower that targets"))
-    return out
+    head = defence_tower(loadout, gd)
+    places = [Item("place", f"PlaceTower {t}", {"tower": t, "index": i}) for i, t in enumerate(loadout)]
+    lead = [Item(p.kind, p.label, p.params, defence=True) for p in places if p.params["tower"] == head][:1]
+    rest = [p for p in places if not lead or p.params["index"] != lead[0].params["index"]]
+    rest.sort(key=lambda p: (p.params["tower"] != "BananaFarm", p.params["index"]))
+    by: dict[str, list[Item]] = {
+        "place": lead + rest,
+        "upgrade": [Item("upgrade", f"UpgradeTower path {p + 1} on the first tower", {"path": p}) for p in (0, 1)],
+        "sell": [Item("sell", "SellTower on the last tower")],
+        "collect": [Item("collect", "CollectAt the first banana of our field")],
+        "boost": [Item("boost", f"IncomeBoost +{o['boost']:g} for ${o['cost']:g} (income_boost:{i})",
+                       {"index": i, "cost": float(o["cost"]), "boost": float(o["boost"])})
+                  for i, o in enumerate(offers)],
+        "send": [Item("send", f"SendBloons {send_sets[p]} (send panel page {p})", {"bloonset": send_sets[p],
+                                                                                   "page": p})
+                 for p in (0, 1) if p in send_sets],
+        "toggle": [Item("toggle", f"toggle {k} (SendBloons {send_sets.get(0, 'RedGroup1')} with {k})",
+                        {"key": k, "bloonset": send_sets.get(0, "RedGroup1")}) for k in ("camo", "regrow")],
+        "ability": [Item("ability", "UseAbility on the first tower with an ability")],
+        "power": [Item("power", "ActivatePower power:0")],
+        "target": [Item("target", "SetTargeting next mode on the first tower that targets")],
+    }
+    by = {k: (v if k in want else []) for k, v in by.items()}
+    defended = bool(by["place"]) and by["place"][0].defence
+
+    def head_item(it: Item) -> Item:
+        return Item(it.kind, it.label, it.params, defence=defended)
+
+    first_places, later_places = (by["place"][:1], by["place"][1:]) if defended else (by["place"], [])
+    return (first_places + [head_item(i) for i in by["target"]] + [head_item(i) for i in by["upgrade"][:1]]
+            + by["power"] + later_places + by["upgrade"][1:] + by["boost"] + by["send"] + by["toggle"]
+            + by["ability"] + by["collect"] + by["sell"])
 
 
 def parse_kinds(s: str) -> tuple[str, ...]:
@@ -493,6 +538,12 @@ class BenchConfig:
     #: and the memscreen classes)
     mode: str | None = "Training"
     send_panel: bool | None = None
+    #: the cash wait services the collect row and the Income Boost buttons up to this cost (module docstring)
+    interleave: bool = True
+    interleave_boost_max_cost: float = 300.0
+    #: the lives guard: below this many lives one more defence-head tower, at most ``max_guards`` times
+    guard_lives: float = 60.0
+    max_guards: int = 2
 
 
 @dataclass
@@ -510,6 +561,10 @@ class _Cur:
     cleaned: bool = False
     screen_before: list[str] | None = None
     last_wait: Wait | None = None
+    #: the item's place in the schedule (an item put back returns there; -1: a lives-guard row)
+    pos: int = 0
+    #: run inside another item's cash wait: that item's label
+    during: str | None = None
 
 
 class Bench:
@@ -542,19 +597,48 @@ class Bench:
         self.out = out or (lambda s: None)
         self.on_row = on_row
         self.rows: list[dict[str, Any]] = []
-        #: (tower id, type) of the towers the bench placed and memory confirmed, in order
+        #: (tower id, type) of the towers the bench's place rows placed and memory confirmed, in order
         self.placed: list[tuple[int, str]] = []
+        #: the same for the lives guard's defence rows (never upgraded, retargeted or sold)
+        self.guard_placed: list[tuple[int, str]] = []
         self.sold: set[int] = set()
         self.screen_at_start: list[str] | None = None
         self.t0: float | None = None
         self.ended: str | None = None
-        self._k = 0
+        #: the defence head's tower (the lives guard places more of it); None: no guard
+        self.defence_tower: str | None = next((str(i.params["tower"]) for i in self.schedule
+                                               if i.kind == "place" and i.defence), None)
+        self.guards = 0
+        #: the items not started yet, (schedule position, item), in order
+        self._todo: list[tuple[int, Item]] = list(enumerate(self.schedule))
         self._cur: _Cur | None = None
+        #: an interleaved item (collect / boost) running inside the current item's cash wait
+        self._side: _Cur | None = None
+        self._ids = 0
+        self._row_n = 0
+        self._lives: float | None = None
+        self._guard_lives = math.inf
         self._last_st: Any = None
 
     @property
     def dry_run(self) -> bool:
         return bool(getattr(self.act, "dry_run", False))
+
+    def planned_order(self) -> list[str]:
+        """The schedule as ``bench.md``'s header prints it."""
+        out = []
+        for k, it in enumerate(self.schedule, 1):
+            note = " [defence head]" if it.defence else ""
+            if it.kind == "collect":
+                note = " [as soon as a farm stands and a banana appears, inside any cash wait; else here]"
+            elif (it.kind == "boost" and self.cfg.interleave
+                  and float(it.params.get("cost", math.inf)) <= self.cfg.interleave_boost_max_cost):
+                note = " [also inside a cash wait once affordable, not the defence head's]"
+            out.append(f"{k}. {it.label}{note}")
+        if self.defence_tower is not None and self.cfg.max_guards > 0:
+            out.append(f"lives guard: below {self.cfg.guard_lives:g} lives one more {self.defence_tower} at the next "
+                       f"book spot before going on (a defence row), at most {self.cfg.max_guards}")
+        return out
 
     # ---- the loop ----
     def run(self, feed: Any) -> list[dict[str, Any]]:
@@ -563,7 +647,7 @@ class Bench:
         self.t0 = self.clock()
         self.screen_at_start = self._classes()
         try:
-            while self._k < len(self.schedule) or self._cur is not None:
+            while self._todo or self._cur is not None or self._side is not None:
                 if getattr(feed, "done", False):
                     self.ended = str(getattr(feed, "ended", None) or "feed done")
                     break
@@ -587,47 +671,74 @@ class Bench:
     def _finish_open(self) -> None:
         """The run ended: the open item gets its verdict if the actuator has it, the rest are "not run"."""
         why = self.ended or "the run stopped"
-        cur = self._cur
-        if cur is not None:
+        for cur in (self._side, self._cur):
+            if cur is None:
+                continue
             if cur.ticket is not None:
                 self._poll()
             row = self._actuator_row(cur.ticket) if cur.ticket is not None else None
-            if row is not None:
+            if row is not None and not cur.cleanup:
                 self._judge(cur, row)
             else:
-                self._done(cur, NOT_RUN if cur.ticket is None else FAILED,
-                           f"the run ended ({why}) before " + ("the action" if cur.ticket is None else "its verdict"))
-        while self._k < len(self.schedule):
-            item = self.schedule[self._k]
-            self._k += 1
-            self._done(_Cur(len(self.rows) + 1, item, self.clock()), NOT_RUN, f"the run ended ({why})")
+                self._done(cur, NOT_RUN if cur.ticket is None or cur.cleanup else FAILED,
+                           f"the run ended ({why}) before " + ("its verdict" if cur.ticket is not None
+                                                               and not cur.cleanup else "the action"))
+        self._side = self._cur = None
+        while self._todo:
+            pos, item = self._todo.pop(0)
+            self._done(self._start(pos, item, self.clock(), quiet=True), NOT_RUN, f"the run ended ({why})")
+
+    def _start(self, pos: int, item: Item, now: float, *, during: _Cur | None = None, quiet: bool = False) -> _Cur:
+        self._ids += 1
+        cur = _Cur(self._ids, item, now, pos=pos, during=None if during is None else during.item.label)
+        if not quiet:
+            self.out(f"bench {cur.n}: {item.label}" + (f" (inside the wait of: {during.item.label})"
+                                                         if during is not None else ""))
+        return cur
+
+    def _put_back(self, cur: _Cur) -> None:
+        """An item that has not sent its action returns to its place in the schedule (it restarts later)."""
+        if cur.pos >= 0:
+            bisect.insort(self._todo, (cur.pos, cur.item), key=lambda pi: pi[0])
 
     def tick(self, st: Any) -> None:
-        """One frame: start the next item, submit its action once its precondition holds, judge a finished one."""
+        """One frame: a ticket in flight first (the interleaved one, then the current one); the lives guard; then
+        the current item (started from the schedule if none): submit its action once its precondition holds, else,
+        while it waits, an interleaved row whose action is possible now."""
         now = self.clock()
-        if self._cur is None:
-            if self._k >= len(self.schedule):
+        self._lives = _num(getattr(getattr(st.observation, "me", None), "lives", None))
+        for c in (self._side, self._cur):
+            if c is not None and c.ticket is not None:
+                self._ticket(c, now)
                 return
-            item = self.schedule[self._k]
-            self._k += 1
-            self._cur = _Cur(len(self.rows) + 1, item, now)
-            self.out(f"bench {self._cur.n}: {item.label}")
-        cur = self._cur
-        if cur.ticket is not None:
-            row = self._actuator_row(cur.ticket)
-            if row is not None:
-                if cur.cleanup:
-                    self._cleanup_row(cur, row)
-                    cur.ticket, cur.cleanup = None, False
-                    return
-                self._judge(cur, row)
-            elif now - (cur.t_submit or now) > self.cfg.ticket_timeout_s:
-                if cur.cleanup:
-                    cur.ticket, cur.cleanup = None, False
-                    self.out(f"bench {cur.n}: the deselect cleanup gave no result")
-                    return
-                self._done(cur, FAILED, f"the actuator gave no result within {self.cfg.ticket_timeout_s:g} s")
+        if self._side is not None:  # its panel cleanup is done: its action now
+            self._advance(self._side, st, now)
             return
+        self._guard(now)
+        if self._cur is None:
+            if not self._todo:
+                return
+            pos, item = self._todo.pop(0)
+            self._cur = self._start(pos, item, now)
+        self._advance(self._cur, st, now)
+
+    def _ticket(self, cur: _Cur, now: float) -> None:
+        row = self._actuator_row(cur.ticket)
+        if row is not None:
+            if cur.cleanup:
+                self._cleanup_row(cur, row)
+                cur.ticket, cur.cleanup = None, False
+                return
+            self._judge(cur, row)
+        elif now - (cur.t_submit or now) > self.cfg.ticket_timeout_s:
+            if cur.cleanup:
+                cur.ticket, cur.cleanup = None, False
+                self.out(f"bench {cur.n}: the deselect cleanup gave no result")
+                return
+            self._done(cur, FAILED, f"the actuator gave no result within {self.cfg.ticket_timeout_s:g} s")
+
+    def _advance(self, cur: _Cur, st: Any, now: float) -> None:
+        side = cur is self._side
         try:
             r = self.resolve(cur.item, st)
         except Exception as e:  # noqa: BLE001 - a bench bug on one item: recorded, the bench goes on
@@ -637,10 +748,16 @@ class Bench:
             self._done(cur, r.verdict, r.reason)
             return
         if isinstance(r, Wait):
+            if side:  # the chance passed during its panel cleanup: back to its place
+                self._side = None
+                self._put_back(cur)
+                return
             cur.last_wait = r
             window = self._window(cur.item.kind)
             if now - cur.t_begin >= window:
                 self._done(cur, r.verdict, f"{r.reason} (waited {window:g} s)")
+                return
+            self._interleave(cur, st, now)
             return
         action, target = r
         if not self.dry_run and not cur.cleaned and self._panel_open():
@@ -651,6 +768,50 @@ class Bench:
         cur.action, cur.target = action, target
         cur.screen_before = self._classes()
         self._submit(cur, action, st)
+
+    def _interleavable(self, item: Item, waiting: _Cur) -> bool:
+        if not self.cfg.interleave:
+            return False
+        if item.kind == "collect":
+            return True
+        return (item.kind == "boost" and not waiting.item.defence
+                and float(item.params.get("cost", math.inf)) <= self.cfg.interleave_boost_max_cost)
+
+    def _interleave(self, waiting: _Cur, st: Any, now: float) -> None:
+        """The cash wait's loop: the first collect / cheap boost row whose action is possible now runs at once."""
+        for k, (pos, item) in enumerate(self._todo):
+            if not self._interleavable(item, waiting):
+                continue
+            try:
+                r = self.resolve(item, st)
+            except Exception:  # noqa: BLE001 - it gets its own verdict in its slot
+                continue
+            if not isinstance(r, tuple):
+                continue
+            del self._todo[k]
+            self._side = self._start(pos, item, now, during=waiting)
+            self._advance(self._side, st, now)
+            return
+
+    def _guard(self, now: float) -> None:
+        """The lives guard: lives below ``guard_lives`` (and below the lives at the last guard row's end) while rows
+        remain: a defence row runs now; the waiting item goes back to its place."""
+        lives, cur = self._lives, self._cur
+        if (self.defence_tower is None or self.guards >= self.cfg.max_guards or lives is None
+                or lives >= self.cfg.guard_lives or lives >= self._guard_lives):
+            return
+        if not self._todo and cur is None:
+            return
+        if cur is not None and cur.item.defence and cur.item.kind in ("place", "defence"):
+            return  # a defence placement is already the next action
+        self.guards += 1
+        self._guard_lives = lives
+        if cur is not None:
+            self._put_back(cur)
+        tower = self.defence_tower
+        item = Item("defence", f"PlaceTower {tower} (lives guard {self.guards}: lives {lives:g} < "
+                               f"{self.cfg.guard_lives:g})", {"tower": tower, "guard": self.guards}, defence=True)
+        self._cur = self._start(-1, item, now)
 
     def _submit(self, cur: _Cur, action: Any, st: Any) -> None:
         cur.rec_i = len(self.recorder.events) if self.recorder is not None else 0
@@ -675,8 +836,8 @@ class Bench:
 
     def _window(self, kind: str) -> float:
         c = self.cfg
-        return {"place": c.cash_wait_s, "upgrade": c.cash_wait_s, "collect": c.collect_wait_s, "boost": c.boost_wait_s,
-                "power": c.power_wait_s}.get(kind, 0.0)
+        return {"place": c.cash_wait_s, "defence": c.cash_wait_s, "upgrade": c.cash_wait_s,
+                "collect": c.collect_wait_s, "boost": c.boost_wait_s, "power": c.power_wait_s}.get(kind, 0.0)
 
     # ---- preconditions -> actions ----
     def _own(self, obs: Any) -> list[Any]:
@@ -709,7 +870,7 @@ class Bench:
         """``(action, target text)``, a :class:`Wait` or a :class:`Verdict` for ``item`` on frame ``st``."""
         obs = st.observation
         kind, p = item.kind, item.params
-        if kind == "place":
+        if kind in ("place", "defence"):
             tower = str(p["tower"])
             lo = tuple(obs.me.loadout_towers or ())
             if lo and tower not in lo:
@@ -860,8 +1021,9 @@ class Bench:
 
     def _note_effect(self, cur: _Cur, eff: Mapping[str, Any]) -> None:
         kind = cur.item.kind
-        if kind == "place" and eff.get("tower_id") is not None:
-            self.placed.append((int(eff["tower_id"]), str(eff.get("type") or cur.item.params.get("tower"))))
+        if kind in ("place", "defence") and eff.get("tower_id") is not None:
+            (self.placed if kind == "place" else self.guard_placed).append(
+                (int(eff["tower_id"]), str(eff.get("type") or cur.item.params.get("tower"))))
         elif kind == "sell" and eff.get("tower_id") is not None:
             self.sold.add(int(eff["tower_id"]))
 
@@ -885,7 +1047,8 @@ class Bench:
             ts = cur.t_submit
         if ti is None and clicks:
             ti = clicks[0]["t"]
-        out = {"n": cur.n, "kind": cur.item.kind, "item": cur.item.label, "params": dict(cur.item.params),
+        self._row_n += 1
+        out = {"n": self._row_n, "kind": cur.item.kind, "item": cur.item.label, "params": dict(cur.item.params),
                "action": None if cur.action is None else repr(cur.action), "target": cur.target,
                "clicks": clicks, "t_submit": _r(ts), "t_first_input": _r(ti), "t_effect": _r(te), "t_verified": _r(tv),
                "submit_to_input_ms": _ms(ts, ti), "input_to_effect_ms": _ms(ti, te),
@@ -894,9 +1057,14 @@ class Bench:
                "verify_tick": r.get("verify_tick"), "screen_before": cur.screen_before,
                "screen_after": self._classes() if cur.t_submit is not None else None,
                "actuator": {k: r.get(k) for k in ("seq", "ok", "reason", "plan_error", "rejected", "attempts",
-                                                   "t_last_input")} if r else None}
+                                                   "t_last_input")} if r else None,
+               "during": cur.during}
         if self._cur is cur:
             self._cur = None
+        if self._side is cur:
+            self._side = None
+        if cur.item.kind == "defence" and self._lives is not None:
+            self._guard_lives = min(self._guard_lives, self._lives)
         self._emit(out)
         self.out(f"bench {cur.n}: {cur.item.label}: {verdict.upper()}" + (f" ({reason})" if reason else ""))
 
@@ -972,8 +1140,12 @@ def render_md(report: Mapping[str, Any]) -> str:
              f"- guard: {report.get('guard')}",
              f"- calibration: {report.get('calibration')}",
              f"- screen at the start (memscreen): {report.get('screen_at_start')}",
-             f"- ended: {report.get('ended')}; verdicts {counts(rows)}", "",
-             "Times are seconds from the bench start (t0 = the first frame); clicks are window points.", "",
+             f"- ended: {report.get('ended')}; verdicts {counts(rows)}"]
+    planned = list(report.get("planned_order") or ())
+    if planned:
+        lines += ["- planned order (rows below are in finishing order; an interleaved row says inside whose wait "
+                  "in bench.json `during`):"] + [f"  - {s}" for s in planned]
+    lines += ["", "Times are seconds from the bench start (t0 = the first frame); clicks are window points.", "",
              "| # | kind | target | clicks (window pt) | t_submit -> t_first_input -> t_effect | verdict | reason | "
              "evidence (field) |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -1125,7 +1297,7 @@ def bench_match(a: Any, reader: Any, imp: Any, slot: int, *, game: Any, out: Cal
     bcfg = BenchConfig(cash_wait_s=a.cash_wait_s, collect_wait_s=a.collect_wait_s, boost_wait_s=a.boost_wait_s,
                        power_wait_s=a.power_wait_s, ticket_timeout_s=window + slack + 10.0,
                        max_s=a.max_s, mode=guard.mode)
-    schedule = build_schedule(a.loadout, a.kinds, offers=report.get("income_boost_offers"))
+    schedule = build_schedule(a.loadout, a.kinds, offers=report.get("income_boost_offers"), gd=gd)
     screen = getattr(getattr(game, "world", None), "read_screen", None)
     bench = Bench(schedule, act, gd=gd, slot=slot, clock=feed.clock, spot=helpers["spot"],
                   pickups=helpers["pickups"], track_point=helpers["track_point"], screen=screen, recorder=recorder,
@@ -1164,7 +1336,7 @@ def _report_base(a: Any, offers: Sequence[Mapping[str, float]], source: str) -> 
             "loadout_seen": None, "kinds": list(a.kinds), "mode": None, "map": None, "slot": None, "guard": None,
             "calibration": None, "screen_at_start": None, "income_boost_offers": [dict(o) for o in offers],
             "income_boost_source": source, "t0": None, "rows": [], "counts": {}, "by_kind": {}, "ended": None,
-            "practice": None, "actuator": None}
+            "practice": None, "actuator": None, "planned_order": None}
 
 
 def _snapshot(report: Mapping[str, Any]) -> dict[str, Any]:
@@ -1176,6 +1348,8 @@ def _snapshot(report: Mapping[str, Any]) -> dict[str, Any]:
         out["screen_at_start"] = b.screen_at_start
         out["bench_ended"] = b.ended
         out["placed"] = [list(p) for p in b.placed]
+        out["guard_placed"] = [list(p) for p in b.guard_placed]
+        out["planned_order"] = b.planned_order()
     out["counts"] = counts(out.get("rows") or ())
     out["by_kind"] = by_kind(out.get("rows") or ())
     return out
@@ -1214,7 +1388,8 @@ def parse_args(argv: Sequence[str] | None) -> Any:
                                                         "bench.json, bench.md")
     p.add_argument("--loadout", type=_loadout_arg, default=DEFAULT_LOADOUT,
                    help=f"the practice lobby's picks (default {','.join(DEFAULT_LOADOUT)})")
-    p.add_argument("--kinds", type=parse_kinds, default=KINDS, help=f"of {','.join(KINDS)} (schedule order kept)")
+    p.add_argument("--kinds", type=parse_kinds, default=KINDS,
+                   help=f"of {','.join(KINDS)} (the planned order kept: defence head first)")
     p.add_argument("--calib", default="screen_calibration/calib_{map}.json",
                    help="calibration JSON; {map} / {side} filled from the match (calib_tablet.json fallback)")
     p.add_argument("--hotkeys", choices=("layout", "on", "off"), default="layout")
