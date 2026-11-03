@@ -104,10 +104,20 @@ CLASS_STATES: dict[str, str] = {
     # the cross-promotion ad ("Enjoying Bloons TD Battles? ... GET IT / BACK") the client opens after a match's HOME
     # (practice run 2026-11-02 22:02): dismissed like the news panel, with its BACK (never GET IT)
     "CCrossPromoPopup": "NEWS",
+    # our own match on the real client (practice / arena runs 2026-11-02): CGameScreen on top with the HUD children
+    # below; a CConfirmationScreen (POPUP) or CEndGameScreen (END_GAME) child outranks them, and a Battles TV replay's
+    # CSpectatorHudScreen (SPECTATING) does too: GAME is the lowest priority, so the spectating states are unchanged
+    "CGameScreen": "GAME",
+    "CGameHudScreen_Tablet": "GAME",
+    "CTowerSelectionScreen_Tablet": "GAME",
+    "CIncomeBoostScreen_Tablet": "GAME",
+    "CTowerUpgradeScreen_Tablet": "GAME",
+    "CManualTargetScreen": "GAME",
+    "CInGameBorders": "GAME",
 }
 #: which state wins when several screens of the top screen's subtree map to one (an overlay beats its host)
 STATE_PRIORITY: tuple[str, ...] = ("DISCONNECT", "LOGIN", "POPUP", "NEWS", "END_GAME", "LOADING", "SPECTATE_WAIT",
-                                   "SPECTATING", "REPLAY_LIST", "PLAYER_STATS", "LEADERBOARD", "MAIN_MENU")
+                                   "SPECTATING", "REPLAY_LIST", "PLAYER_STATS", "LEADERBOARD", "MAIN_MENU", "GAME")
 
 
 def demangle_class(name: str) -> str:
