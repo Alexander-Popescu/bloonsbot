@@ -65,6 +65,13 @@ FARM_CLUSTER_WEIGHT = 0.05
 ROUTE_SAMPLE_STEP_PX = 2.0
 #: Two positions closer than this (px) count as the same spot (blacklists, tower identification).
 SAME_SPOT_PX = 1.0
+#: [dec-spot-margin] a scored spot (``SpotPlanner.choose``) must also pass the mask test at (x +- M, y) and (x, y +- M),
+#: M = this many side px: a spot on the edge of the placeable area is refused by the client when the sim's mask is a
+#: few units off (E10 match 1: four BombTower placements at (126, 210) / (138, 102) on patch reached the client and
+#: nothing was bought; (134, 210) fails the sim mask). 0 turns the rule off. When no candidate passes it, ``choose``
+#: falls back to the old rule (the best mask-valid free spot), so a planner never loses its spot. Explicit (recorded
+#: pro) and book spots are not margin-tested: they keep winning over a scored spot (``ScriptedPlayer._choose_spot``).
+SPOT_MARGIN_PX = 8.0
 #: Round phases that mean "between rounds" (case-insensitive). WS5's builder emits PRE_GAME / ROUND / BETWEEN / OVER.
 BETWEEN_ROUND_PHASES = ("pre_game", "pregame", "between", "between_rounds", "waiting", "intermission")
 
@@ -515,11 +522,15 @@ def _sample_routes(routes: Sequence[Sequence[np.ndarray]], step: float) -> tuple
 
 class SpotPlanner:
     """Ranks candidate tower centres on a grid by path coverage (path length within range, weighted by where on
-    the route it is) and returns the best mask-valid, non-overlapping one. Deterministic: ties keep grid order
+    the route it is) and returns the best mask-valid, non-overlapping one whose four ``margin`` neighbours are
+    mask-valid too (:data:`SPOT_MARGIN_PX`; none such: the best mask-valid one). Deterministic: ties keep grid order
     (rows top to bottom, then x)."""
 
-    def __init__(self, geom: FieldGeometry, grid_step: float = 4.0, sample_step: float = ROUTE_SAMPLE_STEP_PX):
+    def __init__(self, geom: FieldGeometry, grid_step: float = 4.0, sample_step: float = ROUTE_SAMPLE_STEP_PX,
+                 margin: float | None = None):
         self.geom = geom
+        self.margin = float(SPOT_MARGIN_PX if margin is None else margin)
+        self._margin_ok: dict[str, np.ndarray] = {}  # tower -> per candidate: -1 unknown, 0 fails, 1 passes
         half = grid_step / 2.0
         xs = np.arange(half, geom.width, grid_step)
         ys = np.arange(half, geom.height, grid_step)
@@ -591,20 +602,45 @@ class SpotPlanner:
             return True
         return not any(self.geom.overlaps(fp, p, ofp, op) for ofp, op in occupied if ofp is not None)
 
+    def margin_ok(self, tower: str, p: Point, margin: float | None = None) -> bool:
+        """The margin rule: the mask test holds at the four points ``margin`` px left, right, above and below ``p``
+        (``margin`` default: this planner's; <= 0 always passes)."""
+        m = self.margin if margin is None else float(margin)
+        if m <= 0.0:
+            return True
+        allows = self.geom.allows
+        x, y = float(p[0]), float(p[1])
+        return all(bool(allows(tower, x + dx, y + dy)) for dx, dy in ((m, 0.0), (-m, 0.0), (0.0, m), (0.0, -m)))
+
+    def _margin_at(self, tower: str, i: int) -> bool:
+        a = self._margin_ok.get(tower)
+        if a is None:
+            a = self._margin_ok[tower] = np.full(len(self.cand), -1, dtype=np.int8)
+        if a[i] < 0:
+            a[i] = 1 if self.margin_ok(tower, (float(self.cand[i, 0]), float(self.cand[i, 1]))) else 0
+        return bool(a[i])
+
     def choose(self, tower: str, policy: str, rng: float, occupied: Sequence[tuple[Any, Point]] = (),
                blacklist: Sequence[Point] = (), anchor: Point | None = None) -> Point | None:
+        """The best-scoring mask-valid, free, not blacklisted candidate that passes :meth:`margin_ok`; when none
+        passes it, the best one without the margin rule (the rule before dec-spot-margin); None when none is free."""
         valid = self.valid(tower)
         score = self.score(policy, rng, anchor)
         order = np.argsort(-score, kind="stable")
+        fallback: Point | None = None
         for i in order:
             if not valid[i]:
                 continue
             p = (float(self.cand[i, 0]), float(self.cand[i, 1]))
             if any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in blacklist):
                 continue
-            if self.is_free(tower, p, occupied):
+            if not self.is_free(tower, p, occupied):
+                continue
+            if self.margin <= 0.0 or self._margin_at(tower, int(i)):
                 return p
-        return None
+            if fallback is None:
+                fallback = p
+        return fallback
 
     def route_point(self, fraction: float, ok: Callable[[float, float], bool], route: int = 0) -> Point | None:
         """The sample point of ``route`` closest to ``fraction`` that passes ``ok`` (e.g. a path-pixel test)."""
@@ -1316,7 +1352,7 @@ class ScriptedPlayer:
         p = planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
         if p is None and self.cfg.grid_step > 2.0:
             if self._fine_planner is None:
-                self._fine_planner = SpotPlanner(planner.geom, self.cfg.grid_step / 2.0)
+                self._fine_planner = SpotPlanner(planner.geom, self.cfg.grid_step / 2.0, margin=planner.margin)
             p = self._fine_planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
         return p
 
