@@ -547,7 +547,7 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
                        pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
                        seed: int | None = None, think_mode: str | None = None,
-                       echo: Callable[[str], None] | None = print) -> LivePlayer:
+                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0) -> LivePlayer:
     """A ``SearchPlayer`` for the loop, built by a ``decision.decider.Decider`` (the same object the evaluation
     harness builds its player with): ``decider`` as given, else ``Decider.from_preset(preset_name, overrides,
     workers=workers, pool=pool, shared=False)`` (forks on ``pool``, else an owned ``ForkPool`` of ``workers`` spawn
@@ -563,7 +563,10 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
     those towers (``plans/pro/<map>/<key>.json``, else ``plans/pro/_pool/<key>.json``), else the fallback strategy's
     line retargeted to them (``LivePlayer.follow_loadout``, the harness's ``loadout=map``). E10 match 1 played the
     meta line (Wizard / Bloonchipper steps) with neither tower in hand. The pick is printed on ``echo`` (None:
-    silent) and kept in ``LivePlayer.line_pick``."""
+    silent) and kept in ``LivePlayer.line_pick``.
+
+    [dec-spot-margin-2] ``spot_margin``: the player's ``ScriptedPlayer.spot_margin`` (the scored spots' mask margin,
+    set before its reset; 0 = the harness's spots); ``live.run`` passes ``players.scripted.SPOT_MARGIN_PX``."""
     from dataclasses import replace
 
     from bloonsim.decision.decider import Decider
@@ -584,6 +587,8 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
     inner = decider.executor.resolve(gd, decider.compute, lazy=False)
     forks = DeadlineForks(inner, clock)
     sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed, think_runner=runner)
+    if spot_margin and hasattr(sp, "spot_margin"):
+        sp.spot_margin = float(spot_margin)
     lp = LivePlayer(sp, index, forks)
     lp.echo = echo
     lp.follow_loadout(tuple(getattr(info, "my_towers", None) or ()))

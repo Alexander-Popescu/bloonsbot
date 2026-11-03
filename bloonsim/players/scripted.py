@@ -68,9 +68,13 @@ SAME_SPOT_PX = 1.0
 #: [dec-spot-margin] a scored spot (``SpotPlanner.choose``) must also pass the mask test at (x +- M, y) and (x, y +- M),
 #: M = this many side px: a spot on the edge of the placeable area is refused by the client when the sim's mask is a
 #: few units off (E10 match 1: four BombTower placements at (126, 210) / (138, 102) on patch reached the client and
-#: nothing was bought; (134, 210) fails the sim mask). 0 turns the rule off. When no candidate passes it, ``choose``
-#: falls back to the old rule (the best mask-valid free spot), so a planner never loses its spot. Explicit (recorded
-#: pro) and book spots are not margin-tested: they keep winning over a scored spot (``ScriptedPlayer._choose_spot``).
+#: nothing was bought; (134, 210) fails the sim mask). When no candidate passes it, ``choose`` falls back to the old
+#: rule (the best mask-valid free spot), so a planner never loses its spot. Explicit (recorded pro) and book spots are
+#: not margin-tested: they keep winning over a scored spot (``ScriptedPlayer._choose_spot``).
+#: [dec-spot-margin-2] The rule is the live bot's only: ``SpotPlanner``'s and ``ScriptedPlayer.spot_margin``'s default
+#: is 0, so every sim player keeps its spots (applied everywhere, the margin moved the park pro line's Ninja 8-12 px
+#: off the path, the LinePlayer mirror lost a round, and the recorded decision fixtures stopped replaying); the live
+#: runs (``live.run`` live / replay) build their player with ``make_search_player(spot_margin=SPOT_MARGIN_PX)``.
 SPOT_MARGIN_PX = 8.0
 #: Round phases that mean "between rounds" (case-insensitive). WS5's builder emits PRE_GAME / ROUND / BETWEEN / OVER.
 BETWEEN_ROUND_PHASES = ("pre_game", "pregame", "between", "between_rounds", "waiting", "intermission")
@@ -523,13 +527,13 @@ def _sample_routes(routes: Sequence[Sequence[np.ndarray]], step: float) -> tuple
 class SpotPlanner:
     """Ranks candidate tower centres on a grid by path coverage (path length within range, weighted by where on
     the route it is) and returns the best mask-valid, non-overlapping one whose four ``margin`` neighbours are
-    mask-valid too (:data:`SPOT_MARGIN_PX`; none such: the best mask-valid one). Deterministic: ties keep grid order
-    (rows top to bottom, then x)."""
+    mask-valid too (``margin`` px, default 0 = off; the live bot's :data:`SPOT_MARGIN_PX`; none such: the best
+    mask-valid one). Deterministic: ties keep grid order (rows top to bottom, then x)."""
 
     def __init__(self, geom: FieldGeometry, grid_step: float = 4.0, sample_step: float = ROUTE_SAMPLE_STEP_PX,
-                 margin: float | None = None):
+                 margin: float = 0.0):
         self.geom = geom
-        self.margin = float(SPOT_MARGIN_PX if margin is None else margin)
+        self.margin = float(margin)
         self._margin_ok: dict[str, np.ndarray] = {}  # tower -> per candidate: -1 unknown, 0 fails, 1 passes
         half = grid_step / 2.0
         xs = np.arange(half, geom.width, grid_step)
@@ -699,6 +703,9 @@ class ScriptedPlayer:
     """Data-driven baseline opponent. ``ScriptedPlayer(load_strategy("meta"))``; see the module docstring."""
 
     name = "scripted"
+    #: [dec-spot-margin-2] the margin rule of the scored spots (``SpotPlanner(margin=)``, read at :meth:`reset`): 0 in
+    #: the sim; ``live.loop.make_search_player(spot_margin=)`` sets it, ``live.run`` passes :data:`SPOT_MARGIN_PX`
+    spot_margin: float = 0.0
 
     def __init__(self, cfg: ScriptConfig | None = None, *, gd: "GameData | None" = None,
                  knowledge: GameKnowledge | None = None, name: str | None = None,
@@ -791,7 +798,7 @@ class ScriptedPlayer:
                                                           tuple(dict.fromkeys(tuple(towers) + info.my_towers)),
                                                           self.cfg.power_names)
         geom = self.knowledge.geometry
-        self.planner = SpotPlanner(geom, self.cfg.grid_step) if geom is not None else None
+        self.planner = SpotPlanner(geom, self.cfg.grid_step, margin=self.spot_margin) if geom is not None else None
         self._fine_planner: SpotPlanner | None = None  # half-step grid, built on the first failed search
         self._book_spots = {}
         #: ref -> targeting mode of the book's simulated pick (``book_sim.json``; the ``spot_rank.targeting``
