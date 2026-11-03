@@ -308,6 +308,10 @@ class Importer:
         self.aligner = None if ctx.offset is not None else TickAligner(ctx.config, ctx.gd, ctx.local_slot)
         self.tower_ids: list[dict[int, int]] = [{}, {}]  # game tower id -> engine tower id
         self.removed_ids: list[dict[int, int]] = [{}, {}]  # towers removed by the current frame (game -> engine id)
+        #: [fork-subtowers] CreateTower sub-towers' TowerLifetime: engine id -> (seconds left, engine tick)
+        self.sub_life: list[dict[int, tuple[float, int]]] = [{}, {}]
+        #: [fork-subtowers] what Importer.fork dropped (side, engine tower id) -> reason, noted once each
+        self.fork_dropped: dict[tuple[int, int], str] = {}
         self.waves: list[dict[tuple[str, int], _WaveTrack]] = [{}, {}]
         self.head: list[tuple[str, int] | None] = [None, None]
         self.prev: dict[int, "Frame"] = {}
@@ -421,7 +425,42 @@ class Importer:
             except Exception as e:  # noqa: BLE001 - freeplay rounds need the round seed (recorder gap)
                 side.spawner.natural_waves = []
                 self.ctx.notes.append(f"fork: natural waves of round {sr.round} not rebuilt ({type(e).__name__})")
+        self._drop_unforkable(fork)
         return fork
+
+    def _drop_unforkable(self, fork: "MatchState") -> None:
+        """[fork-subtowers] A CreateTower sub-tower (sentry) the C++ engine cannot run (``bridge._tower_reason``)
+        leaves the fork, with one note per tower in ``ctx.notes`` and :attr:`fork_dropped`, instead of failing every
+        think while it lives (a strict fork raises ``NativeRequired`` on it: E10 match 2 lost every think from round
+        5 on to one sentry). A temporary sentry is a small part of the defence, so the fork without it is the
+        conservative side. Placed towers are never dropped, nor a sub-tower whose type is outside the native set (the
+        fork then runs on Python as a whole, sentries included)."""
+        subs = [(side, t) for side in fork.sides for t in side.towers.values() if t.kind == "subtower"]
+        if not subs:
+            return
+        from bloonsim.engine import towers as TW
+        from bloonsim.engine.phases import StepContext
+        from bloonsim.fast.bridge import _tower_reason
+
+        ctx = None
+        for side, t in subs:
+            if t.id not in side.towers:
+                continue
+            try:
+                why = _tower_reason(self.gd, side, t)
+            except Exception as e:  # noqa: BLE001 - an object the bridge cannot even inspect: dropped as well
+                why = f"{type(e).__name__}: {e}"
+            if not why or getattr(why, "kind", None) == "tower_type":
+                continue
+            if ctx is None:
+                ctx = StepContext(ms=fork, gd=self.gd, tick=fork.tick - 1)
+            TW.remove_tower(side, ctx, t.id)
+            key = (int(side.index), int(t.id))
+            if key not in self.fork_dropped:
+                label = getattr(why, "label", str(why))
+                self.fork_dropped[key] = label
+                self.ctx.notes.append(f"fork: sub-tower {t.id} ({t.type_name}) of field {side.index} dropped from the "
+                                      f"forks: {label}")
 
     # ---- players --------------------------------------------------------------------------------------------------
     def _player(self, s: int, fr: "Frame") -> None:
@@ -679,6 +718,7 @@ class Importer:
                 self.removed_ids[s][gid] = sid  # a TOWER_SOLD candidate (sub-towers expire without one)
             if sid in side.towers:
                 TW.remove_tower(side, ctx, sid)
+            self.sub_life[s].pop(sid, None)
         for gid, rec in dying.items():
             t = side.towers[ids[gid]]
             t.flags["sold"] = True
@@ -698,7 +738,7 @@ class Importer:
                 x, y = self.ctx.xy(s, float(rec["x"]), float(rec["y"]))
                 try:
                     if self._is_subtower(tname, rec):
-                        t = self._create_subtower(side, ctx, tname, x, y, s, ul)
+                        t = self._create_subtower(side, ctx, tname, x, y, s, ul, T)
                     else:
                         t = TW.create_tower(side, gd, ctx, tname, x, y, owner=s, price_paid=0.0)
                 except Exception as e:  # noqa: BLE001 - a type the engine cannot build: reported, skipped
@@ -708,6 +748,8 @@ class Importer:
                 ids[gid] = t.id
             if t.kind != "subtower":
                 self._upgrade_to(side, ctx, t, ul)
+            else:
+                self._subtower_lifetime(s, t, T)
             self._tower_runtime(s, t, rec)
             order.append(t.id)
         # CTowerManager order (the game's draw-sorted vector); aircraft keep their slots (draw_sort_towers)
@@ -730,9 +772,18 @@ class Importer:
         return _created_by_tower(tname, rec, self.gd)
 
     def _create_subtower(self, side: Any, ctx: Any, tname: str, x: float, y: float, s: int,
-                         ul: tuple[int, int]) -> Any:
-        """``CCreateTowerTask``: kind ``subtower``, the parent's tiers (UseParentTowerUpgradeLevel); the parent is the
-        nearest placed tower whose tiers match (else the nearest placed tower)."""
+                         ul: tuple[int, int], T: int) -> Any:
+        """``CCreateTowerTask``: kind ``subtower``, the parent's tiers (UseParentTowerUpgradeLevel). The parent is the
+        nearest placed tower that has a CreateTower task for ``tname`` at its tiers (the Engineer of a sentry), with
+        matching tiers first; without one, the nearest placed tower whose tiers match (else the nearest).
+
+        [fork-subtowers] The sentry joins the parent's ``children`` as ``engine.subtowers._create`` does (the engine
+        keeps CreateTower sub-towers there and skips them wherever ``children`` stands for the game's +0x128 list:
+        RNG copies, the reseed, ``_aircraft`` here), so the parent's removal flags it sold and the fast bridge sees
+        a sub-tower of its parent (``bridge._tower_reason``). Before, the importer took it out of the list and every
+        fork with a sentry raised ``NativeRequired: sub-tower of a non-tower parent``: E10 match 2, Engineer sentry
+        508 from trace tick 4800 on, every think of the rest of the match. The recorder lists no lifetime: the
+        task's ``TowerLifetime`` runs from this frame (:meth:`_subtower_lifetime`)."""
         from bloonsim.engine import towers as TW
 
         placed = [t for t in side.towers.values() if t.kind == "tower"]
@@ -743,14 +794,35 @@ class Importer:
         def d2(t: Any) -> float:
             return (float(t.x) - x) ** 2 + (float(t.y) - y) ** 2
 
-        match = [t for t in placed if (t.p1, t.p2) == ul] or placed
+        tasks = {t.id: _create_tower_task(self.gd, t, tname) for t in placed}
+        makers = [t for t in placed if tasks[t.id] is not None] or placed
+        match = [t for t in makers if (t.p1, t.p2) == ul] or makers
         par = min(match, key=d2)
         seq = par.upgrade_seq if (par.p1, par.p2) == ul else (0,) * ul[0] + (1,) * ul[1]
         t = TW.create_tower(side, self.gd, ctx, tname, x, y, owner=s, price_paid=0.0, kind="subtower",
                             parent_id=par.id, upgrade_seq=seq)
-        if t.id in par.children:  # [tv2-engineer] CreateTower sub-towers are not in the +0x128 list
-            par.children.remove(t.id)
+        if t.id not in par.children:
+            par.children.append(t.id)
+        task = tasks[par.id]
+        life = task.params.get("TowerLifetime") if task is not None else None
+        if life is not None:
+            self.sub_life[s][t.id] = (float(life), int(T))  # (seconds left, engine tick of that value)
         return t
+
+    def _subtower_lifetime(self, s: int, t: Any, T: int) -> None:
+        """A sub-tower's round-time ``TowerLifetime`` left (``engine.subtowers.create_subtower`` sets it from the task;
+        the recorder does not list it): the task's value minus the frame ticks since the frame that first listed it
+        while a round is active (``towers._lifetime_runs``: outside Sandbox from round 1 on). Kept at one tick or more
+        while the game still lists the tower (it expires in the fork's next step at the earliest)."""
+        got = self.sub_life[s].get(t.id)
+        if got is None:
+            return
+        left, last = got
+        side = self.ms.sides[s]
+        if bool(side.round.active) or bool(getattr(self.ms.config, "sandbox", False)):
+            left -= max(0, int(T) - last) * float(DT)
+        self.sub_life[s][t.id] = (left, int(T))
+        t.round_lifetime_left = f32(max(left, float(DT)))
 
     def _upgrade_to(self, side: Any, ctx: Any, t: Any, ul: tuple[int, int]) -> None:
         from bloonsim.engine import towers as TW
@@ -826,9 +898,13 @@ class Importer:
                 continue
             par = side.towers.get(ids.get(int(a["parent_id"]), -1))
             ci = int(a["child_index"])
-            if par is None or not (0 <= ci < len(par.children)):
+            if par is None:
                 continue
-            c = side.towers.get(par.children[ci])
+            # the game's +0x128 list: CreateTower sub-towers are in ``children`` but not in it (_create_subtower)
+            kids = [cid for cid in par.children if getattr(side.towers.get(cid), "kind", None) != "subtower"]
+            if not (0 <= ci < len(kids)):
+                continue
+            c = side.towers.get(kids[ci])
             if c is None or c.kind != "aircraft":
                 continue
             c.x, c.y = self.ctx.xy(s, float(a["x"]), float(a["y"]))
@@ -1186,6 +1262,24 @@ class Importer:
             for c, _born in self.pickups[s].values():
                 if c.alive:
                     side.tasks[c.id] = c
+
+
+def _create_tower_task(gd: "GameData", tower: Any, sub_type: str) -> Any:
+    """[fork-subtowers] ``tower``'s CreateTower task that builds ``sub_type`` at its current tiers (its weapons'
+    task trees, children included), else None."""
+    from bloonsim.engine.subtowers import tower_ref_name
+
+    try:
+        rt = gd.resolved(tower.type_name, tuple(tower.upgrade_seq))
+    except Exception:  # noqa: BLE001 - an unknown type / sequence: no task
+        return None
+    stack = [tk for w in rt.weapons if w is not None for tk in w.tasks]
+    while stack:
+        tk = stack.pop()
+        if tk.type == "CreateTower" and tower_ref_name(tk.params.get("TowerType", "")) == sub_type:
+            return tk
+        stack.extend(getattr(tk, "children", ()) or ())
+    return None
 
 
 def _closest_send(gd: "GameData", bloon: str, count: int, interval: float) -> str:
