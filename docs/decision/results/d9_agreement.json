@@ -74,7 +74,7 @@
     "reaction"
    ],
    "cause": "horizon",
-   "detail": "the recorded lives inside the fork's window (to tick 8329) agree; the difference comes after it; [reaction] human response ['buy:More Bananas', 'buy:DartlingGun', 'buy:Banana Plantation'] (delay 253 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
+   "detail": "the recorded lives inside the fork's window (to tick 8035) agree; the difference comes after it; [reaction] human response ['buy:More Bananas', 'buy:DartlingGun', 'buy:Banana Plantation'] (delay 253 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
    "event": "rush",
    "finder": "vuln",
    "position_id": "human:btdb_20261017_170603_park_Arena_m1:rush01:p1:t6715",
@@ -89,7 +89,7 @@
     "reaction"
    ],
    "cause": "plan",
-   "detail": "27 other attacker sends in the window; [horizon] the recorded lives inside the fork's window (to tick 11945) agree; the difference comes after it; [reaction] human response ['buy:BananaFarm', 'buy:Powerful Darts', 'sell:BananaFarm', 'sell:BananaFarm', 'buy:Long Life Bananas', 'buy:Valuable Bananas'] (delay 387 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
+   "detail": "27 other attacker sends in the window; [horizon] the recorded lives inside the fork's window (to tick 11891) agree; the difference comes after it; [reaction] human response ['buy:BananaFarm', 'buy:Powerful Darts', 'sell:BananaFarm', 'sell:BananaFarm', 'buy:Long Life Bananas', 'buy:Valuable Bananas'] (delay 387 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
    "event": "rush",
    "finder": "vuln",
    "position_id": "human:btdb_20261017_170603_park_Arena_m1:rush03:p1:t11225",
@@ -142,22 +142,26 @@
  ],
  "header": {
   "builder_version": 1,
-  "code_commit": "6f6a84d",
+  "code_commit": "690b976",
   "params": {
    "fork_config": {
+    "hand_aim": "auto",
     "local_slot": null,
     "sandbox": false,
     "spectator": false
    },
    "leak_gap_ticks": 600,
    "leak_lead_ticks": 300,
+   "replay_config": {
+    "hand_aim": "off"
+   },
    "replay_ignore": [
     "player.cash",
     "player.income"
    ],
    "skipped": []
   },
-  "positions_commit": "6f6a84d",
+  "positions_commit": "690b976",
   "schema": "bloonsim-human-positions",
   "traces": {
    "private_wattle_P1": {
@@ -483,12 +487,11 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 3628,
+     "end_tick": 3629,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_Boost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "SellTower(tower_id=128)",
       "UpgradeTower(tower_id=14, path=1, rng_state=None)",
       "UpgradeTower(tower_id=14, path=1, rng_state=None)",
@@ -654,12 +657,11 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 6309,
+     "end_tick": 6285,
      "leak_tick": 6014,
      "lives_lost": 2,
      "reactions": [
       "ActivatePower(power='TowerPower_Boost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "SellTower(tower_id=128)",
       "UpgradeTower(tower_id=14, path=1, rng_state=None)",
       "UpgradeTower(tower_id=14, path=1, rng_state=None)",
@@ -824,15 +826,11 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 6688,
+     "end_tick": 6694,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_Boost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)"
      ],
      "rejected": [],
@@ -982,15 +980,13 @@
     "deciding": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 9121,
+     "end_tick": 8917,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_Boost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "SellTower(tower_id=128)",
       "UpgradeTower(tower_id=14, path=0, rng_state=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)"
      ],
      "rejected": [],
@@ -1003,15 +999,13 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 9121,
+     "end_tick": 8917,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_Boost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "SellTower(tower_id=128)",
       "UpgradeTower(tower_id=14, path=0, rng_state=None)",
-      "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)",
       "ActivatePower(power='TrackPower_RedHotSpikes', x=133.0, y=131.02777777777777, target_tower_id=None)"
      ],
      "rejected": [],
@@ -2353,15 +2347,11 @@
     "deciding": {
      "allowance": 16,
      "death_tick": null,
-     "end_tick": 3998,
+     "end_tick": 4110,
      "leak_tick": 1722,
      "lives_lost": 32,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)"
      ],
      "rejected": [
@@ -2380,15 +2370,11 @@
     "joint": {
      "allowance": 16,
      "death_tick": null,
-     "end_tick": 3998,
+     "end_tick": 4110,
      "leak_tick": 1722,
      "lives_lost": 32,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)"
      ],
      "rejected": [
@@ -2567,12 +2553,7 @@
      "leak_tick": 1722,
      "lives_lost": 2,
      "reactions": [
-      "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)"
+      "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)"
      ],
      "rejected": [
       "RedGroup1:send_locked",
@@ -2593,12 +2574,7 @@
      "leak_tick": 1722,
      "lives_lost": 2,
      "reactions": [
-      "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)"
+      "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)"
      ],
      "rejected": [
       "RedGroup1:send_locked",
@@ -2765,16 +2741,16 @@
     "deciding": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 5166,
+     "end_tick": 5169,
      "leak_tick": 4775,
      "lives_lost": 1,
      "reactions": [
       "UseAbility(tower_id=50, slot=4, target_tower_id=None)",
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
       "SellTower(tower_id=29)",
       "UpgradeTower(tower_id=50, path=1, rng_state=None)",
-      "UpgradeTower(tower_id=50, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=50, path=1, rng_state=None)",
+      "UpgradeTower(tower_id=50, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "abilities+DamageBoost+MonkeyAcid+sell_buy",
@@ -2786,16 +2762,16 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 5166,
+     "end_tick": 5169,
      "leak_tick": 4775,
      "lives_lost": 1,
      "reactions": [
       "UseAbility(tower_id=50, slot=4, target_tower_id=None)",
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
       "SellTower(tower_id=29)",
       "UpgradeTower(tower_id=50, path=1, rng_state=None)",
-      "UpgradeTower(tower_id=50, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=50, path=1, rng_state=None)",
+      "UpgradeTower(tower_id=50, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "abilities+DamageBoost+MonkeyAcid+sell_buy",
@@ -2942,20 +2918,20 @@
      "verdict": "held"
     },
     "cause": "horizon",
-    "cause_detail": "the recorded lives inside the fork's window (to tick 8329) agree; the difference comes after it; [reaction] human response ['buy:More Bananas', 'buy:DartlingGun', 'buy:Banana Plantation'] (delay 253 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
+    "cause_detail": "the recorded lives inside the fork's window (to tick 8035) agree; the difference comes after it; [reaction] human response ['buy:More Bananas', 'buy:DartlingGun', 'buy:Banana Plantation'] (delay 253 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
     "deciding": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 8329,
+     "end_tick": 8035,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=26)",
       "SellTower(tower_id=1491)",
       "UpgradeTower(tower_id=235, path=0, rng_state=None)",
-      "UpgradeTower(tower_id=235, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=1, rng_state=None)",
+      "UpgradeTower(tower_id=235, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "DamageBoost+LightningBolts+sell_buy",
@@ -2967,16 +2943,16 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 8329,
+     "end_tick": 8035,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=26)",
       "SellTower(tower_id=1491)",
       "UpgradeTower(tower_id=235, path=0, rng_state=None)",
-      "UpgradeTower(tower_id=235, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=1, rng_state=None)",
+      "UpgradeTower(tower_id=235, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "DamageBoost+LightningBolts+sell_buy",
@@ -3134,16 +3110,16 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 7849,
+     "end_tick": 7855,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "UseAbility(tower_id=50, slot=4, target_tower_id=None)",
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_MonkeyAcid', x=188.77272727272728, y=104.9090909090909, target_tower_id=None)",
       "SellTower(tower_id=29)",
       "SellTower(tower_id=1474)",
-      "UpgradeTower(tower_id=50, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=50, path=1, rng_state=None)",
+      "UseAbility(tower_id=50, slot=4, target_tower_id=None)"
      ],
      "rejected": [],
      "set": "abilities+DamageBoost+MonkeyAcid+sell_buy",
@@ -3296,20 +3272,20 @@
      "verdict": "held"
     },
     "cause": "plan",
-    "cause_detail": "27 other attacker sends in the window; [horizon] the recorded lives inside the fork's window (to tick 11945) agree; the difference comes after it; [reaction] human response ['buy:BananaFarm', 'buy:Powerful Darts', 'sell:BananaFarm', 'sell:BananaFarm', 'buy:Long Life Bananas', 'buy:Valuable Bananas'] (delay 387 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
+    "cause_detail": "27 other attacker sends in the window; [horizon] the recorded lives inside the fork's window (to tick 11891) agree; the difference comes after it; [reaction] human response ['buy:BananaFarm', 'buy:Powerful Darts', 'sell:BananaFarm', 'sell:BananaFarm', 'buy:Long Life Bananas', 'buy:Valuable Bananas'] (delay 387 ticks) vs the finder's reactions DamageBoost+LightningBolts+sell_buy",
     "deciding": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 11945,
+     "end_tick": 11891,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=26)",
       "SellTower(tower_id=1491)",
       "SellTower(tower_id=3731)",
-      "UpgradeTower(tower_id=235, path=0, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=0, rng_state=None)",
+      "UpgradeTower(tower_id=2348, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "DamageBoost+LightningBolts+sell_buy",
@@ -3321,16 +3297,16 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 11945,
+     "end_tick": 11891,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=26)",
       "SellTower(tower_id=1491)",
       "SellTower(tower_id=3731)",
-      "UpgradeTower(tower_id=235, path=0, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=0, rng_state=None)",
+      "UpgradeTower(tower_id=2348, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "DamageBoost+LightningBolts+sell_buy",
@@ -3493,11 +3469,11 @@
      "lives_lost": 20,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=3731)",
       "SellTower(tower_id=4841)",
       "UpgradeTower(tower_id=5472, path=1, rng_state=None)",
-      "UpgradeTower(tower_id=235, path=0, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=0, rng_state=None)",
+      "UpgradeTower(tower_id=2348, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "DamageBoost+LightningBolts+sell_buy",
@@ -3514,11 +3490,11 @@
      "lives_lost": 20,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=3731)",
       "SellTower(tower_id=4841)",
       "UpgradeTower(tower_id=5472, path=1, rng_state=None)",
-      "UpgradeTower(tower_id=235, path=0, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=0, rng_state=None)",
+      "UpgradeTower(tower_id=2348, path=0, rng_state=None)"
      ],
      "rejected": [],
      "set": "DamageBoost+LightningBolts+sell_buy",
@@ -3692,16 +3668,16 @@
     "deciding": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 15765,
+     "end_tick": 15531,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=4841)",
       "UpgradeTower(tower_id=235, path=0, rng_state=None)",
       "UpgradeTower(tower_id=2348, path=0, rng_state=None)",
-      "UpgradeTower(tower_id=235, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=1, rng_state=None)",
+      "UpgradeTower(tower_id=2348, path=1, rng_state=None)"
      ],
      "rejected": [
       "ZebraGroup1:insufficient_cash",
@@ -3718,16 +3694,16 @@
     "joint": {
      "allowance": 0,
      "death_tick": null,
-     "end_tick": 15765,
+     "end_tick": 15531,
      "leak_tick": null,
      "lives_lost": 0,
      "reactions": [
       "ActivatePower(power='TowerPower_DamageBoost', x=None, y=None, target_tower_id=None)",
-      "ActivatePower(power='TrackPower_LightningBolts', x=51.22727272727273, y=215.0909090909091, target_tower_id=None)",
       "SellTower(tower_id=4841)",
       "UpgradeTower(tower_id=235, path=0, rng_state=None)",
       "UpgradeTower(tower_id=2348, path=0, rng_state=None)",
-      "UpgradeTower(tower_id=235, path=1, rng_state=None)"
+      "UpgradeTower(tower_id=235, path=1, rng_state=None)",
+      "UpgradeTower(tower_id=2348, path=1, rng_state=None)"
      ],
      "rejected": [
       "ZebraGroup1:insufficient_cash",
@@ -4467,7 +4443,7 @@
      "buy:More Bananas",
      "buy:Banana Plantation"
     ],
-    "responses": 117
+    "responses": 133
    },
    "recorded": {
     "class": "leaked",
@@ -4600,15 +4576,15 @@
     "delay": 298,
     "kinds": [
      "buy:Support Chinook",
+     "ability:HeliPilot",
      "sell:HeliPilot",
      "buy:HeliPilot",
      "buy:Bigger Jets",
      "buy:Enhanced IFR Instruments",
      "buy:Downdraft",
-     "buy:Support Chinook",
-     "sell:HeliPilot"
+     "buy:Support Chinook"
     ],
-    "responses": 218
+    "responses": 249
    },
    "recorded": {
     "class": "leaked",
