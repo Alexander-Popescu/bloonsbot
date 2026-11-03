@@ -1302,6 +1302,12 @@ calibration set (E1).
   first, an agent builds the layout from them.
   Status 2026-11-01: blocked on the owner since 2026-10-22 (review §7.1); first step of the critical path E4 -> E5
   -> E10; next session date open (owner question 6).
+  Status 2026-11-02 (`live-practice`): no hand needed any more. `python -m bloonsim.live.run practice --calib CALIB
+  --armed [--loadout DartMonkey,MortarTower,DartlingGun] [--max-ticks N] ...` launches the game with the dylib,
+  walks into a Battle School practice match (`bloonsim/live/practice.py`, the route of `tools/take_lobby_shots.py`,
+  17 real runs; the tool now uses the same class), runs `live --armed` on it, leaves and quits
+  (`LIVE_CALIBRATION.md` §7b). The guard accepts all five practice traces of 2026-11-02 (offline Training). Open:
+  a calibration for the practice map (the lobby's map varies: `--calib` takes `{map}`), the first real run.
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.

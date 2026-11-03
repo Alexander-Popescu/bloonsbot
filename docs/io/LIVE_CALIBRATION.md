@@ -462,17 +462,40 @@ held:
 
 ### E4 session: the bot plays an offline match (after E1 / E6; G3 plan §5.3)
 
-1. Start a **Training** match; game window in front.
+The `practice` subcommand (branch `live-practice`, 2026-11-02) replaces the manual "start a Training match by hand"
+step: it launches the game itself and needs no hand on the mouse.
+
+1. Steam running, the game NOT running, no `game_data/traces/STOP`; one calibration per map you may get, or one file
+   whose map is the practice match's (the practice lobby picks the map: riverside, jungle, ink_blot and mondrian on
+   2026-11-02). `--calib` may hold `{map}` / `{side}`, filled from the match (`screen_calibration/calib_{map}.json`).
 2. Armed run (stop with Ctrl-C or `touch game_data/traces/STOP`):
    ```
-   python3 -I tools/venv_run.py . -m bloonsim.live.run live --calib screen_calibration/calib.json --armed --workers 8 \
+   python3 -I tools/venv_run.py . -m bloonsim.live.run practice --calib 'screen_calibration/calib_{map}.json' --armed \
+       --loadout DartMonkey,MortarTower,DartlingGun --workers 8 \
        --latency-log game_data/traces/e4_lat.jsonl --decision-log game_data/traces/e4_dec.jsonl.gz \
        --actuation-log game_data/traces/e4_act.jsonl --summary game_data/traces/e4_sum.json
    ```
-   It refuses (exit 3, the reason printed) anywhere but an offline Training match.
-3. Let it play to the end of the match; do not touch the mouse unless you stop it.
-4. Send back the trace name, the four files, and anything that looked wrong (a misclick, a stuck panel, a repeated
-   action).
+   It launches the game with the recorder dylib (`bloonsim/live/practice.py` `PracticeGame.launch`, features
+   `trace,ring,screen,input`, no online variable), walks it like `tools/take_lobby_shots.py` (§9): main menu (the
+   events panel dismissed) -> Quick Play -> BATTLE SCHOOL -> its practice button -> CONNECTING -> the practice lobby:
+   CONFIRM, the loadout's towers picked by name on the tower picker (`practice.PICKER`: page and card point from
+   the real shots), READY! -> the match. Then it runs exactly what `live --armed` runs (the guard must accept the
+   match: offline Training; the calibration must fit; the in-process input must be live), until the match ends,
+   `--max-ticks N` engine ticks or a stop; then it leaves the match (the HUD's Quit? flag -> SURRENDER? YES -> DEFEAT
+   -> home; a match that ended by itself: the end screen's home) and quits the game. The navigation clicks go through
+   the same in-process ring behind `btv.session.GuardedBackend` (the stop file, pacing, a click cap); the bot's
+   actions through `WindowInput` / `InProcBackend` after the guard, as in `live`.
+   `--dry-run` instead of `--armed`: the navigation happens (into the match and out), the bot's decisions are logged
+   and nothing is clicked in the match. On any unknown screen or timeout the run saves `unknown_<state>_<time>.png`,
+   logs it to `<trace dir>/practice_nav/nav.jsonl` (`--nav-dir`), quits the game and exits 4. The summary gets a
+   `practice` block: the loadout asked for and the one the trace's setup record holds, how the match was left, how
+   the game was quit. It refuses (exit 3) `--online`, `--allow-private`, `--allow-mode`, `--matches`.
+3. Do not touch the mouse or the keyboard while it runs; keep the game window on the visible Space (the navigation
+   reads the window capture: black frames bring the game to the front, four times, then stop).
+4. Send back the trace name, the four files, the summary's `practice` block, `practice_nav/nav.jsonl` with any
+   `unknown_*.png`, and anything that looked wrong (a misclick, a stuck panel, a repeated action).
+
+`live` still plays a match started by hand (step 1 of E1 / E6 above, or `--allow-private` for E5).
 
 **Offline check of the chain** (no game; what the coordinator runs before these sessions):
 `python3 -I tools/venv_run.py . -m bloonsim.live.run replay <trace> --calib synthetic --fast` plays a recorded trace
@@ -537,16 +560,19 @@ button (art `lobby_screen/practice_icon`, else the word PRACTICE / TRAINING / PR
 -> CONNECTING (`CLiNKMatchmakingScreen`, a second) -> the practice lobby (`CLobbyScreen`, "PRACTICE MODE":
 our card, the map picker, QUIT, CONFIRM; `nav_training_0.png`) -> CONFIRM (its checkmark matches the ready art)
 -> the same screen's loadout stage (tower picker, three slots + bonus, powers, READY!): Dart Monkey, Mortar
-Monkey and Dartling Gun are picked (the picker scrolls three columns per right-chevron click: page 2 holds the
-Mortar, page 3 the Dartling; `nav_training_loadout.png`) -> READY! -> the match (`CGameScreen` with the tablet
+Monkey and Dartling Gun are picked (the picker scrolls three columns per right-chevron click, the last click one
+column: page 2 holds the Mortar, page 3 the Dartling; the whole table is `bloonsim/live/practice.py` `PICKER`;
+`nav_training_loadout.png`) -> READY! -> the match (`CGameScreen` with the tablet
 HUD `CGameHudScreen_Tablet`): `in_match.png`; the Mortar's shop card (the tablet HUD's four cards at y 689) on
 our (left) field at the first spot the trace confirms -> selected (`CTowerUpgradeScreen_Tablet`):
 `in_match_mortar_target.png`; its Set Target button (default (293, 738), `--mortar-target X,Y` overrides) ->
 the aim screen (`CManualTargetScreen`, a reticle over the map): `in_match_mortar_aim_screen.png`; a map click
 sets the aim point and closes it; the HUD's "Quit?" flag (531, 749) -> the SURRENDER? dialog
 (`CConfirmationScreen`, NO / YES; `nav_quit_popup.png`) -> YES (690, 540) -> the DEFEAT screen
-(`CEndGameScreen`, HOME / UPGRADES): `end_training.png` -> HOME; then it quits the game. Nothing else on the
-school screen is ever clicked. Runs 3-12 (2026-11-01/02) showed no practice entry on Quick Play's other modes,
+(`CEndGameScreen`, HOME / UPGRADES): `end_training.png` -> HOME; then it quits the game. The way into the match
+and out of it is `bloonsim/live/practice.py` (`Navigator`, `PracticeGame`), shared with `live.run practice`
+(§7b); the practice traces it records carry `Modes/Training.mode` + `Modes/Defense.mode` + `Modes/Practice.mode` +
+`Modes/Private.mode`, offline, and the guard accepts them. Nothing else on the school screen is ever clicked. Runs 3-12 (2026-11-01/02) showed no practice entry on Quick Play's other modes,
 on any page of BATTLE ARENAS' room carousel (`CRoomSelectScreen`, rooms only, it wraps around) nor in the
 private friends lobby, which only waits for a player who has its code. That private route is the E5 one (second
 account): Social Play -> PLAY WITH FRIENDS (`CPlayWithFriendsScreen`) -> CREATE BATTLE -> the mode chooser ->

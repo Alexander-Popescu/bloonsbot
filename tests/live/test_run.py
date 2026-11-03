@@ -83,15 +83,21 @@ def _backend_calls(path: Path, backend: str) -> list[tuple[int, str | None]]:
 
 
 def test_armed_backend_is_the_inproc_ring_only_in_run_after_the_guard():
-    """[live-aim-act] the global-event backend is gone from ``bloonsim/live`` (owner rule 2026-10-26); the in-process
-    ring is built only in ``run._input_backend``, after the guard."""
+    """[live-aim-act] the global-event backend is gone from ``bloonsim/live`` (owner rule 2026-10-26); the bot's
+    in-process ring is built only in ``run._input_backend``, after the guard (the practice navigation's guarded one in
+    ``practice.real_world``)."""
     assert not {p.name: c for p in sorted(LIVE.glob("*.py")) if (c := _backend_calls(p, "QuartzBackend"))}
     imported = {p.name for p in LIVE.glob("*.py") for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
                 if isinstance(n, ast.ImportFrom) and any(a.name == "QuartzBackend" for a in n.names)}
     assert not imported, f"the global-event backend imported in {imported}"
     found = {p.name: _backend_calls(p, "InProcBackend") for p in sorted(LIVE.glob("*.py"))}
     found = {k: v for k, v in found.items() if v}
-    assert set(found) == {"run.py"}, found
+    assert set(found) == {"run.py", "practice.py"}, found
+    # [live-practice] the practice navigation's menu / lobby / Quit?-flag clicks: one ring backend, built in
+    # real_world and only behind btv.session.GuardedBackend (stop file, pacing, click cap)
+    assert [fn for _, fn in found["practice.py"]] == ["real_world"], found["practice.py"]
+    psrc = (LIVE / "practice.py").read_text(encoding="utf-8")
+    assert "GuardedBackend(InProcBackend(" in psrc
     calls = found["run.py"]
     assert [fn for _, fn in calls] == ["_input_backend"], calls
     src = (LIVE / "run.py").read_text(encoding="utf-8").splitlines()

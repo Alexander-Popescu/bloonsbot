@@ -1,9 +1,10 @@
 """``tools/take_lobby_shots.py`` autonomous mode, on a fake game (nothing launches, nothing reaches a game).
 
-The fake game is a list of screens: each input (click / key) moves to the next one, a screen with ``polls`` also moves
-on after that many reads of the screen segment; the fake ``locate`` answers from the current screen's ``finds``
-(window points + score), the fake detector from its ``detect``; the fake trace reports our loadout and one placed
-tower once the game has had ``place_after`` inputs. Captures are written to ``tmp_path`` (tiny frames).
+The fake game (``tests/live/practice_fakes.py``, shared with the practice navigator's tests) is a list of screens:
+each input (click / key) moves to the next one, a screen with ``polls`` also moves on after that many reads of the
+screen segment; the fake ``locate`` answers from the current screen's ``finds`` (window points + score), the fake
+detector from its ``detect``; the fake trace reports our loadout and one placed tower once the game has had
+``place_after`` inputs. Captures are written to ``tmp_path`` (tiny frames).
 
 The last test runs the real art locator on the real main-menu shots of ``screen_calibration/btv/shots/`` (git-ignored
 real-client data: skipped where the folder or ``assets_local/`` is absent).
@@ -18,7 +19,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Sequence
 
-import numpy as np
 import pytest
 
 _TOOL = Path(__file__).resolve().parents[2] / "tools" / "take_lobby_shots.py"
@@ -27,110 +27,10 @@ TL = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = TL  # the tool's dataclasses look their module up
 _spec.loader.exec_module(TL)
 
-WIN = SimpleNamespace(x_pt=0.0, y_pt=0.0, w_pt=1089.0, h_pt=770.0, backing_scale=2.0)
-MM = ("CMainMenuScreen",)
-GAME = ("CGameScreen",)
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, s: float) -> None:
-        self.now += max(0.0, float(s))
-
-
-class FakeGame:
-    """Process + backend + screen segment + capture of a planted screen sequence."""
-
-    pid = 4242
-
-    def __init__(self, steps: list[dict]) -> None:
-        self.steps = steps
-        self.i = 0
-        self.reads = 0
-        self.inputs: list[tuple] = []
-        self.quit_calls = 0
-        self._alive = True
-
-    @property
-    def cur(self) -> dict:
-        return self.steps[self.i]
-
-    def _next(self) -> None:
-        if self.i < len(self.steps) - 1:
-            self.i += 1
-        self.reads = 0
-
-    # backend
-    def click(self, x: float, y: float, button: str = "left") -> None:
-        self.inputs.append(("click", round(x, 1), round(y, 1)))
-        self._next()
-
-    def key(self, name: str) -> None:
-        self.inputs.append(("key", name))
-        self._next()
-
-    # process
-    def alive(self) -> bool:
-        return self._alive
-
-    def quit(self, grace_s: float = 10.0) -> str:
-        self.quit_calls += 1
-        self._alive = False
-        return "term"
-
-    # screen segment / capture / art
-    def read(self):
-        st = self.cur
-        r = TL.ScreenRead(st.get("state", "UNKNOWN"), tuple(st.get("classes", ())))
-        self.reads += 1
-        if st.get("polls") is not None and self.reads >= st["polls"]:
-            self._next()
-        return r
-
-    def grab(self):
-        v = self.cur.get("frame", (self.i * 37) % 256)  # every screen a clearly different frame unless planted
-        return np.full((8, 12, 3), v, np.uint8), WIN
-
-    def locate(self, frame, win, template):
-        return self.cur.get("finds", {}).get(template)
-
-    def detect(self, frame) -> str:
-        return self.cur.get("detect", "UNKNOWN")
-
-
-class FakeTrace:
-    def __init__(self, game: FakeGame, towers: list[str] | None, place_after: int) -> None:
-        self.game, self._towers, self.place_after = game, towers, place_after
-
-    def loadout(self):
-        return self._towers
-
-    def towers(self) -> int:
-        return 1 if len(self.game.inputs) >= self.place_after else 0
-
-
-class Log:
-    def __init__(self) -> None:
-        self.rows: list[dict] = []
-
-    def row(self, kind: str, **kw) -> dict:
-        r = {"kind": kind, **kw}
-        self.rows.append(r)
-        return r
-
-    def kinds(self, kind: str) -> list[dict]:
-        return [r for r in self.rows if r["kind"] == kind]
-
-
-def world(game: FakeGame, clock: Clock, trace=None, lobby_points=None):
-    return TL.World(proc=game, read_screen=game.read, grab=game.grab, backend=game, locate=game.locate,
-                    detect=game.detect, popup_button=None, trace=trace, lobby_points=lobby_points or {},
-                    sleep=clock.sleep, clock=clock)
+_LIVE_TESTS = str(Path(__file__).resolve().parents[1] / "live")
+if _LIVE_TESTS not in sys.path:
+    sys.path.insert(0, _LIVE_TESTS)
+from practice_fakes import GAME, MM, Clock, FakeGame, FakeTrace, Log, world  # noqa: E402
 
 
 def run(game: FakeGame, tmp_path: Path, wanted, trace=None, **kw):
@@ -288,15 +188,10 @@ def test_waiting_prints_a_line_every_few_seconds(tmp_path):
 
 
 def test_window_size_scales_fixed_points(tmp_path):
-    global WIN
-    old = WIN
-    WIN = SimpleNamespace(x_pt=0.0, y_pt=0.0, w_pt=1089.0 * 1.5, h_pt=770.0 * 1.5, backing_scale=2.0)
-    try:
-        game = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU"), S("LEADERBOARD", ("CLeaderboardScreen",)),
-                         S("MAIN_MENU", MM, detect="MAIN_MENU")])
-        summary, log = run(game, tmp_path, ["weekly_leaderboard.png"])
-    finally:
-        WIN = old
+    win = SimpleNamespace(x_pt=0.0, y_pt=0.0, w_pt=1089.0 * 1.5, h_pt=770.0 * 1.5, backing_scale=2.0)
+    game = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU"), S("LEADERBOARD", ("CLeaderboardScreen",)),
+                     S("MAIN_MENU", MM, detect="MAIN_MENU")], win=win)
+    summary, log = run(game, tmp_path, ["weekly_leaderboard.png"])
     assert summary["ok"], summary
     c = log.kinds("click")[0]
     assert (c["x"], c["y"]) == (round(TL.WEEKLY_BOARDS[0] * 1.5, 1), round(TL.WEEKLY_BOARDS[1] * 1.5, 1))
