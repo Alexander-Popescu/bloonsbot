@@ -418,6 +418,17 @@ def _cycle_after(snap: tuple[Any, Any, int, int] | None, spends: Sequence[tuple[
 # run stages
 # ------------------------------------------------------------------------------------------------------------------
 
+def no_purchase_forks(q: Any) -> int:
+    """[dec-fork-horizon] The forks a FIX query spent on the no-purchase column (``vulnfinder.fix_with_reactions``
+    with ``past_break_ticks``: set key ``<armed>|-``, outside ``max_forks``, forked only when no candidate held): its
+    fork records (0 without records)."""
+    from bloonsim.decision.vulnfinder import NO_FIX_LABEL
+
+    tail = "|" + NO_FIX_LABEL
+    return sum(1 for r in (getattr(q, "fork_records", None) or ())
+               if str((getattr(r, "question", None) or {}).get("reaction_set") or "").endswith(tail))
+
+
 def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
     """The threat think's run (``threat`` periodic, ``event`` the re-check against the wave on the field,
     ``survive`` the counter-rush survive re-check): the THREAT / THREAT_EVENT / SURVIVE query, the early defence
@@ -454,13 +465,16 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
             fix_forks, _ = _cycle_after(x["cycle"], out.spends).grant(int(x["vuln_fix_forks"]), None)
         # [dec-fork-horizon] threat.fork_past_break_ticks, frozen at prep (absent: the FIX default, the rule before)
         past = {"past_break_ticks": int(x["past_break_ticks"])} if x.get("past_break_ticks") else {}
-        fix = run_query(ctx, "FIX", inp.state, dict(me=x["me"], report=fix_rep, policy=x["policy"], candidates=cands,
-                                                   threats=x["fix_threats"], plan_discount=x["plan_discount"],
-                                                   **x["common"], **past),
-                        Budget(fix_forks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop,
-                        notes=notes).answer
+        fq = run_query(ctx, "FIX", inp.state, dict(me=x["me"], report=fix_rep, policy=x["policy"], candidates=cands,
+                                                  threats=x["fix_threats"], plan_discount=x["plan_discount"],
+                                                  **x["common"], **past),
+                       Budget(fix_forks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop, notes=notes)
+        fix = fq.answer
         n_worst = min(max(1, int(x["fix_threats"])), sum(1 for v in fix_rep.failing if v.verdict != "error"))
-        out.spends.append(("fix", len(fix.table) * n_worst, 0))
+        spent = len(fix.table) * n_worst
+        if past:  # [dec-fork-horizon] + the no-purchase column (``<armed>|-``), forked outside ``max_forks``
+            spent += no_purchase_forks(fq)
+        out.spends.append(("fix", spent, 0))
         if early is not None:
             fix, switched = prefer_plan_step(fix, cands)
     race = None
