@@ -1308,6 +1308,10 @@ calibration set (E1).
   17 real runs; the tool now uses the same class), runs `live --armed` on it, leaves and quits
   (`LIVE_CALIBRATION.md` §7b). The guard accepts all five practice traces of 2026-11-02 (offline Training). Open:
   a calibration for the practice map (the lobby's map varies: `--calib` takes `{map}`), the first real run.
+  Status 2026-11-02 (branch `live-overlay`, owner ask): the live overlay to watch this run, `python -m
+  bloonsim.live.overlay --session DIR` (FEATURE_QUEUE §1): read-only (input ring, screen segment, memory ring, the
+  runner's logs), a click-through window over the game: cursor + labelled clicks, state / decision / rush strip,
+  disarm / stop / window-lost banners. Dry-tested on replays and on a replayed ring, not yet next to the game.
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.
