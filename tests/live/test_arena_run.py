@@ -53,24 +53,48 @@ def carousel(lit: int, card: int = 0, bg: int = 60) -> np.ndarray:
 
 
 class ArenaGame(FakeGame):
-    """FakeGame whose screens may carry a planted frame (``img``)."""
+    """FakeGame whose screens may carry a planted frame (``img``) and move on after ``grabs`` captures."""
+
+    grabs = 0
+
+    def _next(self) -> None:
+        super()._next()
+        self.grabs = 0
 
     def grab(self):
-        img = self.cur.get("img")
-        return (img, self.win) if img is not None else super().grab()
+        st = self.cur
+        img = st.get("img")
+        out = (img, self.win) if img is not None else super().grab()
+        self.grabs += 1
+        if st.get("grabs") is not None and self.grabs >= st["grabs"]:
+            self._next()
+        return out
 
 
-def arena_route(start_dot: int = 2, *, hud_polls: int | None = None) -> list[dict]:
+def lobby_frame(picker: bool) -> np.ndarray:
+    """The arena lobby: the intro animation (dark) or the tower picker panel up (bright blue)."""
+    return np.full((154, 218, 3), (90, 140, 170) if picker else (15, 0, 40), np.uint8)
+
+
+RULES = HUD + (PR.RULES_POPUP,)
+POSTMATCH = ("CLobbyScreen",)
+
+
+def arena_route(start_dot: int = 2, *, hud_polls: int | None = None, popup: bool = True) -> list[dict]:
     """Main menu -> Quick Play -> BATTLE ARENAS -> the carousel on dot ``start_dot`` (one view per left click down to
-    dot 0) -> the room click -> CONNECTING (a few reads) -> the lobby (5 picker inputs) -> READY! -> waiting -> HUD."""
+    dot 0) -> the room click -> CONNECTING (a few reads) -> the lobby's intro (3 captures) -> the picker (5 picker
+    inputs) -> READY! -> waiting -> HUD under the rules popup (its X) -> HUD."""
     steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (340.9, 387.7, 0.9)}),
              S("MAIN_MENU", SELECT_PLAY)]
     steps += [S("MAIN_MENU", ROOMS, img=carousel(d, bg=60 + 10 * d)) for d in range(start_dot, -1, -1)]
-    steps += [S("MAIN_MENU", CONNECTING, polls=3), S("MAIN_MENU", LOBBY)]
+    steps += [S("MAIN_MENU", CONNECTING, polls=3), S("MAIN_MENU", LOBBY, img=lobby_frame(False), grabs=3),
+              S("MAIN_MENU", LOBBY, img=lobby_frame(True))]
     steps += [S("MAIN_MENU", LOBBY, **({"finds": READY_ART} if k == PICK_INPUTS - 1 else {}))
               for k in range(PICK_INPUTS)]
-    steps += [S("MAIN_MENU", LOBBY, polls=2), S("UNKNOWN", HUD, polls=hud_polls)]
-    return steps
+    steps += [S("MAIN_MENU", LOBBY, polls=2)]
+    if popup:
+        steps += [S("UNKNOWN", RULES)]
+    return steps + [S("UNKNOWN", HUD, polls=hud_polls)]
 
 
 def make(steps, tmp_path, *, ref: np.ndarray | None = carousel(0), queue_s: float = 120.0):
@@ -136,14 +160,18 @@ def test_arena_route_pages_to_the_first_view_and_enters_the_match(tmp_path):
     assert names[:5] == ["main_menu.quick_play", "quick_play.battle_arenas", "arena.page_left", "arena.page_left",
                          "arena.room_enter"]
     assert names[5:] == ["arena.picker_right", "arena.tower_card[0]", "arena.tower_card[1]", "arena.picker_right",
-                         "arena.tower_card[2]", "arena.ready"]
+                         "arena.tower_card[2]", "arena.ready", "match.rules_popup_close"]
     pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
     assert pts["arena.room_enter"] == PR.ARENA_LEFT_CARD and pts["arena.page_left"] == PR.ARENA_LEFT
+    assert pts["match.rules_popup_close"] == PR.RULES_CLOSE
     first = log.kinds("arena_first_page")[0]
     assert first["left_clicks"] == 2 and first["logo_diff"] == 0.0
+    # the picks only once the picker is up (match 1: clicked during the intro, lost)
+    assert log.kinds("arena_picker")[0]["visible"] is True and log.kinds("arena_picker")[0]["waited_s"] > 0
+    assert log.kinds("rules_popup")[0]["closed"] is True and PR.RULES_POPUP not in fake.cur["classes"]
     assert pg.nav.lobby_reached and pg.nav.started
     assert {p.name for p in shots.iterdir()} >= {"lobby_loadout.png", "lobby_wait.png", "in_match_arena.png",
-                                                 "shots.json"}
+                                                 "in_match_rules_popup.png", "shots.json"}
     index = json.loads((shots / "shots.json").read_text())
     assert index["lobby_loadout.png"]["source"] == "arena" and pg.loadout[:3] == list(LOADOUT)
 
@@ -173,6 +201,54 @@ def test_the_carousel_stops_before_any_room_click(tmp_path, why):
         pg.enter_arena(LOADOUT, shots_dir=shots)
     assert "arena.room_enter" not in clicks(log) and not pg.nav.lobby_reached
     assert log.kinds("unknown") and any(p.name.startswith("unknown_") for p in (tmp_path / "nav").iterdir())
+
+
+def test_picker_panel_on_the_real_lobby_shots():
+    d = _real_shots()
+    if d is None or not (d / "lobby_wait.png").is_file():
+        pytest.skip("screen_calibration/lobby/lobby_*.png not on disk (git-ignored)")
+    from bloonsim.screen.imaging import load_png
+
+    # match 1: lobby_loadout.png was taken during the intro (no picker), lobby_wait.png with the picker up
+    assert PR.picker_visible(load_png(d / "lobby_loadout.png")) is False
+    assert PR.picker_visible(load_png(d / "lobby_wait.png")) is True
+    for n in ("nav_training_loadout.png", "nav_private_loadout.png"):
+        if (d / n).is_file():
+            assert PR.picker_visible(load_png(d / n)) is True, n
+    for n in ("nav_training_0.png", "end_loss.png"):
+        if (d / n).is_file():
+            assert PR.picker_visible(load_png(d / n)) is False, n
+
+
+@pytest.mark.parametrize("how", ["blind", "never"])
+def test_picker_wait_blind_or_never_shown_still_picks(tmp_path, how):
+    steps = arena_route(0)
+    i = next(k for k, s in enumerate(steps) if s.get("grabs"))
+    if how == "blind":
+        steps[i]["img"] = np.zeros((154, 218, 3), np.uint8)
+        steps[i]["grabs"] = 1
+        steps[i + 1]["img"] = np.zeros((154, 218, 3), np.uint8)
+    else:
+        del steps[i]["grabs"]
+        steps[i]["polls"] = 2  # leaves the intro on the second screen read (the keep shot), never by a capture
+    fake, pg, log, shots = make(steps, tmp_path)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    row = log.kinds("arena_picker")[0]
+    if how == "blind":
+        assert row["visible"] is None and row["blind"] is True
+    else:
+        assert row["visible"] is False and row["waited_s"] >= PR.PICKER_WAIT_S
+    assert "arena.tower_card[2]" in clicks(log)
+
+
+def test_a_rules_popup_that_stays_is_logged_and_the_match_goes_on(tmp_path):
+    steps = arena_route(0)
+    steps[-2:] = [S("UNKNOWN", RULES), S("UNKNOWN", RULES), S("UNKNOWN", RULES)]
+    fake, pg, log, shots = make(steps, tmp_path)
+    r = pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert r.has(PR.CLASSES["game"])
+    assert clicks(log).count("match.rules_popup_close") == 2
+    assert log.kinds("rules_popup")[-1]["closed"] is False
 
 
 def test_no_opponent_within_the_queue_wait_stops_and_nothing_started(tmp_path):
@@ -317,9 +393,8 @@ def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypa
 
     monkeypatch.setattr(R, "_session", fake_session)
     store = {}
-    steps = arena_route(1, hud_polls=4) + [S("END_GAME", END, finds={"in_game_pop_ups/home_icon": (136.8, 688.9,
-                                                                                                       0.83)}),
-                                           S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    # match 1's way out: no CEndGameScreen, the rematch screen (CLobbyScreen alone) and its BACK
+    steps = arena_route(1, hud_polls=4) + [S("UNKNOWN", POSTMATCH), S("MAIN_MENU", MM, detect="MAIN_MENU")]
     factory = factory_for(steps, store)
     store["ref_writer"](tmp_path / "shots")
     lines = []
@@ -333,7 +408,7 @@ def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypa
     fake = store["fake"]
     assert fake.quit_calls == 1 and fake.cur["classes"] == MM
     names = clicks(store["game"].log)
-    assert names[-1] == "end.home" and "hud.quit" not in names  # the match ended by itself: no surrender
+    assert names[-1] == "postmatch.back" and "hud.quit" not in names  # the match ended by itself: no surrender
     assert (tmp_path / "shots" / "end_loss.png").is_file()
     block = json.loads((tmp_path / "sum.json").read_text())["arena"]
     assert block["result"] == "loss" and block["end_shot"] == "end_loss.png" and block["entered"]

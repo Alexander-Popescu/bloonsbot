@@ -1378,6 +1378,14 @@ calibration set (E1).
   opening names towers the practice loadout lacks, nothing bought in 44 decisions; on `e10_match1`, patch Arena,
   lost in round 3: actuation, all 4 BombTower placements failed verify and the trace shows none landed, 19 sends
   refused by the pending `send_panel`).
+  Status 2026-11-02 (`e10-first-match`): **match 1 of 10 played** (owner's go for one match): `python -m
+  bloonsim.live.run arena` (locks: `--armed --online`, once file, mode file, typed line) walked to Yellow Stadium by
+  itself, matchmaking in 58 s, the guard accepted the live online Arena match and the bot's input reached the game
+  online; lost in round 3 with no tower (`docs/live/results/e10_match1_2026-11-02.md`). Causes: the lobby picks
+  landed during its intro (random loadout Bomb / Spike / Ace) and the modal rules popup (CRuleSetPopup) was never
+  closed (prime suspect for the four lost placements). Fixed on the branch: picks after the picker shows, every
+  `*Popup` closed before the bot plays, the rematch screen's BACK. Next: the arena send panel into the tablet layout
+  (measurements in the reading §0d), then match 2 on the owner's go.
 
 ## Why this order
 

@@ -203,6 +203,38 @@ def logo_diff(frame: Any, ref: Any) -> float | None:
         return None
 
 
+#: the arena lobby (E10 match 1, 2026-11-02: ``lobby_loadout.png`` / ``lobby_wait.png``): CLobbyScreen comes up with an
+#: intro animation (trophy and coins, no picker) for several seconds; picks clicked then are lost (match 1 got a random
+#: loadout). The "Choose Towers" panel (window points x0, y0, x1, y1) is bright blue once the picker is up: its mean
+#: blue channel is above PICKER_PANEL_BLUE (the intro's dark background is far below). Blind: a fixed wait
+PICKER_PANEL = (120.0, 380.0, 500.0, 620.0)
+PICKER_PANEL_BLUE = 120.0
+PICKER_WAIT_S = 20.0
+PICKER_BLIND_WAIT_S = 10.0
+#: the arena match starts under a rules popup (CRuleSetPopup, "FREE POWERUPS / USE WISELY", ``in_match_arena.png``):
+#: modal, it swallowed every click of match 1 (the touches reached the game, no tower was placed). Its close X
+RULES_POPUP = "CRuleSetPopup"
+RULES_CLOSE = (665.0, 177.0)
+#: after an arena match the game shows the rematch screen (CLobbyScreen alone, "Opponent declined", BACK bottom-left;
+#: ``unknown_CLobbyScreen_232059.png`` of match 1) instead of CEndGameScreen
+POSTMATCH_BACK = (71.0, 708.0)
+
+
+def picker_visible(frame: Any) -> bool | None:
+    """Whether the lobby's tower picker panel is up (:data:`PICKER_PANEL`); None when the frame cannot tell (black)."""
+    if is_black(frame):
+        return None
+    try:
+        h, w = int(frame.shape[0]), int(frame.shape[1])
+        x0, y0, x1, y1 = (int(v * s) for v, s in zip(PICKER_PANEL, (w / REF_WINDOW[0], h / REF_WINDOW[1]) * 2))
+        box = frame[y0:y1, x0:x1]
+        if box.size == 0 or box.ndim != 3:
+            return None
+        return float(box[..., 2].mean()) >= PICKER_PANEL_BLUE
+    except Exception:  # noqa: BLE001 - a fake frame
+        return None
+
+
 def frame_diff(a: Any, b: Any) -> float | None:
     """Mean absolute difference of two frames (0-255); None when one is missing or the shapes differ."""
     if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
@@ -776,6 +808,13 @@ class Navigator:
         self.say(f"  saved {d / name}")
         return True
 
+    @staticmethod
+    def postmatch(r: ScreenRead) -> bool:
+        """The arena's rematch screen after a match: the lobby class on top, no game and no main menu under it
+        (the pre-match lobby is a child of CMainMenuScreen)."""
+        return (bool(r.classes) and r.has(CLASSES["lobby"]) and not r.has(CLASSES["game"])
+                and not r.has(CLASSES["main_menu"]))
+
     def end_shot(self) -> None:
         """The end screen's shot: ``end_training.png`` when wanted (the tool), and ``end_name`` (the arena's
         ``end_win.png`` / ``end_loss.png``) into ``shots_dir``."""
@@ -859,8 +898,8 @@ class Navigator:
             r = self.wait("arena: opponent", CLASSES["lobby"], self.t.queue_s, queue_ok=True)
         self.lobby_reached = True
         self.log.row("arena_lobby", classes=list(r.classes))
-        self.sleep(2.0)
-        self.keep("lobby_loadout.png", "the arena lobby as found (map given, loadout stage)")
+        self.wait_picker()
+        self.keep("lobby_loadout.png", "the arena lobby's loadout stage before the picks (map given, picker up)")
         self.pick_loadout(picks, prefix="arena")
         self.sleep(1.0)
         r = self.read()
@@ -875,7 +914,74 @@ class Navigator:
         self.started = True
         self.log.row("in_match", classes=list(r.classes), picks=[p[0] for p in picks], arena=ARENA_ROOM)
         self.sleep(self.t.settle_s)
+        r = self.close_rules_popup()
         self.keep("in_match_arena.png", "the arena match's HUD, nothing selected (send panel, toggles, powers)")
+        return r
+
+    def wait_picker(self) -> None:
+        """The arena lobby's intro animation: wait until the tower picker panel is up (:func:`picker_visible`, at
+        most :data:`PICKER_WAIT_S`), then a short settle; blind, a fixed :data:`PICKER_BLIND_WAIT_S`."""
+        start = self.w.clock()
+        while True:
+            frame, _win = self.grab()
+            vis = picker_visible(frame)
+            waited = self.w.clock() - start
+            if vis is None:
+                self.log.row("arena_picker", visible=None, waited_s=round(waited, 1), blind=True)
+                self.sleep(max(0.0, PICKER_BLIND_WAIT_S - waited))
+                return
+            if vis:
+                self.log.row("arena_picker", visible=True, waited_s=round(waited, 1))
+                self.sleep(1.0)
+                return
+            if waited >= PICKER_WAIT_S:
+                self.log.row("arena_picker", visible=False, waited_s=round(waited, 1))
+                self.say(f"  the tower picker did not show within {PICKER_WAIT_S:g} s: picking anyway")
+                return
+            self.sleep(self.t.poll_s)
+
+    def close_rules_popup(self) -> ScreenRead:
+        """Before the bot gets input: close every popup in the match's screen subtree (a class ending in ``Popup``;
+        E10 match 1: :data:`RULES_POPUP`, modal, it swallowed every field click). Its close button by the game's art
+        (``popup_button``: close / no / ok) when the frame is visible, else :data:`RULES_CLOSE` for the rules popup;
+        at most two clicks per popup, until the class is gone. A popup that stays (or has no known close button) is
+        logged and the match goes on (nothing else to do)."""
+        r = self.read()
+        shot = False
+        for _ in range(3):  # popups may follow each other
+            popups = [c for c in r.classes if c.endswith("Popup")]
+            if not popups:
+                return r
+            name = popups[0]
+            if not shot:
+                self.keep("in_match_rules_popup.png", f"the arena match's popup at match start ({name})")
+                shot = True
+            for attempt in (1, 2):
+                pt, source = None, "fixed"
+                if self.w.popup_button is not None:
+                    frame, win = self.grab()
+                    b = None if is_black(frame) else self.w.popup_button(frame, win)
+                    if b is not None:
+                        pt, source = (b[1], b[2]), "discovered"
+                if pt is None and name == RULES_POPUP:
+                    pt = RULES_CLOSE
+                if pt is None:
+                    self.log.row("rules_popup", popup=name, closed=False, reason="no known close button")
+                    self.say(f"  {name} has no known close button: the bot's clicks may be swallowed")
+                    return r
+                self.click(pt[0], pt[1], "match.rules_popup_close", source, popup=name, attempt=attempt)
+                gone = self.poll("match popup", lambda x, n=name: n not in x.classes, 5.0)
+                if gone is not None:
+                    self.log.row("rules_popup", popup=name, closed=True, attempt=attempt)
+                    self.sleep(1.0)
+                    r = gone
+                    break
+            else:
+                r = self.read()
+                self.log.row("rules_popup", popup=name, closed=False, classes=list(r.classes))
+                self.say(f"  {name} is still up after two clicks on its close button (the bot's clicks may be "
+                         "swallowed)")
+                return r
         return r
 
     def enter_practice(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT) -> ScreenRead:
@@ -921,8 +1027,17 @@ class Navigator:
         menu. Returns the last read."""
         self.say("leaving the match ...")
         r = self.read()
-        if wait_end_s > 0 and not r.has(CLASSES["end"]):
-            r = self.poll("leave: end screen", lambda x: x.has(CLASSES["end"]), wait_end_s) or self.read()
+        if wait_end_s > 0 and not r.has(CLASSES["end"]) and not self.postmatch(r):
+            r = self.poll("leave: end screen", lambda x: x.has(CLASSES["end"]) or self.postmatch(x),
+                          wait_end_s) or self.read()
+        if self.postmatch(r):  # an arena match over: the rematch screen, its BACK
+            self.sleep(self.t.settle_s)
+            self.end_shot()
+            self.click(POSTMATCH_BACK[0], POSTMATCH_BACK[1], "postmatch.back", "fixed")
+            if to_menu:
+                r = self.main_menu("leave: main menu")
+            self.log.row("left_match", classes=list(r.classes), via="postmatch")
+            return r
         out = r.has(CLASSES["main_menu"]) and not r.has(CLASSES["game"])
         if not out:
             if not r.has(CLASSES["end"]):

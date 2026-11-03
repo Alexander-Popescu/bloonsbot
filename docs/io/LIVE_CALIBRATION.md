@@ -497,6 +497,34 @@ step: it launches the game itself and needs no hand on the mouse.
 
 `live` still plays a match started by hand (step 1 of E1 / E6 above, or `--allow-private` for E5).
 
+### E10: one arena match (`live.run arena`, branch `e10-first-match`; only on the owner's go per match)
+
+```
+python3 -I tools/venv_run.py . -m bloonsim.live.run arena --armed --online --preset default,behaviour=pro --workers 8 \
+    --calib 'screen_calibration/calib_{map}_{side}.json' --max-ticks 60000 --loadout BananaFarm,DartlingGun,GlueGunner \
+    --trace-dir game_data/live_sessions/<s>/traces --nav-dir game_data/live_sessions/<s>/nav \
+    --shots-dir screen_calibration/lobby --latency-log ... --decision-log ... --actuation-log ... --summary ...
+```
+
+Locks before any launch: `--armed --online` only (no `--allow-private` / `--allow-mode` / `--matches`), the once file
+(`<nav dir>/arena_once.json`: refuses once a match started and after 3 launches), the dylib mode file `matchmaking`
+(`tools/trace/build.py --matchmaking-mode`), the typed line `I accept the ban risk` (asked on stdin; `--accept-ban-risk
+LINE` gives it for both locks when the owner said go). The `{side}` in `--calib` makes the run always fall back to
+`calib_tablet.json` set to the match's map and side. The walk: Quick Play -> BATTLE ARENAS -> the carousel paged LEFT
+to its first view (page dot 1 lit; its left card checked against `nav_arena_7.png`; blind: stop before any room
+click) -> the left card, **Yellow Stadium** -> matchmaking (`--queue-s`, 120) -> the lobby (an intro animation first:
+the picks wait for the picker panel) -> the loadout, READY! (the lobby's 30 s clock picks a random loadout otherwise)
+-> the match: every `*Popup` (the rules popup "FREE POWERUPS") closed before the bot gets input -> the bot -> the
+rematch screen's BACK -> quit. Shots: `lobby_loadout.png`, `lobby_wait.png`, `in_match_rules_popup.png`,
+`in_match_arena.png`, `end_win.png` / `end_loss.png`.
+
+Status 2026-11-02: **match 1 played** (Yellow Stadium, map patch, lost in round 3 with no tower:
+`docs/live/results/e10_match1_2026-11-02.md`). Navigation, the guard, the in-process input and the memory feed
+worked online; the picks were lost in the lobby intro (random loadout) and the rules popup, never closed, most
+likely swallowed every placement. Both fixed on the branch (tests with fakes only); the send panel's measurements
+(4 x 2 tiles, chevrons, camo / regen) are in the reading's §0d, not yet in the layout (pending: sends refused at
+submit, uncapped).
+
 **Offline check of the chain** (no game; what the coordinator runs before these sessions):
 `python3 -I tools/venv_run.py . -m bloonsim.live.run replay <trace> --calib synthetic --fast` plays a recorded trace
 through the decision player, the memory planner and `DryRunBackend` and counts the plan errors by kind (exit 1 when
