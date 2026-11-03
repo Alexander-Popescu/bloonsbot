@@ -101,6 +101,9 @@ CLASS_STATES: dict[str, str] = {
     # CMainMenuScreen with the children CTitleOverlayScreen and CPlayerStatsOverlayScreen)
     "CDGSplashScreen": "LOADING",
     "CEventsPanelPopup": "NEWS",
+    # the cross-promotion ad ("Enjoying Bloons TD Battles? ... GET IT / BACK") the client opens after a match's HOME
+    # (practice run 2026-11-02 22:02): dismissed like the news panel, with its BACK (never GET IT)
+    "CCrossPromoPopup": "NEWS",
 }
 #: which state wins when several screens of the top screen's subtree map to one (an overlay beats its host)
 STATE_PRIORITY: tuple[str, ...] = ("DISCONNECT", "LOGIN", "POPUP", "NEWS", "END_GAME", "LOADING", "SPECTATE_WAIT",

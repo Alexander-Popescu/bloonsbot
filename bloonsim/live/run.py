@@ -776,6 +776,11 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
     def stamp(s: str) -> None:
         out(time.strftime("%H:%M:%S ") + s)
 
+    if a.loadout is None:  # E4 armed runs 1-2 (2026-11-02): a loadout the bot has no opening for leaves it idle
+        from bloonsim.decision import loadouts
+
+        a.loadout = tuple(loadouts.choice("practice", "left")["towers"])
+        out(f"loadout: {','.join(a.loadout)} (the bot's loadout table)")
     block: dict[str, Any] = {"nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
                              "loadout": list(a.loadout), "loadout_seen": None, "entered": False, "left": None,
                              "quit": None, "stop": None}
@@ -965,8 +970,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     pr = sub.add_parser("practice", help="E4: launch the game, enter a Battle School practice match, the bot plays "
                                          "it (dry run unless --armed), leave, quit")
     _session_args(pr, probe=False)
-    pr.add_argument("--loadout", type=_loadout_arg, default="DartMonkey,MortarTower,DartlingGun",
-                    help="up to three towers picked in the practice lobby (default %(default)s)")
+    pr.add_argument("--loadout", type=_loadout_arg, default=None,
+                    help="up to three towers picked in the practice lobby (default: the bot's own loadout table, "
+                         "decision.loadouts.choice: the pooled pro row the bot has openings for)")
     pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)

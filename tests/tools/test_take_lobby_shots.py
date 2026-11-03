@@ -247,30 +247,6 @@ def school_route(after=(), school_finds=None, menu_extra=()) -> list[dict]:
             S("UNKNOWN", SELECT_PLAY), *menu_extra, S("UNKNOWN", SCHOOL, finds=finds), *after]
 
 
-def test_no_practice_in_battle_school_stops_without_another_click(tmp_path):
-    finds = {"lobby_screen/practice_icon": (300.0, 650.0, 0.45),
-             "word:oetztype_30_yellow_grey_stroke:PRACTICE": (300.0, 650.0, 0.88)}
-    game = FakeGame(school_route(school_finds=finds))
-    summary, log = run(game, tmp_path, ["in_match.png"])
-    assert not summary["ok"] and "no practice button in Battle School" in summary["stop"]
-    assert [(r["name"], r["source"]) for r in log.kinds("click")] == [
-        ("main_menu.quick_play", "discovered"), ("quick_play.battle_school", "fixed")]
-    assert game.i == 2 and (tmp_path / "nav_battle_school.png").is_file()
-    unk = log.kinds("unknown")[0]
-    assert unk["classes"] == list(SCHOOL) and (tmp_path / unk["screenshot"]).is_file()
-    assert game.quit_calls == 1
-
-
-def test_practice_found_by_its_word_in_battle_school(tmp_path):
-    finds = {"word:oetztype_30_yellow_grey_stroke:PRACTICE MODE": (300.0, 690.0, 0.95)}
-    game = FakeGame(school_route([S("UNKNOWN", MM[:1] + ("CQuickMatchmakingScreen",))], school_finds=finds))
-    summary, log = run(game, tmp_path, ["in_match.png"])
-    c = log.kinds("click")[-1]
-    assert c["name"] == "battle_school.practice" and c["template"] == "word:oetztype_30_yellow_grey_stroke:PRACTICE MODE"
-    # Training must be offline: a (public) matchmaking screen after the practice click stops the run
-    assert not summary["ok"] and "matchmaking" in summary["stop"] and game.quit_calls == 1
-
-
 def test_connecting_after_the_practice_click_is_waited_through(tmp_path):
     """Run 13 (2026-11-02): practice -> CONNECTING (CLiNKMatchmakingScreen, a second) -> CLobbyScreen -> ready."""
     steps = school_route([S("UNKNOWN", MM[:1] + ("CLiNKMatchmakingScreen",), polls=2),
@@ -554,3 +530,16 @@ def test_wait_window_onscreen_falls_back_to_a_window_that_exists_off_screen():
     assert acts == [9]
     assert 6.0 <= clock.now < 8.0
 
+
+
+def test_practice_button_falls_back_to_its_fixed_point(tmp_path):
+    """No practice art on the school screen (or a black capture): the fixed point (runs 13-17) is clicked."""
+    finds = {"lobby_screen/practice_icon": (300.0, 650.0, 0.45)}
+    game = FakeGame(school_route([S("UNKNOWN", MM[:1] + ("CQuickMatchmakingScreen",))], school_finds=finds))
+    summary, log = run(game, tmp_path, ["in_match.png"])
+    from bloonsim.live.practice import PRACTICE_FIXED
+
+    c = [r for r in log.kinds("click") if r["name"] == "battle_school.practice"][0]
+    assert c["source"] == "fixed" and (c["x"], c["y"]) == PRACTICE_FIXED
+    # Training must be offline: a (public) matchmaking screen after the practice click stops the run
+    assert not summary["ok"] and "matchmaking" in summary["stop"] and game.quit_calls == 1

@@ -82,7 +82,10 @@ class FakeGame:
         return r
 
     def grab(self):
-        v = self.cur.get("frame", (self.i * 37) % 256)  # every screen a clearly different frame unless planted
+        # every screen a clearly different frame unless planted; never black (mean < BLACK_MEAN = blind) unless
+        # a test plants frame=0 on purpose
+        v = self.cur.get("frame")
+        v = 40 + (self.i * 37) % 200 if v is None else (0 if v == 0 else min(255, 40 + v))
         return np.full((8, 12, 3), v, np.uint8), self.win
 
     def locate(self, frame, win, template):

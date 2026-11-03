@@ -51,7 +51,15 @@ LAUNCH_FEATURES = "trace,ring,screen,input"
 WINDOW_WAIT_S = 20.0
 #: a captured frame whose mean brightness (0-255) is below this is black: the window is on another Space or hidden
 BLACK_MEAN = 3.0
-BLACK_RETRIES = 4
+BLACK_RETRIES = 2
+
+
+def is_black(frame: Any) -> bool:
+    """A capture of a window that is not visible (another Space / hidden) is black."""
+    try:
+        return float(frame.mean()) < BLACK_MEAN
+    except Exception:  # noqa: BLE001 - a fake frame without mean()
+        return False
 
 
 # ======================================================================================================================
@@ -127,6 +135,11 @@ def load_index(out: Path) -> dict:
 REF_WINDOW = (1089.0, 770.0)
 #: the news / events panel's BACK (session.NEWS_BACK); Quick Play where its art matched on the real main-menu shots
 NEWS_BACK = (68.0, 705.0)
+#: the cross-promotion ad's BACK (CCrossPromoPopup after a match's HOME, 2026-11-02): tried on the second dismissal
+PROMO_BACK = (202.0, 708.0)
+#: Battle School's PRACTICE button where its art matched (runs 13-17) and the DEFEAT screen's HOME (run 16)
+PRACTICE_FIXED = (319.8, 541.8)
+HOME_FIXED = (136.8, 688.9)
 QUICK_FIXED = (340.9, 387.7)
 #: Quick Play's BATTLE SCHOOL button (CSelectPlayScreen, run 3: the lowest of its five). Runs 3-12 showed no practice
 #: entry anywhere else (Quick Play's modes, the BATTLE ARENAS carousel, the private friends lobby)
@@ -347,6 +360,7 @@ class Navigator:
         self.taken: list[str] = []
         self.skipped: dict[str, str] = {}
         self.input_closed = False
+        self.news_tries = 0
         self.win: Any = None
         self.last_frame: Any = None  # the frame of the last save()
         self._last_classes: tuple[str, ...] | None = None
@@ -419,7 +433,8 @@ class Navigator:
         save_png(self.out / name, frame)
         row = shot_row(name, frame, win)
         r = self.read()
-        row.update(shows=shows, state=r.state, classes=list(r.classes), diagnostic=diagnostic, source="auto")
+        row.update(shows=shows, state=r.state, classes=list(r.classes), diagnostic=diagnostic, source="auto",
+                   blind=is_black(frame))
         self.index[name] = row
         (self.out / "shots.json").write_text(json.dumps(self.index, indent=1), encoding="utf-8")
         self.log.row("capture", file=name, diagnostic=diagnostic, state=r.state, classes=list(r.classes),
@@ -537,7 +552,9 @@ class Navigator:
                      overlay="news" if news else "popup")
         self.say(f"  overlay on top ({r.classes[0] if r.classes else detected or r.state}): dismissing")
         if news:
-            return self.press("news.back", T_BACK, NEWS_BACK)
+            fixed = NEWS_BACK if self.news_tries % 2 == 0 else PROMO_BACK
+            self.news_tries += 1
+            return self.press("news.back", T_BACK, fixed)
         if self.w.popup_button is None:
             return False
         frame, win = self.grab()
@@ -553,6 +570,9 @@ class Navigator:
         if self.w.locate is None:
             return None
         frame, win = self.grab()
+        if is_black(frame):  # blind: the window is not visible to the capture; the caller falls back to a fixed point
+            self.log.row("find", step=step, scores={}, found=None, blind=True)
+            return None
         best = None
         scores = {}
         for t in templates:
@@ -626,14 +646,7 @@ class Navigator:
         self.sleep(2.0)
         self.save("nav_battle_school.png", shows="what BATTLE SCHOOL opens (the practice / lesson screen)",
                   diagnostic=True)
-        hit = self.find("training: practice in battle school", T_PRACTICE)
-        if hit is None:
-            hit = self.find("training: practice word in battle school", PRACTICE_WORDS, min_score=WORD_SCORE)
-        if hit is None:
-            self.log.row("practice_missing", menu="battle_school")
-            raise self.unknown("training: practice button", r, "no practice button in Battle School (art or word); "
-                                                               "see nav_battle_school.png")
-        self.click(hit[0], hit[1], "battle_school.practice", "discovered", template=hit[3], score=round(hit[2], 3))
+        self.press("battle_school.practice", T_PRACTICE, PRACTICE_FIXED)
         return r, False
 
     def pick_loadout(self, picks: Sequence[tuple[str, int, tuple[float, float]]]) -> None:
@@ -719,7 +732,7 @@ class Navigator:
                 r = self.wait("after the quit confirmation", None, self.t.step_s, change_from=popup.classes)
             self.sleep(self.t.settle_s)
             self.shot("end_training.png")
-            if not r.has(CLASSES["main_menu"]) and not self.press("end.home", T_HOME):
+            if not r.has(CLASSES["main_menu"]) and not self.press("end.home", T_HOME, HOME_FIXED):
                 self.press("end.continue", T_READY)
         if to_menu:
             r = self.main_menu("leave: main menu")
@@ -857,8 +870,10 @@ def real_world(proc: Any, *, stop_file: Path, log: Any, max_clicks: int = 80,
             time.sleep(1.5)
             frame, win = cap.grab()
         else:
-            raise RuntimeError("the game window stays invisible to the capture (black frames): keep the game's "
-                               "window on the visible Space while the tool runs")
+            if not holder.get("blind"):
+                holder["blind"] = True
+                echo("  captures stay black: continuing blind (memory screen states + fixed points; no diagnostic "
+                     "shots). Keep the game window visible for shots and the overlay.")
         return frame, win
 
     def detector() -> Any:

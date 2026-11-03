@@ -382,3 +382,20 @@ def test_practice_launch_enter_guard_backend_loop_leave_quit(monkeypatch, gd, tr
     assert block["entered"] and block["left"] == "ok" and block["quit"] == "term"
     assert block["loadout"] == ["DartMonkey", "MortarTower", "DartlingGun"]
     assert block["loadout_seen"][:3] == ["DartMonkey", "MortarTower", "DartlingGun"]
+
+
+def test_blind_navigation_uses_fixed_points_when_captures_are_black(tmp_path):
+    """E4 armed run 1 (2026-11-02 22:05): the owner on another Space, every capture black, activation refused.
+    The practice button and confirm / ready fall back to their fixed points; the run still enters the match."""
+    steps = practice_route(n_picker_clicks=4)
+    for s in steps:
+        s["frame"] = 0  # black
+    fake, pg, log = game_over(steps, tmp_path)
+    pg.world.trace = FakeTrace(fake, ["DartMonkey", "DartlingGun", "TackTower", "NinjaMonkey"], place_after=999)
+    r = pg.enter_practice(["DartlingGun", "DartMonkey"])
+    assert r.has(PR.CLASSES["game"]) and fake.cur["classes"] == HUD
+    names = clicks(log)
+    assert ("battle_school.practice", "fixed") in names and ("training.confirm", "fixed") in names
+    pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
+    assert pts["battle_school.practice"] == PR.PRACTICE_FIXED
+    assert all(r.get("blind") for r in log.kinds("find"))
