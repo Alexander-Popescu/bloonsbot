@@ -1206,6 +1206,11 @@ class LiveLoop:
         ``warm_up`` the player's caches are warmed before ``t_start`` (:meth:`_warm_up`)."""
         if self.warm_up:
             self._warm_up()
+            # [dec-spot-margin-3] the run feed's "no frame for idle_s" clock (live.run.RunFeed.t_last, set when the
+            # feed was built) counts from the end of the warm-up: a warm-up longer than idle_s (about 1 s on park,
+            # the test's --idle-s 1) ended the live command before its first frame
+            if "t_last" in getattr(self.feed, "__dict__", {}):
+                self.feed.t_last = self.feed.clock()
         self._start()
         c = self.clock
         feed = self.feed
