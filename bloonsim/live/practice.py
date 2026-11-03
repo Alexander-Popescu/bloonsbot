@@ -179,28 +179,61 @@ ARENA_DOT_MARGIN = 25.0
 #: card can cost up to 25,000 medallions
 ARENA_MAX_LEFT = 10
 #: the reference first view (``screen_calibration/lobby/nav_arena_7.png``, git-ignored): its left card's logo region
-#: (window points x0, y0, x1, y1) must match the live frame's to this mean absolute difference (0-255)
+#: (window points x0, y0, x1, y1) must match the live frame's to this mean absolute difference (0-255). The region
+#: runs down to the card's ribbon (y 280): the Club Arena's Yellow Stadium (E10 match 2 attempt 1, 2026-11-03: a timed
+#: "CLUB ARENA" card with a red BANANZA! ribbon, ``unknown_MAIN_MENU_152206.png``) differs there and above (logo
+#: difference 57.6 against 11.3 for the plain card; every other arena card >= 51 on the 2026-11-02 shots)
 ARENA_REF = "nav_arena_7.png"
-ARENA_LOGO = (20.0, 115.0, 330.0, 250.0)
+ARENA_LOGO = (20.0, 115.0, 330.0, 280.0)
 ARENA_LOGO_DIFF = 30.0
+#: the three card slots of a carousel view: the x offset (window points) of the left / centre / right card from the
+#: left one (2026-11-03: Yellow Stadium in the centre slot at +368, the club card at +736; the views no longer start
+#: with Yellow Stadium on the left and the page dots went from five to four, so the card is found by its logo in any
+#: slot, never by the dots)
+ARENA_SLOTS_DX = (0.0, 368.0, 736.0)
+#: the RIGHT chevron (the left one mirrored: x 1089 - 63)
+ARENA_RIGHT = (1026.0, 401.0)
+#: the carousel's BACK (bottom left, the rematch screen's BACK point)
+ARENA_BACK = (71.0, 708.0)
+#: the route main menu -> the Yellow Stadium card is tried this many times (backing out to the main menu between
+#: tries) before the run stops; a stop screen (DISCONNECT / LOGIN), a matchmaking screen or the game gone stop at once
+ARENA_ROUTE_TRIES = 3
+#: black captures in a row on the carousel before the scan gives up on this try (each grab already retries twice)
+ARENA_BLIND_GRABS = 3
 
 
-def logo_diff(frame: Any, ref: Any) -> float | None:
-    """Mean absolute difference (0-255) of the left card's logo region (:data:`ARENA_LOGO`) of two carousel frames
-    (each scaled from REF_WINDOW points to its own pixels; None when a frame is unusable or the sizes differ)."""
+def logo_diff(frame: Any, ref: Any, dx: float = 0.0) -> float | None:
+    """Mean absolute difference (0-255) of the reference's left card logo region (:data:`ARENA_LOGO`) and the same
+    region ``dx`` window points to the right on ``frame`` (a card slot, :data:`ARENA_SLOTS_DX`); each frame scaled
+    from REF_WINDOW points to its own pixels; None when a frame is unusable, the sizes differ or the slot leaves the
+    frame."""
     try:
         import numpy as np
 
-        crops = []
-        for f in (frame, ref):
-            h, w = int(f.shape[0]), int(f.shape[1])
-            x0, y0, x1, y1 = (int(v * s) for v, s in zip(ARENA_LOGO, (w / REF_WINDOW[0], h / REF_WINDOW[1]) * 2))
-            crops.append(np.asarray(f[y0:y1, x0:x1, :3], dtype=np.int16))
-        if crops[0].shape != crops[1].shape or crops[0].size == 0:
+        h, w = int(ref.shape[0]), int(ref.shape[1])
+        if (int(frame.shape[0]), int(frame.shape[1])) != (h, w):
             return None
-        return float(np.mean(np.abs(crops[0] - crops[1])))
+        sx, sy = w / REF_WINDOW[0], h / REF_WINDOW[1]
+        x0, y0, x1, y1 = int(ARENA_LOGO[0] * sx), int(ARENA_LOGO[1] * sy), int(ARENA_LOGO[2] * sx), \
+            int(ARENA_LOGO[3] * sy)
+        fx0 = int((ARENA_LOGO[0] + dx) * sx)
+        if fx0 < 0 or fx0 + (x1 - x0) > w:
+            return None
+        a = np.asarray(frame[y0:y1, fx0:fx0 + (x1 - x0), :3], dtype=np.int16)
+        b = np.asarray(ref[y0:y1, x0:x1, :3], dtype=np.int16)
+        if a.shape != b.shape or a.size == 0:
+            return None
+        return float(np.mean(np.abs(a - b)))
     except Exception:  # noqa: BLE001 - a fake frame
         return None
+
+
+def arena_slot(frame: Any, ref: Any) -> tuple[int | None, list[float | None]]:
+    """The card slot (index into :data:`ARENA_SLOTS_DX`) whose logo region matches the reference's Yellow Stadium
+    card best within :data:`ARENA_LOGO_DIFF` (None: no slot does), and every slot's difference."""
+    diffs = [logo_diff(frame, ref, dx) for dx in ARENA_SLOTS_DX]
+    ok = [(d, i) for i, d in enumerate(diffs) if d is not None and d <= ARENA_LOGO_DIFF]
+    return (min(ok)[1] if ok else None), diffs
 
 
 #: the arena lobby (E10 match 1, 2026-11-02: ``lobby_loadout.png`` / ``lobby_wait.png``): CLobbyScreen comes up with an
@@ -383,11 +416,13 @@ STOP_STATES = ("DISCONNECT", "LOGIN")
 
 
 class Abort(RuntimeError):
-    """The run stops here (unknown screen, timeout, the game gone); ``state`` names the screen."""
+    """The run stops here (unknown screen, timeout, the game gone); ``state`` names the screen. ``hard``: no retry
+    helps (the game gone, a DISCONNECT / LOGIN screen, an unexpected matchmaking screen, a missing reference)."""
 
-    def __init__(self, why: str, state: str = "UNKNOWN") -> None:
+    def __init__(self, why: str, state: str = "UNKNOWN", *, hard: bool = False) -> None:
         super().__init__(why)
         self.state = state
+        self.hard = hard
 
 
 class InputClosed(RuntimeError):
@@ -521,7 +556,7 @@ class Navigator:
         alive = getattr(self.w.proc, "alive", None)
         if callable(alive) and not alive():
             self.log.row("game_exited")
-            raise Abort("the game exited", "EXITED")
+            raise Abort("the game exited", "EXITED", hard=True)
 
     def read(self) -> ScreenRead:
         r = self.w.read_screen()
@@ -606,8 +641,9 @@ class Navigator:
                 self.log.row("skipped", file=n, reason=why)
                 self.say(f"  skipped {n}: {why}")
 
-    def unknown(self, step: str, r: ScreenRead | None, why: str) -> Abort:
-        """Save ``unknown_<state>_<time>.png``, log, and return the Abort to raise (the caller quits the game)."""
+    def unknown(self, step: str, r: ScreenRead | None, why: str, *, hard: bool = False) -> Abort:
+        """Save ``unknown_<state>_<time>.png``, log, and return the Abort to raise (the caller retries the route
+        when it can, :meth:`enter_arena`, else quits the game; ``hard``: no retry)."""
         st = r.state if r is not None else "UNKNOWN"
         tag = st if st != "UNKNOWN" or r is None or not r.classes else r.classes[0]
         tag = re.sub(r"[^A-Za-z0-9]+", "_", tag).strip("_") or "UNKNOWN"
@@ -616,9 +652,10 @@ class Navigator:
             self.save(name, shows=f"{step}: {why}", diagnostic=True)
         except Exception as e:  # noqa: BLE001 - the window may be gone; the log row says so
             name = f"(not saved: {type(e).__name__}: {e})"
-        self.log.row("unknown", step=step, why=why, state=st, classes=list(r.classes) if r else [], screenshot=name)
+        self.log.row("unknown", step=step, why=why, state=st, classes=list(r.classes) if r else [], screenshot=name,
+                     hard=hard)
         self.say(f"STOP at {step}: {why} (screen {st} {list(r.classes) if r else []}); saved {name}")
-        return Abort(f"{step}: {why}", st)
+        return Abort(f"{step}: {why}", st, hard=hard)
 
     def wait(self, step: str, pattern: str | None = None, timeout: float | None = None, *,
              change_from: tuple[str, ...] | None = None, popups: bool = False,
@@ -638,11 +675,11 @@ class Navigator:
             self.check_alive()
             r = self.read()
             if r.state in STOP_STATES:
-                raise self.unknown(step, r, f"{r.state} screen")
+                raise self.unknown(step, r, f"{r.state} screen", hard=True)
             if not queue_ok and r.has(CLASSES["matchmaking"]) and r.classes \
                     and not any(c in transient_classes for c in r.classes):
                 # matchmaking anywhere but the arena's own queue wait: quit before an opponent is found
-                raise self.unknown(step, r, "a matchmaking screen (not expected here: stopped at once)")
+                raise self.unknown(step, r, "a matchmaking screen (not expected here: stopped at once)", hard=True)
             if popups and self.overlay(r):
                 if dismissed >= 4:
                     raise self.unknown(step, r, "the overlay is still on top after 4 dismissals")
@@ -674,7 +711,7 @@ class Navigator:
             self.check_alive()
             r = self.read()
             if r.state in STOP_STATES:
-                raise self.unknown(step, r, f"{r.state} screen")
+                raise self.unknown(step, r, f"{r.state} screen", hard=True)
             if pred(r):
                 return r
             if self.w.clock() >= deadline:
@@ -859,63 +896,139 @@ class Navigator:
         r = self.wait("arena: room carousel", CLASSES["rooms"], change_from=r.classes)
         if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
             raise self.unknown("arena: room carousel", r, "a matchmaking / lobby / game screen right after BATTLE "
-                                                           "ARENAS (stopped)")
+                                                           "ARENAS (stopped)", hard=True)
         self.log.row("arena_screen", classes=list(r.classes))
         self.sleep(2.0)
         return r
 
-    def first_arena_page(self, rooms: ScreenRead) -> None:
-        """Page the carousel LEFT until its first view (page dot 1 lit: :func:`first_page_lit`), then check the left
-        card against the reference first view (:data:`ARENA_REF` in ``shots_dir``, :func:`logo_diff`). Stops (unknown
-        shot) when blind, when a page repeats before the first view, after :data:`ARENA_MAX_LEFT` clicks, or when
-        the left card is not the reference's."""
-        frames: list[Any] = []
-        for k in range(ARENA_MAX_LEFT + 1):
-            frame, _win = self.grab()
-            lit = first_page_lit(frame)
+    def arena_reference(self) -> Any:
+        """The reference carousel view (:data:`ARENA_REF` in ``shots_dir``); without it Yellow Stadium's card cannot
+        be told from the others: a hard stop (no retry helps)."""
+        path = None if self.shots_dir is None else Path(self.shots_dir) / ARENA_REF
+        if path is None or not path.is_file():
+            raise self.unknown("arena: rooms", self.read(), f"no reference view {ARENA_REF} in the shots dir "
+                                                             f"({self.shots_dir}): {ARENA_ROOM}'s card cannot be "
+                                                             "verified (stopped before any room click)", hard=True)
+        from bloonsim.screen.imaging import load_png
+
+        return load_png(path)
+
+    def steady_grab(self, size: tuple[float, float] | None) -> tuple[Any, Any]:
+        """A capture whose window is ``size`` points (the carousel's first capture; None: any). E10 match 2 attempt 1
+        (2026-11-03): one capture came back at about 589 x 418 points and the next fixed click was scaled into it, so
+        a capture of another size is taken again (up to 3 grabs, 0.5 s apart) before anything is clicked."""
+        got = None
+        for _ in range(3):
+            frame, win = self.grab()
+            got = (getattr(win, "w_pt", None), getattr(win, "h_pt", None))
+            if size is None or got == size:
+                return frame, win
+            self.log.row("window_changed", want=list(size), got=list(got))
+            self.sleep(0.5)
+        raise self.unknown("arena: rooms", self.read(), f"the game window stays {got} points, not {size} "
+                                                         "(stopped before any room click)")
+
+    def find_arena_room(self, rooms: ScreenRead) -> float:
+        """Find Yellow Stadium's card on the room carousel by its logo in any of the three slots (:func:`arena_slot`
+        against :meth:`arena_reference`): page LEFT until the card shows or the view stops moving (the left end, or
+        :data:`ARENA_MAX_LEFT` turns), then RIGHT the same way. Returns the card slot's x offset (window points).
+        Black captures are taken again (:data:`ARENA_BLIND_GRABS` in a row give up). Stops (unknown shot; the caller
+        retries the route) when no view holds the card or a page turn leaves the carousel; nothing but the chevrons is
+        clicked here."""
+        ref = self.arena_reference()
+        size: tuple[float, float] | None = None
+        prev = None
+        blind = 0
+        direction, dir_turns, turns = "left", 0, 0
+        for _ in range(2 * ARENA_MAX_LEFT + 2 + 2 * ARENA_BLIND_GRABS):
+            frame, win = self.steady_grab(size)
+            if is_black(frame):
+                blind += 1
+                self.log.row("arena_page", page_turns=turns, direction=direction, blind=True)
+                if blind >= ARENA_BLIND_GRABS:
+                    raise self.unknown("arena: rooms", self.read(), f"blind (black capture) {blind} times in a row at "
+                                                                     "the room carousel: the card cannot be verified "
+                                                                     "(stopped before any room click)")
+                self.sleep(1.0)
+                continue
+            blind = 0
+            if size is None:
+                size = (getattr(win, "w_pt", None), getattr(win, "h_pt", None))
+            slot, diffs = arena_slot(frame, ref)
             dots = arena_dots(frame)
-            self.log.row("arena_page", left_clicks=k, dots=None if dots is None else [round(v) for v in dots],
-                         first=lit)
-            if lit is None:
-                raise self.unknown("arena: rooms", self.read(), "blind (black capture) at the room carousel: the "
-                                                                 "lowest arena's card cannot be verified (stopped "
-                                                                 "before any room click)")
-            if lit:
-                break
-            if any((d := frame_diff(f, frame)) is not None and d < 2.0 for f in frames):
-                raise self.unknown("arena: rooms", self.read(), "a carousel view repeated before the first view "
-                                                                 "(stopped before any room click)")
-            frames.append(frame)
-            if k == ARENA_MAX_LEFT:
-                raise self.unknown("arena: rooms", self.read(), f"no first view after {ARENA_MAX_LEFT} left clicks")
-            self.click(ARENA_LEFT[0], ARENA_LEFT[1], "arena.page_left", "fixed", page=k + 1)
+            self.log.row("arena_page", page_turns=turns, direction=direction,
+                         slot_diffs=[None if d is None else round(d, 1) for d in diffs],
+                         dots=None if dots is None else [round(v) for v in dots], window=list(size))
+            if slot is not None:
+                dx = ARENA_SLOTS_DX[slot]
+                self.log.row("arena_room", room=ARENA_ROOM, slot=slot, dx=dx, logo_diff=round(diffs[slot], 2),
+                             page_turns=turns, reference=ARENA_REF)
+                return dx
+            moved = prev is None or (d := frame_diff(prev, frame)) is None or d >= 2.0
+            prev = frame
+            if not moved or dir_turns >= ARENA_MAX_LEFT:
+                if direction == "right":
+                    break
+                direction, dir_turns = "right", 0
+                self.log.row("arena_scan", direction="right", page_turns=turns,
+                             why="the view stopped moving" if not moved else f"{ARENA_MAX_LEFT} left turns")
+            pt, name = (ARENA_LEFT, "arena.page_left") if direction == "left" else (ARENA_RIGHT, "arena.page_right")
+            self.click(pt[0], pt[1], name, "fixed", page=turns + 1)
+            turns += 1
+            dir_turns += 1
             self.sleep(1.5)
             now = self.read()
             if now.classes != rooms.classes:
-                raise self.unknown("arena: rooms", now, "the page turn left the room carousel (stopped)")
-        ref = None
-        if self.shots_dir is not None and (Path(self.shots_dir) / ARENA_REF).is_file():
-            from bloonsim.screen.imaging import load_png
+                raise self.unknown("arena: rooms", now, "the page turn left the room carousel (stopped before any "
+                                                        "room click)")
+        raise self.unknown("arena: rooms", self.read(), f"no {ARENA_ROOM} card (logo difference <= "
+                                                         f"{ARENA_LOGO_DIFF:g}) in any view after {turns} page turns "
+                                                         "(stopped before any room click)")
 
-            ref = load_png(Path(self.shots_dir) / ARENA_REF)
-        diff = None if ref is None else logo_diff(frame, ref)
-        self.log.row("arena_first_page", left_clicks=k, reference=ARENA_REF if ref is not None else None,
-                     logo_diff=None if diff is None else round(diff, 2))
-        if ref is not None and (diff is None or diff > ARENA_LOGO_DIFF):
-            raise self.unknown("arena: rooms", self.read(), f"the first view's left card is not {ARENA_ROOM} (logo "
-                                                             f"difference {diff} > {ARENA_LOGO_DIFF:g})")
+    def back_to_main_menu(self) -> ScreenRead:
+        """Back out of Quick Play / the room carousel to the bare main menu (BACK by its art in the bottom left, else
+        :data:`ARENA_BACK`; an overlay is dismissed), at most 4 presses. A stop screen, a matchmaking / lobby / game
+        screen or no way back is a hard stop."""
+        for _ in range(4):
+            self.check_alive()
+            r = self.read()
+            if r.state in STOP_STATES:
+                raise self.unknown("arena: back", r, f"{r.state} screen", hard=True)
+            if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
+                raise self.unknown("arena: back", r, "a matchmaking / lobby / game screen while backing out to the "
+                                                      "main menu (stopped)", hard=True)
+            if r.has(CLASSES["main_menu"]) and not r.has(CLASSES["rooms"]) and not r.has(CLASSES["select_play"]) \
+                    and not self.overlay(r):
+                self.log.row("arena_back", classes=list(r.classes))
+                return r
+            if not (self.overlay(r) and self.dismiss("arena: back", r)):
+                self.press("arena.back", T_BACK, ARENA_BACK, region=(0.0, 560.0, 420.0, 770.0))
+            self.sleep(2.0)
+        raise self.unknown("arena: back", self.read(), "not back at the main menu after 4 BACK presses", hard=True)
 
     def enter_arena(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT) -> ScreenRead:
         """The arena match (module docstring of ``live.run`` ``arena``): :meth:`open_arenas` ->
-        :meth:`first_arena_page` -> the left card (Yellow Stadium) -> matchmaking (CLiNKMatchmakingScreen; up to
-        ``queue_s`` for an opponent) -> the lobby (CLobbyScreen: ``lobby_loadout.png``; ``loadout`` picked; READY!:
-        ``lobby_wait.png``) -> the game screen (``in_match_arena.png``). ``lobby_reached`` / ``started`` say how
-        far it got (``started``: the match counts as the one match)."""
+        :meth:`find_arena_room` (the route tried :data:`ARENA_ROUTE_TRIES` times, :meth:`back_to_main_menu` between
+        tries; a hard stop is not retried) -> Yellow Stadium's card (its Entry Cost box in the slot it was found in)
+        -> matchmaking (CLiNKMatchmakingScreen; up to ``queue_s`` for an opponent) -> the lobby (CLobbyScreen:
+        ``lobby_loadout.png``; ``loadout`` picked; READY!: ``lobby_wait.png``) -> the game screen
+        (``in_match_arena.png``). ``lobby_reached`` / ``started`` say how far it got (``started``: the match counts
+        as the one match)."""
         picks = loadout_picks(loadout) if loadout else []
         self.say("battle arena match ...")
-        rooms = self.open_arenas()
-        self.first_arena_page(rooms)
-        self.click(ARENA_LEFT_CARD[0], ARENA_LEFT_CARD[1], "arena.room_enter", "fixed", room=ARENA_ROOM)
+        for attempt in range(1, ARENA_ROUTE_TRIES + 1):
+            try:
+                rooms = self.open_arenas()
+                dx = self.find_arena_room(rooms)
+                break
+            except Abort as e:
+                if e.hard or attempt >= ARENA_ROUTE_TRIES:
+                    raise
+                self.log.row("arena_retry", attempt=attempt, why=str(e))
+                self.say(f"  arena route try {attempt} of {ARENA_ROUTE_TRIES} did not reach the card ({e}): back to "
+                         "the main menu, trying again")
+                self.back_to_main_menu()
+        self.click(ARENA_LEFT_CARD[0] + dx, ARENA_LEFT_CARD[1], "arena.room_enter", "fixed", room=ARENA_ROOM, dx=dx)
         r = self.wait("arena: matchmaking", f"{CLASSES['matchmaking']}|{CLASSES['lobby']}", 20.0,
                       change_from=rooms.classes, queue_ok=True)
         self.log.row("arena_queue", classes=list(r.classes))

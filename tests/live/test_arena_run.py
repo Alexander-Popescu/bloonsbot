@@ -40,16 +40,29 @@ LOADOUT = ("BananaFarm", "DartlingGun", "GlueGunner")
 PICK_INPUTS = 5
 
 
-def carousel(lit: int, card: int = 0, bg: int = 60) -> np.ndarray:
-    """A 218 x 154 frame of the carousel (1/5 of the window's points) with page dot ``lit`` (0-4) lit, a left card
-    logo of shade ``card`` and background ``bg``."""
+def carousel(lit: int, card: int = 0, bg: int = 60, slot: int | None = 0,
+             others: dict[int, int] | None = None) -> np.ndarray:
+    """A 218 x 154 frame of the carousel (1/5 of the window's points) with page dot ``lit`` (0-4) lit, a card logo of
+    shade 100 + ``card`` in card slot ``slot`` (None: none; :data:`PR.ARENA_SLOTS_DX`), ``others`` {slot: shade} more
+    cards (another arena, the club card) and background ``bg`` (keep it 70+ away from 100: an empty slot must not
+    match)."""
     f = np.full((154, 218, 3), bg, np.uint8)
     for i, x in enumerate(PR.ARENA_DOTS_X):
         px, py = int(round(x * 218 / PR.REF_WINDOW[0])), int(round(PR.ARENA_DOTS_Y * 154 / PR.REF_WINDOW[1]))
         f[py - 2:py + 3, px - 2:px + 3] = 230 if i == lit else 130
     x0, y0, x1, y1 = (int(v / 5) for v in PR.ARENA_LOGO)
-    f[y0:y1, x0:x1] = 100 + card
+    cards = dict(others or {})
+    if slot is not None:
+        cards[slot] = 100 + card
+    for s, shade in cards.items():
+        fx0 = int((PR.ARENA_LOGO[0] + PR.ARENA_SLOTS_DX[s]) / 5)
+        f[y0:y1, fx0:fx0 + (x1 - x0)] = shade
     return f
+
+
+def view(k: int, slot: int | None = None, **kw) -> dict:
+    """A carousel step: background 10 + 7 k (each view its own frame), the Yellow Stadium card in ``slot``."""
+    return S("MAIN_MENU", ROOMS, img=carousel(4, bg=10 + 7 * k, slot=slot, **kw))
 
 
 class ArenaGame(FakeGame):
@@ -81,12 +94,12 @@ POSTMATCH = ("CLobbyScreen",)
 
 
 def arena_route(start_dot: int = 2, *, hud_polls: int | None = None, popup: bool = True) -> list[dict]:
-    """Main menu -> Quick Play -> BATTLE ARENAS -> the carousel on dot ``start_dot`` (one view per left click down to
-    dot 0) -> the room click -> CONNECTING (a few reads) -> the lobby's intro (3 captures) -> the picker (5 picker
+    """Main menu -> Quick Play -> BATTLE ARENAS -> the carousel ``start_dot`` views right of Yellow Stadium's (one
+    view per left click; the last one holds the card in its left slot) -> the room click -> CONNECTING (a few reads) -> the lobby's intro (3 captures) -> the picker (5 picker
     inputs) -> READY! -> waiting -> HUD under the rules popup (its X) -> HUD."""
     steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (340.9, 387.7, 0.9)}),
              S("MAIN_MENU", SELECT_PLAY)]
-    steps += [S("MAIN_MENU", ROOMS, img=carousel(d, bg=60 + 10 * d)) for d in range(start_dot, -1, -1)]
+    steps += [view(d, slot=0 if d == 0 else None) for d in range(start_dot, -1, -1)]
     steps += [S("MAIN_MENU", CONNECTING, polls=3), S("MAIN_MENU", LOBBY, img=lobby_frame(False), grabs=3),
               S("MAIN_MENU", LOBBY, img=lobby_frame(True))]
     steps += [S("MAIN_MENU", LOBBY, **({"finds": READY_ART} if k == PICK_INPUTS - 1 else {}))
@@ -144,12 +157,42 @@ def test_first_view_by_the_page_dots_on_the_real_shots():
             assert PR.logo_diff(load_png(d / other), ref) > PR.ARENA_LOGO_DIFF, other
 
 
+#: E10 match 2 attempt 1 (2026-11-03): the carousel's left end, Yellow Stadium in the centre slot, the Club Arena's
+#: Yellow Stadium (red BANANZA! ribbon) on the right, the left slot empty, four page dots
+MATCH2_SHOT = HERE.parents[3] / "game_data" / "live_sessions" / "e10_match2" / "nav" / "unknown_MAIN_MENU_152206.png"
+
+
+def test_yellow_stadium_slot_on_the_real_shots():
+    d = _real_shots()
+    if d is None:
+        pytest.skip("screen_calibration/lobby/nav_arena*.png not on disk (git-ignored)")
+    from bloonsim.screen.imaging import load_png
+
+    ref = load_png(d / PR.ARENA_REF)
+    slots = {p.name: PR.arena_slot(load_png(p), ref)[0] for p in sorted(d.glob("nav_arena*.png"))}
+    assert slots.pop(PR.ARENA_REF) == 0
+    assert set(slots.values()) == {None}, slots  # no other 2026-11-02 view holds the card
+    if MATCH2_SHOT.is_file():
+        slot, diffs = PR.arena_slot(load_png(MATCH2_SHOT), ref)
+        assert slot == 1, diffs  # the plain card in the centre
+        assert diffs[2] > 2 * PR.ARENA_LOGO_DIFF - 10, diffs  # the club card (ribbon, banner) is not it
+        assert PR.first_page_lit(load_png(MATCH2_SHOT)) is False  # the dots no longer say where the card is
+
+
 def test_dots_and_logo_on_planted_frames():
     assert PR.first_page_lit(carousel(0)) is True
     assert PR.first_page_lit(carousel(2)) is False
     assert PR.first_page_lit(np.zeros((154, 218, 3), np.uint8)) is None  # black: blind
     assert PR.logo_diff(carousel(0), carousel(0)) == 0.0
     assert PR.logo_diff(carousel(0, card=80), carousel(0)) > PR.ARENA_LOGO_DIFF
+    ref = carousel(0)
+    for s in (0, 1, 2):
+        assert PR.arena_slot(carousel(4, bg=20, slot=s), ref)[0] == s
+    assert PR.arena_slot(carousel(4, bg=20, slot=None), ref)[0] is None
+    # another card in a slot: the closer logo wins; a far one never matches
+    assert PR.arena_slot(carousel(4, bg=20, slot=2, others={1: 160}), ref)[0] == 2
+    assert PR.arena_slot(carousel(4, bg=20, slot=None, others={0: 170, 1: 160}), ref)[0] is None
+    assert PR.logo_diff(carousel(0), ref, dx=2000.0) is None  # off the frame
 
 
 def test_arena_route_pages_to_the_first_view_and_enters_the_match(tmp_path):
@@ -164,8 +207,9 @@ def test_arena_route_pages_to_the_first_view_and_enters_the_match(tmp_path):
     pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
     assert pts["arena.room_enter"] == PR.ARENA_LEFT_CARD and pts["arena.page_left"] == PR.ARENA_LEFT
     assert pts["match.rules_popup_close"] == PR.RULES_CLOSE
-    first = log.kinds("arena_first_page")[0]
-    assert first["left_clicks"] == 2 and first["logo_diff"] == 0.0
+    room = log.kinds("arena_room")[0]
+    assert room["page_turns"] == 2 and room["logo_diff"] == 0.0 and room["slot"] == 0 and room["dx"] == 0.0
+    assert not log.kinds("arena_retry")
     # the picks only once the picker is up (match 1: clicked during the intro, lost)
     assert log.kinds("arena_picker")[0]["visible"] is True and log.kinds("arena_picker")[0]["waited_s"] > 0
     assert log.kinds("rules_popup")[0]["closed"] is True and PR.RULES_POPUP not in fake.cur["classes"]
@@ -182,25 +226,117 @@ def test_already_on_the_first_view_clicks_no_chevron(tmp_path):
     assert "arena.page_left" not in clicks(log) and "arena.room_enter" in clicks(log)
 
 
-@pytest.mark.parametrize("why", ["blind", "wrong_card", "repeat", "no_reference_dots_never_lit"])
-def test_the_carousel_stops_before_any_room_click(tmp_path, why):
-    steps = arena_route(2)
-    ref = carousel(0)
+def _with_carousel(views: list[dict]) -> list[dict]:
+    """:func:`arena_route` (0) with its carousel replaced by ``views``."""
+    steps = arena_route(0)
+    return steps[:2] + views + steps[3:]
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+def test_the_card_in_another_slot_is_entered_by_that_slots_entry_box(tmp_path, slot):
+    # 2026-11-03: the left end of the carousel shows Yellow Stadium in the CENTRE (the club card on the right)
+    fake, pg, log, shots = make(_with_carousel([view(1), view(0, slot=slot, others={(slot % 2) + 1: 160})]),
+                                tmp_path)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    enter = [r for r in log.kinds("click") if r["name"] == "arena.room_enter"]
+    assert len(enter) == 1 and (enter[0]["x"], enter[0]["y"]) == (PR.ARENA_LEFT_CARD[0] + PR.ARENA_SLOTS_DX[slot],
+                                                                   PR.ARENA_LEFT_CARD[1])
+    assert log.kinds("arena_room")[0]["slot"] == slot and pg.nav.started
+
+
+def test_the_left_end_without_the_card_pages_right(tmp_path):
+    # left: A -> B -> B (the view stopped moving: the left end) -> right: C -> the card on the right of D
+    views = [view(1), view(2), view(2), view(3), view(4, slot=2)]
+    fake, pg, log, shots = make(_with_carousel(views), tmp_path)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    names = clicks(log)
+    i = names.index("arena.room_enter")
+    assert names[2:i] == ["arena.page_left", "arena.page_left", "arena.page_right", "arena.page_right"]
+    assert log.kinds("arena_scan")[0]["direction"] == "right" and log.kinds("arena_room")[0]["slot"] == 2
+    pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
+    assert pts["arena.page_right"] == PR.ARENA_RIGHT
+
+
+def test_a_capture_of_another_window_size_is_taken_again_before_a_click(tmp_path):
+    # 2026-11-03: one capture came back at 589 x 418 points and the chevron click was scaled into it
+    steps = arena_route(1)
+    small = SimpleNamespace(x_pt=0.0, y_pt=0.0, w_pt=589.5, h_pt=418.0, backing_scale=2.0)
+    fake, pg, log, shots = make(steps, tmp_path)
+    real_grab = fake.grab
+    odd = {"n": 0}
+
+    def grab():
+        frame, win = real_grab()
+        if fake.i == 3 and odd["n"] == 0:  # the second view's first capture
+            odd["n"] += 1
+            return frame, small
+        return frame, win
+
+    fake.grab = grab
+    pg.world.grab = grab
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert log.kinds("window_changed")[0]["got"] == [589.5, 418.0]
+    enter = [r for r in log.kinds("click") if r["name"] == "arena.room_enter"][0]
+    assert (enter["x"], enter["y"]) == PR.ARENA_LEFT_CARD
+
+
+BLIND = np.zeros((154, 218, 3), np.uint8)
+MENU = S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (340.9, 387.7, 0.9)})
+
+
+def _try(views: list[dict]) -> list[dict]:
+    """One try of the route: the main menu, Quick Play, the carousel ``views``."""
+    return [dict(MENU), S("MAIN_MENU", SELECT_PLAY)] + views
+
+
+def test_a_failed_try_backs_out_and_the_next_try_enters(tmp_path):
+    # try 1: blind three times (nothing clicked on the carousel) -> BACK -> try 2 finds the card
+    steps = arena_route(0)
+    steps = _try([S("MAIN_MENU", ROOMS, img=BLIND)]) + _try([view(0, slot=0)]) + steps[3:]
+    fake, pg, log, shots = make(steps, tmp_path)
+    r = pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert r.has(PR.CLASSES["game"]) and pg.nav.started
+    names = clicks(log)
+    assert names[:6] == ["main_menu.quick_play", "quick_play.battle_arenas", "arena.back", "main_menu.quick_play",
+                         "quick_play.battle_arenas", "arena.room_enter"]
+    assert [r["attempt"] for r in log.kinds("arena_retry")] == [1]
+    assert log.kinds("arena_back")
+
+
+@pytest.mark.parametrize("why", ["blind", "no_card"])
+def test_every_try_failing_stops_before_any_room_click(tmp_path, why):
     if why == "blind":
-        for s in steps[2:5]:
-            s["img"] = np.zeros((154, 218, 3), np.uint8)
-    elif why == "wrong_card":
-        ref = carousel(0, card=90)
-    elif why == "repeat":
-        steps[3]["img"] = steps[2]["img"]  # the view did not change after a left click
-    else:  # every view different, dot 1 never lit: the click cap
-        ref = None
-        steps[2:5] = [S("MAIN_MENU", ROOMS, img=carousel(3, bg=10 + 5 * k)) for k in range(PR.ARENA_MAX_LEFT + 1)]
-    fake, pg, log, shots = make(steps, tmp_path, ref=ref)
-    with pytest.raises(PR.Abort):
+        one = [S("MAIN_MENU", ROOMS, img=BLIND)]
+    else:  # left end, then right end, the card in no view; the wrong arena's card in the left slot
+        one = [view(1, others={0: 190}), view(2), view(2), view(3), view(3)]
+    steps = []
+    for _ in range(PR.ARENA_ROUTE_TRIES):
+        steps += _try([dict(s) for s in one])
+    steps += [dict(MENU)]
+    fake, pg, log, shots = make(steps, tmp_path)
+    with pytest.raises(PR.Abort) as e:
         pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert not e.value.hard
     assert "arena.room_enter" not in clicks(log) and not pg.nav.lobby_reached
+    assert clicks(log).count("arena.back") == PR.ARENA_ROUTE_TRIES - 1
+    assert len(log.kinds("arena_retry")) == PR.ARENA_ROUTE_TRIES - 1
     assert log.kinds("unknown") and any(p.name.startswith("unknown_") for p in (tmp_path / "nav").iterdir())
+
+
+@pytest.mark.parametrize("why", ["no_reference", "matchmaking"])
+def test_a_hard_stop_is_not_retried(tmp_path, why):
+    steps = arena_route(1)
+    ref = carousel(0)
+    if why == "no_reference":
+        ref = None
+    else:  # a matchmaking screen right after BATTLE ARENAS
+        steps[2] = S("MAIN_MENU", CONNECTING + ("CRoomSelectScreen",))
+    fake, pg, log, shots = make(steps, tmp_path, ref=ref)
+    with pytest.raises(PR.Abort) as e:
+        pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert e.value.hard
+    assert "arena.room_enter" not in clicks(log) and "arena.back" not in clicks(log)
+    assert not log.kinds("arena_retry")
 
 
 def test_picker_panel_on_the_real_lobby_shots():
