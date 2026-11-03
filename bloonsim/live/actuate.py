@@ -1192,6 +1192,17 @@ class ScreenActuator:
     def idle(self) -> bool:
         return self.synchronous or self.executor.idle()
 
+    def poll(self) -> list[ActionTicket]:
+        """No new frame: the executor is handed the newest frame it already has (each detached verification checks a
+        frame once, so nothing is judged twice) and fails the verifications whose window passed on the clock; the
+        finished tickets are booked and returned. For a caller that waits for one ticket's verdict while the feed is
+        quiet (``tools/enact_bench.py``); the frames path (``observe``) is unchanged."""
+        if self.synchronous or self._last is None:
+            return []
+        fin = self.executor.observe(self._last)
+        self._drain(fin)
+        return fin
+
     # ---- internals ----
     def _new_events(self, obs: Any) -> list[Any]:
         """The importer's events since the last frame (its own append-only log: exact and each once); without an

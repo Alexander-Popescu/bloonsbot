@@ -361,6 +361,45 @@ def test_the_feed_ending_leaves_the_rest_not_run():
     assert "no frame for 30 s" in rows[0]["reason"] and bench.ended.startswith("no frame")
 
 
+class QuietFeed(FakeFeed):
+    """Frames until ``quiet_after`` frames, then only timeouts (the clock still moves) until ``frames``."""
+
+    def __init__(self, w, clock, frames, quiet_after):
+        super().__init__(w, clock, frames)
+        self.quiet_after = quiet_after
+
+    def step(self, timeout=5.0):
+        if self.n >= self.quiet_after:
+            self.clock.now += timeout
+            self.n += 1
+            raise TimeoutError
+        return super().step(timeout)
+
+
+def test_a_quiet_feed_still_ends_a_detached_verification_by_poll():
+    """Detached verification (``live.actuate.ScreenActuator``): a window that passes without a frame is closed by
+    ``poll``; the bench polls on a feed timeout and before calling the open item failed at the end."""
+    w = FakeWorld(cash=3000.0)
+    bench, _, act = make_bench(w, script={"place": "never"}, loadout=("BananaFarm",), kinds=("place",),
+                               ticket_timeout_s=60.0)
+    polls = []
+
+    def poll():
+        polls.append(act.clock())
+        for t in list(act.pending):
+            if act.clock() - t.t0 > 3.0:
+                act.pending.remove(t)
+                act.rows.append({"seq": t.seq, "t_submit": t.t0, "t_first_input": t.t0 + 0.01, "ok": False,
+                                 "plan_error": False, "rejected": None, "dry_run": False, "effect": None,
+                                 "reason": "verify failed: scripted window"})
+        return []
+
+    act.poll = poll
+    rows = bench.run(QuietFeed(w, act.clock, frames=40, quiet_after=3))
+    assert verdicts(rows) == [("place", "failed")]
+    assert rows[0]["reason"] == "verify failed: scripted window" and polls
+
+
 def test_a_tower_panel_left_open_is_closed_before_the_next_action():
     w = FakeWorld(cash=3000.0)
     panel = [HUD + (EB.TOWER_PANEL,)]
@@ -629,10 +668,13 @@ def test_real_chain_on_the_planted_training_trace(monkeypatch, gd, training, tmp
     loadout = ("BananaFarm",)
     rc = EB.main(_args(tmp_path, "--armed" if armed else "--dry-run", "--calib", str(tmp_path / "calib_{map}.json"),
                        "--loadout", ",".join(loadout), "--kinds", "place,boost,send,power", "--cash-wait-s", "0.5",
-                       "--boost-wait-s", "0.2", "--power-wait-s", "0.2", "--idle-s", "1"),
+                       "--boost-wait-s", "0.2", "--power-wait-s", "0.2", "--idle-s", "1", "--verify-bound", "1"),
                  opener=_training_opener(gd, training, []), out=lines.append, window_finder=lambda: dict(WINDOW),
                  practice_game=factory_for(store, loadout))
     assert rc == 0, lines
+    # the trace's frames last a few seconds: one 1 s detached window for every kind (live's: placements 3 s)
+    rep0 = json.loads((tmp_path / "s" / "bench.json").read_text())
+    assert rep0["verify_bounds"] == {"SendBloons": 1.0, "PlaceTower": 1.0, "*": 1.0}
     assert Recorded.order == ["launch", "enter", "leave", "quit"]
     assert FakeQuartz.made == ([True] if armed else [])
     rep = json.loads((tmp_path / "s" / "bench.json").read_text())

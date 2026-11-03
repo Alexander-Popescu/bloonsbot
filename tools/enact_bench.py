@@ -17,8 +17,12 @@ match's map with the ``calib_tablet.json`` fallback; ``_input_backend``: the in-
 only after the guard passed; ``build_actuator``: the ``ScreenActuator`` over the ``AsyncExecutor``, no retry), with
 :class:`BenchPlanner` (``MemoryActionPlanner`` plus the practice Income Boost buttons and a memory check for
 ``CollectAt``). Then one scripted action at a time is submitted to the actuator and waited for: its memory verdict
-(the actuator's ``verify`` step, ``--verify-timeout`` after the last input plus the channel's publish slack, as
-``live.run``) before the next one. Then it leaves the match (Quit? flag, SURRENDER? YES, home) and quits the game,
+before the next one. The verdict is the actuator's detached ``verify`` step, as ``live.run``: checked on each frame
+for the executor's window after the last input (``screen.actuator.DEFAULT_VERIFY_BOUNDS``: placements 3 s, sends
+2 s, else 2 s; ``--verify-bound`` sets one window for every kind) plus the channel's publish slack on the clock;
+``--verify-timeout`` is only the timeout of an earlier, blocking ``verify`` step. The bench waits for the ticket's
+row; while the feed is quiet it polls the actuator (``ScreenActuator.poll``), so a window that passed without a
+frame still ends as ``verify failed`` rather than holding the item. Then it leaves the match (Quit? flag, SURRENDER? YES, home) and quits the game,
 also when an action or the bench raised. The screen is never captured in the match: the only screen input is the
 dylib's memscreen segment (``practice.World.read_screen``: the classes of the top screen's subtree).
 
@@ -569,6 +573,7 @@ class Bench:
                 try:
                     st = feed.step(timeout=self.cfg.step_timeout_s)
                 except TimeoutError:
+                    self._poll()  # no frame: a detached verification's window still ends on the clock
                     continue
                 self.act.observe(st)
                 self._last_st = st
@@ -584,6 +589,8 @@ class Bench:
         why = self.ended or "the run stopped"
         cur = self._cur
         if cur is not None:
+            if cur.ticket is not None:
+                self._poll()
             row = self._actuator_row(cur.ticket) if cur.ticket is not None else None
             if row is not None:
                 self._judge(cur, row)
@@ -811,6 +818,17 @@ class Bench:
         return modes[(modes.index(cur) + 1) % len(modes)] if len(modes) > 1 else None
 
     # ---- verdicts ----
+    def _poll(self) -> None:
+        """The actuator closes the detached verifications whose window passed without a frame (``poll``; an
+        actuator without it: nothing)."""
+        poll = getattr(self.act, "poll", None)
+        if poll is None:
+            return
+        try:
+            poll()
+        except Exception as e:  # noqa: BLE001 - recorded, the bench goes on
+            self.out(f"bench: actuator poll failed: {type(e).__name__}: {e}")
+
     def _actuator_row(self, ticket: Any) -> dict[str, Any] | None:
         seq = getattr(ticket, "seq", None)
         for r in reversed(list(getattr(self.act, "rows", None) or ())):
@@ -1096,9 +1114,16 @@ def bench_match(a: Any, reader: Any, imp: Any, slot: int, *, game: Any, out: Cal
                            log_path=a.actuation_log, stop_file=a.stop_file, clock=feed.clock,
                            max_rate_s=a.max_rate or None, max_actions=a.max_actions or None, verify=armed,
                            publish_slack=slack, echo=None if a.quiet else out, session=a.session)
+    bounds = getattr(act.executor, "verify_bounds", None)
+    if isinstance(bounds, dict):
+        if a.verify_bound is not None:  # one detached window for every kind
+            act.executor.verify_bounds = bounds = {**{k: float(a.verify_bound) for k in bounds},
+                                                   "*": float(a.verify_bound)}
+        report["verify_bounds"] = dict(bounds)
+    window = max([float(a.verify_timeout), *(float(v) for v in (bounds or {}).values())])
     rfeed = R.RunFeed(feed, stop_file=Path(a.stop_file), idle_s=a.idle_s, actuator=act)
     bcfg = BenchConfig(cash_wait_s=a.cash_wait_s, collect_wait_s=a.collect_wait_s, boost_wait_s=a.boost_wait_s,
-                       power_wait_s=a.power_wait_s, ticket_timeout_s=float(a.verify_timeout) + slack + 10.0,
+                       power_wait_s=a.power_wait_s, ticket_timeout_s=window + slack + 10.0,
                        max_s=a.max_s, mode=guard.mode)
     schedule = build_schedule(a.loadout, a.kinds, offers=report.get("income_boost_offers"))
     screen = getattr(getattr(game, "world", None), "read_screen", None)
@@ -1195,7 +1220,11 @@ def parse_args(argv: Sequence[str] | None) -> Any:
     p.add_argument("--hotkeys", choices=("layout", "on", "off"), default="layout")
     p.add_argument("--deselect", choices=("layout", "escape", "click_empty", "none"), default="layout")
     p.add_argument("--toggles-start", choices=("off", "on", "unknown"), default="off")
-    p.add_argument("--verify-timeout", type=float, default=1.0, help="s after the last input to see the effect")
+    p.add_argument("--verify-timeout", type=float, default=1.0,
+                   help="s an earlier (blocking) verify step waits; the final verification is detached (--verify-bound)")
+    p.add_argument("--verify-bound", type=float, default=None,
+                   help="s after the last input the detached verification checks frames, every kind (default: the "
+                        "executor's, as live.run: placements 3 s, sends 2 s, else 2 s)")
     p.add_argument("--max-rate", type=float, default=4.0)
     p.add_argument("--max-actions", type=int, default=400)
     p.add_argument("--channel", choices=("auto", "ring", "file"), default="auto")
