@@ -356,10 +356,17 @@ def rounds_table(rec: dict[str, Any], scan: FieldScan, leaks: list[dict[str, Any
     return rows
 
 
+def pending_button(r: dict[str, Any]) -> bool:
+    """The planner refused the action because the layout's button is still pending (not measured yet: the arena
+    send panel, E10 match 1)."""
+    reason = str(r.get("reason") or "")
+    return reason.startswith("pending:") or " is pending" in reason
+
+
 def act_status(r: dict[str, Any]) -> str:
     if r.get("ok"):
         return "ok"
-    if r.get("plan_error"):
+    if r.get("plan_error") or pending_button(r):
         return "plan error"
     reason = str(r.get("reason") or "")
     if r.get("rejected") or r.get("seq") is None or reason.startswith("disarmed") or "Disarmed(" in reason:
@@ -383,7 +390,8 @@ def actions_section(act: list[dict[str, Any]], rec: dict[str, Any], slot: int) -
     bad = [{"tick": r.get("tick"), "round": round_at(rec, slot, int(r["tick"])) if r.get("tick") is not None else None,
             "kind": r.get("kind"), "action": str(r.get("action"))[:110], "status": act_status(r),
             "reason": str(r.get("reason") or "")} for r in act if act_status(r) != "ok"]
-    pending_sends = [r for r in act if r.get("kind") == "SendBloons" and r.get("plan_error")]
+    bad.sort(key=lambda x: (x["tick"] is None, x["tick"] or 0))
+    pending_sends = [r for r in act if r.get("kind") == "SendBloons" and act_status(r) == "plan error"]
     return {"rows": len(act), "kinds": {k: dict(v) for k, v in sorted(kinds.items())},
             "reasons": {k: dict(v) for k, v in sorted(reasons.items())}, "click_to_verified_ms": qs(ver),
             "frame_to_input_ms": qs(f2i), "frame_to_verified_ms": qs(f2v), "not_ok": bad,
@@ -600,18 +608,30 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                                  f"(lives / cash / board / round); {len(R['missed_rushes'])} rush(es) without an event")
         act = R["session"]["actuation"]
         dry = R["actions"]["dry_run"]
-        win_act = [a for a in act if a.get("tick") is not None and lo <= int(a["tick"]) + off - 1 <= hi]
+        win_act = sorted((a for a in act if a.get("tick") is not None and lo <= int(a["tick"]) + off - 1 <= hi),
+                         key=lambda a: int(a["tick"]))
+        bad_lines: dict[str, list[int]] = {}
         for a in win_act:
             st = act_status(a)
-            if a.get("kind") == "SendBloons" and a.get("plan_error"):
+            if a.get("kind") == "SendBloons" and st == "plan error":
                 continue  # a send the layout cannot make yet: section 4 counts them
             if st != "ok" and not dry:
-                ev["actuation"].append(f"t{a['tick']} {a.get('kind')} {st}: {str(a.get('reason'))[:100]}")
+                bad_lines.setdefault(f"{a.get('kind')} {st}: {str(a.get('reason'))[:100]}", []).append(int(a["tick"]))
             elif (a.get("verify_source_t") is not None and a.get("t_first_input") is not None
                   and float(a["verify_source_t"]) - float(a["t_first_input"]) > LATE_VERIFY_S):
                 ev["actuation"].append(f"t{a['tick']} {a.get('kind')} verified "
                                        f"{float(a['verify_source_t']) - float(a['t_first_input']):.1f} s after its "
                                        "first input (late)")
+        ours = [int(x["tick"]) for x in R["record"]["actions"] if int(x["p"]) == slot and x["type"] == "PlaceTower"]
+        for line, ts in sorted(bad_lines.items(), key=lambda kv: kv[1][0]):  # one line per (kind, reason)
+            landed = ""
+            if line.startswith("PlaceTower"):  # did the placement reach the game anyway (only the verify failed)?
+                hit = sum(1 for t in ts if any(t + off - 1 <= p <= t + off - 1 + 600 for p in ours))
+                landed = (f"; the trace shows a placement of ours within 10 s after {hit} of them" if hit else
+                          "; the trace shows no placement of ours within 10 s after any (the click never landed)")
+            ev["actuation"].insert(len([x for x in ev["actuation"] if not x.endswith("(late)")]),
+                                   f"t{ts[0]} {line}" + (f" ({len(ts)} times, t{ts[0]}-t{ts[-1]})" if len(ts) > 1
+                                                         else "") + landed)
         planned = [a for a in win_act if act_status(a) == "ok"]
         if dry and planned:
             ev["actuation"].append(f"dry run: {len(planned)} action(s) planned in the fatal window "
@@ -704,8 +724,9 @@ def first_fix(pick: str, ev: dict[str, list[str]], R: dict[str, Any], nums: dict
     if pick == "actuation":
         if ev["actuation"] and ev["actuation"][0].startswith("dry run"):
             return "none to the bot: a dry run sends no input (arm the next run to read a real result)"
-        return ("fix the action named first above (its reason: calibration point, verify predicate or timing) and "
-                "re-run the dry chain `bloonsim.live.run replay <trace> --calib <calib>` until it has no failure")
+        lead = ev["actuation"][0].split(" ", 1)[1] if ev["actuation"] else "the failing action"
+        return (f"{lead.split(' (')[0].split('; ')[0]}: find why (the calibration point, the click gesture or the verify predicate) "
+                "and re-run the dry chain `bloonsim.live.run replay <trace> --calib <calib>` until it has no failure")
     if pick == "verdict":
         return ("rebuild the position before the fatal moment from the trace (the D9 human-position builder, "
                 "bloonsim/trace/humanpos.py) and re-run the threat finder on it to see why it judged the position "

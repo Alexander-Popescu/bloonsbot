@@ -157,6 +157,10 @@ def test_helpers():
     assert MR.act_status({"ok": False, "seq": None, "reason": "disarmed: stop file"}) == "refused"
     assert MR.act_status({"ok": False, "seq": 3, "rejected": "power_not_ready"}) == "refused"
     assert MR.act_status({"ok": False, "seq": 3, "reason": "verify failed: x"}) == "failed"
+    # the E10 match 1 form of a send the layout cannot make: no plan_error flag, a "pending:" reason
+    assert MR.act_status({"ok": False, "seq": 7, "plan_error": False,
+                          "reason": "pending: layout 'tablet': button 'send_panel' is pending (not measured yet)"}) \
+        == "plan error"
     t = MR.think_line({"tick": 9, "role": "event", "forks": 4,
                        "answer": "armed tb; break:4xBlackSpaced1|allout:broken (2 failing) -> fix place:Tack $400 "
                                  "held=True [rush event t9]"})
@@ -316,4 +320,7 @@ def test_real_e10_first_match_when_present():
     if sd is None or not (sd / "summary.json").is_file():
         pytest.skip("game_data/live_sessions/e10_match1 not present yet")
     R = MR.read_match(session=sd, sim=False)
-    assert R["classification"]["class"] in (None, *MR.CLASSES)
+    C = R["classification"]
+    assert C["class"] in (None, *MR.CLASSES)
+    # no evidence line is a send the layout cannot make (those are counted in section 4)
+    assert not any("send_panel" in e for e in C["evidence"]["actuation"])
