@@ -2,8 +2,13 @@
 replayed in the sim and classified perception / actuation / verdict / strategy).
 
     python tools/match_reading.py --session <dir> [--trace <file>] [--md out.md] [--json out.json] [--slot N]
-        [--no-sim] [--sim-max-ticks N]
+        [--no-sim] [--sim-max-ticks N] [--no-trace]
     python tools/match_reading.py --trace <file> [...]          # a trace alone (Battles TV: no session logs)
+
+A session whose trace is not found (the recorder left none) or ``--no-trace`` is read from its logs alone
+(:func:`read_logs`): the round table, the sim's view and the opponent's board say "no trace"; the actions, the decision
+rows at the rushes the bot saw and at the runs of lives drops of its decision rows, the loop latency and the class
+(perception is not checkable; actuation and verdict from the logs) come out, the class marked "(from logs only)".
 
 Input: the live runner's session folder (``bloonsim.live.run``: ``summary.json``, whose ``trace`` / ``session`` block
 names the trace and the logs, ``lat.jsonl``, ``dec.jsonl.gz`` = the decision log of ``bloonsim/decision/declog.py``,
@@ -582,14 +587,18 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
     slot, opp = R["slot"], 1 - R["slot"]
     fatal = R["fatal"]
     has_logs = R["session"] is not None
+    logs_only = bool(R.get("logs_only"))
     ev: dict[str, list[str]] = {c: [] for c in CLASSES}
     checked: dict[str, str] = {}
     if fatal is None:
         return {"class": None, "evidence": ev, "checked": {"all": "no life lost: nothing to classify"},
-                "fix": None, "fatal": None}
+                "fix": None, "fatal": None, "logs_only": logs_only}
     lo, hi = fatal["tick"] - FATAL_LEAD_TICKS, fatal["window"][1]
     off = int(R["record"].get("tick_offset", 0) or 0)
-    if has_logs:
+    if logs_only:
+        checked["perception"] = ("no trace: the decision rows' own state is not checked against the game, and a rush "
+                                 "the bot never opened an event on is unknown")
+    elif has_logs:
         pc = R["perception"]
         win = [b for b in pc["mismatch"] if lo <= b["frame"] <= hi]
         for b in win[:4]:
@@ -606,6 +615,7 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                                         "the decision log")
         checked["perception"] = (f"{len(pc['mismatch'])} of {pc['rows']} decision rows differ from the trace "
                                  f"(lives / cash / board / round); {len(R['missed_rushes'])} rush(es) without an event")
+    if has_logs:
         act = R["session"]["actuation"]
         dry = R["actions"]["dry_run"]
         win_act = sorted((a for a in act if a.get("tick") is not None and lo <= int(a["tick"]) + off - 1 <= hi),
@@ -625,7 +635,9 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
         ours = [int(x["tick"]) for x in R["record"]["actions"] if int(x["p"]) == slot and x["type"] == "PlaceTower"]
         for line, ts in sorted(bad_lines.items(), key=lambda kv: kv[1][0]):  # one line per (kind, reason)
             landed = ""
-            if line.startswith("PlaceTower"):  # did the placement reach the game anyway (only the verify failed)?
+            if line.startswith("PlaceTower") and logs_only:
+                landed = "; no trace: whether a placement reached the game anyway is not known"
+            elif line.startswith("PlaceTower"):  # did the placement reach the game anyway (only the verify failed)?
                 hit = sum(1 for t in ts if any(t + off - 1 <= p <= t + off - 1 + 600 for p in ours))
                 landed = (f"; the trace shows a placement of ours within 10 s after {hit} of them" if hit else
                           "; the trace shows no placement of ours within 10 s after any (the click never landed)")
@@ -659,23 +671,42 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                                      f"{r['recorded']}")
         n_safe0 = sum(1 for t in dv.get("thinks", []) if t["verdict"] == "safe" and t["forks"] == 0)
         checked["verdict"] = (f"{len(dv.get('thinks', []))} threat think(s) in the fatal window "
-                              f"({len(safe)} judged safe with forks, {n_safe0} answered safe without a fork)")
+                              f"({len(safe)} judged safe with forks, {n_safe0} answered safe without a fork)"
+                              + ("; no trace: the bot's forks are not compared with what happened" if logs_only
+                                 else ""))
     else:
         for c in ("perception", "actuation", "verdict"):
             checked[c] = "no session logs: not readable from a trace"
     # strategy: what was bought, held and earned (always filled: it is the evidence of a strategy pick)
     rec = R["record"]
     r = fatal["round"]
-    rs_me = (rec["round_state"].get(str(slot)) or {}).get(str(r)) or {}
-    rs_op = (rec["round_state"].get(str(opp)) or {}).get(str(r)) or {}
-    mine = [a for a in rec["actions"] if int(a["p"]) == slot and a["type"] in ("PlaceTower", "UpgradeTower")]
-    theirs = [a for a in rec["actions"] if int(a["p"]) == opp and a["type"] in ("PlaceTower", "UpgradeTower")]
-    ev["strategy"].append(f"round {r} start: income {rs_me.get('income', '-')} vs the opponent's "
-                          f"{rs_op.get('income', '-')}, cash {money(rs_me.get('cash'))} vs "
-                          f"{money(rs_op.get('cash'))}, board spent {money(rs_me.get('board_spent'))} vs "
-                          f"{money(rs_op.get('board_spent'))} ({rs_me.get('towers', '-')} vs "
-                          f"{rs_op.get('towers', '-')} towers)")
-    ev["strategy"].append(f"buys over the match (placements + upgrades): {len(mine)} vs the opponent's {len(theirs)}")
+    if logs_only:  # the first decision row of the fatal round: both sides as the bot read them
+        row = next((d for d in R["session"]["decision"] if d.get("type") == "decision"
+                    and (d.get("state") or {}).get("round") == r), None) or {}
+        st = row.get("state") or {}
+        rs_me, rs_op = ({"income": x.get("income"), "cash": x.get("cash"), "board_spent": None,
+                         "towers": len(x["board"]) if isinstance(x.get("board"), list) else "-"}
+                        for x in (st.get("me") or {}, st.get("them") or {}))
+        mine = [a for a in R["session"]["actuation"] if a.get("ok") and a.get("kind") in ("PlaceTower", "UpgradeTower")]
+        ev["strategy"].append(f"round {r}, first decision row (t{(row.get('ids') or {}).get('tick', '-')}): income "
+                              f"{rs_me['income'] if rs_me['income'] is not None else '-'} vs the opponent's "
+                              f"{rs_op['income'] if rs_op['income'] is not None else '-'}, cash "
+                              f"{money(rs_me['cash'])} vs {money(rs_op['cash'])}, {rs_me['towers']} vs "
+                              f"{rs_op['towers']} towers (the decision log's view)")
+        ev["strategy"].append(f"buys verified over the match (placements + upgrades, act.jsonl): {len(mine)}; the "
+                              "opponent's buys need the trace")
+    else:
+        rs_me = (rec["round_state"].get(str(slot)) or {}).get(str(r)) or {}
+        rs_op = (rec["round_state"].get(str(opp)) or {}).get(str(r)) or {}
+        mine = [a for a in rec["actions"] if int(a["p"]) == slot and a["type"] in ("PlaceTower", "UpgradeTower")]
+        theirs = [a for a in rec["actions"] if int(a["p"]) == opp and a["type"] in ("PlaceTower", "UpgradeTower")]
+        ev["strategy"].append(f"round {r} start: income {rs_me.get('income', '-')} vs the opponent's "
+                              f"{rs_op.get('income', '-')}, cash {money(rs_me.get('cash'))} vs "
+                              f"{money(rs_op.get('cash'))}, board spent {money(rs_me.get('board_spent'))} vs "
+                              f"{money(rs_op.get('board_spent'))} ({rs_me.get('towers', '-')} vs "
+                              f"{rs_op.get('towers', '-')} towers)")
+        ev["strategy"].append(f"buys over the match (placements + upgrades): {len(mine)} vs the opponent's "
+                              f"{len(theirs)}")
     if fatal["event"] == "rush":
         rx = fatal.get("reaction") or {}
         ev["strategy"].append(f"the {fatal['id']} ({counts_text(Counter(fatal['composition'] or {}))}, "
@@ -686,10 +717,11 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
     if has_logs:
         dec = [d for d in R["session"]["decision"] if d.get("type") == "decision"]
         idle = sum(1 for d in dec if not ((d.get("choices") or {}).get("emitted")))
-        loadout = set(rec["players"][slot]["towers"])
+        loadout = set(rec["players"][slot]["towers"]) if not logs_only else set()
         steps = Counter(c["key"] for d in dec for c in (d.get("candidates") or []) if c.get("kind") == "line_step"
                         and (c.get("cost") is None or not c.get("open")))
-        foreign = sorted({k.split(":place:", 1)[1] for k in steps if ":place:" in k} - loadout)
+        if not logs_only:  # the loadout played is in the trace only
+            foreign = sorted({k.split(":place:", 1)[1] for k in steps if ":place:" in k} - loadout)
         if dec:
             ev["strategy"].append(f"{idle} of {len(dec)} decision rows emitted nothing")
         if steps:
@@ -706,7 +738,7 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
             "board": (rs_me.get("board_spent"), rs_op.get("board_spent")), "no_buys": not mine,
             "foreign": foreign}
     return {"class": pick, "evidence": ev, "checked": checked, "fix": first_fix(pick, ev, R, nums),
-            "fatal": fatal["id"], "numbers": nums}
+            "fatal": fatal["id"], "numbers": nums, "logs_only": logs_only}
 
 
 def _ratio(pair: tuple[Any, Any]) -> float | None:
@@ -748,14 +780,130 @@ def first_fix(pick: str, ev: dict[str, list[str]], R: dict[str, Any], nums: dict
     return "the board at the fatal round (what was placed and when), against the pro openings of that map"
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# the logs alone (no trace: the recorder left none, or --no-trace)
+# ------------------------------------------------------------------------------------------------------------------
+def log_lives(dec: list[dict[str, Any]], who: str) -> list[list[int]]:
+    """``[[tick, lives]]`` of ``state.<who>`` over the decision rows (engine ticks, one row about every second)."""
+    out = []
+    for r in dec:
+        if r.get("type") != "decision":
+            continue
+        t = (r.get("ids") or {}).get("tick")
+        v = (((r.get("state") or {}).get(who)) or {}).get("lives")
+        if t is not None and v is not None:
+            out.append([int(t), int(v)])
+    out.sort()
+    return out
+
+
+def log_round_starts(dec: list[dict[str, Any]], lat: list[dict[str, Any]]) -> dict[int, int]:
+    """Round -> the first tick a decision or latency row saw it."""
+    seen = [(int((r.get("ids") or {}).get("tick")), int((r.get("state") or {}).get("round")))
+            for r in dec if r.get("type") == "decision" and (r.get("ids") or {}).get("tick") is not None
+            and (r.get("state") or {}).get("round") is not None]
+    seen += [(int(r["tick"]), int(r["round"])) for r in lat if r.get("tick") is not None and r.get("round") is not None]
+    starts: dict[int, int] = {}
+    for t, rnd in sorted(seen):
+        starts.setdefault(rnd, t)
+    return starts
+
+
+def log_moments(dec: list[dict[str, Any]], act: list[dict[str, Any]], lives: list[list[int]], rec: dict[str, Any],
+                slot: int) -> list[dict[str, Any]]:
+    """The moments as far as the logs tell (log ticks): the rushes the bot's detector opened an event on (window up to
+    ``RUSH_WINDOW_TICKS`` after the last wave seen; the response = the bot's first spending action) and the runs of
+    lives drops of the decision rows outside them (``humanpos.leak_episodes``). A rush the bot never saw and the
+    bloons that leaked are not in the logs."""
+    from bloonsim.trace.dataset_tables import RUSH_WINDOW_TICKS
+    from bloonsim.trace.humanpos import LEAK_GAP_TICKS, LEAK_LEAD_TICKS, leak_episodes, outcome
+
+    lsr = _lsr()
+    spends = sorted(lsr.action_tick(r) for r in lsr.sent(act) if r.get("tick") is not None and lsr._spend(r))
+    out: list[dict[str, Any]] = []
+    wins = []
+    for k, c in enumerate(lsr.rushes(dec)):
+        t0, w1 = int(c["first_tick"]), int(c["last_wave_tick"]) + RUSH_WINDOW_TICKS
+        o = outcome(lives, t0 - 1, w1, 0)
+        resp = [t for t in spends if t0 <= t <= w1]
+        out.append({"event": "rush", "id": f"rush{k:02d}", "round": round_at(rec, slot, t0), "tick": t0,
+                    "window": o["window"], "cost": c["cost"], "composition": dict(Counter(c["waves"])),
+                    "family": None, "lives_before": o["lives_before"], "lives_lost": o["lives_lost"],
+                    "died": bool(o["died"]), "leak_tick": o["leak_tick"], "death_tick": o["death_tick"],
+                    "reaction": {"delay": (resp[0] - t0) if resp else None, "responses": len(resp)},
+                    "income_before": None, "cash_before": None})
+        wins.append((t0, w1))
+    first = lives[0][0] if lives else 0
+    n = 0
+    for f0, f1, _lost in leak_episodes(lives, LEAK_GAP_TICKS):
+        if any(lo <= f0 <= hi for lo, hi in wins):
+            continue
+        frame = max(first, f0 - LEAK_LEAD_TICKS - 1)
+        o = outcome(lives, frame, f1, 0)
+        out.append({"event": "leak", "id": f"leak{n:02d}", "round": round_at(rec, slot, frame + 1), "tick": frame + 1,
+                    "window": o["window"], "cost": None, "composition": None, "family": None,
+                    "lives_before": o["lives_before"], "lives_lost": o["lives_lost"], "died": bool(o["died"]),
+                    "leak_tick": o["leak_tick"], "death_tick": o["death_tick"], "reaction": {},
+                    "income_before": None, "cash_before": None})
+        n += 1
+    out.sort(key=lambda m: (m["tick"], m["id"]))
+    return out
+
+
+def loop_latency(lat: list[dict[str, Any]]) -> dict[str, Any]:
+    """The decision loop's latency rows (``lat.jsonl``): frame age, think, dispatch, issue delay; deadline hits."""
+    return {"rows": len(lat), **{k: qs([r.get(k) for r in lat if r.get(k) is not None])
+                                 for k in ("frame_age_ms", "think_ms", "dispatch_ms", "issue_delay_ms")},
+            "deadline_hits": sum(1 for r in lat if r.get("deadline_hit"))}
+
+
+def read_logs(sess: dict[str, Any], *, missing: str | None = None) -> dict[str, Any]:
+    """The reading of a session folder without a trace (module docstring; the sections that need the trace say so)."""
+    dec, act, lat = sess["decision"], sess["actuation"], sess["latency"]
+    hdr = next((r for r in dec if r.get("type") == "header"), None) or {}
+    hm = hdr.get("match") or {}
+    slot = sess.get("slot")
+    slot = int(slot) if slot is not None else (int(hm["side"]) if hm.get("side") is not None else 0)
+    me, them = log_lives(dec, "me"), log_lives(dec, "them")
+    starts = log_round_starts(dec, lat)
+    fin = [None, None]
+    fin[slot], fin[1 - slot] = (me[-1][1] if me else None), (them[-1][1] if them else None)
+    winner = (1 - slot) if (me and me[-1][1] <= 0) else (slot if (them and them[-1][1] <= 0) else None)
+    ticks = sorted(int(r["tick"]) for r in lat if r.get("tick") is not None) or [t for t, _ in me] or [0]
+    rec = {"kind": "session logs", "map": hm.get("map"), "match_id": hm.get("match_id"), "tick_offset": 1,
+           "rounds": [{"round": r, "start": [t, t]} for r, t in sorted(starts.items())], "actions": [],
+           "lives": {str(slot): me, str(1 - slot): them}, "ticks": [ticks[0], ticks[-1]],
+           "result": {"final_lives": fin, "winner": winner, "ended": sess["summary"].get("ended"),
+                      "final_round": max(starts) if starts else None}}
+    ms = log_moments(dec, act, me, rec, slot)
+    for m in ms:
+        m["decisions"] = decision_view(m, dec, act, 1)
+    R: dict[str, Any] = {"trace": None, "trace_missing": missing, "logs_only": True, "record": rec, "slot": slot,
+                         "session": sess, "moments": ms, "fatal": fatal_moment(ms), "leaks": [], "rounds": [],
+                         "replay_id": (sess.get("block") or {}).get("replay_id"), "mirrors": [], "sim": None,
+                         "fork_agreement": None, "player": hm.get("player") or hdr.get("player"),
+                         "actions": actions_section(act, rec, slot), "perception": None,
+                         "rush_events_seen": len(rush_events_seen(dec)), "missed_rushes": [],
+                         "latency": loop_latency(lat)}
+    R["result"] = ("win" if winner == slot else "loss") if winner is not None else "unknown"
+    R["classification"] = classify(R)
+    return R
+
+
 def read_match(trace: str | Path | None = None, session: str | Path | None = None, *, slot: int | None = None,
-               sim: bool = True, sim_max_ticks: int | None = None) -> dict[str, Any]:
+               sim: bool = True, sim_max_ticks: int | None = None, no_trace: bool = False) -> dict[str, Any]:
+    """The reading (module docstring). With a session and no trace (none given, the one the summary names not found,
+    or ``no_trace``) the reading comes from the session logs alone (:func:`read_logs`)."""
     from bloonsim.trace import dataset as DS
 
     sess = load_session(session) if session is not None else None
-    tpath = Path(trace) if trace is not None else (sess["trace"] if sess is not None else None)
+    if no_trace and sess is None:
+        raise FileNotFoundError("no_trace needs a session folder")
+    tpath = None if no_trace else (Path(trace) if trace is not None else (sess["trace"] if sess is not None else None))
     if tpath is None or not Path(tpath).is_file():
-        raise FileNotFoundError(f"no trace: {trace or (sess or {}).get('trace_name')}")
+        if sess is None:
+            raise FileNotFoundError(f"no trace: {trace}")
+        return read_logs(sess, missing=None if no_trace else str(trace or sess.get("trace_name") or ""))
     tpath = Path(tpath)
     ctx = DS.open_context(tpath)
     rec, inputs_json = DS.extract(tpath, ctx)
@@ -813,6 +961,8 @@ def _cell(x: Any) -> str:
 
 
 def markdown(R: dict[str, Any]) -> str:
+    if R.get("logs_only"):
+        return markdown_logs(R)
     rec = R["record"]
     slot, opp = R["slot"], 1 - R["slot"]
     sess = R["session"]
@@ -882,89 +1032,23 @@ def markdown(R: dict[str, Any]) -> str:
     if sess is None:
         L += ["No session logs.", ""]
     else:
-        A = R["actions"]
-        if A["dry_run"]:
-            L += ["Dry run: no input reached the game ('ok' = planned and run on the dry backend, not verified).", ""]
-        L += [f"{A['rows']} actuation rows.", "", "| kind | ok | failed | refused | plan error | reasons |",
-              "|---|---|---|---|---|---|"]
-        for k, c in A["kinds"].items():
-            L.append(f"| {k} | {c.get('ok', 0)} | {c.get('failed', 0)} | {c.get('refused', 0)} | "
-                     f"{c.get('plan error', 0)} | {_cell('; '.join(f'{x} ({n})' for x, n in (A['reasons'].get(k) or {}).items()))} |")
-        if not A["kinds"]:
-            L.append("| (none) | | | | | |")
-        L.append("")
-        for key, label in (("frame_to_input_ms", "frame to first input"),
-                           ("click_to_verified_ms", "first input to the verifying frame"),
-                           ("frame_to_verified_ms", "frame to the verifying frame")):
-            q = A[key]
-            L.append(f"* Latency, {label}: n {q['n']}" + (f", p50 {q['p50']} ms, p90 {q['p90']} ms, max {q['max']} ms"
-                                                          if q["n"] else "") + ".")
-        L.append("")
-        if A["not_ok"]:
-            L += ["Every action that was not ok:", "", "| tick | round | kind | status | reason | action |",
-                  "|---|---|---|---|---|---|"]
-            for x in A["not_ok"]:
-                L.append(f"| {x['tick']} | {x['round']} | {x['kind']} | {x['status']} | {_cell(x['reason'][:100])} | "
-                         f"{_cell(x['action'])} |")
-            L.append("")
+        _md_actions(R, L)
     # 4. moments
     L += ["## 4. The moments that mattered", ""]
     ms = R["moments"]
     if not ms:
         L += [f"No rush against {us} and no leak episode.", ""]
     else:
-        L += [f"| moment | round | first tick | what | cost | lives before | lost | died | first defensive response |",
-              "|---|---|---|---|---|---|---|---|---|"]
-        for m in ms:
-            what = counts_text(Counter(m["composition"] or {})) if m["event"] == "rush" else "leak episode"
-            rx = m.get("reaction") or {}
-            resp = (f"{rx['delay'] / TPS:.1f} s ({rx.get('responses')} responses)" if rx.get("delay") is not None
-                    else ("none" if m["event"] == "rush" else "-"))
-            L.append(f"| {m['id']}{' (fatal)' if R['fatal'] is m else ''} | {m['round']} | {m['tick']} "
-                     f"({clock(m['tick'])}) | {_cell(what)} | {money(m['cost'])} | {m['lives_before']} | "
-                     f"{m['lives_lost']} | {'yes' if m['died'] else ''} | {resp} |")
-        L.append("")
+        _md_moments_table(R, L)
         if sess is None:
             L += ["No session logs: the bot's decisions are not read.", ""]
         else:
-            shown = sorted([m for m in ms if (m["lives_lost"] or 0) > 0 or m is R["fatal"]],
-                           key=lambda m: -(m["lives_lost"] or 0))[:5]
-            for m in sorted(shown, key=lambda m: m["tick"]):
-                d = m["decisions"]
-                L.append(f"**{m['id']}** (round {m['round']}, {clock(m['tick'])}, lost {m['lives_lost']}"
-                         f"{', died' if m['died'] else ''}): {d['decisions']} decision rows from "
-                         f"{MOMENT_LEAD_TICKS / TPS:.0f} s before to the end of its window.")
-                L.append("")
-                if d["thinks"]:
-                    for t in d["thinks"][:6]:
-                        L.append(f"* t{t['tick']} {t['role']} think, {t['forks']} forks: {_cell(t['answer'])}")
-                else:
-                    L.append("* no threat think finished in the window")
-                L.append(f"* forks: {d['forks']}" + (f", verdicts {d['fork_verdicts']}" if d["forks"] else "")
-                         + (f", earliest break tick {d['break_tick']}" if d["break_tick"] is not None else "")
-                         + (f" (the match's first lost life: {m['leak_tick']})" if m["leak_tick"] is not None else ""))
-                for n in d["needs"]:
-                    L.append(f"* fix need {n['label']} {money(n.get('cost'))}, needed by t{n.get('needed_by')}, "
-                             f"state {n.get('state')}, source {n.get('source')}")
-                L.append(f"* defensive actions in the window: {d['defensive']} ({d['defensive_ok_before_leak']} "
-                         "verified before the first lost life)"
-                         + (f"; not ok: {len(d['defensive_not_ok'])}" if d["defensive_not_ok"] else ""))
-                if d["holds"]:
-                    L.append(f"* holds: {counts_text(Counter(d['holds']))}")
-                if d["emitted"]:
-                    L.append(f"* emitted: {counts_text(Counter(d['emitted']))}; licences: "
-                             f"{counts_text(Counter(d['gates'])) or '-'}")
-                L.append("")
+            _md_moment_decisions(R, L)
             L.append(f"* Rush events the bot opened: {R['rush_events_seen']}; rushes against {us} without one: "
                      f"{len(R['missed_rushes'])}"
                      + (" (" + ", ".join(f"{m['id']} t{m['tick']}" for m in R["missed_rushes"]) + ")"
                         if R["missed_rushes"] else "") + ".")
-            A = R["actions"]
-            L.append(f"* Sends the bot wanted but could not make (SendBloons plan errors, the arena send panel "
-                     f"still pending in the layout): {A['sends_not_made']}"
-                     + (f" ({'; '.join(f'{k} x{n}' for k, n in A['sends_not_made_reasons'].items())})"
-                        if A["sends_not_made"] else "") + ".")
-            L.append("")
+            _md_sends_not_made(R, L)
     # 5. sim
     L += ["## 5. The sim's view", ""]
     S = R["sim"]
@@ -998,7 +1082,145 @@ def markdown(R: dict[str, Any]) -> str:
         L.append("* No field / threat fork of the log covers the fatal moment "
                  f"(threat coverage {fa['coverage'].get('matched', 0)} of {fa['coverage'].get('rushes', 0)}).")
     L.append("")
-    # 6. classification
+    _md_classification(R, L)
+    return "\n".join(L) + "\n"
+
+
+def _md_actions(R: dict[str, Any], L: list[str]) -> None:
+    """Section 3's body (the actuation log)."""
+    A = R["actions"]
+    if A["dry_run"]:
+        L += ["Dry run: no input reached the game ('ok' = planned and run on the dry backend, not verified).", ""]
+    L += [f"{A['rows']} actuation rows.", "", "| kind | ok | failed | refused | plan error | reasons |",
+          "|---|---|---|---|---|---|"]
+    for k, c in A["kinds"].items():
+        L.append(f"| {k} | {c.get('ok', 0)} | {c.get('failed', 0)} | {c.get('refused', 0)} | "
+                 f"{c.get('plan error', 0)} | {_cell('; '.join(f'{x} ({n})' for x, n in (A['reasons'].get(k) or {}).items()))} |")
+    if not A["kinds"]:
+        L.append("| (none) | | | | | |")
+    L.append("")
+    for key, label in (("frame_to_input_ms", "frame to first input"),
+                       ("click_to_verified_ms", "first input to the verifying frame"),
+                       ("frame_to_verified_ms", "frame to the verifying frame")):
+        q = A[key]
+        L.append(f"* Latency, {label}: n {q['n']}" + (f", p50 {q['p50']} ms, p90 {q['p90']} ms, max {q['max']} ms"
+                                                      if q["n"] else "") + ".")
+    L.append("")
+    if A["not_ok"]:
+        L += ["Every action that was not ok:", "", "| tick | round | kind | status | reason | action |",
+              "|---|---|---|---|---|---|"]
+        for x in A["not_ok"]:
+            L.append(f"| {x['tick']} | {x['round']} | {x['kind']} | {x['status']} | {_cell(x['reason'][:100])} | "
+                     f"{_cell(x['action'])} |")
+        L.append("")
+
+
+def _md_moments_table(R: dict[str, Any], L: list[str]) -> None:
+    L += [f"| moment | round | first tick | what | cost | lives before | lost | died | first defensive response |",
+          "|---|---|---|---|---|---|---|---|---|"]
+    for m in R["moments"]:
+        what = counts_text(Counter(m["composition"] or {})) if m["event"] == "rush" else "leak episode"
+        rx = m.get("reaction") or {}
+        resp = (f"{rx['delay'] / TPS:.1f} s ({rx.get('responses')} responses)" if rx.get("delay") is not None
+                else ("none" if m["event"] == "rush" else "-"))
+        L.append(f"| {m['id']}{' (fatal)' if R['fatal'] is m else ''} | {m['round']} | {m['tick']} "
+                 f"({clock(m['tick'])}) | {_cell(what)} | {money(m['cost'])} | {m['lives_before']} | "
+                 f"{m['lives_lost']} | {'yes' if m['died'] else ''} | {resp} |")
+    L.append("")
+
+
+def _md_moment_decisions(R: dict[str, Any], L: list[str]) -> None:
+    """The decision rows over the moments that cost lives (and the fatal one)."""
+    shown = sorted([m for m in R["moments"] if (m["lives_lost"] or 0) > 0 or m is R["fatal"]],
+                   key=lambda m: -(m["lives_lost"] or 0))[:5]
+    for m in sorted(shown, key=lambda m: m["tick"]):
+        d = m["decisions"]
+        L.append(f"**{m['id']}** (round {m['round']}, {clock(m['tick'])}, lost {m['lives_lost']}"
+                 f"{', died' if m['died'] else ''}): {d['decisions']} decision rows from "
+                 f"{MOMENT_LEAD_TICKS / TPS:.0f} s before to the end of its window.")
+        L.append("")
+        if d["thinks"]:
+            for t in d["thinks"][:6]:
+                L.append(f"* t{t['tick']} {t['role']} think, {t['forks']} forks: {_cell(t['answer'])}")
+        else:
+            L.append("* no threat think finished in the window")
+        L.append(f"* forks: {d['forks']}" + (f", verdicts {d['fork_verdicts']}" if d["forks"] else "")
+                 + (f", earliest break tick {d['break_tick']}" if d["break_tick"] is not None else "")
+                 + (f" (the match's first lost life: {m['leak_tick']})" if m["leak_tick"] is not None else ""))
+        for n in d["needs"]:
+            L.append(f"* fix need {n['label']} {money(n.get('cost'))}, needed by t{n.get('needed_by')}, "
+                     f"state {n.get('state')}, source {n.get('source')}")
+        L.append(f"* defensive actions in the window: {d['defensive']} ({d['defensive_ok_before_leak']} "
+                 "verified before the first lost life)"
+                 + (f"; not ok: {len(d['defensive_not_ok'])}" if d["defensive_not_ok"] else ""))
+        if d["holds"]:
+            L.append(f"* holds: {counts_text(Counter(d['holds']))}")
+        if d["emitted"]:
+            L.append(f"* emitted: {counts_text(Counter(d['emitted']))}; licences: "
+                     f"{counts_text(Counter(d['gates'])) or '-'}")
+        L.append("")
+
+
+def _md_sends_not_made(R: dict[str, Any], L: list[str]) -> None:
+    A = R["actions"]
+    L.append(f"* Sends the bot wanted but could not make (SendBloons plan errors, the arena send panel "
+             f"still pending in the layout): {A['sends_not_made']}"
+             + (f" ({'; '.join(f'{k} x{n}' for k, n in A['sends_not_made_reasons'].items())})"
+                if A["sends_not_made"] else "") + ".")
+    L.append("")
+
+
+def markdown_logs(R: dict[str, Any]) -> str:
+    """The reading of :func:`read_logs` (no trace): the trace's sections say so in one line each."""
+    sess = R["session"]
+    rec, res = R["record"], R["record"]["result"]
+    slot, opp = R["slot"], 1 - R["slot"]
+    b = sess["block"]
+    L = [f"# Match reading: session {sess['id']} (logs only)", ""]
+    L += ["## 1. Match", ""]
+    L.append(f"* Map **{rec['map'] or 'not logged'}**, match `{rec.get('match_id') or '-'}`, we are slot {slot} "
+             f"(player {R.get('player') or '-'}).")
+    L.append("* No trace: " + (f"`{R['trace_missing']}` was not found" if R.get("trace_missing") else
+                               "the reading was asked without one")
+             + "; this reading comes from the session logs alone (summary.json, act.jsonl, lat.jsonl, dec.jsonl.gz).")
+    t0, t1 = rec["ticks"]
+    L.append(f"* Result for us: **{R['result']}** (final lives {res['final_lives'][slot]} vs "
+             f"{res['final_lives'][opp]} in the last decision row, ended: {res['ended'] or '-'}); rounds reached "
+             f"{res['final_round']}; logged ticks {t0}-{t1} ({clock(int(t1) - int(t0))}).")
+    L.append(f"* Session `{sess['id']}` ({b.get('cmd')}), {'armed' if sess.get('armed') else 'not armed'}"
+             f"{', dry run' if sess.get('dry_run') else ''}, stop: {b.get('stop')}; logs: "
+             + ", ".join(f"{k} `{Path(v).name}`" for k, v in sess["paths"].items() if v) + ".")
+    L.append("* The opponent's board and loadout: no trace.")
+    L.append("")
+    L += ["## 2. Round by round", "", "No trace: the round-by-round table of both players needs the recorder's trace.",
+          ""]
+    L += ["## 3. The bot's actions", ""]
+    _md_actions(R, L)
+    q = R["latency"]
+    L.append(f"* Decision loop ({q['rows']} lat.jsonl rows; deadline hits {q['deadline_hits']}): "
+             + "; ".join(f"{label} " + (f"p50 {q[k]['p50']} ms, p90 {q[k]['p90']} ms, max {q[k]['max']} ms"
+                                         if q[k]["n"] else "n 0")
+                         for k, label in (("frame_age_ms", "frame age"), ("think_ms", "think"),
+                                          ("dispatch_ms", "dispatch"), ("issue_delay_ms", "issue delay"))) + ".")
+    L.append("")
+    L += ["## 4. The moments that mattered", "",
+          "From the logs: the rushes the bot opened an event on and the runs of lives drops of the decision rows "
+          "(lives are read about once a second; the bloons that leaked and a rush the bot never saw need the trace).",
+          ""]
+    if not R["moments"]:
+        L += ["No rush event and no lives drop in the decision log.", ""]
+    else:
+        _md_moments_table(R, L)
+        _md_moment_decisions(R, L)
+    L.append(f"* Rush events the bot opened: {R['rush_events_seen']}; rushes it never saw: no trace.")
+    _md_sends_not_made(R, L)
+    L += ["## 5. The sim's view", "", "No trace: the engine replay and the bot's forks against what happened need the "
+          "trace.", ""]
+    _md_classification(R, L)
+    return "\n".join(L) + "\n"
+
+
+def _md_classification(R: dict[str, Any], L: list[str]) -> None:
     C = R["classification"]
     L += ["## 6. Classification", ""]
     if C["class"] is None:
@@ -1006,7 +1228,8 @@ def markdown(R: dict[str, Any]) -> str:
     else:
         f = R["fatal"]
         L.append(f"The fatal moment: **{f['id']}** (round {f['round']}, {clock(f['tick'])}, lost {f['lives_lost']}"
-                 f"{', died' if f['died'] else ''}). Class: **{C['class']}**.")
+                 f"{', died' if f['died'] else ''}). Class: **{C['class']}**"
+                 + (" (from logs only)" if C.get("logs_only") else "") + ".")
         L.append("")
         for line in C["evidence"][C["class"]]:
             L.append(f"* {line}")
@@ -1023,7 +1246,6 @@ def markdown(R: dict[str, Any]) -> str:
         L.append("")
         L.append(f"**First fix:** {C['fix']}.")
         L.append("")
-    return "\n".join(L) + "\n"
 
 
 def to_json(R: dict[str, Any]) -> dict[str, Any]:
@@ -1047,11 +1269,14 @@ def main(argv: Sequence[str] | None = None, out: Any = print) -> int:
     ap.add_argument("--json", default=None, help="also write the reading as JSON here")
     ap.add_argument("--no-sim", action="store_true", help="skip the engine replay (section 5)")
     ap.add_argument("--sim-max-ticks", type=int, default=None, help="replay at most this many ticks")
+    ap.add_argument("--no-trace", action="store_true",
+                    help="read the session logs alone even when the summary's trace exists")
     a = ap.parse_args(argv)
     if a.session is None and a.trace is None:
         ap.error("give --session and / or --trace")
     try:
-        R = read_match(a.trace, a.session, slot=a.slot, sim=not a.no_sim, sim_max_ticks=a.sim_max_ticks)
+        R = read_match(a.trace, a.session, slot=a.slot, sim=not a.no_sim, sim_max_ticks=a.sim_max_ticks,
+                       no_trace=a.no_trace)
     except FileNotFoundError as e:
         out(f"match_reading: {e}")
         return 2

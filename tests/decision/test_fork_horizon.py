@@ -256,3 +256,45 @@ def test_deferred_prep_freezes_the_key(gd):
         assert len(fix) == 1, [k for k, _ in calls]
         seen[name] = fix[0].get("past_break_ticks")
     assert seen == {"key": _pro_ticks(), "none": None}
+
+
+def test_cycle_budget_counts_the_no_purchase_column(gd):
+    """The threat think's cycle spend of the FIX search (``thinks.run_threat``, ``("fix", forks, 0)``): the grid
+    (``len(table) x worst plans``) plus, with the key on, the no-purchase column's forks (``<armed>|-``, forked
+    outside ``max_forks`` when no candidate held: 2 more on the match-1 position) = every fork the FIX query ran;
+    with the key off the count is the grid's, as before. The match-1 FIX queries run for real; the think around them
+    is the deferred B3 think of :func:`test_deferred_prep_freezes_the_key` with THREAT answering the match-1 report."""
+    import test_queries as tq
+
+    from bloonsim.decision import thinks
+    from bloonsim.decision.queries import Budget, Query, QuerySpec
+
+    ms, rep, pol, cands = _position(gd)
+    fixq = {}
+    for name, past in (("key", _pro_ticks()), ("none", 0)):
+        fkw = dict(opp_cash=1150.0, threats=2, next_decision=ms.tick, period=6, past_break_ticks=past)
+        fixq[name] = Query.run(ms, QuerySpec("FIX", dict(me=ME, report=rep, policy=pol, candidates=cands, **fkw),
+                                             Budget(14, None), query_id="FIX@2652"), gd=gd)
+    assert thinks.no_purchase_forks(fixq["key"]) == 2 and thinks.no_purchase_forks(fixq["none"]) == 0
+    spent = {}
+    for name in ("key", "none"):
+        p, _m, obs = tq._bound_player(gd, tq._b3(gd, "base"), spec="default,think_mode=deferred,threat_start_offsets=0,"
+                                                                  "vuln_forks=4,vuln_fix_forks=4")
+        if name == "key":
+            p.behaviour = p.behaviour.with_params({KEY: _pro_ticks()})
+        _tk, inp = p._prep_threat(obs, None, False)
+
+        def fake_query(ctx, kind, state, params, budget=None, _q=fixq[name], **kw):
+            return _q if kind == "FIX" else type("Q", (), {"answer": rep})()
+
+        orig = thinks.run_query
+        thinks.run_query = fake_query
+        try:
+            out = thinks.run_threat(inp, None, thinks.ThinkContext(gd=gd, behaviour=p.behaviour, forks=None))
+        finally:
+            thinks.run_query = orig
+        (spent[name],) = [f for kind, f, _t in out.spends if kind == "fix"]
+    grid = len(fixq["key"].answer.table) * len(PLANS)
+    assert len(fixq["none"].answer.table) * len(PLANS) == grid == 6
+    assert spent == {"key": grid + 2, "none": grid}, spent
+    assert spent["key"] == fixq["key"].forks and spent["none"] == fixq["none"].forks
