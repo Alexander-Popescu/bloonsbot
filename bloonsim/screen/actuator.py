@@ -167,6 +167,24 @@ class ActionPlanner:
                               check=lambda e: e.hud is not None and e.hud.upgrade is not None and e.hud.upgrade.open))
         return steps
 
+    def locked_toggles(self, obs: Any) -> dict[str, str]:
+        """The send menu's camo / regrow toggles still locked on ``obs`` (key -> why): the observer's round below
+        ``Rules.CamoUnlockRound`` / ``RegenUnlockRound`` (12 / 8: the toggles' badges on the arena panel; raw, no
+        ``BloonUnlockRoundOffset``, as ``match.sends.modifier_unlock_rounds``), or regrow disabled by the rules.
+        Empty when the rules or the round are unknown."""
+        rules = getattr(self.gd, "rules", None)
+        rnd = getattr(obs, "round", None)
+        if rules is None or rnd is None:
+            return {}
+        out: dict[str, str] = {}
+        for key, attr in (("camo", "camo_unlock_round"), ("regrow", "regen_unlock_round")):
+            need = int(getattr(rules, attr, 0) or 0)
+            if int(rnd) < need:
+                out[key] = f"locked until round {need} (round {int(rnd)})"
+        if getattr(rules, "disable_regen_bloons", False):
+            out["regrow"] = "regrow sends disabled by the rules"
+        return out
+
     # ---- plans ----
     def plan(self, action: Any, est: Any) -> list[Step]:
         obs = est.observation
@@ -234,8 +252,16 @@ class ActionPlanner:
                 steps += [Step("click", self.button_pt("send_panel"), note="open send menu"),
                           Step("wait", seconds=self.timing.after_click)]
             toggles = est.hud.toggles if est.hud is not None else {}
+            locked = self.locked_toggles(obs)
             for key, want in (("camo", action.camo), ("regrow", action.regrow)):
                 have = toggles.get(key)
+                if key in locked:
+                    # a locked toggle ignores the click, and the gate would flip the tracker for it: never clicked;
+                    # a send that wants it on cannot be bought (the engine's MODIFIER_LOCKED)
+                    if want:
+                        raise PlanError(f"{action.bloonset} with {key}: the {key} toggle is {locked[key]}")
+                    steps.append(Step("wait", seconds=0.0, note=f"{key} toggle not clicked: {locked[key]}"))
+                    continue
                 if have is None and not want:
                     continue
                 if have is None or have != want:

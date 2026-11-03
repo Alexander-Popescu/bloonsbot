@@ -296,7 +296,10 @@ TABLET_REF_FRAME = (2178, 1540)
 
 #: the arena's send menu (CBloonSpawningScreen_Tablet), ``ScreenDefinitions/BloonSpawningScreen/BloonSets.json``:
 #: column ``c`` of the scroller holds ``Top[c]`` (drawn at y -15 in its item, the upper row) over ``Bottom[c]`` (y +15)
-#: (``CBloonSpawningScreen_Tablet::CreateScroller`` @0x10069b586). Checked against the data file by a test.
+#: (``CBloonSpawningScreen_Tablet::CreateScroller`` @0x10069b586). Checked against the data file by a test. The panel's
+#: y axis points down: ``InitLayout`` @0x10069c3da puts the Camo toggle at y = -h and the Regen toggle at y = +h under
+#: the same parent, and the screenshot shows Camo above Regen; so Top (-15) is the upper row and RedGroup1 the
+#: upper-left cell (the pregame frame cannot tell: every cell is a padlock, rounds 2 / 4 / 6 / 8 on both rows).
 SEND_TOP = ("RedGroup1", "BlueGroup1", "GreenGroup1", "YellowGroup1", "PinkGroup1", "WhiteGroup1", "BlackGroup1",
             "ZebraGroup1", "LeadGroup1", "CeramicGroup1", "MOABGroup1", "BFBGroup1", "ZOMGGroup1")
 SEND_BOTTOM = ("BlueSpaced1", "PinkSpaced1", "BlackSpaced1", "WhiteSpaced1", "LeadSpaced1", "ZebraSpaced1",

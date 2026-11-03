@@ -31,7 +31,10 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   exact, so the E2 one-payout cash slack is gone (the event's cost is logged).
 * :class:`ToggleTracker`: the send menu's camo / regrow toggle state (assumed off at match start, §7 Q6), flipped by
   our own clicks on the toggle buttons (seen by the input gate, on the executor thread) and corrected from the flags
-  of our wave in the mirror queue (an XOR correction, so later clicks keep it).
+  of our wave in the mirror queue (an XOR correction, so later clicks keep it). A toggle still locked on the plan's
+  Observation (round below ``CamoUnlockRound`` 12 / ``RegenUnlockRound`` 8: ``ActionPlanner.locked_toggles``) is
+  never clicked (the client ignores the click, the gate would flip the tracker) and the send's believed state keeps
+  it as it was; a send that wants a locked toggle on is a :class:`GameRefusal` (``modifier_locked``).
 * :class:`MemEstimateShim`: what ``ActionPlanner.plan`` and the verify predicates read: ``.observation``, ``.hud``
   (``toggles`` from the tracker, ``powers`` from the Observation's power readiness, ``upgrade`` None) and
   ``.events`` (the event log).
@@ -628,6 +631,12 @@ class MemoryActionPlanner(ActionPlanner):
                 detail = action.power if pv is None else \
                     f"{action.power} uses left {int(pv.uses_left)}, ready in {float(pv.ready_in):.3f} s"
                 raise GameRefusal(why, f"{detail} at tick {int(est.observation.tick)}")
+        if isinstance(action, SendBloons):  # camo / regrow wanted before its toggle unlocks: the engine refuses it
+            locked = self.locked_toggles(est.observation)
+            for key, want in (("camo", action.camo), ("regrow", action.regrow)):
+                if want and key in locked:
+                    raise GameRefusal(RejectReason.MODIFIER_LOCKED, f"{action.bloonset} with {key}: the {key} "
+                                      f"toggle is {locked[key]}, at tick {int(est.observation.tick)}")
         if isinstance(action, SetAimPoint):
             steps = self._aim_steps(action, est)
         else:
@@ -706,6 +715,9 @@ class MemoryActionPlanner(ActionPlanner):
             want = {"camo": bool(action.camo), "regrow": bool(action.regrow)}
             have = est.hud.toggles if getattr(est, "hud", None) is not None else {}
             believed = ToggleTracker.believed_after(have, want["camo"], want["regrow"])
+            locked = self.locked_toggles(obs) if hasattr(self, "locked_toggles") else {}
+            for k in locked:  # the plan does not click a locked toggle: the state stays as it was
+                believed[k] = have.get(k)
             tracker = self.tracker
             moab = self._moab_class(bs)
 
