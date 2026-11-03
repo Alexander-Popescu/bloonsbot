@@ -332,10 +332,21 @@ class RunFeed:
 
     Game over: the recorder raises the ring's ended flag only from ``end_match``, i.e. when ``CGameScreen::Process``
     next sees other game objects (the next match) or at exit, so in an online match it never fired (E10 match 1: no
-    "match ... ended" line, the run waited 30 s for ``idle_s``). A frame with ``over1`` / ``over2`` (CGame+0xe15 /
-    +0xe16) set, or a slot's lives at 0 after they were seen above 0, ends the run as "match ended" at that frame
-    (E10 match 1: over2 and lives 0 at tick 4155; the client kept stepping to 4358); ``end_detail`` says which.
-    ``idle_s`` stays the backstop."""
+    "match ... ended" line, the run waited 30 s for ``idle_s``). A game-over frame ends the run as "match ended" at
+    that frame (``end_detail`` says which); ``idle_s`` stays the backstop. Game over = a slot's ``over1`` / ``over2``
+    (CGame+0xe15 / +0xe16) going 0 -> 1 during the run, or its lives at 0 after they were seen above 0. A flag
+    already set on the slot's first frame of the run is ignored for the whole run.
+
+    What the flags do in the recorded traces (first frame, then changes):
+    - over2 is the end-of-match flag: 0 at tick 1 everywhere; E10 match 1 (online Arena) 0 -> 1 on both slots at
+      tick 4155 with slot 0 lives 0 (the client kept stepping to 4358); wattle_resorts Assault (online) 0 -> 1 at
+      17973 with lives 0; the 2026-11-02 Battle School practice traces (marsh, mondrian) 0 -> 1 with lives above 0
+      (the match left by surrender), so it is set by any end, not only by lives 0.
+    - over1 is a start-of-match flag, not a game over: park Training 2026-10-17 (163257, the fork-config test trace)
+      has over1 = 1 on both slots from tick 1 to 551 with lives 150, then 0 for the rest; every other trace read
+      (Training, Sandbox, Assault, E10 Arena, Battles TV supermonkey Arena / dreadbloon Assault) has it 0 throughout.
+    - Battles TV replays set neither flag (they stop at their last tick, the loser alive); Sandbox reaches lives 0
+      without either flag (live runs do not play Sandbox)."""
 
     def __init__(self, feed: Any, *, stop_file: Path | None = None, idle_s: float = 30.0,
                  actuator: ScreenActuator | None = None, until: Callable[[], bool] | None = None) -> None:
@@ -351,6 +362,7 @@ class RunFeed:
         self.ended: str | None = None
         self.end_detail: str | None = None
         self._lives_seen: set[int] = set()
+        self._flags_first: dict[tuple[int, str], bool] = {}  # (slot, flag) -> set on the slot's first frame
 
     def __getattr__(self, name: str) -> Any:
         if name == "feed":
@@ -376,7 +388,11 @@ class RunFeed:
             if lives is not None and lives > 0:
                 self._lives_seen.add(s)
             o1, o2 = f.get("over1"), f.get("over2")
-            if o1 or o2 or (lives is not None and lives <= 0 and s in self._lives_seen):
+            rose = False
+            for name, v in (("over1", o1), ("over2", o2)):
+                first = self._flags_first.setdefault((s, name), bool(v))
+                rose = rose or (bool(v) and not first)  # 0 -> 1 during the run; set from the first frame: ignored
+            if rose or (lives is not None and lives <= 0 and s in self._lives_seen):
                 return f"game over at tick {getattr(fr, 'tick', '?')}: slot {s} lives {lives}, over1 {o1} over2 {o2}"
         return None
 

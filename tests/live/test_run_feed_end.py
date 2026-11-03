@@ -22,8 +22,8 @@ class FakeClock:
         return self.t
 
 
-def frame(slot: int, tick: int, lives: int, over2: int = 0) -> Frame:
-    return Frame(slot=slot, tick=tick, frame={"slot": slot, "tick": tick, "over1": 0, "over2": over2},
+def frame(slot: int, tick: int, lives: int, over2: int = 0, over1: int = 0) -> Frame:
+    return Frame(slot=slot, tick=tick, frame={"slot": slot, "tick": tick, "over1": over1, "over2": over2},
                  player={"lives": lives, "cash": 650.0})
 
 
@@ -31,9 +31,9 @@ class FakeFeed:
     """Frames of both slots at 60 per second (the clock advances with each); ``step`` without a frame left waits its
     timeout on the fake clock and raises TimeoutError, as ``_FeedBase.step`` does."""
 
-    def __init__(self, ticks: list[tuple[int, int, int, int]], reader: Any = None) -> None:
+    def __init__(self, ticks: list[tuple[int, ...]], reader: Any = None) -> None:
         self.clock = FakeClock()
-        self.rows = list(ticks)  # (tick, my lives, opponent lives, over2)
+        self.rows = list(ticks)  # (tick, my lives, opponent lives, over2[, over1])
         self.reader = reader
         self.steps = 0
 
@@ -41,10 +41,11 @@ class FakeFeed:
         if not self.rows:
             self.clock.t += timeout
             raise TimeoutError("no new snapshot")
-        tick, l0, l1, over = self.rows.pop(0)
+        tick, l0, l1, over, *rest = self.rows.pop(0)
+        o1 = rest[0] if rest else 0
         self.clock.t += DT
         self.steps += 1
-        snap = LiveSnapshot(tick, {0: frame(0, tick, l0, over), 1: frame(1, tick, l1, over)})
+        snap = LiveSnapshot(tick, {0: frame(0, tick, l0, over, o1), 1: frame(1, tick, l1, over, o1)})
         return SimpleNamespace(estimate=SimpleNamespace(snapshot=snap))
 
 
@@ -101,6 +102,27 @@ def test_lives_zero_before_any_positive_value_is_not_game_over() -> None:
     assert rf.ended == "no frame for 30 s"
     assert feed.steps == 3
     assert t_end - rf.t_last > 30.0
+
+
+def test_over1_set_from_frame_1_with_lives_150_is_not_a_game_over() -> None:
+    # park Training 2026-10-17 (the fork-config test trace): over1 = 1 on both slots for ticks 1-551, lives 150
+    rows = [(t, 150, 150, 0, 1) for t in range(1, 552)] + [(t, 150, 150, 0, 0) for t in range(552, 600)]
+    feed = FakeFeed(rows)
+    rf = RunFeed(feed, idle_s=30.0)
+    drive(rf)
+    assert rf.ended == "no frame for 30 s" and rf.end_detail is None
+    assert feed.steps == len(rows)
+
+
+def test_over2_rising_with_lives_left_ends_the_run() -> None:
+    # Battle School practice left by surrender (marsh 2026-11-02): over2 0 -> 1 at 485, both slots at 150 lives
+    rows = [(t, 150, 150, 0) for t in range(1, 485)] + [(t, 150, 150, 1) for t in range(485, 772)]
+    feed = FakeFeed(rows)
+    rf = RunFeed(feed, idle_s=30.0)
+    t_end = drive(rf)
+    assert rf.ended == "match ended" and "tick 485" in (rf.end_detail or "")
+    assert feed.steps == 485
+    assert t_end - rf.t_last < 2.0
 
 
 def test_ring_ended_flag_still_ends_the_run_as_before() -> None:
