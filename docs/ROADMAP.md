@@ -1,69 +1,44 @@
-# Roadmap (authoritative plan)
+# Roadmap
 
-Status: 2026-10-18. Sources: the user's restated goal of 2026-10-18 (below and in the [Decisions log](#decisions-log)),
-`docs/review/strategic_review_2.md` §3 (review 2), `docs/simulator/PERFORMANCE.md` §9-10 (Phase C status) and
-`docs/review/python_reference_audit_2026-10-18.md` (open engine items). This file replaces the plans in
-`docs/review/strategic_review.md` §5.1, `docs/simulator/WORK_BREAKDOWN.md` and
-`docs/strategy/09_validation_and_milestones.md` (milestones) as the order of work. Index of all docs:
-[`docs/README.md`](README.md). Feature requests: `docs/backlog/FEATURE_QUEUE.md`. Design of record for the decision
-layer: `docs/decision/DESIGN.md` "Design of record (2026-10-18)". **Rules for agents (compute budget: unit tests
-only, no per-fix match evaluations; one evaluation per wave by the coordinator): `docs/AGENT_RULES.md`.**
+**Vision.** The bot wins real Battle Arena matches on the owner's Steam account (Bloons TD Battles 1 v6.24,
+Battle Arena ladder, normal rules). The only metric is real match results.
 
-**Review 2026-11-01.** An independent read-only review of the whole project (`docs/REVIEW_FRESH_2026-11-01.md`) found the project tuning
-strength against a simulator-internal rusher with no closed loop to the real game, the pro-data outputs
-statistically thin (303 of 339 lines from one game each), the finders' calibration against pro play never fed
-back, and the live path blocked on owner decisions since 2026-10-22. Its section 7 re-orders this plan: **Phase E
-(E4 -> E5 -> E10, first online Arena matches) is the critical path**; the champion gate moves from `br` to the
-pro-position score and the reacting pro (`docs/AGENT_RULES.md` §4); lines become openings and the pro knowledge
-moves into per-round profiles (`docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md` §3, §3b); B2, B10, D3, D4, D11,
-D12 and H8 are retired; the eight owner questions of its section 8 are listed under "Pending owner decisions"
-at the end of this file.
+**The loop.** One real match (the owner gives the go for each match). Its logs and memory trace land in
+`game_data/live_sessions/<id>/`. `tools/match_reading.py` reads them and classifies the loss (perception,
+actuation, verdict or strategy) and names the first fix. A subagent makes that one fix, code and tests only. Merge,
+next match. The sim is the in-match decision engine and the place to reproduce a lost real game at 100x speed; it
+is not a gate and not a yardstick.
 
-**The core, restated by the owner 2026-11-01:** "the bot should know what rushes an opponent could send, and react
-accordingly either in real time or preemptively." That is B9 + B8 + B3 as designed; what today's numbers say is
-that the machinery exists and is miscalibrated: the vulnerability finder treats every affordable rush as a must-hold
-(100 of 106 sampled pro-opening decisions held eco for a threat; on real pro positions it is right about what it
-flags, precision 0.80, and misses most leaks pros took, recall 0.43), and the kill finder's "robust kill" ignores
-the human's reaction (wrong 22 of 23 times on pro positions). The forward plan is on B9 and B8 below (status
-2026-11-01), measured on the D9 pro positions in minutes, not on 80-game runs. **Order:** (1) B9 calibration: the
-threat set split into *must hold now* / *hold by its checkpoint* / *watch*, from the opponent's exact cash (memory
-read, settled) and the pro rush profile; the leak tolerance from the pro profile; the pre-empt-or-react rule from
-the measured reaction window. (2) B8: the human reaction model in the robust kill test. (3) Openings + profiles
-(`PRO_DATA_TO_DEFAULTS` §3, §3b) so the economy stops being frozen by the lines. (4) `proline` replays the record's
-eco as a schedule, then one paired run. (5) In parallel and owner-gated: E4 -> E5 -> E10. No evaluation run before
-(1)-(3) land; the D9 score is the loop.
-**Status 2026-11-01 evening:** (1)-(3) landed (branches dec-threat-classes, dec-kill-human, pro-openings, dec-eco-target)
-and the week's one paired run went 0-0-40 against the rusher, median death round 4, where the morning's run of the
-old full lines was 6-0-34 (`docs/strategy/results/pro_paired_threat_2026-11-01.md`, Reading). Two logged games show
-why: (A) the rebuilt openings have `min_cash` 0 and the player's default eco, so eco spends every dollar between
-purchases and the bot cannot pay for a rush fix (branch `pro-opening-cash`: openings keep the pro's capped
-`min_cash`); (B) nobody aims the Dartling Gun, and the loadout table sends every map to the pooled Dartling-first row (per-map
-rows have 2-5 games, a row needs 10), so all 40 games leaked plain reds past a Dartling (branch `dec-aim`: an
-auto-aim stand-in in the engine plus the live aim action). (4) is in progress on branch `proline-eco`. The eco income
-target (`eco.target`) stays unset in pro.json until (A) is fixed. Next paired run: next week, same arms.
-**Status 2026-11-01 night (owner goal: the offline half of real-match play, with existing data; sim yardsticks
-parked):** six branches merged the same night. `trace-detector`: static read of the 6.24 binary
-(`docs/live/DETECTOR_STATIC_2026-11-01.md`): the client's hacker detector has six triggers, all about changed values
-(encrypted-copy mismatch, profile counters over caps, cash not dropping after a purchase, money or income jumps over
-300000, health over 1000, a server flag); nothing checks code, loaded libraries, vtables, timing or input; the data
-hash is an MD5 of data.jet the dylib never touches; the 139 analytics events carry no mouse or timing keys; the
-Dartling aims by a bare cursor hover, the Mortar by its target screen. `live-armed`: the recorder's matchmaking build
-(compiled out by default; mode file + launch flag + typed line; ring only, input allowed in the bot's own match).
-`live-aim-act`: the live actuator runs on the in-process ring (`QuartzBackend` gone from `bloonsim/live/`), `--online`
-guard, `SetAimPoint` planned (Dartling: one shared hover point; Mortar: target screen, button pending the owner's
-screenshot) and verified by the tower's manual aim point. `data-timing`: pro gap / upgrade / eco / aim tables
-(`bloonsim/decision/human_timing.json`, `docs/strategy/results/pro_timing_2026-11-01.md`). `live-session-log`: one
-session id across every live log and `tools/live_session_report.py` (bot vs pro quantiles, below-p10 flags).
-`live-lobby`: the in-match lobby state machine and the flag-sign reader, click maps generated as placeholders
-naming the twelve screenshots the owner must take (`FEATURE_QUEUE` §7). Parked by the owner: the human-timing layer
-(ACCOUNT_SAFETY §4.7 items 3-4). Everything else before E10 now needs the game: the screenshots, the first armed
-Training run (window offset, the hover gesture, click latency), then the private match.
+## Milestones
 
-Scope: Steam Bloons TD Battles 1 v6.24, the **Battle Arena ladder: every top arena** (ZOMG Superdome, BFB
-Colosseum, the boss arenas, tournaments; decisions log 2026-10-28 / 2026-10-29 / 2026-11-01), played under
-**normal rules** (the standard Arena ruleset, no special arena rules modelled; user 2026-11-01). The earlier
-Assault / Boosts Only scope is superseded. Every harness run states its `--mode/--ruleset` and every pro table
-states its rule-group filter (normal rules).
+| # | Milestone | Done when | Status |
+|---|-----------|-----------|--------|
+| 1 | Every action kind lands in a real match | placements, upgrades and sends verified in memory; actuation ok rate above 90 % | open. Match 1: 0 of 23 ok. Merged: lobby picks wait for the picker, popups closed before input, rematch exit. In progress: send panel layout |
+| 2 | First win at Yellow Stadium | one real win | open |
+| 3 | Positive record at Yellow Stadium | more than 5 wins in 10 consecutive matches | open |
+| 4 | Climb | the same record in the next arena, repeated to the top | open |
+
+## Matches
+
+| # | Date | Arena | Result | Class | Fix |
+|---|------|-------|--------|-------|-----|
+| 1 | 2026-11-02 | Yellow Stadium | loss, round 3 | actuation: rules popup never closed, lobby picks during the intro animation, send panel unmeasured | picks wait for the picker; popups closed; send panel layout |
+
+Per-match detail: `game_data/live_sessions/<id>/reading.md` (the reading tool's output), never here.
+
+## Parked
+
+Human timing layer; the overlay beyond the current read-only one; E5 private match; sim-side yardsticks (paired
+runs, D9 score, proline fidelity) unless a real loss asks for one.
+
+## Rules
+
+This page is rewritten at milestones, never appended per run. Fix agents touch code and tests only, never the
+project-wide docs. Agent rules and compute budget: `docs/AGENT_RULES.md`. Index of all docs: `docs/README.md`.
+Feature requests: `docs/backlog/FEATURE_QUEUE.md`.
+
+The sections below are the detailed backlog and the history of the project's phases; the plan above is the order of
+work.
 
 ## Goal (user, 2026-10-18)
 
@@ -1381,7 +1356,7 @@ calibration set (E1).
   Status 2026-11-02 (`e10-first-match`): **match 1 of 10 played** (owner's go for one match): `python -m
   bloonsim.live.run arena` (locks: `--armed --online`, once file, mode file, typed line) walked to Yellow Stadium by
   itself, matchmaking in 58 s, the guard accepted the live online Arena match and the bot's input reached the game
-  online; lost in round 3 with no tower (`docs/live/results/e10_match1_2026-11-02.md`). Causes: the lobby picks
+  online; lost in round 3 with no tower (`game_data/live_sessions/e10_match1/reading.md`). Causes: the lobby picks
   landed during its intro (random loadout Bomb / Spike / Ace) and the modal rules popup (CRuleSetPopup) was never
   closed (prime suspect for the four lost placements). Fixed on the branch: picks after the picker shows, every
   `*Popup` closed before the bot plays, the rematch screen's BACK. Next: the arena send panel into the tablet layout
