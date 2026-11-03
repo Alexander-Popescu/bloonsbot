@@ -24,6 +24,9 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   ``ability_used``); SetAimPoint -> the tower's manual aim point (the frame's tower record ``manual_x/y``,
   CBaseTower+0x264, trace format v3+) within ``aim_tol`` (8) units of the target; CollectAt (a hover, no click) ->
   a hovered pickup gone from the Observation before its expiry with the cash up; WithdrawBank -> none.
+  A PlaceTower point whose footprint is legal only to within the click error (~0.35 units) of an edge is moved to
+  the nearest point with ``place_margin`` units of room on the importer's side state before the clicks
+  (:meth:`MemoryActionPlanner.place_point`; bench_1 row 1, the BananaFarm on the side rect's corner).
   SetAimPoint's gesture (static analysis of the 6.24 binary, ``live.aim``): a Dartling Gun (ManualPassive) is a plain
   pointer move to the field point (the client's hover point, applied to every Dartling); a Mortar (ManualActive) is
   select, the panel's target button (layout key ``aim``: refused with a PlanError until the layout has it), one
@@ -608,6 +611,14 @@ class MemoryActionPlanner(ActionPlanner):
     #: the guard's re-read: poll every ``panel_poll_s`` for at most ``panel_wait_s`` (the tree updates at each DrawView)
     panel_poll_s: float = 0.05
     panel_wait_s: float = 0.5
+    #: PlaceTower (:meth:`place_point`): a click lands up to about 0.35 units off the asked point (bench_1: (220, 300)
+    #: -> (220.09, 300.35); arena match 2: (22, 204) -> (21.94, 204.28)), so a point whose footprint is legal only
+    #: to within that of the side rect / mask edge is refused by the client. Such a point is moved to the nearest
+    #: one (``place_step`` grid, at most ``place_move_max`` units away) whose footprint stays legal ``place_margin``
+    #: units around it, on the importer's side state (no importer, or no such point: the point as asked)
+    place_margin: float = 1.0
+    place_step: float = 0.5
+    place_move_max: float = 3.0
     _roles: Any = field(default=None, init=False, repr=False)
     _mem: Any = field(default=None, init=False, repr=False)
     _mem_retry: float = field(default=0.0, init=False, repr=False)
@@ -707,6 +718,55 @@ class MemoryActionPlanner(ActionPlanner):
         raise PanelGuardError(f"panel guard: no tower panel (CTowerUpgradeScreen_Tablet) up before {key}: "
                               f"not clicked (it would land on the HUD under it)")
 
+    # ---- the placement point ------------------------------------------------------------------------------------
+    def _placeable(self, tower: str, est: Any) -> Callable[[float, float], bool] | None:
+        """``(x, y) -> the sim's can_place`` for ``tower`` on our side of the importer's state (None: no importer /
+        game data / side)."""
+        imp = self.importer
+        if imp is None or self.gd is None:
+            return None
+        try:
+            from bloonsim.engine.placement import can_place
+
+            side = imp.ms.sides[int(est.observation.player)]
+            map_name = imp.ctx.config.map_name
+        except (AttributeError, ImportError, IndexError, KeyError, TypeError, ValueError):
+            return None
+        gd = self.gd
+        return lambda x, y: can_place(side, gd, map_name, tower, float(x), float(y)).ok
+
+    def place_point(self, action: PlaceTower, est: Any) -> tuple[float, float]:
+        """Where to click for ``action`` (``place_margin``): the asked point when its footprint is legal at every
+        point ``place_margin`` units around it (the 8 directions), else the nearest such point within
+        ``place_move_max``, else the asked point. Bench_1 row 1: the book's BananaFarm spot (220, 300) on
+        bloon_circles leaves 0.05 units to the side rect's right and bottom edges (40 x 40 footprint); the click
+        landed at (220.09, 300.35), out of the rect, and the client placed nothing (the BombTower's radius-10
+        circle at the same point fits)."""
+        x0, y0 = float(action.x), float(action.y)
+        ok = self._placeable(action.tower, est)
+        m = float(self.place_margin)
+        if ok is None or m <= 0.0:
+            return x0, y0
+        ring = [(m * dx, m * dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+
+        def clear(x: float, y: float) -> bool:
+            return ok(x, y) and all(ok(x + dx, y + dy) for dx, dy in ring)
+
+        try:
+            if clear(x0, y0):
+                return x0, y0
+            step, top = float(self.place_step), float(self.place_move_max)
+            n = int(top / step + 1e-9)
+            offs = sorted(((i * step, j * step) for i in range(-n, n + 1) for j in range(-n, n + 1)
+                           if (i or j) and math.hypot(i, j) * step <= top + 1e-9),
+                          key=lambda d: (math.hypot(*d), d))
+            for dx, dy in offs:
+                if clear(x0 + dx, y0 + dy):
+                    return x0 + dx, y0 + dy
+        except Exception:  # noqa: BLE001 - the importer's state changed under the check: the point as asked
+            return x0, y0
+        return x0, y0
+
     def can_aim_mortar(self) -> bool:
         """Whether the layout places the Mortar's target button (``aim``, not in ``pending_buttons``)."""
         return (AIM_BUTTON not in tuple(self.opt.get("pending_buttons") or ())
@@ -769,6 +829,12 @@ class MemoryActionPlanner(ActionPlanner):
                 if want and key in locked:
                     raise GameRefusal(RejectReason.MODIFIER_LOCKED, f"{action.bloonset} with {key}: the {key} "
                                       f"toggle is {locked[key]}, at tick {int(est.observation.tick)}")
+        asked = None
+        if isinstance(action, PlaceTower):  # an edge spot is moved inward before the clicks (place_point)
+            x, y = self.place_point(action, est)
+            if (x, y) != (float(action.x), float(action.y)):
+                asked = (float(action.x), float(action.y))
+                action = replace(action, x=x, y=y)
         if isinstance(action, SetAimPoint):
             steps = self._aim_steps(action, est)
         elif isinstance(action, CollectAt):
@@ -791,7 +857,7 @@ class MemoryActionPlanner(ActionPlanner):
                           Step("wait", seconds=0.1)]
         else:
             steps = list(super().plan(action, est))
-        check = self.memory_check(action, est)
+        check = self.memory_check(action, est, asked=asked)
         out: list[Step] = []
         at: int | None = None
         for s in steps:
@@ -814,8 +880,9 @@ class MemoryActionPlanner(ActionPlanner):
             out.insert(at, Step("verify", note=check.note, timeout=self.verify_timeout_s, check=check))
         return out
 
-    def memory_check(self, action: Any, est: Any) -> MemCheck | None:
-        """The memory predicate of ``action`` planned on ``est`` (None: nothing in memory shows its effect)."""
+    def memory_check(self, action: Any, est: Any, *, asked: tuple[float, float] | None = None) -> MemCheck | None:
+        """The memory predicate of ``action`` planned on ``est`` (None: nothing in memory shows its effect).
+        ``asked``: a PlaceTower's point before :meth:`place_point` moved it (the note and the effect name it)."""
         obs = est.observation
         me = int(obs.player)
         opp = 1 - me
@@ -828,7 +895,15 @@ class MemoryActionPlanner(ActionPlanner):
                 return (_ev_kind(e) == "tower_placed" and e.player == me and e.side == me and d.get("type") == tower
                         and d.get("x") is not None and math.hypot(float(d["x"]) - ax, float(d["y"]) - ay) <= tol)
 
-            return MemCheck("place", f"tower_placed {tower} at {ax:.1f},{ay:.1f}", t0, match=m_place)
+            note = f"tower_placed {tower} at {ax:.1f},{ay:.1f}"
+            after = None
+            if asked is not None:
+                note += f" (moved from the edge spot {asked[0]:.1f},{asked[1]:.1f})"
+
+                def after(chk: MemCheck, e: Any, a: tuple[float, float] = asked) -> None:
+                    chk.info.update(asked_x=a[0], asked_y=a[1])
+
+            return MemCheck("place", note, t0, match=m_place, after=after)
         if isinstance(action, UpgradeTower):
             tv = self._tower(est, action.tower_id)
             tier = (tv.p1, tv.p2)[action.path] + 1
