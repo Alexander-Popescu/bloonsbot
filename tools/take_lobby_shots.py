@@ -20,8 +20,8 @@ Usage (from the repo root)::
 **Autonomous (default).** Launches the game binary with the recorder dylib (``bloonsim.btv.process.launch``,
 features ``trace,screen,input``; no online variable is set), waits for the dylib, the window and the main menu, then
 walks: settings (``settings_version.png``), the Weekly Boards (``weekly_leaderboard.png``, the Battles TV script's
-route), a Training match (Social Play -> PLAY WITH FRIENDS -> ``nav_friends.png`` -> the practice button of the private
-lobby, by its art or its word; nothing else there is clicked -> CTrainingScreen / ready -> ``in_match.png``; a Mortar
+route), a Training match (Quick Play -> BATTLE SCHOOL -> ``nav_battle_school.png`` -> its practice button, by its
+art or its word; nothing else there is clicked -> the lobby / ready -> ``in_match.png``; a Mortar
 from the match's own loadout (the trace's setup record) placed on our field, selected (``in_match_mortar_target.png``),
 its target button when ``--mortar-target X,Y`` gives it (``in_match_mortar_aim_screen.png``), Escape; then the pause
 menu's home button -> ``end_training.png``), and quits the game. Which screen the game is on comes from the dylib's
@@ -90,6 +90,9 @@ GUIDED_ONLY = ("end_win.png", "opponent_disconnected.png", "reconnecting.png", "
 
 
 WINDOW_WAIT_S = 20.0
+#: a captured frame whose mean brightness (0-255) is below this is black: the window is on another Space or hidden
+BLACK_MEAN = 3.0
+BLACK_RETRIES = 4
 
 
 def activate_pid(pid: int) -> None:
@@ -272,12 +275,46 @@ MAX_ARENA_PAGES = 8
 #: a page whose frame differs from an earlier page's by less than this (mean absolute difference, 0-255) is that page
 #: again: the carousel wrapped
 PAGE_DIFF = 2.0
-#: Social Play's two buttons (CSocialPlayScreen, run 3): PLAY WITH FRIENDS (the lower one, clicked for Training) and
-#: TOURNAMENTS (the upper one: never clicked)
-FRIENDS_FIXED = (540.0, 490.0)
-TOURNAMENTS_AT = (540.0, 418.0)
+#: Quick Play's BATTLE SCHOOL button (CSelectPlayScreen, run 3: the lowest of its five; runs 3-12 showed no practice
+#: entry anywhere else: not on Quick Play's modes, not on any BATTLE ARENAS page (rooms only), not in the private
+#: friends lobby, which only waits for a player who has its code). The Training traces of 2026-10-17 carry
+#: Modes/Training.mode + Modes/Assault.mode with a scripted local opponent (RUNBOOK: "Tutorial / offline practice").
+SCHOOL_FIXED = (537.0, 618.0)
+#: the practice lobby (CLobbyScreen, run 14): CONFIRM / READY! bottom-right (their checkmark matches the ready art;
+#: these are the fallbacks), QUIT / BACK bottom-left (never clicked); the loadout stage's tower picker, first page:
+#: (193, 455) Dart Monkey, (354, 455) Bomb Tower, (193, 556) Dartling Gun (the three picked)
+LOBBY_CONFIRM = (883.0, 718.0)
+LOBBY_READY = (894.0, 718.0)
+#: the CONNECTING screen (runs 10 and 13: after the private room's Enter Battle! and after Battle School's practice
+#: button, a second or two before CLobbyScreen): transient in those waits only, a stop anywhere else
+CONNECTING_CLASS = "CLiNKMatchmakingScreen"
+#: Social Play's two buttons (CSocialPlayScreen, run 3): TOURNAMENTS (upper, ~(540, 418)) and PLAY WITH FRIENDS (lower,
+#: ~(540, 490)). The private-match route (E5, runs 7-12, never used by this tool now): PLAY WITH FRIENDS ->
+#: CPlayWithFriendsScreen (CREATE BATTLE ~(545, 414), JOIN BATTLE ~(545, 492)) -> CREATE BATTLE -> CSelectPlayScreen
+#: (CUSTOM CLUB / CARD BATTLES / ASSAULT MODE ~(537, 493) / DEFENSE MODE) -> CRoomSelectScreen (CLASSIC RULES'
+#: "Enter Battle!" ~(180, 450) on page 1, no medallion cost) -> CONNECTING (CLiNKMatchmakingScreen, a few seconds) ->
+#: CLobbyScreen: our card, the map picker, INVITE, the room code, QUIT, CONFIRM ~(883, 718); after CONFIRM the same
+#: screen is the loadout: tower cards ~(193, 455) / (354, 455) / (193, 556), powers, READY! ~(894, 718) (its checkmark
+#: matches the ready art); then it waits for the second player.
+#: the practice match's tablet HUD (CGameHudScreen_Tablet, run 15): no pause button; the "Quit?" flag under the cash /
+#: income panel leaves the match (a confirmation popup is expected); the four shop cards sit at y ~689
+QUIT_FIXED = (531.0, 749.0)
 PAUSE_FIXED = (542.0, 708.5)
-SHOP_CARDS = ((129.0, 681.0), (188.0, 681.0), (248.0, 681.0), (307.0, 681.0))
+#: the practice lobby's tower picker: the right chevron pages it (run 15: the Mortar is not on page 1, which holds
+#: Dart Monkey, Sniper, Bomb Tower, Wizard / Tack Shooter, Ninja, Super Monkey, Buccaneer); pages saved as
+#: nav_picker_<n>.png so the Mortar's card can be given a fixed point
+PICKER_RIGHT = (490.0, 498.0)
+#: the picks, as (right-clicks from the first page, card point): the picker scrolls three columns per click (run
+#: 16: page 1 Dart / Sniper / Bomb / Wizard over Tack / Ninja / Super / Buccaneer; page 2 Wizard / Engineer / Ice /
+#: MORTAR over Buccaneer / Glue / Ace / Farm; page 3 Mortar / Super / DARTLING / Engineer over Farm / Village /
+#: Heli / Sub): Dart Monkey, Mortar Monkey, Dartling Gun, the towers the live aim work needs
+LOADOUT_PICKS = ((0, (193.0, 455.0)), (1, (431.0, 455.0)), (2, (354.0, 455.0)))
+#: the surrender dialog (CConfirmationScreen, run 16): NO ~(290, 540), YES ~(690, 540) with its tick ~(818, 537)
+QUIT_YES = (690.0, 540.0)
+#: a selected Mortar's panel (CTowerUpgradeScreen_Tablet, run 16, in_match_mortar_target.png): its "Set Target" button
+MORTAR_SET_TARGET = (293.0, 738.0)
+#: the tablet HUD's four shop cards (CGameHudScreen_Tablet, run 15: in_match.png), left to right in loadout order
+SHOP_CARDS = ((172.0, 689.0), (248.0, 689.0), (322.0, 689.0), (401.0, 689.0))
 #: candidate Mortar spots on our (left) field, tried in order until the trace shows a new tower of ours
 FIELD_POINTS = ((300.0, 350.0), (160.0, 250.0), (430.0, 520.0), (200.0, 560.0), (440.0, 180.0), (300.0, 610.0))
 
@@ -336,6 +373,7 @@ CLASSES = {
     "lobby": r"Lobby",
     "rooms": r"^CRoomSelectScreen$",  # BATTLE ARENAS' carousel (run 4), a child of CMainMenuScreen
     "social": r"^CSocialPlayScreen$",
+    "select_play": r"^CSelectPlayScreen$",  # the mode chooser (Quick Play, and CREATE BATTLE: run 8)
     "training": r"^CTrainingScreen$",
     "matchmaking": r"Matchmak",
     "end": r"^(CEndGameScreen|CWinScreen|CGameOverScreen)$",
@@ -556,7 +594,7 @@ class Nav:
     def wait(self, step: str, pattern: str | None = None, timeout: float | None = None, *,
              change_from: tuple[str, ...] | None = None, popups: bool = False,
              not_top: str | None = None, new_class: tuple[str, ...] | None = None,
-             queue_ok: bool = False) -> ScreenRead:
+             queue_ok: bool = False, transient_classes: tuple[str, ...] = ()) -> ScreenRead:
         """Poll the screen segment until a non-transient screen whose classes match ``pattern`` (and differ from
         ``change_from``; the top is not ``not_top``; with ``new_class``, at least one class is not in that earlier
         list: a screen whose name is not known yet) is on top. DISCONNECT / LOGIN stop at once; with ``popups`` (the
@@ -573,7 +611,8 @@ class Nav:
             r = self.read()
             if r.state in STOP_STATES:
                 raise self.unknown(step, r, f"{r.state} screen")
-            if not queue_ok and r.has(CLASSES["matchmaking"]) and r.classes:
+            if not queue_ok and r.has(CLASSES["matchmaking"]) and r.classes \
+                    and not any(c in transient_classes for c in r.classes):
                 # matchmaking anywhere but the arena's own queue wait: quit before an opponent is found
                 raise self.unknown(step, r, "a matchmaking screen (not expected here: stopped at once)")
             if popups and self.overlay(r):
@@ -584,7 +623,8 @@ class Nav:
                 dismissed += 1
                 self.sleep(2.0)
                 continue
-            transient = r.state == "LOADING" or (bool(r.classes) and re.search(TRANSIENT, r.classes[0]) is not None)
+            transient = r.state == "LOADING" or (bool(r.classes) and re.search(TRANSIENT, r.classes[0]) is not None) \
+                or any(c in transient_classes for c in r.classes)
             if not transient and r.classes and (change_from is None or r.classes != change_from) and r.has(pattern) \
                     and (not_top is None or r.classes[0] != not_top) \
                     and (new_class is None or any(c not in new_class for c in r.classes)):
@@ -752,63 +792,69 @@ class Nav:
             frames.append(self.last_frame)
         return len(frames)
 
-    def open_practice(self) -> ScreenRead:
-        """Main menu -> Social Play (CSocialPlayScreen) -> PLAY WITH FRIENDS (the lower button; TOURNAMENTS above it is
-        never clicked) -> the friends / private lobby screen (class not known yet: any new class, logged, saved as
-        ``nav_friends.png``) -> its practice button (art, else the words at :data:`WORD_SCORE`). Training runs under
-        ``Modes/Private.mode`` (LIVE_CALIBRATION §7b), the private lobby's practice option; runs 3-6 showed no
-        practice entry on Quick Play's modes nor on any BATTLE ARENAS page. Nothing else on the friends screen is
-        ever clicked (no invite / create / join). Returns the friends screen's read (before the practice click)."""
+    def open_practice(self) -> tuple[ScreenRead, bool]:
+        """Main menu -> Quick Play (CSelectPlayScreen) -> BATTLE SCHOOL (:data:`SCHOOL_FIXED`) -> the school screen
+        (class expected ``CTrainingScreen``; any new class is logged as ``school_screen`` and saved as
+        ``nav_battle_school.png``) -> its practice button (art, else the words at :data:`WORD_SCORE`). Nothing else
+        there is clicked. Returns (the school screen's read, False: the Training loop waits for the next screen)."""
         base = self.main_menu("training: main menu")
-        self.press("main_menu.social_play", T_SOCIAL, SOCIAL_FIXED)
-        r = self.wait("training: social play", CLASSES["social"], change_from=base.classes)
+        self.press("main_menu.quick_play", T_QUICK, QUICK_FIXED)
+        r = self.wait("training: quick play menu", CLASSES["select_play"], change_from=base.classes)
         self.sleep(1.5)
-        self.save("nav_social_play.png", shows="Social Play (CSocialPlayScreen): TOURNAMENTS, PLAY WITH FRIENDS",
-                  diagnostic=True)
-        self.click(FRIENDS_FIXED[0], FRIENDS_FIXED[1], "social_play.play_with_friends", "fixed")
-        r = self.wait("training: friends screen", None, change_from=r.classes, new_class=r.classes,
-                      not_top="CSocialPlayScreen")
-        self.log.row("friends_screen", classes=list(r.classes))
+        self.click(SCHOOL_FIXED[0], SCHOOL_FIXED[1], "quick_play.battle_school", "fixed")
+        r = self.wait("training: battle school", None, change_from=r.classes, new_class=r.classes,
+                      not_top=SELECT_PLAY)
+        self.log.row("school_screen", classes=list(r.classes), training=r.has(CLASSES["training"]))
         if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["game"]):
-            raise self.unknown("training: friends screen", r, "a matchmaking / game screen right after PLAY WITH "
-                                                               "FRIENDS (stopped)")
+            raise self.unknown("training: battle school", r, "a matchmaking / game screen right after BATTLE SCHOOL "
+                                                              "(stopped)")
         self.sleep(2.0)
-        self.save("nav_friends.png", shows="what PLAY WITH FRIENDS opens (the private lobby)", diagnostic=True)
-        hit = self.find("training: practice on the friends screen", T_PRACTICE)
+        self.save("nav_battle_school.png", shows="what BATTLE SCHOOL opens (the practice / lesson screen)",
+                  diagnostic=True)
+        hit = self.find("training: practice in battle school", T_PRACTICE)
         if hit is None:
-            hit = self.find("training: practice word on the friends screen", PRACTICE_WORDS, min_score=WORD_SCORE)
+            hit = self.find("training: practice word in battle school", PRACTICE_WORDS, min_score=WORD_SCORE)
         if hit is None:
-            self.log.row("practice_missing", menu="friends")
-            raise self.unknown("training: practice button", r, "no practice button on the friends screen (art or "
-                                                               "word); see nav_friends.png")
-        self.click(hit[0], hit[1], "friends.practice", "discovered", template=hit[3], score=round(hit[2], 3))
-        return r
+            self.log.row("practice_missing", menu="battle_school")
+            raise self.unknown("training: practice button", r, "no practice button in Battle School (art or word); "
+                                                               "see nav_battle_school.png")
+        self.click(hit[0], hit[1], "battle_school.practice", "discovered", template=hit[3], score=round(hit[2], 3))
+        return r, False
 
     def training(self) -> None:
+        """The practice match (run 14): the practice button -> CONNECTING -> the practice lobby (CLobbyScreen, "PRACTICE
+        MODE": our card, the map picker, QUIT, CONFIRM; ``nav_training_0.png``) -> CONFIRM (the checkmark, found by the
+        ready art) -> the same screen's loadout stage (tower picker, three slots + bonus, powers, BACK, READY!;
+        ``nav_training_loadout.png``): three tower cards of the picker's first page (:data:`LOADOUT_CARDS`) -> READY!
+        -> the game screen."""
         self.say("training match ...")
-        prev = self.open_practice().classes
-        r = None
-        lobby_ready = False
-        for k in range(4):  # the screens between the practice button and the match (CTrainingScreen, lobby, ...)
-            if lobby_ready:  # ready pressed in the lobby: it may count down on the same screen
-                r = self.wait("training: match start", CLASSES["game"], self.t.match_start_s)
-            else:
-                r = self.wait(f"training: after practice ({k})", None, self.t.match_start_s, change_from=prev)
-            self.log.row("training_screen", step=k, classes=list(r.classes),
-                         training=r.has(CLASSES["training"]))
-            if r.has(CLASSES["game"]):
-                break
-            if r.has(CLASSES["matchmaking"]):
-                raise self.unknown("training", r, "a matchmaking screen: Training must be offline")
-            self.sleep(2.0)
-            self.save(f"nav_training_{k}.png", shows="a screen between the practice button and the match",
-                      diagnostic=True)
-            if not self.press(f"training.ready ({k})", T_READY):
-                raise self.unknown("training", r, "no ready / ok button on this screen")
-            lobby_ready = r.has(CLASSES["lobby"]) or r.has(CLASSES["training"])
-            prev = r.classes
-        if r is None or not r.has(CLASSES["game"]):
-            raise self.unknown("training: match start", r, "no game screen after 4 screens")
+        prev_read, _ = self.open_practice()
+        r = self.wait("training: practice lobby", CLASSES["lobby"], self.t.match_start_s,
+                      change_from=prev_read.classes, transient_classes=(CONNECTING_CLASS,))
+        self.log.row("training_screen", step=0, classes=list(r.classes), training=r.has(CLASSES["training"]))
+        self.sleep(2.0)
+        self.save("nav_training_0.png", shows="the practice lobby: map picker + CONFIRM", diagnostic=True)
+        if not self.press("training.confirm", T_READY, LOBBY_CONFIRM):
+            raise self.unknown("training", r, "no confirm button in the practice lobby")
+        self.sleep(3.0)
+        r = self.read()
+        if not r.has(CLASSES["game"]):  # the loadout stage: pick three towers, READY!
+            if not r.has(CLASSES["lobby"]):
+                raise self.unknown("training: loadout", r, "neither the lobby nor the game after CONFIRM")
+            page = 0
+            for i, (want, (x, y)) in enumerate(LOADOUT_PICKS):
+                while page < want:
+                    self.click(PICKER_RIGHT[0], PICKER_RIGHT[1], "training.picker_right", "fixed", page=page + 1)
+                    self.sleep(1.0)
+                    page += 1
+                self.click(x, y, f"training.tower_card[{i}]", "fixed", page=page)
+                self.sleep(0.8)
+            self.sleep(1.0)
+            self.save("nav_training_loadout.png", shows="the practice lobby's loadout stage with Dart Monkey, Mortar "
+                                                        "and Dartling picked, before READY!", diagnostic=True)
+            self.press("training.ready", T_READY, LOBBY_READY)
+            r = self.wait("training: match start", CLASSES["game"], self.t.match_start_s,
+                          transient_classes=(CONNECTING_CLASS,))
         self.sleep(self.t.settle_s + 2.0)
         self.shot("in_match.png")
         if {"in_match_mortar_target.png", "in_match_mortar_aim_screen.png"} & self.wanted:
@@ -867,23 +913,24 @@ class Nav:
             self.shot("in_match_mortar_aim_screen.png")
         self.key("escape", "close the aim screen / deselect")
         self.sleep(1.0)
+        if self.read().has(CLASSES["target"]):  # run 17: Escape leaves the aim screen up; it closes on a map click,
+            # which sets the aim point there (the gesture the static analysis named: press and release on the map)
+            self.click(FIELD_POINTS[0][0], FIELD_POINTS[0][1], "mortar.aim_point", "fixed")
+            self.sleep(1.0)
+            self.key("escape", "deselect")
+            self.sleep(1.0)
 
     def leave_training(self) -> None:
+        """Run 15: the practice HUD has no pause button; its "Quit?" flag (:data:`QUIT_FIXED`) opens the SURRENDER?
+        dialog (``nav_quit_popup.png``), answered with YES (:data:`QUIT_YES`), then whatever the client shows is
+        ``end_training.png``."""
         here = self.read()
-        if not self.press("hud.pause", T_PAUSE, PAUSE_FIXED):
-            raise self.unknown("leave training", here, "no pause button")
-        r = self.wait("pause menu", None, 10.0, change_from=here.classes)
+        self.click(QUIT_FIXED[0], QUIT_FIXED[1], "hud.quit", "fixed")
+        r = self.wait("quit popup", None, 10.0, change_from=here.classes)
         self.sleep(1.0)
-        self.save("nav_pause_menu.png", shows="the pause menu of a Training match", diagnostic=True)
-        if not self.press("pause.home", T_HOME):
-            raise self.unknown("pause menu", r, "no home button")
-        r = self.wait("after pause.home", None, self.t.step_s, change_from=r.classes)
-        if r.state == "POPUP":  # a "leave the match?" confirmation
-            self.sleep(1.0)
-            self.save("nav_leave_confirm.png", shows="the confirmation after the pause menu's home", diagnostic=True)
-            if not self.press("confirm leave", T_READY):
-                raise self.unknown("leave confirmation", r, "no ok / yes button")
-            r = self.wait("after the confirmation", None, self.t.step_s, change_from=r.classes)
+        self.save("nav_quit_popup.png", shows="what the HUD's Quit? flag opens", diagnostic=True)
+        self.press("quit.confirm", T_READY, QUIT_YES)  # SURRENDER? NO / YES: the tick art does not match its tick
+        r = self.wait("after the quit confirmation", None, self.t.step_s, change_from=r.classes)
         self.sleep(self.t.settle_s)
         self.shot("end_training.png")
         if not r.has(CLASSES["main_menu"]) and not self.press("end.home", T_HOME):
@@ -1114,7 +1161,21 @@ def real_world(proc: Any, *, stop_file: Path, log: Any, max_clicks: int = 80) ->
             w = wait_window_onscreen(getattr(proc, "pid", None), B.find_game_window,
                                      find_all=lambda **kw: B.find_game_window(onscreen_only=False, **kw))
             cap = holder["cap"] = B.QuartzCapture(int(w["id"]))
-        return cap.grab()
+        frame, win = cap.grab()
+        for attempt in range(1, BLACK_RETRIES + 1):  # run 15: black frames once the window left the visible Space
+            if float(frame.mean()) >= BLACK_MEAN:
+                break
+            print(f"  the capture is black (the game window is not visible: another Space / hidden); bringing the "
+                  f"game to the front, retry {attempt} of {BLACK_RETRIES}", flush=True)
+            pid = getattr(proc, "pid", None)
+            if pid is not None:
+                activate_pid(pid)
+            time.sleep(1.5)
+            frame, win = cap.grab()
+        else:
+            raise RuntimeError("the game window stays invisible to the capture (black frames): keep the game's "
+                               "window on the visible Space while the tool runs")
+        return frame, win
 
     def detector() -> Any:
         if "det" not in holder:
@@ -1255,7 +1316,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arena", action="store_true", help="also the Battle Arena lobby shots (matchmaking against a "
                                                           "real opponent; the match runs without input)")
     ap.add_argument("--arena-room", default=None, help="X,Y window points of the arena room to join (--arena)")
-    ap.add_argument("--mortar-target", default=None, help="X,Y window points of a selected Mortar's target button")
+    ap.add_argument("--mortar-target", default="%g,%g" % MORTAR_SET_TARGET,
+                    help="X,Y window points of a selected Mortar's Set Target button (default: the tablet HUD's, run 16)")
     ap.add_argument("--stop-file", default=str(DEFAULT_STOP), help="touch it to stop the run (default %(default)s)")
     ap.add_argument("--cli", action="store_true", help="guided: capture with the screencapture CLI instead of Quartz")
     ap.add_argument("--wait", type=float, default=180.0, help="guided: seconds to wait for the game window")

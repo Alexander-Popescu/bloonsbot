@@ -207,15 +207,18 @@ E4, E5.
   Tests `tests/live/test_lobby.py`, `test_flagsign.py`. Open: the detector for the lobby states (templates or memory
   class names, from the same screenshots), the guesses listed in the `lobby.py` docstring (tower list opened from a
   slot, a `ready` button, one `ok` on the connection-lost dialog), wiring the hook into the live runner.
+- **Status 2026-11-02:** `tools/take_lobby_shots.py` took the six offline shots by itself (settings, weekly board,
+  the practice match's HUD, a selected Mortar, its aim screen, the end screen); the arena lobby shots wait for the
+  owner's go on `--arena` (real matchmaking), the disconnect ones for the E5 private match (`--guided`).
 - **Screenshots** (one window size for all; `screen_calibration/lobby/`; the same list and the run notes are
   `docs/io/LIVE_CALIBRATION.md` §9). `python3 -I tools/venv_run.py . tools/take_lobby_shots.py` (branch
   `shots-nav`) now walks the game **by itself** and quits it when done: it launches the game with the recorder
   (`trace,screen,input`, no online variable), reads the screen from the dylib's screen segment, clicks through the
   in-process ring only, and takes `settings_version.png`, `weekly_leaderboard.png` and, in an offline Training match
-  (the private lobby's practice option, `Modes/Private.mode`: Social Play -> PLAY WITH FRIENDS -> the practice
-  button -> `CTrainingScreen`; runs 3-6 2026-11-01: no practice entry on Quick Play's modes or any page of BATTLE
-  ARENAS' room carousel), `in_match.png`, `in_match_mortar_target.png` (when the loadout holds a Mortar),
-  `in_match_mortar_aim_screen.png`
+  (Battle School: Quick Play -> BATTLE SCHOOL -> the practice button; the Training traces carry
+  `Modes/Training.mode` with a scripted local opponent; runs 3-12 2026-11-01/02: no practice entry on Quick Play's
+  other modes, any BATTLE ARENAS page or the private friends lobby, which is the E5 route; see LIVE_CALIBRATION §9)
+  `in_match.png`, `in_match_mortar_target.png` (when the loadout holds a Mortar), `in_match_mortar_aim_screen.png`
   (only with `--mortar-target X,Y`) and `end_training.png`. `--arena` (off by default; real matchmaking, the match
   runs with no input and is lost) adds `lobby_loadout.png`, `lobby_wait.png`, `end_loss.png`, and the two select
   screens once the lobby maps hold `slot[0]` / `power_slot[0]`; it needs `--arena-room X,Y` from an earlier run's

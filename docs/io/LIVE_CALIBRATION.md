@@ -473,23 +473,44 @@ shot, `--only` picks some, `--no-launch` uses a game already running with the dy
 **Autonomous (the default):** `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`. It launches the game
 binary with the recorder dylib (features `trace,screen,input`; no online variable), waits for the dylib, the
 in-process input, the window and the main menu, and walks by itself: settings -> `settings_version.png`, Weekly Boards
--> `weekly_leaderboard.png`, then a **Training** match. Training is the practice option of the private (friends) lobby
-(it runs under `Modes/Private.mode`, §7b): Social Play (`CSocialPlayScreen`, `nav_social_play.png`) -> PLAY WITH
-FRIENDS (the lower button, fixed point (540, 490); TOURNAMENTS above it is never clicked) -> the friends screen (its
-class is logged; `nav_friends.png`) -> its practice button (art `lobby_screen/practice_icon`, else the word PRACTICE /
-TRAINING / PRACTICE MODE / TRAINING MODE at 0.92) -> `CTrainingScreen` (expected; logged) -> ready: `in_match.png`.
-Nothing else on the friends screen is ever clicked (no invite / create / join). Runs 3-6 showed no practice entry on
-Quick Play's five modes nor on any page of BATTLE ARENAS' room carousel (`CRoomSelectScreen`, rooms only). A matchmaking
-screen anywhere but the arena's own queue stops the run at once; a Mortar from the match's own loadout (read from the Training trace's setup record; the tool does not
-change the loadout) on our field at the first spot the trace confirms -> selected -> `in_match_mortar_target.png`;
-with `--mortar-target X,Y` (window points of its target button, read from that shot) the aim screen ->
-`in_match_mortar_aim_screen.png`; Escape; the pause menu's home -> `end_training.png`; then it quits the game. Which
+-> `weekly_leaderboard.png`, then a **Training** match. Training is Battle School (the Training traces of 2026-10-17
+carry `Modes/Training.mode` + `Modes/Assault.mode` with a scripted local opponent, RUNBOOK "Tutorial / offline
+practice"): Quick Play (`CSelectPlayScreen`) -> BATTLE SCHOOL (the lowest of its five buttons, fixed point
+(537, 618)) -> the school screen (class expected `CTrainingScreen`; logged, `nav_battle_school.png`) -> its practice
+button (art `lobby_screen/practice_icon`, else the word PRACTICE / TRAINING / PRACTICE MODE / TRAINING MODE at 0.92)
+-> CONNECTING (`CLiNKMatchmakingScreen`, a second) -> the practice lobby (`CLobbyScreen`, "PRACTICE MODE":
+our card, the map picker, QUIT, CONFIRM; `nav_training_0.png`) -> CONFIRM (its checkmark matches the ready art)
+-> the same screen's loadout stage (tower picker, three slots + bonus, powers, READY!): Dart Monkey, Mortar
+Monkey and Dartling Gun are picked (the picker scrolls three columns per right-chevron click: page 2 holds the
+Mortar, page 3 the Dartling; `nav_training_loadout.png`) -> READY! -> the match (`CGameScreen` with the tablet
+HUD `CGameHudScreen_Tablet`): `in_match.png`; the Mortar's shop card (the tablet HUD's four cards at y 689) on
+our (left) field at the first spot the trace confirms -> selected (`CTowerUpgradeScreen_Tablet`):
+`in_match_mortar_target.png`; its Set Target button (default (293, 738), `--mortar-target X,Y` overrides) ->
+the aim screen (`CManualTargetScreen`, a reticle over the map): `in_match_mortar_aim_screen.png`; a map click
+sets the aim point and closes it; the HUD's "Quit?" flag (531, 749) -> the SURRENDER? dialog
+(`CConfirmationScreen`, NO / YES; `nav_quit_popup.png`) -> YES (690, 540) -> the DEFEAT screen
+(`CEndGameScreen`, HOME / UPGRADES): `end_training.png` -> HOME; then it quits the game. Nothing else on the
+school screen is ever clicked. Runs 3-12 (2026-11-01/02) showed no practice entry on Quick Play's other modes,
+on any page of BATTLE ARENAS' room carousel (`CRoomSelectScreen`, rooms only, it wraps around) nor in the
+private friends lobby, which only waits for a player who has its code. That private route is the E5 one (second
+account): Social Play -> PLAY WITH FRIENDS (`CPlayWithFriendsScreen`) -> CREATE BATTLE -> the mode chooser ->
+ASSAULT MODE -> the private room cards (CLASSIC RULES' Enter Battle!, no medallion cost) -> CONNECTING ->
+`CLobbyScreen` (our card, the map picker, INVITE, the room code, CONFIRM) -> after CONFIRM the same loadout
+stage; the points are in `tools/take_lobby_shots.py`. A matchmaking screen anywhere but the arena's own queue and
+that CONNECTING step stops the run at once. Which
 screen is up comes from the dylib's screen segment (`bloonsim/btv/memscreen.py`, the top screen's classes) with fixed
 waits; buttons are the game's own art (`screenstate.Detector.locate`: settings 0.96, Social Play 0.86, Quick Play 0.91
 on the real main-menu shots) or fixed points of the 1089 x 770 window (scaled to yours). Input goes only through the
 dylib's ring (stop file `game_data/traces/STOP`, pacing, a click cap). Every screen seen, click (point, name, source:
 `fixed` / `discovered` / `click_map` / `option`) and capture is a row of `nav.jsonl`; the in-between screens are saved
 as `nav_*.png` (diagnostics).
+
+**Status 2026-11-02 (runs 1-17, the owner's then the coordinator's):** the autonomous route runs end to end and
+`screen_calibration/lobby/` holds `settings_version.png`, `weekly_leaderboard.png`, `in_match.png`,
+`in_match_mortar_target.png`, `in_match_mortar_aim_screen.png`, `end_training.png` (plus the `nav_*.png`
+diagnostics of every screen on the way, and `nav_private_*.png` of the E5 route). Captures go black when the game
+window leaves the visible Space (run 15): the tool brings the game back to the front and retries; keep the game
+visible while it runs. Still to take: the `--arena` lobby shots (real matchmaking, owner's go) and the guided ones.
 
 **`--arena`** (off by default; real matchmaking): Quick Play -> BATTLE ARENAS (fixed point (540, 364)) -> the room
 carousel (`CRoomSelectScreen`, `nav_arena.png`) -> the room at `--arena-room X,Y` (window points on the page the game
