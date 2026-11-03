@@ -1297,6 +1297,10 @@ calibration set (E1).
   first, an agent builds the layout from them.
   Status 2026-11-01: blocked on the owner since 2026-10-22 (review §7.1); first step of the critical path E4 -> E5
   -> E10; next session date open (owner question 6).
+  Status 2026-11-02 (branch `live-overlay`, owner ask): the live overlay to watch this run, `python -m
+  bloonsim.live.overlay --session DIR` (FEATURE_QUEUE §1): read-only (input ring, screen segment, memory ring, the
+  runner's logs), a click-through window over the game: cursor + labelled clicks, state / decision / rush strip,
+  disarm / stop / window-lost banners. Dry-tested on replays and on a replayed ring, not yet next to the game.
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.

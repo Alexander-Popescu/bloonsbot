@@ -36,6 +36,78 @@ Show, live, what the bot is doing with the mouse, so a human watching can follow
   timeline strip.
 - **Review 2026-11-01 (`docs/REVIEW_FRESH_2026-11-01.md` §7.9): deferred until ROADMAP E10** (first online matches). Display only; no bearing
   on the goal before the bot plays.
+- **Live-play overlay: design and status 2026-11-02 (branch `live-overlay`; owner ask "realtime info, bot mouse pos,
+  decision making, rush status, etc all as an overlay that is undetectable to the game").** `bloonsim/live/overlay.py`
+  (sources, model, layout, PIL renderer, CLI) + `bloonsim/live/overlay_mac.py` (the window); tests
+  `tests/live/test_overlay.py`.
+  - **Read only, a separate process.** It never sends input (no `CGEventPost`, nothing into `/btdb_input`), never
+    touches the game's memory, writes no segment and no log. It reads what the bot's infrastructure publishes:
+    (1) `/btdb_input` mapped `PROT_READ` (`InputTap`, the `btv.inproc` layout): every MOVE / CLICK / DOWN / UP / DRAG /
+    KEY command once the drain finished it, with its result: the bot's cursor and clicks, in window points (the
+    capture frame, the ring's own coordinates); (2) `/btdb_screen` (`memscreen.ScreenReader`, read only): the screen
+    and whether the game draws; (3) `/btdb_live` through `feed.open_live(channel="ring")` + `MemoryFeed` on a thread
+    (`--state ring`, the default; the read-only path of `feed watch`): our cash / income / lives, the round, the
+    opponent's cash and income **as read from memory** (the last net-synced values, `Importer.net_synced`) with the
+    age of that net tick (exact on v6, an upper bound on older traces), the waves on our track and the opponent's
+    queue against us; `--state logs` takes them from the decision log's `state` block instead (as the bot read them
+    at its last decision record; no import in the overlay process); (4) the runner's logs, tailed as they grow
+    (`--session DIR`: the newest `*latency*.jsonl`, `*decision*.jsonl`, `*actuation*.jsonl`, `*summary*.json`; or
+    `--latency-log` / `--decision-log` / `--actuation-log` / `--summary`); (5) `find_game_window` every second (the
+    input ring names the game's pid) and the stop file (`<trace dir>/STOP`).
+  - **Drawn**, over the game window and aligned to it: the cursor (crosshair + 0.6 s trail) and every click / key as
+    a ring fading over 1.6 s, labelled with its action (place / upgrade / sell / target / send / power / aim: the
+    actuation row whose `[t_first_input, t_last_input]` holds the command's issue time; both clocks are
+    `CLOCK_UPTIME_RAW`), red when the drain refused it or the action failed. A strip over the opponent's half
+    (0.53-0.925 x 0.085-0.835 of the window: the right field of `screen_calibration/lobby/in_match.png`): a DRY RUN /
+    ARMED badge; **state** (screen, round, tick, ours, the opponent's with the net-tick age, then smaller the bot's
+    own projection for now from the decision record's `cash_est`; input ring health); **decision** (the newest
+    latency row: act time with its p95 against `budgets.json` `loop_act`, frame age, the latest finished think's
+    late ticks against `think_late` / `event_think_late`; then the analysis-table rows of `bloonsim/ui/table.py`:
+    decision and why, kill head, threat head, line step, fix need, powers; dimmed after 15 s); **rush** (waves on our
+    track and the queue; the newest rush event: cost, rbe, waves, threshold, the reaction and its tick, the armed
+    set; the newest vulnerability think's failing plans with their leak / death tick and a countdown, the threat
+    classes when the behaviour has them; the fix need with its deadline countdown, state and whether our cash covers
+    it, then how it ended; the danger window; our own planned sends: kill order, pending kill, save-for-kill hold,
+    counter-rush); a **timeline** of the last 15 s (actions with result and latency, opponent sends, rush events,
+    option starts / ends, holds, screen changes, refused inputs), aged by game ticks. **Banners**: actuator disarmed
+    (an actuation row `disarmed: ...`), stop file present, game window lost, input dormant / refused, disconnected;
+    amber: run over (the summary appeared), no decision for 10 s. `--beside`: the strip right of the window (left
+    when the screen has no room) with a mini view of the window carrying the cursor and rings.
+  - **The window and why the game cannot see it.** A borderless AppKit `NSWindow` through ctypes / `objc_msgSend`
+    (the venv has no Tk; no PyObjC): not opaque, clear background, no shadow, `setIgnoresMouseEvents: YES`
+    (click-through: every human click reaches the game as if the overlay were not there), floating level, the
+    frame drawn as a `CGImage` on the content view's layer. Collection behaviour **managed + full-screen auxiliary**
+    (260): it stays on the one Space it is created on (start it on the game's Space) and may sit over a full-screen
+    game. (The first build used canJoinAllSpaces at the status level and showed on every Space while the owner
+    worked: fixed 2026-11-02, a test pins bit 0 clear and bit 2 set.) The app is an accessory (no Dock icon) that
+    never activates: the game keeps the focus (`ever_active: false` in the dry run). The game cannot see it: the
+    WindowServer composites it above the game; the game's GL view never contains its pixels (nor does the bot's
+    capture, `CGWindowListCreateImage` of the game's window id); it gets no event from it; nothing touches the game
+    process. The game binary imports no window-list API (`nm -u game_data/bin/BTDB-Steam`: no `CGWindowList*`); a
+    window list would show a window "bloonsBot overlay" owned by Python. The frame is re-asserted every draw (in the
+    dry run the window was found 16-18 pt right of where it was put, moved by something on this Mac).
+  - **Not available yet:** the opponent's cash age in `--state logs` (not in the decision log; only the ring path
+    has it); click coordinates in a dry run (no input reaches the ring: the actions appear in the timeline only);
+    drag paths beyond the trail (a drag is DOWN / DRAG_MOVE / UP, drawn as the trail); the planned-but-not-yet-
+    clicked cursor target (the planner's points are not logged); the decision log is block-buffered
+    (`declog.JsonlWriter` does not flush per record): decision / rush panels can lag by a buffer (latency and
+    actuation logs flush per row); with `--state ring` started mid-match the importer first catches up through the
+    trace file (seconds to tens of seconds); the break tick and threat classes need the vulnerability think's fork
+    records, which none of the three dry-run replays produced (their threat thinks were all cancelled; the panel
+    lines are pinned by unit tests with fake records); no ring-gap / ring>file status beyond the channel name.
+  - **Run it** next to the practice match (after the runner starts writing its logs, on the game's Space):
+    `python3 -I tools/venv_run.py . -m bloonsim.live.overlay --session <dir the run's --latency-log / --decision-log /
+    --actuation-log / --summary point into>` (Ctrl-C ends it; `--beside` beside the window; `--state logs` for no
+    import in the overlay; `--fps 15`, about 37 ms per full 2x frame). Headless:
+    `... -m bloonsim.live.overlay --session DIR --state logs --render out.png [--background shot.png]`.
+    Dry run without the game: a `live.run replay TRACE --calib synthetic` writing its logs into DIR, and the overlay
+    with `--window-rect x,y,w,h`.
+  - **Dry test 2026-11-02:** `replay` of `battles_tv/..._mine_Arena_m1` (speed 3, ticks 17000-23000) with the
+    overlay live on its logs for 45 s: 712 decisions, 34 actions, every panel filled, 88 frames at p50 37 / p95 44 ms,
+    click-through on, never active; `--render` frames over `in_match.png` of three replays; `--state ring` on a ring
+    replayed from the same trace (`ring replay --name btdb_live_ovtest2`): round, tick, both players' values and the
+    net-tick age shown; the real `/btdb_input` and `/btdb_screen` left by the last game session read read-only (the
+    stale drain hides the cursor). Not yet run next to the real game.
 
 ## 2. Remove hiding of one side's bloons / towers
 
