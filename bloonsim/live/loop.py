@@ -554,6 +554,14 @@ class LatencyLog:
             "late_ticks_periodic": dist([e[5] for e in done if e[1] in PERIODIC_KINDS and e[5] is not None]),
             "late_ticks_event": dist([e[5] for e in done if e[1] not in PERIODIC_KINDS and e[5] is not None]),
             "thinks_late": sum(1 for e in done if e[5]), "thinks_cancelled": sum(1 for e in fin if e[11]),
+            # the runner's time stop (ready + late_stop_ticks | late_stop_event_ticks): a partial verdict; the
+            # inline "thinks_stopped" below counts only the inline deadline. By kind: a rush event supersedes the
+            # periodic thinks in flight and an earlier event think not yet applied (by design, as inline drops _due)
+            "thinks_time_stopped": sum(1 for e in done if e[10]),
+            "thinks_by_kind": {k: {"finished": sum(1 for e in done if e[1] == k),
+                                   "time_stopped": sum(1 for e in done if e[1] == k and e[10]),
+                                   "cancelled": sum(1 for e in fin if e[1] == k and e[11])}
+                               for k in sorted({e[1] for e in fin})},
             "pool": pool or None}
         return {
             "decisions": len(rows), "periodic": len(rows) - len(ev), "event": len(ev), "rush_events": len(rush),

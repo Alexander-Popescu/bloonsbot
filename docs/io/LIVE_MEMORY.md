@@ -629,3 +629,15 @@ arrival with its lateness in the decision record and the latency row; a rush eve
 in flight (no `ThinkRecord`, no fork row, `cancelled` in the row) and its re-check applies at its own ready tick; the
 loop in lockstep and the harness path give equal records in deferred mode (`diff_records` empty, equal
 `decider_hash`). The existing `test_loop.py` tests pass `think_mode="inline"` (they test the inline deadline).
+
+**Rush events in real time (2026-11-02, branch `live-threat-check`).** What a rush event cancels: the periodic
+`threat` / `kill` / `curve` / `loop` thinks in flight, and an earlier `event` think not applied yet (the newer re-check
+supersedes it, as the inline path drops the `_due`). The event's own re-check is not cancelled. Measured on the real-time
+replay of `battles_tv/btdb_20261027_230913_interchange_Arena_m1` (20000 ticks, `--workers 2`, the machine shared with
+an 8-worker match): 33 rush events; 33 of 33 event thinks finished and applied; cancelled 20 of 61 periodic threat and
+12 of 111 kill thinks (no event think); a cancelled running think returned 0-94 ms after its cancel. The gap is the time
+stop, not cancellation: 27 of 33 event verdicts were `unresolved (N of 17 plans unjudged)` (the stop at ready + 12
+ticks fired in 29 of 33: run p50 1.13 s against 1.2 s, and up to 2.3 s queued behind the periodic think running when
+the event came). The summary now counts it: `thinks_time_stopped` and `thinks_by_kind` (finished / time_stopped /
+cancelled per kind; the older `thinks_stopped` counts only the inline deadline). Pinned by
+`tests/live/test_async.py::test_realtime_rush_event_think_is_not_cancelled`.
