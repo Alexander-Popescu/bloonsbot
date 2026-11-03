@@ -279,6 +279,25 @@ def test_cli_writes_markdown_and_json(planted, offset, tmp_path):
     assert MR.main(["--trace", str(tmp_path / "missing.btrace"), "--no-sim"], out=lines.append) == 2
 
 
+def test_live_run_end_of_session_reading(planted, offset):
+    """``bloonsim.live.run``'s end-of-session reading with this tool: the newest trace of
+    ``<session>/traces/validation/`` read with the session's logs into ``<session>/reading.md``."""
+    import shutil
+
+    from bloonsim.live import run as RUN
+
+    sd = _session(planted, offset, "live_end")
+    v = sd / "traces" / "validation"
+    v.mkdir(parents=True)
+    shutil.copyfile(planted[1], v / planted[1].name)
+    res = RUN.write_reading(sd, session="planted", sim=False)
+    assert res["error"] is None and res["class"] == "verdict" and res["trace"] == str(v / planted[1].name), res
+    text = (sd / "reading.md").read_text()
+    assert f"with the trace `{planted[1].name}`" in text and "Class: **verdict**" in text
+    assert "# Match reading: btdb_planted_park_Assault_m1" in text
+    assert RUN.reading_line(res).startswith(f"reading: {sd / 'reading.md'} (class verdict; first fix: rebuild")
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # real folders (skipped when absent)
 # ------------------------------------------------------------------------------------------------------------------

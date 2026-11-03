@@ -423,6 +423,157 @@ def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypa
     assert "launches" not in store2
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# the end-of-session reading (<summary's folder>/reading.md)
+# ------------------------------------------------------------------------------------------------------------------
+PLANTED_MD = "# Match reading: planted\n\n## 6. Classification\n\nThe fatal moment: **rush01**. Class: **verdict**.\n"
+
+
+def _fake_tool(calls, *, fail=None):
+    """``tools/match_reading.py`` stand-in: records the (trace, session) it was asked for."""
+
+    def read_match(trace=None, session=None, *, sim=True, **kw):
+        calls.append((trace, session, sim))
+        if fail is not None:
+            raise fail
+        return {"classification": {"class": "verdict", "fix": "rebuild the position before the fatal moment"}}
+
+    return SimpleNamespace(read_match=read_match, markdown=lambda R: PLANTED_MD)
+
+
+def _arena_run(monkeypatch, tmp_path, *extra, session_raises=None):
+    """A whole arena run on the fake game (the session faked: a lost match), the session folder = tmp_path."""
+    import bloonsim.live.run as R
+
+    def fake_session(a, *, probe, opener, confirm, out, window_finder, sink=None):
+        if session_raises is not None:
+            raise session_raises
+        sink.append({"ended": "match ended", "final": {"result": "loss", "my_lives": 0, "opp_lives": 120}})
+        return R.EXIT_OK
+
+    monkeypatch.setattr(R, "_session", fake_session)
+    store = {}
+    steps = arena_route(1, hud_polls=4) + [S("UNKNOWN", POSTMATCH), S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    factory = factory_for(steps, store)
+    store["ref_writer"](tmp_path / "shots")
+    lines = []
+    try:
+        rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE, *extra),
+                    out=lines.append, confirm=no_stdin, arena_game=factory)
+    except Exception as e:  # the bot's error goes on up (after the quit and the reading)
+        rc = e
+    return rc, lines, store
+
+
+def _plant_traces(sdir):
+    import os
+
+    v = sdir / "traces" / "validation"
+    v.mkdir(parents=True)
+    old, new = v / "btdb_old_patch_Arena_m1.btrace", v / "btdb_new_patch_Arena_m1.btrace"
+    for p, t in ((old, 1_000_000), (new, 2_000_000)):
+        p.write_bytes(b"x")
+        os.utime(p, (t, t))
+    return new
+
+
+def test_session_end_writes_the_reading_of_the_newest_trace(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    newest = _plant_traces(tmp_path)
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+    rc, lines, store = _arena_run(monkeypatch, tmp_path)
+    assert rc == R.EXIT_OK, lines
+    assert calls == [(newest, tmp_path, True)]
+    text = (tmp_path / "reading.md").read_text()
+    assert "Class: **verdict**." in text and text.rstrip().endswith("Class: **verdict**.")
+    assert f"with the trace `{newest.name}`" in text.split("# Match reading")[0]
+    assert lines[-1] == (f"reading: {tmp_path / 'reading.md'} (class verdict; first fix: rebuild the position "
+                         "before the fatal moment)")
+    assert store["fake"].quit_calls == 1
+
+
+def test_no_trace_reads_without_one_and_says_so(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+    rc, lines, _ = _arena_run(monkeypatch, tmp_path)
+    assert rc == R.EXIT_OK and calls == [(None, tmp_path, True)]
+    head = (tmp_path / "reading.md").read_text().split("# Match reading")[0]
+    assert "> No .btrace in" in head and "the reading ran without a trace" in head
+
+
+@pytest.mark.parametrize("where", ["read", "tool_import"])
+def test_a_failed_reading_is_a_header_line_and_the_run_still_quits(monkeypatch, tmp_path, mode_file, where):
+    import bloonsim.live.run as R
+
+    _plant_traces(tmp_path)
+    if where == "read":
+        monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool([], fail=ValueError("planted failure")))
+    else:
+        def broken():
+            raise ImportError("planted failure")
+
+        monkeypatch.setattr(R, "_match_reading_tool", broken)
+    rc, lines, store = _arena_run(monkeypatch, tmp_path)
+    assert rc == R.EXIT_OK, lines
+    assert store["fake"].quit_calls == 1
+    text = (tmp_path / "reading.md").read_text()
+    err = "ValueError: planted failure" if where == "read" else "ImportError: planted failure"
+    assert text.splitlines()[0].startswith("<!-- written by `bloonsim.live.run arena`")
+    assert f"> The reading failed: {err}" in text and "Class:" not in text
+    assert lines[-1] == f"reading: {tmp_path / 'reading.md'} (failed: {err})"
+    assert json.loads((tmp_path / "sum.json").read_text())["arena"]["quit"] == "term"
+
+
+def test_the_bots_error_still_gets_a_reading_and_goes_on_up(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, session_raises=RuntimeError("the bot crashed"))
+    assert isinstance(rc, RuntimeError) and store["fake"].quit_calls == 1
+    assert len(calls) == 1 and (tmp_path / "reading.md").is_file() and lines[-1].startswith("reading: ")
+
+
+def test_ctrl_c_in_the_session_still_gets_a_reading(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, session_raises=KeyboardInterrupt())
+    assert rc == R.EXIT_NAV and "arena: interrupted" in lines and store["fake"].quit_calls == 1
+    assert len(calls) == 1 and (tmp_path / "reading.md").is_file()
+
+
+def test_no_reading_writes_nothing(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    _plant_traces(tmp_path)
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading")
+    assert rc == R.EXIT_OK and calls == [] and not (tmp_path / "reading.md").exists()
+    assert not any(s.startswith("reading:") for s in lines) and store["fake"].quit_calls == 1
+
+
+def test_no_reading_before_the_match_started(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+    store = {}
+    steps = arena_route(0)
+    steps[3] = S("MAIN_MENU", CONNECTING)  # matchmaking forever: stopped before any match
+    factory = factory_for(steps, store)
+    store["ref_writer"](tmp_path / "shots")
+    rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE, "--queue-s", "1"),
+                out=lambda s: None, confirm=no_stdin, arena_game=factory)
+    assert rc == R.EXIT_NAV and calls == [] and not (tmp_path / "reading.md").exists()
+
+
 def test_the_interactive_line_is_asked_when_not_given(monkeypatch, tmp_path, mode_file):
     import bloonsim.live.run as R
 

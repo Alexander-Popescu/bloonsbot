@@ -51,7 +51,11 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   (``practice.Navigator.enter_arena``), runs what ``live --armed --online`` runs until the match ends, leaves, quits.
   Shots (not when blind) into ``--shots-dir``: ``lobby_loadout.png``, ``lobby_wait.png``, ``in_match_arena.png``,
   ``end_win.png`` / ``end_loss.png`` (``end_arena.png`` when the result is unknown). The summary gets an ``arena``
-  block; each match summary a ``final`` block (:func:`final_state`).
+  block; each match summary a ``final`` block (:func:`final_state`). Once the match started (a normal end, the
+  bot's error or Ctrl-C), after the quit: the match reading (``tools/match_reading.py``) of the session folder (the
+  ``--summary`` file's folder) with the newest ``<session>/traces/validation/*.btrace``, written to
+  ``<session>/reading.md`` (:func:`write_reading`; never raises, a failure is the file's header), and one line
+  naming it with the class and the first fix; ``--no-reading`` turns it off.
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
   tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
   ``--count`` actions; each actuation row holds the decision frame's source time, the input times and the verifying
@@ -913,6 +917,96 @@ ARENA_ATTEMPTS = 3
 END_SHOTS = {"win": "end_win.png", "loss": "end_loss.png"}
 
 
+#: the match reading written into the session folder at the end of an arena run
+READING_NAME = "reading.md"
+_TOOL_MATCH_READING = Path(__file__).resolve().parents[2] / "tools" / "match_reading.py"
+
+
+def _match_reading_tool() -> Any:
+    """``tools/match_reading.py`` (not a package: loaded by path)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_live_run_match_reading", _TOOL_MATCH_READING)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def newest_trace(session_dir: Path) -> Path | None:
+    """The newest ``.btrace`` the recorder wrote into ``<session>/traces/validation/`` (None when there is none)."""
+    d = Path(session_dir) / "traces" / "validation"
+    try:
+        cands = sorted(d.glob("*.btrace"), key=lambda p: (p.stat().st_mtime, p.name)) if d.is_dir() else []
+    except OSError:
+        return None
+    return cands[-1] if cands else None
+
+
+def write_reading(session_dir: Path, *, session: str | None = None, sim: bool = True,
+                  reader: Callable[..., tuple[str, dict[str, Any]]] | None = None) -> dict[str, Any]:
+    """The match reading of the session folder into ``<session_dir>/reading.md``: a header (the session, the trace
+    read, or why there is none, or the reading's error with its traceback) then the tool's markdown. ``reader(trace,
+    session_dir) -> (markdown, reading)`` (tests pass a fake; default :func:`tools.match_reading.read_match` with
+    ``sim`` (the engine replay, section 5) + ``markdown``). Never raises (an error writing the file is in the returned
+    dict). Returns ``path``, ``trace``, ``class``, ``fix``, ``error``."""
+    import traceback
+
+    sdir = Path(session_dir)
+    path = sdir / READING_NAME
+    res: dict[str, Any] = {"path": str(path), "trace": None, "class": None, "fix": None, "error": None}
+    head = [f"<!-- written by `bloonsim.live.run arena` at the end of session {session or '-'}, "
+            f"{_utc(time.time())} -->", ""]
+    body = ""
+    try:
+        trace = newest_trace(sdir)
+        res["trace"] = None if trace is None else str(trace)
+        if trace is None:
+            head.append(f"> No .btrace in `{sdir / 'traces' / 'validation'}`: the reading ran without a trace "
+                        "(only the trace the session summary names, if any).")
+        else:
+            head.append(f"> Automatic reading of session folder `{sdir}` with the trace `{trace.name}` (the newest "
+                        "in traces/validation/).")
+        if reader is None:
+            mr = _match_reading_tool()
+
+            def reader(t: Any, s: Any) -> tuple[str, dict[str, Any]]:
+                R = mr.read_match(t, s, sim=sim)
+                return mr.markdown(R), R
+
+        text, R = reader(trace, sdir)
+        C = (R or {}).get("classification") or {}
+        res["class"], res["fix"] = C.get("class"), C.get("fix")
+        body = text
+    except (Exception, KeyboardInterrupt) as e:  # the reading never breaks the session's end
+        res["error"] = f"{type(e).__name__}: {e}"
+        head += [f"> The reading failed: {res['error']}", "", "```",
+                 *traceback.format_exception(type(e), e, e.__traceback__)[-6:], "```"]
+    try:
+        sdir.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(x.rstrip("\n") for x in head) + "\n\n" + body, encoding="utf-8")
+    except OSError as e:
+        res["error"] = (res["error"] + "; " if res["error"] else "") + f"cannot write {path}: {e}"
+    return res
+
+
+def reading_line(res: dict[str, Any]) -> str:
+    """The run's last line about the reading."""
+    if res.get("error"):
+        return f"reading: {res['path']} (failed: {res['error']})"
+    return f"reading: {res['path']} (class {res.get('class')}; first fix: {res.get('fix')})"
+
+
+def _end_reading(a: Any, out: Callable[[str], None]) -> None:
+    """The end-of-session reading (``cmd_arena``): the session folder is the ``--summary`` file's folder."""
+    try:
+        if not a.summary:
+            out("reading: skipped (no --summary: no session folder)")
+            return
+        out(reading_line(write_reading(Path(a.summary).parent, session=getattr(a, "session", None))))
+    except (Exception, KeyboardInterrupt) as e:  # never breaks the run's end
+        out(f"reading: failed: {type(e).__name__}: {e}")
+
+
 def _read_once(path: Path) -> dict[str, Any]:
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
@@ -1056,6 +1150,8 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
                                                                    "stop")})
         _add_practice_block(a.summary, block, key="arena")
         out(f"arena: game quit ({block['quit']}); result {block['result']}; navigation log {block['nav_log']}")
+        if getattr(a, "reading", True) and (block["entered"] or getattr(game.nav, "started", False)):
+            _end_reading(a, out)  # after the quit; never raises
     return rc
 
 
@@ -1218,6 +1314,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                     help="the typed line 'I accept the ban risk' given non-interactively, for both locks (the "
                          "matchmaking launch and --online); only on the owner's go (2026-11-02: one Yellow Stadium "
                          "match). Default: asked on stdin")
+    ar.add_argument("--no-reading", dest="reading", action="store_false",
+                    help="do not write the match reading (<summary's folder>/reading.md, tools/match_reading.py) at "
+                         "the end")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
     r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
     r.add_argument("trace")
