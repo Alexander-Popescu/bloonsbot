@@ -293,6 +293,11 @@ class EventLog:
             self._claimed.add(key)
             return True
 
+    def claimed_event(self, ev: Any) -> bool:
+        """Whether ``ev`` (this very event object) was claimed by a verification."""
+        with self._lock:
+            return any(e is ev and k in self._claimed for k, e in self._items)
+
     def __len__(self) -> int:
         return self._n
 
@@ -496,6 +501,8 @@ class MemCheck:
         self.info: dict[str, Any] = {}
         self.mismatch: str | None = None
         self.checks = 0
+        #: (event, description) of the own effects a send's predicate saw in its window (``seen_meanwhile``)
+        self.meanwhile: deque[tuple[Any, str]] = deque(maxlen=16)
 
     @property
     def passed(self) -> bool:
@@ -874,6 +881,9 @@ class MemoryActionPlanner(ActionPlanner):
                     if what not in meanwhile:
                         meanwhile.append(what)
                         chk_box[0].info["seen_meanwhile"] = list(meanwhile)
+                        # the event too: with detached verification the next orders' effects fall inside this
+                        # window; the row leaves out the ones another order's verification claimed (``_row``)
+                        chk_box[0].meanwhile.append((e, what))
                 return False
 
             def after_send(chk: MemCheck, e: Any) -> None:
@@ -1439,7 +1449,13 @@ class ScreenActuator:
         if ok and chk is not None and chk.mismatch:
             ok, reason = False, chk.mismatch
         if not ok and chk is not None and reason.startswith("verify failed") and chk.info.get("seen_meanwhile"):
-            reason += f" (memory saw meanwhile: {'; '.join(chk.info['seen_meanwhile'])})"
+            # an effect another order's verification claimed is that order's (detached verification: the next
+            # orders run inside this window), not where this click went
+            seen = ([w for e, w in chk.meanwhile if not self.events.claimed_event(e)][-4:] if chk.meanwhile
+                    else list(chk.info["seen_meanwhile"]))
+            chk.info["seen_meanwhile"] = seen
+            if seen:
+                reason += f" (memory saw meanwhile: {'; '.join(seen)})"
         rejected = None
         if reason.startswith("plan: " + REFUSED_PREFIX):  # GameRefusal: the engine's rejection, nothing clicked
             reason = reason[len("plan: "):]

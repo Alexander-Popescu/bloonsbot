@@ -345,6 +345,9 @@ def _guarded(client, gd, layout_opts=None, towers=()):
     act = build_actuator(feed, planner, client, dry_run=True, guard=None, log_path=None, stop_file=None,
                          clock=__import__("time").monotonic, max_rate_s=None, max_actions=None, synchronous=False,
                          verify=False, sleep=lambda s: None)
+    # the frame is stamped on the tick clock (83 s), the actuator runs on time.monotonic: the queue's stale-order
+    # rule (decision older than max_order_age_s) would drop every order before planning
+    act.executor.max_age_s = None
     obs = _obs(5000, 8)
     obs.my_board.towers = towers
     st = _stamped(obs)
