@@ -3,7 +3,9 @@
 The pure tests build the reference geometry from the layout's own constants (no PNG). The PNG tests read the
 real-client screenshots of 2026-11-02 in the main checkout's ``screen_calibration/lobby/`` (git-ignored: skipped
 when absent) and check what was measured: anchors, the field match, the calibration's JSON round trip, the Set
-Target and shop card centres against the points the practice route clicked (take_lobby_shots runs 15-17).
+Target and shop card centres against the points the practice route clicked (take_lobby_shots runs 15-17). The
+arena's send panel: the page table (data order + the binary's paging), the planner's send plans (paging there and
+back, toggles), and on ``in_match_arena.png`` the cells / chevrons / toggles measured from the pixels and the reads.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from bloonsim.match.actions import PlaceTower, SellTower, SendBloons, SetAimPoint, SetTargeting, UpgradeTower
@@ -18,8 +21,9 @@ from bloonsim.match.observation import TowerView
 from bloonsim.screen.actuator import ActionPlanner, PlanError
 from bloonsim.screen.calibrate import Calibration
 from bloonsim.screen.geometry import FIELD_W_CANON, FrameGeometry, WindowInfo
-from bloonsim.screen.layout import (TABLET_REF_FIELD_PX, TABLET_REF_FRAME, TABLET_REF_PX_PER_CANON, HudLayout,
-                                    get_layout, is_pending, tablet_layout)
+from bloonsim.screen.layout import (SEND_BOTTOM, SEND_TOP, TABLET_REF_FIELD_PX, TABLET_REF_FRAME,
+                                    TABLET_REF_PX_PER_CANON, HudLayout, get_layout, is_pending, send_page_table,
+                                    tablet_layout)
 
 LOBBY = Path(__file__).resolve().parents[2] / "screen_calibration" / "lobby"
 if not (LOBBY / "in_match.png").is_file():  # a worktree: the screenshots live in the main checkout only
@@ -31,6 +35,14 @@ SET_TARGET_PT = (293.0, 738.0)
 PLANNER_BUTTONS = ("shop:0", "shop:1", "shop:2", "shop:3", "up:0", "up:1", "sell", "target", "aim", "power:0",
                    "power:1", "power:2")
 PLANNER_TEXTS = ("cash", "income", "lives", "round", "targeting", "sell_value")
+SEND_BUTTONS = ("send_panel", "send_page_left", "send_page_right", "toggle:camo", "toggle:regrow") + tuple(
+    f"send:{k}" for k in SEND_TOP + SEND_BOTTOM)
+#: measured on in_match_arena.png (frame px): the send cells' centres per visible (row, column), the chevrons, the
+#: toggles (window point = half)
+ARENA_CELL_PX = {(r, c): (x, y) for r, y in enumerate((1366.0, 1482.0))
+                 for c, x in enumerate((1402.0, 1530.0, 1658.0, 1787.0))}
+ARENA_PX = {"send_page_left": (1300.0, 1421.0), "send_page_right": (1881.0, 1416.0),
+            "toggle:camo": (1988.0, 1365.0), "toggle:regrow": (1988.0, 1481.0)}
 
 
 def _ref_calibration(layout: HudLayout | None = None) -> Calibration:
@@ -57,18 +69,20 @@ def test_tablet_layout_resolves_every_planner_key_inside_the_frame(tmp_path):
     assert lay.options["use_hotkeys"] is False and lay.options["deselect"] == "escape"
     cal = _ref_calibration(lay)
     W, H = TABLET_REF_FRAME
-    for key in PLANNER_BUTTONS + ("quit",) + tuple(f"income_boost:{i}" for i in range(4)):
+    for key in PLANNER_BUTTONS + SEND_BUTTONS + ("quit",) + tuple(f"income_boost:{i}" for i in range(4)):
         bx, by, bw, bh = cal.resolved.button(key)
         x0, y0 = cal.geometry.canon_to_frame(bx, by)
         x1, y1 = cal.geometry.canon_to_frame(bx + bw, by + bh)
         assert 0 <= x0 < x1 <= W and 0 <= y0 < y1 <= H, key
         assert not is_pending(lay, key), key
-    for key in PLANNER_TEXTS + ("timer", "income_boost_title"):
+    for key in PLANNER_TEXTS + ("timer", "income_boost_title", "send_camo_label", "opp_lives"):
         _spec, (x, y, w, h) = cal.resolved.text(key)
         fx0, fy0 = cal.geometry.canon_to_frame(x, y)
         fx1, fy1 = cal.geometry.canon_to_frame(x + w, y + h)
         assert 0 <= fx0 < fx1 <= W and 0 <= fy0 < fy1 <= H, key
-    assert lay.upgrade_closed_probe[0] in lay.texts
+    keys, words = (s.split("|") for s in lay.upgrade_closed_probe)
+    assert keys == ["income_boost_title", "send_camo_label"] and words == ["Income Boost", "Camo"]
+    assert all(lay.texts[k].words == (w,) for k, w in zip(keys, words))
     for path in (0, 1):
         cells = cal.resolved.cells(path)
         assert len(cells) == 4 and all(c[0] < d[0] for c, d in zip(cells, cells[1:]))
@@ -76,8 +90,10 @@ def test_tablet_layout_resolves_every_planner_key_inside_the_frame(tmp_path):
     for i, pt in enumerate(SHOP_PT):
         assert cal.geometry.canon_to_screen(*cal.resolved.button_centre(f"shop:{i}")) == pytest.approx(pt, abs=5.0)
     assert cal.geometry.canon_to_screen(*cal.resolved.button_centre("aim")) == pytest.approx(SET_TARGET_PT, abs=5.0)
-    # the send panel, its toggles and every send cell are pending; JSON round trip
-    for key in ("send_panel", "send:RedGroup1", "toggle:camo", "toggle:regrow", "ability"):
+    # the arena's send panel: every set has a cell on its page; only ability / withdraw are pending
+    assert lay.options["send_panel_always_open"] is True
+    assert set(lay.options["send_pages"]) == set(SEND_TOP) | set(SEND_BOTTOM)
+    for key in ("ability", "withdraw"):
         assert is_pending(lay, key), key
     lay.save(tmp_path / "tablet.json")
     assert HudLayout.load(tmp_path / "tablet.json").to_json() == lay.to_json()
@@ -126,9 +142,83 @@ def test_planner_plans_tower_actions_on_the_tablet_layout(gd):
                                               g.side_to_screen("left", 150.0, 90.0)]
     assert pt("aim") == pytest.approx(SET_TARGET_PT, abs=5.0)
     assert any(s.kind == "key" and s.key == "escape" for s in steps)
-    # the arena's send panel is not measured: a send is refused, never clicked somewhere
+    # ability / withdraw are still pending: refused, never clicked somewhere
     with pytest.raises(PlanError, match="pending"):
-        planner.plan(SendBloons("RedGroup1"), est)
+        planner._press("ability", None, "ability")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the arena's send panel
+# ---------------------------------------------------------------------------------------------------------------
+def test_send_page_table_follows_the_data_and_the_binary_paging():
+    from bloonsim.screen.layout import _send_rows
+
+    top, bottom = _send_rows()
+    if top or bottom:  # the game data's BloonSets.json (absent in a bare checkout)
+        assert (top, bottom) == (SEND_TOP, SEND_BOTTOM)
+    t = send_page_table()
+    assert len(t) == 25
+    # page 0: the four columns the pregame frame shows (unlock rounds 2 / 4 / 6 / 8 on both rows)
+    assert {k for k, v in t.items() if v[0] == 0} == set(SEND_TOP[:4]) | set(SEND_BOTTOM[:4])
+    assert t["RedGroup1"] == (0, 0, 0) and t["WhiteSpaced1"] == (0, 1, 3)
+    assert t["PinkGroup1"] == (1, 0, 0) and t["RainbowGroup1"] == (1, 1, 3)
+    assert t["LeadGroup1"] == (2, 0, 0) and t["ZOMGSpaced1"] == (2, 1, 3) and t["BFBGroup1"] == (2, 0, 3)
+    # the last page is clamped to columns 9..12: only ZOMGGroup1 is new there, in the last column
+    assert [k for k, v in t.items() if v[0] == 3] == ["ZOMGGroup1"] and t["ZOMGGroup1"] == (3, 0, 3)
+
+
+def _send_est(toggles=None, send_menu=()):
+    est = _est(())
+    est.observation.send_menu = send_menu
+    est.hud = None if toggles is None else SimpleNamespace(toggles=toggles)
+    return est
+
+
+def test_planner_plans_sends_with_paging_and_toggles(gd):
+    from bloonsim.live.actuate import MemoryActionPlanner
+
+    cal = _ref_calibration()
+    g = cal.geometry
+    planner = ActionPlanner(cal, gd, LOADOUT, ())
+
+    def pt(key):
+        return g.canon_to_screen(*cal.resolved.button_centre(key))
+
+    # page 0: one click on the cell, no opener (the panel is part of the arena HUD)
+    steps = planner.plan(SendBloons("RedGroup1"), _send_est())
+    assert _clicks(steps) == [(pt("send:RedGroup1"), "send RedGroup1")]
+    assert pt("send:RedGroup1") == pytest.approx((701.0, 683.0), abs=1.0)
+    # page 1: next page, the cell, previous page; the cash check comes after the page-back click
+    opt = SimpleNamespace(bloonset="PinkGroup1", cost=90.0, camo_cost=198.0, regrow_cost=162.0)
+    steps = planner.plan(SendBloons("PinkGroup1"), _send_est(send_menu=(opt,)))
+    assert [p for p, _ in _clicks(steps)] == [pt("send_page_right"), pt("send:PinkGroup1"), pt("send_page_left")]
+    assert pt("send:PinkGroup1") == pt("send:RedGroup1")  # same cell, one page right
+    kinds = [s.kind for s in steps]
+    assert kinds.index("verify") > max(i for i, s in enumerate(steps) if s.kind == "click")
+    # page 3 (the clamped last page): three clicks there, three back
+    steps = planner.plan(SendBloons("ZOMGGroup1"), _send_est())
+    assert [p for p, _ in _clicks(steps)] == ([pt("send_page_right")] * 3 + [pt("send:ZOMGGroup1")]
+                                              + [pt("send_page_left")] * 3)
+    # page 2, bottom row
+    steps = planner.plan(SendBloons("CeramicSpaced1"), _send_est())
+    assert [p for p, _ in _clicks(steps)] == [pt("send_page_right")] * 2 + [pt("send:CeramicSpaced1")] + [
+        pt("send_page_left")] * 2
+    assert pt("send:CeramicSpaced1") == pt("send:BlueSpaced1")
+    # toggles: known off -> on before the cell; known on -> off; unknown and not wanted -> untouched
+    steps = planner.plan(SendBloons("GreenGroup1", camo=True), _send_est({"camo": False, "regrow": False}))
+    assert _clicks(steps) == [(pt("toggle:camo"), "camo on"), (pt("send:GreenGroup1"), "send GreenGroup1")]
+    steps = planner.plan(SendBloons("PinkGroup1", regrow=True), _send_est({"camo": True, "regrow": False}))
+    assert [n for _, n in _clicks(steps)] == ["camo off", "regrow on", "send menu next page", "send PinkGroup1",
+                                              "send menu previous page"]
+    steps = planner.plan(SendBloons("YellowGroup1"), _send_est({"camo": None, "regrow": None}))
+    assert [n for _, n in _clicks(steps)] == ["send YellowGroup1"]
+    assert pt("toggle:camo") == pytest.approx((994.0, 682.5), abs=1.0)
+    assert pt("toggle:regrow") == pytest.approx((994.0, 740.5), abs=1.0)
+    # the live planner: the memory check replaces the cash check, after the page-back click
+    mem = MemoryActionPlanner(cal, gd, LOADOUT, ())
+    steps = mem.plan(SendBloons("PinkGroup1"), _send_est(send_menu=(opt,)))
+    assert [n for _, n in _clicks(steps)] == ["send menu next page", "send PinkGroup1", "send menu previous page"]
+    assert steps[-1].kind == "verify" and "send_queued PinkGroup1" in steps[-1].note
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -199,3 +289,64 @@ def test_real_mortar_panel_set_target_and_hud_reads(art):
     assert not hud.upgrade_panel(canon0).open
     assert {k: v.value for k, v in hud.numbers(canon0).items()} == {"cash": 650, "income": 75, "lives": 150,
                                                                     "round": None}
+
+
+def _bbox_centre(mask: np.ndarray, x0: int, y0: int, x1: int, y1: int, frac: float = 0.0) -> tuple[float, float]:
+    """Centre of the bounding box of ``mask`` inside the frame-px window (rows / columns above ``frac`` filled)."""
+    sub = mask[y0:y1, x0:x1]
+    cols = np.nonzero(sub.mean(axis=0) > frac)[0]
+    rows = np.nonzero(sub.mean(axis=1) > frac)[0]
+    assert len(cols) and len(rows), (x0, y0, x1, y1)
+    return x0 + (cols.min() + cols.max()) / 2.0, y0 + (rows.min() + rows.max()) / 2.0
+
+
+def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
+    """in_match_arena.png: the arena's pregame frame (a rules popup in the middle, the background dimmed; every send
+    cell locked). The field cannot be matched under the popup, so the practice frame's geometry is used (same
+    window, same HUD): the centre panel's anchors are where they were in practice. Every element is measured again
+    here from the pixels: the cells' grey boxes, the chevrons' blue, the toggles' green labels over their badges."""
+    from bloonsim.screen.calibrate import find_anchors, to_canon
+    from bloonsim.screen.readers.hud import HudReader
+
+    frame = _png("in_match_arena.png")
+    assert frame.shape[:2] == (TABLET_REF_FRAME[1], TABLET_REF_FRAME[0])
+    base = _ref_calibration()
+    canon = to_canon(frame, base.geometry)
+    pos, scores = find_anchors(canon, base.layout, base.geometry, art=art)
+    for name in ("cash_icon", "quit_flag"):  # the hourglass is covered by the popup's "Don't show again"
+        assert scores[name] > 0.85 and pos[name] == pytest.approx(base.layout.anchors[name].pos, abs=2.0), name
+    cal = Calibration(base.geometry, base.layout, "patch", "left", {}, pos, scores)
+    a = frame[..., :3].astype(np.int32)
+    mx, mn = a.max(axis=2), a.min(axis=2)
+    grey = (mx - mn < 20) & (mx > 70) & (mx < 140)  # the locked cells' boxes (dimmed)
+    blue = (a[..., 2] > a[..., 0] + 40) & (a[..., 2] > 90)
+    green = (a[..., 1] > a[..., 0] + 40) & (a[..., 1] > a[..., 2] + 40) & (a[..., 1] > 90)
+    t = send_page_table()
+    for name, (page, row, col) in t.items():
+        assert _frame_px(cal, f"send:{name}") == pytest.approx(ARENA_CELL_PX[(row, col)], abs=1.0), name
+    for (row, col), (cx, cy) in ARENA_CELL_PX.items():
+        x0, y0 = int(cx) - 64, int(cy) - 58
+        sub = grey[y0:y0 + 116, x0:x0 + 128]
+        cols = np.nonzero(sub.mean(axis=0) > 0.25)[0]
+        rows = np.nonzero(sub.mean(axis=1) > 0.25)[0]
+        # the box's top-left corner + half its size (100 x 100 px): paint splashes cover the right / bottom edges of
+        # bottom columns 1 and 2
+        got = (x0 + cols.min() + 49.5, y0 + rows.min() + 49.5)
+        assert got == pytest.approx((cx, cy), abs=8.0), (row, col, got)
+    measured = {"send_page_left": _bbox_centre(blue, 1250, 1300, 1345, 1540),
+                "send_page_right": _bbox_centre(blue, 1840, 1300, 1920, 1540)}
+    for key, (y0, y1) in (("toggle:camo", (1300, 1360)), ("toggle:regrow", (1415, 1480))):
+        lx, ly = _bbox_centre(green, 1880, y0, 2120, y1)  # the label; the badge below it
+        _bx, by = _bbox_centre(grey, 1940, y1, 2035, y1 + 75)
+        top = y0 + int(np.nonzero(green[y0:y1, 1880:2120].any(axis=1))[0].min())
+        bottom = y1 + int(np.nonzero(grey[y1:y1 + 75, 1940:2035].any(axis=1))[0].max())
+        measured[key] = (lx, (top + bottom) / 2.0)
+    for key, xy in measured.items():
+        assert xy == pytest.approx(ARENA_PX[key], abs=8.0), (key, xy)
+        assert _frame_px(cal, key) == pytest.approx(ARENA_PX[key], abs=1.5), key
+    # the reads: our HUD and the opponent's lives; nothing selected: the camo label says the tower panel is closed
+    hud = HudReader(cal.resolved)
+    nums = {k: v.value for k, v in hud.numbers(canon, ("cash", "income", "lives", "opp_lives")).items()}
+    assert nums == {"cash": 650, "income": 250, "lives": 150, "opp_lives": 150}
+    assert hud.word(canon, "send_camo_label")[0] == "Camo"
+    assert not hud.upgrade_panel(canon).open
