@@ -2618,6 +2618,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                             policy=policy) if race_ok else {})
         if not survive and bool(self.behaviour.get("threat.classes", False)):
             extra["classes"] = self._threat_class_inputs(obs, opp_cash)  # [dec-threat-classes] decision/threats.py
+        # [dec-fork-horizon] the fix grid's forks run past the break (vulnfinder.fix_with_reactions), frozen at prep
+        extra["past_break_ticks"] = max(0, int(self.behaviour.get("threat.fork_past_break_ticks", 0) or 0))
         rec = self._event_rec if self._event_rec is not None and self._event_rec.get("tick") == obs.tick else None
         if rec is None and event is not None and c is not None and c.get("rec") is not None:
             rec = c["rec"]  # a counter-rush re-check: the event's record

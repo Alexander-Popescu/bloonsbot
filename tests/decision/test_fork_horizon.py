@@ -4,8 +4,9 @@
 E10 match 1 (``game_data/live_sessions/e10_match1``), threat@2652: an empty board, $2,400, every plan broken at 19
 lives (tolerance 8 + allowance 10 + 1) under no purchase and under every candidate, because a fork stops at the break;
 ``fix_with_reactions`` then dropped every candidate as "not held and no better than none" (38 vs 38 over the two worst
-plans): no fix. Now the grid's forks run on past the break (at most ``FIX_PAST_BREAK_TICKS``), the no-purchase column
-is re-forked the same way, and each plan is compared at one tick.
+plans): no fix. With the behaviour key ``threat.fork_past_break_ticks`` (``pro.json``: 1200; absent = 0 = the rule
+before, ``FIX_PAST_BREAK_TICKS``), the grid's forks run on past the break, the no-purchase column is re-forked the
+same way, and each plan is compared at one tick. The key is frozen at the threat think's prep (``extra``).
 
 The position: the match's loadouts on patch, round 2, our board empty, $2,400 / $1,150, 130 lives; the two worst plans
 40 x / 34 x RedGroup1 all-out (the opponent's rush of the match), the new-tower candidates of the match's fork rows
@@ -26,7 +27,15 @@ pytestmark = pytest.mark.needs_game_data
 ME = 0
 PLANS = ("40xRedGroup1|allout", "34xRedGroup1|allout")
 COST = {"SniperMonkey": 350.0, "SpikeFactory": 500.0, "BombTower": 550.0}
+KEY = "threat.fork_past_break_ticks"
 _CACHE: dict = {}
+
+
+def _pro_ticks() -> int:
+    """The key as the live bot's behaviour sets it (``pro.json``)."""
+    from bloonsim.decision.behaviour import load_behaviour
+
+    return int(load_behaviour("pro").get(KEY))
 
 
 def _position(gd):
@@ -84,11 +93,14 @@ def test_match1_position_reproduces_the_tie(gd):
 def test_match1_position_fork_ranking_finds_the_bomb(gd):
     """Past the break: no purchase and the Sniper / Spike Factory die on both plans (130 lives + the death
     penalty), the Bomb Tower survives both: it is the fix (not a hold), chosen by the fork ranking alone."""
+    from bloonsim.decision.behaviour import load_behaviour
     from bloonsim.decision.search import DEATH_PENALTY
     from bloonsim.decision.vulnfinder import FIX_PAST_BREAK_TICKS
 
-    assert FIX_PAST_BREAK_TICKS == 1200
-    fix = _fix(gd, None)
+    # the module default keeps the rule before (champion 0, every fixture); the live bot's behaviour sets the key
+    assert FIX_PAST_BREAK_TICKS == 0 and load_behaviour("default").get(KEY) is None and _pro_ticks() == 1200
+    assert _fix(gd, None).table == _fix(gd, 0).table
+    fix = _fix(gd, _pro_ticks())
     assert fix.choice is not None and fix.choice.label == "new:BombTowe" and not fix.held_all
     rows = {label: lost for label, _cost, _held, lost in fix.table}
     assert fix.baseline_lost == 2 * (130 + DEATH_PENALTY)
@@ -104,13 +116,13 @@ def test_match1_fix_reaches_the_need_without_the_empty_board_rule(gd):
 
     _ms, _rep, _pol, cands = _position(gd)
     outs = {}
-    for past in (0, None):
+    for past in (0, _pro_ticks()):
         p, obs = te._setup(gd, 2400.0)
         p.behaviour = p.behaviour.with_params({"threat.empty_board": False})
         rep = te._report(gd, int(obs.tick))
         outs[past] = (te._decide(gd, p, obs, rep, _fix(gd, past), cands), p._need)
     assert outs[0][0].endswith("-> no fix [classes preempt:10]") and outs[0][1] is None
-    out, need = outs[None]
+    out, need = outs[_pro_ticks()]
     assert "-> fix new:BombTowe $550 held=False [classes preempt:10]" in out, out
     assert "empty-board" not in out and need is not None and need.cand.label == "new:BombTowe"
 
@@ -160,11 +172,12 @@ def test_holding_position_unchanged(gd):
     cands = tq._upgrade_candidates(gd, ms, n=4)
     fkw = dict(opp_cash=1100.0, threats=2, sim_s=15.0, next_decision=ms.tick, period=tq.PERIOD)
     old = fix_with_reactions(ms, tq.ME, rep, pol, cands, gd=gd, max_forks=14, past_break_ticks=0, **fkw)
-    new = fix_with_reactions(ms, tq.ME, rep, pol, cands, gd=gd, max_forks=14, **fkw)
+    new = fix_with_reactions(ms, tq.ME, rep, pol, cands, gd=gd, max_forks=14, past_break_ticks=_pro_ticks(), **fkw)
     assert new.held_all and new.choice is not None
     assert (new.choice.label, new.held_all, new.lives_lost, new.baseline_lost, new.table) == (
         old.choice.label, old.held_all, old.lives_lost, old.baseline_lost, old.table)
-    q = Query.run(ms, QuerySpec("FIX", dict(me=tq.ME, report=rep, policy=pol, candidates=cands, **fkw),
+    q = Query.run(ms, QuerySpec("FIX", dict(me=tq.ME, report=rep, policy=pol, candidates=cands,
+                                            past_break_ticks=_pro_ticks(), **fkw),
                                 Budget(14, None), query_id="FIX@t"), gd=gd)
     n_worst = min(2, sum(1 for v in rep.failing if v.verdict != "error"))
     assert q.forks == len(new.table) * n_worst and q.answer.table == new.table
@@ -177,10 +190,10 @@ def test_no_purchase_column_runs_past_the_break_in_the_query(gd):
     from bloonsim.decision.vulnfinder import NO_FIX_LABEL
 
     ms, rep, pol, cands = _position(gd)
-    fkw = dict(opp_cash=1150.0, threats=2, next_decision=ms.tick, period=6)
+    fkw = dict(opp_cash=1150.0, threats=2, next_decision=ms.tick, period=6, past_break_ticks=_pro_ticks())
     q = Query.run(ms, QuerySpec("FIX", dict(me=ME, report=rep, policy=pol, candidates=cands, **fkw),
                                 Budget(14, None), query_id="FIX@2652"), gd=gd)
-    ref = _fix(gd, None)
+    ref = _fix(gd, _pro_ticks())
     assert (q.answer.choice.label, q.answer.table, q.answer.baseline_lost) == (ref.choice.label, ref.table,
                                                                                ref.baseline_lost)
     sets = [r.question["reaction_set"] for r in q.fork_records]
@@ -188,25 +201,58 @@ def test_no_purchase_column_runs_past_the_break_in_the_query(gd):
     assert sets.count(rep.armed_key + "|" + NO_FIX_LABEL) == 2
 
 
-def test_deferred_pool_forks_ship_the_knob(gd):
-    """Deterministic mode: a deferred think's FIX search runs its forks on the pool (``ForkPool``, 2 workers): the
-    forkers' ``past_break_ticks`` is set before their sessions open, so it ships with the forker (recipe attributes)
-    and the workers' records equal the in-process ones; the knob is fixed per call (not read while the grid runs:
-    changing the module default after the call does not change its answer)."""
-    from bloonsim.decision import vulnfinder
+def test_pool_forks_ship_the_knob(gd):
+    """The FIX search's forks on a pool (``ForkPool``, 2 workers): the forkers' ``past_break_ticks`` is set before
+    their sessions open, so it ships with the forker (recipe attributes) and the workers' records equal the
+    in-process ones."""
     from bloonsim.decision.forkpool import ForkPool
 
-    ref = _fix(gd, None)
+    ref = _fix(gd, _pro_ticks())
     with ForkPool(gd, 2) as pool:
-        got = _fix(gd, None, executor=pool)
+        got = _fix(gd, _pro_ticks(), executor=pool)
     assert (got.choice.label, got.held_all, got.lives_lost, got.baseline_lost, got.table) == (
         ref.choice.label, ref.held_all, ref.lives_lost, ref.baseline_lost, ref.table)
-    explicit = _fix(gd, vulnfinder.FIX_PAST_BREAK_TICKS)
-    old = vulnfinder.FIX_PAST_BREAK_TICKS
-    try:
-        vulnfinder.FIX_PAST_BREAK_TICKS = 0
-        assert _fix(gd, None).choice is None  # the module default is read at the call
-        again = _fix(gd, old)
-    finally:
-        vulnfinder.FIX_PAST_BREAK_TICKS = old
-    assert explicit.table == again.table == ref.table
+
+
+def test_deferred_prep_freezes_the_key(gd):
+    """Deterministic mode (``think_mode=deferred``): ``_prep_threat`` freezes ``threat.fork_past_break_ticks`` in
+    the think's ``extra``; the run stage reads only that (a behaviour changed after prep does not reach the FIX
+    query), and passes it in the FIX params; a behaviour without the key (champion 0) freezes 0 and the FIX params
+    carry no ``past_break_ticks`` (the query's default, the rule before). The B3 base board, THREAT / FIX planted
+    (the match-1 report is the failing THREAT answer)."""
+    import test_queries as tq
+
+    from bloonsim.decision import thinks
+    from bloonsim.decision.search import FixReport
+
+    _ms, rep, _pol, _cands = _position(gd)
+    seen = {}
+    for name in ("key", "none"):
+        p, _m, obs = tq._bound_player(gd, tq._b3(gd, "base"), spec="default,think_mode=deferred,threat_start_offsets=0,"
+                                                                  "vuln_forks=4,vuln_fix_forks=4")
+        assert p._deferred and p.behaviour.get(KEY) is None
+        if name == "key":  # the pro behaviour's value on champion 0's other keys (no threat classes)
+            p.behaviour = p.behaviour.with_params({KEY: _pro_ticks()})
+        _tk, inp = p._prep_threat(obs, None, False)
+        assert inp.extra["past_break_ticks"] == (_pro_ticks() if name == "key" else 0)
+        assert inp.extra["cands"], "the B3 base board has defence candidates"
+        p.behaviour = p.behaviour.with_params({KEY: 7})  # after prep: never read by the run
+        calls = []
+
+        def fake_query(ctx, kind, state, params, budget=None, **kw):
+            calls.append((kind, dict(params)))
+            if kind == "FIX":
+                return type("Q", (), {"answer": FixReport(choice=None, held_all=False, lives_lost=0,
+                                                          baseline_lost=0, table=[])})()
+            return type("Q", (), {"answer": rep})()
+
+        orig = thinks.run_query
+        thinks.run_query = fake_query
+        try:
+            thinks.run_threat(inp, None, thinks.ThinkContext(gd=gd, behaviour=p.behaviour, forks=None))
+        finally:
+            thinks.run_query = orig
+        fix = [params for kind, params in calls if kind == "FIX"]
+        assert len(fix) == 1, [k for k, _ in calls]
+        seen[name] = fix[0].get("past_break_ticks")
+    assert seen == {"key": _pro_ticks(), "none": None}

@@ -1386,12 +1386,13 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
 # fix search: a defence purchase that makes the armed set hold the worst plans
 # ------------------------------------------------------------------------------------------------------------------
 
-#: [dec-fork-horizon] ticks a fix-grid fork runs past its break (:func:`fix_with_reactions` ``past_break_ticks``):
-#: 1200 = 20 s, a fixed count (not "the next wave of the family": the plans' spacing is not one number). E10 match 1's
-#: forks broke 697-952 ticks after the fork point; 20 s more covers the rest of an all-out rush of the early rounds
-#: on an empty board and the leak of the next waves on a board that holds a little. 0 = the rule before (stop at the
-#: break, candidates that do not hold tie with no purchase)
-FIX_PAST_BREAK_TICKS = 1200
+#: [dec-fork-horizon] ticks a fix-grid fork runs past its break (:func:`fix_with_reactions` ``past_break_ticks``;
+#: the behaviour key ``threat.fork_past_break_ticks``, frozen at the threat think's prep): 0 = the rule before (stop
+#: at the break, candidates that do not hold tie with no purchase), the default everywhere. ``pro.json`` sets 1200 =
+#: 20 s, a fixed count (not "the next wave of the family": the plans' spacing is not one number): E10 match 1's forks
+#: broke 697-952 ticks after the fork point; 20 s more covers the rest of an all-out rush of the early rounds on an
+#: empty board and the leak of the next waves on a board that holds a little
+FIX_PAST_BREAK_TICKS = 0
 #: the no-purchase column's label in the fix grid's set keys (``<armed key>|-``; never a candidate label)
 NO_FIX_LABEL = "-"
 
@@ -1418,7 +1419,8 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     ``search.FixReport``. The forks are a fixed grid (candidates x threats within ``max_forks``): on a pool
     (``executor``) they all start at once; they are not escalated (an unresolved fork keeps its penalty).
 
-    [dec-fork-horizon] Past the break (``past_break_ticks``, None = :data:`FIX_PAST_BREAK_TICKS`; 0 = the rule
+    [dec-fork-horizon] Past the break (``past_break_ticks``: the threat think passes the behaviour key
+    ``threat.fork_past_break_ticks`` frozen at prep; None = :data:`FIX_PAST_BREAK_TICKS`, 0; 0 = the rule
     before): a fork stops at the break (more than tolerance + allowance lives lost), so every candidate that does not
     hold used to lose exactly the break's lives, as no purchase did, and the search answered "no fix" (E10 match 1,
     threat@2652: 19 lives under none and every candidate). When a worst plan's report fork broke, every grid fork runs

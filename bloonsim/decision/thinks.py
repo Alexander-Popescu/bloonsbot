@@ -452,9 +452,11 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
         fix_forks = x["fix_forks"]
         if fix_forks is None:  # inline: granted after the threat spend, as before (the cycle as it stood at prep)
             fix_forks, _ = _cycle_after(x["cycle"], out.spends).grant(int(x["vuln_fix_forks"]), None)
+        # [dec-fork-horizon] threat.fork_past_break_ticks, frozen at prep (absent: the FIX default, the rule before)
+        past = {"past_break_ticks": int(x["past_break_ticks"])} if x.get("past_break_ticks") else {}
         fix = run_query(ctx, "FIX", inp.state, dict(me=x["me"], report=fix_rep, policy=x["policy"], candidates=cands,
                                                    threats=x["fix_threats"], plan_discount=x["plan_discount"],
-                                                   **x["common"]),
+                                                   **x["common"], **past),
                         Budget(fix_forks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop,
                         notes=notes).answer
         n_worst = min(max(1, int(x["fix_threats"])), sum(1 for v in fix_rep.failing if v.verdict != "error"))

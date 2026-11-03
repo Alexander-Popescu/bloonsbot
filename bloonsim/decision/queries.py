@@ -408,7 +408,7 @@ _VULN_KW = ("opp_cash", "tolerance", "sim_s", "armed_from", "next_decision", "pe
             "strip_attacker", "require_native", "default_armed", "gate_frac", "escalate", "trigger",
             "trigger_classes", "trigger_exclude", "trigger_price", "baseline_leaks", "start_offsets", "shadow")
 _FIX_KW = ("opp_cash", "threats", "sim_s", "armed_from", "next_decision", "period", "stamp_delay", "plan_discount",
-           "strip_attacker")
+           "strip_attacker", "past_break_ticks")
 _JUDGE_KW = ("belief", "max_forks", "max_plans", "tolerance_frac", "sim_s", "period", "spacing_options",
              "default_armed", "tolerance_fn", "boost", "start_offsets")
 _SCHED_KW = ("horizon_rounds", "next_round_in", "evaluate", "max_checkpoints", "rushes_per_checkpoint",
