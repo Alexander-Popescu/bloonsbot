@@ -444,7 +444,7 @@ def test_ability_predicate_reads_the_timer():
 
 def test_planner_steps_replace_every_screen_check(world):
     """No screen predicate is left: the select step's panel check is a fixed wait, every action kind with an effect
-    in memory has exactly one memory verify, CollectAt none."""
+    in memory has exactly one memory verify, CollectAt included ([live-collect]: the pickup gone, the cash up)."""
     from bloonsim.match.actions import CollectAt
 
     _ready_powers(world)
@@ -462,7 +462,8 @@ def test_planner_steps_replace_every_screen_check(world):
         assert all(isinstance(s.check, MemCheck) for s in steps if s.kind == "verify"), a
         assert len([s for s in steps if s.kind == "verify"]) == 1, a
         assert not any(s.note == "upgrade panel open" for s in steps), a
-    assert [s for s in pl.plan(CollectAt(100.0, 100.0), sh) if s.kind == "verify"] == []
+    v = [s for s in pl.plan(CollectAt(100.0, 100.0), sh) if s.kind == "verify"]
+    assert len(v) == 1 and isinstance(v[0].check, MemCheck)
     panel = [s for s in pl.plan(UpgradeTower(chip.id, 1), sh) if s.kind == "wait" and "panel" in s.note]
     assert panel and panel[0].seconds == pl.panel_wait_s
 
@@ -953,3 +954,55 @@ def test_aims_do_not_count_towards_the_caps():
     from bloonsim.match.actions import SetAimPoint
 
     assert not ScreenActuator._counts(SetAimPoint(1, 1.0, 1.0)) and ScreenActuator._counts(SellTower(3))
+
+
+def test_collect_is_a_hover_verified_by_the_pickup_gone_and_the_cash_up():
+    """[live-collect] CollectAt: the pointer rests on each own pickup within 40 of the point (nearest first, at its
+    plan-time position, the window point of ``field_pt``), no click; the check passes once a hovered pickup left the
+    Observation before its expiry in a frame whose cash rose, and not on the plan's own frame, an untouched pickup, an
+    expiry, a pickup gone with no cash rise, or a pickup that is not hovered. No pickup near: no input, the row says
+    so (a mismatch: not ok)."""
+    from bloonsim.match.actions import CollectAt
+    from bloonsim.match.observation import CollectableView as CV
+
+    cal, planner, _obs = _aim_setup()
+    a, b, far = CV(11, 60.0, 90.0, 60.0, 12.0), CV(12, 75.0, 100.0, 60.0, 12.0), CV(13, 160.0, 200.0, 60.0, 12.0)
+
+    def est(tick, cols, cash):
+        return SimpleNamespace(observation=SimpleNamespace(
+            tick=tick, player=0, me=SimpleNamespace(cash=cash),
+            my_board=SimpleNamespace(towers=(), map_side="left", collectables=tuple(cols))))
+
+    steps = planner.plan(CollectAt(62.0, 91.0), est(100, (b, far, a), 500.0))
+    assert [s.kind for s in steps] == ["move", "wait", "move", "wait", "verify"], steps
+    ev = _through_the_ring([s for s in steps if s.kind == "move"], cal)
+    assert [e[0] for e in ev] == ["mouseMoved", "mouseMoved"]  # a hover: no mouseDown / mouseUp
+    for e, c in zip(ev, (a, b)):  # nearest first
+        assert (e[1], e[2]) == pytest.approx(cal.geometry.side_to_frame("left", c.x, c.y), abs=1e-3)
+    chk = _check_of(steps)
+    assert not chk(est(100, (b, far), 560.0)), "the plan's own frame is not an effect"
+    assert not chk(est(101, (a, b, far), 500.0)), "untouched"
+    assert not chk(est(102, (a, b), 500.0)), "the far pickup is not hovered"
+    assert chk(est(103, (b,), 560.0)) and chk.frame_tick == 103
+    assert chk.effect() == {"pickup_id": 11, "x": 60.0, "y": 90.0, "expires_in": 12.0, "cash_before": 500.0,
+                            "cash_after": 560.0, "collected": 1, "pickups": 2}
+    # an untouched pair never verifies (the actuator's timeout then fails it: no retry)
+    chk = _check_of(planner.plan(CollectAt(62.0, 91.0), est(100, (a, b), 500.0)))
+    assert not any(chk(est(t, (a, b), 500.0 + t)) for t in range(101, 160))
+    # an expiry (last seen 0.1 s left) with an income payout in the same frame is not a collection
+    soon = CV(11, 60.0, 90.0, 60.0, 0.1)
+    chk = _check_of(planner.plan(CollectAt(60.0, 90.0), est(100, (soon,), 500.0)))
+    assert not chk(est(101, (soon,), 500.0)) and not chk(est(102, (), 750.0))
+    # a pickup that never expires (Duration -1: expires_in 0 from the start) gone with the cash up is collected
+    ever = CV(14, 60.0, 90.0, 60.0, 0.0)
+    chk = _check_of(planner.plan(CollectAt(60.0, 90.0), est(100, (ever,), 500.0)))
+    assert chk(est(101, (), 560.0)) and chk.effect()["pickup_id"] == 14
+    # gone with no cash rise: not this pickup's collection; the next one gone with the cash up is
+    chk = _check_of(planner.plan(CollectAt(62.0, 91.0), est(100, (a, b), 500.0)))
+    assert not chk(est(101, (b,), 500.0))
+    assert chk(est(102, (), 560.0)) and chk.effect()["pickup_id"] == 12
+    # nothing within 40 at plan time (collected or expired since the decision): no input, not ok
+    steps = planner.plan(CollectAt(10.0, 10.0), est(100, (a, far), 500.0))
+    assert [s.kind for s in steps] == ["verify"]
+    chk = _check_of(steps)
+    assert chk(est(100, (a, far), 500.0)) and "nothing to collect" in chk.effect()["mismatch"]

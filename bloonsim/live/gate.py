@@ -59,8 +59,11 @@ DOCUMENTED: dict[str, str] = {
     "opponent.income": "same as opponent.cash",
     "action_results": "own action results come from the live executor (MemoryFeed.note_results), not from memory; the "
                       "replay's are the results of the trace-derived inputs",
-    "my_board.collectables": "collectables are not imported (value / expiry not recorded: recorder gap)",
-    "opponent_board.collectables": "same",
+    "my_board.collectables": "imported from the CCollectableTask records (live-collect): positions as recorded, but "
+                             "the pickup's money and elapsed are not recorded (recorder gap): value = the owner "
+                             "tower's expected value (MoneyRange midpoint), expires_in counted from the first frame "
+                             "listing it; the replay's pickups follow the sim's farm (tower RNG, hover timing)",
+    "opponent_board.collectables": "same (a mirror's pickups leave when the owner's collection arrives)",
     "time":"the frame clock (CGameProfile+0x28) vs the sim's profile clock: the spectator replay starts its clock "
             "at its own first tick",
     "opponent_board.incoming_sends": "engine: my queued sends on the opponent's field plus the ones in flight "

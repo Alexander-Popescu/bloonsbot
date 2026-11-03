@@ -22,7 +22,8 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   (the mirror queue holds our sends from purchase; its camo / regrow flags verify the toggles); ActivatePower ->
   ``power_activated``; UseAbility -> the tower's ability timer rising (the importer synthesises no
   ``ability_used``); SetAimPoint -> the tower's manual aim point (the frame's tower record ``manual_x/y``,
-  CBaseTower+0x264, trace format v3+) within ``aim_tol`` (8) units of the target; CollectAt / WithdrawBank -> none.
+  CBaseTower+0x264, trace format v3+) within ``aim_tol`` (8) units of the target; CollectAt (a hover, no click) ->
+  a hovered pickup gone from the Observation before its expiry with the cash up; WithdrawBank -> none.
   SetAimPoint's gesture (static analysis of the 6.24 binary, ``live.aim``): a Dartling Gun (ManualPassive) is a plain
   pointer move to the field point (the client's hover point, applied to every Dartling); a Mortar (ManualActive) is
   select, the panel's target button (layout key ``aim``: refused with a PlanError until the layout has it), one
@@ -639,6 +640,24 @@ class MemoryActionPlanner(ActionPlanner):
                                       f"toggle is {locked[key]}, at tick {int(est.observation.tick)}")
         if isinstance(action, SetAimPoint):
             steps = self._aim_steps(action, est)
+        elif isinstance(action, CollectAt):
+            # [live-collect] the client is in mouse input mode: CGameHudScreen::CollectableInput samples the cursor
+            # every tick and a cursor pull (CCollectCollectableTask) claims the first own pickup within 20 of it,
+            # pulls it to the cursor at 600/s and collects it (engine.collectables.hover_collect; match 2 tick 1177:
+            # the bot's cursor resting on the farm collected its first banana, cash 300 -> 360). No click: the
+            # click path is the touch branch, and a click on a tower under a banana would open its panel. The
+            # pointer rests on each own pickup within 40 of the point (the decision's cluster, BananaPolicy
+            # click_radius), nearest first, at its position in the plan's Observation
+            from bloonsim.engine.collectables import HOVER_CLAIM_RANGE
+
+            ax, ay = float(action.x), float(action.y)
+            near = sorted((math.hypot(c.x - ax, c.y - ay), c.id, c) for c in
+                          (est.observation.my_board.collectables or ())
+                          if math.hypot(c.x - ax, c.y - ay) <= 2.0 * HOVER_CLAIM_RANGE)
+            steps = []
+            for _d, _i, c in near[:4]:
+                steps += [Step("move", self.field_pt(c.x, c.y), note=f"hover pickup {c.id} at {c.x:.1f},{c.y:.1f}"),
+                          Step("wait", seconds=0.1)]
         else:
             steps = list(super().plan(action, est))
         check = self.memory_check(action, est)
@@ -777,7 +796,50 @@ class MemoryActionPlanner(ActionPlanner):
 
             chk._frame = f_aim
             return chk
-        if isinstance(action, (CollectAt, WithdrawBank)):
+        if isinstance(action, CollectAt):
+            # [live-collect] the hovered pickups (plan: own pickups within 40 of the point): one of them leaves the
+            # Observation before its expiry (its last expires_in above 0.25 s; a pickup that never expires shows 0
+            # from the start) in a frame whose cash is above the cash of the frame before (no input of ours spends
+            # while the check runs: the executor is serial)
+            from bloonsim.engine.collectables import HOVER_CLAIM_RANGE
+
+            ax, ay = float(action.x), float(action.y)
+            want = {c.id: c for c in (obs.my_board.collectables or ())
+                    if math.hypot(c.x - ax, c.y - ay) <= 2.0 * HOVER_CLAIM_RANGE}
+            if not want:
+                chk = MemCheck("collect", f"no own pickup within {2.0 * HOVER_CLAIM_RANGE:g} of {ax:.1f},{ay:.1f}",
+                               t0, state=lambda o: True)
+                chk.mismatch = (f"nothing to collect at tick {t0}: no own pickup within "
+                                f"{2.0 * HOVER_CLAIM_RANGE:g} of {ax:.1f},{ay:.1f} (collected or expired since)")
+                return chk
+            seen = dict(want)
+            last = {"cash": obs.me.cash}
+            chk = MemCheck("collect", f"pickup {'/'.join(str(i) for i in want)} gone before expiry, cash up", t0)
+
+            def s_collect(o: Any) -> bool:
+                if int(o.tick) <= t0:
+                    return False
+                now = {c.id: c for c in (o.my_board.collectables or ())}
+                gone = [i for i in seen if i not in now]
+                c0, c1 = last["cash"], o.me.cash
+                for i in seen:
+                    if i in now:
+                        seen[i] = now[i]
+                last["cash"] = c1
+                got = [i for i in gone if float(seen[i].expires_in) > 0.25 or float(want[i].expires_in) <= 0.0]
+                if not got or c0 is None or c1 is None or float(c1) <= float(c0):
+                    for i in gone:
+                        del seen[i]
+                    return False
+                p = seen[got[0]]
+                chk.info = {"pickup_id": int(got[0]), "x": round(float(p.x), 2), "y": round(float(p.y), 2),
+                            "expires_in": round(float(p.expires_in), 3), "cash_before": c0, "cash_after": c1,
+                            "collected": len(got), "pickups": len(want)}
+                return True
+
+            chk._state = s_collect
+            return chk
+        if isinstance(action, WithdrawBank):
             return None
         return None
 
