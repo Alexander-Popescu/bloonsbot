@@ -357,7 +357,41 @@ def test_harness_writes_decision_logs(gd, tmp_path):
         decs = typed(recs)["decisions"]
         assert decs and all(d.versions["compute_hash"] == recs[0]["versions"]["compute_hash"] for d in decs)
         assert all(d.ids["seed"] == recs[0]["match"]["seed"] for d in decs)
+        assert "spot_margin" not in recs[0]  # [live-log-gaps] harness players place with margin 0: no key
     # the same games without a log directory: identical outcomes (the log changes no decision)
     s2 = evaluate(dataclasses.replace(cfg, log_dir=None), gd)
     key = ("winner", "end_tick", "bot_lives", "opp_lives", "state_hash")
     assert [tuple(r[k] for k in key) for r in s["records"]] == [tuple(r[k] for k in key) for r in s2["records"]]
+
+
+def test_header_carries_the_spot_margin_only_when_nonzero(tmp_path):
+    """[live-log-gaps] The live bot places with ``SPOT_MARGIN_PX`` (``live.loop.make_search_player(spot_margin=)``):
+    the header says so, so a replay of the log can build the same player; margin 0 (every harness player) writes no
+    key, the header is the one written before the key existed; ``spot_margin_of`` reads it back from a path, a
+    record list or the header (0.0 when absent)."""
+    from types import SimpleNamespace
+
+    from bloonsim.decision.declog import DecisionLogger, spot_margin_of
+    from bloonsim.players.scripted import SPOT_MARGIN_PX
+
+    info = SimpleNamespace(map_name="park", player=0, my_map_side="left")
+    heads = {}
+    for margin in (0.0, SPOT_MARGIN_PX):
+        sink = MemorySink()
+        DecisionLogger(sink, preset("default"), match_id="m", seed=1).begin(
+            info, SimpleNamespace(name="search:default", spot_margin=margin))
+        heads[margin] = sink.records[0]
+    assert heads[0.0]["type"] == "header" and "spot_margin" not in heads[0.0]
+    assert heads[SPOT_MARGIN_PX]["spot_margin"] == SPOT_MARGIN_PX == 8.0
+    # the margin is the only difference; a player without the attribute (a mock) writes none either
+    assert {k: v for k, v in heads[SPOT_MARGIN_PX].items() if k != "spot_margin"} == heads[0.0]
+    sink = MemorySink()
+    DecisionLogger(sink, preset("default"), match_id="m").begin(info, SimpleNamespace(name="x"))
+    assert "spot_margin" not in sink.records[0]
+    # reading it back
+    path = tmp_path / "dec.jsonl.gz"
+    with FileSink(path) as w:
+        w.write(heads[SPOT_MARGIN_PX])
+        w.write({"type": "summary"})
+    assert spot_margin_of(path) == spot_margin_of(read_log(path)) == spot_margin_of(heads[SPOT_MARGIN_PX]) == 8.0
+    assert spot_margin_of([heads[0.0]]) == spot_margin_of(heads[0.0]) == spot_margin_of([]) == 0.0

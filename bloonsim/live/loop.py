@@ -578,6 +578,15 @@ class LivePlayer:
         return out, info
 
 
+def _spot_margin(lp: Any) -> float:
+    """[live-log-gaps] The scored-spot margin the loop's player places with (``LivePlayer.player.spot_margin``, or
+    the player's own; 0.0 for a player without one, e.g. the probe)."""
+    v = getattr(getattr(lp, "player", None), "spot_margin", None)
+    if v is None:
+        v = getattr(lp, "spot_margin", None)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
 def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "default", workers: int = 2,
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
                        pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
@@ -601,7 +610,9 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
     silent) and kept in ``LivePlayer.line_pick``.
 
     [dec-spot-margin-2] ``spot_margin``: the player's ``ScriptedPlayer.spot_margin`` (the scored spots' mask margin,
-    set before its reset; 0 = the harness's spots); ``live.run`` passes ``players.scripted.SPOT_MARGIN_PX``."""
+    set before its reset; 0 = the harness's spots); ``live.run`` passes ``players.scripted.SPOT_MARGIN_PX``.
+    [live-log-gaps] A nonzero margin is in the decision log's ``header`` (``spot_margin``, written at that reset) and
+    in :meth:`LiveLoop.summary`; :func:`run_trace` ``from_log=`` builds a replay's player with a logged margin."""
     from dataclasses import replace
 
     from bloonsim.decision.decider import Decider
@@ -946,6 +957,11 @@ class LiveLoop:
         self.t_end: float | None = None
         self.first_tick: int | None = None
         self.last_tick: int | None = None
+        #: [live-log-gaps] the loop clock when :meth:`run` handed the first / the newest frame to :meth:`on_frame`:
+        #: the real-time comparison of :meth:`summary` runs over this span, not to ``t_end`` (which includes the
+        #: feed's idle wait after the last frame: E10 match 1, wall 98 s for 68 s of play)
+        self.t_first_frame: float | None = None
+        self.t_last_frame: float | None = None
 
     def _tick_time(self, tick: int) -> float:
         """An engine tick on the loop clock, from the newest stamped frame (the think runner's time stop)."""
@@ -1236,6 +1252,10 @@ class LiveLoop:
                         break
                     continue
                 f0 = time.perf_counter()
+                t_frame = c()
+                if self.t_first_frame is None:
+                    self.t_first_frame = t_frame
+                self.t_last_frame = t_frame
                 self.on_frame(st)
                 self.frame_ms.append(1000.0 * (time.perf_counter() - f0))
                 if not self.realtime:
@@ -1257,8 +1277,18 @@ class LiveLoop:
         ticks = (self.last_tick - self.first_tick) if self.first_tick is not None and self.last_tick is not None \
             else 0
         trace_s = ticks / (TICKS_PER_SECOND * self.speed)
+        # [live-log-gaps] real time is judged from the first to the last frame received (the game-over frame when
+        # the feed ends on one), not to t_end: ``wall_s`` also counts the warm-up gap and the idle wait after the
+        # last frame (``idle_tail_s``); the old comparison stays as ``behind_real_time_wall``
+        play = (self.t_last_frame - self.t_first_frame) \
+            if self.t_first_frame is not None and self.t_last_frame is not None else None
+        tail = (self.t_end - self.t_last_frame) if self.t_end is not None and self.t_last_frame is not None else None
         out = {"frames": self.frames, "ticks": ticks, "wall_s": round(wall, 2), "trace_s": round(trace_s, 2),
-               "behind_real_time": bool(self.realtime and wall > trace_s + 2.0),
+               "play_wall_s": None if play is None else round(play, 2),
+               "idle_tail_s": None if tail is None else round(tail, 2),
+               "behind_real_time": bool(self.realtime and (wall if play is None else play) > trace_s + 2.0),
+               "behind_real_time_wall": bool(self.realtime and wall > trace_s + 2.0),
+               "spot_margin": _spot_margin(self.player),
                "sends_seen": self.sends_seen, "loop_frame_ms": dist(self.frame_ms),
                "warm_up_ms": self.warm_up_ms, "warm_up_error": self.warm_up_error,
                "warm_player_ms": self.warm_player_ms, "warm_pool_ms": self.warm_pool_ms,
@@ -1312,18 +1342,29 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
               overrides: dict[str, Any] | None = None, log_path: str | None = None, max_ticks: int | None = None,
               skip_ticks: int = 0, period_ticks: int = 6, event_deadline_s: float = 0.4,
               decision_log: str | None = None, decider: Any = None,
-              think_mode: str | None = "deferred") -> dict[str, Any]:
+              think_mode: str | None = "deferred", spot_margin: float | None = None,
+              from_log: str | None = None) -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
     trace's identity and the machine's load. ``decision_log``: the player's decision / fork log
     (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``; its ``DecisionRecord`` ids are the latency rows'
     ``decision_id``); ``decider``: the ``Decider`` to build the player with (else from ``preset_name`` /
     ``overrides`` / ``workers``); ``think_mode``: "deferred" (default since ``live-async``: the act never forks, the
     thinks run on the think thread) or "inline" (the act runs them under the ``DeadlineForks`` deadlines); None =
-    the decider's."""
+    the decider's.
+
+    [live-log-gaps] ``from_log``: a recorded decision log (a live session's ``dec.jsonl.gz``) whose ``header``
+    ``spot_margin`` the player is built with (``declog.spot_margin_of``: 0 when the header has none), so the replay
+    scores the spots the live run scored; ``spot_margin`` given explicitly wins over the log's; neither = 0 (the
+    harness's spots, as before)."""
     import os
 
     from bloonsim.match.match import match_info
 
+    margin = float(spot_margin) if spot_margin is not None else 0.0
+    if spot_margin is None and from_log:
+        from bloonsim.decision.declog import spot_margin_of
+
+        margin = spot_margin_of(from_log)
     feed, clock, slot = replay_feed(path, speed=speed, fast=fast, skip_ticks=skip_ticks)
     gd = feed.importer.gd
     feed_kw = feed.decision_kwargs()
@@ -1335,7 +1376,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
         sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,
                             workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
-                            match_id=os.path.basename(str(path)), think_mode=think_mode)
+                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin)
     load0 = os.getloadavg()
     # the fork base of a Battles TV (both fields mirrors), Sandbox or guest (local_slot) trace runs as a plain match
     # (LiveLoop does it: fork_base); reported
@@ -1351,7 +1392,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
             lp.player.log.close()  # the summary record, then the sink
     cfg = feed.importer.ctx.config
     out.update(trace=str(path), map=cfg.map_name, mode=str(cfg.mode), player=slot, workers=workers, speed=speed,
-               fast=fast, preset=preset_name, fork_config=fork_cfg, decision_log=decision_log,
+               fast=fast, preset=preset_name, fork_config=fork_cfg, decision_log=decision_log, from_log=from_log,
                think_mode=lp.player.scfg.think_mode if hasattr(lp.player, "scfg") else None,
                load_avg_before=[round(x, 2) for x in load0], load_avg_after=[round(x, 2) for x in os.getloadavg()],
                player_report={k: v for k, v in lp.player.report().get("thinks", {}).items()})
@@ -1379,10 +1420,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred",
                    help="deferred (default): thinks on the think thread, results at their ready tick; inline: thinks "
                         "inside the act under the deadlines")
+    r.add_argument("--from-log", default=None,
+                   help="a recorded decision log (a live session's dec.jsonl.gz): build the player with its header's "
+                        "spot_margin (0 when absent)")
+    r.add_argument("--spot-margin", type=float, default=None, help="the player's scored-spot margin (px; wins over "
+                                                                    "--from-log; default 0)")
     a = ap.parse_args(argv)
     out = run_trace(a.trace, workers=a.workers, speed=a.speed, fast=a.fast, preset_name=a.preset, log_path=a.log,
                     max_ticks=a.max_ticks, skip_ticks=a.skip_ticks, period_ticks=a.period,
-                    event_deadline_s=a.event_deadline, decision_log=a.decision_log, think_mode=a.think_mode)
+                    event_deadline_s=a.event_deadline, decision_log=a.decision_log, think_mode=a.think_mode,
+                    spot_margin=a.spot_margin, from_log=a.from_log)
     txt = json.dumps(out, indent=1, default=str)
     if a.summary:
         with open(a.summary, "w", encoding="utf-8") as fh:

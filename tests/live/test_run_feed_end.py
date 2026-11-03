@@ -147,3 +147,47 @@ def test_idle_backstop_unchanged() -> None:
     rf = RunFeed(feed, idle_s=30.0)
     drive(rf)
     assert rf.ended == "no frame for 30 s" and rf.end_detail is None
+
+
+def test_idle_tail_does_not_make_the_loop_behind_real_time() -> None:
+    """[live-log-gaps] E10 match 1's summary said ``behind_real_time: true``: wall 98 s for 4080 ticks (68 s), the
+    wall clock running to the end of the 30 s idle wait. The loop's real-time check now runs from the first to the
+    last frame received; the old comparison stays as ``behind_real_time_wall``, the tail as ``idle_tail_s``."""
+    from bloonsim.live.loop import LiveLoop
+
+    rows = [(t, 150, 150, 0) for t in range(1, 4082)]  # 4081 frames, one per tick: 4080 ticks of play, no game over
+    feed = FakeFeed(rows)
+    rf = RunFeed(feed, idle_s=30.0)
+    loop = LiveLoop(rf, SimpleNamespace(), None, feed.clock, realtime=True, warm_up=False, screen_probe=False,
+                    think_mode="inline")
+
+    def on_frame(st: Any) -> None:  # the tick bookkeeping of LiveLoop.on_frame, nothing decided
+        tick = int(st.estimate.snapshot.tick)
+        loop.frames += 1
+        if loop.first_tick is None:
+            loop.first_tick = tick
+        loop.last_tick = tick
+
+    loop.on_frame = on_frame  # type: ignore[method-assign]
+    s = loop.run()
+    assert rf.ended == "no frame for 30 s" and s["frames"] == 4081 and s["ticks"] == 4080
+    assert s["trace_s"] == 68.0 and s["wall_s"] > 98.0 and s["idle_tail_s"] > 30.0
+    assert abs(s["play_wall_s"] - 68.0) < 0.05
+    assert s["behind_real_time"] is False
+    assert s["behind_real_time_wall"] is True  # the old number, kept
+    # a loop that really falls behind still says so: frames 1.5x slower than the game
+    feed2 = FakeFeed([(t, 150, 150, 0) for t in range(1, 601)])
+    step = feed2.step
+
+    def slow(timeout: float = 5.0) -> Any:
+        st = step(timeout)
+        feed2.clock.t += DT / 2
+        return st
+
+    feed2.step = slow  # type: ignore[method-assign]
+    loop2 = LiveLoop(RunFeed(feed2, idle_s=30.0), SimpleNamespace(), None, feed2.clock, realtime=True, warm_up=False,
+                     screen_probe=False, think_mode="inline")
+    loop2.on_frame = lambda st: (setattr(loop2, "first_tick", loop2.first_tick or int(st.estimate.snapshot.tick)),
+                                 setattr(loop2, "last_tick", int(st.estimate.snapshot.tick)))
+    s2 = loop2.run()
+    assert s2["ticks"] == 599 and s2["play_wall_s"] > s2["trace_s"] + 2.0 and s2["behind_real_time"] is True

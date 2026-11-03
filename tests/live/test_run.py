@@ -433,6 +433,14 @@ def test_armed_on_an_offline_training_match_builds_the_backend_after_the_guard(m
     assert all(0.0 <= e[1] < 800.0 and 0.0 <= e[2] < 600.0 for e in ev), ev[:5]
     lat = [json.loads(x) for x in (tmp_path / "lat.jsonl").read_text().splitlines()]
     assert lat and summ["loop"]["decisions"] == len(lat)
+    # [live-log-gaps] the loop block of the live / arena session (one path: _session -> _one_match): the line
+    # pick, the scored-spot margin, the screen at the first PlaceTower when one was issued, the frame-span timing
+    from bloonsim.players.scripted import SPOT_MARGIN_PX
+
+    assert summ["loop"]["line"]["map"] == "park" and summ["loop"]["spot_margin"] == SPOT_MARGIN_PX
+    if any(r.get("kind") == "PlaceTower" for r in rows):
+        assert "state" in summ["loop"]["screen_at_first_place"]
+    assert summ["loop"]["play_wall_s"] is not None and "behind_real_time_wall" in summ["loop"]
     print(f"\narmed planted run: {len(lat)} decisions, {len(rows)} actuation rows "
           f"({sum(1 for r in rows if r['ok'])} ok), ended {summ['ended']!r}, frames {summ['loop']['frames']}, "
           f"warm {summ['loop']['warm_up_ms']} ms, wall {summ['wall_s']} s, think {summ['loop']['think_ms']}, "
