@@ -1178,7 +1178,7 @@ class ScreenActuator:
         self._send_strikes: dict[tuple, dict[str, Any]] = {}
         #: sends refused by the strike rule, by bloonset
         self.send_refused: dict[str, int] = {}
-        #: orders not planned, by kind of reason: "disarmed", "send_strikes", "dropped" (``refused`` = their sum)
+        #: orders not planned, by kind of reason: "disarmed", "send_strikes", "collect_cap", "dropped" (``refused`` = their sum)
         self.refused_reasons: dict[str, int] = {}
         self.max_rate_s = max_rate_s
         self.max_actions = max_actions
@@ -1214,6 +1214,11 @@ class ScreenActuator:
         self.plan_error_reasons: dict[str, int] = {}
         #: game rule refusals (:class:`GameRefusal`) by RejectReason value
         self.rejected: dict[str, int] = {}
+        #: CollectAt orders let through (not counted towards the caps; bounded by ``max_collect_hovers`` per pickup)
+        self.collect_attempts = 0
+        #: hovers per own pickup id; a CollectAt whose every pickup in reach is at the cap is refused
+        self.max_collect_hovers = 3
+        self._hovers: dict[int, int] = {}
 
     # ---- arming ----
     def disarm(self, reason: str) -> None:
@@ -1243,8 +1248,36 @@ class ScreenActuator:
     def _counts(action: Any) -> bool:
         """Whether ``action`` counts towards the caps: not a hand aim (``live.aim``: up to one per decision by
         design, and ``LiveLoop`` issues one only while the actuator is idle, so aims cannot burst; a Mortar aim the
-        planner refuses clicks nothing and would otherwise trip the rate cap within a second)."""
-        return not isinstance(action, SetAimPoint)
+        planner refuses clicks nothing and would otherwise trip the rate cap within a second) and not a collect
+        (a pointer-only hover, no click; the sim's collect policy re-issues one for an uncollected pickup every 30
+        ticks, so a hover that fails live would disarm the actuator within a few rounds: ``collect_refusal`` bounds
+        it per pickup instead)."""
+        return not isinstance(action, (SetAimPoint, CollectAt))
+
+    def collect_refusal(self, action: CollectAt) -> str | None:
+        """Why a CollectAt is refused (None: let through, its pickups' hovers counted). The pickups in reach are the
+        own pickups the plan hovers (within 40 of the point, nearest four) in the newest frame; a pickup id gone
+        from that frame's ``my_board.collectables`` forgets its hovers. Refused when every pickup in reach has had
+        ``max_collect_hovers`` hovers already."""
+        from bloonsim.engine.collectables import HOVER_CLAIM_RANGE
+
+        obs = getattr(self._last, "observation", None)
+        board = getattr(obs, "my_board", None)
+        pickups = list(getattr(board, "collectables", None) or ()) if board is not None else []
+        if obs is not None:
+            alive = {int(c.id) for c in pickups}
+            for pid in [p for p in self._hovers if p not in alive]:
+                del self._hovers[pid]
+        ax, ay = float(action.x), float(action.y)
+        near = sorted((math.hypot(c.x - ax, c.y - ay), int(c.id)) for c in pickups
+                      if math.hypot(c.x - ax, c.y - ay) <= 2.0 * HOVER_CLAIM_RANGE)[:4]
+        cap = int(self.max_collect_hovers)
+        if near and cap > 0 and all(self._hovers.get(pid, 0) >= cap for _d, pid in near):
+            return f"collect: pickup {near[0][1]} not taken after {cap} hovers"
+        for _d, pid in near:
+            self._hovers[pid] = self._hovers.get(pid, 0) + 1
+        self.collect_attempts += 1
+        return None
 
     # ---- loop.Actuator ----
     def submit(self, action: Any, *, decision: int, tick: int, early: bool) -> ActionTicket | None:
@@ -1264,6 +1297,11 @@ class ScreenActuator:
             self._refuse("send_strikes")
             self.send_refused[action.bloonset] = self.send_refused.get(action.bloonset, 0) + 1
             self._write(self._row_refused(action, meta, now, f"refused: {strike}"))
+            return None
+        hover = self.collect_refusal(action) if why is None and isinstance(action, CollectAt) else None
+        if hover is not None:  # a hover that does not take: nothing moved, not counted to the caps
+            self._refuse("collect_cap")
+            self._write(self._row_refused(action, meta, now, f"refused: {hover}"))
             return None
         if why is None and self._counts(action):
             self._counted += 1
@@ -1602,6 +1640,7 @@ class ScreenActuator:
             "ok": sum(1 for r in rows if r["ok"]), "failed": sum(1 for r in rows if not r["ok"]),
             "refused": self.refused, "refused_reasons": dict(self.refused_reasons),
             "send_refused": dict(self.send_refused),
+            "collect_attempts": self.collect_attempts,
             "dropped": sum(1 for r in rows if r.get("dropped")),
             "dropped_by": dict(getattr(self.executor, "dropped", {}) or {}),
             "queue": {"detached_verify": bool(getattr(self.executor, "async_verify", False)),

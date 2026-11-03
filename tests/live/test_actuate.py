@@ -1352,3 +1352,66 @@ def test_collect_is_a_hover_verified_by_the_pickup_gone_and_the_cash_up():
     assert [s.kind for s in steps] == ["verify"]
     chk = _check_of(steps)
     assert chk(est(100, (a, far), 500.0)) and "nothing to collect" in chk.effect()["mismatch"]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [live-collect-caps] CollectAt is a pointer-only hover: not counted towards max_actions / the rate cap, bounded per
+# pickup instead (the sim's collect policy re-issues one for an uncollected pickup every 30 ticks)
+# ------------------------------------------------------------------------------------------------------------------
+def _collect_frame(act, *pickups):
+    """The actuator's newest frame lists these own pickups (id, x, y)."""
+    from bloonsim.match.observation import CollectableView as CV
+
+    cols = tuple(CV(i, x, y, 20.0, 10.0) for i, x, y in pickups)
+    act._last = SimpleNamespace(observation=SimpleNamespace(my_board=SimpleNamespace(collectables=cols)))
+
+
+def _collect_actuator(world, **kw):
+    return ScreenActuator(WorldFeed(world), _executor(_planner(world), FakeBackend(), start=False), dry_run=False,
+                          guard=OK_GUARD, clock=time.monotonic, **kw)
+
+
+def test_collects_do_not_count_towards_the_caps(world):
+    from bloonsim.match.actions import CollectAt
+
+    assert not ScreenActuator._counts(CollectAt(1.0, 1.0))
+    # 2 actions in all, 1/s over 2 s: twelve collects (fresh pickups) in a burst leave both caps untouched
+    act = _collect_actuator(world, max_rate_s=1.0, rate_window_s=2.0, max_actions=2)
+    for k in range(12):
+        _collect_frame(act, (k, 100.0 + k, 100.0))
+        assert act.submit(CollectAt(100.0 + k, 100.0), decision=k, tick=k, early=False) is not None
+    assert act.disarmed is None and act._counted == 0
+    for k in range(2):
+        assert act.submit(SendBloons("GreenGroup1"), decision=20 + k, tick=20 + k, early=False) is not None
+    assert act.disarmed is None, "the two sends are the only counted actions"
+    act.submit(SendBloons("GreenGroup1"), decision=30, tick=30, early=False)
+    assert act.disarmed and ("rate cap" in act.disarmed or "action cap" in act.disarmed)
+    assert act.summary()["collect_attempts"] == 12
+    act.close()
+
+
+def test_a_fourth_hover_on_the_same_pickup_is_refused_and_a_new_pickup_starts_fresh(world):
+    from bloonsim.match.actions import CollectAt
+
+    act = _collect_actuator(world, max_rate_s=None, max_actions=None)
+    _collect_frame(act, (7, 100.0, 100.0))
+    for k in range(3):
+        assert act.submit(CollectAt(101.0, 100.0), decision=k, tick=k, early=False) is not None
+    assert act.submit(CollectAt(100.0, 101.0), decision=3, tick=3, early=False) is None
+    row = act.rows[-1]
+    assert row["reason"] == "refused: collect: pickup 7 not taken after 3 hovers", row
+    assert act.refused_reasons == {"collect_cap": 1} and act.disarmed is None
+    # still listed: still refused; a new pickup next to it starts fresh (its hover is let through)
+    assert act.submit(CollectAt(100.0, 100.0), decision=4, tick=4, early=False) is None
+    _collect_frame(act, (7, 100.0, 100.0), (8, 110.0, 100.0))
+    assert act.submit(CollectAt(105.0, 100.0), decision=5, tick=5, early=False) is not None
+    # pickup 7 gone from the frame: its hovers are forgotten at the next collect; pickup 8 has one of its three
+    _collect_frame(act, (8, 110.0, 100.0))
+    for k in range(2):
+        assert act.submit(CollectAt(110.0, 100.0), decision=6 + k, tick=6 + k, early=False) is not None
+    assert 7 not in act._hovers and act._hovers[8] == 3
+    assert act.submit(CollectAt(110.0, 100.0), decision=8, tick=8, early=False) is None
+    assert act.rows[-1]["reason"].endswith("pickup 8 not taken after 3 hovers")
+    s = act.summary()
+    assert s["collect_attempts"] == 6 and s["refused_reasons"] == {"collect_cap": 3} and s["refused"] == 3
+    act.close()

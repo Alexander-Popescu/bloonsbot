@@ -166,7 +166,8 @@ FIELD_TABLE: tuple[FieldSource, ...] = (
     # ---- tasks
     FieldSource("sides[s].tasks (projectiles)", "task.* (projectiles)", GAP, PER_TICK, "-",
                 "position / pierce / hits / target only: motion, damage and task parameters are not recorded"),
-    FieldSource("collectables", "task (CCollectableTask) x, y", GAP, PER_TICK, "-", "value and expiry not recorded"),
+    FieldSource("collectables", "task (CCollectableTask) x, y, duration", DERIVED, PER_TICK, L_READER,
+                "imported: value = the owner tower's expected money, expires_in from the first frame listing it"),
     # ---- not in memory at all
     FieldSource("opponent's commands in flight", "-", GAP, "-", "-",
                 "by definition unknown to the client until they arrive"),
@@ -260,7 +261,7 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
         "collectable value and expiry",
         "Observation collectables (value, expires_in)",
         "task record for CCollectableTask: value (+cash amount), lifetime and elapsed.",
-        "collectables are not imported"),
+        "imported now (value = the owner tower's expected money, expires_in from the first frame listing it)"),
     RecorderGap(
         "sent-wave modifiers",
         "fork / own_field_sends under a Bloon Boost",
