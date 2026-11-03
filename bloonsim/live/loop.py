@@ -2,12 +2,21 @@
 
 docs/io/LIVE_MEMORY.md section 10 ("Real-time loop") is the design; this docstring is the summary.
 
+**The two contracts** (branch ``live-enact-interface``). The loop is the decision side's runtime: what it hands the
+player is one ``live.state.GameState`` per decision (the Observation and the fork base, built by
+``state.state_from_importer``; the simulator builds the same type: ``state.state_from_sim``), and what leaves it is
+Actions handed to a ``live.enact.Enactor`` (``submit`` / ``observe`` / ``poll`` / ``pending`` / ``capabilities``;
+``LiveLoop`` class docstring: the reaction to each result status). The loop never imports the enactment modules
+(``live.actuate``, ``screen.actuator``, ``screen.layout``, the input backends) and never sees a coordinate, a click
+or a verification predicate (``tests/live/test_enact.py`` checks the imports; :func:`replay_feed` uses the
+perception side's ``screen.live.FreshnessLog`` only).
+
 Threads (one process, plus the fork pool's worker processes):
 
 * **loop thread** (the caller of :meth:`LiveLoop.run`): pulls frames from the feed (``MemoryFeed`` / ``ReplayFeed``:
   every new snapshot is imported, the newest one's Observation built: ``bloonsim.live.memobs``), publishes each
-  stamped frame to the actuator (verification), detects new opponent sends on our track (``own_field_sends``
-  entries flagged new) and dispatches decisions. It is the only thread that touches the importer: a decision gets
+  stamped frame to the enactor (verification) and polls its results, detects new opponent sends on our track
+  (``own_field_sends`` entries flagged new) and dispatches decisions. It is the only thread that touches the importer: a decision gets
   its own Observation (built with ``since_tick`` = the previous decision's tick, so the player sees every event and
   wave once) and its own fork base (:func:`fork_base`: ``Importer.fork()`` as a plain match, the client-only
   config fields cleared), both taken on the loop thread at dispatch.
@@ -17,8 +26,8 @@ Threads (one process, plus the fork pool's worker processes):
   running finder stops at its next fork boundary and returns its partial verdict (the finders' own exhausted-budget
   result: the plans judged so far, the rest unjudged), and the remaining thinks of the decision cycle are deferred
   (the cycle budget is closed). The reaction policy's actions leave through ``SearchPlayer.early_submit`` before any
-  think runs; the other actions when ``act`` returns. Both go to the actuator from the decider thread
-  (``Actuator.submit`` never blocks).
+  think runs; the other actions when ``act`` returns. Both go to the enactor from the decider thread
+  (``Enactor.submit`` never blocks).
 * **fork workers**: ``forkpool.ForkPool`` spawn processes (the decider thread waits on their pipes with the GIL
   released, so the loop thread keeps importing frames). ``InProcessExecutor`` also works (forks then run on the
   decider thread and hold the GIL while a C++ fork runs: the loop thread stalls for each fork).
@@ -66,9 +75,16 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any, Callable, Sequence
+
+from bloonsim.live.enact import (ActionResult, DryRunEnactor, Enactor, IssuedAction, ScreenProbeEnactor,  # noqa: F401
+                                 action_key, as_enactor, default_screen_probe)
+from bloonsim.live.state import (CLIENT_ONLY_FIELDS, GameState, fork_base, fork_overrides,  # noqa: F401
+                                 state_from_importer)
 
 TICKS_PER_SECOND = 60
+#: a refused action's (kind, target) is not submitted again for this many decisions (``LiveLoop.refuse_decisions``)
+REFUSE_DECISIONS = 10
 #: added to a finder's fork count when the deadline stops its think (its budget check fails from then on); taken
 #: off the player's records again after the act (:meth:`LivePlayer.decide`). Real fork counts stay far below it.
 DEADLINE_MARK = 1_000_000
@@ -116,6 +132,11 @@ LATENCY_FIELDS: dict[str, str] = {
     "thinks_finished": "deferred: the thinks this act finished or cancelled, [query_id, kind, launch_tick, "
                        "ready_tick, finish_tick, late_ticks, run_ms, wait_ms, forks, ticks, stopped, cancelled]",
     "pool": "deferred: the fork executor's PoolStats delta of the thinks this act finished (base_sends, ...)",
+    # branch live-enact-interface (live.enact)
+    "enact": "the enactor's results polled since the previous row: [ticket, kind, status, submit_to_input_ms, "
+             "submit_to_effect_ms, reason] (status ok / failed / refused / dropped)",
+    "held": "actions of this decision not submitted: their (kind, target) was refused in the last "
+            "refuse_decisions decisions",
 }
 
 
@@ -137,55 +158,10 @@ class TickClock:
             self.t = t
 
 
-@dataclass(frozen=True, slots=True)
-class IssuedAction:
-    decision: int
-    tick: int
-    action: Any
-    early: bool
-    t_issue: float
-
-
-class Actuator(Protocol):
-    """Where decided actions go. ``submit`` never blocks (it is called on the decider thread); ``observe`` gets every
-    stamped frame on the loop thread (an actuator that verifies by later frames, like ``screen.actuator
-    .AsyncExecutor``, needs them) and returns finished tickets."""
-
-    def submit(self, action: Any, *, decision: int, tick: int, early: bool) -> Any: ...
-
-    def observe(self, stamped: Any) -> list[Any]: ...
-
-    def close(self) -> None: ...
-
-
-class DryRunActuator:
-    """Logs every action, touches nothing (``issued``: :class:`IssuedAction` in submit order; ``echo``: a callable
-    that gets one line per action)."""
-
-    def __init__(self, clock: Callable[[], float] = time.monotonic, echo: Callable[[str], None] | None = None) -> None:
-        self.clock = clock
-        self.echo = echo
-        self.issued: list[IssuedAction] = []
-        self._lock = threading.Lock()
-
-    def submit(self, action: Any, *, decision: int, tick: int, early: bool) -> IssuedAction:
-        ia = IssuedAction(int(decision), int(tick), action, bool(early), self.clock())
-        with self._lock:
-            self.issued.append(ia)
-        if self.echo is not None:
-            self.echo(f"t{tick} d{decision}{' early' if early else ''} {action!r}")
-        return ia
-
-    def observe(self, stamped: Any) -> list[Any]:
-        return []
-
-    def close(self) -> None:
-        return None
-
-    def sequence(self) -> list[tuple[int, int, bool, str]]:
-        """(decision, tick, early, repr(action)) of every action: what the determinism test compares."""
-        with self._lock:
-            return [(a.decision, a.tick, a.early, repr(a.action)) for a in self.issued]
+#: the enactment contract (``live.enact``): the loop talks to the enactment side only through ``Enactor``;
+#: ``DryRunActuator`` (the replays' and tests' dry run) is ``enact.DryRunEnactor``
+Actuator = Enactor
+DryRunActuator = DryRunEnactor
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -343,6 +319,13 @@ class DecisionRequest:
     preempted: bool = False
     issued: list[float] = field(default_factory=list)  # issue times of this decision's actions
     early: int = 0
+    held: int = 0  # actions not submitted: their (kind, target) refused lately
+
+    @property
+    def state(self) -> GameState:
+        """What the player gets (``live.state``): the Observation and the fork base, nothing else of the request
+        (the times are the loop's)."""
+        return GameState(self.obs, self.fork)
 
 
 class LivePlayer:
@@ -524,13 +507,17 @@ class LivePlayer:
             c.max_forks = 0
 
     def decide(self, req: DecisionRequest) -> tuple[Sequence[Any], dict[str, Any]]:
-        self._follow_obs(req.obs)  # [live-loadout-line] the line of our loadout before the first act
+        """One act on the request's :class:`~bloonsim.live.state.GameState` (``req.state``: the Observation, and the
+        fork base as the bound match's state); ``req.kind`` only picks ``act(urgent=True)`` for an event."""
+        st = req.state
+        obs = st.obs
+        self._follow_obs(obs)  # [live-loadout-line] the line of our loadout before the first act
         self._acted = True
         p = self.player
-        self.view.state = req.fork
+        self.view.state = st.base
         urgent = req.kind == "event" and hasattr(p, "warm_up")  # SearchPlayer.act(obs, urgent=True)
         if req.kind == "event" and not urgent and hasattr(p, "_next_think"):
-            p._next_think = min(int(p._next_think), int(req.obs.tick))
+            p._next_think = min(int(p._next_think), int(obs.tick))
         thinks = getattr(p, "thinks", None)
         n_th = len(thinks) if thinks is not None else 0
         n_cy = len(getattr(p, "cycle_log", ()) or ())
@@ -538,11 +525,11 @@ class LivePlayer:
         log = getattr(p, "log", None)
         n_log = int(getattr(log, "n_decisions", 0)) if log is not None else None
         try:
-            out = p.act(req.obs, urgent=True) if urgent else p.act(req.obs)
+            out = p.act(obs, urgent=True) if urgent else p.act(obs)
         finally:
             self.view.state = None
         info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev,
-                                "decision_id": f"t{int(req.obs.tick)}",
+                                "decision_id": f"t{int(obs.tick)}",
                                 "decision_logged": None if n_log is None else int(log.n_decisions) > n_log}
         for t in (thinks[n_th:] if thinks is not None else ()):
             stopped = t.forks >= DEADLINE_MARK
@@ -840,36 +827,25 @@ class LatencyLog:
 # ------------------------------------------------------------------------------------------------------------------
 # the loop
 # ------------------------------------------------------------------------------------------------------------------
-#: ``MatchConfig`` fields a fork base must not inherit from the importer's config, and the value they get: the
-#: importer models what our client sees (a guest's view: ``local_slot``; a Battles TV spectator: ``spectator``; a
-#: Sandbox lobby: ``sandbox``), but a think's fork simulates both fields authoritatively from the belief state, as a
-#: plain lockstep match (and the native engine refuses all three configs: ``Match._full_tick``, ``fast.rollout``).
-CLIENT_ONLY_FIELDS: dict[str, Any] = {"spectator": False, "sandbox": False, "local_slot": None}
-
-
-def fork_overrides(config: Any) -> dict[str, Any]:
-    """The ``MatchConfig`` replacements that make ``config`` a fork base's config (:data:`CLIENT_ONLY_FIELDS` that
-    differ from their plain-match value; empty for a plain match)."""
-    return {k: v for k, v in CLIENT_ONLY_FIELDS.items() if hasattr(config, k) and getattr(config, k) != v}
-
-
-def fork_base(importer: Any, extra: dict[str, Any] | None = None) -> Any:
-    """``importer.fork()`` with the plain-match config (:func:`fork_overrides`, then ``extra``): the one place the
-    live layer derives a think's fork base (dispatch and warm-up)."""
-    fork = importer.fork()
-    over = {**fork_overrides(fork.config), **(extra or {})}
-    if over:
-        from dataclasses import replace
-
-        fork.config = replace(fork.config, **over)
-    return fork
+# ``CLIENT_ONLY_FIELDS`` / ``fork_overrides`` / ``fork_base`` live in ``live.state`` (the state contract) and are
+# imported above under their old names
 
 
 class LiveLoop:
     """The real-time loop (module docstring). ``feed``: a ``MemoryFeed`` / ``ReplayFeed`` (``step``, ``importer``,
-    ``player``); ``player``: a :class:`LivePlayer` (or anything with ``decide(req) -> (actions, info)``);
-    ``actuator``: :class:`Actuator` (default :class:`DryRunActuator`); ``clock``: the feed's clock (wall time live; a
-    :class:`TickClock` with ``realtime=False``).
+    ``player``); ``player``: a :class:`LivePlayer` (or anything with ``decide(req) -> (actions, info)``; it reads
+    ``req.state``, the ``live.state.GameState``); ``actuator``: the enactment side, an ``live.enact.Enactor``
+    (anything else goes through ``enact.as_enactor``: None = :class:`DryRunActuator`, a ``ScreenActuator`` = a
+    ``MemoryEnactor``, an older actuator = ``ActuatorEnactor``), kept as ``enactor``; ``clock``: the feed's clock
+    (wall time live; a :class:`TickClock` with ``realtime=False``).
+
+    The loop talks to the enactment side only through the protocol: ``submit`` (decider thread), ``observe`` +
+    ``poll`` on every frame (loop thread), ``pending`` (an aim waits for an idle queue), ``capabilities`` (whether a
+    Mortar can be aimed). Each polled result goes into the next latency row's ``enact`` and the summary's ``enact``
+    block, and by status: ``ok`` nothing; ``failed`` the reason is logged (the next Observation shows the board);
+    ``refused`` the action's (kind, target) (``enact.action_key``) is held back for ``refuse_decisions`` decisions
+    (a game-rule refusal, ``detail["rejected"]``, is not: the player sees it in ``action_results``); ``dropped``
+    logged.
 
     ``period_ticks``: the decision cadence (the player's own: 6); a periodic decision's deadline is the next decision
     frame's expected arrival (its frame's build time + ``period_ticks`` / 60 s / speed, or ``deadline_s`` after
@@ -881,23 +857,35 @@ class LiveLoop:
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
                  warm_up: bool = True, think_mode: str | None = None, aim: Any = None,
-                 screen_probe: Any = None) -> None:
+                 screen_probe: Any = None, refuse_decisions: int = REFUSE_DECISIONS) -> None:
         self.feed = feed
         self.player = player
-        #: [live-loadout-line] read once right after the match's first PlaceTower is submitted (``fn() -> dict``;
-        #: E10 match 1 started under CRuleSetPopup and its placements never landed): the summary's
-        #: ``screen_at_first_place`` (the session summary's ``loop`` block). None = ``practice.screen_once`` (the
-        #: dylib's screen segment, read-only) when ``realtime``, else off; False = off
-        if screen_probe is None and realtime:
-            from bloonsim.live.practice import screen_once as screen_probe
-        self.screen_probe = screen_probe or None
-        self.screen_at_first_place: dict[str, Any] | None = None
         #: [live-aim-act] the hand aim (``live.aim.AimPolicy``, :meth:`_aims`) issued after the player's decide:
         #: None = built at the first decision when our loadout has a Dartling / Mortar (the feed importer's map),
         #: False = off
         self.aim = aim
         self.clock = clock or getattr(feed, "clock", time.monotonic)
-        self.actuator = actuator if actuator is not None else DryRunActuator(self.clock)
+        self.enactor: Any = as_enactor(actuator, self.clock)
+        #: [live-loadout-line] read once right after the match's first PlaceTower is submitted (``fn() -> dict``;
+        #: E10 match 1 started under CRuleSetPopup and its placements never landed): the summary's
+        #: ``screen_at_first_place`` (the session summary's ``loop`` block), done on the enactment side
+        #: (``enact.ScreenProbeEnactor`` around the enactor). None = ``enact.default_screen_probe()`` (the dylib's
+        #: screen segment, read-only) when ``realtime``, else off; False = off
+        if screen_probe is None and realtime:
+            screen_probe = default_screen_probe()
+        self.screen_probe = screen_probe or None
+        self._probe: ScreenProbeEnactor | None = None
+        if self.screen_probe is not None:
+            self._probe = ScreenProbeEnactor(self.enactor, self.screen_probe)
+            self.enactor = self._probe
+        self.actuator = self.enactor  # the old name
+        #: refused (kind, target) -> the last decision seq it is held back for (:meth:`on_results`)
+        self.refuse_decisions = max(0, int(refuse_decisions))
+        self._refused: dict[tuple[str, Any], int] = {}
+        self._res_lock = threading.Lock()
+        self._res_rows: list[list[Any]] = []  # polled results not yet in a latency row
+        self.results: list[ActionResult] = []  # every polled result, in poll order
+        self.result_notes: list[str] = []  # failed / refused / dropped, one line each
         self.period_ticks = max(1, int(period_ticks))
         self.realtime = bool(realtime)
         self.deadline_s = deadline_s
@@ -989,24 +977,28 @@ class LiveLoop:
                 self._running = None
                 self._idle.set()
 
+    @property
+    def screen_at_first_place(self) -> dict[str, Any] | None:
+        """The screen at the match's first PlaceTower (``enact.ScreenProbeEnactor.record``; None: not yet / off)."""
+        return self._probe.record if self._probe is not None else None
+
+    def _held_back(self, action: Any, seq: int) -> bool:
+        """``action``'s (kind, target) was refused within the last ``refuse_decisions`` decisions."""
+        with self._res_lock:
+            until = self._refused.get(action_key(action))
+        return until is not None and seq <= until
+
     def _issue(self, actions: Sequence[Any], req: DecisionRequest, early: bool) -> None:
+        """Hand ``actions`` to the enactor (``Enactor.submit`` never blocks), except those held back by a recent
+        refusal (counted in the row's ``held``)."""
+        tick = int(req.obs.tick)
         for a in actions:
-            self.actuator.submit(a, decision=req.seq, tick=int(req.obs.tick), early=early)
+            if self._held_back(a, req.seq):
+                req.held += 1
+                continue
+            self.enactor.submit(a, tick=tick, obs=req.obs, decision=req.seq, early=early)
             req.issued.append(self.clock())
             req.early += 1 if early else 0
-            if self.screen_probe is not None and self.screen_at_first_place is None \
-                    and type(a).__name__ == "PlaceTower":
-                self._probe_screen(a, req)
-
-    def _probe_screen(self, action: Any, req: DecisionRequest) -> None:
-        """The screen at the match's first PlaceTower (after its submit: the actuator places it on its own thread),
-        once: ``screen_at_first_place``; a failed read is kept as ``{"error": ...}``."""
-        try:
-            rec = dict(self.screen_probe())
-        except Exception as e:  # noqa: BLE001 - a diagnostic read never stops the loop
-            rec = {"error": f"{type(e).__name__}: {e}"}
-        rec.update(tick=int(req.obs.tick), decision=int(req.seq), tower=str(getattr(action, "tower", "")))
-        self.screen_at_first_place = rec
 
     def _issue_early(self, actions: Sequence[Any]) -> None:
         req = self._running
@@ -1014,8 +1006,28 @@ class LiveLoop:
             self._issue(actions, req, True)
 
     def _actuator_idle(self) -> bool:
-        idle = getattr(self.actuator, "idle", None)
-        return bool(idle()) if callable(idle) else True
+        return int(self.enactor.pending()) == 0
+
+    def on_results(self, results: Sequence[ActionResult]) -> None:
+        """The loop's reaction to the enactor's results (class docstring): ``refused`` holds the (kind, target) back
+        until ``refuse_decisions`` decisions after the newest dispatched one; ``failed`` / ``dropped`` are logged."""
+        if not results:
+            return
+        with self._res_lock:
+            for r in results:
+                self.results.append(r)
+                self._res_rows.append(r.row())
+                if r.status == "ok":
+                    continue
+                self.result_notes.append(f"t{r.ticket.tick} d{r.ticket.decision} {r.status} {r.action!r}: "
+                                         f"{r.reason}")
+                if r.status == "refused" and not r.detail.get("rejected") and self.refuse_decisions:
+                    self._refused[action_key(r.action)] = self._seq + self.refuse_decisions
+
+    def _take_result_rows(self) -> list[list[Any]]:
+        with self._res_lock:
+            out, self._res_rows = self._res_rows, []
+        return out
 
     def _aims(self, obs: Any) -> list[Any]:
         """[live-aim-act] ``AimPolicy(obs)`` (one per match: ``LiveLoop`` is built per match; the map from the feed
@@ -1034,8 +1046,9 @@ class LiveLoop:
             if gd is None or cfg is None or not loadout_aims(gd, tuple(obs.me.loadout_towers or ())):
                 self.aim = False
                 return []
-            can = getattr(getattr(self.actuator, "planner", None), "can_aim_mortar", None)
-            self.aim = AimPolicy(gd, cfg.map_name, mortars=bool(can()) if callable(can) else True)
+            from bloonsim.live.enact import AIM_MORTAR
+
+            self.aim = AimPolicy(gd, cfg.map_name, mortars=AIM_MORTAR in self.enactor.capabilities())
         return list(self.aim(obs))
 
     def _decide(self, req: DecisionRequest) -> None:
@@ -1084,7 +1097,7 @@ class LiveLoop:
             "thinks": info.get("thinks", []), "rush_event": bool(info.get("rush_event")),
             "think_mode": self.think_mode, "round": int(getattr(req.obs, "round", 0) or 0),
             "thinks_launched": info.get("thinks_launched", []), "thinks_finished": info.get("thinks_finished", []),
-            "pool": info.get("pool"),
+            "pool": info.get("pool"), "enact": self._take_result_rows(), "held": req.held,
         }
         if req.preempted:
             row["overrun_ms"] = None  # the deadline was moved to the send: no budget to overrun
@@ -1102,16 +1115,13 @@ class LiveLoop:
 
     # ---- loop thread ----
     def _dispatch(self, st: Any, kind: str) -> None:
-        from bloonsim.live.memobs import memory_visibility
-        from bloonsim.match.observation import build_observation
-
         c = self.clock
         imp = self.feed.importer
         tick = int(st.observation.tick)
         since = self._last_tick if self._last_tick is not None else max(0, tick - 1)
         t0 = c()
-        obs = build_observation(imp.ms, imp.gd, int(self.feed.player), memory_visibility(), int(since))
-        fork = fork_base(imp, self.fork_config)
+        gs = state_from_importer(imp, int(self.feed.player), int(since), fork_config=self.fork_config)
+        obs, fork = gs.obs, gs.base
         t1 = c()
         send = None
         if kind == "event":
@@ -1146,7 +1156,8 @@ class LiveLoop:
             self.first_tick = tick
         self.last_tick = tick
         self._anchor = (tick, float(st.t_capture_start))
-        self.actuator.observe(st)
+        self.enactor.observe(st)
+        self.on_results(self.enactor.poll())
         if self._heads is None:  # a head of unknown first tick (an interval spawn modifier, M6) is new once
             from bloonsim.decision.reactions import IntervalHeads
 
@@ -1193,14 +1204,10 @@ class LiveLoop:
         t0 = time.perf_counter()
         fork = None
         try:
-            from bloonsim.live.memobs import memory_visibility
-            from bloonsim.match.observation import build_observation
-
-            ms = imp.ms
-            tick = int(ms.tick)
-            obs = build_observation(ms, imp.gd, int(self.feed.player), memory_visibility(), max(0, tick - 1))
-            fork = fork_base(imp, self.fork_config)
-            w(obs, fork)
+            gs = state_from_importer(imp, int(self.feed.player), max(0, int(imp.ms.tick) - 1),
+                                     fork_config=self.fork_config)
+            fork = gs.base
+            w(gs.obs, fork)
         except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the loop
             self.warm_up_error = f"{type(e).__name__}: {e}"
         t1 = time.perf_counter()
@@ -1267,10 +1274,30 @@ class LiveLoop:
             if self._thread is not None:
                 self._thread.join(timeout=10.0)
                 self._thread = None
+            self.on_results(self.enactor.poll())  # the enactor's lifecycle is the caller's (close: live.run)
             if self.think_mode == "deferred" and self.runner is not None and hasattr(self.runner, "lockstep"):
                 self.runner.close()  # the think thread (thinks in flight are cancelled: nothing applies them)
             self.log.close()
         return self.summary()
+
+    def enact_summary(self) -> dict[str, Any]:
+        """The enactor's results as the loop saw them: counts by status, by kind and status, the first reasons, the
+        submit -> first input and submit -> effect times, the actions held back after a refusal."""
+        with self._res_lock:
+            res = list(self.results)
+            notes = list(self.result_notes)
+        by_kind: dict[str, dict[str, int]] = {}
+        for r in res:
+            k = by_kind.setdefault(type(r.action).__name__, {})
+            k[r.status] = k.get(r.status, 0) + 1
+        from bloonsim.live.enact import STATUSES
+
+        return {**{s: sum(1 for r in res if r.status == s) for s in STATUSES}, "by_kind": by_kind,
+                "held": sum(int(r.get("held") or 0) for r in self.log.rows),
+                "submit_to_input_ms": dist([r.submit_to_input_ms for r in res if r.submit_to_input_ms is not None]),
+                "submit_to_effect_ms": dist([r.submit_to_effect_ms for r in res
+                                             if r.submit_to_effect_ms is not None]),
+                "first_notes": notes[:8]}
 
     def summary(self) -> dict[str, Any]:
         wall = (self.t_end or self.clock()) - (self.t_start or 0.0)
@@ -1301,6 +1328,7 @@ class LiveLoop:
             out["line"] = {k: v for k, v in pick.items() if k != "type"}
         if self.screen_at_first_place is not None:
             out["screen_at_first_place"] = self.screen_at_first_place
+        out["enact"] = self.enact_summary()
         fr = getattr(self.feed, "freshness", None)
         if fr is not None and fr.rows:
             sm = fr.summary()

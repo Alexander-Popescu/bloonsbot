@@ -24,7 +24,8 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
 2026-11-02).
 
 * ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
-  -> ``LiveLoop(feed, player, ScreenActuator(...))``. ``--armed`` exits 3 with the guard's reason unless the guard
+  -> ``LiveLoop(feed, player, enact.MemoryEnactor(ScreenActuator(...)))`` (the loop sees only the ``Enactor``
+  contract, ``live.enact``; this module keeps the actuator for the disarm wiring). ``--armed`` exits 3 with the guard's reason unless the guard
   passes (and, with ``--allow-private``, unless the typed line ``private match against my own second account`` is
   entered; with ``--online``, unless the dylib's mode file says ``matchmaking``, the match is a live online Arena
   match and the typed line ``I accept the ban risk`` is entered: ``actuate.OfflineGuard`` ``allow_online``); the
@@ -97,6 +98,7 @@ from typing import Any, Callable, Sequence
 from bloonsim.btv.inproc import InProcBackend
 from bloonsim.live.actuate import (DEFAULT_ALLOW_MODES, ONLINE_CONFIRM, GuardResult, MemoryActionPlanner,
                                    OfflineGuard, ScreenActuator, ToggleTracker)
+from bloonsim.live.enact import MemoryEnactor
 from bloonsim.players.scripted import SPOT_MARGIN_PX  # [dec-spot-margin-2] the live bot's scored-spot margin
 from bloonsim.screen.actuator import AsyncExecutor, DryRunBackend, Timing
 
@@ -816,9 +818,12 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
                                 clock=feed.clock, overrides=ov, log_sink=sink,
                                 match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
                                 spot_margin=SPOT_MARGIN_PX)
+    # the enactment side behind its contract (live.enact): the loop sees only the Enactor; the run keeps the
+    # actuator itself for the safety wiring (RunFeed's and Ctrl-C's disarm)
+    enactor = MemoryEnactor(act)
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
-    loop = LiveLoop(rfeed, lp, act, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe)
+    loop = LiveLoop(rfeed, lp, enactor, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe)
     loop.log.session = a.session
     t0 = time.monotonic()
     ended = None
@@ -840,11 +845,14 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
             t_end = time.monotonic() + 3.0
             while not act.idle() and time.monotonic() < t_end:
                 time.sleep(0.05)
-        act.close()
+        enactor.close()
+        flushed = enactor.poll()  # the results the close flushed: the loop summary's enact block
+        if hasattr(loop, "on_results"):
+            loop.on_results(flushed)
         if not probe:
             _close_player(lp)
     summ.update(ended=ended or rfeed.ended or "time", wall_s=round(time.monotonic() - t0, 2), loop=loop.summary(),
-                actuator=act.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind),
+                actuator=enactor.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind),
                 final=final_state(feed))
     if probe:
         summ["probe"] = {"issued": [(t, k, repr(x)) for t, k, x in lp.issued], "waits": lp.waits}
@@ -1279,15 +1287,20 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
                             think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX)
-    # the fork bases are plain matches (spectator / sandbox / local_slot cleared: loop.fork_base)
-    loop = LiveLoop(feed, lp, act, clock, realtime=not a.fast, log_path=a.latency_log)
+    # the fork bases are plain matches (spectator / sandbox / local_slot cleared: state.fork_base). The replay keeps
+    # the live enactor (MemoryEnactor over the dry-run ScreenActuator): its purpose is to plan every click of the
+    # decided actions on the layout (plan errors = exit 4), which a FakeEnactor would not do
+    enactor = MemoryEnactor(act)
+    loop = LiveLoop(feed, lp, enactor, clock, realtime=not a.fast, log_path=a.latency_log)
     loop.log.session = a.session
     try:
         summary = loop.run(max_ticks=a.max_ticks)
     finally:
-        act.close()
+        enactor.close()
         _close_player(lp)
-    asum = act.summary()
+    loop.on_results(enactor.poll())
+    summary["enact"] = loop.enact_summary()
+    asum = enactor.summary()
     rep = {"session": session_block(a, header=_file_header(a.trace), cfg=cfg, slot=slot, t_start=t_start,
                                     recorder=None, stop="max ticks" if a.max_ticks and int(
                                         summary.get("ticks") or 0) >= a.max_ticks else "end of trace",
@@ -1296,6 +1309,7 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
            "guard": {"ok": guard.ok, "reason": guard.reason}, "calibration_problems": problems,
            "actions": asum["rows"],
            "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"] - asum["rejected_total"]
+           - sum(asum["unsupported"].values())
            - sum(asum["pending"].values()), "pending": asum["pending"],
            "plan_errors": asum["plan_errors"], "plan_error_total": asum["plan_error_total"],
            "plan_error_reasons": asum["plan_error_reasons"], "by_kind": asum["by_kind"], "refused": asum["refused"],
