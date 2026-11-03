@@ -1,0 +1,650 @@
+"""``tools/enact_bench.py`` (the enactment bench) on fakes: nothing launches, nothing reaches a game.
+
+The schedule from a loadout and the ``--kinds`` filter; the bench core on a fake world (a scripted actuator whose
+actions change the fake Observation the way memory would show them); the command on the practice navigator's fake
+game (``tests/live/practice_fakes.py``): launch -> enter -> the bench -> leave -> quit, ``bench.json`` /
+``bench.md`` written; an action whose verification never comes is failed and the bench goes on; the quit path runs
+when an action or the whole bench raises. The last tests run the real chain (guard, calibration, ``ScreenActuator``)
+on the planted offline Training trace of ``tests/live/test_run.py`` (game data needed).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+_TOOL = Path(__file__).resolve().parents[2] / "tools" / "enact_bench.py"
+_spec = importlib.util.spec_from_file_location("_t_enact_bench", _TOOL)
+EB = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = EB  # the tool's dataclasses look their module up
+_spec.loader.exec_module(EB)
+
+_LIVE_TESTS = str(Path(__file__).resolve().parents[1] / "live")
+if _LIVE_TESTS not in sys.path:
+    sys.path.insert(0, _LIVE_TESTS)
+from practice_fakes import HUD, MM, Clock, FakeGame, FakeTrace, Log, leave_route, practice_route, world  # noqa: E402
+
+from bloonsim.live import practice as PR  # noqa: E402
+from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, SellTower, SetTargeting,  # noqa: E402
+                                    UpgradeTower, UseAbility)
+
+LOADOUT = ("BananaFarm", "GlueGunner", "BombTower")
+SENDS = {0: "RedGroup1", 1: "PinkGroup1"}
+
+
+def _td(cost, prices, targeting):
+    return SimpleNamespace(base_cost=cost, upgrade_prices=prices, targeting_mode=targeting, available_target_modes=())
+
+
+GD = SimpleNamespace(
+    rules=SimpleNamespace(price_modifier=1.0),
+    towers={"BananaFarm": _td(1100.0, ((400.0, 1500.0), (250.0, 3500.0)), None),
+            "GlueGunner": _td(325.0, ((150.0, 300.0), (120.0, 600.0)), "First"),
+            "BombTower": _td(550.0, ((200.0, 300.0), (300.0, 400.0)), "First")},
+    powers={"TowerPower_Boost": SimpleNamespace(placement_mode="InstantUse")})
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the schedule
+# ------------------------------------------------------------------------------------------------------------------
+def test_schedule_from_a_loadout_in_the_scripted_order():
+    items = EB.build_schedule(LOADOUT, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS)
+    assert [i.kind for i in items] == (["place"] * 3 + ["upgrade"] * 2 + ["sell", "collect"] + ["boost"] * 4
+                                       + ["send"] * 2 + ["toggle"] * 2 + ["ability", "power", "target"])
+    assert [i.params["tower"] for i in items[:3]] == list(LOADOUT)
+    assert [i.params["path"] for i in items[3:5]] == [0, 1]
+    boosts = [i.params for i in items if i.kind == "boost"]
+    assert [(b["index"], b["cost"], b["boost"]) for b in boosts] == [(0, 50.0, 2.0), (1, 300.0, 15.0),
+                                                                     (2, 1000.0, 70.0), (3, 7500.0, 700.0)]
+    sends = [i.params for i in items if i.kind == "send"]
+    assert sends == [{"bloonset": "RedGroup1", "page": 0}, {"bloonset": "PinkGroup1", "page": 1}]
+    assert [i.params["key"] for i in items if i.kind == "toggle"] == ["camo", "regrow"]
+    # the real send panel's pages (layout.send_page_table): page 0 starts with RedGroup1, page 1 with PinkGroup1
+    assert EB.send_sets_by_page()[0] == "RedGroup1" and EB.send_sets_by_page()[1] == "PinkGroup1"
+    # the panel's offers: the data file when present, else the built-in copy (same numbers)
+    offers, _src = EB.income_boost_offers()
+    assert [(o["cost"], o["boost"]) for o in offers] == [(50.0, 2.0), (300.0, 15.0), (1000.0, 70.0), (7500.0, 700.0)]
+
+
+def test_kinds_filter_keeps_the_order_and_refuses_unknown_kinds():
+    items = EB.build_schedule(("DartMonkey",), kinds=("target", "place", "sell"), offers=[], send_sets=SENDS)
+    assert [i.kind for i in items] == ["place", "sell", "target"]
+    with pytest.raises(ValueError, match="unknown kinds"):
+        EB.build_schedule(LOADOUT, kinds=("place", "fly"), offers=[], send_sets=SENDS)
+    import argparse
+
+    assert EB.parse_kinds("place, boost") == ("place", "boost")
+    with pytest.raises(argparse.ArgumentTypeError):
+        EB.parse_kinds("place,teleport")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# a fake world: the Observation the scripted actuator changes as memory would show it
+# ------------------------------------------------------------------------------------------------------------------
+class FakeWorld:
+    def __init__(self, cash=3000.0, income=100.0, banana_after=5, powers=(("TowerPower_Boost", 2, 0.0),)):
+        self.tick = 100
+        self.cash, self.income = float(cash), float(income)
+        self.towers: dict[int, SimpleNamespace] = {}
+        self.next_id = 1
+        self.powers = [list(p) for p in powers]
+        self.bananas: list[EB.Pickup] = []
+        self.banana_after = banana_after
+        self._farm_frames = 0
+
+    def step(self):
+        self.tick += 6
+        if any(t.type_name == "BananaFarm" for t in self.towers.values()):
+            self._farm_frames += 1
+            if self._farm_frames == self.banana_after and not self.bananas:
+                self.bananas.append(EB.Pickup(0xBA7A, 60.0, 90.0, False, 0.5, 15.0))
+
+    def obs(self):
+        me = SimpleNamespace(cash=self.cash, income=self.income, loadout_towers=LOADOUT,
+                             powers=tuple(SimpleNamespace(power=p, uses_left=u, ready_in=r) for p, u, r in self.powers))
+        towers = tuple(SimpleNamespace(**vars(t)) for t in self.towers.values())
+        return SimpleNamespace(tick=self.tick, round=3, player=0, me=me, my_board=SimpleNamespace(towers=towers),
+                               events=())
+
+    def pickups(self):
+        return EB.PickupRead(tuple(self.bananas), 0)
+
+    # the effects of a landed action; returns the memory evidence
+    def apply(self, a):
+        if isinstance(a, PlaceTower):
+            tid = self.next_id
+            self.next_id += 1
+            cost = GD.towers[a.tower].base_cost
+            self.cash -= cost
+            self.towers[tid] = SimpleNamespace(id=tid, type_name=a.tower, x=a.x, y=a.y, p1=0, p2=0,
+                                               targeting="First" if GD.towers[a.tower].targeting_mode else None,
+                                               ability_ready=None, sell_value=int(cost * 0.7))
+            return {"event": "tower_placed", "tower_id": tid, "type": a.tower, "x": a.x, "y": a.y, "cost": cost}
+        if isinstance(a, UpgradeTower):
+            t = self.towers[a.tower_id]
+            tier = (t.p1, t.p2)[a.path]
+            self.cash -= GD.towers[t.type_name].upgrade_prices[a.path][tier]
+            if a.path == 0:
+                t.p1 += 1
+            else:
+                t.p2 += 1
+            return {"event": "tower_upgraded", "tower_id": a.tower_id, "path": a.path, "tier": tier + 1}
+        if isinstance(a, SellTower):
+            t = self.towers.pop(a.tower_id)
+            self.cash += t.sell_value
+            return {"event": "tower_sold", "tower_id": a.tower_id, "value": t.sell_value}
+        if isinstance(a, CollectAt):
+            b = self.bananas.pop(0)
+            c0 = self.cash
+            self.cash += 25.0
+            return {"pickup_ptr": f"{b.ptr:#x}", "record": "gone", "cursor_pulls": 1, "cash_before": c0,
+                    "cash_after": self.cash}
+        if isinstance(a, EB.IncomeBoost):
+            i0, c0 = self.income, self.cash
+            self.income += a.boost
+            self.cash -= a.cost
+            return {"income_before": i0, "income_after": self.income, "cash_before": c0, "cash_after": self.cash}
+        if isinstance(a, ActivatePower):
+            self.powers[0][1] -= 1
+            return {"event": "power_activated", "power": a.power}
+        if isinstance(a, SetTargeting):
+            self.towers[a.tower_id].targeting = a.mode
+            return {"event": "targeting_changed", "tower_id": a.tower_id, "mode": a.mode}
+        raise AssertionError(f"no effect for {a!r}")
+
+
+KIND_OF = {PlaceTower: "place", UpgradeTower: "upgrade", SellTower: "sell", CollectAt: "collect",
+           EB.IncomeBoost: "boost", ActivatePower: "power", SetTargeting: "target", UseAbility: "ability",
+           EB.Deselect: "cleanup"}
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeFeed:
+    """``RunFeed`` stand-in: 10 frames per second on the fake clock; ``done`` after ``frames`` frames (None: never)."""
+
+    def __init__(self, w, clock, frames=None):
+        self.w, self.clock, self.frames, self.n = w, clock, frames, 0
+        self.ended = None
+
+    @property
+    def done(self):
+        if self.frames is not None and self.n >= self.frames:
+            self.ended = self.ended or f"no frame for 30 s (after {self.n} frames)"
+            return True
+        return False
+
+    def step(self, timeout=5.0):
+        self.clock.now += 0.1
+        self.n += 1
+        self.w.step()
+        obs = self.w.obs()
+        return SimpleNamespace(observation=obs, estimate=SimpleNamespace(observation=obs, snapshot=None),
+                               t_capture_start=self.clock.now)
+
+
+class _Inner:
+    def click(self, x, y, button="left"):
+        pass
+
+    def move(self, x, y):
+        pass
+
+    def key(self, name):
+        pass
+
+
+class ScriptedActuator:
+    """``ScreenActuator`` stand-in: ``script[kind]`` = "land" (default: the effect one frame later), "verify_failed"
+    (a "verify failed" row after 10 frames), "never" (no row ever), "raise" (``submit`` raises); UseAbility is
+    refused at submit as the tablet layout's pending ability button is."""
+
+    def __init__(self, w, clock, rec, script=None, dry_run=False):
+        self.w, self.clock, self.rec, self.script, self.dry_run = w, clock, rec, dict(script or {}), dry_run
+        self.rows, self.seq, self.pending, self.submitted, self.closed = [], 0, [], [], False
+
+    def submit(self, action, *, decision, tick, early):
+        kind = KIND_OF[type(action)]
+        self.submitted.append(action)
+        how = self.script.get(kind, "land")
+        if how == "raise":
+            raise RuntimeError(f"scripted {kind} error")
+        if isinstance(action, UseAbility):
+            self.rows.append({"seq": None, "ok": False, "plan_error": False, "rejected": None, "dry_run": self.dry_run,
+                              "t_submit": self.clock(), "effect": None,
+                              "reason": "pending: layout 'tablet': button 'ability' is pending (not measured yet)"})
+            return None
+        self.seq += 1
+        t = SimpleNamespace(seq=self.seq, action=action, done=threading.Event(), t0=self.clock(), frames=0, how=how)
+        self.rec.click(100.0 + self.seq, 600.0)  # the clicks the gesture sends (window points: no window offset)
+        self.pending.append(t)
+        return t
+
+    def observe(self, st):
+        for t in list(self.pending):
+            t.frames += 1
+            row = {"seq": t.seq, "t_submit": t.t0, "t_first_input": t.t0 + 0.01, "plan_error": False,
+                   "rejected": None, "dry_run": self.dry_run, "attempts": 1, "t_last_input": t.t0 + 0.01}
+            if self.dry_run:
+                row.update(ok=True, reason="", effect=None, verify_source_t=None, t_verified=None, verify_tick=None)
+            elif isinstance(t.action, EB.Deselect):
+                row.update(ok=True, reason="no memory predicate (not verified)", effect=None, verify_source_t=None,
+                           t_verified=None, verify_tick=None)
+            elif t.how == "land":
+                row.update(ok=True, reason="", effect=self.w.apply(t.action), verify_source_t=st.t_capture_start,
+                           t_verified=st.t_capture_start + 0.002, verify_tick=st.observation.tick)
+            elif t.how == "verify_failed" and t.frames >= 10:
+                row.update(ok=False, reason="verify failed: scripted", effect=None, verify_source_t=None,
+                           t_verified=None, verify_tick=None)
+            else:
+                continue
+            self.pending.remove(t)
+            t.done.set()
+            self.rows.append(row)
+        return []
+
+    def idle(self):
+        return not self.pending
+
+    def disarm(self, why):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def make_bench(w, *, script=None, dry_run=False, loadout=LOADOUT, kinds=EB.KINDS, screen=None, frames=None, **cfg):
+    clock = FakeClock()
+    rec = EB.InputRecorder(_Inner(), None, clock)
+    act = ScriptedActuator(w, clock, rec, script, dry_run)
+    cfg.setdefault("ticket_timeout_s", 2.0)
+    bench = EB.Bench(EB.build_schedule(loadout, kinds, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS), act,
+                     gd=GD, slot=0, clock=clock, spot=lambda obs, t: (40.0 + 25.0 * len(w.towers), 120.0),
+                     pickups=lambda st: w.pickups(), screen=screen, recorder=rec, cfg=EB.BenchConfig(**cfg))
+    return bench, FakeFeed(w, clock, frames), act
+
+
+def verdicts(rows):
+    return [(r["kind"], r["verdict"]) for r in rows if r["kind"] != "cleanup"]
+
+
+EXPECTED = ([("place", "landed")] * 3 + [("upgrade", "landed")] * 2 + [("sell", "landed"), ("collect", "landed")]
+            + [("boost", "landed")] * 2 + [("boost", "unavailable")] * 2 + [("send", "unavailable")] * 2
+            + [("toggle", "unavailable")] * 2 + [("ability", "skipped"), ("power", "landed"), ("target", "landed")])
+
+
+def test_bench_core_runs_every_kind_and_judges_by_memory():
+    w = FakeWorld(cash=3000.0)
+    bench, feed, act = make_bench(w, screen=lambda: PR.ScreenRead("UNKNOWN", HUD))
+    rows = bench.run(feed)
+    assert verdicts(rows) == EXPECTED, rows
+    assert bench.ended == "schedule done"
+    by = {r["item"]: r for r in rows}
+    farm = by["PlaceTower BananaFarm"]
+    assert farm["evidence"]["event"] == "tower_placed" and farm["field"].startswith("event tower_placed")
+    assert farm["clicks"] == [{"t": farm["clicks"][0]["t"], "kind": "click", "x": 101.0, "y": 600.0}]
+    assert farm["t_submit"] <= farm["t_first_input"] <= farm["t_effect"]
+    assert bench.placed == [(1, "BananaFarm"), (2, "GlueGunner"), (3, "BombTower")]
+    # the first tower (the farm) is upgraded on both paths, the last (the bomb) sold, the glue gunner retargeted
+    assert by["UpgradeTower path 1 on the first tower"]["target"].startswith("BananaFarm #1 path 1")
+    assert by["SellTower on the last tower"]["evidence"] == {"event": "tower_sold", "tower_id": 3, "value": 385}
+    assert by["SetTargeting next mode on the first tower that targets"]["target"] == "GlueGunner #2 First -> Last"
+    assert by["CollectAt the first banana of our field"]["target"].startswith("banana 0xba7a")
+    # cash 3000 - 1975 (towers) - 650 (upgrades) + 385 (sale) + 25 (banana) = 785: +2 and +15 bought, not +70 / +700
+    b70 = by["IncomeBoost +70 for $1000 (income_boost:2)"]
+    assert b70["reason"].startswith("cash") and "waited 30 s" in b70["reason"]
+    assert all("unavailable in practice" in r["reason"] for r in rows if r["kind"] in ("send", "toggle"))
+    assert "CIncomeBoostScreen_Tablet" in by["SendBloons RedGroup1 (send panel page 0)"]["reason"]
+    assert by["UseAbility on the first tower with an ability"]["reason"] == "no own tower with an ability"
+    assert w.income == 117.0 and act.closed is False
+
+
+def test_ability_refused_by_the_pending_layout_button_is_unavailable():
+    w = FakeWorld(cash=3000.0)
+    bench, feed, act = make_bench(w, loadout=("GlueGunner",), kinds=("place", "ability"))
+    w.towers[99] = SimpleNamespace(id=99, type_name="GlueGunner", x=1.0, y=1.0, p1=0, p2=0, targeting="First",
+                                   ability_ready=((0, 0.0),), sell_value=1)
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "landed"), ("ability", "unavailable")]
+    assert "button 'ability' is pending" in rows[1]["reason"]
+
+
+def test_an_action_whose_verify_never_comes_is_failed_and_the_bench_goes_on():
+    w = FakeWorld(cash=3000.0)
+    bench, feed, act = make_bench(w, script={"upgrade": "never", "sell": "verify_failed"},
+                                  kinds=("place", "upgrade", "sell", "power", "target"))
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "landed")] * 3 + [("upgrade", "failed")] * 2 + [
+        ("sell", "failed"), ("power", "landed"), ("target", "landed")]
+    up = rows[3]
+    assert up["reason"] == "the actuator gave no result within 2 s" and up["evidence"] is None
+    assert rows[5]["reason"] == "verify failed: scripted"
+    # the failed sale changed nothing: the bomb tower is still the bench's and on the board
+    assert bench.sold == set() and 3 in w.towers
+
+
+def test_a_raising_action_is_failed_and_the_bench_goes_on():
+    w = FakeWorld(cash=3000.0)
+    bench, feed, act = make_bench(w, script={"place": "raise"}, kinds=("place", "upgrade", "power"))
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "failed")] * 3 + [("upgrade", "skipped")] * 2 + [("power", "landed")]
+    assert rows[0]["reason"] == "error: submit raised RuntimeError: scripted place error"
+
+
+def test_dry_run_rows_are_dry_run_and_the_dependent_items_skip():
+    w = FakeWorld(cash=3000.0)
+    bench, feed, act = make_bench(w, dry_run=True, kinds=("place", "upgrade", "sell", "boost"))
+    rows = bench.run(feed)
+    assert verdicts(rows)[:3] == [("place", "dry-run")] * 3
+    assert verdicts(rows)[3:6] == [("upgrade", "skipped")] * 2 + [("sell", "skipped")]
+    # the boosts the cash covers (no effect in a dry run: the cash stays 3000), not the 7500 one
+    assert verdicts(rows)[6:] == [("boost", "dry-run")] * 3 + [("boost", "unavailable")]
+
+
+def test_the_feed_ending_leaves_the_rest_not_run():
+    w = FakeWorld(cash=0.0, income=0.0)
+    bench, feed, act = make_bench(w, kinds=("place", "target"), frames=20)
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "not run")] * 3 + [("target", "not run")]
+    assert "no frame for 30 s" in rows[0]["reason"] and bench.ended.startswith("no frame")
+
+
+def test_a_tower_panel_left_open_is_closed_before_the_next_action():
+    w = FakeWorld(cash=3000.0)
+    panel = [HUD + (EB.TOWER_PANEL,)]
+
+    def screen():
+        return PR.ScreenRead("UNKNOWN", panel[0])
+
+    bench, feed, act = make_bench(w, kinds=("place",), loadout=("GlueGunner",), screen=screen)
+
+    def observe(st, inner=act.observe):
+        if any(isinstance(t.action, EB.Deselect) for t in act.pending):
+            panel[0] = HUD
+        return inner(st)
+
+    act.observe = observe
+    rows = bench.run(feed)
+    assert [r["kind"] for r in rows] == ["cleanup", "place"]
+    assert isinstance(act.submitted[0], EB.Deselect) and isinstance(act.submitted[1], PlaceTower)
+    assert rows[1]["verdict"] == "landed" and rows[1]["screen_before"] == list(HUD)
+
+
+def test_collect_check_is_the_pickup_record_gone_or_expired():
+    from bloonsim.screen.actuator import PlanError
+
+    p = EB.BenchPlanner.__new__(EB.BenchPlanner)  # only memory_check / pickups are used
+    reads = {"r": EB.PickupRead((EB.Pickup(7, 50.0, 50.0, False, 1.0, 15.0),), 0)}
+    p.pickups = lambda est: reads["r"]
+    obs = SimpleNamespace(tick=10, me=SimpleNamespace(cash=100.0, income=5.0))
+    est = SimpleNamespace(observation=obs)
+    with pytest.raises(PlanError, match="no banana within 20"):
+        p.memory_check(CollectAt(150.0, 150.0), est)
+    chk = p.memory_check(CollectAt(52.0, 49.0), est)
+    later = SimpleNamespace(observation=SimpleNamespace(tick=12, me=SimpleNamespace(cash=125.0, income=5.0)))
+    assert not chk(later)  # still there
+    reads["r"] = EB.PickupRead((), 1)
+    assert chk(later) and chk.effect()["record"] == "gone" and chk.effect()["cursor_pulls"] == 1
+    # a pickup that ran out of time with no cursor pull is an expiry, not a collection
+    reads["r"] = EB.PickupRead((EB.Pickup(7, 50.0, 50.0, False, 14.9, 15.0),), 0)
+    chk = p.memory_check(CollectAt(50.0, 50.0), est)
+    reads["r"] = EB.PickupRead((EB.Pickup(7, 50.0, 50.0, True, 15.0, 15.0),), 0)
+    assert chk(later) and "expired" in chk.effect()["mismatch"]
+    boost = p.memory_check(EB.IncomeBoost(1, 300.0, 15.0), est)
+    assert not boost(SimpleNamespace(observation=SimpleNamespace(tick=12, me=SimpleNamespace(cash=90.0, income=5.0))))
+    assert boost(SimpleNamespace(observation=SimpleNamespace(tick=12, me=SimpleNamespace(cash=-200.0, income=20.0))))
+    assert boost.effect()["income_after"] == 20.0
+
+
+def test_read_pickups_from_task_records():
+    vt_pick, vt_pull, vt_other = 1, 2, 3
+    tasks = [{"vtable": vt_pick, "ptr": 0x10, "x": 10.0, "y": 20.0, "dead": 0, "elapsed": 1.0, "lifetime": 15.0,
+              "owner_tower_id": 0},
+             {"vtable": vt_pull, "ptr": 0x20, "x": 0.0, "y": 0.0, "dead": 0, "owner_tower_id": 0},
+             {"vtable": vt_other, "ptr": 0x30, "x": 0.0, "y": 0.0, "dead": 0, "owner_tower_id": 5}]
+    snap = SimpleNamespace(frame=lambda s: SimpleNamespace(tasks=tasks) if s == 0 else None)
+    names = {vt_pick: "CCollectableTask", vt_pull: "CCollectCollectableTask", vt_other: "CProjectile"}
+    r = EB.read_pickups(snap, 0, names, xy=lambda s, x, y: (x / 2.0, y / 2.0))
+    assert r.pulls == 1 and r.pickups == (EB.Pickup(0x10, 5.0, 10.0, False, 1.0, 15.0),)
+    assert EB.read_pickups(snap, 1, names) == EB.PickupRead()
+    table = EB.ClassTable({vt_pick: "CCollectableTask"})  # no trace path: unknown vtables stay unknown
+    assert EB.read_pickups(snap, 0, table).pulls == 0
+
+
+def test_report_markdown_has_one_row_per_action():
+    w = FakeWorld(cash=3000.0)
+    bench, feed, act = make_bench(w, kinds=("place", "boost", "send"))
+    rows = bench.run(feed)
+    rep = {"session": "s1", "rows": rows, "t0": bench.t0, "income_boost_offers": list(EB.INCOME_BOOSTS_BUILTIN),
+           "income_boost_source": "built-in"}
+    md = EB.render_md(rep)
+    table = [ln for ln in md.splitlines() if ln.startswith("| ") and "---" not in ln]
+    assert len(table) == 1 + len(rows) + 1 + 4  # header + rows, the boost table's header + 4 buttons
+    assert "| income_boost:3 | 7500 | 700 | 180 | unavailable |" in md
+    assert "## Unavailable / skipped in this mode" in md
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the command on the fake game
+# ------------------------------------------------------------------------------------------------------------------
+class Recorded(PR.PracticeGame):
+    order: list = []
+
+    def enter_practice(self, loadout=PR.DEFAULT_LOADOUT):
+        Recorded.order.append("enter")
+        return super().enter_practice(loadout)
+
+    def leave_match(self, **kw):
+        Recorded.order.append("leave")
+        return super().leave_match(**kw)
+
+    def quit(self):
+        if self.quit_how is None:
+            Recorded.order.append("quit")
+        return super().quit()
+
+
+def _picker_clicks(loadout):
+    picks = PR.loadout_picks(loadout)
+    return len(picks) + max(p[1] for p in picks)
+
+
+def factory_for(store, loadout=LOADOUT):
+    def factory(nav_dir, **kw):
+        Recorded.order.append("launch")
+        store["kw"] = kw
+        fake = FakeGame(practice_route(_picker_clicks(loadout)) + leave_route())
+        g = Recorded(world(fake, Clock(), FakeTrace(fake, list(loadout) + ["DartMonkey"], place_after=999)), nav_dir,
+                     Log(), echo=None)
+        store["fake"], store["game"] = fake, g
+        return g
+
+    return factory
+
+
+def fake_session(store, *, script=None, raise_after=None, interrupt=False):
+    def session(a, game, out, report, *, opener=None, window_finder=None, on_row=None):
+        if interrupt:
+            raise KeyboardInterrupt
+        w = FakeWorld(cash=3000.0)
+        bench, feed, act = make_bench(w, script=script, loadout=a.loadout, kinds=a.kinds,
+                                      screen=game.world.read_screen)
+        bench.on_row = on_row
+        report["bench"], report["mode"] = bench, "Training"
+        store["act"] = act
+        if raise_after is not None:
+            inner = bench.tick
+
+            def tick(st):
+                if len(bench.rows) >= raise_after:
+                    raise RuntimeError("the bench broke")
+                inner(st)
+
+            bench.tick = tick
+        bench.run(feed)
+        return 0
+
+    return session
+
+
+def _args(tmp_path, *extra):
+    return ["--session-dir", str(tmp_path / "s"), "--quiet", *extra]
+
+
+def test_command_launch_enter_bench_leave_quit_writes_the_report(tmp_path):
+    Recorded.order = []
+    store = {}
+    lines = []
+    rc = EB.main(_args(tmp_path, "--armed", "--loadout", ",".join(LOADOUT)), out=lines.append,
+                 practice_game=factory_for(store), session=fake_session(store))
+    assert rc == 0, lines
+    assert Recorded.order == ["launch", "enter", "leave", "quit"] and store["fake"].quit_calls == 1
+    assert store["fake"].cur["classes"] == MM  # left through SURRENDER? and the end screen to the menu
+    sdir = tmp_path / "s"
+    assert store["kw"]["trace_dir"] == str(sdir / "traces") and store["kw"]["stop_file"] == sdir / "traces" / "STOP"
+    rep = json.loads((sdir / "bench.json").read_text())
+    assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == EXPECTED
+    assert rep["armed"] is True and rep["loadout"] == list(LOADOUT) and rep["practice"]["left"] == "ok"
+    assert rep["practice"]["quit"] == "term" and rep["ended"] == "schedule done"
+    assert "CIncomeBoostScreen_Tablet" in rep["screen_at_start"]
+    assert rep["counts"] == {"landed": 11, "unavailable": 6, "skipped": 1}
+    md = (sdir / "bench.md").read_text()
+    assert md.split("## Unavailable")[0].count("| landed |") == 11
+    assert "PlaceTower" not in md.split("## Unavailable")[1].split("## Income")[0]
+    summ = json.loads((sdir / "summary.json").read_text())
+    assert summ["counts"] == rep["counts"] and summ["practice"]["entered"] is True
+
+
+def test_command_kinds_filter(tmp_path):
+    Recorded.order = []
+    store = {}
+    rc = EB.main(_args(tmp_path, "--armed", "--kinds", "target,place"), out=lambda s: None,
+                 practice_game=factory_for(store), session=fake_session(store))
+    assert rc == 0
+    rep = json.loads((tmp_path / "s" / "bench.json").read_text())
+    assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == [("place", "landed")] * 3 + [("target", "landed")]
+    assert rep["kinds"] == ["target", "place"]
+
+
+def test_command_a_verify_that_never_comes_is_recorded_failed(tmp_path):
+    Recorded.order = []
+    store = {}
+    rc = EB.main(_args(tmp_path, "--armed", "--kinds", "place,collect,power"), out=lambda s: None,
+                 practice_game=factory_for(store), session=fake_session(store, script={"collect": "never"}))
+    assert rc == 0
+    rows = json.loads((tmp_path / "s" / "bench.json").read_text())["rows"]
+    assert [(r["kind"], r["verdict"]) for r in rows] == [("place", "landed")] * 3 + [("collect", "failed"),
+                                                                                     ("power", "landed")]
+
+
+@pytest.mark.parametrize("how", ["action", "bench", "interrupt"])
+def test_the_quit_path_runs_when_the_bench_raises(tmp_path, how):
+    Recorded.order = []
+    store = {}
+    kw = {"action": dict(script={"place": "raise"}), "bench": dict(raise_after=2),
+          "interrupt": dict(interrupt=True)}[how]
+    lines = []
+    rc = EB.main(_args(tmp_path, "--armed", "--kinds", "place,power"), out=lines.append,
+                 practice_game=factory_for(store), session=fake_session(store, **kw))
+    assert store["fake"].quit_calls == 1 and Recorded.order[-1] == "quit"
+    rep = json.loads((tmp_path / "s" / "bench.json").read_text())
+    if how == "interrupt":  # Ctrl-C / SIGTERM: straight to the quit, as live.run practice
+        assert Recorded.order == ["launch", "enter", "quit"] and rep["practice"]["stop"] == "interrupted"
+        return
+    assert Recorded.order == ["launch", "enter", "leave", "quit"] and rep["practice"]["left"] == "ok"
+    if how == "action":
+        assert rc == 0
+        assert [(r["kind"], r["verdict"]) for r in rep["rows"]] == [("place", "failed")] * 3 + [("power", "landed")]
+    else:
+        assert rc == EB.EXIT_NAV and rep["error"] == "RuntimeError: the bench broke"
+        assert [r["verdict"] for r in rep["rows"]] == ["landed", "landed", "not run", "not run"]
+        assert any("the bench broke" in s for s in lines)
+
+
+def test_command_refuses_a_present_stop_file_before_launching(tmp_path):
+    Recorded.order = []
+    (tmp_path / "s" / "traces").mkdir(parents=True)
+    (tmp_path / "s" / "traces" / "STOP").write_text("")
+    assert EB.main(_args(tmp_path, "--armed"), out=lambda s: None, practice_game=factory_for({}),
+                   session=fake_session({})) == EB.EXIT_REFUSED
+    assert Recorded.order == []
+    with pytest.raises(SystemExit):
+        EB.main(_args(tmp_path, "--kinds", "place,warp"), out=lambda s: None)
+
+
+def test_navigation_stop_quits_and_writes_the_report(tmp_path):
+    Recorded.order = []
+    store = {}
+
+    def factory(nav_dir, **kw):
+        Recorded.order.append("launch")
+        fake = FakeGame([{"state": "MAIN_MENU", "classes": MM, "detect": "MAIN_MENU",
+                          "finds": {"lobby_screen/play_icon": (340.9, 387.7, 0.9)}},
+                         {"state": "UNKNOWN", "classes": ("CSomethingNewScreen",)}])
+        g = Recorded(world(fake, Clock(), FakeTrace(fake, list(LOADOUT), place_after=999)), nav_dir, Log(), echo=None)
+        store["fake"] = fake
+        return g
+
+    def session(*a, **kw):
+        raise AssertionError("the bench ran without a match")
+
+    rc = EB.main(_args(tmp_path, "--armed"), out=lambda s: None, practice_game=factory, session=session)
+    assert rc == EB.EXIT_NAV and Recorded.order == ["launch", "enter", "quit"] and store["fake"].quit_calls == 1
+    rep = json.loads((tmp_path / "s" / "bench.json").read_text())
+    assert rep["practice"]["entered"] is False and "before the match" in rep["practice"]["stop"]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the real chain on the planted offline Training trace (tests/live/test_run.py)
+# ------------------------------------------------------------------------------------------------------------------
+from test_run import WINDOW, FakeQuartz, _save_calib, _training_opener, training  # noqa: E402,F401
+
+
+@pytest.mark.needs_game_data
+@pytest.mark.parametrize("armed", [False, True], ids=["dry_run", "armed"])
+def test_real_chain_on_the_planted_training_trace(monkeypatch, gd, training, tmp_path, armed):
+    """The guard (offline Training), the calibration (``{map}`` filled), the backend (armed: the fake in-process
+    ring, after the guard), ``ScreenActuator`` + ``BenchPlanner``, the bench on the trace's frames, leave, quit.
+    The trace is a recording: nothing the bench does changes it, so an armed action cannot land."""
+    import bloonsim.live.run as R
+
+    FakeQuartz.made, FakeQuartz.order = [], []
+    monkeypatch.setattr(R, "InProcBackend", FakeQuartz)
+    _save_calib(tmp_path / "calib_park.json")
+    Recorded.order = []
+    store = {}
+    lines = []
+    loadout = ("BananaFarm",)
+    rc = EB.main(_args(tmp_path, "--armed" if armed else "--dry-run", "--calib", str(tmp_path / "calib_{map}.json"),
+                       "--loadout", ",".join(loadout), "--kinds", "place,boost,send,power", "--cash-wait-s", "0.5",
+                       "--boost-wait-s", "0.2", "--power-wait-s", "0.2", "--idle-s", "1"),
+                 opener=_training_opener(gd, training, []), out=lines.append, window_finder=lambda: dict(WINDOW),
+                 practice_game=factory_for(store, loadout))
+    assert rc == 0, lines
+    assert Recorded.order == ["launch", "enter", "leave", "quit"]
+    assert FakeQuartz.made == ([True] if armed else [])
+    rep = json.loads((tmp_path / "s" / "bench.json").read_text())
+    assert rep["guard"]["ok"] and rep["mode"] == "Training" and rep["map"] == "park"
+    assert rep["calibration"] == str(tmp_path / "calib_park.json") and rep["calibration_problems"] == []
+    kinds = [r["kind"] for r in rep["rows"]]
+    assert kinds == ["place"] + ["boost"] * 4 + ["send"] * 2 + ["power"], rep["rows"]
+    place = rep["rows"][0]
+    allowed = {"unavailable", "not run"} | ({"failed"} if armed else {"dry-run"})
+    assert place["verdict"] in allowed, place
+    assert all(r["verdict"] == "unavailable" and "unavailable in practice" in r["reason"]
+               for r in rep["rows"] if r["kind"] == "send")
+    if armed and place["verdict"] == "failed":  # clicked through the fake ring in window points, never verified
+        assert place["clicks"] and place["reason"].startswith("verify failed")
+    assert (tmp_path / "s" / "act.jsonl").exists() or not any(r["action"] for r in rep["rows"])
