@@ -286,9 +286,20 @@ LINE = "I accept the ban risk"
 
 
 def _arena_args(tmp_path, *extra):
-    return ["arena", "--calib", str(tmp_path / "calib_{map}_{side}.json"), "--trace-dir", str(tmp_path),
-            "--workers", "0", "--shots-dir", str(tmp_path / "shots"), "--actuation-log", str(tmp_path / "act.jsonl"),
-            "--latency-log", str(tmp_path / "lat.jsonl"), "--summary", str(tmp_path / "sum.json"), "--quiet", *extra]
+    return ["arena", "--calib", str(tmp_path / "calib_{map}_{side}.json"), "--session-dir", str(tmp_path),
+            "--trace-dir", str(tmp_path), "--workers", "0", "--shots-dir", str(tmp_path / "shots"),
+            "--actuation-log", str(tmp_path / "act.jsonl"), "--latency-log", str(tmp_path / "lat.jsonl"),
+            "--summary", str(tmp_path / "sum.json"), "--quiet", *extra]
+
+
+@pytest.fixture(autouse=True)
+def session_root(monkeypatch, tmp_path):
+    """The default session dirs' root: never the repo's game_data/live_sessions in a test."""
+    import bloonsim.live.run as R
+
+    root = tmp_path / "live_sessions"
+    monkeypatch.setattr(R, "DEFAULT_SESSION_ROOT", root)
+    return root
 
 
 @pytest.fixture
@@ -337,7 +348,7 @@ def factory_for(steps, store, ref=carousel(0)):
 def test_every_lock_refuses_before_any_launch(tmp_path, mode_file, extra, setup):
     import bloonsim.live.run as R
 
-    once = tmp_path / "arena_nav" / "arena_once.json"
+    once = tmp_path / "nav" / "arena_once.json"
     confirm = no_stdin
     if setup == "stop":
         (tmp_path / "STOP").write_text("")
@@ -372,7 +383,7 @@ def test_a_refused_launch_counts_as_an_attempt(tmp_path, mode_file):
         rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lambda s: None,
                     confirm=no_stdin, arena_game=refused)
         assert rc == R.EXIT_NAV
-        once = json.loads((tmp_path / "arena_nav" / "arena_once.json").read_text())
+        once = json.loads((tmp_path / "nav" / "arena_once.json").read_text())
         assert once["attempts"] == k and not once.get("started")
     assert R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lambda s: None,
                   confirm=no_stdin, arena_game=refused) == R.EXIT_REFUSED
@@ -414,13 +425,16 @@ def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypa
     assert block["result"] == "loss" and block["end_shot"] == "end_loss.png" and block["entered"]
     assert block["left"] == "ok" and block["quit"] == "term" and block["arena"] == "Yellow Stadium"
     assert set(block["shots"]) >= {"lobby_loadout.png", "lobby_wait.png", "in_match_arena.png", "end_loss.png"}
-    once = json.loads((tmp_path / "arena_nav" / "arena_once.json").read_text())
+    once = json.loads((tmp_path / "nav" / "arena_once.json").read_text())
     assert once["started"] is True and once["attempts"] == 1
-    # never a second match
+    # never a second match in this session dir
     store2 = {}
-    assert R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lines.append,
+    lines2 = []
+    assert R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lines2.append,
                   confirm=no_stdin, arena_game=factory_for(steps, store2)) == R.EXIT_REFUSED
     assert "launches" not in store2
+    assert any(s.startswith("refusing arena: the one arena match was played already") and f"session dir {tmp_path}"
+               in s for s in lines2), lines2
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -589,6 +603,165 @@ def test_the_interactive_line_is_asked_when_not_given(monkeypatch, tmp_path, mod
     assert R.main(_arena_args(tmp_path, "--armed", "--online"), out=lambda s: None, confirm=confirm,
                   arena_game=refused) == R.EXIT_NAV
     assert len(asked) == 1 and LINE in asked[0]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# --session-dir: every per-session path defaults into one folder; one match per folder
+# ------------------------------------------------------------------------------------------------------------------
+GO = ("--armed", "--online", "--accept-ban-risk", LINE)
+PATH_KEYS = ("session_dir", "trace_dir", "nav_dir", "once_file", "summary", "latency_log", "decision_log",
+             "actuation_log")
+
+
+def _bare_args(tmp_path, *extra):
+    """Only what a session dir cannot default: the calibration, the shots (reference) dir."""
+    return ["arena", "--calib", str(tmp_path / "calib_{map}_{side}.json"), "--workers", "0",
+            "--shots-dir", str(tmp_path / "shots"), "--quiet", *GO, *extra]
+
+
+def _full_run(monkeypatch, tmp_path, *extra):
+    """A whole arena run on the fake game; returns (rc, printed lines, the store, the paths the session saw)."""
+    import bloonsim.live.run as R
+
+    seen = {}
+
+    def fake_session(a, *, probe, opener, confirm, out, window_finder, sink=None):
+        seen.update({k: getattr(a, k) for k in PATH_KEYS})
+        sink.append({"ended": "match ended", "final": {"result": "win", "my_lives": 50, "opp_lives": 0}})
+        return R.EXIT_OK
+
+    monkeypatch.setattr(R, "_session", fake_session)
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool([]))
+    store = {}
+    steps = arena_route(1, hud_polls=4) + [S("UNKNOWN", POSTMATCH), S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    factory = factory_for(steps, store)
+    store["ref_writer"](tmp_path / "shots")
+    lines = []
+    rc = R.main(_bare_args(tmp_path, *extra), out=lines.append, confirm=no_stdin, arena_game=factory)
+    return rc, lines, store, seen
+
+
+def _refused_launch(store):
+    def refused(nav_dir, **kw):
+        store.setdefault("launches", []).append((nav_dir, kw))
+        raise PR.LaunchRefused("cannot launch: Steam is not running")
+
+    return refused
+
+
+def test_every_session_path_defaults_into_the_session_dir(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    sdir = tmp_path / "match2"
+    rc, lines, store, seen = _full_run(monkeypatch, tmp_path, "--session-dir", str(sdir))
+    assert rc == R.EXIT_OK, lines
+    assert f"session dir {sdir}" in lines
+    assert seen == {"session_dir": str(sdir), "trace_dir": str(sdir / "traces"), "nav_dir": str(sdir / "nav"),
+                    "once_file": str(sdir / "nav" / "arena_once.json"), "summary": str(sdir / "summary.json"),
+                    "latency_log": str(sdir / "lat.jsonl"), "decision_log": str(sdir / "dec.jsonl.gz"),
+                    "actuation_log": str(sdir / "act.jsonl")}
+    kw = store["launches"][0]
+    assert kw["trace_dir"] == str(sdir / "traces") and kw["stop_file"] == sdir / "traces" / "STOP"
+    once = json.loads((sdir / "nav" / "arena_once.json").read_text())
+    assert once["started"] is True and once["attempts"] == 1 and once["session_dir"] == str(sdir)
+    block = json.loads((sdir / "summary.json").read_text())["arena"]
+    assert block["session_dir"] == str(sdir) and block["nav_dir"] == str(sdir / "nav")
+    assert block["once_file"] == str(sdir / "nav" / "arena_once.json") and block["result"] == "win"
+    assert (sdir / "reading.md").is_file() and lines[-1] == (f"reading: {sdir / 'reading.md'} (class verdict; "
+                                                              "first fix: rebuild the position before the fatal "
+                                                              "moment)")
+    assert not (tmp_path / "live_sessions").exists()  # no default dir when one is given
+
+
+def test_a_second_run_in_the_same_session_dir_is_refused_a_new_one_launches(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    sdir = tmp_path / "match2"
+    rc, lines, _, _ = _full_run(monkeypatch, tmp_path, "--session-dir", str(sdir))
+    assert rc == R.EXIT_OK, lines
+    store, lines = {}, []
+    assert R.main(_bare_args(tmp_path, "--session-dir", str(sdir)), out=lines.append, confirm=no_stdin,
+                  arena_game=_refused_launch(store)) == R.EXIT_REFUSED
+    assert "launches" not in store
+    once_path = sdir / "nav" / "arena_once.json"
+    refusal = [s for s in lines if s.startswith("refusing arena: the one arena match was played already")]
+    assert len(refusal) == 1 and str(once_path) in refusal[0] and f"session dir {sdir}" in refusal[0], lines
+    # a fresh session dir allows exactly one new launch
+    new = tmp_path / "match3"
+    assert R.main(_bare_args(tmp_path, "--session-dir", str(new)), out=lambda s: None, confirm=no_stdin,
+                  arena_game=_refused_launch(store)) == R.EXIT_NAV
+    assert len(store["launches"]) == 1 and store["launches"][0][0] == new / "nav"
+    assert json.loads((new / "nav" / "arena_once.json").read_text())["attempts"] == 1
+    assert json.loads(once_path.read_text())["attempts"] == 1  # the played dir untouched
+
+
+def test_the_default_session_dir_is_new_created_and_unique(tmp_path, mode_file, session_root):
+    import bloonsim.live.run as R
+
+    store, seen_dirs = {}, []
+    for _ in range(2):
+        lines = []
+        assert R.main(_bare_args(tmp_path), out=lines.append, confirm=no_stdin,
+                      arena_game=_refused_launch(store)) == R.EXIT_NAV
+        printed = [s[len("session dir "):] for s in lines if s.startswith("session dir ")]
+        assert len(printed) == 1
+        seen_dirs.append(Path(printed[0]))
+    a, b = seen_dirs
+    assert a != b and a.parent == b.parent == session_root
+    assert a.name.startswith("arena_") and b.name.startswith(a.name)  # same second: arena_<t>_2
+    for d in seen_dirs:
+        assert d.is_dir()
+        once = json.loads((d / "nav" / "arena_once.json").read_text())
+        assert once["attempts"] == 1 and once["session_dir"] == str(d)
+        assert json.loads((d / "summary.json").read_text())["arena"]["session_dir"] == str(d)
+    assert [x[0] for x in store["launches"]] == [a / "nav", b / "nav"]
+    assert [x[1]["trace_dir"] for x in store["launches"]] == [str(a / "traces"), str(b / "traces")]
+
+
+def test_new_session_dir_names(tmp_path):
+    import bloonsim.live.run as R
+
+    t = 1_793_750_400.0  # 2026-11-04T00:00:00Z
+    first = R.new_arena_session_dir(tmp_path, now=t)
+    assert first == tmp_path / "arena_20261104T000000Z" and not first.exists()  # created by cmd_arena, not here
+    first.mkdir()
+    assert R.new_arena_session_dir(tmp_path, now=t) == tmp_path / "arena_20261104T000000Z_2"
+    (tmp_path / "arena_20261104T000000Z_2").mkdir()
+    assert R.new_arena_session_dir(tmp_path, now=t) == tmp_path / "arena_20261104T000000Z_3"
+
+
+def test_refused_by_a_flag_creates_no_session_dir(tmp_path, mode_file, session_root):
+    import bloonsim.live.run as R
+
+    args = [x for x in _bare_args(tmp_path) if x != "--online"]
+    assert R.main(args, out=lambda s: None, confirm=no_stdin, arena_game=_refused_launch({})) == R.EXIT_REFUSED
+    assert not session_root.exists()
+
+
+def test_explicit_paths_override_the_session_dir(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    sdir, other = tmp_path / "match2", tmp_path / "elsewhere"
+    rc, lines, store, seen = _full_run(
+        monkeypatch, tmp_path, "--session-dir", str(sdir), "--summary", str(other / "s.json"),
+        "--nav-dir", str(other / "navx"), "--decision-log", str(other / "d.jsonl.gz"),
+        "--trace-dir", str(other / "tr"), "--latency-log", str(other / "l.jsonl"))
+    assert rc == R.EXIT_OK, lines
+    assert seen == {"session_dir": str(sdir), "trace_dir": str(other / "tr"), "nav_dir": str(other / "navx"),
+                    "once_file": str(other / "navx" / "arena_once.json"), "summary": str(other / "s.json"),
+                    "latency_log": str(other / "l.jsonl"), "decision_log": str(other / "d.jsonl.gz"),
+                    "actuation_log": str(sdir / "act.jsonl")}
+    assert store["launches"][0]["stop_file"] == other / "tr" / "STOP"
+    assert json.loads((other / "navx" / "arena_once.json").read_text())["started"] is True
+    assert json.loads((other / "s.json").read_text())["arena"]["session_dir"] == str(sdir)
+    assert (sdir / "reading.md").is_file()  # the reading belongs to the session dir
+    # an explicit once file wins over <nav dir>/arena_once.json
+    once = tmp_path / "once.json"
+    once.write_text(json.dumps({"attempts": 1, "started": True, "started_session": "s9"}))
+    store2, lines2 = {}, []
+    assert R.main(_bare_args(tmp_path, "--session-dir", str(tmp_path / "match4"), "--once-file", str(once)),
+                  out=lines2.append, confirm=no_stdin, arena_game=_refused_launch(store2)) == R.EXIT_REFUSED
+    assert "launches" not in store2 and any(str(once) in s and "s9" in s for s in lines2)
 
 
 def test_pending_buttons_are_refused_at_submit_and_not_capped():

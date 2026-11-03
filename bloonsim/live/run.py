@@ -40,7 +40,11 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   ``nav.jsonl`` row in ``--nav-dir`` (default ``<trace dir>/practice_nav``), the game quit, exit 4. The summary gets a
   ``practice`` block (loadout picked / seen, nav log, how it left, how the game was quit).
 * ``arena`` (ROADMAP E10; the owner's go of 2026-11-02 for one match): the one live online Battle Arena match in
-  Yellow Stadium, the lowest arena. Refused unless ``--armed --online`` (no ``--allow-private`` / ``--allow-mode`` /
+  Yellow Stadium, the lowest arena. One ``--session-dir`` per match (default
+  ``game_data/live_sessions/arena_<UTC start>/``, printed, created when the attempt is recorded): every per-session
+  path not given explicitly defaults into it (:data:`ARENA_SESSION_PATHS`: ``traces/``, ``nav/``, ``summary.json``,
+  ``lat.jsonl``, ``dec.jsonl.gz``, ``act.jsonl``; the once file ``nav/arena_once.json``; the stop file
+  ``traces/STOP``). Refused unless ``--armed --online`` (no ``--allow-private`` / ``--allow-mode`` /
   ``--matches``), the once file (``--once-file``, default ``<nav dir>/arena_once.json``) records no started match and
   fewer than 3 launches, the dylib's mode file says ``matchmaking`` and the line ``I accept the ban risk`` is typed
   (``--accept-ban-risk LINE`` gives it for both locks without a prompt). Launches with
@@ -52,8 +56,8 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   Shots (not when blind) into ``--shots-dir``: ``lobby_loadout.png``, ``lobby_wait.png``, ``in_match_arena.png``,
   ``end_win.png`` / ``end_loss.png`` (``end_arena.png`` when the result is unknown). The summary gets an ``arena``
   block; each match summary a ``final`` block (:func:`final_state`). Once the match started (a normal end, the
-  bot's error or Ctrl-C), after the quit: the match reading (``tools/match_reading.py``) of the session folder (the
-  ``--summary`` file's folder) with the newest ``<session>/traces/validation/*.btrace``, written to
+  bot's error or Ctrl-C), after the quit: the match reading (``tools/match_reading.py``) of the session folder
+  (``--session-dir``) with the newest ``<session>/traces/validation/*.btrace``, written to
   ``<session>/reading.md`` (:func:`write_reading`; never raises, a failure is the file's header), and one line
   naming it with the class and the first fix; ``--no-reading`` turns it off.
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
@@ -1027,14 +1031,49 @@ def reading_line(res: dict[str, Any]) -> str:
 
 
 def _end_reading(a: Any, out: Callable[[str], None]) -> None:
-    """The end-of-session reading (``cmd_arena``): the session folder is the ``--summary`` file's folder."""
+    """The end-of-session reading (``cmd_arena``): the session folder is ``--session-dir`` (else the ``--summary``
+    file's folder)."""
     try:
-        if not a.summary:
+        sdir = getattr(a, "session_dir", None) or (Path(a.summary).parent if a.summary else None)
+        if not sdir:
             out("reading: skipped (no --summary: no session folder)")
             return
-        out(reading_line(write_reading(Path(a.summary).parent, session=getattr(a, "session", None))))
+        out(reading_line(write_reading(Path(sdir), session=getattr(a, "session", None))))
     except (Exception, KeyboardInterrupt) as e:  # never breaks the run's end
         out(f"reading: failed: {type(e).__name__}: {e}")
+
+
+#: ``arena``: the default ``--session-dir`` is ``<this>/arena_<UTC start>`` (a new folder per invocation)
+DEFAULT_SESSION_ROOT = Path(__file__).resolve().parents[2] / "game_data" / "live_sessions"
+#: ``arena``: each per-session path relative to the session dir (an explicit argument overrides it)
+ARENA_SESSION_PATHS = {"trace_dir": "traces", "nav_dir": "nav", "summary": "summary.json", "latency_log": "lat.jsonl",
+                       "decision_log": "dec.jsonl.gz", "actuation_log": "act.jsonl"}
+
+
+def new_arena_session_dir(root: Path | None = None, now: float | None = None) -> Path:
+    """A session dir that does not exist yet: ``<root>/arena_<UTC start>``, ``_2``, ``_3``... when taken (not
+    created here: :func:`cmd_arena` creates it when it records the attempt)."""
+    root = Path(DEFAULT_SESSION_ROOT if root is None else root)
+    base = "arena_" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    cand, k = root / base, 1
+    while cand.exists():
+        k += 1
+        cand = root / f"{base}_{k}"
+    return cand
+
+
+def arena_session_paths(a: Any) -> Path:
+    """Fill the arena's per-session paths on ``a`` from ``a.session_dir`` (default :func:`new_arena_session_dir`):
+    each of :data:`ARENA_SESSION_PATHS` left unset is ``<session dir>/<its name>``, the once file
+    ``<nav dir>/arena_once.json``. Returns the session dir."""
+    sdir = Path(a.session_dir) if getattr(a, "session_dir", None) else new_arena_session_dir()
+    a.session_dir = str(sdir)
+    for key, name in ARENA_SESSION_PATHS.items():
+        if not getattr(a, key, None):
+            setattr(a, key, str(sdir / name))
+    if not getattr(a, "once_file", None):
+        a.once_file = str(Path(a.nav_dir) / "arena_once.json")
+    return sdir
 
 
 def _read_once(path: Path) -> dict[str, Any]:
@@ -1062,16 +1101,18 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         out("refusing arena: it plays exactly one live online Arena match, armed (--armed --online; no "
             "--allow-private / --allow-mode / --matches)")
         return EXIT_REFUSED
+    sdir = arena_session_paths(a)
+    out(f"session dir {sdir}")
     stop_file = Path(a.stop_file) if a.stop_file else Path(a.trace_dir) / "STOP"
     if stop_file.exists():
         out(f"refusing arena: the stop file {stop_file} exists (remove it first)")
         return EXIT_REFUSED
-    nav_dir = Path(a.nav_dir) if a.nav_dir else Path(a.trace_dir) / "arena_nav"
-    once_path = Path(a.once_file) if a.once_file else nav_dir / "arena_once.json"
+    nav_dir = Path(a.nav_dir)
+    once_path = Path(a.once_file)
     once = _read_once(once_path)
     if once.get("started"):
         out(f"refusing arena: the one arena match was played already ({once_path}: session "
-            f"{once.get('started_session')})")
+            f"{once.get('started_session')}; session dir {sdir}: a new match takes a new --session-dir)")
         return EXIT_REFUSED
     if int(once.get("attempts") or 0) >= ARENA_ATTEMPTS:
         out(f"refusing arena: {once.get('attempts')} launches already ({once_path}; at most {ARENA_ATTEMPTS})")
@@ -1107,9 +1148,12 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         a.loadout = tuple(loadouts.choice("practice", "left")["towers"])
         out(f"loadout: {','.join(a.loadout)} (the bot's loadout table)")
     attempt = int(once.get("attempts") or 0) + 1
-    once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=PR.ARENA_ROOM)
+    sdir.mkdir(parents=True, exist_ok=True)
+    once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=PR.ARENA_ROOM,
+                session_dir=str(sdir))
     _write_json(str(once_path), once)
-    block: dict[str, Any] = {"arena": PR.ARENA_ROOM, "attempt": attempt, "once_file": str(once_path),
+    block: dict[str, Any] = {"arena": PR.ARENA_ROOM, "attempt": attempt, "session_dir": str(sdir),
+                             "once_file": str(once_path),
                              "nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
                              "shots_dir": str(a.shots_dir), "loadout": list(a.loadout), "loadout_seen": None,
                              "lobby_reached": False, "entered": False, "final": None, "result": None,
@@ -1331,9 +1375,16 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     ar = sub.add_parser("arena", help="E10: launch the game in matchmaking mode, play ONE live online Battle Arena "
                                       "match in Yellow Stadium (armed, --online), leave, quit")
     _session_args(ar, probe=False)
+    ar.set_defaults(trace_dir=None)  # <session dir>/traces unless given
+    ar.add_argument("--session-dir", default=None,
+                    help="the session's folder (default game_data/live_sessions/arena_<UTC start>/, a new one per "
+                         "run); every per-session path not given defaults into it: --trace-dir traces/, --nav-dir "
+                         "nav/, --once-file nav/arena_once.json, --summary summary.json, --latency-log lat.jsonl, "
+                         "--decision-log dec.jsonl.gz, --actuation-log act.jsonl, the reading reading.md. One match "
+                         "per session dir")
     ar.add_argument("--loadout", type=_loadout_arg, default=None, help="as practice's (the arena lobby's picker)")
     ar.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
-    ar.add_argument("--nav-dir", default=None, help="the navigation's log (default <trace dir>/arena_nav)")
+    ar.add_argument("--nav-dir", default=None, help="the navigation's log (default <session dir>/nav)")
     ar.add_argument("--shots-dir", default="screen_calibration/lobby",
                     help="the arena screens' shots (lobby_loadout / lobby_wait / in_match_arena / end_*.png) and the "
                          "reference first carousel view nav_arena_7.png")
@@ -1345,7 +1396,7 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                          "matchmaking launch and --online); only on the owner's go (2026-11-02: one Yellow Stadium "
                          "match). Default: asked on stdin")
     ar.add_argument("--no-reading", dest="reading", action="store_false",
-                    help="do not write the match reading (<summary's folder>/reading.md, tools/match_reading.py) at "
+                    help="do not write the match reading (<session dir>/reading.md, tools/match_reading.py) at "
                          "the end")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
     r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
