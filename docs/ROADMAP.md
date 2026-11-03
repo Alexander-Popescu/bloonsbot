@@ -13,7 +13,7 @@ is not a gate and not a yardstick.
 
 | # | Milestone | Done when | Status |
 |---|-----------|-----------|--------|
-| 1 | Every action kind lands in a real match | placements, upgrades and sends verified in memory; actuation ok rate above 90 % | open. Match 1: 0 of 23 ok. Merged: lobby picks wait for the picker, popups closed before input, rematch exit. In progress: send panel layout |
+| 1 | Every action kind lands in a real match | placements, upgrades and sends verified in memory; actuation ok rate above 90 % | open. Match 1: 0 of 23 ok. Merged 2026-11-03: lobby picks wait for the picker, popups closed before input, rematch exit, send panel, line follows the loadout, empty-board buy, fork ranking past the break, live spot margin, game-over feed end, per-session folder with automatic reading. Next: match 2 (needs the go) |
 | 2 | First win at Yellow Stadium | one real win | open |
 | 3 | Positive record at Yellow Stadium | more than 5 wins in 10 consecutive matches | open |
 | 4 | Climb | the same record in the next arena, repeated to the top | open |
