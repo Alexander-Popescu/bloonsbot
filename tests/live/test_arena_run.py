@@ -1,0 +1,390 @@
+"""The arena route (``practice.Navigator.enter_arena``) and ``python -m bloonsim.live.run arena`` on a fake game
+(``practice_fakes.py``: nothing launches, nothing reaches a game; ROADMAP E10).
+
+The carousel: paged LEFT to its first view by the page dots (checked on the real shots when they are on disk), the
+left card checked against the reference first view, blind or a repeated view stops before any room click; the room
+click, the matchmaking wait (an opponent, or the timeout), the lobby's picks and READY!, the game screen, the shots.
+The subcommand: every lock refuses before any launch (flags, stop file, mode file, the typed line, the once file);
+the launch asks for matchmaking + the online trace file; the launch preconditions (another BTDB-Steam: the pgrep
+check) refuse; the whole run launch -> arena -> session -> leave (end shot by the result) -> quit, after which a
+second invocation is refused.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from practice_fakes import MM, SELECT_PLAY, Clock, FakeGame, FakeTrace, Log, S, world  # noqa: E402
+from test_practice import FakeProcess, Ready  # noqa: E402
+
+from bloonsim.live import practice as PR  # noqa: E402
+
+ROOMS = MM + ("CRoomSelectScreen",)
+CONNECTING = MM + ("CLiNKMatchmakingScreen",)
+LOBBY = MM + ("CLobbyScreen",)
+HUD = ("CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CIncomeBoostScreen_Tablet")
+END = HUD + ("CEndGameScreen",)
+READY_ART = {"lobby_screen/ready_icon": (1013.9, 712.4, 0.92)}
+LOADOUT = ("BananaFarm", "DartlingGun", "GlueGunner")
+#: BananaFarm and GlueGunner on picker page 1, DartlingGun on page 2: two page turns + three cards
+PICK_INPUTS = 5
+
+
+def carousel(lit: int, card: int = 0, bg: int = 60) -> np.ndarray:
+    """A 218 x 154 frame of the carousel (1/5 of the window's points) with page dot ``lit`` (0-4) lit, a left card
+    logo of shade ``card`` and background ``bg``."""
+    f = np.full((154, 218, 3), bg, np.uint8)
+    for i, x in enumerate(PR.ARENA_DOTS_X):
+        px, py = int(round(x * 218 / PR.REF_WINDOW[0])), int(round(PR.ARENA_DOTS_Y * 154 / PR.REF_WINDOW[1]))
+        f[py - 2:py + 3, px - 2:px + 3] = 230 if i == lit else 130
+    x0, y0, x1, y1 = (int(v / 5) for v in PR.ARENA_LOGO)
+    f[y0:y1, x0:x1] = 100 + card
+    return f
+
+
+class ArenaGame(FakeGame):
+    """FakeGame whose screens may carry a planted frame (``img``)."""
+
+    def grab(self):
+        img = self.cur.get("img")
+        return (img, self.win) if img is not None else super().grab()
+
+
+def arena_route(start_dot: int = 2, *, hud_polls: int | None = None) -> list[dict]:
+    """Main menu -> Quick Play -> BATTLE ARENAS -> the carousel on dot ``start_dot`` (one view per left click down to
+    dot 0) -> the room click -> CONNECTING (a few reads) -> the lobby (5 picker inputs) -> READY! -> waiting -> HUD."""
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (340.9, 387.7, 0.9)}),
+             S("MAIN_MENU", SELECT_PLAY)]
+    steps += [S("MAIN_MENU", ROOMS, img=carousel(d, bg=60 + 10 * d)) for d in range(start_dot, -1, -1)]
+    steps += [S("MAIN_MENU", CONNECTING, polls=3), S("MAIN_MENU", LOBBY)]
+    steps += [S("MAIN_MENU", LOBBY, **({"finds": READY_ART} if k == PICK_INPUTS - 1 else {}))
+              for k in range(PICK_INPUTS)]
+    steps += [S("MAIN_MENU", LOBBY, polls=2), S("UNKNOWN", HUD, polls=hud_polls)]
+    return steps
+
+
+def make(steps, tmp_path, *, ref: np.ndarray | None = carousel(0), queue_s: float = 120.0):
+    fake = ArenaGame(steps)
+    clock = Clock()
+    log = Log()
+    shots = tmp_path / "shots"
+    if ref is not None:
+        from bloonsim.screen.imaging import save_png
+
+        shots.mkdir(parents=True, exist_ok=True)
+        save_png(shots / PR.ARENA_REF, ref)
+    trace = FakeTrace(fake, list(LOADOUT) + ["MonkeyVillage"], place_after=999)
+    pg = PR.PracticeGame(world(fake, clock, trace), tmp_path / "nav", log, echo=None,
+                         timeouts=PR.Timeouts(queue_s=queue_s, match_start_s=180.0))
+    return fake, pg, log, shots
+
+
+def clicks(log):
+    return [r["name"] for r in log.kinds("click")]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the carousel
+# ------------------------------------------------------------------------------------------------------------------
+def _real_shots() -> Path | None:
+    for root in (HERE.parents[1], HERE.parents[3]):  # this checkout, then the main checkout above wt/<branch>
+        d = root / "screen_calibration" / "lobby"
+        if (d / PR.ARENA_REF).is_file():
+            return d
+    return None
+
+
+def test_first_view_by_the_page_dots_on_the_real_shots():
+    d = _real_shots()
+    if d is None:
+        pytest.skip("screen_calibration/lobby/nav_arena*.png not on disk (git-ignored)")
+    from bloonsim.screen.imaging import load_png
+
+    lit = {p.name: PR.first_page_lit(load_png(p)) for p in sorted(d.glob("nav_arena*.png"))}
+    assert lit["nav_arena_7.png"] is True  # Yellow Stadium on the left, dot 1 lit (2026-11-02 16:17)
+    assert [n for n, v in lit.items() if v] == ["nav_arena_7.png"], lit
+    ref = load_png(d / PR.ARENA_REF)
+    assert PR.logo_diff(ref, ref) == 0.0
+    for other in ("nav_arena_6.png", "nav_arena_5.png", "nav_arena.png"):
+        if (d / other).is_file():
+            assert PR.logo_diff(load_png(d / other), ref) > PR.ARENA_LOGO_DIFF, other
+
+
+def test_dots_and_logo_on_planted_frames():
+    assert PR.first_page_lit(carousel(0)) is True
+    assert PR.first_page_lit(carousel(2)) is False
+    assert PR.first_page_lit(np.zeros((154, 218, 3), np.uint8)) is None  # black: blind
+    assert PR.logo_diff(carousel(0), carousel(0)) == 0.0
+    assert PR.logo_diff(carousel(0, card=80), carousel(0)) > PR.ARENA_LOGO_DIFF
+
+
+def test_arena_route_pages_to_the_first_view_and_enters_the_match(tmp_path):
+    fake, pg, log, shots = make(arena_route(2), tmp_path)
+    r = pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert r.has(PR.CLASSES["game"]) and fake.cur["classes"] == HUD
+    names = clicks(log)
+    assert names[:5] == ["main_menu.quick_play", "quick_play.battle_arenas", "arena.page_left", "arena.page_left",
+                         "arena.room_enter"]
+    assert names[5:] == ["arena.picker_right", "arena.tower_card[0]", "arena.tower_card[1]", "arena.picker_right",
+                         "arena.tower_card[2]", "arena.ready"]
+    pts = {r["name"]: (r["x"], r["y"]) for r in log.kinds("click")}
+    assert pts["arena.room_enter"] == PR.ARENA_LEFT_CARD and pts["arena.page_left"] == PR.ARENA_LEFT
+    first = log.kinds("arena_first_page")[0]
+    assert first["left_clicks"] == 2 and first["logo_diff"] == 0.0
+    assert pg.nav.lobby_reached and pg.nav.started
+    assert {p.name for p in shots.iterdir()} >= {"lobby_loadout.png", "lobby_wait.png", "in_match_arena.png",
+                                                 "shots.json"}
+    index = json.loads((shots / "shots.json").read_text())
+    assert index["lobby_loadout.png"]["source"] == "arena" and pg.loadout[:3] == list(LOADOUT)
+
+
+def test_already_on_the_first_view_clicks_no_chevron(tmp_path):
+    fake, pg, log, shots = make(arena_route(0), tmp_path)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert "arena.page_left" not in clicks(log) and "arena.room_enter" in clicks(log)
+
+
+@pytest.mark.parametrize("why", ["blind", "wrong_card", "repeat", "no_reference_dots_never_lit"])
+def test_the_carousel_stops_before_any_room_click(tmp_path, why):
+    steps = arena_route(2)
+    ref = carousel(0)
+    if why == "blind":
+        for s in steps[2:5]:
+            s["img"] = np.zeros((154, 218, 3), np.uint8)
+    elif why == "wrong_card":
+        ref = carousel(0, card=90)
+    elif why == "repeat":
+        steps[3]["img"] = steps[2]["img"]  # the view did not change after a left click
+    else:  # every view different, dot 1 never lit: the click cap
+        ref = None
+        steps[2:5] = [S("MAIN_MENU", ROOMS, img=carousel(3, bg=10 + 5 * k)) for k in range(PR.ARENA_MAX_LEFT + 1)]
+    fake, pg, log, shots = make(steps, tmp_path, ref=ref)
+    with pytest.raises(PR.Abort):
+        pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert "arena.room_enter" not in clicks(log) and not pg.nav.lobby_reached
+    assert log.kinds("unknown") and any(p.name.startswith("unknown_") for p in (tmp_path / "nav").iterdir())
+
+
+def test_no_opponent_within_the_queue_wait_stops_and_nothing_started(tmp_path):
+    steps = arena_route(0)
+    steps[3] = S("MAIN_MENU", CONNECTING)  # matchmaking forever
+    fake, pg, log, shots = make(steps, tmp_path, queue_s=30.0)
+    with pytest.raises(PR.Abort, match="arena: opponent"):
+        pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert not pg.nav.lobby_reached and not pg.nav.started
+    assert clicks(log)[-1] == "arena.room_enter"
+
+
+def test_launch_passes_matchmaking_and_the_online_file_and_the_pgrep_check_refuses(tmp_path):
+    fp = FakeProcess(problems=["another BTDB-Steam is running (pid 5)"])
+    with pytest.raises(PR.LaunchRefused, match="another BTDB-Steam"):
+        PR.PracticeGame.launch(tmp_path, log=Log(), process=fp, echo=lambda s: None, allow_matchmaking=True,
+                               online_file=True)
+    assert fp.launched == []
+
+    def world_factory(proc, *, stop_file, log, echo):
+        return PR.World(proc=proc, read_screen=None, grab=None,
+                        backend=SimpleNamespace(wait_ready=lambda t, alive=None: (True, "")))
+
+    fp = FakeProcess(ready=Ready(True))
+    PR.PracticeGame.launch(tmp_path, log=Log(), process=fp, echo=lambda s: None, world_factory=world_factory,
+                           allow_matchmaking=True, online_file=True)
+    kw = fp.launched[0]
+    assert kw["allow_matchmaking"] is True and kw["online_file"] is True and kw["features"] == "trace,ring,screen,input"
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# python -m bloonsim.live.run arena
+# ------------------------------------------------------------------------------------------------------------------
+LINE = "I accept the ban risk"
+
+
+def _arena_args(tmp_path, *extra):
+    return ["arena", "--calib", str(tmp_path / "calib_{map}_{side}.json"), "--trace-dir", str(tmp_path),
+            "--workers", "0", "--shots-dir", str(tmp_path / "shots"), "--actuation-log", str(tmp_path / "act.jsonl"),
+            "--latency-log", str(tmp_path / "lat.jsonl"), "--summary", str(tmp_path / "sum.json"), "--quiet", *extra]
+
+
+@pytest.fixture
+def mode_file(monkeypatch, tmp_path):
+    import bloonsim.live.run as R
+
+    p = tmp_path / "btdb_recorder.mode"
+    p.write_text("matchmaking\n")
+    monkeypatch.setattr(R, "MODE_FILE", p)
+    return p
+
+
+def no_stdin(prompt):
+    raise AssertionError(f"asked on stdin: {prompt}")
+
+
+def factory_for(steps, store, ref=carousel(0)):
+    def factory(nav_dir, **kw):
+        store.setdefault("launches", []).append(kw)
+        fake = ArenaGame(steps)
+        trace = FakeTrace(fake, list(LOADOUT) + ["MonkeyVillage"], place_after=999)
+        g = PR.PracticeGame(world(fake, Clock(), trace), nav_dir, Log(), echo=None, timeouts=kw.get("timeouts"))
+        store["fake"], store["game"] = fake, g
+        return g
+
+    if ref is not None:
+        from bloonsim.screen.imaging import save_png
+
+        store["ref_writer"] = lambda d: (d.mkdir(parents=True, exist_ok=True), save_png(d / PR.ARENA_REF, ref))
+    return factory
+
+
+@pytest.mark.parametrize("extra,setup", [
+    (["--online", "--accept-ban-risk", LINE], None),  # no --armed
+    (["--armed", "--accept-ban-risk", LINE], None),  # no --online
+    (["--armed", "--online", "--matches", "2", "--accept-ban-risk", LINE], None),
+    (["--armed", "--online", "--allow-private", "--accept-ban-risk", LINE], None),
+    (["--armed", "--online", "--accept-ban-risk", LINE], "stop"),
+    (["--armed", "--online", "--accept-ban-risk", LINE], "mode_default"),
+    (["--armed", "--online", "--accept-ban-risk", LINE], "mode_missing"),
+    (["--armed", "--online", "--accept-ban-risk", "I accept"], None),  # a wrong line
+    (["--armed", "--online"], "eof"),  # no line on stdin
+    (["--armed", "--online", "--accept-ban-risk", LINE], "started"),
+    (["--armed", "--online", "--accept-ban-risk", LINE], "three_attempts"),
+])
+def test_every_lock_refuses_before_any_launch(tmp_path, mode_file, extra, setup):
+    import bloonsim.live.run as R
+
+    once = tmp_path / "arena_nav" / "arena_once.json"
+    confirm = no_stdin
+    if setup == "stop":
+        (tmp_path / "STOP").write_text("")
+    elif setup == "mode_default":
+        mode_file.write_text("default\n")
+    elif setup == "mode_missing":
+        mode_file.unlink()
+    elif setup == "eof":
+        def confirm(prompt):
+            raise EOFError
+    elif setup == "started":
+        once.parent.mkdir(parents=True)
+        once.write_text(json.dumps({"attempts": 1, "started": True, "started_session": "s1"}))
+    elif setup == "three_attempts":
+        once.parent.mkdir(parents=True)
+        once.write_text(json.dumps({"attempts": 3, "started": False}))
+    store = {}
+    lines = []
+    rc = R.main(_arena_args(tmp_path, *extra), out=lines.append, confirm=confirm,
+                arena_game=factory_for([], store))
+    assert rc == R.EXIT_REFUSED, lines
+    assert "launches" not in store
+
+
+def test_a_refused_launch_counts_as_an_attempt(tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    def refused(nav_dir, **kw):
+        raise PR.LaunchRefused("cannot launch: another BTDB-Steam is running (pid 5)")
+
+    for k in range(1, 4):
+        rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lambda s: None,
+                    confirm=no_stdin, arena_game=refused)
+        assert rc == R.EXIT_NAV
+        once = json.loads((tmp_path / "arena_nav" / "arena_once.json").read_text())
+        assert once["attempts"] == k and not once.get("started")
+    assert R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lambda s: None,
+                  confirm=no_stdin, arena_game=refused) == R.EXIT_REFUSED
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert "another BTDB-Steam" in block["stop"]
+
+
+def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    seen = {}
+
+    def fake_session(a, *, probe, opener, confirm, out, window_finder, sink=None):
+        seen["online_line"] = confirm("armed in a live online Arena match: ...")
+        seen["online"], seen["armed"], seen["max_ticks"] = a.online, a.armed, a.max_ticks
+        sink.append({"ended": "match ended", "final": {"result": "loss", "my_lives": 0, "opp_lives": 120}})
+        return R.EXIT_OK
+
+    monkeypatch.setattr(R, "_session", fake_session)
+    store = {}
+    steps = arena_route(1, hud_polls=4) + [S("END_GAME", END, finds={"in_game_pop_ups/home_icon": (136.8, 688.9,
+                                                                                                       0.83)}),
+                                           S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    factory = factory_for(steps, store)
+    store["ref_writer"](tmp_path / "shots")
+    lines = []
+    rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE, "--max-ticks", "60000",
+                            "--loadout", ",".join(LOADOUT)),
+                out=lines.append, confirm=no_stdin, arena_game=factory)
+    assert rc == R.EXIT_OK, lines
+    kw = store["launches"][0]
+    assert kw["allow_matchmaking"] is True and kw["online_file"] is True and kw["stop_file"] == tmp_path / "STOP"
+    assert seen == {"online_line": LINE, "online": True, "armed": True, "max_ticks": 60000}
+    fake = store["fake"]
+    assert fake.quit_calls == 1 and fake.cur["classes"] == MM
+    names = clicks(store["game"].log)
+    assert names[-1] == "end.home" and "hud.quit" not in names  # the match ended by itself: no surrender
+    assert (tmp_path / "shots" / "end_loss.png").is_file()
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert block["result"] == "loss" and block["end_shot"] == "end_loss.png" and block["entered"]
+    assert block["left"] == "ok" and block["quit"] == "term" and block["arena"] == "Yellow Stadium"
+    assert set(block["shots"]) >= {"lobby_loadout.png", "lobby_wait.png", "in_match_arena.png", "end_loss.png"}
+    once = json.loads((tmp_path / "arena_nav" / "arena_once.json").read_text())
+    assert once["started"] is True and once["attempts"] == 1
+    # never a second match
+    store2 = {}
+    assert R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lines.append,
+                  confirm=no_stdin, arena_game=factory_for(steps, store2)) == R.EXIT_REFUSED
+    assert "launches" not in store2
+
+
+def test_the_interactive_line_is_asked_when_not_given(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    asked = []
+
+    def confirm(prompt):
+        asked.append(prompt)
+        return LINE
+
+    def refused(nav_dir, **kw):
+        raise PR.LaunchRefused("cannot launch: Steam is not running")
+
+    assert R.main(_arena_args(tmp_path, "--armed", "--online"), out=lambda s: None, confirm=confirm,
+                  arena_game=refused) == R.EXIT_NAV
+    assert len(asked) == 1 and LINE in asked[0]
+
+
+def test_pending_buttons_are_refused_at_submit_and_not_capped():
+    """The arena HUD's send panel is pending: a SendBloons can only fail before any input, so the actuator writes a
+    ``pending:`` row and does not count it towards the rate / action caps (else the bot's eco sends disarm it)."""
+    from bloonsim.live.actuate import MemoryActionPlanner, ScreenActuator
+    from bloonsim.match.actions import PlaceTower, SendBloons
+    from bloonsim.screen.actuator import DryRunBackend
+
+    layout = SimpleNamespace(name="tablet", options={"pending_buttons": ["send_panel", "send:", "ability"]})
+    planner = MemoryActionPlanner.__new__(MemoryActionPlanner)
+    planner.calib = SimpleNamespace(layout=layout)
+    assert "send_panel" in planner.pending_reason(SendBloons("RedGroup1"))
+    assert planner.pending_reason(PlaceTower("DartMonkey", 10.0, 10.0)) is None
+
+    submitted = []
+    ex = SimpleNamespace(backend=DryRunBackend(echo=False), planner=planner, clock=lambda: 0.0, verify=False,
+                         submit=lambda action: submitted.append(action) or SimpleNamespace(seq=len(submitted)))
+    act = ScreenActuator(SimpleNamespace(), ex, max_rate_s=1.0, max_actions=3, dry_run=True)
+    for _ in range(50):
+        assert act.submit(SendBloons("RedGroup1"), decision=1, tick=10, early=False) is None
+    assert act.disarmed is None and submitted == [] and act.pending == {"SendBloons": 50}
+    assert all(r["reason"].startswith("pending: ") for r in act.rows)
+    act.submit(PlaceTower("DartMonkey", 10.0, 10.0), decision=2, tick=11, early=False)
+    assert len(submitted) == 1 and act.summary()["pending"] == {"SendBloons": 50}

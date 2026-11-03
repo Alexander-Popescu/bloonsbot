@@ -159,6 +159,87 @@ QUIT_YES = (690.0, 540.0)
 #: Escape does not close it; a map click does, and sets the aim point there)
 AIM_CLOSE = (300.0, 350.0)
 
+#: the BATTLE ARENAS route (ROADMAP E10, ``live.run arena``). Quick Play's BATTLE ARENAS button (CSelectPlayScreen, run
+#: 3 2026-11-01: the top of five); the room carousel (CRoomSelectScreen, runs 4-6 and 2026-11-02 16:17,
+#: ``nav_arena*.png``): three cards per view, one card per LEFT chevron click, opened on the room last used; the first
+#: view (page dot 1 lit) holds Yellow Stadium (entry 5, the lowest arena) on the LEFT, White Wasteland in the centre
+ARENAS_FIXED = (540.0, 364.0)
+ARENA_LEFT = (63.0, 401.0)
+#: the left card's "Entry Cost" box (the private rooms' "Enter Battle!" sat there: (180, 450), runs 9-12 entered
+#: CONNECTING from it); x 200 keeps clear of the left chevron drawn over the card's left edge (x 22-97)
+ARENA_LEFT_CARD = (200.0, 455.0)
+ARENA_ROOM = "Yellow Stadium"
+#: the carousel's five page dots (window points; dot 1 at frame px (933, 1307) of the 2178 x 1540 shots)
+ARENA_DOTS_X = (466.6, 505.2, 543.9, 582.5, 621.2)
+ARENA_DOTS_Y = 653.5
+#: a dot is lit when its brightness (0-255, the brightest channel) is this far above every other dot's
+ARENA_DOT_MARGIN = 25.0
+#: left clicks at most (2026-11-02 16:17: eight views, seven clicks from the last to the first). Blind (black
+#: captures) the carousel is never clicked: whether it stops at the first view or wraps is not known, and a wrong
+#: card can cost up to 25,000 medallions
+ARENA_MAX_LEFT = 10
+#: the reference first view (``screen_calibration/lobby/nav_arena_7.png``, git-ignored): its left card's logo region
+#: (window points x0, y0, x1, y1) must match the live frame's to this mean absolute difference (0-255)
+ARENA_REF = "nav_arena_7.png"
+ARENA_LOGO = (20.0, 115.0, 330.0, 250.0)
+ARENA_LOGO_DIFF = 30.0
+
+
+def logo_diff(frame: Any, ref: Any) -> float | None:
+    """Mean absolute difference (0-255) of the left card's logo region (:data:`ARENA_LOGO`) of two carousel frames
+    (each scaled from REF_WINDOW points to its own pixels; None when a frame is unusable or the sizes differ)."""
+    try:
+        import numpy as np
+
+        crops = []
+        for f in (frame, ref):
+            h, w = int(f.shape[0]), int(f.shape[1])
+            x0, y0, x1, y1 = (int(v * s) for v, s in zip(ARENA_LOGO, (w / REF_WINDOW[0], h / REF_WINDOW[1]) * 2))
+            crops.append(np.asarray(f[y0:y1, x0:x1, :3], dtype=np.int16))
+        if crops[0].shape != crops[1].shape or crops[0].size == 0:
+            return None
+        return float(np.mean(np.abs(crops[0] - crops[1])))
+    except Exception:  # noqa: BLE001 - a fake frame
+        return None
+
+
+def frame_diff(a: Any, b: Any) -> float | None:
+    """Mean absolute difference of two frames (0-255); None when one is missing or the shapes differ."""
+    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
+        return None
+    import numpy as np
+
+    return float(np.mean(np.abs(a.astype(np.int16) - b.astype(np.int16))))
+
+
+def arena_dots(frame: Any) -> list[float] | None:
+    """The five page dots' brightness on a capture of the room carousel (None: black / no pixels)."""
+    if is_black(frame):
+        return None
+    try:
+        h, w = int(frame.shape[0]), int(frame.shape[1])
+    except Exception:  # noqa: BLE001 - a fake frame
+        return None
+    out = []
+    for x in ARENA_DOTS_X:
+        px, py = x * w / REF_WINDOW[0], ARENA_DOTS_Y * h / REF_WINDOW[1]
+        r = max(2, int(round(3.0 * w / REF_WINDOW[0])))
+        box = frame[max(0, int(py) - r): int(py) + r + 1, max(0, int(px) - r): int(px) + r + 1]
+        if box.size == 0:
+            return None
+        out.append(float(box[..., :3].max(axis=-1).mean()) if box.ndim == 3 else float(box.mean()))
+    return out
+
+
+def first_page_lit(frame: Any) -> bool | None:
+    """Whether the carousel shows its first view (dot 1 lit, every other dot ARENA_DOT_MARGIN darker); None when
+    the frame cannot tell (black: blind)."""
+    d = arena_dots(frame)
+    if d is None:
+        return None
+    return d[0] - max(d[1:]) >= ARENA_DOT_MARGIN
+
+
 #: the loadout stage's tower picker (CLobbyScreen, runs 15-17: ``nav_picker_<n>.png``, ``nav_private_loadout.png``):
 #: a grid of four visible columns x two rows; the right chevron scrolls it three columns per click until the last
 #: column is in view (page 3 moved one column only). Card centres: columns x 193 / 274 / 354 / 431, rows y 455 / 556
@@ -364,6 +445,11 @@ class Navigator:
         self.win: Any = None
         self.last_frame: Any = None  # the frame of the last save()
         self._last_classes: tuple[str, ...] | None = None
+        #: the arena: where its named shots go, the end screen's shot name, how far the walk got
+        self.shots_dir: Path | None = None
+        self.end_name: str | None = None
+        self.lobby_reached = False
+        self.started = False
 
     # ---- primitives ----
     def say(self, msg: str) -> None:
@@ -649,17 +735,148 @@ class Navigator:
         self.press("battle_school.practice", T_PRACTICE, PRACTICE_FIXED)
         return r, False
 
-    def pick_loadout(self, picks: Sequence[tuple[str, int, tuple[float, float]]]) -> None:
+    def pick_loadout(self, picks: Sequence[tuple[str, int, tuple[float, float]]], prefix: str = "training") -> None:
         """The loadout stage: page the picker right (:data:`PICKER_RIGHT`) to each pick's page and click its card;
         the picks fill the loadout's slots in click order (runs 15-17: the trace's setup record holds them)."""
         page = 0
         for i, (tower, want, (x, y)) in enumerate(picks):
             while page < want:
-                self.click(PICKER_RIGHT[0], PICKER_RIGHT[1], "training.picker_right", "fixed", page=page + 1)
+                self.click(PICKER_RIGHT[0], PICKER_RIGHT[1], f"{prefix}.picker_right", "fixed", page=page + 1)
                 self.sleep(1.0)
                 page += 1
-            self.click(x, y, f"training.tower_card[{i}]", "fixed", page=page, tower=tower)
+            self.click(x, y, f"{prefix}.tower_card[{i}]", "fixed", page=page, tower=tower)
             self.sleep(0.8)
+
+    # ---- the arena (ROADMAP E10) ----
+    def keep(self, name: str, shows: str) -> bool:
+        """A named shot into ``shots_dir`` (``screen_calibration/lobby/``, its ``shots.json`` updated) when the
+        capture is not black; False (logged ``skipped``) when blind or there is no ``shots_dir``."""
+        from bloonsim.screen.imaging import save_png
+
+        if self.shots_dir is None:
+            return False
+        frame, win = self.grab()
+        if is_black(frame):
+            self.skipped[name] = "black capture (blind)"
+            self.log.row("skipped", file=name, reason="black capture (blind)")
+            self.say(f"  skipped {name}: black capture (blind)")
+            return False
+        d = Path(self.shots_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        save_png(d / name, frame)
+        r = self.read()
+        index = load_index(d)
+        row = shot_row(name, frame, win)
+        row.update(shows=shows, state=r.state, classes=list(r.classes), diagnostic=False, source="arena")
+        index[name] = row
+        (d / "shots.json").write_text(json.dumps(index, indent=1), encoding="utf-8")
+        self.log.row("capture", file=str(d / name), state=r.state, classes=list(r.classes),
+                     frame=[row["frame_w"], row["frame_h"]], window=[row["w"], row["h"]])
+        self.taken.append(name)
+        self.say(f"  saved {d / name}")
+        return True
+
+    def end_shot(self) -> None:
+        """The end screen's shot: ``end_training.png`` when wanted (the tool), and ``end_name`` (the arena's
+        ``end_win.png`` / ``end_loss.png``) into ``shots_dir``."""
+        self.shot("end_training.png")
+        if self.end_name:
+            self.keep(self.end_name, "the arena match's end screen")
+
+    def open_arenas(self) -> ScreenRead:
+        """Main menu -> Quick Play (CSelectPlayScreen) -> BATTLE ARENAS (:data:`ARENAS_FIXED`) -> the room carousel
+        (CRoomSelectScreen under CMainMenuScreen). Nothing on the carousel is clicked here."""
+        base = self.main_menu("arena: main menu")
+        self.press("main_menu.quick_play", T_QUICK, QUICK_FIXED)
+        r = self.wait("arena: quick play menu", CLASSES["select_play"], change_from=base.classes)
+        self.sleep(1.5)
+        self.click(ARENAS_FIXED[0], ARENAS_FIXED[1], "quick_play.battle_arenas", "fixed")
+        r = self.wait("arena: room carousel", CLASSES["rooms"], change_from=r.classes)
+        if r.has(CLASSES["matchmaking"]) or r.has(CLASSES["lobby"]) or r.has(CLASSES["game"]):
+            raise self.unknown("arena: room carousel", r, "a matchmaking / lobby / game screen right after BATTLE "
+                                                           "ARENAS (stopped)")
+        self.log.row("arena_screen", classes=list(r.classes))
+        self.sleep(2.0)
+        return r
+
+    def first_arena_page(self, rooms: ScreenRead) -> None:
+        """Page the carousel LEFT until its first view (page dot 1 lit: :func:`first_page_lit`), then check the left
+        card against the reference first view (:data:`ARENA_REF` in ``shots_dir``, :func:`logo_diff`). Stops (unknown
+        shot) when blind, when a page repeats before the first view, after :data:`ARENA_MAX_LEFT` clicks, or when
+        the left card is not the reference's."""
+        frames: list[Any] = []
+        for k in range(ARENA_MAX_LEFT + 1):
+            frame, _win = self.grab()
+            lit = first_page_lit(frame)
+            dots = arena_dots(frame)
+            self.log.row("arena_page", left_clicks=k, dots=None if dots is None else [round(v) for v in dots],
+                         first=lit)
+            if lit is None:
+                raise self.unknown("arena: rooms", self.read(), "blind (black capture) at the room carousel: the "
+                                                                 "lowest arena's card cannot be verified (stopped "
+                                                                 "before any room click)")
+            if lit:
+                break
+            if any((d := frame_diff(f, frame)) is not None and d < 2.0 for f in frames):
+                raise self.unknown("arena: rooms", self.read(), "a carousel view repeated before the first view "
+                                                                 "(stopped before any room click)")
+            frames.append(frame)
+            if k == ARENA_MAX_LEFT:
+                raise self.unknown("arena: rooms", self.read(), f"no first view after {ARENA_MAX_LEFT} left clicks")
+            self.click(ARENA_LEFT[0], ARENA_LEFT[1], "arena.page_left", "fixed", page=k + 1)
+            self.sleep(1.5)
+            now = self.read()
+            if now.classes != rooms.classes:
+                raise self.unknown("arena: rooms", now, "the page turn left the room carousel (stopped)")
+        ref = None
+        if self.shots_dir is not None and (Path(self.shots_dir) / ARENA_REF).is_file():
+            from bloonsim.screen.imaging import load_png
+
+            ref = load_png(Path(self.shots_dir) / ARENA_REF)
+        diff = None if ref is None else logo_diff(frame, ref)
+        self.log.row("arena_first_page", left_clicks=k, reference=ARENA_REF if ref is not None else None,
+                     logo_diff=None if diff is None else round(diff, 2))
+        if ref is not None and (diff is None or diff > ARENA_LOGO_DIFF):
+            raise self.unknown("arena: rooms", self.read(), f"the first view's left card is not {ARENA_ROOM} (logo "
+                                                             f"difference {diff} > {ARENA_LOGO_DIFF:g})")
+
+    def enter_arena(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT) -> ScreenRead:
+        """The arena match (module docstring of ``live.run`` ``arena``): :meth:`open_arenas` ->
+        :meth:`first_arena_page` -> the left card (Yellow Stadium) -> matchmaking (CLiNKMatchmakingScreen; up to
+        ``queue_s`` for an opponent) -> the lobby (CLobbyScreen: ``lobby_loadout.png``; ``loadout`` picked; READY!:
+        ``lobby_wait.png``) -> the game screen (``in_match_arena.png``). ``lobby_reached`` / ``started`` say how
+        far it got (``started``: the match counts as the one match)."""
+        picks = loadout_picks(loadout) if loadout else []
+        self.say("battle arena match ...")
+        rooms = self.open_arenas()
+        self.first_arena_page(rooms)
+        self.click(ARENA_LEFT_CARD[0], ARENA_LEFT_CARD[1], "arena.room_enter", "fixed", room=ARENA_ROOM)
+        r = self.wait("arena: matchmaking", f"{CLASSES['matchmaking']}|{CLASSES['lobby']}", 20.0,
+                      change_from=rooms.classes, queue_ok=True)
+        self.log.row("arena_queue", classes=list(r.classes))
+        if not r.has(CLASSES["lobby"]):
+            self.say(f"  matchmaking (up to {self.t.queue_s:g} s for an opponent) ...")
+            r = self.wait("arena: opponent", CLASSES["lobby"], self.t.queue_s, queue_ok=True)
+        self.lobby_reached = True
+        self.log.row("arena_lobby", classes=list(r.classes))
+        self.sleep(2.0)
+        self.keep("lobby_loadout.png", "the arena lobby as found (map given, loadout stage)")
+        self.pick_loadout(picks, prefix="arena")
+        self.sleep(1.0)
+        r = self.read()
+        if not r.has(CLASSES["game"]):
+            if not r.has(CLASSES["lobby"]):
+                raise self.unknown("arena: loadout", r, "the tower picks left the lobby")
+            self.press("arena.ready", T_READY, LOBBY_READY)
+            self.sleep(1.5)
+            self.keep("lobby_wait.png", "the arena lobby after READY! (waiting for the opponent)")
+            r = self.wait("arena: match start", CLASSES["game"], self.t.match_start_s,
+                          transient_classes=(CONNECTING_CLASS,))
+        self.started = True
+        self.log.row("in_match", classes=list(r.classes), picks=[p[0] for p in picks], arena=ARENA_ROOM)
+        self.sleep(self.t.settle_s)
+        self.keep("in_match_arena.png", "the arena match's HUD, nothing selected (send panel, toggles, powers)")
+        return r
 
     def enter_practice(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT) -> ScreenRead:
         """The practice match (runs 13-17): :meth:`open_practice` -> CONNECTING -> the practice lobby (CLobbyScreen,
@@ -731,7 +948,7 @@ class Navigator:
                 self.press("quit.confirm", T_READY, QUIT_YES)  # SURRENDER? NO / YES: the tick art does not match
                 r = self.wait("after the quit confirmation", None, self.t.step_s, change_from=popup.classes)
             self.sleep(self.t.settle_s)
-            self.shot("end_training.png")
+            self.end_shot()
             if not r.has(CLASSES["main_menu"]) and not self.press("end.home", T_HOME, HOME_FIXED):
                 self.press("end.continue", T_READY)
         if to_menu:
@@ -949,11 +1166,14 @@ class PracticeGame:
     def launch(cls, out: Path, *, stop_file: Path = DEFAULT_STOP, log: Any = None, trace_dir: str | None = None,
                ring: str | None = None, features: str = LAUNCH_FEATURES, echo: Callable[[str], None] = print,
                timeouts: Timeouts | None = None, recorder_wait_s: float = 30.0, input_wait_s: float = 60.0,
-               process: Any = None, world_factory: Callable[..., World] | None = None) -> "PracticeGame":
-        """Launch the game with the recorder dylib (``features``; no online variable is set), wait for the dylib
-        and the in-process input ring. Raises :class:`LaunchRefused` (preconditions, recorder or input not ready:
-        the game is quit then). ``process`` / ``world_factory``: ``bloonsim.btv.process`` and :func:`real_world`
-        (tests)."""
+               process: Any = None, world_factory: Callable[..., World] | None = None,
+               allow_matchmaking: bool = False, online_file: bool = False) -> "PracticeGame":
+        """Launch the game with the recorder dylib (``features``; no online variable is set unless
+        ``allow_matchmaking``), wait for the dylib and the in-process input ring. Raises :class:`LaunchRefused`
+        (preconditions, recorder or input not ready: the game is quit then). ``allow_matchmaking`` / ``online_file``
+        (``live.run arena`` only, after its typed-line lock): ``BTDB_TRACE_ALLOW_ONLINE=matchmaking`` +
+        ``BTDB_TRACE_ONLINE_FILE=1`` (``launch_traced.launch``, which refuses unless the dylib's mode file says
+        ``matchmaking``). ``process`` / ``world_factory``: ``bloonsim.btv.process`` and :func:`real_world` (tests)."""
         if process is None:
             from bloonsim.btv import process
         log = log if log is not None else _session_log(out)
@@ -968,8 +1188,15 @@ class PracticeGame:
             kw["dir"] = str(Path(trace_dir).resolve())
         if ring is not None:
             kw["ring"] = ring
-        proc = process.launch(**kw)
-        log.row("launched", pid=proc.pid)
+        if allow_matchmaking:
+            kw["allow_matchmaking"] = True
+            kw["online_file"] = bool(online_file)
+        try:
+            proc = process.launch(**kw)
+        except (getattr(process, "LaunchError", RuntimeError), ValueError) as e:
+            log.row("refused_start", problems=[str(e)])
+            raise LaunchRefused(f"cannot launch: {e}") from e
+        log.row("launched", pid=proc.pid, allow_matchmaking=bool(allow_matchmaking), online_file=bool(online_file))
         ready = proc.wait_recorder_ready(recorder_wait_s)
         log.row("recorder", ok=bool(ready), reason=getattr(ready, "reason", ""))
         if not ready:
@@ -1038,6 +1265,21 @@ class PracticeGame:
                        settle_s=self.nav.t.settle_s + 3.0)
             self._fresh = False
         r = self._step("enter practice", self.nav.enter_practice, loadout)
+        self.check_loadout(loadout or ())
+        return r
+
+    def enter_arena(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT, *,
+                    shots_dir: Path | None = None) -> ScreenRead:
+        """Main menu -> the Yellow Stadium arena match with ``loadout`` (:meth:`Navigator.enter_arena`); the named
+        shots go to ``shots_dir``. ``nav.lobby_reached`` / ``nav.started`` say how far it got."""
+        if loadout:
+            loadout_picks(loadout)
+        self.nav.shots_dir = Path(shots_dir) if shots_dir is not None else None
+        if self._fresh:
+            self._step("launch: main menu", self.nav.main_menu, "launch: main menu",
+                       settle_s=self.nav.t.settle_s + 3.0)
+            self._fresh = False
+        r = self._step("enter arena", self.nav.enter_arena, loadout)
         self.check_loadout(loadout or ())
         return r
 

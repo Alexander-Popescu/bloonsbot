@@ -577,6 +577,26 @@ class MemoryActionPlanner(ActionPlanner):
         return (AIM_BUTTON not in tuple(self.opt.get("pending_buttons") or ())
                 and self.calib.resolved.button_centre(AIM_BUTTON) is not None)
 
+    def pending_reason(self, action: Any) -> str | None:
+        """The pending layout button (``pending_buttons``) ``action`` needs, as the reason text; None when it needs
+        none. Such an action can only end in a PlanError before any input (the arena's send panel, toggles, ability,
+        withdraw: E10), so :class:`ScreenActuator` refuses it at submit without counting it towards the caps."""
+        from bloonsim.screen.layout import is_pending
+
+        keys: list[str] = []
+        if isinstance(action, SendBloons):
+            if not self.opt.get("send_panel_always_open"):
+                keys.append("send_panel")
+            keys.append(f"send:{action.bloonset}")
+        elif isinstance(action, UseAbility):
+            keys.append("ability")
+        elif isinstance(action, WithdrawBank):
+            keys.append("withdraw")
+        for k in keys:
+            if is_pending(self.calib.layout, k):
+                return f"layout {self.calib.layout.name!r}: button {k!r} is pending (not measured yet)"
+        return None
+
     def _aim_steps(self, action: SetAimPoint, est: Any) -> list[Step]:
         """SetAimPoint's gesture (module docstring); the ``verify`` placeholder marks where the memory predicate
         goes (``plan``)."""
@@ -906,6 +926,8 @@ class ScreenActuator:
         self.submitted = 0
         self._counted = 0  # the submits the caps count (``_counts``)
         self.refused = 0
+        #: actions refused at submit because the layout has a button they need pending, by kind (not capped)
+        self.pending: dict[str, int] = {}
         self.notes: list[str] = []
         self.plan_errors: dict[str, int] = {}
         self.plan_error_reasons: dict[str, int] = {}
@@ -949,6 +971,13 @@ class ScreenActuator:
         meta = _Meta(int(decision), int(tick), bool(early), self._src.get(int(tick)))
         self.submitted += 1
         why = self.disarm_reason()
+        pending = getattr(self.planner, "pending_reason", None)
+        pend = pending(action) if why is None and callable(pending) else None
+        if pend is not None:  # nothing could be clicked: not counted towards the caps (E10: the arena's send panel)
+            kind = type(action).__name__
+            self.pending[kind] = self.pending.get(kind, 0) + 1
+            self._write(self._row_refused(action, meta, now, f"pending: {pend}"))
+            return None
         if why is None and self._counts(action):
             self._counted += 1
             cap = self._rate_ok(now)
@@ -1146,7 +1175,7 @@ class ScreenActuator:
         return {
             "dry_run": self.dry_run, "submitted": self.submitted, "rows": len(rows),
             "ok": sum(1 for r in rows if r["ok"]), "failed": sum(1 for r in rows if not r["ok"]),
-            "refused": self.refused, "plan_errors": dict(self.plan_errors),
+            "refused": self.refused, "pending": dict(self.pending), "plan_errors": dict(self.plan_errors),
             "plan_error_total": sum(self.plan_errors.values()), "plan_error_reasons": dict(self.plan_error_reasons),
             "rejected": dict(self.rejected), "rejected_total": sum(self.rejected.values()),
             "by_kind": _count(r["kind"] for r in rows),

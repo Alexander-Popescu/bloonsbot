@@ -39,6 +39,19 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   only the end screen's home) and quits the game. An unknown screen anywhere: the ``unknown_*.png`` shot and the
   ``nav.jsonl`` row in ``--nav-dir`` (default ``<trace dir>/practice_nav``), the game quit, exit 4. The summary gets a
   ``practice`` block (loadout picked / seen, nav log, how it left, how the game was quit).
+* ``arena`` (ROADMAP E10; the owner's go of 2026-11-02 for one match): the one live online Battle Arena match in
+  Yellow Stadium, the lowest arena. Refused unless ``--armed --online`` (no ``--allow-private`` / ``--allow-mode`` /
+  ``--matches``), the once file (``--once-file``, default ``<nav dir>/arena_once.json``) records no started match and
+  fewer than 3 launches, the dylib's mode file says ``matchmaking`` and the line ``I accept the ban risk`` is typed
+  (``--accept-ban-risk LINE`` gives it for both locks without a prompt). Launches with
+  ``BTDB_TRACE_ALLOW_ONLINE=matchmaking`` + ``BTDB_TRACE_ONLINE_FILE=1`` (``practice.PracticeGame.launch``
+  ``allow_matchmaking``), walks main menu -> Quick Play -> BATTLE ARENAS -> the carousel paged LEFT to its first
+  view (page dot 1 lit, the left card checked against ``nav_arena_7.png``; blind: stop) -> the left card (Yellow
+  Stadium) -> matchmaking (``--queue-s``) -> the lobby (``--loadout`` picked, READY!) -> the match
+  (``practice.Navigator.enter_arena``), runs what ``live --armed --online`` runs until the match ends, leaves, quits.
+  Shots (not when blind) into ``--shots-dir``: ``lobby_loadout.png``, ``lobby_wait.png``, ``in_match_arena.png``,
+  ``end_win.png`` / ``end_loss.png`` (``end_arena.png`` when the result is unknown). The summary gets an ``arena``
+  block; each match summary a ``final`` block (:func:`final_state`).
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
   tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
   ``--count`` actions; each actuation row holds the decision frame's source time, the input times and the verifying
@@ -775,7 +788,8 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         if not probe:
             _close_player(lp)
     summ.update(ended=ended or rfeed.ended or "time", wall_s=round(time.monotonic() - t0, 2), loop=loop.summary(),
-                actuator=act.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind))
+                actuator=act.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind),
+                final=final_state(feed))
     if probe:
         summ["probe"] = {"issued": [(t, k, repr(x)) for t, k, x in lp.issued], "waits": lp.waits}
     out(f"ended: {summ['ended']}; actions {act.summary()['rows']} (ok {act.summary()['ok']}), "
@@ -783,7 +797,23 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
     return EXIT_OK, summ
 
 
-def _add_practice_block(path: str | None, block: dict[str, Any]) -> None:
+def final_state(feed: Any) -> dict[str, Any] | None:
+    """The last Observation the feed built: tick, round, both players' lives / cash / towers, and ``result``
+    (``win``: the opponent's lives at 0 and ours not, ``loss``: ours at 0, else ``unknown``: a surrender, a
+    disconnect or a run that stopped before the end)."""
+    st = getattr(feed, "last", None)
+    obs = getattr(st, "observation", None)
+    if obs is None:
+        return None
+    me, opp = obs.me, obs.opponent
+    ml, ol = me.lives, opp.lives
+    result = "loss" if ml is not None and ml <= 0 else "win" if ol is not None and ol <= 0 else "unknown"
+    return {"tick": int(obs.tick), "round": obs.round, "my_lives": ml, "opp_lives": ol, "my_cash": me.cash,
+            "opp_cash": opp.cash, "my_towers": len(obs.my_board.towers or ()),
+            "opp_towers": len(obs.opponent_board.towers or ()), "result": result}
+
+
+def _add_practice_block(path: str | None, block: dict[str, Any], key: str = "practice") -> None:
     """The ``practice`` block in the summary file (written by the session; created when the run stopped before)."""
     if not path:
         return
@@ -794,7 +824,7 @@ def _add_practice_block(path: str | None, block: dict[str, Any]) -> None:
         d = {}
     if not isinstance(d, dict):
         d = {"matches": d}
-    d["practice"] = block
+    d[key] = block
     _write_json(path, d)
 
 
@@ -877,6 +907,158 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
     return rc
 
 
+#: ``arena``: launches at most this many times while no match has started (``--once-file``)
+ARENA_ATTEMPTS = 3
+#: the end screen's shot by the final Observation's result (``final_state``)
+END_SHOTS = {"win": "end_win.png", "loss": "end_loss.png"}
+
+
+def _read_once(path: Path) -> dict[str, Any]:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[str], str],
+              out: Callable[[str], None], window_finder: Callable[[], Any] | None,
+              arena_game: Callable[..., Any] | None = None) -> int:
+    """``arena`` (module docstring): the one live online Battle Arena match in Yellow Stadium. The locks, in order:
+    ``--armed --online`` and nothing else online; the once file (no match started yet, fewer than
+    :data:`ARENA_ATTEMPTS` launches); the dylib's mode file ``matchmaking``; the typed line ``I accept the ban
+    risk`` (``--accept-ban-risk`` passes it non-interactively: the owner's go of 2026-11-02) for the matchmaking
+    launch and again for the ``--online`` guard. Then launch (``allow_matchmaking``, ``online_file``: the guard
+    and the importer read the match's trace file), :meth:`practice.PracticeGame.enter_arena`, the ``live``
+    session, leave, quit. ``arena_game``: ``practice.PracticeGame.launch`` (tests pass a fake game's)."""
+    from bloonsim.live import practice as PR
+    from bloonsim.live.actuate import read_mode_file
+
+    if not a.armed or not a.online or a.allow_private or a.allow_mode or int(a.matches) != 1:
+        out("refusing arena: it plays exactly one live online Arena match, armed (--armed --online; no "
+            "--allow-private / --allow-mode / --matches)")
+        return EXIT_REFUSED
+    stop_file = Path(a.stop_file) if a.stop_file else Path(a.trace_dir) / "STOP"
+    if stop_file.exists():
+        out(f"refusing arena: the stop file {stop_file} exists (remove it first)")
+        return EXIT_REFUSED
+    nav_dir = Path(a.nav_dir) if a.nav_dir else Path(a.trace_dir) / "arena_nav"
+    once_path = Path(a.once_file) if a.once_file else nav_dir / "arena_once.json"
+    once = _read_once(once_path)
+    if once.get("started"):
+        out(f"refusing arena: the one arena match was played already ({once_path}: session "
+            f"{once.get('started_session')})")
+        return EXIT_REFUSED
+    if int(once.get("attempts") or 0) >= ARENA_ATTEMPTS:
+        out(f"refusing arena: {once.get('attempts')} launches already ({once_path}; at most {ARENA_ATTEMPTS})")
+        return EXIT_REFUSED
+    mode = read_mode_file(MODE_FILE)
+    if mode != "matchmaking":
+        out(f"refusing arena: the dylib mode file {MODE_FILE} says {mode!r}, not 'matchmaking' (build with "
+            "tools/trace/build.py --matchmaking-mode)")
+        return EXIT_REFUSED
+    from bloonsim.btv import process
+
+    lt = process.launcher()
+    out(lt.MATCHMAKING_CAVEATS)
+    if a.accept_ban_risk is not None:
+        line = str(a.accept_ban_risk)
+        out("ban-risk line given by --accept-ban-risk (the owner's go of 2026-11-02: one Yellow Stadium match)")
+    else:
+        try:
+            line = confirm(f"Type '{lt.MATCHMAKING_CONFIRM}' to launch the game in matchmaking mode: ")
+        except EOFError:
+            line = ""
+    if str(line).strip() != lt.MATCHMAKING_CONFIRM:
+        out("refusing arena: the ban-risk line was not given; nothing launched")
+        return EXIT_REFUSED
+    session_confirm = (lambda _prompt: str(line)) if a.accept_ban_risk is not None else confirm
+
+    def stamp(s: str) -> None:
+        out(time.strftime("%H:%M:%S ") + s)
+
+    if a.loadout is None:
+        from bloonsim.decision import loadouts
+
+        a.loadout = tuple(loadouts.choice("practice", "left")["towers"])
+        out(f"loadout: {','.join(a.loadout)} (the bot's loadout table)")
+    attempt = int(once.get("attempts") or 0) + 1
+    once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=PR.ARENA_ROOM)
+    _write_json(str(once_path), once)
+    block: dict[str, Any] = {"arena": PR.ARENA_ROOM, "attempt": attempt, "once_file": str(once_path),
+                             "nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
+                             "shots_dir": str(a.shots_dir), "loadout": list(a.loadout), "loadout_seen": None,
+                             "lobby_reached": False, "entered": False, "final": None, "result": None,
+                             "end_shot": None, "shots": [], "left": None, "quit": None, "stop": None}
+    timeouts = PR.Timeouts(queue_s=float(a.queue_s), match_start_s=180.0)
+    try:
+        game = (arena_game or PR.PracticeGame.launch)(nav_dir, stop_file=stop_file, trace_dir=a.trace_dir,
+                                                      ring=a.ring_name, echo=stamp, timeouts=timeouts,
+                                                      allow_matchmaking=True, online_file=True)
+    except PR.LaunchRefused as e:
+        out(f"arena: {e}")
+        block["stop"] = str(e)
+        _add_practice_block(a.summary, block, key="arena")
+        return EXIT_NAV
+    game.log.row("arena_session", session=a.session, loadout=list(a.loadout), attempt=attempt)
+    rc = EXIT_NAV
+    sink: list[dict[str, Any]] = []
+    old_term = None
+    if threading.current_thread() is threading.main_thread():
+        def on_term(*_: Any) -> None:
+            raise KeyboardInterrupt  # a SIGTERM stops the run like Ctrl-C: the game is still left and quit
+
+        old_term = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, on_term)
+    try:
+        try:
+            game.enter_arena(a.loadout, shots_dir=Path(a.shots_dir))
+        except PR.Abort as e:
+            block["stop"] = f"before the match: {e} (screen {e.state})"
+            out(f"arena: stopped before the match: {e} (screen {e.state})")
+            return EXIT_NAV
+        finally:
+            block["lobby_reached"] = bool(game.nav.lobby_reached)
+            if game.nav.lobby_reached or game.nav.started:
+                once.update(lobby_reached=True)
+            if game.nav.started:  # the one match: never another launch
+                once.update(started=True, started_session=a.session, started_utc=_utc(time.time()))
+            _write_json(str(once_path), once)
+        block["entered"] = True
+        block["loadout_seen"] = game.loadout
+        rc = _session(a, probe=False, opener=opener, confirm=session_confirm, out=out,
+                      window_finder=window_finder or game.find_window, sink=sink)
+        last = sink[-1] if sink else {}
+        fin = last.get("final") or {}
+        block["final"] = fin or None
+        block["result"] = fin.get("result")
+        game.nav.end_name = END_SHOTS.get(str(fin.get("result")), "end_arena.png")
+        ended = last.get("ended")
+        try:
+            game.leave_match(to_menu=True, wait_end_s=60.0 if ended == "match ended" or fin.get("result") in END_SHOTS
+                             else 0.0)
+            block["left"] = "ok"
+        except PR.Abort as e:
+            block["left"] = f"stopped: {e} (screen {e.state})"
+            out(f"arena: leaving the match stopped: {e} (screen {e.state})")
+            if rc == EXIT_OK:
+                rc = EXIT_NAV
+        block["end_shot"] = game.nav.end_name if game.nav.end_name in game.nav.taken else None
+    except KeyboardInterrupt:
+        block["stop"] = "interrupted"
+        out("arena: interrupted")
+    finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
+        block["shots"] = list(game.nav.taken)
+        block["quit"] = game.quit()
+        game.log.row("arena_end", rc=rc, **{k: block[k] for k in ("lobby_reached", "entered", "result", "left", "quit",
+                                                                   "stop")})
+        _add_practice_block(a.summary, block, key="arena")
+        out(f"arena: game quit ({block['quit']}); result {block['result']}; navigation log {block['nav_log']}")
+    return rc
+
+
 def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     """The dry-run chain on a recorded trace (module docstring)."""
     from bloonsim.live.feed import _file_header
@@ -925,7 +1107,8 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
            "trace": str(a.trace), "map": cfg.map_name, "mode": str(cfg.mode), "player": slot, "fast": a.fast,
            "guard": {"ok": guard.ok, "reason": guard.reason}, "calibration_problems": problems,
            "actions": asum["rows"],
-           "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"] - asum["rejected_total"],
+           "planned": asum["rows"] - asum["plan_error_total"] - asum["refused"] - asum["rejected_total"]
+           - sum(asum["pending"].values()), "pending": asum["pending"],
            "plan_errors": asum["plan_errors"], "plan_error_total": asum["plan_error_total"],
            "plan_error_reasons": asum["plan_error_reasons"], "by_kind": asum["by_kind"], "refused": asum["refused"],
            "rejected": asum["rejected"], "actuator": asum, "loop": summary}
@@ -1002,10 +1185,12 @@ def _loadout_arg(s: str) -> tuple[str, ...]:
 
 def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,
          confirm: Callable[[str], str] = input, out: Callable[[str], None] = print,
-         window_finder: Callable[[], Any] | None = None, practice_game: Callable[..., Any] | None = None) -> int:
+         window_finder: Callable[[], Any] | None = None, practice_game: Callable[..., Any] | None = None,
+         arena_game: Callable[..., Any] | None = None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(description="the live bot on the real client (offline only; dry run by default)")
+    ap = argparse.ArgumentParser(description="the live bot on the real client (offline, plus E10's one arena match; "
+                                             "dry run by default)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     _session_args(sub.add_parser("live", help="E4: the bot plays the current match (dry run unless --armed)"),
                   probe=False)
@@ -1017,6 +1202,22 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                          "decision.loadouts.choice: the pooled pro row the bot has openings for)")
     pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")
+    ar = sub.add_parser("arena", help="E10: launch the game in matchmaking mode, play ONE live online Battle Arena "
+                                      "match in Yellow Stadium (armed, --online), leave, quit")
+    _session_args(ar, probe=False)
+    ar.add_argument("--loadout", type=_loadout_arg, default=None, help="as practice's (the arena lobby's picker)")
+    ar.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
+    ar.add_argument("--nav-dir", default=None, help="the navigation's log (default <trace dir>/arena_nav)")
+    ar.add_argument("--shots-dir", default="screen_calibration/lobby",
+                    help="the arena screens' shots (lobby_loadout / lobby_wait / in_match_arena / end_*.png) and the "
+                         "reference first carousel view nav_arena_7.png")
+    ar.add_argument("--once-file", default=None, help="the attempt record that refuses a second match (default "
+                                                      "<nav dir>/arena_once.json)")
+    ar.add_argument("--queue-s", type=float, default=120.0, help="matchmaking: wait this long for an opponent")
+    ar.add_argument("--accept-ban-risk", default=None, metavar="LINE",
+                    help="the typed line 'I accept the ban risk' given non-interactively, for both locks (the "
+                         "matchmaking launch and --online); only on the owner's go (2026-11-02: one Yellow Stadium "
+                         "match). Default: asked on stdin")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
     r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
     r.add_argument("trace")
@@ -1041,6 +1242,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     if a.cmd == "practice":
         return cmd_practice(a, opener=opener, confirm=confirm, out=out, window_finder=window_finder,
                             practice_game=practice_game)
+    if a.cmd == "arena":
+        return cmd_arena(a, opener=opener, confirm=confirm, out=out, window_finder=window_finder,
+                         arena_game=arena_game)
     return _session(a, probe=a.cmd == "probe", opener=opener, confirm=confirm, out=out, window_finder=window_finder)
 
 

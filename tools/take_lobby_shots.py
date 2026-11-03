@@ -63,9 +63,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bloonsim.live.practice import (  # noqa: E402 - the navigation shared with `live.run practice`
-    AIM_CLOSE, CLASSES, DEFAULT_LOADOUT, FIND_SCORE, QUICK_FIXED, REF_WINDOW, SCHOOL_FIXED, T_BACK, T_QUICK, T_READY,
-    Abort, InputClosed, LaunchRefused, Navigator, PracticeGame, ScreenRead, Timeouts, World, load_index, shot_row,
-    wait_window_onscreen)
+    AIM_CLOSE, ARENA_LEFT, ARENAS_FIXED, CLASSES, DEFAULT_LOADOUT, FIND_SCORE, QUICK_FIXED, REF_WINDOW, SCHOOL_FIXED,
+    T_BACK, T_QUICK, T_READY, Abort, InputClosed, LaunchRefused, Navigator, PracticeGame, ScreenRead, Timeouts, World,
+    frame_diff, load_index, shot_row, wait_window_onscreen)
 
 __all__ = ["AIM_CLOSE", "CLASSES", "DEFAULT_LOADOUT", "FIND_SCORE", "QUICK_FIXED", "REF_WINDOW", "SCHOOL_FIXED",
            "Abort", "InputClosed", "Nav", "ScreenRead", "Timeouts", "World", "main", "run_autonomous",
@@ -196,11 +196,9 @@ WEEKLY_BOARDS = (1011.8, 646.2)
 BOARD_BACK = (68.0, 719.0)
 SETTINGS_FIXED = (43.6, 628.9)
 SOCIAL_FIXED = (341.0, 524.8)
-#: Quick Play's BATTLE ARENAS button (CSelectPlayScreen, run 3 2026-11-01: the top of five, highlighted)
-ARENAS_FIXED = (540.0, 364.0)
-#: the arena screen's carousel chevrons (CRoomSelectScreen, run 4 2026-11-01): left = towards the first page. Only the
-#: left one is ever clicked (paging); the room cards, BACK and WEEKLY COMPETITION never are
-ARENA_LEFT = (63.0, 401.0)
+#: Quick Play's BATTLE ARENAS button and the carousel's LEFT chevron: ``practice.ARENAS_FIXED`` / ``ARENA_LEFT`` (the
+#: arena route of ``live.run arena``); only the left chevron is ever clicked here (paging); the room cards, BACK and
+#: WEEKLY COMPETITION never are
 ARENA_RIGHT = (1025.0, 401.0)
 #: pages of the arena carousel saved by ``--arena`` without ``--arena-room`` (run 4: 5-6 pages, opened on the last one
 #: used; run 6: the carousel wraps around and holds only room cards, no practice entry)
@@ -251,15 +249,6 @@ SEEN_CLASSES = {
 }
 LAUNCH_FEATURES = "trace,screen,input"
 MORTAR = "MortarTower"
-
-
-def frame_diff(a: Any, b: Any) -> float | None:
-    """Mean absolute difference of two frames (0-255); None when one is missing or the shapes differ."""
-    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
-        return None
-    import numpy as np
-
-    return float(np.mean(np.abs(a.astype(np.int16) - b.astype(np.int16))))
 
 
 class Nav(Navigator):
