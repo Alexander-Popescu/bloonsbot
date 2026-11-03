@@ -299,6 +299,69 @@ def test_live_run_end_of_session_reading(planted, offset):
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# a session without its trace (the logs alone)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _drop_trace(sd):
+    """The session's summary names a trace that is not there (the recorder left none)."""
+    summ = json.loads((sd / "summary.json").read_text())
+    summ["trace"] = "traces/validation/missing_patch_Arena_m1.btrace"
+    (sd / "summary.json").write_text(json.dumps(summ), encoding="utf-8")
+    return sd
+
+
+def test_without_its_trace_the_session_is_read_from_its_logs(planted, offset):
+    sd = _drop_trace(_session(planted, offset, "notrace_actuation", failed=True))
+    assert MR.load_session(sd)["trace"] is None
+    R = MR.read_match(session=sd, sim=False)
+    # the planted decision rows end at t5400 with 125 lives: the logs do not see the death
+    assert R["logs_only"] and R["trace"] is None and R["slot"] == US and R["result"] == "unknown"
+    assert R["actions"]["kinds"] == {"PlaceTower": {"ok": 1}, "SendBloons": {"plan error": 2},
+                                     "UpgradeTower": {"failed": 1}}
+    # the moments: the lives drops of the decision rows (150 -> 138 -> 137) and the bot's rush event (t4401)
+    assert [(m["id"], m["tick"], m["lives_lost"]) for m in R["moments"]] == [("leak00", 4000, 13),
+                                                                            ("rush00", 4401, 13)]
+    assert R["fatal"]["id"] == "leak00"
+    C = R["classification"]
+    assert C["class"] == "actuation" and C["logs_only"], C
+    assert C["evidence"]["actuation"][0].startswith("t4500 UpgradeTower failed: verify failed")
+    assert "no trace" in C["checked"]["perception"]
+    md = MR.markdown(R)
+    for s in ("# Match reading: session planted (logs only)", "## 3. The bot's actions", "| UpgradeTower | 0 | 1 |",
+              "Class: **actuation** (from logs only).", "* Decision loop (0 lat.jsonl rows",
+              "missing_patch_Arena_m1.btrace` was not found"):
+        assert s in md, s
+    for sec in ("## 2. Round by round", "## 5. The sim's view"):  # the trace's sections: one "no trace" line each
+        body = md.split(sec, 1)[1].split("##", 1)[0].strip()
+        assert body.startswith("No trace:") and "\n" not in body, (sec, body)
+    assert "The opponent's board and loadout: no trace." in md
+    assert MR.to_json(R)["classification"]["class"] == "actuation"
+
+
+def test_without_its_trace_a_safe_think_is_still_a_verdict(planted, offset):
+    R = MR.read_match(session=_drop_trace(_session(planted, offset, "notrace_verdict")), sim=False)
+    C = R["classification"]
+    assert C["class"] == "verdict" and C["logs_only"], C
+    assert any(f"t{FATAL_THINK_TICK} threat think (6 forks)" in e for e in C["evidence"]["verdict"])
+
+
+def test_no_trace_flag_and_the_live_runs_reading(planted, offset):
+    """``--no-trace`` reads the logs although the trace is there; ``bloonsim.live.run.write_reading`` with no trace in
+    the session folder writes a reading with a class instead of a failure line."""
+    from bloonsim.live import run as RUN
+
+    sd = _session(planted, offset, "notrace_cli", failed=True)
+    lines: list[str] = []
+    assert MR.main(["--session", str(sd), "--no-sim", "--no-trace"], out=lines.append) == 0
+    assert "Class: **actuation** (from logs only)." in lines[-1]
+    sd2 = _drop_trace(_session(planted, offset, "notrace_live", failed=True))
+    res = RUN.write_reading(sd2, session="planted", sim=False)
+    assert res["error"] is None and res["trace"] is None and res["class"] == "actuation", res
+    text = (sd2 / "reading.md").read_text()
+    assert "Class: **actuation** (from logs only)." in text and "## 3. The bot's actions" in text
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # real folders (skipped when absent)
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -343,3 +406,7 @@ def test_real_e10_first_match_when_present():
     assert C["class"] in (None, *MR.CLASSES)
     # no evidence line is a send the layout cannot make (those are counted in section 4)
     assert not any("send_panel" in e for e in C["evidence"]["actuation"])
+    # the logs alone give the same class (the failed BombTower placements)
+    L = MR.read_match(session=sd, sim=False, no_trace=True)
+    assert L["logs_only"] and L["classification"]["class"] == C["class"]
+    assert "(from logs only)" in MR.markdown(L)
