@@ -49,6 +49,13 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   event log, the shim to the executor, finished tickets -> actuation rows (§4.4) and, armed, ``feed.note_results``
   (``Observation.action_results``). Every input event passes the gate (:class:`InputGate`): once the actuator is
   disarmed (the stop file, the rate caps, a calibration mismatch, Ctrl-C, ``close``) no event reaches the backend.
+  The executor's queue rules (``screen.actuator`` module docstring; E10 match 2: failing send verifications held
+  every later order 3-11 s): verification detached from the clicks (``verify_bounds``: sends 2 s, placements 3 s),
+  orders on one tower serialised, stale (``max_order_age_s``) or superseded orders dropped with their reason. A send
+  whose verification fails is not retried blindly (:meth:`ScreenActuator.send_refusal`): after a failure of its set
+  (bloonset + modifiers) one re-plan is let through within ``send_retry_decisions`` decisions; a second failure in
+  the round refuses the set until the round changes (round unknown: for ``send_retry_decisions`` decisions), each
+  refusal a row ``"refused: ..."``. ``close`` writes a row for every submitted order.
 """
 
 from __future__ import annotations
@@ -63,7 +70,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, RejectReason, SellTower,
                                     SendBloons, SetAimPoint, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
-from bloonsim.screen.actuator import ActionPlanner, ActionTicket, DryRunBackend, PlanError, Step
+from bloonsim.screen.actuator import (CLOSED_PREFIX, DEFAULT_VERIFY_BOUNDS, DROPPED_PREFIX, ActionPlanner, ActionTicket,
+                                      DryRunBackend, ExecResult, PlanError, Step)
 
 #: the guard's defaults (§3.9)
 DEFAULT_ALLOW_MODES: tuple[str, ...] = ("Training",)
@@ -110,6 +118,10 @@ ACTUATION_EXTRA: dict[str, str] = {
     "rejected": "the engine's RejectReason value when the game would refuse the action on the plan's Observation "
                 "(power_refusal: nothing clicked; null otherwise)",
     "effect": "what memory saw: the event kind and its data (tower id, cost, modifiers), or the ability timer",
+    "dropped": "the executor dropped the order before planning it (reason 'dropped: stale ...' / 'dropped: "
+               "superseded ...'); nothing clicked",
+    "t_inputs_done": "loop clock s: the order's input steps were done (the executor took the next order)",
+    "t_done": "loop clock s: the order's result was known (verified, failed, dropped, closed)",
 }
 
 
@@ -877,13 +889,19 @@ class ScreenActuator:
     Caps: more than ``max_rate_s`` actions per second on average over ``rate_window_s`` (default 5 s: bursts of 20)
     or more than ``max_actions`` in all disarm the actuator (0 / None = no cap), as does ``stop_file`` appearing.
     ``synchronous``: plan and run each action on the caller's thread at submit (the lockstep replay; the executor
-    is then not started and must have ``verify=False``)."""
+    is then not started and must have ``verify=False``).
+
+    Queue rules (module docstring): ``detach_verify`` (the executor's ``async_verify``), ``verify_bounds`` (merged
+    over ``screen.actuator.DEFAULT_VERIFY_BOUNDS``), ``max_order_age_s`` (None: no age drop), ``send_retry_decisions``
+    (the send re-plan window, in decisions)."""
 
     def __init__(self, feed: Any, executor: Any, *, log_path: str | Path | None = None, max_rate_s: float | None = 4.0,
                  max_actions: int | None = 400, stop_file: str | Path | None = None, dry_run: bool = True,
                  guard: GuardResult | None = None, tracker: ToggleTracker | None = None,
                  clock: Callable[[], float] | None = None, synchronous: bool = False, rate_window_s: float = 5.0,
-                 echo: Callable[[str], None] | None = None, screen_hud: Callable[[], Any] | None = None) -> None:
+                 echo: Callable[[str], None] | None = None, screen_hud: Callable[[], Any] | None = None,
+                 detach_verify: bool = True, verify_bounds: Mapping[str, float] | None = None,
+                 max_order_age_s: float | None = 3.0, send_retry_decisions: int = 10) -> None:
         inner = executor.backend
         if dry_run and not isinstance(inner, DryRunBackend):
             raise ValueError("ScreenActuator(dry_run=True) needs a DryRunBackend")
@@ -912,6 +930,18 @@ class ScreenActuator:
             except (PlanError, KeyError, AttributeError):
                 pass
         executor.backend = self.gate
+        if hasattr(executor, "async_verify"):  # the queue rules (screen.actuator.AsyncExecutor)
+            executor.async_verify = bool(detach_verify) and not synchronous
+            executor.verify_bounds = {**DEFAULT_VERIFY_BOUNDS, **dict(verify_bounds or {})}
+            # lockstep: an order runs at its submit, nothing waits in a queue to go stale
+            executor.max_age_s = None if synchronous else max_order_age_s
+        self.send_retry_decisions = int(send_retry_decisions)
+        #: send set (bloonset, camo, regrow) -> {"round", "fails", "decisions", "last", "retry"} (send_refusal)
+        self._send_strikes: dict[tuple, dict[str, Any]] = {}
+        #: sends refused by the strike rule, by bloonset
+        self.send_refused: dict[str, int] = {}
+        #: orders not planned, by kind of reason: "disarmed", "send_strikes", "dropped" (``refused`` = their sum)
+        self.refused_reasons: dict[str, int] = {}
         self.max_rate_s = max_rate_s
         self.max_actions = max_actions
         self.rate_window_s = float(rate_window_s)
@@ -930,6 +960,7 @@ class ScreenActuator:
         self._lock = threading.Lock()
         self._meta: dict[int, _Meta] = {}
         self._tickets: list[ActionTicket] = []
+        self._written: set[int] = set()  # the ticket seqs whose row is written
         self._submits: deque[float] = deque()
         self._src: dict[int, float] = {}
         self._last: Any = None
@@ -990,6 +1021,12 @@ class ScreenActuator:
             self.pending[kind] = self.pending.get(kind, 0) + 1
             self._write(self._row_refused(action, meta, now, f"pending: {pend}"))
             return None
+        strike = self.send_refusal(action, meta.decision) if why is None and isinstance(action, SendBloons) else None
+        if strike is not None:  # a broken cell does not eat the match: nothing clicked, not counted to the caps
+            self._refuse("send_strikes")
+            self.send_refused[action.bloonset] = self.send_refused.get(action.bloonset, 0) + 1
+            self._write(self._row_refused(action, meta, now, f"refused: {strike}"))
+            return None
         if why is None and self._counts(action):
             self._counted += 1
             cap = self._rate_ok(now)
@@ -997,28 +1034,118 @@ class ScreenActuator:
                 self.disarm(cap)
                 why = self.disarmed
         if why is not None:
-            self.refused += 1
+            self._refuse("disarmed")
             self._write(self._row_refused(action, meta, now, f"disarmed: {why}"))
             return None
         ex = self.executor
+        t_dec = meta.t_frame_source if meta.t_frame_source is not None else now
         if self.synchronous:
             if self._last is None:  # nothing to plan from (the executor would wait for a frame on the caller's clock)
-                self.refused += 1
+                self._refuse("no_observation")
                 self._write(self._row_refused(action, meta, now, "no observation to plan from"))
                 return None
-            ex._seq += 1
-            t = ActionTicket(action, ex._seq, now)
+            t = self._new_ticket(action, meta, t_dec)
             self._meta[t.seq] = meta
             self._tickets.append(t)
+            self._note_retry(action, t)
             ex._run_ticket(t)
             if self._last is not None:
                 self._drain(ex.observe(self._last))
             return t
-        t = ex.submit(action)
+        try:
+            t = ex.submit(action, decision=meta.decision, t_decision=t_dec)
+        except TypeError:  # an executor without the queue rules
+            t = ex.submit(action)
         with self._lock:
             self._meta[t.seq] = meta
             self._tickets.append(t)
+        self._note_retry(action, t)
         return t
+
+    def _new_ticket(self, action: Any, meta: _Meta, t_dec: float) -> ActionTicket:
+        ex = self.executor
+        if hasattr(ex, "new_ticket"):
+            return ex.new_ticket(action, decision=meta.decision, t_decision=t_dec)
+        ex._seq += 1
+        return ActionTicket(action, ex._seq, self.clock())
+
+    def _refuse(self, why: str) -> None:
+        self.refused += 1
+        self.refused_reasons[why] = self.refused_reasons.get(why, 0) + 1
+
+    # ---- the send strike rule ----
+    @staticmethod
+    def _send_set(action: SendBloons) -> tuple:
+        return (action.bloonset, bool(action.camo), bool(action.regrow))
+
+    def _round(self) -> int | None:
+        r = getattr(getattr(self._last, "observation", None), "round", None)
+        try:
+            return None if r is None else int(r)
+        except (TypeError, ValueError):
+            return None
+
+    def _strike_expired(self, st: Mapping[str, Any], decision: int, rnd: int | None) -> bool:
+        n = self.send_retry_decisions
+        if rnd is not None and st["round"] is not None:
+            if rnd != st["round"]:
+                return True
+            return st["fails"] < 2 and decision - st["last"] > n
+        return decision - st["last"] > n
+
+    def send_refusal(self, action: SendBloons, decision: int) -> str | None:
+        """Why the send ``action`` of ``decision`` is not clicked (None: it is). Its set failed verification once:
+        one re-plan within ``send_retry_decisions`` decisions, refused while that re-plan is open; failed twice in
+        the round: refused until the round changes."""
+        key = self._send_set(action)
+        st = self._send_strikes.get(key)
+        if st is None:
+            return None
+        rnd = self._round()
+        if self._strike_expired(st, int(decision), rnd):
+            del self._send_strikes[key]
+            return None
+        what = f"send {action.bloonset}" + (" camo" if action.camo else "") + (" regrow" if action.regrow else "")
+        decs = ", ".join(str(d) for d in st["decisions"])
+        retry = st.get("retry")
+        if st["fails"] >= 2 or (retry is not None and retry.done.is_set() and not retry.ok):
+            until = f"round {st['round'] + 1}" if st["round"] is not None else \
+                f"decision {st['last'] + self.send_retry_decisions + 1}"
+            return f"{what}: verification failed {max(2, st['fails'])} times (decisions {decs}), refused until {until}"
+        if retry is not None and not retry.done.is_set():
+            return f"{what}: its re-plan (action {retry.seq}) after the failure at decision {st['last']} is still open"
+        return None
+
+    def _note_retry(self, action: Any, t: ActionTicket) -> None:
+        if isinstance(action, SendBloons):
+            st = self._send_strikes.get(self._send_set(action))
+            if st is not None and st.get("retry") is None:
+                st["retry"] = t
+
+    def _strike(self, t: ActionTicket, row: Mapping[str, Any]) -> None:
+        """A finished send's row updates its set's strikes: a verified send clears them, a failed verification adds
+        one (a new round or an expired window starts over)."""
+        if not isinstance(t.action, SendBloons) or self.dry_run:
+            return
+        key = self._send_set(t.action)
+        reason = str(row.get("reason") or "")
+        if row.get("ok") or (row.get("verify_tick") is not None and not reason.startswith("verify failed")):
+            self._send_strikes.pop(key, None)  # the cell works (a modifier mismatch is not a broken cell)
+            return
+        if not reason.startswith("verify failed"):
+            return
+        d, rnd = int(row.get("decision", -1)), self._round()
+        st = self._send_strikes.get(key)
+        if st is not None and self._strike_expired(st, d, rnd):
+            st = None
+        if st is None:
+            st = {"round": rnd, "fails": 0, "decisions": [], "last": d, "retry": None}
+            self._send_strikes[key] = st
+        st["fails"] += 1
+        st["decisions"].append(d)
+        st["last"] = max(st["last"], d)
+        if st.get("retry") is t:
+            st["retry"] = None if st["fails"] < 2 else t
 
     def observe(self, stamped: Any) -> list[ActionTicket]:
         obs = stamped.observation
@@ -1049,6 +1176,14 @@ class ScreenActuator:
             self.executor.close()
         if self._last is not None:
             self._drain(self.executor.observe(self._last))
+        # every submitted order has its row: a ticket the executor never finished (its worker still busy at the
+        # join timeout) is written as closed (E10 match 2: 131 submitted, 130 rows)
+        left = [t for t in list(self._tickets) if t.seq in self._meta]
+        for t in left:
+            if t.result is None:
+                t.result = ExecResult(t.action, False, f"{CLOSED_PREFIX} (unfinished at close)")
+        if left:
+            self._drain(left)
         with self._lock:
             if self._fh is not None:
                 self._fh.close()
@@ -1084,9 +1219,13 @@ class ScreenActuator:
     def _drain(self, finished: Sequence[ActionTicket]) -> None:
         results = []
         for t in finished:
+            if t.seq in self._written:
+                continue  # its row is written (close's sweep)
+            self._written.add(t.seq)
             row = self._row(t)
             self._write(row)
-            if not self.dry_run and not row["plan_error"]:
+            self._strike(t, row)
+            if not self.dry_run and not row["plan_error"] and not row["dropped"]:
                 results.append(self._result(t, row))
         if results:
             note = getattr(self.feed, "note_results", None)
@@ -1127,6 +1266,9 @@ class ScreenActuator:
             reason = reason[len("plan: "):]
             rejected = reason[len(REFUSED_PREFIX):].split(":", 1)[0]
         plan_error = reason.startswith("plan:")
+        dropped = reason.startswith(DROPPED_PREFIX)
+        if dropped:
+            self._refuse("dropped")
         kind = type(t.action).__name__
         if rejected is not None:
             self.rejected[rejected] = self.rejected.get(rejected, 0) + 1
@@ -1151,6 +1293,8 @@ class ScreenActuator:
             "frame_to_verified_ms": None if fsrc is None or vsrc is None else round(1000.0 * (vsrc - fsrc), 2),
             "plan_error": plan_error, "rejected": rejected,
             "effect": chk.effect() if (chk is not None and verified) else None,
+            "dropped": dropped, "t_inputs_done": _r(getattr(t, "t_inputs_done", None)),
+            "t_done": _r(getattr(t, "t_done", None)),
         }
         if self.echo is not None:
             self.echo(f"action {row['seq']} d{row['decision']} t{row['tick']} {row['action']}: "
@@ -1163,7 +1307,8 @@ class ScreenActuator:
                 "t_first_input": None, "t_last_input": None, "t_verified": None, "verify_tick": None,
                 "verify_source_t": None, "ok": False, "reason": reason, "attempts": 0, "dry_run": self.dry_run,
                 "t_frame_source": _r(meta.t_frame_source), "frame_to_input_ms": None, "frame_to_verified_ms": None,
-                "plan_error": False, "rejected": None, "effect": None}
+                "plan_error": False, "rejected": None, "effect": None, "dropped": False, "t_inputs_done": None,
+                "t_done": _r(now)}
 
     def _write(self, row: dict[str, Any]) -> None:
         if self.session is not None:
@@ -1187,7 +1332,16 @@ class ScreenActuator:
         return {
             "dry_run": self.dry_run, "submitted": self.submitted, "rows": len(rows),
             "ok": sum(1 for r in rows if r["ok"]), "failed": sum(1 for r in rows if not r["ok"]),
-            "refused": self.refused, "pending": dict(self.pending), "plan_errors": dict(self.plan_errors),
+            "refused": self.refused, "refused_reasons": dict(self.refused_reasons),
+            "send_refused": dict(self.send_refused),
+            "dropped": sum(1 for r in rows if r.get("dropped")),
+            "dropped_by": dict(getattr(self.executor, "dropped", {}) or {}),
+            "queue": {"detached_verify": bool(getattr(self.executor, "async_verify", False)),
+                      "verify_bounds": dict(getattr(self.executor, "verify_bounds", {}) or {}),
+                      "max_order_age_s": getattr(self.executor, "max_age_s", None),
+                      "send_retry_decisions": self.send_retry_decisions,
+                      "conflict_wait_s": round(float(getattr(self.executor, "conflict_wait_s", 0.0)), 3)},
+            "pending": dict(self.pending), "plan_errors": dict(self.plan_errors),
             "plan_error_total": sum(self.plan_errors.values()), "plan_error_reasons": dict(self.plan_error_reasons),
             "rejected": dict(self.rejected), "rejected_total": sum(self.rejected.values()),
             "by_kind": _count(r["kind"] for r in rows),
