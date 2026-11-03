@@ -439,7 +439,10 @@ def replay(ctx: TraceContext, actions: Sequence[I.TimedAction], *, max_ticks: in
 
     ig = list(ctx.ignore) + [p for p in ignore if p not in ctx.ignore]
     tr = ctx.trace
-    return D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, ctx.config, list(actions),
+    # [dec-aim] a replay against the trace runs the recorded aims only, as trace.diff's CLI does (the auto-aim
+    # stand-in re-aimed the park Battles TV trace's Dartling Gun projectiles: diverged at tick 2657)
+    config = dataclasses.replace(ctx.config, hand_aim="off")
+    return D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, config, list(actions),
                       tower_ref=I.REF_ORDINAL, offset=ctx.offset, tol=tol, ignore=ig, max_ticks=max_ticks,
                       xform=None, sim_xform=D.rect_inverse_xform(tr.match) if ctx.xform else None)
 

@@ -63,8 +63,9 @@ def test_mine_record(dataset):
     # round 18: player 0's Ceramic + regrow MOAB rush with a Bloon Boost takes player 1 from 125 to 47 lives
     e = next(e for e in ev if e["round"] == 18 and e["sender"] == 0 and e["cost"] == 3150.0)
     assert e["boosted"] and (e["lives_before"], e["lives_after"]) == (125, 47) and e["family"] == "Ceramic"
-    # extractor v2: cash on every decision, the lottery slot, no attribution (the trace predates the auto-recorder)
-    assert rec["schema_version"] == DS.SCHEMA_VERSION == 2 and rec["extractor_version"] == DS.EXTRACTOR_VERSION == 2
+    # extractor v2+: cash on every decision, the lottery slot, no attribution (the trace predates the auto-recorder);
+    # schema / extractor 3 since 41d646f (sends_attributed, room; subsampled-trace deriver fixes)
+    assert rec["schema_version"] == DS.SCHEMA_VERSION == 3 and rec["extractor_version"] == DS.EXTRACTOR_VERSION == 3
     assert all("cash_before" in a and "income_before" in a for a in rec["actions"])
     assert (a0["cash_before"], a0["income_before"]) == (900.0, 250.0)  # the 500-dollar Ninja bought from 900
     assert rec["lottery_tower"] is True
