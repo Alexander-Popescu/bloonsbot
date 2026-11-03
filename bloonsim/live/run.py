@@ -905,10 +905,8 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
         out(time.strftime("%H:%M:%S ") + s)
 
     if a.loadout is None:  # E4 armed runs 1-2 (2026-11-02): a loadout the bot has no opening for leaves it idle
-        from bloonsim.decision import loadouts
-
-        a.loadout = tuple(loadouts.choice("practice", "left")["towers"])
-        out(f"loadout: {','.join(a.loadout)} (the bot's loadout table)")
+        a.loadout = default_live_loadout()
+        out(f"loadout: {','.join(a.loadout)} (the bot's loadout table, no manual-aim tower)")
     block: dict[str, Any] = {"nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
                              "loadout": list(a.loadout), "loadout_seen": None, "entered": False, "left": None,
                              "quit": None, "stop": None}
@@ -1161,10 +1159,8 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         out(time.strftime("%H:%M:%S ") + s)
 
     if a.loadout is None:
-        from bloonsim.decision import loadouts
-
-        a.loadout = tuple(loadouts.choice("practice", "left")["towers"])
-        out(f"loadout: {','.join(a.loadout)} (the bot's loadout table)")
+        a.loadout = default_live_loadout()
+        out(f"loadout: {','.join(a.loadout)} (the bot's loadout table, no manual-aim tower)")
     attempt = int(once.get("attempts") or 0) + 1
     sdir.mkdir(parents=True, exist_ok=True)
     once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=PR.ARENA_ROOM,
@@ -1371,6 +1367,15 @@ def _loadout_arg(s: str) -> tuple[str, ...]:
         raise argparse.ArgumentTypeError(str(e)) from e
 
 
+def default_live_loadout() -> tuple[str, ...]:
+    """The practice / arena ``--loadout`` default: the loadout table's choice (no table row for ``practice``: the
+    pooled row) with the manual-aim towers' rows skipped ([live-no-manual-aim] ``loadouts.MANUAL_AIM_TOWERS``,
+    owner rule 2026-11-03)."""
+    from bloonsim.decision import loadouts
+
+    return tuple(loadouts.choice("practice", "left", exclude=loadouts.MANUAL_AIM_TOWERS)["towers"])
+
+
 def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,
          confirm: Callable[[str], str] = input, out: Callable[[str], None] = print,
          window_finder: Callable[[], Any] | None = None, practice_game: Callable[..., Any] | None = None,
@@ -1387,7 +1392,8 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     _session_args(pr, probe=False)
     pr.add_argument("--loadout", type=_loadout_arg, default=None,
                     help="up to three towers picked in the practice lobby (default: the bot's own loadout table, "
-                         "decision.loadouts.choice: the pooled pro row the bot has openings for)")
+                         "decision.loadouts.choice: the pooled pro row the bot has openings for, rows with a "
+                         "manual-aim tower skipped)")
     pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")
     ar = sub.add_parser("arena", help="E10: launch the game in matchmaking mode, play ONE live online Battle Arena "

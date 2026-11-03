@@ -98,6 +98,12 @@ POOL = "*"
 SIDES = ("left", "right")
 #: values of the ``loadout=`` player-spec param
 MODES = ("map",)
+#: [live-no-manual-aim] towers the live bot does not play: their attack goes where a hand-set target point says,
+#: and the bot's point is not human-like (owner 2026-11-03: "dont use manually targeting towers until you can make
+#: the targeting more human like, nobody is setting targst for dartling so precise"; live match 2's Dartling missed
+#: everything with a parked hover aim). The live loadout choice skips rows holding one (``choice(exclude=)``, the
+#: ``live.run`` practice / arena default) and the live line never places one (``live.loop.LivePlayer.follow_loadout``)
+MANUAL_AIM_TOWERS = ("DartlingGun", "MortarTower")
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -295,13 +301,19 @@ def load_table(path: str | Path | None = None) -> dict[str, Any]:
     return _TABLE
 
 
-def _first_playable(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    return next((r for r in rows if r.get("playable")), None)
+def _first_playable(rows: Sequence[Mapping[str, Any]], exclude: frozenset[str] = frozenset()) -> Mapping[str, Any] | None:
+    return next((r for r in rows if r.get("playable") and not exclude.intersection(r.get("towers") or ())), None)
 
 
-def choice(map_name: str, side: str | None = None, *, table: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+def choice(map_name: str, side: str | None = None, *, table: Mapping[str, Any] | None = None,
+           exclude: Iterable[str] = ()) -> dict[str, Any] | None:
     """``{"towers", "source", "row"}`` of the table's choice for ``map_name`` (and ``side``), None = no row applies
-    (the caller's fixed loadout). ``source``: ``map:<map>``, ``side:<map>/<side>`` or ``pool``."""
+    (the caller's fixed loadout). ``source``: ``map:<map>``, ``side:<map>/<side>`` or ``pool``.
+
+    [live-no-manual-aim] ``exclude``: a row holding one of these towers is skipped like an unplayable one (the next
+    row of the same ranking decides, under the same ``row_min_n`` / pool rule). The live callers pass
+    :data:`MANUAL_AIM_TOWERS`; the default ``()`` is the harness's / sim's choice exactly (``choose``)."""
+    ex = frozenset(str(x) for x in exclude)
     t = load_table() if table is None else table
     params = t.get("params") or {}
     min_n = int(params.get("min_n", MIN_N))
@@ -310,13 +322,13 @@ def choice(map_name: str, side: str | None = None, *, table: Mapping[str, Any] |
     m = maps.get(map_name)
     if m is not None and int(m.get("n", 0)) >= min_n:
         own = side in SIDES and side in m
-        r = _first_playable(m[side] if own else m.get("any", ()))
+        r = _first_playable(m[side] if own else m.get("any", ()), ex)
         if r is not None and int(r.get("n", 0)) >= row_min_n:
             return {"towers": tuple(r["towers"]), "source": f"side:{map_name}/{side}" if own else f"map:{map_name}",
                     "row": dict(r)}
     pool = maps.get(POOL)
     if pool is not None and int(pool.get("n", 0)) >= min_n:
-        r = _first_playable(pool.get("any", ()))
+        r = _first_playable(pool.get("any", ()), ex)
         if r is not None:
             return {"towers": tuple(r["towers"]), "source": "pool", "row": dict(r)}
     return None
@@ -431,6 +443,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
     b.add_argument("--dry-run", action="store_true", help="print the table, write nothing")
     s = sub.add_parser("show", help="the choice per map")
     s.add_argument("maps", nargs="*")
+    s.add_argument("--live", action="store_true", help="the live choice: rows with a manual-aim tower skipped "
+                                                       f"({', '.join(MANUAL_AIM_TOWERS)})")
     a = ap.parse_args(argv)
     if a.cmd == "build":
         from bloonsim.trace.dataset import MANIFEST, default_dataset_dir, load_matches
@@ -455,7 +469,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
     for m in a.maps or COMPETITIVE_MAPS:
         for side in SIDES:
-            c = choice(m, side)
+            c = choice(m, side, exclude=MANUAL_AIM_TOWERS if a.live else ())
             print(f"{m} {side}: " + (f"{loadout_key(c['towers'])} ({c['source']})" if c else "fixed (strategy)"))
     return 0
 

@@ -264,6 +264,47 @@ def test_committed_table_is_a_pro_room_build_and_decides_the_choice():
     assert L.choose("no_such_map", None, fallback=tuple(reversed(pool_towers))) == tuple(reversed(pool_towers))
 
 
+def test_live_choice_skips_manual_aim_rows():
+    """[live-no-manual-aim] ``choice(exclude=MANUAL_AIM_TOWERS)`` (the live callers): on the committed table no map's
+    choice holds a Dartling or a Mortar, and it is the first playable pooled row without one (no map row decides
+    today); the default ``exclude=()`` is the harness's choice unchanged (its pooled top row holds the Dartling)."""
+    assert L.MANUAL_AIM_TOWERS == ("DartlingGun", "MortarTower")
+    t = L.load_table()
+    ex = set(L.MANUAL_AIM_TOWERS)
+    pool = t["maps"][L.POOL]["any"]
+    first_ok = next(r for r in pool if r["playable"] and not ex & set(r["towers"]))
+    assert ex & set(L.choice("no_such_map", None)["towers"])  # the harness's pooled choice
+    for m in [*(k for k in t["maps"] if k != L.POOL), "practice", "patch"]:
+        for side in L.SIDES:
+            c = L.choice(m, side, exclude=L.MANUAL_AIM_TOWERS)
+            assert c is not None and not ex & set(c["towers"]), (m, side, c)
+            if c["source"] == "pool":
+                assert c["towers"] == tuple(first_ok["towers"])
+            assert L.choice(m, side, exclude=()) == L.choice(m, side)
+    assert L.choice("patch", "left", exclude=L.MANUAL_AIM_TOWERS)["towers"] == \
+        ("BananaFarm", "Bloonchipper", "MonkeyAce")
+
+
+def test_exclude_keeps_the_row_rules():
+    """An excluded map row passes to the map's next row only under ``row_min_n``; else the pool's first row without
+    the tower; nothing left: None."""
+    glue = {"key": K_GLUE, "towers": sorted(GLUE), "n": 12, "playable": True}
+    ninja_thin = {"key": K_NINJA, "towers": sorted(NINJA), "n": 3, "playable": True}
+    ninja = {**ninja_thin, "n": 10}
+    meta = {"key": L.loadout_key(META), "towers": sorted(META), "n": 20, "playable": True}
+    params = {"min_n": 10, "row_min_n": 10}
+    tab = {"params": params, "maps": {"park": {"n": 30, "any": [glue, ninja]}, "*": {"n": 40, "any": [glue, meta]}}}
+    assert L.choice("park", "left", table=tab)["towers"] == tuple(sorted(GLUE))
+    c = L.choice("park", "left", table=tab, exclude=L.MANUAL_AIM_TOWERS)
+    assert c["source"] == "map:park" and c["towers"] == tuple(sorted(NINJA))
+    thin = {**tab, "maps": {**tab["maps"], "park": {"n": 30, "any": [glue, ninja_thin]}}}
+    c = L.choice("park", "left", table=thin, exclude=L.MANUAL_AIM_TOWERS)
+    assert c["source"] == "pool" and c["towers"] == tuple(sorted(META))
+    only = {"params": params, "maps": {"*": {"n": 40, "any": [glue]}}}
+    assert L.choice("park", "left", table=only, exclude=("DartlingGun",)) is None
+    assert L.choose("park", "left", fallback=META, table=only) == tuple(sorted(GLUE))  # harness: unchanged
+
+
 def test_split_loadout_spec_param():
     assert L.split_loadout("search:default,behaviour=pro,loadout=map") == ("search:default,behaviour=pro", "map")
     assert L.split_loadout("search:loadout=map") == ("search", "map")
