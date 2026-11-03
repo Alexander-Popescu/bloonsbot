@@ -433,6 +433,12 @@ class LaunchRefused(RuntimeError):
     """The game was not launched / attached, or not ready (the reason is printed); the game is quit already."""
 
 
+class CaptureRefused(RuntimeError):
+    """A screen capture asked for while :attr:`Navigator.in_match` is set (the arena match: from the READY press
+    until the end screen is left, the run reads the memscreen ring only; the owner, 2026-11-03: "if you are using
+    memory there is no reason to take a screenshot")."""
+
+
 @dataclass(frozen=True)
 class ScreenRead:
     """One read of the dylib's screen segment: the memscreen state, the classes of the top screen's subtree
@@ -543,6 +549,13 @@ class Navigator:
         self.end_name: str | None = None
         self.lobby_reached = False
         self.started = False
+        #: the arena match (set at the READY press, cleared once the end / rematch screen is left): no capture, no
+        #: PNG, no window listing, no activation; :meth:`grab` raises :class:`CaptureRefused`, :meth:`find` returns
+        #: None, :meth:`keep` skips (each logged as ``capture_refused``)
+        self.in_match = False
+        #: the game window of the last capture before READY (the live session's window, no window listing in the
+        #: match: :meth:`PracticeGame.match_window`)
+        self.match_window: Any = None
 
     # ---- primitives ----
     def say(self, msg: str) -> None:
@@ -566,10 +579,28 @@ class Navigator:
             self._last_classes = r.classes
         return r
 
+    def refuse_capture(self, what: str) -> None:
+        self.log.row("capture_refused", what=what, reason="in match: memscreen only")
+        self.say(f"  no capture in the match ({what})")
+
     def grab(self) -> tuple[Any, Any]:
+        if self.in_match:
+            self.refuse_capture("grab")
+            raise CaptureRefused("no screen capture in the arena match (memscreen only)")
         frame, win = self.w.grab()
         self.win = win
         return frame, win
+
+    def enter_match(self) -> None:
+        """From here on (the arena's READY press) until :meth:`leave_match` has left the end screen: memscreen only."""
+        self.match_window = self.win
+        self.in_match = True
+        self.log.row("in_match_guard", on=True)
+
+    def exit_match(self, why: str) -> None:
+        if self.in_match:
+            self.in_match = False
+            self.log.row("in_match_guard", on=False, why=why)
 
     def scale(self, x: float, y: float) -> tuple[float, float]:
         """A REF_WINDOW point in the current window."""
@@ -736,7 +767,7 @@ class Navigator:
             fixed = NEWS_BACK if self.news_tries % 2 == 0 else PROMO_BACK
             self.news_tries += 1
             return self.press("news.back", T_BACK, fixed)
-        if self.w.popup_button is None:
+        if self.w.popup_button is None or self.in_match:
             return False
         frame, win = self.grab()
         b = self.w.popup_button(frame, win)
@@ -749,6 +780,9 @@ class Navigator:
              region: tuple[float, float, float, float] | None = None) -> tuple[float, float, float, str] | None:
         """The best of ``templates`` on a fresh frame at ``min_score`` (``region``: x0, y0, x1, y1 in window points)."""
         if self.w.locate is None:
+            return None
+        if self.in_match:  # memscreen only: the caller falls back to its fixed point
+            self.refuse_capture(f"find {step}")
             return None
         frame, win = self.grab()
         if is_black(frame):  # blind: the window is not visible to the capture; the caller falls back to a fixed point
@@ -850,6 +884,10 @@ class Navigator:
 
         if self.shots_dir is None:
             return False
+        if self.in_match:
+            self.refuse_capture(f"shot {name}")
+            self.skipped[name] = "in match: memscreen only"
+            return False
         frame, win = self.grab()
         if is_black(frame):
             self.skipped[name] = "black capture (blind)"
@@ -878,9 +916,18 @@ class Navigator:
         return (bool(r.classes) and r.has(CLASSES["lobby"]) and not r.has(CLASSES["game"])
                 and not r.has(CLASSES["main_menu"]))
 
+    @staticmethod
+    def match_left(r: ScreenRead) -> bool:
+        """Out of the match and its end / rematch screens: a settled screen with no game, end or lobby class (the
+        main menu, or an overlay over it)."""
+        return (bool(r.classes) and r.state != "LOADING" and not r.has(CLASSES["game"]) and not r.has(CLASSES["end"])
+                and not r.has(CLASSES["lobby"]))
+
     def end_shot(self) -> None:
-        """The end screen's shot: ``end_training.png`` when wanted (the tool), and ``end_name`` (the arena's
-        ``end_win.png`` / ``end_loss.png``) into ``shots_dir``."""
+        """The end screen's shot: ``end_training.png`` when wanted (the tool), and ``end_name`` into ``shots_dir``;
+        none in the arena match (:attr:`in_match`)."""
+        if self.in_match:
+            return
         self.shot("end_training.png")
         if self.end_name:
             self.keep(self.end_name, "the arena match's end screen")
@@ -1011,9 +1058,11 @@ class Navigator:
         :meth:`find_arena_room` (the route tried :data:`ARENA_ROUTE_TRIES` times, :meth:`back_to_main_menu` between
         tries; a hard stop is not retried) -> Yellow Stadium's card (its Entry Cost box in the slot it was found in)
         -> matchmaking (CLiNKMatchmakingScreen; up to ``queue_s`` for an opponent) -> the lobby (CLobbyScreen:
-        ``lobby_loadout.png``; ``loadout`` picked; READY!: ``lobby_wait.png``) -> the game screen
-        (``in_match_arena.png``). ``lobby_reached`` / ``started`` say how far it got (``started``: the match counts
-        as the one match)."""
+        ``lobby_loadout.png``; ``loadout`` picked) -> READY! -> the game screen, its rules popup closed.
+        ``lobby_reached`` / ``started`` say how far it got (``started``: the match counts as the one match). From the
+        READY press on (:meth:`enter_match`) the walk reads the memscreen ring only: no capture, no shot (E10 match 2,
+        2026-11-03: ``lobby_wait.png``, ``in_match_rules_popup.png``, ``in_match_arena.png`` and ``end_loss.png`` were
+        taken in the match; the reference set exists)."""
         picks = loadout_picks(loadout) if loadout else []
         self.say("battle arena match ...")
         for attempt in range(1, ARENA_ROUTE_TRIES + 1):
@@ -1046,16 +1095,16 @@ class Navigator:
             if not r.has(CLASSES["lobby"]):
                 raise self.unknown("arena: loadout", r, "the tower picks left the lobby")
             self.press("arena.ready", T_READY, LOBBY_READY)
+            self.enter_match()  # memscreen only from here until the end screen is left
             self.sleep(1.5)
-            self.keep("lobby_wait.png", "the arena lobby after READY! (waiting for the opponent)")
             r = self.wait("arena: match start", CLASSES["game"], self.t.match_start_s,
                           transient_classes=(CONNECTING_CLASS,))
+        else:
+            self.enter_match()
         self.started = True
         self.log.row("in_match", classes=list(r.classes), picks=[p[0] for p in picks], arena=ARENA_ROOM)
         self.sleep(self.t.settle_s)
-        r = self.close_rules_popup()
-        self.keep("in_match_arena.png", "the arena match's HUD, nothing selected (send panel, toggles, powers)")
-        return r
+        return self.close_rules_popup()
 
     def wait_picker(self) -> None:
         """The arena lobby's intro animation: wait until the tower picker panel is up (:func:`picker_visible`, at
@@ -1081,34 +1130,23 @@ class Navigator:
 
     def close_rules_popup(self) -> ScreenRead:
         """Before the bot gets input: close every popup in the match's screen subtree (a class ending in ``Popup``;
-        E10 match 1: :data:`RULES_POPUP`, modal, it swallowed every field click). Its close button by the game's art
-        (``popup_button``: close / no / ok) when the frame is visible, else :data:`RULES_CLOSE` for the rules popup;
-        at most two clicks per popup, until the class is gone. A popup that stays (or has no known close button) is
-        logged and the match goes on (nothing else to do)."""
+        E10 match 1: :data:`RULES_POPUP`, modal, it swallowed every field click). Memscreen only: the rules popup's
+        close X is the fixed point :data:`RULES_CLOSE`, clicked at most twice until the class is gone (a memscreen
+        re-check after each click); no capture, no art. A popup that stays, or another popup (no known close point),
+        is logged and the match goes on (nothing else to do)."""
         r = self.read()
-        shot = False
         for _ in range(3):  # popups may follow each other
             popups = [c for c in r.classes if c.endswith("Popup")]
             if not popups:
                 return r
             name = popups[0]
-            if not shot:
-                self.keep("in_match_rules_popup.png", f"the arena match's popup at match start ({name})")
-                shot = True
             for attempt in (1, 2):
-                pt, source = None, "fixed"
-                if self.w.popup_button is not None:
-                    frame, win = self.grab()
-                    b = None if is_black(frame) else self.w.popup_button(frame, win)
-                    if b is not None:
-                        pt, source = (b[1], b[2]), "discovered"
-                if pt is None and name == RULES_POPUP:
-                    pt = RULES_CLOSE
-                if pt is None:
+                if name != RULES_POPUP:
                     self.log.row("rules_popup", popup=name, closed=False, reason="no known close button")
                     self.say(f"  {name} has no known close button: the bot's clicks may be swallowed")
                     return r
-                self.click(pt[0], pt[1], "match.rules_popup_close", source, popup=name, attempt=attempt)
+                self.click(RULES_CLOSE[0], RULES_CLOSE[1], "match.rules_popup_close", "fixed", popup=name,
+                           attempt=attempt)
                 gone = self.poll("match popup", lambda x, n=name: n not in x.classes, 5.0)
                 if gone is not None:
                     self.log.row("rules_popup", popup=name, closed=True, attempt=attempt)
@@ -1163,7 +1201,9 @@ class Navigator:
         the "Quit?" flag (:data:`QUIT_FIXED`, clicked a second time when nothing opened: a panel may have taken the
         first click) -> SURRENDER? (``nav_quit_popup.png``) -> YES (:data:`QUIT_YES`). On the end screen
         (``end_training.png`` when wanted): its home art, else its continue. ``to_menu``: then wait for the main
-        menu. Returns the last read."""
+        menu. Returns the last read. In the arena match (:attr:`in_match`): :meth:`leave_in_match`."""
+        if self.in_match:
+            return self.leave_in_match(to_menu=to_menu, wait_end_s=wait_end_s)
         self.say("leaving the match ...")
         r = self.read()
         if wait_end_s > 0 and not r.has(CLASSES["end"]) and not self.postmatch(r):
@@ -1208,6 +1248,71 @@ class Navigator:
         if to_menu:
             r = self.main_menu("leave: main menu")
         self.log.row("left_match", classes=list(r.classes))
+        return r
+
+    def leave_in_match(self, *, to_menu: bool = True, wait_end_s: float = 0.0) -> ScreenRead:
+        """:meth:`leave_match` in the arena match, memscreen only (no capture, no shot, no art): ``wait_end_s`` for
+        the end screen; on the HUD a surrender (aim screen closed, the Quit? flag, YES at :data:`QUIT_YES`); then by
+        class, fixed points only: CEndGameScreen -> its home (:data:`HOME_FIXED`, when it is still up after the
+        settle), the rematch screen (CLobbyScreen alone; E10 match 2: the end screen moved there by itself) -> its
+        BACK (:data:`POSTMATCH_BACK`), until no game / end / lobby class is left (:meth:`match_left`). Then the guard
+        is off (:meth:`exit_match`) and ``to_menu`` waits for the main menu as usual. The game exiting raises the
+        hard ``EXITED`` :class:`Abort` (``live.run arena``: a normal end after the match)."""
+        self.say("leaving the arena match (memscreen only) ...")
+        end = CLASSES["end"]
+        r = self.read()
+
+        def over(x: ScreenRead) -> bool:
+            return self.match_left(x) or self.postmatch(x) or x.has(end)
+
+        if wait_end_s > 0 and not over(r):
+            r = self.poll("leave: end screen", over, wait_end_s) or self.read()
+        if not over(r):
+            if not r.has(CLASSES["game"]):
+                raise self.unknown("leave", r, "neither the match nor its end screen")
+            if r.has(CLASSES["target"]):
+                self.click(AIM_CLOSE[0], AIM_CLOSE[1], "leave.close_aim", "fixed")
+                self.sleep(1.0)
+                r = self.read()
+            here = r
+            popup = None
+            for attempt in (1, 2):
+                self.click(QUIT_FIXED[0], QUIT_FIXED[1], "hud.quit", "fixed", attempt=attempt)
+                popup = self.poll("quit popup", lambda x: x.classes != here.classes and any(
+                    c not in here.classes for c in x.classes), 5.0)
+                if popup is not None:
+                    break
+                here = self.read()
+            if popup is None:
+                raise self.unknown("quit popup", self.read(), "the Quit? flag opened nothing (2 clicks)")
+            self.sleep(1.0)
+            self.click(QUIT_YES[0], QUIT_YES[1], "quit.confirm", "fixed")
+            r = self.wait("after the quit confirmation", None, self.t.step_s, change_from=popup.classes)
+        via: list[str] = []
+        for _ in range(6):
+            if self.match_left(r):
+                break
+            if self.postmatch(r):
+                self.sleep(self.t.settle_s)
+                self.click(POSTMATCH_BACK[0], POSTMATCH_BACK[1], "postmatch.back", "fixed")
+                via.append("postmatch")
+            elif r.has(end):
+                self.sleep(self.t.settle_s)
+                now = self.read()
+                if not (now.has(end) and not self.postmatch(now)):  # it moved on by itself (match 2)
+                    r = now
+                    continue
+                self.click(HOME_FIXED[0], HOME_FIXED[1], "end.home", "fixed")
+                via.append("end")
+            prev = r.classes
+            r = self.poll("leave: after the end screen", lambda x, p=prev: self.match_left(x) or (
+                x.classes != p and (self.postmatch(x) or x.has(end))), self.t.step_s) or self.read()
+        else:
+            raise self.unknown("leave: after the end screen", r, "still on the end / rematch screens")
+        self.exit_match("left the end screen")
+        if to_menu:
+            r = self.main_menu("leave: main menu")
+        self.log.row("left_match", classes=list(r.classes), via="+".join(via) or "menu", memscreen_only=True)
         return r
 
 
@@ -1565,6 +1670,18 @@ class PracticeGame:
 
         pid = self.pid
         return B.find_game_window(pid=pid) or B.find_game_window(pid=pid, onscreen_only=False)
+
+    def match_window(self) -> dict | None:
+        """The game window as the last capture before the arena's READY saw it (:attr:`Navigator.match_window`), in
+        ``find_game_window``'s form: the live session's window without a window listing in the match. None when no
+        capture was taken (the session then refuses to arm: no window)."""
+        w = self.nav.match_window
+        if w is None:
+            self.log.row("match_window", found=False)
+            return None
+        return {"id": getattr(w, "window_id", None), "x": float(w.x_pt), "y": float(w.y_pt), "w": float(w.w_pt),
+                "h": float(w.h_pt), "owner": str(getattr(w, "owner", "") or ""),
+                "title": str(getattr(w, "title", "") or "")}
 
     def quit(self) -> str | None:
         """Quit the game once (SIGTERM, then SIGKILL after ``quit_grace_s``)."""

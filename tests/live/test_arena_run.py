@@ -214,8 +214,9 @@ def test_arena_route_pages_to_the_first_view_and_enters_the_match(tmp_path):
     assert log.kinds("arena_picker")[0]["visible"] is True and log.kinds("arena_picker")[0]["waited_s"] > 0
     assert log.kinds("rules_popup")[0]["closed"] is True and PR.RULES_POPUP not in fake.cur["classes"]
     assert pg.nav.lobby_reached and pg.nav.started
-    assert {p.name for p in shots.iterdir()} >= {"lobby_loadout.png", "lobby_wait.png", "in_match_arena.png",
-                                                 "in_match_rules_popup.png", "shots.json"}
+    # the lobby's shot before READY only: nothing from the READY press on (memscreen only in the match)
+    assert {p.name for p in shots.iterdir()} == {"lobby_loadout.png", PR.ARENA_REF, "shots.json"}
+    assert pg.nav.in_match and log.kinds("in_match_guard")[0]["on"] is True
     index = json.loads((shots / "shots.json").read_text())
     assert index["lobby_loadout.png"]["source"] == "arena" and pg.loadout[:3] == list(LOADOUT)
 
@@ -387,6 +388,150 @@ def test_a_rules_popup_that_stays_is_logged_and_the_match_goes_on(tmp_path):
     assert log.kinds("rules_popup")[-1]["closed"] is False
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# no capture in the match (the owner, 2026-11-03: "if you are using memory there is no reason to take a screenshot")
+# ------------------------------------------------------------------------------------------------------------------
+class ExitingGame(ArenaGame):
+    """ArenaGame whose process is gone once a step marked ``exited`` is current (E10 match 2: the game quit by itself
+    on the rematch screen)."""
+
+    def alive(self) -> bool:
+        return self._alive and not self.cur.get("exited")
+
+
+def watch_captures(monkeypatch, pg, log):
+    """Every capture (the world's grab), art lookup, popup art, PNG write, window listing and activation becomes a
+    ``seen`` row of the navigation log, so its place among the rows shows whether it came inside the match."""
+    from bloonsim.screen import backends as B
+    from bloonsim.screen import imaging
+
+    real_grab, real_locate, real_save = pg.world.grab, pg.world.locate, imaging.save_png
+
+    def grab():
+        log.row("seen", what="grab")
+        return real_grab()
+
+    def locate(frame, win, template):
+        log.row("seen", what="locate")
+        return real_locate(frame, win, template)
+
+    def save_png(path, frame):
+        log.row("seen", what="png", file=Path(path).name)
+        return real_save(path, frame)
+
+    pg.world.grab, pg.world.locate = grab, locate
+    pg.world.popup_button = lambda frame, win: log.row("seen", what="popup_art") and None
+    monkeypatch.setattr(imaging, "save_png", save_png)
+    monkeypatch.setattr(PR, "activate_pid", lambda pid: log.row("seen", what="activate"))
+    monkeypatch.setattr(B, "list_windows", lambda onscreen_only=True: log.row("seen", what="list_windows") and [])
+
+
+def in_match_rows(log):
+    """The rows from the READY click until the guard goes off (or the log's end)."""
+    rows = log.rows
+    start = next(i for i, r in enumerate(rows) if r["kind"] == "click" and r["name"] == "arena.ready")
+    end = next((i for i, r in enumerate(rows) if r["kind"] == "in_match_guard" and r["on"] is False), len(rows))
+    return rows[start:end]
+
+
+TRANSITION = ("CTransitionScreen",)
+WIN_DICT = {"id": None, "x": 0.0, "y": 0.0, "w": 1089.0, "h": 770.0, "owner": "", "title": ""}
+
+
+@pytest.mark.parametrize("end", ["moves_on", "home"])
+def test_no_capture_from_ready_through_the_end_and_rematch_screens(monkeypatch, tmp_path, end):
+    steps = arena_route(1, hud_polls=4)
+    if end == "moves_on":  # match 2: the end screen went to the rematch screen by itself (a transition between)
+        steps += [S("END_GAME", END, polls=1), S("LOADING", TRANSITION, polls=2), S("UNKNOWN", POSTMATCH)]
+    else:  # the end screen waits for its home click
+        steps += [S("END_GAME", END), S("UNKNOWN", POSTMATCH)]
+    steps += [S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    fake, pg, log, shots = make(steps, tmp_path)
+    watch_captures(monkeypatch, pg, log)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    assert pg.match_window() == WIN_DICT  # the live session's window: the last capture before READY
+    pg.leave_match(to_menu=True, wait_end_s=60.0)
+    inside = in_match_rows(log)
+    assert [r for r in inside if r["kind"] in ("seen", "capture")] == []
+    assert not log.kinds("capture_refused")  # nothing in the walk even asked for one
+    assert log.kinds("in_match_guard")[-1]["on"] is False and not pg.nav.in_match
+    assert [r["name"] for r in inside if r["kind"] == "click"] == \
+        ["arena.ready", "match.rules_popup_close"] + (["end.home"] if end == "home" else []) + ["postmatch.back"]
+    pts = {r["name"]: (r["x"], r["y"]) for r in inside if r["kind"] == "click"}
+    assert pts["postmatch.back"] == PR.POSTMATCH_BACK == (71.0, 708.0)
+    assert pts["match.rules_popup_close"] == PR.RULES_CLOSE
+    assert fake.cur["classes"] == MM and log.kinds("left_match")[-1]["memscreen_only"] is True
+    # before READY the lobby shot was taken (and the menu's detector may capture again once the match is left)
+    assert any(r["kind"] == "seen" and r.get("file") == "lobby_loadout.png" for r in log.rows)
+    assert {p.name for p in shots.iterdir()} == {"lobby_loadout.png", PR.ARENA_REF, "shots.json"}
+
+
+def test_a_capture_asked_for_in_the_match_is_refused_and_logged(tmp_path):
+    fake, pg, log, shots = make(arena_route(0), tmp_path)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    with pytest.raises(PR.CaptureRefused):
+        pg.nav.grab()
+    assert pg.nav.find("probe", ["lobby_screen/ready_icon"]) is None
+    assert pg.nav.keep("in_match_arena.png", "x") is False
+    assert [r["what"] for r in log.kinds("capture_refused")] == ["grab", "find probe", "shot in_match_arena.png"]
+    assert not (shots / "in_match_arena.png").exists()
+
+
+def test_a_surrender_in_the_match_uses_fixed_points_only(monkeypatch, tmp_path):
+    surrender = HUD + ("CConfirmationScreen",)
+    steps = arena_route(0) + [S("POPUP", surrender), S("END_GAME", END), S("UNKNOWN", POSTMATCH),
+                              S("MAIN_MENU", MM, detect="MAIN_MENU")]
+    fake, pg, log, shots = make(steps, tmp_path)
+    watch_captures(monkeypatch, pg, log)
+    pg.enter_arena(LOADOUT, shots_dir=shots)
+    pg.leave_match(to_menu=True, wait_end_s=0.0)
+    inside = in_match_rows(log)
+    assert [r for r in inside if r["kind"] in ("seen", "capture", "capture_refused")] == []
+    assert [r["name"] for r in inside if r["kind"] == "click"] == \
+        ["arena.ready", "match.rules_popup_close", "hud.quit", "quit.confirm", "end.home", "postmatch.back"]
+    assert not (tmp_path / "nav" / "nav_quit_popup.png").exists()
+
+
+def test_the_game_exiting_on_the_rematch_screen_is_a_normal_end(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+    from bloonsim.screen.imaging import save_png
+
+    seen = {}
+
+    def fake_session(a, *, probe, opener, confirm, out, window_finder, sink=None):
+        seen["window"] = window_finder()
+        sink.append({"ended": "match ended", "final": {"result": "loss", "my_lives": 0, "opp_lives": 120}})
+        return R.EXIT_OK
+
+    monkeypatch.setattr(R, "_session", fake_session)
+    steps = arena_route(1, hud_polls=4) + [S("END_GAME", END, polls=1), S("LOADING", TRANSITION, polls=2),
+                                           S("UNKNOWN", POSTMATCH, exited=True)]
+    (tmp_path / "shots").mkdir()
+    save_png(tmp_path / "shots" / PR.ARENA_REF, carousel(0))
+    store = {}
+
+    def factory(nav_dir, **kw):
+        fake = ExitingGame(steps)
+        trace = FakeTrace(fake, list(LOADOUT) + ["MonkeyVillage"], place_after=999)
+        log = Log()
+        g = PR.PracticeGame(world(fake, Clock(), trace), nav_dir, log, echo=None, timeouts=kw.get("timeouts"))
+        watch_captures(monkeypatch, g, log)
+        store.update(fake=fake, game=g, log=log)
+        return g
+
+    lines = []
+    rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE, "--loadout",
+                            ",".join(LOADOUT)), out=lines.append, confirm=no_stdin, arena_game=factory)
+    assert rc == R.EXIT_OK, lines
+    assert seen["window"] == WIN_DICT
+    log = store["log"]
+    assert [r for r in in_match_rows(log) if r["kind"] in ("seen", "capture", "capture_refused")] == []
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert block["left"] == "game exited after the match" and block["result"] == "loss"
+    assert block["shots"] == ["lobby_loadout.png"] and block["end_shot"] is None
+    assert "arena: the game exited after the match" in lines
+
+
 def test_no_opponent_within_the_queue_wait_stops_and_nothing_started(tmp_path):
     steps = arena_route(0)
     steps[3] = S("MAIN_MENU", CONNECTING)  # matchmaking forever
@@ -556,11 +701,11 @@ def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypa
     assert fake.quit_calls == 1 and fake.cur["classes"] == MM
     names = clicks(store["game"].log)
     assert names[-1] == "postmatch.back" and "hud.quit" not in names  # the match ended by itself: no surrender
-    assert (tmp_path / "shots" / "end_loss.png").is_file()
+    assert not (tmp_path / "shots" / "end_loss.png").exists()  # no capture in the match
     block = json.loads((tmp_path / "sum.json").read_text())["arena"]
-    assert block["result"] == "loss" and block["end_shot"] == "end_loss.png" and block["entered"]
+    assert block["result"] == "loss" and block["end_shot"] is None and block["entered"]
     assert block["left"] == "ok" and block["quit"] == "term" and block["arena"] == "Yellow Stadium"
-    assert set(block["shots"]) >= {"lobby_loadout.png", "lobby_wait.png", "in_match_arena.png", "end_loss.png"}
+    assert block["shots"] == ["lobby_loadout.png"]
     once = json.loads((tmp_path / "nav" / "arena_once.json").read_text())
     assert once["started"] is True and once["attempts"] == 1
     # never a second match in this session dir
