@@ -410,29 +410,48 @@ class LivePlayer:
            branch, every loadout; the meta strategy line retargeted to towers it does not share had no step left).
 
         A player whose own strategy brings the picks is left alone in every case (``follow``'s False). Empty
-        ``towers``: nothing (not known yet). True = the line follows ``towers``."""
+        ``towers``: nothing (not known yet). True = the line follows ``towers``.
+
+        [live-no-manual-aim] A manual-aim tower of the loadout (``loadouts.MANUAL_AIM_TOWERS``, a pick the lobby
+        landed wrong or the lottery's fourth tower) is never placed (owner rule 2026-11-03): one line ``manual-aim
+        tower X in loadout: not placed (owner rule)`` on ``echo``; the line follows the loadout without it (1. only
+        when the picks hold none; 2. :func:`nearest_pro_line` with ``avoid=``: a line whose build never places it
+        first; else the fallback strategy's line retargeted to the rest), so every step on it is dropped
+        (``Planner.line_for``'s retarget) and the player's ``cfg.towers`` leave it out."""
         towers = tuple(str(t) for t in (towers or ()) if t)
         if not towers:
             return False
-        from bloonsim.decision.loadouts import SELECTABLE, follow, loadout_key
+        from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS, SELECTABLE, follow, loadout_key
 
         self.loadout = towers
         picks = towers[:SELECTABLE]
+        banned = tuple(dict.fromkeys(t for t in towers if t in MANUAL_AIM_TOWERS))
+        play = tuple(t for t in towers if t not in MANUAL_AIM_TOWERS)  # what the line may place
+        safe_picks = tuple(t for t in picks if t not in MANUAL_AIM_TOWERS)
+        if banned and self.echo is not None:
+            self.echo(f"manual-aim tower {', '.join(banned)} in loadout: not placed (owner rule)")
         p = self.player
         if map_name is None:
             map_name = str(getattr(self.info, "map_name", "") or "")
         lp = getattr(p, "line_planner", None)
         cfg = getattr(p, "cfg", None)
-        if lp is None and cfg is not None and loadout_key(getattr(cfg, "towers", ()) or ()) == loadout_key(picks):
+        if lp is None and cfg is not None and safe_picks == picks and \
+                loadout_key(getattr(cfg, "towers", ()) or ()) == loadout_key(picks):
             return False  # the strategy brings the loadout (loadouts.follow's own rule)
         if lp is not None:
             lp.fixed = None  # a nearest line of an earlier call
             lp.fixed_source = ""
         try:
-            if not map_name or _exact_line(lp, map_name, picks):
-                return bool(follow(p, picks))
-            near = nearest_pro_line(map_name, towers, pro_dir=getattr(lp, "pro_dir", None))
+            if not map_name or (safe_picks == picks and _exact_line(lp, map_name, picks)):
+                if not safe_picks:
+                    if lp is not None:
+                        lp.towers = None
+                    return False
+                return bool(follow(p, safe_picks))
+            near = nearest_pro_line(map_name, play, pro_dir=getattr(lp, "pro_dir", None), avoid=banned)
             if near is None:
+                if banned and play:  # the strategy line may hold the tower too: retargeted to the rest
+                    return bool(follow(p, play))
                 if lp is not None:
                     lp.towers = None
                 return False
@@ -443,7 +462,7 @@ class LivePlayer:
             if is_opening(line):  # as Planner._loadout_line: the player's own default eco
                 line = with_default_eco(line, strategy_line(str(getattr(getattr(p, "scfg", None), "base", "meta"))))
             lp = install_line(p, line, source=f"nearest:{near['where']}/{near['key']}", rushes=False)
-            lp.towers = towers
+            lp.towers = play  # = towers without a manual-aim tower: Planner.line_for drops its steps
             return True
         except ValueError:  # a player without a line (a probe / scripted player): its own config
             return False
@@ -663,21 +682,26 @@ def _exact_line(planner: Any, map_name: str, picks: Sequence[str]) -> bool:
 
 
 def nearest_pro_line(map_name: str, towers: Sequence[str], *, pro_dir: str | None = None,
-                     table: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                     table: dict[str, Any] | None = None, avoid: Sequence[str] = ()) -> dict[str, Any] | None:
     """[live-loadout-line-2] The pro line closest to a loadout that has none of its own: among the files of
     ``<pro>/<map>/`` and ``<pro>/_pool/`` (``pro`` = ``pro_dir``, default ``decision/plans/pro``), the one whose
     build places the most towers of ``towers`` (the whole loadout, the lottery roll included; a tower in the key
     that the line never places does not count: the pro openings are six purchases); ties: the most games
     (``n`` of its row in the loadout table ``table``, default ``decision/loadouts.json``: the map's rows for a map
     file, the pooled ``"*"`` rows for a pool file), then the pool file, then the key. None when no line places a
-    tower of the loadout. Returns ``{"path", "where", "key", "shared", "n"}``."""
+    tower of the loadout. Returns ``{"path", "where", "key", "shared", "n", "places_avoided"}``.
+
+    [live-no-manual-aim] ``avoid`` (the manual-aim towers of the loadout, ``loadouts.MANUAL_AIM_TOWERS``): they do
+    not count as shared, and a line whose build never places one ranks before every line whose build does (the
+    caller then drops the avoided towers' steps: ``Planner.line_for``'s retarget)."""
     from pathlib import Path
 
     from bloonsim.decision.lines import PLANS_DIR
     from bloonsim.decision import loadouts as L
 
     root = Path(pro_dir) if pro_dir is not None else PLANS_DIR / "pro"
-    want = set(towers)
+    bad = set(avoid)
+    want = set(towers) - bad
     if table is None:
         try:
             table = L.load_table()
@@ -711,10 +735,11 @@ def nearest_pro_line(map_name: str, towers: Sequence[str], *, pro_dir: str | Non
                 continue
             shared = len(want & placed)  # a six-purchase opening may never place one of its key's towers
             if shared:
-                cands.append({"path": f, "where": where, "key": key, "shared": shared, "n": games(where, key)})
+                cands.append({"path": f, "where": where, "key": key, "shared": shared, "n": games(where, key),
+                              "places_avoided": bool(bad & placed)})
     if not cands:
         return None
-    cands.sort(key=lambda c: (-c["shared"], -c["n"], c["where"] != "_pool", c["key"]))
+    cands.sort(key=lambda c: (c["places_avoided"], -c["shared"], -c["n"], c["where"] != "_pool", c["key"]))
     return cands[0]
 
 

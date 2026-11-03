@@ -709,6 +709,29 @@ def test_a_refused_launch_counts_as_an_attempt(tmp_path, mode_file):
     assert "another BTDB-Steam" in block["stop"]
 
 
+def test_default_loadout_has_no_manual_aim_tower(tmp_path, mode_file):
+    """[live-no-manual-aim] Without ``--loadout`` the arena (and practice) lobby picks ``default_live_loadout``: the
+    table's pooled choice with the Dartling / Mortar rows skipped (owner rule 2026-11-03), not the harness's
+    pooled row; the arena block records it."""
+    import bloonsim.live.run as R
+    from bloonsim.decision import loadouts as Lo
+
+    lo = R.default_live_loadout()
+    assert not set(lo) & set(Lo.MANUAL_AIM_TOWERS) and len(lo) == Lo.SELECTABLE
+    assert lo == tuple(Lo.choice("practice", "left", exclude=Lo.MANUAL_AIM_TOWERS)["towers"])
+    assert lo == ("BananaFarm", "Bloonchipper", "MonkeyAce")
+
+    def refused(nav_dir, **kw):
+        raise PR.LaunchRefused("cannot launch: planted")
+
+    lines = []
+    assert R.main(_arena_args(tmp_path, "--armed", "--online", "--accept-ban-risk", LINE), out=lines.append,
+                  confirm=no_stdin, arena_game=refused) == R.EXIT_NAV
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert block["loadout"] == list(lo)
+    assert any(s.startswith(f"loadout: {','.join(lo)} ") for s in lines), lines
+
+
 def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypatch, tmp_path, mode_file):
     import bloonsim.live.run as R
 

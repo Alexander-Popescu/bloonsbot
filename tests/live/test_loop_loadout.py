@@ -6,8 +6,12 @@ the meta strategy line (candidates ``line:3:upgrade:wiz1`` / ``line:4:upgrade:ch
 ``LivePlayer.follow_loadout`` (``decision.loadouts.follow``) sets the line planner's towers to the match's loadout
 before the reset that attaches the line, and the pick is logged (stdout, the decision log, the loop summary).
 
-* the table's loadout on patch (no per-map row): the pooled pro line ``plans/pro/_pool/BananaFarm+DartlingGun+
-  GlueGunner.json``; the first act on a round-1 position with the cash for it places its first step's BananaFarm;
+* the table's live loadout on patch (no per-map row; [live-no-manual-aim] the pooled rows with a Dartling / Mortar
+  skipped): the pooled pro line ``plans/pro/_pool/BananaFarm+Bloonchipper+MonkeyAce.json``; the first act on a
+  round-1 position with the cash for it places its first step's BananaFarm;
+* [live-no-manual-aim] a loadout holding a manual-aim tower (the lobby's picks landed on a Dartling, or the lottery
+  rolled one): one ``manual-aim tower ... not placed (owner rule)`` line, the nearest line whose build never places
+  it, retargeted without it; the player never emits PlaceTower(DartlingGun);
 * match 1's real (random) loadout, Bomb / Spike Factory / Ace + the lottery Sniper: no pro file for the three picks;
   [live-loadout-line-2] the pro line whose build places the most of its towers (``nearest_pro_line``; the meta
   line retargeted to it had an empty build and the bot never placed: tests/live/test_fork_config.py's training feed,
@@ -28,10 +32,15 @@ import pytest
 
 from bloonsim.match.config import Loadout, MatchConfig
 
-TABLE = ("BananaFarm", "DartlingGun", "GlueGunner")
+#: the live default (``live.run.default_live_loadout``: the pooled row without a manual-aim tower)
+TABLE = ("BananaFarm", "Bloonchipper", "MonkeyAce")
 MATCH1 = ("BombTower", "SpikeFactory", "MonkeyAce", "SniperMonkey")
 META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
-POOL_KEY = "BananaFarm+DartlingGun+GlueGunner"
+POOL_KEY = "BananaFarm+Bloonchipper+MonkeyAce"
+#: the harness's pooled row (before the owner rule, the live default too): a Dartling the bot would hand-aim
+DARTLING = ("BananaFarm", "DartlingGun", "GlueGunner")
+DARTLING_KEY = "BananaFarm+DartlingGun+GlueGunner"
+NOT_PLACED = "manual-aim tower DartlingGun in loadout: not placed (owner rule)"
 #: the thinks off: the line's step is the spend decision's first candidate, no fork is run
 QUIET = dict(think_mode="inline", kill_finder=False, attack=False, defence=False, counter_rush=False)
 
@@ -105,7 +114,7 @@ def test_table_loadout_plays_the_pooled_pro_line_on_patch(gd):
         keys = [c["key"] for c in recs[0]["candidates"]]
         line_keys = [k for k in keys if k.startswith("line:")]
         assert line_keys and line_keys[0] == "line:0:place:BananaFarm", keys
-        assert not any("wiz" in k or "chip" in k or "MonkeyApprentice" in k for k in keys), keys
+        assert not any("wiz" in k or "MonkeyApprentice" in k for k in keys), keys  # the meta line's own tower
         placed = [a for a in acts if type(a).__name__ == "PlaceTower"]
         assert placed and placed[0].tower == "BananaFarm", acts
     finally:
@@ -206,6 +215,63 @@ def test_table_picks_plus_the_lottery_roll_still_play_the_pool_line(gd):
     try:
         assert lp.player.line_planner.source == f"pro:_pool/{POOL_KEY}" and lp.player.line_planner.towers == TABLE
         acts, _info = lp.decide(_req(m, gd))
+        placed = [a for a in acts if type(a).__name__ == "PlaceTower"]
+        assert placed and placed[0].tower == "BananaFarm", acts
+    finally:
+        _close(lp)
+
+
+def _no_dartling(lp, sink, acts):
+    sp = lp.player
+    assert not [s for s in sp.line.build if s.kind == "place" and s.tower == "DartlingGun"], sp.line.build
+    assert "DartlingGun" not in tuple(sp.cfg.towers) and "DartlingGun" not in tuple(sp.line.towers)
+    assert not [a for a in acts if type(a).__name__ == "PlaceTower" and a.tower == "DartlingGun"], acts
+    for r in sink.records:
+        if r["type"] == "decision":
+            assert not any("DartlingGun" in c["key"] for c in r["candidates"]), r["candidates"]
+
+
+@pytest.mark.needs_game_data
+def test_dartling_pick_is_never_placed(gd):
+    """[live-no-manual-aim] The lobby's picks hold a Dartling (the harness's pooled row): no line of the picks (its
+    pro file places the Dartling second); the nearest line whose build never places one, retargeted to Banana /
+    Glue; one log line; the first act places no Dartling and no candidate names one."""
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.live.loop import nearest_pro_line
+    from bloonsim.match.match import match_info
+
+    assert (PLANS_DIR / "pro" / "_pool" / f"{DARTLING_KEY}.json").is_file()  # the line the bot would have played
+    near = nearest_pro_line("patch", ("BananaFarm", "GlueGunner"), avoid=("DartlingGun",))
+    assert near is not None and not near["places_avoided"] and "DartlingGun" not in near["key"], near
+    m = _match(gd, DARTLING)
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        sp = lp.player
+        assert lp.loadout == DARTLING  # the loadout in hand stays the whole loadout
+        assert sp.line_planner.towers == ("BananaFarm", "GlueGunner")
+        assert sp.line_planner.source.startswith(f"line:nearest:_pool/{near['key']}"), sp.line_planner.source
+        assert said[0] == NOT_PLACED and len(said) == 2  # the rule's line, then the line pick
+        assert lp.line_pick["file"] == str(near["path"])
+        acts, _info = lp.decide(_req(m, gd))
+        _no_dartling(lp, sink, acts)
+        assert [a for a in acts if type(a).__name__ == "PlaceTower"], acts  # the bot still builds
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_lottery_dartling_is_never_placed(gd):
+    """[live-no-manual-aim] The live picks plus a lottery Dartling (appended last): the picks' own pool line, the
+    rule's log line, no Dartling step or act."""
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, TABLE + ("DartlingGun",))
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        assert lp.player.line_planner.source == f"pro:_pool/{POOL_KEY}" and lp.player.line_planner.towers == TABLE
+        assert said[0] == NOT_PLACED
+        acts, _info = lp.decide(_req(m, gd))
+        _no_dartling(lp, sink, acts)
         placed = [a for a in acts if type(a).__name__ == "PlaceTower"]
         assert placed and placed[0].tower == "BananaFarm", acts
     finally:
@@ -332,6 +398,45 @@ def test_nearest_pro_line_counts_placed_towers_then_games_then_pool(tmp_path):
     # the key shares SniperMonkey, the build places none of the loadout: no line
     assert nearest_pro_line("park", ("SniperMonkey", "IceTower"), pro_dir=str(tmp_path), table={}) is None
     assert nearest_pro_line("park", ("SuperMonkey",), pro_dir=str(tmp_path), table={}) is None
+
+
+def test_nearest_pro_line_avoid_prefers_a_line_that_never_places_the_tower(tmp_path):
+    """[live-no-manual-aim] The committed pooled Dartling line (places Banana, Dartling) has the most games; with
+    ``avoid`` the Dartling does not count as shared and a line that never places it comes first."""
+    from bloonsim.decision.lines import PLANS_DIR, load_line, save_line
+    from bloonsim.live.loop import nearest_pro_line
+
+    dl = load_line(PLANS_DIR / "pro" / "_pool" / f"{DARTLING_KEY}.json")
+    assert {"BananaFarm", "DartlingGun"} <= {s.tower for s in dl.build if s.kind == "place"}
+    save_line(dl, tmp_path / "_pool" / f"{DARTLING_KEY}.json")
+    _plant(tmp_path, "_pool", "BananaFarm+Bloonchipper+NinjaMonkey", ("BananaFarm", "Bloonchipper", "NinjaMonkey"))
+    table = {"maps": {"*": {"any": [{"key": DARTLING_KEY, "n": 45}]}}}
+    near = nearest_pro_line("patch", DARTLING, pro_dir=str(tmp_path), table=table)
+    assert (near["key"], near["shared"], near["places_avoided"]) == (DARTLING_KEY, 2, False)
+    near = nearest_pro_line("patch", DARTLING, pro_dir=str(tmp_path), table=table, avoid=("DartlingGun",))
+    assert (near["key"], near["shared"], near["places_avoided"]) == ("BananaFarm+Bloonchipper+NinjaMonkey", 1, False)
+    # only lines that place it: still the nearest one, flagged
+    (tmp_path / "_pool" / "BananaFarm+Bloonchipper+NinjaMonkey.json").unlink()
+    near = nearest_pro_line("patch", DARTLING, pro_dir=str(tmp_path), table=table, avoid=("DartlingGun",))
+    assert (near["key"], near["shared"], near["places_avoided"]) == (DARTLING_KEY, 1, True)
+
+
+def test_follow_loadout_without_a_map_drops_the_manual_aim_pick():
+    """[live-no-manual-aim] No map known yet: ``loadouts.follow`` with the picks minus the Dartling."""
+    from bloonsim.live.loop import LivePlayer
+
+    said: list[str] = []
+    pl = SimpleNamespace(line_planner=None, cfg=SimpleNamespace(towers=META), set_line=lambda line: None,
+                         scfg=SimpleNamespace(base="meta"), reset=lambda info: None)
+    lp = LivePlayer(pl, 0)
+    lp.echo = said.append
+    assert lp.follow_loadout(DARTLING) is True and lp.loadout == DARTLING
+    assert pl.line_planner.towers == ("BananaFarm", "GlueGunner") and said == [NOT_PLACED]
+    # a strategy that brings the Dartling picks itself is not left alone
+    pl2 = SimpleNamespace(line_planner=None, cfg=SimpleNamespace(towers=DARTLING), set_line=lambda line: None,
+                          scfg=SimpleNamespace(base="meta"), reset=lambda info: None)
+    lp2 = LivePlayer(pl2, 0)
+    assert lp2.follow_loadout(DARTLING) is True and pl2.line_planner.towers == ("BananaFarm", "GlueGunner")
 
 
 def test_line_file_names_the_source_file(tmp_path):
