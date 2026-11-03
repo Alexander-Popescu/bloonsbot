@@ -303,7 +303,7 @@
   "wall_s": 139.8
  },
  {
-  "digest": "a5c3587d786bf316f6bed5dc2557787977ef8e4f3cc204996ec9657038ee08a9",
+  "digest": "56f2a9b395286dba9147028c10800e317ccadcd6515b2dca0e23f5f5e5499712",
   "p0": "search:planner",
   "p1": "meta",
   "players": [
@@ -311,18 +311,17 @@
     "by_kind": {
      "place": 4,
      "upgrade": 6,
-     "send": 80,
-     "react": 10
+     "send": 80
     },
-    "n_orders": 52,
+    "n_orders": 43,
     "n_spend_trace": 134,
-    "orders_sha": "9300237b77c563f1",
+    "orders_sha": "748e20201cc131a3",
     "player": "search:planner",
-    "spend_trace_sha": "dfc3bf33f2e5fab0",
+    "spend_trace_sha": "fcc2a01a049af3a4",
     "kill_gate_stats": {
      "due": 37,
-     "ran": 33,
-     "ran_event": 7,
+     "ran": 34,
+     "ran_event": 8,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -372,6 +371,6 @@
   "seed": 1,
   "tick": 7200,
   "until_round": 7,
-  "wall_s": 173.7
+  "wall_s": 170.4
  }
 ]
