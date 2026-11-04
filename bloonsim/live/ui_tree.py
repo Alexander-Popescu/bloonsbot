@@ -496,6 +496,9 @@ class Snapshot:
     drawn_known: bool = True
     source: str = ""
     long_dropped: int = 0  # cut texts the walker could not copy whole (more than MAX_LONG in the frame)
+    #: the walker's own bytes this snapshot was decoded from (segment slot / R_UI2 record: meta, geometry, screens,
+    #: records, long texts, the class table): :func:`record_json` writes them as a real ui tree record
+    raw: dict[str, Any] | None = field(default=None, repr=False)
     _draw: list[Widget] | None = field(default=None, repr=False)
     _srank: dict[int, int] = field(default_factory=dict, repr=False)
 
@@ -1067,9 +1070,14 @@ class UITree:
             if s2 != s1:
                 continue
             n_cls = max(n_classes, struct.unpack_from("<I", self.buf, 76)[0])
-            snap = _decode((frame, wall_ns, n_recs, n_screens, top, flags, walk_ns, dropped), self.geometry(), scr,
-                           recs, self._class_table(n_cls), self.names, source=self.source, seq=ws, long_buf=longs,
+            meta = (frame, wall_ns, n_recs, n_screens, top, flags, walk_ns, dropped)
+            geom = self.geometry()
+            classes = self._class_table(n_cls)
+            snap = _decode(meta, geom, scr, recs, classes, self.names, source=self.source, seq=ws, long_buf=longs,
                            n_long=n_long, long_dropped=long_dropped)
+            snap.raw = {"meta": list(meta), "geometry": geom.to_json() if geom is not None else None, "screens": scr,
+                        "recs": recs, "longs": longs, "n_long": n_long, "long_dropped": long_dropped,
+                        "classes": list(classes[:n_cls]), "seq": ws}
             self._last, self._last_ws = snap, ws
             return snap
         return None
@@ -1138,7 +1146,11 @@ def iter_trace_snapshots(path: str | Path, *, names: Any = None) -> Iterator[Sna
                 off += n_recs * REC.size
                 n_long = struct.unpack_from("<I", payload, off)[0] if len(payload) >= off + 4 else 0
                 longs = payload[off + 4:off + 4 + min(n_long, MAX_LONG) * LONG.size]
-                yield _decode(meta, geom, scr, recs, classes, nm, source=str(path), long_buf=longs, n_long=n_long)
+                snap = _decode(meta, geom, scr, recs, classes, nm, source=str(path), long_buf=longs, n_long=n_long)
+                snap.raw = {"meta": list(meta), "geometry": geom.to_json() if geom is not None else None,
+                            "screens": bytes(scr), "recs": bytes(recs), "longs": bytes(longs), "n_long": n_long,
+                            "long_dropped": 0, "classes": list(classes), "seq": 0}
+                yield snap
 
 
 class TraceUITree:
@@ -1167,6 +1179,96 @@ class TraceUITree:
 
     def snapshot(self) -> Snapshot | None:
         return self.snapshots[self.cursor] if 0 <= self.cursor < len(self.snapshots) else None
+
+    def to_window(self, x: float, y: float) -> tuple[float, float] | None:
+        s = self.snapshot()
+        return game_to_window(x, y, s.geometry if s is not None else None)
+
+
+# ======================================================================================================================
+# real ui tree records (the walker's own bytes, JSON: tests/live/fixtures/ui/real_*.json, <session>/ui/*.json)
+# ======================================================================================================================
+RECORD_FORMAT = "btdb_ui_record/1"
+
+
+def widget_record(w: Widget) -> dict[str, Any]:
+    """Every field of a widget as a JSON row (a human reads the record through these; the snapshot is rebuilt from
+    the raw bytes)."""
+    ex = {k: (list(v) if isinstance(v, tuple) else v) for k, v in w.extra.items()}
+    return {"index": w.index, "kind": w.kind, "path": list(w.path), "cls": w.cls, "name": w.name, "text": w.text,
+            "rect": [round(v, 2) for v in w.rect], "visible": w.visible, "enabled": w.enabled, "grey": w.grey,
+            "touch": w.touch, "button": w.button, "pressed": w.pressed, "depth": w.depth, "screen": w.screen,
+            "parent": w.parent, "extra": ex}
+
+
+def record_json(snap: Snapshot, **info: Any) -> dict[str, Any]:
+    """A real ui tree record of ``snap`` (it must come from the walker: :attr:`Snapshot.raw`): the raw slot bytes
+    (base64), the decoded widget rows, ``real: true`` and ``info`` (session, why, ...). ``ValueError`` for a snapshot
+    without raw bytes (a fixture built by hand is never written as a real record)."""
+    import base64
+
+    raw = snap.raw
+    if not raw:
+        raise ValueError("not a walker snapshot (no raw bytes): only trees read from the game are real records")
+    b64 = {k: base64.b64encode(bytes(raw[k])).decode("ascii") for k in ("screens", "recs", "longs")}
+    return {"format": RECORD_FORMAT, "real": True, **info, "tick": snap.tick, "top": snap.top,
+            "screens": list(snap.screens), "all_screens": list(snap.all_screens), "flags": snap.flags,
+            "dropped": snap.dropped, "source": snap.source,
+            "raw": {"meta": list(raw["meta"]), "geometry": raw.get("geometry"), "n_long": int(raw.get("n_long", 0)),
+                    "long_dropped": int(raw.get("long_dropped", 0)), "classes": list(raw["classes"]),
+                    "seq": int(raw.get("seq", 0) or 0), **b64},
+            "widgets": [widget_record(w) for w in snap.widgets]}
+
+
+def snapshot_from_record(d: Mapping[str, Any], *, names: Any = None, source: str = "") -> Snapshot:
+    """The snapshot a real ui tree record holds, decoded from its raw bytes exactly as the live reader decodes the
+    segment (``ValueError`` for a file that is not a real record)."""
+    import base64
+
+    if d.get("format") != RECORD_FORMAT or not d.get("real") or not isinstance(d.get("raw"), Mapping):
+        raise ValueError("not a real ui tree record (format / real / raw)")
+    raw = d["raw"]
+    parts = {k: base64.b64decode(str(raw[k])) for k in ("screens", "recs", "longs")}
+    g = Geometry.from_json(raw["geometry"]) if raw.get("geometry") else None
+    meta = tuple(int(v) for v in raw["meta"])
+    snap = _decode(meta, g, parts["screens"], parts["recs"], list(raw["classes"]), Names.of(names),
+                   source=source or str(d.get("source") or ""), seq=int(raw.get("seq", 0) or 0),
+                   long_buf=parts["longs"], n_long=int(raw.get("n_long", 0)),
+                   long_dropped=int(raw.get("long_dropped", 0)))
+    snap.raw = {**{k: v for k, v in raw.items() if k not in parts}, **parts, "meta": list(meta)}
+    return snap
+
+
+def load_record(path: str | Path, *, names: Any = None) -> Snapshot:
+    """:func:`snapshot_from_record` of a JSON file."""
+    return snapshot_from_record(json.loads(Path(path).read_text(encoding="utf-8")), names=names, source=str(path))
+
+
+class RecordTree:
+    """A tree source over real ui tree records (a sequence of snapshots: :meth:`advance` / :meth:`seek`), the same
+    interface as :class:`FakeUITree`; ``to_window`` with the record's own geometry (None when the walker had none)."""
+
+    synthetic = False
+
+    def __init__(self, snapshots: Sequence[Snapshot]) -> None:
+        self.snapshots = list(snapshots)
+        self.cursor = 0 if self.snapshots else -1
+
+    @classmethod
+    def load(cls, *paths: str | Path) -> "RecordTree":
+        return cls([load_record(p) for p in paths])
+
+    def snapshot(self) -> Snapshot | None:
+        return self.snapshots[self.cursor] if 0 <= self.cursor < len(self.snapshots) else None
+
+    def advance(self) -> Snapshot | None:
+        if self.cursor < len(self.snapshots) - 1:
+            self.cursor += 1
+        return self.snapshot()
+
+    def seek(self, i: int) -> Snapshot | None:
+        self.cursor = max(-1, min(int(i), len(self.snapshots) - 1))
+        return self.snapshot()
 
     def to_window(self, x: float, y: float) -> tuple[float, float] | None:
         s = self.snapshot()

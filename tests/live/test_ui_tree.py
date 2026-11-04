@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from bloonsim.live import ui_tree as U
-from bloonsim.live.screens import STARTER, Catalogue, tower_of
+from bloonsim.live.screens import Catalogue, tower_of
 
 ROOT = Path(__file__).resolve().parents[2]
 FIX = ROOT / "tests" / "live" / "fixtures" / "ui"
@@ -606,7 +606,7 @@ ROLES = {"ui_main_menu": ["menu", "popup_news"], "ui_room_select": ["room_select
 
 @pytest.mark.parametrize("name", UI_FIXTURES)
 def test_fixtures_classify(name):
-    cat = Catalogue.from_dict(STARTER)
+    cat = Catalogue.load()  # the spec (the starter alone is classification of the logged core only)
     t = U.FakeUITree.load(FIX / f"{name}.json")
     assert [cat.classify(s).role for s in t.snapshots] == ROLES[name]
 
@@ -620,7 +620,7 @@ def test_lobby_fixture_cards():
     assert {tower_of(w) for w in picker if w.visible} >= {"BananaFarm", "MonkeyApprentice"}
     slots = [w for w in cards if s.widgets[w.children[0]].name == "TowerLoadout"]
     assert [tower_of(w) for w in slots] == ["BananaFarm", "MonkeyApprentice", None, None]
-    cat = Catalogue.from_dict(STARTER)
+    cat = Catalogue.load()  # the widget keys are derived rows of the spec
     ws = cat.scope(s, "CLobbyScreen")
     ready, _ = cat.find(ws, cat.locs("ready"))
     assert ready is not None and (ready.name == "Ready" or ready.text == "READY!")

@@ -1527,8 +1527,16 @@ def parse_args(argv: Sequence[str] | None) -> Any:
     p.add_argument("--ui", action="store_true",
                    help="the UI-tree path (live.run --ui): Navigator2 into the practice match, enact_ui.UIEnactor in "
                         "it, no calibration (--calib unused); the same schedule, verdicts and report")
+    p.add_argument("--observe", action="store_true",
+                   help="with --ui: only the read-only observe walk (main menu -> select play -> training -> back -> "
+                        "back, certain-identity widgets only, no match, nothing armed); each distinct screen's real "
+                        "ui tree record goes to <session dir>/ui/<class>.json; then the game is quit")
     a = p.parse_args(argv)
     a.trace = None
+    if a.observe and not a.ui:
+        p.error("--observe needs --ui")
+    if a.observe and a.armed:
+        p.error("--observe is read-only: no --armed")
     return a
 
 
@@ -1579,9 +1587,29 @@ def main(argv: Sequence[str] | None = None, *, opener: Callable[..., Any] | None
         save()
         return EXIT_NAV
     game.log.row("bench_session", session=a.session, armed=bool(a.armed), loadout=list(a.loadout),
-                 kinds=list(a.kinds), ui=bool(a.ui))
+                 kinds=list(a.kinds), ui=bool(a.ui), observe=bool(getattr(a, "observe", False)))
+    if getattr(a, "observe", False):
+        a.ui_record_dir = str(sdir / "ui")
     game = ui_game(a, game)
     rc = EXIT_NAV
+    if getattr(a, "observe", False):
+        try:
+            r = game.observe()
+            report["observe"] = {"ok": r.ok, "why": r.why, "records": (r.detail or {}).get("records", [])}
+            out(f"observe: {r.why}; ui tree records {report['observe']['records']}")
+            rc = EXIT_OK if r.ok else EXIT_NAV
+        except PR.Abort as e:
+            report["observe"] = {"ok": False, "why": f"{e} (screen {e.state})",
+                                 "records": sorted(getattr(game.nav2, "records", {}).values())}
+            out(f"observe: stopped: {e} (screen {e.state}); ui tree records {report['observe']['records']}")
+        except KeyboardInterrupt:
+            report["observe"] = {"ok": False, "why": "interrupted"}
+        finally:
+            block["quit"] = game.quit()
+            report["ended"] = "observe"
+            game.log.row("bench_end", rc=rc, observe=report["observe"], quit=block["quit"])
+            save()
+        return rc
     old_term = None
     if threading.current_thread() is threading.main_thread():
         def on_term(*_: Any) -> None:

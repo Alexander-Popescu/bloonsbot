@@ -1,49 +1,39 @@
 """The screen catalogue: every known screen / popup class of the client -> a role, its exits, what it blocks.  [pure]
 
-Code only (agent A2 of the enactment overhaul); the catalogue DATA is :data:`STARTER` (built from the session logs
-``game_data/live_sessions/*/nav/nav.jsonl``: 3 arena matches, 4 benches, 4 armed / 1 dry run, the reference
-calibration run ``screen_calibration/lobby/nav.jsonl`` and ``bloonsim.btv.memscreen``'s class table) merged with
-``bloonsim/live/screens_spec.json`` when that file exists (agent A4 extends the catalogue there: an entry with the
-same ``id`` replaces the starter's, a new ``id`` is added, ``"replace_starter": true`` drops the starter).
+The catalogue DATA is ``bloonsim/live/screens_spec.json`` over the minimal :data:`STARTER` (an entry with the same
+``id`` replaces the starter's, a new ``id`` is added, ``"replace_starter": true`` drops the starter).
 
-Schema (JSON; the same shape for :data:`STARTER` and the spec file)::
+**Nothing is invented** (owner, 2026-11-04: "why are you inventing ANYTHING ... you have the game binary"). Every
+widget the navigator may click is identified against the spec's ``derived`` table: the buttons the client's code
+constructs, read from the binary (``game_data/bin/BTDB-Steam``) with their evidence (the constructor call, the name /
+text / sprite / UILayout literals passed there, the handler's compare of the name). An exit states its MEANING
+(``play``, ``training``, ``back``, ``no``, ...) and the derived rows that carry it; :meth:`Catalogue.rank` scores
+every button-like widget actually present in the real tree (a button / touch target, visible, enabled, not grey)
+by its name, its texts (own and its labels') and its sprites (own and its icons') against the screen's derived
+rows, gives each widget the identity of the row it matches best (uniquely), and the exit's best widget is the one
+clicked; the ranking is logged. Generic popups (no derived row for their buttons) are closed only by a button whose
+name / text / sprite tokens say back / close / no / cancel / ok / continue (:data:`MEANING_WORDS`). No key, no
+position, no guessed name: a meaning no widget matches is a stop (navigator2).
+
+Schema (JSON)::
 
     {
       "version": 1,
-      "replace_starter": false,                     # optional, the spec file only
-      "screen_class_pattern": "(Screen|Popup)(_[A-Za-z]+)?$",
-                                                    # a widget class matching this is a screen of the stack
-      "recovery_words": ["back", "close", "x", "ok", "cancel", "continue", "done", "no"],
       "screens": [
-        {"id": "lobby",                             # unique; the merge key
-         "cls": "CLobbyScreen",                     # exact (demangled) class, or
-         "cls_pattern": null,                       # a regex over the class (a family: "Reward\\w*Popup$")
-         "role": "lobby",                           # one of ROLES
-         "priority": 30,                            # the highest-priority known class present defines the role
-         "requires": ["CMainMenuScreen"],           # classes that must be in the stack too (all of them)
-         "excludes": [],                            # classes that must not be in the stack
-         "decor": false,                            # never defines the role on its own (HUD children, overlays)
-         "exits": [{"to": "menu",                   # a role, or "dismiss" (a popup closes)
-                    "locators": [{"text": "^quit$"}, {"name": "quit"}],   # tried in order
-                    "key": null,                    # or a key name ("Escape") when no locator is found
-                    "why": "the lobby's QUIT"}],
-         "timeout_s": 120,                          # longest dwell before the generic recovery (0: none)
-         "stop": false,                             # reaching it ends the run (login / account screens)
-         "hands_off": false,                        # a popup that must never get input (wait it out)
-         "notes": "...", "seen": ["e10_match3"]}
+        {"id": "lobby", "cls": "CLobbyScreen", "cls_pattern": null, "role": "lobby", "priority": 30,
+         "requires": ["CMainMenuScreen"], "excludes": [], "decor": false,
+         "exits": [{"to": "menu", "meaning": "quit", "derived": ["CLobbyModule_Loadout.Quit", ...], "why": "..."}],
+         "timeout_s": 120, "stop": false, "hands_off": false, "notes": "...", "seen": ["e10_match3"]}
       ],
-      "widgets": {                                  # named locator lists the goals use (navigator2)
-        "picker": [...], "picker_card": [...], "loadout_slot": [...], "picker_next": [...],
-        "picker_prev": [...], "ready": [...], "confirm": [...], "lobby_timer": [...], "room_title": [...],
-        "room_enter": [...], "room_next": [...], "room_prev": [...], "practice": [...], "quit_flag": [...],
-        "quit_yes": [...], "end_home": [...], "end_continue": [...]
-      },
-      "room_exclude": "club"                        # a room card holding this text is never entered
+      "widgets": {"ready": [{"derived": "CLobbyModule_Loadout.Ready"}], ...,   # the goals' widget keys
+                  "shop_card": [{"cls": "...", "name": "..."}]},              # enact_ui's (not yet derived)
+      "derived": [{"id": "CMainMenuScreen.QuickPlay", "screen": "CMainMenuScreen", "type": "CFlashingButton",
+                   "name": "QuickPlay", "text": "QUICK PLAY", "sprites": ["play_icon"], "evidence": {...}}, ...],
+      "room_exclude": "club"
     }
 
-A locator ``{"name", "text", "cls", "word"}``: every field given must match (``name`` / ``text`` / ``cls``: a
-case-insensitive regex search; ``word``: :func:`word_match`, a whole name token or the whole text). A class not in
-the catalogue maps to ``unknown`` (:meth:`Catalogue.classify`); the navigator's generic recovery handles it.
+A widget-key locator ``{"derived": id}`` expands to the row's identity (``name`` exact, ``name_prefix``, or an
+unnamed row's class with an empty name; then its text exactly). A class not in the catalogue maps to ``unknown``.
 """
 
 from __future__ import annotations
@@ -70,8 +60,26 @@ MATCH_ROLES = frozenset({"game", "end"})
 EXIT_TARGETS: tuple[str, ...] = ROLES + ("dismiss",)
 
 SCREEN_CLASS_PATTERN = r"(Screen|Popup)(_[A-Za-z]+)?$"
-#: the generic recovery's words, in order (navigator2: Back / Close / X / OK / Cancel / Continue / Done / No)
-RECOVERY_WORDS: tuple[str, ...] = ("back", "close", "x", "ok", "cancel", "continue", "done", "no")
+#: the words that close a popup (owner, 2026-11-04: "a popup is closed only by a widget whose text/sprite says
+#: Back/Close/No/Cancel/OK/Continue"); kept for the old field name only
+RECOVERY_WORDS: tuple[str, ...] = ("back", "close", "no", "cancel", "ok", "continue")
+#: a meaning -> the tokens a widget's name / text / sprite must hold to carry it when no derived row identifies it
+#: (generic popups); a meaning not here needs a derived row
+MEANING_WORDS: dict[str, frozenset[str]] = {
+    "back": frozenset({"back"}),
+    "home": frozenset({"home"}),
+    "ok": frozenset({"ok", "okay", "continue"}),
+    "continue": frozenset({"continue", "ok"}),
+    "no": frozenset({"no", "cancel"}),
+    "close": frozenset({"close", "back", "no", "cancel", "ok", "continue"}),
+    # a popup that may be an offer: never its ok / continue (they may buy, watch, join)
+    "close_offer": frozenset({"close", "back", "no", "cancel"}),
+}
+#: identity scores (Catalogue.rank): a derived row's name equal / prefix, its text equal (own or a label's), one of its
+#: sprites (own or an icon's), its UILayout actors (each, at most 3); an identity needs MIN_IDENTITY and a unique best
+SCORE_NAME, SCORE_PREFIX, SCORE_TEXT, SCORE_SPRITE, SCORE_LAYOUT, SCORE_TYPE = 100, 90, 60, 40, 10, 5
+MIN_IDENTITY = 40
+SCORE_WORD = 30  # a generic meaning word in the widget's tokens
 
 
 # ======================================================================================================================
@@ -127,6 +135,154 @@ def word_match(w: Any, word: str) -> bool:
     """``word`` is a whole token of the widget's name or its whole text."""
     word = word.lower()
     return word in tokens(getattr(w, "name", "")) or norm_text(getattr(w, "text", "")) == word
+
+
+def sprite_tokens(s: str | None) -> list[str]:
+    """A texture / UILayout name's tokens: ``ingame_no_button`` -> ingame, no, button; ``play_icon`` -> play, icon."""
+    return [t for part in re.split(r"[_\-./\s]+", str(s or "")) for t in tokens(part)]
+
+
+def button_like(w: Any) -> bool:
+    """A widget a click can be meant for: a button / touch target (ui_tree flags; a duck without the flags: its
+    class ends in Button), visible, enabled, not grey, with an area; never a screen widget."""
+    if getattr(w, "kind", "widget") == "screen" or not clickable(w):
+        return False
+    if hasattr(w, "button") or hasattr(w, "touch"):
+        if not (getattr(w, "button", False) or getattr(w, "touch", False)):
+            return False
+    elif not str(getattr(w, "cls", "")).endswith("Button"):
+        return False
+    ex = getattr(w, "extra", None) or {}
+    return not (ex.get("grey") or ex.get("available") is False or ex.get("locked") or ex.get("disabled"))
+
+
+def labels_of(snap: Any, w: Any, depth: int = 3) -> tuple[list[str], list[str]]:
+    """(texts, sprites) of a widget and its non-button descendants (its label CTextObject, its icon CSprite: the
+    main menu's buttons carry both as children) down to ``depth`` levels."""
+    texts = [str(getattr(w, "text", "") or "")]
+    sprites = [str((getattr(w, "extra", None) or {}).get("sprite") or "")]
+    ws = getattr(snap, "widgets", None) or ()
+    p = tuple(getattr(w, "path", ()) or ())
+    for x in ws:
+        xp = tuple(getattr(x, "path", ()) or ())
+        if x is w or len(xp) <= len(p) or len(xp) > len(p) + depth or xp[:len(p)] != p:
+            continue
+        if getattr(x, "button", False) or getattr(x, "kind", "widget") == "screen":
+            continue
+        texts.append(str(getattr(x, "text", "") or ""))
+        sprites.append(str((getattr(x, "extra", None) or {}).get("sprite") or ""))
+    return [t for t in texts if t], [s for s in sprites if s]
+
+
+@dataclass(frozen=True)
+class Derived:
+    """One row of the spec's ``derived`` table: a button the client's code constructs (evidence: the binary)."""
+
+    id: str
+    screen: str
+    type: str = ""
+    name: str | None = None
+    name_prefix: str | None = None
+    text: str | None = None
+    sprites: tuple[str, ...] = ()
+    compounds: tuple[str, ...] = ()
+    compound_sprites: tuple[str, ...] = ()
+    host: str | None = None
+    wrapper: bool = False
+    opens: str | None = None
+    evidence: Mapping[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> "Derived":
+        if not d.get("evidence"):
+            raise ValueError(f"derived row {d.get('id')}: no evidence")
+        return cls(id=str(d["id"]), screen=str(d["screen"]), type=str(d.get("type") or ""), name=d.get("name"),
+                   name_prefix=d.get("name_prefix"), text=d.get("text"), sprites=tuple(d.get("sprites") or ()),
+                   compounds=tuple(d.get("compounds") or ()), compound_sprites=tuple(d.get("compound_sprites") or ()),
+                   host=d.get("host"), wrapper=bool(d.get("wrapper")), opens=d.get("opens"),
+                   evidence=dict(d.get("evidence") or {}))
+
+    def on(self, cls: str | None) -> bool:
+        return cls is not None and (self.screen == cls or self.host == cls)
+
+    def locators(self) -> list["Locator"]:
+        """The identity as locators (the goals' widget keys): name exact / prefix, or an unnamed row's class with an
+        empty name; then the text exactly."""
+        out: list[Locator] = []
+        if self.name:
+            out.append(Locator(name="^" + re.escape(self.name) + "$"))
+        elif self.name_prefix:
+            out.append(Locator(name="^" + re.escape(self.name_prefix)))
+        elif self.type and not self.wrapper:
+            out.append(Locator(cls="^" + re.escape(self.type) + "$", name="^$"))
+        if self.text:
+            out.append(Locator(text=r"^\s*" + re.escape(self.text) + r"\s*$"))
+        return out
+
+
+def identity_score(row: Derived, w: Any, texts: Sequence[str], sprites: Sequence[str],
+                   common: frozenset[str] = frozenset()) -> tuple[int, list[str]]:
+    """How strongly widget ``w`` (its ``texts`` / ``sprites`` with its labels') is the button of ``row``."""
+    s, why = 0, []
+    name = str(getattr(w, "name", "") or "")
+    if row.name and name == row.name:
+        s += SCORE_NAME
+        why.append(f"name={row.name}")
+    elif row.name_prefix and name.startswith(row.name_prefix):
+        s += SCORE_PREFIX
+        why.append(f"name^{row.name_prefix}")
+    elif row.name is None and row.name_prefix is None and not name and row.type and \
+            str(getattr(w, "cls", "")) == row.type and not row.wrapper:
+        s += MIN_IDENTITY // 2  # an unnamed row: its class and no name (half an identity; sprites decide)
+        why.append(f"unnamed {row.type}")
+    if row.text and norm_text(row.text) in {norm_text(t) for t in texts}:
+        s += SCORE_TEXT
+        why.append(f"text={row.text}")
+    sp = set(sprites)
+    hit = [x for x in row.sprites if x in sp]
+    if hit:
+        s += SCORE_SPRITE
+        why.append(f"sprite={hit[0]}")
+    lay = [x for x in row.compound_sprites if x in sp and x not in common][:3]
+    if lay:
+        s += SCORE_LAYOUT * len(lay)
+        why.append(f"layout={','.join(lay)}")
+    if s and row.type and str(getattr(w, "cls", "")) == row.type:
+        s += SCORE_TYPE
+    return s, why
+
+
+@dataclass
+class Ranked:
+    """One button-like widget of a :meth:`Catalogue.rank`: its identity (a derived row id, None), the score for the
+    asked meaning, why."""
+
+    widget: Any
+    identity: str | None
+    score: int
+    why: list[str]
+
+    def record(self) -> dict[str, Any]:
+        d = describe(self.widget)
+        ex = getattr(self.widget, "extra", None) or {}
+        return {"name": d["name"], "text": d["text"], "cls": d["cls"], "sprite": ex.get("sprite"), "rect": d["rect"],
+                "identity": self.identity, "score": self.score, "why": self.why}
+
+
+@dataclass
+class Ranking:
+    """:meth:`Catalogue.rank`'s answer: ``best`` (None: no widget carries the meaning, or two tie), every button-like
+    widget ranked, the reason when there is no best."""
+
+    meaning: str
+    best: Any = None
+    rows: list[Ranked] = field(default_factory=list)
+    why: str = ""
+    buttons: int = 0
+
+    def record(self, top: int = 12) -> dict[str, Any]:
+        return {"meaning": self.meaning, "picked": describe(self.best) if self.best is not None else None,
+                "why": self.why, "buttons": self.buttons, "ranking": [r.record() for r in self.rows[:top]]}
 
 
 # ======================================================================================================================
@@ -256,10 +412,10 @@ class Locator:
     def from_json(cls, d: Mapping[str, Any] | str) -> "Locator":
         if isinstance(d, str):
             return cls(word=d)
-        bad = set(d) - {"name", "text", "cls", "word", "screen"}
+        bad = set(d) - {"name", "text", "cls", "word", "screen", "evidence"}
         if bad:
             raise ValueError(f"locator {dict(d)}: unknown fields {sorted(bad)}")
-        loc = cls(**{k: (None if v is None else str(v)) for k, v in d.items()})
+        loc = cls(**{k: (None if v is None else str(v)) for k, v in d.items() if k != "evidence"})
         for f in (loc.name, loc.text, loc.cls, loc.screen):
             if f is not None:
                 re.compile(f)
@@ -278,9 +434,12 @@ def locators(items: Iterable[Mapping[str, Any] | str]) -> tuple[Locator, ...]:
 
 @dataclass(frozen=True)
 class Exit:
+    """A way out of a screen: its MEANING and the derived rows (the client's own buttons) that carry it. No locator
+    list, no key: the widget is the best-ranked of the real tree (:meth:`Catalogue.rank`)."""
+
     to: str
-    locators: tuple[Locator, ...] = ()
-    key: str | None = None
+    meaning: str
+    derived: tuple[str, ...] = ()
     why: str = ""
 
     @classmethod
@@ -288,7 +447,17 @@ class Exit:
         to = str(d["to"])
         if to not in EXIT_TARGETS:
             raise ValueError(f"exit to {to!r}: not a role ({EXIT_TARGETS})")
-        return cls(to=to, locators=locators(d.get("locators", ())), key=d.get("key"), why=str(d.get("why", "")))
+        if d.get("key"):
+            raise ValueError(f"exit to {to!r}: a key ({d['key']!r}) is blind input: refused")
+        if d.get("locators"):
+            raise ValueError(f"exit to {to!r}: locator lists are not evidence; name the meaning and derived rows")
+        meaning = str(d.get("meaning") or "")
+        if not meaning:
+            raise ValueError(f"exit to {to!r}: no meaning")
+        derived = tuple(str(x) for x in d.get("derived") or ())
+        if not derived and meaning not in MEANING_WORDS:
+            raise ValueError(f"exit to {to!r}: meaning {meaning!r} has no derived row and no generic words")
+        return cls(to=to, meaning=meaning, derived=derived, why=str(d.get("why", "")))
 
 
 @dataclass(frozen=True)
@@ -378,13 +547,22 @@ class Classified:
 class Catalogue:
     def __init__(self, screens: Sequence[ScreenSpec], widgets: Mapping[str, Sequence[Locator]] | None = None, *,
                  screen_class_pattern: str = SCREEN_CLASS_PATTERN,
-                 recovery_words: Sequence[str] = RECOVERY_WORDS, room_exclude: str | None = "club") -> None:
+                 recovery_words: Sequence[str] = RECOVERY_WORDS, room_exclude: str | None = "club",
+                 derived: Sequence[Derived] = (), widget_derived: Mapping[str, Sequence[str]] | None = None) -> None:
         ids = [s.id for s in screens]
         dup = {i for i in ids if ids.count(i) > 1}
         if dup:
             raise ValueError(f"screen ids twice: {sorted(dup)}")
+        self.derived: dict[str, Derived] = {r.id: r for r in derived}
+        for s in screens:
+            for e in s.exits:
+                bad = [x for x in e.derived if x not in self.derived]
+                if bad:
+                    raise ValueError(f"screen {s.id} exit {e.to}: unknown derived rows {bad}")
         self.screens = tuple(screens)
         self.widgets: dict[str, tuple[Locator, ...]] = {k: tuple(v) for k, v in (widgets or {}).items()}
+        #: widget key -> the derived rows it was expanded from (navigator2 logs them)
+        self.widget_derived: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in (widget_derived or {}).items()}
         self.screen_class_pattern = screen_class_pattern
         self._screen_re = re.compile(screen_class_pattern)
         self.recovery_words = tuple(recovery_words)
@@ -393,13 +571,89 @@ class Catalogue:
     # ---- loading ----
     @classmethod
     def from_dict(cls, d: Mapping[str, Any], base: Mapping[str, Any] | None = None) -> "Catalogue":
-        """``d`` over ``base`` (the starter): screens merged by id, widget lists replaced by key."""
+        """``d`` over ``base`` (the starter): screens merged by id, widget lists replaced by key; ``{"derived": id}``
+        widget items expanded to the row's identity locators."""
         merged = merge_spec(base, d) if base is not None else dict(d)
+        derived = [Derived.from_json(r) for r in merged.get("derived") or ()]
+        by = {r.id: r for r in derived}
         screens = [ScreenSpec.from_json(s) for s in merged.get("screens", ())]
-        widgets = {k: locators(v) for k, v in (merged.get("widgets") or {}).items()}
+        widgets: dict[str, tuple[Locator, ...]] = {}
+        wd: dict[str, list[str]] = {}
+        for k, items in (merged.get("widgets") or {}).items():
+            locs: list[Locator] = []
+            for it in items:
+                if isinstance(it, Mapping) and "derived" in it:
+                    row = by.get(str(it["derived"]))
+                    if row is None:
+                        raise ValueError(f"widget key {k}: unknown derived row {it['derived']!r}")
+                    locs.extend(row.locators())
+                    wd.setdefault(k, []).append(row.id)
+                else:
+                    locs.append(Locator.from_json(it))
+            widgets[k] = tuple(locs)
         return cls(screens, widgets, screen_class_pattern=merged.get("screen_class_pattern", SCREEN_CLASS_PATTERN),
                    recovery_words=merged.get("recovery_words", RECOVERY_WORDS),
-                   room_exclude=merged.get("room_exclude", "club"))
+                   room_exclude=merged.get("room_exclude", "club"), derived=derived, widget_derived=wd)
+
+    # ---- the client's own buttons ----
+    def derived_on(self, *classes: str | None) -> list[Derived]:
+        """The derived rows of these screen classes (their own constructions and their hosted components')."""
+        return [r for r in self.derived.values() if any(r.on(c) for c in classes if c)]
+
+    def rank(self, snap: Any, ws: Sequence[Any], meaning: str, derived: Sequence[str] = (),
+             classes: Sequence[str | None] = (), exclude: Iterable[tuple] = (),
+             never: Sequence[Locator] = ()) -> Ranking:
+        """Score every button-like widget of ``ws`` for ``meaning`` (module docstring). Each widget's identity: the
+        derived row of ``classes`` (the screen / popup) it matches best, uniquely and with at least
+        :data:`MIN_IDENTITY`. With ``derived`` rows, the candidates are the widgets whose identity is one of them;
+        a generic meaning (:data:`MEANING_WORDS`) also takes a widget whose name / text / sprite tokens hold one of
+        its words and whose identity is not another derived row. ``never`` widgets (buy / rematch ...) never count.
+        The best candidate; two different widgets with the same best score: none (ambiguous)."""
+        ex = set(exclude)
+        btns = [w for w in ws if button_like(w) and wkey(w) not in ex]
+        rows = [r for r in self.derived_on(*classes) if not r.wrapper]
+        want = set(derived)
+        # UILayout actors several rows share (backgrounds, glows) identify nothing
+        cnt: dict[str, int] = {}
+        for r in rows:
+            for x in set(r.compound_sprites):
+                cnt[x] = cnt.get(x, 0) + 1
+        common = frozenset(x for x, n in cnt.items() if n > 1)
+        words = MEANING_WORDS.get(meaning, frozenset())
+        ranked: list[Ranked] = []
+        for w in btns:
+            texts, sprites = labels_of(snap, w)
+            scores = sorted(((identity_score(r, w, texts, sprites, common), r) for r in rows),
+                            key=lambda t: -t[0][0])
+            ident, iscore, iwhy = None, 0, []
+            if scores and scores[0][0][0] >= MIN_IDENTITY and (len(scores) < 2 or scores[1][0][0] < scores[0][0][0]):
+                (iscore, iwhy), r0 = scores[0]
+                ident = r0.id
+            score, why = 0, []
+            if ident is not None and ident in want:
+                score, why = iscore, iwhy
+            elif words and (ident is None or ident in want):
+                toks = set(tokens(getattr(w, "name", ""))) | {norm_text(t) for t in texts} | \
+                    {t for s in sprites for t in sprite_tokens(s)} | {x for t in texts for x in norm_text(t).split()}
+                hit = sorted(words & toks)
+                if hit:
+                    score, why = SCORE_WORD, [f"word={hit[0]}"]
+            if score and any(n.matches(w) for n in never):
+                score, why = 0, why + ["never-list"]
+            ranked.append(Ranked(w, ident, score, why or ([f"identity {ident}"] if ident else [])))
+        ranked.sort(key=lambda r: -r.score)
+        out = Ranking(meaning=meaning, rows=ranked, buttons=len(btns))
+        cands = [r for r in ranked if r.score > 0]
+        if not btns:
+            out.why = "no button-like widget in the tree"
+        elif not cands:
+            out.why = f"no button carries {meaning!r} (derived {list(derived)})"
+        elif len(cands) > 1 and cands[1].score == cands[0].score and wkey(cands[1].widget) != wkey(cands[0].widget):
+            out.why = f"ambiguous: {len([c for c in cands if c.score == cands[0].score])} buttons score " \
+                      f"{cands[0].score} for {meaning!r}"
+        else:
+            out.best = cands[0].widget
+        return out
 
     @classmethod
     def load(cls, path: Path | None = SPEC_PATH) -> "Catalogue":
@@ -552,9 +806,6 @@ class Catalogue:
                 return max(hits, key=lambda w: int(getattr(w, "depth", 0) or 0)), loc
         return None, None
 
-    def recovery_locators(self) -> tuple[Locator, ...]:
-        return tuple(Locator(word=w) for w in self.recovery_words)
-
 
 def merge_spec(base: Mapping[str, Any] | None, over: Mapping[str, Any]) -> dict[str, Any]:
     """``over`` (the spec file) on ``base`` (the starter): screens by id, widgets by key, scalars replaced."""
@@ -585,16 +836,16 @@ def default_catalogue() -> Catalogue:
 
 
 # ======================================================================================================================
-# the starter data (session logs 2026-11-02 / 03 + memscreen's table; widget names are A1's to confirm)
+# the starter: classification only (roles from the session logs and RTTI). Without the spec file there is no derived
+# table, so there is no exit and no widget key: nothing can be clicked without evidence
 # ======================================================================================================================
-#: A1's inventory (ScreenDefinitions + the binary's button constructions, ui-tree-dylib hand-back 2026-11-04): the real
-#: button names come first in every list; the older guesses stay behind them as fallbacks
-_BACK = [{"name": "^Back$"}, {"word": "back"}]
-#: the main menu's play button: the one unnamed CFlashingButton of CMainMenuScreen's own widgets (Store, Leaderboards,
-#: Guilds are named)
-MAIN_PLAY = {"cls": "^CFlashingButton$", "name": "^$", "screen": "^CMainMenuScreen$"}
 _MENU_DECOR = "the main menu's overlays (title bar, player stats): children of CMainMenuScreen in every menu stack"
 _HUD = "a match HUD child (CGameScreen's subtree)"
+
+
+def _s(id_: str, cls: str, role: str, priority: int, **kw: Any) -> dict[str, Any]:
+    return {"id": id_, "cls": cls, "role": role, "priority": priority, **kw}
+
 
 STARTER: dict[str, Any] = {
     "version": 1,
@@ -602,182 +853,26 @@ STARTER: dict[str, Any] = {
     "recovery_words": list(RECOVERY_WORDS),
     "room_exclude": "club",
     "screens": [
-        {"id": "splash", "cls": "CDGSplashScreen", "role": "splash", "priority": 5, "timeout_s": 60,
-         "notes": "launch: 4 s to the main menu", "seen": ["e10_match1", "e10_match2", "e10_match3", "bench_1"]},
-        {"id": "transition", "cls": "CTransitionScreen", "role": "loading", "priority": 5, "timeout_s": 90,
-         "notes": "between every menu / lobby / match screen (memscreen LOADING)", "seen": ["e10_match3"]},
-        {"id": "main_menu", "cls": "CMainMenuScreen", "role": "menu", "priority": 10,
-         "exits": [{"to": "select_play", "locators": [{"text": r"^quick\s*play$"}, MAIN_PLAY, {"name": r"quick_?play"},
-                                                      {"name": "^play_button"}, {"word": "play"}],
-                    "why": "Quick Play: the unnamed CFlashingButton of CMainMenuScreen (nav.jsonl main_menu.quick_play)"}],
-         "notes": "the top screen of every menu stack; sub-screens are its children", "seen": ["e10_match3"]},
-        {"id": "title_overlay", "cls": "CTitleOverlayScreen", "role": "menu", "priority": 0, "decor": True,
-         "notes": _MENU_DECOR},
-        {"id": "player_stats_overlay", "cls": "CPlayerStatsOverlayScreen", "role": "menu", "priority": 0,
-         "decor": True, "notes": _MENU_DECOR},
-        {"id": "select_play", "cls": "CSelectPlayScreen", "role": "select_play", "priority": 20,
-         "exits": [{"to": "room_select", "locators": [{"name": "^ArenaMode$"}, {"text": r"battle\s*arenas?"},
-                                                      {"name": r"arena"}],
-                    "why": "BATTLE ARENAS (ArenaMode, the top of five)"},
-                   {"to": "training", "locators": [{"name": "^TrainingScreen$"}, {"text": r"battle\s*school"},
-                                                   {"name": r"school|training"}],
-                    "why": "BATTLE SCHOOL (TrainingScreen, the lowest of five)"},
-                   {"to": "menu", "locators": _BACK, "key": "Escape", "why": "BACK bottom-left"}],
-         "notes": "Quick Play's mode menu: BATTLE ARENAS / CARD BATTLES / ASSAULT / DEFENSE / BATTLE SCHOOL",
-         "seen": ["e10_match3", "bench_1"]},
-        {"id": "room_select", "cls": "CRoomSelectScreen", "role": "room_select", "priority": 20,
-         "exits": [{"to": "select_play", "locators": _BACK, "key": "Escape", "why": "BACK bottom-left"}],
-         "notes": "BATTLE ARENAS' room carousel (three cards per view, chevrons; opens on the room last used)",
-         "seen": ["e10_match3"]},
-        {"id": "training", "cls": "CTrainingScreen", "role": "training", "priority": 20,
-         "exits": [{"to": "matchmaking", "locators": [{"name": "^Practice$"}, {"text": r"practice"},
-                                                      {"name": r"practice"}],
-                    "why": "the practice button (CONNECTING, then the practice lobby)"},
-                   {"to": "select_play", "locators": _BACK, "key": "Escape", "why": "BACK"}],
-         "notes": "BATTLE SCHOOL", "seen": ["bench_1"]},
-        {"id": "matchmaking", "cls": "CLiNKMatchmakingScreen", "role": "matchmaking", "priority": 25,
-         "timeout_s": 330,
-         "exits": [{"to": "room_select", "locators": [{"word": "cancel"}, {"word": "back"}], "key": "Escape",
-                    "why": "cancel the queue"}],
-         "notes": "CONNECTING / the arena queue (43 s in e10_match3); a second in practice",
-         "seen": ["e10_match3", "bench_1"]},
-        {"id": "lobby", "cls": "CLobbyScreen", "role": "lobby", "priority": 30, "requires": ["CMainMenuScreen"],
-         "timeout_s": 0,
-         "exits": [{"to": "menu", "locators": [{"name": "^Quit$"}, {"text": r"^quit$"}, {"name": r"quit"}],
-                    "why": "the lobby's QUIT (CFlashingButton Quit)"}],
-         "notes": "the pre-match lobby (child of the main menu): intro ~10 s, then Choose Towers / Towers Loadout / "
-                  "READY!; practice: a map stage with CONFIRM first", "seen": ["e10_match3", "bench_1"]},
-        {"id": "rematch_lobby", "cls": "CLobbyScreen", "role": "rematch_lobby", "priority": 30,
-         "excludes": ["CMainMenuScreen"],
-         "exits": [{"to": "room_select", "locators": [{"name": "^Quit$"}] + _BACK + [{"word": "leave"}],
-                    "key": "Escape",
-                    "why": "the bottom-left button (A1: Quit; \"Opponent declined\"); never Rematch"}],
-         "notes": "after an arena match: CLobbyScreen alone (memscreen UNKNOWN)", "seen": ["e10_match1", "e10_match3"]},
-        {"id": "game", "cls": "CGameScreen", "role": "game", "priority": 40, "notes": "the match"},
-        {"id": "hud", "cls": "CGameHudScreen_Tablet", "role": "game", "priority": 0, "decor": True, "notes": _HUD},
-        {"id": "tower_selection", "cls": "CTowerSelectionScreen_Tablet", "role": "game", "priority": 0, "decor": True,
-         "notes": _HUD},
-        {"id": "bloon_spawning", "cls": "CBloonSpawningScreen_Tablet", "role": "game", "priority": 0, "decor": True,
-         "notes": _HUD + " (arena: the send panel)"},
-        {"id": "income_boost", "cls": "CIncomeBoostScreen_Tablet", "role": "game", "priority": 0, "decor": True,
-         "notes": _HUD + " (practice: the income boost panel)"},
-        {"id": "tower_upgrade", "cls": "CTowerUpgradeScreen_Tablet", "role": "game", "priority": 0, "decor": True,
-         "notes": _HUD + " (a tower's panel is open)"},
-        {"id": "canned_chat", "cls": "CCannedChatScreen", "role": "game", "priority": 0, "decor": True,
-         "notes": _HUD},
-        {"id": "borders", "cls": "CInGameBorders", "role": "game", "priority": 0, "decor": True, "notes": _HUD},
-        {"id": "manual_target", "cls": "CManualTargetScreen", "role": "game", "priority": 41,
-         "exits": [{"to": "game", "locators": [{"word": "ok"}, {"word": "done"}, {"word": "close"}],
-                    "why": "close the aim screen (Escape does not, run 17)"}],
-         "notes": "a Mortar's aim screen left open"},
-        {"id": "end_game", "cls": "CEndGameScreen", "role": "end", "priority": 50,
-         "exits": [{"to": "menu", "locators": [{"name": "^Home$"}, {"word": "home"}, {"name": r"home"}],
-                    "why": "HOME (A1: the end screens have Home, no Continue)"},
-                   {"to": "rematch_lobby", "locators": [{"word": "continue"}, {"word": "ok"}], "why": "continue"}],
-         "notes": "DEFEAT / VICTORY over the HUD; in the arena it moves to the rematch lobby by itself"},
-        {"id": "win", "cls": "CWinScreen", "role": "end", "priority": 50,
-         "exits": [{"to": "menu", "locators": [{"name": "^Home$"}, {"word": "home"}]},
-                   {"to": "rematch_lobby", "locators": [{"word": "continue"}, {"word": "ok"}]}]},
-        {"id": "game_over", "cls": "CGameOverScreen", "role": "end", "priority": 50,
-         "exits": [{"to": "menu", "locators": [{"name": "^Home$"}, {"word": "home"}]},
-                   {"to": "rematch_lobby", "locators": [{"word": "continue"}, {"word": "ok"}]}]},
-        {"id": "rules_popup", "cls": "CRuleSetPopup", "role": "popup_rules", "priority": 100,
-         "exits": [{"to": "dismiss", "locators": [{"name": "^Continue$"}, {"word": "continue"}, {"word": "x"},
-                                                  {"word": "close"}, {"name": r"close|exit"}, {"word": "ok"}],
-                    "why": "its Continue (A1; never DontShowCheck; modal: swallows clicks)"}],
-         "notes": "arena match start: FREE POWERUPS / USE WISELY", "seen": ["e10_match1", "e10_match3"]},
-        {"id": "events_panel", "cls": "CEventsPanelPopup", "role": "popup_news", "priority": 100,
-         "exits": [{"to": "dismiss", "locators": _BACK + [{"word": "close"}, {"word": "x"}], "key": "Escape",
-                    "why": "its BACK"}],
-         "notes": "opens by itself ~4 s after the main menu", "seen": ["e4_armed1"]},
-        {"id": "cross_promo", "cls": "CCrossPromoPopup", "role": "popup_news", "priority": 100,
-         "exits": [{"to": "dismiss", "locators": _BACK + [{"word": "close"}, {"word": "x"}], "key": "Escape",
-                    "why": "its BACK"}],
-         "notes": "after a match's HOME / BACK", "seen": ["e10_match3", "bench_1"]},
-        {"id": "disconnect", "cls": "CDisconnectScreen", "role": "popup_disconnect", "priority": 110,
-         "exits": [{"to": "menu", "locators": [{"name": "^Ok$"}, {"word": "ok"}, {"word": "continue"},
-                                               {"word": "close"}],
-                    "why": "Ok (A1; never its Quit), then the main menu"}],
-         "notes": "connection lost (memscreen DISCONNECT)"},
-        {"id": "login", "cls": "CLoginScreen", "role": "popup_disconnect", "priority": 120, "stop": True,
-         "notes": "a login prompt: the run stops (memscreen LOGIN)"},
-        {"id": "already_online", "cls": "CAlreadyOnlineScreen", "role": "popup_disconnect", "priority": 120,
-         "stop": True, "notes": "another session online: the run stops (memscreen LOGIN)"},
-        {"id": "confirmation", "cls": "CConfirmationScreen", "role": "popup_generic", "priority": 90,
-         "exits": [{"to": "dismiss", "locators": [{"word": "no"}, {"word": "cancel"}, {"word": "close"},
-                                                  {"word": "back"}], "key": "Escape",
-                    "why": "a confirmation the goal did not ask for: NO"}],
-         "notes": "SURRENDER? NO / YES (leave_match answers YES itself)"},
-        {"id": "alert", "cls": "CAlertScreen", "role": "popup_generic", "priority": 90,
-         "exits": [{"to": "dismiss", "locators": [{"word": "ok"}, {"word": "close"}, {"word": "continue"}],
-                    "key": "Escape"}], "notes": "memscreen POPUP"},
-        {"id": "generic_info", "cls": "CGenericInfoScreen", "role": "popup_generic", "priority": 90,
-         "exits": [{"to": "dismiss", "locators": [{"word": "ok"}, {"word": "close"}, {"word": "continue"}],
-                    "key": "Escape"}], "notes": "memscreen POPUP"},
-        {"id": "reward_family", "cls_pattern": r"(Reward|LevelUp|RankUp|Medallion|Daily|Prize|Chest|Unlock)\w*(Popup|Screen)$",
-         "role": "popup_reward", "priority": 95,
-         "exits": [{"to": "dismiss", "locators": [{"word": "collect"}, {"word": "claim"}, {"word": "continue"},
-                                                  {"word": "ok"}, {"word": "close"}, {"word": "x"}],
-                    "key": "Escape"}],
-         "notes": "level-up / medallion / daily reward popups (no class seen yet: a family pattern)"},
-        {"id": "popup_family", "cls_pattern": r"Popup$", "role": "popup_generic", "priority": 80,
-         "exits": [{"to": "dismiss", "locators": [{"word": w} for w in RECOVERY_WORDS], "key": "Escape"}],
-         "notes": "any other *Popup class: the generic words"},
-        {"id": "settings", "cls": "CSettingsScreen", "role": "menu_sub", "priority": 20,
-         "exits": [{"to": "menu", "locators": _BACK + [{"word": "close"}, {"word": "x"}], "key": "Escape"}],
-         "notes": "settings left open (calibration run)"},
-        {"id": "leaderboard", "cls": "CLeaderboardScreen", "role": "menu_sub", "priority": 20,
-         "exits": [{"to": "menu", "locators": _BACK, "key": "Escape"}]},
-        {"id": "player_stats", "cls": "CPlayerStatsScreen", "role": "menu_sub", "priority": 20,
-         "exits": [{"to": "menu", "locators": _BACK, "key": "Escape"}]},
-        {"id": "social_play", "cls": "CSocialPlayScreen", "role": "menu_sub", "priority": 20,
-         "exits": [{"to": "menu", "locators": _BACK, "key": "Escape"}], "notes": "friends / private lobby"},
-        {"id": "replay_list", "cls": "Replays::CReplaySelectScreen", "role": "menu_sub", "priority": 20,
-         "exits": [{"to": "menu", "locators": _BACK, "key": "Escape"}], "notes": "Battles TV"},
-        {"id": "spectate_wait", "cls": "CSpectateWaitScreen", "role": "menu_sub", "priority": 20,
-         "exits": [{"to": "menu", "locators": _BACK, "key": "Escape"}]},
-        {"id": "spectator_hud", "cls": "CSpectatorHudScreen", "role": "menu_sub", "priority": 45,
-         "exits": [{"to": "menu", "locators": _BACK + [{"word": "exit"}, {"word": "home"}], "key": "Escape"}]},
+        _s("splash", "CDGSplashScreen", "splash", 5, timeout_s=60),
+        _s("transition", "CTransitionScreen", "loading", 5, timeout_s=90),
+        _s("main_menu", "CMainMenuScreen", "menu", 10),
+        _s("title_overlay", "CTitleOverlayScreen", "menu", 0, decor=True, notes=_MENU_DECOR),
+        _s("player_stats_overlay", "CPlayerStatsOverlayScreen", "menu", 0, decor=True, notes=_MENU_DECOR),
+        _s("select_play", "CSelectPlayScreen", "select_play", 20),
+        _s("room_select", "CRoomSelectScreen", "room_select", 20),
+        _s("training", "CTrainingScreen", "training", 20),
+        _s("matchmaking", "CLiNKMatchmakingScreen", "matchmaking", 25, timeout_s=330),
+        _s("lobby", "CLobbyScreen", "lobby", 30, requires=["CMainMenuScreen"]),
+        _s("rematch_lobby", "CLobbyScreen", "rematch_lobby", 30, excludes=["CMainMenuScreen"]),
+        _s("game", "CGameScreen", "game", 40),
+        _s("hud", "CGameHudScreen_Tablet", "game", 0, decor=True, notes=_HUD),
+        _s("end_game", "CEndGameScreen", "end", 50),
+        _s("rules_popup", "CRuleSetPopup", "popup_rules", 100),
+        _s("confirmation", "CConfirmationScreen", "popup_generic", 90),
+        _s("disconnect", "CDisconnectScreen", "popup_disconnect", 110),
+        _s("login", "CLoginScreen", "popup_disconnect", 120, stop=True),
+        _s("already_online", "CAlreadyOnlineScreen", "popup_disconnect", 120, stop=True),
     ],
-    "widgets": {
-        # the lobby (lobby_loadout.png; A1's inventory): the picker's cards are CTowerButton widgets whose inner
-        # button is named "Tower" (the tower in the CTowerButton's extra.tower / extra.icon), the loadout slots the
-        # same with "TowerLoadout" (an empty one: extra.empty, icon bonus_tower_question_mark); a card / slot is told
-        # by its tower (navigator2: the inner button's parent), never by position. No picker container is named:
-        # the cards are found directly. The chevrons NextPage / PrevPage, READY (CFlashingButton Ready of
-        # CLobbyModule_Loadout), CONFIRM (CLobbyModule_MapSelect), QUIT
-        "picker": [],
-        "picker_card": [{"name": "^Tower$"}],
-        "loadout_slot": [{"name": "^TowerLoadout$"}],
-        "picker_next": [{"name": "^NextPage$"},
-                        {"name": r"(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"}],
-        "picker_prev": [{"name": "^PrevPage$"},
-                        {"name": r"(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"}],
-        "ready": [{"name": "^Ready$"}, {"text": r"^\s*ready!?\s*$"}, {"name": r"ready"}],
-        "confirm": [{"name": "^Confirm$"}, {"text": r"^\s*confirm\s*$"}, {"name": r"confirm"}],
-        # no countdown name is known (a bare number text would also match other labels: not guessed); the pick
-        # budget (NavConfig.lobby_pick_budget_s) bounds the lobby instead
-        "lobby_timer": [{"name": r"timer|countdown|clock"}],
-        "room_title": [{"cls": "^CTextObject$"}],
-        # the room carousel (CRoomSelectScreen): its chevrons and enter buttons are UNNAMED CSpriteChangeButtons
-        # (named: Back, Leaderboard, Upgrades, Deck). navigator2 finds a card by its title text, the enter button
-        # inside the title's card (else the unnamed button nearest below the title) and the chevrons by position
-        # (the unnamed buttons left / right of every card); these locators come first when a build names them
-        "room_enter": [{"cls": "^CSpriteChangeButton$", "name": "^$"}, {"text": r"enter|entry"},
-                       {"name": r"enter|entry|play"}],
-        "room_next": [{"name": r"(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"}],
-        "room_prev": [{"name": r"(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"}],
-        "practice": [{"name": "^Practice$"}, {"text": r"practice"}, {"name": r"practice"}],
-        # the HUD's Quit flag (CColouredButton Quit of CGameHudScreen_Tablet)
-        "quit_flag": [{"name": "^Quit$"}, {"text": r"^\s*quit\??\s*$"}, {"name": r"quit"}],
-        # CConfirmationScreen's buttons have no static names: by text, else navigator2's position fallback (logged)
-        "quit_yes": [{"word": "yes"}, {"word": "surrender"}, {"word": "ok"}],
-        "end_home": [{"name": "^Home$"}, {"word": "home"}, {"name": r"home"}],
-        "end_continue": [{"word": "continue"}, {"word": "ok"}],
-        # never pressed by the generic recovery (screens_spec.json keeps the full list)
-        "recovery_never": [{"text": r"buy|purchase|get\s*it|download|watch|spin|unlock|join|accept|yes|surrender|"
-                                    r"upgrades"},
-                           {"name": r"buy|purchase|store|download|get_now|ad_boost|spin_button|join_button|"
-                                    r"accept_invite|^Open$|^Rematch$|^Quit$|^DontShowCheck$"}],
-    },
+    "widgets": {},
+    "derived": [],
 }

@@ -53,7 +53,39 @@ def test_spec_loads_through_the_catalogue():
         assert isinstance(s["seen"], list)
         for e in s.get("exits", ()):
             assert e["to"] in S.EXIT_TARGETS, (s["id"], e)
-            assert e["locators"], (s["id"], e)
+            # a meaning over derived rows; no locator list, no key (owner 2026-11-04: no invented locator, no
+            # blind input)
+            assert e["meaning"] and "locators" not in e and "key" not in e, (s["id"], e)
+            assert e["derived"] or e["meaning"] in S.MEANING_WORDS, (s["id"], e)
+
+
+def test_derived_rows_carry_their_evidence_from_the_binary():
+    """Every derived row names its constructor call in the binary; the navigation's rows are the hand-traced ones
+    (the main menu's Play is SMainButtonInfo 'QuickPlay', the quit prompt's YES / NO are 'ConfirmYes' / 'ConfirmNo'
+    + the request's id)."""
+    rows = {r["id"]: r for r in SPEC["derived"]}
+    assert len(rows) == len(SPEC["derived"]) >= 500
+    for r in rows.values():
+        ev = r["evidence"]
+        assert ev["file"].startswith("game_data/bin/BTDB-Steam") and re.fullmatch(r"0x1[0-9a-f]{8}", ev["construct"])
+    play = rows["CMainMenuScreen.QuickPlay"]
+    assert (play["name"], play["text"], play["sprites"], play["type"]) == (
+        "QuickPlay", "QUICK PLAY", ["play_icon"], "CFlashingButton")
+    assert play["evidence"]["construct"] == "0x1005b14af" and "0x1005b9183" in play["evidence"]["handler"]
+    assert play["opens"] == "CSelectPlayScreen"
+    yes, no = rows["CConfirmationScreen.ConfirmYes"], rows["CConfirmationScreen.ConfirmNo"]
+    assert yes["name_prefix"] == "ConfirmYes" and no["name_prefix"] == "ConfirmNo"
+    assert "ingame_no_button.json" in no["compounds"] and "ingame_ok_button.json" in yes["compounds"]
+    assert "0x10059e219" in yes["evidence"]["name"] and "0x10059e452" in no["evidence"]["name"]
+    main = next(s for s in SPEC["screens"] if s["id"] == "main_menu")
+    assert main["exits"][0]["derived"] == ["CMainMenuScreen.QuickPlay"] and main["exits"][0]["meaning"] == "play"
+    conf = next(s for s in SPEC["screens"] if s["id"] == "confirmation")
+    assert conf["exits"] == [{"to": "dismiss", "meaning": "no", "derived": ["CConfirmationScreen.ConfirmNo"],
+                              "why": conf["exits"][0]["why"]}]
+    for k, items in SPEC["widgets"].items():  # the navigator's keys reference derived rows only
+        if k in ("picker_card", "loadout_slot", "picker_next", "picker_prev", "ready", "confirm", "room_enter",
+                 "practice", "quit_flag", "quit_yes", "end_home"):
+            assert items and all(set(it) == {"derived"} and it["derived"] in rows for it in items), k
 
 
 def test_every_starter_id_is_kept_and_every_spec_entry_has_a_class():
@@ -150,15 +182,13 @@ def test_purchase_popups_never_dismiss_with_a_buy_word():
         if s["role"] not in S.POPUP_ROLES:
             continue
         for e in s.get("exits", ()):
-            for loc in e["locators"]:
-                for v in loc.values():
-                    for w in NEVER_WORDS:
-                        assert not re.search(rf"^{re.escape(w)}$", str(v), re.I), (s["id"], loc)
+            for w in S.MEANING_WORDS.get(e["meaning"], ()):
+                assert w not in NEVER_WORDS, (s["id"], e)
     for sid in ("buy_one_use_tower", "medallion_buy", "club_join_popup", "rewarded_ad_popup", "card_locked_popup",
                 "convert_xp_popup", "sale_family"):
         s = next(x for x in SPEC["screens"] if x["id"] == sid)
-        words = [loc.get("word") for e in s["exits"] for loc in e["locators"]]
-        assert "ok" not in words and "yes" not in words, sid
+        words = {w for e in s["exits"] for w in S.MEANING_WORDS.get(e["meaning"], ())}
+        assert words and "ok" not in words and "continue" not in words and "yes" not in words, sid
 
 
 def test_roles_still_route():

@@ -377,13 +377,16 @@ class UIStopHook:
 class UIGame:
     """``--ui`` navigation for ``practice`` / ``arena``: the :class:`practice.PracticeGame` (process, log, quit,
     loadout check) whose walk into the match and out of it is :class:`navigator2.Navigator2` over the UI tree
-    (``tree``; ``input``: the world's guarded in-process backend, window points). The old navigator
-    (``game.nav``) is Navigator2's injected fallback while no match screen was seen (the tree not published: the
-    whole old route runs) and keeps the flags the run reads (``lobby_reached``, ``started``, ``end_name``,
-    ``taken``). A stuck goal is a :class:`practice.Abort` (``EXITED``, hard, when the process is gone)."""
+    (``tree``; ``input``: the world's guarded in-process backend, window points). Memory only: there is no fallback
+    to the old navigator and no capture on this path (no ``grab``, no ``wait_window_onscreen``, no PNG); the old
+    navigator object (``game.nav``) only keeps the flags the run reads (``lobby_reached``, ``started``) and the
+    process check. The tree not published within ``tree_wait_s``, a stuck goal, or a click on a screen no real ui
+    tree record holds (``require_observed``; ``observed``: class -> record) is a :class:`practice.Abort`
+    (``EXITED``, hard, when the process is gone). ``record_dir``: :meth:`observe` writes the ui tree records there."""
 
     def __init__(self, game: Any, *, tree: Any, input: Any = None, config: Any = None,
-                 echo: Callable[[str], None] | None = None) -> None:
+                 echo: Callable[[str], None] | None = None, observed: dict[str, str] | None = None,
+                 record_dir: Path | None = None) -> None:
         from bloonsim.live.navigator2 import NavConfig, Navigator2
 
         self.game = game
@@ -393,12 +396,10 @@ class UIGame:
         t = game.nav.t
         cfg = config or NavConfig(queue_s=float(t.queue_s), match_start_s=float(t.match_start_s))
         self.nav2 = Navigator2(tree, input if input is not None else w.backend, log=game.log, clock=w.clock,
-                               sleep=w.sleep, config=cfg, fallback=self._fallback,
-                               echo=echo or getattr(game.nav, "echo", None))
+                               sleep=w.sleep, config=cfg, echo=echo or getattr(game.nav, "echo", None),
+                               require_observed=True, observed=observed, record_dir=record_dir)
         self.results: list[Any] = []
-        self._whole = False
         self._loadout: tuple[str, ...] = ()
-        self._shots: Path | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.game, name)
@@ -435,22 +436,23 @@ class UIGame:
         self.nav.check_alive()
 
     def _into_match(self, loadout: Sequence[str] | None, first: Callable[[], Any], step: str) -> Any:
-        self._whole = False
         self._loadout = tuple(loadout or ())
         r = self._goal(step, first)
         self.nav.lobby_reached = True
-        if not self._whole:
-            self._goal("pick loadout", lambda: self.nav2.pick_loadout(list(self._loadout)))
-            self.nav.enter_match()
-            r = self._goal("wait match start", self.nav2.wait_match_start)
-            self.nav.started = True
+        self._goal("pick loadout", lambda: self.nav2.pick_loadout(list(self._loadout)))
+        self.nav.enter_match()
+        r = self._goal("wait match start", self.nav2.wait_match_start)
+        self.nav.started = True
         self.game.check_loadout(self._loadout)
         return r
+
+    def observe(self) -> Any:
+        """The read-only observe walk (no match, nothing armed): the real ui tree records into ``record_dir``."""
+        return self._goal("observe", self.nav2.observe)
 
     def enter_arena(self, loadout: Sequence[str] | None = None, *, shots_dir: Path | None = None) -> Any:
         from bloonsim.live import practice as PR
 
-        self._shots = Path(shots_dir) if shots_dir is not None else None
         return self._into_match(loadout, lambda: self.nav2.enter_arena(PR.ARENA_ROOM), "enter arena")
 
     def enter_practice(self, loadout: Sequence[str] | None = None) -> Any:
@@ -463,27 +465,6 @@ class UIGame:
             r = self._goal("main menu", self.nav2.to_main_menu)
         return r
 
-    # ---- the old navigator before the first match screen ----
-    def _fallback(self, goal: str, *args: Any) -> Any:
-        """Navigator2's ``fallback``: the tree is not there. ``enter_arena`` / ``enter_practice`` run the old whole
-        route (lobby, picks, READY, the match start); the lobby goals after it are done by then; a menu goal is the
-        old main-menu wait."""
-        g = self.game
-        if goal == "enter_arena":
-            g.enter_arena(self._loadout, shots_dir=self._shots)
-            self._whole = True
-            return True
-        if goal == "enter_practice":
-            g.enter_practice(self._loadout)
-            self._whole = True
-            return True
-        if goal in ("pick_loadout", "wait_match_start"):
-            return bool(self._whole)
-        if goal in ("reach", "to_main_menu"):
-            self.nav.main_menu("ui fallback: main menu")
-            return True
-        return False
-
 
 def ui_game(a: Any, game: Any) -> Any:
     """``game`` itself, or with ``--ui`` its :class:`UIGame` (the tree: the game's ``ui_tree`` when a test planted
@@ -495,7 +476,9 @@ def ui_game(a: Any, game: Any) -> Any:
         factory = getattr(a, "ui_tree_factory", None) or (lambda names=None: LazyUITree(names=names))
         tree = factory(names=None)
     game.log.row("ui_navigation", tree=str(getattr(tree, "source", None) or type(tree).__name__))
-    return UIGame(game, tree=tree, input=getattr(game, "ui_input", None))
+    rd = getattr(a, "ui_record_dir", None)
+    return UIGame(game, tree=tree, input=getattr(game, "ui_input", None),
+                  observed=getattr(game, "ui_observed", None), record_dir=Path(rd) if rd else None)
 
 
 # ------------------------------------------------------------------------------------------------------------------

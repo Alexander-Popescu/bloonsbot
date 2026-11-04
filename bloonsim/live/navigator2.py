@@ -9,35 +9,83 @@ has, which widgets lead where, and which classes are popups.
 **Goals** (each returns a :class:`GoalResult`; a stuck navigation raises :class:`NavigationStuck`):
 :meth:`Navigator2.reach`, :meth:`~Navigator2.enter_arena`, :meth:`~Navigator2.pick_loadout`,
 :meth:`~Navigator2.enter_practice`, :meth:`~Navigator2.wait_match_start`, :meth:`~Navigator2.leave_match`,
-:meth:`~Navigator2.to_main_menu`, :meth:`~Navigator2.quit`.
+:meth:`~Navigator2.to_main_menu`, :meth:`~Navigator2.quit`, :meth:`~Navigator2.observe` (read-only).
 
-**The loop** (:meth:`Navigator2.run`), the same for every goal: snapshot -> classify -> the goal's done check ->
-(a popup: the goal's popup hook, else the catalogue's exits, else the generic recovery; an unknown screen: the generic
-recovery; else the goal's one step) -> at most one click or key -> wait for the tree to change (bounded) -> repeat.
-A step budget and a time limit per goal; every step is a log row (role, the widget with its rect and name, why).
+**The loop** (:meth:`Navigator2.run`), the same for every goal: read the tree -> classify -> the goal's done check ->
+(a popup: the goal's popup hook, else its catalogued dismiss meaning; an unknown screen: a close meaning; else the
+goal's one step) -> at most one click -> wait for the tree to change (bounded) -> repeat. A step budget and a time
+limit per goal; every step is a log row (role, the widget with its rect and name, why, the ranking that chose it).
 
-**Generic recovery** (:meth:`Navigator2._recover`), for an unknown screen, a popup the catalogue has no working exit
-for, or a known screen past its timeout: a round clicks the first widget (in the popup / unknown screen's subtree) that
-matches the screen's catalogued exits, then Back / Close / X / OK / Cancel / Continue / Done / No (name token or whole
-text), never the same widget twice on the same screen; with none left, Escape (once); then a 2 s wait. After 3 rounds
-on the same screen the whole snapshot is logged and :class:`NavigationStuck` is raised. Never two inputs within 0.5 s.
+**No blind input** (owner, 2026-11-04: "this should NEVER happen ... it should be reactive to any state"). Every
+click is the best-ranked widget of the real tree for the exit's meaning (:meth:`screens.Catalogue.rank` against the
+derived table: the client's own buttons read from the binary). There is no key press, no position fallback, no
+guessed name anywhere. When no widget carries the meaning on a KNOWN screen the tree is read again for up to
+``exit_wait_s`` (it may lag one frame), then the screen's button-like widgets (class, name, text, sprite, rect) are
+logged and :class:`NavigationStuck` is raised. A popup is closed only by a widget whose identity or name / text /
+sprite tokens say back / close / no / cancel / ok / continue; none: stuck.
 
-**Tree not published yet** (the dylib loads before its UI ring has a frame): a snapshot is waited for up to
-``tree_wait_s``; then :class:`TreeUnavailable`. With an injected ``fallback`` (``fallback(goal_name, *args)``: the
-run's adapter around the old :class:`bloonsim.live.practice.Navigator`) and no match screen seen yet, the goal is
-handed to it instead (one ``nav_fallback`` row; the result's ``via`` is ``"fallback"``); after the first match screen
-the old navigator's fixed points are never used again and the error propagates.
+**Repeats** (the backstop): the same (screen state, action) pair 3 times within the goal's last 12 actions is
+``nav_stuck`` + :class:`NavigationStuck` (an A-B oscillation trips after 3 cycles).
+
+**Unobserved screens**: with ``require_observed`` (the run's armed / dry routes), a click on a screen class no real
+ui tree record exists for is refused (``NavigationStuck("unobserved screen")``); the read-only :meth:`observe` walk is
+how screens get observed: menu -> select play -> training -> back -> back, certain-identity widgets only, each distinct
+screen's real tree written to ``<record_dir>/<class>.json`` ("ui tree records": memory reads, never screenshots).
+
+**Tree not published yet** (the dylib loads before its UI ring has a frame): the tree is waited for up to
+``tree_wait_s``; then :class:`TreeUnavailable` (a clear stop; there is no other navigator and no capture).
 """
 
 from __future__ import annotations
 
+import json
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol, Sequence
+from pathlib import Path
+from typing import Any, Callable, Iterable, Protocol, Sequence
 
-from bloonsim.live.screens import (MATCH_ROLES, TRANSIENT_ROLES, Catalogue, Classified, Locator, centre,
-                                   check_tower, clickable, default_catalogue, describe, rect_xywh, tower_of, wkey)
+from bloonsim.live.screens import (MATCH_ROLES, TRANSIENT_ROLES, Catalogue, Classified, Exit, Ranking, button_like,
+                                   centre, check_tower, clickable, default_catalogue, describe, labels_of, rect_xywh,
+                                   tower_of, wkey)
+
+#: where real ui tree records live (tests' real fixtures; observe runs' <session>/ui/)
+REPO = Path(__file__).resolve().parents[2]
+RECORD_GLOBS: tuple[tuple[Path, str], ...] = ((REPO / "tests/live/fixtures/ui", "real_*.json"),
+                                              (REPO / "game_data/live_sessions", "*/ui/*.json"))
+
+
+def observed_classes(globs: Iterable[tuple[Path, str]] = RECORD_GLOBS) -> dict[str, str]:
+    """Screen class -> the real ui tree record that holds it (``real: true`` files; every drawn screen class of the
+    record counts as observed)."""
+    out: dict[str, str] = {}
+    for root, pat in globs:
+        if not Path(root).is_dir():
+            continue
+        for p in sorted(Path(root).glob(pat)):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(d, dict) or not d.get("real"):
+                continue
+            for c in list(d.get("screens") or ()) + ([d["top"]] if d.get("top") else []):
+                out.setdefault(str(c), str(p))
+    return out
+
+
+def button_dump(snap: Any, ws: Sequence[Any] | None = None) -> list[dict[str, Any]]:
+    """Every button-like widget (class, name, text with its labels', sprite with its icons', rect) for a log row."""
+    out = []
+    for w in (ws if ws is not None else getattr(snap, "widgets", ()) or ()):
+        if not button_like(w):
+            continue
+        texts, sprites = labels_of(snap, w)
+        d = describe(w)
+        out.append({"cls": d["cls"], "name": d["name"], "texts": texts, "sprites": sprites, "rect": d["rect"],
+                    "screen": getattr(w, "screen", "")})
+    return out
 
 
 # ======================================================================================================================
@@ -85,9 +133,9 @@ class NavConfig:
     min_click_gap_s: float = 0.5  # never two inputs closer than this in menus
     poll_s: float = 0.25
     change_timeout_s: float = 3.0  # after an input: wait this long at most for the tree to change
-    exit_wait_s: float = 3.0  # a screen's exit widget missing this long (animating in): recovery
-    recovery_rounds: int = 3
-    recovery_wait_s: float = 2.0
+    exit_wait_s: float = 3.0  # an exit's widget missing: the tree is read again this long, then stuck
+    stuck_repeats: int = 3  # the same (screen state, action) this often ...
+    stuck_window: int = 12  # ... within the goal's last this many actions: stuck
     tree_wait_s: float = 30.0
     # the arena route
     queue_s: float = 300.0  # matchmaking longer than this: cancel, back to the rooms, retry
@@ -110,7 +158,7 @@ class NavConfig:
     # per-goal step budgets (inputs, not polls)
     steps: dict[str, int] = field(default_factory=lambda: {
         "reach": 30, "enter_arena": 80, "pick_loadout": 60, "enter_practice": 30, "wait_match_start": 20,
-        "leave_match": 25, "to_main_menu": 40})
+        "leave_match": 25, "to_main_menu": 40, "observe": 12})
 
 
 @dataclass
@@ -132,6 +180,7 @@ class Act:
     wait_s: float = 0.0
     why: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
+    ranking: Ranking | None = None
 
 
 def _takes_touch(w: Any) -> bool:
@@ -151,8 +200,8 @@ def _window_state(snap: Any) -> dict[str, Any] | None:
     return {k: v for k, v in st.items() if k != "frame"} if st else None
 
 
-def _click(w: Any, why: str) -> Act:
-    return Act("click", widget=w, why=why)
+def _click(w: Any, why: str, ranking: Ranking | None = None) -> Act:
+    return Act("click", widget=w, why=why, ranking=ranking)
 
 
 def _wait(why: str, s: float = 0.0) -> Act:
@@ -165,14 +214,6 @@ def _done(why: str = "", **detail: Any) -> Act:
 
 def _fail(why: str, **detail: Any) -> Act:
     return Act("fail", why=why, detail=detail)
-
-
-@dataclass
-class _Recovery:
-    sig: tuple | None = None
-    rounds: int = 0
-    tried: set = field(default_factory=set)
-    escaped: bool = False
 
 
 MENU_ROLES = frozenset({"menu", "select_play", "room_select", "training", "menu_sub"})
@@ -299,9 +340,12 @@ class EnterPractice(Goal):
         nav = self.nav
         if c.role == "training":
             w, _ = Catalogue.find(nav.scope(snap, c), nav.cat.locs("practice"))
-            if w is not None and (self.clicks == 0 or nav.dwell() > nav.cfg.exit_wait_s):
+            if w is None:
+                return nav.no_exit(snap, c, "Battle School: no derived Practice button (CTrainingScreen.Practice)")
+            if self.clicks == 0 or nav.dwell() > nav.cfg.exit_wait_s:
                 self.clicks += 1
-                return _click(w, "Battle School's practice button")
+                return _click(w, "Battle School's practice button (derived CTrainingScreen.Practice)")
+            return _wait("Battle School: the practice click has not moved the screen yet")
         if c.role in ("matchmaking",) or c.role in TRANSIENT_ROLES:
             return _wait(f"{c.role}: connecting to the practice lobby")
         if c.role in MATCH_ROLES or c.role == "rematch_lobby":
@@ -367,12 +411,12 @@ class EnterArena(Goal):
             return _click(w, f"page {self.dir} looking for {self.room} (turn {self.pages})")
         if c.role == "matchmaking":
             if nav.dwell() > cfg.queue_s:
-                self.cancelled += 1
                 for e in (c.spec.exits if c.spec else ()):
-                    w, _ = Catalogue.find(nav.scope(snap, c), e.locators)
-                    if w is not None:
-                        return _click(w, f"matchmaking over {cfg.queue_s:g} s: cancel, retry")
-                return Act("key", key="Escape", why=f"matchmaking over {cfg.queue_s:g} s: no cancel widget")
+                    rk = nav.rank_exit(snap, c, e)
+                    if rk.best is not None:
+                        self.cancelled += 1
+                        return _click(rk.best, f"matchmaking over {cfg.queue_s:g} s: {e.meaning}, retry", rk)
+                return nav.no_exit(snap, c, f"matchmaking over {cfg.queue_s:g} s: no widget to leave the queue")
             return _wait("matchmaking: waiting for an opponent")
         if c.role in TRANSIENT_ROLES:
             return _wait(c.role)
@@ -385,6 +429,61 @@ class EnterArena(Goal):
             self.dir, self.dir_pages, self.view_before_page = "right", 0, None
             return True
         return False
+
+
+class Observe(Goal):
+    """The read-only walk that makes real ui tree records: main menu -> select play -> training -> back -> back,
+    each step's widget the best-ranked one whose IDENTITY is the exit's derived row (no generic word, no popup
+    closed but by a derived row), each distinct screen's tree written once (:meth:`Navigator2.write_record`)."""
+
+    name = "observe"
+    PLAN: tuple[tuple[str, str], ...] = (("menu", "play"), ("select_play", "training"), ("training", "back"),
+                                         ("select_play", "back"))
+
+    def __init__(self, nav: "Navigator2") -> None:
+        super().__init__(nav)
+        self.i = 0
+        self.t_click = nav.clock()
+        self.written: list[str] = []
+
+    @property
+    def timeout_s(self) -> float:
+        return 90.0
+
+    def done(self, snap: Any, c: Classified) -> Act | None:
+        p = self.nav.write_record(snap, c)
+        if p is not None:
+            self.written.append(p)
+        if self.i >= len(self.PLAN) and c.clean and c.role == "menu":
+            return _done("observed: back on the main menu", records=list(self.written))
+        return None
+
+    def popup(self, snap: Any, c: Classified) -> Act | None:
+        rk = self.nav.rank_close(snap, c, identity_only=True)
+        if rk is not None and rk.best is not None:
+            return _click(rk.best, f"{c.popup_cls}: its derived {rk.meaning} button", rk)
+        return self.nav.no_exit(snap, c, f"observe: popup {c.popup_cls} without a derived close button")
+
+    def act(self, snap: Any, c: Classified) -> Act:
+        nav = self.nav
+        if c.role in TRANSIENT_ROLES:
+            return _wait(f"{c.role}")
+        if self.i >= len(self.PLAN):
+            return nav.no_exit(snap, c, f"observe: the walk ended on {c.role}, not the main menu")
+        role, meaning = self.PLAN[self.i]
+        if c.role != role:
+            if self.i > 0 and c.role == self.PLAN[self.i - 1][0] and \
+                    nav.clock() - self.t_click <= nav.cfg.change_timeout_s + nav.cfg.exit_wait_s:
+                return _wait(f"observe: the {self.PLAN[self.i - 1][1]} click has not moved the screen yet")
+            return nav.no_exit(snap, c, f"observe: expected {role}, on {c.role}")
+        exits = [e for e in (c.spec.exits if c.spec else ()) if e.meaning == meaning and e.derived]
+        for e in exits:
+            rk = nav.rank_exit(snap, c, e, identity_only=True)
+            if rk.best is not None:
+                self.i += 1
+                self.t_click = nav.clock()
+                return _click(rk.best, f"observe: {role} -> {e.to} ({meaning})", rk)
+        return nav.no_exit(snap, c, f"observe: no widget of certain identity for {meaning!r} on {role}")
 
 
 class Slot:
@@ -633,17 +732,19 @@ class WaitMatchStart(Goal):
 # the navigator
 # ======================================================================================================================
 class Navigator2:
-    """Goals over the live UI tree (module docstring). ``tree``: ``snapshot()``; ``input``: ``click / key / move`` in
+    """Goals over the live UI tree (module docstring). ``tree``: ``snapshot()``; ``input``: ``click / move`` in
     window points; ``to_window(x, y)``: tree units -> window points (default: the tree's own ``to_window`` when it
     has one, else unchanged); ``log``: a ``SessionLog`` (``row(kind, **fields)``) or None (rows kept in
-    :attr:`rows`); ``fallback(goal, *args)``: the old navigator before the first match screen; ``quit_game()``: ends
-    the process (:meth:`quit`)."""
+    :attr:`rows`); ``quit_game()``: ends the process (:meth:`quit`). ``require_observed``: refuse a click on a screen
+    class no real ui tree record holds (``observed``: class -> record path, default :func:`observed_classes`);
+    ``record_dir``: where :meth:`observe` writes the real ui tree records."""
 
     def __init__(self, tree: UITreeLike, input: InputLike, *, catalogue: Catalogue | None = None, log: Any = None,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  config: NavConfig | None = None, to_window: Callable[[float, float], tuple[float, float]] | None = None,
-                 fallback: Callable[..., Any] | None = None, quit_game: Callable[[], Any] | None = None,
-                 echo: Callable[[str], None] | None = None) -> None:
+                 quit_game: Callable[[], Any] | None = None, echo: Callable[[str], None] | None = None,
+                 require_observed: bool = False, observed: dict[str, str] | None = None,
+                 record_dir: str | Path | None = None) -> None:
         self.tree = tree
         self.input = input
         self.cat = catalogue or default_catalogue()
@@ -653,20 +754,25 @@ class Navigator2:
         self.cfg = config or NavConfig()
         tw = to_window or getattr(tree, "to_window", None)
         self.to_window: Callable[[float, float], tuple[float, float]] = tw if callable(tw) else (lambda x, y: (x, y))
-        self.fallback = fallback
         self.quit_game = quit_game
         self.echo = echo or (lambda s: None)
+        self.require_observed = bool(require_observed)
+        self.observed: dict[str, str] = dict(observed) if observed is not None else (
+            observed_classes() if require_observed else {})
+        self.record_dir = Path(record_dir) if record_dir is not None else None
+        self.records: dict[str, str] = {}
         self.rows: list[dict[str, Any]] = []
         self.match_seen = False
         self.tree_seen = False
         self.disconnects = 0
         self._disconnect_sig: tuple | None = None
         self._last_input: float | None = None
-        self._rec = _Recovery()
+        self._actions: deque = deque(maxlen=self.cfg.stuck_window)
         self._dwell_sig: tuple | None = None
         self._dwell_t0 = 0.0
         self._state_sig: tuple | None = None
         self._wait_note: tuple | None = None
+        self._rank_note: tuple | None = None
         self._unknown_logged: set[str] = set()
         self.last: Classified | None = None
         self.last_snapshot: Any = None
@@ -697,6 +803,12 @@ class Navigator2:
     def to_main_menu(self) -> GoalResult:
         return self._goal(ToMainMenu(self))
 
+    def observe(self) -> GoalResult:
+        """The read-only walk (:class:`Observe`): writes the real ui tree records to ``record_dir``."""
+        if self.record_dir is None:
+            raise ValueError("observe needs a record_dir")
+        return self._goal(Observe(self))
+
     def quit(self) -> GoalResult:
         """Back to the main menu when possible (a stuck navigation is logged, not raised), then ``quit_game()``."""
         why = ""
@@ -716,19 +828,7 @@ class Navigator2:
         return GoalResult("quit", ok, self.last.role if self.last else "?", why, detail={"how": how})
 
     def _goal(self, g: Goal) -> GoalResult:
-        try:
-            r = self.run(g)
-        except TreeUnavailable as e:
-            if self.fallback is None or self.match_seen:
-                raise
-            self._row("nav_fallback", goal=g.name, args=list(g.args), why=str(e))
-            self.echo(f"  UI tree unavailable: {g.name} handed to the old navigator")
-            out = self.fallback(g.name, *g.args)
-            if isinstance(out, GoalResult):
-                out.via = "fallback"
-                return out
-            return GoalResult(g.name, out is not False, "?", "the old navigator", via="fallback",
-                              detail={"result": repr(out)[:200]})
+        r = self.run(g)
         if not r.ok and r.why == "disconnected":
             self._row("nav_disconnect_menu", goal=g.name)
             self._goal(ToMainMenu(self))
@@ -737,7 +837,7 @@ class Navigator2:
     # ---- the loop ----
     def run(self, g: Goal) -> GoalResult:
         steps = 0
-        self._rec = _Recovery()
+        self._actions = deque(maxlen=self.cfg.stuck_window)
         self._goal_now = g
         self._row("nav_goal", goal=g.name, args=[str(a) for a in g.args])
         while True:
@@ -754,22 +854,50 @@ class Navigator2:
                 if c.popup_cls is not None:
                     a = g.popup(snap, c) or self._popup_step(g, snap, c)
                 elif c.role == "unknown":
-                    a = self._recover(g, snap, c, f"unknown screen {list(c.unknown) or [c.top]}")
+                    a = self._close(g, snap, c, f"unknown screen {list(c.unknown) or [c.top]}")
                 else:
                     a = g.act(snap, c)
                     to = c.spec.timeout_s if c.spec is not None else 0.0
                     if a.kind == "wait" and to and self.dwell() > to:
-                        a = self._recover(g, snap, c, f"{c.role} for over {to:g} s")
+                        self._stuck(g, snap, c, f"{c.role} for over {to:g} s")
             if a.kind in ("done", "fail"):
                 r = GoalResult(g.name, a.kind == "done", c.role, a.why, steps, detail=a.detail)
                 self._row("nav_goal_end", goal=g.name, ok=r.ok, why=r.why, role=c.role, steps=steps,
                           detail=a.detail)
                 return r
-            if a.kind in ("click", "key"):
+            if a.kind == "key":  # no goal makes one; refused all the same (no blind input)
+                self._stuck(g, snap, c, f"a key press ({a.key}) is blind input: refused ({a.why})")
+            if a.kind == "click":
+                self._check_click(g, snap, c, a)
                 steps += 1
                 if steps > g.max_steps:
                     self._stuck(g, snap, c, f"step budget {g.max_steps} spent")
             self._do(g, snap, c, a)
+
+    def state_key(self, snap: Any, c: Classified) -> tuple:
+        """The screen state for the repeat rule: the stack, the popup, the lobby stage and what the visible buttons
+        and texts say (a picker page turn changes it; an A-B oscillation does not)."""
+        ws = getattr(snap, "widgets", ()) or ()
+        seen = tuple(sorted({(str(getattr(w, "name", "") or ""), str(getattr(w, "text", "") or ""))
+                             for w in ws if getattr(w, "visible", True)
+                             and (button_like(w) or str(getattr(w, "text", "") or ""))}))
+        stage_fn = getattr(snap, "lobby_stage", None)
+        stage = stage_fn() if callable(stage_fn) else None
+        return (c.stack, c.popup_cls, stage, hash(seen))
+
+    def _check_click(self, g: Goal, snap: Any, c: Classified, a: Act) -> None:
+        """Before a click: the unobserved-screen refusal and the repeat rule (module docstring)."""
+        if self.require_observed and g.name != "observe":
+            for cls in [x for x in (c.popup_cls, c.cls) if x]:
+                if cls not in self.observed:
+                    self._stuck(g, snap, c, f"unobserved screen {cls}: no real ui tree record holds it (run the "
+                                            f"observe walk first); {a.why}")
+        pair = (self.state_key(snap, c), "click", wkey(a.widget))
+        n = sum(1 for p in self._actions if p == pair) + 1
+        self._actions.append(pair)
+        if n >= self.cfg.stuck_repeats:
+            self._stuck(g, snap, c, f"the same action on the same screen state {n} times within the last "
+                                    f"{self.cfg.stuck_window} actions: {describe(a.widget)['name']!r} ({a.why})")
 
     # ---- tree reads ----
     @staticmethod
@@ -793,7 +921,7 @@ class Navigator2:
                 self.last_snapshot = s
                 return s
             if self.clock() - t0 >= self.cfg.tree_wait_s:
-                why = f"no UI tree snapshot within {self.cfg.tree_wait_s:g} s" + (f" ({err})" if err else "")
+                why = f"no UI tree published within {self.cfg.tree_wait_s:g} s" + (f" ({err})" if err else "")
                 self._row("nav_tree_unavailable", goal=g.name if g else "", why=why, tree_seen=self.tree_seen)
                 raise TreeUnavailable("unknown", s, why, g.name if g else "")
             self._sleep(self.cfg.poll_s)
@@ -820,8 +948,6 @@ class Navigator2:
             self._truncated_logged = True
             self._row("nav_tree_truncated", goal=g.name, screens=list(getattr(snap, "truncated_screens", ()) or ()),
                       note="the record cap cut widgets: a missing widget may be cut, not absent")
-        if self._rec.sig is not None and sig != self._rec.sig:
-            self._rec = _Recovery()
         if c.role in MATCH_ROLES or c.screen_role in MATCH_ROLES:
             self.match_seen = True
         if c.unknown and c.screen_role in MATCH_ROLES:
@@ -861,6 +987,28 @@ class Navigator2:
         return hash((top, tuple((wkey(w), str(getattr(w, "text", "")), bool(getattr(w, "visible", True)),
                                  bool(getattr(w, "enabled", True))) for w in ws)))
 
+    # ---- real ui tree records ----
+    def write_record(self, snap: Any, c: Classified) -> str | None:
+        """Write the snapshot's real ui tree record to ``record_dir/<class>.json`` once per screen class (the popup's
+        class when one is up); None when already written, no ``record_dir``, or not a walker snapshot."""
+        if self.record_dir is None:
+            return None
+        cls = c.popup_cls or c.cls or c.top
+        if not cls or cls in self.records or getattr(snap, "raw", None) is None:
+            return None
+        from bloonsim.live.ui_tree import record_json
+
+        self.record_dir.mkdir(parents=True, exist_ok=True)
+        p = self.record_dir / (re.sub(r"[^A-Za-z0-9_]+", "_", cls) + ".json")
+        rec = record_json(snap, screen=cls, role=c.role, stack=list(c.stack),
+                          buttons=button_dump(snap), why="observe: the read-only walk")
+        p.write_text(json.dumps(rec, indent=1) + "\n", encoding="utf-8")
+        self.records[cls] = str(p)
+        self.observed.setdefault(cls, str(p))
+        self._row("nav_ui_record", screen=cls, role=c.role, path=str(p), widgets=len(rec["widgets"]),
+                  buttons=len(rec["buttons"]), note="a real ui tree record (a memory read, not a screenshot)")
+        return str(p)
+
     # ---- acting ----
     def _pace(self) -> None:
         if self._last_input is not None:
@@ -893,19 +1041,11 @@ class Navigator2:
             x, y = p
             self._row("nav_step", goal=g.name, role=c.role, cls=c.cls, popup=c.popup_cls, action="click",
                       widget=describe(a.widget), point=[round(x, 1), round(y, 1)], why=a.why,
+                      **({"ranking": a.ranking.record()} if a.ranking is not None else {}),
                       **({"detail": dict(a.detail)} if a.detail else {}))
             self.echo(f"  click {getattr(a.widget, 'name', '')!r} {getattr(a.widget, 'text', '')!r} at "
                       f"({x:.1f}, {y:.1f}): {a.why}")
             self.input.click(x, y)
-            self._last_input = self.clock()
-            self._wait_note = None
-            self._settle(snap)
-        elif a.kind == "key":
-            self._pace()
-            self._row("nav_step", goal=g.name, role=c.role, cls=c.cls, popup=c.popup_cls, action="key",
-                      key=a.key, why=a.why)
-            self.echo(f"  key {a.key}: {a.why}")
-            self.input.key(a.key or "Escape")
             self._last_input = self.clock()
             self._wait_note = None
             self._settle(snap)
@@ -962,10 +1102,57 @@ class Navigator2:
 
     def _stuck(self, g: Goal, snap: Any, c: Classified, why: str) -> None:
         dump = [describe(w) for w in (getattr(snap, "widgets", ()) or ())]
-        self._row("nav_stuck", goal=g.name, why=why, **c.record(), snapshot=dump)
+        self._row("nav_stuck", goal=g.name, why=why, **c.record(), buttons=button_dump(snap), snapshot=dump)
+        self.echo(f"  stuck: {why}")
         raise NavigationStuck(c.role, snap, why, g.name)
 
-    # ---- recovery ----
+    # ---- exits: the ranking ----
+    def rank_exit(self, snap: Any, c: Classified, e: Exit, *, identity_only: bool = False,
+                  ws: Sequence[Any] | None = None) -> Ranking:
+        """:meth:`Catalogue.rank` of exit ``e`` over the current screen (the popup's subtree when one is up);
+        ``identity_only``: only a widget whose identity is one of the exit's derived rows (observe)."""
+        if ws is None:
+            ws = self._popup_scope(snap, c) if c.popup_cls is not None else self.scope(snap, c)
+        classes = [x for x in (c.popup_cls, c.cls, *(c.unknown or ())) if x]
+        never = self.cat.locs("recovery_never")
+        rk = self.cat.rank(snap, ws, e.meaning if not identity_only else f"{e.meaning}!", e.derived, classes=classes,
+                           never=never)
+        rk.meaning = e.meaning
+        if identity_only and rk.best is not None:
+            top = next((r for r in rk.rows if r.widget is rk.best), None)
+            if top is None or top.identity not in e.derived:
+                rk.best, rk.why = None, f"no widget of certain identity for {e.meaning!r}"
+        note = (c.signature(), e.to, e.meaning, wkey(rk.best) if rk.best is not None else None, rk.why)
+        if note != self._rank_note:
+            self._rank_note = note
+            self._row("nav_rank", goal=self._goal_now.name, role=c.role, to=e.to, **rk.record())
+        return rk
+
+    def rank_close(self, snap: Any, c: Classified, *, identity_only: bool = False) -> Ranking | None:
+        """The popup's / unknown screen's catalogued close exit ranked (its derived rows, else the generic words of
+        its meaning); None when the catalogue gives it no close exit and no generic close may be tried."""
+        spec = c.popup_spec if c.popup_cls is not None else (c.spec if c.role != "unknown" else None)
+        exits = [e for e in (spec.exits if spec is not None else ()) if e.to == "dismiss" or c.popup_cls is None]
+        if not exits:
+            exits = [Exit(to="dismiss", meaning="close")]
+        best: Ranking | None = None
+        for e in exits:
+            if identity_only and not e.derived:
+                continue
+            rk = self.rank_exit(snap, c, e, identity_only=identity_only)
+            if rk.best is not None:
+                return rk
+            best = best or rk
+        return best
+
+    def no_exit(self, snap: Any, c: Classified, why: str) -> Act:
+        """No widget carries what the goal needs on this screen: the tree is read again for ``exit_wait_s`` (it may
+        lag), then the screen's buttons are logged and the navigation stops. Never a blind input."""
+        if self.dwell() <= self.cfg.exit_wait_s:
+            return _wait(f"{why}: reading the tree again")
+        self._stuck(self._goal_now, snap, c, why)
+        raise AssertionError("unreachable")
+
     def _popup_step(self, g: Goal, snap: Any, c: Classified) -> Act:
         ps = c.popup_spec
         if ps is not None and ps.hands_off:
@@ -974,45 +1161,26 @@ class Navigator2:
             self._disconnect_sig = c.signature()
             self.disconnects += 1
             self._row("nav_disconnect", goal=g.name, popup=c.popup_cls, screen=c.screen_role)
-        return self._recover(g, snap, c, f"popup {c.popup_cls} ({c.role})")
+        if ps is not None and ps.role == "popup_disconnect":  # its catalogued exit (Ok -> the main menu)
+            for e in ps.exits:
+                rk = self.rank_exit(snap, c, e)
+                if rk.best is not None:
+                    return _click(rk.best, f"popup {c.popup_cls}: {e.meaning}", rk)
+        return self._close(g, snap, c, f"popup {c.popup_cls} ({c.role})")
 
-    def _recover(self, g: Goal, snap: Any, c: Classified, why: str) -> Act:
-        """One round of the generic recovery (module docstring)."""
-        sig = c.signature()
-        if self._rec.sig != sig:
-            self._rec = _Recovery(sig=sig)
-        r = self._rec
-        if r.rounds >= self.cfg.recovery_rounds:
-            self._stuck(g, snap, c, f"{why}: {r.rounds} recovery rounds without a change")
-        r.rounds += 1
-        if c.popup_cls is not None:
-            ws = self._popup_scope(snap, c)
-            spec = c.popup_spec
-        else:
-            spec = c.spec if c.role != "unknown" else None
-            root = c.unknown[-1] if c.unknown else c.cls
-            ws = Catalogue.scope(snap, root)
-        locs: list[Locator] = []
-        key = None
-        for e in (spec.exits if spec is not None else ()):
-            locs.extend(e.locators)
-            key = key or e.key
-        w, loc = Catalogue.find(ws, locs, exclude=r.tried)
-        if w is None:  # the generic words never press a recovery_never widget (buy / rematch / quit / open ...)
-            never = self.cat.locs("recovery_never")
-            w, loc = Catalogue.find(ws, self.cat.recovery_locators(), exclude=r.tried,
-                                    pred=lambda x: not any(n.matches(x) for n in never))
-        if w is not None:
-            r.tried.add(wkey(w))
-            return _click(w, f"recovery round {r.rounds}: {why}: {loc.to_json() if loc else ''}")
-        if not r.escaped:
-            r.escaped = True
-            return Act("key", key=key or "Escape", why=f"recovery round {r.rounds}: {why}: no button, {key or 'Escape'}")
-        return _wait(f"recovery round {r.rounds}: {why}: waiting", self.cfg.recovery_wait_s)
+    def _close(self, g: Goal, snap: Any, c: Classified, why: str) -> Act:
+        """Close a popup / leave an unknown screen: the best widget of its close meaning (module docstring); none:
+        :meth:`no_exit` (stuck)."""
+        rk = self.rank_close(snap, c)
+        if rk is not None and rk.best is not None:
+            return _click(rk.best, f"{why}: {rk.meaning}", rk)
+        return self.no_exit(snap, c, f"{why}: no button says back / close / no / cancel / ok / continue"
+                                     + (f" ({rk.why})" if rk is not None and rk.why else ""))
 
     # ---- routes ----
     def _route_act(self, snap: Any, c: Classified, target: str) -> Act:
-        """One step toward role ``target`` over the catalogue's exits (the exit whose role is closest first)."""
+        """One step toward role ``target`` over the catalogue's exits (the exit whose role is closest first), each
+        exit's widget the best-ranked one of the real tree; none: :meth:`no_exit`."""
         if c.role in TRANSIENT_ROLES:
             return _wait(f"{c.role}: on the way to {target}")
         if c.role in MATCH_ROLES:
@@ -1028,14 +1196,13 @@ class Navigator2:
             if c.role == "matchmaking":
                 return _wait("matchmaking")
             return _fail(f"no route from {c.role} to {target}")
-        ws = self.scope(snap, c)
+        whys = []
         for _d, e in ranked:
-            w, _ = Catalogue.find(ws, e.locators)
-            if w is not None:
-                return _click(w, f"{c.role} -> {e.to} toward {target}" + (f" ({e.why})" if e.why else ""))
-        if self.dwell() <= self.cfg.exit_wait_s:
-            return _wait(f"{c.role}: no exit widget toward {target} yet")
-        return self._recover(self._goal_now, snap, c, f"{c.role}: no exit widget toward {target}")
+            rk = self.rank_exit(snap, c, e)
+            if rk.best is not None:
+                return _click(rk.best, f"{c.role} -> {e.to} toward {target} ({e.meaning})", rk)
+            whys.append(f"{e.meaning}: {rk.why}")
+        return self.no_exit(snap, c, f"{c.role}: no exit widget toward {target} ({'; '.join(whys)})")
 
     def _leave_act(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:
         cfg = self.cfg
@@ -1044,9 +1211,9 @@ class Navigator2:
             mt = self.cat.by_id("manual_target")
             if mt is not None and mt.cls in c.stack:
                 for e in mt.exits:
-                    w, _ = Catalogue.find(Catalogue.scope(snap, mt.cls), e.locators)
-                    if w is not None:
-                        return _click(w, "close the aim screen before quitting")
+                    rk = self.rank_exit(snap, c, e, ws=Catalogue.scope(snap, mt.cls))
+                    if rk.best is not None:
+                        return _click(rk.best, "close the aim screen before quitting", rk)
             if st.quit_t is not None and self.clock() - st.quit_t < 5.0:
                 return _wait("the Quit? flag was pressed: waiting for its dialog")
             if st.quit_clicks >= 3:
@@ -1056,53 +1223,33 @@ class Navigator2:
                 return _wait("no Quit? flag in the HUD yet")
             st.quit_clicks += 1
             st.quit_t = self.clock()
-            return _click(w, "the HUD's Quit? flag (surrender)")
+            return _click(w, "the HUD's Quit? flag (surrender; derived CGameHudScreen_Tablet.Quit)")
         if c.role == "end":
             ws = self.scope(snap, c)
-            for key in ("end_home", "end_continue"):
-                w, _ = Catalogue.find(ws, self.cat.locs(key))
-                if w is not None:
-                    return _click(w, f"the end screen: {key}")
+            w, _ = Catalogue.find(ws, self.cat.locs("end_home"))
+            if w is not None:
+                return _click(w, "the end screen's Home (derived)")
             if self.dwell() <= cfg.exit_wait_s:
-                return _wait("the end screen: no button yet (it may move on by itself)")
-            return self._recover(self._goal_now, snap, c, "the end screen: no home / continue button")
+                return _wait("the end screen: no Home yet (it may move on by itself)")
+            return self.no_exit(snap, c, "the end screen: no derived Home button")
         if c.role == "rematch_lobby":
-            return None  # the catalogue's BACK
+            return None  # the catalogue's quit meaning
         return None
 
     def _leave_popup(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:
-        """The surrender dialog the Quit? flag opened: YES."""
+        """The surrender dialog the Quit? flag opened: its derived ConfirmYes button (no position fallback)."""
         if st.quit_clicks == 0 or st.yes_clicks >= 2 or c.screen_role != "game":
             return None
         ws = self._popup_scope(snap, c)
         w, _ = Catalogue.find(ws, self.cat.locs("quit_yes"))
-        how = "text"
-        if w is None:
-            w = self._confirm_yes_fallback(g_name="leave_match", ws=ws, c=c)
-            how = "position"
         if w is None:
             return None
         st.yes_clicks += 1
-        return _click(w, f"{c.popup_cls}: YES (surrender; located by {how})")
-
-    def _confirm_yes_fallback(self, *, g_name: str, ws: Sequence[Any], c: Classified) -> Any:
-        """CConfirmationScreen's buttons have no static names (A1) and the live texts may not be YES / NO: the
-        popup's buttons (clickable, button-flagged or a ``*Button`` class, no screen widget) in tree order; YES = the
-        right one of the pair (the old navigator's measured QUIT_YES (690, 540) is right of NO in the 1089 pt
-        window). Logged with the tree order. None unless exactly two buttons stand side by side."""
-        btns = [w for w in ws if clickable(w) and getattr(w, "kind", "widget") != "screen"
-                and (getattr(w, "button", False) or str(getattr(w, "cls", "")).endswith("Button"))]
-        self._row("nav_confirm_fallback", goal=g_name, popup=c.popup_cls, buttons=[describe(w) for w in btns])
-        if len(btns) != 2:
-            return None
-        a, b = sorted(btns, key=lambda w: centre(w)[0])
-        if abs(centre(a)[1] - centre(b)[1]) > max(rect_xywh(a.rect)[3], rect_xywh(b.rect)[3]):
-            return None  # not side by side: not the YES / NO pair
-        return b
+        return _click(w, f"{c.popup_cls}: YES (surrender; derived CConfirmationScreen.ConfirmYes)")
 
     # ---- the lobby / rooms ----
     @staticmethod
-    def _find_any(ws: Sequence[Any], locs: Sequence[Locator]) -> Any:
+    def _find_any(ws: Sequence[Any], locs: Sequence[Any]) -> Any:
         """The first widget a locator matches, clickable or not (the READY button after the press)."""
         for loc in locs:
             for w in ws:
@@ -1188,66 +1335,25 @@ class Navigator2:
             # ui-tree-2: the card's whole texts (title, entry fee, prize) go into the enter click's log row
             self.last_card_texts = [str(getattr(w, "text", "") or "") for w in card
                                     if getattr(w, "text", "") and getattr(w, "visible", True)]
-            w = self._room_enter(ws, card, t)
-            return w if w is not None else t
+            return self._room_enter(ws, card, t)  # None: no derived enter button in the card
         return None
 
-    @staticmethod
-    def _unnamed_buttons(ws: Sequence[Any]) -> list[Any]:
-        """CRoomSelectScreen's unnamed buttons (A1: chevrons and enter buttons are unnamed CSpriteChangeButtons)."""
-        return [w for w in ws if clickable(w) and not str(getattr(w, "name", "") or "")
-                and getattr(w, "kind", "widget") != "screen"
-                and (getattr(w, "button", False) or str(getattr(w, "cls", "")).endswith("Button"))]
-
     def _room_chevrons(self, ws: Sequence[Any]) -> tuple[Any, Any]:
-        """(prev, next) of the room carousel. The catalogue's ``room_prev`` / ``room_next`` first (a build that names
-        them); else the position rule: an unnamed button no text widget above it spans in x (a card's enter button
-        sits under its title; a chevron beside the cards), the leftmost such one in the left half = prev, the
-        rightmost in the right half = next."""
+        """(prev, next) of the room carousel: the catalogue's ``room_prev`` / ``room_next`` (derived rows only: none
+        is known yet, so both are None and a room not in view is a stop, never a guessed chevron)."""
         pw, _ = Catalogue.find(ws, self.cat.locs("room_prev"))
         nw, _ = Catalogue.find(ws, self.cat.locs("room_next"))
-        if pw is not None and nw is not None:
-            return pw, nw
-        texts = [w for w in ws if clickable(w) and re.search(r"[A-Za-z]", str(getattr(w, "text", "") or ""))]
-        xs = [rect_xywh(w.rect) for w in ws if clickable(w)]
-        if not xs:
-            return pw, nw
-        mid = (min(r[0] for r in xs) + max(r[0] + r[2] for r in xs)) / 2.0
-
-        def under_text(b: Any) -> bool:
-            bx, by = centre(b)
-            for t in texts:
-                tx, ty, tw, _th = rect_xywh(t.rect)
-                if tx <= bx <= tx + tw and centre(t)[1] < by - 1e-6:
-                    return True
-            return False
-        free = [b for b in self._unnamed_buttons(ws) if not under_text(b)]
-        left = [b for b in free if centre(b)[0] < mid]
-        right = [b for b in free if centre(b)[0] > mid]
-        if pw is None and left:
-            pw = min(left, key=lambda b: centre(b)[0])
-        if nw is None and right:
-            nw = max(right, key=lambda b: centre(b)[0])
         return pw, nw
 
     def _room_enter(self, ws: Sequence[Any], card: Sequence[Any], title: Any) -> Any:
-        """The enter button of the card titled ``title``: a ``room_enter`` match inside the card (the title's
-        parent's subtree), else among the screen's unnamed buttons (not a chevron); of several, the one nearest
-        below the title (smallest |dx|, then dy)."""
+        """The enter button of the card titled ``title``: a ``room_enter`` match (derived: CRoomSelectScreen::
+        CreateRoomCard's unnamed CSpriteChangeButtons) inside the card (the title's parent's subtree); of several,
+        the one nearest below the title. None: no such button in the card (nothing outside the card is tried)."""
         locs = self.cat.locs("room_enter")
-        chev = {wkey(w) for w in self._room_chevrons(ws) if w is not None}
         tx, ty = centre(title)
-
-        def pick(cands: Sequence[Any]) -> Any:
-            cands = [w for w in cands if wkey(w) not in chev and w is not title]
-            # a touch target over a plain label (ui-tree-2: the card's 'ENTRY 50' fee text matches 'entry' too)
-            cands = [w for w in cands if _takes_touch(w)] or cands
-            if not cands:
-                return None
-            below = [w for w in cands if centre(w)[1] > ty] or cands
-            return min(below, key=lambda w: (abs(centre(w)[0] - tx), abs(centre(w)[1] - ty)))
         for loc in locs:  # the locators in their priority order
-            w = pick([w for w in card if clickable(w) and loc.matches(w)])
-            if w is not None:
-                return w
-        return pick([b for b in self._unnamed_buttons(ws)])
+            cands = [w for w in card if clickable(w) and loc.matches(w) and w is not title and _takes_touch(w)]
+            if cands:
+                below = [w for w in cands if centre(w)[1] > ty] or cands
+                return min(below, key=lambda w: (abs(centre(w)[0] - tx), abs(centre(w)[1] - ty)))
+        return None
