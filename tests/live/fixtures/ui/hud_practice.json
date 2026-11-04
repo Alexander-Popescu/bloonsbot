@@ -1,0 +1,27 @@
+{
+ "note": "Fake UI snapshot of the practice (Battle School) HUD, our field on the left: the shop, the powers and the Income Boost panel (CIncomeBoostScreen_Tablet, four buttons +2 / +15 / +70 / +700) where the arena has the send panel. Written by hand for tests/live/test_enact_ui.py; rects in game screen units from the tablet layout's measured income_boost:<i> boxes. Widget names are the enactor's assumptions until A1's inventory confirms them.",
+ "match": {"local_slot": 0, "screen_w": 512, "screen_h": 384,
+           "rect0_a": 16.0, "rect0_b": 256.0, "rect0_c": 0.0, "rect0_d": 320.0,
+           "rect1_a": 256.0, "rect1_b": 496.0, "rect1_c": 0.0, "rect1_d": 320.0},
+ "window": {"content_w": 1089.0, "content_h": 742.0, "title_h": 28.0},
+ "loadout": ["MonkeyApprentice", "BananaFarm", "Bloonchipper", "MortarTower"],
+ "powers": ["TrackPower_MonkeyGlue", "EconomyPower_EcoBoost", "BloonPower_ImprovedBoost"],
+ "popup_classes": ["CRuleSetPopup", "CConfirmationScreen"],
+ "widgets": [
+  {"path": ["CGameScreen"], "cls": "CGameScreen", "name": "", "text": "", "rect": [-25.8, 0.0, 563.6, 384.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet"], "cls": "CGameHudScreen_Tablet", "name": "", "text": "", "rect": [-25.8, 0.0, 563.6, 384.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet", "TrackPower_MonkeyGlue"], "cls": "CPowerButton", "name": "TrackPower_MonkeyGlue", "text": "", "rect": [209.9, 14.5, 30.0, 30.0], "visible": true, "enabled": true, "extra": {"power": "TrackPower_MonkeyGlue"}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet", "EconomyPower_EcoBoost"], "cls": "CPowerButton", "name": "EconomyPower_EcoBoost", "text": "", "rect": [241.3, 35.2, 30.0, 30.0], "visible": true, "enabled": true, "extra": {"power": "EconomyPower_EcoBoost"}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet", "BloonPower_ImprovedBoost"], "cls": "CPowerButton", "name": "BloonPower_ImprovedBoost", "text": "", "rect": [273.6, 14.5, 30.0, 30.0], "visible": true, "enabled": true, "extra": {"power": "BloonPower_ImprovedBoost"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet"], "cls": "CTowerSelectionScreen_Tablet", "name": "", "text": "", "rect": [40.0, 318.0, 175.0, 66.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "MonkeyApprentice"], "cls": "CTowerSelectionButton", "name": "MonkeyApprentice", "text": "", "rect": [48.72, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "MonkeyApprentice"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "BananaFarm"], "cls": "CTowerSelectionButton", "name": "BananaFarm", "text": "", "rect": [88.05, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "BananaFarm"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "Bloonchipper"], "cls": "CTowerSelectionButton", "name": "Bloonchipper", "text": "", "rect": [128.41, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "Bloonchipper"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "MortarTower"], "cls": "CTowerSelectionButton", "name": "MortarTower", "text": "", "rect": [168.26, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "MortarTower"}},
+  {"path": ["CGameScreen", "CIncomeBoostScreen_Tablet"], "cls": "CIncomeBoostScreen_Tablet", "name": "", "text": "", "rect": [298.0, 318.0, 214.0, 66.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CIncomeBoostScreen_Tablet", "IncomeBoost0"], "cls": "CButton", "name": "IncomeBoost0", "text": "+2", "rect": [312.0, 336.3, 43.0, 41.0], "visible": true, "enabled": true, "extra": {"index": 0}},
+  {"path": ["CGameScreen", "CIncomeBoostScreen_Tablet", "IncomeBoost1"], "cls": "CButton", "name": "IncomeBoost1", "text": "+15", "rect": [362.8, 336.3, 43.0, 41.0], "visible": true, "enabled": true, "extra": {"index": 1}},
+  {"path": ["CGameScreen", "CIncomeBoostScreen_Tablet", "IncomeBoost2"], "cls": "CButton", "name": "IncomeBoost2", "text": "+70", "rect": [414.0, 336.3, 43.0, 41.0], "visible": true, "enabled": true, "extra": {"index": 2}},
+  {"path": ["CGameScreen", "CIncomeBoostScreen_Tablet", "IncomeBoost3"], "cls": "CButton", "name": "IncomeBoost3", "text": "+700", "rect": [465.3, 336.3, 43.0, 41.0], "visible": true, "enabled": true, "extra": {"index": 3}}
+ ]
+}
