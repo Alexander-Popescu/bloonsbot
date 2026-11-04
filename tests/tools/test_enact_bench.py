@@ -958,7 +958,32 @@ def test_ui_observe_writes_the_real_records_and_quits(tmp_path):
     rep = json.loads((tmp_path / "s" / "bench.json").read_text())
     assert rep["ended"] == "observe" and rep["observe"]["ok"] is False and str(rec) in rep["observe"]["records"]
     assert store["inp"].clicks == [] and store["proc"].quit_calls == 1
+    assert rep["observe"]["route"] == "training"
+    assert [r["args"] for r in store["game"].log.kinds("nav_goal")] == [["training"]]
     with pytest.raises(SystemExit):
         EB.main(_args(tmp_path, "--observe"), out=lambda s: None)  # --observe needs --ui
     with pytest.raises(SystemExit):
         EB.main(_args(tmp_path, "--ui", "--observe", "--armed"), out=lambda s: None)  # read-only
+
+
+def test_ui_observe_route_arena_walks_the_arena_route_and_quits(tmp_path):
+    """``--observe-route arena``: the navigator walks the arena route (on the real bench_ui_0 main menu it stops
+    after the menu's record, before any click); the report names the route; the game is quit."""
+    store = {}
+    lines = []
+    rc = EB.main(_args(tmp_path, "--ui", "--observe", "--observe-route", "arena"), out=lines.append,
+                 practice_game=_ui_factory(store), session=lambda *a, **k: pytest.fail("observe runs no bench"))
+    assert rc == EB.EXIT_NAV, lines
+    rep = json.loads((tmp_path / "s" / "bench.json").read_text())
+    assert rep["observe"]["route"] == "arena" and rep["ended"] == "observe"
+    assert str(tmp_path / "s" / "ui" / "CMainMenuScreen.json") in rep["observe"]["records"]
+    log = store["game"].log
+    assert [r["route"] for r in log.kinds("bench_observe")] == ["arena"]
+    assert [r["args"] for r in log.kinds("nav_goal")] == [["arena"]]  # the navigator walked the arena route
+    assert store["inp"].clicks == [] and store["proc"].quit_calls == 1
+    with pytest.raises(SystemExit):
+        EB.main(_args(tmp_path, "--ui", "--observe-route", "arena"), out=lambda s: None)  # needs --observe
+    with pytest.raises(SystemExit):
+        EB.main(_args(tmp_path, "--ui", "--observe", "--observe-route", "rooms"), out=lambda s: None)
+    a = EB.parse_args(_args(tmp_path, "--ui", "--observe"))
+    assert a.observe_route == "training"
