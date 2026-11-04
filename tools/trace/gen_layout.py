@@ -441,6 +441,13 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("ui.panel_tower_removed", 0x1006CD940, r"cmp\s+rax, qword ptr \[rdi \+ 0x4f8\]", "CTowerUpgradeScreen_Tablet::HandleEvent(CTowerRemovedEvent): closes when the removed tower is +0x4f8"),
     ("ui.view_true_height", 0x1008B8F96, r"subsd\s+xmm3, xmm1", "-[NSGLView convertPoint:fromView:]: y = trueHeight - y - inputOffset.y (x = x - inputOffset.x)"),
     ("ui.view_input_scale", 0x1008B9061, r"divsd\s+xmm0, xmm2", "-[NSGLView mouseDown:]: CInput point = convertPoint / inputScale"),
+    # ui-walk-fix: how -[NSGLView reshape] derives the input mapping (the recorder's fallback when the ivars cannot be
+    # read directly: UiGeom.valid = kGeomReshape); the ivars themselves are found by name (class_getInstanceVariable)
+    ("ui.geom_reshape_true_height", 0x1008B8940, r"mov\s+dword ptr \[rbx \+ r14\], eax", "-[NSGLView reshape]: trueHeight = (int) [view convertRectToBacking:[view bounds]].size.height"),
+    ("ui.geom_reshape_retina_half", 0x1008B8958, r"shr\s+dword ptr \[rbx \+ r14\]", "reshape: with shouldUseMojaveRetinaFix trueHeight (and trueWidth) are halved"),
+    ("ui.geom_reshape_scale", 0x1008B89B6, r"movss\s+dword ptr \[rbx \+ rax\], xmm1", "reshape: inputScale = trueHeight / targetRes.y"),
+    ("ui.geom_reshape_offset", 0x1008B89CC, r"movss\s+dword ptr \[rbx \+ rax\], xmm0", "reshape: inputOffset.x = ((trueWidth / targetRes.x) / inputScale - 1) * 0.5 * inputScale * targetRes.x"),
+    ("ui.geom_target_res", 0x1008B84EC, r"movss\s+dword ptr \[rbx \+ rax\], xmm0", "-[NSGLView awakeFromNib]: targetRes = the initial (trueWidth, trueHeight)"),
     # ui-tree-2: screen z order (UiScreen.fade = the z value)
     ("ui.scr_z_load", 0x10074C9E5, r"movss\s+dword ptr \[r14 \+ 0x13c\], xmm0", "CBaseScreen::Load: +0x13c = the float argument (popups -10, matchmaking -1)"),
     ("ui.scr_z_compare", 0x10074BE50, r"ucomiss\s+xmm0, dword ptr \[rsi \+ 0x13c\]", "CompareScreenZValue: a.z > b.z (seta): children sorted by z descending"),
@@ -943,7 +950,8 @@ DATA_SYMBOLS: dict[str, int] = {
     "vtable for CCurlHttpRequestManager": 0x100C560E8,
     "vtable for HttpCallbackFunctor": 0x100C52D58,
     "STUFF_TO_REFACTOR::s_HttpRequestMgr": 0x100D73288,
-    # ui-tree-dylib: the classes the UI walker casts to (__dynamic_cast, tools/trace/ui_walk.h)
+    # ui-tree-dylib: the classes the UI walker looks for (RTTI base-class descriptors since ui-walk-fix:
+    # tools/trace/ui_walk.h classify_rtti)
     "typeinfo for CBasePositionableObject": 0x100C4DC48,
     "typeinfo for CBaseButton": 0x100C4CF60,
     "typeinfo for CTextObject": 0x100C5E338,
@@ -1180,6 +1188,19 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "ui_align_y3_plus_half": (0x1008313C4, "<i", 0x10083134A - 0x1008313B8),
     "ui_align_y4_minus_half": (0x1008313C8, "<i", 0x100831351 - 0x1008313B8),
     "ui_align_y5_custom": (0x1008313CC, "<i", 0x10083135F - 0x1008313B8),
+    # ui-walk-fix: -[NSGLView reshape]'s constants (ui.geom_reshape_offset: (x / s + -1.0) * 0.5)
+    "ui_reshape_minus_one": (0x100B0DA80, "<f", -1.0),
+    "ui_reshape_half": (0x100B0DAA8, "<f", 0.5),
+    # ui-walk-fix: the RTTI the walker's classify_rtti reads (ui_walk.h). typeinfo for CSpriteButton (0x100c5a548) is a
+    # __vmi_class_type_info {flags +0x10, count +0x14 = 2, {CBaseButton, 0x2: public, +0}, {CSprite, 0x10802: public,
+    # +0x108}}; CCompoundSpriteButton (0x100c59d40, the base of CFlashingButton) {CBaseButton +0, CCompoundSprite +0x108}
+    "ui_rtti_spritebutton_count": (0x100C5A55C, "<I", 2),
+    "ui_rtti_spritebutton_base0": (0x100C5A560, "<Q", 0x100C4CF60),
+    "ui_rtti_spritebutton_base0_flags": (0x100C5A568, "<q", 0x2),
+    "ui_rtti_spritebutton_base1": (0x100C5A570, "<Q", 0x100C5A058),
+    "ui_rtti_spritebutton_base1_flags": (0x100C5A578, "<q", 0x10802),
+    "ui_rtti_compoundbutton_count": (0x100C59D54, "<I", 2),
+    "ui_rtti_compoundbutton_base1_flags": (0x100C59D70, "<q", 0x10802),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by

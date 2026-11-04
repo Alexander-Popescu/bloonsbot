@@ -6,13 +6,20 @@
 //   * writes the segment bytes to argv[1] (tests/live/test_ui_tree.py parses them with bloonsim/live/ui_tree.py).
 // Build (tests/live/test_ui_tree.py does this into a temp dir):
 //   xcrun clang++ -arch x86_64 -std=c++17 -O2 -I tools/trace tools/trace/tests/ui_walk_bench.cpp -o ui_walk_bench
-// Usage: ui_walk_bench OUT.bin [iterations] [extra_widgets]
+// Usage: ui_walk_bench OUT.bin [iterations] [extra_widgets] [RTTI_OUT.bin]
+// (ui-walk-fix: a second section classifies real C++ classes of the game's hierarchy with classify_rtti and walks a
+// main menu of them; RTTI_OUT.bin gets that segment)
 #include "ui_walk.h"
 
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <malloc/malloc.h>
 #include <time.h>
 
 #include <algorithm>
+#include <new>
+#include <typeinfo>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -178,10 +185,282 @@ void add_screen(uintptr_t parent, uintptr_t s) {
 
 }  // namespace
 
+// ---- ui-walk-fix: the real-RTTI section. Real C++ classes with the game's hierarchy (their typeinfos are real
+// libc++abi ones in this executable), classified by classify_rtti exactly as the recorder does; the old classifier's
+// __dynamic_cast(complete object, its own typeinfo, base, -1) is asked too (it answers null for a base: the cause).
+// Global namespace so the typeinfo names are the game's ("13CSpriteButton").
+struct BHook {  // the boost::intrusive list hook (a non-polymorphic base at +0x08)
+    void* next;
+    void* prev;
+};
+class CBasePositionableObject : public BHook {
+  public:
+    virtual ~CBasePositionableObject() {}
+    uint8_t body[0xc8 - 0x18];
+};
+class CRenderableTextureObject : public CBasePositionableObject {
+  public:
+    uint8_t rto[0x10];
+};
+class CSprite : public CRenderableTextureObject {
+  public:
+    uint8_t spr[0x138 - 0xd8];
+};
+class CCompoundSprite : public CSprite {};
+class CTextObject : public CRenderableTextureObject {
+  public:
+    uint8_t txt[0x1a8 - 0xd8];
+};
+class IInput {
+  public:
+    virtual ~IInput() {}
+};
+class CBaseButton : public IInput {
+  public:
+    uint8_t b[0x108 - 8];
+};
+class CSpriteButton : public CBaseButton, public CSprite {};                  // CSprite at +0x108
+class CCompoundSpriteButton : public CBaseButton, public CCompoundSprite {};  // CCompoundSprite at +0x108
+class CFlashingButton : public CCompoundSpriteButton {};
+class CVirtualPanel : public virtual CSprite {  // a virtual base: P found through the vtable's vbase offset
+  public:
+    uint8_t vp[0x20];
+};
+class CPrivateSprite : private CSprite {  // a non-public base (__dynamic_cast would refuse it even from a base)
+  public:
+    CSprite* part() { return this; }
+};
+class CTwoParts : public CSprite, public CTextObject {};  // a repeated CBasePositionableObject base (two P)
+class CMainMenuScreen {
+  public:
+    virtual ~CMainMenuScreen() {}
+};
+class CScreenManager {
+  public:
+    virtual ~CScreenManager() {}
+};
+extern "C" void* __dynamic_cast(const void* static_ptr, const void* static_type, const void* dst_type,
+                                ptrdiff_t src2dst_offset);  // libc++abi
+
+namespace {
+btdb_ui::Rtti g_rtti;
+btdb_ui::RttiTargets g_targets;
+int real_classify(uintptr_t obj, uintptr_t vptr, ClassInfo* out) {
+    return classify_rtti(g_rtti, g_targets, obj, vptr, out);
+}
+uintptr_t ti_of(const std::type_info& t) { return reinterpret_cast<uintptr_t>(&t); }
+uintptr_t up(const void* p) { return reinterpret_cast<uintptr_t>(p); }
+
+// this executable's span (every segment but __PAGEZERO), like the recorder's ui_image_span
+bool self_span(uintptr_t* lo, uintptr_t* hi) {
+    const mach_header_64* mh = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
+    if (!mh || mh->magic != MH_MAGIC_64) return false;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(mh) + sizeof(mach_header_64);
+    uint64_t a = ~0ull, b = 0;
+    for (uint32_t i = 0; i < mh->ncmds; ++i) {
+        const load_command* lc = reinterpret_cast<const load_command*>(p);
+        if (lc->cmd == LC_SEGMENT_64) {
+            const segment_command_64* sc = reinterpret_cast<const segment_command_64*>(p);
+            if (sc->vmsize && sc->initprot != 0) {
+                a = std::min<uint64_t>(a, sc->vmaddr);
+                b = std::max<uint64_t>(b, sc->vmaddr + sc->vmsize);
+            }
+        }
+        p += lc->cmdsize;
+    }
+    if (a >= b) return false;
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    *lo = static_cast<uintptr_t>(a + slide);
+    *hi = static_cast<uintptr_t>(b + slide);
+    return true;
+}
+
+// the positionable fields of a P that already has its vptr (a real object): like init_pos without the vptr
+void init_real(uintptr_t p, float x, float y, float w, float h) {
+    uintptr_t vptr = rd<uintptr_t>(p);
+    init_pos(p, vptr, x, y, w, h);
+}
+
+struct RttiResult {
+    int dyncast_null = -1;  // 1: __dynamic_cast(CSpriteButton, its typeinfo, CBasePositionableObject, -1) == null
+    int dyncast_exact = -1; // 1: the same for a plain CBasePositionableObject finds it
+    uint32_t widgets = 0, uncertain = 0;
+};
+
+RttiResult rtti_section(const char* out2) {
+    RttiResult res;
+    const char* abi[3] = {"_ZTVN10__cxxabiv117__class_type_infoE", "_ZTVN10__cxxabiv120__si_class_type_infoE",
+                          "_ZTVN10__cxxabiv121__vmi_class_type_infoE"};
+    uintptr_t vt[3];
+    for (int i = 0; i < 3; ++i) {
+        void* s = dlsym(RTLD_DEFAULT, abi[i]);
+        check(s != nullptr, "libc++abi typeinfo vtables");
+        vt[i] = up(s) + 16;
+    }
+    uintptr_t lo = 0, hi = 0;
+    check(self_span(&lo, &hi), "own image span");
+    g_rtti = btdb_ui::Rtti{vt[0], vt[1], vt[2], lo, hi};
+    g_targets.pos = ti_of(typeid(CBasePositionableObject));
+    g_targets.btn = ti_of(typeid(CBaseButton));
+    g_targets.txt = ti_of(typeid(CTextObject));
+    g_targets.input = ti_of(typeid(IInput));
+    g_targets.sprite = ti_of(typeid(CSprite));
+    check(rd<uintptr_t>(ti_of(typeid(CSpriteButton))) == vt[2] && rd<uintptr_t>(ti_of(typeid(CSprite))) == vt[1] &&
+              rd<uintptr_t>(ti_of(typeid(IInput))) == vt[0],
+          "typeinfo kinds: CSpriteButton vmi, CSprite si, IInput class");
+
+    // the objects (operator new = malloc: a block start is a complete object)
+    CSpriteButton* play = new CSpriteButton();
+    CFlashingButton* quick = new CFlashingButton();
+    CTextObject* label = new CTextObject();
+    CVirtualPanel* vpanel = new CVirtualPanel();
+    CPrivateSprite* priv = new CPrivateSprite();
+    CTwoParts* two = new CTwoParts();
+    CBasePositionableObject* plain = new CBasePositionableObject();
+    uintptr_t play_p = up(static_cast<CSprite*>(play)), quick_p = up(static_cast<CSprite*>(quick));
+    uintptr_t vpanel_p = up(static_cast<CSprite*>(vpanel)), priv_p = up(priv->part());
+    uintptr_t two_s = up(static_cast<CSprite*>(two)), two_t = up(static_cast<CTextObject*>(two));
+    check(play_p - up(play) == 0x108 && quick_p - up(quick) == 0x108, "CSprite part at +0x108 (the game's layout)");
+
+    // the cause: libc++abi answers null for a proper base of the complete type, the class itself is found
+    void* d = __dynamic_cast(play, &typeid(CSpriteButton), &typeid(CBasePositionableObject), -1);
+    res.dyncast_null = d == nullptr ? 1 : 0;
+    void* e = __dynamic_cast(plain, &typeid(CBasePositionableObject), &typeid(CBasePositionableObject), -1);
+    res.dyncast_exact = e == plain ? 1 : 0;
+
+    // classify_rtti per class
+    ClassInfo ci;
+    check(real_classify(play_p, rd<uintptr_t>(play_p), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.button &&
+              ci.btn_delta == -0x108 && ci.sprite && ci.spr_delta == 0 && ci.input && !ci.text && ci.n_pos == 1 &&
+              strcmp(ci.name, "13CSpriteButton") == 0,
+          "rtti: CSpriteButton (CSprite part): P here, CBaseButton at -0x108, a sprite, input");
+    ci = ClassInfo{};
+    check(real_classify(up(play), rd<uintptr_t>(up(play)), &ci) == 1 && ci.pos && ci.pos_delta == 0x108,
+          "rtti: CSpriteButton primary vtable: P at +0x108 (an embedded / pointer-member root)");
+    ci = ClassInfo{};
+    check(real_classify(quick_p, rd<uintptr_t>(quick_p), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.button &&
+              ci.btn_delta == -0x108 && ci.sprite,
+          "rtti: CFlashingButton through CCompoundSpriteButton");
+    ci = ClassInfo{};
+    check(real_classify(vpanel_p, rd<uintptr_t>(vpanel_p), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.sprite,
+          "rtti: a virtual CSprite base");
+    ci = ClassInfo{};
+    check(real_classify(priv_p, rd<uintptr_t>(priv_p), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.sprite,
+          "rtti: a private CSprite base");
+    ci = ClassInfo{};
+    check(real_classify(two_t, rd<uintptr_t>(two_t), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.text &&
+              ci.txt_delta == 0 && !ci.sprite && ci.n_pos == 2,
+          "rtti: a repeated base: the CTextObject part is its own P, with text, not a sprite");
+    ci = ClassInfo{};
+    check(real_classify(two_s, rd<uintptr_t>(two_s), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.sprite &&
+              !ci.text,
+          "rtti: a repeated base: the CSprite part has no text");
+
+    // a tree: manager -> main menu (an embedded CBasePositionableObject root at +0x7c8, like the game's) with those
+    // children, an unclassifiable one (vptr into the image, no typeinfo: walked kFUncertain) and one whose first
+    // qword is a heap pointer (rejected: the root gets kFBad)
+    uintptr_t mgr = alloc(0x170), menu = alloc(0x900);
+    new (reinterpret_cast<void*>(mgr)) CScreenManager();
+    new (reinterpret_cast<void*>(menu)) CMainMenuScreen();
+    wr<uintptr_t>(mgr, SCR_CHILDREN, mgr + SCR_CHILDREN);
+    wr<uintptr_t>(mgr, SCR_CHILDREN_NEXT, mgr + SCR_CHILDREN);
+    wr<uintptr_t>(menu, SCR_CHILDREN, menu + SCR_CHILDREN);
+    wr<uintptr_t>(menu, SCR_CHILDREN_NEXT, menu + SCR_CHILDREN);
+    put_string(menu + SCR_NAME, "MainMenuScreen");
+    wr<uint32_t>(menu, SCR_STATE, SCR_DRAWN_STATE);
+    add_screen(mgr, menu);
+    uintptr_t root = menu + 0x7c8;
+    new (reinterpret_cast<void*>(root)) CBasePositionableObject();
+    init_real(root, 0, 0, 0, 0);
+    init_real(play_p, 256, 200, 100, 40);
+    put_string(up(play) + BTN_NAME, "PlayButton");
+    set_sprite(play_p, "main_menu_play", 0xffffffffu);
+    add_child(root, play_p);
+    init_real(quick_p, 256, 250, 100, 40);
+    put_string(up(quick) + BTN_NAME, "QuickPlay");
+    set_sprite(quick_p, "main_menu_quick", 0xffffffffu);
+    add_child(root, quick_p);
+    init_real(up(label), 256, 100, 200, 30);
+    put_string(up(label) + TXT_TEXT, "BLOONS TD BATTLES");
+    add_child(root, up(label));
+    init_real(vpanel_p, 50, 50, 20, 20);
+    set_sprite(vpanel_p, "virtual_panel", 0xffffffffu);
+    add_child(root, vpanel_p);
+    init_real(priv_p, 60, 60, 20, 20);
+    add_child(root, priv_p);
+    init_real(two_s, 70, 70, 20, 20);
+    add_child(root, two_s);
+    init_real(two_t, 80, 80, 20, 20);
+    put_string(two_t + TXT_TEXT, "second part");
+    add_child(root, two_t);
+    uintptr_t odd = alloc(0xc8);  // a "vtable" inside the image (g_image) whose typeinfo slot is garbage
+    init_pos(odd, up(g_image) + 60000, 90, 90, 10, 10);
+    add_child(root, odd);
+    uintptr_t junk = alloc(0xc8);  // first qword a heap pointer: not an object of the image
+    init_pos(junk, alloc(64), 95, 95, 10, 10);
+    add_child(root, junk);
+    update_world(root, 0, 0);
+
+    uint8_t* seg = static_cast<uint8_t*>(calloc(1, kSegBytes));
+    Walker* w = new Walker();
+    w->env.img_lo = lo;
+    w->env.img_hi = hi;
+    w->env.block_size = &fake_block_size;
+    w->env.classify = &real_classify;
+    w->env.now_ns = &now_ns;
+    w->init(seg);
+    w->heartbeat(now_ns());
+    w->frame(mgr);
+    w->heartbeat(now_ns());
+    w->frame(mgr);  // a second frame: the cached classes give the same tree
+    const UiSlotHdr& sh = w->last_hdr;
+    res.widgets = sh.n_recs;
+    res.uncertain = static_cast<uint32_t>(w->stat_uncertain);
+    check(sh.n_screens == 1 && sh.n_recs == 9, "rtti tree: root + 8 children (junk rejected)");
+    auto by_obj = [&](uintptr_t o) -> const UiRec* {
+        for (uint32_t i = 0; i < sh.n_recs; ++i)
+            if (w->last_recs[i].obj == o) return &w->last_recs[i];
+        return nullptr;
+    };
+    auto cname = [&](const UiRec* r) { return r && r->cls < w->n_classes() ? w->class_name(r->cls) : ""; };
+    const UiRec* rr = by_obj(root);
+    check(rr && (rr->flags & kFBad) && (rr->flags & kFEmbedded) && rr->n_children == 9 && w->stat_rejected == 2,
+          "rtti tree: the root holds 9 children, the rejected one marks it kFBad (counted)");
+    const UiRec* rp = by_obj(play_p);
+    check(rp && !strcmp(rp->name, "PlayButton") && (rp->flags & kFButton) && (rp->flags & kFTouch) &&
+              !(rp->flags & kFUncertain) && !strcmp(rp->sprite, "main_menu_play") && rp->x == 206 && rp->y == 180 &&
+              rp->w == 100 && rp->h == 40 && !strcmp(cname(rp), "13CSpriteButton"),
+          "rtti tree: PlayButton walked (CSpriteButton: name, sprite, rect, button + touch)");
+    const UiRec* rq = by_obj(quick_p);
+    check(rq && !strcmp(rq->name, "QuickPlay") && (rq->flags & kFButton) && !strcmp(cname(rq), "15CFlashingButton"),
+          "rtti tree: CFlashingButton walked");
+    const UiRec* rl = by_obj(up(label));
+    check(rl && !strcmp(rl->text, "BLOONS TD BATTLES") && (rl->flags & kFText), "rtti tree: CTextObject text");
+    const UiRec* rv = by_obj(vpanel_p);
+    check(rv && !strcmp(rv->sprite, "virtual_panel") && !(rv->flags & kFUncertain), "rtti tree: virtual base");
+    check(by_obj(priv_p) && !(by_obj(priv_p)->flags & kFUncertain), "rtti tree: private base");
+    const UiRec* r2t = by_obj(two_t);
+    check(by_obj(two_s) && !by_obj(two_s)->text[0] && r2t && !strcmp(r2t->text, "second part"),
+          "rtti tree: the repeated base's two parts");
+    const UiRec* ro = by_obj(odd);
+    check(ro && (ro->flags & kFUncertain) && ro->cls == kNoClass && ro->x == 85 && ro->y == 85,
+          "rtti tree: an unclassifiable child is walked kFUncertain with its rect");
+    check(!by_obj(junk), "rtti tree: the heap-vptr child is rejected");
+    if (out2) {
+        FILE* f = fopen(out2, "wb");
+        if (!f || fwrite(seg, 1, kSegBytes, f) != kSegBytes) check(false, "write the rtti segment");
+        if (f) fclose(f);
+    }
+    return res;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     const char* out = argc > 1 ? argv[1] : nullptr;
     int iters = argc > 2 ? atoi(argv[2]) : 2000;
     int extra = argc > 3 ? atoi(argv[3]) : 300;
+    const char* out2 = argc > 4 ? argv[4] : nullptr;
+    RttiResult rres = rtti_section(out2);
 
     uintptr_t vt_mgr = def_class("14CScreenManager", false, 0, false, 0, false, false);
     uintptr_t vt_menu = def_class("15CMainMenuScreen", false, 0, false, 0, false, false);
@@ -570,8 +849,10 @@ int main(int argc, char** argv) {
 
     printf("{\"widgets\": %u, \"screens\": %u, \"roots\": %u, \"iterations\": %d, \"p50_us\": %.1f, "
            "\"p95_us\": %.1f, \"max_us\": %.1f, \"cap_widgets\": %u, \"cap_dropped\": %u, \"cap_p50_us\": %.1f, "
-           "\"cap_p95_us\": %.1f, \"failures\": %d}\n",
+           "\"cap_p95_us\": %.1f, \"rtti_widgets\": %u, \"rtti_uncertain\": %u, \"dyncast_base_null\": %d, "
+           "\"dyncast_exact_found\": %d, \"failures\": %d}\n",
            sh.n_recs, sh.n_screens, sh.n_roots, iters, pct(cost, 0.5), pct(cost, 0.95), pct(cost, 1.0), th.n_recs,
-           th.dropped, pct(cap_cost, 0.5), pct(cap_cost, 0.95), g_fail);
+           th.dropped, pct(cap_cost, 0.5), pct(cap_cost, 0.95), rres.widgets, rres.uncertain, rres.dyncast_null,
+           rres.dyncast_exact, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -369,9 +369,27 @@ def test_walker_bench_segment(tmp_path):
     if cc.returncode != 0:
         pytest.skip(f"cannot build the bench: {cc.stderr[-400:]}")
     seg = tmp_path / "seg.bin"
-    run = subprocess.run([str(exe), str(seg), "50", "20"], capture_output=True, text=True, timeout=120)
+    rseg = tmp_path / "rtti_seg.bin"
+    run = subprocess.run([str(exe), str(seg), "50", "20", str(rseg)], capture_output=True, text=True, timeout=120)
     out = json.loads(run.stdout.strip().splitlines()[-1])
     assert run.returncode == 0 and out["failures"] == 0, run.stdout + run.stderr
+    # ui-walk-fix: real C++ classes of the game's hierarchy, classified from their RTTI (CSpriteButton's CSprite part
+    # at +0x108, a CFlashingButton, a virtual / private / repeated base, an unclassifiable child walked uncertain)
+    rs = U.UITree.from_file(rseg).snapshot()
+    assert rs is not None and out["rtti_widgets"] == 9
+    rplay = rs.first(name="^PlayButton$")
+    assert rplay is not None and rplay.cls == "CSpriteButton" and rplay.button and rplay.touch
+    assert rplay.extra["sprite"] == "main_menu_play" and rplay.rect == U.Rect(206, 180, 100, 40)
+    assert not rplay.extra["flags"] & U.F_UNCERTAIN
+    assert rs.first(name="^QuickPlay$").cls == "CFlashingButton"
+    assert rs.first(text="^BLOONS TD BATTLES$").cls == "CTextObject"
+    odd = [w for w in rs.widgets if w.kind == "widget" and w.extra["flags"] & U.F_UNCERTAIN]
+    assert len(odd) == 1 and odd[0].rect == U.Rect(85, 85, 10, 10)
+    d = U.dump_dict(U.UITree.from_file(rseg))
+    assert d["snapshot"]["per_class"]["CSpriteButton"] == {"records": 1, "name": 1, "text": 0, "sprite": 1, "bad": 0,
+                                                           "uncertain": 0}
+    assert [b["name"] for b in d["snapshot"]["top_buttons"]] == ["PlayButton", "QuickPlay"]
+    assert "PlayButton" in U.format_dump(d)
     assert out["p95_us"] < 1000.0 and out["cap_p95_us"] < 1000.0  # well under 1 ms a frame, also at the record cap
     assert out["cap_widgets"] == U.MAX_RECS and out["cap_dropped"] > 0
     s = U.UITree.from_file(seg).snapshot()
@@ -704,3 +722,49 @@ def test_index_covers_the_screens_seen_live():
     missing = sorted(c for c in seen if c not in d["screens"])
     assert missing == sorted(set(d["missing"]) & seen), f"seen live, not in the index: {missing}"
     assert set(d["seen"]) >= seen
+
+
+# ======================================================================================================================
+# ui-walk-fix: the dump CLI, the geometry method, the uncertain flag
+# ======================================================================================================================
+def test_dump_cli_on_a_saved_segment(tmp_path, capsys):
+    w = planted()
+    w.geometry(U.FakeUITree.DEFAULT_GEOMETRY)
+    seg = tmp_path / "seg.bin"
+    seg.write_bytes(bytes(w.buf))
+    out = tmp_path / "dump.json"
+    assert U.main(["dump", "--file", str(seg), "--json", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "geometry (ivars): inputScale 2.0000" in text and "per class" in text and "Continue" in text
+    d = json.loads(out.read_text(encoding="utf-8"))
+    s = d["snapshot"]
+    assert s["top"] == "CRuleSetPopup" and s["n_widgets"] == 17
+    assert s["per_class"]["CFlashingButton"]["records"] == 4 and s["per_class"]["CFlashingButton"]["name"] == 3
+    assert [b["name"] for b in s["top_buttons"]] == ["Continue"]
+    assert s["top_buttons"][0]["window"] is not None  # mapped with the segment's geometry
+    assert d["classes"][:2] == ["CMainMenuScreen", "CLobbyScreen"]
+
+
+def test_geometry_method_frames_only_has_no_mapping():
+    w = SegWriter(CLASSES)
+    g = U.FakeUITree.DEFAULT_GEOMETRY
+    U.GEOM.pack_into(w.buf, U.GEOM_OFF, 2, 0, 0.0, 0.0, 0.0, 0, g.win_x, g.win_y, g.win_w, g.win_h, g.view_x,
+                     g.view_y, g.view_w, g.view_h, 2.0, 0, 7, U.GEOM_FRAMES, U.W_READ, 0, 0)
+    t = U.UITree.from_buffer(w.buf)
+    geo = t.geometry()
+    assert geo is not None and geo.method == U.GEOM_FRAMES and geo.method_name == "frames only"
+    assert geo.win_w == g.win_w and t.to_window(10, 10) is None and not geo.usable()
+    w.geometry(g)  # valid = 1: the ivars
+    assert t.geometry().method == U.GEOM_IVARS and t.to_window(10, 10) is not None
+
+
+def test_uncertain_flag_named_in_the_dump():
+    w = SegWriter(CLASSES)
+    w.publish([pack_screen(C["CMainMenuScreen"], first=0, n=2, flags=U.S_DRAWN | U.S_TOP)],
+              [pack_rec(C["CSprite"], (0, 0, 10, 10)),
+               pack_rec(U.NO_CLASS, (5, 5, 1, 1), parent=0, depth=1,
+                        flags=U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_UNCERTAIN)])
+    d = U.dump_dict(U.UITree.from_buffer(w.buf))
+    unc = [x for x in d["snapshot"]["widgets"] if "uncertain" in x["flag_names"]]
+    assert len(unc) == 1 and unc[0]["cls"] == "?class65535"
+    assert d["snapshot"]["per_class"]["?class65535"]["uncertain"] == 1
