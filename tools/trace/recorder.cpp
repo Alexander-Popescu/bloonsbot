@@ -39,7 +39,7 @@
 //     name, text, world rect in game screen units, shown / enabled / pressed / touch-target flags; at most 512 per
 //     frame), an append-only class table and the window mapping (NSGLView inputScale / inputOffset / trueHeight,
 //     window frame, view rect). Layout, offsets and their evidence: tools/trace/ui_walk.h; reader:
-//     bloonsim/live/ui_tree.py. A recorded match also gets the tree as R_UICLASS / R_UI records when it changes.
+//     bloonsim/live/ui_tree.py. A recorded match also gets the tree as R_UICLASS / R_UI2 records when it changes.
 //   * input commands (btv-inproc, feature `input`, off by default): a 4 KiB POSIX shared-memory segment (default
 //     /btdb_input, InpSeg below) into which the Battles TV auto-recorder (bloonsim/btv/inproc.py) writes UI
 //     navigation commands (mouse move / down / up / click / drag, keys). A CFRunLoopTimer on the main run loop drains
@@ -227,12 +227,15 @@ enum : uint16_t {
     R_PLAYERS = 24,
     // ui-tree-dylib: the UI widget tree (variable size; deliberately NOT declared in kSchemas, so every existing
     // reader skips them as unknown types; bloonsim/live/ui_tree.py reads them from the raw records):
-    //   R_UI      <QQIIIIII frame wall_ns n_recs n_screens top_screen flags walk_ns dropped, then the 128-byte UiGeom,
-    //             n_screens x UiScreen (80), n_recs x UiRec (240) (tools/trace/ui_walk.h)
+    //   R_UI      (layout v1, no longer written: 80-byte screens, 240-byte records)
+    //   R_UI2     <QQIIIIII frame wall_ns n_recs n_screens top_screen flags walk_ns dropped, then the 128-byte UiGeom,
+    //             n_screens x UiScreen (96), n_recs x UiRec (272), u32 n_long, n_long x UiLongText (512)
+    //             (tools/trace/ui_walk.h layout v2, ui-tree-2)
     //   R_UICLASS <HH id len, then len bytes: the class table entry id (Itanium typeinfo name), once per trace file
-    //             before the first R_UI that uses it
+    //             before the first R_UI2 that uses it
     R_UI = 25,
     R_UICLASS = 26,
+    R_UI2 = 27,
     R_NOTE = 30,
 };
 
@@ -1550,13 +1553,14 @@ uint32_t g_match_counter = 0;
 
 // ---------------------------------------------------------------------------------------------------------------
 // UI widget tree (ui-tree-dylib; walker, offsets and evidence: tools/trace/ui_walk.h; reader: bloonsim/live/ui_tree.py).
-// Rides on the screen feature: when the screen segment is open, a second segment (default /btdb_ui, ~708 KiB) gets,
+// Rides on the screen feature: when the screen segment is open, a second segment (default /btdb_ui, ~2.3 MiB) gets,
 // after every DrawView, the widget tree of every screen in the manager's tree (8 snapshot slots, seqlock per slot),
 // plus an append-only class table and the window mapping (UiGeom: NSGLView inputScale / inputOffset / trueHeight,
-// the window frame and the view's rect, written by a 0.25 s timer on the main run loop, the only thread AppKit may
-// be asked from). During a recorded match (trace file open) the tree also goes into the .btrace as R_UICLASS / R_UI
-// records when it changed (structure, names, texts or flags: at most every 100 ms; rects only: at most every 1 s).
-// Only memory reads and AppKit getters; nothing is written to the game.
+// the window frame and the view's rect, the window / app state bits, written by a 0.25 s timer on the main run loop,
+// the only thread AppKit may be asked from; the Steam overlay flag from a hooked callback slot). During a recorded
+// match (trace file open) the tree also goes into the .btrace as R_UICLASS / R_UI2 records when it changed
+// (structure, names, texts, sprites or flags: at most every 100 ms; rects only: at most every 1 s).
+// Only memory reads and AppKit getters (and the overlay callback's vtable slot); nothing else is written to the game.
 extern "C" void* __dynamic_cast(const void* static_ptr, const void* static_type, const void* dst_type,
                                 ptrdiff_t src2dst_offset);  // libc++abi
 
@@ -1570,7 +1574,12 @@ struct Ui {
     std::string name;
     CFRunLoopTimerRef geo_timer = nullptr;
     uintptr_t ti_pos = 0, ti_btn = 0, ti_txt = 0, ti_input = 0, ti_tower = 0, ti_bloon = 0, ti_shop = 0,
-              ti_toggle = 0, ti_boost = 0, ti_power = 0, ti_panel = 0;
+              ti_toggle = 0, ti_boost = 0, ti_power = 0, ti_panel = 0, ti_sprite = 0, ti_popup = 0, ti_place = 0,
+              ti_lobby = 0;
+    // ui-tree-2: the Steam overlay callback hook (UiGeom.overlay; written on the thread that runs Steam callbacks)
+    bool overlay_hooked = false;
+    uint32_t overlay = btdb_ui::kOverlayNone;
+    uint32_t overlay_events = 0;
     uintptr_t abi_vt[3] = {0, 0, 0};  // libc++abi __class_type_info / __si_ / __vmi_ address points
     bool geo_logged = false;
     bool geo_bad_logged = false;
@@ -1618,6 +1627,11 @@ int ui_classify(uintptr_t obj, uintptr_t vptr, btdb_ui::ClassInfo* out) {
         void* b = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_btn), -1);
         void* t = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_txt), -1);
         void* in = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_input), -1);
+        void* sp = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_sprite), -1);
+        if (sp) {
+            out->sprite = true;
+            out->spr_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(sp) - reinterpret_cast<intptr_t>(p));
+        }
         if (b) {
             out->button = true;
             out->btn_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(b) - reinterpret_cast<intptr_t>(p));
@@ -1640,10 +1654,21 @@ int ui_classify(uintptr_t obj, uintptr_t vptr, btdb_ui::ClassInfo* out) {
                 break;
             }
         }
-    } else if (void* x = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_panel), -1)) {
-        // a screen: the tower panel (its selected tower; x_delta relative to the address holding vptr)
-        out->xkind = btdb_ui::kXTowerPanel;
-        out->x_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(x) - static_cast<intptr_t>(obj));
+    } else {
+        // a screen (or any other object): a popup (RTTI), and the screens with class-specific fields (x_delta
+        // relative to the address holding vptr): the tower panel, the placement ghost's screen, the lobby
+        out->popup = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_popup), -1) != nullptr;
+        const std::pair<uintptr_t, uint8_t> kinds[] = {{g_ui.ti_panel, btdb_ui::kXTowerPanel},
+                                                       {g_ui.ti_place, btdb_ui::kXPlacement},
+                                                       {g_ui.ti_lobby, btdb_ui::kXLobby}};
+        for (const auto& k : kinds) {
+            void* x = __dynamic_cast(fp, st, reinterpret_cast<const void*>(k.first), -1);
+            if (x) {
+                out->xkind = k.second;
+                out->x_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(x) - static_cast<intptr_t>(obj));
+                break;
+            }
+        }
     }
     return 1;
 }
@@ -1730,7 +1755,46 @@ void ui_geom_tick(CFRunLoopTimerRef, void*) {
             g.window_number = static_cast<uint32_t>(reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber")));
             g.valid = 1;
         }
+        // ui-tree-2: the window's state (minimised, visible, occluded, key, the app active / hidden, on the active
+        // Space, on a screen). Plain AppKit getters on the main thread; each guarded by respondsToSelector:.
+        auto flag = [](id o, const char* s, uint32_t bit) -> uint32_t {
+            SEL q = sel(s);
+            return (o && responds(o, q) && reinterpret_cast<signed char (*)(id, SEL)>(objc_msgSend)(o, q) != 0) ? bit
+                                                                                                             : 0u;
+        };
+        uint32_t ws = btdb_ui::kWRead;
+        ws |= flag(win, "isMiniaturized", btdb_ui::kWMiniaturized);
+        ws |= flag(win, "isVisible", btdb_ui::kWVisible);
+        ws |= flag(win, "isKeyWindow", btdb_ui::kWKey);
+        ws |= flag(win, "isMainWindow", btdb_ui::kWMain);
+        ws |= flag(win, "isOnActiveSpace", btdb_ui::kWActiveSpace);
+        ws |= flag(app, "isActive", btdb_ui::kWAppActive);
+        ws |= flag(app, "isHidden", btdb_ui::kWAppHidden);
+        SEL occ = sel("occlusionState");
+        if (responds(win, occ) &&
+            (reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(win, occ) & (1ul << 1)))  // ...StateVisible
+            ws |= btdb_ui::kWOccVisible;
+        NSRectX fr{};
+        reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&fr, win, sel("frame"));
+        id screens = msg_id(reinterpret_cast<id>(objc_getClass("NSScreen")), "screens");
+        unsigned long count =
+            screens ? reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(screens, sel("count")) : 0;
+        double covered = 0;
+        for (unsigned long i = 0; i < count && i < 16; ++i) {
+            id s = reinterpret_cast<id (*)(id, SEL, unsigned long)>(objc_msgSend)(screens, sel("objectAtIndex:"), i);
+            NSRectX r{};
+            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&r, s, sel("frame"));
+            double w = std::min(fr.x + fr.w, r.x + r.w) - std::max(fr.x, r.x);
+            double h = std::min(fr.y + fr.h, r.y + r.h) - std::max(fr.y, r.y);
+            if (w <= 0 || h <= 0) continue;
+            if (w > 16 && h > 16) ws |= btdb_ui::kWOnScreen;
+            covered += w * h;
+        }
+        if (fr.w > 0 && fr.h > 0 && covered >= 0.999 * fr.w * fr.h) ws |= btdb_ui::kWFullyOnScreen;
+        g.win_state = ws;
     }
+    g.overlay = __atomic_load_n(&g_ui.overlay, __ATOMIC_ACQUIRE);
+    g.overlay_events = __atomic_load_n(&g_ui.overlay_events, __ATOMIC_ACQUIRE);
     objc_autoreleasePoolPop(pool);
     g.wall_ns = wall_now_ns();
     btdb_ui::UiGeom* d = &g_ui.w->hdr()->geom;
@@ -1751,6 +1815,42 @@ void ui_geom_tick(CFRunLoopTimerRef, void*) {
         g_ui.geo_bad_logged = true;
         logf("ui geometry unavailable: %s", why);
     }
+}
+
+// ui-tree-2: the Steam overlay. CSteamInterface::OnGameOverlay is empty (the client keeps no overlay state), so the
+// recorder swaps the Run(void*) slot of the callback's vtable (VTABLE_HOOKS CCallback_GameOverlayActivated::Run):
+// param = GameOverlayActivated_t, byte 0 = m_bActive. Only a store and the original call; restored by go_dormant.
+bool write_ptr(uint64_t entry_unslid, uintptr_t value);  // hook management (below)
+typedef void (*fn_cb_run_t)(void*, void*);
+
+void hk_overlay_run(void* self, void* param) {
+    if (param) {
+        uint8_t active = *reinterpret_cast<const uint8_t*>(param);
+        __atomic_store_n(&g_ui.overlay, active ? btdb_ui::kOverlayActive : btdb_ui::kOverlayInactive,
+                         __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_ui.overlay_events, 1u, __ATOMIC_RELAXED);
+    }
+    reinterpret_cast<fn_cb_run_t>(slid(FN_CCallback_GameOverlayActivated__Run))(self, param);
+}
+
+void ui_install_overlay_hook() {
+    if (g_ui.overlay_hooked) return;
+    uintptr_t cur = rd<uintptr_t>(slid(VT_CCallback_GameOverlayActivated__Run), 0);
+    if (cur != slid(FN_CCallback_GameOverlayActivated__Run)) {
+        logf("ui: overlay callback slot %#llx holds %#lx, expected %#llx: no overlay flag",
+             (unsigned long long)VT_CCallback_GameOverlayActivated__Run, (unsigned long)unslid(cur),
+             (unsigned long long)FN_CCallback_GameOverlayActivated__Run);
+        return;
+    }
+    g_ui.overlay_hooked =
+        write_ptr(VT_CCallback_GameOverlayActivated__Run, reinterpret_cast<uintptr_t>(&hk_overlay_run));
+    if (!g_ui.overlay_hooked) logf("ui: could not write the overlay callback slot: no overlay flag");
+}
+
+void ui_remove_overlay_hook() {
+    if (!g_ui.overlay_hooked) return;
+    write_ptr(VT_CCallback_GameOverlayActivated__Run, slid(FN_CCallback_GameOverlayActivated__Run));
+    g_ui.overlay_hooked = false;
 }
 
 // recorder_init (feature screen, after screen_open): the segment, the walker and the geometry timer. Never fatal.
@@ -1793,8 +1893,13 @@ void ui_open() {
     g_ui.ti_boost = slid(D_typeinfo_for_CIncomeBoostButton);
     g_ui.ti_power = slid(D_typeinfo_for_CPowerButton);
     g_ui.ti_panel = slid(D_typeinfo_for_CTowerUpgradeScreen_Tablet);
+    g_ui.ti_sprite = slid(D_typeinfo_for_CSprite);
+    g_ui.ti_popup = slid(D_typeinfo_for_CPopupScreenBase);
+    g_ui.ti_place = slid(D_typeinfo_for_CTowerPlacementScreen);
+    g_ui.ti_lobby = slid(D_typeinfo_for_CLobbyScreen);
     for (uintptr_t ti : {g_ui.ti_pos, g_ui.ti_btn, g_ui.ti_txt, g_ui.ti_input, g_ui.ti_tower, g_ui.ti_bloon,
-                         g_ui.ti_shop, g_ui.ti_toggle, g_ui.ti_boost, g_ui.ti_power, g_ui.ti_panel}) {
+                         g_ui.ti_shop, g_ui.ti_toggle, g_ui.ti_boost, g_ui.ti_power, g_ui.ti_panel, g_ui.ti_sprite,
+                         g_ui.ti_popup, g_ui.ti_place, g_ui.ti_lobby}) {
         uintptr_t tv = rd<uintptr_t>(ti, 0);
         if (tv != g_ui.abi_vt[0] && tv != g_ui.abi_vt[1] && tv != g_ui.abi_vt[2]) {
             logf("ui: typeinfo at %#lx has vtable %#lx (not libc++abi's): ui segment off", (unsigned long)unslid(ti),
@@ -1848,6 +1953,7 @@ void ui_open() {
     }
     logf("ui %s armed (%u bytes: %u slots x %u widgets, image %#lx-%#lx)", name.c_str(), btdb_ui::kSegBytes,
          btdb_ui::kSlots, btdb_ui::kMaxRecs, (unsigned long)lo, (unsigned long)hi);
+    ui_install_overlay_hook();
 }
 
 void ui_mark(uint32_t set, uint32_t clear) {
@@ -1857,6 +1963,7 @@ void ui_mark(uint32_t set, uint32_t clear) {
 void ui_close() {
     if (!g_ui.w) return;
     ui_mark(0, btdb_ui::kHdrActive);
+    ui_remove_overlay_hook();
     if (g_ui.geo_timer) CFRunLoopTimerInvalidate(g_ui.geo_timer);
     shm_unlink(("/" + g_ui.name).c_str());  // the mapping stays (a late frame cannot touch unmapped memory)
 }
@@ -1867,7 +1974,7 @@ inline uint64_t fnv(uint64_t h, const void* p, size_t n) {
     return h;
 }
 
-// game thread, after a walk: R_UICLASS / R_UI into the trace file of the current match when the tree changed
+// game thread, after a walk: R_UICLASS / R_UI2 into the trace file of the current match when the tree changed
 void ui_trace_record(uint64_t now) {
     using namespace btdb_ui;
     if (!g_feat_trace || !g_match.recording || !g_out.f) return;
@@ -1889,6 +1996,9 @@ void ui_trace_record(uint64_t now) {
         sig = fnv(sig, &s.flags, 1);
         sig = fnv(sig, &s.state, 4);
         sig = fnv(sig, s.name, sizeof s.name);
+        sig = fnv(sig, &s.xval, 8);  // ui-tree-2: the panel's tower, the ghost, the lobby stage
+        sig = fnv(sig, &s.xid, 4);
+        sig = fnv(sig, &s.xstate, 1);
     }
     const uint16_t kSigFlags = kFVisible | kFShown | kFEnabled | kFPressed;
     for (uint32_t i = 0; i < sh.n_recs; ++i) {
@@ -1899,10 +2009,14 @@ void ui_trace_record(uint64_t now) {
         sig = fnv(sig, &f, 2);
         sig = fnv(sig, r.name, sizeof r.name);
         sig = fnv(sig, r.text, sizeof r.text);
+        sig = fnv(sig, r.sprite, sizeof r.sprite);  // ui-tree-2: greyed textures, locks, availability
+        sig = fnv(sig, &r.xstate, 1);
+        sig = fnv(sig, &r.colour, 4);
         int32_t q[4] = {static_cast<int32_t>(lrintf(r.x)), static_cast<int32_t>(lrintf(r.y)),
                         static_cast<int32_t>(lrintf(r.w)), static_cast<int32_t>(lrintf(r.h))};
         rsig = fnv(rsig, q, sizeof q);
     }
+    for (uint32_t i = 0; i < sh.n_long && i < kMaxLong; ++i) sig = fnv(sig, w.last_long[i].text, kLongLen);
     bool first = g_ui.file_last_ns == 0;
     uint64_t since = now - g_ui.file_last_ns;
     bool due = first || (sig != g_ui.file_sig && since >= kUiFileMinNs) ||
@@ -1942,7 +2056,10 @@ void ui_trace_record(uint64_t now) {
     r.bytes(&geom, sizeof geom);
     r.bytes(w.last_scr, sh.n_screens * sizeof(UiScreen));
     r.bytes(w.last_recs, sh.n_recs * sizeof(UiRec));
-    put(R_UI, r.b);
+    uint32_t n_long = sh.n_long < kMaxLong ? sh.n_long : kMaxLong;
+    r.u32(n_long);
+    r.bytes(w.last_long, n_long * sizeof(UiLongText));
+    put(R_UI2, r.b);
     {
         std::lock_guard<std::mutex> lk(g_out.mu);
         g_out.pending.append(out);
@@ -3833,6 +3950,7 @@ void go_dormant(const char* why) {
     remove_replay_hook();  // replay-dump: so is the DownloadedReplay callback slot
     screen_mark(kScrFlagDormant, kScrFlagActive);
     ui_mark(btdb_ui::kHdrDormant, btdb_ui::kHdrActive);  // ui-tree-dylib: no further walk (ui_on_frame checks)
+    ui_remove_overlay_hook();  // ui-tree-2: the overlay callback slot too
     g_dormant = true;
     input_mark(kInpFlagDormant, 0);  // btv-inproc: the drain refuses every command from now on (input_refusing)
     harvest_mark(kHrvFlagDormant, 0);  // btv-headless: so does the harvest drain (harvest_refusing)
