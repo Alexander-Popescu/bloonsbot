@@ -30,11 +30,12 @@ import pytest
 
 from bloonsim.constants import BLOON_TYPE_FLAGS
 from bloonsim.live.actuate import GuardResult
-from bloonsim.live.enact_ui import (UI_KINDS, FieldMap, IncomeBoost, UIActionPlanner, UIEnactor, UINames, bloon_of_set,
-                                    derived_hud, derived_row, derived_rows, dump_buttons, evidence_of, row_matches,
-                                    send_grid, send_place, target_mode_of_text, texture_grey_only, ui_unsupported_reason,
+from bloonsim.live.enact_ui import (UI_KINDS, FieldMap, IncomeBoost, UIAbort, UIActionPlanner, UIEnactor, UINames,
+                                    UIStep, bloon_of_set, click_point, derived_hud, derived_row, derived_rows,
+                                    dump_buttons, evidence_of, row_matches, send_grid, send_pages, send_place,
+                                    send_where, target_mode_of_text, texture_grey_only, ui_unsupported_reason,
                                     upgrade_grey_reason, upgrade_reason)
-from bloonsim.live.ui_tree import snapshot_from_json
+from bloonsim.live.ui_tree import Rect, RecordTree, snapshot_from_json, snapshot_from_record, window_to_game
 from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, SandboxSpawn, SellTower, SendBloons,
                                     SetAimPoint, SetTargeting, TowerCommand, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.match.events import Event, EventKind
@@ -233,6 +234,9 @@ def test_field_mapping_replayed_on_the_match3_trace():
 # ------------------------------------------------------------------------------------------------------------------
 # 2. the derived HUD table
 # ------------------------------------------------------------------------------------------------------------------
+CONFIRMED_ROWS = {"send_cell", "prev_page", "next_page", "camo_toggle", "regen_toggle", "upgrade_button"}
+
+
 def test_the_derived_table_has_every_hud_screen_with_evidence():
     d = derived_hud()
     assert d["binary"]["uuid"] == "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59"
@@ -248,7 +252,11 @@ def test_the_derived_table_has_every_hud_screen_with_evidence():
         assert r["evidence"] and all(isinstance(e, str) and (re.match(r"^0x1[0-9a-f]{8}\b", e) or "/" in e)
                                      for e in r["evidence"]), r["id"]
         assert (r["name"] is None) == bool(r.get("name_pattern")), r["id"]
-        assert r["confirmed_in_tree"] is False  # no in-match tree record yet
+        # E10 match 4's real in-match records confirm the send panel's rows and the upgrade buttons
+        assert r["confirmed_in_tree"] is (r["id"] in CONFIRMED_ROWS), r["id"]
+        if r["confirmed_in_tree"]:
+            assert "tests/live/fixtures/ui/real_hud_" in r["tree_evidence"], r["id"]
+            assert all((FIX / f).exists() for f in re.findall(r"real_hud_\w+\.json", r["tree_evidence"])), r["id"]
     # the rows the task names, with their binary literals
     want = {"shop_card": ("CTowerSelectionButtons", ""), "send_cell": ("CBloonButton", "BloonSet"),
             "upgrade_button": ("CSpriteButton", None), "sell_button": ("CSpriteButton", "Sell"),
@@ -481,6 +489,11 @@ class FakeClient:
         self.win_state: int = 0
         self.geo_over: dict = {}  # geometry fields overridden (an unknown mapping: input_scale 0)
         self.power_names = False  # extra.power published (the live run passes the trace's names); else the flag
+        self.geom_over: dict = {}  # GEOM entries replaced (E10 match 4's real rects)
+        #: E10 match 4's client: the send panel stays shown under a tower panel, and a touch reaches every screen's
+        #: enabled button under the point (the panel's FirstUpgrade AND the PinkSpaced1 cell under it)
+        self.real_dispatch = False
+        self.sent: list[str] = []  # every send the client queued (stray ones included)
 
     # ---- state helpers ----
     def add_tower(self, type_name, x, y, p1=0, p2=0, targeting="First", ability=None):
@@ -541,36 +554,40 @@ class FakeClient:
 
     def _send(self):
         top, bottom = send_grid()
-        cw, ch = GEOM["cell_wh"]
+        G = {**GEOM, **self.geom_over}
+        cw, ch = G["cell_wh"]
         items = []
         for c in range(self._ncols()):
             k = c - self.scroll
             on_page = 0 <= k < 4
-            cx = GEOM["cells_x"][k] if on_page else GEOM["cells_x"][0] + GEOM["pitch"] * k
+            # E10 match 4's real tree: the column after the page is drawn under NextPage (visible) and every column
+            # off the page is disabled; ``enabled`` is the page, the padlock (``locked``) is the unlock round
+            seen = on_page or k == 4
+            cx = G["cells_x"][k] if on_page else G["cells_x"][0] + G["pitch"] * k
             cells = []
             for row, names in enumerate((top, bottom)):
                 if c >= len(names):
                     continue
                 bs = names[c]
                 bloon = bloon_of_set(bs)
-                cy = GEOM["cells_y"][row]
+                cy = G["cells_y"][row]
                 r = (cx - cw / 2, cy - ch / 2, cw, ch)
-                cells.append(_w("send_cell", r, sprite="tower_thumbs_box", handle=bs, visible=on_page,
-                                enabled=self.send_menu[bs]["unlocked"],
+                cells.append(_w("send_cell", r, sprite="tower_thumbs_box", handle=bs, visible=seen, enabled=on_page,
                                 extra={"bloon": bloon, "bloon_flag": BLOON_TYPE_FLAGS[bloon],
                                        "locked": not self.send_menu[bs]["unlocked"]},
                                 children=[_plain("CTextObject", (r[0], r[1] + 20, cw, 7),
-                                                 text=f"${self.send_menu[bs]['cost']:g}", visible=on_page)]))
-            items.append(_plain("CBloonButtonScrollerItem", (cx - cw / 2, GEOM["cells_y"][0] - ch / 2, cw, 2 * ch),
-                                children=cells, visible=on_page))
+                                                 text=f"${self.send_menu[bs]['cost']:g}", visible=seen)]))
+            items.append(_plain("CBloonButtonScrollerItem", (cx - cw / 2, G["cells_y"][0] - ch / 2, cw, 2 * ch),
+                                children=cells, visible=seen))
         tog = []
-        for key, row_id, rect in (("camo", "camo_toggle", GEOM["camo"]), ("regrow", "regen_toggle", GEOM["regen"])):
+        for key, row_id, rect in (("camo", "camo_toggle", G["camo"]), ("regrow", "regen_toggle", G["regen"])):
             locked = (key == "camo" and self.round < 12) or (key == "regrow" and self.round < 8)
             tog.append(_w(row_id, rect, sprite="tower_thumbs_box", extra={"on": self.toggles[key], "locked": locked}))
         return {"cls": "CBloonSpawningScreen_Tablet", "name": "BloonSpawning", "widgets": [
-            _plain("CSprite", GEOM["send"], handle="send_panel", children=[
-                _w("prev_page", GEOM["prev"], sprite="left_arrow"), _w("next_page", GEOM["next"], sprite="right_arrow"),
-                *tog, _plain("CDynamicScroller", GEOM["send_scroller"], touch=True, children=items)])]}
+            # the real tree's order (E10 match 4): the toggles, the scroller, then the chevrons (drawn over column 4)
+            _plain("CSprite", G["send"], handle="send_panel", children=[
+                *tog, _plain("CDynamicScroller", G["send_scroller"], touch=True, children=items),
+                _w("prev_page", G["prev"], sprite="left_arrow"), _w("next_page", G["next"], sprite="right_arrow")])]}
 
     def _income(self):
         bw, bh = GEOM["boost_wh"]
@@ -593,7 +610,7 @@ class FakeClient:
             state = self.upgrade_avail.get(path, 6 if tier >= 4 else (0 if self.cash >= UPGRADES[path][tier] else 1))
             texts = {1: "CAN'T\nAFFORD", 3: "UPGRADE\nPATH\nCLOSED", 4: "LOCKED", 5: "XP TO\nUNLOCK",
                      6: "MAX\nUPGRADES"}
-            r = GEOM["up"][path]
+            r = {**GEOM, **self.geom_over}["up"][path]
             kids = [_plain("CTextObject", (r[0], r[1], r[2], 10), text="Next upgrade" if state in (0, 1, 2) else ""),
                     _plain("CTextObject", (r[0], r[1] + 12, r[2], 10), text=texts.get(state, ""))]
             holders.append(_plain("CTowerUpgradeButtons_Tablet", r, children=[
@@ -651,7 +668,7 @@ class FakeClient:
         for s in _walk_screens(screens):
             for w in _walk(s.get("widgets") or ()):
                 ex = w.setdefault("extra", {})
-                if panel and ex.get("_id") in BOTTOM_PANELS:
+                if panel and ex.get("_id") in BOTTOM_PANELS and not (self.real_dispatch and ex["_id"] == "send_panel"):
                     w["visible"] = False  # the fake: the tower panel replaces the shop and the send / income panel
                 ex.update(self.extra_over.get(_hid(w) or "", {}))
             s["widgets"] = self._prune(s.get("widgets") or [])
@@ -727,8 +744,13 @@ class FakeClient:
             hit = max(hits, key=lambda w: w.depth) if hits else None
             if self.selected is not None:
                 root = snap.screen_widget("CTowerUpgradeScreen_Tablet")
-                if hit is not None and hit.screen == "CTowerUpgradeScreen_Tablet":
-                    self._panel_click(hit)
+                on_panel = [w for w in hits if w.screen == "CTowerUpgradeScreen_Tablet"]
+                if on_panel:
+                    self._panel_click(max(on_panel, key=lambda w: w.depth))
+                    if self.real_dispatch:  # the send screen's buttons under the point take the touch too
+                        for w in hits:
+                            if w.screen == "CBloonSpawningScreen_Tablet" and w.button:
+                                self._hud_click(w, gp, snap)
                     return
                 if root is not None and _inside(gp, root.rect):
                     return  # the panel covers the HUD under it
@@ -793,8 +815,9 @@ class FakeClient:
             elif w.name == "BloonSet":
                 bs = w.extra["_id"]
                 cost = self.send_menu[bs]["cost"]
-                if self.cash >= cost:
+                if self.cash >= cost and not w.extra.get("locked"):
                     self.cash -= cost
+                    self.sent.append(bs + ("+regrow" if self.toggles["regrow"] else ""))
                     self._emit(EventKind.SEND_QUEUED, self.slot, 1 - self.slot,
                                {"bloonset": bs, "camo": self.toggles["camo"], "regrow": self.toggles["regrow"]})
         elif w.cls == "CPowerButton":
@@ -1690,3 +1713,295 @@ def test_an_ok_ui_placement_releases_its_pending_purchase(rig_factory, gd):
     finally:
         if lp.forks is not None:
             lp.forks.close()
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# 10. E10 match 4's real in-match tree (R_UI2 records of its trace: fixtures/ui/real_hud_*.json)
+# ------------------------------------------------------------------------------------------------------------------
+#: the sets match 4 tried to send (act.jsonl), with the cell path its evidence named (item #k = scroller column k-1,
+#: BloonSet = the upper cell, BloonSet#2 the lower)
+M4_SETS = {"RedGroup1": "CBloonButtonScrollerItem/BloonSet", "BlueGroup1": "CBloonButtonScrollerItem#2/BloonSet",
+           "GreenGroup1": "CBloonButtonScrollerItem#3/BloonSet", "YellowGroup1": "CBloonButtonScrollerItem#4/BloonSet",
+           "PinkGroup1": "CBloonButtonScrollerItem#5/BloonSet", "PinkSpaced1": "CBloonButtonScrollerItem#2/BloonSet#2",
+           "ZebraSpaced1": "CBloonButtonScrollerItem#6/BloonSet#2",
+           "MOABSpaced1": "CBloonButtonScrollerItem#10/BloonSet#2",
+           "BFBSpaced1": "CBloonButtonScrollerItem#11/BloonSet#2", "MOABGroup1": "CBloonButtonScrollerItem#11/BloonSet",
+           "BFBGroup1": "CBloonButtonScrollerItem#12/BloonSet"}
+#: UnlockRound of the sets' .bloonset files (BloonSetDefinitions); the match's rules add BloonUnlockRoundOffset 2
+#: (Pink group 8 + 2 = 10: its padlock went at tree tick 27326, the first PinkGroup1 attempt was round 10)
+M4_UNLOCK_FILE = {"PinkGroup1": 8, "ZebraSpaced1": 9, "MOABSpaced1": 16, "MOABGroup1": 18, "BFBSpaced1": 18,
+                  "BFBGroup1": 20}
+PITCH = 33.25  # the real scroller's column pitch (321.875, 355.125, ...)
+
+
+def _real(name):
+    d = json.loads((FIX / name).read_text(encoding="utf-8"))
+    return [snapshot_from_record(r, source=name) for r in (d["records"] if "records" in d else [d])]
+
+
+def _m4_gd():
+    from bloonsim.data.sends import BloonSetDef
+
+    rules = SimpleNamespace(price_modifier=1.0, camo_unlock_round=12, regen_unlock_round=8, disable_regen_bloons=False,
+                            bloon_unlock_round_offset=2, bloon_unlock_round_multiplier=1.0)
+    return SimpleNamespace(rules=rules, towers={}, powers={},
+                           send=lambda n: BloonSetDef(n, 0, bloon_of_set(n), 1, 1.0, 50.0, 0.0, M4_UNLOCK_FILE[n]))
+
+
+def _real_planner(tree):
+    return UIActionPlanner(None, _m4_gd(), (), (), timing=FAST, ui=tree, to_window=tree.to_window, ui_wait_s=0.05,
+                           ui_poll_s=0.001, sleep=lambda s: None)
+
+
+def _m4_est(rnd, *sets):
+    menu = tuple(SimpleNamespace(bloonset=bs, cost=50.0, camo_cost=None, regrow_cost=None, income_change=0.0,
+                                 unlocked=True) for bs in sets)
+    obs = SimpleNamespace(tick=10564, round=rnd, send_menu=menu, me=SimpleNamespace(cash=2000.0))
+    return SimpleNamespace(observation=obs, hud=None)
+
+
+class _IO:
+    """The input ring for the planner's steps: window points back to game units with the tree's geometry; a click
+    may advance the tree (``on_click(game_point)``)."""
+
+    def __init__(self, tree, on_click=None):
+        self.tree, self.on_click, self.clicks, self.keys = tree, on_click, [], []
+
+    def click(self, x, y, button="left"):
+        gp = window_to_game(x, y, self.tree.snapshot().geometry)
+        self.clicks.append(gp)
+        if self.on_click is not None:
+            self.on_click(gp)
+
+    def key(self, name):
+        self.keys.append(name)
+
+    def move(self, x, y):
+        pass
+
+
+def _run_steps(steps, io):
+    for s in steps:
+        if isinstance(s, UIStep):
+            s.run(io)
+
+
+def _page_turned(snap):
+    """The real record with the send page turned once as the derived rule says (NextPage: every column 4 to the left;
+    the scroller enables the columns between the chevrons, shows the next one under NextPage): no frame of match 4
+    shows page 1 (NextPage was never clicked)."""
+    scr = snap.screen_widget("CBloonSpawningScreen_Tablet")
+    scroller = next(w for w in snap.widgets if w.cls == "CDynamicScroller" and w.under(scr))
+    prev = next(w for w in snap.widgets if w.name == "PrevPage" and w.under(scr))
+    nxt = next(w for w in snap.widgets if w.name == "NextPage" and w.under(scr))
+    for w in snap.widgets:
+        if w.under(scroller):
+            w.rect = Rect(w.rect.x - 4 * PITCH, w.rect.y, w.rect.w, w.rect.h)
+    for w in snap.widgets:
+        if w.name == "BloonSet" and w.under(scroller):
+            cx = w.centre[0]
+            w.enabled = prev.centre[0] < cx < nxt.centre[0]
+            w.visible = w.enabled or nxt.rect.x <= w.rect.x < nxt.rect.x + 2.0
+            w.extra["grey"] = bool(w.extra.get("locked")) or not w.enabled  # the walker's rule (ui_tree._rec_extra)
+    snap.tick += 1
+    snap._draw = None
+    return snap
+
+
+def test_real_send_cells_resolve_to_the_widgets_match4_named():
+    """Every set match 4 tried resolves to the cell its evidence named (column = scroller item, row = y order), the
+    cell carries the set's bloon type, and all 25 sets of BloonSets.json resolve to 25 distinct cells: BFBSpaced1
+    (column 10, lower) and MOABGroup1 (column 10, upper) are two cells of one column, not one."""
+    for snap in _real("real_hud_send_panel_p0.json") + _real("real_hud_send_panel_p1.json"):
+        p = _real_planner(RecordTree([snap]))
+        for bs, path in M4_SETS.items():
+            c = p.send_cell(snap, bs)
+            assert c is not None and "/".join(c.path[-2:]) == path, (bs, c and c.path)
+            assert c.extra["bloon"] == bloon_of_set(bs), bs
+        top, bottom = send_grid()
+        cells = {bs: p.send_cell(snap, bs) for bs in top + bottom}
+        assert all(cells.values()) and len({c.index for c in cells.values()}) == 25
+        assert cells["BFBSpaced1"].index != cells["MOABGroup1"].index
+        assert cells["BFBSpaced1"].parent == cells["MOABGroup1"].parent  # the same column item
+        assert cells["BFBSpaced1"].rect.y > cells["MOABGroup1"].rect.y
+    assert send_pages() == [0, 4, 8, 9]
+    assert send_where("PinkGroup1")["text"] == "page 1, col 0, top"
+    assert send_where("ZebraSpaced1")["text"] == "page 1, col 1, bottom"
+    assert (send_where("MOABGroup1")["text"], send_where("BFBSpaced1")["text"]) == ("page 2, col 2, top",
+                                                                                    "page 2, col 2, bottom")
+    assert send_where("ZOMGGroup1")["text"] == "page 3, col 3, top"
+
+
+def test_real_cell_enabled_is_the_page_and_the_padlock_is_the_lock():
+    """The real tree: ``enabled`` = the column is on the page shown (columns 0-3; column 4 drawn under NextPage is
+    visible and disabled; 5-12 hidden and disabled), whatever the padlock; ``locked`` = the padlock (the unlock round).
+    Match 4 read ``enabled`` as the lock: PinkGroup1 was refused 148 times (round 10+, unlocked, one NextPage away)."""
+    (p0,) = _real("real_hud_send_panel_p0.json")
+    pink_try, moab_try = _real("real_hud_send_panel_p1.json")
+    top, bottom = send_grid()
+    for snap in (p0, pink_try, moab_try):
+        p = _real_planner(RecordTree([snap]))
+        for bs in top + bottom:
+            c = p.send_cell(snap, bs)
+            col = send_place(bs)[0]
+            assert c.enabled == (col < 4), (snap.tick, bs)
+            assert c.visible == (col <= 4), (snap.tick, bs)
+            assert p._shown(snap, c) == (col < 4), (snap.tick, bs)
+    padlocked = {s: [bs for bs in top + bottom if _real_planner(RecordTree([s])).send_cell(s, bs).extra["locked"]]
+                 for s in (p0, pink_try, moab_try)}
+    assert padlocked[p0][:3] == ["PinkGroup1", "WhiteGroup1", "BlackGroup1"] and "YellowGroup1" not in padlocked[p0]
+    assert "PinkGroup1" not in padlocked[pink_try] and "LeadSpaced1" not in padlocked[pink_try]
+    assert "WhiteGroup1" in padlocked[pink_try]
+    assert set(padlocked[moab_try]) == {"BFBGroup1", "ZOMGGroup1", "ZOMGSpaced1"}
+
+
+def test_real_send_preconditions_name_the_real_reason():
+    """Plan time reads the padlock, never ``enabled``: a padlocked cell is refused with its page / column / row and
+    the unlock round; an unlocked cell off the page is planned (the page is turned at run time)."""
+    from bloonsim.live.actuate import GameRefusal
+
+    (p0,) = _real("real_hud_send_panel_p0.json")
+    p = _real_planner(RecordTree([p0]))
+    with pytest.raises(GameRefusal) as e:
+        p._plan_SendBloons(SendBloons("PinkGroup1"), _m4_est(9, "PinkGroup1"))
+    assert e.value.reject.value == "send_locked"
+    assert "cell for PinkGroup1 (page 1, col 0, top) is locked" in str(e.value) and "unlock round 10, round 9" in str(
+        e.value), str(e.value)
+    pink_try, moab_try = _real("real_hud_send_panel_p1.json")
+    for snap, sets in ((pink_try, ("PinkGroup1",)),
+                       (moab_try, ("PinkGroup1", "ZebraSpaced1", "MOABSpaced1", "BFBSpaced1", "MOABGroup1"))):
+        p = _real_planner(RecordTree([snap]))
+        for bs in sets:
+            steps = p._plan_SendBloons(SendBloons(bs), _m4_est(23, bs))  # match 4: refused send_locked
+            plan = next(x for x in p._evidence() if x.get("plan") == "SendBloons" and x["where"] == send_where(bs)["text"])
+            assert plan["locked"] is False and plan["shown"] is False and plan["page_turn"] is True, bs
+            assert any(isinstance(s, UIStep) and s.note == f"page to {bs}" for s in steps)
+    p = _real_planner(RecordTree([moab_try]))
+    with pytest.raises(GameRefusal, match=r"cell for BFBGroup1 \(page 2, col 3, top\) is locked .*unlock round 22"):
+        p._plan_SendBloons(SendBloons("BFBGroup1"), _m4_est(21, "BFBGroup1"))
+
+
+def test_real_pinkgroup1_is_sent_after_one_nextpage():
+    """Round 10+: PinkGroup1 (column 4) unlocked and off the page: NextPage is clicked (inside it, clear of the
+    column-4 cells it is drawn over), the page turns, the cell is shown and enabled, and it is clicked."""
+    pink_try, _moab = _real("real_hud_send_panel_p1.json")
+    after = _page_turned(_real("real_hud_send_panel_p1.json")[0])
+    tree = RecordTree([pink_try, after])
+    p = _real_planner(tree)
+    nxt = next(w for w in pink_try.widgets if w.name == "NextPage")
+
+    def turn(gp):
+        if nxt.rect.contains(*gp):
+            tree.seek(1)
+    io = _IO(tree, turn)
+    steps = p._plan_SendBloons(SendBloons("PinkGroup1"), _m4_est(10, "PinkGroup1"))
+    _run_steps(steps, io)
+    assert len(io.clicks) == 2, io.clicks
+    assert nxt.rect.contains(*io.clicks[0])
+    cell = p.send_cell(after, "PinkGroup1")
+    assert cell.enabled and cell.visible and not cell.extra["locked"] and p._shown(after, cell)
+    assert cell.rect.contains(*io.clicks[1]) and cell.rect.x == pytest.approx(321.875)
+    assert [e["step"] for e in p._evidence() if "step" in e][-2:] == ["next page (for PinkGroup1)",
+                                                                       "send cell PinkGroup1"]
+
+
+def test_real_upgrade_buttons_are_clicked_clear_of_the_send_panel_under_them():
+    """The tower panel record (match 4, act seq 17): FirstUpgrade's centre (374.75, 354.25) lies inside the enabled
+    PinkSpaced1 cell (355.12, 354, 30.5, 30) of the send panel the panel is drawn over; the client gave the touch to
+    both (the upgrade and a PinkSpaced1, 18 times). The click point keeps 0.75 units from every enabled button of the
+    send panel; SecondUpgrade's keeps clear of Regen / Camo / NextPage (its centre flipped Regen at every path-2
+    upgrade). The Ace's NextFlightMode lies inside an ability button: no free point (its click would fire it)."""
+    (snap,) = _real("real_hud_tower_panel.json")
+    pn = snap.screen_widget("CTowerUpgradeScreen_Tablet")
+    assert pn.visible and pn.extra["tower_id"] == 607
+    sends = [w for w in snap.widgets if w.screen == "CBloonSpawningScreen_Tablet" and w.button and w.visible]
+    for name, inside_centre in (("FirstUpgrade", "BloonSet"), ("SecondUpgrade", "Regen")):
+        b = next(w for w in snap.widgets if w.name == name and w.under(pn))
+        over = [w for w in sends if w.enabled and w.rect.contains(*b.centre)]
+        assert [w.name for w in over] == [inside_centre], (name, over)
+        if name == "FirstUpgrade":
+            assert over[0].extra["bloon"] == "Pink" and over[0].rect.y == 354.0 and b.centre[1] == 354.25
+        pt, info = click_point(snap, b)
+        assert pt is not None and info["moved"] and info["clearance"] >= 0.75, (name, info)
+        assert b.rect.contains(*pt)
+        assert not any(w.rect.contains(*pt) for w in sends if w.enabled), (name, pt)
+        top = snap.top_at(*pt)
+        assert top is b, (name, top)
+    fm = next(w for w in snap.widgets if w.name == "NextFlightMode" and w.under(pn) and w.rect.w < 20)
+    assert click_point(snap, fm)[0] is None
+    # the panel button step itself: one click, at the free point, never at the centre
+    tree = RecordTree([snap])
+    p = _real_planner(tree)
+    io = _IO(tree)
+    assert p._run_panel_button(io, ("FirstUpgrade",), "upgrade path 1", upgrade=True)
+    up = next(w for w in snap.widgets if w.name == "FirstUpgrade")
+    assert len(io.clicks) == 1 and io.clicks[0] != pytest.approx(up.centre)
+    assert not any(w.rect.contains(*io.clicks[0]) for w in sends if w.enabled)
+    ev = next(e for e in p._evidence() if e.get("step") == "upgrade path 1")
+    assert ev["click_point"]["centre"] == [374.75, 354.25] and any("BloonSet" in a for a in ev["click_point"]["avoided"])
+
+
+def test_real_upgrade_click_refuses_when_the_hit_test_says_a_send_cell_is_on_top():
+    """A panel button whose point the hit test gives to another widget (the panel not drawn yet over the HUD) is not
+    clicked: Escape, failed with both widgets named."""
+    (snap,) = _real("real_hud_tower_panel.json")
+    cell = next(w for w in snap.widgets if w.name == "BloonSet" and w.extra.get("bloon") == "Pink"
+                and w.rect.y == 354.0)
+    snap.top_at = lambda x, y, touch_only=True: cell
+    tree = RecordTree([snap])
+    p = _real_planner(tree)
+    io = _IO(tree)
+    with pytest.raises(UIAbort, match=r"hit test at game .* is .*BloonSet.*not .*FirstUpgrade.*Escape pressed"):
+        p._run_panel_button(io, ("FirstUpgrade",), "upgrade path 1", upgrade=True)
+    assert io.clicks == [] and io.keys == ["escape"]
+
+
+def test_real_toggle_state_round_trips():
+    """The toggles record (match 4, act seq 135 'regrow toggle off' at tree tick 30619): Regen extra.on True (left on
+    by the SecondUpgrade click at seq 124), the click, the read-back False; a toggle already in the wanted state is
+    not clicked; Camo's padlock (extra.locked) is never clicked."""
+    on, off, on_again = _real("real_hud_toggles.json")
+    regen = [next(w for w in s.widgets if w.name == "Regen") for s in (on, off, on_again)]
+    camo = [next(w for w in s.widgets if w.name == "Camo") for s in (on, off, on_again)]
+    assert [w.extra["on"] for w in regen] == [True, False, True] and not any(w.extra["locked"] for w in regen)
+    assert [w.extra["locked"] for w in camo] == [True, True, False] and not any(w.extra["on"] for w in camo)
+    tree = RecordTree([on, off])
+    p = _real_planner(tree)
+    io = _IO(tree, lambda gp: tree.seek(1))
+    assert p._run_toggle(io, "regrow", False, None) is True
+    assert len(io.clicks) == 1 and regen[0].rect.contains(*io.clicks[0])
+    steps = [e for e in p._evidence() if str(e.get("step", "")).startswith("regrow toggle off")]
+    assert [e["step"] for e in steps] == ["regrow toggle off read", "regrow toggle off", "regrow toggle off read back"]
+    assert steps[0]["on"] is True and steps[-1]["on"] is False
+    io2 = _IO(tree)
+    assert p._run_toggle(io2, "regrow", False, None) is False and io2.clicks == []
+    with pytest.raises(UIAbort, match="padlock"):
+        _real_planner(RecordTree([on]))._run_toggle(_IO(RecordTree([on])), "camo", True, None)
+
+
+@pytest.mark.parametrize("path", [0, 1])
+def test_upgrades_send_nothing_with_match4s_real_dispatch(rig_factory, path):
+    """The fake client as match 4's: the send panel stays shown under the tower panel, a touch reaches every screen's
+    button under the point, and the real rects (the upgrade buttons over the PinkSpaced1 cell / the Regen toggle). The
+    centre click sends a PinkSpaced1 / flips Regen (the fake reproduces match 4); the enactor's upgrade sends nothing
+    and leaves the toggles alone."""
+    real = {"up": [(349.0, 329.0, 51.5, 50.5), (454.0, 329.0, 51.5, 50.5)],
+            "cells_x": (337.125, 370.375, 403.625, 436.875), "pitch": PITCH, "cells_y": (339.0, 369.0),
+            "cell_wh": (30.5, 30.0), "camo": (473.75, 324.0, 30.5, 30.0), "regen": (473.75, 354.0, 30.5, 30.0),
+            "next": (454.0, 337.0, 14.5, 34.0), "prev": (304.0, 337.0, 14.0, 34.0)}
+    rig, g, tid = _tower_rig(rig_factory, rnd=13)
+    g.real_dispatch, g.geom_over = True, real
+    # the fake reproduces match 4: a click at the button's centre also reaches the send panel
+    g.selected = tid
+    r = real["up"][path]
+    g.click(*g.win.to_window(r[0] + r[2] / 2, r[1] + r[3] / 2))
+    assert (g.sent, g.toggles["regrow"]) == ((["PinkSpaced1"], False) if path == 0 else ([], True))
+    assert (g.towers[tid]["p1"], g.towers[tid]["p2"]) == ((1, 0) if path == 0 else (0, 1))
+    g.selected, g.sent, g.toggles["regrow"], g.inputs = None, [], False, []
+    for k in range(2):
+        res = rig.run(UpgradeTower(tid, path))
+        assert res.status == "ok", (res.reason, evidence_of(res))
+    assert g.towers[tid]["p1" if path == 0 else "p2"] == 3
+    assert g.sent == [] and g.toggles == {"camo": False, "regrow": False}
+    ev = next(e for e in evidence_of(res) if e.get("step") == f"upgrade path {path + 1}")
+    assert ev["click_point"]["clearance"] >= 0.75
