@@ -131,7 +131,7 @@ def test_features_default_is_todays_behaviour():
     assert 'getenv("BTDB_TRACE_FEATURES")' in pf and "if (e && *e) {" in pf
     init = _fn(src, "void recorder_init()", "__attribute__((destructor))")
     assert init.index('if (getenv("BTDB_TRACE_DISABLE")) return;') < init.index("parse_features(")
-    for gate in ("if (g_feat_ring) ring_open();", "if (g_feat_screen && screen_open()) install_screen_hook();",
+    for gate in ("if (g_feat_ring) ring_open();", "if (g_feat_screen && screen_open()) {",
                  "if (g_feat_trace) {"):
         assert gate in init, gate
 

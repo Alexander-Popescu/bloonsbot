@@ -367,6 +367,7 @@ def test_dormant_rule_is_untouched_and_restores_the_screen_hook():
     assert hk.index("orig(app);") < hk.index("on_screen(")  # the original frame runs first, unchanged
     # the only memory the recorder writes in the game image is vtable entries (write_ptr), never game objects
     assert set(re.findall(r"write_ptr\((\w+)", src)) == {"h", "g_fixed_hooks", "g_net_hook", "VT_CGameScreen__Process",
-                                                         "n", "uint64_t", "g_scr_hook", "g_replay_hook"}
+                                                         "n", "uint64_t", "g_scr_hook", "g_replay_hook",
+                                                         "VT_CCallback_GameOverlayActivated__Run"}
     # replay-dump: the DownloadedReplay callback slot is restored by go_dormant too, before g_dormant is set
     assert gd.index("remove_replay_hook();") < gd.index("g_dormant = true;")
