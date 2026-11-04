@@ -333,8 +333,8 @@ class EnterArena(Goal):
                     return _fail(f"no {self.room} card in any view after {self.pages} page turns")
             elif self.dir_pages >= cfg.room_pages and not self._turn():
                 return _fail(f"no {self.room} card after {self.pages} page turns")
-            loc = "room_prev" if self.dir == "left" else "room_next"
-            w, _ = Catalogue.find(ws, nav.cat.locs(loc))
+            prev_w, next_w = nav._room_chevrons(ws)
+            w = prev_w if self.dir == "left" else next_w
             if w is None:
                 if self._turn():
                     return _wait("no chevron this way: the other way")
@@ -831,9 +831,17 @@ class Navigator2:
 
     def _do(self, g: Goal, snap: Any, c: Classified, a: Act) -> None:
         if a.kind == "click":
-            self._pace()
             cx, cy = centre(a.widget)
-            x, y = self.to_window(cx, cy)
+            p = self.to_window(cx, cy)
+            if p is None:  # the window geometry is unknown (moved off-screen, minimised, not read yet): no input
+                note = (g.name, c.role, "no window")
+                if note != self._wait_note:
+                    self._wait_note = note
+                    self._row("nav_no_window", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why)
+                self._sleep(self.cfg.poll_s)
+                return
+            self._pace()
+            x, y = p
             self._row("nav_step", goal=g.name, role=c.role, cls=c.cls, popup=c.popup_cls, action="click",
                       widget=describe(a.widget), point=[round(x, 1), round(y, 1)], why=a.why)
             self.echo(f"  click {getattr(a.widget, 'name', '')!r} {getattr(a.widget, 'text', '')!r} at "
@@ -917,8 +925,11 @@ class Navigator2:
         for e in (spec.exits if spec is not None else ()):
             locs.extend(e.locators)
             key = key or e.key
-        locs.extend(self.cat.recovery_locators())
         w, loc = Catalogue.find(ws, locs, exclude=r.tried)
+        if w is None:  # the generic words never press a recovery_never widget (buy / rematch / quit / open ...)
+            never = self.cat.locs("recovery_never")
+            w, loc = Catalogue.find(ws, self.cat.recovery_locators(), exclude=r.tried,
+                                    pred=lambda x: not any(n.matches(x) for n in never))
         if w is not None:
             r.tried.add(wkey(w))
             return _click(w, f"recovery round {r.rounds}: {why}: {loc.to_json() if loc else ''}")
@@ -991,11 +1002,31 @@ class Navigator2:
         """The surrender dialog the Quit? flag opened: YES."""
         if st.quit_clicks == 0 or st.yes_clicks >= 2 or c.screen_role != "game":
             return None
-        w, _ = Catalogue.find(self._popup_scope(snap, c), self.cat.locs("quit_yes"))
+        ws = self._popup_scope(snap, c)
+        w, _ = Catalogue.find(ws, self.cat.locs("quit_yes"))
+        how = "text"
+        if w is None:
+            w = self._confirm_yes_fallback(g_name="leave_match", ws=ws, c=c)
+            how = "position"
         if w is None:
             return None
         st.yes_clicks += 1
-        return _click(w, f"{c.popup_cls}: YES (surrender)")
+        return _click(w, f"{c.popup_cls}: YES (surrender; located by {how})")
+
+    def _confirm_yes_fallback(self, *, g_name: str, ws: Sequence[Any], c: Classified) -> Any:
+        """CConfirmationScreen's buttons have no static names (A1) and the live texts may not be YES / NO: the
+        popup's buttons (clickable, button-flagged or a ``*Button`` class, no screen widget) in tree order; YES = the
+        right one of the pair (the old navigator's measured QUIT_YES (690, 540) is right of NO in the 1089 pt
+        window). Logged with the tree order. None unless exactly two buttons stand side by side."""
+        btns = [w for w in ws if clickable(w) and getattr(w, "kind", "widget") != "screen"
+                and (getattr(w, "button", False) or str(getattr(w, "cls", "")).endswith("Button"))]
+        self._row("nav_confirm_fallback", goal=g_name, popup=c.popup_cls, buttons=[describe(w) for w in btns])
+        if len(btns) != 2:
+            return None
+        a, b = sorted(btns, key=lambda w: centre(w)[0])
+        if abs(centre(a)[1] - centre(b)[1]) > max(rect_xywh(a.rect)[3], rect_xywh(b.rect)[3]):
+            return None  # not side by side: not the YES / NO pair
+        return b
 
     # ---- the lobby / rooms ----
     @staticmethod
@@ -1007,17 +1038,33 @@ class Navigator2:
                     return w
         return None
 
+    @staticmethod
+    def _tower_with_parent(w: Any, by_path: dict[tuple, Any]) -> str | None:
+        """The tower a card / slot shows: the widget's own (name / text / extra), else its parent's: A1's lobby cards
+        are CTowerButton widgets (the tower in their ``extra.tower`` / ``extra.icon``, ``extra.empty`` for an empty
+        slot) around the inner button that takes the touch ("Tower" / "TowerLoadout")."""
+        parent = by_path.get(tuple(getattr(w, "path", ()) or ())[:-1])
+        pex = getattr(parent, "extra", None) or {}
+        if isinstance(pex, dict) and pex.get("empty") is True:
+            return None
+        t = tower_of(w)
+        if t is None and parent is not None:
+            t = tower_of(parent)
+        return t
+
     def _slots(self, ws: Sequence[Any]) -> list[Slot]:
         """The loadout slots (``loadout_slot`` widgets, left to right, the first ``loadout_size``: the fourth is the
         random bonus), each with the tower it shows (None: empty)."""
         locs = self.cat.locs("loadout_slot")
+        by_path = {tuple(getattr(w, "path", ()) or ()): w for w in ws}
         out = [w for w in ws if getattr(w, "visible", True) and any(l.matches(w) for l in locs)
                and not any(l.matches(w) for l in self.cat.locs("picker_card"))]
         out.sort(key=lambda w: (rect_xywh(w.rect)[0], rect_xywh(w.rect)[1]))
-        return [Slot(w, tower_of(w)) for w in out[:self.cfg.loadout_size]]
+        return [Slot(w, self._tower_with_parent(w, by_path)) for w in out[:self.cfg.loadout_size]]
 
     def _cards(self, ws: Sequence[Any], slot_keys: set) -> list[tuple[Any, str]]:
         """The picker's visible cards with their towers (inside the ``picker`` widget's subtree when there is one)."""
+        by_path = {tuple(getattr(w, "path", ()) or ()): w for w in ws}
         pick = self._find_any(ws, self.cat.locs("picker"))
         if pick is not None:
             p = tuple(getattr(pick, "path", ()) or ())
@@ -1028,7 +1075,7 @@ class Navigator2:
         for w in ws:
             if wkey(w) in slot_keys or not clickable(w) or not any(l.matches(w) for l in locs):
                 continue
-            t = tower_of(w)
+            t = self._tower_with_parent(w, by_path)
             if t is not None:
                 out.append((w, t))
         return out
@@ -1066,6 +1113,64 @@ class Navigator2:
             card = [w for w in ws if tuple(getattr(w, "path", ()) or ())[:len(card_path)] == card_path]
             if excl is not None and any(excl.search(str(getattr(w, "text", "") or "")) for w in card):
                 continue
-            w, _ = Catalogue.find(card, self.cat.locs("room_enter"))
+            w = self._room_enter(ws, card, t)
             return w if w is not None else t
         return None
+
+    @staticmethod
+    def _unnamed_buttons(ws: Sequence[Any]) -> list[Any]:
+        """CRoomSelectScreen's unnamed buttons (A1: chevrons and enter buttons are unnamed CSpriteChangeButtons)."""
+        return [w for w in ws if clickable(w) and not str(getattr(w, "name", "") or "")
+                and getattr(w, "kind", "widget") != "screen"
+                and (getattr(w, "button", False) or str(getattr(w, "cls", "")).endswith("Button"))]
+
+    def _room_chevrons(self, ws: Sequence[Any]) -> tuple[Any, Any]:
+        """(prev, next) of the room carousel. The catalogue's ``room_prev`` / ``room_next`` first (a build that names
+        them); else the position rule: an unnamed button no text widget above it spans in x (a card's enter button
+        sits under its title; a chevron beside the cards), the leftmost such one in the left half = prev, the
+        rightmost in the right half = next."""
+        pw, _ = Catalogue.find(ws, self.cat.locs("room_prev"))
+        nw, _ = Catalogue.find(ws, self.cat.locs("room_next"))
+        if pw is not None and nw is not None:
+            return pw, nw
+        texts = [w for w in ws if clickable(w) and re.search(r"[A-Za-z]", str(getattr(w, "text", "") or ""))]
+        xs = [rect_xywh(w.rect) for w in ws if clickable(w)]
+        if not xs:
+            return pw, nw
+        mid = (min(r[0] for r in xs) + max(r[0] + r[2] for r in xs)) / 2.0
+
+        def under_text(b: Any) -> bool:
+            bx, by = centre(b)
+            for t in texts:
+                tx, ty, tw, _th = rect_xywh(t.rect)
+                if tx <= bx <= tx + tw and centre(t)[1] < by - 1e-6:
+                    return True
+            return False
+        free = [b for b in self._unnamed_buttons(ws) if not under_text(b)]
+        left = [b for b in free if centre(b)[0] < mid]
+        right = [b for b in free if centre(b)[0] > mid]
+        if pw is None and left:
+            pw = min(left, key=lambda b: centre(b)[0])
+        if nw is None and right:
+            nw = max(right, key=lambda b: centre(b)[0])
+        return pw, nw
+
+    def _room_enter(self, ws: Sequence[Any], card: Sequence[Any], title: Any) -> Any:
+        """The enter button of the card titled ``title``: a ``room_enter`` match inside the card (the title's
+        parent's subtree), else among the screen's unnamed buttons (not a chevron); of several, the one nearest
+        below the title (smallest |dx|, then dy)."""
+        locs = self.cat.locs("room_enter")
+        chev = {wkey(w) for w in self._room_chevrons(ws) if w is not None}
+        tx, ty = centre(title)
+
+        def pick(cands: Sequence[Any]) -> Any:
+            cands = [w for w in cands if wkey(w) not in chev and w is not title]
+            if not cands:
+                return None
+            below = [w for w in cands if centre(w)[1] > ty] or cands
+            return min(below, key=lambda w: (abs(centre(w)[0] - tx), abs(centre(w)[1] - ty)))
+        inside = [w for w in card if clickable(w) and any(l.matches(w) for l in locs)]
+        w = pick(inside)
+        if w is None:
+            w = pick([b for b in self._unnamed_buttons(ws)])
+        return w

@@ -13,18 +13,21 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import threading
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from bloonsim.constants import BLOON_TYPE_FLAGS
 from bloonsim.live.actuate import GuardResult
-from bloonsim.live.enact_ui import (FieldMap, IncomeBoost, UI_KINDS, UIEnactor, evidence_of, ui_unsupported_reason)
+from bloonsim.live.enact_ui import (FieldMap, IncomeBoost, UI_KINDS, UIEnactor, bloon_of_set, evidence_of, send_rows,
+                                    ui_unsupported_reason)
+from bloonsim.live.ui_tree import FakeUITree, snapshot_from_json
 from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, SandboxSpawn, SellTower, SendBloons,
                                     SetAimPoint, SetTargeting, TowerCommand, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.match.events import Event, EventKind
@@ -146,53 +149,53 @@ def test_match3_right_side_mapping_is_proved_on_the_trace():
 # ------------------------------------------------------------------------------------------------------------------
 # 2. the fake client
 # ------------------------------------------------------------------------------------------------------------------
-@dataclass
-class W:
-    path: tuple
-    cls: str
-    name: str
-    text: str
-    rect: tuple
-    visible: bool
-    enabled: bool
-    depth: int
-    extra: dict = field(default_factory=dict)
+def _walk(ws):
+    """Every widget dict of a fixture widget list (depth first)."""
+    for w in ws:
+        yield w
+        yield from _walk(w.get("children") or ())
 
 
-class Snap:
-    def __init__(self, tick, widgets, popup_classes):
-        self.tick, self.widgets, self._pc = tick, widgets, set(popup_classes)
-
-    def find(self, cls=None, name=None, text=None, pred=None):
-        return [w for w in self.widgets if (cls is None or w.cls == cls) and (name is None or w.name == name)
-                and (text is None or w.text == text) and (pred is None or pred(w))]
-
-    def top_screen(self):
-        return next((w.cls for w in self.widgets if len(w.path) == 1), "")
-
-    def popups(self):
-        return [w for w in self.widgets if w.cls in self._pc and w.visible]
+def _walk_screens(screens):
+    for s in screens:
+        yield s
+        yield from _walk_screens(s.get("children") or ())
 
 
-def _w(d: dict, **fill) -> W:
-    ex = {k: (v.format(**fill) if isinstance(v, str) else v) for k, v in (d.get("extra") or {}).items()}
-    return W(tuple(d["path"]), d["cls"], d["name"], str(d.get("text", "")).format(**fill), tuple(d["rect"]),
-             bool(d["visible"]), bool(d["enabled"]), len(d["path"]) - 1, ex)
+def _fill(obj, **fill):
+    """A copy of a fixture dict with ``{type}`` / ``{gid}`` / ``{mode}`` / ``{name}`` filled in its strings."""
+    if isinstance(obj, dict):
+        return {k: _fill(v, **fill) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_fill(v, **fill) for v in obj]
+    if isinstance(obj, str) and "{" in obj:
+        out = obj.format(**fill)
+        return int(out) if obj == "{gid}" else out
+    return obj
+
+
+def _hid(w) -> str:
+    """A widget's test handle: ``extra._id``, else its name."""
+    return str((w.extra if hasattr(w, "extra") else w.get("extra") or {}).get("_id")
+               or (w.name if hasattr(w, "name") else w.get("name")) or "")
 
 
 def _inside(p, r):
+    r = tuple(r)
     return r[0] <= p[0] <= r[0] + r[2] and r[1] <= p[1] <= r[1] + r[3]
 
 
 def _centre(w):
-    return w.rect[0] + w.rect[2] / 2.0, w.rect[1] + w.rect[3] / 2.0
+    r = tuple(w.rect)
+    return r[0] + r[2] / 2.0, r[1] + r[3] / 2.0
 
 
 TOWER_COST = {"MonkeyApprentice": 400.0, "BananaFarm": 250.0, "Bloonchipper": 600.0, "MortarTower": 750.0}
 UPGRADES = ((100.0, 200.0, 300.0, 400.0), (150.0, 250.0, 350.0, 450.0))
 POWER_MODE = {"TrackPower_MonkeyGlue": "Tower", "EconomyPower_EcoBoost": "InstantUse",
               "BloonPower_ImprovedBoost": "InstantUse"}
-BOTTOM = ("CTowerSelectionScreen_Tablet", "CBloonSpawningScreen_Tablet", "CIncomeBoostScreen_Tablet")
+#: the containers a selected tower's panel replaces (the shop's cards, the send / income panel; extra._id)
+BOTTOM_PANELS = ("shop_panel", "send_panel", "income_panel")
 
 
 def fake_gd():
@@ -255,46 +258,66 @@ class FakeClient:
     def window_of(self, gx, gy):
         return tuple(round(v, 1) for v in self.win.to_window(gx, gy))
 
-    def widget(self, name):
-        return next(w for w in self.snapshot().widgets if w.name == name)
+    def widget(self, handle):
+        """A widget of the current tree by its test handle (``extra._id``, else its name)."""
+        return next(w for w in self.snapshot().widgets if w.kind != "screen" and _hid(w) == handle)
 
     def clicks(self):
         return [(x, y) for k, *p in self.inputs if k == "click" for x, y in [p]]
 
-    # ---- the UI tree ----
+    # ---- the UI tree (a real ui_tree.Snapshot from the fixture's nested screens) ----
+    def tree(self) -> dict:
+        panel = self.selected is not None
+        screens = copy.deepcopy(self.fx["screens"])
+        game = screens[0]
+        sel = self.towers.get(self.selected) if panel else None
+        for s in _walk_screens(screens):
+            if s["cls"] == "CBloonSpawningScreen_Tablet":
+                s["widgets"][0]["children"].extend(self._cells())
+            for w in _walk(s.get("widgets") or ()):
+                ex = w.setdefault("extra", {})
+                hid, name = ex.get("_id"), w.get("name")
+                if panel and hid in BOTTOM_PANELS:
+                    w["visible"] = False  # the tower panel replaces the shop and the send / income panel
+                if name in ("Camo", "Regen"):
+                    key = "camo" if name == "Camo" else "regrow"
+                    ex["on"] = self.toggles[key]
+                    ex["locked"] = (key == "camo" and self.round < 12) or (key == "regrow" and self.round < 8)
+                if name == "NextPage":
+                    w["enabled"] = self.page < self._pages() - 1
+                if name == "PrevPage":
+                    w["enabled"] = self.page > 0
+                if w.get("cls") == "CPowerButton":
+                    p = self.powers[ex["power"]]
+                    w["enabled"] = p["uses"] > 0 and p["ready_in"] <= 0.0
+                if name == "Ability":
+                    w["visible"] = sel is not None and sel["ability"] is not None
+        if panel:
+            t = self.towers[self.selected]
+            typ, gid = self.panel_identity or (t["type"], t["gid"])
+            game.setdefault("children", []).append(_fill(self.ov["panel"], type=typ, gid=gid, mode=t["targeting"],
+                                                         name=typ))
+        if self.rules_popup:
+            game["top"] = False
+            screens.append(copy.deepcopy(self.ov["rules_popup"]))
+        for s in _walk_screens(screens):
+            s["widgets"] = self._prune(s.get("widgets") or [])
+        return {"tick": self.tick, "screens": screens}
+
+    def _prune(self, ws):
+        out = []
+        for w in ws:
+            if _hid(w) in self.removed:
+                continue
+            if _hid(w) in self.disabled:
+                w["enabled"] = False
+            w["children"] = self._prune(w.get("children") or [])
+            out.append(w)
+        return out
+
     def snapshot(self):
         with self.lock:
-            panel = self.selected is not None
-            ws = []
-            for d in self.fx["widgets"]:
-                w = _w(d)
-                if panel and len(w.path) > 1 and w.path[1] in BOTTOM:
-                    w.visible = False  # the tower panel replaces the shop and the send / income panel
-                if w.name in ("Camo", "Regen"):
-                    key = "camo" if w.name == "Camo" else "regrow"
-                    w.extra = {**w.extra, "on": self.toggles[key]}
-                    if (key == "camo" and self.round < 12) or (key == "regrow" and self.round < 8):
-                        w.enabled = False
-                if w.name == "NextPage":
-                    w.enabled = self.page < self._pages() - 1
-                if w.name == "PrevPage":
-                    w.enabled = self.page > 0
-                if w.cls == "CPowerButton":
-                    p = self.powers[w.name]
-                    w.enabled = p["uses"] > 0 and p["ready_in"] <= 0.0
-                ws.append(w)
-            ws += self._cells(panel)
-            if panel:
-                t = self.towers[self.selected]
-                typ, gid = self.panel_identity or (t["type"], t["gid"])
-                ws += [_w(d, type=typ, gid=gid, mode=t["targeting"]) for d in self.ov["panel"]]
-            if self.rules_popup:
-                ws += [_w(d) for d in self.ov["rules_popup"]]
-            ws = [w for w in ws if w.name not in self.removed]
-            for w in ws:
-                if w.name in self.disabled:
-                    w.enabled = False
-            return Snap(self.tick, ws, self.fx.get("popup_classes", ()))
+            return snapshot_from_json(self.tree(), source="fake client")
 
     def _pages(self):
         sc = self.fx.get("send_cells")
@@ -303,7 +326,9 @@ class FakeClient:
         ncol = max(len(sc["top"]), len(sc["bottom"]))
         return 1 + max(0, -(-(ncol - sc["visible"]) // sc["step"]))
 
-    def _cells(self, panel):
+    def _cells(self):
+        """The send cells as A1 publishes them: CBloonButton "BloonSet" with the bloon type only (extra.bloon /
+        bloon_flag), the top row's sets over the bottom row's, one column per set; the page shows four columns."""
         sc = self.fx.get("send_cells")
         if not sc:
             return []
@@ -312,15 +337,17 @@ class FakeClient:
         out = []
         for row, names in enumerate((sc["top"], sc["bottom"])):
             for c, bs in enumerate(names):
-                if bs in self.removed:
-                    continue
                 k = c - start
                 on_page = 0 <= k < sc["visible"]
                 cx = sc["xs"][k] if on_page else sc["xs"][0] + sc["pitch"] * k
                 cy = sc["y"][row]
-                out.append(W(tuple(sc["root"]) + (bs,), "CBloonSetButton", bs, "",
-                             (cx - sc["w"] / 2, cy - sc["h"] / 2, sc["w"], sc["h"]), on_page and not panel,
-                             self.send_menu[bs]["unlocked"], len(sc["root"]), {"bloonset": bs}))
+                bloon = bloon_of_set(bs)
+                r = [cx - sc["w"] / 2, cy - sc["h"] / 2, sc["w"], sc["h"]]
+                out.append({"cls": "CBloonButton", "name": "BloonSet", "rect": r, "visible": on_page,
+                            "enabled": self.send_menu[bs]["unlocked"], "button": True,
+                            "extra": {"bloon": bloon, "bloon_flag": BLOON_TYPE_FLAGS[bloon], "_id": bs},
+                            "children": [{"cls": "CTextObject", "text": f"${self.send_menu[bs]['cost']:g}",
+                                          "rect": [r[0], r[1] + 20, r[2], 7], "button": False}]})
         return out
 
     # ---- the input backend ----
@@ -356,18 +383,20 @@ class FakeClient:
             gp = self.win.to_game(x, y)
             snap = self.snapshot()
             if self.rules_popup:  # modal: only its own widgets take a click
-                close = next(w for w in snap.widgets if w.cls == "CButton" and w.path[0] == "CRuleSetPopup")
+                close = next(w for w in snap.widgets if w.name == "Continue" and w.screen == "CRuleSetPopup")
                 if _inside(gp, close.rect):
                     self.rules_popup = False
                 return
-            leaves = [w for w in snap.widgets if w.visible and len(w.path) >= 3 and _inside(gp, w.rect)]
-            hit = max(leaves, key=lambda w: w.depth) if leaves else None
+            # the touch goes to the deepest button (an IInput widget) under the point; labels / sprites take none
+            buttons = [w for w in snap.widgets if w.kind != "screen" and w.visible and w.button
+                       and _inside(gp, w.rect)]
+            hit = max(buttons, key=lambda w: w.depth) if buttons else None
             if self.selected is not None:
-                root = next(w for w in snap.widgets if w.cls == "CTowerUpgradeScreen_Tablet")
-                if hit is not None and hit.path[1] == "CTowerUpgradeScreen_Tablet":
+                root = snap.screen_widget("CTowerUpgradeScreen_Tablet")
+                if hit is not None and hit.screen == "CTowerUpgradeScreen_Tablet":
                     self._panel_click(hit)
                     return
-                if _inside(gp, root.rect):
+                if root is not None and _inside(gp, root.rect):
                     return  # the panel covers the HUD under it
             if hit is not None:
                 self._hud_click(hit)
@@ -379,8 +408,8 @@ class FakeClient:
         t = self.towers[tid]
         if not w.enabled:
             return
-        if w.name in ("Upgrade0", "Upgrade1"):
-            path = int(w.name[-1])
+        if w.name in ("FirstUpgrade", "SecondUpgrade"):
+            path = 0 if w.name == "FirstUpgrade" else 1
             tier = (t["p1"], t["p2"])[path]
             price = UPGRADES[path][tier]
             if self.cash >= price:
@@ -393,20 +422,23 @@ class FakeClient:
             self.cash += 100.0
             self.selected = None
             self._emit(EventKind.TOWER_SOLD, self.slot, self.slot, {"tower_id": tid, "value": 100.0})
-        elif w.name == "Target":
+        elif w.name in ("NextTargetMode", "PrevTargetMode"):
             modes = ["First", "Last", "Close", "Strong"]
-            t["targeting"] = modes[(modes.index(t["targeting"]) + 1) % len(modes)]
+            step = 1 if w.name == "NextTargetMode" else -1
+            t["targeting"] = modes[(modes.index(t["targeting"]) + step) % len(modes)]
             self._emit(EventKind.TARGETING_CHANGED, self.slot, self.slot, {"tower_id": tid, "mode": t["targeting"]})
-        elif w.name == "Ability" and t["ability"] is not None and t["ability"] <= 0.0:
-            t["ability"] = 30.0
 
     def _hud_click(self, w):
-        screen = w.path[1] if len(w.path) > 1 else ""
+        screen = w.screen
         if not w.enabled:
             return
         if screen == "CTowerSelectionScreen_Tablet":
-            if self.cash >= TOWER_COST[w.name]:
-                self.held = w.name
+            if w.name == "Ability":
+                t = self.towers.get(self.selected) if self.selected is not None else None
+                if t is not None and t["ability"] is not None and t["ability"] <= 0.0:
+                    t["ability"] = 30.0
+            elif self.cash >= TOWER_COST[w.extra["tower"]]:
+                self.held = w.extra["tower"]
         elif screen == "CBloonSpawningScreen_Tablet":
             if w.name == "NextPage":
                 self.page += 1
@@ -414,18 +446,21 @@ class FakeClient:
                 self.page -= 1
             elif w.name in ("Camo", "Regen"):
                 key = "camo" if w.name == "Camo" else "regrow"
-                self.toggles[key] = not self.toggles[key]
-            else:
-                cost = self.send_menu[w.name]["cost"]
+                if not w.extra.get("locked"):
+                    self.toggles[key] = not self.toggles[key]
+            elif w.name == "BloonSet":
+                bs = w.extra["_id"]
+                cost = self.send_menu[bs]["cost"]
                 if self.cash >= cost:
                     self.cash -= cost
                     self._emit(EventKind.SEND_QUEUED, self.slot, 1 - self.slot,
-                               {"bloonset": w.name, "camo": self.toggles["camo"], "regrow": self.toggles["regrow"]})
+                               {"bloonset": bs, "camo": self.toggles["camo"], "regrow": self.toggles["regrow"]})
         elif w.cls == "CPowerButton":
-            if POWER_MODE[w.name] == "InstantUse":
-                self._use_power(w.name)
+            p = w.extra["power"]
+            if POWER_MODE[p] == "InstantUse":
+                self._use_power(p)
             else:
-                self.pending_power = w.name
+                self.pending_power = p
         elif screen == "CIncomeBoostScreen_Tablet":
             cost, boost = ((50.0, 2.0), (300.0, 15.0), (1000.0, 70.0), (7500.0, 700.0))[w.extra["index"]]
             if self.cash >= cost:
@@ -580,7 +615,10 @@ def test_place_tower_clicks_the_card_then_our_field_then_escapes_the_panel(rig_f
     assert g.selected is None and [t["type"] for t in g.towers.values()] == ["Bloonchipper"]
     ev = evidence_of(r)
     click_card = next(e for e in ev if e.get("step") == "shop card Bloonchipper")
-    assert click_card["widget"]["path"].endswith("CTowerSelectionScreen_Tablet/Bloonchipper")
+    # A1: an unnamed CTowerSelectionButtons in the shop's CDynamicScroller, told by its extra.tower
+    assert "CTowerSelectionScreen_Tablet/" in click_card["widget"]["path"]
+    assert click_card["widget"]["cls"] == "CTowerSelectionButtons" and click_card["widget"]["name"] == ""
+    assert any(e.get("step") == "shop card Bloonchipper read back" for e in ev)
     assert [round(v, 1) for v in click_card["window"]] == list(g.window_of(*_centre(card)))
     place = next(e for e in ev if str(e.get("step", "")).startswith("place Bloonchipper"))
     assert place["slot"] == g.slot and place["game"] == list(field_game) and place["field"] == [112.0, 214.0]
@@ -613,7 +651,8 @@ def test_the_rules_popup_is_closed_by_its_close_widget_first(rig_factory):
     rig = rig_factory()
     g = rig.game
     g.rules_popup = True  # E10 match 1: the match started under CRuleSetPopup
-    close = next(w for w in g.snapshot().widgets if w.path == ("CRuleSetPopup", "Close"))
+    close = g.widget("Continue")  # A1: CRuleSetPopup's close is Continue (DontShowCheck beside it is never clicked)
+    assert close.screen == "CRuleSetPopup"
     r = rig.run(PlaceTower("BananaFarm", 60.0, 100.0))
     assert r.status == "ok", r.reason
     assert g.inputs[0] == ("click",) + g.window_of(*_centre(close))
@@ -685,6 +724,11 @@ def test_a_placement_the_client_ignores_fails_with_its_evidence(rig_factory):
 # ------------------------------------------------------------------------------------------------------------------
 # 4. tower panel actions
 # ------------------------------------------------------------------------------------------------------------------
+def _ov_rect(g, name):
+    """The rect of the panel overlay's widget ``name``."""
+    return next(w for w in _walk(g.ov["panel"]["widgets"]) if w.get("name") == name)["rect"]
+
+
 def _tower_rig(rig_factory, fixture="hud_left.json", **kw):
     rig = rig_factory(fixture, towers=[("BananaFarm", 60.0, 60.0, 0, 0, "First", 0.0)], **kw)
     return rig, rig.game, 1
@@ -696,7 +740,7 @@ def test_upgrade_selects_the_tower_checks_its_panel_clicks_the_path_and_escapes(
     r = rig.run(UpgradeTower(tid, 1))
     assert r.status == "ok", (r.reason, evidence_of(r))
     tower_pt = FieldMap.from_rects(g.rects, g.slot).to_game(60.0, 60.0)
-    up1 = next(d for d in g.ov["panel"] if d["name"] == "Upgrade1")["rect"]
+    up1 = _ov_rect(g, "SecondUpgrade")
     assert g.inputs[0] == ("click",) + g.window_of(*tower_pt)
     assert g.inputs[1] == ("click",) + g.window_of(up1[0] + up1[2] / 2, up1[1] + up1[3] / 2)
     assert g.inputs[-1] == ("key", "escape") and g.selected is None
@@ -709,10 +753,10 @@ def test_upgrade_selects_the_tower_checks_its_panel_clicks_the_path_and_escapes(
 def test_the_wrong_towers_panel_is_not_acted_on(rig_factory):
     rig, g, tid = _tower_rig(rig_factory)
     g.panel_identity = ("DartMonkey", 1999)
-    up0 = next(d for d in g.ov["panel"] if d["name"] == "Upgrade0")
+    up0 = _ov_rect(g, "FirstUpgrade")
     r = rig.run(UpgradeTower(tid, 0))
     assert r.status == "failed" and "not acted on" in r.reason, r.reason
-    up0_pt = g.window_of(up0["rect"][0] + up0["rect"][2] / 2, up0["rect"][1] + up0["rect"][3] / 2)
+    up0_pt = g.window_of(up0[0] + up0[2] / 2, up0[1] + up0[3] / 2)
     assert up0_pt not in g.clicks(), "the upgrade button of another tower's panel was never clicked"
     assert ("key", "escape") in g.inputs and g.selected is None
     assert g.towers[tid]["p1"] == 0 and g.cash == 5000.0
@@ -721,8 +765,8 @@ def test_the_wrong_towers_panel_is_not_acted_on(rig_factory):
 def test_a_panel_identified_by_game_id_only_is_checked_against_the_importer_map(rig_factory):
     rig, g, tid = _tower_rig(rig_factory)
     g.ov = json.loads(json.dumps(g.ov))
-    g.ov["panel"][0]["extra"] = {"tower_id": "{gid}"}
-    g.ov["panel"][1]["text"] = ""  # no title text
+    g.ov["panel"]["extra"] = {"tower_id": "{gid}"}  # the panel screen's extra: the game id only
+    g.ov["panel"]["widgets"][0]["children"][0]["text"] = ""  # no title text
     g.panel_identity = ("BananaFarm", 1777)  # another game id
     r = rig.run(UpgradeTower(tid, 0))
     assert r.status == "failed" and "not acted on" in r.reason, r.reason
@@ -765,7 +809,7 @@ def test_tower_action_preconditions_refuse_before_any_input(rig_factory, case):
 
 def test_a_disabled_panel_button_escapes_and_fails(rig_factory):
     rig, g, tid = _tower_rig(rig_factory)
-    g.disabled.add("Upgrade0")
+    g.disabled.add("FirstUpgrade")
     r = rig.run(UpgradeTower(tid, 0))
     assert r.status == "failed" and "disabled" in r.reason, r.reason
     assert g.inputs[-1] == ("key", "escape") and g.towers[tid]["p1"] == 0
@@ -922,3 +966,121 @@ def test_every_row_carries_its_evidence(rig_factory, tmp_path):
     assert rows and all("evidence" in row for row in rows)
     ev = rows[-1]["evidence"]
     assert any(e.get("plan") == "SendBloons" for e in ev) and any(e.get("step") == "send cell RedGroup1" for e in ev)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# 8. A1's real names: the send table, the synthetic fixtures (ui_*.json), the engine results
+# ------------------------------------------------------------------------------------------------------------------
+def test_send_sets_are_told_by_bloon_row_and_order():
+    """A1: every send cell is named "BloonSet" and knows only its bloon type; the set is (row, k-th of its bloon in
+    that row) from BloonSets.json's Top / Bottom (layout.SEND_TOP / SEND_BOTTOM)."""
+    rows = send_rows()
+    assert rows["RedGroup1"] == (0, "Red", 0) and rows["BlueGroup1"] == (0, "Blue", 0)
+    assert rows["BlueSpaced1"] == (1, "Blue", 0)  # the same bloon in the other row
+    assert rows["RainbowSpaced1"] == (1, "Rainbow", 0) and rows["RainbowGroup1"] == (1, "Rainbow", 1)
+    assert rows["MOABGroup1"] == (0, "MOAB", 0) and bloon_of_set("ZOMGSpaced1") == "ZOMG"
+    assert bloon_of_set("NoSuchThing") is None and "NoSuchThing" not in rows
+
+
+def _planner(fixture, **kw):
+    from bloonsim.live.enact_ui import UIActionPlanner
+
+    tree = FakeUITree.load(FIX / fixture)
+    return tree, UIActionPlanner(None, fake_gd(), (), (), ui=tree, to_window=tree.to_window, **kw)
+
+
+def test_locators_on_the_synthetic_hud():
+    """A1's synthetic ui_hud_left.json (its inventory's classes / names / extra keys): every HUD widget the enactor
+    clicks is found by its real name or extra key."""
+    tree, p = _planner("ui_hud_left.json")
+    s = tree.snapshot()
+    card = p.shop_card(s, "BananaFarm")
+    assert (card.cls, card.name, card.rect.x) == ("CTowerSelectionButtons", "", 88.0)
+    assert p.shop_card(s, "DartMonkey") is None
+    for bs, x, y in (("RedGroup1", 337.0, 339.0), ("BlueGroup1", 370.0, 339.0), ("BlueSpaced1", 337.0, 369.0),
+                     ("RainbowSpaced1", 536.0, 369.0), ("RainbowGroup1", 569.0, 369.0)):
+        c = p.send_cell(s, bs)
+        assert c is not None and c.name == "BloonSet" and (round(c.rect.x), round(c.rect.y)) == (x, y), (bs, c)
+    assert p._shown(s, p.send_cell(s, "RedGroup1")) and not p._shown(s, p.send_cell(s, "PinkGroup1"))
+    assert p.send_cell(s, "CeramicGroup1") is None  # the fixture's scroller holds 8 columns: not invented
+    assert (p.chevron(s, "next").name, p.chevron(s, "prev").name) == ("NextPage", "PrevPage")
+    assert (p.toggle(s, "camo").name, p.toggle(s, "regrow").name) == ("Camo", "Regen")
+    # a field point under a sprite of the HUD is not covered (sprites take no touch); under a power button it is
+    assert p._hud_cover(s, (100.0, 40.0)) is None
+    assert p._hud_cover(s, (225.0, 29.0)).cls == "CPowerButton"
+    # the power buttons carry the power flag only (names need the trace's tables: the live run passes them)
+    assert p.power_button(s, "TrackPower_MonkeyGlue", 0) is None
+    _t, q = _planner("ui_hud_left.json", power_index_fallback=True)
+    assert q.power_button(s, "TrackPower_MonkeyGlue", 1).extra["power_flag"] == 18
+
+
+def test_locators_on_the_synthetic_send_pages_income_and_panel():
+    tree, p = _planner("ui_send_panel.json")
+    s0, s1 = tree.snapshots
+    assert not p._shown(s0, p.send_cell(s0, "RedGroup1")) and p._shown(s0, p.send_cell(s0, "PinkGroup1"))
+    from bloonsim.live.enact_ui import toggle_state
+
+    assert toggle_state(p.toggle(s0, "camo"), p.names.toggle_state_keys) is True
+    b = p.boost_button(s1, 2, 70.0)
+    assert (b.name, b.extra["cost"], b.extra["index"]) == ("Income", 1000, 2)
+    assert p.boost_button(s1, 0, 2.0).extra["cost"] == 50
+    tree, p = _planner("ui_tower_panel.json")
+    s = tree.snapshot()
+    (pn,) = p._panels(s)
+    assert pn.cls == "CTowerUpgradeScreen_Tablet" and pn.kind == "screen"
+    assert p.panel_identity(s, pn) == {"tower_id": 3, "tower_type": "BananaFarm"}
+    assert p.in_panel(s, pn, p.names.upgrade[0]).name == "FirstUpgrade"
+    assert p.in_panel(s, pn, p.names.upgrade[1]).name == "SecondUpgrade"
+    assert p.in_panel(s, pn, p.names.sell).name == "Sell"
+    assert p.in_panel(s, pn, p.names.target).name == "NextTargetMode"
+    # with the panel up a send cell is behind it: the guard closes the panel first
+    cell = p.send_cell(s, "RedGroup1")
+    assert p._blocker(s, cell, None)[0] == "panel"
+    _t, p = _planner("ui_rules_popup.json")
+    s = _t.snapshot()
+    (pop,) = p._popups(s)
+    assert pop.cls == "CRuleSetPopup" and p._close_widget(s, pop).name == "Continue"
+
+
+@pytest.mark.needs_game_data
+def test_an_ok_ui_placement_releases_its_pending_purchase(rig_factory, gd):
+    """[dec-reactions] The UI path feeds the engine results exactly as MemoryEnactor (``ScreenActuator._drain`` ->
+    ``feed.note_results`` -> ``Observation.action_results``): an ok placement releases the player's pending cost at
+    once instead of after the 600-tick pending timeout."""
+    from dataclasses import replace
+
+    from bloonsim.live.loop import make_search_player
+    from bloonsim.live.memobs import memory_visibility
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match, match_info
+    from bloonsim.match.observation import build_observation
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
+    from bloonsim.players.scripted import _Pending
+
+    rig = rig_factory()
+    a = PlaceTower("Bloonchipper", 112.0, 214.0)
+    r = rig.run(a)
+    assert r.status == "ok", r.reason
+    eng = [x for x in rig.results if x.action == a]
+    assert len(eng) == 1 and eng[0].accepted and "live" in eng[0].info and eng[0].player == 0
+    cfg = MatchConfig(map_name="concrete_alley", seed=1, lottery_tower=True,
+                      loadouts=(Loadout(("MonkeyApprentice", "BananaFarm", "Bloonchipper", "MortarTower")),
+                                Loadout(("DartMonkey", "NinjaMonkey", "MonkeyApprentice"))))
+    sc = Scenario(config=cfg, round=2, time_into_round=1.0,
+                  players=(PlayerSpec(cash=3000.0, income=250.0, lives=150), PlayerSpec(cash=650.0, income=250.0,
+                                                                                          lives=150)))
+    m = Match.from_state(build_state(sc, gd), gd)
+    lp = make_search_player(gd, 0, match_info(m.state, gd, 0), preset_name="default", workers=0,
+                            overrides=dict(think_mode="inline", kill_finder=False, attack=False, defence=False,
+                                           counter_rush=False), think_mode="inline", echo=None)
+    try:
+        p = lp.player
+        p.enact.live = True
+        tick = int(m.state.tick)
+        p._pending[:] = [_Pending(a, tick, "place", cost=600.0)]
+        obs = build_observation(m.state, gd, 0, memory_visibility(), max(0, tick - 1))
+        p._ingest(replace(obs, action_results=tuple(eng)))
+        assert p._pending == [], "the ok result released the pending placement"
+    finally:
+        if lp.forks is not None:
+            lp.forks.close()

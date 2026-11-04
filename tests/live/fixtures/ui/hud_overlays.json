@@ -1,17 +1,206 @@
 {
- "note": "Overlays the fake client of tests/live/test_enact_ui.py adds to a hud_*.json snapshot: a selected tower's panel (CTowerUpgradeScreen_Tablet: it replaces the shop cards and the send / income panel, its Sell box sits where shop card 2 was and its path-1 buy button where the BlueGroup1 cell was: E10 match 2's misclicks) and the rules popup (CRuleSetPopup, E10 match 1: full screen, modal, closed by its Close button). Written by hand; rects in game screen units; names are the enactor's assumptions until A1 confirms them. {type}, {mode}, {gid} are filled per tower.",
- "panel": [
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet"], "cls": "CTowerUpgradeScreen_Tablet", "name": "", "text": "", "rect": [-25.8, 316.0, 563.6, 68.0], "visible": true, "enabled": true, "extra": {"tower_type": "{type}", "tower_id": "{gid}"}},
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet", "TowerName"], "cls": "CLabel", "name": "TowerName", "text": "{type}", "rect": [10.0, 320.0, 80.0, 10.0], "visible": true, "enabled": false, "extra": {}},
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet", "Sell"], "cls": "CButton", "name": "Sell", "text": "Sell", "rect": [132.5, 341.2, 69.0, 14.0], "visible": true, "enabled": true, "extra": {}},
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet", "Target"], "cls": "CButton", "name": "Target", "text": "{mode}", "rect": [65.1, 357.2, 120.0, 20.0], "visible": true, "enabled": true, "extra": {}},
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet", "Ability"], "cls": "CButton", "name": "Ability", "text": "", "rect": [20.0, 330.0, 20.0, 12.0], "visible": true, "enabled": true, "extra": {}},
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet", "Upgrade0"], "cls": "CButton", "name": "Upgrade0", "text": "", "rect": [349.0, 329.0, 51.0, 50.0], "visible": true, "enabled": true, "extra": {}},
-  {"path": ["CGameScreen", "CTowerUpgradeScreen_Tablet", "Upgrade1"], "cls": "CButton", "name": "Upgrade1", "text": "", "rect": [454.1, 329.0, 51.0, 50.0], "visible": true, "enabled": true, "extra": {}}
- ],
- "rules_popup": [
-  {"path": ["CRuleSetPopup"], "cls": "CRuleSetPopup", "name": "", "text": "", "rect": [0.0, 0.0, 512.0, 384.0], "visible": true, "enabled": true, "extra": {}},
-  {"path": ["CRuleSetPopup", "DontShowAgain"], "cls": "CToggleButton", "name": "DontShowAgain", "text": "Don't show again", "rect": [150.0, 322.0, 60.0, 16.0], "visible": true, "enabled": true, "extra": {}},
-  {"path": ["CRuleSetPopup", "Close"], "cls": "CButton", "name": "Close", "text": "", "rect": [236.0, 322.0, 40.0, 16.0], "visible": true, "enabled": true, "extra": {}}
- ]
+ "synthetic": true,
+ "note": "SYNTHETIC: what the fake client of tests/live/test_enact_ui.py adds to a hud_*.json frame, in A1's shape: a selected tower's panel = the child screen CTowerUpgradeScreen_Tablet whose screen extra carries tower_id (the trace's game tower id) / tower_flag / tower_type (it replaces the shop cards and the send / income panel; its Sell sits where shop card 2 was and its FirstUpgrade where the BlueGroup1 cell was: E10 match 2's misclicks), with FirstUpgrade / SecondUpgrade, Sell, PrevTargetMode / NextTargetMode and the mode's text between them; the rules popup CRuleSetPopup (E10 match 1: full screen, modal, closed by Continue; DontShowCheck beside it). {type}, {mode}, {gid}, {name} are filled per tower.",
+ "panel": {
+  "cls": "CTowerUpgradeScreen_Tablet",
+  "name": "TowerUpgrade",
+  "extra": {
+   "tower_type": "{type}",
+   "tower_id": "{gid}",
+   "tower_flag": 8192
+  },
+  "widgets": [
+   {
+    "cls": "CSprite",
+    "rect": [
+     -25.8,
+     316.0,
+     563.6,
+     68.0
+    ],
+    "button": false,
+    "children": [
+     {
+      "cls": "CTextObject",
+      "text": "{name}",
+      "rect": [
+       10.0,
+       320.0,
+       80.0,
+       10.0
+      ],
+      "button": false
+     },
+     {
+      "cls": "CTowerUpgradeButtons_Tablet",
+      "rect": [
+       349.0,
+       329.0,
+       51.0,
+       50.0
+      ],
+      "button": false,
+      "children": [
+       {
+        "cls": "CSpriteButton",
+        "name": "FirstUpgrade",
+        "rect": [
+         349.0,
+         329.0,
+         51.0,
+         50.0
+        ],
+        "button": true
+       }
+      ]
+     },
+     {
+      "cls": "CTowerUpgradeButtons_Tablet",
+      "rect": [
+       454.1,
+       329.0,
+       51.0,
+       50.0
+      ],
+      "button": false,
+      "children": [
+       {
+        "cls": "CSpriteButton",
+        "name": "SecondUpgrade",
+        "rect": [
+         454.1,
+         329.0,
+         51.0,
+         50.0
+        ],
+        "button": true
+       }
+      ]
+     },
+     {
+      "cls": "CSpriteButton",
+      "name": "Sell",
+      "rect": [
+       132.5,
+       341.2,
+       69.0,
+       14.0
+      ],
+      "button": true,
+      "children": [
+       {
+        "cls": "CTextObject",
+        "text": "Sell $100",
+        "rect": [
+         132.5,
+         341.2,
+         69.0,
+         14.0
+        ],
+        "button": false
+       }
+      ]
+     },
+     {
+      "cls": "CSpriteButton",
+      "name": "PrevTargetMode",
+      "rect": [
+       65.1,
+       357.2,
+       18.0,
+       20.0
+      ],
+      "button": true
+     },
+     {
+      "cls": "CTextObject",
+      "text": "{mode}",
+      "rect": [
+       85.1,
+       359.2,
+       80.0,
+       16.0
+      ],
+      "button": false
+     },
+     {
+      "cls": "CSpriteButton",
+      "name": "NextTargetMode",
+      "rect": [
+       167.1,
+       357.2,
+       18.0,
+       20.0
+      ],
+      "button": true
+     }
+    ]
+   }
+  ]
+ },
+ "rules_popup": {
+  "cls": "CRuleSetPopup",
+  "name": "RuleSetPopup",
+  "top": true,
+  "widgets": [
+   {
+    "cls": "CSprite",
+    "rect": [
+     0.0,
+     0.0,
+     512.0,
+     384.0
+    ],
+    "button": false,
+    "children": [
+     {
+      "cls": "CTextObject",
+      "text": "FREE POWERUPS",
+      "rect": [
+       156.0,
+       90.0,
+       200.0,
+       20.0
+      ],
+      "button": false
+     },
+     {
+      "cls": "CColouredButton",
+      "name": "DontShowCheck",
+      "rect": [
+       150.0,
+       322.0,
+       24.0,
+       16.0
+      ],
+      "button": true
+     },
+     {
+      "cls": "CSpriteButton",
+      "name": "Continue",
+      "rect": [
+       236.0,
+       322.0,
+       40.0,
+       16.0
+      ],
+      "button": true,
+      "children": [
+       {
+        "cls": "CTextObject",
+        "text": "CONTINUE",
+        "rect": [
+         236.0,
+         322.0,
+         40.0,
+         16.0
+        ],
+        "button": false
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
 }

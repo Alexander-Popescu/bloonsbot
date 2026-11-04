@@ -189,15 +189,23 @@ def tower_of(w: Any) -> str | None:
     """The tower a widget shows: ``extra["tower"]`` when the tree gives it, else its name, its text, then any string
     of ``extra`` (the sprite / icon name: A1 publishes it for image widgets)."""
     extra = getattr(w, "extra", None) or {}
-    if isinstance(extra, Mapping) and isinstance(extra.get("tower"), str) and extra["tower"] in TOWERS:
-        return extra["tower"]
+    if isinstance(extra, Mapping):
+        if extra.get("empty") is True:  # A1: an empty loadout slot (icon bonus_tower_question_mark, tower flag 0)
+            return None
+        for k in ("tower", "tower_type"):
+            if isinstance(extra.get(k), str) and extra[k] in TOWERS:
+                return extra[k]
+        if isinstance(extra.get("icon"), str):
+            t = tower_in(extra["icon"])
+            if t is not None:
+                return t
     for s in (getattr(w, "name", ""), getattr(w, "text", "")):
         t = tower_in(s)
         if t is not None:
             return t
     if isinstance(extra, Mapping):
-        for v in extra.values():
-            if isinstance(v, str):
+        for k, v in extra.items():
+            if isinstance(v, str) and not str(k).startswith("_"):
                 t = tower_in(v)
                 if t is not None:
                     return t
@@ -219,12 +227,15 @@ def check_tower(name: str) -> str:
 # ======================================================================================================================
 @dataclass(frozen=True)
 class Locator:
-    """Find a widget: every field given must match (regex search, case-insensitive; ``word``: :func:`word_match`)."""
+    """Find a widget: every field given must match (regex search, case-insensitive; ``word``: :func:`word_match`;
+    ``screen``: the class of the screen the widget belongs to, ``ui_tree.Widget.screen``: its own widgets, not a
+    child screen's; ``name: "^$"`` = an unnamed widget, e.g. the main menu's play button)."""
 
     name: str | None = None
     text: str | None = None
     cls: str | None = None
     word: str | None = None
+    screen: str | None = None
 
     def matches(self, w: Any) -> bool:
         if self.cls is not None and not re.search(self.cls, str(getattr(w, "cls", "") or ""), re.I):
@@ -235,26 +246,30 @@ class Locator:
             return False
         if self.word is not None and not word_match(w, self.word):
             return False
-        return any(v is not None for v in (self.name, self.text, self.cls, self.word))
+        if self.screen is not None and not re.search(self.screen, str(getattr(w, "screen", "") or ""), re.I):
+            return False
+        if getattr(w, "kind", "widget") == "screen" and self.cls is None:
+            return False  # a screen widget (ui_tree: its name is the screen's) is never a button
+        return any(v is not None for v in (self.name, self.text, self.cls, self.word, self.screen))
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any] | str) -> "Locator":
         if isinstance(d, str):
             return cls(word=d)
-        bad = set(d) - {"name", "text", "cls", "word"}
+        bad = set(d) - {"name", "text", "cls", "word", "screen"}
         if bad:
             raise ValueError(f"locator {dict(d)}: unknown fields {sorted(bad)}")
         loc = cls(**{k: (None if v is None else str(v)) for k, v in d.items()})
-        for f in (loc.name, loc.text, loc.cls):
+        for f in (loc.name, loc.text, loc.cls, loc.screen):
             if f is not None:
                 re.compile(f)
-        if not any(v is not None for v in (loc.name, loc.text, loc.cls, loc.word)):
+        if not any(v is not None for v in (loc.name, loc.text, loc.cls, loc.word, loc.screen)):
             raise ValueError("an empty locator matches nothing")
         return loc
 
     def to_json(self) -> dict[str, str]:
-        return {k: v for k, v in (("name", self.name), ("text", self.text), ("cls", self.cls), ("word", self.word))
-                if v is not None}
+        return {k: v for k, v in (("name", self.name), ("text", self.text), ("cls", self.cls), ("word", self.word),
+                                  ("screen", self.screen)) if v is not None}
 
 
 def locators(items: Iterable[Mapping[str, Any] | str]) -> tuple[Locator, ...]:
@@ -572,7 +587,12 @@ def default_catalogue() -> Catalogue:
 # ======================================================================================================================
 # the starter data (session logs 2026-11-02 / 03 + memscreen's table; widget names are A1's to confirm)
 # ======================================================================================================================
-_BACK = [{"word": "back"}]
+#: A1's inventory (ScreenDefinitions + the binary's button constructions, ui-tree-dylib hand-back 2026-11-04): the real
+#: button names come first in every list; the older guesses stay behind them as fallbacks
+_BACK = [{"name": "^Back$"}, {"word": "back"}]
+#: the main menu's play button: the one unnamed CFlashingButton of CMainMenuScreen's own widgets (Store, Leaderboards,
+#: Guilds are named)
+MAIN_PLAY = {"cls": "^CFlashingButton$", "name": "^$", "screen": "^CMainMenuScreen$"}
 _MENU_DECOR = "the main menu's overlays (title bar, player stats): children of CMainMenuScreen in every menu stack"
 _HUD = "a match HUD child (CGameScreen's subtree)"
 
@@ -587,19 +607,21 @@ STARTER: dict[str, Any] = {
         {"id": "transition", "cls": "CTransitionScreen", "role": "loading", "priority": 5, "timeout_s": 90,
          "notes": "between every menu / lobby / match screen (memscreen LOADING)", "seen": ["e10_match3"]},
         {"id": "main_menu", "cls": "CMainMenuScreen", "role": "menu", "priority": 10,
-         "exits": [{"to": "select_play", "locators": [{"text": r"^quick\s*play$"}, {"name": r"quick_?play"},
-                                                      {"word": "play"}],
-                    "why": "Quick Play (the play art; nav.jsonl main_menu.quick_play)"}],
+         "exits": [{"to": "select_play", "locators": [{"text": r"^quick\s*play$"}, MAIN_PLAY, {"name": r"quick_?play"},
+                                                      {"name": "^play_button"}, {"word": "play"}],
+                    "why": "Quick Play: the unnamed CFlashingButton of CMainMenuScreen (nav.jsonl main_menu.quick_play)"}],
          "notes": "the top screen of every menu stack; sub-screens are its children", "seen": ["e10_match3"]},
         {"id": "title_overlay", "cls": "CTitleOverlayScreen", "role": "menu", "priority": 0, "decor": True,
          "notes": _MENU_DECOR},
         {"id": "player_stats_overlay", "cls": "CPlayerStatsOverlayScreen", "role": "menu", "priority": 0,
          "decor": True, "notes": _MENU_DECOR},
         {"id": "select_play", "cls": "CSelectPlayScreen", "role": "select_play", "priority": 20,
-         "exits": [{"to": "room_select", "locators": [{"text": r"battle\s*arenas?"}, {"name": r"arena"}],
-                    "why": "BATTLE ARENAS (the top of five)"},
-                   {"to": "training", "locators": [{"text": r"battle\s*school"}, {"name": r"school|training"}],
-                    "why": "BATTLE SCHOOL (the lowest of five)"},
+         "exits": [{"to": "room_select", "locators": [{"name": "^ArenaMode$"}, {"text": r"battle\s*arenas?"},
+                                                      {"name": r"arena"}],
+                    "why": "BATTLE ARENAS (ArenaMode, the top of five)"},
+                   {"to": "training", "locators": [{"name": "^TrainingScreen$"}, {"text": r"battle\s*school"},
+                                                   {"name": r"school|training"}],
+                    "why": "BATTLE SCHOOL (TrainingScreen, the lowest of five)"},
                    {"to": "menu", "locators": _BACK, "key": "Escape", "why": "BACK bottom-left"}],
          "notes": "Quick Play's mode menu: BATTLE ARENAS / CARD BATTLES / ASSAULT / DEFENSE / BATTLE SCHOOL",
          "seen": ["e10_match3", "bench_1"]},
@@ -608,7 +630,8 @@ STARTER: dict[str, Any] = {
          "notes": "BATTLE ARENAS' room carousel (three cards per view, chevrons; opens on the room last used)",
          "seen": ["e10_match3"]},
         {"id": "training", "cls": "CTrainingScreen", "role": "training", "priority": 20,
-         "exits": [{"to": "matchmaking", "locators": [{"text": r"practice"}, {"name": r"practice"}],
+         "exits": [{"to": "matchmaking", "locators": [{"name": "^Practice$"}, {"text": r"practice"},
+                                                      {"name": r"practice"}],
                     "why": "the practice button (CONNECTING, then the practice lobby)"},
                    {"to": "select_play", "locators": _BACK, "key": "Escape", "why": "BACK"}],
          "notes": "BATTLE SCHOOL", "seen": ["bench_1"]},
@@ -620,13 +643,15 @@ STARTER: dict[str, Any] = {
          "seen": ["e10_match3", "bench_1"]},
         {"id": "lobby", "cls": "CLobbyScreen", "role": "lobby", "priority": 30, "requires": ["CMainMenuScreen"],
          "timeout_s": 0,
-         "exits": [{"to": "menu", "locators": [{"text": r"^quit$"}, {"name": r"quit"}], "why": "the lobby's QUIT"}],
+         "exits": [{"to": "menu", "locators": [{"name": "^Quit$"}, {"text": r"^quit$"}, {"name": r"quit"}],
+                    "why": "the lobby's QUIT (CFlashingButton Quit)"}],
          "notes": "the pre-match lobby (child of the main menu): intro ~10 s, then Choose Towers / Towers Loadout / "
                   "READY!; practice: a map stage with CONFIRM first", "seen": ["e10_match3", "bench_1"]},
         {"id": "rematch_lobby", "cls": "CLobbyScreen", "role": "rematch_lobby", "priority": 30,
          "excludes": ["CMainMenuScreen"],
-         "exits": [{"to": "room_select", "locators": _BACK, "key": "Escape",
-                    "why": "BACK bottom-left (\"Opponent declined\")"}],
+         "exits": [{"to": "room_select", "locators": [{"name": "^Quit$"}] + _BACK + [{"word": "leave"}],
+                    "key": "Escape",
+                    "why": "the bottom-left button (A1: Quit; \"Opponent declined\"); never Rematch"}],
          "notes": "after an arena match: CLobbyScreen alone (memscreen UNKNOWN)", "seen": ["e10_match1", "e10_match3"]},
         {"id": "game", "cls": "CGameScreen", "role": "game", "priority": 40, "notes": "the match"},
         {"id": "hud", "cls": "CGameHudScreen_Tablet", "role": "game", "priority": 0, "decor": True, "notes": _HUD},
@@ -646,18 +671,20 @@ STARTER: dict[str, Any] = {
                     "why": "close the aim screen (Escape does not, run 17)"}],
          "notes": "a Mortar's aim screen left open"},
         {"id": "end_game", "cls": "CEndGameScreen", "role": "end", "priority": 50,
-         "exits": [{"to": "menu", "locators": [{"word": "home"}, {"name": r"home"}], "why": "HOME"},
+         "exits": [{"to": "menu", "locators": [{"name": "^Home$"}, {"word": "home"}, {"name": r"home"}],
+                    "why": "HOME (A1: the end screens have Home, no Continue)"},
                    {"to": "rematch_lobby", "locators": [{"word": "continue"}, {"word": "ok"}], "why": "continue"}],
          "notes": "DEFEAT / VICTORY over the HUD; in the arena it moves to the rematch lobby by itself"},
         {"id": "win", "cls": "CWinScreen", "role": "end", "priority": 50,
-         "exits": [{"to": "menu", "locators": [{"word": "home"}]},
+         "exits": [{"to": "menu", "locators": [{"name": "^Home$"}, {"word": "home"}]},
                    {"to": "rematch_lobby", "locators": [{"word": "continue"}, {"word": "ok"}]}]},
         {"id": "game_over", "cls": "CGameOverScreen", "role": "end", "priority": 50,
-         "exits": [{"to": "menu", "locators": [{"word": "home"}]},
+         "exits": [{"to": "menu", "locators": [{"name": "^Home$"}, {"word": "home"}]},
                    {"to": "rematch_lobby", "locators": [{"word": "continue"}, {"word": "ok"}]}]},
         {"id": "rules_popup", "cls": "CRuleSetPopup", "role": "popup_rules", "priority": 100,
-         "exits": [{"to": "dismiss", "locators": [{"word": "x"}, {"word": "close"}, {"name": r"close|exit"},
-                                                  {"word": "ok"}], "why": "its close X (modal: swallows clicks)"}],
+         "exits": [{"to": "dismiss", "locators": [{"name": "^Continue$"}, {"word": "continue"}, {"word": "x"},
+                                                  {"word": "close"}, {"name": r"close|exit"}, {"word": "ok"}],
+                    "why": "its Continue (A1; never DontShowCheck; modal: swallows clicks)"}],
          "notes": "arena match start: FREE POWERUPS / USE WISELY", "seen": ["e10_match1", "e10_match3"]},
         {"id": "events_panel", "cls": "CEventsPanelPopup", "role": "popup_news", "priority": 100,
          "exits": [{"to": "dismiss", "locators": _BACK + [{"word": "close"}, {"word": "x"}], "key": "Escape",
@@ -668,8 +695,9 @@ STARTER: dict[str, Any] = {
                     "why": "its BACK"}],
          "notes": "after a match's HOME / BACK", "seen": ["e10_match3", "bench_1"]},
         {"id": "disconnect", "cls": "CDisconnectScreen", "role": "popup_disconnect", "priority": 110,
-         "exits": [{"to": "menu", "locators": [{"word": "ok"}, {"word": "continue"}, {"word": "close"}],
-                    "why": "OK, then the main menu"}],
+         "exits": [{"to": "menu", "locators": [{"name": "^Ok$"}, {"word": "ok"}, {"word": "continue"},
+                                               {"word": "close"}],
+                    "why": "Ok (A1; never its Quit), then the main menu"}],
          "notes": "connection lost (memscreen DISCONNECT)"},
         {"id": "login", "cls": "CLoginScreen", "role": "popup_disconnect", "priority": 120, "stop": True,
          "notes": "a login prompt: the run stops (memscreen LOGIN)"},
@@ -712,25 +740,44 @@ STARTER: dict[str, Any] = {
          "exits": [{"to": "menu", "locators": _BACK + [{"word": "exit"}, {"word": "home"}], "key": "Escape"}]},
     ],
     "widgets": {
-        # the lobby (lobby_loadout.png): Choose Towers (4 x 2 cards, chevrons), Towers Loadout (1 2 3 + bonus ?),
-        # READY!, QUIT, the 30 s countdown. Names are guesses until A1's tree dump: a card / slot is told by its
-        # tower (screens.tower_of), never by position
-        "picker": [{"name": r"choose_?towers|picker|tower_?select|tower_?grid"}],
-        "picker_card": [{"name": r"card|tower_?button|tower_?icon"}],
-        "loadout_slot": [{"name": r"slot|loadout"}],
-        "picker_next": [{"name": r"(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"}],
-        "picker_prev": [{"name": r"(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"}],
-        "ready": [{"text": r"^\s*ready!?\s*$"}, {"name": r"ready"}],
-        "confirm": [{"text": r"^\s*confirm\s*$"}, {"name": r"confirm"}],
+        # the lobby (lobby_loadout.png; A1's inventory): the picker's cards are CTowerButton widgets whose inner
+        # button is named "Tower" (the tower in the CTowerButton's extra.tower / extra.icon), the loadout slots the
+        # same with "TowerLoadout" (an empty one: extra.empty, icon bonus_tower_question_mark); a card / slot is told
+        # by its tower (navigator2: the inner button's parent), never by position. No picker container is named:
+        # the cards are found directly. The chevrons NextPage / PrevPage, READY (CFlashingButton Ready of
+        # CLobbyModule_Loadout), CONFIRM (CLobbyModule_MapSelect), QUIT
+        "picker": [],
+        "picker_card": [{"name": "^Tower$"}],
+        "loadout_slot": [{"name": "^TowerLoadout$"}],
+        "picker_next": [{"name": "^NextPage$"},
+                        {"name": r"(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"}],
+        "picker_prev": [{"name": "^PrevPage$"},
+                        {"name": r"(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"}],
+        "ready": [{"name": "^Ready$"}, {"text": r"^\s*ready!?\s*$"}, {"name": r"ready"}],
+        "confirm": [{"name": "^Confirm$"}, {"text": r"^\s*confirm\s*$"}, {"name": r"confirm"}],
+        # no countdown name is known (a bare number text would also match other labels: not guessed); the pick
+        # budget (NavConfig.lobby_pick_budget_s) bounds the lobby instead
         "lobby_timer": [{"name": r"timer|countdown|clock"}],
-        "room_title": [{"name": r"title|name|room"}],
-        "room_enter": [{"text": r"enter|entry"}, {"name": r"enter|entry|play"}],
+        "room_title": [{"cls": "^CTextObject$"}],
+        # the room carousel (CRoomSelectScreen): its chevrons and enter buttons are UNNAMED CSpriteChangeButtons
+        # (named: Back, Leaderboard, Upgrades, Deck). navigator2 finds a card by its title text, the enter button
+        # inside the title's card (else the unnamed button nearest below the title) and the chevrons by position
+        # (the unnamed buttons left / right of every card); these locators come first when a build names them
+        "room_enter": [{"cls": "^CSpriteChangeButton$", "name": "^$"}, {"text": r"enter|entry"},
+                       {"name": r"enter|entry|play"}],
         "room_next": [{"name": r"(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"}],
         "room_prev": [{"name": r"(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"}],
-        "practice": [{"text": r"practice"}, {"name": r"practice"}],
-        "quit_flag": [{"text": r"^\s*quit\??\s*$"}, {"name": r"quit"}],
+        "practice": [{"name": "^Practice$"}, {"text": r"practice"}, {"name": r"practice"}],
+        # the HUD's Quit flag (CColouredButton Quit of CGameHudScreen_Tablet)
+        "quit_flag": [{"name": "^Quit$"}, {"text": r"^\s*quit\??\s*$"}, {"name": r"quit"}],
+        # CConfirmationScreen's buttons have no static names: by text, else navigator2's position fallback (logged)
         "quit_yes": [{"word": "yes"}, {"word": "surrender"}, {"word": "ok"}],
-        "end_home": [{"word": "home"}, {"name": r"home"}],
+        "end_home": [{"name": "^Home$"}, {"word": "home"}, {"name": r"home"}],
         "end_continue": [{"word": "continue"}, {"word": "ok"}],
+        # never pressed by the generic recovery (screens_spec.json keeps the full list)
+        "recovery_never": [{"text": r"buy|purchase|get\s*it|download|watch|spin|unlock|join|accept|yes|surrender|"
+                                    r"upgrades"},
+                           {"name": r"buy|purchase|store|download|get_now|ad_boost|spin_button|join_button|"
+                                    r"accept_invite|^Open$|^Rematch$|^Quit$|^DontShowCheck$"}],
     },
 }

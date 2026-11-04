@@ -82,6 +82,11 @@
        "text": "^quick\\s*play$"
       },
       {
+       "cls": "^CFlashingButton$",
+       "name": "^$",
+       "screen": "^CMainMenuScreen$"
+      },
+      {
        "name": "quick_?play"
       },
       {
@@ -91,7 +96,7 @@
        "word": "play"
       }
      ],
-     "why": "Quick Play (UILayout/Main Menu/quick_play_button, play_button)"
+     "why": "Quick Play: the one unnamed CFlashingButton of CMainMenuScreen (A1's inventory)"
     },
     {
      "to": "menu_sub",
@@ -164,6 +169,9 @@
      "to": "room_select",
      "locators": [
       {
+       "name": "^ArenaMode$"
+      },
+      {
        "text": "battle\\s*arenas?"
       },
       {
@@ -175,6 +183,9 @@
     {
      "to": "training",
      "locators": [
+      {
+       "name": "^TrainingScreen$"
+      },
       {
        "text": "battle\\s*school"
       },
@@ -199,6 +210,9 @@
     {
      "to": "menu",
      "locators": [
+      {
+       "name": "^Back$"
+      },
       {
        "word": "back"
       },
@@ -235,6 +249,10 @@
      "to": "matchmaking",
      "locators": [
       {
+       "cls": "^CSpriteChangeButton$",
+       "name": "^$"
+      },
+      {
        "name": "room_enter|enter|entry"
       },
       {
@@ -246,6 +264,9 @@
     {
      "to": "select_play",
      "locators": [
+      {
+       "name": "^Back$"
+      },
       {
        "word": "back"
       },
@@ -278,6 +299,9 @@
      "to": "matchmaking",
      "locators": [
       {
+       "name": "^Practice$"
+      },
+      {
        "text": "^\\s*practice\\s*$|practice\\s*mode|training\\s*mode"
       },
       {
@@ -289,6 +313,9 @@
     {
      "to": "select_play",
      "locators": [
+      {
+       "name": "^Back$"
+      },
       {
        "word": "back"
       },
@@ -1211,6 +1238,9 @@
      "to": "menu",
      "locators": [
       {
+       "name": "^Quit$"
+      },
+      {
        "text": "^\\s*quit\\s*$"
       },
       {
@@ -1225,6 +1255,9 @@
     {
      "to": "loading",
      "locators": [
+      {
+       "name": "^Ready$"
+      },
       {
        "text": "^\\s*ready!?\\s*$"
       },
@@ -1264,6 +1297,9 @@
      "to": "room_select",
      "locators": [
       {
+       "name": "^Quit$"
+      },
+      {
        "word": "back"
       },
       {
@@ -1280,7 +1316,7 @@
       }
      ],
      "key": "Escape",
-     "why": "BACK bottom-left (71, 708) ('Opponent declined' / REMATCH? ; never the rematch accept)"
+     "why": "the bottom-left button (A1: Quit) (71, 708) ('Opponent declined' / REMATCH?; never Rematch)"
     }
    ],
    "timeout_s": 60,
@@ -1963,6 +1999,12 @@
      "to": "dismiss",
      "locators": [
       {
+       "name": "^Continue$"
+      },
+      {
+       "word": "continue"
+      },
+      {
        "word": "x"
       },
       {
@@ -1973,12 +2015,9 @@
       },
       {
        "word": "ok"
-      },
-      {
-       "word": "continue"
       }
      ],
-     "why": "its close X ((665, 177) of the 1089x770 window; modal: it swallowed every field click of match 1); the 'Don't show again' checkbox (667, 625) (CCheckBoxWidget) stops it for next time"
+     "why": "Continue (A1: CRuleSetPopup's close; never DontShowCheck)"
     }
    ],
    "notes": "the rules popup at match start: arena 'FREE POWERUPS / USE WISELY' (ingame_rule_arena_title); classic rules / free boosts / tournament / club variants (UILayout classic_rules_popup, classic_rules&free_boosts_rules_popup, free_boosts_rules_popup, battle_arena_rules). Seen in all three arena matches; closed with one click in matches 2 and 3 (0.6 s)",
@@ -2056,6 +2095,9 @@
     {
      "to": "dismiss",
      "locators": [
+      {
+       "name": "^Ok$"
+      },
       {
        "word": "ok"
       },
@@ -2143,6 +2185,9 @@
      "to": "dismiss",
      "locators": [
       {
+       "name": "^Back$"
+      },
+      {
        "word": "back"
       },
       {
@@ -2178,6 +2223,9 @@
     {
      "to": "dismiss",
      "locators": [
+      {
+       "name": "^Back$"
+      },
       {
        "word": "back"
       },
@@ -2690,6 +2738,9 @@
      "to": "menu",
      "locators": [
       {
+       "name": "^Home$"
+      },
+      {
        "word": "home"
       },
       {
@@ -2736,6 +2787,9 @@
      "to": "menu",
      "locators": [
       {
+       "name": "^Home$"
+      },
+      {
        "word": "home"
       },
       {
@@ -2772,6 +2826,9 @@
     {
      "to": "menu",
      "locators": [
+      {
+       "name": "^Home$"
+      },
       {
        "word": "home"
       },
@@ -2810,6 +2867,9 @@
      "to": "menu",
      "locators": [
       {
+       "name": "^Ok$"
+      },
+      {
        "word": "ok"
       },
       {
@@ -2825,7 +2885,7 @@
        "word": "close"
       }
      ],
-     "why": "OK, then the main menu"
+     "why": "Ok (A1; never its Quit)"
     }
    ],
    "notes": "'DISCONNECTED!' / 'You have disconnected.' / 'Lost connection to your opponent.' / 'OPPONENT DISCONNECTED!' (CGameScreen::OnDisconnect; connection_broken_icon): the match is over for us (a loss unless the opponent dropped). Before it: 'Your opponent has disconnected, waiting for their response. Please do not leave the match at this time as you will receive a loss.' (hands off) and 'Your connection has been lost, attempting to reconnect...' / 'Reconnecting...' (hands off)",
@@ -2837,6 +2897,9 @@
  "widgets": {
   "news_back": [
    {
+    "name": "^Back$"
+   },
+   {
     "name": "^(small_)?back_button"
    },
    {
@@ -2844,6 +2907,9 @@
    }
   ],
   "promo_back": [
+   {
+    "name": "^Back$"
+   },
    {
     "name": "^(small_)?back_button"
    },
@@ -2856,6 +2922,9 @@
   ],
   "promo_never": [
    {
+    "name": "^Open$"
+   },
+   {
     "name": "download_button|get_now"
    },
    {
@@ -2863,6 +2932,12 @@
    }
   ],
   "rules_close": [
+   {
+    "name": "^Continue$"
+   },
+   {
+    "word": "continue"
+   },
    {
     "word": "x"
    },
@@ -2874,6 +2949,9 @@
    }
   ],
   "rules_dont_show": [
+   {
+    "name": "^DontShowCheck$"
+   },
    {
     "text": "don.?t\\s*show"
    },
@@ -2918,6 +2996,9 @@
   ],
   "lobby_quit": [
    {
+    "name": "^Quit$"
+   },
+   {
     "text": "^\\s*quit\\s*$"
    },
    {
@@ -2937,6 +3018,9 @@
   ],
   "rematch_accept_never": [
    {
+    "name": "^Rematch$"
+   },
+   {
     "text": "rematch\\s*\\?|^\\s*rematch\\s*$"
    },
    {
@@ -2944,6 +3028,9 @@
    }
   ],
   "shop_card": [
+   {
+    "cls": "^CTowerSelectionButtons$"
+   },
    {
     "cls": "CTowerSelectionButtons|CSpriteButton"
    },
@@ -2958,6 +3045,9 @@
   ],
   "upgrade_path1": [
    {
+    "name": "^FirstUpgrade$"
+   },
+   {
     "name": "upgrade.*(1|left|a)|path_?1"
    },
    {
@@ -2965,6 +3055,9 @@
    }
   ],
   "upgrade_path2": [
+   {
+    "name": "^SecondUpgrade$"
+   },
    {
     "name": "upgrade.*(2|right|b)|path_?2"
    },
@@ -2974,6 +3067,9 @@
   ],
   "sell": [
    {
+    "name": "^Sell$"
+   },
+   {
     "text": "^\\s*sell"
    },
    {
@@ -2981,6 +3077,12 @@
    }
   ],
   "target_mode": [
+   {
+    "name": "^NextTargetMode$"
+   },
+   {
+    "name": "^PrevTargetMode$"
+   },
    {
     "text": "^(first|last|close|strong)$"
    },
@@ -2998,6 +3100,9 @@
   ],
   "send_cell": [
    {
+    "name": "^BloonSet$"
+   },
+   {
     "cls": "CBloonQueueButton|CBloonButton|CBloonSelectionButton"
    },
    {
@@ -3005,6 +3110,9 @@
    }
   ],
   "send_next": [
+   {
+    "name": "^NextPage$"
+   },
    {
     "name": "(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"
    },
@@ -3014,6 +3122,9 @@
   ],
   "send_prev": [
    {
+    "name": "^PrevPage$"
+   },
+   {
     "name": "(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"
    },
    {
@@ -3021,6 +3132,9 @@
    }
   ],
   "camo_toggle": [
+   {
+    "name": "^Camo$"
+   },
    {
     "text": "^\\s*camo"
    },
@@ -3033,6 +3147,9 @@
   ],
   "regrow_toggle": [
    {
+    "name": "^Regen$"
+   },
+   {
     "text": "^\\s*regen|^\\s*regrow"
    },
    {
@@ -3044,6 +3161,9 @@
   ],
   "income_boost": [
    {
+    "name": "^Income$"
+   },
+   {
     "cls": "CIncomeBoostButton"
    },
    {
@@ -3052,6 +3172,9 @@
   ],
   "ability": [
    {
+    "name": "^Ability$"
+   },
+   {
     "cls": "CAbilityButton|CAbilitySelectionButton"
    },
    {
@@ -3059,6 +3182,9 @@
    }
   ],
   "power": [
+   {
+    "cls": "^CPowerButton$"
+   },
    {
     "cls": "CPowerButton"
    },
@@ -3095,6 +3221,9 @@
   ],
   "alert_ok": [
    {
+    "name": "^Ok$"
+   },
+   {
     "word": "ok"
    },
    {
@@ -3116,6 +3245,9 @@
    }
   ],
   "room_card": [
+   {
+    "cls": "^CTextObject$"
+   },
    {
     "cls": "CRoomScrollerItem"
    },
@@ -3149,7 +3281,7 @@
     "text": "buy|purchase|get\\s*it|download|watch|spin|unlock|join|accept|yes|surrender|upgrades"
    },
    {
-    "name": "buy|purchase|store|download|get_now|ad_boost|spin_button|join_button|accept_invite"
+    "name": "buy|purchase|store|download|get_now|ad_boost|spin_button|join_button|accept_invite|^Open$|^Rematch$|^Quit$|^DontShowCheck$"
    }
   ]
  },

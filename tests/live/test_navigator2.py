@@ -1,5 +1,7 @@
-"""Navigator2 over a fake UI tree (tests/live/fixtures/ui/nav_*.json): every goal's happy path, popups interrupting
-every goal, wrong picks, picker paging, unknown screens, stuck, pacing, and a replay of E10 match 3's route."""
+"""Navigator2 over a fake UI tree (tests/live/fixtures/ui/nav_*.json, built into real ``ui_tree.Snapshot`` s through
+``snapshot_from_json``, the shape and the widget names of A1's inventory): every goal's happy path, popups
+interrupting every goal, wrong picks, picker paging, unknown screens, stuck, pacing, and a replay of E10 match 3's
+route; the locators on A1's synthetic fixtures (ui_*.json)."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from bloonsim.btv.session import SessionLog
 from bloonsim.live import navigator2 as N
 from bloonsim.live import screens as S
 from bloonsim.live.practice import PICKER_COLUMNS
+from bloonsim.live.ui_tree import FakeUITree, snapshot_from_json
 
 ROOT = Path(__file__).resolve().parents[2]
 if not (ROOT / "game_data" / "live_sessions").is_dir() and (ROOT.parents[1] / "game_data" / "live_sessions").is_dir():
@@ -87,6 +90,48 @@ class Clock:
         self.now += max(0.0, float(s))
 
 
+def wdict(b: dict, **over: Any) -> dict:
+    """A fixture widget -> the ui_tree fixture dict (``snapshot_from_json``): a button's ``text`` as a child
+    CTextObject (the walker's shape), ``id`` / ``on_click`` into ``extra._id`` / ``extra._on`` (the fake's handles;
+    the locators never read them)."""
+    b = {**b, **over}
+    cls = b.get("cls") or "CSpriteButton"
+    ex = dict(b.get("extra") or {})
+    if b.get("id"):
+        ex["_id"] = b["id"]
+    if b.get("on_click") is not None:
+        ex["_on"] = b["on_click"]
+    en = bool(b.get("enabled", True))
+    d = {"cls": cls, "name": b.get("name", ""), "rect": list(b["rect"]), "visible": bool(b.get("visible", True)),
+         "enabled": en, "extra": ex, "button": bool(b.get("button", cls.endswith(("Button", "Buttons")))),
+         "children": [wdict(k) for k in b.get("children") or ()]}
+    text = str(b.get("text") or "")
+    if cls == "CTextObject":
+        d["text"] = text
+    elif text:
+        d["children"].append({"cls": "CTextObject", "text": text, "rect": list(b["rect"]), "button": False,
+                              "enabled": en})
+    return d
+
+
+def tower_button(rect, tower: str | None, inner: str, wid: str, on: str, *, visible: bool = True) -> dict:
+    """A lobby card / loadout slot as A1 publishes it: a CTowerButton (extra.tower / icon / tower_flag; an empty
+    slot extra.empty, icon bonus_tower_question_mark) around the inner CCompoundSpriteButton that takes the touch."""
+    extra = ({"icon": ICON[tower], "tower": tower, "tower_type": tower, "empty": False} if tower else
+             {"icon": "bonus_tower_question_mark", "tower_flag": 0, "empty": True})
+    return {"cls": "CTowerButton", "name": "", "rect": list(rect), "visible": visible, "button": False,
+            "extra": extra, "children": [wdict({"cls": "CCompoundSpriteButton", "name": inner, "id": wid,
+                                                "on_click": on, "rect": list(rect)})]}
+
+
+def _shift(ws: list[dict], dx: float, dy: float) -> None:
+    for w in ws:
+        r = w.get("rect")
+        if r:
+            w["rect"] = [r[0] + dx, r[1] + dy, r[2], r[3]]
+        _shift(w.get("children") or [], dx, dy)
+
+
 class FakeLobby:
     def __init__(self, columns=PICKER_COLUMNS, intro_s: float = 3.0, timer_s: float = 30.0, misroute=None,
                  misroute_always=None, prefill=()) -> None:
@@ -118,36 +163,27 @@ class FakeLobby:
     def max_page(self) -> int:
         return math.ceil((len(self.columns) - self.g["view"]) / self.g["step"])
 
-    def widgets(self, now: float) -> list[W]:
-        base = ("root", "CLobbyScreen")
-        out: list[W] = []
+    def widgets(self, now: float) -> list[dict]:
+        """The lobby screen's widgets (ui_tree fixture dicts, A1's shape)."""
+        out: list[dict] = []
         for b in LOBBY["buttons"]:
             if b.get("practice_map_stage") and self.stage != "map":
                 continue
-            if b["name"] == "ready_button" and self.stage != "pick":
+            if b["id"] == "ready_button" and self.stage != "pick":
                 continue
-            en = not (b["name"] == "ready_button" and self.ready_t is not None)
-            out.append(W(base + (b["name"],), "CButton", b["name"], b["text"], Rect(*b["rect"]), enabled=en,
-                         on=b.get("on_click")))
+            en = not (b["id"] == "ready_button" and self.ready_t is not None)
+            out.append(wdict(b, enabled=en))
         if not self.practice:
-            t = LOBBY["timer"]
-            out.append(W(base + (t["name"],), "CLabel", t["name"], str(max(0, math.ceil(self.remaining(now)))),
-                         Rect(*t["rect"])))
+            out.append(wdict(LOBBY["timer"], text=str(max(0, math.ceil(self.remaining(now))))))
         if self.stage != "pick":
             return out
         for i, s in enumerate(LOBBY["slots"]):
             tower = self.slots[i] if i < 3 else None
-            out.append(W(base + (s["name"],), "CButton", s["name"], "" if tower else ("?" if i == 3 else str(i + 1)),
-                         Rect(*s["rect"]), extra={"icon": ICON[tower]} if tower else {}, on=f"@slot:{i}"))
+            out.append(tower_button(s["rect"], tower, "TowerLoadout", s["id"], f"@slot:{i}"))
         if not self.picker_up(now):
             return out
-        p = LOBBY["panel"]
-        panel = base + (p["name"],)
-        out.append(W(panel, "CPanel", p["name"], "", Rect(*p["rect"]), depth=2))
-        for side in ("left", "right"):
-            a = LOBBY["arrows"][side]
-            out.append(W(panel + (a["name"],), "CButton", a["name"], "", Rect(*a["rect"]), depth=3,
-                         on=f"@picker_{side}"))
+        kids = [wdict({**LOBBY["arrows"][side], "cls": "CSpriteChangeButton", "on_click": f"@picker_{side}"})
+                for side in ("left", "right")]
         start = self.start_col()
         for c, col in enumerate(self.columns):
             for r, tower in enumerate(col):
@@ -155,9 +191,9 @@ class FakeLobby:
                     continue
                 vis = start <= c < start + self.g["view"]
                 x = self.g["x0"] + self.g["dx"] * (c - start) if vis else -500.0
-                name = f"tower_card_{2 * c + r}"
-                out.append(W(panel + (name,), "CButton", name, "", Rect(x, self.g["y"][r], self.g["w"], self.g["h"]),
-                             visible=vis, depth=3, extra={"icon": ICON[tower]}, on=f"@card:{tower}"))
+                kids.append(tower_button([x, self.g["y"][r], self.g["w"], self.g["h"]], tower, "Tower",
+                                         f"tower_card_{2 * c + r}", f"@card:{tower}", visible=vis))
+        out.append({"cls": "CSprite", "rect": list(LOBBY["panel"]["rect"]), "button": False, "children": kids})
         return out
 
     def pick(self, tower: str) -> None:
@@ -193,6 +229,7 @@ class FakeGame:
         self.visited: list[list[str]] = []
         self.entered_rooms: list[str] = []
         self.offset = (0.0, 0.0)
+        self.popup_alias: dict[str, str] = {}
         self.tick = 0
         self.goto(start)
 
@@ -240,82 +277,73 @@ class FakeGame:
                     continue
             break
 
-    # ---- the tree ----
-    def widgets(self) -> list[W]:
-        out: list[W] = []
-        for cls in self.stack():
-            out.append(W(("root", cls), cls, cls, "", Rect(0, 0, 1089, 770), depth=1))
+    # ---- the tree (ui_tree.Snapshot, built from the fixture dicts) ----
+    def tree(self) -> dict:
+        """The frame as a ui_tree fixture: the stack's root screen with the rest as its child screens, each with its
+        widgets; a popup as a top-level screen drawn over it (the top screen while it is up)."""
+        stack = self.stack()
+        scr = {c: {"cls": c, "name": c[1:], "widgets": []} for c in stack}
+        root = scr[stack[0]]
+        root["children"] = [scr[c] for c in stack[1:]]
         spec = MENUS.get(self.screen)
-        if spec is not None:
-            for b in spec["widgets"]:
-                out.append(W(("root", b["under"], b["name"]), "CButton", b["name"], b["text"], Rect(*b["rect"]),
-                             on=b.get("on_click")))
+        for b in (spec["widgets"] if spec is not None else ()):
+            scr[b["under"]]["widgets"].append(wdict(b))
         if self.screen == "rooms":
-            out.extend(self.room_widgets())
+            scr["CRoomSelectScreen"]["widgets"].extend(self.room_widgets())
         if self.screen.startswith("lobby"):
-            out.extend(self.lobby.widgets(self.clock()))
-        out.extend(self.popup_widgets())
+            scr["CLobbyScreen"]["widgets"].extend(self.lobby.widgets(self.clock()))
+        screens = [root]
+        root["top"] = self.popup is None
+        if self.popup is not None:
+            p = POPUPS[self.popup]
+            screens.append({"cls": p["cls"], "name": p["cls"][1:], "top": True,
+                            "widgets": [{"cls": "CSprite", "rect": [150, 120, 800, 560], "button": False,
+                                         "children": [wdict(b) for b in p["widgets"]]}]})
         dx, dy = self.offset
         if dx or dy:
-            for w in out:
-                w.rect = Rect(w.rect.x + dx, w.rect.y + dy, w.rect.w, w.rect.h)
-        return out
+            for s in scr.values():
+                _shift(s["widgets"], dx, dy)
+            for s in screens[1:]:
+                _shift(s["widgets"], dx, dy)
+        return {"tick": self.tick, "screens": screens}
 
-    def popup_widgets(self) -> list[W]:
-        if self.popup is None:
-            return []
-        p = POPUPS[self.popup]
-        root = ("popup", p["cls"])
-        out = [W(root, p["cls"], p["cls"], "", Rect(150, 120, 800, 560), depth=1)]
-        for b in p["widgets"]:
-            out.append(W(root + (b["name"],), "CButton", b["name"], b["text"], Rect(*b["rect"]), on=b.get("on_click")))
-        return out
-
-    def room_widgets(self) -> list[W]:
+    def room_widgets(self) -> list[dict]:
+        """The carousel's cards (A1: a card holds its title text and an UNNAMED enter CSpriteChangeButton; the club
+        card the same name plus a CLUB ARENA text)."""
         out = []
         for k, (name, club) in enumerate(self.rooms):
             j = k - self.room_view
             vis = 0 <= j < 3
-            x = 40.0 + 368.0 * j if vis else -2000.0
-            card = ("root", "CRoomSelectScreen", f"room_card_{k}")
-            out.append(W(card, "CPanel", f"room_card_{k}", "", Rect(x, 100, 330, 450), visible=vis))
-            out.append(W(card + ("room_title",), "CLabel", "room_title", name, Rect(x + 20, 150, 290, 40),
-                         visible=vis, depth=3))
+            x = 110.0 + 320.0 * j if vis else -2000.0
+            kids = [wdict({"cls": "CTextObject", "id": f"room_title_{k}", "text": name, "rect": [x + 20, 150, 250, 40]})]
             if club:
-                out.append(W(card + ("club_label",), "CLabel", "club_label", "CLUB ARENA", Rect(x + 20, 110, 290, 30),
-                             visible=vis, depth=3))
-            out.append(W(card + ("enter_button",), "CButton", "enter_button", "Entry Cost 5",
-                         Rect(x + 60, 430, 200, 50), visible=vis, depth=3, on=f"@enter:{k}"))
+                kids.append(wdict({"cls": "CTextObject", "id": f"club_label_{k}", "text": "CLUB ARENA",
+                                   "rect": [x + 20, 110, 250, 30]}))
+            kids.append(wdict({"cls": "CSpriteChangeButton", "name": "", "id": "enter_button", "rect": [x + 45, 430, 200, 50],
+                               "on_click": f"@enter:{k}"}))
+            out.append({"cls": "CSprite", "rect": [x, 100, 290, 450], "visible": vis, "button": False,
+                        "extra": {"_id": f"room_card_{k}"}, "children": kids})
         return out
 
-    def snapshot(self) -> Snap | None:
+    def snapshot(self) -> Any:
         if self.clock() < self.available_after:
             return None
         self._advance()
         self.tick += 1
-        ws = self.widgets()
-        pops = [w for w in ws if w.path[0] == "popup" and len(w.path) == 2]
-        top = self.stack()[0]
-        if self.popup is not None and POPUPS[self.popup]["screen_like"]:
-            top = POPUPS[self.popup]["cls"]
-        if self.popup is not None and not POPUPS[self.popup]["screen_like"]:
-            pops = [w for w in pops]  # reported by popups() only (its class is not screen-like)
-        return Snap(self.tick, ws, top, pops)
+        return snapshot_from_json(self.tree(), source="fake")
 
     # ---- the input ----
     def click(self, x: float, y: float) -> None:
         self._advance()
-        ws = self.widgets()
-        if self.popup is not None:
-            cands = [w for w in ws if w.path[0] == "popup" and len(w.path) > 2]
-        else:
-            cands = [w for w in ws if w.path[0] == "root" and len(w.path) > 2]
-        hit = [w for w in cands if w.visible and w.enabled and w.rect.contains(x, y)]
-        hit = [w for w in hit if w.on is not None] or hit  # buttons are drawn over their panels
-        name = hit[-1].name if hit else ""
-        self.clicks.append((self.clock(), x, y, name))
-        if hit:
-            self.apply(hit[-1].on)
+        snap = snapshot_from_json(self.tree())
+        pop = POPUPS[self.popup]["cls"] if self.popup is not None else None
+        hit = [w for w in snap.widgets if w.kind != "screen" and w.visible and w.enabled and w.rect.contains(x, y)
+               and (pop is None or w.screen == pop)]  # modal: only the popup's own widgets take the click
+        hit = [w for w in hit if "_on" in w.extra] or hit  # buttons are drawn over their panels
+        w = max(hit, key=lambda w: w.depth) if hit else None
+        self.clicks.append((self.clock(), x, y, (w.extra.get("_id") or w.name) if w is not None else ""))
+        if w is not None:
+            self.apply(w.extra.get("_on"))
 
     def key(self, name: str) -> None:
         self.keys.append((self.clock(), name))
@@ -353,7 +381,7 @@ class FakeGame:
             self.entered_rooms.append(f"{self.rooms[k][0]}{' (club)' if self.rooms[k][1] else ''}")
             self.goto("matchmaking")
         elif on.startswith("@popup:"):
-            self.popup = on[7:]
+            self.popup = self.popup_alias.get(on[7:], on[7:])
         else:
             self.goto(on)
 
@@ -405,7 +433,7 @@ def snap_of(stack: list[str], popups: list[str] = ()) -> Snap:
       "CCannedChatScreen", "CRuleSetPopup", "CInGameBorders"], "popup_rules"),
     (["CCrossPromoPopup"], "popup_news"),
     (["CMainMenuScreen", "CEventsPanelPopup"], "popup_news"),
-    (["CMainMenuScreen", "CStoreScreen"], "unknown"),
+    (["CMainMenuScreen", "CNeverSeenScreen"], "unknown"),
     (["CWeirdScreen"], "unknown"),
     (["CMainMenuScreen", "CLevelUpPopup"], "popup_reward"),
     (["CMainMenuScreen", "CSomeNewPopup"], "popup_generic"),
@@ -501,7 +529,9 @@ def test_reach_room_select_from_launch():
     assert r.ok and r.role == "room_select"
     assert clicked(game) == ["quick_play_button", "battle_arenas_button"]
     steps = log.kinds("nav_step")
-    assert steps[0]["widget"]["name"] == "quick_play_button" and steps[0]["role"] == "menu"
+    # the play button has no name (A1): the one unnamed CFlashingButton of CMainMenuScreen
+    assert steps[0]["widget"]["name"] == "" and steps[0]["widget"]["cls"] == "CFlashingButton"
+    assert steps[0]["role"] == "menu"
     assert steps[0]["widget"]["rect"] == [290, 360, 110, 55] and steps[0]["why"]
     assert paced(game)
 
@@ -543,7 +573,7 @@ def test_wait_match_start_closes_the_rules_popup():
     game, nav, log = make("loading")
     r = nav.wait_match_start()
     assert r.ok and game.popup is None
-    assert clicked(game) == ["close_x"]
+    assert clicked(game) == ["rules_continue"]  # its Continue, never DontShowCheck
 
 
 def test_to_main_menu_from_the_rematch_lobby_and_quit():
@@ -552,14 +582,15 @@ def test_to_main_menu_from_the_rematch_lobby_and_quit():
     r = nav.quit()
     assert r.ok and quits == [1] and r.detail["how"] == "term"
     assert game.screen == "menu"
-    assert clicked(game)[:2] == ["back_button", "back_button"]
+    assert clicked(game)[:3] == ["rematch_quit", "back_button", "back_button"]
+    assert "rematch_button" not in clicked(game)
 
 
 def test_leave_match_after_the_arena_end_screen_moves_on_by_itself():
     game, nav, log = make("end_arena")
     r = nav.leave_match()
     assert r.ok and r.role == "room_select", r
-    assert clicked(game) == ["back_button"]
+    assert clicked(game) == ["rematch_quit"]  # A1: the rematch lobby's bottom-left button is Quit (never Rematch)
 
 
 # ======================================================================================================================
@@ -740,9 +771,9 @@ def test_stuck_raises_with_the_snapshot():
     with pytest.raises(N.NavigationStuck) as e:
         nav.reach("menu")
     assert e.value.role == "unknown" and e.value.snapshot is not None
-    assert any(w.name == "help_button" for w in e.value.snapshot.widgets)
+    assert any(w.name == "Help" for w in e.value.snapshot.widgets)
     row = log.kinds("nav_stuck")[0]
-    assert any(w["name"] == "help_button" for w in row["snapshot"])
+    assert any(w["name"] == "Help" for w in row["snapshot"])
     assert [k[1] for k in game.keys] == ["Escape"] and game.clicks == []
     assert game.clock() >= 4.0  # Escape, then two 2 s waits: three rounds
 
@@ -850,3 +881,108 @@ def test_match3_replay_reaches_the_lobby_and_picks_by_name():
     assert clicked(game)[-1] == "ready_button"
     assert nav.wait_match_start().ok
     assert paced(game)
+
+
+# ======================================================================================================================
+# A1's real names: the confirmation without texts, the never-pressed buttons, the synthetic fixtures (ui_*.json)
+# ======================================================================================================================
+def test_surrender_without_texts_takes_the_right_button_by_position_and_logs_it():
+    game, nav, log = make("game", rules=False)
+    game.popup_alias["surrender"] = "surrender_blank"  # CConfirmationScreen: no static names, no YES / NO text
+    r = nav.leave_match()
+    assert r.ok and r.role == "menu", r
+    assert clicked(game)[:2] == ["quit_flag", "yes_button"]
+    fb = log.kinds("nav_confirm_fallback")
+    assert fb and len(fb[0]["buttons"]) == 2
+    assert any("located by position" in s["why"] for s in log.kinds("nav_step"))
+
+
+def test_disconnect_presses_ok_never_quit():
+    game, nav, log = make("lobby")
+    game.inject("disconnect", at=0.6)
+    nav.pick_loadout(LOADOUT)
+    assert "ok_button" in clicked(game) and "disconnect_quit" not in clicked(game)
+
+
+def _fake(name: str, i: int = 0):
+    t = FakeUITree.load(FIX / name)
+    return t, t.seek(i)
+
+
+def test_synthetic_main_menu_play_button_and_the_events_panel():
+    cat = S.default_catalogue()
+    _t, s0 = _fake("ui_main_menu.json", 0)
+    c = cat.classify(s0)
+    assert c.role == "menu" and c.clean
+    exit_ = next(e for e in c.spec.exits if e.to == "select_play")
+    w, loc = S.Catalogue.find(S.Catalogue.scope(s0, c.cls), exit_.locators)
+    assert (w.text, loc.text) == ("QUICK PLAY", r"^quick\s*play$")
+    # without the label (an art-only button) the class rule finds the same unnamed CFlashingButton
+    w2, loc2 = S.Catalogue.find(S.Catalogue.scope(s0, c.cls), exit_.locators[1:])
+    assert w2.cls == "CFlashingButton" and w2.name == "" and loc2.screen == "^CMainMenuScreen$"
+    assert S.centre(w2) == S.centre(w)
+    _t, s1 = _fake("ui_main_menu.json", 1)
+    c1 = cat.classify(s1)
+    assert c1.role == "popup_news" and c1.popup_cls == "CEventsPanelPopup"
+    ex = c1.popup_spec.exits[0]
+    w, _ = S.Catalogue.find([x for x in s1.widgets if x.screen == "CEventsPanelPopup"], ex.locators)
+    assert w.name == "Back" or w.text == "BACK"
+
+
+def test_synthetic_lobby_cards_slots_chevrons_and_ready():
+    game, nav, log = make("lobby")
+    tree, snap = _fake("ui_lobby_picker.json")
+    c = nav.cat.classify(snap)
+    assert c.role == "lobby"
+    ws = nav.scope(snap, c)
+    slots = nav._slots(ws)
+    assert [s.tower for s in slots] == ["BananaFarm", "MonkeyApprentice", None]
+    assert {s.widget.name for s in slots} == {"TowerLoadout"}
+    cards = nav._cards(ws, {S.wkey(s.widget) for s in slots})
+    assert sorted(t for _w, t in cards) == sorted(["DartMonkey", "TackTower", "BananaFarm", "MonkeyApprentice",
+                                                   "MortarTower", "IceTower", "DartlingGun", "MonkeyAce"])
+    assert all(w.name == "Tower" for w, _t in cards)  # the hidden Bloonchipper / SuperMonkey cards are not offered
+    nxt, _ = S.Catalogue.find(ws, nav.cat.locs("picker_next"))
+    prv, _ = S.Catalogue.find(ws, nav.cat.locs("picker_prev"))
+    assert (nxt.name, prv.name) == ("NextPage", "PrevPage")
+    ready, _ = S.Catalogue.find(ws, nav.cat.locs("ready"))
+    assert ready.name == "Ready" and ready.cls == "CFlashingButton"
+    quit_ = next(e for e in c.spec.exits if e.to == "menu")
+    w, _ = S.Catalogue.find(ws, quit_.locators)
+    assert w.name == "Quit"
+    # the window point of a card: A1's one mapping (game units -> window points)
+    w0 = next(w for w, t in cards if t == "BananaFarm")
+    assert tree.to_window(*S.centre(w0)) == (295.0, 443.0)  # (147.5, 207.5) x 2 + the 28 pt title bar
+
+
+def test_synthetic_room_carousel_cards_by_title_chevrons_by_position():
+    game, nav, log = make("menu")
+    _t, snap = _fake("ui_room_select.json")
+    c = nav.cat.classify(snap)
+    assert c.role == "room_select"
+    ws = nav.scope(snap, c)
+    prv, nxt = nav._room_chevrons(ws)
+    assert (prv.name, prv.rect.x, nxt.name, nxt.rect.x) == ("", 10.0, "", 474.0)
+    for room, x in (("Monkey Lane", 66.0), ("Bloon Bridge", 216.0), ("Park Path", 366.0)):
+        w = nav._room_card(snap, c, ws, room)
+        assert w is not None and w.rect.x == x and S.centre(w)[1] > 240.0, (room, w)
+    assert nav._room_card(snap, c, ws, "Yellow Stadium") is None
+    back = next(e for e in c.spec.exits if e.to == "select_play")
+    w, _ = S.Catalogue.find(ws, back.locators)
+    assert w.name == "Back" or w.text == "BACK"
+
+
+def test_synthetic_end_screen_home_and_rules_popup_continue():
+    cat = S.default_catalogue()
+    _t, snap = _fake("ui_end_screen.json")
+    c = cat.classify(snap)
+    assert c.role == "end"
+    w, _ = S.Catalogue.find(S.Catalogue.scope(snap, "CEndGameScreen"), cat.locs("end_home"))
+    assert w.name == "Home"
+    _t, snap = _fake("ui_rules_popup.json")
+    c = cat.classify(snap)
+    assert c.role == "popup_rules" and c.screen_role == "game"
+    w, _ = S.Catalogue.find(S.Catalogue.scope(snap, "CRuleSetPopup"), c.popup_spec.exits[0].locators)
+    assert w.name == "Continue" or w.text == "CONTINUE"
+    quit_flag, _ = S.Catalogue.find(snap.widgets, cat.locs("quit_flag"))
+    assert quit_flag.name == "Quit" and quit_flag.cls == "CColouredButton"
