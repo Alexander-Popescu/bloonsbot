@@ -95,6 +95,25 @@
 //       0x1005585bb), +0xc eLobbyState (SetLobbyState 0x10055866c), +0x10 the next state (-1 none: 0x100558600). Its
 //       class (CLobbyModule_TowerSelect, _Loadout, _WaitForOpponent, ...) is the lobby stage; its block is scanned for
 //       roots like a screen's.
+//   * ui-walk-text (layout 3): per-glyph text. CExplodedTextObject (typeinfo si -> CTextObject; CRipplingTextObject
+//     derives from it) draws its own CTextObject +0xf8 string one glyph at a time: RefreshVertices 0x1007ff608 reads
+//     +0xf8 (0x1007ff6c2, count_text_details 0x1007ff6dd), makes a holder CBasePositionableObject (new 0xc8
+//     0x1007ff658) at +0x1a8 parented to itself (0x1007ff67a), and for every non-whitespace code point (IsWhitespace
+//     0x1007ff7eb) a CTextObject (new 0x1a8, ctor 0x1007ff8e2) holding that one glyph (SetText 0x1007ff922) parented to
+//     the holder (0x1007ff9fa) and kept in the vector<CTextObject*> +0x1b0. CExplodedPoppingObject::AddExplodedText
+//     (0x10058011a) then wraps each glyph in a CPoppingObject parented to the holder (AddItem 0x1005800cb /
+//     0x1005800ec). The room select cards hold 13 of them: 188 glyph CTextObjects + 188 CPoppingObjects + 13 holders
+//     (observe_rooms_2), which filled the record cap and cut the screen's Back button. The walker publishes such an
+//     object as ONE record (its text = the whole string, the source the glyphs are made from), does not walk its
+//     subtree (kFFolded + kFChildrenCut; xkind kXExplodedText, xval = its descendants not walked | the glyph
+//     CTextObjects among them << 32) and counts them in the slot header (folded_recs / folded).
+//   * Cut policy (layout 3): the walk fills a scratch of kMaxWalk records (popups first, then the screens bottom-up,
+//     as before); when it holds more than kMaxRecs, the published kMaxRecs are chosen by tier, each tier in walk order
+//     (so popups first within a tier), a record taken with every ancestor it needs: 1. button-like (kFButton /
+//     kFTouch / a class-specific widget), 2. text (kFText) and anything inside a button's subtree (its label, its
+//     sprite), 3. the rest (sprites / decoration). A cut drops tier 3 first, so it never drops a button unless the
+//     buttons alone exceed the cap. The slot header counts the cut records per class (cut_button / cut_text /
+//     cut_sprite / cut_other, cut_unwalked: children never walked because the scratch was full).
 //
 // Safety: the walk runs on the game thread right after the frame (the DrawView hook), when the game is not
 // changing any list. Every pointer is range- and alignment-checked before it is read; a scanned candidate must be a
@@ -103,9 +122,10 @@
 // RTTI does not prove to be a CBasePositionableObject is still walked when its first qword points into the image
 // (kFUncertain: only the positionable fields are read); one that fails that is skipped and its parent gets kFBad. Caps: kMaxRecs widgets, kMaxDepth levels, kMaxRoots
 // roots, kMaxScanBytes per screen. Screens are walked popups first, then the rest from the last one in tree order
-// to the first (children before their parents), so the record cap drops the bottom of the stack, never a modal;
-// a screen that lost widgets to the cap gets kSCut. Cut texts are copied whole (kLongLen) into the slot's long-text
-// table in walk order (popups first), at most kMaxLong a frame.
+// to the first (children before their parents); the record cap (kMaxRecs of the kMaxWalk walked) keeps buttons, then
+// texts, then the rest, each in that order (the cut policy above), so it drops the bottom of the stack's decoration
+// first, never a modal's button; a screen that lost widgets to the cap gets kSCut. Cut texts are copied whole
+// (kLongLen) into the slot's long-text table in walk order (popups first), at most kMaxLong a frame.
 #pragma once
 
 #include "btdb_layout.h"
@@ -184,18 +204,22 @@ constexpr uint32_t LOBBY_MODULE = btdb::UI_LOBBY_MODULE;  // CLobbyScreen +0x2b0
 constexpr uint32_t LMOD_PHASE = btdb::UI_LMOD_PHASE;    // module +0x8 u32 (2 = taking input)
 constexpr uint32_t LMOD_STATE = btdb::UI_LMOD_STATE;    // +0xc eLobbyState
 constexpr uint32_t LMOD_NEXT = btdb::UI_LMOD_NEXT;      // +0x10 next state (-1: none)
+static_assert(btdb::D_typeinfo_for_CExplodedTextObject != 0, "ui-walk-text: the per-glyph text class is pinned");
 
 // ---- segment layout (bloonsim/live/ui_tree.py). All little endian.
-//   [0, 4096)        UiSegHdr (magic "BTDBUI02") + UiGeom at 128 (the window mapping, its own seqlock)
+//   [0, 4096)        UiSegHdr (magic "BTDBUI03") + UiGeom at 128 (the window mapping, its own seqlock)
 //   [4096, 36864)    class table: kMaxClasses x 64 bytes (NUL-terminated Itanium typeinfo name; entry i valid when
 //                    i < n_classes, n_classes is stored with release after the entry is written; append-only)
-//   [36864, ...)     kSlots snapshot slots of kSlotBytes: UiSlotHdr (64) + kMaxScreens x UiScreen (96) +
+//   [36864, ...)     kSlots snapshot slots of kSlotBytes: UiSlotHdr (128) + kMaxScreens x UiScreen (96) +
 //                    kMaxRecs x UiRec (272) + kMaxLong x UiLongText (512). Snapshot k goes to slot k mod kSlots:
 //                    seq = 2k+1, content, seq = 2k+2, then write_seq = k+1 (release stores). A reader takes slot
 //                    (write_seq-1) mod kSlots and accepts it when seq == 2*(write_seq-1)+2 before and after its copy.
-constexpr char kMagic[9] = "BTDBUI02";
-constexpr uint32_t kVersion = 2;
-constexpr uint32_t kMaxRecs = 1024;
+// Layout 3 (ui-walk-text): kMaxRecs 1024 -> 2048, UiSlotHdr 64 -> 128 bytes (the cut counts); UiRec / UiScreen /
+// UiLongText unchanged (layout-2 records still decode), kFFolded + kXExplodedText new.
+constexpr char kMagic[9] = "BTDBUI03";
+constexpr uint32_t kVersion = 3;
+constexpr uint32_t kMaxRecs = 2048;
+constexpr uint32_t kMaxWalk = 4096;  // records one walk may produce before the cut policy picks kMaxRecs of them
 constexpr uint32_t kMaxLong = 16;    // whole texts of cut text records per snapshot
 constexpr uint32_t kLongLen = 504;   // bytes of text kept per long-text entry (NUL included)
 constexpr uint32_t kMaxScreens = 24;
@@ -230,6 +254,8 @@ constexpr uint16_t kFHeld = 1u << 12;         // root referenced directly by its
 constexpr uint16_t kFEmbedded = 1u << 13;     // root embedded in its screen object
 constexpr uint16_t kFUncertain = 1u << 14;    // walked though the RTTI did not prove a CBasePositionableObject here
                                               // (only its positionable fields were read; ui-walk-fix)
+constexpr uint16_t kFFolded = 1u << 15;       // a per-glyph text (CExplodedTextObject): one record, its subtree not
+                                              // walked (xkind kXExplodedText; ui-walk-text)
 // screen flags (UiScreen.flags)
 constexpr uint8_t kSDrawn = 1u << 0;          // state == 2 and not flag 0x80 (CBaseScreen::_Draw would draw it)
 constexpr uint8_t kSNameCut = 1u << 1;
@@ -243,7 +269,7 @@ constexpr uint8_t kVColour = 1u << 1;         // colour = vertex 0's CRGBA (the 
 constexpr uint8_t kVLong = 1u << 2;           // the whole text is in the slot's long-text table
 constexpr uint8_t kVSpriteCut = 1u << 3;
 // slot flags (UiSlotHdr.flags)
-constexpr uint32_t kSlotTruncated = 1u << 0;  // kMaxRecs reached (dropped counts the widgets not listed)
+constexpr uint32_t kSlotTruncated = 1u << 0;  // widgets cut (dropped counts them; the cut_* fields by class)
 constexpr uint32_t kSlotRootsCut = 1u << 1;
 constexpr uint32_t kSlotScreensCut = 1u << 2;
 constexpr uint32_t kSlotNoManager = 1u << 3;
@@ -300,6 +326,8 @@ constexpr uint8_t kXPlacement = 8;     // (screens) CTowerPlacementScreen: the g
                                        // xstate kPlace*, xaux its +0x164 CRGBA, xf0 / xf1 its field position)
 constexpr uint8_t kXLobby = 9;         // (screens) CLobbyScreen: the current module (xval its class table index + 1,
                                        // 0 none; xid its eLobbyState; xstate its phase; xaux the next state)
+constexpr uint8_t kXExplodedText = 10; // CExplodedTextObject (kFFolded): xval = its descendants not walked (low 32) |
+                                       // the glyph CTextObjects among them << 32; text = the whole string
 constexpr uint8_t kPlaceUnknown = 0;   // no ghost / its colour is neither of the two (not moved yet)
 constexpr uint8_t kPlaceOk = 1;
 constexpr uint8_t kPlaceBad = 2;
@@ -325,7 +353,7 @@ struct UiScreen {          // 96 bytes
     uint32_t xaux;         // kXPlacement: the ghost's +0x164 CRGBA; kXLobby: the module's next state
     uint32_t order;        // its position in the walk order (0 = walked first)
 };
-struct UiSlotHdr {         // 64 bytes
+struct UiSlotHdr {         // 128 bytes (layout 3)
     uint64_t seq;
     uint64_t frame;        // heartbeat counter of the frame it was taken after
     uint64_t wall_ns;      // clock_gettime_nsec_np(CLOCK_UPTIME_RAW) at the end of the walk
@@ -335,10 +363,20 @@ struct UiSlotHdr {         // 64 bytes
     uint32_t walk_ns;      // cost of this walk
     uint32_t n_roots;
     uint32_t top_screen;   // screen table index of the top screen (0xffffffff none)
-    uint32_t dropped;      // widgets not listed (record cap)
+    uint32_t dropped;      // widgets not listed (record cap): the cut_* fields' sum
     uint32_t n_classes;
     uint32_t n_long;       // long-text entries
     uint32_t long_dropped; // cut texts beyond kMaxLong (not copied whole)
+    // layout 3 (ui-walk-text): the cut policy's counts
+    uint32_t walked;       // records the walk produced (n_recs + the cut ones)
+    uint32_t cut_button;   // cut records by class: button-like (kFButton / kFTouch / a class-specific widget)
+    uint32_t cut_text;     // kFText (not button-like)
+    uint32_t cut_sprite;   // kVSprite (neither of those)
+    uint32_t cut_other;    // the rest
+    uint32_t cut_unwalked; // children never walked: the walk scratch (kMaxWalk) was full (class unknown)
+    uint32_t folded_recs;  // per-glyph texts published as one record (kFFolded)
+    uint32_t folded;       // their descendants not walked (holder, glyph wrappers, glyphs)
+    uint8_t reserved[32];
 };
 struct UiLongText {        // 512 bytes: the whole text of a cut text record
     uint16_t rec;          // record index
@@ -410,18 +448,21 @@ static_assert(offsetof(UiSegHdr, write_seq) == 48 && offsetof(UiSegHdr, walks) =
 static_assert(sizeof(UiScreen) == 96 && offsetof(UiScreen, xval) == 64 && offsetof(UiScreen, xkind) == 76 &&
                   offsetof(UiScreen, xf0) == 80 && offsetof(UiScreen, order) == 92,
               "UiScreen is 96 bytes");
-static_assert(sizeof(UiSlotHdr) == 64 && offsetof(UiSlotHdr, n_long) == 56, "UiSlotHdr is 64 bytes");
+static_assert(sizeof(UiSlotHdr) == 128 && offsetof(UiSlotHdr, n_long) == 56 && offsetof(UiSlotHdr, walked) == 64 &&
+                  offsetof(UiSlotHdr, folded) == 92,
+              "UiSlotHdr is 128 bytes");
 static_assert(sizeof(UiLongText) == 512, "UiLongText is 512 bytes");
 static_assert(sizeof(UiGeom) == 128 && offsetof(UiGeom, win_state) == 116, "UiGeom is 128 bytes");
 static_assert(offsetof(UiSegHdr, geom) == 128 && sizeof(UiSegHdr) == 256, "UiSegHdr layout = ui_tree.py");
 constexpr uint32_t kSlotContent = sizeof(UiSlotHdr) + kMaxScreens * sizeof(UiScreen) + kMaxRecs * sizeof(UiRec) +
                                   kMaxLong * sizeof(UiLongText);
-constexpr uint32_t kSlotBytes = (kSlotContent + 4095u) & ~4095u;  // 290816 (segment: 2363392)
+constexpr uint32_t kSlotBytes = (kSlotContent + 4095u) & ~4095u;  // 569344 (segment: 4591616)
 constexpr uint32_t kSegBytes = kSlotsOff + kSlots * kSlotBytes;
 constexpr uint32_t kScreensOff = sizeof(UiSlotHdr);                          // within a slot
 constexpr uint32_t kRecsOff = kScreensOff + kMaxScreens * sizeof(UiScreen);  // within a slot
 constexpr uint32_t kLongOff = kRecsOff + kMaxRecs * sizeof(UiRec);           // within a slot
-static_assert(kSlotBytes == 290816 && kSegBytes == 2363392, "slot / segment size = ui_tree.py");
+static_assert(kSlotBytes == 569344 && kSegBytes == 4591616, "slot / segment size = ui_tree.py");
+static_assert(kMaxWalk <= 0xfffe && kMaxRecs <= kMaxWalk, "record indexes are u16 (kNoParent = 0xffff)");
 
 template <class T>
 inline T rd(uintptr_t p, uint32_t off = 0) {
@@ -447,6 +488,7 @@ struct ClassInfo {
     bool input = false;      // derives from IInput
     bool sprite = false;     // derives from CSprite (ui-tree-2)
     bool popup = false;      // (screens) derives from CPopupScreenBase (ui-tree-2)
+    bool exploded = false;   // derives from CExplodedTextObject: one record, its per-glyph subtree folded (ui-walk-text)
     int32_t pos_delta = 0;   // P - (address holding vptr)
     int32_t btn_delta = 0;   // B - P
     int32_t txt_delta = 0;   // T - P
@@ -563,6 +605,7 @@ inline void rtti_find(const Rtti& R, uintptr_t full, uintptr_t ti, uintptr_t tar
 // the classes the walker reads, by typeinfo address (0 = absent)
 struct RttiTargets {
     uintptr_t pos = 0, btn = 0, txt = 0, input = 0, sprite = 0, popup = 0;
+    uintptr_t exploded = 0;      // CExplodedTextObject (ui-walk-text; 0 = never folded)
     uintptr_t wkind_ti[8] = {};  // widget class-specific fields: the first of these the class derives from
     uint8_t wkind[8] = {};
     uint32_t n_wkind = 0;
@@ -638,6 +681,11 @@ inline int classify_rtti(const Rtti& R, const RttiTargets& T, uintptr_t obj, uin
         };
         own(T.txt, &out->text, &out->txt_delta);
         own(T.sprite, &out->sprite, &out->spr_delta);
+        if (T.exploded) {  // the per-glyph text must be the CTextObject holding P (folded only through its own text)
+            int32_t ed = 0;
+            own(T.exploded, &out->exploded, &ed);
+            if (out->exploded && (ed != 0 || !out->text || out->txt_delta != 0)) out->exploded = false;
+        }
         first(T.btn, &out->button, &out->btn_delta);
         int32_t dummy = 0;
         first(T.input, &out->input, &dummy);
@@ -747,6 +795,7 @@ class Walker {
         long_dropped_ = 0;
         dropped_ = 0;
         slot_flags_ = 0;
+        walked_ = cut_button_ = cut_text_ = cut_sprite_ = cut_other_ = cut_unwalked_ = folded_recs_ = folded_ = 0;
         sh.top_screen = 0xffffffffu;
         if (!mgr) {
             slot_flags_ |= kSlotNoManager;
@@ -787,6 +836,8 @@ class Walker {
                 if (dropped_ != dropped_before) scr_[i].flags |= kSCut;
                 scr_[i].n_recs = static_cast<uint16_t>(n_rec_ - scr_[i].first_rec);
             }
+            // the record cap: buttons, then texts, then the rest (ui-walk-text)
+            apply_cap();
             // whole texts of the cut text records, in walk order (popups first)
             for (uint32_t c = 0; c < n_cut_; ++c) {
                 if (n_long_ >= kMaxLong) {
@@ -813,6 +864,14 @@ class Walker {
         sh.n_classes = n_classes_;
         sh.n_long = n_long_;
         sh.long_dropped = long_dropped_;
+        sh.walked = walked_ ? walked_ : n_rec_;
+        sh.cut_button = cut_button_;
+        sh.cut_text = cut_text_;
+        sh.cut_sprite = cut_sprite_;
+        sh.cut_other = cut_other_;
+        sh.cut_unwalked = cut_unwalked_;
+        sh.folded_recs = folded_recs_;
+        sh.folded = folded_;
         uint64_t t1 = env.now_ns ? env.now_ns() : 0;
         sh.wall_ns = t1;
         sh.walk_ns = static_cast<uint32_t>(t1 > t0 ? (t1 - t0 > 0xffffffffull ? 0xffffffffull : t1 - t0) : 0);
@@ -878,16 +937,24 @@ class Walker {
     uint32_t n_classes_ = 0;
     // frame scratch
     UiScreen scr_[kMaxScreens];
-    UiRec rec_[kMaxRecs];
+    UiRec rec_[kMaxWalk];               // the walk's scratch: apply_cap keeps at most kMaxRecs of them, compacted
     uintptr_t roots_[kMaxRoots];
     uint16_t root_flags_[kMaxRoots];
     uint32_t root_scr_[kMaxRoots];
     uintptr_t aux_[kMaxScreens];        // a second block scanned for the screen's roots (the lobby's module), 0 none
-    uintptr_t cut_str_[kMaxRecs];       // the std::string of each cut text record (walk order)
-    uint32_t cut_rec_[kMaxRecs];
+    uintptr_t cut_str_[kMaxWalk];       // the std::string of each cut text record (walk order)
+    uint32_t cut_rec_[kMaxWalk];
     UiLongText long_[kMaxLong];
+    // apply_cap scratch
+    uint8_t tier_[kMaxWalk];            // 0 button-like, 1 text / inside a button, 2 the rest
+    uint8_t inbtn_[kMaxWalk];           // inside a button-like record's subtree
+    uint8_t keep_[kMaxWalk];
+    uint16_t pre_[kMaxWalk + 1];        // kept records before index i (= the new index of a kept record)
     uint32_t n_rec_ = 0, n_scr_ = 0, n_root_ = 0, dropped_ = 0, slot_flags_ = 0, n_cut_ = 0, n_long_ = 0,
              long_dropped_ = 0;
+    uint32_t walked_ = 0, cut_button_ = 0, cut_text_ = 0, cut_sprite_ = 0, cut_other_ = 0, cut_unwalked_ = 0,
+             folded_recs_ = 0, folded_ = 0;
+    static constexpr uint32_t kMaxFold = 4096;  // nodes counted under one folded record
 
     uint16_t class_id(uintptr_t ti, const char* name) {
         for (uint32_t i = 0; i < n_classes_; ++i)
@@ -1115,8 +1182,9 @@ class Walker {
     // pre-order walk of one widget; returns its record index or -1
     int walk(uintptr_t p, uint32_t depth, uint16_t parent, uint8_t screen, bool parent_shown, const Mat& parent_world,
              uint16_t extra_flags) {
-        if (n_rec_ >= kMaxRecs) {
+        if (n_rec_ >= kMaxWalk) {
             ++dropped_;
+            ++cut_unwalked_;
             slot_flags_ |= kSlotTruncated;
             return -1;
         }
@@ -1220,7 +1288,7 @@ class Walker {
             fl |= kFText;
             if (copy_string(t + TXT_TEXT, r.text, sizeof r.text, &bad)) {
                 fl |= kFTextCut;
-                if (n_cut_ < kMaxRecs) {  // copied whole after the walk (the long-text table)
+                if (n_cut_ < kMaxWalk) {  // copied whole after the walk (the long-text table)
                     cut_str_[n_cut_] = t + TXT_TEXT;
                     cut_rec_[n_cut_] = idx;
                     ++n_cut_;
@@ -1286,6 +1354,21 @@ class Walker {
                 break;
         }
         if (bad) fl |= kFBad;
+        if (ci->exploded) {  // a per-glyph text: one record (its own text is the whole string), the subtree counted
+            uint32_t nodes = 0, glyphs = 0;
+            bool fbad = false;
+            uint32_t direct = count_folded(p, depth, &nodes, &glyphs, &fbad);
+            r.xkind = kXExplodedText;
+            r.xval = nodes | (static_cast<uint64_t>(glyphs) << 32);
+            fl |= kFFolded;
+            if (nodes) fl |= kFChildrenCut;
+            if (fbad) fl |= kFBad;
+            r.flags = fl;
+            r.n_children = static_cast<uint16_t>(direct > 0xffff ? 0xffff : direct);
+            ++folded_recs_;
+            folded_ += nodes;
+            return static_cast<int>(idx);
+        }
         // children (in the game's list order = draw order)
         // (the lists do not change during the walk: it runs between frames on the game thread, so the nodes are
         // followed directly, nothing is buffered on the stack)
@@ -1302,8 +1385,9 @@ class Walker {
             ++total;
             if (deep || listed >= kMaxChildren) {
                 rec_[idx].flags |= kFChildrenCut;
-            } else if (n_rec_ >= kMaxRecs) {
+            } else if (n_rec_ >= kMaxWalk) {
                 ++dropped_;
+                ++cut_unwalked_;
                 slot_flags_ |= kSlotTruncated;
                 rec_[idx].flags |= kFChildrenCut;
             } else {
@@ -1314,6 +1398,107 @@ class Walker {
         }
         rec_[idx].n_children = static_cast<uint16_t>(total > 0xffff ? 0xffff : total);
         return static_cast<int>(idx);
+    }
+
+    // the subtree of a folded record (ui-walk-text): every node counted (*glyphs: the proven CTextObjects among them),
+    // nothing recorded; only proven CBasePositionableObjects are descended into. Returns the direct children.
+    uint32_t count_folded(uintptr_t p, uint32_t depth, uint32_t* nodes, uint32_t* glyphs, bool* bad) {
+        uintptr_t head = p + PO_CHILDREN;
+        uintptr_t node = rd<uintptr_t>(head);
+        uint32_t direct = 0;
+        for (uint32_t guard = 0; node && node != head && guard < 4096; ++guard) {
+            if (!in_range(node) || (node & 7)) {
+                *bad = true;
+                break;
+            }
+            if (*nodes >= kMaxFold) break;
+            ++direct;
+            ++*nodes;
+            uintptr_t c = node - PO_NODE;
+            uintptr_t vp = rd<uintptr_t>(c);
+            const ClassInfo* ci = vp ? info(c, vp) : nullptr;
+            if (ci && ci->pos && ci->pos_delta == 0) {
+                if (ci->text) ++*glyphs;
+                if (depth + 1 < kMaxDepth) count_folded(c, depth + 1, nodes, glyphs, bad);
+            }
+            node = rd<uintptr_t>(node);
+        }
+        return direct;
+    }
+
+    // the record cap (ui-walk-text): the walk produced n_rec_ records (at most kMaxWalk) in walk order (popups first,
+    // then the screens bottom-up). When they exceed kMaxRecs, keep by tier, each tier in walk order, a record with
+    // every ancestor it needs: 0 button-like (kFButton / kFTouch / a class-specific widget), 1 texts and the subtrees
+    // of buttons (a button's label / sprite), 2 the rest. Then compact (order kept: a screen's records stay
+    // contiguous), remap parents, the screens' record ranges and the cut-text list; count the cut ones per class.
+    void apply_cap() {
+        const uint32_t n = n_rec_;
+        walked_ = n;
+        if (n <= kMaxRecs) return;
+        for (uint32_t i = 0; i < n; ++i) {
+            const UiRec& r = rec_[i];
+            bool btn = (r.flags & (kFButton | kFTouch)) || (r.xkind != kXNone && r.xkind != kXExplodedText);
+            bool in_btn = r.parent != kNoParent && r.parent < i && (tier_[r.parent] == 0 || inbtn_[r.parent]);
+            inbtn_[i] = in_btn ? 1 : 0;
+            tier_[i] = btn ? 0 : ((r.flags & kFText) || in_btn) ? 1 : 2;
+            keep_[i] = 0;
+        }
+        uint32_t budget = kMaxRecs;
+        for (uint8_t t = 0; t < 3 && budget; ++t)
+            for (uint32_t i = 0; i < n && budget; ++i) {
+                if (tier_[i] != t || keep_[i]) continue;
+                uint32_t need = 0;
+                bool ok = true;
+                for (uint32_t j = i; j != kNoParent && !keep_[j];) {
+                    ++need;
+                    uint32_t up = rec_[j].parent;
+                    if (up != kNoParent && up >= j) {  // not pre-order: never happens (a parent is walked first)
+                        ok = false;
+                        break;
+                    }
+                    j = up;
+                }
+                if (!ok || need > budget) continue;
+                for (uint32_t j = i; j != kNoParent && !keep_[j]; j = rec_[j].parent) keep_[j] = 1;
+                budget -= need;
+            }
+        uint32_t m = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            pre_[i] = static_cast<uint16_t>(m);
+            const uint16_t par = rec_[i].parent;
+            if (keep_[i]) {
+                if (par != kNoParent) rec_[i].parent = pre_[par];  // a kept record's ancestors are kept
+                if (m != i) rec_[m] = rec_[i];
+                ++m;
+                continue;
+            }
+            const UiRec& r = rec_[i];
+            if (tier_[i] == 0) ++cut_button_;
+            else if (r.flags & kFText) ++cut_text_;
+            else if (r.vflags & kVSprite) ++cut_sprite_;
+            else ++cut_other_;
+            if (par != kNoParent && keep_[par]) rec_[pre_[par]].flags |= kFChildrenCut;
+            if (r.screen < n_scr_) scr_[r.screen].flags |= kSCut;
+        }
+        pre_[n] = static_cast<uint16_t>(m);
+        for (uint32_t s = 0; s < n_scr_; ++s) {
+            uint32_t f = scr_[s].first_rec, e = f + scr_[s].n_recs;
+            if (f > n) f = n;
+            if (e > n) e = n;
+            scr_[s].first_rec = pre_[f];
+            scr_[s].n_recs = static_cast<uint16_t>(pre_[e] - pre_[f]);
+        }
+        uint32_t k = 0;
+        for (uint32_t c = 0; c < n_cut_; ++c)
+            if (cut_rec_[c] < n && keep_[cut_rec_[c]]) {
+                cut_str_[k] = cut_str_[c];
+                cut_rec_[k] = pre_[cut_rec_[c]];
+                ++k;
+            }
+        n_cut_ = k;
+        dropped_ += n - m;
+        n_rec_ = m;
+        slot_flags_ |= kSlotTruncated;
     }
 
     void publish(const UiSlotHdr& sh) {

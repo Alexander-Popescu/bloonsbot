@@ -369,6 +369,7 @@ static const uint64_t D_typeinfo_for_CSprite = 0x100c5a058ULL;
 static const uint64_t D_typeinfo_for_CPopupScreenBase = 0x100c39ff0ULL;
 static const uint64_t D_typeinfo_for_CTowerPlacementScreen = 0x100c33a78ULL;
 static const uint64_t D_typeinfo_for_CLobbyScreen = 0x100c34c08ULL;
+static const uint64_t D_typeinfo_for_CExplodedTextObject = 0x100c53818ULL;
 static const uint64_t CALL_CReplayManager_SearchReplays = 0x100312082ULL;  // Replays::CReplayManager::SearchReplays(Replays::CSearchFilter const&, std::__1::function<void (std::
 static const uint64_t CALL_CReplayManager_RequestReplayData = 0x100315814ULL;  // Replays::CReplayManager::RequestReplayData(std::__1::basic_string<char, std::__1::char_traits<char>,
 static const uint64_t CALL_GetMatchmakingVersionString = 0x10082dc66ULL;  // LegacyNet::GetMatchmakingVersionString()

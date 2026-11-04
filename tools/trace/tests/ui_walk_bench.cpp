@@ -231,6 +231,11 @@ class CPrivateSprite : private CSprite {  // a non-public base (__dynamic_cast w
     CSprite* part() { return this; }
 };
 class CTwoParts : public CSprite, public CTextObject {};  // a repeated CBasePositionableObject base (two P)
+class CExplodedTextObject : public CTextObject {           // ui-walk-text: the per-glyph text (si -> CTextObject)
+  public:
+    uint8_t ex[0x20];
+};
+class CRipplingTextObject : public CExplodedTextObject {};  // derives from it (folded too)
 class CMainMenuScreen {
   public:
     virtual ~CMainMenuScreen() {}
@@ -305,6 +310,7 @@ RttiResult rtti_section(const char* out2) {
     g_targets.txt = ti_of(typeid(CTextObject));
     g_targets.input = ti_of(typeid(IInput));
     g_targets.sprite = ti_of(typeid(CSprite));
+    g_targets.exploded = ti_of(typeid(CExplodedTextObject));
     check(rd<uintptr_t>(ti_of(typeid(CSpriteButton))) == vt[2] && rd<uintptr_t>(ti_of(typeid(CSprite))) == vt[1] &&
               rd<uintptr_t>(ti_of(typeid(IInput))) == vt[0],
           "typeinfo kinds: CSpriteButton vmi, CSprite si, IInput class");
@@ -355,6 +361,19 @@ RttiResult rtti_section(const char* out2) {
     check(real_classify(two_s, rd<uintptr_t>(two_s), &ci) == 1 && ci.pos && ci.pos_delta == 0 && ci.sprite &&
               !ci.text,
           "rtti: a repeated base: the CSprite part has no text");
+    // ui-walk-text: the per-glyph text classes are folded (CExplodedTextObject and a class deriving from it), a plain
+    // CTextObject is not
+    CExplodedTextObject* ex = new CExplodedTextObject();
+    CRipplingTextObject* rip = new CRipplingTextObject();
+    ci = ClassInfo{};
+    check(real_classify(up(ex), rd<uintptr_t>(up(ex)), &ci) == 1 && ci.pos && ci.text && ci.exploded,
+          "rtti: CExplodedTextObject is folded (a text)");
+    ci = ClassInfo{};
+    check(real_classify(up(rip), rd<uintptr_t>(up(rip)), &ci) == 1 && ci.text && ci.exploded,
+          "rtti: CRipplingTextObject (derived) is folded");
+    ci = ClassInfo{};
+    check(real_classify(up(label), rd<uintptr_t>(up(label)), &ci) == 1 && ci.text && !ci.exploded,
+          "rtti: a plain CTextObject is not folded");
 
     // a tree: manager -> main menu (an embedded CBasePositionableObject root at +0x7c8, like the game's) with those
     // children, an unclassifiable one (vptr into the image, no typeinfo: walked kFUncertain) and one whose first
@@ -509,6 +528,10 @@ int main(int argc, char** argv) {
     g_classes.back().ci.popup = true;
     for (FakeClass& c : g_classes)
         if (c.vptr == vt_popup) c.ci.popup = true;
+    // ui-walk-text: a per-glyph text (its glyphs: a holder, a CPoppingObject per glyph, the glyph's CTextObject)
+    uintptr_t vt_exploded = def_class("19CExplodedTextObject", true, 0, false, 0, true, false);
+    g_classes.back().ci.exploded = true;
+    uintptr_t vt_popping = def_class("14CPoppingObject", true, 0, false, 0, false, false);
 
     // manager -> [main menu -> [lobby], rules popup -> [tower panel], placement, alert (drawn popup, the top)]
     uintptr_t mgr = make_screen(vt_mgr, "ScreenManager", 0x170);
@@ -814,19 +837,55 @@ int main(int argc, char** argv) {
         return c.empty() ? 0.0 : c[static_cast<size_t>(q * (c.size() - 1))] / 1000.0;
     };
 
-    // ui-tree-2: the record cap. 1100 more widgets under the main menu (the bottom of the stack): the popups and every
-    // screen above the menu keep all their widgets, the menu is cut (kSCut), the slot says truncated
+    // ui-walk-text: the record cap and the per-glyph text. Under the main menu (the bottom of the stack), after its
+    // buttons: 3000 sprites (6 groups of 500: a widget lists at most kMaxChildren children), then an exploded text of
+    // 40 glyphs (the game's shape: the text object -> a holder -> a CPoppingObject per glyph -> the glyph's
+    // CTextObject), then a button and a text last in walk order. The old cap (walk order) dropped everything after
+    // the first ~1000 sprites; now the exploded text is one record, every button and text survives, only sprites are
+    // cut, the popups and the lobby keep every widget.
     uint32_t lobby_recs = w->last_scr[1].n_recs, alert_recs = w->last_scr[5].n_recs;
-    for (int g = 0; g < 4; ++g) {  // 4 groups of 275 (a widget lists at most kMaxChildren children)
+    for (int g = 0; g < 6; ++g) {
         uintptr_t grp = alloc(0x138);
         init_pos(grp, vt_sprite, 0, 0, 0, 0);
         add_child(root, grp);
-        for (int i = 0; i < 275; ++i) {
+        for (int i = 0; i < 500; ++i) {
             uintptr_t s = alloc(0x138);
             init_pos(s, vt_sprite, static_cast<float>(i % 30) * 30, static_cast<float>(i / 30) * 20, 16, 16);
+            set_sprite(s, "room_card_bg", 0xffffffffu);
             add_child(grp, s);
         }
     }
+    const char* kExploded = "Powers do not cost energy in Yellow Stadium room";  // 40 glyphs, 48 bytes (a long text)
+    uintptr_t ext = alloc(0x1c8);
+    init_pos(ext, vt_exploded, 200, 150, 88, 20);
+    put_string(ext + TXT_TEXT, kExploded);
+    add_child(root, ext);
+    uintptr_t holder = alloc(0xc8);
+    init_pos(holder, vt_pos, 0, 0, 0, 0);
+    add_child(ext, holder);
+    uint32_t n_glyphs = 0;
+    for (const char* c = kExploded; *c; ++c) {
+        if (*c == ' ') continue;  // RefreshVertices: whitespace makes no glyph
+        uintptr_t pop = alloc(0x100);
+        init_pos(pop, vt_popping, static_cast<float>(n_glyphs) * 2, 0, 0, 0);
+        add_child(holder, pop);
+        uintptr_t glyph = alloc(0x1a8);
+        init_pos(glyph, vt_text, 0, 0, 8, 10);
+        put_string(glyph + TXT_TEXT, std::string(1, *c));
+        add_child(pop, glyph);
+        ++n_glyphs;
+    }
+    check(n_glyphs == 40, "the planted exploded text has 40 glyphs");
+    uintptr_t late = alloc(0x240);
+    wr<uintptr_t>(late, 0, vt_btn);
+    put_string(late + BTN_NAME, "LateButton");
+    init_pos(late + 0x108, vt_btn2, 480, 20, 40, 30);
+    set_sprite(late + 0x108, "blue_close_icon", 0xffffffffu);
+    add_child(root, late + 0x108);
+    uintptr_t late_t = alloc(0x1a8);
+    init_pos(late_t, vt_text, 0, 0, 30, 10);
+    put_string(late_t + TXT_TEXT, "Entry Cost");
+    add_child(late + 0x108, late_t);
     update_world(root, 0, 0);
     uint8_t* seg2 = static_cast<uint8_t*>(calloc(1, kSegBytes));
     Walker* w2 = new Walker();
@@ -840,19 +899,77 @@ int main(int argc, char** argv) {
     }
     std::sort(cap_cost.begin(), cap_cost.end());
     const UiSlotHdr& th = w2->last_hdr;
+    const UiRec* R = w2->last_recs;
     check((th.flags & kSlotTruncated) && th.dropped > 0 && th.n_recs == kMaxRecs, "cap: truncated, dropped counted");
+    check(th.cut_button == 0 && th.cut_text == 0 && th.cut_sprite > 0 && th.cut_unwalked == 0 &&
+              th.dropped == th.cut_sprite + th.cut_other && th.walked == th.n_recs + th.dropped,
+          "cap: only sprites / decoration cut, counted per class");
     check((w2->last_scr[0].flags & kSCut) && !(w2->last_scr[5].flags & kSCut) && !(w2->last_scr[1].flags & kSCut),
           "cap: only the bottom screen is cut");
     check(w2->last_scr[5].n_recs == alert_recs && w2->last_scr[1].n_recs == lobby_recs && w2->last_scr[2].n_recs == 2,
           "cap: the popups and the lobby keep every widget");
-    check(th.n_long == 1, "cap: the alert's long text kept");
+    // the compacted records: parents before children, in the same screen, the screens' ranges contiguous
+    bool order_ok = true;
+    for (uint32_t i = 0; i < th.n_recs; ++i) {
+        const UiRec& r = R[i];
+        if (r.parent != kNoParent && (r.parent >= i || R[r.parent].screen != r.screen)) order_ok = false;
+    }
+    uint32_t covered = 0;
+    for (uint32_t s = 0; s < th.n_screens; ++s) {
+        const UiScreen& sc = w2->last_scr[s];
+        for (uint32_t i = sc.first_rec; i < sc.first_rec + sc.n_recs && i < th.n_recs; ++i)
+            if (R[i].screen != s) order_ok = false;
+        covered += sc.n_recs;
+    }
+    check(order_ok && covered == th.n_recs, "cap: parents remapped, screen ranges contiguous");
+    auto find2 = [&](const char* name, const char* text) -> const UiRec* {
+        for (uint32_t i = 0; i < th.n_recs; ++i) {
+            if (name && strcmp(R[i].name, name) == 0) return &R[i];
+            if (text && strcmp(R[i].text, text) == 0) return &R[i];
+        }
+        return nullptr;
+    };
+    const UiRec* lb2 = find2("LateButton", nullptr);
+    check(lb2 && !strcmp(lb2->sprite, "blue_close_icon") && find2(nullptr, "Entry Cost") &&
+              find2("PlayButton", nullptr) && find2(nullptr, "Bloons TD Battles"),
+          "cap: the button after the 3000 sprites survives with its label and sprite; the menu's buttons too");
+    const UiRec* ex = nullptr;
+    uint32_t ex_idx = 0, glyph_recs = 0, popping_recs = 0;
+    for (uint32_t i = 0; i < th.n_recs; ++i) {
+        if (R[i].obj == ext) {
+            ex = &R[i];
+            ex_idx = i;
+        }
+        if (R[i].cls < w2->n_classes() && !strcmp(w2->class_name(R[i].cls), "14CPoppingObject")) ++popping_recs;
+        if (R[i].text[0] && !R[i].text[1]) ++glyph_recs;
+    }
+    bool ex_kids = false;
+    for (uint32_t i = 0; i < th.n_recs; ++i)
+        if (ex && R[i].parent == ex_idx) ex_kids = true;
+    check(ex && (ex->flags & kFFolded) && (ex->flags & kFChildrenCut) && (ex->flags & kFText) &&
+              ex->xkind == kXExplodedText && (ex->xval & 0xffffffffu) == 81 && (ex->xval >> 32) == 40 &&
+              ex->n_children == 1 && !ex_kids && popping_recs == 0 && glyph_recs == 0,
+          "exploded text: one record, its holder + 40 poppers + 40 glyphs counted, none walked");
+    check(th.folded_recs == 1 && th.folded == 81, "exploded text: the slot's folded counts");
+    bool ex_long = false;
+    for (uint32_t k = 0; k < th.n_long; ++k)
+        if (w2->last_long[k].rec == ex_idx && !strcmp(w2->last_long[k].text, kExploded)) ex_long = true;
+    check(ex_long && th.n_long == 2, "exploded text: the whole string in the long-text table (and the alert's)");
 
     printf("{\"widgets\": %u, \"screens\": %u, \"roots\": %u, \"iterations\": %d, \"p50_us\": %.1f, "
-           "\"p95_us\": %.1f, \"max_us\": %.1f, \"cap_widgets\": %u, \"cap_dropped\": %u, \"cap_p50_us\": %.1f, "
-           "\"cap_p95_us\": %.1f, \"rtti_widgets\": %u, \"rtti_uncertain\": %u, \"dyncast_base_null\": %d, "
-           "\"dyncast_exact_found\": %d, \"failures\": %d}\n",
+           "\"p95_us\": %.1f, \"max_us\": %.1f, \"cap_widgets\": %u, \"cap_walked\": %u, \"cap_dropped\": %u, "
+           "\"cap_cut_button\": %u, \"cap_cut_text\": %u, \"cap_cut_sprite\": %u, \"cap_cut_other\": %u, "
+           "\"folded_recs\": %u, \"folded\": %u, \"cap_p50_us\": %.1f, \"cap_p95_us\": %.1f, \"cap_max_us\": %.1f, "
+           "\"rtti_widgets\": %u, \"rtti_uncertain\": %u, \"dyncast_base_null\": %d, \"dyncast_exact_found\": %d, "
+           "\"failures\": %d}\n",
            sh.n_recs, sh.n_screens, sh.n_roots, iters, pct(cost, 0.5), pct(cost, 0.95), pct(cost, 1.0), th.n_recs,
-           th.dropped, pct(cap_cost, 0.5), pct(cap_cost, 0.95), rres.widgets, rres.uncertain, rres.dyncast_null,
-           rres.dyncast_exact, g_fail);
+           th.walked, th.dropped, th.cut_button, th.cut_text, th.cut_sprite, th.cut_other, th.folded_recs, th.folded,
+           pct(cap_cost, 0.5), pct(cap_cost, 0.95), pct(cap_cost, 1.0), rres.widgets, rres.uncertain,
+           rres.dyncast_null, rres.dyncast_exact, g_fail);
+    if (argc > 5) {  // the cap segment too (tests/live/test_ui_tree.py parses it)
+        FILE* f = fopen(argv[5], "wb");
+        if (!f || fwrite(seg2, 1, kSegBytes, f) != kSegBytes) check(false, "write the cap segment");
+        if (f) fclose(f);
+    }
     return g_fail ? 1 : 0;
 }

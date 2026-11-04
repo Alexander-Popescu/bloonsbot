@@ -483,6 +483,30 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("ui.lobby_next", 0x100558600, r"cmp\s+dword ptr \[rax \+ 0x10\], -0x1", "CLobbyScreen::Process: module +0x10 next state (-1 none)"),
     # ui-tree-2: Steam overlay (CSteamInterface::OnGameOverlay is empty; the recorder hooks the callback's Run slot)
     ("ui.overlay_run", 0x100936A25, r"mov\s+rdi, qword ptr \[rdi \+ 0x10\]", "CCallback<CSteamInterface, GameOverlayActivated_t>::Run(param): calls the bound member with param"),
+    # ui-walk-text: CExplodedTextObject (a CTextObject: typeinfo si -> CTextObject, ui_rtti_explodedtext_base) draws its
+    # own +0xf8 string as one CTextObject per glyph. RefreshVertices: holder = new CBasePositionableObject (0xc8) at
+    # +0x1a8, SetParent(holder, this); for every code point of +0xf8 that is not whitespace a new CTextObject (0x1a8)
+    # with that one glyph (SetText vtbl+0x1f0), SetParent(glyph, holder), pushed to the vector<CTextObject*> +0x1b0.
+    # CExplodedPoppingObject::AddExplodedText wraps each glyph of +0x1b0 in a new CPoppingObject (AddItem: the popper's
+    # parent = the glyph's parent = the holder, then SetParent(glyph, popper)). So the whole text is the record's own
+    # CTextObject text; its subtree (holder + a popper and a glyph per letter) is not walked (kFFolded).
+    ("ui.exploded_src", 0x1007FF6C2, r"lea\s+r14, \[rbx \+ 0xf8\]", "CExplodedTextObject::RefreshVertices: the glyphs come from its own CTextObject +0xf8 string"),
+    ("ui.exploded_count", 0x1007FF6DD, r"call\s+0x100938523", "RefreshVertices: count_text_details(+0xf8): the glyph count"),
+    ("ui.exploded_space", 0x1007FF7EB, r"call\s+0x100822c3f", "RefreshVertices: StringHelper::IsWhitespace: a space makes no glyph"),
+    ("ui.exploded_holder_new", 0x1007FF658, r"mov\s+edi, 0xc8", "RefreshVertices: the holder = operator new(0xc8) CBasePositionableObject"),
+    ("ui.exploded_holder_store", 0x1007FF66D, r"mov\s+qword ptr \[rbx \+ 0x1a8\], r14", "RefreshVertices: +0x1a8 = the holder"),
+    ("ui.exploded_holder_parent", 0x1007FF67A, r"call\s+0x10073e8e2", "RefreshVertices: SetParent(holder, this)"),
+    ("ui.exploded_glyph_new", 0x1007FF8D2, r"mov\s+edi, 0x1a8", "RefreshVertices: a glyph = operator new(0x1a8)"),
+    ("ui.exploded_glyph_ctor", 0x1007FF8E2, r"call\s+0x100939b50", "RefreshVertices: CTextObject::CTextObject() (one per glyph)"),
+    ("ui.exploded_glyph_text", 0x1007FF922, r"call\s+qword ptr \[rax \+ 0x1f0\]", "RefreshVertices: glyph->SetText(the one code point)"),
+    ("ui.exploded_glyph_holder", 0x1007FF9F0, r"mov\s+rsi, qword ptr \[rbx \+ 0x1a8\]", "RefreshVertices: the glyph's parent = the holder +0x1a8"),
+    ("ui.exploded_glyph_parent", 0x1007FF9FA, r"call\s+0x10073e8e2", "RefreshVertices: SetParent(glyph, holder)"),
+    ("ui.exploded_glyph_push", 0x1007FFA12, r"mov\s+qword ptr \[r13\], r14", "RefreshVertices: glyph pushed to the vector<CTextObject*> +0x1b0"),
+    ("ui.exploded_pop_glyphs", 0x100580136, r"mov\s+r15, qword ptr \[rbx \+ 0x1b0\]", "CExplodedPoppingObject::AddExplodedText: for each glyph of +0x1b0"),
+    ("ui.exploded_pop_add", 0x10058014C, r"call\s+0x100580022", "AddExplodedText: AddItem(glyph)"),
+    ("ui.exploded_pop_parent", 0x1005800CB, r"mov\s+rsi, qword ptr \[r15 \+ 0x20\]", "AddItem: the new CPoppingObject's parent = the glyph's parent (the holder)"),
+    ("ui.exploded_pop_wrap", 0x1005800EC, r"call\s+0x10073e8e2", "AddItem: SetParent(glyph, the CPoppingObject)"),
+    ("ui.rippling_is_exploded", 0x10046742A, r"lea\s+rax, \[rip \+ 0x7ec1c7\]", "CRipplingTextObject ctor: the CExplodedTextObject vtable first (a derived exploded text)"),
     # players record (btv-memscreen): SMatchMetadata travels inside SGameScreenPacket (+0xaf8), which CGame::Init copies
     # to CGame+0xe8 (game.packet_copy), so the names are at CGame+0xe8+0xaf8+0x160+0x68*i (std::string). Not inside
     # CGameScreen: CGameScreen::EnterSpectateGame is static (rdi = the string, rdx = the SMatchMetadata by reference).
@@ -970,6 +994,8 @@ DATA_SYMBOLS: dict[str, int] = {
     "typeinfo for CPopupScreenBase": 0x100C39FF0,
     "typeinfo for CTowerPlacementScreen": 0x100C33A78,
     "typeinfo for CLobbyScreen": 0x100C34C08,
+    # ui-walk-text: the per-glyph text (its subtree is folded into its own record)
+    "typeinfo for CExplodedTextObject": 0x100C53818,
 }
 
 # Game functions the recorder CALLS (btv-headless): emitted as CALL_<ident>; the symbol must sit at the address.
@@ -1201,6 +1227,10 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "ui_rtti_spritebutton_base1_flags": (0x100C5A578, "<q", 0x10802),
     "ui_rtti_compoundbutton_count": (0x100C59D54, "<I", 2),
     "ui_rtti_compoundbutton_base1_flags": (0x100C59D70, "<q", 0x10802),
+    # ui-walk-text: typeinfo for CExplodedTextObject is a __si_class_type_info whose base (+0x10) is CTextObject;
+    # CRipplingTextObject's (0x100c283b0) is CExplodedTextObject
+    "ui_rtti_explodedtext_base": (0x100C53828, "<Q", 0x100C5E338),
+    "ui_rtti_rippling_base": (0x100C283C0, "<Q", 0x100C53818),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by

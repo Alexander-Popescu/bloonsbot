@@ -230,7 +230,9 @@ enum : uint16_t {
     //   R_UI      (layout v1, no longer written: 80-byte screens, 240-byte records)
     //   R_UI2     <QQIIIIII frame wall_ns n_recs n_screens top_screen flags walk_ns dropped, then the 128-byte UiGeom,
     //             n_screens x UiScreen (96), n_recs x UiRec (272), u32 n_long, n_long x UiLongText (512)
-    //             (tools/trace/ui_walk.h layout v2, ui-tree-2)
+    //             (tools/trace/ui_walk.h layout v2, ui-tree-2); layout 3 (ui-walk-text) appends u32 n_cut = 8, then
+    //             n_cut u32: walked cut_button cut_text cut_sprite cut_other cut_unwalked folded_recs folded (the
+    //             UiSlotHdr cut counts; a reader of layout 2 ignores the trailing bytes)
     //   R_UICLASS <HH id len, then len bytes: the class table entry id (Itanium typeinfo name), once per trace file
     //             before the first R_UI2 that uses it
     R_UI = 25,
@@ -1553,7 +1555,7 @@ uint32_t g_match_counter = 0;
 
 // ---------------------------------------------------------------------------------------------------------------
 // UI widget tree (ui-tree-dylib; walker, offsets and evidence: tools/trace/ui_walk.h; reader: bloonsim/live/ui_tree.py).
-// Rides on the screen feature: when the screen segment is open, a second segment (default /btdb_ui, ~2.3 MiB) gets,
+// Rides on the screen feature: when the screen segment is open, a second segment (default /btdb_ui, ~4.4 MiB) gets,
 // after every DrawView, the widget tree of every screen in the manager's tree (8 snapshot slots, seqlock per slot),
 // plus an append-only class table and the window mapping (UiGeom: NSGLView inputScale / inputOffset / trueHeight,
 // the window frame and the view's rect, the window / app state bits, written by a 0.25 s timer on the main run loop,
@@ -1575,7 +1577,7 @@ struct Ui {
     CFRunLoopTimerRef geo_timer = nullptr;
     uintptr_t ti_pos = 0, ti_btn = 0, ti_txt = 0, ti_input = 0, ti_tower = 0, ti_bloon = 0, ti_shop = 0,
               ti_toggle = 0, ti_boost = 0, ti_power = 0, ti_panel = 0, ti_sprite = 0, ti_popup = 0, ti_place = 0,
-              ti_lobby = 0;
+              ti_lobby = 0, ti_exploded = 0;
     // ui-tree-2: the Steam overlay callback hook (UiGeom.overlay; written on the thread that runs Steam callbacks)
     bool overlay_hooked = false;
     uint32_t overlay = btdb_ui::kOverlayNone;
@@ -1886,9 +1888,10 @@ void ui_open() {
     g_ui.ti_popup = slid(D_typeinfo_for_CPopupScreenBase);
     g_ui.ti_place = slid(D_typeinfo_for_CTowerPlacementScreen);
     g_ui.ti_lobby = slid(D_typeinfo_for_CLobbyScreen);
+    g_ui.ti_exploded = slid(D_typeinfo_for_CExplodedTextObject);  // ui-walk-text: per-glyph text, folded
     for (uintptr_t ti : {g_ui.ti_pos, g_ui.ti_btn, g_ui.ti_txt, g_ui.ti_input, g_ui.ti_tower, g_ui.ti_bloon,
                          g_ui.ti_shop, g_ui.ti_toggle, g_ui.ti_boost, g_ui.ti_power, g_ui.ti_panel, g_ui.ti_sprite,
-                         g_ui.ti_popup, g_ui.ti_place, g_ui.ti_lobby}) {
+                         g_ui.ti_popup, g_ui.ti_place, g_ui.ti_lobby, g_ui.ti_exploded}) {
         uintptr_t tv = rd<uintptr_t>(ti, 0);
         if (tv != g_ui.abi_vt[0] && tv != g_ui.abi_vt[1] && tv != g_ui.abi_vt[2]) {
             logf("ui: typeinfo at %#lx has vtable %#lx (not libc++abi's): ui segment off", (unsigned long)unslid(ti),
@@ -1909,6 +1912,7 @@ void ui_open() {
     T.input = g_ui.ti_input;
     T.sprite = g_ui.ti_sprite;
     T.popup = g_ui.ti_popup;
+    T.exploded = g_ui.ti_exploded;
     const std::pair<uintptr_t, uint8_t> wk[] = {{g_ui.ti_shop, btdb_ui::kXShopCard},   {g_ui.ti_tower, btdb_ui::kXTowerButton},
                                                 {g_ui.ti_bloon, btdb_ui::kXBloonButton}, {g_ui.ti_toggle, btdb_ui::kXToggle},
                                                 {g_ui.ti_boost, btdb_ui::kXIncomeBoost}, {g_ui.ti_power, btdb_ui::kXPower}};
@@ -2075,6 +2079,11 @@ void ui_trace_record(uint64_t now) {
     uint32_t n_long = sh.n_long < kMaxLong ? sh.n_long : kMaxLong;
     r.u32(n_long);
     r.bytes(w.last_long, n_long * sizeof(UiLongText));
+    // layout 3: the cut counts (a layout-2 reader stops after the long texts)
+    r.u32(8);
+    for (uint32_t v : {sh.walked, sh.cut_button, sh.cut_text, sh.cut_sprite, sh.cut_other, sh.cut_unwalked,
+                       sh.folded_recs, sh.folded})
+        r.u32(v);
     put(R_UI2, r.b);
     {
         std::lock_guard<std::mutex> lk(g_out.mu);
@@ -2190,11 +2199,13 @@ void ui_on_frame(uintptr_t mgr, uint64_t now) {
     if (first_log || (g_ui.last_log_ns && now - g_ui.last_log_ns > kUiLogEveryNs)) {
         g_ui.logged_first = true;
         g_ui.last_log_ns = now;
-        logf("ui walk: %llu walks, mean %.1f us, max %.1f us, over 1 ms %u; last: %u widgets %u roots %u screens "
-             "%u classes dropped %u flags %#x; trace records %llu",
+        logf("ui walk: %llu walks, mean %.1f us, max %.1f us, over 1 ms %u; last: %u widgets (walked %u) %u roots "
+             "%u screens %u classes dropped %u (button %u text %u sprite %u other %u unwalked %u) folded %u texts / "
+             "%u nodes, flags %#x; trace records %llu",
              (unsigned long long)g_ui.walks, g_ui.walks ? g_ui.sum_ns / 1000.0 / g_ui.walks : 0.0,
-             g_ui.w->hdr()->walk_ns_max / 1000.0, g_ui.over_1ms, sh.n_recs, sh.n_roots, sh.n_screens,
-             g_ui.w->n_classes(), sh.dropped, sh.flags, (unsigned long long)g_ui.file_records);
+             g_ui.w->hdr()->walk_ns_max / 1000.0, g_ui.over_1ms, sh.n_recs, sh.walked, sh.n_roots, sh.n_screens,
+             g_ui.w->n_classes(), sh.dropped, sh.cut_button, sh.cut_text, sh.cut_sprite, sh.cut_other,
+             sh.cut_unwalked, sh.folded_recs, sh.folded, sh.flags, (unsigned long long)g_ui.file_records);
     }
     ui_trace_record(now);
 }

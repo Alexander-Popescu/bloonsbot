@@ -49,6 +49,8 @@
   "ui_reshape_minus_one": -1.0,
   "ui_rtti_compoundbutton_base1_flags": 67586,
   "ui_rtti_compoundbutton_count": 2,
+  "ui_rtti_explodedtext_base": 4307936056,
+  "ui_rtti_rippling_base": 4307892248,
   "ui_rtti_spritebutton_base0": 4307865440,
   "ui_rtti_spritebutton_base0_flags": 2,
   "ui_rtti_spritebutton_base1": 4307918936,
@@ -85,6 +87,7 @@
   "typeinfo for CBaseScreen": 4307873232,
   "typeinfo for CBloonButton": 4307639048,
   "typeinfo for CBloonsTD5Game": 4307460112,
+  "typeinfo for CExplodedTextObject": 4307892248,
   "typeinfo for CGameScreen": 4307746800,
   "typeinfo for CIncomeBoostButton": 4307646728,
   "typeinfo for CLobbyScreen": 4307766280,
@@ -2486,6 +2489,108 @@
    "meaning": "CCallback<CSteamInterface, GameOverlayActivated_t>::Run(param): calls the bound member with param",
    "name": "ui.overlay_run",
    "pattern": "mov\\s+rdi, qword ptr \\[rdi \\+ 0x10\\]"
+  },
+  {
+   "address": "0x1007ff6c2",
+   "meaning": "CExplodedTextObject::RefreshVertices: the glyphs come from its own CTextObject +0xf8 string",
+   "name": "ui.exploded_src",
+   "pattern": "lea\\s+r14, \\[rbx \\+ 0xf8\\]"
+  },
+  {
+   "address": "0x1007ff6dd",
+   "meaning": "RefreshVertices: count_text_details(+0xf8): the glyph count",
+   "name": "ui.exploded_count",
+   "pattern": "call\\s+0x100938523"
+  },
+  {
+   "address": "0x1007ff7eb",
+   "meaning": "RefreshVertices: StringHelper::IsWhitespace: a space makes no glyph",
+   "name": "ui.exploded_space",
+   "pattern": "call\\s+0x100822c3f"
+  },
+  {
+   "address": "0x1007ff658",
+   "meaning": "RefreshVertices: the holder = operator new(0xc8) CBasePositionableObject",
+   "name": "ui.exploded_holder_new",
+   "pattern": "mov\\s+edi, 0xc8"
+  },
+  {
+   "address": "0x1007ff66d",
+   "meaning": "RefreshVertices: +0x1a8 = the holder",
+   "name": "ui.exploded_holder_store",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x1a8\\], r14"
+  },
+  {
+   "address": "0x1007ff67a",
+   "meaning": "RefreshVertices: SetParent(holder, this)",
+   "name": "ui.exploded_holder_parent",
+   "pattern": "call\\s+0x10073e8e2"
+  },
+  {
+   "address": "0x1007ff8d2",
+   "meaning": "RefreshVertices: a glyph = operator new(0x1a8)",
+   "name": "ui.exploded_glyph_new",
+   "pattern": "mov\\s+edi, 0x1a8"
+  },
+  {
+   "address": "0x1007ff8e2",
+   "meaning": "RefreshVertices: CTextObject::CTextObject() (one per glyph)",
+   "name": "ui.exploded_glyph_ctor",
+   "pattern": "call\\s+0x100939b50"
+  },
+  {
+   "address": "0x1007ff922",
+   "meaning": "RefreshVertices: glyph->SetText(the one code point)",
+   "name": "ui.exploded_glyph_text",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x1f0\\]"
+  },
+  {
+   "address": "0x1007ff9f0",
+   "meaning": "RefreshVertices: the glyph's parent = the holder +0x1a8",
+   "name": "ui.exploded_glyph_holder",
+   "pattern": "mov\\s+rsi, qword ptr \\[rbx \\+ 0x1a8\\]"
+  },
+  {
+   "address": "0x1007ff9fa",
+   "meaning": "RefreshVertices: SetParent(glyph, holder)",
+   "name": "ui.exploded_glyph_parent",
+   "pattern": "call\\s+0x10073e8e2"
+  },
+  {
+   "address": "0x1007ffa12",
+   "meaning": "RefreshVertices: glyph pushed to the vector<CTextObject*> +0x1b0",
+   "name": "ui.exploded_glyph_push",
+   "pattern": "mov\\s+qword ptr \\[r13\\], r14"
+  },
+  {
+   "address": "0x100580136",
+   "meaning": "CExplodedPoppingObject::AddExplodedText: for each glyph of +0x1b0",
+   "name": "ui.exploded_pop_glyphs",
+   "pattern": "mov\\s+r15, qword ptr \\[rbx \\+ 0x1b0\\]"
+  },
+  {
+   "address": "0x10058014c",
+   "meaning": "AddExplodedText: AddItem(glyph)",
+   "name": "ui.exploded_pop_add",
+   "pattern": "call\\s+0x100580022"
+  },
+  {
+   "address": "0x1005800cb",
+   "meaning": "AddItem: the new CPoppingObject's parent = the glyph's parent (the holder)",
+   "name": "ui.exploded_pop_parent",
+   "pattern": "mov\\s+rsi, qword ptr \\[r15 \\+ 0x20\\]"
+  },
+  {
+   "address": "0x1005800ec",
+   "meaning": "AddItem: SetParent(glyph, the CPoppingObject)",
+   "name": "ui.exploded_pop_wrap",
+   "pattern": "call\\s+0x10073e8e2"
+  },
+  {
+   "address": "0x10046742a",
+   "meaning": "CRipplingTextObject ctor: the CExplodedTextObject vtable first (a derived exploded text)",
+   "name": "ui.rippling_is_exploded",
+   "pattern": "lea\\s+rax, \\[rip \\+ 0x7ec1c7\\]"
   },
   {
    "address": "0x1004c13b8",

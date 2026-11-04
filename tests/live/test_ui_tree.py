@@ -69,11 +69,12 @@ class SegWriter:
                          g.overlay_events)
 
     def publish(self, screens: list[bytes], recs: list[bytes], *, frame: int = 1, top: int = 0, flags: int = 0,
-                dropped: int = 0, torn: bool = False, longs: list[bytes] = ()) -> None:
+                dropped: int = 0, torn: bool = False, longs: list[bytes] = (), cut: dict | None = None) -> None:
         k = self.k
         base = U.SLOTS_OFF + (k % U.N_SLOTS) * U.SLOT_BYTES
+        cv = [int((cut or {}).get(key, 0)) for key in U.CUT_KEYS]
         U.SLOT_HDR.pack_into(self.buf, base, 2 * k + 1, frame, 123, len(recs), len(screens), flags, 5000, 1, top,
-                             dropped, 0, len(longs), 0)
+                             dropped, 0, len(longs), 0, *cv)
         for i, s in enumerate(screens):
             o = base + U.SCREENS_OFF + i * U.SCREEN.size
             self.buf[o:o + U.SCREEN.size] = s
@@ -145,11 +146,20 @@ def planted() -> SegWriter:
 # ======================================================================================================================
 def test_layout_sizes_match_the_walker():
     h = (ROOT / "tools" / "trace" / "ui_walk.h").read_text(encoding="utf-8")
-    assert "sizeof(UiRec) == 272" in h and "sizeof(UiScreen) == 96" in h and "sizeof(UiSlotHdr) == 64" in h
+    assert "sizeof(UiRec) == 272" in h and "sizeof(UiScreen) == 96" in h and "sizeof(UiSlotHdr) == 128" in h
     assert "sizeof(UiGeom) == 128" in h and "sizeof(UiSegHdr) == 256" in h and "sizeof(UiLongText) == 512" in h
-    assert "kSlotBytes == 290816 && kSegBytes == 2363392" in h and f'kMagic[9] = "{U.MAGIC.decode()}"' in h
-    assert U.REC.size == 272 and U.SCREEN.size == 96 and U.SLOT_HDR.size == 64 and U.GEOM.size == 128
-    assert U.SLOT_BYTES == 290816 and U.SEG_BYTES == 2363392
+    assert "kSlotBytes == 569344 && kSegBytes == 4591616" in h and f'kMagic[9] = "{U.MAGIC.decode()}"' in h
+    assert U.REC.size == 272 and U.SCREEN.size == 96 and U.SLOT_HDR.size == 128 and U.GEOM.size == 128
+    assert U.SLOT_BYTES == 569344 and U.SEG_BYTES == 4591616
+    # layout 3: the slot header's cut counts in UiSlotHdr order, the folded flag, the exploded-text kind
+    body = h[h.index("struct UiSlotHdr"):h.index("struct UiLongText")]
+    fields = re.findall(r"uint32_t (\w+);", body)
+    assert fields[-8:] == ["walked", "cut_button", "cut_text", "cut_sprite", "cut_other", "cut_unwalked",
+                           "folded_recs", "folded"]
+    assert [f.replace("cut_", "") for f in fields[-8:]] == list(U.CUT_KEYS)
+    assert re.search(r"constexpr uint16_t kFFolded = 1u << (\d+);", h).group(1) == str(U.F_FOLDED.bit_length() - 1)
+    assert int(re.search(r"constexpr uint8_t kXExplodedText = (\d+);", h).group(1)) == U.X_EXPLODED_TEXT
+    assert int(re.search(r"constexpr uint32_t kMaxWalk = (\d+);", h).group(1)) >= U.MAX_RECS
     for name, val in (("kMaxRecs", U.MAX_RECS), ("kMaxScreens", U.MAX_SCREENS), ("kMaxClasses", U.MAX_CLASSES),
                       ("kStrLen", U.STR_LEN), ("kExtraLen", U.EXTRA_LEN), ("kClassLen", U.CLASS_LEN),
                       ("kSlots", U.N_SLOTS), ("kMaxLong", U.MAX_LONG), ("kLongLen", U.LONG_LEN),
@@ -267,6 +277,39 @@ def test_layout_mismatch_is_loud():
     struct.pack_into("<I", w.buf, 28, 160)  # rec_size of another build
     with pytest.raises(ValueError, match="layout mismatch"):
         U.UITree.from_buffer(w.buf).snapshot()
+    old = planted()
+    old.buf[0:8] = b"BTDBUI02"  # a layout-2 recorder still installed: loud, not "no snapshot yet"
+    with pytest.raises(ValueError, match="BTDBUI02"):
+        U.UITree.from_buffer(old.buf).snapshot()
+
+
+def test_cut_counts_and_the_folded_text_in_the_segment():
+    title = "Powers do not cost energy"
+    glyphs = sum(1 for c in title if c != " ")
+    w = SegWriter(CLASSES)
+    cut = {"walked": 2400, "button": 0, "text": 0, "sprite": 352, "other": 0, "unwalked": 0, "folded_recs": 1,
+           "folded": 1 + 2 * glyphs}
+    w.publish([pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_TOP | U.S_CUT, n=2)],
+              [pack_rec(C["CSprite"], (0, 0, 512, 384)),
+               pack_rec(C["CTextObject"], (100, 70, 90, 20), parent=0, depth=1, text=title, xkind=U.X_EXPLODED_TEXT,
+                        xval=(1 + 2 * glyphs) | (glyphs << 32),
+                        flags=U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_TEXT | U.F_FOLDED | U.F_CHILDREN_CUT)],
+              flags=U.SLOT_TRUNCATED, dropped=352, cut=cut)
+    s = U.UITree.from_buffer(w.buf).snapshot()
+    assert s.cut == cut and s.cut_buttons == 0 and s.truncated and s.truncated_screens == ("CMainMenuScreen",)
+    assert s.raw["cut"] == cut
+    t = s.first(text="^Powers do not cost energy$")
+    assert s.exploded_texts() == [t] and t.extra["exploded"] and t.extra["glyphs"] == glyphs
+    assert t.extra["folded"] == 1 + 2 * glyphs and "folded" in U.flag_names(t.extra["flags"])
+    d = U.dump_dict(U.UITree.from_buffer(w.buf))
+    assert d["snapshot"]["cut"] == cut and d["snapshot"]["exploded_texts"][0]["text"] == title
+    text = U.format_dump(d)
+    assert "cut: walked 2400" in text and "sprite 352" in text and repr(title) in text
+    # a real record keeps the counts (raw.cut) and decodes them again; a layout-2 record has none
+    rec = U.record_json(s, session="x")
+    assert rec["raw"]["cut"] == cut and U.snapshot_from_record(rec).cut == cut
+    old = U.load_record(FIX / "real_main_menu.json")
+    assert old.cut == {} and "cut" not in U.record_json(old)["raw"]
 
 
 # ======================================================================================================================
@@ -337,14 +380,17 @@ def test_trace_records(tmp_path):
               pack_rec(C["CTextObject"], (100, 100, 300, 40), parent=0, depth=1, text=msg,
                        flags=U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_TEXT | U.F_TEXT_CUT, vflags=U.V_LONG))
         longs = struct.pack("<I", 1) + pack_long(2, msg)
+        # layout 3 appends the cut counts (the second record); a layout-2 record ends after the long texts
+        trailer = struct.pack("<9I", 8, 3, 0, 0, 0, 0, 0, 1, 5) if frame == 11 else b""
         recs.append((U.R_UI2, U.UI_META.pack(frame, 1000 * frame, 3, 1, 0, 0, 900, 0) + bytes(geom) + scr + rr +
-                     longs))
+                     longs + trailer))
     recs.insert(3, (99, b"\x00" * 3))  # some other record type between: skipped
     recs.insert(4, (U.R_UI, b"\x00" * 64))  # a layout-1 record: skipped
     p = tmp_path / "m.btrace"
     write_trace(p, recs)
     snaps = list(U.iter_trace_snapshots(p))
     assert [s.tick for s in snaps] == [10, 11]
+    assert snaps[0].cut == {} and snaps[1].cut == dict(zip(U.CUT_KEYS, (3, 0, 0, 0, 0, 0, 1, 5)))
     assert snaps[1].first(name="Settings") is not None and snaps[0].top_screen() == "CMainMenuScreen"
     whole = snaps[0].first(cls="CTextObject")
     assert whole.text == msg and whole.extra["text_whole"] and whole.extra["text_len"] == len(msg)
@@ -370,7 +416,9 @@ def test_walker_bench_segment(tmp_path):
         pytest.skip(f"cannot build the bench: {cc.stderr[-400:]}")
     seg = tmp_path / "seg.bin"
     rseg = tmp_path / "rtti_seg.bin"
-    run = subprocess.run([str(exe), str(seg), "50", "20", str(rseg)], capture_output=True, text=True, timeout=120)
+    cseg = tmp_path / "cap_seg.bin"
+    run = subprocess.run([str(exe), str(seg), "50", "20", str(rseg), str(cseg)], capture_output=True, text=True,
+                         timeout=120)
     out = json.loads(run.stdout.strip().splitlines()[-1])
     assert run.returncode == 0 and out["failures"] == 0, run.stdout + run.stderr
     # ui-walk-fix: real C++ classes of the game's hierarchy, classified from their RTTI (CSpriteButton's CSprite part
@@ -392,6 +440,22 @@ def test_walker_bench_segment(tmp_path):
     assert "PlayButton" in U.format_dump(d)
     assert out["p95_us"] < 1000.0 and out["cap_p95_us"] < 1000.0  # well under 1 ms a frame, also at the record cap
     assert out["cap_widgets"] == U.MAX_RECS and out["cap_dropped"] > 0
+    # ui-walk-text: 3000 sprites + a 40-glyph exploded text under the bottom screen: only sprites cut, the text one
+    # widget with its whole string, the button walked after the sprites kept with its label and sprite
+    assert (out["cap_cut_button"], out["cap_cut_text"], out["cap_cut_other"]) == (0, 0, 0)
+    assert out["cap_cut_sprite"] == out["cap_dropped"] and out["cap_walked"] == out["cap_widgets"] + out["cap_dropped"]
+    assert (out["folded_recs"], out["folded"]) == (1, 81)
+    cs = U.UITree.from_file(cseg).snapshot()
+    assert cs.truncated and cs.truncated_screens == ("CMainMenuScreen",) and cs.cut_buttons == 0
+    assert cs.cut["sprite"] == out["cap_dropped"] and cs.cut["folded"] == 81
+    ex = cs.exploded_texts()
+    assert len(ex) == 1 and ex[0].text == "Powers do not cost energy in Yellow Stadium room"
+    assert ex[0].extra["glyphs"] == 40 and ex[0].extra["folded"] == 81 and ex[0].extra["text_whole"]
+    assert ex[0].children == [] and not cs.find(cls="CPoppingObject") and cs.find(text="^Yellow Stadium$") == []
+    late = cs.first(name="^LateButton$")
+    assert late is not None and late.extra["sprite"] == "blue_close_icon"
+    assert [cs.widgets[c].text for c in late.children] == ["Entry Cost"]
+    assert cs.first(name="^PlayButton$") is not None and cs.first(text="opponent has disconnected") is not None
     s = U.UITree.from_file(seg).snapshot()
     assert s is not None and len([w for w in s.widgets if w.kind == "widget"]) == out["widgets"]
     assert s.top_screen() == "CAlertScreen"

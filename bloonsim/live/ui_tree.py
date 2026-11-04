@@ -2,8 +2,9 @@
 
 The enactment overhaul's A1. The recorder (``tools/trace/recorder.cpp`` + the walker ``tools/trace/ui_walk.h``) walks
 the client's screen tree after every frame on the game thread (the DrawView hook) and publishes it here: every screen
-of the CScreenManager (class, name, drawn state, the parent screen) and every widget under it (at most 1024 per frame,
-popups walked first; names cut at 47 bytes, texts too but up to 16 cut texts a frame come whole) with its parent,
+of the CScreenManager (class, name, drawn state, the parent screen) and every widget under it (at most 2048 per frame,
+popups walked first, the cap keeping buttons, then texts, then the rest; names cut at 47 bytes, texts too but up to 16
+cut texts a frame come whole) with its parent,
 depth, class, button name, text, world rect in game units, the flags
 visible / enabled / pressed / touch target, and class-specific fields (a lobby card's tower, a shop card's tower type,
 a send cell's bloon type, a toggle's state, an income boost's cost, a power button's power, the tower panel's tower).
@@ -58,8 +59,17 @@ only, :meth:`Geometry.window_notes`; :meth:`Geometry.usable` = the mapping is kn
 ui-walk-fix: the walker classifies from the RTTI base-class descriptors (``__dynamic_cast`` had dropped every
 CSprite / CTextObject / button), a child it cannot prove is walked with ``F_UNCERTAIN``, and :attr:`Geometry.method`
 says how the mapping was read (``GEOM_IVARS`` / ``GEOM_RESHAPE`` / ``GEOM_FRAMES``: frames only, no mapping). CLI:
-``python -m bloonsim.live.ui_tree dump [--shm [NAME] | --file SEGMENT.bin] [--json OUT] [--quiet]`` prints the
-header, the geometry, the class table, per-class counts, the top screen's button-like widgets and the tree.
+``python -m bloonsim.live.ui_tree dump [--shm [NAME] | --file SEGMENT.bin | --record UI_RECORD.json] [--json OUT]
+[--quiet]`` prints the header (a record: its screen / role), the geometry, the class table, the cut counts, the
+per-glyph texts, per-class counts, the top screen's button-like widgets and the tree.
+
+Layout 3 (ui-walk-text): a per-glyph text (CExplodedTextObject, e.g. the room cards' titles: the client makes one
+CTextObject per letter, each wrapped in a CPoppingObject) is ONE widget whose ``text`` is the whole string (the
+object's own CTextObject text, the source of its glyphs); its subtree is not walked (``F_FOLDED``, ``extra``:
+``exploded``, ``folded`` = its descendants, ``glyphs``; :meth:`Snapshot.exploded_texts`). The record cap is 2048 and
+keeps button-like widgets first, then texts and buttons' contents, then decoration; :attr:`Snapshot.cut` holds the
+slot header's counts (:data:`CUT_KEYS`: walked, cut per class, the folded texts / nodes), :attr:`Snapshot.cut_buttons`.
+Layout-2 real records (``btdb_ui_record/1`` written before) still decode (records are unchanged; ``cut`` is empty).
 """
 
 from __future__ import annotations
@@ -80,9 +90,9 @@ from bloonsim.constants import BLOON_TYPE_FLAGS
 # the segment layout (tools/trace/ui_walk.h; keep equal to its static_asserts)
 # ======================================================================================================================
 SEGMENT_NAME = "btdb_ui"
-MAGIC = b"BTDBUI02"
-VERSION = 2
-MAX_RECS = 1024
+MAGIC = b"BTDBUI03"  # layout 3 (ui-walk-text): 2048 records, the 128-byte slot header with the cut counts
+VERSION = 3
+MAX_RECS = 2048
 MAX_SCREENS = 24
 MAX_CLASSES = 512
 MAX_LONG = 16  # whole texts of cut text records per snapshot
@@ -98,19 +108,23 @@ N_SLOTS = 8
 SEG_HDR = struct.Struct("<8s10I3Q6IQ24x")  # UiSegHdr up to the geometry (128 bytes)
 GEOM = struct.Struct("<QQfffi9d6I")  # UiGeom (128 bytes, at 128)
 GEOM_OFF = 128
-SLOT_HDR = struct.Struct("<3Q10I")  # UiSlotHdr (64)
+SLOT_HDR = struct.Struct("<3Q10I8I32x")  # UiSlotHdr (128): layout 2's 64 bytes + the cut counts (CUT_KEYS) + pad
 SCREEN = struct.Struct("<QHBBIIfHHHH32sQIBB2xffII")  # UiScreen (96)
 REC = struct.Struct("<HBBHH6fQHBBBBBB4f48s48s32s32sQBBBxI32s")  # UiRec (272)
 LONG = struct.Struct("<HHI504s")  # UiLongText (512)
 UI_META = struct.Struct("<QQIIIIII")  # R_UI2 payload head (40)
 SLOT_BYTES = (SLOT_HDR.size + MAX_SCREENS * SCREEN.size + MAX_RECS * REC.size + MAX_LONG * LONG.size
-              + 4095) & ~4095  # 290816
-SEG_BYTES = SLOTS_OFF + N_SLOTS * SLOT_BYTES  # 2363392
+              + 4095) & ~4095  # 569344
+SEG_BYTES = SLOTS_OFF + N_SLOTS * SLOT_BYTES  # 4591616
 SCREENS_OFF = SLOT_HDR.size  # within a slot
 RECS_OFF = SCREENS_OFF + MAX_SCREENS * SCREEN.size
 LONG_OFF = RECS_OFF + MAX_RECS * REC.size
-assert SEG_HDR.size == 128 and GEOM.size == 128 and SLOT_HDR.size == 64 and SCREEN.size == 96 and REC.size == 272
-assert LONG.size == 512 and SLOT_BYTES == 290816 and SEG_BYTES == 2363392
+assert SEG_HDR.size == 128 and GEOM.size == 128 and SLOT_HDR.size == 128 and SCREEN.size == 96 and REC.size == 272
+assert LONG.size == 512 and SLOT_BYTES == 569344 and SEG_BYTES == 4591616
+#: the slot header's cut counts (UiSlotHdr.walked .. folded; R_UI2's trailer): ``walked`` records the walk produced,
+#: the records the cap cut by class (``button`` / ``text`` / ``sprite`` / ``other``; ``unwalked``: never walked, the
+#: walk scratch was full), ``folded_recs`` per-glyph texts published as one record and ``folded`` their descendants
+CUT_KEYS = ("walked", "button", "text", "sprite", "other", "unwalked", "folded_recs", "folded")
 
 #: trace record types (recorder.cpp; deliberately not in the trace schema: other readers skip them). R_UI (25) is
 #: the layout-1 record (80-byte screens, 240-byte records) the recorder no longer writes: skipped.
@@ -134,6 +148,7 @@ F_CHILDREN_CUT = 1 << 11
 F_HELD = 1 << 12
 F_EMBEDDED = 1 << 13
 F_UNCERTAIN = 1 << 14  # walked although its positionable subobject was not proven (ui-walk-fix)
+F_FOLDED = 1 << 15  # a per-glyph text (CExplodedTextObject): one record with the whole text, its subtree not walked
 # screen flags
 S_DRAWN = 1 << 0
 S_NAME_CUT = 1 << 1
@@ -157,7 +172,7 @@ HDR_DORMANT = 1 << 1
 HDR_CLASSES_FULL = 1 << 2
 # class-specific kinds (UiRec.xkind / UiScreen.xkind)
 (X_NONE, X_TOWER_BUTTON, X_BLOON_BUTTON, X_SHOP_CARD, X_TOGGLE, X_INCOME_BOOST, X_POWER, X_TOWER_PANEL, X_PLACEMENT,
- X_LOBBY) = range(10)
+ X_LOBBY, X_EXPLODED_TEXT) = range(11)
 PLACE_UNKNOWN, PLACE_OK, PLACE_BAD = 0, 1, 2
 #: the ghost's CBaseTower +0x164 range indicator CRGBA (r in the low byte): update_tower_can_place / the ctor
 RGBA_PLACE_OK, RGBA_PLACE_BAD, RGBA_NEVER_MOVED = 0x40000000, 0x400000FF, 0x80FFFFFF
@@ -553,6 +568,8 @@ class Snapshot:
     drawn_known: bool = True
     source: str = ""
     long_dropped: int = 0  # cut texts the walker could not copy whole (more than MAX_LONG in the frame)
+    #: layout 3: the slot header's cut counts (:data:`CUT_KEYS`; empty for layout-2 records / fixtures)
+    cut: dict[str, int] = field(default_factory=dict)
     #: the walker's own bytes this snapshot was decoded from (segment slot / R_UI2 record: meta, geometry, screens,
     #: records, long texts, the class table): :func:`record_json` writes them as a real ui tree record
     raw: dict[str, Any] | None = field(default=None, repr=False)
@@ -572,6 +589,17 @@ class Snapshot:
     @property
     def truncated_screens(self) -> tuple[str, ...]:
         return tuple(w.cls for w in self.widgets if w.kind == "screen" and w.extra.get("cut"))
+
+    @property
+    def cut_buttons(self) -> int:
+        """Button-like widgets the record cap cut (layout 3; the cap keeps buttons first, so 0 unless the buttons
+        alone exceed it, or children were never walked: ``cut['unwalked']``)."""
+        return int(self.cut.get("button", 0))
+
+    def exploded_texts(self) -> list[Widget]:
+        """The per-glyph texts (CExplodedTextObject: room card titles, ...), each one widget whose ``text`` is the
+        whole string (``extra``: ``exploded``, ``folded`` descendants not walked, ``glyphs``)."""
+        return [w for w in self.widgets if w.kind == "widget" and w.extra.get("exploded")]
 
     def top_screen(self) -> str | None:
         """The class of the top screen (the screen manager's last child)."""
@@ -776,7 +804,7 @@ class _Labels:
 
 def _build(tick: int, screens: Sequence[_Scr], recs: Sequence[_Rec], *, geometry: Geometry | None = None,
            wall_ns: int = 0, flags: int = 0, dropped: int = 0, walk_ns: int = 0, seq: int = 0,
-           source: str = "", long_dropped: int = 0) -> Snapshot:
+           source: str = "", long_dropped: int = 0, cut: Mapping[str, int] | None = None) -> Snapshot:
     bounds = game_bounds(geometry)
     labels = _Labels()
     widgets: list[Widget] = []
@@ -850,7 +878,7 @@ def _build(tick: int, screens: Sequence[_Scr], recs: Sequence[_Rec], *, geometry
     return Snapshot(tick=int(tick), widgets=widgets, screens=drawn or alls, all_screens=alls, top=top,
                     wall_ns=int(wall_ns), geometry=geometry, flags=int(flags), dropped=int(dropped),
                     walk_ns=int(walk_ns), seq=int(seq), drawn_known=bool(drawn), source=source,
-                    long_dropped=int(long_dropped))
+                    long_dropped=int(long_dropped), cut={k: int(v) for k, v in (cut or {}).items()})
 
 
 # ---- raw records -> builder input ----------------------------------------------------------------------------------
@@ -929,6 +957,10 @@ def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: 
         p = _resolve(names.power, xval)
         if p:
             ex["power"] = p
+    elif xkind == X_EXPLODED_TEXT:  # one record for the whole text; its holder / poppers / glyphs were not walked
+        ex["exploded"] = True
+        ex["folded"] = xval & 0xFFFFFFFF
+        ex["glyphs"] = xval >> 32
     if (flags & F_BUTTON) and not (flags & F_ENABLED):
         grey = True
     if sprite and grey_sprite(sprite) and ((flags & (F_BUTTON | F_TOUCH)) or xkind):
@@ -939,8 +971,9 @@ def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: 
 
 def _decode(meta: tuple, geom: Geometry | None, scr_buf: bytes, rec_buf: bytes, classes: Sequence[str],
             names: Names, *, source: str, seq: int = 0, long_buf: bytes = b"", n_long: int = 0,
-            long_dropped: int = 0) -> Snapshot:
+            long_dropped: int = 0, cut: Mapping[str, int] | None = None) -> Snapshot:
     frame, wall_ns, n_recs, n_screens, top_i, flags, walk_ns, dropped = meta
+    cut_counts = dict(cut or {})  # (``cut`` is reused below for a long text's cut bit)
 
     def cname(i: int) -> str:
         return demangle(classes[i]) if 0 <= i < len(classes) and classes[i] else f"?class{i}"
@@ -994,7 +1027,7 @@ def _decode(meta: tuple, geom: Geometry | None, scr_buf: bytes, rec_buf: bytes, 
         recs.append(_Rec(parent=None if parent == NO_PARENT else int(parent), screen=int(screen), cls=cname(cls),
                          name=_cstr(name), text=txt, rect=(x, y, w, h), flags=rflags, extra=ex))
     return _build(frame, screens, recs, geometry=geom, wall_ns=wall_ns, flags=flags, dropped=dropped,
-                  walk_ns=walk_ns, seq=seq, source=source, long_dropped=long_dropped)
+                  walk_ns=walk_ns, seq=seq, source=source, long_dropped=long_dropped, cut=cut_counts)
 
 
 # ======================================================================================================================
@@ -1103,6 +1136,9 @@ class UITree:
     def snapshot(self, retries: int = 50) -> Snapshot | None:
         h = self.header()
         if h is None:
+            magic = bytes(self.buf[0:8]) if len(self.buf) >= 8 else b""
+            if magic.startswith(b"BTDBUI") and magic != MAGIC:  # an older / newer recorder build: never silent
+                raise ValueError(f"btdb_ui layout mismatch (segment, expected): magic {magic!r} != {MAGIC!r}")
             return None
         self._check_layout(h)
         for _ in range(max(1, retries)):
@@ -1118,7 +1154,8 @@ class UITree:
                 continue  # the writer lapped this slot (or is in it): read the newer one
             shdr = bytes(self.buf[base:base + SLOT_HDR.size])
             (_seq, frame, wall_ns, n_recs, n_screens, flags, walk_ns, _n_roots, top, dropped, n_classes, n_long,
-             long_dropped) = SLOT_HDR.unpack(shdr)
+             long_dropped, *cut_vals) = SLOT_HDR.unpack(shdr)
+            cut = dict(zip(CUT_KEYS, (int(v) for v in cut_vals)))
             n_recs, n_screens, n_long = min(n_recs, MAX_RECS), min(n_screens, MAX_SCREENS), min(n_long, MAX_LONG)
             scr = bytes(self.buf[base + SCREENS_OFF:base + SCREENS_OFF + n_screens * SCREEN.size])
             recs = bytes(self.buf[base + RECS_OFF:base + RECS_OFF + n_recs * REC.size])
@@ -1131,10 +1168,10 @@ class UITree:
             geom = self.geometry()
             classes = self._class_table(n_cls)
             snap = _decode(meta, geom, scr, recs, classes, self.names, source=self.source, seq=ws, long_buf=longs,
-                           n_long=n_long, long_dropped=long_dropped)
+                           n_long=n_long, long_dropped=long_dropped, cut=cut)
             snap.raw = {"meta": list(meta), "geometry": geom.to_json() if geom is not None else None, "screens": scr,
                         "recs": recs, "longs": longs, "n_long": n_long, "long_dropped": long_dropped,
-                        "classes": list(classes[:n_cls]), "seq": ws}
+                        "classes": list(classes[:n_cls]), "seq": ws, "cut": dict(cut)}
             self._last, self._last_ws = snap, ws
             return snap
         return None
@@ -1203,10 +1240,21 @@ def iter_trace_snapshots(path: str | Path, *, names: Any = None) -> Iterator[Sna
                 off += n_recs * REC.size
                 n_long = struct.unpack_from("<I", payload, off)[0] if len(payload) >= off + 4 else 0
                 longs = payload[off + 4:off + 4 + min(n_long, MAX_LONG) * LONG.size]
-                snap = _decode(meta, geom, scr, recs, classes, nm, source=str(path), long_buf=longs, n_long=n_long)
+                # layout 3: u32 n_cut, then n_cut u32 cut counts (CUT_KEYS order) after the long texts
+                off += 4 + n_long * LONG.size
+                cut: dict[str, int] = {}
+                if len(payload) >= off + 4:
+                    n_cut = struct.unpack_from("<I", payload, off)[0]
+                    vals = struct.unpack_from(f"<{min(n_cut, len(CUT_KEYS))}I", payload, off + 4) \
+                        if len(payload) >= off + 4 + 4 * min(n_cut, len(CUT_KEYS)) else ()
+                    cut = dict(zip(CUT_KEYS, (int(v) for v in vals)))
+                snap = _decode(meta, geom, scr, recs, classes, nm, source=str(path), long_buf=longs, n_long=n_long,
+                               cut=cut)
                 snap.raw = {"meta": list(meta), "geometry": geom.to_json() if geom is not None else None,
                             "screens": bytes(scr), "recs": bytes(recs), "longs": bytes(longs), "n_long": n_long,
                             "long_dropped": 0, "classes": list(classes), "seq": 0}
+                if cut:
+                    snap.raw["cut"] = dict(cut)
                 yield snap
 
 
@@ -1273,7 +1321,9 @@ def record_json(snap: Snapshot, **info: Any) -> dict[str, Any]:
             "dropped": snap.dropped, "source": snap.source,
             "raw": {"meta": list(raw["meta"]), "geometry": raw.get("geometry"), "n_long": int(raw.get("n_long", 0)),
                     "long_dropped": int(raw.get("long_dropped", 0)), "classes": list(raw["classes"]),
-                    "seq": int(raw.get("seq", 0) or 0), **b64},
+                    "seq": int(raw.get("seq", 0) or 0), **b64,
+                    # layout 3: the slot header's cut counts (absent in a layout-2 record)
+                    **({"cut": {k: int(v) for k, v in raw["cut"].items()}} if raw.get("cut") else {})},
             "widgets": [widget_record(w) for w in snap.widgets]}
 
 
@@ -1291,7 +1341,7 @@ def snapshot_from_record(d: Mapping[str, Any], *, names: Any = None, source: str
     snap = _decode(meta, g, parts["screens"], parts["recs"], list(raw["classes"]), Names.of(names),
                    source=source or str(d.get("source") or ""), seq=int(raw.get("seq", 0) or 0),
                    long_buf=parts["longs"], n_long=int(raw.get("n_long", 0)),
-                   long_dropped=int(raw.get("long_dropped", 0)))
+                   long_dropped=int(raw.get("long_dropped", 0)), cut=raw.get("cut") or None)
     snap.raw = {**{k: v for k, v in raw.items() if k not in parts}, **parts, "meta": list(meta)}
     return snap
 
@@ -1465,7 +1515,7 @@ def flag_names(flags: int) -> list[str]:
     names = [("visible", F_VISIBLE), ("shown", F_SHOWN), ("enabled", F_ENABLED), ("pressed", F_PRESSED),
              ("touch", F_TOUCH), ("button", F_BUTTON), ("text", F_TEXT), ("name_cut", F_NAME_CUT),
              ("text_cut", F_TEXT_CUT), ("stale", F_STALE), ("bad", F_BAD), ("children_cut", F_CHILDREN_CUT),
-             ("held", F_HELD), ("embedded", F_EMBEDDED), ("uncertain", F_UNCERTAIN)]
+             ("held", F_HELD), ("embedded", F_EMBEDDED), ("uncertain", F_UNCERTAIN), ("folded", F_FOLDED)]
     return [n for n, b in names if flags & b]
 
 
@@ -1487,6 +1537,26 @@ def dump_dict(tree: UITree) -> dict[str, Any]:
     s = tree.snapshot()
     if s is None:
         return out
+    out["snapshot"] = snapshot_dump(s, tree.to_window)
+    return out
+
+
+def record_dump_dict(path: str | Path) -> dict[str, Any]:
+    """:func:`dump_dict` of a real ui tree record (``<session>/ui/*.json``): no segment header; the record's own
+    geometry and class table."""
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    s = snapshot_from_record(d, source=str(path))
+    g = s.geometry
+    return {"source": str(path), "header": None, "record": {k: d.get(k) for k in ("screen", "role", "why", "key",
+                                                                                   "settled", "session")},
+            "geometry": dict(g.to_json(), method_name=g.method_name) if g is not None else None,
+            "classes": [demangle(c) for c in (d.get("raw") or {}).get("classes", [])],
+            "snapshot": snapshot_dump(s, s.to_window)}
+
+
+def snapshot_dump(s: Snapshot, to_window: Callable[[float, float], Any] | None = None) -> dict[str, Any]:
+    """One snapshot as a JSON-ready dict (the ``snapshot`` part of :func:`dump_dict`): widgets, per-class counts,
+    the cut counts, the per-glyph texts, the top screen's button-like widgets."""
     per_cls: dict[str, dict[str, int]] = {}
     widgets = []
     for w in s.widgets:
@@ -1511,25 +1581,33 @@ def dump_dict(tree: UITree) -> dict[str, Any]:
             c["uncertain"] += bool(fl & F_UNCERTAIN)
         widgets.append(d)
     top_buttons = [w for w in s.widgets if w.screen == s.top and is_button_like(w)]
-    out["snapshot"] = {"frame": s.frame, "seq": s.seq, "top": s.top, "screens": list(s.all_screens),
+    tw = to_window or (lambda x, y: None)
+    return {"frame": s.frame, "seq": s.seq, "top": s.top, "screens": list(s.all_screens),
                        "drawn": list(s.screens), "flags": s.flags, "dropped": s.dropped, "walk_ns": s.walk_ns,
+                       "cut": dict(s.cut), "truncated_screens": list(s.truncated_screens),
+                       "exploded_texts": [{"path": "/".join(w.path), "text": w.text, "folded": w.extra.get("folded"),
+                                           "glyphs": w.extra.get("glyphs"), "rect": [round(v, 2) for v in w.rect],
+                                           "visible": w.visible} for w in s.exploded_texts()],
                        "n_widgets": sum(1 for w in s.widgets if w.kind == "widget"), "per_class": per_cls,
                        "top_buttons": [{"path": "/".join(w.path), "cls": w.cls, "name": w.name, "text": w.text,
                                         "sprite": w.extra.get("sprite", ""), "rect": [round(v, 2) for v in w.rect],
                                         "visible": w.visible, "enabled": w.enabled,
-                                        "window": tree.to_window(*w.rect.centre)} for w in top_buttons],
+                                        "window": tw(*w.rect.centre)} for w in top_buttons],
                        "widgets": widgets}
-    return out
 
 
 def format_dump(d: Mapping[str, Any]) -> str:
     lines = [f"source {d['source']}"]
     h = d.get("header")
-    if not h:
-        return "\n".join(lines + ["no segment header (not BTDBUI02)"])
-    lines.append(f"header: frames {h['frames']} walks {h['walks']} snapshots {h['write_seq']} classes "
-                 f"{h['n_classes']} flags {h['flags']:#x} walk_us last {h['walk_ns_last'] / 1000:.1f} max "
-                 f"{h['walk_ns_max'] / 1000:.1f}")
+    rec = d.get("record")
+    if not h and not rec:
+        return "\n".join(lines + [f"no segment header (not {MAGIC.decode()})"])
+    if h:
+        lines.append(f"header: frames {h['frames']} walks {h['walks']} snapshots {h['write_seq']} classes "
+                     f"{h['n_classes']} flags {h['flags']:#x} walk_us last {h['walk_ns_last'] / 1000:.1f} max "
+                     f"{h['walk_ns_max'] / 1000:.1f}")
+    else:
+        lines.append("record: " + ", ".join(f"{k} {v!r}" for k, v in rec.items() if v is not None))
     g = d.get("geometry")
     lines.append("geometry: none" if not g else
                  "geometry ({method_name}): inputScale {input_scale:.4f} inputOffset ({input_off_x:.2f}, {input_off_y:.2f}) "
@@ -1542,6 +1620,15 @@ def format_dump(d: Mapping[str, Any]) -> str:
         return "\n".join(lines + ["no snapshot yet"])
     lines.append(f"snapshot frame {s['frame']} seq {s['seq']}: {s['n_widgets']} widgets, top {s['top']}, flags "
                  f"{s['flags']:#x} dropped {s['dropped']} walk {s['walk_ns'] / 1000:.1f} us")
+    c = s.get("cut") or {}
+    if c:
+        lines.append(f"cut: walked {c.get('walked', 0)}, cut button {c.get('button', 0)} text {c.get('text', 0)} "
+                     f"sprite {c.get('sprite', 0)} other {c.get('other', 0)} unwalked {c.get('unwalked', 0)}; "
+                     f"folded {c.get('folded_recs', 0)} per-glyph texts ({c.get('folded', 0)} nodes not walked)"
+                     + (f"; cut screens {', '.join(s['truncated_screens'])}" if s.get("truncated_screens") else ""))
+    if s.get("exploded_texts"):
+        lines.append("per-glyph texts (one widget each): " + ", ".join(
+            f"{e['text']!r} ({e['glyphs']} glyphs)" for e in s["exploded_texts"]))
     lines.append("per class (records / name / text / sprite / bad / uncertain):")
     for c, v in sorted(s["per_class"].items(), key=lambda kv: -kv[1]["records"]):
         lines.append(f"  {c:32s} {v['records']:4d} {v['name']:4d} {v['text']:4d} {v['sprite']:4d} {v['bad']:4d} "
@@ -1572,14 +1659,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     src.add_argument("--shm", nargs="?", const=SEGMENT_NAME, default=None, metavar="NAME",
                      help=f"the live segment (default /{SEGMENT_NAME})")
     src.add_argument("--file", type=Path, help="a saved copy of the segment")
+    src.add_argument("--record", type=Path, help="a real ui tree record (<session>/ui/<screen>.json)")
     dp.add_argument("--json", type=Path, help="also write the dump as JSON here")
     dp.add_argument("--quiet", action="store_true", help="summary only (no tree)")
     a = ap.parse_args(argv)
-    tree = UITree.from_file(a.file) if a.file else UITree.attach(a.shm or SEGMENT_NAME)
-    try:
-        d = dump_dict(tree)
-    finally:
-        tree.close()
+    if a.record:
+        d = record_dump_dict(a.record)
+    else:
+        tree = UITree.from_file(a.file) if a.file else UITree.attach(a.shm or SEGMENT_NAME)
+        try:
+            d = dump_dict(tree)
+        finally:
+            tree.close()
     text = format_dump(d)
     if a.quiet:
         text = text.split("\ntree:", 1)[0]
