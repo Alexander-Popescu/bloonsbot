@@ -303,6 +303,41 @@ def cell_bloon(w: Any) -> str | None:
     return None
 
 
+def greyed(w: Any) -> str | None:
+    """Why the client shows widget ``w`` as not usable (ui-tree-2: ``Widget.grey``, a shop card's ``available``
+    False with its ``availability`` code, a locked / disabled extra), None when it looks usable."""
+    ex = _extra(w)
+    if ex.get("available") is False:
+        return f"unavailable (availability {ex.get('availability')}: unaffordable / none left / locked)"
+    for k in ("locked", "disabled"):
+        if ex.get(k):
+            return k
+    if ex.get("grey") or getattr(w, "grey", False) is True:
+        return "greyed"
+    return None
+
+
+def upgrade_state(snap: Any, w: Any) -> str | None:
+    """The upgrade box's state around button ``w`` (ui-tree-2 ``extra.upgrade_state``: ``available`` /
+    ``unaffordable`` / ``locked``, from the box sprite on the button, its parent CTowerUpgradeButtons or a child)."""
+    near = [w]
+    p = getattr(w, "parent", None)
+    ws = list(getattr(snap, "widgets", ()) or ())
+    if isinstance(p, int) and 0 <= p < len(ws) and getattr(ws[p], "kind", "widget") != "screen":
+        near.append(ws[p])
+    sub = getattr(snap, "subtree", None)
+    if callable(sub):
+        try:
+            near += list(sub(w))
+        except Exception:  # noqa: BLE001 - a fake without a subtree: the button and its parent
+            pass
+    for x in near:
+        s = _extra(x).get("upgrade_state")
+        if s:
+            return str(s)
+    return None
+
+
 def toggle_state(w: Any, keys: Sequence[str]) -> bool | None:
     """A toggle widget's on / off state from its ``extra`` (None: the tree does not say)."""
     ex = _extra(w)
@@ -427,6 +462,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     #: after a placement: how long to look for the placed tower's panel (then Escape); a later panel is closed by the
     #: next action's guard
     place_panel_wait_s: float = 0.25
+    #: after the placement hover: how long to wait for the next frame before reading the ghost's verdict
+    ghost_wait_s: float = 0.1
     guard_rounds: int = 3
     max_page_clicks: int = 8
     #: a HUD widget at most this many square units big that contains a field point covers it (placements refused)
@@ -522,7 +559,29 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         s = self._snapshot()
         if s is None:
             raise PlanError("the UI tree is unavailable (no snapshot: dylib not loaded or the ring stalled)")
+        self._window_check(s, plan=True)
+        if getattr(s, "truncated", False):
+            self._note(tree="truncated", screens=list(getattr(s, "truncated_screens", ()) or ()),
+                       tick=getattr(s, "tick", None))
         return s
+
+    def _window_check(self, snap: Any, *, plan: bool = False, sent: bool = False) -> None:
+        """ui-tree-2 ``Geometry.usable()``: a minimised / occluded / off-screen window or the Steam overlay up takes
+        no click: refused at plan time (:class:`PlanError`), an abort before the next input at run time; the window
+        state goes into the evidence. A tree without the state bits counts as usable."""
+        g = getattr(snap, "geometry", None)
+        usable = getattr(g, "usable", None)
+        if not callable(usable) or usable():
+            return
+        st = g.window_state() if callable(getattr(g, "window_state", None)) else {}
+        bad = [k for k, v in (("minimised", st.get("minimised")), ("occluded", st.get("occluded")),
+                              ("off screen", st.get("on_screen") is False), ("overlay", st.get("overlay"))) if v]
+        self._note(step="window not usable", window_state={k: v for k, v in st.items() if k != "frame"},
+                   tick=getattr(snap, "tick", None))
+        msg = f"the game window is not usable for input ({', '.join(bad) or 'no mapping'}): no click"
+        if plan:
+            raise PlanError(msg)
+        raise UIAbort(msg, sent=sent)
 
     def _snap_run(self, *, sent: bool = False) -> Any:
         s = self._snapshot()
@@ -596,6 +655,19 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             if w is None and not _inside(gp, _rect(pn)):
                 continue
             return "panel", pn, f"tower panel {pn.cls}"
+        cov_fn = getattr(snap, "covered_by", None)
+        if w is not None and callable(cov_fn) and hasattr(w, "screen_index") and getattr(w, "visible", False):
+            try:
+                cov = cov_fn(w)  # ui-tree-2: the client's draw order (a modal popup above, else the top touch target)
+            except Exception:  # noqa: BLE001 - no draw order: the class lists above decided
+                cov = None
+            if cov is not None:
+                if getattr(cov, "kind", "widget") == "screen":
+                    return "popup", cov, f"popup {cov.cls} drawn over the target"
+                pn = next((p for p in self._panels(snap) if _under(cov, p)), None)
+                if pn is not None:
+                    return "panel", pn, f"tower panel {pn.cls} drawn over the target"
+                return "cover", cov, f"{wjson(cov)['path']} drawn over the target"
         return None
 
     def _hud_cover(self, snap: Any, gp: tuple[float, float]) -> Any:
@@ -767,6 +839,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._note(step="escape", why=why, tick=getattr(snap, "tick", None))
 
     def _click(self, io: Any, snap: Any, w: Any, what: str) -> None:
+        self._window_check(snap, sent=True)  # the first click of an order was checked by _clear (sent right there)
         gp = _center(w)
         wp = self.window_pt(gp)
         io.click(*wp)
@@ -783,8 +856,11 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             gp = _center(w) if w is not None else point
             b = self._blocker(snap, w, gp)
             if b is None:
+                self._window_check(snap, sent=posted)
                 return snap, w, posted
             kind, bw, why = b
+            if kind == "cover":  # not a popup / panel the guard can close: the click would land on it
+                raise UIAbort(f"{what}: {why}: not clicked", sent=posted)
             close = self._close_widget(snap, bw) if kind == "popup" else None
             if close is not None:
                 self._click(io, snap, close, f"close {bw.cls} before {what}")
@@ -805,6 +881,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise UIAbort(f"{what}: widget {wjson(w)['path']} not visible", sent=sent)
         if not getattr(w, "enabled", False):
             raise UIAbort(f"{what}: widget {wjson(w)['path']} disabled", sent=sent)
+        why = greyed(w)
+        if why:
+            raise UIAbort(f"{what}: widget {wjson(w)['path']} {why}: not clicked", sent=sent)
         self._click(io, snap, w, what)
         return True
 
@@ -825,8 +904,10 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return posted
 
     def _run_field(self, io: Any, fm: FieldMap, x: float, y: float, what: str, *, move_first: bool = False,
-                   escape_on_abort: bool = False) -> bool:
-        """Click the side-local point ``(x, y)`` of our field (``fm``)."""
+                   escape_on_abort: bool = False, ghost: bool = False) -> bool:
+        """Click the side-local point ``(x, y)`` of our field (``fm``). ``ghost`` (a placement): after the hover, one
+        new frame is waited for and the client's own can-place verdict read (ui-tree-2 ``placement_valid``: the
+        ghost red = refused, track / mask / another tower / short cash); red: Escape, no click."""
         gp = fm.to_game(x, y)
         try:
             snap, _w, _posted = self._clear(io, None, gp, what)
@@ -838,6 +919,18 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         if move_first:
             io.move(*wp)
             self.sleep(0.04)
+        if ghost:
+            t0 = getattr(snap, "tick", None)
+            s = self._wait(lambda s: getattr(s, "tick", None) != t0, self.ghost_wait_s) or self._snapshot()
+            pv = getattr(s, "placement_valid", None) if s is not None else None
+            gw = s.placement() if s is not None and callable(getattr(s, "placement", None)) else None
+            self._note(step="placement ghost", valid=pv, ghost={k: v for k, v in _extra(gw).items()
+                                                               if k.startswith(("ghost_", "placement_"))},
+                       tick=getattr(s, "tick", None))
+            if pv is False:
+                self._escape(io, f"{what}: the placement ghost is red (the client refuses the spot)", s)
+                raise UIAbort(f"{what}: the client's placement ghost is red at game {gp[0]:.1f},{gp[1]:.1f} "
+                              f"(track / mask / another tower / cash): not clicked, Escape pressed", sent=True)
         io.click(*wp)
         self._note(step=what, field=_pt((x, y)), slot=fm.slot, rect=list(fm.rect), game=_pt(gp), window=_pt(wp),
                    tick=getattr(snap, "tick", None))
@@ -877,15 +970,25 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise UIAbort(f"{what}: the tower panel closed before the click", sent=True)
         return snap, pans[0]
 
-    def _run_panel_button(self, io: Any, names: Sequence[str], what: str, *, anywhere: bool = False) -> bool:
+    def _run_panel_button(self, io: Any, names: Sequence[str], what: str, *, anywhere: bool = False,
+                          upgrade: bool = False) -> bool:
         snap, pn = self._panel_now(io, what)
         w = self.in_panel(snap, pn, names)
         if w is None and anywhere:
             c = [x for x in self._find(snap, lambda x: _named(x, names)) if getattr(x, "visible", False)]
             w = c[0] if c else None
+        state = None
         if w is None or not getattr(w, "visible", False) or not getattr(w, "enabled", False):
             state = "no widget named " + "/".join(names) if w is None else \
                 f"widget {wjson(w)['path']} {'disabled' if getattr(w, 'visible', False) else 'not visible'}"
+        elif upgrade:
+            us = upgrade_state(snap, w)
+            self._note(step=f"{what} box", upgrade_state=us, widget=wjson(w), tick=getattr(snap, "tick", None))
+            if us is not None and us != "available":
+                state = f"the upgrade box shows {us}"
+        if state is None and greyed(w):
+            state = f"widget {wjson(w)['path']} {greyed(w)}"
+        if state is not None:
             self._escape(io, f"{what}: {state}", snap)
             raise UIAbort(f"{what}: {state} in the panel; Escape pressed", sent=True)
         self._click(io, snap, w, what)
@@ -1043,7 +1146,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         run-time guard closes that first and the click step re-checks)."""
         if getattr(w, "visible", False) and getattr(w, "enabled", False):
             return
-        if self._blocker(snap, w, _center(w)) is not None:
+        b = self._blocker(snap, w, _center(w))
+        if b is not None and b[0] != "cover":
             return
         state = "disabled" if getattr(w, "visible", False) else "not visible"
         raise PlanError(f"{what}: widget {wjson(w)['path']} is {state} in the UI tree (tick "
@@ -1084,6 +1188,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise PlanError(f"no shop card widget for {a.tower} under {self.names.shop_screen} (tick "
                             f"{getattr(snap, 'tick', None)})")
         self._usable(snap, card, f"shop card {a.tower}")
+        if greyed(card):
+            raise PlanError(f"shop card {a.tower} {greyed(card)} in the UI tree (tick {getattr(snap, 'tick', None)})")
         cover = self._hud_cover(snap, gp)
         if cover is not None:
             raise GameRefusal(RejectReason.INVALID_PLACEMENT, f"{a.x:.1f},{a.y:.1f} (game {gp[0]:.1f},{gp[1]:.1f}) "
@@ -1094,7 +1200,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return [UIStep(f"shop card {a.tower}", lambda io: self._run_shop(io, a.tower)),
                 Step("wait", seconds=self.timing.after_click),
                 UIStep(what, lambda io: self._run_field(io, fm, a.x, a.y, what, move_first=True,
-                                                        escape_on_abort=True)),
+                                                        escape_on_abort=True, ghost=True)),
                 Step("wait", seconds=self.timing.after_click),
                 _verify(),
                 UIStep("deselect after placement", lambda io: self._run_deselect(io, self.place_panel_wait_s,
@@ -1138,7 +1244,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._check_cash(obs, price, f"tower {tv.id} path {path + 1} tier {tier + 1}")
         _fm, steps = self._tower_steps(est, tv, f"upgrade {tv.id} path {path + 1}")
         what = f"upgrade path {path + 1}"
-        return steps + [UIStep(what, lambda io: self._run_panel_button(io, self.names.upgrade[path], what)),
+        return steps + [UIStep(what, lambda io: self._run_panel_button(io, self.names.upgrade[path], what,
+                                                                        upgrade=True)),
                         Step("wait", seconds=self.timing.after_click), _verify(), self._escape_after(what)]
 
     def _plan_SellTower(self, a: SellTower, est: Any) -> list[Any]:
@@ -1396,4 +1503,5 @@ def dump_evidence(result: Any) -> str:
 
 __all__ = ["DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "UIAbort", "UIActionPlanner", "UIEnactor", "UIExecutor",
            "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED", "bloon_of_set",
-           "cell_bloon", "dump_evidence", "evidence_of", "send_rows", "toggle_state", "ui_unsupported_reason", "wjson"]
+           "cell_bloon", "dump_evidence", "evidence_of", "greyed", "send_rows", "toggle_state", "ui_unsupported_reason",
+           "upgrade_state", "wjson"]

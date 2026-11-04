@@ -134,6 +134,23 @@ class Act:
     detail: dict[str, Any] = field(default_factory=dict)
 
 
+def _takes_touch(w: Any) -> bool:
+    """A widget that takes a click (ui_tree: a button / IInput class); a widget without the flags counts as one."""
+    if not hasattr(w, "touch") and not hasattr(w, "button"):
+        return True
+    return bool(getattr(w, "touch", False) or getattr(w, "button", False))
+
+
+def _window_state(snap: Any) -> dict[str, Any] | None:
+    """The snapshot's window state (ui-tree-2 ``Snapshot.window_state``) for a log row, None when unknown."""
+    fn = getattr(snap, "window_state", None)
+    try:
+        st = fn() if callable(fn) else None
+    except Exception:  # noqa: BLE001
+        st = None
+    return {k: v for k, v in st.items() if k != "frame"} if st else None
+
+
 def _click(w: Any, why: str) -> Act:
     return Act("click", widget=w, why=why)
 
@@ -326,7 +343,10 @@ class EnterArena(Goal):
                     return _fail(f"no match after {self.entered} tries at {self.room}")
                 self.entered += 1
                 self.view_before_page = None
-                return _click(card, f"enter {self.room} (try {self.entered} of {cfg.matchmaking_tries})")
+                a = _click(card, f"enter {self.room} (try {self.entered} of {cfg.matchmaking_tries}; card texts "
+                                 f"{nav.last_card_texts})")
+                a.detail["card_texts"] = list(nav.last_card_texts)
+                return a
             view = nav._room_view(ws)
             if self.view_before_page is not None and view == self.view_before_page:
                 if not self._turn():
@@ -563,6 +583,9 @@ class PickLoadout(Goal):
         w, _ = Catalogue.find(ws, self.nav.cat.locs("ready"))
         if w is None:
             return _wait(f"{why}: no READY widget yet")
+        ex = getattr(w, "extra", None) or {}
+        if not clickable(w) or ex.get("grey") or ex.get("disabled"):  # ready-disabled: not pressed, waited for
+            return _wait(f"{why}: READY is disabled / greyed")
         self.readied = True
         self.ready_t = self.nav.clock()
         self.ready_clicks += 1
@@ -647,6 +670,9 @@ class Navigator2:
         self._unknown_logged: set[str] = set()
         self.last: Classified | None = None
         self.last_snapshot: Any = None
+        self.last_card_texts: list[str] = []
+        self._lobby_stage: str | None = None
+        self._truncated_logged = False
         self._goal_now: Goal = Goal(self)
 
     # ---- goals ----
@@ -781,6 +807,19 @@ class Navigator2:
             self.echo(f"  screen: {c.role} {list(c.stack)}" + (f" popup {c.popup_cls}" if c.popup_cls else ""))
         if sig != self._dwell_sig:
             self._dwell_sig, self._dwell_t0 = sig, self.clock()
+        stage_fn = getattr(snap, "lobby_stage", None)
+        stage = stage_fn() if callable(stage_fn) else None
+        if stage != self._lobby_stage:  # ui-tree-2: the lobby's module (TowerSelect, WaitForOpponent, ...)
+            self._lobby_stage = stage
+            if stage is not None:
+                lb = snap.screen_widget("CLobbyScreen") if callable(getattr(snap, "screen_widget", None)) else None
+                ex = getattr(lb, "extra", None) or {}
+                self._row("nav_lobby_stage", goal=g.name, stage=stage, state=ex.get("lobby_state"),
+                          phase=ex.get("lobby_phase"), next=ex.get("lobby_next"))
+        if getattr(snap, "truncated", False) and not self._truncated_logged:
+            self._truncated_logged = True
+            self._row("nav_tree_truncated", goal=g.name, screens=list(getattr(snap, "truncated_screens", ()) or ()),
+                      note="the record cap cut widgets: a missing widget may be cut, not absent")
         if self._rec.sig is not None and sig != self._rec.sig:
             self._rec = _Recovery()
         if c.role in MATCH_ROLES or c.screen_role in MATCH_ROLES:
@@ -831,6 +870,16 @@ class Navigator2:
 
     def _do(self, g: Goal, snap: Any, c: Classified, a: Act) -> None:
         if a.kind == "click":
+            held = self._click_held(snap, a.widget)
+            if held is not None:  # ui-tree-2: no input while the window is unusable / the widget greyed or covered
+                note = (g.name, c.role, held)
+                if note != self._wait_note:
+                    self._wait_note = note
+                    self._row("nav_click_held", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why,
+                              held=held, window_state=_window_state(snap))
+                    self.echo(f"  not clicking {getattr(a.widget, 'name', '')!r}: {held}")
+                self._sleep(self.cfg.poll_s)
+                return
             cx, cy = centre(a.widget)
             p = self.to_window(cx, cy)
             if p is None:  # the window geometry is unknown (moved off-screen, minimised, not read yet): no input
@@ -843,7 +892,8 @@ class Navigator2:
             self._pace()
             x, y = p
             self._row("nav_step", goal=g.name, role=c.role, cls=c.cls, popup=c.popup_cls, action="click",
-                      widget=describe(a.widget), point=[round(x, 1), round(y, 1)], why=a.why)
+                      widget=describe(a.widget), point=[round(x, 1), round(y, 1)], why=a.why,
+                      **({"detail": dict(a.detail)} if a.detail else {}))
             self.echo(f"  click {getattr(a.widget, 'name', '')!r} {getattr(a.widget, 'text', '')!r} at "
                       f"({x:.1f}, {y:.1f}): {a.why}")
             self.input.click(x, y)
@@ -865,6 +915,28 @@ class Navigator2:
                 self._wait_note = note
                 self._row("nav_wait", goal=g.name, role=c.role, why=a.why)
             self._sleep(a.wait_s if a.wait_s > 0 else self.cfg.poll_s)
+
+    def _click_held(self, snap: Any, w: Any) -> str | None:
+        """Why a click on ``w`` must not be sent now (ui-tree-2), None to send it: the window not usable
+        (``Geometry.usable``: minimised, occluded, off screen, the Steam overlay), the widget greyed (``Widget.grey``,
+        ``available`` False, ``locked`` / ``disabled``), or another widget / a modal popup drawn over it
+        (``Snapshot.covered_by``). Each is a wait: the goal's timeout ends a state that never clears."""
+        g = getattr(snap, "geometry", None)
+        usable = getattr(g, "usable", None)
+        if callable(usable) and not usable():
+            return "the game window is not usable for input"
+        ex = getattr(w, "extra", None) or {}
+        if ex.get("available") is False or ex.get("locked") or ex.get("disabled") or ex.get("grey"):
+            return "the widget is greyed / locked"
+        cov_fn = getattr(snap, "covered_by", None)
+        if callable(cov_fn) and hasattr(w, "screen_index") and getattr(w, "visible", False):
+            try:
+                cov = cov_fn(w)
+            except Exception:  # noqa: BLE001 - no draw order: send as before
+                cov = None
+            if cov is not None:
+                return f"{getattr(cov, 'cls', '?')} {getattr(cov, 'name', '')!r} is drawn over it"
+        return None
 
     def _settle(self, before: Any) -> None:
         """After an input: poll until the tree changes, at most ``change_timeout_s``."""
@@ -1113,6 +1185,9 @@ class Navigator2:
             card = [w for w in ws if tuple(getattr(w, "path", ()) or ())[:len(card_path)] == card_path]
             if excl is not None and any(excl.search(str(getattr(w, "text", "") or "")) for w in card):
                 continue
+            # ui-tree-2: the card's whole texts (title, entry fee, prize) go into the enter click's log row
+            self.last_card_texts = [str(getattr(w, "text", "") or "") for w in card
+                                    if getattr(w, "text", "") and getattr(w, "visible", True)]
             w = self._room_enter(ws, card, t)
             return w if w is not None else t
         return None
@@ -1165,12 +1240,14 @@ class Navigator2:
 
         def pick(cands: Sequence[Any]) -> Any:
             cands = [w for w in cands if wkey(w) not in chev and w is not title]
+            # a touch target over a plain label (ui-tree-2: the card's 'ENTRY 50' fee text matches 'entry' too)
+            cands = [w for w in cands if _takes_touch(w)] or cands
             if not cands:
                 return None
             below = [w for w in cands if centre(w)[1] > ty] or cands
             return min(below, key=lambda w: (abs(centre(w)[0] - tx), abs(centre(w)[1] - ty)))
-        inside = [w for w in card if clickable(w) and any(l.matches(w) for l in locs)]
-        w = pick(inside)
-        if w is None:
-            w = pick([b for b in self._unnamed_buttons(ws)])
-        return w
+        for loc in locs:  # the locators in their priority order
+            w = pick([w for w in card if clickable(w) and loc.matches(w)])
+            if w is not None:
+                return w
+        return pick([b for b in self._unnamed_buttons(ws)])

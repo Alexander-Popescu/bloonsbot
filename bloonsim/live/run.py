@@ -284,6 +284,9 @@ class UIWindowInput:
         g = ui_geometry(self.ui)
         if g is None:
             raise ValueError(f"input point {x:.1f},{y:.1f}: the UI tree has no window geometry")
+        usable = getattr(g, "usable", None)
+        if callable(usable) and not usable():  # ui-tree-2: minimised / occluded / off screen / the Steam overlay
+            raise ValueError(f"input point {x:.1f},{y:.1f}: the game window is not usable for input")
         if not (0.0 <= float(x) < float(g.win_w) and 0.0 <= float(y) < float(g.win_h)):
             raise ValueError(f"input point {x:.1f},{y:.1f} outside the game window ({g.win_w:.0f}x{g.win_h:.0f})")
         return float(x), float(y)
@@ -320,8 +323,10 @@ DISCONNECT_TEXT = r"opponent has disconnected|opponent disconnected|reconnect|lo
 
 class UIStopHook:
     """``LiveLoop.stop_fn`` for ``--ui``: a reason while the UI tree shows a disconnect / reconnecting screen (a
-    catalogue class of role ``popup_disconnect``, or a visible text of :data:`DISCONNECT_TEXT`), else None. The loop
-    then submits nothing (hands off: the surrender flow would give us the loss). Classified once per snapshot."""
+    catalogue class of role ``popup_disconnect``, or a visible text of :data:`DISCONNECT_TEXT`: whole texts since
+    ui-tree-2) or while the game window is not usable for input (``Geometry.usable``: minimised, occluded, off screen,
+    the Steam overlay), else None. The loop then submits nothing (hands off: the surrender flow would give us the
+    loss; a click into a hidden window is lost) and logs the reason. Classified once per snapshot."""
 
     def __init__(self, ui: Any, catalogue: Any = None) -> None:
         import re
@@ -345,6 +350,13 @@ class UIStopHook:
         return self._why
 
     def _reason(self, snap: Any) -> str | None:
+        g = getattr(snap, "geometry", None)
+        usable = getattr(g, "usable", None)
+        if callable(usable) and not usable():
+            st = g.window_state() if callable(getattr(g, "window_state", None)) else {}
+            bad = [k for k in ("minimised", "occluded", "overlay") if st.get(k)] + (
+                ["off screen"] if st.get("on_screen") is False else [])
+            return f"the game window is not usable for input ({', '.join(bad) or 'no mapping'})"
         if self.cat is None:
             from bloonsim.live.screens import default_catalogue
 

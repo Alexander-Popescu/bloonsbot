@@ -231,6 +231,7 @@ class FakeGame:
         self.offset = (0.0, 0.0)
         self.popup_alias: dict[str, str] = {}
         self.tick = 0
+        self.win_state: Any = None
         self.goto(start)
 
     # ---- state ----
@@ -292,6 +293,11 @@ class FakeGame:
             scr["CRoomSelectScreen"]["widgets"].extend(self.room_widgets())
         if self.screen.startswith("lobby"):
             scr["CLobbyScreen"]["widgets"].extend(self.lobby.widgets(self.clock()))
+            # ui-tree-2: the lobby's module on the screen's extra (the intro = PayIn, the picker = TowerSelect)
+            up = self.lobby.picker_up(self.clock())
+            scr["CLobbyScreen"]["extra"] = {"lobby_module": "CLobbyModule_TowerSelect" if up else
+                                            ("CLobbyModule_MapSelect" if self.lobby.stage == "map" else
+                                             "CLobbyModule_PayIn"), "lobby_state": 1, "lobby_phase": 0}
         screens = [root]
         root["top"] = self.popup is None
         if self.popup is not None:
@@ -305,7 +311,13 @@ class FakeGame:
                 _shift(s["widgets"], dx, dy)
             for s in screens[1:]:
                 _shift(s["widgets"], dx, dy)
-        return {"tick": self.tick, "screens": screens}
+        out = {"tick": self.tick, "screens": screens}
+        if self.win_state is not None:  # ui-tree-2 window state bits (callable: by the clock)
+            ws = self.win_state(self.clock()) if callable(self.win_state) else self.win_state
+            out["geometry"] = {"input_scale": 1.0, "input_off_x": 0.0, "input_off_y": 0.0, "true_height": 768,
+                               "win_x": 0.0, "win_y": 0.0, "win_w": 1100.0, "win_h": 800.0, "view_x": 0.0,
+                               "view_y": 0.0, "view_w": 1100.0, "view_h": 768.0, "win_state": int(ws)}
+        return out
 
     def room_widgets(self) -> list[dict]:
         """The carousel's cards (A1: a card holds its title text and an UNNAMED enter CSpriteChangeButton; the club
@@ -315,7 +327,9 @@ class FakeGame:
             j = k - self.room_view
             vis = 0 <= j < 3
             x = 110.0 + 320.0 * j if vis else -2000.0
-            kids = [wdict({"cls": "CTextObject", "id": f"room_title_{k}", "text": name, "rect": [x + 20, 150, 250, 40]})]
+            kids = [wdict({"cls": "CTextObject", "id": f"room_title_{k}", "text": name, "rect": [x + 20, 150, 250, 40]}),
+                    wdict({"cls": "CTextObject", "id": f"room_fee_{k}", "text": f"ENTRY {50 * (k + 1)}",
+                           "rect": [x + 20, 380, 250, 30]})]
             if club:
                 kids.append(wdict({"cls": "CTextObject", "id": f"club_label_{k}", "text": "CLUB ARENA",
                                    "rect": [x + 20, 110, 250, 30]}))
@@ -986,3 +1000,78 @@ def test_synthetic_end_screen_home_and_rules_popup_continue():
     assert w.name == "Continue" or w.text == "CONTINUE"
     quit_flag, _ = S.Catalogue.find(snap.widgets, cat.locs("quit_flag"))
     assert quit_flag.name == "Quit" and quit_flag.cls == "CColouredButton"
+
+
+# ======================================================================================================================
+# ui-tree-2 states: window usable, greyed READY, draw-order cover, lobby stage, the room card's texts
+# ======================================================================================================================
+def test_no_click_while_the_window_is_minimised_then_the_route_goes_on():
+    from bloonsim.live.ui_tree import W_MINIATURIZED, W_ON_SCREEN, W_READ
+
+    game, nav, log = make("menu")
+    game.win_state = lambda t: W_READ | W_ON_SCREEN | (W_MINIATURIZED if t < 5.0 else 0) | (0 if t < 5.0 else 4)
+    r = nav.reach("room_select")
+    assert r.ok, r
+    assert min(c[0] for c in game.clicks) >= 5.0, game.clicks  # nothing sent while minimised
+    held = log.kinds("nav_click_held")
+    assert held and "not usable" in held[0]["held"] and held[0]["window_state"]["minimised"] is True
+
+
+class GreyReadyLobby(FakeLobby):
+    """READY greyed (extra.grey, the client's disabled texture) until ``until`` s after the lobby opened."""
+
+    until = 8.0
+
+    def widgets(self, now):
+        out = super().widgets(now)
+        for w in out:
+            if w.get("extra", {}).get("_id") == "ready_button" and now - self.t0 < self.until:
+                w["extra"]["grey"] = True
+        return out
+
+
+def test_a_greyed_ready_is_not_pressed_until_it_is_live():
+    lb = GreyReadyLobby()
+    game, nav, log = make("lobby", lobby=lb)
+    r = nav.pick_loadout(LOADOUT)
+    assert r.ok and r.detail["readied"], r
+    ready = [c for c in game.clicks if c[3] == "ready_button"]
+    assert ready and ready[0][0] - lb.t0 >= lb.until, (ready, lb.t0)
+    assert any("READY is disabled" in str(x.get("why")) for x in log.kinds("nav_wait"))
+
+
+def test_lobby_stage_rows_follow_the_lobby_module():
+    game, nav, log = make("lobby")
+    assert nav.pick_loadout(LOADOUT).ok
+    stages = [x["stage"] for x in log.kinds("nav_lobby_stage")]
+    assert stages[:2] == ["CLobbyModule_PayIn", "CLobbyModule_TowerSelect"], stages
+
+
+def test_the_enter_click_logs_the_room_cards_texts_with_its_fee():
+    game, nav, log = make("menu", queue_s=20)
+    assert nav.enter_arena("Yellow Stadium").ok
+    enter = next(x for x in log.kinds("nav_step") if str(x.get("why", "")).startswith("enter Yellow Stadium"))
+    assert enter["detail"]["card_texts"] == ["Yellow Stadium", "ENTRY 50"], enter
+
+
+def test_a_widget_drawn_over_the_target_holds_the_click():
+    """A known overlay child screen drawn over the main menu's play button (z < 0: the client draws it after its
+    parent's widgets): no click on the play button; the hold is logged and the goal ends stuck, rather than a click
+    landing on the overlay's button."""
+    game, nav, log = make("menu", cfg=N.NavConfig(tree_wait_s=1.0))
+    inner = game.tree
+
+    def tree():
+        d = inner()
+        play = next(b for b in MENUS["menu"]["widgets"] if b.get("cls") == "CFlashingButton" and not b.get("name"))
+        d["screens"][0].setdefault("children", []).append({"cls": "CTitleOverlayScreen", "z": -1.0, "widgets": [
+            {"cls": "CSpriteButton", "name": "Stats", "rect": list(play["rect"]), "button": True}]})
+        return d
+
+    game.tree = tree
+    with pytest.raises(N.NavigationStuck):
+        nav.reach("room_select")
+    assert "quick_play_button" not in clicked(game)
+    held = log.kinds("nav_click_held")
+    assert held and "'Stats' is drawn over it" in held[0]["held"], held[:1]
+    assert held[0]["widget"]["cls"] == "CFlashingButton"

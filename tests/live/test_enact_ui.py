@@ -295,6 +295,12 @@ class FakeClient:
         self.collectables: list[dict] = []
         self.inputs: list[tuple] = []
         self._new: list[tuple] = []
+        #: ui-tree-2 planted states: the placement ghost's verdict while a tower is held (None: no ghost screen),
+        #: extra fields per widget handle, a touch widget drawn over a handle's widget, the window's state bits
+        self.ghost: bool | None = None
+        self.extra_over: dict[str, dict] = {}
+        self.cover_over: str | None = None
+        self.win_state: int = 0
 
     # ---- state helpers ----
     def add_tower(self, type_name, x, y, p1=0, p2=0, targeting="First", ability=None):
@@ -354,8 +360,24 @@ class FakeClient:
             game["top"] = False
             screens.append(copy.deepcopy(self.ov["rules_popup"]))
         for s in _walk_screens(screens):
+            for w in _walk(s.get("widgets") or ()):
+                w.setdefault("extra", {}).update(self.extra_over.get(_hid(w) or "", {}))
+        if self.cover_over is not None:  # a (non-popup) screen drawn last with a button over that widget
+            r = next(w["rect"] for s in _walk_screens(screens) for w in _walk(s.get("widgets") or ())
+                     if _hid(w) == self.cover_over)
+            game.setdefault("children", []).append({"cls": "CTipOverlay", "widgets": [
+                {"cls": "CSpriteButton", "name": "TipClose", "rect": list(r), "button": True}]})
+        if self.ghost is not None and self.held is not None:
+            game.setdefault("children", []).append({"cls": "CTowerPlacementScreen", "widgets": [],
+                                                    "extra": {"placement_valid": self.ghost}})
+        for s in _walk_screens(screens):
             s["widgets"] = self._prune(s.get("widgets") or [])
-        return {"tick": self.tick, "screens": screens}
+        out = {"tick": self.tick, "screens": screens}
+        if self.win_state:
+            out["geometry"] = {"input_scale": 2.0, "input_off_x": 0.0, "input_off_y": 0.0, "true_height": 742,
+                               "win_x": 0.0, "win_y": 0.0, "win_w": 1089.0, "win_h": 770.0, "view_x": 0.0,
+                               "view_y": 0.0, "view_w": 1089.0, "view_h": 742.0, "win_state": self.win_state}
+        return out
 
     def _prune(self, ws):
         out = []
@@ -866,6 +888,73 @@ def test_a_disabled_panel_button_escapes_and_fails(rig_factory):
     r = rig.run(UpgradeTower(tid, 0))
     assert r.status == "failed" and "disabled" in r.reason, r.reason
     assert g.inputs[-1] == ("key", "escape") and g.towers[tid]["p1"] == 0
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# ui-tree-2 states (the catalogue's edge cases): ghost verdict, greyed widgets, draw-order cover, window state
+# ------------------------------------------------------------------------------------------------------------------
+def test_a_red_placement_ghost_is_not_clicked_and_escaped(rig_factory):
+    """placement-invalid-spot: after the hover the client's ghost is red: Escape, no field click, failed."""
+    rig = rig_factory()
+    g = rig.game
+    g.ghost = False
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    assert r.status == "failed" and "ghost is red" in r.reason, r.reason
+    field = g.window_of(*FieldMap.from_rects(g.rects, g.slot).to_game(112.0, 214.0))
+    assert ("click",) + field not in g.inputs and ("move",) + field in g.inputs
+    assert g.inputs[-1] == ("key", "escape") and g.towers == {}
+    ghost = next(e for e in evidence_of(r) if e.get("step") == "placement ghost")
+    assert ghost["valid"] is False
+    g.ghost = True  # black: clicked
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    assert r.status == "ok", r.reason
+    assert next(e for e in evidence_of(r) if e.get("step") == "placement ghost")["valid"] is True
+
+
+def test_a_shop_card_the_client_greys_is_refused_before_any_input(rig_factory):
+    """cash-short-at-click: memory says the cash suffices, the card's availability says no."""
+    rig = rig_factory()
+    g = rig.game
+    g.extra_over["Bloonchipper"] = {"available": False, "availability": 1, "grey": True}
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    _assert_refused(r, g, contains="unavailable (availability 1")
+
+
+@pytest.mark.parametrize("state", ["unaffordable", "locked"])
+def test_an_upgrade_box_not_available_escapes_without_a_click(rig_factory, state):
+    rig, g, tid = _tower_rig(rig_factory)
+    g.extra_over["FirstUpgrade"] = {"upgrade_state": state}
+    up0 = _ov_rect(g, "FirstUpgrade")
+    r = rig.run(UpgradeTower(tid, 0))
+    assert r.status == "failed" and f"the upgrade box shows {state}" in r.reason, r.reason
+    assert g.window_of(up0[0] + up0[2] / 2, up0[1] + up0[3] / 2) not in g.clicks()
+    assert g.inputs[-1] == ("key", "escape") and g.towers[tid]["p1"] == 0
+    g.extra_over["FirstUpgrade"] = {"upgrade_state": "available"}
+    assert rig.run(UpgradeTower(tid, 0)).status == "ok"
+
+
+def test_a_widget_drawn_over_the_target_is_not_clicked(rig_factory):
+    """panel-covers-target / popup-mid-match by draw order: a touch widget of a screen drawn above the shop card
+    would take the click: refused, nothing sent."""
+    rig = rig_factory()
+    g = rig.game
+    g.cover_over = "Bloonchipper"
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    _assert_refused(r, g, contains="drawn over the target")
+    g.cover_over = None
+    assert rig.run(PlaceTower("Bloonchipper", 112.0, 214.0)).status == "ok"
+
+
+def test_an_unusable_window_refuses_before_any_input(rig_factory):
+    from bloonsim.live.ui_tree import W_MINIATURIZED, W_ON_SCREEN, W_READ
+
+    rig = rig_factory()
+    g = rig.game
+    g.win_state = W_READ | W_MINIATURIZED | W_ON_SCREEN
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    _assert_refused(r, g, contains="window is not usable for input (minimised")
+    g.win_state = W_READ | W_ON_SCREEN | (1 << 2)  # visible, on screen: usable
+    assert rig.run(PlaceTower("Bloonchipper", 112.0, 214.0)).status == "ok"
 
 
 # ------------------------------------------------------------------------------------------------------------------

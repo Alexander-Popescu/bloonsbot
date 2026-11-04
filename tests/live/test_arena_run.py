@@ -1309,6 +1309,15 @@ def test_ui_stop_hook_on_disconnect_screens_and_texts():
         assert h() and h() and h.hits == 1, text  # once per snapshot
     assert R.UIStopHook(FakeUITree([hud("$650")]))() is None
     assert R.UIStopHook(FakeUITree([]))() is None  # no tree yet: no reason
+    # ui-tree-2: a minimised / overlaid window holds the submissions too (and says why)
+    from dataclasses import replace
+
+    from bloonsim.live.ui_tree import W_MINIATURIZED, W_ON_SCREEN, W_READ
+
+    g = replace(FakeUITree.DEFAULT_GEOMETRY, win_state=W_READ | W_ON_SCREEN | W_MINIATURIZED)
+    snap = hud("$650")
+    snap.geometry = g
+    assert R.UIStopHook(FakeUITree([snap]))() == "the game window is not usable for input (minimised, occluded)"
 
 
 def test_lazy_tree_and_the_ui_window_input():
@@ -1339,4 +1348,11 @@ def test_lazy_tree_and_the_ui_window_input():
         ui_in.click(2000.0, 10.0)  # outside the 1024 x 796 window: refused, never sent
     with pytest.raises(ValueError):
         R.UIWindowInput(inner, R.LazyUITree(attach=lambda names=None: (_ for _ in ()).throw(OSError("x")))).click(1, 1)
+    from dataclasses import replace
+
+    from bloonsim.live.ui_tree import W_ON_SCREEN, W_READ
+
+    hidden = FakeUITree([], geometry=replace(FakeUITree.DEFAULT_GEOMETRY, win_state=W_READ | W_ON_SCREEN))  # occluded
+    with pytest.raises(ValueError, match="not usable"):
+        R.UIWindowInput(inner, hidden).click(512.0, 412.0)
     assert sent == [(512.0, 412.0)]
