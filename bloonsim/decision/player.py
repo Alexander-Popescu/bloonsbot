@@ -1151,7 +1151,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
            kill order is out, the reaction policy responds to a rush or a fix is being bought);
         6. eco sends (:meth:`.lines.LineMixin._line_eco`) only when no hold applies (fix, kill, the no-fix danger
            pause, a rush response, a kill order) and above R(t) (the checkpoint reserve) and a pending kill's reserve;
-        7. bananas (collection, no cash).
+        7. bananas (collection, no cash; [dec-farm] emitted right after the reaction actions, before the eco floor,
+           the line step and every eco send).
 
         As of ``act-actions`` (``decision/actions.py``): the rungs are the default arbiter (:class:`PriorityArbiter`)
         over a :class:`Candidates` list built by :meth:`_candidates`; every emission goes through the
@@ -2196,7 +2197,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                  **kw)
 
         eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
-        sells = sell_values(belief, gd, me, eco) if cfg.kill_gate == "cheapest" else []
+        # [dec-farm] no sell-funded kill under the sell gate (react.sell_rush_only): a sale answers a rush on our field
+        sells = sell_values(belief, gd, me, eco) if cfg.kill_gate == "cheapest" and not self._sell_rush_only() else []
         if self._kill_pending is not None:
             res_gate = None
             why = "pending"
@@ -2432,8 +2434,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
-            abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",))
+            abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",),
+            sell_rush_only=self._sell_rush_only())
         return ReactionPolicy(self._gd_(), me, rc)
+
+    def _sell_rush_only(self) -> bool:
+        """[dec-farm] Behaviour key ``react.sell_rush_only`` (default on; owner 2026-11-04: "you shouldnt sell if a
+        rush might come bruh sell if it DOES come"): a SellTower goes out only as a reaction to a rush on our field
+        and only for the cash the covering purchase lacks (``ReactionConfig.sell_rush_only``); the kill gate's
+        sell-funded plans are off (selling the eco to fund our own rush is no reaction to one)."""
+        b = getattr(self, "behaviour", None)
+        return bool(b.get("react.sell_rush_only", True)) if b is not None else True
 
     def _react(self, obs: "Observation") -> list[Any]:
         """One live decision of the reaction policy (the same ``decide`` the forks run)."""
@@ -3825,11 +3836,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                                         towers_of_obs)
 
                 gd = self._gd_()
+                no_sell = self._sell_rush_only()
                 rnd = next_calendar_round(int(obs.round))
                 if rnd is not None:
                     fam = board_family(towers_of_obs(obs) or (), gd)
                     for row in sorted(self._counter_table().rows_for(fam, rnd), key=lambda r: (r.cost, r.label)):
                         acts = resolve_fix(row.label, belief, obs.player, gd, cash=cash)
+                        if acts and no_sell and any(type(a).__name__ == "SellTower" for a in acts):
+                            continue  # [dec-farm] a pre-emptive eco sale (sell_up) is no build option
                         if acts:
                             add(f"counter:{row.label}", tuple(acts), float(fix_price(belief, obs.player, acts, gd)),
                                 True, float(getattr(row, "lives_lost_max", 0) or 0))

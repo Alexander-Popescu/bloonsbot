@@ -733,7 +733,7 @@ class VulnForker(KillFinder):
 #: reaction kinds assumed never to hurt the defence (adding one to a set cannot turn a hold into a break): powers,
 #: abilities, upgrades funded by eco sells. Targeting changes can hurt (measured: Strong targeting loses lives that
 #: First held on the round-10 Park board) and emergency buys compete with ``sell_buy`` for the same cash.
-MONOTONE_KINDS: frozenset[str] = frozenset({"power", "ability", "sell_buy"})
+MONOTONE_KINDS: frozenset[str] = frozenset({"power", "ability", "sell_buy", "upgrades"})
 
 
 def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3, *, power_last: bool = False
@@ -759,6 +759,15 @@ def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3, *, power_last: bo
         cheap = [s for s in sets if not _has_power(s) and not any(r.kind == "sell_buy" for r in s)]
         sets = cheap + [s for s in sets if not any(s is c for c in cheap)]
     rescue: list[tuple[Reaction, ...]] = []
+    selling: tuple[Reaction, ...] = ()
+    if any(r.kind == "upgrades" for r in cat) and any(r.kind == "sell_buy" for r in cat):
+        # [dec-farm] the sell gate's catalogue (ReactionConfig.sell_rush_only): ``all`` buys the upgrades from the
+        # cash; the eco sale (sell_buy in place of them) is armed only when that fails: the first rescue set; no
+        # cheaper set sells
+        selling = tuple(r for r in joint if r.kind != "upgrades")
+        joint = tuple(r for r in joint if r.kind != "sell_buy")
+        sets = [s for s in sets if not any(r.kind == "sell_buy" for r in s) and set(s) != set(joint)]
+        rescue.append(selling)
     for r in cat:
         if r.kind in MONOTONE_KINDS:
             continue

@@ -318,6 +318,13 @@ class ReactionConfig:
     buys: bool = True
     targeting: bool = True
     abilities: bool = True
+    #: [dec-farm, owner 2026-11-04: "you shouldnt sell if a rush might come bruh sell if it DOES come"] a reaction's
+    #: SellTower actions (``sell_buy``, a ``buy`` funded by eco sells) go out only while the arming's rush trigger
+    #: holds on the window (opponent waves first seen on our track: :meth:`ReactionPolicy.rush_on_field`; a life lost
+    #: to the natural round is not a rush) and only as far as the cash on hand (``ReactionView.cash``) does not cover
+    #: the reaction's purchases (cheapest eco tower first); otherwise the purchases go out alone (what the cash
+    #: covers). False = the rule before (every armed sell goes out at the trigger, the leak trigger included)
+    sell_rush_only: bool = False
     # ---- power scarcity (DESIGN "Power scarcity"; ``bounds.json`` ``power_policy``, read by :meth:`from_script`;
     # the defaults here are off, so a bare ReactionConfig() keeps the rules before 2026-10-19 branch dec-powers) ----
     #: power reactions fire only on the judged rush: the finder sets ``Trigger.power_price`` / ``power_classes``
@@ -410,7 +417,7 @@ class Reaction:
     """One executable reaction: ``actions`` issued in order at the policy's trigger (+ delay)."""
 
     key: str
-    kind: str  # "power" | "sell_buy" | "buy" | "target" | "ability"
+    kind: str  # "power" | "sell_buy" | "upgrades" (dec-farm: sell_buy's upgrades from the cash) | "buy" | "target" | "ability"
     actions: tuple[Any, ...]
     price: float  # preference: lower = cheaper in scarce resources (tie-break by key)
     power: str | None = None
@@ -423,6 +430,13 @@ class Reaction:
     #: a power use the scarcity reserve keeps (``ReactionConfig.reserve_round`` / ``reserve_uses``): the finder offers
     #: it only against a plan that kills us without reactions
     reserved: bool = False
+    #: [dec-farm] the eco sells' (tower id, sell value), in the order the actions carry them, and the cash the
+    #: purchases cost in all (``sell_buy``: every upgrade; ``buy``: the candidate's price) and at least (``sell_buy``:
+    #: its first upgrade; ``buy``: the price): the sell gate (``ReactionConfig.sell_rush_only``) sells only what the
+    #: cash does not cover
+    sell_values: tuple[tuple[int, float], ...] = ()
+    buy_cost: float = 0.0
+    buy_min: float = 0.0
 
 
 def reaction_set_key(rs: Sequence[Reaction]) -> str:
@@ -510,17 +524,31 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 note=f"sell {len(sells)} for {sum(v for _, v in sv):.0f}, {len(ups)} upgrades",
                                 # the sale must at least buy the first upgrade (never a sale that buys nothing);
                                 # the later ones go as the cash allows (refused ones wait for their price)
-                                cash_need=max(0.0, float(prices[0]) - sum(v for _, v in sv))))
+                                cash_need=max(0.0, float(prices[0]) - sum(v for _, v in sv)),
+                                sell_values=tuple((int(tid), float(v)) for tid, v in sv),
+                                buy_cost=float(sum(prices)), buy_min=float(prices[0])))
+        if cfg.sell_rush_only:
+            # [dec-farm] the same upgrades from the cash alone (no sale): the vulnerability finder's joint set takes
+            # this one and arms the selling one only when the forks show the cash-only set breaks
+            # (``vulnfinder.reaction_sets``)
+            _, ups0, prices0 = sell_buy_actions(ms, gd, side, eco_types=eco, sell=False, with_cost=True)
+            if ups0:
+                c0 = float(sum(prices0))
+                out.append(Reaction(key="upgrades", kind="upgrades", actions=tuple(ups0),
+                                    price=float(cfg.price_buy) + c0 / float(cfg.price_buy_cost_div), cost=c0,
+                                    note=f"{len(ups0)} upgrades from the cash", cash_need=float(prices0[0])))
     if cfg.buys:
         for c in candidates:
             cost = float(c.cost)
             sells_needed: list[Any] = []
+            sold: list[tuple[int, float]] = []
             have = cash
             freed = 0.0
             for tid, v in sorted(sv, key=lambda x: (x[1], x[0])):  # cheapest eco first
                 if have >= cost:
                     break
                 sells_needed.append(SellTower(tid))
+                sold.append((int(tid), float(v)))
                 have += v
                 freed += v
             if have < cost:
@@ -530,7 +558,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             out.append(Reaction(key=f"buy:{c.label}", kind="buy", actions=tuple(sells_needed) + tuple(c.actions),
                                 price=float(cfg.price_buy) + cost / float(cfg.price_buy_cost_div)
                                 + float(cfg.price_buy_per_sell) * len(sells_needed), cost=cost,
-                                note=f"{len(sells_needed)} eco sells", cash_need=max(0.0, cost - freed)))
+                                note=f"{len(sells_needed)} eco sells", cash_need=max(0.0, cost - freed),
+                                sell_values=tuple(sold), buy_cost=cost, buy_min=cost))
     out.sort(key=lambda r: (r.price, r.key))
     return out
 
@@ -960,6 +989,44 @@ class ReactionPolicy:
                 return True, f"power price={cost:.0f}"
         return False, ""
 
+    # ---- the sell gate [dec-farm] ----
+    def rush_on_field(self) -> bool:
+        """[dec-farm] A rush is on our field now: the window (the opponent's waves whose first bloon appeared on our
+        track within ``window_s``) holds the arming's trigger (:meth:`_fires`: its RBE gate, class or price
+        condition). A leak alone (the natural round's bloons) is not one; neither is a rush the opponent *could*
+        send (a threat think's possible plan: its waves are on the field only inside its forks)."""
+        return bool(self.window) and self._fires()[0]
+
+    def gated(self, r: Reaction, avail: float | None) -> tuple[tuple[Any, ...], float, str]:
+        """[dec-farm] ``(actions, cash need, note)`` of reaction ``r`` at this decision under the sell gate
+        (``ReactionConfig.sell_rush_only``; off, or a reaction without eco sells: ``r`` as built, note ""). No rush
+        on the field (:meth:`rush_on_field`): the purchases alone (the cash need = the first purchase's price).
+        A rush on the field: the eco sells cheapest first only as far as the cash on hand ``avail`` does not cover
+        the purchases (``Reaction.buy_cost``); none when it does; all of them with the cash unknown (None)."""
+        if not self.cfg.sell_rush_only or not r.sell_values:
+            return r.actions, float(r.cash_need), ""
+        ids = {tid for tid, _ in r.sell_values}
+
+        def is_sell(a: Any) -> bool:
+            return type(a).__name__ == "SellTower" and int(a.tower_id) in ids
+
+        if not self.rush_on_field():
+            return tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min), "no rush on the field: no sale"
+        if avail is None:
+            return r.actions, float(r.cash_need), ""
+        keep: set[int] = set()
+        have, freed = float(avail), 0.0
+        for tid, v in sorted(r.sell_values, key=lambda x: (x[1], x[0])):
+            if have >= float(r.buy_cost) - 1e-6:
+                break
+            keep.add(tid)
+            have += v
+            freed += v
+        acts = tuple(a for a in r.actions if not is_sell(a) or int(a.tower_id) in keep)
+        note = (f"cash {avail:.0f} covers {r.buy_cost:.0f}: no sale" if not keep
+                else f"rush on the field, cash {avail:.0f} short of {r.buy_cost:.0f}: sell {len(keep)}")
+        return acts, max(0.0, float(r.buy_min) - freed), note
+
     # ---- arming ----
     def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: "float | Trigger | None" = None) -> None:
         """Arm ``reactions`` from ``from_tick`` on (replaces the armed set; actions already issued keep their
@@ -1141,18 +1208,23 @@ class ReactionPolicy:
 
         def enqueue(r: Reaction) -> None:
             """``r``'s actions to the queue, from the cash it needs (a buy or sell_buy whose cash is not there waits
-            whole, sells included: never a sale whose purchase then fails for cash)."""
+            whole, sells included: never a sale whose purchase then fails for cash). [dec-farm] Under the sell gate
+            (``cfg.sell_rush_only``) the actions are :meth:`gated`'s: the sells only for a rush on the field and
+            only those the cash needs."""
             nonlocal avail
-            for a in r.actions:
+            acts, need, why = self.gated(r, avail)
+            if why:
+                self.log.append(PolicyLog(t, f"sell gate {r.key}: {why}"))
+            for a in acts:
                 self.queue.append(_Issued(a, cfg.retries, r.key))
             keys.append(r.key)
             if avail is not None:
-                avail -= float(r.cash_need)
+                avail -= float(need)
 
         if self.cash_wait:  # [dec-react-cash] the reactions held back for cash, oldest first
             keep: list[list[Any]] = []
             for r, left in self.cash_wait:
-                if avail is None or float(r.cash_need) <= avail + 1e-6:
+                if avail is None or float(self.gated(r, avail)[1]) <= avail + 1e-6:
                     self.log.append(PolicyLog(t, f"cash ok {r.key}"))
                     enqueue(r)
                 elif left > 0:
@@ -1171,11 +1243,11 @@ class ReactionPolicy:
                 if gated and r.kind == "power":
                     wait.append(r)
                     continue
-                if avail is not None and float(r.cash_need) > avail + 1e-6:
+                need = float(self.gated(r, avail)[1]) if avail is not None else 0.0
+                if avail is not None and need > avail + 1e-6:
                     # [dec-react-cash] the cash is not there (spent since the arming): the reaction waits for it
                     self.cash_wait.append([r, int(cfg.retries)])
-                    self.log.append(PolicyLog(t, f"cash wait {r.key} need {float(r.cash_need):.0f} have "
-                                                 f"{avail:.0f}"))
+                    self.log.append(PolicyLog(t, f"cash wait {r.key} need {need:.0f} have {avail:.0f}"))
                     continue
                 enqueue(r)
             self.power_wait = tuple(wait)
