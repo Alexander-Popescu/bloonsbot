@@ -178,6 +178,52 @@ def test_hook_the_fixed_walkers_main_menu_picks_play(path):
     assert inp.clicks and [r for r in nav.rows if r["kind"] == "nav_step"][0]["widget"]["name"] == top.widget.name
 
 
+REAL_MENU_FIXED = FIX / "real_main_menu_buttons.json"
+
+
+def test_the_fixed_walkers_real_main_menu_ranks_quickplay_and_names_every_button():
+    """The walker fix's real main menu (main 17f49ab): 17 named buttons on CMainMenuScreen; the derived table gives
+    each its identity, and 'play' is QuickPlay by its name, its QUICK PLAY label and its play_icon (SocialPlay and
+    Battles2CrossPromo also say 'play': identity 0 for this meaning)."""
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED)
+    snap = tree.snapshot()
+    assert snap.geometry is not None and abs(snap.geometry.input_scale - 1.9323) < 1e-3
+    c = nav.cat.classify(snap)
+    rk = nav.rank_exit(snap, c, c.spec.exits[0])
+    rows = {r.widget.name: r for r in rk.rows}
+    assert rk.best is rows["QuickPlay"].widget and rows["QuickPlay"].score == 205
+    assert rows["QuickPlay"].why == ["name=QuickPlay", "text=QUICK PLAY", "sprite=play_icon"]
+    assert rows["SocialPlay"].identity == "CMainMenuScreen.SocialPlay" and rows["SocialPlay"].score == 0
+    named = {r.widget.name: r.identity for r in rk.rows if r.widget.screen == "CMainMenuScreen"}
+    assert {"QuickPlay", "SocialPlay", "Battles2CrossPromo", "BattlesTV", "PowersTowersBloonsMenu", "Store",
+            "Settings", "ChangeLog", "Quit", "Guilds", "Leaderboards", "MonkeyChallenge", "CloudConnect"} <= set(named)
+    assert all(v == f"CMainMenuScreen.{k}" for k, v in named.items() if k != "CrossPromo")
+
+
+def test_enter_practice_on_the_fixed_real_menu_clicks_quickplay_then_the_repeat_rule_stops_it():
+    """The record is one frame: after the QuickPlay click the screen does not change, so the same (state, action)
+    comes again; the third is refused (two clicks sent, then nav_stuck), never a loop."""
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED)
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    steps = [r for r in nav.rows if r["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["QuickPlay", "QuickPlay"] and len(inp.clicks) == 2
+    assert steps[0]["ranking"]["picked"]["name"] == "QuickPlay"
+    x, y = inp.clicks[0]
+    assert abs(x - 500.06) < 0.5 and abs(y - 389.34) < 0.5  # the button's centre through the published geometry
+    assert "3 times" in e.value.why
+
+
+def test_observe_on_the_fixed_real_menu_clicks_quickplay_by_identity_and_stops_when_the_screen_stays(tmp_path):
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED, record_dir=tmp_path / "ui")
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.observe()
+    assert [r["widget"]["name"] for r in nav.rows if r["kind"] == "nav_step"] == ["QuickPlay"]
+    assert "expected select_play" in e.value.why
+    d = json.loads((tmp_path / "ui" / "CMainMenuScreen.json").read_text(encoding="utf-8"))
+    assert d["real"] and len(d["buttons"]) == 16
+
+
 @pytest.mark.parametrize("path", REAL_QUIT_CONFIRMS, ids=lambda p: p.name)
 def test_hook_the_real_quit_confirmation_is_answered_no(path):
     """HOOK (runs once a real_quit_confirm*.json record exists): the popup's dismiss is its ConfirmNo button."""
