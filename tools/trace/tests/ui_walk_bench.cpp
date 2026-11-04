@@ -154,6 +154,17 @@ uintptr_t make_screen(uintptr_t vptr, const char* name, size_t size) {
     return s;
 }
 
+// a CSprite's texture (SSpriteInfo with its name) and vertex colour (6 vertices, stride 0x14)
+void set_sprite(uintptr_t sp, const char* name, uint32_t rgba) {
+    uintptr_t si = alloc(0xe0);
+    put_string(si + SINFO_NAME, name);
+    wr<uintptr_t>(sp, SPR_INFO, si);
+    uintptr_t vs = alloc(6 * SPR_VSTRIDE);
+    for (uint32_t k = 0; k < 6; ++k) wr<uint32_t>(vs, k * SPR_VSTRIDE + SPR_VCOLOUR, rgba);
+    wr<uint32_t>(sp, SPR_NVERTS, 6);
+    wr<uintptr_t>(sp, SPR_VERTS, vs);
+}
+
 void add_screen(uintptr_t parent, uintptr_t s) {
     uintptr_t end = parent + SCR_CHILDREN;
     uintptr_t node = alloc(0x18);  // {prev, next, value}
@@ -199,21 +210,54 @@ int main(int argc, char** argv) {
     // the tower panel screen (its selected tower at +0x4f8)
     uintptr_t vt_panel = def_class("26CTowerUpgradeScreen_Tablet", false, 0, false, 0, false, false);
     g_classes.back().ci.xkind = kXTowerPanel;
+    // ui-tree-2: sprites (CSprite and the CSprite part of a CSpriteButton), a send cell, the placement screen, the
+    // lobby (its module), a drawn alert popup
+    for (FakeClass& c : g_classes)
+        if (c.vptr == vt_sprite || c.vptr == vt_btn2 || c.vptr == vt_toggle2 || c.vptr == vt_power2) {
+            c.ci.sprite = true;
+            c.ci.spr_delta = 0;
+        }
+    uintptr_t vt_bloon2 = def_class("12CBloonButton", true, 0, true, -0x108, false, true, -0x108);
+    g_classes.back().ci.xkind = kXBloonButton;
+    g_classes.back().ci.x_delta = -0x108;
+    g_classes.back().ci.sprite = true;
+    uintptr_t vt_place = def_class("21CTowerPlacementScreen", false, 0, false, 0, false, false);
+    g_classes.back().ci.xkind = kXPlacement;
+    for (FakeClass& c : g_classes)
+        if (c.vptr == vt_lobby) c.ci.xkind = kXLobby;
+    uintptr_t vt_module = def_class("24CLobbyModule_TowerSelect", false, 0, false, 0, false, false);
+    uintptr_t vt_alert = def_class("12CAlertScreen", false, 0, false, 0, false, false);
+    g_classes.back().ci.popup = true;
+    for (FakeClass& c : g_classes)
+        if (c.vptr == vt_popup) c.ci.popup = true;
 
-    // manager -> [main menu -> [lobby], rules popup -> [tower panel]]
+    // manager -> [main menu -> [lobby], rules popup -> [tower panel], placement, alert (drawn popup, the top)]
     uintptr_t mgr = make_screen(vt_mgr, "ScreenManager", 0x170);
     uintptr_t menu = make_screen(vt_menu, "MainMenuScreen", 0x900);
     uintptr_t lobby = make_screen(vt_lobby, "LobbyScreen", 0x600);
     uintptr_t popup = make_screen(vt_popup, "RuleSetPopup", 0x400);
     uintptr_t tpanel = make_screen(vt_panel, "TowerUpgradeScreen", 0x600);
+    uintptr_t place = make_screen(vt_place, "TowerPlacementScreen", 0x300);
+    uintptr_t alert = make_screen(vt_alert, "AlertScreen", 0x300);
     uintptr_t tower = alloc(0x340);
     wr<uint32_t>(tower, TWR_ID, 7);
     wr<uint64_t>(tower, TWR_TYPE, 1ull << 5);
     wr<uintptr_t>(tpanel, PANEL_TOWER, tower);
+    // the placement ghost: refused (red range indicator) at field (123, 77)
+    uintptr_t ghost = alloc(0x340);
+    wr<uint32_t>(ghost, TWR_ID, 11);
+    wr<uint64_t>(ghost, TWR_TYPE, 1ull << 3);
+    wr<uint32_t>(ghost, TWR_RANGE_RGBA, RGBA_PLACE_BAD);
+    wr<float>(ghost, TWR_POS, 123.0f);
+    wr<float>(ghost, TWR_POS + 4, 77.0f);
+    wr<uintptr_t>(place, PLC_GHOST, ghost);
+    wr<float>(alert, SCR_FADE, -10.0f);  // popups load with z -10
     add_screen(mgr, menu);
     add_screen(menu, lobby);
     add_screen(mgr, popup);
     add_screen(popup, tpanel);
+    add_screen(mgr, place);
+    add_screen(mgr, alert);
 
     // main menu: embedded root at +0x7c8 (like CMainMenuScreen::Draw), a PLAY button, a title text, a pointer
     // member (+0x300) to the button (found again through the parent chain: deduplicated)
@@ -238,6 +282,8 @@ int main(int argc, char** argv) {
     wr<uint8_t>(btn_b, BTN_PRESSED, 1);
     init_pos(btn_b + 0x108, vt_btn2, 100, 700, 50, 50);
     add_child(root, btn_b + 0x108);
+    set_sprite(btn_sprite, "play_button", 0xffffffffu);
+    set_sprite(btn_b + 0x108, "upgrade_box_grey", 0xff808080u);
     update_world(root, 0, 0);
 
     // lobby: a heap root held by a pointer member (+0x200); a hidden panel with a button below it; a stale child
@@ -268,6 +314,7 @@ int main(int argc, char** argv) {
     uintptr_t slot = alloc(0x1a0);
     init_pos(slot, vt_tower, 860, 410, 95, 95);
     put_string(slot + TWB_DEFAULT, "bonus_tower_question_mark");
+    wr<uint8_t>(slot, TWB_DISABLED, 1);  // a locked slot (CTowerButton::SetDisabled)
     add_child(lroot, slot);
     // an in-match shop card (CTowerSelectionButtons: tower type name + icon)
     uintptr_t shop = alloc(0x1f8);
@@ -275,7 +322,17 @@ int main(int argc, char** argv) {
     wr<uint64_t>(shop, SHP_FLAG, 1ull << 2);
     put_string(shop + SHP_TYPE, "DartlingGun");
     put_string(shop + SHP_ICON, "dartling_gun");
+    wr<uint32_t>(shop, SHP_AVAIL, 1);  // unaffordable (CheckTowerAvailability 1)
     add_child(lroot, shop);
+    // a locked send cell (its +0x250 lock sprite shown)
+    uintptr_t cell = alloc(0x2a0);
+    put_string(cell + BTN_NAME, "BloonSet");
+    uintptr_t cell_lock = alloc(0x138);
+    wr<uint8_t>(cell_lock, PO_VISIBLE, 1);
+    wr<uintptr_t>(cell, BLB_LOCK, cell_lock);
+    init_pos(cell + 0x108, vt_bloon2, 600, 650, 52, 54);
+    set_sprite(cell + 0x108, "bloon_set_bg", 0xffffffffu);
+    add_child(lroot, cell + 0x108);
     // a Camo toggle that is on (its "on" sprite shown) and not locked
     uintptr_t camo = alloc(0x260);
     put_string(camo + BTN_NAME, "Camo");
@@ -316,6 +373,33 @@ int main(int argc, char** argv) {
     add_child(proot, close + 0x108);
     update_world(proot, 0, 0);
 
+    // the lobby's current module (CLobbyModule_TowerSelect, taking input, state 5): a countdown text under a root only
+    // the module holds (+0x100)
+    uintptr_t module = alloc(0x200);
+    wr<uintptr_t>(module, 0, vt_module);
+    wr<uint32_t>(module, LMOD_PHASE, 2);
+    wr<uint32_t>(module, LMOD_STATE, 5);
+    wr<int32_t>(module, LMOD_NEXT, -1);
+    wr<uintptr_t>(lobby, LOBBY_MODULE, module);
+    uintptr_t mroot = alloc(0xc8);
+    init_pos(mroot, vt_pos, 0, 0, 0, 0);
+    wr<uintptr_t>(module, 0x100, mroot);
+    uintptr_t countdown = alloc(0x1a8);
+    init_pos(countdown, vt_text, 480, 40, 60, 20);
+    put_string(countdown + TXT_TEXT, "0:15");
+    add_child(mroot, countdown);
+    update_world(mroot, 0, 0);
+
+    // the alert popup (drawn, the top screen): a message longer than a record's 47 bytes
+    const char* kAlertText = "Your opponent has disconnected. You win this match by default, well played!";
+    uintptr_t aroot = alert + 0x150;
+    init_pos(aroot, vt_pos, 0, 0, 0, 0);
+    uintptr_t amsg = alloc(0x1a8);
+    init_pos(amsg, vt_text, 512, 300, 400, 60);
+    put_string(amsg + TXT_TEXT, kAlertText);
+    add_child(aroot, amsg);
+    update_world(aroot, 0, 0);
+
     uint8_t* seg = static_cast<uint8_t*>(calloc(1, kSegBytes));
     Walker* w = new Walker();
     w->env.img_lo = reinterpret_cast<uintptr_t>(g_image);
@@ -336,14 +420,33 @@ int main(int argc, char** argv) {
 
     // checks against the planted tree
     int expect = 3 /* menu root + 2 buttons */ + 1 /* title */ +
-                 9 /* lobby root, panel, ready, stale, card, slot, shop, camo, power */ + 2 * (extra / 2) + 2 /* popup */;
+                 10 /* lobby root, panel, ready, stale, card, slot, shop, cell, camo, power */ +
+                 2 /* the module's root + countdown */ + 2 * (extra / 2) + 2 /* rules popup */ + 2 /* alert */;
     if (expect > static_cast<int>(kMaxRecs)) expect = kMaxRecs;
-    check(sh.n_screens == 4, "4 screens");
+    check(sh.n_screens == 6, "6 screens");
     check(w->last_scr[3].xkind == kXTowerPanel && w->last_scr[3].xid == 7 && w->last_scr[3].xval == (1ull << 5) &&
               w->last_scr[3].parent == 2 && w->last_scr[3].depth == 1,
           "tower panel: the selected tower's id + type");
     check(sh.n_recs == static_cast<uint32_t>(expect), "record count");
-    check(sh.top_screen == 2, "top screen = the popup (last child of the manager)");
+    check(sh.top_screen == 5, "top screen = the alert (last child of the manager)");
+    // ui-tree-2: the placement ghost, the lobby module, popups first, long texts
+    const UiScreen& ps = w->last_scr[4];
+    check(ps.xkind == kXPlacement && ps.xstate == kPlaceBad && ps.xaux == RGBA_PLACE_BAD && ps.xid == 11 &&
+              ps.xval == (1ull << 3) && ps.xf0 == 123.0f && ps.xf1 == 77.0f,
+          "placement ghost: refused, its id / type / position");
+    const UiScreen& ls = w->last_scr[1];
+    check(ls.xkind == kXLobby && ls.xval >= 1 && strcmp(w->class_name(ls.xval - 1), "24CLobbyModule_TowerSelect") == 0 &&
+              ls.xstate == 2 && ls.xid == 5 && ls.xaux == 0xffffffffu,
+          "lobby: the current module's class / phase / state / next");
+    check((w->last_scr[5].flags & kSPopup) && (w->last_scr[2].flags & kSPopup) && !(w->last_scr[0].flags & kSPopup),
+          "popup flags (RTTI)");
+    check(w->last_scr[5].order == 0 && w->last_scr[5].first_rec == 0 && w->last_scr[2].order == 1 &&
+              w->last_scr[0].order == 5,
+          "walk order: popups first (the top one first), then the rest bottom-up");
+    check(w->last_scr[5].fade == -10.0f, "the alert's z");
+    check(sh.n_long == 1 && w->last_long[0].len == strlen(kAlertText) && strcmp(w->last_long[0].text, kAlertText) == 0 &&
+              (w->last_recs[w->last_long[0].rec].vflags & kVLong) && w->last_recs[w->last_long[0].rec].screen == 5,
+          "the alert's whole text in the long-text table");
     auto find = [&](const char* name, const char* text) -> const UiRec* {
         for (uint32_t i = 0; i < sh.n_recs; ++i) {
             const UiRec& r = w->last_recs[i];
@@ -396,10 +499,29 @@ int main(int argc, char** argv) {
         check(cl && !(cl->flags & kFShown) && cl->screen == 2, "popup not drawn: not shown");
     else
         check(sh.dropped > 0 && (sh.flags & kSlotTruncated), "record cap: dropped counted, slot truncated");
-    // roots: the menu root embedded (held + embedded), the lobby root held by pointer
-    check(w->last_recs[0].parent == kNoParent && (w->last_recs[0].flags & kFEmbedded), "menu root embedded");
-    check(sh.n_roots == 3, "3 roots (the button pointer member deduplicated)");
+    // roots: the menu root embedded (held + embedded), the lobby root held by pointer, the module's root
+    const UiRec& mr = w->last_recs[w->last_scr[0].first_rec];
+    check(mr.parent == kNoParent && (mr.flags & kFEmbedded) && mr.obj == root, "menu root embedded");
+    check(sh.n_roots == 5, "5 roots (the button pointer member deduplicated; the module's root)");
     check(strcmp(w->class_name(w->last_recs[0].cls), "23CBasePositionableObject") == 0, "class table");
+    // ui-tree-2: sprites, greyed / locked states, the module's widgets under the lobby
+    check(play && (play->vflags & kVSprite) && (play->vflags & kVColour) && !strcmp(play->sprite, "play_button") &&
+              play->colour == 0xffffffffu,
+          "PlayButton sprite + colour");
+    check(lb && !strcmp(lb->sprite, "upgrade_box_grey") && lb->colour == 0xff808080u, "greyed button sprite");
+    const UiRec* cd = find(nullptr, "0:15");
+    check(cd && cd->screen == 1 && (cd->flags & kFShown), "the module's countdown text belongs to the lobby");
+    bool av_ok = false, dis_ok = false, lock_ok = false;
+    for (uint32_t i = 0; i < sh.n_recs; ++i) {
+        const UiRec& r = w->last_recs[i];
+        if (r.obj == shop) av_ok = r.xstate == 1;
+        if (r.obj == slot) dis_ok = r.xstate == 1 && !(r.flags & kFEnabled);
+        if (r.obj == cell + 0x108)
+            lock_ok = r.xkind == kXBloonButton && r.xstate == 1 && !strcmp(r.sprite, "bloon_set_bg");
+    }
+    check(av_ok, "shop card availability");
+    check(dis_ok, "disabled loadout slot");
+    check(lock_ok, "locked send cell");
 
     if (out) {
         FILE* f = fopen(out, "wb");
@@ -409,9 +531,47 @@ int main(int argc, char** argv) {
         }
         fclose(f);
     }
-    auto pct = [&](double q) { return cost.empty() ? 0.0 : cost[static_cast<size_t>(q * (cost.size() - 1))] / 1000.0; };
+    auto pct = [](const std::vector<uint32_t>& c, double q) {
+        return c.empty() ? 0.0 : c[static_cast<size_t>(q * (c.size() - 1))] / 1000.0;
+    };
+
+    // ui-tree-2: the record cap. 1100 more widgets under the main menu (the bottom of the stack): the popups and every
+    // screen above the menu keep all their widgets, the menu is cut (kSCut), the slot says truncated
+    uint32_t lobby_recs = w->last_scr[1].n_recs, alert_recs = w->last_scr[5].n_recs;
+    for (int g = 0; g < 4; ++g) {  // 4 groups of 275 (a widget lists at most kMaxChildren children)
+        uintptr_t grp = alloc(0x138);
+        init_pos(grp, vt_sprite, 0, 0, 0, 0);
+        add_child(root, grp);
+        for (int i = 0; i < 275; ++i) {
+            uintptr_t s = alloc(0x138);
+            init_pos(s, vt_sprite, static_cast<float>(i % 30) * 30, static_cast<float>(i / 30) * 20, 16, 16);
+            add_child(grp, s);
+        }
+    }
+    update_world(root, 0, 0);
+    uint8_t* seg2 = static_cast<uint8_t*>(calloc(1, kSegBytes));
+    Walker* w2 = new Walker();
+    w2->env = w->env;
+    w2->init(seg2);
+    std::vector<uint32_t> cap_cost;
+    int cap_iters = iters < 200 ? iters : 200;
+    for (int i = 0; i < cap_iters; ++i) {
+        w2->frame(mgr);
+        cap_cost.push_back(w2->last_hdr.walk_ns);
+    }
+    std::sort(cap_cost.begin(), cap_cost.end());
+    const UiSlotHdr& th = w2->last_hdr;
+    check((th.flags & kSlotTruncated) && th.dropped > 0 && th.n_recs == kMaxRecs, "cap: truncated, dropped counted");
+    check((w2->last_scr[0].flags & kSCut) && !(w2->last_scr[5].flags & kSCut) && !(w2->last_scr[1].flags & kSCut),
+          "cap: only the bottom screen is cut");
+    check(w2->last_scr[5].n_recs == alert_recs && w2->last_scr[1].n_recs == lobby_recs && w2->last_scr[2].n_recs == 2,
+          "cap: the popups and the lobby keep every widget");
+    check(th.n_long == 1, "cap: the alert's long text kept");
+
     printf("{\"widgets\": %u, \"screens\": %u, \"roots\": %u, \"iterations\": %d, \"p50_us\": %.1f, "
-           "\"p95_us\": %.1f, \"max_us\": %.1f, \"failures\": %d}\n",
-           sh.n_recs, sh.n_screens, sh.n_roots, iters, pct(0.5), pct(0.95), pct(1.0), g_fail);
+           "\"p95_us\": %.1f, \"max_us\": %.1f, \"cap_widgets\": %u, \"cap_dropped\": %u, \"cap_p50_us\": %.1f, "
+           "\"cap_p95_us\": %.1f, \"failures\": %d}\n",
+           sh.n_recs, sh.n_screens, sh.n_roots, iters, pct(cost, 0.5), pct(cost, 0.95), pct(cost, 1.0), th.n_recs,
+           th.dropped, pct(cap_cost, 0.5), pct(cap_cost, 0.95), g_fail);
     return g_fail ? 1 : 0;
 }

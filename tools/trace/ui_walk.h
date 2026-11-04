@@ -67,14 +67,42 @@
 //     (CTowerRemovedEvent) 0x1006cd940 compares it); the tower's u32 id (+0x110) and u64 type flag (+0x118) are the
 //     recorder's TOWER_ID / TOWER_TYPE (the trace's tower records).
 //   * Screen draw state: CBaseScreen +0x110 u32 flags (bit 0x80: not drawn, _DrawVector 0x10074d2ed),
-//     +0x138 u32 state (2 = drawn, _Draw 0x10074d38c), +0x13c f32 (_DrawVector 0x10074d2db), +0x118 name.
+//     +0x138 u32 state (2 = drawn, _Draw 0x10074d38c), +0x13c f32 z (UiScreen.fade), +0x118 name.
+//     z order (ui-tree-2): CBaseScreen::Load stores its float argument at +0x13c (0x10074c9e5; popups load with -10,
+//     the matchmaking screen with -1); _DrawVector first calls SyncScreens, which sorts the child list with
+//     CompareScreenZValue (a.z > b.z: descending, 0x10074be50 / 0x10074c6a9), then draws the children in list order
+//     and the parent itself just before its first child with z < 0 (0x10074d2db), or after all of them. So children
+//     with z >= 0 are under their parent, negative ones over it, the most negative on top (ui_tree.Snapshot.draw_order).
+//   * ui-tree-2 additions (each pinned by a ui.* EVIDENCE row):
+//     - CSprite: +0xcc u32 vertex count, +0xd0 vertex array (stride 0x14, colour CRGBA at +0x8; SetTexture
+//       0x1008e648c / 0x1008e64c6 / 0x1008e64f0, SetColour 0x1008e679d), +0xf8 SSpriteInfo* (SetTexture 0x1008e643a),
+//       whose +0xb8 std::string is the sprite's name (CTextureManager::AddSpriteInfoStruct 0x10091c57c). CRGBA packs r
+//       in the low byte, a in the high byte (CRGBA::CRGBA 0x1008d655a). A greyed widget is a texture swap in this
+//       client (CSpriteButton has no SetDisabled override; CTowerUpgradeButtons uses upgrade_box_green / _red / _grey,
+//       the shop cards <icon>_greyed: UpdateTowerAvailability 0x1005767de), so the sprite name is published.
+//     - CTowerSelectionButtons +0x1a0 u32 availability (UpdateTowerAvailability 0x1005765a0: CheckTowerAvailability's
+//       result, 0 = available, else the greyed icon); CBloonButton +0x250 the lock sprite* (Lock 0x1003394dc shows it,
+//       Unlock 0x100339524 hides it); CTowerButton +0x194 u8 disabled (SetDisabled 0x10032f1e1).
+//     - CTowerPlacementScreen +0x238 the ghost CBaseTower* (Init 0x100539d39 make_tower; Input 0x10053b9b9 passes it
+//       to can_place). move_tower calls update_tower_can_place(ghost, can_place(..)) (0x10053a122), which sets the
+//       ghost's CBaseTower +0x164 range indicator CRGBA (SetRangeIndicatorColour 0x1002b2240) to (0, 0, 0, 0x40) when
+//       it can be placed, (0xff, 0, 0, 0x40) when not (0x10053dd09); the CBaseTower ctor's (0xff, 0xff, 0xff, 0x80)
+//       (0x1002b1134) means "not moved yet". can_place = cash >= price (0x10053bcd2) and CMap::CanPlaceTower
+//       (0x10053bce4): the mask, the track, the edge and the other towers.
+//     - CLobbyScreen +0x2b0 the current CLobbyModule* (Process 0x100558659); module +0x8 u32 phase (2 = taking input:
+//       0x1005585bb), +0xc eLobbyState (SetLobbyState 0x10055866c), +0x10 the next state (-1 none: 0x100558600). Its
+//       class (CLobbyModule_TowerSelect, _Loadout, _WaitForOpponent, ...) is the lobby stage; its block is scanned for
+//       roots like a screen's.
 //
 // Safety: the walk runs on the game thread right after the frame (the DrawView hook), when the game is not
 // changing any list. Every pointer is range- and alignment-checked before it is read; a scanned candidate must be a
 // live malloc block start (Env::block_size > 0) before its first qword is read; a vtable must lie inside the main
 // image with a typeinfo whose own vtable is one of libc++abi's class_type_info vtables (Env::classify). A widget
 // that fails a check is skipped and its parent gets kFBad. Caps: kMaxRecs widgets, kMaxDepth levels, kMaxRoots
-// roots, kMaxScanBytes per screen.
+// roots, kMaxScanBytes per screen. Screens are walked popups first, then the rest from the last one in tree order
+// to the first (children before their parents), so the record cap drops the bottom of the stack, never a modal;
+// a screen that lost widgets to the cap gets kSCut. Cut texts are copied whole (kLongLen) into the slot's long-text
+// table in walk order (popups first), at most kMaxLong a frame.
 #pragma once
 
 #include "btdb_layout.h"
@@ -134,18 +162,39 @@ constexpr uint32_t SCR_STATE = btdb::UI_SCR_STATE;
 constexpr uint32_t SCR_FADE = btdb::UI_SCR_FADE;
 constexpr uint32_t SCR_DRAWN_STATE = btdb::UI_SCR_DRAWN_STATE;
 constexpr uint32_t SCR_FLAG_NODRAW = btdb::UI_SCR_FLAG_NODRAW;
+// ui-tree-2 (EVIDENCE ui.sprite_* / ui.shop_avail / ui.bloonbtn_lock / ui.towerbtn_disabled / ui.place_* / ui.lobby_*)
+constexpr uint32_t SPR_NVERTS = btdb::UI_SPR_NVERTS;    // CSprite +0xcc u32 vertex count
+constexpr uint32_t SPR_VERTS = btdb::UI_SPR_VERTS;      // +0xd0 vertex array (stride SPR_VSTRIDE)
+constexpr uint32_t SPR_VSTRIDE = btdb::UI_SPR_VSTRIDE;  // 0x14
+constexpr uint32_t SPR_VCOLOUR = btdb::UI_SPR_VCOLOUR;  // vertex +0x8 CRGBA
+constexpr uint32_t SPR_INFO = btdb::UI_SPR_INFO;        // +0xf8 SSpriteInfo*
+constexpr uint32_t SINFO_NAME = btdb::UI_SINFO_NAME;    // SSpriteInfo +0xb8 std::string name
+constexpr uint32_t SHP_AVAIL = btdb::UI_SHP_AVAIL;      // CTowerSelectionButtons +0x1a0 u32 availability (0 = ok)
+constexpr uint32_t BLB_LOCK = btdb::UI_BLB_LOCK;        // CBloonButton +0x250 the lock sprite* (shown = locked)
+constexpr uint32_t TWB_DISABLED = btdb::UI_TWB_DISABLED;  // CTowerButton +0x194 u8 disabled
+constexpr uint32_t PLC_GHOST = btdb::UI_PLC_GHOST;      // CTowerPlacementScreen +0x238 the ghost CBaseTower*
+constexpr uint32_t TWR_RANGE_RGBA = btdb::UI_TWR_RANGE_RGBA;  // CBaseTower +0x164 range indicator CRGBA
+constexpr uint32_t RGBA_PLACE_OK = btdb::UI_RGBA_PLACE_OK;    // (0, 0, 0, 0x40): can place
+constexpr uint32_t RGBA_PLACE_BAD = btdb::UI_RGBA_PLACE_BAD;  // (0xff, 0, 0, 0x40): cannot
+constexpr uint32_t TWR_POS = btdb::TOWER_POS;           // CBaseTower +0xb0 CVec2 field position
+constexpr uint32_t LOBBY_MODULE = btdb::UI_LOBBY_MODULE;  // CLobbyScreen +0x2b0 CLobbyModule*
+constexpr uint32_t LMOD_PHASE = btdb::UI_LMOD_PHASE;    // module +0x8 u32 (2 = taking input)
+constexpr uint32_t LMOD_STATE = btdb::UI_LMOD_STATE;    // +0xc eLobbyState
+constexpr uint32_t LMOD_NEXT = btdb::UI_LMOD_NEXT;      // +0x10 next state (-1: none)
 
 // ---- segment layout (bloonsim/live/ui_tree.py). All little endian.
-//   [0, 4096)        UiSegHdr (magic "BTDBUI01") + UiGeom at 128 (the window mapping, its own seqlock)
+//   [0, 4096)        UiSegHdr (magic "BTDBUI02") + UiGeom at 128 (the window mapping, its own seqlock)
 //   [4096, 36864)    class table: kMaxClasses x 64 bytes (NUL-terminated Itanium typeinfo name; entry i valid when
 //                    i < n_classes, n_classes is stored with release after the entry is written; append-only)
-//   [36864, ...)     kSlots snapshot slots of kSlotBytes: UiSlotHdr (64) + kMaxScreens x UiScreen (80) +
-//                    kMaxRecs x UiRec (240). Snapshot k goes to slot k mod kSlots: seq = 2k+1, content,
-//                    seq = 2k+2, then write_seq = k+1 (release stores). A reader takes slot (write_seq-1) mod kSlots
-//                    and accepts it when seq == 2*(write_seq-1)+2 before and after its copy.
-constexpr char kMagic[9] = "BTDBUI01";
-constexpr uint32_t kVersion = 1;
-constexpr uint32_t kMaxRecs = 512;
+//   [36864, ...)     kSlots snapshot slots of kSlotBytes: UiSlotHdr (64) + kMaxScreens x UiScreen (96) +
+//                    kMaxRecs x UiRec (272) + kMaxLong x UiLongText (512). Snapshot k goes to slot k mod kSlots:
+//                    seq = 2k+1, content, seq = 2k+2, then write_seq = k+1 (release stores). A reader takes slot
+//                    (write_seq-1) mod kSlots and accepts it when seq == 2*(write_seq-1)+2 before and after its copy.
+constexpr char kMagic[9] = "BTDBUI02";
+constexpr uint32_t kVersion = 2;
+constexpr uint32_t kMaxRecs = 1024;
+constexpr uint32_t kMaxLong = 16;    // whole texts of cut text records per snapshot
+constexpr uint32_t kLongLen = 504;   // bytes of text kept per long-text entry (NUL included)
 constexpr uint32_t kMaxScreens = 24;
 constexpr uint32_t kMaxClasses = 512;
 constexpr uint32_t kMaxRoots = 96;
@@ -181,6 +230,13 @@ constexpr uint8_t kSDrawn = 1u << 0;          // state == 2 and not flag 0x80 (C
 constexpr uint8_t kSNameCut = 1u << 1;
 constexpr uint8_t kSNoBlock = 1u << 2;        // not a malloc block start: not scanned for roots
 constexpr uint8_t kSTop = 1u << 3;            // the manager's last child (GetTopScreenName)
+constexpr uint8_t kSPopup = 1u << 4;          // derives from CPopupScreenBase (RTTI)
+constexpr uint8_t kSCut = 1u << 5;            // lost widgets to the record cap
+// UiRec.vflags (ui-tree-2)
+constexpr uint8_t kVSprite = 1u << 0;         // derives from CSprite: sprite[] / colour read
+constexpr uint8_t kVColour = 1u << 1;         // colour = vertex 0's CRGBA (the sprite has vertices)
+constexpr uint8_t kVLong = 1u << 2;           // the whole text is in the slot's long-text table
+constexpr uint8_t kVSpriteCut = 1u << 3;
 // slot flags (UiSlotHdr.flags)
 constexpr uint32_t kSlotTruncated = 1u << 0;  // kMaxRecs reached (dropped counts the widgets not listed)
 constexpr uint32_t kSlotRootsCut = 1u << 1;
@@ -195,7 +251,7 @@ constexpr uint16_t kNoParent = 0xffff;
 constexpr uint16_t kNoClass = 0xffff;
 
 // natural alignment, no padding anywhere (the static_asserts below pin the sizes and offsets)
-struct UiRec {             // 240 bytes
+struct UiRec {             // 272 bytes
     uint16_t parent;       // record index of the parent (kNoParent: a root)
     uint8_t depth;         // 0 = root
     uint8_t screen;        // index into the slot's screen table
@@ -220,7 +276,12 @@ struct UiRec {             // 240 bytes
     uint64_t xval;         // class-specific: 1 / 3 = the tower flag (+0x140 / +0x148; 0 = empty slot); 2 send cell =
                            // the bloon type flag of its SBloonSetInfo (+0x240 -> +0x10 CCryptVar<uint>)
     uint8_t xkind;         // kX* below
-    uint8_t pad[7];
+    uint8_t xstate;        // class-specific: 1 lobby card = +0x194 disabled; 2 send cell = 1 locked (+0x250 shown);
+                           // 3 shop card = the availability +0x1a0 (0 = available, saturated at 255)
+    uint8_t vflags;        // kV*
+    uint8_t pad;
+    uint32_t colour;       // CSprite: vertex 0's CRGBA (r low byte .. a high byte); 0 when not read
+    char sprite[kExtraLen];// CSprite: the SSpriteInfo name (+0xf8 -> +0xb8), NUL-terminated, cut
 };
 constexpr uint8_t kXNone = 0;
 constexpr uint8_t kXTowerButton = 1;   // CTowerButton: lobby picker card / loadout slot
@@ -230,14 +291,21 @@ constexpr uint8_t kXToggle = 4;        // CToggleButton (Camo / Regen): xval bit
 constexpr uint8_t kXIncomeBoost = 5;   // CIncomeBoostButton: xval = cost | boost << 32
 constexpr uint8_t kXPower = 6;         // CPowerButton: xval = the power type
 constexpr uint8_t kXTowerPanel = 7;    // (screens) CTowerUpgradeScreen_Tablet: xval = tower type flag, xid = tower id
-struct UiScreen {          // 80 bytes
+constexpr uint8_t kXPlacement = 8;     // (screens) CTowerPlacementScreen: the ghost tower (xval type flag, xid id,
+                                       // xstate kPlace*, xaux its +0x164 CRGBA, xf0 / xf1 its field position)
+constexpr uint8_t kXLobby = 9;         // (screens) CLobbyScreen: the current module (xval its class table index + 1,
+                                       // 0 none; xid its eLobbyState; xstate its phase; xaux the next state)
+constexpr uint8_t kPlaceUnknown = 0;   // no ghost / its colour is neither of the two (not moved yet)
+constexpr uint8_t kPlaceOk = 1;
+constexpr uint8_t kPlaceBad = 2;
+struct UiScreen {          // 96 bytes
     uint64_t ptr;
     uint16_t cls;
     uint8_t depth;
     uint8_t flags;         // kS*
     uint32_t state;        // CBaseScreen +0x138
     uint32_t raw_flags;    // +0x110
-    float fade;            // +0x13c
+    float fade;            // +0x13c: the z value (Load's float; children sorted by it, descending)
     uint16_t first_rec;    // its first record (records of one screen are contiguous)
     uint16_t n_recs;
     uint16_t n_roots;
@@ -246,7 +314,11 @@ struct UiScreen {          // 80 bytes
     uint64_t xval;         // class-specific (xkind): kXTowerPanel = the selected tower's type flag
     uint32_t xid;          // kXTowerPanel: the selected tower's id (the trace's tower id)
     uint8_t xkind;         // kX* (0: none; kXTowerPanel with xid 0 / xval 0: no tower readable)
-    uint8_t pad[3];
+    uint8_t xstate;        // class-specific small state (kXPlacement: kPlace*, kXLobby: the module phase)
+    uint8_t pad[2];
+    float xf0, xf1;        // kXPlacement: the ghost's position (field units)
+    uint32_t xaux;         // kXPlacement: the ghost's +0x164 CRGBA; kXLobby: the module's next state
+    uint32_t order;        // its position in the walk order (0 = walked first)
 };
 struct UiSlotHdr {         // 64 bytes
     uint64_t seq;
@@ -260,7 +332,14 @@ struct UiSlotHdr {         // 64 bytes
     uint32_t top_screen;   // screen table index of the top screen (0xffffffff none)
     uint32_t dropped;      // widgets not listed (record cap)
     uint32_t n_classes;
-    uint64_t reserved;
+    uint32_t n_long;       // long-text entries
+    uint32_t long_dropped; // cut texts beyond kMaxLong (not copied whole)
+};
+struct UiLongText {        // 512 bytes: the whole text of a cut text record
+    uint16_t rec;          // record index
+    uint16_t len;          // the text's full length (saturating)
+    uint32_t cut;          // 1 = longer than kLongLen - 1 (cut again)
+    char text[kLongLen];
 };
 struct UiGeom {            // 128 bytes, at segment offset 128; written by the main-thread geometry timer
     uint64_t seq;          // seqlock (odd while written)
@@ -275,9 +354,25 @@ struct UiGeom {            // 128 bytes, at segment offset 128; written by the m
     uint32_t retina_fix;   // [view shouldUseMojaveRetinaFix]
     uint32_t window_number;
     uint32_t valid;        // 1 = every field above was read
-    uint32_t pad;
-    uint64_t reserved;
+    uint32_t win_state;    // kW* (ui-tree-2): AppKit getters of the window / the app, read by the same timer
+    uint32_t overlay;      // kOverlay*: the last Steam GameOverlayActivated_t (hooked callback), 0 none seen
+    uint32_t overlay_events;  // callbacks seen
 };
+// UiGeom.win_state bits
+constexpr uint32_t kWMiniaturized = 1u << 0;  // [window isMiniaturized]
+constexpr uint32_t kWVisible = 1u << 1;       // [window isVisible]
+constexpr uint32_t kWOccVisible = 1u << 2;    // [window occlusionState] & NSWindowOcclusionStateVisible
+constexpr uint32_t kWKey = 1u << 3;           // [window isKeyWindow]
+constexpr uint32_t kWMain = 1u << 4;          // [window isMainWindow]
+constexpr uint32_t kWAppActive = 1u << 5;     // [NSApp isActive]
+constexpr uint32_t kWAppHidden = 1u << 6;     // [NSApp isHidden]
+constexpr uint32_t kWActiveSpace = 1u << 7;   // [window isOnActiveSpace]
+constexpr uint32_t kWOnScreen = 1u << 8;      // the frame meets some NSScreen (more than a 16 pt sliver)
+constexpr uint32_t kWFullyOnScreen = 1u << 9; // the screens' parts of the frame add up to the whole frame
+constexpr uint32_t kWRead = 1u << 31;         // the bits above were read (a window exists)
+constexpr uint32_t kOverlayNone = 0;          // no callback seen (Steam not running, or the overlay never opened)
+constexpr uint32_t kOverlayInactive = 1;
+constexpr uint32_t kOverlayActive = 2;
 struct UiSegHdr {          // the first 256 bytes of the segment
     char magic[8];
     uint32_t version, size;
@@ -294,22 +389,28 @@ struct UiSegHdr {          // the first 256 bytes of the segment
     uint8_t reserved[24];
     UiGeom geom;           // offset 128
 };
-static_assert(sizeof(UiRec) == 240 && offsetof(UiRec, obj) == 32 && offsetof(UiRec, name) == 64 &&
+static_assert(sizeof(UiRec) == 272 && offsetof(UiRec, obj) == 32 && offsetof(UiRec, name) == 64 &&
                   offsetof(UiRec, text) == 112 && offsetof(UiRec, extra) == 160 && offsetof(UiRec, extra2) == 192 &&
-                  offsetof(UiRec, xval) == 224 && offsetof(UiRec, xkind) == 232,
+                  offsetof(UiRec, xval) == 224 && offsetof(UiRec, xkind) == 232 && offsetof(UiRec, colour) == 236 &&
+                  offsetof(UiRec, sprite) == 240,
               "UiRec layout = ui_tree.py");
 static_assert(offsetof(UiScreen, name) == 32 && offsetof(UiSlotHdr, n_classes) == 52, "layout = ui_tree.py");
 static_assert(offsetof(UiSegHdr, write_seq) == 48 && offsetof(UiSegHdr, walks) == 96, "layout = ui_tree.py");
-static_assert(sizeof(UiScreen) == 80 && offsetof(UiScreen, xval) == 64 && offsetof(UiScreen, xkind) == 76,
-              "UiScreen is 80 bytes");
-static_assert(sizeof(UiSlotHdr) == 64, "UiSlotHdr is 64 bytes");
-static_assert(sizeof(UiGeom) == 128, "UiGeom is 128 bytes");
+static_assert(sizeof(UiScreen) == 96 && offsetof(UiScreen, xval) == 64 && offsetof(UiScreen, xkind) == 76 &&
+                  offsetof(UiScreen, xf0) == 80 && offsetof(UiScreen, order) == 92,
+              "UiScreen is 96 bytes");
+static_assert(sizeof(UiSlotHdr) == 64 && offsetof(UiSlotHdr, n_long) == 56, "UiSlotHdr is 64 bytes");
+static_assert(sizeof(UiLongText) == 512, "UiLongText is 512 bytes");
+static_assert(sizeof(UiGeom) == 128 && offsetof(UiGeom, win_state) == 116, "UiGeom is 128 bytes");
 static_assert(offsetof(UiSegHdr, geom) == 128 && sizeof(UiSegHdr) == 256, "UiSegHdr layout = ui_tree.py");
-constexpr uint32_t kSlotContent = sizeof(UiSlotHdr) + kMaxScreens * sizeof(UiScreen) + kMaxRecs * sizeof(UiRec);
-constexpr uint32_t kSlotBytes = (kSlotContent + 4095u) & ~4095u;  // 126976 (segment: 1052672)
+constexpr uint32_t kSlotContent = sizeof(UiSlotHdr) + kMaxScreens * sizeof(UiScreen) + kMaxRecs * sizeof(UiRec) +
+                                  kMaxLong * sizeof(UiLongText);
+constexpr uint32_t kSlotBytes = (kSlotContent + 4095u) & ~4095u;  // 290816 (segment: 2363392)
 constexpr uint32_t kSegBytes = kSlotsOff + kSlots * kSlotBytes;
 constexpr uint32_t kScreensOff = sizeof(UiSlotHdr);                          // within a slot
 constexpr uint32_t kRecsOff = kScreensOff + kMaxScreens * sizeof(UiScreen);  // within a slot
+constexpr uint32_t kLongOff = kRecsOff + kMaxRecs * sizeof(UiRec);           // within a slot
+static_assert(kSlotBytes == 290816 && kSegBytes == 2363392, "slot / segment size = ui_tree.py");
 
 // ---- per-vtable class facts (Env::classify fills one on a cache miss)
 struct ClassInfo {
@@ -321,9 +422,12 @@ struct ClassInfo {
     bool button = false;     // derives from CBaseButton
     bool text = false;       // derives from CTextObject
     bool input = false;      // derives from IInput
+    bool sprite = false;     // derives from CSprite (ui-tree-2)
+    bool popup = false;      // (screens) derives from CPopupScreenBase (ui-tree-2)
     int32_t pos_delta = 0;   // P - (address holding vptr)
     int32_t btn_delta = 0;   // B - P
     int32_t txt_delta = 0;   // T - P
+    int32_t spr_delta = 0;   // S - P (the CSprite subobject)
     uint8_t xkind = 0;       // kX*: the class-specific fields to read (first match of the cast list)
     int32_t x_delta = 0;     // that class's subobject - P
     uint16_t cls = kNoClass;
@@ -367,6 +471,7 @@ class Walker {
     UiSlotHdr last_hdr{};
     UiScreen last_scr[kMaxScreens];
     UiRec last_recs[kMaxRecs];
+    UiLongText last_long[kMaxLong];
 
     void init(uint8_t* mem) {
         seg = mem;
@@ -410,6 +515,9 @@ class Walker {
         n_rec_ = 0;
         n_scr_ = 0;
         n_root_ = 0;
+        n_cut_ = 0;
+        n_long_ = 0;
+        long_dropped_ = 0;
         dropped_ = 0;
         slot_flags_ = 0;
         sh.top_screen = 0xffffffffu;
@@ -423,20 +531,51 @@ class Walker {
                     sh.top_screen = i;
                     scr_[i].flags |= kSTop;
                 }
-            // pass 1: roots embedded in their screen (definitive owner); pass 2: pointer members
+            // pass 1: roots embedded in their screen (definitive owner); pass 2: pointer members (the lobby's current
+            // module is scanned as part of its screen)
             for (int pass = 0; pass < 2; ++pass)
-                for (uint32_t i = 0; i < n_scr_; ++i) scan_screen(i, pass == 1);
-            // walk the roots, grouped by screen (screen pre-order, then discovery order)
-            for (uint32_t i = 0; i < n_scr_; ++i) {
+                for (uint32_t i = 0; i < n_scr_; ++i) {
+                    scan_screen(i, scr_[i].ptr, pass == 1, true);
+                    if (aux_[i]) scan_screen(i, aux_[i], pass == 1, false);
+                }
+            // walk order: popups first (the last one in tree order first), then every other screen from the last one
+            // in tree order to the first (children before parents), so the record cap drops the bottom of the stack
+            uint32_t order[kMaxScreens];
+            uint32_t n_order = 0;
+            for (int pass = 0; pass < 2; ++pass)
+                for (uint32_t k = n_scr_; k-- > 0;)
+                    if (((scr_[k].flags & kSPopup) != 0) == (pass == 0)) order[n_order++] = k;
+            for (uint32_t o = 0; o < n_order; ++o) {
+                uint32_t i = order[o];
+                scr_[i].order = o;
                 scr_[i].first_rec = static_cast<uint16_t>(n_rec_);
                 bool drawn = (scr_[i].flags & kSDrawn) != 0;
+                uint32_t dropped_before = dropped_;
                 for (uint32_t r = 0; r < n_root_; ++r) {
                     if (root_scr_[r] != i) continue;
                     ++scr_[i].n_roots;
                     Mat id = Mat::identity();
                     walk(roots_[r], 0, kNoParent, static_cast<uint8_t>(i), drawn, id, root_flags_[r]);
                 }
+                if (dropped_ != dropped_before) scr_[i].flags |= kSCut;
                 scr_[i].n_recs = static_cast<uint16_t>(n_rec_ - scr_[i].first_rec);
+            }
+            // whole texts of the cut text records, in walk order (popups first)
+            for (uint32_t c = 0; c < n_cut_; ++c) {
+                if (n_long_ >= kMaxLong) {
+                    long_dropped_ = n_cut_ - c;
+                    break;
+                }
+                UiLongText& L = long_[n_long_];
+                bool bad = false;
+                size_t full = 0;
+                bool cut = copy_string(cut_str_[c], L.text, kLongLen, &bad, &full);
+                if (bad || !L.text[0]) continue;
+                L.rec = static_cast<uint16_t>(cut_rec_[c]);
+                L.len = static_cast<uint16_t>(full > 0xffff ? 0xffff : full);
+                L.cut = cut ? 1u : 0u;
+                rec_[cut_rec_[c]].vflags |= kVLong;
+                ++n_long_;
             }
         }
         sh.n_recs = n_rec_;
@@ -445,6 +584,8 @@ class Walker {
         sh.dropped = dropped_;
         sh.flags = slot_flags_;
         sh.n_classes = n_classes_;
+        sh.n_long = n_long_;
+        sh.long_dropped = long_dropped_;
         uint64_t t1 = env.now_ns ? env.now_ns() : 0;
         sh.wall_ns = t1;
         sh.walk_ns = static_cast<uint32_t>(t1 > t0 ? (t1 - t0 > 0xffffffffull ? 0xffffffffull : t1 - t0) : 0);
@@ -514,7 +655,12 @@ class Walker {
     uintptr_t roots_[kMaxRoots];
     uint16_t root_flags_[kMaxRoots];
     uint32_t root_scr_[kMaxRoots];
-    uint32_t n_rec_ = 0, n_scr_ = 0, n_root_ = 0, dropped_ = 0, slot_flags_ = 0;
+    uintptr_t aux_[kMaxScreens];        // a second block scanned for the screen's roots (the lobby's module), 0 none
+    uintptr_t cut_str_[kMaxRecs];       // the std::string of each cut text record (walk order)
+    uint32_t cut_rec_[kMaxRecs];
+    UiLongText long_[kMaxLong];
+    uint32_t n_rec_ = 0, n_scr_ = 0, n_root_ = 0, dropped_ = 0, slot_flags_ = 0, n_cut_ = 0, n_long_ = 0,
+             long_dropped_ = 0;
 
     uint16_t class_id(uintptr_t ti, const char* name) {
         for (uint32_t i = 0; i < n_classes_; ++i)
@@ -534,9 +680,11 @@ class Walker {
         return static_cast<uint16_t>(i);
     }
 
-    // libc++ std::string (non-alternate layout: bit 0 of byte 0 = long) -> a NUL-terminated cut copy; false = cut
-    bool copy_string(uintptr_t s, char* dst, size_t cap, bool* bad) {
+    // libc++ std::string (non-alternate layout: bit 0 of byte 0 = long) -> a NUL-terminated cut copy; true = cut.
+    // *full = the string's own length.
+    bool copy_string(uintptr_t s, char* dst, size_t cap, bool* bad, size_t* full = nullptr) {
         dst[0] = 0;
+        if (full) *full = 0;
         uint8_t b0 = rd<uint8_t>(s);
         const char* src;
         size_t n;
@@ -557,6 +705,7 @@ class Walker {
             }
             src = reinterpret_cast<const char*>(s + 1);
         }
+        if (full) *full = n;
         bool cut = n > cap - 1;
         if (cut) n = cap - 1;
         memcpy(dst, src, n);
@@ -585,6 +734,7 @@ class Walker {
                 uint32_t i = n_scr_++;
                 UiScreen& e = scr_[i];
                 memset(&e, 0, sizeof e);
+                aux_[i] = 0;
                 e.ptr = s;
                 e.depth = static_cast<uint8_t>(depth);
                 e.parent = parent_idx;
@@ -596,19 +746,53 @@ class Walker {
                 e.raw_flags = rd<uint32_t>(s, SCR_FLAGS);
                 e.fade = rd<float>(s, SCR_FADE);
                 if (e.state == SCR_DRAWN_STATE && !(e.raw_flags & SCR_FLAG_NODRAW)) e.flags |= kSDrawn;
+                if (ci && ci->popup) e.flags |= kSPopup;
+                uintptr_t xo = s + static_cast<intptr_t>(ci ? ci->x_delta : 0);
                 if (ci && ci->xkind == kXTowerPanel) {  // the selected tower (a live block of a tower's size)
                     e.xkind = kXTowerPanel;
-                    uintptr_t t = rd<uintptr_t>(s + static_cast<intptr_t>(ci->x_delta), PANEL_TOWER);
-                    if (t && in_range(t) && !(t & 7) &&
-                        (!env.block_size || env.block_size(reinterpret_cast<const void*>(t)) >= TWR_TYPE + 8)) {
+                    uintptr_t t = rd<uintptr_t>(xo, PANEL_TOWER);
+                    if (tower_ok(t)) {
                         e.xid = rd<uint32_t>(t, TWR_ID);
                         e.xval = rd<uint64_t>(t, TWR_TYPE);
+                    }
+                } else if (ci && ci->xkind == kXPlacement) {  // the ghost tower and its can-place colour
+                    e.xkind = kXPlacement;
+                    uintptr_t t = rd<uintptr_t>(xo, PLC_GHOST);
+                    if (tower_ok(t)) {
+                        e.xid = rd<uint32_t>(t, TWR_ID);
+                        e.xval = rd<uint64_t>(t, TWR_TYPE);
+                        e.xaux = rd<uint32_t>(t, TWR_RANGE_RGBA);
+                        e.xf0 = rd<float>(t, TWR_POS);
+                        e.xf1 = rd<float>(t, TWR_POS + 4);
+                        e.xstate = e.xaux == RGBA_PLACE_OK ? kPlaceOk : e.xaux == RGBA_PLACE_BAD ? kPlaceBad
+                                                                                                 : kPlaceUnknown;
+                    }
+                } else if (ci && ci->xkind == kXLobby) {  // the current lobby module (its class = the stage)
+                    e.xkind = kXLobby;
+                    uintptr_t m = rd<uintptr_t>(xo, LOBBY_MODULE);
+                    if (m && in_range(m) && !(m & 7) &&
+                        (!env.block_size || env.block_size(reinterpret_cast<const void*>(m)) >= LMOD_NEXT + 4)) {
+                        const ClassInfo* mi = info(m, rd<uintptr_t>(m));
+                        e.xval = (mi && mi->cls != kNoClass) ? mi->cls + 1u : 0u;
+                        uint32_t ph = rd<uint32_t>(m, LMOD_PHASE);
+                        e.xstate = static_cast<uint8_t>(ph > 255 ? 255 : ph);
+                        e.xid = rd<uint32_t>(m, LMOD_STATE);
+                        e.xaux = rd<uint32_t>(m, LMOD_NEXT);
+                        if (mi) aux_[i] = m;
                     }
                 }
                 if (depth + 1 < kMaxScreenDepth) collect_screens(s, depth + 1, static_cast<uint16_t>(i));
             }
             node = rd<uintptr_t>(node, SCR_LNODE_NEXT);
         }
+    }
+
+    // a CBaseTower pointer whose block holds every field read from it
+    bool tower_ok(uintptr_t t) {
+        if (!t || !in_range(t) || (t & 7)) return false;
+        if (!env.block_size) return true;
+        size_t need = TWR_TYPE + 8 > TWR_RANGE_RGBA + 4 ? TWR_TYPE + 8 : TWR_RANGE_RGBA + 4;
+        return env.block_size(reinterpret_cast<const void*>(t)) >= need;
     }
 
     // a CBasePositionableObject P (its vtable says so and P is its positionable subobject)
@@ -648,11 +832,11 @@ class Walker {
         ++n_root_;
     }
 
-    void scan_screen(uint32_t i, bool pointers) {
-        uintptr_t s = scr_[i].ptr;
+    // the block at s (screen i's object, or its auxiliary block) -> roots of screen i
+    void scan_screen(uint32_t i, uintptr_t s, bool pointers, bool own) {
         size_t bs = env.block_size ? env.block_size(reinterpret_cast<const void*>(s)) : 0;
         if (!bs) {
-            scr_[i].flags |= kSNoBlock;
+            if (own) scr_[i].flags |= kSNoBlock;
             return;
         }
         size_t lim = bs < kMaxScanBytes ? bs : kMaxScanBytes;
@@ -794,7 +978,29 @@ class Walker {
         if (ci->text) {
             uintptr_t t = p + static_cast<intptr_t>(ci->txt_delta);
             fl |= kFText;
-            if (copy_string(t + TXT_TEXT, r.text, sizeof r.text, &bad)) fl |= kFTextCut;
+            if (copy_string(t + TXT_TEXT, r.text, sizeof r.text, &bad)) {
+                fl |= kFTextCut;
+                if (n_cut_ < kMaxRecs) {  // copied whole after the walk (the long-text table)
+                    cut_str_[n_cut_] = t + TXT_TEXT;
+                    cut_rec_[n_cut_] = idx;
+                    ++n_cut_;
+                }
+            }
+        }
+        if (ci->sprite) {  // the sprite's name (SSpriteInfo +0xb8) and vertex 0's colour
+            uintptr_t sp = p + static_cast<intptr_t>(ci->spr_delta);
+            r.vflags |= kVSprite;
+            uintptr_t si = rd<uintptr_t>(sp, SPR_INFO);
+            if (si && in_range(si) && !(si & 7)) {
+                bool sbad = false;
+                if (copy_string(si + SINFO_NAME, r.sprite, sizeof r.sprite, &sbad)) r.vflags |= kVSpriteCut;
+            }
+            uint32_t nv = rd<uint32_t>(sp, SPR_NVERTS);
+            uintptr_t vs = rd<uintptr_t>(sp, SPR_VERTS);
+            if (nv > 0 && nv < 4096 && vs && in_range(vs) && !(vs & 3)) {
+                r.colour = rd<uint32_t>(vs, SPR_VCOLOUR);
+                r.vflags |= kVColour;
+            }
         }
         uintptr_t xo = p + static_cast<intptr_t>(ci->x_delta);
         r.xkind = ci->xkind;
@@ -804,16 +1010,23 @@ class Walker {
                 uintptr_t info_p = rd<uintptr_t>(xo, TWB_INFO);
                 uintptr_t s = (r.xval && in_range(info_p) && !(info_p & 7)) ? info_p + TINFO_ICON : xo + TWB_DEFAULT;
                 copy_string(s, r.extra2, sizeof r.extra2, &bad);
+                r.xstate = rd<uint8_t>(xo, TWB_DISABLED) ? 1 : 0;
+                if (r.xstate) fl &= ~kFEnabled;  // the card's own disabled flag (CTowerButton::SetDisabled)
                 break;
             }
-            case kXShopCard:
+            case kXShopCard: {
                 r.xval = rd<uint64_t>(xo, SHP_FLAG);
                 copy_string(xo + SHP_TYPE, r.extra, sizeof r.extra, &bad);
                 copy_string(xo + SHP_ICON, r.extra2, sizeof r.extra2, &bad);
+                uint32_t av = rd<uint32_t>(xo, SHP_AVAIL);
+                r.xstate = static_cast<uint8_t>(av > 255 ? 255 : av);
                 break;
+            }
             case kXBloonButton: {
                 uintptr_t set = rd<uintptr_t>(xo, BLB_SET);
                 if (env.crypt_u32 && in_range(set) && !(set & 7)) r.xval = env.crypt_u32(set + BSET_TYPE);
+                uintptr_t lk = rd<uintptr_t>(xo, BLB_LOCK);
+                if (lk && in_range(lk) && !(lk & 7)) r.xstate = rd<uint8_t>(lk, PO_VISIBLE) ? 1 : 0;
                 break;
             }
             case kXToggle: {  // bit 0 on, bit 1 locked: the shown byte of the on / lock sprites
@@ -872,6 +1085,7 @@ class Walker {
         memcpy(slot + 8, reinterpret_cast<const uint8_t*>(&sh) + 8, sizeof sh - 8);
         memcpy(slot + kScreensOff, scr_, n_scr_ * sizeof(UiScreen));
         memcpy(slot + kRecsOff, rec_, n_rec_ * sizeof(UiRec));
+        memcpy(slot + kLongOff, long_, n_long_ * sizeof(UiLongText));
         __atomic_thread_fence(__ATOMIC_RELEASE);
         __atomic_store_n(&d->seq, 2 * k + 2, __ATOMIC_RELEASE);
         snapshots = k + 1;
@@ -880,6 +1094,7 @@ class Walker {
         last_hdr.seq = 2 * k + 2;
         memcpy(last_scr, scr_, n_scr_ * sizeof(UiScreen));
         memcpy(last_recs, rec_, n_rec_ * sizeof(UiRec));
+        memcpy(last_long, long_, n_long_ * sizeof(UiLongText));
     }
 };
 

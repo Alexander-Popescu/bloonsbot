@@ -78,12 +78,16 @@
   "typeinfo for CBloonsTD5Game": 4307460112,
   "typeinfo for CGameScreen": 4307746800,
   "typeinfo for CIncomeBoostButton": 4307646728,
+  "typeinfo for CLobbyScreen": 4307766280,
+  "typeinfo for CPopupScreenBase": 4307787760,
   "typeinfo for CPowerButton": 4307714176,
   "typeinfo for CProjectile": 4307694584,
   "typeinfo for CScreenManager": 4307932768,
+  "typeinfo for CSprite": 4307918936,
   "typeinfo for CTextObject": 4307936056,
   "typeinfo for CToggleButton": 4307742440,
   "typeinfo for CTowerButton": 4307635808,
+  "typeinfo for CTowerPlacementScreen": 4307761784,
   "typeinfo for CTowerSelectionButtons": 4307630504,
   "typeinfo for CTowerUpgradeScreen_Tablet": 4307848296,
   "typeinfo for IInput": 4307865424,
@@ -2265,6 +2269,186 @@
    "pattern": "divsd\\s+xmm0, xmm2"
   },
   {
+   "address": "0x10074c9e5",
+   "meaning": "CBaseScreen::Load: +0x13c = the float argument (popups -10, matchmaking -1)",
+   "name": "ui.scr_z_load",
+   "pattern": "movss\\s+dword ptr \\[r14 \\+ 0x13c\\], xmm0"
+  },
+  {
+   "address": "0x10074be50",
+   "meaning": "CompareScreenZValue: a.z > b.z (seta): children sorted by z descending",
+   "name": "ui.scr_z_compare",
+   "pattern": "ucomiss\\s+xmm0, dword ptr \\[rsi \\+ 0x13c\\]"
+  },
+  {
+   "address": "0x10074c6a9",
+   "meaning": "CBaseScreen::SyncScreens sorts the child list with CompareScreenZValue",
+   "name": "ui.scr_z_sort",
+   "pattern": "lea\\s+rax, \\[rip - 0x86c\\]"
+  },
+  {
+   "address": "0x10074d2db",
+   "meaning": "_DrawVector: the parent draws before its first child with z < 0 (else after all)",
+   "name": "ui.scr_z_draw",
+   "pattern": "ucomiss\\s+xmm0, dword ptr \\[r14 \\+ 0x13c\\]"
+  },
+  {
+   "address": "0x1008e643a",
+   "meaning": "CSprite::SetTexture: +0xf8 = the SSpriteInfo*",
+   "name": "ui.sprite_info",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xf8\\], rsi"
+  },
+  {
+   "address": "0x10091c57c",
+   "meaning": "CTextureManager::AddSpriteInfoStruct: SSpriteInfo+0xb8 std::string = the sprite name",
+   "name": "ui.sprite_name",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0xb8\\]"
+  },
+  {
+   "address": "0x1008e648c",
+   "meaning": "CSprite::SetTexture: +0xcc = vertex count",
+   "name": "ui.sprite_nverts",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0xcc\\], r14d"
+  },
+  {
+   "address": "0x1008e64c6",
+   "meaning": "CSprite::SetTexture: +0xd0 = the vertex array (count * 0x14)",
+   "name": "ui.sprite_verts",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xd0\\], rax"
+  },
+  {
+   "address": "0x1008e64f0",
+   "meaning": "CSprite::SetTexture: vertex stride 0x14 (colour at +0x8 set to white)",
+   "name": "ui.sprite_vstride",
+   "pattern": "add\\s+rax, 0x14"
+  },
+  {
+   "address": "0x1008e679d",
+   "meaning": "CSprite::SetColour: vertex 0 +0x8 = the CRGBA",
+   "name": "ui.sprite_colour",
+   "pattern": "mov\\s+dword ptr \\[rax \\+ 0x8\\], ecx"
+  },
+  {
+   "address": "0x1008d655a",
+   "meaning": "CRGBA::CRGBA(r, g, b, a): a << 24 | b << 16 | g << 8 | r",
+   "name": "ui.rgba_pack",
+   "pattern": "shl\\s+r8d, 0x18"
+  },
+  {
+   "address": "0x1005765a0",
+   "meaning": "CTowerSelectionScreen::UpdateTowerAvailability: card +0x1a0 = CheckTowerAvailability (0 = available)",
+   "name": "ui.shop_avail",
+   "pattern": "mov\\s+dword ptr \\[r13 \\+ 0x1a0\\], eax"
+  },
+  {
+   "address": "0x1005767de",
+   "meaning": "UpdateTowerAvailability: an unavailable card's icon = <icon>_greyed",
+   "name": "ui.shop_greyed",
+   "pattern": "mov\\s+dword ptr \\[r12 \\+ r15\\], 0x6572675f"
+  },
+  {
+   "address": "0x1003394dc",
+   "meaning": "CBloonButton::Lock: shows the +0x250 lock sprite",
+   "name": "ui.bloonbtn_lock",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x250\\]"
+  },
+  {
+   "address": "0x100339524",
+   "meaning": "CBloonButton::Unlock: hides the +0x250 lock sprite",
+   "name": "ui.bloonbtn_unlock",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x250\\]"
+  },
+  {
+   "address": "0x10032f1e1",
+   "meaning": "CTowerButton::SetDisabled: +0x194 = disabled",
+   "name": "ui.towerbtn_disabled",
+   "pattern": "mov\\s+byte ptr \\[rdi \\+ 0x194\\], sil"
+  },
+  {
+   "address": "0x100539d39",
+   "meaning": "CTowerPlacementScreen::Init: +0x238 = the ghost CBaseTower* (make_tower)",
+   "name": "ui.place_ghost",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x238\\], rax"
+  },
+  {
+   "address": "0x10053b9b9",
+   "meaning": "CTowerPlacementScreen::Input: can_place(.., +0x238 ghost, ..)",
+   "name": "ui.place_ghost_use",
+   "pattern": "mov\\s+r13, qword ptr \\[rbx \\+ 0x238\\]"
+  },
+  {
+   "address": "0x10053a122",
+   "meaning": "tower_placement::move_tower: update_tower_can_place(ghost, can_place(..))",
+   "name": "ui.place_update",
+   "pattern": "call\\s+0x10053dccb"
+  },
+  {
+   "address": "0x10053dcea",
+   "meaning": "update_tower_can_place(true): CRGBA(0, 0, 0, 0x40)",
+   "name": "ui.place_rgba_ok",
+   "pattern": "mov\\s+r8d, 0x40"
+  },
+  {
+   "address": "0x10053dd09",
+   "meaning": "update_tower_can_place(false): CRGBA(0xff, 0, 0, 0x40)",
+   "name": "ui.place_rgba_bad",
+   "pattern": "mov\\s+esi, 0xff"
+  },
+  {
+   "address": "0x1002b2240",
+   "meaning": "CBaseTower::SetRangeIndicatorColour: +0x164 = the CRGBA",
+   "name": "ui.tower_range_rgba",
+   "pattern": "mov\\s+dword ptr \\[rdi \\+ 0x164\\], eax"
+  },
+  {
+   "address": "0x1002b1134",
+   "meaning": "CBaseTower ctor: +0x164 = CRGBA(0xff, 0xff, 0xff, 0x80) (never moved)",
+   "name": "ui.tower_range_rgba_init",
+   "pattern": "mov\\s+r8d, 0x80"
+  },
+  {
+   "address": "0x10053bcd2",
+   "meaning": "tower_placement::can_place: cash >= price",
+   "name": "ui.place_cash",
+   "pattern": "setae\\s+r15b"
+  },
+  {
+   "address": "0x10053bce4",
+   "meaning": "tower_placement::can_place: and CMap::CanPlaceTower(tower) (mask / track / edge / towers)",
+   "name": "ui.place_map",
+   "pattern": "call\\s+0x1002273ce"
+  },
+  {
+   "address": "0x100558659",
+   "meaning": "CLobbyScreen::Process: +0x2b0 = the current CLobbyModule*",
+   "name": "ui.lobby_module",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x2b0\\], r14"
+  },
+  {
+   "address": "0x10055866c",
+   "meaning": "CLobbyScreen::Process: SetLobbyState(module +0xc)",
+   "name": "ui.lobby_state",
+   "pattern": "mov\\s+esi, dword ptr \\[r14 \\+ 0xc\\]"
+  },
+  {
+   "address": "0x1005585bb",
+   "meaning": "CLobbyScreen::Process: module +0x8 == 2 (taking input)",
+   "name": "ui.lobby_phase",
+   "pattern": "cmp\\s+dword ptr \\[rax \\+ 0x8\\], 0x2"
+  },
+  {
+   "address": "0x100558600",
+   "meaning": "CLobbyScreen::Process: module +0x10 next state (-1 none)",
+   "name": "ui.lobby_next",
+   "pattern": "cmp\\s+dword ptr \\[rax \\+ 0x10\\], -0x1"
+  },
+  {
+   "address": "0x100936a25",
+   "meaning": "CCallback<CSteamInterface, GameOverlayActivated_t>::Run(param): calls the bound member with param",
+   "name": "ui.overlay_run",
+   "pattern": "mov\\s+rdi, qword ptr \\[rdi \\+ 0x10\\]"
+  },
+  {
    "address": "0x1004c13b8",
    "meaning": "CGameScreen::EnterSpectateGame (static): r13 = its SMatchMetadata argument (by invisible reference)",
    "name": "spectate.meta_arg",
@@ -4366,6 +4550,7 @@
    "USES": 112
   },
   "UI": {
+   "BLB_LOCK": 592,
    "BLB_SET": 576,
    "BSET_TYPE": 16,
    "BTN_FLAGS": 120,
@@ -4374,7 +4559,12 @@
    "BTN_STATE2": 225,
    "IBB_BOOST": 624,
    "IBB_COST": 608,
+   "LMOD_NEXT": 16,
+   "LMOD_PHASE": 8,
+   "LMOD_STATE": 12,
+   "LOBBY_MODULE": 688,
    "PANEL_TOWER": 1272,
+   "PLC_GHOST": 568,
    "PO_ALIGN_X": 152,
    "PO_ALIGN_Y": 156,
    "PO_ANCHOR": 76,
@@ -4391,21 +4581,33 @@
    "PO_W": 60,
    "PO_WORLD": 84,
    "PWR_TYPE": 880,
+   "RGBA_NEVER_MOVED": 2164260863,
+   "RGBA_PLACE_BAD": 1073742079,
+   "RGBA_PLACE_OK": 1073741824,
    "SCR_DRAWN_STATE": 2,
    "SCR_FADE": 316,
    "SCR_FLAGS": 272,
    "SCR_FLAG_NODRAW": 128,
    "SCR_STATE": 312,
+   "SHP_AVAIL": 416,
    "SHP_FLAG": 328,
    "SHP_ICON": 368,
    "SHP_TYPE": 344,
+   "SINFO_NAME": 184,
+   "SPR_INFO": 248,
+   "SPR_NVERTS": 204,
+   "SPR_VCOLOUR": 8,
+   "SPR_VERTS": 208,
+   "SPR_VSTRIDE": 20,
    "TGL_LOCK": 584,
    "TGL_ON": 576,
    "TINFO_ICON": 8,
    "TWB_BUTTON": 312,
    "TWB_DEFAULT": 336,
+   "TWB_DISABLED": 404,
    "TWB_FLAG": 320,
    "TWB_INFO": 328,
+   "TWR_RANGE_RGBA": 356,
    "TXT_TEXT": 248
   },
   "WAVE": {
@@ -4576,6 +4778,11 @@
    "entry": 4307661280,
    "function": 4298683734,
    "name": "CReplaySelectScreen::DownloadedReplay_func"
+  },
+  {
+   "entry": 4307934216,
+   "function": 4304628254,
+   "name": "CCallback_GameOverlayActivated::Run"
   }
  ]
 }

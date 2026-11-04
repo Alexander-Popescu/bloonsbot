@@ -441,6 +441,41 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("ui.panel_tower_removed", 0x1006CD940, r"cmp\s+rax, qword ptr \[rdi \+ 0x4f8\]", "CTowerUpgradeScreen_Tablet::HandleEvent(CTowerRemovedEvent): closes when the removed tower is +0x4f8"),
     ("ui.view_true_height", 0x1008B8F96, r"subsd\s+xmm3, xmm1", "-[NSGLView convertPoint:fromView:]: y = trueHeight - y - inputOffset.y (x = x - inputOffset.x)"),
     ("ui.view_input_scale", 0x1008B9061, r"divsd\s+xmm0, xmm2", "-[NSGLView mouseDown:]: CInput point = convertPoint / inputScale"),
+    # ui-tree-2: screen z order (UiScreen.fade = the z value)
+    ("ui.scr_z_load", 0x10074C9E5, r"movss\s+dword ptr \[r14 \+ 0x13c\], xmm0", "CBaseScreen::Load: +0x13c = the float argument (popups -10, matchmaking -1)"),
+    ("ui.scr_z_compare", 0x10074BE50, r"ucomiss\s+xmm0, dword ptr \[rsi \+ 0x13c\]", "CompareScreenZValue: a.z > b.z (seta): children sorted by z descending"),
+    ("ui.scr_z_sort", 0x10074C6A9, r"lea\s+rax, \[rip - 0x86c\]", "CBaseScreen::SyncScreens sorts the child list with CompareScreenZValue"),
+    ("ui.scr_z_draw", 0x10074D2DB, r"ucomiss\s+xmm0, dword ptr \[r14 \+ 0x13c\]", "_DrawVector: the parent draws before its first child with z < 0 (else after all)"),
+    # ui-tree-2: sprites (name + colour), greyed states
+    ("ui.sprite_info", 0x1008E643A, r"mov\s+qword ptr \[rbx \+ 0xf8\], rsi", "CSprite::SetTexture: +0xf8 = the SSpriteInfo*"),
+    ("ui.sprite_name", 0x10091C57C, r"lea\s+rdi, \[rbx \+ 0xb8\]", "CTextureManager::AddSpriteInfoStruct: SSpriteInfo+0xb8 std::string = the sprite name"),
+    ("ui.sprite_nverts", 0x1008E648C, r"mov\s+dword ptr \[rbx \+ 0xcc\], r14d", "CSprite::SetTexture: +0xcc = vertex count"),
+    ("ui.sprite_verts", 0x1008E64C6, r"mov\s+qword ptr \[rbx \+ 0xd0\], rax", "CSprite::SetTexture: +0xd0 = the vertex array (count * 0x14)"),
+    ("ui.sprite_vstride", 0x1008E64F0, r"add\s+rax, 0x14", "CSprite::SetTexture: vertex stride 0x14 (colour at +0x8 set to white)"),
+    ("ui.sprite_colour", 0x1008E679D, r"mov\s+dword ptr \[rax \+ 0x8\], ecx", "CSprite::SetColour: vertex 0 +0x8 = the CRGBA"),
+    ("ui.rgba_pack", 0x1008D655A, r"shl\s+r8d, 0x18", "CRGBA::CRGBA(r, g, b, a): a << 24 | b << 16 | g << 8 | r"),
+    ("ui.shop_avail", 0x1005765A0, r"mov\s+dword ptr \[r13 \+ 0x1a0\], eax", "CTowerSelectionScreen::UpdateTowerAvailability: card +0x1a0 = CheckTowerAvailability (0 = available)"),
+    ("ui.shop_greyed", 0x1005767DE, r"mov\s+dword ptr \[r12 \+ r15\], 0x6572675f", "UpdateTowerAvailability: an unavailable card's icon = <icon>_greyed"),
+    ("ui.bloonbtn_lock", 0x1003394DC, r"mov\s+rax, qword ptr \[rdi \+ 0x250\]", "CBloonButton::Lock: shows the +0x250 lock sprite"),
+    ("ui.bloonbtn_unlock", 0x100339524, r"mov\s+rax, qword ptr \[rdi \+ 0x250\]", "CBloonButton::Unlock: hides the +0x250 lock sprite"),
+    ("ui.towerbtn_disabled", 0x10032F1E1, r"mov\s+byte ptr \[rdi \+ 0x194\], sil", "CTowerButton::SetDisabled: +0x194 = disabled"),
+    # ui-tree-2: the placement ghost's validity
+    ("ui.place_ghost", 0x100539D39, r"mov\s+qword ptr \[rbx \+ 0x238\], rax", "CTowerPlacementScreen::Init: +0x238 = the ghost CBaseTower* (make_tower)"),
+    ("ui.place_ghost_use", 0x10053B9B9, r"mov\s+r13, qword ptr \[rbx \+ 0x238\]", "CTowerPlacementScreen::Input: can_place(.., +0x238 ghost, ..)"),
+    ("ui.place_update", 0x10053A122, r"call\s+0x10053dccb", "tower_placement::move_tower: update_tower_can_place(ghost, can_place(..))"),
+    ("ui.place_rgba_ok", 0x10053DCEA, r"mov\s+r8d, 0x40", "update_tower_can_place(true): CRGBA(0, 0, 0, 0x40)"),
+    ("ui.place_rgba_bad", 0x10053DD09, r"mov\s+esi, 0xff", "update_tower_can_place(false): CRGBA(0xff, 0, 0, 0x40)"),
+    ("ui.tower_range_rgba", 0x1002B2240, r"mov\s+dword ptr \[rdi \+ 0x164\], eax", "CBaseTower::SetRangeIndicatorColour: +0x164 = the CRGBA"),
+    ("ui.tower_range_rgba_init", 0x1002B1134, r"mov\s+r8d, 0x80", "CBaseTower ctor: +0x164 = CRGBA(0xff, 0xff, 0xff, 0x80) (never moved)"),
+    ("ui.place_cash", 0x10053BCD2, r"setae\s+r15b", "tower_placement::can_place: cash >= price"),
+    ("ui.place_map", 0x10053BCE4, r"call\s+0x1002273ce", "tower_placement::can_place: and CMap::CanPlaceTower(tower) (mask / track / edge / towers)"),
+    # ui-tree-2: the lobby's current module (the stage)
+    ("ui.lobby_module", 0x100558659, r"mov\s+qword ptr \[rbx \+ 0x2b0\], r14", "CLobbyScreen::Process: +0x2b0 = the current CLobbyModule*"),
+    ("ui.lobby_state", 0x10055866C, r"mov\s+esi, dword ptr \[r14 \+ 0xc\]", "CLobbyScreen::Process: SetLobbyState(module +0xc)"),
+    ("ui.lobby_phase", 0x1005585BB, r"cmp\s+dword ptr \[rax \+ 0x8\], 0x2", "CLobbyScreen::Process: module +0x8 == 2 (taking input)"),
+    ("ui.lobby_next", 0x100558600, r"cmp\s+dword ptr \[rax \+ 0x10\], -0x1", "CLobbyScreen::Process: module +0x10 next state (-1 none)"),
+    # ui-tree-2: Steam overlay (CSteamInterface::OnGameOverlay is empty; the recorder hooks the callback's Run slot)
+    ("ui.overlay_run", 0x100936A25, r"mov\s+rdi, qword ptr \[rdi \+ 0x10\]", "CCallback<CSteamInterface, GameOverlayActivated_t>::Run(param): calls the bound member with param"),
     # players record (btv-memscreen): SMatchMetadata travels inside SGameScreenPacket (+0xaf8), which CGame::Init copies
     # to CGame+0xe8 (game.packet_copy), so the names are at CGame+0xe8+0xaf8+0x160+0x68*i (std::string). Not inside
     # CGameScreen: CGameScreen::EnterSpectateGame is static (rdi = the string, rdx = the SMatchMetadata by reference).
@@ -861,6 +896,10 @@ VTABLE_HOOKS: list[tuple[str, int, int, str]] = [
      "boost::arg<1>, boost::arg<2>, boost::_bi::value<std::__1::shared_ptr<Replays::CReplay>>>>>, "
      "void (std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>, NKError const*)>::operator()("
      "std::__1::vector<unsigned char, std::__1::allocator<unsigned char>>&&, NKError const*&&)"),
+    # ui-tree-2: the Steam overlay callback (vtable 0x100c5dbf8 address point +0 = Run(void*)); the hook stores
+    # GameOverlayActivated_t::m_bActive (byte 0) for UiGeom.overlay, then calls the original. Restored by go_dormant.
+    ("CCallback_GameOverlayActivated::Run", 0x100C5DC08, 0x100936A1E,
+     "CCallback<CSteamInterface, GameOverlayActivated_t, false>::Run(void*)"),
 ]
 
 # Data symbols the tooling reads (name -> address); verified against nm.
@@ -918,6 +957,11 @@ DATA_SYMBOLS: dict[str, int] = {
     "typeinfo for CIncomeBoostButton": 0x100C17908,
     "typeinfo for CPowerButton": 0x100C28080,
     "typeinfo for CTowerUpgradeScreen_Tablet": 0x100C48C68,
+    # ui-tree-2
+    "typeinfo for CSprite": 0x100C5A058,
+    "typeinfo for CPopupScreenBase": 0x100C39FF0,
+    "typeinfo for CTowerPlacementScreen": 0x100C33A78,
+    "typeinfo for CLobbyScreen": 0x100C34C08,
 }
 
 # Game functions the recorder CALLS (btv-headless): emitted as CALL_<ident>; the symbol must sit at the address.
@@ -1233,7 +1277,14 @@ LAYOUT: dict[str, dict[str, int]] = {
            "TGL_ON": 0x240, "TGL_LOCK": 0x248, "IBB_COST": 0x260, "IBB_BOOST": 0x270,
            # CPowerButton +0x370 power type (relative to the object start = its CBaseButton); the tower panel screen's
            # selected tower (relative to the CTowerUpgradeScreen_Tablet object), read through TOWER_ID / TOWER_TYPE
-           "PWR_TYPE": 0x370, "PANEL_TOWER": 0x4F8},
+           "PWR_TYPE": 0x370, "PANEL_TOWER": 0x4F8,
+           # ui-tree-2: CSprite (relative to its CSprite subobject), SSpriteInfo, greyed states, the placement ghost
+           # (CTowerPlacementScreen +0x238, CBaseTower +0x164 CRGBA: r low byte), the lobby module (CLobbyScreen +0x2b0)
+           "SPR_NVERTS": 0xCC, "SPR_VERTS": 0xD0, "SPR_VSTRIDE": 0x14, "SPR_VCOLOUR": 0x8, "SPR_INFO": 0xF8,
+           "SINFO_NAME": 0xB8, "SHP_AVAIL": 0x1A0, "BLB_LOCK": 0x250, "TWB_DISABLED": 0x194,
+           "PLC_GHOST": 0x238, "TWR_RANGE_RGBA": 0x164, "RGBA_PLACE_OK": 0x40000000, "RGBA_PLACE_BAD": 0x400000FF,
+           "RGBA_NEVER_MOVED": 0x80FFFFFF,
+           "LOBBY_MODULE": 0x2B0, "LMOD_PHASE": 0x8, "LMOD_STATE": 0xC, "LMOD_NEXT": 0x10},
 }
 
 
