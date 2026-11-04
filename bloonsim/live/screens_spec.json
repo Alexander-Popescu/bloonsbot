@@ -15586,7 +15586,7 @@
    "build": "6.24",
    "uuid": "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59"
   },
-  "doc": "The in-match HUD's widgets as the 6.24 binary builds them (hud-derived, read from the disassembly: constructors / Init / InitLayout / ButtonPressed / Input of each screen, the ScreenDefinitions data files). Per row: the class, the literal name (\"\" = unnamed, null + name_pattern = built at run time), the sprite / texture literals incl. state variants, the text literal, the member holding it, what its handler does (action) and what the enactor does with it, with the evidence (address: function: what). Rects are run-time values (not derived: the live tree has them). confirmed_in_tree is false for every row: no in-match tree record exists yet.",
+  "doc": "The in-match HUD's widgets as the 6.24 binary builds them (hud-derived, read from the disassembly: constructors / Init / InitLayout / ButtonPressed / Input of each screen, the ScreenDefinitions data files). Per row: the class, the literal name (\"\" = unnamed, null + name_pattern = built at run time), the sprite / texture literals incl. state variants, the text literal, the member holding it, what its handler does (action) and what the enactor does with it, with the evidence (address: function: what). Rects are run-time values (not derived: the live tree has them). confirmed_in_tree is true (with tree_evidence) for the rows E10 match 4's real in-match records (tests/live/fixtures/ui/real_hud_*.json) show, false for the rest.",
   "rows": [
    {
     "id": "power_button",
@@ -15824,7 +15824,8 @@
     },
     "order": "column c of the scroller = CBloonButtonScrollerItem c holding BloonSets.json Top[c] (first, the upper row) then Bottom[c]; at least 4 items (empty items pad); the cell itself carries only the bloon type",
     "action": "CBloonSpawningScreen::ButtonPressed (callbacks 0x80000000f + 0x4 / 0x10 / 0x2 when +0x370)",
-    "enactor": "SendBloons: the cell at (column of the set, its row) checked to carry the set's bloon type; refused when disabled / locked",
+    "enactor": "SendBloons: the cell at (column of the set, its row) checked to carry the set's bloon type; refused when its padlock shows (extra.locked) with its page / column / row and the unlock round, or when disabled on the page shown; a cell off the page is disabled by the scroller and is paged to (NextPage / PrevPage), never refused for it",
+    "tree": "E10 match 4 (R_UI2 records, tests/live/fixtures/ui/real_hud_send_panel_p0.json / _p1.json): 13 CBloonButtonScrollerItem columns in tree order, column c = Top[c] (upper cell, label BloonSet) over Bottom[c] (lower, BloonSet#2), pitch 33.25 from x 321.875 (cells 30.5 x 30 at y 324 / 354); enabled = the column is on the page shown (columns 0-3 of page 0; column 4 drawn under NextPage is visible and disabled; 5-12 hidden and disabled), whatever the padlock; extra.locked = the padlock (unlock round: PinkGroup1 8 + BloonUnlockRoundOffset 2 = 10, padlock gone at tree tick 27326); a disabled cell takes no touch (SecondUpgrade's centre lay inside the disabled LeadSpaced1 cell at 14 path-2 upgrades: no LeadSpaced1 went out)",
     "never_click": false,
     "evidence": [
      "0x10069b71d CBloonSpawningScreen_Tablet::CreateScroller: BloonSets.json; \"Top\" 0x10069b792, \"Bottom\" 0x10069b827",
@@ -15839,7 +15840,8 @@
      "0x100338a91 CBloonButton ctor: \"bloon_padlock\"; 0x1003394dc Lock shows +0x250",
      "game_data/Assets/JSON/ScreenDefinitions/BloonSpawningScreen/BloonSets.json"
     ],
-    "confirmed_in_tree": false
+    "confirmed_in_tree": true,
+    "tree_evidence": "tests/live/fixtures/ui/real_hud_send_panel_p0.json, real_hud_send_panel_p1.json (E10 match 4 trace)"
    },
    {
     "id": "prev_page",
@@ -15862,7 +15864,8 @@
      "0x10069cc05 ButtonPressed: name == PrevPage",
      "0x10069cc60 ButtonPressed: pos + 4 (f=4), minss with -1.5"
     ],
-    "confirmed_in_tree": false
+    "confirmed_in_tree": true,
+    "tree_evidence": "tests/live/fixtures/ui/real_hud_send_panel_p0.json: PrevPage (304, 337, 14, 34), enabled on page 0"
    },
    {
     "id": "next_page",
@@ -15885,7 +15888,8 @@
      "0x10069cc41 ButtonPressed: NextPage",
      "0x10069cc8f ButtonPressed: items - 4 - 0.01; pos - 4"
     ],
-    "confirmed_in_tree": false
+    "confirmed_in_tree": true,
+    "tree_evidence": "tests/live/fixtures/ui/real_hud_send_panel_p0.json: NextPage (454, 337, 14.5, 34), drawn after the scroller, over column 4's (disabled) cells; never clicked in E10 match 4 (no frame shows page 1)"
    },
    {
     "id": "camo_toggle",
@@ -15916,7 +15920,8 @@
      "0x1004b28e2 ctor: \"bloon_padlock\" -> +0x248",
      "0x1004b2b48 IsOn +0x240; 0x1004b2b38 IsLocked +0x248"
     ],
-    "confirmed_in_tree": false
+    "confirmed_in_tree": true,
+    "tree_evidence": "tests/live/fixtures/ui/real_hud_toggles.json: Camo (473.75, 324, 30.5, 30) padlocked until tree tick 30641 (round 12); every Regen extra.on flip of E10 match 4 is a click on it (14 of them SecondUpgrade clicks whose centre (479.75, 354.25) lies inside it)"
    },
    {
     "id": "regen_toggle",
@@ -15943,7 +15948,8 @@
      "0x10069c8a4 InitLayout: \"Regen\"; 0x10069c8f9 ctor; 0x10069c8fe +0x310",
      "0x10069c8d4 InitLayout: the unlock round rules +0x33c"
     ],
-    "confirmed_in_tree": false
+    "confirmed_in_tree": true,
+    "tree_evidence": "tests/live/fixtures/ui/real_hud_toggles.json: Regen (473.75, 354, 30.5, 30); extra.on True at tree tick 30615, the enactor's click, False at 30628 (act seq 135)"
    },
    {
     "id": "income_button",
@@ -16046,7 +16052,8 @@
      "0x1002e797e state 6: \"MAX\\nUPGRADES\" (0x100b6ebbd), colour (0xaf, 0xaf, 0xaf)",
      "0x1006cb0ec ButtonPressed: \"FirstUpgrade\"; 0x1006cb27d \"SecondUpgrade\"; 0x1006cb3e5 UpgradeTower"
     ],
-    "confirmed_in_tree": false
+    "confirmed_in_tree": true,
+    "tree_evidence": "tests/live/fixtures/ui/real_hud_tower_panel.json: FirstUpgrade (349, 329, 51.5, 50.5) / SecondUpgrade (454, 329, 51.5, 50.5) over the send panel, which stays shown and enabled: the centres lie inside the PinkSpaced1 cell / the Regen toggle (rule touch_dispatch)"
    },
    {
     "id": "sell_button",
@@ -16518,11 +16525,21 @@
     ],
     "visible_columns": 4,
     "page_step": 4,
+    "cell_state": "E10 match 4's real tree: a cell's enabled flag is the PAGE (the scroller enables the 4 columns shown; the next column is drawn under NextPage visible and disabled), its extra.locked (the +0x250 padlock) is the unlock round; the enactor refuses on the padlock and pages to a disabled off-page cell",
     "page": "NextPage: scroll = max(pos - 4, -1.5 - (ncols - 4 - 0.01)); PrevPage: min(pos + 4, -1.5) (SetIncrementalScroll, immediate); a column is on the page when its cells lie between the chevrons",
     "evidence": [
      "0x10069b586 CBloonSpawningScreen_Tablet::CreateScroller",
      "0x10069cbe2 ButtonPressed",
      "game_data/Assets/JSON/ScreenDefinitions/BloonSpawningScreen/BloonSets.json"
+    ]
+   },
+   "touch_dispatch": {
+    "rule": "a touch reaches every shown screen's enabled button under the point, not only the top-most: the tower panel (CTowerUpgradeScreen_Tablet, drawn over the HUD) does not swallow it. A click point keeps enactor CLICK_CLEARANCE (0.75 units) from every other screen's enabled button over its widget (enact_ui.click_point); a widget with no such point is not clicked. A disabled button takes no touch.",
+    "tree_evidence": [
+     "E10 match 4: 18 PinkSpaced1 sends of ours no decision issued, each at a FirstUpgrade click at its centre (374.75, 354.25), 0.25 inside the PinkSpaced1 cell (355.125, 354, 30.5, 30); the upgrade landed too (tests/live/fixtures/ui/real_hud_tower_panel.json, the hit test there says FirstUpgrade)",
+     "E10 match 4: every Regen extra.on flip but the enactor's own (act seq 135) follows a SecondUpgrade click at (479.75, 354.25), inside Regen (473.75, 354, 30.5, 30)",
+     "E10 match 4: the same SecondUpgrade point lies inside the disabled LeadSpaced1 cell (unlocked from tree tick 27326): no LeadSpaced1 went out",
+     "E10 match 4 tower panel: the Ace's NextFlightMode (170.5, 358.75, 11.5, 16.5) lies inside the shop screen's CAbilityButton (170.65, 358.85, 24.7, 24.3): no free point"
     ]
    },
    "shop_order": {

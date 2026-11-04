@@ -28,6 +28,11 @@ Here nothing about the screen is assumed:
 * **Every action** is precondition (memory + tree; a failing one refuses before any input: ``plan: ...`` or a game
   rule ``refused by the game rule: <RejectReason>: ...``) -> inputs (one :class:`UIStep` per located click, each with
   the panel guard) -> postcondition in memory (``MemoryActionPlanner.memory_check``'s predicates, reused unchanged).
+* **The click point** (:func:`click_point`): a widget is clicked at its centre unless another screen's button lies
+  under it there; the client gives a touch to every shown screen's enabled button under the point (E10 match 4: the
+  tower panel's FirstUpgrade centre lay inside the send panel's PinkSpaced1 cell: 18 stray PinkSpaced1 sends; its
+  SecondUpgrade centre inside the Regen toggle), so the point keeps :data:`CLICK_CLEARANCE` from each of them, or the
+  click is not made. A panel button's point must also be the panel's in the hit test (``Snapshot.top_at``).
 * **The panel guard** reads the tree, never a screen class list alone: before a click on a widget outside a selected
   tower's panel the panel is closed (Escape, re-read until gone); a popup whose rect covers the target is closed by its
   close widget (:attr:`UINames.close`) or Escape; the rules popup (``CRuleSetPopup``, E10 match 1) is always closed by
@@ -45,8 +50,11 @@ tree, checked to be that tower's by its ``tower_id`` -> ``FirstUpgrade`` / ``Sec
 path is available: ``CTowerUpgradeButtons_Tablet::SetAvailability``; disabled -> refused with the panel's state text),
 ``Sell``, ``NextTargetMode`` until the unnamed ``target_box``'s text reads ``Target: <mode>`` -> Escape), UseAbility
 (the shop screen's ``CAbilityButton`` "Ability" whose sprite is the tower type's AbilityIcons.json icon: no panel),
-SendBloons (``Camo`` / ``Regen`` by ``extra.on`` / ``locked``; the cell = column of the set in BloonSets.json, row Top /
-Bottom, checked to carry the set's bloon type; ``PrevPage`` / ``NextPage`` until the column is between them),
+SendBloons (``Camo`` / ``Regen`` by ``extra.on`` / ``locked``, read back after the click; the cell = column of the set
+in BloonSets.json, row Top / Bottom, checked to carry the set's bloon type; refused on its padlock (``extra.locked``)
+with its page / column / row and unlock round, never on ``enabled``: E10 match 4's real tree shows ``enabled`` is the
+page (the scroller disables every column off the page shown); ``PrevPage`` / ``NextPage`` until the column is between
+them and enabled),
 ActivatePower (the ``CPowerButton`` "Power_<flag>" of the power, then the field point / target tower),
 :class:`IncomeBoost` (the ``CIncomeBoostButton`` "Income" of ``extra.index``, verified by the income rising),
 CollectAt (``MemoryActionPlanner``'s hover at the pickups' memory positions).
@@ -227,6 +235,129 @@ def send_place(bloonset: str) -> tuple[int, int] | None:
     if bloonset in bottom:
         return bottom.index(bloonset), 1
     return None
+
+
+def send_pages() -> list[int]:
+    """The first column each page shows (rule send_grid ``page``): page 0 at column 0, NextPage + 4 columns, clamped
+    to the last ``visible_columns`` columns (13 columns: 0, 4, 8, 9)."""
+    top, bottom = send_grid()
+    g = (derived_hud().get("rules") or {}).get("send_grid") or {}
+    shown = int(g.get("visible_columns") or 4)
+    step = int(g.get("page_step") or 4)
+    ncols = max(shown, len(top), len(bottom))
+    starts = [0]
+    while starts[-1] + shown < ncols:
+        starts.append(min(starts[-1] + step, ncols - shown))
+    return starts
+
+
+def send_where(bloonset: str) -> dict[str, Any] | None:
+    """Where ``bloonset``'s cell is: ``{"column": c, "row": 0/1, "page": p, "page_column": c - first column of p,
+    "text": "page 1, col 0, top"}`` (the first page that shows the column); None: not a set of the grid."""
+    place = send_place(bloonset)
+    if place is None:
+        return None
+    c, row = place
+    starts = send_pages()
+    shown = int(((derived_hud().get("rules") or {}).get("send_grid") or {}).get("visible_columns") or 4)
+    page = next((k for k, s in enumerate(starts) if s <= c < s + shown), len(starts) - 1)
+    pc = c - starts[page]
+    return {"column": c, "row": row, "page": page, "page_column": pc,
+            "text": f"page {page}, col {pc}, {('top', 'bottom')[row]}"}
+
+
+#: the clearance (game units) a click point keeps from its own widget's edges and from every other screen's enabled
+#: button whose rect it would also hit (E10 match 4: the tower panel's FirstUpgrade centre (374.75, 354.25) lay 0.25
+#: inside the PinkSpaced1 cell (355.12, 354, 30.5, 30) of the send panel under it; the client gave the touch to both:
+#: the upgrade AND a PinkSpaced1 went out, 18 times; SecondUpgrade's centre lay inside the Regen toggle and flipped it
+#: at every path-2 upgrade)
+CLICK_CLEARANCE = 0.75
+
+
+def _rect_dist(p: tuple[float, float], r: tuple[float, float, float, float]) -> float:
+    """Distance from point ``p`` to rect ``r`` (0 inside or on its edge)."""
+    x, y, w, h = r
+    dx = max(x - p[0], 0.0, p[0] - (x + w))
+    dy = max(y - p[1], 0.0, p[1] - (y + h))
+    return math.hypot(dx, dy)
+
+
+def click_conflicts(snap: Any, w: Any) -> tuple[list[Any], list[Any]]:
+    """The other buttons a click inside ``w``'s rect could also reach: (enabled, disabled) visible CBaseButtons
+    (``Widget.button``) that are not ``w``, not inside it, not one of its ancestors, and overlap its rect. A widget on
+    a popup screen has none (the popup is modal: the screens under it take no touch)."""
+    ws = list(getattr(snap, "widgets", None) or ())
+    if not ws or not getattr(w, "visible", False):
+        return [], []
+    popups = getattr(snap, "popups", None)
+    try:
+        pops = list(popups()) if callable(popups) else []
+    except Exception:  # noqa: BLE001 - no popup list: no modal rule
+        pops = []
+    if any(_under(w, p) for p in pops):
+        return [], []
+    x, y, ww, h = _rect(w)
+    hard, soft = [], []
+    for o in ws:
+        if o is w or getattr(o, "kind", "widget") == "screen" or not getattr(o, "button", False):
+            continue
+        if not getattr(o, "visible", False) or _under(o, w) or _under(w, o):
+            continue
+        ox, oy, ow, oh = _rect(o)
+        if ow <= 0 or oh <= 0 or not (ox <= x + ww and x <= ox + ow and oy <= y + h and y <= oy + oh):
+            continue
+        (hard if getattr(o, "enabled", False) else soft).append(o)
+    return hard, soft
+
+
+def click_point(snap: Any, w: Any, clearance: float = CLICK_CLEARANCE) -> tuple[tuple[float, float] | None, dict]:
+    """The point to click widget ``w`` at: its centre when it keeps ``clearance`` from every other button over the
+    rect (:func:`click_conflicts`), else the point of the rect that keeps the most (at least ``clearance`` from its own
+    edges and from every enabled one; preferring points outside the disabled ones too; then the one nearest the
+    centre). ``(None, info)`` when no point of the rect is free of the enabled buttons over it: the click would also
+    land on one of them. ``info``: the conflicts (path, name, rect), the clearance kept, ``moved`` (not the centre)."""
+    x, y, ww, h = _rect(w)
+    c = (x + ww / 2.0, y + h / 2.0)
+    hard, soft = click_conflicts(snap, w)
+    info: dict[str, Any] = {}
+    if not hard and not soft:
+        return c, info
+
+    def d(p: tuple[float, float], group: list[Any]) -> float:
+        return min((_rect_dist(p, _rect(o)) for o in group), default=math.inf)
+    info["conflicts"] = [{"path": wjson(o)["path"], "name": str(getattr(o, "name", "")), "rect": wjson(o)["rect"],
+                          "enabled": bool(getattr(o, "enabled", False))} for o in hard + soft]
+    if d(c, hard) >= clearance and d(c, soft) >= clearance:
+        info["clearance"] = round(min(d(c, hard), d(c, soft)), 3)
+        return c, info
+    xs = {x, x + ww}
+    ys = {y, y + h}
+    for o in hard + soft:
+        ox, oy, ow, oh = _rect(o)
+        xs |= {v for v in (ox, ox + ow) if x < v < x + ww}
+        ys |= {v for v in (oy, oy + oh) if y < v < y + h}
+    sx, sy = sorted(xs), sorted(ys)
+    cx = {(a + b) / 2.0 for a, b in zip(sx, sx[1:])} | {c[0]}
+    cy = {(a + b) / 2.0 for a, b in zip(sy, sy[1:])} | {c[1]}
+    best, best_key = None, None
+    for px in sorted(cx):
+        for py in sorted(cy):
+            p = (px, py)
+            own = min(px - x, x + ww - px, py - y, y + h - py)
+            m = min(own, d(p, hard))
+            if m < clearance:
+                continue
+            ds = d(p, soft)
+            free = ds >= clearance
+            key = (free, min(m, ds) if free else m, -math.hypot(px - c[0], py - c[1]))
+            if best_key is None or key > best_key:
+                best, best_key = p, key
+    if best is None:
+        info["clearance"] = None
+        return None, info
+    info.update(clearance=round(best_key[1], 3), moved=True, centre=_pt(c),
+                inside_disabled=not best_key[0])
+    return best, info
 
 
 @dataclass(frozen=True)
@@ -659,6 +790,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     ghost_wait_s: float = 0.1
     guard_rounds: int = 3
     max_page_clicks: int = 8
+    #: :data:`CLICK_CLEARANCE` (a click point's distance from the other screens' buttons over its widget)
+    click_clearance: float = CLICK_CLEARANCE
     #: a HUD widget at most this many square units big that contains a field point covers it (placements refused)
     cover_max_area: float = 0.2 * 512.0 * 384.0
     #: tower type -> its ability icons (AbilityIcons.json Items: Icon / AltIcon); None: the data file, else {}
@@ -999,6 +1132,38 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             return None
         return cell
 
+    def unlock_round(self, bloonset: str) -> int | None:
+        """The set's unlock round under the match rules (``BloonSetDef.effective_unlock_round``), None unknown."""
+        try:
+            return int(self.gd.send(bloonset).effective_unlock_round(self.gd.rules))
+        except Exception:  # noqa: BLE001 - no send data: the reason names no round
+            return None
+
+    def cell_state(self, snap: Any, cell: Any, bloonset: str, obs: Any = None) -> dict[str, Any]:
+        """The send cell's state as the client shows it (E10 match 4's real tree): ``locked`` = its padlock
+        (``extra.locked``, CBloonButton +0x250 shown: the set's unlock round not reached), ``shown`` = its column is
+        on the page between the chevrons; ``enabled`` (CBaseButton) is the PAGE, not the lock: the scroller disables
+        every column off the page shown (column 4, drawn under NextPage, is visible and disabled; PinkGroup1 was
+        refused 148 times as "disabled" while unlocked and one NextPage away). ``refusal``: the reason text when the
+        cell cannot be sent (padlock; disabled on the page shown), None when it can (after a page turn when not
+        shown)."""
+        where = send_where(bloonset) or {}
+        txt = f"cell for {bloonset} ({where.get('text', '?')})"
+        locked = bool(_extra(cell).get("locked"))
+        shown = self._shown(snap, cell)
+        rnd = getattr(obs, "round", None) if obs is not None else None
+        tick = getattr(snap, "tick", None)
+        refusal = None
+        if locked:
+            u = self.unlock_round(bloonset)
+            refusal = (f"{txt} is locked (padlock shown, {wjson(cell)['path']}, tree tick {tick}): unlock round "
+                       f"{'?' if u is None else u}, round {'?' if rnd is None else rnd}")
+        elif shown and not getattr(cell, "enabled", False):
+            refusal = (f"{txt} is disabled on the page shown with no padlock ({wjson(cell)['path']}, tree tick "
+                       f"{tick}, round {'?' if rnd is None else rnd})")
+        return {"where": where.get("text"), "locked": locked, "shown": shown,
+                "enabled": bool(getattr(cell, "enabled", False)), "refusal": refusal}
+
     def send_widget(self, snap: Any, names: Sequence[str]) -> Any:
         c = self._in_screen(snap, self.names.send_screen, lambda w: _named(w, names))
         return c[0] if c else None
@@ -1179,15 +1344,43 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         io.key("escape")
         self._note(step="escape", why=why, tick=getattr(snap, "tick", None))
 
-    def _click(self, io: Any, snap: Any, w: Any, what: str) -> None:
+    def _click(self, io: Any, snap: Any, w: Any, what: str, *, require_top: bool = False) -> None:
+        """Click widget ``w`` at :func:`click_point` (its centre unless another screen's button lies under it: the
+        client gives a touch to every screen's button under the point, E10 match 4). No free point: aborted, nothing
+        clicked. ``require_top``: the hit test (:meth:`Snapshot.top_at`) at the point must be ``w`` (or inside it),
+        else aborted (a panel button clicked before its panel is drawn over the HUD)."""
         if _named(w, self.names.never_click):  # derived never_click rows (Quit = surrender, ConfirmYes, Rules, ...)
             # sent=False: the executor adds whether earlier steps of the order posted input (t_last_input)
             raise UIAbort(f"{what}: widget {wjson(w)['path']} is a never-click widget ({w.name}): not clicked")
         self._window_check(snap, sent=True)  # the first click of an order was checked by _clear (sent right there)
-        gp = _center(w)
+        gp, info = click_point(snap, w, self.click_clearance)
+        if gp is None:
+            over = [f"{c['name']} {c['rect']}" for c in info.get("conflicts", ()) if c["enabled"]]
+            self._note(step=f"{what} no free point", widget=wjson(w), conflicts=info.get("conflicts"),
+                       tick=getattr(snap, "tick", None))
+            raise UIAbort(f"{what}: no point of widget {wjson(w)['path']} {wjson(w)['rect']} keeps "
+                          f"{self.click_clearance:g} units from the enabled buttons of other screens over it ({over}): "
+                          f"the click would reach them too; not clicked")
+        top_fn = getattr(snap, "top_at", None)
+        if require_top and callable(top_fn):
+            try:
+                top = top_fn(gp[0], gp[1])
+            except Exception:  # noqa: BLE001 - no draw order: the class lists decided
+                top = None
+            if top is not None and top is not w and not _under(top, w) and not _under(w, top):
+                self._note(step=f"{what} hit test", widget=wjson(w), top=wjson(top), game=_pt(gp),
+                           tick=getattr(snap, "tick", None))
+                raise UIAbort(f"{what}: the hit test at game {gp[0]:.2f},{gp[1]:.2f} is {wjson(top)['path']} "
+                              f"({getattr(top, 'name', '')}), not {wjson(w)['path']}: not clicked")
         wp = self.window_pt(gp)
         io.click(*wp)
-        self._note(step=what, widget=wjson(w), game=_pt(gp), window=_pt(wp), tick=getattr(snap, "tick", None))
+        ev: dict[str, Any] = dict(step=what, widget=wjson(w), game=_pt(gp), window=_pt(wp),
+                                  tick=getattr(snap, "tick", None))
+        if info.get("moved"):
+            ev["click_point"] = {"centre": info.get("centre"), "clearance": info.get("clearance"),
+                                 "inside_disabled": info.get("inside_disabled"),
+                                 "avoided": [c["name"] + " " + str(c["rect"]) for c in info.get("conflicts", ())]}
+        self._note(**ev)
 
     def _clear(self, io: Any, locate: Callable[[Any], Any] | None, point: tuple[float, float] | None,
                what: str) -> tuple[Any, Any, bool]:
@@ -1374,7 +1567,11 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 msg = f"{what}: {state}"
             self._escape(io, msg, snap)
             raise UIAbort(f"{msg} in the panel; Escape pressed", sent=True)
-        self._click(io, snap, w, what)
+        try:  # the panel is drawn over the HUD at the point and no other screen's button is under it
+            self._click(io, snap, w, what, require_top=True)
+        except UIAbort as e:
+            self._escape(io, f"{what}: not clicked", snap)
+            raise UIAbort(f"{e}; Escape pressed", sent=True) from e
         return True
 
     def _run_target(self, io: Any, tv: Any, mode: str, modes: Sequence[str]) -> bool:
@@ -1396,12 +1593,27 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             why = self.missing(snap, self.names.panel_screen, "no enabled NextTargetMode (one mode only?)")
             self._escape(io, f"{what}: no target button", snap)
             raise UIAbort(f"{what}: {why}; Escape pressed", sent=True)
+        names = self.names.target
+        if click_point(snap, cyc, self.click_clearance)[0] is None:
+            # E10 match 4: NextTargetMode (170.5, 358.75, 11.5, 16.5) lies inside the shop screen's ability button
+            # (170.65, 358.85, 24.7, 24.3): its click would fire the ability. PrevTargetMode cycles the other way.
+            alt = self.in_panel(snap, pn, self.names.target_prev)
+            if (alt is not None and getattr(alt, "enabled", False) and getattr(alt, "visible", False)
+                    and click_point(snap, alt, self.click_clearance)[0] is not None):
+                self._note(step=f"{what} cycle button", use=wjson(alt)["name"],
+                           why=f"{wjson(cyc)['name']} has no point free of the other screens' buttons over it",
+                           tick=getattr(snap, "tick", None))
+                cyc, names = alt, self.names.target_prev
         clicks = 0
         while _norm(cur) != _norm(mode):
             if clicks >= max(len(modes), 1) + 1:
                 raise UIAbort(f"{what}: the box reads {rd.text!r} after {clicks} clicks", sent=True)
             prev = getattr(rd, "text", "")
-            self._click(io, snap, cyc, f"{what} (cycle {clicks + 1}: reads {prev!r})")
+            try:
+                self._click(io, snap, cyc, f"{what} (cycle {clicks + 1}: reads {prev!r})", require_top=True)
+            except UIAbort as e:
+                self._escape(io, f"{what}: not clicked", snap)
+                raise UIAbort(f"{e}; Escape pressed", sent=True) from e
             clicks += 1
             s = self._wait(lambda s: (lambda r: r[0] is not None and getattr(r[0], "text", "") != prev)(
                 self.target_readout(s, pn)), self.ui_wait_s)
@@ -1409,7 +1621,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 raise UIAbort(f"{what}: the box still reads {prev!r} after the click", sent=True)
             snap = s
             rd, cur = self.target_readout(s, pn)
-            cyc = self.in_panel(s, pn, self.names.target) or cyc
+            cyc = self.in_panel(s, pn, names) or cyc
         return clicks > 0
 
     def _run_deselect(self, io: Any, wait_s: float, what: str) -> bool:
@@ -1443,6 +1655,12 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             return posted
         if not getattr(w, "enabled", False) or not getattr(w, "visible", False):
             raise UIAbort(f"{what}: widget {wjson(w)['path']} disabled", sent=posted)
+        if toggle_state(w, self.names.toggle_locked_keys):
+            raise UIAbort(f"{what}: the {key} toggle shows its padlock (extra.locked = CToggleButton +0x248 shown): "
+                          f"a click does nothing", sent=posted)
+        # derived rows camo_toggle / regen_toggle: extra.on = CToggleButton +0x240 (the on sprite) shown
+        self._note(step=f"{what} read", on=state if known else None, believed=believed, tree=known,
+                   tick=getattr(snap, "tick", None))
         self._click(io, snap, w, what)
         if self.tracker is not None:
             self.tracker.clicked(key)
@@ -1451,6 +1669,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                                       == bool(want))(self.toggle(s, key)), self.ui_wait_s)
             if s is None:
                 raise UIAbort(f"{what}: the tree still shows it {'off' if want else 'on'} after the click", sent=True)
+            self._note(step=f"{what} read back", on=bool(want), tick=getattr(s, "tick", None))
         return True
 
     def _shown(self, snap: Any, cell: Any) -> bool:
@@ -1472,6 +1691,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             if cell is None:
                 raise UIAbort(f"send cell {bloonset} gone from the UI tree", sent=posted)
             if self._shown(snap, cell):
+                if not getattr(cell, "enabled", False):  # the scroller enables a column when its page shows
+                    self._wait(lambda s: (lambda c: c is not None and bool(getattr(c, "enabled", False)))(
+                        self.send_cell(s, bloonset)), self.ui_wait_s)
                 return posted
             p, n = self.chevron(snap, "prev"), self.chevron(snap, "next")
             cx = _center(cell)[0]
@@ -1700,9 +1922,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise PlanError(f"send {bs}: no send cell " + self.missing(
                 snap, self.names.send_screen, f"CBloonButton \"BloonSet\" of bloon {bloon_of_set(bs)} at (column, row) "
                                               f"{place} ({len(self.send_columns(snap))} columns in the tree)"))
-        if not getattr(cell, "enabled", False):
-            raise GameRefusal(RejectReason.SEND_LOCKED, f"the UI tree shows the send cell {bs} disabled "
-                                                        f"({wjson(cell)['path']}, tick {getattr(snap, 'tick', None)})")
+        state = self.cell_state(snap, cell, bs, obs)
+        if state["refusal"] is not None:
+            raise GameRefusal(RejectReason.SEND_LOCKED, state["refusal"])
         locked = self.locked_toggles(obs)
         have = est.hud.toggles if getattr(est, "hud", None) is not None else {}
         steps: list[Any] = []
@@ -1718,7 +1940,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 continue  # a locked toggle is off and ignores clicks
             steps.append(UIStep(f"{key} {'on' if want else 'off'}",
                                 lambda io, k=key, w=want, b=have.get(key): self._run_toggle(io, k, w, b)))
-        self._note(plan="SendBloons", cell=wjson(cell), cost=cost, tick=getattr(snap, "tick", None))
+        self._note(plan="SendBloons", cell=wjson(cell), where=state["where"], locked=state["locked"],
+                   shown=state["shown"], page_turn=not state["shown"], cost=cost, tick=getattr(snap, "tick", None))
         what = f"send cell {bs}"
         return steps + [UIStep(f"page to {bs}", lambda io: self._run_page(io, bs)),
                         UIStep(what, lambda io: self._run_click(io, lambda s: self.send_cell(s, bs), what)),
@@ -1894,9 +2117,10 @@ def dump_evidence(result: Any) -> str:
                        "evidence": evidence_of(result)}, default=str)
 
 
-__all__ = ["DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "SPEC_PATH", "UIAbort", "UIActionPlanner", "UIEnactor",
-           "UIExecutor", "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED",
-           "UPGRADE_STATE_TEXTS", "bloon_of_set", "cell_bloon", "derived_hud", "derived_row", "derived_rows",
-           "dump_buttons", "dump_evidence", "evidence_of", "greyed", "row_matches", "send_grid", "send_place",
+__all__ = ["CLICK_CLEARANCE", "DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "SPEC_PATH", "UIAbort", "UIActionPlanner",
+           "UIEnactor", "UIExecutor", "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED",
+           "UPGRADE_STATE_TEXTS", "bloon_of_set", "cell_bloon", "click_conflicts", "click_point", "derived_hud",
+           "derived_row", "derived_rows", "dump_buttons", "dump_evidence", "evidence_of", "greyed", "row_matches",
+           "send_grid", "send_pages", "send_place", "send_where",
            "target_mode_of_text", "texture_grey_only", "toggle_state", "ui_unsupported_reason", "upgrade_grey_reason",
            "upgrade_reason", "upgrade_state", "wjson"]
