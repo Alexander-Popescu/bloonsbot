@@ -286,6 +286,12 @@ class ScriptedActuator:
             elif t.how == "verify_failed" and t.frames >= 10:
                 row.update(ok=False, reason="verify failed: scripted", effect=None, verify_source_t=None,
                            t_verified=None, verify_tick=None)
+            elif t.how == "unaffordable_once":  # the --ui panel's cash refusal (after input), then it lands
+                self.script[KIND_OF[type(t.action)]] = "land"
+                row.update(ok=False, reason="ui: upgrade path 1 unaffordable: cash 150 < 200 (box "
+                           "upgrade_box_red_greyscale): widget FirstUpgrade disabled (the panel shows unaffordable) "
+                           "in the panel; Escape pressed", effect=None, verify_source_t=None, t_verified=None,
+                           verify_tick=None)
             else:
                 continue
             self.pending.remove(t)
@@ -303,14 +309,15 @@ class ScriptedActuator:
         self.closed = True
 
 
-def make_bench(w, *, script=None, dry_run=False, loadout=LOADOUT, kinds=EB.KINDS, screen=None, frames=None, **cfg):
+def make_bench(w, *, script=None, dry_run=False, loadout=LOADOUT, kinds=EB.KINDS, screen=None, frames=None,
+               ui=False, **cfg):
     clock = FakeClock()
     rec = EB.InputRecorder(_Inner(), None, clock)
     act = ScriptedActuator(w, clock, rec, script, dry_run)
     cfg.setdefault("ticket_timeout_s", 2.0)
     sched = EB.build_schedule(loadout, kinds, offers=list(EB.INCOME_BOOSTS_BUILTIN), send_sets=SENDS, gd=GD)
     bench = EB.Bench(sched, act, gd=GD, slot=0, clock=clock, spot=lambda obs, t: (40.0 + 25.0 * len(w.towers), 120.0),
-                     pickups=lambda st: w.pickups(), screen=screen, recorder=rec, cfg=EB.BenchConfig(**cfg))
+                     pickups=lambda st: w.pickups(), screen=screen, recorder=rec, cfg=EB.BenchConfig(**cfg), ui=ui)
     return bench, FakeFeed(w, clock, frames), act
 
 
@@ -375,6 +382,69 @@ def test_collect_and_a_cheap_boost_run_inside_a_cash_wait():
     # the collect fired mid-wait: before the glue's input, well inside its 120 s window
     assert rows[3]["t_effect"] < glue["t_submit"] and rows[3]["t_submit"] - rows[1]["t_effect"] < 1.0
     assert rows[6]["during"] is None and rows[7]["reason"].startswith("cash")
+
+
+def _cash_at_submit(act, w):
+    seen = []
+    inner = act.submit
+
+    def submit(action, **kw):
+        seen.append((type(action).__name__, w.cash))
+        return inner(action, **kw)
+
+    act.submit = submit
+    return seen
+
+
+def test_ui_mode_waits_for_the_cash_before_an_upgrade():
+    """bench_ui_3 row 3 on the ``--ui`` path: the upgrade is submitted only once the frame's memory cash covers the
+    price (the layout path's cash wait, ``Bench.resolve``), the cash rising 2 per frame from 50 after the placement."""
+    w = FakeWorld(cash=600.0, cash_per_frame=2.0)
+    bench, feed, act = make_bench(w, loadout=("BombTower",), kinds=("place", "upgrade"), ui=True)
+    seen = _cash_at_submit(act, w)
+    rows = bench.run(feed)
+    assert verdicts(rows) == [("place", "landed"), ("upgrade", "landed"), ("upgrade", "landed")], rows
+    assert [k for k, _c in seen] == ["PlaceTower", "UpgradeTower", "UpgradeTower"]
+    (_, c1), (_, c2) = seen[1], seen[2]
+    assert 200.0 <= c1 < 204.0 and 300.0 <= c2 < 304.0, seen  # the price, not before
+    assert rows[1]["target"] == "BombTower #1 path 1 -> tier 1" and rows[1]["waited_s"] >= 7.0
+    assert rows[2]["waited_s"] >= 14.0 and rows[1]["cash_refusals"] == []
+    assert (w.towers[1].p1, w.towers[1].p2) == (1, 1)
+
+
+def test_a_cash_refusal_from_the_ui_panel_sends_the_item_back_to_its_cash_wait():
+    """The ``--ui`` panel's ``... unaffordable ...`` after the memory said the cash covered the price: no verdict yet,
+    the item waits again and lands on its next try; the row lists the refusal."""
+    w = FakeWorld(cash=760.0, cash_per_frame=1.0)
+    bench, feed, act = make_bench(w, loadout=("BombTower",), kinds=("place", "upgrade"), ui=True,
+                                  script={"upgrade": "unaffordable_once"}, cash_wait_s=5.0)
+    seen = _cash_at_submit(act, w)
+    rows = bench.run(feed)
+    assert verdicts(rows)[:2] == [("place", "landed"), ("upgrade", "landed")], rows
+    assert [k for k, _c in seen][:3] == ["PlaceTower", "UpgradeTower", "UpgradeTower"]
+    up = rows[1]
+    assert len(up["cash_refusals"]) == 1 and "unaffordable: cash 150 < 200" in up["cash_refusals"][0]
+    assert w.towers[1].p1 == 1
+    # path 2 (300) never covered within its 5 s window: unavailable with the cash text, no refusal involved
+    assert rows[2]["verdict"] == "unavailable" and rows[2]["reason"].startswith("cash ")
+
+
+def test_cash_refusals_are_bounded_and_the_last_one_is_the_verdict():
+    w = FakeWorld(cash=760.0)
+    bench, feed, act = make_bench(w, loadout=("BombTower",), kinds=("place", "upgrade"), ui=True,
+                                  script={"upgrade": "unaffordable_once"}, cash_wait_s=5.0)
+    orig = act.observe
+
+    def observe(st):  # the panel refuses every time
+        out = orig(st)
+        act.script["upgrade"] = "unaffordable_once"
+        return out
+
+    act.observe = observe
+    rows = bench.run(feed)
+    up = rows[1]
+    assert up["kind"] == "upgrade" and up["verdict"] == "failed" and "unaffordable" in up["reason"], up
+    assert len(up["cash_refusals"]) == EB.BenchConfig().cash_refusal_retries
 
 
 def test_collect_waits_in_its_slot_when_no_wait_came_first():

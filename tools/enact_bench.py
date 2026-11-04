@@ -56,6 +56,12 @@ before). The **lives guard**: when our lives drop below ``guard_lives`` (60) whi
 more defence-head tower (the next legal book spot) before it goes on (a ``defence`` row; the waiting item restarts
 after it), at most ``max_guards`` (2) times, the second only when the lives fell further after the first.
 
+Both paths (the layout actuator and ``--ui``) share the cash wait: an item is submitted only once the frame's memory
+cash covers its price (:meth:`Bench.resolve`). When the actuator still answers with a cash refusal (``rejected
+insufficient_cash`` at plan time on a newer frame, or the ``--ui`` panel reason ``... unaffordable ...``), the item
+goes back to its cash wait inside its window, at most ``cash_refusal_retries`` (2) times (``cash_refusals`` in the
+row).
+
 The kinds:
 
 1. ``place``: ``PlaceTower`` of each loadout tower at the first legal spot of the map book for
@@ -586,6 +592,12 @@ class BenchConfig:
     #: the lives guard: below this many lives one more defence-head tower, at most ``max_guards`` times
     guard_lives: float = 60.0
     max_guards: int = 2
+    #: a cash refusal from the actuator (module docstring): back to the cash wait at most this many times per item
+    cash_refusal_retries: int = 2
+
+
+#: the kinds whose precondition is the cash wait (:meth:`Bench.resolve`)
+CASH_KINDS = ("place", "defence", "upgrade", "boost")
 
 
 @dataclass
@@ -607,6 +619,8 @@ class _Cur:
     pos: int = 0
     #: run inside another item's cash wait: that item's label
     during: str | None = None
+    #: the actuator's cash refusals that sent the item back to its cash wait (their reasons)
+    cash_refusals: list[str] = field(default_factory=list)
 
 
 class Bench:
@@ -723,7 +737,7 @@ class Bench:
                 self._poll()
             row = self._actuator_row(cur.ticket) if cur.ticket is not None else None
             if row is not None and not cur.cleanup:
-                self._judge(cur, row)
+                self._judge(cur, row, final=True)
             else:
                 self._done(cur, NOT_RUN if cur.ticket is None or cur.cleanup else FAILED,
                            f"the run ended ({why}) before " + ("its verdict" if cur.ticket is not None
@@ -1044,7 +1058,30 @@ class Bench:
                 return r
         return None
 
-    def _judge(self, cur: _Cur, row: Mapping[str, Any]) -> None:
+    def _cash_refused(self, cur: _Cur, row: Mapping[str, Any]) -> bool:
+        """The actuator refused on cash although the frame's memory covered the price (a newer frame at plan time:
+        ``rejected insufficient_cash``; the ``--ui`` panel: ``... unaffordable ...``): the item goes back to its cash
+        wait (inside its window, at most ``cash_refusal_retries`` times). True: handled, no verdict yet."""
+        if cur.item.kind not in CASH_KINDS or cur.cleanup or self.dry_run or row.get("ok"):
+            return False
+        reason = str(row.get("reason") or "")
+        rej = str(row.get("rejected") or "")
+        if rej != RejectReason.INSUFFICIENT_CASH.value and " unaffordable" not in reason:
+            return False
+        if len(cur.cash_refusals) >= self.cfg.cash_refusal_retries:
+            return False
+        if self.clock() - cur.t_begin >= self._window(cur.item.kind):
+            return False
+        cur.cash_refusals.append(reason)
+        cur.ticket = cur.t_submit = cur.action = None
+        cur.target = ""
+        cur.last_wait = Wait(f"the game refused on cash: {reason}")
+        self.out(f"bench {cur.n}: cash refusal ({reason}): back to the cash wait")
+        return True
+
+    def _judge(self, cur: _Cur, row: Mapping[str, Any], *, final: bool = False) -> None:
+        if not final and self._cash_refused(cur, row):
+            return
         reason = str(row.get("reason") or "")
         eff = row.get("effect") or None
         if reason.startswith("pending:"):
@@ -1105,7 +1142,7 @@ class Bench:
                "screen_after": self._classes() if cur.t_submit is not None else None,
                "actuator": {k: r.get(k) for k in ("seq", "ok", "reason", "plan_error", "rejected", "attempts",
                                                    "t_last_input")} if r else None,
-               "during": cur.during}
+               "during": cur.during, "cash_refusals": list(cur.cash_refusals)}
         if self._cur is cur:
             self._cur = None
         if self._side is cur:

@@ -476,6 +476,49 @@ def upgrade_reason(snap: Any, w: Any, holder_cls: str = "CTowerUpgradeButtons_Ta
     return None
 
 
+def texture_grey_only(w: Any, row_id: str = "upgrade_button") -> bool:
+    """The widget is "greyed" only by its texture's name: visible, enabled, no locked / disabled / unavailable extra,
+    and its sprite is one of derived row ``row_id``'s own textures. The Tablet upgrade button's CSpriteButton is built
+    on ``upgrade_box_red_greyscale`` (ctor 0x1002e6429) and tinted at run time, so the walker's grey-name rule
+    (``ui_tree.GREY_SPRITE``) marks it grey in every state; the derived rule is that it is enabled exactly in
+    SetAvailability state 0 (bench_ui_3 row 3: FirstUpgrade enabled, cash 250 >= 200 at tick 729, refused as
+    greyed)."""
+    if not getattr(w, "visible", False) or not getattr(w, "enabled", False):
+        return False
+    ex = _extra(w)
+    if ex.get("available") is False or ex.get("locked") or ex.get("disabled"):
+        return False
+    try:
+        own = set(derived_row(row_id).get("sprites") or ())
+    except KeyError:
+        return False
+    sp = _sprite(w)
+    return bool(sp) and sp in own
+
+
+def upgrade_grey_reason(what: str, *, panel: str | None = None, box: str | None = None, sprite: str = "",
+                        cash: float | None = None, price: float | None = None) -> str:
+    """Why an upgrade button is not usable, in one text: the panel's state text (``panel``: unaffordable / path
+    closed / locked / xp to unlock / max upgrades, :func:`upgrade_reason`), else the box state (``box``,
+    :func:`upgrade_state`), else the memory's cash against the price; e.g. ``upgrade path 1 unaffordable: cash 100 <
+    200 (box upgrade_box_red_greyscale)``. No derived reason and the cash covers the price: says so."""
+    cash_txt = None
+    short = cash is not None and price is not None and float(cash) + 1e-6 < float(price)
+    if cash is not None and price is not None:
+        cash_txt = f"cash {float(cash):g} {'<' if short else '>='} {float(price):g}"
+    why = panel or (box if box not in (None, "available") else None)
+    if short and why in (None, "unaffordable"):
+        head = f"unaffordable: {cash_txt}"
+    elif why == "unaffordable":
+        head = "unaffordable by the panel" + (f" (memory {cash_txt})" if cash_txt else "")
+    elif why is not None:
+        head = why + (f" ({cash_txt})" if cash_txt else "")
+    else:
+        head = "unavailable with no derived reason (no state text, no box state" + (
+            f", {cash_txt}: not the cash)" if cash_txt else ", price or cash unknown)")
+    return f"{what} {head} (box {sprite or 'grey'})"
+
+
 def target_mode_of_text(text: str, names: "UINames") -> str | None:
     """The targeting mode a ``target_box`` text names: ``Target: <mode>`` (FlagToString of the mode, the
     TARGET_MODE_FLAGS names), ``Set Target`` (ManualActive), ``Follow Mouse`` / ``Follow Touch`` (ManualPassive);
@@ -550,6 +593,8 @@ class UIExecutor(AsyncExecutor):
         bind = getattr(self.planner, "bind_evidence", None)
         if callable(bind):
             bind(ev)
+        if hasattr(self.planner, "latest") and self.planner.latest is None:  # a refusal's cash: the newest frame's
+            self.planner.latest = lambda: self._latest
         try:
             super()._run_ticket(t)
         except UIAbort as e:
@@ -622,6 +667,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     boosts: tuple[tuple[float, float], ...] | None = None
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    #: the executor's newest stamped frame (set by :class:`UIExecutor`): a panel refusal's memory cash
+    latest: Callable[[], Any] | None = field(default=None, repr=False)
     _ev: Any = field(default=None, init=False, repr=False)
 
     # ---- the executor's hooks ---------------------------------------------------------------------------------
@@ -1267,32 +1314,66 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise UIAbort(f"{what}: the tower panel closed before the click", sent=True)
         return snap, pans[0]
 
-    def _run_panel_button(self, io: Any, names: Sequence[str], what: str, *, upgrade: bool = False) -> bool:
+    def _mem_cash(self, cash: float | None, tick: Any) -> tuple[float | None, Any]:
+        """The newest memory cash and its tick (the executor's latest frame), else the plan's ``cash`` / ``tick``."""
+        try:
+            s = self.latest() if callable(self.latest) else None
+        except Exception:  # noqa: BLE001 - no frame: the plan's values
+            s = None
+        obs = getattr(s, "observation", None)
+        c = getattr(getattr(obs, "me", None), "cash", None)
+        if c is None:
+            return (None if cash is None else float(cash)), tick
+        return float(c), getattr(obs, "tick", tick)
+
+    def _run_panel_button(self, io: Any, names: Sequence[str], what: str, *, upgrade: bool = False,
+                          price: float | None = None, cash: float | None = None, tick: Any = None) -> bool:
         """Click the panel's button named one of ``names`` (rows upgrade_button / sell_button). Not there, hidden,
         disabled or greyed: Escape and abort with the reason (the Tablet upgrade button is disabled exactly when the
-        path is not available: the reason is its CTowerUpgradeButtons_Tablet's state text)."""
+        path is not available: the reason is its CTowerUpgradeButtons_Tablet's state text, else its box state, else
+        the memory's cash against ``price``: :func:`upgrade_grey_reason`). An enabled upgrade button "greyed" only by
+        its own texture's name (:func:`texture_grey_only`) is usable unless memory says the cash is short."""
         snap, pn = self._panel_now(io, what)
         w = self.in_panel(snap, pn, names)
         state = None
+        panel_why = box = None
         if w is None:
             state = self.missing(snap, self.names.panel_screen, "no widget named " + "/".join(names))
         elif not getattr(w, "visible", False) or not getattr(w, "enabled", False):
             state = f"widget {wjson(w)['path']} {'disabled' if getattr(w, 'visible', False) else 'not visible'}"
             if upgrade:
-                why = upgrade_reason(snap, w, self.names.upgrade_holder_cls)
-                if why:
-                    state += f" (the panel shows {why})"
+                panel_why = upgrade_reason(snap, w, self.names.upgrade_holder_cls)
+                box = upgrade_state(snap, w)
+                if panel_why:
+                    state += f" (the panel shows {panel_why})"
         elif upgrade:
-            us = upgrade_state(snap, w)
-            self._note(step=f"{what} box", upgrade_state=us, reason=upgrade_reason(snap, w, self.names.upgrade_holder_cls),
+            box = upgrade_state(snap, w)
+            panel_why = upgrade_reason(snap, w, self.names.upgrade_holder_cls)
+            self._note(step=f"{what} box", upgrade_state=box, reason=panel_why, sprite=_sprite(w) or None,
                        widget=wjson(w), tick=getattr(snap, "tick", None))
-            if us is not None and us != "available":
-                state = f"the upgrade box shows {us}"
+            if box is not None and box != "available":
+                state = f"the upgrade box shows {box}"
         if state is None and greyed(w):
-            state = f"widget {wjson(w)['path']} {greyed(w)}"
+            if upgrade and panel_why is None and texture_grey_only(w):
+                mc, mt = self._mem_cash(cash, tick)
+                if price is not None and mc is not None and mc + 1e-6 < float(price):
+                    state = f"widget {wjson(w)['path']} enabled but memory cash short (tick {mt})"
+                else:
+                    self._note(step=f"{what} texture", sprite=_sprite(w), cash=mc, price=price, tick=mt,
+                               note="grey only by the name of the Tablet button's own texture (derived row "
+                                    "upgrade_button: enabled = SetAvailability state 0): usable")
+            else:
+                state = f"widget {wjson(w)['path']} {greyed(w)}" + (f" (sprite {_sprite(w)})" if _sprite(w) else "")
         if state is not None:
-            self._escape(io, f"{what}: {state}", snap)
-            raise UIAbort(f"{what}: {state} in the panel; Escape pressed", sent=True)
+            if upgrade and w is not None:
+                mc, mt = self._mem_cash(cash, tick)
+                head = upgrade_grey_reason(what, panel=panel_why, box=box, sprite=_sprite(w), cash=mc, price=price)
+                self._note(step=f"{what} refused", reason=head, cash=mc, price=price, cash_tick=mt)
+                msg = f"{head}: {state}"
+            else:
+                msg = f"{what}: {state}"
+            self._escape(io, msg, snap)
+            raise UIAbort(f"{msg} in the panel; Escape pressed", sent=True)
         self._click(io, snap, w, what)
         return True
 
@@ -1537,8 +1618,11 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._check_cash(obs, price, f"tower {tv.id} path {path + 1} tier {tier + 1}")
         _fm, steps = self._tower_steps(est, tv, f"upgrade {tv.id} path {path + 1}")
         what = f"upgrade path {path + 1}"
+        cash0 = getattr(obs.me, "cash", None)
+        tick0 = getattr(obs, "tick", None)
         return steps + [UIStep(what, lambda io: self._run_panel_button(io, self.names.upgrade[path], what,
-                                                                        upgrade=True)),
+                                                                        upgrade=True, price=price, cash=cash0,
+                                                                        tick=tick0)),
                         Step("wait", seconds=self.timing.after_click), _verify(), self._escape_after(what)]
 
     def _plan_SellTower(self, a: SellTower, est: Any) -> list[Any]:
@@ -1814,4 +1898,5 @@ __all__ = ["DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "SPEC_PATH", "UIAbort", 
            "UIExecutor", "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED",
            "UPGRADE_STATE_TEXTS", "bloon_of_set", "cell_bloon", "derived_hud", "derived_row", "derived_rows",
            "dump_buttons", "dump_evidence", "evidence_of", "greyed", "row_matches", "send_grid", "send_place",
-           "target_mode_of_text", "toggle_state", "ui_unsupported_reason", "upgrade_reason", "upgrade_state", "wjson"]
+           "target_mode_of_text", "texture_grey_only", "toggle_state", "ui_unsupported_reason", "upgrade_grey_reason",
+           "upgrade_reason", "upgrade_state", "wjson"]

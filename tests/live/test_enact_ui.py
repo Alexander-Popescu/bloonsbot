@@ -32,7 +32,8 @@ from bloonsim.constants import BLOON_TYPE_FLAGS
 from bloonsim.live.actuate import GuardResult
 from bloonsim.live.enact_ui import (UI_KINDS, FieldMap, IncomeBoost, UIActionPlanner, UIEnactor, UINames, bloon_of_set,
                                     derived_hud, derived_row, derived_rows, dump_buttons, evidence_of, row_matches,
-                                    send_grid, send_place, target_mode_of_text, ui_unsupported_reason, upgrade_reason)
+                                    send_grid, send_place, target_mode_of_text, texture_grey_only, ui_unsupported_reason,
+                                    upgrade_grey_reason, upgrade_reason)
 from bloonsim.live.ui_tree import snapshot_from_json
 from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, SandboxSpawn, SellTower, SendBloons,
                                     SetAimPoint, SetTargeting, TowerCommand, UpgradeTower, UseAbility, WithdrawBank)
@@ -1319,6 +1320,64 @@ def test_an_upgrade_the_panel_shows_unavailable_escapes_without_a_click(rig_fact
     assert g.inputs[-1] == ("key", "escape") and g.towers[tid]["p1"] == 0
     del g.upgrade_avail[0]
     assert rig.run(UpgradeTower(tid, 0)).status == "ok"
+
+
+def test_the_upgrade_buttons_own_greyscale_texture_is_not_a_grey_state(rig_factory):
+    """bench_ui_3 row 3: FirstUpgrade visible, enabled, no state text, cash 250 >= 200 at tick 729, and the walker's
+    grey flag set only because the Tablet button's texture is named upgrade_box_red_greyscale (ui_tree.GREY_SPRITE):
+    it was refused as "greyed". The derived row: enabled = SetAvailability state 0, so the button is clicked."""
+    rig, g, tid = _tower_rig(rig_factory)
+    g.extra_over["FirstUpgrade"] = {"grey": True}
+    g.selected = tid  # the panel is in the tree only while the tower is selected
+    w = g.widget("FirstUpgrade")
+    assert w.extra["sprite"] == "upgrade_box_red_greyscale" and w.enabled and w.grey and texture_grey_only(w)
+    g.selected = None
+    r = rig.run(UpgradeTower(tid, 0))
+    assert r.status == "ok", (r.reason, evidence_of(r))
+    assert _up_pt(g, 0) in g.clicks() and g.towers[tid]["p1"] == 1
+    tex = next(e for e in evidence_of(r) if e.get("step") == "upgrade path 1 texture")
+    assert tex["sprite"] == "upgrade_box_red_greyscale" and tex["price"] == 100.0 and tex["cash"] >= 100.0
+    # a grey flag from a sprite that is not the row's own texture still refuses, with the sprite in the reason
+    g.extra_over["FirstUpgrade"] = {"grey": True, "sprite": "upgrade_box_grey"}
+    g.selected = tid
+    assert not texture_grey_only(g.widget("FirstUpgrade"))
+    g.selected = None
+    r = rig.run(UpgradeTower(tid, 0))
+    assert r.status == "failed" and "(sprite upgrade_box_grey)" in r.reason, r.reason
+    assert "upgrade path 1 unavailable with no derived reason" in r.reason and "cash 4900 >= 200" in r.reason
+
+
+def test_a_grey_upgrade_box_reports_the_derived_reason_with_the_memory_cash(rig_factory):
+    """The panel's CAN'T AFFORD with memory cash short (the executor's newest frame): ``upgrade path 1
+    unaffordable: cash 60 < 100 (box upgrade_box_red_greyscale)``; the other states name their text."""
+    rig, g, tid = _tower_rig(rig_factory)
+    g.upgrade_avail[0] = 1
+    rig.enactor.planner.latest = lambda: SimpleNamespace(observation=SimpleNamespace(
+        tick=4242, me=SimpleNamespace(cash=60.0)))
+    r = rig.run(UpgradeTower(tid, 0))
+    assert r.status == "failed", r.reason
+    assert "upgrade path 1 unaffordable: cash 60 < 100 (box upgrade_box_red_greyscale)" in r.reason, r.reason
+    assert "(the panel shows unaffordable)" in r.reason and g.inputs[-1] == ("key", "escape")
+    ref = next(e for e in evidence_of(r) if e.get("step") == "upgrade path 1 refused")
+    assert (ref["cash"], ref["price"], ref["cash_tick"]) == (60.0, 100.0, 4242)
+    rig.enactor.planner.latest = lambda: SimpleNamespace(observation=SimpleNamespace(
+        tick=4243, me=SimpleNamespace(cash=5000.0)))
+    g.upgrade_avail[0] = 4
+    r = rig.run(UpgradeTower(tid, 0))
+    assert "upgrade path 1 locked (cash 5000 >= 100) (box upgrade_box_red_greyscale)" in r.reason, r.reason
+    g.upgrade_avail[0] = 1
+    r = rig.run(UpgradeTower(tid, 0))
+    assert "upgrade path 1 unaffordable by the panel (memory cash 5000 >= 100)" in r.reason, r.reason
+
+
+def test_upgrade_grey_reason_texts():
+    f = upgrade_grey_reason
+    assert f("upgrade path 1", cash=100.0, price=200.0, sprite="") == "upgrade path 1 unaffordable: cash 100 < 200 (box grey)"
+    assert f("upgrade path 2", panel="path closed", cash=900.0, price=300.0, sprite="upgrade_box_red_greyscale") == (
+        "upgrade path 2 path closed (cash 900 >= 300) (box upgrade_box_red_greyscale)")
+    assert f("upgrade path 1", box="locked") == "upgrade path 1 locked (box grey)"
+    assert f("upgrade path 1", panel="max upgrades", cash=10.0, price=None).startswith("upgrade path 1 max upgrades")
+    assert "price or cash unknown" in f("upgrade path 1")
 
 
 def test_a_disabled_panel_button_escapes_and_fails(rig_factory):
