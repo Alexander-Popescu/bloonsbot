@@ -136,6 +136,7 @@
   "refuse_decisions": 10,
   "rule_hold_decisions": 1,
   "unseen_ticks": 240,
+  "send_locked_s": 30.0,
   "note": "2026-11-04 (branch dec-reactions, enactment overhaul A5; E10 match 3: 18 placements failed, each re-issued at the same spot 4 times while 150 lives drained): the live player's memory of the enactor's results (decision/player.py EnactMemory; the same values are the code's defaults, ENACT_KNOBS). A failed placement's spot and every candidate within spot_px are not tried again for that tower; tower_substitute failures of a tower type: the next placement is another tower popping the same bloons (the line's next place step, else the fix table's); tower_ban failures: unplaceable for ban_decisions decisions; place_streak failed placements in a row: no placement for pause_decisions decisions (sends and powers instead), then one try; send_failures failed sends of a set: the set skipped ban_decisions decisions or until an ok; repeat_failures of any other identical action: skipped ban_decisions; an enactor refusal: refuse_decisions (the loop's hold); a game-rule refusal the State cannot re-check: rule_hold_decisions; an ok placement not in the State unseen_ticks later is a failure. Decisions = the player's spend decisions. Only enactor results feed it: a headless match never has one, so every harness result is unchanged"
  },
  "scan": {
@@ -150,6 +151,16 @@
   "combo_top": 3,
   "cash_step": 250.0,
   "note": "2026-11-04 (branch dec-defence; owner rule: 'always be scanning ... what defences would be needed to survive the current bloons on the field asap'; E10 match 4: round 25's natural bloons took 112 lives at t32704-32716 with $9,700 in the bank): the field survival scan (player._scan_step, vulnfinder.scan_field / scan_fix). Every decision: one in-process native fork of our field from the belief (the opponent sending nothing more; the waves queued, the round's bloons on the field and still to spawn), to death or the end of what the current round still spawns plus tail_s (within min_s .. horizon_s), never stopped at a break; re-run when the round, our towers, lives, the waves seen / queued or our unacknowledged purchases change, else every refresh_ticks. Losing more than max_loss lives (or dying): the purchase search as a priority-0 'scan' think: the fix table's candidates the cash pays now (candidates of them), then the combo_top best each with one more purchase, at most max_forks forks; the cheapest within max_loss, else the fewest lives lost / latest death if it beats none; a fix need due now (source 'scan') bought before the eco floor, the line and eco, never replaced or dropped by a threat think's verdict; searched again when the forecast or the cash (cash_step buckets) changes. One 'scan:' line per decision in the decision log's orders"
+ },
+ "kill": {
+  "scan": true,
+  "robust_sets": "single",
+  "notes": "robust_sets (killfinder.ROBUST_MODES): 'single' = a kill is robust when it survives each of the opponent's available reactions alone (his best single affordable reaction: a power with a use left, sell-and-upgrade with his real cash, the income model building from his cash and income from the p10 delay on); 'joint' (absent: the rule before) = all of them at once, which held kills every single reaction lost to (E10 match 4 t19577: 17xZebraSpaced1+1xMOABSpaced1, each reaction alone a kill, the joint set held)",
+  "note": "2026-11-04 (branch dec-rush; owner: 'always always always be scanning what rush would instantly win the game'): scan = the kill think is due on every decision while none is in flight (no kill_period_s wait), against the opponent's board, cash and lives as the State has them; the kill gate's memory of the plans known to fail against this board and cash bucket makes a decision with nothing new cost no fork (a new board, lives or cash bucket forks again; more cash adds only the newly affordable plans). Every decision logs the scan's row (DecisionRecord.kill_scan: best candidate, lives it takes vs his lives, verdict, affordable, the order out)"
+ },
+ "sends": {
+  "burst": 4,
+  "note": "2026-11-04 (branch dec-rush): up to burst sends per decision (eco sends and a kill order's sends grouped, as the pros send: eco gaps p50 0.20 s, 89 % of eco sends in bursts, decision/human_timing.json eco_sends), bounded by the receiver's queue (queue_limit 4 less what is queued and in flight); without it the line's sends_per_decision (meta: 1 per decision, about 0.8 s apart live)"
  },
  "threat": {
   "classes": true,

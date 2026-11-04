@@ -403,7 +403,7 @@ def _pick(params: Mapping[str, Any], names: Iterable[str]) -> dict[str, Any]:
 
 _KILL_KW = ("sim_s", "lives_margin", "reactions", "assume_ready", "strip_attacker", "require_native", "attacker_cash",
             "expand", "finder", "escalate", "reaction_delay", "places", "defender_forks", "defender_towers",
-            "defender_fixes", "shadow")
+            "defender_fixes", "shadow", "robust_mode")
 _VULN_KW = ("opp_cash", "tolerance", "sim_s", "armed_from", "next_decision", "period", "stamp_delay", "candidates",
             "strip_attacker", "require_native", "default_armed", "gate_frac", "escalate", "trigger",
             "trigger_classes", "trigger_exclude", "trigger_price", "baseline_leaks", "start_offsets", "shadow")
@@ -413,7 +413,8 @@ _JUDGE_KW = ("belief", "max_forks", "max_plans", "tolerance_frac", "sim_s", "per
              "default_armed", "tolerance_fn", "boost", "start_offsets")
 _SCHED_KW = ("horizon_rounds", "next_round_in", "evaluate", "max_checkpoints", "rushes_per_checkpoint",
              "tolerance_frac", "sim_s", "cash_model")
-_LATTICE_KW = ("cash", "income", "powers", "spacing_options", "max_variants", "max_pairs", "horizon_s", "prior")
+_LATTICE_KW = ("cash", "income", "powers", "spacing_options", "max_variants", "max_pairs", "horizon_s", "prior",
+               "exclude")
 _OPP_KW = ("cash", "income", "belief", "spacing_options", "max_plans", "max_variants", "max_pairs", "horizon_s",
            "boost", "minimal", "cheap", "prior")
 
@@ -490,6 +491,8 @@ def _derivable(base: Any, p: Mapping[str, Any]) -> bool:
         return False
     if "income" in p and p["income"] is not None and float(p["income"]) != float(base.view.income):
         return False
+    if frozenset(p.get("exclude") or ()) != frozenset(getattr(base, "excluded", ()) or ()):
+        return False  # [dec-rush] another set of sets the game refused
     prior = p.get("prior")
     return prior is None or prior == base.prior
 
@@ -555,7 +558,7 @@ def _vote_kill(res: Any, spec: QuerySpec, state: Any, gd: Any, logex: _LogExecut
     side = int(spec.params["side"])
     fkw = {k: kw[k] for k in ("sim_s", "lives_margin", "reactions", "assume_ready", "strip_attacker", "require_native",
                               "attacker_cash", "escalate", "reaction_delay", "places", "defender_forks",
-                              "defender_towers", "defender_fixes") if k in kw}
+                              "defender_towers", "defender_fixes", "robust_mode") if k in kw}
     finders: list[tuple[int, Any]] = []
     for s in range(1, K):
         kf = KillFinder(perturb_rng(state, s), side, gd, executor=logex, **fkw)

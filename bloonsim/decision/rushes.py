@@ -495,6 +495,9 @@ class Lattice:
     """The plan generator behind :func:`enumerate_sends`, kept per decision so the kill finder can ask for finer
     plans later (:meth:`siblings`: the same composition, spacing and boost with fewer sends)."""
 
+    #: [dec-rush] the bloonsets left out of the catalogue (``lattice_for_state(exclude=)``; a derived lattice keeps them)
+    excluded: frozenset = frozenset()
+
     def __init__(self, round: int, cash: float, eco_state: SenderView, unlocked: Sequence[SendVariant],
                  powers: PowerAvail | None = None,
                  spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS, *, horizon_s: float = 2.0,
@@ -546,10 +549,13 @@ class Lattice:
             return self
         rnd, unlocked, max_variants, max_pairs, boost_modes = self._args
         if not acore.FAST_PATHS:
-            return Lattice(rnd, c, self.view, unlocked, self.powers, self.spacings, horizon_s=h,
-                           max_variants=max_variants, max_pairs=max_pairs, max_sends=self.max_sends,
-                           boost_modes=boost_modes, prior=self.prior)
+            lat = Lattice(rnd, c, self.view, unlocked, self.powers, self.spacings, horizon_s=h,
+                          max_variants=max_variants, max_pairs=max_pairs, max_sends=self.max_sends,
+                          boost_modes=boost_modes, prior=self.prior)
+            lat.excluded = self.excluded
+            return lat
         lat = Lattice.__new__(Lattice)
+        lat.excluded = self.excluded
         lat.view = self.view if c == self.view.cash else dc_replace(self.view, cash=c)
         lat.prior = self.prior  # the plan_prior hook (act-behaviour): the same ordering
         lat.powers, lat.spacings, lat.max_sends = self.powers, self.spacings, self.max_sends
@@ -961,14 +967,25 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
     per :func:`catalogue_key` (round, loadout pricing)."""
     from bloonsim.analysis.sends import catalogue, sender_view
 
+    # [dec-rush] ``exclude``: bloonsets the game refused as locked for this sender (the live enactor's ``send_locked``
+    # from the UI tree, ``SearchPlayer._locked_sets``): left out of the catalogue, so no plan uses them
+    exclude = frozenset(kw.pop("exclude", None) or ())
     view = sender_view(state, sender, gd, cash=cash, income=income)
     rnd = int(state.sides[sender].round.round)  # the sender's own round counter (match.sends.quote)
     pw = powers if powers is not None else PowerAvail.from_state(state, sender, gd)
     if not acore.FAST_PATHS:
-        return Lattice(rnd, view.cash, view, catalogue(state, sender, gd), pw, spacing_options,
-                       **kw)  # type: ignore[arg-type]
+        cat0 = catalogue(state, sender, gd)
+        if exclude:
+            cat0 = [v for v in cat0 if v.bloonset not in exclude]
+        lat = Lattice(rnd, view.cash, view, cat0, pw, spacing_options, **kw)  # type: ignore[arg-type]
+        lat.excluded = exclude
+        return lat
     ck = catalogue_key(state, sender, gd)
     cat = catalogue_cached(state, sender, gd, key=ck)
+    if exclude:
+        cat = _excluded_catalogue(cat, exclude)
+        if ck is not None:
+            ck = ck + (tuple(sorted(exclude)),)
     key = None
     if ck is not None:
         try:
@@ -985,10 +1002,28 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
             return hit[1]
     LATTICE_STATS["misses"] += 1
     lat = Lattice(rnd, view.cash, view, cat, pw, spacing_options, **kw)  # type: ignore[arg-type]
+    lat.excluded = exclude
     if key is not None:
         lat._memo_key = key
         _remember(key, gd, lat)
     return lat
+
+
+#: [dec-rush] (id of the catalogue tuple, excluded sets) -> (the catalogue, the filtered tuple): the same filtered
+#: object while both are unchanged, so the static-part cache (keyed by the catalogue's identity) keeps hitting
+_EXCLUDED: "OrderedDict[tuple, tuple]" = OrderedDict()
+
+
+def _excluded_catalogue(cat: tuple, exclude: frozenset) -> tuple:
+    key = (id(cat), exclude)
+    hit = _EXCLUDED.get(key)
+    if hit is not None and hit[0] is cat:
+        return hit[1]
+    out = tuple(v for v in cat if v.bloonset not in exclude)
+    _EXCLUDED[key] = (cat, out)
+    while len(_EXCLUDED) > _CATALOGUES_SIZE:
+        _EXCLUDED.popitem(last=False)
+    return out
 
 
 def _remember(key: tuple, gd: "GameData", lat: Lattice) -> None:
@@ -1050,6 +1085,7 @@ def clear_caches() -> None:
     _CATALOGUES.clear()
     _STATIC.clear()
     _PLANS.clear()
+    _EXCLUDED.clear()
     for k in LATTICE_STATS:
         LATTICE_STATS[k] = 0
 
