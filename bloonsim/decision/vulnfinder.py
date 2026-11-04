@@ -1647,6 +1647,179 @@ def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief:
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# [dec-defence] the field survival scan: does the board survive the bloons on our field and the rest of the round?
+# ------------------------------------------------------------------------------------------------------------------
+#: the scan's fork runs to death or its horizon, never stopping at a break (tolerance beyond any lives count)
+SCAN_NO_BREAK = 1 << 30
+
+
+@dataclass(slots=True)
+class FieldScan:
+    """The field survival scan (owner rule 2026-11-04: "always be scanning ... what defences would be needed to
+    survive the current bloons on the field asap"; E10 match 4: round 25's natural bloons took 112 lives with $9,700
+    in the bank). One no-purchase fork of our field from the decision's belief, the opponent sending nothing more
+    (the waves already queued or in flight toward us, the natural round's bloons on the field and still to spawn,
+    play on), to death or ``horizon`` ticks, never stopped at a break; and, when that loses more than ``max_loss``
+    lives, the purchase search (:func:`scan_fix`): the table of ``(label, cost, lives lost, dead)`` and the choice.
+
+    ``lost`` / ``dead`` / ``death_tick``: the no-purchase fork; ``choice`` (a ``search.DefenceCandidate``): the
+    cheapest purchase that loses at most ``max_loss`` lives, else the one that loses the fewest (the latest death
+    among those that still die), only when it beats no purchase; ``choice_lost`` its loss."""
+
+    tick: int
+    lives: int
+    lost: int
+    dead: bool
+    death_tick: int | None
+    leak_tick: int | None
+    horizon: int
+    max_loss: int
+    choice: Any = None
+    choice_lost: int | None = None
+    choice_dead: bool = False
+    table: list[tuple[str, float, int, bool]] = field(default_factory=list)
+    forks: int = 0
+    ticks: int = 0
+    searched: bool = False
+    error: str = ""  # the no-purchase fork could not run (``ForkOutcome.note`` of an "error" verdict)
+
+    @property
+    def failing(self) -> bool:
+        """The board does not survive the field within ``max_loss`` lives."""
+        return bool(self.dead or self.lost > self.max_loss)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"tick": self.tick, "lives": self.lives, "lost": self.lost, "dead": self.dead,
+                "death_tick": self.death_tick, "leak_tick": self.leak_tick, "horizon": self.horizon,
+                "max_loss": self.max_loss, "choice": getattr(self.choice, "label", None),
+                "choice_cost": round(float(self.choice.cost), 2) if self.choice is not None else None,
+                "choice_lost": self.choice_lost, "choice_dead": self.choice_dead,
+                "table": [list(r) for r in self.table], "forks": self.forks, "ticks": self.ticks}
+
+
+def _scan_forker(state: "MatchState", me: int, gd: "GameData", horizon: int, actions: Sequence[Any] = (), *,
+                 strip_attacker: bool = False, executor: Any = None) -> VulnForker:
+    vf = VulnForker(state, me, gd, sim_s=max(1, int(horizon)) / 60.0, tolerance=SCAN_NO_BREAK,
+                    strip_attacker=strip_attacker, executor=executor)
+    for a in actions:  # bought at the fork point
+        vf.submit_base(me, a)
+    return vf
+
+
+def _scan_key(o: ForkOutcome) -> tuple:
+    """Lower is better: alive before dead; alive by lives lost, dead by the later death."""
+    if o.verdict == "dead":
+        return (1, -(o.death_tick if o.death_tick is not None else o.end_tick))
+    return (0, int(o.lives_lost))
+
+
+def scan_field(state: "MatchState", me: int, gd: "GameData", *, horizon: int, max_loss: int,
+               strip_attacker: bool = False, executor: Any = None) -> FieldScan:
+    """The scan's no-purchase fork (in-process unless ``executor``): :class:`FieldScan` without a search."""
+    tick = int(state.tick)
+    vf = _scan_forker(state, me, gd, horizon, strip_attacker=strip_attacker, executor=executor)
+    try:
+        o = vf.fork(vf.vuln_job(None, None, set_key="scan", end_tick=tick + int(horizon)))
+    finally:
+        vf.close()
+    lives = int(o.lives_before)
+    return FieldScan(tick=tick, lives=lives, lost=int(o.lives_lost), dead=o.verdict == "dead",
+                     death_tick=o.death_tick, leak_tick=o.leak_tick, horizon=int(horizon),
+                     max_loss=max(0, min(int(max_loss), lives - 1)), forks=1, ticks=int(o.ticks),
+                     error=str(o.note) if o.verdict == "error" else "")
+
+
+def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[Any], *, horizon: int,
+             max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
+             combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None) -> FieldScan:
+    """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
+    once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
+    ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
+    the horizon; when none keeps the loss within ``max_loss``, the ``combo_top`` best of them are each combined with
+    every candidate (the same one again = its next tier) the cash still pays (step 2), within ``max_forks``. The
+    choice: the cheapest purchase within ``max_loss``, else the best (:func:`_scan_key`, then the cost) when it
+    beats no purchase."""
+    from bloonsim.analysis.eco import step_cost
+    from bloonsim.decision.search import DefenceCandidate
+
+    tick = int(state.tick)
+    res = replace(base, table=list(base.table)) if base is not None else scan_field(
+        state, me, gd, horizon=horizon, max_loss=max_loss, strip_attacker=strip_attacker, executor=executor)
+    res.searched = True
+    if not res.failing:
+        return res
+    base_key = (1, -(res.death_tick if res.death_tick is not None else tick + horizon)) if res.dead \
+        else (0, int(res.lost))
+    budget = [max(0, int(max_forks))]
+
+    def run_stage(cands: Sequence[Any]) -> list[tuple[Any, ForkOutcome]]:
+        grid = []
+        for c in cands:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            vf = _scan_forker(state, me, gd, horizon, c.actions, strip_attacker=strip_attacker, executor=executor)
+            job = vf.vuln_job(None, None, set_key="scan|" + str(c.label), end_tick=tick + int(horizon))
+            if vf.lookahead:
+                vf.session().prefetch_all([job])
+            grid.append((c, vf, job))
+        out = []
+        try:
+            for c, vf, job in grid:
+                if should_stop is not None and should_stop():
+                    break
+                o = vf.fork(job)
+                res.forks += 1
+                res.ticks += int(o.ticks)
+                if o.verdict == "error":
+                    continue
+                out.append((c, o))
+                res.table.append((str(c.label), round(float(c.cost), 2), int(o.lives_lost), o.verdict == "dead"))
+        finally:
+            for _c, vf, _j in grid:
+                vf.close()
+        return out
+
+    def ok(o: ForkOutcome) -> bool:
+        return o.verdict != "dead" and int(o.lives_lost) <= res.max_loss
+
+    singles = [c for c in candidates if float(c.cost) <= float(cash) + 1e-9]
+    outs = run_stage(singles)
+    if not any(ok(o) for _c, o in outs) and outs and budget[0] > 0 and not (should_stop is not None and should_stop()):
+        # step 2: the best partial purchases, each with one more purchase (the same one again: its next tier)
+        top = sorted(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))[: max(0, int(combo_top))]
+        combos: list[Any] = []
+        seen: set[tuple] = set()
+        for a, _o in top:
+            for b in singles:
+                acts = tuple(a.actions) + tuple(b.actions)
+                key = tuple(sorted(repr(x) for x in acts))
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    cost = float(step_cost(state, me, acts, gd))
+                except Exception:  # noqa: BLE001 - e.g. a tier past the path's last
+                    continue
+                if cost > float(cash) + 1e-9:
+                    continue
+                combos.append(DefenceCandidate(actions=acts, cost=cost, label=f"{a.label}+{b.label}", kind="extra"))
+        combos.sort(key=lambda c: float(c.cost))
+        outs += run_stage(combos)
+    held = [(c, o) for c, o in outs if ok(o)]
+    if held:
+        c, o = min(held, key=lambda x: (float(x[0].cost), int(x[1].lives_lost)))
+    elif outs:
+        c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
+        if _scan_key(o) >= base_key:
+            return res
+    else:
+        return res
+    res.choice, res.choice_lost, res.choice_dead = c, int(o.lives_lost), o.verdict == "dead"
+    return res
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # players for played-match checks (the B3 acceptance test) and replays
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -1707,6 +1880,7 @@ class PolicyPlayer:
         return acts
 
 
-__all__ = ["DEFAULT_START_OFFSETS", "FIX_PAST_BREAK_TICKS", "ForkOutcome", "NO_FIX_LABEL", "PlanSender",
-           "PolicyPlayer", "RushVuln", "VulnBudget", "VulnForker", "VulnReport", "eco_stream", "find_vulnerabilities",
-           "fix_with_reactions", "lost_by", "parse_offsets", "plain_prices", "reaction_sets", "shift_plan"]
+__all__ = ["DEFAULT_START_OFFSETS", "FIX_PAST_BREAK_TICKS", "FieldScan", "ForkOutcome", "NO_FIX_LABEL",
+           "PlanSender", "PolicyPlayer", "RushVuln", "SCAN_NO_BREAK", "VulnBudget", "VulnForker", "VulnReport",
+           "eco_stream", "find_vulnerabilities", "fix_with_reactions", "lost_by", "parse_offsets", "plain_prices",
+           "reaction_sets", "scan_field", "scan_fix", "shift_plan"]
