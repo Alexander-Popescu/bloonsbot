@@ -45,8 +45,11 @@ looking its buttons up in the live tree; no real ui tree record is a preconditio
 ``require_observed`` / ``observed`` arguments are accepted and ignored). Every screen also resolves the generic
 meanings (back / home / close / cancel / no / ok / continue: :meth:`screens.Catalogue.generic_exits`) through the
 rows whose own words carry them, else the live widget's tokens; a screen with no catalogued exit toward the goal is
-left by them. The read-only :meth:`observe` walk (menu -> select play -> training -> back -> back) writes each
-distinct screen's real tree to ``<record_dir>/<class>.json`` (memory reads, never screenshots): just a walk.
+left by them. The read-only :meth:`observe` walk (route ``training``: menu -> select play -> training -> back ->
+back; route ``arena``: menu -> select play -> BATTLE ARENAS -> the room carousel one page right and one left -> back
+-> back, never a room card / enter / fee) writes each distinct screen's real tree to ``<record_dir>/<class>.json``
+(memory reads, never screenshots) once the screen has SETTLED (its button rects held over two reads 250 ms apart, at
+least 1 s after the stack changed / the last click), the carousel again after each page turn: just a walk.
 
 **Settle before every click** (observe_1, tick 465: the main menu's buttons all in the tree, sliding in from beyond
 the left edge, not visible yet). A derived button that EXISTS but is not clickable yet (not visible, no area, outside
@@ -70,7 +73,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from bloonsim.live.screens import (GENERIC_MEANINGS, MATCH_ROLES, MEANING_WORDS, TRANSIENT_ROLES, Catalogue,
-                                   Classified, Exit, Ranking, button_like, centre, check_tower, clickable,
+                                   Classified, Exit, Ranking, button_kind, button_like, centre, check_tower, clickable,
                                    default_catalogue, describe, in_view, labels_of, pending_reason, rect_xywh,
                                    tower_of, view_bounds, wkey)
 
@@ -142,6 +145,10 @@ class NavConfig:
     stuck_repeats: int = 3  # the same (screen state, action) this often ...
     stuck_window: int = 12  # ... within the goal's last this many actions: stuck
     tree_wait_s: float = 30.0
+    # real ui tree records (the observe walk): written only once the screen has settled
+    record_after_s: float = 1.0  # at least this long after the stack changed / the last click
+    record_stable_s: float = 0.25  # the screen's button rects unchanged over two reads at least this far apart
+    chevron_edge: float = 0.2  # a carousel chevron's centre lies in this outer fraction of the view's width
     # the arena route
     queue_s: float = 300.0  # matchmaking longer than this: cancel, back to the rooms, retry
     matchmaking_tries: int = 3
@@ -163,7 +170,7 @@ class NavConfig:
     # per-goal step budgets (inputs, not polls)
     steps: dict[str, int] = field(default_factory=lambda: {
         "reach": 30, "enter_arena": 80, "pick_loadout": 60, "enter_practice": 30, "wait_match_start": 20,
-        "leave_match": 25, "to_main_menu": 40, "observe": 12})
+        "leave_match": 25, "to_main_menu": 40, "observe": 16})
 
 
 @dataclass
@@ -196,6 +203,13 @@ class Act:
 TRANSITION_CLASS = "CTransitionScreen"
 #: the Card Battle tutorial's overlay (bench_ui_2 tick 1479: a Battle School click that landed on CARD BATTLE HELP)
 TUTORIAL_OVERLAY = "CardBattleTutorialOverlay"
+#: BATTLE ARENAS' room carousel and its cards (the spec's room_select entry: CRoomScrollerItem cards, three per view;
+#: each card's enter button is an unnamed CSpriteChangeButton of CRoomSelectScreen::CreateRoomCard)
+ROOM_SCREEN = "CRoomSelectScreen"
+ROOM_CARD = re.compile(r"CRoomScrollerItem")
+#: labels a click on the room carousel (or a popup over it) may never carry: an entry / fee / medallion count, a
+#: join / play / battle prompt, any digit (a fee, a prize)
+ROOM_NEVER_TEXT = re.compile(r"(?i)\benter|\bentry\b|\bfee\b|medal|\bjoin\b|\bplay\b|\bbattle|\bpay\b|\bbuy\b|\d")
 
 
 def _takes_touch(w: Any) -> bool:
@@ -268,6 +282,10 @@ class Goal:
 
     def act(self, snap: Any, c: Classified) -> Act:
         return _wait("nothing to do")
+
+    def unknown(self, snap: Any, c: Classified) -> Act | None:
+        """An unknown screen: the goal's own step (None: :meth:`Navigator2._close`, the generic close)."""
+        return None
 
     def disconnected(self) -> bool:
         return self.ends_on_disconnect and self.nav.disconnects > self.disconnects0
@@ -455,53 +473,221 @@ class EnterArena(Goal):
         return False
 
 
+#: the observe walk's routes: (role, step, argument) in order. ``click``: the best-ranked widget of the meaning;
+#: ``chevron``: the room carousel's chevron of that side (:meth:`Navigator2.room_chevron`), clicked once; ``record``:
+#: the screen's record again under that suffix once it has settled (the carousel after a page turn). Every screen's
+#: own record is written before the walk's first click on it (:meth:`Navigator2.record_unsettled`)
+OBSERVE_ROUTES: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "training": (("menu", "click", "play"), ("select_play", "click", "training"), ("training", "click", "back"),
+                 ("select_play", "click", "back")),
+    # menu -> QUICK PLAY -> BATTLE ARENAS -> the room carousel: one page right, one page left, BACK, BACK. Never a
+    # room card, an enter button or a fee: no matchmaking, no lobby (offline-safe)
+    "arena": (("menu", "click", "play"), ("select_play", "click", "arena"), ("room_select", "chevron", "right"),
+              ("room_select", "record", "page_right_1"), ("room_select", "chevron", "left"),
+              ("room_select", "record", "page_left_1"), ("room_select", "click", "back"),
+              ("select_play", "click", "back")),
+}
+#: an online flow: the observe walk never goes there; reaching one ends it at once (the caller quits the game)
+OBSERVE_STOP_ROLES = frozenset({"matchmaking", "lobby", "rematch_lobby"})
+
+
 class Observe(Goal):
-    """The read-only walk that makes real ui tree records: main menu -> select play -> training -> back -> back,
-    each step's widget the best-ranked one for the exit's meaning (the derived table, like every goal), each distinct
-    screen's tree written once (:meth:`Navigator2.write_record`). Just a walk: no other goal depends on it."""
+    """The read-only walk that makes real ui tree records, over one of :data:`OBSERVE_ROUTES` (``training``: main menu
+    -> select play -> training -> back -> back; ``arena``: main menu -> select play -> BATTLE ARENAS -> the room
+    carousel, one page right and one left, back -> back), each click the best-ranked widget for the exit's meaning (the
+    derived table, like every goal). Each distinct screen's tree is written once it has SETTLED
+    (:meth:`Navigator2.record_unsettled`: its buttons' rects held over two reads 250 ms apart, at least 1 s after the
+    stack changed / the last click; observe_rooms_1's records were written while the screens slid in, every button
+    visible=False), and before the walk clicks anything on it; the carousel is recorded again after each page turn
+    (``<class>_page_<side>_1.json``). On the arena route a popup / unknown screen is closed only by a widget whose
+    identity is a derived row (its close), and no click ever goes to a room card, an enter button or a widget whose
+    labels say enter / fee / medallions (:meth:`Navigator2.room_click_refused`). A missing chevron skips that page turn
+    (logged, in the result's ``skipped``), the walk goes on back to the menu. Just a walk: no other goal depends on
+    it."""
 
     name = "observe"
     expects_menus = True
-    PLAN: tuple[tuple[str, str], ...] = (("menu", "play"), ("select_play", "training"), ("training", "back"),
-                                         ("select_play", "back"))
 
-    def __init__(self, nav: "Navigator2") -> None:
-        super().__init__(nav)
+    def __init__(self, nav: "Navigator2", route: str = "training") -> None:
+        if route not in OBSERVE_ROUTES:
+            raise ValueError(f"observe route {route!r}: one of {sorted(OBSERVE_ROUTES)}")
+        super().__init__(nav, route)
+        self.route = route
+        self.plan = OBSERVE_ROUTES[route]
         self.i = 0
         self.t_click = nav.clock()
+        self.t_step = nav.clock()
         self.written: list[str] = []
+        #: record keys whose screen settled (written, or a tree without the walker's bytes: nothing to write)
+        self.done_keys: set[str] = set()
+        self.skipped: list[dict[str, Any]] = []
+        self.views: list[dict[str, Any]] = []  # the carousel's records: key, the room cards' texts
+        self.after: str = ""  # the chevron click a page record follows (its effect)
 
     @property
     def timeout_s(self) -> float:
-        return 90.0
+        return 90.0 if self.route == "training" else 180.0
+
+    def detail(self) -> dict[str, Any]:
+        return {"route": self.route, "records": list(self.written), "skipped": list(self.skipped),
+                "views": list(self.views)}
+
+    def _advance(self) -> None:
+        self.i += 1
+        self.t_step = self.nav.clock()
+
+    def _record(self, snap: Any, c: Classified, suffix: str = "", *, force: bool = False) -> bool:
+        """The screen's record (``suffix``: a second one) once it has settled; True when that step is done."""
+        nav = self.nav
+        key = nav.record_key(c, suffix)
+        if key in self.done_keys:
+            return True
+        unsettled = nav.record_unsettled(snap, c)
+        if unsettled is not None and not force:
+            return False
+        info: dict[str, Any] = {}
+        if c.cls == ROOM_SCREEN and c.popup_cls is None:
+            info["view"] = nav.room_view_texts(snap, c)
+            if suffix:
+                info["after"] = {"click": self.after, "effect": nav.last_effect}
+        p = nav.write_record(snap, c, suffix=suffix, force=force, why=f"observe ({self.route}): the read-only walk",
+                             **info) or nav.records.get(key)  # written already (a held click undid this step)
+        self.done_keys.add(key)
+        if p is not None and p not in self.written:
+            self.written.append(p)
+        nav._row("nav_observe_record", goal=self.name, route=self.route, key=key, role=c.role, path=p,
+                 settled=unsettled is None, why=unsettled, since_change_s=round(nav.since_change(), 2),
+                 note="written" if p is not None else "nothing written (no record_dir / not a walker snapshot)",
+                 **{k: v for k, v in info.items() if k in ("view", "after")})
+        if "view" in info and key not in {v["key"] for v in self.views}:
+            prev = self.views[-1]["view"] if self.views else None
+            self.views.append({"key": key, "view": info["view"], "same_as_before": prev == info["view"]})
+        return True
+
+    def _settle_or_force(self, snap: Any, c: Classified, suffix: str, what: str) -> Act | None:
+        """None when the record step is done; else a wait while the screen settles, up to ``settle_s`` after the
+        stack change / the last click, then the record is written flagged unsettled (``settled: false`` with why)."""
+        nav = self.nav
+        if self._record(snap, c, suffix):
+            return None
+        why = nav.record_unsettled(snap, c) or ""
+        if nav.since_change() > nav.cfg.settle_s:
+            nav._row("nav_ui_record_unsettled", goal=self.name, screen=nav.record_key(c, suffix), why=why,
+                     note=f"never settled within {nav.cfg.settle_s:g} s: written flagged settled=false")
+            self._record(snap, c, suffix, force=True)
+            return None
+        return _wait(f"observe: {what} settling before its record ({why})", nav.cfg.poll_s)
 
     def done(self, snap: Any, c: Classified) -> Act | None:
-        p = self.nav.write_record(snap, c)
-        if p is not None:
-            self.written.append(p)
-        if self.i >= len(self.PLAN) and c.clean and c.role == "menu":
-            return _done("observed: back on the main menu", records=list(self.written))
+        if c.role in OBSERVE_STOP_ROLES or c.screen_role in OBSERVE_STOP_ROLES:
+            return _fail(f"observe: an online screen ({c.role} {list(c.stack)}): the walk never goes there",
+                         **self.detail())
+        self._record(snap, c)  # every distinct screen once, once it has settled
+        if self.i >= len(self.plan) and c.clean and c.role == "menu":
+            sk = f" ({len(self.skipped)} step(s) skipped: {[s['step'] for s in self.skipped]})" if self.skipped else ""
+            return _done(f"observed ({self.route}): back on the main menu{sk}", **self.detail())
         return None
 
     def act(self, snap: Any, c: Classified) -> Act:
         nav = self.nav
         if c.role in TRANSIENT_ROLES:
             return _wait(f"{c.role}")
-        if self.i >= len(self.PLAN):
+        if self.i >= len(self.plan):
             return nav.no_exit(snap, c, f"observe: the walk ended on {c.role}, not the main menu")
-        role, meaning = self.PLAN[self.i]
+        role, kind, arg = self.plan[self.i]
         if c.role != role:
-            if self.i > 0 and c.role == self.PLAN[self.i - 1][0] and \
+            prev = next((p for p in reversed(self.plan[:self.i]) if p[1] != "record"), None)
+            if prev is not None and c.role == prev[0] and \
                     nav.clock() - self.t_click <= nav.cfg.change_timeout_s + nav.cfg.exit_wait_s:
-                return _wait(f"observe: the {self.PLAN[self.i - 1][1]} click has not moved the screen yet")
+                return _wait(f"observe: the {prev[2]} click has not moved the screen yet")
             return nav.no_exit(snap, c, f"observe: expected {role}, on {c.role}")
-        rk = nav.rank_meaning(snap, c, meaning)
+        a = self._settle_or_force(snap, c, "", nav.record_key(c))  # the screen's own record before any click on it
+        if a is not None:
+            return a
+        if kind == "record":
+            a = self._settle_or_force(snap, c, arg, nav.record_key(c, arg))
+            if a is not None:
+                return a
+            self._advance()
+            return _wait(f"observe: recorded {nav.record_key(c, arg)}", 0.0)
+        if kind == "chevron":
+            return self._chevron(snap, c, arg)
+        rk = nav.rank_meaning(snap, c, arg)
         if rk is not None and rk.best is not None:
-            self.i += 1
+            self._guard(snap, c, rk.best, f"{role} ({arg})")
+            self._advance()
             self.t_click = nav.clock()
-            return _click(rk.best, f"observe: {role} ({meaning})", rk)
-        return nav.no_exit(snap, c, f"observe: no widget for {meaning!r} on {role}"
+            return _click(rk.best, f"observe: {role} ({arg})", rk)
+        return nav.no_exit(snap, c, f"observe: no widget for {arg!r} on {role}"
                                     + (f" ({rk.why})" if rk is not None and rk.why else ""))
+
+    def _guard(self, snap: Any, c: Classified, w: Any, what: str) -> None:
+        """Never a click on a room card / an enter button / an entry fee: stuck instead (belt and braces: no step
+        of the walk ranks one)."""
+        why = self.nav.room_click_refused(snap, c, w)
+        if why is not None:
+            self.nav._stuck(self, snap, c, f"observe: refused to click {describe(w)['name']!r} for {what}: {why}")
+
+    def _chevron(self, snap: Any, c: Classified, side: str) -> Act:
+        nav, cfg = self.nav, self.nav.cfg
+        w, rec = nav.room_chevron(snap, c, side)
+        waited = nav.clock() - max(self.t_step, nav._dwell_t0)
+        if w is None:
+            if rec["pending"] and waited <= cfg.settle_s:
+                return _wait(f"observe: the {side} chevron is not clickable yet", cfg.poll_s)
+            if not rec["pending"] and waited <= cfg.exit_wait_s:
+                return _wait(f"observe: no {side} chevron ({rec['why']}): reading the tree again", cfg.poll_s)
+            skip = [f"chevron {side}"]
+            self._advance()
+            if self.i < len(self.plan) and self.plan[self.i][1] == "record":
+                skip.append(f"record {self.plan[self.i][2]}")
+                self._advance()
+            self.skipped.append({"step": f"chevron {side}", "why": rec["why"], "skipped": skip})
+            nav._row("nav_observe_skip", goal=self.name, steps=skip, why=rec["why"], buttons=button_dump(snap))
+            self.nav.echo(f"  observe: no {side} chevron ({rec['why']}): skipped")
+            return _wait(f"observe: no {side} chevron: skipped {skip}", 0.0)
+        self._guard(snap, c, w, f"the {side} chevron")
+        self._advance()
+        self.t_click = nav.clock()
+        self.after = f"the {side} chevron"
+        a = _click(w, f"observe: the room carousel's {side} chevron (an unnamed {w.cls} at the {side} edge at "
+                      f"carousel height, outside every room card, no text)", content=True)
+        a.detail["chevron"] = {k: rec[k] for k in ("side", "band", "cards")}
+        return a
+
+    def popup(self, snap: Any, c: Classified) -> Act | None:
+        if self.route == "training":
+            return None  # the catalogued dismiss / generic close (_popup_step), as before
+        ps = c.popup_spec
+        if ps is not None and ps.hands_off:
+            return None
+        if c.screen_role in OBSERVE_STOP_ROLES:
+            return None
+        a = self._settle_or_force(snap, c, "", self.nav.record_key(c))
+        return a if a is not None else self._derived_close(snap, c, f"popup {c.popup_cls}")
+
+    def unknown(self, snap: Any, c: Classified) -> Act | None:
+        if self.route == "training":
+            return None
+        a = self._settle_or_force(snap, c, "", self.nav.record_key(c))
+        return a if a is not None else self._derived_close(snap, c, f"unknown screen {list(c.unknown) or [c.top]}")
+
+    def _derived_close(self, snap: Any, c: Classified, why: str) -> Act:
+        """Close it by a widget whose identity is one of its derived rows (its close / back / no / ok ...), never a
+        word match on an unknown widget, never a room / fee widget; none: :meth:`Navigator2.no_exit`."""
+        nav = self.nav
+        rk = nav.rank_close(snap, c)
+        reason = rk.why if rk is not None else "no close exit"
+        if rk is not None and rk.best is not None:
+            top = next(r for r in rk.rows if r.widget is rk.best)
+            if top.identity is None:
+                reason = f"its best close {describe(rk.best)['name']!r} has no derived identity ({top.why})"
+            else:
+                refused = nav.room_click_refused(snap, c, rk.best)
+                if refused is None:
+                    return _click(rk.best, f"{why}: its derived close {top.identity} ({rk.meaning})", rk)
+                reason = f"its close {describe(rk.best)['name']!r} is refused: {refused}"
+        return nav.no_exit(snap, c, f"observe: {why}: no derived close ({reason})")
 
 
 class Slot:
@@ -810,6 +996,19 @@ class Navigator2:
         #: classified screen (role, class, popup, stack), so the record starts afresh when the screen changes
         self._clicks: dict[tuple, dict[str, Any]] = {}
         self._visit_sig: tuple | None = None
+        #: the record-settle rule (:meth:`record_unsettled`): when the classified screen (stack, popup) last changed;
+        #: the record screen's button rects, since when they hold, over how many reads, which moved last
+        self._stack_sig: tuple | None = None
+        self._stack_t = 0.0
+        self._rec_sig: tuple | None = None
+        self._rec_rects: dict[tuple, tuple] = {}
+        self._rec_t = 0.0
+        self._rec_reads = 0
+        self._rec_moved: list[str] = []
+        #: the last click's effect (:meth:`_await_effect`; None: nothing seen)
+        self.last_effect: str | None = None
+        #: the route :meth:`observe` walks when none is given (``OBSERVE_ROUTES``; the bench's ``--observe-route``)
+        self.observe_route = "training"
 
     # ---- goals ----
     def reach(self, role: str) -> GoalResult:
@@ -833,11 +1032,12 @@ class Navigator2:
     def to_main_menu(self) -> GoalResult:
         return self._goal(ToMainMenu(self))
 
-    def observe(self) -> GoalResult:
-        """The read-only walk (:class:`Observe`): writes the real ui tree records to ``record_dir``."""
+    def observe(self, route: str | None = None) -> GoalResult:
+        """The read-only walk (:class:`Observe`) over ``route`` (default :attr:`observe_route`): writes the real ui
+        tree records to ``record_dir``."""
         if self.record_dir is None:
             raise ValueError("observe needs a record_dir")
-        return self._goal(Observe(self))
+        return self._goal(Observe(self, route or self.observe_route))
 
     def quit(self) -> GoalResult:
         """Back to the main menu when possible (a stuck navigation is logged, not raised), then ``quit_game()``."""
@@ -889,7 +1089,7 @@ class Navigator2:
                 elif c.popup_cls is not None:
                     a = g.popup(snap, c) or self._popup_step(g, snap, c)
                 elif c.role == "unknown":
-                    a = self._close(g, snap, c, f"unknown screen {list(c.unknown) or [c.top]}")
+                    a = g.unknown(snap, c) or self._close(g, snap, c, f"unknown screen {list(c.unknown) or [c.top]}")
                 else:
                     a = g.act(snap, c)
                     to = c.spec.timeout_s if c.spec is not None else 0.0
@@ -1033,6 +1233,7 @@ class Navigator2:
             self.echo(f"  screen: {c.role} {list(c.stack)}" + (f" popup {c.popup_cls}" if c.popup_cls else ""))
         if sig != self._dwell_sig:
             self._dwell_sig, self._dwell_t0 = sig, self.clock()
+        self._track_record_settle(snap, c, sig)
         stage_fn = getattr(snap, "lobby_stage", None)
         stage = stage_fn() if callable(stage_fn) else None
         if stage != self._lobby_stage:  # ui-tree-2: the lobby's module (TowerSelect, WaitForOpponent, ...)
@@ -1107,26 +1308,218 @@ class Navigator2:
                                  bool(getattr(w, "enabled", True)), ex(w)) for w in ws)))
 
     # ---- real ui tree records ----
-    def write_record(self, snap: Any, c: Classified) -> str | None:
-        """Write the snapshot's real ui tree record to ``record_dir/<class>.json`` once per screen class (the popup's
-        class when one is up); None when already written, no ``record_dir``, or not a walker snapshot."""
+    @staticmethod
+    def record_screen(c: Classified) -> str:
+        """The class a record of this screen is of: the popup's when one is up, else the screen's (the top's)."""
+        return str(c.popup_cls or c.cls or c.top or "")
+
+    def record_key(self, c: Classified, suffix: str = "") -> str:
+        """The record's name: its class (:meth:`record_screen`), ``_<suffix>`` for a second record of it."""
+        cls = self.record_screen(c)
+        return f"{cls}_{suffix}" if suffix and cls else cls
+
+    def _record_buttons(self, snap: Any, c: Classified) -> dict[tuple, tuple]:
+        """The record screen's buttons (every button widget of its subtree, visible or not) -> (rect, visible,
+        enabled): the settle rule's signature."""
+        out: dict[tuple, tuple] = {}
+        for w in Catalogue.scope(snap, self.record_screen(c) or None):
+            if not button_kind(w):
+                continue
+            r = tuple(round(v, 1) for v in rect_xywh(getattr(w, "rect", None)))
+            out[wkey(w)] = (r, bool(getattr(w, "visible", True)), bool(getattr(w, "enabled", True)))
+        return out
+
+    def _track_record_settle(self, snap: Any, c: Classified, sig: tuple) -> None:
+        """Each loop read: the stack-change time and the record screen's button signature with since when it holds
+        (:meth:`record_unsettled`)."""
+        now = self.clock()
+        if sig != self._stack_sig:
+            self._stack_sig, self._stack_t = sig, now
+        rects = self._record_buttons(snap, c)
+        key = (self.record_screen(c), tuple(sorted(rects.items())))
+        if key != self._rec_sig:
+            old = self._rec_rects
+            self._rec_moved = sorted({str(k[2] or k[1]) for k in set(old) | set(rects) if old.get(k) != rects.get(k)})
+            self._rec_sig, self._rec_rects, self._rec_t, self._rec_reads = key, rects, now, 1
+        else:
+            self._rec_reads += 1
+
+    def since_change(self) -> float:
+        """Seconds since the stack / popup last changed or the last click, whichever is later."""
+        t = self._stack_t if self._last_input is None else max(self._stack_t, self._last_input)
+        return self.clock() - t
+
+    def record_unsettled(self, snap: Any, c: Classified) -> str | None:
+        """Why a record of the current screen must not be written yet (None: it has settled): less than
+        ``record_after_s`` since the stack changed / the last click, or its buttons' rects (and visible / enabled
+        flags) not yet the same over two reads ``record_stable_s`` apart, or none of the screen's own buttons visible
+        in the view yet (the screen sliding in: observe_rooms_1's CSelectPlayScreen record, ArenaMode at x -377 and
+        visible=False)."""
+        cfg = self.cfg
+        since = self.since_change()
+        if since < cfg.record_after_s:
+            what = "the last click" if self._last_input is not None and self._last_input >= self._stack_t \
+                else "the stack changed"
+            return f"{since:.2f} s since {what} (at least {cfg.record_after_s:g} s)"
+        held = self.clock() - self._rec_t
+        if self._rec_reads < 2 or held < cfg.record_stable_s:
+            moved = f"; moved: {self._rec_moved[:6]}" if self._rec_moved else ""
+            return (f"its button rects held {held:.2f} s over {self._rec_reads} read(s) (2 reads "
+                    f"{cfg.record_stable_s:g} s apart{moved})")
+        cls = self.record_screen(c)
+        bounds = view_bounds(snap)
+        own = [w for w in Catalogue.scope(snap, cls or None)
+               if button_kind(w) and str(getattr(w, "screen", "") or cls) == cls]
+        if own and not any(clickable(w) and in_view(w, bounds) for w in own):
+            return f"none of its {len(own)} buttons is visible in the view yet (sliding in)"
+        return None
+
+    def write_record(self, snap: Any, c: Classified, *, suffix: str = "", force: bool = False,
+                     why: str = "observe: the read-only walk", **info: Any) -> str | None:
+        """Write the snapshot's real ui tree record to ``record_dir/<key>.json`` (:meth:`record_key`: the popup's
+        class when one is up, ``_<suffix>`` for a second record) once per key, and only once the screen has settled
+        (:meth:`record_unsettled`; ``force``: written all the same, flagged ``settled: false`` with why). None when
+        already written, not settled, no ``record_dir``, or not a walker snapshot."""
         if self.record_dir is None:
             return None
-        cls = c.popup_cls or c.cls or c.top
-        if not cls or cls in self.records or getattr(snap, "raw", None) is None:
+        cls, key = self.record_screen(c), self.record_key(c, suffix)
+        if not cls or key in self.records or getattr(snap, "raw", None) is None:
+            return None
+        unsettled = self.record_unsettled(snap, c)
+        if unsettled is not None and not force:
             return None
         from bloonsim.live.ui_tree import record_json
 
         self.record_dir.mkdir(parents=True, exist_ok=True)
-        p = self.record_dir / (re.sub(r"[^A-Za-z0-9_]+", "_", cls) + ".json")
-        rec = record_json(snap, screen=cls, role=c.role, stack=list(c.stack),
-                          buttons=button_dump(snap), why="observe: the read-only walk")
+        p = self.record_dir / (re.sub(r"[^A-Za-z0-9_]+", "_", key) + ".json")
+        settle = {"settled": unsettled is None, "why": unsettled, "since_change_s": round(self.since_change(), 2),
+                  "rects_held_s": round(self.clock() - self._rec_t, 2), "reads": self._rec_reads}
+        rec = record_json(snap, screen=cls, role=c.role, stack=list(c.stack), buttons=button_dump(snap), why=why,
+                          key=key, settled=unsettled is None, settle=settle, **info)
         p.write_text(json.dumps(rec, indent=1) + "\n", encoding="utf-8")
-        self.records[cls] = str(p)
-        self.observed.setdefault(cls, str(p))
-        self._row("nav_ui_record", screen=cls, role=c.role, path=str(p), widgets=len(rec["widgets"]),
-                  buttons=len(rec["buttons"]), note="a real ui tree record (a memory read, not a screenshot)")
+        self.records[key] = str(p)
+        self.observed.setdefault(key, str(p))
+        self._row("nav_ui_record", screen=cls, key=key, role=c.role, path=str(p), widgets=len(rec["widgets"]),
+                  buttons=len(rec["buttons"]), settle=settle, **({"view": info["view"]} if "view" in info else {}),
+                  note="a real ui tree record (a memory read, not a screenshot)")
         return str(p)
+
+    # ---- the room carousel (the observe walk's arena route) ----
+    def _room_cards(self, ws: Sequence[Any]) -> list[Any]:
+        return [w for w in ws if ROOM_CARD.search(str(getattr(w, "cls", "") or ""))]
+
+    @staticmethod
+    def _under(w: Any, roots: Sequence[Any]) -> bool:
+        p = tuple(getattr(w, "path", ()) or ())
+        for r in roots:
+            rp = tuple(getattr(r, "path", ()) or ())
+            if len(p) > len(rp) and p[:len(rp)] == rp:
+                return True
+        return False
+
+    def room_view_texts(self, snap: Any, c: Classified) -> list[list[str]]:
+        """What the carousel shows: each room card's visible texts (title, fee, prize), left to right; no card class
+        in the tree: the screen's visible texts as one list."""
+        ws = self.scope(snap, c)
+        cards = sorted(self._room_cards(ws), key=lambda w: rect_xywh(w.rect)[0])
+        out = []
+        for card in cards:
+            p = tuple(getattr(card, "path", ()) or ())
+            t = [str(w.text) for w in ws if getattr(w, "text", "") and getattr(w, "visible", True)
+                 and tuple(getattr(w, "path", ()) or ())[:len(p)] == p]
+            if t:
+                out.append(t)
+        if not cards:
+            t = [str(w.text) for w in ws if getattr(w, "text", "") and getattr(w, "visible", True)]
+            out = [t] if t else []
+        return out
+
+    def room_click_refused(self, snap: Any, c: Classified, w: Any) -> str | None:
+        """Why the observe walk must never click ``w`` on the room carousel (or a popup over it), None when it may:
+        it is inside a room card (its enter button), or its own / its labels' texts or name say enter / entry / fee /
+        medallions / join / play / battle / pay / buy or hold a digit (a fee, a prize). Other screens: None."""
+        if c.cls != ROOM_SCREEN and c.screen_role != "room_select":
+            return None
+        if self._under(w, self._room_cards(self.scope(snap, c))):
+            return "inside a room card"
+        texts, _sprites = labels_of(snap, w)
+        bad = [t for t in texts + [str(getattr(w, "name", "") or "")] if t and ROOM_NEVER_TEXT.search(t)]
+        if bad:
+            return f"its labels say {bad}"
+        return None
+
+    def room_chevron(self, snap: Any, c: Classified, side: str) -> tuple[Any, dict[str, Any]]:
+        """The room carousel's ``side`` ("left" / "right") chevron and the ranking record (logged ``nav_chevron``).
+        The rule (no chevron row is derived: CRoomSelectScreen's unnamed rows are CSpriteChangeButtons, the
+        CreateRoomCard enter buttons among them): a button of the screen's own (not a child screen's) of an unnamed
+        derived row's class with no name, outside and not overlapping every room card (CRoomScrollerItem), with no
+        text in its labels, its centre at carousel height (the cards' vertical extent; no card in the tree: the
+        middle half of the view) and in the ``chevron_edge`` outer band of the view on that side; of several, the
+        outermost. A candidate that exists but is not clickable yet is ``pending``."""
+        cfg = self.cfg
+        ws = self.scope(snap, c)
+        bounds = view_bounds(snap)
+        if bounds is None:
+            root = next((w for w in getattr(snap, "widgets", ()) or () if getattr(w, "cls", "") == c.cls), None)
+            bx, by, bw, bh = rect_xywh(getattr(root, "rect", None))
+            bounds = (bx, by, bx + bw, by + bh) if bw > 0 and bh > 0 else (0.0, 0.0, 512.0, 384.0)
+        x0, y0, x1, y1 = bounds
+        vw, vh = max(1e-6, x1 - x0), max(1e-6, y1 - y0)
+        cards = self._room_cards(ws)
+        crects = [rect_xywh(w.rect) for w in cards if rect_xywh(w.rect)[2] > 0 and rect_xywh(w.rect)[3] > 0]
+        if crects:
+            band = (min(r[1] for r in crects), max(r[1] + r[3] for r in crects))
+        else:
+            band = (y0 + 0.25 * vh, y0 + 0.75 * vh)
+        types = {r.type for r in self.cat.derived_on(ROOM_SCREEN)
+                 if r.name is None and r.name_prefix is None and r.type and not r.wrapper} or {"CSpriteChangeButton"}
+        rows, ok = [], []
+        for w in ws:
+            if not button_kind(w) or str(getattr(w, "name", "") or "") or str(getattr(w, "cls", "")) not in types:
+                continue
+            if str(getattr(w, "screen", "") or c.cls) != c.cls:
+                continue
+            why = []
+            x, y, ww, hh = rect_xywh(w.rect)
+            cx, cy = centre(w)
+            if self._under(w, cards):
+                why.append("inside a room card")
+            elif any(x < r[0] + r[2] and r[0] < x + ww and y < r[1] + r[3] and r[1] < y + hh for r in crects):
+                why.append("overlaps a room card")
+            texts, sprites = labels_of(snap, w)
+            if texts:
+                why.append(f"has text {texts}")
+            if not band[0] <= cy <= band[1]:
+                why.append(f"not at carousel height (y {cy:.1f} outside {band[0]:.1f}..{band[1]:.1f})")
+            frac = (cx - x0) / vw
+            if side == "right" and frac < 1.0 - cfg.chevron_edge or side == "left" and frac > cfg.chevron_edge:
+                why.append(f"not at the {side} edge (x at {frac:.2f} of the view)")
+            pend = pending_reason(w, bounds)
+            rows.append({**describe(w), "sprites": sprites, "x_frac": round(frac, 3), "ok": not why,
+                         "pending": pend, "why": why})
+            if not why:
+                ok.append((w, pend))
+        ready = [w for w, p in ok if p is None]
+        rec: dict[str, Any] = {"side": side, "band": [round(band[0], 1), round(band[1], 1)], "cards": len(cards),
+                               "candidates": rows, "picked": None, "pending": bool(ok) and not ready, "why": ""}
+        best = None
+        if ready:
+            ready.sort(key=lambda w: centre(w)[0], reverse=side == "right")
+            if len(ready) > 1 and abs(centre(ready[0])[0] - centre(ready[1])[0]) < 1.0:
+                rec["why"] = f"ambiguous: {len(ready)} buttons at the {side} edge"
+            else:
+                best = ready[0]
+                rec["picked"] = describe(best)
+        elif ok:
+            rec["why"] = f"{len(ok)} candidate(s) not clickable yet ({ok[0][1]})"
+        else:
+            rec["why"] = f"no unnamed {'/'.join(sorted(types))} at the {side} edge at carousel height " \
+                         f"({len(rows)} unnamed button(s) of the class, {len(cards)} room card(s))"
+        note = (c.signature(), side, wkey(best) if best is not None else None, rec["why"])
+        if note != self._rank_note:
+            self._rank_note = note
+            self._row("nav_chevron", goal=self._goal_now.name, role=c.role, **rec)
+        return best, rec
 
     # ---- acting ----
     def _pace(self) -> None:
@@ -1258,6 +1651,7 @@ class Navigator2:
             last, last_c = s, self.cat.classify(s)
             eff = self._effect_of(s, last_c, k, c.stack, c.role, st, content_sig)
         waited = round(self.clock() - t_click, 2)
+        self.last_effect = eff
         name = describe(a.widget)["name"]
         if not a.content:
             rec = self._clicks.setdefault(k, {"n": 0})

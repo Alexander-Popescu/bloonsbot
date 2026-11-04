@@ -1531,12 +1531,20 @@ def parse_args(argv: Sequence[str] | None) -> Any:
                    help="with --ui: only the read-only observe walk (main menu -> select play -> training -> back -> "
                         "back, certain-identity widgets only, no match, nothing armed); each distinct screen's real "
                         "ui tree record goes to <session dir>/ui/<class>.json; then the game is quit")
+    p.add_argument("--observe-route", choices=("training", "arena"), default=None,
+                   help="with --observe: the walk (training: the default, menu -> select play -> training -> back -> "
+                        "back; arena: menu -> select play -> BATTLE ARENAS -> the room carousel, one page right and "
+                        "one left, recorded after each settled page -> back -> back; never a room card, an enter "
+                        "button or a fee: no matchmaking, no lobby)")
     a = p.parse_args(argv)
     a.trace = None
     if a.observe and not a.ui:
         p.error("--observe needs --ui")
     if a.observe and a.armed:
         p.error("--observe is read-only: no --armed")
+    if a.observe_route is not None and not a.observe:
+        p.error("--observe-route needs --observe")
+    a.observe_route = a.observe_route or "training"
     return a
 
 
@@ -1593,17 +1601,24 @@ def main(argv: Sequence[str] | None = None, *, opener: Callable[..., Any] | None
     game = ui_game(a, game)
     rc = EXIT_NAV
     if getattr(a, "observe", False):
+        route = getattr(a, "observe_route", None) or "training"
+        if getattr(game, "nav2", None) is not None:
+            game.nav2.observe_route = route
+        game.log.row("bench_observe", route=route)
         try:
             r = game.observe()
-            report["observe"] = {"ok": r.ok, "why": r.why, "records": (r.detail or {}).get("records", [])}
-            out(f"observe: {r.why}; ui tree records {report['observe']['records']}")
+            d = r.detail or {}
+            report["observe"] = {"ok": r.ok, "why": r.why, "route": route, "records": d.get("records", []),
+                                 "skipped": d.get("skipped", []), "views": d.get("views", [])}
+            out(f"observe ({route}): {r.why}; ui tree records {report['observe']['records']}")
             rc = EXIT_OK if r.ok else EXIT_NAV
         except PR.Abort as e:
-            report["observe"] = {"ok": False, "why": f"{e} (screen {e.state})",
+            report["observe"] = {"ok": False, "why": f"{e} (screen {e.state})", "route": route,
                                  "records": sorted(getattr(game.nav2, "records", {}).values())}
             out(f"observe: stopped: {e} (screen {e.state}); ui tree records {report['observe']['records']}")
         except KeyboardInterrupt:
-            report["observe"] = {"ok": False, "why": "interrupted"}
+            report["observe"] = {"ok": False, "why": "interrupted", "route": route,
+                                 "records": sorted(getattr(game.nav2, "records", {}).values())}
         finally:
             block["quit"] = game.quit()
             report["ended"] = "observe"
