@@ -54,6 +54,12 @@ draws them, then the tree's draw order), :attr:`Snapshot.placement_valid`, :meth
 :meth:`Snapshot.texts`, :attr:`Snapshot.truncated_screens`, and the window state on :class:`Geometry`
 (``minimised`` / ``occluded`` / ``on_screen`` / ``key_window`` / ``app_active`` / ``overlay_active`` /
 :meth:`Geometry.usable`).
+
+ui-walk-fix: the walker classifies from the RTTI base-class descriptors (``__dynamic_cast`` had dropped every
+CSprite / CTextObject / button), a child it cannot prove is walked with ``F_UNCERTAIN``, and :attr:`Geometry.method`
+says how the mapping was read (``GEOM_IVARS`` / ``GEOM_RESHAPE`` / ``GEOM_FRAMES``: frames only, no mapping). CLI:
+``python -m bloonsim.live.ui_tree dump [--shm [NAME] | --file SEGMENT.bin] [--json OUT] [--quiet]`` prints the
+header, the geometry, the class table, per-class counts, the top screen's button-like widgets and the tree.
 """
 
 from __future__ import annotations
@@ -127,6 +133,7 @@ F_BAD = 1 << 10
 F_CHILDREN_CUT = 1 << 11
 F_HELD = 1 << 12
 F_EMBEDDED = 1 << 13
+F_UNCERTAIN = 1 << 14  # walked although its positionable subobject was not proven (ui-walk-fix)
 # screen flags
 S_DRAWN = 1 << 0
 S_NAME_CUT = 1 << 1
@@ -167,6 +174,12 @@ W_ON_SCREEN = 1 << 8
 W_FULLY_ON_SCREEN = 1 << 9
 W_READ = 1 << 31
 OVERLAY_NONE, OVERLAY_INACTIVE, OVERLAY_ACTIVE = 0, 1, 2
+# UiGeom.valid = the method (ui-walk-fix): the NSGLView ivars, the -[NSGLView reshape] formula, the frames only
+GEOM_IVARS = 1
+GEOM_RESHAPE = 2
+GEOM_FRAMES = 3
+GEOM_METHODS = {GEOM_IVARS: "ivars", GEOM_RESHAPE: "reshape formula", GEOM_FRAMES: "frames only"}
+
 NO_PARENT = 0xFFFF
 NO_CLASS = 0xFFFF
 
@@ -288,6 +301,7 @@ class Geometry:
     win_state: int = 0  # W_* bits (0: not read)
     overlay: int = OVERLAY_NONE  # the last Steam overlay callback (OVERLAY_*)
     overlay_events: int = 0
+    method: int = GEOM_IVARS  # how the recorder got the input mapping (GEOM_*; GEOM_FRAMES: none, input_scale 0)
 
     @classmethod
     def unpack(cls, buf: Any, off: int = 0) -> "Geometry | None":
@@ -295,7 +309,12 @@ class Geometry:
          ovn) = GEOM.unpack_from(buf, off)
         if seq & 1 or not valid:
             return None
-        return cls(sc, ox, oy, th, wx, wy, ww, wh, vx, vy, vw, vh, bs, bool(rf), wn, bool(valid), wall, ws, ov, ovn)
+        return cls(sc, ox, oy, th, wx, wy, ww, wh, vx, vy, vw, vh, bs, bool(rf), wn, bool(valid), wall, ws, ov, ovn,
+                   int(valid))
+
+    @property
+    def method_name(self) -> str:
+        return GEOM_METHODS.get(self.method, f"?{self.method}")
 
     # ---- the window's state (ui-tree-2; None while the bits were not read) ----
     def _bit(self, b: int) -> bool | None:
@@ -1293,3 +1312,144 @@ class FakeUITree:
 
     def to_window(self, x: float, y: float) -> tuple[float, float] | None:
         return game_to_window(x, y, self.geometry_)
+
+
+# ======================================================================================================================
+# dump CLI: python -m bloonsim.live.ui_tree dump [--shm [NAME] | --file SEGMENT.bin] [--json OUT]
+# ======================================================================================================================
+BUTTON_LIKE = re.compile(r"(?i)button")
+
+
+def flag_names(flags: int) -> list[str]:
+    """The kF* bits of a record as names (``F_SHOWN`` -> ``shown``)."""
+    names = [("visible", F_VISIBLE), ("shown", F_SHOWN), ("enabled", F_ENABLED), ("pressed", F_PRESSED),
+             ("touch", F_TOUCH), ("button", F_BUTTON), ("text", F_TEXT), ("name_cut", F_NAME_CUT),
+             ("text_cut", F_TEXT_CUT), ("stale", F_STALE), ("bad", F_BAD), ("children_cut", F_CHILDREN_CUT),
+             ("held", F_HELD), ("embedded", F_EMBEDDED), ("uncertain", F_UNCERTAIN)]
+    return [n for n, b in names if flags & b]
+
+
+def is_button_like(w: Widget) -> bool:
+    """A widget a click could target: a CBaseButton, a touch handler, or a class named like a button."""
+    return w.kind == "widget" and (w.button or w.touch or bool(BUTTON_LIKE.search(w.cls)))
+
+
+def dump_dict(tree: UITree) -> dict[str, Any]:
+    """The tree as one JSON-ready dict: header stats, geometry, the class table, screens, widgets, per-class counts."""
+    h = tree.header()
+    out: dict[str, Any] = {"source": tree.source, "header": None, "geometry": None, "classes": [], "snapshot": None}
+    if h is None:
+        return out
+    out["header"] = {k: (v.decode("ascii", "replace") if isinstance(v, bytes) else v) for k, v in h.items()}
+    g = tree.geometry()
+    out["geometry"] = dict(g.to_json(), method_name=g.method_name) if g is not None else None
+    out["classes"] = [demangle(c) for c in tree._class_table(h["n_classes"])]
+    s = tree.snapshot()
+    if s is None:
+        return out
+    per_cls: dict[str, dict[str, int]] = {}
+    widgets = []
+    for w in s.widgets:
+        fl = int(w.extra.get("flags", 0)) if w.kind == "widget" else 0
+        d = {"index": w.index, "kind": w.kind, "path": "/".join(w.path), "cls": w.cls, "name": w.name,
+             "text": w.text, "sprite": w.extra.get("sprite", ""), "rect": [round(v, 2) for v in w.rect],
+             "visible": w.visible, "enabled": w.enabled, "screen": w.screen, "parent": w.parent,
+             "flags": fl, "flag_names": flag_names(fl), "obj": hex(int(w.extra.get("obj", 0) or 0))}
+        if w.kind == "screen":
+            d["screen_name"] = w.name
+            d["drawn"] = w.visible
+            d["z"] = w.extra.get("z")
+            d["popup"] = w.extra.get("popup")
+        else:
+            c = per_cls.setdefault(w.cls, {"records": 0, "name": 0, "text": 0, "sprite": 0, "bad": 0,
+                                           "uncertain": 0})
+            c["records"] += 1
+            c["name"] += bool(w.name)
+            c["text"] += bool(w.text)
+            c["sprite"] += bool(w.extra.get("sprite"))
+            c["bad"] += bool(fl & F_BAD)
+            c["uncertain"] += bool(fl & F_UNCERTAIN)
+        widgets.append(d)
+    top_buttons = [w for w in s.widgets if w.screen == s.top and is_button_like(w)]
+    out["snapshot"] = {"frame": s.frame, "seq": s.seq, "top": s.top, "screens": list(s.all_screens),
+                       "drawn": list(s.screens), "flags": s.flags, "dropped": s.dropped, "walk_ns": s.walk_ns,
+                       "n_widgets": sum(1 for w in s.widgets if w.kind == "widget"), "per_class": per_cls,
+                       "top_buttons": [{"path": "/".join(w.path), "cls": w.cls, "name": w.name, "text": w.text,
+                                        "sprite": w.extra.get("sprite", ""), "rect": [round(v, 2) for v in w.rect],
+                                        "visible": w.visible, "enabled": w.enabled,
+                                        "window": tree.to_window(*w.rect.centre)} for w in top_buttons],
+                       "widgets": widgets}
+    return out
+
+
+def format_dump(d: Mapping[str, Any]) -> str:
+    lines = [f"source {d['source']}"]
+    h = d.get("header")
+    if not h:
+        return "\n".join(lines + ["no segment header (not BTDBUI02)"])
+    lines.append(f"header: frames {h['frames']} walks {h['walks']} snapshots {h['write_seq']} classes "
+                 f"{h['n_classes']} flags {h['flags']:#x} walk_us last {h['walk_ns_last'] / 1000:.1f} max "
+                 f"{h['walk_ns_max'] / 1000:.1f}")
+    g = d.get("geometry")
+    lines.append("geometry: none" if not g else
+                 "geometry ({method_name}): inputScale {input_scale:.4f} inputOffset ({input_off_x:.2f}, {input_off_y:.2f}) "
+                 "trueHeight {true_height} window #{window_number} frame ({win_x:.1f}, {win_y:.1f}, {win_w:.1f}, "
+                 "{win_h:.1f}) view ({view_x:.1f}, {view_y:.1f}, {view_w:.1f}, {view_h:.1f}) backing "
+                 "{backing_scale:.1f} retina_fix {retina_fix}".format(**g))
+    lines.append(f"classes ({len(d['classes'])}): " + ", ".join(d["classes"]))
+    s = d.get("snapshot")
+    if not s:
+        return "\n".join(lines + ["no snapshot yet"])
+    lines.append(f"snapshot frame {s['frame']} seq {s['seq']}: {s['n_widgets']} widgets, top {s['top']}, flags "
+                 f"{s['flags']:#x} dropped {s['dropped']} walk {s['walk_ns'] / 1000:.1f} us")
+    lines.append("per class (records / name / text / sprite / bad / uncertain):")
+    for c, v in sorted(s["per_class"].items(), key=lambda kv: -kv[1]["records"]):
+        lines.append(f"  {c:32s} {v['records']:4d} {v['name']:4d} {v['text']:4d} {v['sprite']:4d} {v['bad']:4d} "
+                     f"{v['uncertain']:4d}")
+    lines.append(f"button-like widgets on the top screen ({len(s['top_buttons'])}):")
+    for b in s["top_buttons"]:
+        lines.append(f"  {b['path']}  cls={b['cls']} name={b['name']!r} text={b['text']!r} sprite={b['sprite']!r} "
+                     f"rect={b['rect']} visible={b['visible']} window={b['window']}")
+    lines.append("tree:")
+    for w in s["widgets"]:
+        ind = "  " * (w["path"].count("/") + 1)
+        if w["kind"] == "screen":
+            lines.append(f"{ind}[screen] {w['cls']} name={w['screen_name']!r} drawn={w['drawn']} z={w['z']} "
+                         f"popup={w['popup']} rect={w['rect']} obj={w['obj']}")
+        else:
+            lines.append(f"{ind}{w['cls']} name={w['name']!r} text={w['text']!r} sprite={w['sprite']!r} "
+                         f"rect={w['rect']} flags={w['flags']}[{','.join(w['flag_names'])}] obj={w['obj']}")
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.live.ui_tree", description=__doc__.split("\n", 1)[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    dp = sub.add_parser("dump", help="print the live or saved UI tree")
+    src = dp.add_mutually_exclusive_group()
+    src.add_argument("--shm", nargs="?", const=SEGMENT_NAME, default=None, metavar="NAME",
+                     help=f"the live segment (default /{SEGMENT_NAME})")
+    src.add_argument("--file", type=Path, help="a saved copy of the segment")
+    dp.add_argument("--json", type=Path, help="also write the dump as JSON here")
+    dp.add_argument("--quiet", action="store_true", help="summary only (no tree)")
+    a = ap.parse_args(argv)
+    tree = UITree.from_file(a.file) if a.file else UITree.attach(a.shm or SEGMENT_NAME)
+    try:
+        d = dump_dict(tree)
+    finally:
+        tree.close()
+    text = format_dump(d)
+    if a.quiet:
+        text = text.split("\ntree:", 1)[0]
+    print(text)
+    if a.json:
+        a.json.parent.mkdir(parents=True, exist_ok=True)
+        a.json.write_text(json.dumps(d, indent=1, default=str), encoding="utf-8")
+        print(f"wrote {a.json}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

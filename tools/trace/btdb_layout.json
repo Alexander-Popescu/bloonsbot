@@ -44,7 +44,16 @@
   "ui_align_y3_plus_half": -110,
   "ui_align_y4_minus_half": -103,
   "ui_align_y5_custom": -89,
-  "ui_half": 0.5
+  "ui_half": 0.5,
+  "ui_reshape_half": 0.5,
+  "ui_reshape_minus_one": -1.0,
+  "ui_rtti_compoundbutton_base1_flags": 67586,
+  "ui_rtti_compoundbutton_count": 2,
+  "ui_rtti_spritebutton_base0": 4307865440,
+  "ui_rtti_spritebutton_base0_flags": 2,
+  "ui_rtti_spritebutton_base1": 4307918936,
+  "ui_rtti_spritebutton_base1_flags": 67586,
+  "ui_rtti_spritebutton_count": 2
  },
  "data": {
   "CCryptStoreXORStaticRandKey<double>::s_Key": 4307952320,
@@ -2267,6 +2276,36 @@
    "meaning": "-[NSGLView mouseDown:]: CInput point = convertPoint / inputScale",
    "name": "ui.view_input_scale",
    "pattern": "divsd\\s+xmm0, xmm2"
+  },
+  {
+   "address": "0x1008b8940",
+   "meaning": "-[NSGLView reshape]: trueHeight = (int) [view convertRectToBacking:[view bounds]].size.height",
+   "name": "ui.geom_reshape_true_height",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ r14\\], eax"
+  },
+  {
+   "address": "0x1008b8958",
+   "meaning": "reshape: with shouldUseMojaveRetinaFix trueHeight (and trueWidth) are halved",
+   "name": "ui.geom_reshape_retina_half",
+   "pattern": "shr\\s+dword ptr \\[rbx \\+ r14\\]"
+  },
+  {
+   "address": "0x1008b89b6",
+   "meaning": "reshape: inputScale = trueHeight / targetRes.y",
+   "name": "ui.geom_reshape_scale",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ rax\\], xmm1"
+  },
+  {
+   "address": "0x1008b89cc",
+   "meaning": "reshape: inputOffset.x = ((trueWidth / targetRes.x) / inputScale - 1) * 0.5 * inputScale * targetRes.x",
+   "name": "ui.geom_reshape_offset",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ rax\\], xmm0"
+  },
+  {
+   "address": "0x1008b84ec",
+   "meaning": "-[NSGLView awakeFromNib]: targetRes = the initial (trueWidth, trueHeight)",
+   "name": "ui.geom_target_res",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ rax\\], xmm0"
   },
   {
    "address": "0x10074c9e5",

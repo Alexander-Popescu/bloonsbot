@@ -40,8 +40,10 @@
 //     convertPoint:fromView: flips y with trueHeight 0x1008b8f96), and they are the units CInput positions are in
 //     (-[NSGLView mouseDown:] divides the converted point by inputScale 0x1008b9061 / 0x1008b9069).
 //   * Buttons: CBaseButton is a (primary) base of CSpriteButton, the CSprite part sits at +0x108 (CSpriteButton
-//     ctor 0x1008e8e5f); the tree holds the CSprite part, so the walker finds the CBaseButton subobject B with
-//     __dynamic_cast (cached per vtable). B layout: +0x40 CInput*, +0x78 u32 bit 0 = disabled (SetDisabled
+//     ctor 0x1008e8e5f; RTTI: __vmi_class_type_info {CBaseButton +0, CSprite +0x108}, CFlashingButton the same through
+//     CCompoundSpriteButton {CBaseButton +0, CCompoundSprite +0x108}); the tree holds the CSprite part, so the walker
+//     finds the CBaseButton subobject B from the RTTI base-class descriptors (classify_rtti, cached per vtable; not
+//     __dynamic_cast, which answers null for a base of the complete type: see classify_rtti). B layout: +0x40 CInput*, +0x78 u32 bit 0 = disabled (SetDisabled
 //     0x10072887e / 0x10072889d), +0x80 std::string name (the ctor copy-constructs its name argument there:
 //     0x100727bce..0x100727bd5), +0xe0 u8 pressed (CSpriteButton::SetPressed 0x1008e9144 / SetReleased
 //     0x1008e91b6), +0xe1 u8 second press state (CSpriteButton::Input 0x1008e905c / 0x1008e90c7). CBaseButton
@@ -97,8 +99,9 @@
 // Safety: the walk runs on the game thread right after the frame (the DrawView hook), when the game is not
 // changing any list. Every pointer is range- and alignment-checked before it is read; a scanned candidate must be a
 // live malloc block start (Env::block_size > 0) before its first qword is read; a vtable must lie inside the main
-// image with a typeinfo whose own vtable is one of libc++abi's class_type_info vtables (Env::classify). A widget
-// that fails a check is skipped and its parent gets kFBad. Caps: kMaxRecs widgets, kMaxDepth levels, kMaxRoots
+// image with a typeinfo whose own vtable is one of libc++abi's class_type_info vtables (Env::classify). A child the
+// RTTI does not prove to be a CBasePositionableObject is still walked when its first qword points into the image
+// (kFUncertain: only the positionable fields are read); one that fails that is skipped and its parent gets kFBad. Caps: kMaxRecs widgets, kMaxDepth levels, kMaxRoots
 // roots, kMaxScanBytes per screen. Screens are walked popups first, then the rest from the last one in tree order
 // to the first (children before their parents), so the record cap drops the bottom of the stack, never a modal;
 // a screen that lost widgets to the cap gets kSCut. Cut texts are copied whole (kLongLen) into the slot's long-text
@@ -225,6 +228,8 @@ constexpr uint16_t kFBad = 1u << 10;          // a field or a child failed a che
 constexpr uint16_t kFChildrenCut = 1u << 11;  // children not listed (depth / count / record cap)
 constexpr uint16_t kFHeld = 1u << 12;         // root referenced directly by its screen (member or pointer)
 constexpr uint16_t kFEmbedded = 1u << 13;     // root embedded in its screen object
+constexpr uint16_t kFUncertain = 1u << 14;    // walked though the RTTI did not prove a CBasePositionableObject here
+                                              // (only its positionable fields were read; ui-walk-fix)
 // screen flags (UiScreen.flags)
 constexpr uint8_t kSDrawn = 1u << 0;          // state == 2 and not flag 0x80 (CBaseScreen::_Draw would draw it)
 constexpr uint8_t kSNameCut = 1u << 1;
@@ -353,11 +358,17 @@ struct UiGeom {            // 128 bytes, at segment offset 128; written by the m
     double backing_scale;  // [window backingScaleFactor]
     uint32_t retina_fix;   // [view shouldUseMojaveRetinaFix]
     uint32_t window_number;
-    uint32_t valid;        // 1 = every field above was read
+    uint32_t valid;        // the method (kGeom*): 0 none; 1 the NSGLView ivars; 2 the -[NSGLView reshape] formula over
+                           // [view convertRectToBacking:[view bounds]] and the targetRes ivar; 3 the frames only (no
+                           // input mapping: input_scale 0)
     uint32_t win_state;    // kW* (ui-tree-2): AppKit getters of the window / the app, read by the same timer
     uint32_t overlay;      // kOverlay*: the last Steam GameOverlayActivated_t (hooked callback), 0 none seen
     uint32_t overlay_events;  // callbacks seen
 };
+constexpr uint32_t kGeomNone = 0;
+constexpr uint32_t kGeomIvars = 1;
+constexpr uint32_t kGeomReshape = 2;
+constexpr uint32_t kGeomFrames = 3;
 // UiGeom.win_state bits
 constexpr uint32_t kWMiniaturized = 1u << 0;  // [window isMiniaturized]
 constexpr uint32_t kWVisible = 1u << 1;       // [window isVisible]
@@ -412,6 +423,18 @@ constexpr uint32_t kRecsOff = kScreensOff + kMaxScreens * sizeof(UiScreen);  // 
 constexpr uint32_t kLongOff = kRecsOff + kMaxRecs * sizeof(UiRec);           // within a slot
 static_assert(kSlotBytes == 290816 && kSegBytes == 2363392, "slot / segment size = ui_tree.py");
 
+template <class T>
+inline T rd(uintptr_t p, uint32_t off = 0) {
+    T v;
+    memcpy(&v, reinterpret_cast<const void*>(p + off), sizeof(T));
+    return v;
+}
+
+inline bool in_range(uintptr_t p) {
+    // macOS x86_64: __PAGEZERO covers [0, 4 GiB); user space ends below 0x7fffffffffff
+    return p >= 0x100000000ull && p < 0x7ffffffff000ull;
+}
+
 // ---- per-vtable class facts (Env::classify fills one on a cache miss)
 struct ClassInfo {
     uintptr_t vptr = 0;
@@ -431,7 +454,221 @@ struct ClassInfo {
     uint8_t xkind = 0;       // kX*: the class-specific fields to read (first match of the cast list)
     int32_t x_delta = 0;     // that class's subobject - P
     uint16_t cls = kNoClass;
+    uint8_t n_pos = 0;       // CBasePositionableObject subobjects of the complete object (> 1: repeated base)
+    bool uncertain = false;  // part of the RTTI could not be read (unknown typeinfo kind, budget, a virtual base)
 };
+
+// ---- Itanium C++ ABI RTTI (2.9.5) without __dynamic_cast (ui-walk-fix)
+// ui-tree-dylib classified with __dynamic_cast(complete object, its own typeinfo, target, -1). For a proper base
+// that answers null: libc++abi's __dynamic_cast searches from the dynamic type for dst_type nodes that lead to the
+// static object, and with static_type == the dynamic type, search_below_dst meets the static type at the very top
+// (process_static_type_below_dst) and never looks for dst. Only an object whose class IS the target matched, so on
+// the main menu only plain CBasePositionableObject nodes were walked and every CSprite / CTextObject / button child
+// was dropped (its parent got kFBad). The walker now reads the typeinfo base-class descriptors itself:
+//   __class_type_info      {vptr, name}                                         no bases
+//   __si_class_type_info   {vptr, name, base*}                                  one public non-virtual base at +0
+//   __vmi_class_type_info  {vptr, name, u32 flags, u32 count, {base*, long offset_flags}[count]}
+//                          offset_flags: bit 0 virtual, bit 1 public, >> 8 = the base's offset (non-virtual), or the
+//                          offset in the deriving subobject's vtable of its virtual-base offset (virtual)
+// so every subobject of a target class is found (multiple, repeated, non-public and virtual bases), once per vtable.
+struct Rtti {
+    uintptr_t vt_class = 0, vt_si = 0, vt_vmi = 0;  // libc++abi __class_type_info / __si_ / __vmi_ address points
+    uintptr_t img_lo = 0, img_hi = 0;               // typeinfos and vtables of the game's classes lie inside
+};
+constexpr int kRttiMaxHits = 4;
+struct RttiHits {
+    int32_t off[kRttiMaxHits] = {};  // offsets of the target subobjects in the complete object
+    int n = 0;
+    bool more = false;  // more than kRttiMaxHits
+};
+
+// every subobject of class `target` in the complete object at `full` (typeinfo `ti`); *uncertain when part of the
+// hierarchy could not be read
+inline void rtti_find(const Rtti& R, uintptr_t full, uintptr_t ti, uintptr_t target, RttiHits* hits,
+                      bool* uncertain) {
+    struct W {
+        const Rtti& R;
+        uintptr_t full, target;
+        RttiHits* h;
+        bool* unc;
+        int budget;
+        bool ti_ok(uintptr_t t) const { return t >= R.img_lo && t + 16 <= R.img_hi && !(t & 7); }
+        void add(int64_t off) {
+            for (int i = 0; i < h->n; ++i)
+                if (h->off[i] == off) return;  // a virtual base reached twice
+            if (h->n >= kRttiMaxHits) {
+                h->more = true;
+                return;
+            }
+            h->off[h->n++] = static_cast<int32_t>(off);
+        }
+        void visit(uintptr_t t, int64_t off, int depth) {
+            if (--budget < 0 || depth > 24 || off < -0x100000 || off > 0x100000) {
+                *unc = true;
+                return;
+            }
+            if (!ti_ok(t)) return;  // a library class (outside the image): no game class derives below it
+            if (t == target) {
+                add(off);
+                return;
+            }
+            uintptr_t tv = rd<uintptr_t>(t);
+            if (tv == R.vt_class) return;
+            if (tv == R.vt_si) {
+                visit(rd<uintptr_t>(t, 16), off, depth + 1);
+                return;
+            }
+            if (tv != R.vt_vmi || t + 24 > R.img_hi) {
+                *unc = true;  // another typeinfo kind (not a class) or a cut descriptor
+                return;
+            }
+            uint32_t cnt = rd<uint32_t>(t, 20);
+            if (cnt == 0 || cnt > 64 || t + 24 + 16ull * cnt > R.img_hi) {
+                *unc = true;
+                return;
+            }
+            for (uint32_t k = 0; k < cnt; ++k) {
+                uintptr_t bt = rd<uintptr_t>(t, 24 + 16 * k);
+                int64_t of = rd<int64_t>(t, 32 + 16 * k);
+                int64_t bo = of >> 8;
+                if (of & 1) {  // virtual: the deriving subobject's vtable holds the base's offset at [vptr + bo]
+                    uintptr_t at = full + static_cast<uintptr_t>(off);
+                    if (!in_range(at) || (at & 7)) {
+                        *unc = true;
+                        continue;
+                    }
+                    uintptr_t vp = rd<uintptr_t>(at);
+                    uintptr_t slot = vp + static_cast<uintptr_t>(bo);
+                    if (vp < R.img_lo + 16 || vp >= R.img_hi || (vp & 7) || slot < R.img_lo || slot + 8 > R.img_hi) {
+                        *unc = true;
+                        continue;
+                    }
+                    int64_t vbo = rd<int64_t>(slot);
+                    if (vbo < -0x100000 || vbo > 0x100000) {
+                        *unc = true;
+                        continue;
+                    }
+                    visit(bt, off + vbo, depth + 1);
+                } else {
+                    visit(bt, off + bo, depth + 1);
+                }
+            }
+        }
+    } w{R, full, target, hits, uncertain, 512};
+    hits->n = 0;
+    hits->more = false;
+    if (target) w.visit(ti, 0, 0);
+}
+
+// the classes the walker reads, by typeinfo address (0 = absent)
+struct RttiTargets {
+    uintptr_t pos = 0, btn = 0, txt = 0, input = 0, sprite = 0, popup = 0;
+    uintptr_t wkind_ti[8] = {};  // widget class-specific fields: the first of these the class derives from
+    uint8_t wkind[8] = {};
+    uint32_t n_wkind = 0;
+    uintptr_t skind_ti[4] = {};  // screens with class-specific fields
+    uint8_t skind[4] = {};
+    uint32_t n_skind = 0;
+};
+
+// Env::classify over RTTI (the recorder over the live image, the bench over its own classes). 1 = a C++ object of
+// the image (facts in *out), 0 = `vptr` is not a vtable address point, -1 = this object is not a consistent instance
+// (nothing cached). pos_delta: the CBasePositionableObject P this vtable belongs to (the one at the vtable's own
+// subobject, else the first one after it, else the first) minus the address holding vptr; the other deltas are
+// relative to P.
+inline int classify_rtti(const Rtti& R, const RttiTargets& T, uintptr_t obj, uintptr_t vptr, ClassInfo* out) {
+    if (vptr < R.img_lo + 16 || vptr + 8 > R.img_hi || (vptr & 7)) return 0;
+    int64_t ott = rd<int64_t>(vptr - 16);    // offset to top
+    uintptr_t ti = rd<uintptr_t>(vptr - 8);  // typeinfo of the complete object
+    if (ott > 0 || ott < -0x100000) return 0;
+    if (ti < R.img_lo || ti + 16 > R.img_hi || (ti & 7)) return 0;
+    uintptr_t tv = rd<uintptr_t>(ti);
+    if (!tv || (tv != R.vt_class && tv != R.vt_si && tv != R.vt_vmi)) return 0;
+    uintptr_t np = rd<uintptr_t>(ti, 8) & ~(1ULL << 63);
+    if (np < R.img_lo || np >= R.img_hi) return 0;
+    // the complete object: its own (primary) vtable must say offset 0 and the same typeinfo
+    uintptr_t full = static_cast<uintptr_t>(static_cast<int64_t>(obj) + ott);
+    if (!in_range(full) || (full & 7)) return -1;
+    uintptr_t fv = rd<uintptr_t>(full);
+    if (fv < R.img_lo + 16 || fv >= R.img_hi || (fv & 7)) return -1;
+    if (rd<int64_t>(fv - 16) != 0 || rd<uintptr_t>(fv - 8) != ti) return -1;
+    out->ti = ti;
+    out->name = reinterpret_cast<const char*>(np);
+    const int32_t at = static_cast<int32_t>(-ott);  // this vtable's subobject in the complete object
+    bool unc = false;
+    RttiHits P, H;
+    rtti_find(R, full, ti, T.pos, &P, &unc);
+    if (P.n) {
+        int32_t pick = P.off[0];
+        bool exact = false, after = false;
+        for (int i = 0; i < P.n; ++i) {
+            if (P.off[i] == at) {
+                pick = at;
+                exact = true;
+                break;
+            }
+            if (P.off[i] > at && (!after || P.off[i] < pick)) {
+                pick = P.off[i];
+                after = true;
+            }
+        }
+        out->pos = true;
+        out->pos_delta = pick - at;
+        out->n_pos = static_cast<uint8_t>(P.more ? 255 : P.n);
+        // a base that is itself positionable (CTextObject, CSprite) must be the one holding P; others: the first
+        auto own = [&](uintptr_t target, bool* has, int32_t* delta) {
+            rtti_find(R, full, ti, target, &H, &unc);
+            for (int i = 0; i < H.n; ++i)
+                if (H.off[i] == pick) {
+                    *has = true;
+                    *delta = 0;
+                    return;
+                }
+            if (H.n == 1 && P.n == 1) {
+                *has = true;
+                *delta = H.off[0] - pick;
+            }
+        };
+        auto first = [&](uintptr_t target, bool* has, int32_t* delta) {
+            rtti_find(R, full, ti, target, &H, &unc);
+            if (H.n) {
+                *has = true;
+                *delta = H.off[0] - pick;
+            }
+        };
+        own(T.txt, &out->text, &out->txt_delta);
+        own(T.sprite, &out->sprite, &out->spr_delta);
+        first(T.btn, &out->button, &out->btn_delta);
+        int32_t dummy = 0;
+        first(T.input, &out->input, &dummy);
+        for (uint32_t k = 0; k < T.n_wkind; ++k) {
+            bool has = false;
+            int32_t d = 0;
+            first(T.wkind_ti[k], &has, &d);
+            if (has) {
+                out->xkind = T.wkind[k];
+                out->x_delta = d;
+                break;
+            }
+        }
+        (void)exact;
+    } else {
+        // a screen (or any other object): a popup, and the screens with class-specific fields (x_delta relative to
+        // the address holding vptr)
+        rtti_find(R, full, ti, T.popup, &H, &unc);
+        out->popup = H.n > 0;
+        for (uint32_t k = 0; k < T.n_skind; ++k) {
+            rtti_find(R, full, ti, T.skind_ti[k], &H, &unc);
+            if (H.n) {
+                out->xkind = T.skind[k];
+                out->x_delta = H.off[0] - at;
+                break;
+            }
+        }
+    }
+    out->uncertain = unc;
+    return 1;
+}
 
 // The host side: memory safety checks and RTTI. The recorder implements it over the live image; the bench with
 // fakes.
@@ -449,24 +686,14 @@ struct Env {
     uint32_t (*crypt_u32)(uintptr_t p) = nullptr;
 };
 
-template <class T>
-inline T rd(uintptr_t p, uint32_t off = 0) {
-    T v;
-    memcpy(&v, reinterpret_cast<const void*>(p + off), sizeof(T));
-    return v;
-}
-
-inline bool in_range(uintptr_t p) {
-    // macOS x86_64: __PAGEZERO covers [0, 4 GiB); user space ends below 0x7fffffffffff
-    return p >= 0x100000000ull && p < 0x7ffffffff000ull;
-}
-
 // The segment writer + walker. One instance per process; all on the game thread except the geometry block.
 class Walker {
   public:
     Env env;
     uint8_t* seg = nullptr;  // the mapped segment (kSegBytes, zero-filled)
     uint64_t snapshots = 0;
+    uint64_t stat_uncertain = 0;  // records walked with kFUncertain (cumulative)
+    uint64_t stat_rejected = 0;   // children not walked (not an object of the image; the parent got kFBad)
     // last snapshot (kept for the trace-file record)
     UiSlotHdr last_hdr{};
     UiScreen last_scr[kMaxScreens];
@@ -893,9 +1120,15 @@ class Walker {
             slot_flags_ |= kSlotTruncated;
             return -1;
         }
-        const ClassInfo* ci = in_range(p) && !(p & 7) ? info(p, rd<uintptr_t>(p)) : nullptr;
-        if (!ci || !ci->pos || ci->pos_delta != 0) {
+        uintptr_t vp = in_range(p) && !(p & 7) ? rd<uintptr_t>(p) : 0;
+        const ClassInfo* ci = vp ? info(p, vp) : nullptr;
+        // proven: the RTTI puts a CBasePositionableObject exactly at p. A child the game's list holds that is not
+        // proven is still walked (kFUncertain, only its positionable fields) when it is a readable object whose first
+        // qword points into the image; anything else is rejected (the parent gets kFBad, stat_rejected counts it)
+        const bool sure = ci && ci->pos && ci->pos_delta == 0;
+        if (!sure && (!vp || vp < env.img_lo + 16 || vp >= env.img_hi || (vp & 7))) {
             if (parent != kNoParent) rec_[parent].flags |= kFBad;
+            ++stat_rejected;
             return -1;
         }
         uint32_t idx = n_rec_++;
@@ -904,9 +1137,16 @@ class Walker {
         r.parent = parent;
         r.depth = static_cast<uint8_t>(depth > 255 ? 255 : depth);
         r.screen = screen;
-        r.cls = ci->cls;
+        r.cls = ci ? ci->cls : kNoClass;
         r.obj = p;
         uint16_t fl = extra_flags;
+        if (!sure || ci->uncertain) {
+            fl |= kFUncertain;
+            ++stat_uncertain;
+        }
+        // the class-specific fields only through a proven P (an unproven object's deltas mean nothing)
+        static const ClassInfo kPlain{};
+        if (!sure) ci = &kPlain;
         // transform: the game's world matrix when it is up to date, else parent * local
         Mat world;
         bool dirty = rd<uint8_t>(p, PO_DIRTY) != 0;

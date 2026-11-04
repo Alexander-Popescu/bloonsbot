@@ -1581,8 +1581,13 @@ struct Ui {
     uint32_t overlay = btdb_ui::kOverlayNone;
     uint32_t overlay_events = 0;
     uintptr_t abi_vt[3] = {0, 0, 0};  // libc++abi __class_type_info / __si_ / __vmi_ address points
+    btdb_ui::Rtti rtti;               // ui-walk-fix: the classifier's RTTI view (abi vtables + image span)
+    btdb_ui::RttiTargets targets;     // the classes it looks for
     bool geo_logged = false;
     bool geo_bad_logged = false;
+    bool geo_enc_logged = false;
+    uint32_t geo_method = 0;          // the last method that published (kGeom*)
+    bool self_checked = false;        // the 5 s self-check of the first walks
     // trace file
     uint32_t file_match = 0xffffffffu;
     std::vector<bool> classes_sent;
@@ -1597,80 +1602,11 @@ struct Ui {
 size_t ui_block_size(const void* p) { return malloc_size(p); }
 uint64_t ui_now_ns() { return wall_now_ns(); }
 
-// btdb_ui::Env::classify over the live image (see ui_walk.h for the meaning of the result)
+// btdb_ui::Env::classify over the live image: the Itanium RTTI base-class descriptors (ui_walk.h classify_rtti; the
+// earlier __dynamic_cast(complete object, its own typeinfo, base, -1) answered null for every proper base, so only
+// plain CBasePositionableObject nodes were walked: ui-walk-fix)
 int ui_classify(uintptr_t obj, uintptr_t vptr, btdb_ui::ClassInfo* out) {
-    const btdb_ui::Env& E = g_ui.w->env;
-    if (vptr < E.img_lo + 16 || vptr + 8 > E.img_hi || (vptr & 7)) return 0;
-    int64_t ott = rd<int64_t>(vptr - 16, 0);  // offset to top
-    uintptr_t ti = rd<uintptr_t>(vptr - 8, 0);  // typeinfo of the complete object
-    if (ott > 0 || ott < -0x100000) return 0;
-    if (ti < E.img_lo || ti + 16 > E.img_hi || (ti & 7)) return 0;
-    uintptr_t tv = rd<uintptr_t>(ti, 0);
-    if (!tv || (tv != g_ui.abi_vt[0] && tv != g_ui.abi_vt[1] && tv != g_ui.abi_vt[2])) return 0;
-    uintptr_t np = rd<uintptr_t>(ti, 8) & ~(1ULL << 63);
-    if (np < E.img_lo || np >= E.img_hi) return 0;
-    // the complete object: its own (primary) vtable must say offset 0 and the same typeinfo, else this object is not
-    // a consistent instance (a stray vtable address in data): undecided, nothing is cached
-    uintptr_t full = static_cast<uintptr_t>(static_cast<int64_t>(obj) + ott);
-    if (!btdb_ui::in_range(full) || (full & 7)) return -1;
-    uintptr_t fv = rd<uintptr_t>(full, 0);
-    if (fv < E.img_lo + 16 || fv >= E.img_hi || (fv & 7)) return -1;
-    if (rd<int64_t>(fv - 16, 0) != 0 || rd<uintptr_t>(fv - 8, 0) != ti) return -1;
-    out->ti = ti;
-    out->name = reinterpret_cast<const char*>(np);
-    void* fp = reinterpret_cast<void*>(full);
-    const void* st = reinterpret_cast<const void*>(ti);
-    void* p = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_pos), -1);
-    if (p) {
-        out->pos = true;
-        out->pos_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(p) - static_cast<intptr_t>(obj));
-        void* b = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_btn), -1);
-        void* t = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_txt), -1);
-        void* in = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_input), -1);
-        void* sp = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_sprite), -1);
-        if (sp) {
-            out->sprite = true;
-            out->spr_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(sp) - reinterpret_cast<intptr_t>(p));
-        }
-        if (b) {
-            out->button = true;
-            out->btn_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(b) - reinterpret_cast<intptr_t>(p));
-        }
-        if (t) {
-            out->text = true;
-            out->txt_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(t) - reinterpret_cast<intptr_t>(p));
-        }
-        out->input = in != nullptr;
-        // the class-specific fields (ui_walk.h kX*): the first class of this list the object derives from
-        const std::pair<uintptr_t, uint8_t> kinds[] = {
-            {g_ui.ti_shop, btdb_ui::kXShopCard},   {g_ui.ti_tower, btdb_ui::kXTowerButton},
-            {g_ui.ti_bloon, btdb_ui::kXBloonButton}, {g_ui.ti_toggle, btdb_ui::kXToggle},
-            {g_ui.ti_boost, btdb_ui::kXIncomeBoost}, {g_ui.ti_power, btdb_ui::kXPower}};
-        for (const auto& k : kinds) {
-            void* x = __dynamic_cast(fp, st, reinterpret_cast<const void*>(k.first), -1);
-            if (x) {
-                out->xkind = k.second;
-                out->x_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(x) - reinterpret_cast<intptr_t>(p));
-                break;
-            }
-        }
-    } else {
-        // a screen (or any other object): a popup (RTTI), and the screens with class-specific fields (x_delta
-        // relative to the address holding vptr): the tower panel, the placement ghost's screen, the lobby
-        out->popup = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_popup), -1) != nullptr;
-        const std::pair<uintptr_t, uint8_t> kinds[] = {{g_ui.ti_panel, btdb_ui::kXTowerPanel},
-                                                       {g_ui.ti_place, btdb_ui::kXPlacement},
-                                                       {g_ui.ti_lobby, btdb_ui::kXLobby}};
-        for (const auto& k : kinds) {
-            void* x = __dynamic_cast(fp, st, reinterpret_cast<const void*>(k.first), -1);
-            if (x) {
-                out->xkind = k.second;
-                out->x_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(x) - static_cast<intptr_t>(obj));
-                break;
-            }
-        }
-    }
-    return 1;
+    return btdb_ui::classify_rtti(g_ui.rtti, g_ui.targets, obj, vptr, out);
 }
 
 uint32_t ui_crypt_u32(uintptr_t p) { return crypt_u32(p); }
@@ -1714,46 +1650,97 @@ void ui_geom_tick(CFRunLoopTimerRef, void*) {
     if (!win) {
         why = "no game window yet";
     } else {
+        // ui-walk-fix: the frames first (plain AppKit getters: always readable once the window exists), then the input
+        // mapping by the first method that works (UiGeom.valid = kGeom*), logged once with the ivar encodings
+        NSRectX fr{}, bounds{}, vr{};
+        reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&fr, win, sel("frame"));
+        reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&bounds, view, sel("bounds"));
+        reinterpret_cast<void (*)(NSRectX*, id, SEL, NSRectX, id)>(objc_msgSend_stret)(
+            &vr, view, sel("convertRect:toView:"), bounds, nullptr);
+        g.win_x = fr.x;
+        g.win_y = fr.y;
+        g.win_w = fr.w;
+        g.win_h = fr.h;
+        g.view_x = vr.x;
+        g.view_y = vr.y;
+        g.view_w = vr.w;
+        g.view_h = vr.h;
+        g.backing_scale = responds(win, sel("backingScaleFactor"))
+                              ? reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(win, sel("backingScaleFactor"))
+                              : 0.0;
+        SEL rf = sel("shouldUseMojaveRetinaFix");
+        g.retina_fix = responds(view, rf) ? (reinterpret_cast<signed char (*)(id, SEL)>(objc_msgSend)(view, rf) != 0) : 0;
+        g.window_number = static_cast<uint32_t>(reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber")));
+        // the ivars by name (class_getInstanceVariable + ivar_getOffset). The binary's encodings (otool -ov):
+        // inputScale "f", trueHeight / trueWidth "I", inputOffset / targetRes
+        // {CVec2=""(?=""{?="x"f"y"f}""{?="w"f"h"f}...)} (a CVec2: an anonymous union of float pairs, 8 bytes); a struct
+        // is accepted when it is a CVec2 or spells two floats and the ivar has 8 bytes of room before the next one
         Class vc = object_getClass(view);
-        Ivar iv_s = class_getInstanceVariable(vc, "inputScale");
-        Ivar iv_o = class_getInstanceVariable(vc, "inputOffset");
-        Ivar iv_h = class_getInstanceVariable(vc, "trueHeight");
-        const char* ts = iv_s ? ivar_getTypeEncoding(iv_s) : nullptr;
-        const char* to = iv_o ? ivar_getTypeEncoding(iv_o) : nullptr;
-        const char* th = iv_h ? ivar_getTypeEncoding(iv_h) : nullptr;
-        // -[NSGLView mouseDown:] reads inputScale as a float, convertPoint:fromView: inputOffset as two floats
-        // (cvtps2pd) and trueHeight as a 32-bit int: refuse any other encoding
-        bool enc_ok = ts && strcmp(ts, "f") == 0 && to && to[0] == '{' && strstr(to, "=ff}") && th &&
-                      (strcmp(th, "i") == 0 || strcmp(th, "I") == 0);
-        if (!enc_ok) {
-            why = "NSGLView ivar types differ (inputScale / inputOffset / trueHeight)";
-        } else {
-            const uint8_t* vb = reinterpret_cast<const uint8_t*>(view);
+        auto room = [vc](Ivar iv) -> ptrdiff_t {  // bytes up to the next ivar (or the instance end)
+            ptrdiff_t off = ivar_getOffset(iv), next = static_cast<ptrdiff_t>(class_getInstanceSize(vc));
+            unsigned n = 0;
+            Ivar* all = class_copyIvarList(vc, &n);
+            for (unsigned i = 0; i < n; ++i) {
+                ptrdiff_t o = ivar_getOffset(all[i]);
+                if (o > off && o < next) next = o;
+            }
+            free(all);
+            return next - off;
+        };
+        auto get = [vc](const char* nm, const char** enc) -> Ivar {
+            Ivar iv = class_getInstanceVariable(vc, nm);
+            *enc = iv ? ivar_getTypeEncoding(iv) : nullptr;
+            if (!*enc) *enc = iv ? "(no encoding)" : "(absent)";
+            return iv;
+        };
+        auto is_f = [](const char* e) { return strcmp(e, "f") == 0; };
+        auto is_i = [](const char* e) { return strcmp(e, "i") == 0 || strcmp(e, "I") == 0; };
+        auto is_v2 = [&room](Ivar iv, const char* e) {
+            return iv && e[0] == '{' && (strncmp(e, "{CVec2=", 7) == 0 || strstr(e, "=ff}")) && room(iv) >= 8;
+        };
+        const char *ts, *to, *th, *tw, *tr;
+        Ivar iv_s = get("inputScale", &ts), iv_o = get("inputOffset", &to), iv_h = get("trueHeight", &th);
+        get("trueWidth", &tw);  // logged only (the reshape formula reads the backing rect)
+        Ivar iv_r = get("targetRes", &tr);
+        if (!g_ui.geo_enc_logged) {
+            g_ui.geo_enc_logged = true;
+            logf("ui geometry: NSGLView ivar encodings inputScale '%s' inputOffset '%s' trueHeight '%s' trueWidth '%s' "
+                 "targetRes '%s'", ts, to, th, tw, tr);
+        }
+        const uint8_t* vb = reinterpret_cast<const uint8_t*>(view);
+        if (iv_s && is_f(ts) && is_v2(iv_o, to) && iv_h && is_i(th)) {
             memcpy(&g.input_scale, vb + ivar_getOffset(iv_s), 4);
             memcpy(&g.input_off_x, vb + ivar_getOffset(iv_o), 4);
             memcpy(&g.input_off_y, vb + ivar_getOffset(iv_o) + 4, 4);
             memcpy(&g.true_height, vb + ivar_getOffset(iv_h), 4);
-            NSRectX fr{}, bounds{}, vr{};
-            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&fr, win, sel("frame"));
-            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&bounds, view, sel("bounds"));
-            reinterpret_cast<void (*)(NSRectX*, id, SEL, NSRectX, id)>(objc_msgSend_stret)(
-                &vr, view, sel("convertRect:toView:"), bounds, nullptr);
-            g.win_x = fr.x;
-            g.win_y = fr.y;
-            g.win_w = fr.w;
-            g.win_h = fr.h;
-            g.view_x = vr.x;
-            g.view_y = vr.y;
-            g.view_w = vr.w;
-            g.view_h = vr.h;
-            g.backing_scale = responds(win, sel("backingScaleFactor"))
-                                  ? reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(win, sel("backingScaleFactor"))
-                                  : 0.0;
-            SEL rf = sel("shouldUseMojaveRetinaFix");
-            g.retina_fix = responds(view, rf) ? (reinterpret_cast<signed char (*)(id, SEL)>(objc_msgSend)(view, rf) != 0)
-                                              : 0;
-            g.window_number = static_cast<uint32_t>(reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber")));
-            g.valid = 1;
+            g.valid = btdb_ui::kGeomIvars;
+        } else if (is_v2(iv_r, tr) && responds(view, sel("convertRectToBacking:"))) {
+            // -[NSGLView reshape] (ui.geom_reshape_*): r = [view convertRectToBacking:[view bounds]]; W, H = r.size
+            // (halved with the Mojave retina fix); inputScale = H / targetRes.y; inputOffset.x = ((W / targetRes.x) /
+            // inputScale - 1) * 0.5 * inputScale * targetRes.x; trueHeight = H (inputOffset.y is not written: 0)
+            NSRectX br{};
+            reinterpret_cast<void (*)(NSRectX*, id, SEL, NSRectX)>(objc_msgSend_stret)(
+                &br, view, sel("convertRectToBacking:"), bounds);
+            uint32_t W = static_cast<uint32_t>(br.w), H = static_cast<uint32_t>(br.h);
+            if (g.retina_fix) {
+                W >>= 1;
+                H >>= 1;
+            }
+            float tx = 0, ty = 0;
+            memcpy(&tx, vb + ivar_getOffset(iv_r), 4);
+            memcpy(&ty, vb + ivar_getOffset(iv_r) + 4, 4);
+            if (tx > 0 && ty > 0 && H > 0) {
+                float s = static_cast<float>(H) / ty;
+                g.input_scale = s;
+                g.input_off_x = ((static_cast<float>(W) / tx) / s + -1.0f) * 0.5f * s * tx;
+                g.input_off_y = 0;
+                g.true_height = static_cast<int32_t>(H);
+                g.valid = btdb_ui::kGeomReshape;
+            }
+        }
+        if (!g.valid && fr.w > 0 && fr.h > 0) {
+            g.valid = btdb_ui::kGeomFrames;  // the frames only: no input mapping (input_scale 0)
+            why = "NSGLView input ivars unreadable: frames only (no input mapping)";
         }
         // ui-tree-2: the window's state (minimised, visible, occluded, key, the app active / hidden, on the active
         // Space, on a screen). Plain AppKit getters on the main thread; each guarded by respondsToSelector:.
@@ -1774,8 +1761,6 @@ void ui_geom_tick(CFRunLoopTimerRef, void*) {
         if (responds(win, occ) &&
             (reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(win, occ) & (1ul << 1)))  // ...StateVisible
             ws |= btdb_ui::kWOccVisible;
-        NSRectX fr{};
-        reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&fr, win, sel("frame"));
         id screens = msg_id(reinterpret_cast<id>(objc_getClass("NSScreen")), "screens");
         unsigned long count =
             screens ? reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend)(screens, sel("count")) : 0;
@@ -1805,12 +1790,16 @@ void ui_geom_tick(CFRunLoopTimerRef, void*) {
     memcpy(reinterpret_cast<uint8_t*>(d) + 8, reinterpret_cast<const uint8_t*>(&g) + 8, sizeof g - 8);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_store_n(&d->seq, k + 2, __ATOMIC_RELEASE);
-    if (g.valid && !g_ui.geo_logged) {
+    if (g.valid && (!g_ui.geo_logged || g.valid != g_ui.geo_method)) {  // the first publish, and a method change
         g_ui.geo_logged = true;
-        logf("ui geometry: inputScale %.4f inputOffset (%.2f, %.2f) trueHeight %d window %u frame (%.1f, %.1f, %.1f, "
-             "%.1f) view-in-window (%.1f, %.1f, %.1f, %.1f) backing %.1f retina_fix %u",
-             g.input_scale, g.input_off_x, g.input_off_y, g.true_height, g.window_number, g.win_x, g.win_y, g.win_w,
-             g.win_h, g.view_x, g.view_y, g.view_w, g.view_h, g.backing_scale, g.retina_fix);
+        g_ui.geo_method = g.valid;
+        static const char* const kMethod[] = {"none", "ivars", "reshape formula", "frames only"};
+        logf("ui geometry (%s): inputScale %.4f inputOffset (%.2f, %.2f) trueHeight %d window %u frame (%.1f, %.1f, "
+             "%.1f, %.1f) view-in-window (%.1f, %.1f, %.1f, %.1f) backing %.1f retina_fix %u",
+             g.valid < 4 ? kMethod[g.valid] : "?", g.input_scale, g.input_off_x, g.input_off_y, g.true_height,
+             g.window_number, g.win_x, g.win_y, g.win_w, g.win_h, g.view_x, g.view_y, g.view_w, g.view_h,
+             g.backing_scale, g.retina_fix);
+        if (why) logf("ui geometry: %s", why);
     } else if (!g.valid && why && !g_ui.geo_bad_logged && strcmp(why, "no game window yet") != 0) {
         g_ui.geo_bad_logged = true;
         logf("ui geometry unavailable: %s", why);
@@ -1906,6 +1895,33 @@ void ui_open() {
                  (unsigned long)tv);
             return;
         }
+    }
+    // ui-walk-fix: the RTTI classifier (base-class descriptors, no __dynamic_cast)
+    g_ui.rtti.vt_class = g_ui.abi_vt[0];
+    g_ui.rtti.vt_si = g_ui.abi_vt[1];
+    g_ui.rtti.vt_vmi = g_ui.abi_vt[2];
+    g_ui.rtti.img_lo = lo;
+    g_ui.rtti.img_hi = hi;
+    btdb_ui::RttiTargets& T = g_ui.targets;
+    T.pos = g_ui.ti_pos;
+    T.btn = g_ui.ti_btn;
+    T.txt = g_ui.ti_txt;
+    T.input = g_ui.ti_input;
+    T.sprite = g_ui.ti_sprite;
+    T.popup = g_ui.ti_popup;
+    const std::pair<uintptr_t, uint8_t> wk[] = {{g_ui.ti_shop, btdb_ui::kXShopCard},   {g_ui.ti_tower, btdb_ui::kXTowerButton},
+                                                {g_ui.ti_bloon, btdb_ui::kXBloonButton}, {g_ui.ti_toggle, btdb_ui::kXToggle},
+                                                {g_ui.ti_boost, btdb_ui::kXIncomeBoost}, {g_ui.ti_power, btdb_ui::kXPower}};
+    for (const auto& k : wk) {
+        T.wkind_ti[T.n_wkind] = k.first;
+        T.wkind[T.n_wkind++] = k.second;
+    }
+    const std::pair<uintptr_t, uint8_t> sk[] = {{g_ui.ti_panel, btdb_ui::kXTowerPanel},
+                                                {g_ui.ti_place, btdb_ui::kXPlacement},
+                                                {g_ui.ti_lobby, btdb_ui::kXLobby}};
+    for (const auto& k : sk) {
+        T.skind_ti[T.n_skind] = k.first;
+        T.skind[T.n_skind++] = k.second;
     }
     std::string shm = "/" + name;
     shm_unlink(shm.c_str());
@@ -2070,6 +2086,93 @@ void ui_trace_record(uint64_t now) {
     ++g_ui.file_records;
 }
 
+// ui-walk-fix: the self-check, 5 s after the first walk (game thread, right after a walk: the records' objects are
+// the live ones of this frame). Per class: records and how many carry a name / text / sprite, and for one sample what
+// __dynamic_cast(complete object, its typeinfo, CBasePositionableObject, -1) answers next to the RTTI's P (the old
+// classifier's cause, kept as live evidence); then the top screen's button-like records (kFButton / kFTouch / a
+// class named *Button*), loudly when there are none.
+void ui_self_check() {
+    using btdb_ui::kFButton;
+    using btdb_ui::kFTouch;
+    using btdb_ui::kFUncertain;
+    using btdb_ui::kMaxClasses;
+    using btdb_ui::kMaxRecs;
+    using btdb_ui::kMaxScreenDepth;
+    using btdb_ui::UiRec;
+    const btdb_ui::Walker& w = *g_ui.w;
+    const btdb_ui::UiSlotHdr& sh = w.last_hdr;
+    struct Cnt {
+        uint32_t recs = 0, name = 0, text = 0, sprite = 0, uncertain = 0, sample = 0;
+    };
+    std::vector<Cnt> per(kMaxClasses + 1);
+    for (uint32_t i = 0; i < sh.n_recs && i < kMaxRecs; ++i) {
+        const UiRec& r = w.last_recs[i];
+        Cnt& c = per[r.cls < kMaxClasses ? r.cls : kMaxClasses];
+        if (!c.recs) c.sample = i;
+        ++c.recs;
+        c.name += r.name[0] != 0;
+        c.text += r.text[0] != 0;
+        c.sprite += r.sprite[0] != 0;
+        c.uncertain += (r.flags & kFUncertain) != 0;
+    }
+    logf("ui self-check: %u widgets on %u screens, %u classes; walked uncertain %llu, rejected %llu (cumulative)",
+         sh.n_recs, sh.n_screens, w.n_classes(), (unsigned long long)w.stat_uncertain,
+         (unsigned long long)w.stat_rejected);
+    for (uint32_t k = 0; k <= kMaxClasses; ++k) {
+        const Cnt& c = per[k];
+        if (!c.recs) continue;
+        const UiRec& r = w.last_recs[c.sample];
+        // the old classifier on this sample: __dynamic_cast from the complete object to CBasePositionableObject
+        const char* dyn = "-";
+        uintptr_t vp = rd<uintptr_t>(r.obj, 0);
+        // only on a record classify_rtti proved (its complete object's vtable was checked consistent this session)
+        if (!(r.flags & kFUncertain) && vp >= g_ui.rtti.img_lo + 16 && vp < g_ui.rtti.img_hi && !(vp & 7)) {
+            int64_t ott = rd<int64_t>(vp - 16, 0);
+            uintptr_t ti = rd<uintptr_t>(vp - 8, 0);
+            uintptr_t full = static_cast<uintptr_t>(static_cast<int64_t>(r.obj) + ott);
+            if (ott <= 0 && ott > -0x100000 && ti >= g_ui.rtti.img_lo && ti < g_ui.rtti.img_hi &&
+                btdb_ui::in_range(full)) {
+                void* d = __dynamic_cast(reinterpret_cast<void*>(full), reinterpret_cast<const void*>(ti),
+                                         reinterpret_cast<const void*>(g_ui.ti_pos), -1);
+                dyn = !d ? "null" : reinterpret_cast<uintptr_t>(d) == r.obj ? "P" : "other";
+            }
+        }
+        logf("ui self-check: class %-36s %4u records, name %u, text %u, sprite %u, uncertain %u; sample P = "
+             "full%+lld, __dynamic_cast to CBasePositionableObject: %s",
+             k < kMaxClasses ? w.class_name(k) : "(unclassified)", c.recs, c.name, c.text, c.sprite, c.uncertain,
+             (long long)(vp ? -rd<int64_t>(vp - 16, 0) : 0), dyn);
+    }
+    if (sh.top_screen >= sh.n_screens) {
+        logf("ui tree: no top screen (%u screens) -- NO BUTTONS CAN BE FOUND", sh.n_screens);
+        return;
+    }
+    // the top screen and its child screens (the lobby is under the main menu)
+    std::vector<bool> under(sh.n_screens, false);
+    under[sh.top_screen] = true;
+    for (uint32_t pass = 0; pass < kMaxScreenDepth; ++pass)
+        for (uint32_t i = 0; i < sh.n_screens; ++i)
+            if (!under[i] && w.last_scr[i].parent < sh.n_screens && under[w.last_scr[i].parent]) under[i] = true;
+    uint32_t buttons = 0, named = 0;
+    for (uint32_t i = 0; i < sh.n_recs && i < kMaxRecs; ++i) {
+        const UiRec& r = w.last_recs[i];
+        if (r.screen >= sh.n_screens || !under[r.screen]) continue;
+        bool like = (r.flags & (kFButton | kFTouch)) || (r.cls < w.n_classes() && strstr(w.class_name(r.cls), "Button"));
+        if (!like) continue;
+        ++buttons;
+        named += r.name[0] != 0;
+        if (buttons <= 24)
+            logf("ui self-check: button %s name '%s' text '%s' sprite '%s' rect (%.0f, %.0f, %.0f, %.0f) flags %#x",
+                 r.cls < w.n_classes() ? w.class_name(r.cls) : "?", r.name, r.text, r.sprite, r.x, r.y, r.w, r.h,
+                 r.flags);
+    }
+    const char* top = w.last_scr[sh.top_screen].name;
+    if (!buttons)
+        logf("ui tree: no buttons on %s -- THE UI TREE CANNOT DRIVE THIS SCREEN (%u widgets on it)", top,
+             w.last_scr[sh.top_screen].n_recs);
+    else
+        logf("ui self-check: top screen %s: %u button-like widgets, %u named", top, buttons, named);
+}
+
 void ui_on_frame(uintptr_t mgr, uint64_t now) {
     if (!g_ui.w || g_dormant) return;
     g_ui.w->heartbeat(now);
@@ -2079,6 +2182,10 @@ void ui_on_frame(uintptr_t mgr, uint64_t now) {
     g_ui.sum_ns += sh.walk_ns;
     if (sh.walk_ns > 1000000u) ++g_ui.over_1ms;
     if (!g_ui.first_ns) g_ui.first_ns = now;
+    if (!g_ui.self_checked && now - g_ui.first_ns > 5000000000ull) {
+        g_ui.self_checked = true;
+        ui_self_check();
+    }
     bool first_log = !g_ui.logged_first && now - g_ui.first_ns > 10000000000ull;
     if (first_log || (g_ui.last_log_ns && now - g_ui.last_log_ns > kUiLogEveryNs)) {
         g_ui.logged_first = true;
