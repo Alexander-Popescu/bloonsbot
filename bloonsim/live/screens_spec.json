@@ -14823,5 +14823,1007 @@
     ]
    }
   }
- ]
+ ],
+ "derived_hud": {
+  "version": 1,
+  "binary": {
+   "file": "game_data/bin/BTDB-Steam",
+   "build": "6.24",
+   "uuid": "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59"
+  },
+  "doc": "The in-match HUD's widgets as the 6.24 binary builds them (hud-derived, read from the disassembly: constructors / Init / InitLayout / ButtonPressed / Input of each screen, the ScreenDefinitions data files). Per row: the class, the literal name (\"\" = unnamed, null + name_pattern = built at run time), the sprite / texture literals incl. state variants, the text literal, the member holding it, what its handler does (action) and what the enactor does with it, with the evidence (address: function: what). Rects are run-time values (not derived: the live tree has them). confirmed_in_tree is false for every row: no in-match tree record exists yet.",
+  "rows": [
+   {
+    "id": "power_button",
+    "screen": "CGameHudScreen_Tablet",
+    "cls": "CPowerButton",
+    "name": null,
+    "name_pattern": "^Power_\\d+$",
+    "button": true,
+    "touch": true,
+    "sprites": [
+     "powers_button"
+    ],
+    "member": "CPowerButton +0x370 u64 power type (extra.power_flag; extra.power = the trace's type name)",
+    "extra": {
+     "power_flag": "+0x370",
+     "power": "the trace's CAT_POWERS name of power_flag"
+    },
+    "count": "one per entry of InitLayout's vector<string> argument (the match's powers), in that order",
+    "action": "CPowerButton::ButtonPressed: disabled (CBaseButton +0x78 bit 0) -> nothing; PowerUseTracker::IsReady / RemainingUses gate; placement type InstantUse -> FirePower + UsePower(-1, -1); Tower -> BeginPlacingPowerTower (a placement ghost); TargetTower -> loads TowerTargetScreen (z -5)",
+    "enactor": "ActivatePower: the button whose extra.power is the power (else whose power_flag resolves to it); refused when disabled; then the field point (Tower) / the target tower's point (TargetTower)",
+    "never_click": false,
+    "evidence": [
+     "0x1006adc87 CGameHudScreen_Tablet::InitLayout: StringToFlag(power name) -> the flag (r13)",
+     "0x1006adce4 InitLayout: \"Power_%llu\" StringHelper::Format(.., flag) at 0x1006add0d = the button name",
+     "0x1006add3e InitLayout: \"powers_button\" (the ctor's sprite-name argument)",
+     "0x1006add7a InitLayout: CPowerButton::CPowerButton",
+     "0x1004639c2 CPowerButton ctor: +0x370 = the power type (gen_layout ui.power_type)",
+     "0x100464f8a CPowerButton::ButtonPressed: test [rbx+0x78], 1 (disabled: no action)",
+     "0x1004651b3 ButtonPressed: \"TowerTargetScreen\" loaded (TargetTower powers)",
+     "0x1004653e4 ButtonPressed: BeginPlacingPowerTower (Tower powers)",
+     "0x1004652ed ButtonPressed: FirePower (InstantUse)",
+     "tests/live/fixtures/ui/screen_definitions_index.json CGameHudScreen_Tablet call 0x1006add7a"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "rules_button",
+    "screen": "CGameHudScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "Rules",
+    "button": true,
+    "touch": true,
+    "texture": "rule_icons",
+    "sprites": [
+     "round_button"
+    ],
+    "action": "CGameHudScreen_Tablet::ButtonPressed -> CRuleSetDataList::GetInfo + SendEvent (shows the rules popup)",
+    "enactor": "never clicked (opens the rules popup)",
+    "never_click": true,
+    "evidence": [
+     "0x1006ae4c0 CGameHudScreen_Tablet::InitLayout: \"Rules\"",
+     "0x1006ae4ea InitLayout: rule_icons \"round_button\"",
+     "0x1006ae530 InitLayout: CSpriteButton::CSpriteButton",
+     "0x1006aef6c ButtonPressed: CRuleSetDataList::GetInfo",
+     "0x1006af051 ButtonPressed: CEventManager::SendEvent"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "quit_button",
+    "screen": "CGameHudScreen_Tablet",
+    "cls": "CColouredButton",
+    "name": "Quit",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "quit_flag"
+    ],
+    "text": "Quit?",
+    "action": "CGameHudScreen_Tablet::ButtonPressed -> CGameHudScreen::ShowSurrenderConfirmation (CConfirmationScreen SURRENDER?); the popup's ConfirmYes comes back here -> CGameHudScreen::Quit (surrender)",
+    "enactor": "never clicked; a field / HUD point under it is refused (HUD cover)",
+    "never_click": true,
+    "evidence": [
+     "0x1006ae6c5 InitLayout: \"Quit\"",
+     "0x1006ae73d InitLayout: CColouredButton::CColouredButton",
+     "0x1006ae616 InitLayout: text \"Quit?\"",
+     "0x1006ae815 InitLayout: in_game_hud \"quit_flag\" sprite",
+     "0x1006aee06 ButtonPressed: jmp CGameHudScreen::ShowSurrenderConfirmation",
+     "0x1006aec77 / 0x1006aeca8 ButtonPressed: names ConfirmYes / ConfirmNo compared",
+     "0x1006aed74 ButtonPressed: CGameHudScreen::Quit"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "hud_cash",
+    "screen": "CGameHudScreen_Tablet",
+    "cls": "CCashDisplay",
+    "name": "",
+    "button": false,
+    "touch": false,
+    "enactor": "not read (cash comes from memory)",
+    "never_click": false,
+    "evidence": [
+     "0x1006ae238 InitLayout: CCashDisplay::CCashDisplay"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "hud_timer",
+    "screen": "CGameHudScreen_Tablet",
+    "cls": "CTextObject",
+    "name": "",
+    "button": false,
+    "touch": false,
+    "texture": "in_game_hud",
+    "sprites": [
+     "hourglass_icon"
+    ],
+    "text": "01:14 (initial literal)",
+    "enactor": "not read",
+    "never_click": false,
+    "evidence": [
+     "0x1006ae04e InitLayout: \"01:14\"",
+     "0x1006ae14a InitLayout: \"hourglass_icon\""
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "hud_backgrounds",
+    "screen": "CGameHudScreen_Tablet",
+    "cls": "CSprite",
+    "name": "",
+    "button": false,
+    "touch": false,
+    "texture": "in_game_hud",
+    "sprites": [
+     "blue_hud_bg",
+     "blue_tablet_hud"
+    ],
+    "enactor": "not clicked; big containers are not HUD covers",
+    "never_click": false,
+    "evidence": [
+     "0x1006ad98b InitLayout: \"blue_hud_bg\"",
+     "0x1006ada35 InitLayout: \"blue_tablet_hud\""
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "shop_card",
+    "screen": "CTowerSelectionScreen_Tablet",
+    "cls": "CTowerSelectionButtons",
+    "name": "",
+    "button": false,
+    "touch": false,
+    "texture": "in_game_hud",
+    "sprites": [
+     "<TowerIcons.json Items[tower]>",
+     "<icon>_greyed",
+     "energy_icon"
+    ],
+    "states": {
+     "0": "available",
+     "1": "unavailable: no limited towers left, or the card's cost mode +0x1d8 says unaffordable (0 cash: CanAffordTower; 1 energy +0x1e0; 2 inventory count 0)",
+     "3": "unavailable (the branch at 0x10057708a)",
+     "greyed": "icon texture <icon>_greyed"
+    },
+    "member": "CTowerSelectionButtons +0x158 std::string tower name, +0x170 icon, +0x148 tower flag, +0x1a0 availability",
+    "extra": {
+     "tower": "+0x158 (the match's tower-list string, e.g. BananaFarm)",
+     "icon": "+0x170",
+     "tower_flag": "+0x148",
+     "availability": "+0x1a0: CheckTowerAvailability (0 available)",
+     "available": "availability == 0"
+    },
+    "order": "card i = element i of the match's tower list (vector<string> at GSP+0x1c8 -> +0x1d0 -> +0x188), i.e. the loadout order; a CDynamicScroller item, not a button",
+    "action": "the CDynamicScroller takes the touch -> CTowerSelectionScreen::ScrollerClickedItem: nothing when a TowerPlacementScreen is drawn or the card's +0x1a0 != 0; else StartPlacement: unloads TowerUpgradeScreen, loads TowerPlacementScreen (z -2) with the ghost",
+    "enactor": "PlaceTower: the card whose extra.tower is the tower (its index = its loadout index, checked); refused when extra.available is False / greyed; clicked at its centre",
+    "never_click": false,
+    "evidence": [
+     "0x1006c25a1 CTowerSelectionScreen_Tablet::CreateTowerScroller: the tower list [GSP+0x1c8]+0x1d0 +0x188",
+     "0x1006c25a8 CreateTowerScroller: element i = [vec + 24*i] (std::string)",
+     "0x1006c263f CreateTowerScroller: StringToFlag(that string)",
+     "0x1006c2426 CreateTowerScroller: TowerIcons.json Items[name] -> the icon (in_game_hud, 0x1006c2690)",
+     "0x1006c274f CreateTowerScroller: CTowerSelectionButtons ctor; 0x1006c286a CDynamicScroller::AddItem",
+     "0x100310a3f ctor: +0x148 flag; 0x100310636 +0x158 name; 0x100310641 +0x170 icon (gen_layout ui.shop_*)",
+     "0x1005765a0 UpdateTowerAvailability: +0x1a0 = CheckTowerAvailability; 0x1005767de <icon>_greyed",
+     "0x1005770af CheckTowerAvailability: 1 when GetLimitedTowersRemaining == 0; 0x1005770c4 +0x1d8 cost mode",
+     "0x100577607 ScrollerClickedItem: cmp [card+0x1a0], 0 (unavailable: no placement)",
+     "0x1005775b8 ScrollerClickedItem: a TowerPlacementScreen in state 2 blocks",
+     "0x1005772df StartPlacement: \"TowerUpgradeScreen\" unloaded (0x100577319)",
+     "0x100577483 StartPlacement: CBaseScreen::Load(TowerPlacementScreen, z -2 at 0x100577475)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "ability_button",
+    "screen": "CTowerSelectionScreen_Tablet",
+    "cls": "CAbilityButton",
+    "name": "Ability",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "<AbilityIcons.json Items[tower][k].Icon>",
+     "<AltIcon>"
+    ],
+    "member": "CAbilityButton: a CSpriteButton (+0x240 / +0x278 / +0x258 parts), +0x270 the weapons count checked",
+    "order": "one per AbilityIcons.json item of the match's towers (CreateAbilityScroller), in the ability scroller of the shop screen (not in the tower panel)",
+    "action": "CTowerSelectionScreen::ButtonPressed: name \"Ability\", +0x270 != 0 -> CAbilityButton::FireWeapon -> FireNextWeapon: the button's NEXT ready weapon among every tower of that ability (not a chosen tower)",
+    "enactor": "UseAbility: the CAbilityButton whose sprite is the tower type's AbilityIcons icon; no tower panel needed",
+    "never_click": false,
+    "notes": "which tower's weapon fires is the button's set order, not the action's tower_id: the memory predicate reads the asked tower",
+    "evidence": [
+     "0x1006c13f3 CreateAbilityScroller: AbilityIcons.json, \"Items\" / \"Type\" / \"Icon\" / \"AltIcon\"",
+     "0x1006c1abc CreateAbilityScroller: \"Ability\" (the button name)",
+     "0x1006c1b77 CreateAbilityScroller: CAbilityButton::CAbilityButton",
+     "0x10033be76 CAbilityButton ctor: CSpriteButton base with the icon sprite",
+     "0x100576e0f CTowerSelectionScreen::ButtonPressed: name == \"Ability\" (0x6c696241 / 0x7974696c)",
+     "0x100576e6d ButtonPressed: cmp [btn+0x270], 0",
+     "0x100576e7f ButtonPressed: jmp CAbilityButton::FireWeapon",
+     "0x10033c159 FireWeapon: jmp FireNextWeapon"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "send_cell",
+    "screen": "CBloonSpawningScreen_Tablet",
+    "cls": "CBloonButton",
+    "name": "BloonSet",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "tower_thumbs_box",
+     "bloon_padlock",
+     "<the set's bloon icon>"
+    ],
+    "text": "cost \"%s$%d\", income change \"%s$%.1f\", count \"%lu\"",
+    "member": "CBloonButton +0x240 SBloonSetInfo* (looked up by \"<set>.bloonset\"), its +0x10 bloon type; +0x250 lock",
+    "extra": {
+     "bloon_flag": "SBloonSetInfo+0x10",
+     "bloon": "BLOON_TYPE_FLAGS name",
+     "locked": "+0x250 lock sprite shown"
+    },
+    "order": "column c of the scroller = CBloonButtonScrollerItem c holding BloonSets.json Top[c] (first, the upper row) then Bottom[c]; at least 4 items (empty items pad); the cell itself carries only the bloon type",
+    "action": "CBloonSpawningScreen::ButtonPressed (callbacks 0x80000000f + 0x4 / 0x10 / 0x2 when +0x370)",
+    "enactor": "SendBloons: the cell at (column of the set, its row) checked to carry the set's bloon type; refused when disabled / locked",
+    "never_click": false,
+    "evidence": [
+     "0x10069b71d CBloonSpawningScreen_Tablet::CreateScroller: BloonSets.json; \"Top\" 0x10069b792, \"Bottom\" 0x10069b827",
+     "0x10069b8d4 CreateScroller: columns = max(len(Top), len(Bottom))",
+     "0x10069b920 CreateScroller: one CBloonButtonScrollerItem per column (0x10069bcaf AddItem)",
+     "0x10069b953 CreateScroller: inner loop row 0 = Top[c], row 1 = Bottom[c] (ReadIfExists 0x10069b97a)",
+     "0x10069ba05 CreateScroller: name + \".bloonset\" (movabs .bloonse + t) -> SBloonSetInfo lookup",
+     "0x10069ba70 CreateScroller: \"BloonSet\" = the button name; 0x10069bb2a CBloonButton ctor",
+     "0x10069bb9b CreateScroller: the cell's CSprite part parented to the column item",
+     "0x10069bd0a CreateScroller: items padded to 4 (cmp eax, 3; empty CBloonButtonScrollerItem)",
+     "0x1003388b8 CBloonButton ctor: +0x240 = SBloonSetInfo* (gen_layout ui.bloonbtn_set)",
+     "0x100338a91 CBloonButton ctor: \"bloon_padlock\"; 0x1003394dc Lock shows +0x250",
+     "game_data/Assets/JSON/ScreenDefinitions/BloonSpawningScreen/BloonSets.json"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "prev_page",
+    "screen": "CBloonSpawningScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "PrevPage",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "left_arrow"
+    ],
+    "member": "CBloonSpawningScreen_Tablet +0x2f8",
+    "action": "ButtonPressed \"PrevPage\": scroll = min(pos + 4, -1.5) (CDynamicScroller::SetIncrementalScroll)",
+    "enactor": "send paging: clicked until the set's column is between the chevrons",
+    "never_click": false,
+    "evidence": [
+     "0x10069bd24 CreateScroller: \"PrevPage\", in_game_hud \"left_arrow\" (0x10069bd54)",
+     "0x10069bd9c CreateScroller: +0x2f8 = the button",
+     "0x10069cc05 ButtonPressed: name == PrevPage",
+     "0x10069cc60 ButtonPressed: pos + 4 (f=4), minss with -1.5"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "next_page",
+    "screen": "CBloonSpawningScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "NextPage",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "right_arrow"
+    ],
+    "member": "CBloonSpawningScreen_Tablet +0x300",
+    "action": "ButtonPressed \"NextPage\": scroll = max(pos - 4, -1.5 - (items - 4 - 0.01))",
+    "enactor": "send paging",
+    "never_click": false,
+    "evidence": [
+     "0x10069befe CreateScroller: \"NextPage\", \"right_arrow\" (0x10069bf2e)",
+     "0x10069bf76 CreateScroller: +0x300",
+     "0x10069cc41 ButtonPressed: NextPage",
+     "0x10069cc8f ButtonPressed: items - 4 - 0.01; pos - 4"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "camo_toggle",
+    "screen": "CBloonSpawningScreen_Tablet",
+    "cls": "CToggleButton",
+    "name": "Camo",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "tower_thumbs_box",
+     "bloon_type_toggle",
+     "bloon_padlock"
+    ],
+    "text": "label \"Camo\" (g_UIGreenText); \"%lu\" the unlock round",
+    "member": "CBloonSpawningScreen_Tablet +0x308; CToggleButton +0x240 on sprite, +0x248 lock sprite",
+    "extra": {
+     "on": "(+0x240)->shown",
+     "locked": "(+0x248)->shown"
+    },
+    "action": "CToggleButton::Toggle (Lock / Unlock by the rules' camo unlock round)",
+    "enactor": "SendBloons camo=: clicked when extra.on differs and not locked",
+    "never_click": false,
+    "evidence": [
+     "0x10069c686 InitLayout: \"Camo\"; 0x10069c6e8 CToggleButton ctor; 0x10069c6ed +0x308",
+     "0x10069c6c0 InitLayout: the unlock round CCryptVar rules +0x32c",
+     "0x1004b2854 ctor: \"bloon_type_toggle\"",
+     "0x1004b28e2 ctor: \"bloon_padlock\" -> +0x248",
+     "0x1004b2b48 IsOn +0x240; 0x1004b2b38 IsLocked +0x248"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "regen_toggle",
+    "screen": "CBloonSpawningScreen_Tablet",
+    "cls": "CToggleButton",
+    "name": "Regen",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "tower_thumbs_box",
+     "bloon_type_toggle",
+     "bloon_padlock"
+    ],
+    "text": "label \"Regen\"; \"%lu\" the unlock round",
+    "member": "CBloonSpawningScreen_Tablet +0x310",
+    "extra": {
+     "on": "(+0x240)->shown",
+     "locked": "(+0x248)->shown"
+    },
+    "enactor": "SendBloons regrow=",
+    "never_click": false,
+    "evidence": [
+     "0x10069c8a4 InitLayout: \"Regen\"; 0x10069c8f9 ctor; 0x10069c8fe +0x310",
+     "0x10069c8d4 InitLayout: the unlock round rules +0x33c"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "income_button",
+    "screen": "CIncomeBoostScreen_Tablet",
+    "cls": "CIncomeBoostButton",
+    "name": "Income",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "income_button_yellow",
+     "income_button_green_timer_fill",
+     "cash_bonus_arrow"
+    ],
+    "text": "\"+%lu\" (boost), \"$%lu\" (cost); title \"Income Boost\"",
+    "member": "CIncomeBoostButton +0x260 cost, +0x270 boost (CCryptVar<uint>), +0x280 cooldown",
+    "extra": {
+     "cost": "+0x260",
+     "boost": "+0x270",
+     "index": "IncomeBoostButtons.json Buttons order of (cost, boost)"
+    },
+    "count": "4 (the data file)",
+    "order": "one per IncomeBoostButtons.json \"Buttons\" row, in order",
+    "action": "CIncomeBoostScreen::ButtonPressed; IsReady = under the max income and (now - last use) >= cooldown",
+    "enactor": "IncomeBoost(index): the button whose extra.index is the index (else whose (cost, boost) is the row)",
+    "never_click": false,
+    "evidence": [
+     "0x1006dbefa CIncomeBoostScreen_Tablet::InitLayout: IncomeBoostButtons.json \"Buttons\" (Cost 0x1006dc072, Boost 0x1006dc0ad, Cooldown 0x1006dc0e8)",
+     "0x1006dc166 InitLayout: \"Income\" (every button's name); 0x1006dc195 CIncomeBoostButton ctor",
+     "0x1003493ea / 0x100349401 ctor: +0x260 cost / +0x270 boost (gen_layout ui.boost_*)",
+     "0x100349366 ctor: \"income_button_yellow\"; 0x100349548 \"+%lu\"; 0x100349723 \"$%lu\"",
+     "0x100349c3a IsReady: IsUnderMaxIncome and GetIncomeChangeUseTime vs +0x280"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "panel_screen",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CTowerUpgradeScreen_Tablet",
+    "name": "",
+    "button": false,
+    "touch": true,
+    "member": "+0x4f8 CBaseTower* the selected tower (screen extra tower_id / tower_flag / tower_type)",
+    "extra": {
+     "tower_id": "(+0x4f8)+0x110",
+     "tower_flag": "(+0x4f8)+0x118"
+    },
+    "action": "Input: a touch on another tower switches the panel to it (+0x4f8, SetSelected); a touch on no tower clears the selection and unloads the panel; HandleEvent(CTowerRemovedEvent) closes it",
+    "enactor": "the panel identity check (tower_id against the importer's id map) before any panel button",
+    "never_click": false,
+    "evidence": [
+     "0x1006c8684 Init: +0x4f8 = IScreenData+0x8",
+     "0x1006ca342 Input: CTowerManager::HitTestTouch",
+     "0x1006ca3d3 Input: +0x4f8 = the other tower",
+     "0x1006ca358 Input: ClearSelected; 0x1006ca431 Unload",
+     "0x1006cd940 HandleEvent(CTowerRemovedEvent)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "upgrade_button",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": null,
+    "name_pattern": "^(FirstUpgrade|SecondUpgrade)$",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "upgrade_box_red_greyscale",
+     "upgrade_box_greyscale",
+     "upgrade_path_bg",
+     "upgrade_path_green_cell"
+    ],
+    "states": {
+     "0": "available: colour g_UIGreenText, SetDisabled(false), name + cost shown",
+     "1": "CAN'T\\nAFFORD (name text), red, disabled",
+     "2": "no change",
+     "3": "UPGRADE\\nPATH\\nCLOSED, red, disabled",
+     "4": "LOCKED, red, disabled, icon alpha 0.4",
+     "5": "XP TO\\nUNLOCK, red, disabled, fill bar",
+     "6": "MAX\\nUPGRADES, grey (0xaf), disabled",
+     "rule": "the button is enabled exactly in state 0: Widget.enabled is the availability; the Tablet panel never uses the upgrade_box_green / _red / _grey textures (those are CTowerUpgradeButtons, the phone panel)"
+    },
+    "member": "CTowerUpgradeScreen_Tablet +0x430 (path 0) / +0x438 (path 1) CTowerUpgradeButtons_Tablet; its +0xf8 = the button; texts +0x138 \"Current\", +0x140 the upgrade name (\"Next\" initial), +0x148 the cost, +0x150 the state (\"State\" initial)",
+    "action": "ButtonPressed \"FirstUpgrade\" / \"SecondUpgrade\": CalculateUpgradeCost -> CTowerManager::UpgradeTower (the Temple sacrifice asks a ConfirmationScreen first: DO IT! / CANCEL, ConfirmYes)",
+    "enactor": "UpgradeTower(path): FirstUpgrade (path 0) / SecondUpgrade (path 1) inside the panel; disabled -> refused with the panel's state text",
+    "never_click": false,
+    "evidence": [
+     "0x1006c9532 / 0x1006c9567 CTowerUpgradeScreen_Tablet::Init: CTowerUpgradeButtons_Tablet -> +0x430 / +0x438",
+     "0x1002e63e7 CTowerUpgradeButtons_Tablet ctor: \"FirstUpgrade\" / \"SecondUpgrade\" (0x1002e63ee) by the path",
+     "0x1002e6429 ctor: in_game_hud \"upgrade_box_red_greyscale\"; 0x1002e6468 CSpriteButton ctor",
+     "0x1002e6376 ctor: \"upgrade_box_greyscale\"; 0x1002e6a9f \"Current\"; 0x1002e6bcf \"Next\"; 0x1002e6d0e \"State\"",
+     "0x1002e74d3 SetAvailability: jump table 0x1002e7bac over states 0..6",
+     "0x1002e74f8 state 0: g_UIGreenText; 0x1002e751c SetDisabled(false)",
+     "0x1002e7688 state 1: \"CAN'T\\nAFFORD\" (0x100b6eb9c); 0x1002e767d SetDisabled(true)",
+     "0x1002e7798 state 3: \"UPGRADE\\nPATH\\nCLOSED\" (0x100b6eba9)",
+     "0x1002e7845 state 4: \"LOCKED\"",
+     "0x1002e7a50 state 5: \"XP TO\\nUNLOCK\" (0x100b6ebca)",
+     "0x1002e797e state 6: \"MAX\\nUPGRADES\" (0x100b6ebbd), colour (0xaf, 0xaf, 0xaf)",
+     "0x1006cb0ec ButtonPressed: \"FirstUpgrade\"; 0x1006cb27d \"SecondUpgrade\"; 0x1006cb3e5 UpgradeTower"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "sell_button",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "Sell",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "sell_box"
+    ],
+    "member": "CTowerUpgradeScreen_Tablet +0x3d8; the sell price text +0x4d8",
+    "action": "ButtonPressed \"Sell\" (cmp 0x6c6c6553): CalculateTowerSellCost -> CTowerManager::SoldTower",
+    "enactor": "SellTower: only on the panel whose tower_id is the asked tower's",
+    "never_click": false,
+    "evidence": [
+     "0x1006c9234 Init: \"Sell\"; 0x1006c925e in_game_hud \"sell_box\"; 0x1006c92b4 ctor; 0x1006c92b9 +0x3d8",
+     "0x1006c93e9 Init: +0x4d8 the price CTextObject",
+     "0x1006cac29 ButtonPressed: name == \"Sell\"",
+     "0x1006cb06e ButtonPressed: CalculateTowerSellCost; 0x1006cbddc CTowerManager::SoldTower"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "target_box",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "target_box"
+    ],
+    "text": "\"Target: \" + FlagToString(target modes, tower+0x244), e.g. \"Target: First\"; mode 0x40 -> \"Set Target\"; 0x80 -> \"Follow Mouse\" / \"Follow Touch\"; 0x400 -> FlagToString(0x400)",
+    "member": "CTowerUpgradeScreen_Tablet +0x3a8 (the box, an UNNAMED button); +0x4d0 its child CTextObject",
+    "action": "none by name (only PrevTargetMode / NextTargetMode / SetManualTarget act)",
+    "enactor": "SetTargeting: the mode is read from this text (prefix \"Target: \" stripped)",
+    "never_click": false,
+    "notes": "not created when the mode is one of 0x2b0 and the tower type's mode list has < 2 entries",
+    "evidence": [
+     "0x1006cf5c2 SetupTargetModeButton: the name string zeroed; passed as the name at 0x1006cf782",
+     "0x1006cfd7f SetupTargetModeButton: static sprite in_game_hud \"target_box\"",
+     "0x1006cf78f CSpriteButton ctor; 0x1006cf794 +0x3a8",
+     "0x1006cf676 \"Target: \" + FlagToString(2, [tower+0x244]) (0x1006cf6b2, append 0x1006cf6d7)",
+     "0x1006cf661 mode 0x40 \"Set Target\"; 0x1006cf5ed / 0x1006cf5f4 \"Follow Mouse\" / \"Follow Touch\" (0x80)",
+     "0x1006cf632 mode 0x400 FlagToString(2, 0x400)",
+     "0x1006cf88f CTextObject; 0x1006cf894 +0x4d0; 0x1006cf8c2 parented to the box",
+     "0x1006cf588 test mode, 0x2b0; 0x1006cf5a4 mode list size < 8 bytes"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "prev_target",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "PrevTargetMode",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "arrow"
+    ],
+    "member": "+0x3b0",
+    "action": "ChangeTargetMode(-1): the previous mode of the tower's list (wraps)",
+    "enactor": "not used (NextTargetMode cycles)",
+    "never_click": false,
+    "notes": "only when the tower's mode list has more than one entry",
+    "evidence": [
+     "0x1006cf963 SetupTargetModeButton: mode list (+0x248..+0x250) > 4 bytes",
+     "0x1006cf98c \"PrevTargetMode\"",
+     "0x1006cf9b8 +0x3b0",
+     "0x1006cfe09 static sprite \"arrow\"",
+     "0x1006cae5c ButtonPressed: PrevTargetMode -> ChangeTargetMode(-1) (0x1006caec7)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "next_target",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "NextTargetMode",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "arrow"
+    ],
+    "member": "+0x3b8",
+    "action": "ChangeTargetMode(+1): the next mode of the tower's mode list (+0x248, else the type's +0x1b0), wrapping; CBaseTower::SetTargetMode",
+    "enactor": "SetTargeting: clicked until the target_box text reads the mode",
+    "never_click": false,
+    "evidence": [
+     "0x1006cfb4a \"NextTargetMode\"; 0x1006cfb76 +0x3b8",
+     "0x1006caf48 ButtonPressed: ChangeTargetMode(1)",
+     "0x1006cc36e ChangeTargetMode: the tower's vector +0x248 (else STowerInfo +0x1b0)",
+     "0x1006cc3ce ChangeTargetMode: index + dir modulo the count",
+     "0x1006cc3f6 CBaseTower::SetTargetMode"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "info_button",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "Info",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "info_icon"
+    ],
+    "member": "+0x448",
+    "enactor": "never clicked (the upgrade info box)",
+    "never_click": true,
+    "evidence": [
+     "0x1006c8bf2 Init: \"Info\"; 0x1006c8c16 \"info_icon\"; 0x1006c8c6a +0x448",
+     "0x1006caed1 ButtonPressed: Info toggles the CTowerUpgradeInfoBox"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "switch_hand",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "SwitchHand",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "tower_thumbs_box",
+     "boomerang_hand_switch_icon"
+    ],
+    "member": "+0x3c8",
+    "enactor": "never clicked",
+    "never_click": true,
+    "evidence": [
+     "0x1006c8d13 Init: \"SwitchHand\"; 0x1006c8d87 +0x3c8",
+     "0x1006caf43 ButtonPressed: SwitchHand"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "set_manual_target",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "SetManualTarget",
+    "button": true,
+    "touch": true,
+    "action": "OpenManualTargetScreen",
+    "enactor": "never clicked (owner rule: no manual aim)",
+    "never_click": true,
+    "evidence": [
+     "0x1006ce57e SetupManualTargetButton",
+     "0x1006cae66 ButtonPressed: \"SetManualTarget\" -> OpenManualTargetScreen (0x1006cae7c)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "collect_balance",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": "CollectBalance",
+    "button": true,
+    "touch": true,
+    "action": "CollectBalance (bank)",
+    "enactor": "never clicked (WithdrawBank unsupported)",
+    "never_click": true,
+    "evidence": [
+     "0x1006cdde8 SetupBankButton",
+     "0x1006cae9b ButtonPressed: \"CollectBalance\""
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "flight_mode",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": null,
+    "name_pattern": "^(Next|Prev)FlightMode$",
+    "button": true,
+    "touch": true,
+    "action": "ChangeFlightMode",
+    "enactor": "never clicked",
+    "never_click": true,
+    "evidence": [
+     "0x1006ce8f8 / 0x1006cefa5 / 0x1006cf1e6 SetupFlightModeButton",
+     "0x1006cb41b ButtonPressed: ChangeFlightMode"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "placement_trash",
+    "screen": "CTowerPlacementScreen",
+    "cls": "CSpriteButton",
+    "name": "Trash",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_hud",
+    "sprites": [
+     "bin"
+    ],
+    "member": "CTowerPlacementScreen +0x238 the ghost tower (screen extra placement_valid)",
+    "enactor": "a field point under it is refused (HUD cover); the ghost's verdict is read before the field click",
+    "never_click": true,
+    "evidence": [
+     "0x100539b14 CTowerPlacementScreen::Init: \"Trash\"; 0x100539ac2 in_game_hud \"bin\"",
+     "0x100539d39 Init: +0x238 the ghost (gen_layout ui.place_ghost)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "tower_target_screen",
+    "screen": "CTowerTargetScreen",
+    "cls": "CTowerTargetScreen",
+    "name": "",
+    "button": false,
+    "touch": true,
+    "action": "loaded by a TargetTower power (z -5); a tap on a tower picks it (CPickedTowerTargetEvent)",
+    "enactor": "ActivatePower TargetTower: the tower's field point is clicked while it is up",
+    "never_click": false,
+    "evidence": [
+     "0x1004651b3 CPowerButton::ButtonPressed: \"TowerTargetScreen\"",
+     "0x100465288 Load (z -5 at 0x10046527a)",
+     "0x100465163 Subscribe(CPickedTowerTargetEvent)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "manual_target_screen",
+    "screen": "CManualTargetScreen",
+    "cls": "CManualTargetScreen",
+    "name": "",
+    "button": false,
+    "touch": true,
+    "action": "Input takes a field tap as the aim point; unloads on won / lost / disconnect",
+    "enactor": "closed by Escape before any other click (TOWER_PANEL_CLASSES); never opened",
+    "never_click": false,
+    "evidence": [
+     "0x1004e4cd2 CManualTargetScreen::Input",
+     "0x1004e4e7a / 0x1004e4ecc / 0x1004e4f1e HandleEvent",
+     "tests/live/fixtures/ui/screen_definitions_index.json: CManualTargetScreen builds no buttons"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "rules_continue",
+    "screen": "CRuleSetPopup",
+    "cls": "CSpriteButton",
+    "name": "Continue",
+    "button": true,
+    "touch": true,
+    "texture": "rule_icons",
+    "sprites": [
+     "club_room_close",
+     "blue_close_icon"
+    ],
+    "action": "ButtonPressed \"Continue\": CInput::ResetInput, closes the popup",
+    "enactor": "the guard's close widget of CRuleSetPopup (always closed first)",
+    "never_click": false,
+    "evidence": [
+     "0x100469237 CRuleSetPopup::Init: \"Continue\"; 0x100469204 / 0x10046920b \"club_room_close\" / \"blue_close_icon\" (one of the two by a condition); 0x100469284 CSpriteButton ctor",
+     "0x100469d43 ButtonPressed: name == \"Continue\" (movabs); 0x100469d56 ResetInput"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "rules_dont_show",
+    "screen": "CRuleSetPopup",
+    "cls": "CColouredButton",
+    "name": "DontShowCheck",
+    "button": true,
+    "touch": true,
+    "texture": "in_game_pop_ups",
+    "sprites": [
+     "check_box",
+     "check_box_tick"
+    ],
+    "text": "\"Don't show again\"",
+    "enactor": "never clicked (a persisted setting)",
+    "never_click": true,
+    "evidence": [
+     "0x100469566 Init: \"DontShowCheck\"; 0x10046958c CColouredButton ctor",
+     "0x1004696c7 \"Don't show again\"",
+     "0x100469793 \"check_box\"; 0x10046984f \"check_box_tick\"",
+     "0x100469d97 ButtonPressed: DontShowCheck"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "confirm_yes",
+    "screen": "CConfirmationScreen",
+    "cls": "CFlashingButton",
+    "name": "ConfirmYes",
+    "button": true,
+    "touch": true,
+    "sprites": [
+     "<IScreenData compound: In Game Pop Ups/ingame_ok_button.json | Main Menu/get_now_button.json | Lobby Screen/ready_button_active.json>"
+    ],
+    "text": "the data's yes text",
+    "action": "HandleButton \"ConfirmYes\" -> the delegate; in a match after the HUD's Quit: CGameHudScreen::Quit = SURRENDER",
+    "enactor": "NEVER clicked by the enactor",
+    "never_click": true,
+    "evidence": [
+     "0x10059e219 CConfirmationScreen::Init: \"ConfirmYes\"; 0x10059e279 CFlashingButton ctor",
+     "0x10059e179 / 0x10059e180 Init: \"ingame_no_button.json\" / \"ingame_ok_button.json\" (In Game Pop Ups)",
+     "0x10059eea0 HandleButton: name == ConfirmYes",
+     "0x1006aed74 CGameHudScreen_Tablet::ButtonPressed: Quit"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "confirm_no",
+    "screen": "CConfirmationScreen",
+    "cls": "CFlashingButton",
+    "name": "ConfirmNo",
+    "button": true,
+    "touch": true,
+    "sprites": [
+     "<IScreenData compound; the surrender data: ingame_cancel_button.json>"
+    ],
+    "text": "title \"SURRENDER?\" / \"QUIT?\", body \"Are you sure you want to surrender and lose the game?\"",
+    "action": "HandleButton \"ConfirmNo\" -> the delegate (no surrender), the popup closes",
+    "enactor": "the guard's close widget of CConfirmationScreen",
+    "never_click": false,
+    "evidence": [
+     "0x10059e452 Init: \"ConfirmNo\"; 0x10059e4b5 CFlashingButton ctor",
+     "0x10059ef14 HandleButton: ConfirmNo",
+     "0x10056ee2f CGameHudScreen::ShowSurrenderConfirmation: \"SURRENDER?\"; 0x10056ee1c the body text",
+     "0x10056ee49 ShowSurrenderConfirmation: \"ingame_cancel_button.json\""
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "end_home",
+    "screen": "CEndGameScreen",
+    "cls": "CFlashingButton",
+    "name": "Home",
+    "button": true,
+    "touch": true,
+    "sprites": [
+     "In Game Pop Ups/ingame_home_button.json"
+    ],
+    "text": "\"HOME\"",
+    "action": "HandleButton: logs endGameButtonPressed, leaves the match screens",
+    "enactor": "never clicked by the enactor (the navigator leaves); an end screen refuses every action",
+    "never_click": false,
+    "evidence": [
+     "0x1001debc1 CEndGameScreen::Init: \"Home\"; 0x1001debef \"ingame_home_button.json\"; 0x1001ded13 \"HOME\"",
+     "0x1001dec7f CFlashingButton ctor (screen_definitions_index)",
+     "0x1001dc812 HandleButton: endGameButtonPressed"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "end_other",
+    "screen": "CEndGameScreen",
+    "cls": "CFlashingButton",
+    "name": null,
+    "name_pattern": "^(Upgrades|Everyplay|Report)$",
+    "button": true,
+    "touch": true,
+    "enactor": "never clicked",
+    "never_click": true,
+    "evidence": [
+     "0x1001dedcf \"Upgrades\" (ingame_upgrades_button.json); 0x1001df2ff \"Everyplay\"; 0x1001df495 \"Report\""
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "win_home",
+    "screen": "CWinScreen",
+    "cls": "CFlashingButton",
+    "name": "Home",
+    "button": true,
+    "touch": true,
+    "enactor": "as end_home",
+    "never_click": false,
+    "evidence": [
+     "0x1005465e7 CWinScreen::Init CFlashingButton \"Home\" (screen_definitions_index.json)",
+     "0x100548218 CWinScreen::HandleButton"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "gameover_home",
+    "screen": "CGameOverScreen",
+    "cls": "CFlashingButton",
+    "name": "Home",
+    "button": true,
+    "touch": true,
+    "enactor": "as end_home",
+    "never_click": false,
+    "evidence": [
+     "0x1004b9cb4 CGameOverScreen::CreateAdditionalInfo CFlashingButton \"Home\" (screen_definitions_index.json)",
+     "0x1004bb602 CGameOverScreen::HandleButton"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "canned_chat",
+    "screen": "CCannedChatScreen",
+    "cls": "CSpriteButton",
+    "name": null,
+    "name_pattern": "^(CannedChat_Selection|Set_Prev|Set_Next|)$",
+    "button": true,
+    "touch": true,
+    "enactor": "never clicked; its widgets are not HUD covers of the field unless they are drawn over the point",
+    "never_click": true,
+    "evidence": [
+     "0x1003bf419 CCannedChatScreen::Init: CCannedChatChoices::CCannedChatChoices",
+     "0x1003bcb7a CCannedChatChoices: \"CannedChat_Selection\"; 0x1003bcf06 / 0x1003bd053 \"Set_Prev\" / \"Set_Next\" (CSpriteChangeButton); 0x1003bd7c7 / 0x1003bd87e unnamed choices (screen_definitions_index)"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "borders",
+    "screen": "CInGameBorders",
+    "cls": "CSprite",
+    "name": "",
+    "button": false,
+    "touch": false,
+    "texture": "in_game_edges",
+    "sprites": [
+     "in_game_edge_left",
+     "in_game_edge_right"
+    ],
+    "enactor": "not clicked",
+    "never_click": false,
+    "evidence": [
+     "0x1004565e3 CInGameBorders::Init: \"in_game_edge_left\"; 0x100456683 \"in_game_edge_right\"",
+     "0x100456727 / 0x1004567a5 CColouredQuad"
+    ],
+    "confirmed_in_tree": false
+   }
+  ],
+  "rules": {
+   "send_grid": {
+    "rule": "column c of the send scroller holds BloonSets.json Top[c] (row 0, the upper) over Bottom[c] (row 1); a column with no Bottom entry has one cell; the scroller has max(len(Top), len(Bottom)) columns, at least 4; a cell is told by its column (the x order of the column items) and row (y order in its column), and must carry the set's bloon type",
+    "top": [
+     "RedGroup1",
+     "BlueGroup1",
+     "GreenGroup1",
+     "YellowGroup1",
+     "PinkGroup1",
+     "WhiteGroup1",
+     "BlackGroup1",
+     "ZebraGroup1",
+     "LeadGroup1",
+     "CeramicGroup1",
+     "MOABGroup1",
+     "BFBGroup1",
+     "ZOMGGroup1"
+    ],
+    "bottom": [
+     "BlueSpaced1",
+     "PinkSpaced1",
+     "BlackSpaced1",
+     "WhiteSpaced1",
+     "LeadSpaced1",
+     "ZebraSpaced1",
+     "RainbowSpaced1",
+     "RainbowGroup1",
+     "CeramicSpaced1",
+     "MOABSpaced1",
+     "BFBSpaced1",
+     "ZOMGSpaced1"
+    ],
+    "visible_columns": 4,
+    "page_step": 4,
+    "page": "NextPage: scroll = max(pos - 4, -1.5 - (ncols - 4 - 0.01)); PrevPage: min(pos + 4, -1.5) (SetIncrementalScroll, immediate); a column is on the page when its cells lie between the chevrons",
+    "evidence": [
+     "0x10069b586 CBloonSpawningScreen_Tablet::CreateScroller",
+     "0x10069cbe2 ButtonPressed",
+     "game_data/Assets/JSON/ScreenDefinitions/BloonSpawningScreen/BloonSets.json"
+    ]
+   },
+   "shop_order": {
+    "rule": "shop card i = the match's tower list element i (the loadout order); extra.tower is the card's own tower name (+0x158): the locator matches it and checks the index",
+    "evidence": [
+     "0x1006c25a1",
+     "0x1006c25a8",
+     "0x100310636"
+    ]
+   },
+   "upgrade_states": {
+    "rule": "Tablet panel: the FirstUpgrade / SecondUpgrade button is enabled exactly when the path is available (SetAvailability state 0); otherwise disabled and the state text names why (CAN'T\\nAFFORD, UPGRADE\\nPATH\\nCLOSED, LOCKED, XP TO\\nUNLOCK, MAX\\nUPGRADES)",
+    "texts": {
+     "1": "CAN'T\nAFFORD",
+     "3": "UPGRADE\nPATH\nCLOSED",
+     "4": "LOCKED",
+     "5": "XP TO\nUNLOCK",
+     "6": "MAX\nUPGRADES"
+    },
+    "evidence": [
+     "0x1002e7424 CTowerUpgradeButtons_Tablet::SetAvailability",
+     "0x1002e7bac jump table"
+    ]
+   },
+   "target_text": {
+    "prefix": "Target: ",
+    "manual_active": "Set Target",
+    "manual_passive": [
+     "Follow Mouse",
+     "Follow Touch"
+    ],
+    "source": "FlagToString(category 2 = target modes, tower +0x244): the TARGET_MODE_FLAGS names",
+    "cycle": "NextTargetMode = +1 over the tower's mode list (wraps)",
+    "evidence": [
+     "0x1006cf676",
+     "0x1006cf6b2",
+     "0x1006cc3ce"
+    ]
+   },
+   "power_name": {
+    "rule": "a power button is named \"Power_<flag>\" with <flag> = the power's type flag in decimal (= extra.power_flag)",
+    "evidence": [
+     "0x1006adce4",
+     "0x1006add0d"
+    ]
+   },
+   "never_click": "rows with never_click: the enactor refuses a click on a widget of such a row (Quit, ConfirmYes, Rules, Info, SwitchHand, SetManualTarget, CollectBalance, flight modes, Trash, DontShowCheck, the end screens' Upgrades / Everyplay / Report, canned chat)",
+   "popup_close": {
+    "CRuleSetPopup": "Continue",
+    "CConfirmationScreen": "ConfirmNo"
+   },
+   "end_screens": [
+    "CEndGameScreen",
+    "CWinScreen",
+    "CGameOverScreen"
+   ]
+  }
+ }
 }

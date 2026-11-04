@@ -9,11 +9,15 @@ Here nothing about the screen is assumed:
 * **Widgets** come from the live UI tree (``bloonsim.live.ui_tree``, agent A1): ``ui.snapshot() -> Snapshot(tick,
   widgets)``, each ``Widget(path, cls, name, text, rect, visible, enabled, depth, extra)``, ``rect`` in game screen
   units (512 x 384, origin top-left, y down: the space of the trace's touch points and of the CMap rects).
-  A widget is found by its name / text (:class:`UINames`, the names A1's inventory must confirm) under its screen's
-  root (the shop's ``CTowerSelectionScreen_Tablet``, the send panel's ``CBloonSpawningScreen_Tablet``, a selected
-  tower's ``CTowerUpgradeScreen_Tablet``), re-read before every click, its rect centre mapped to window points by the
-  injected ``to_window(x, y)`` (A1's one mapping: window frame, title bar, backing scale; read at each click, so a
-  moved window is followed).
+  A widget is found by the tokens of the binary-derived HUD table (``screens_spec.json`` key ``derived_hud``, read
+  from the 6.24 disassembly by hud-derived: each row's class, literal name, sprite, text and ``extra`` fields with
+  its evidence address; :class:`UINames` holds exactly those tokens and a test pins them to the table): never a
+  guessed name. Under its screen's root (the shop's ``CTowerSelectionScreen_Tablet``, the send panel's
+  ``CBloonSpawningScreen_Tablet``, a selected tower's ``CTowerUpgradeScreen_Tablet``), re-read before every click,
+  its rect centre mapped to window points by the injected ``to_window(x, y)`` (A1's one mapping: window frame, title
+  bar, backing scale; read at each click, so a moved window is followed). A widget that is not in the tree is
+  refused with the dumped list of the button-like widgets of that screen (``no input``); a widget of a
+  ``never_click`` row (Quit, ConfirmYes, Rules, Info, ...) is never clicked; an end screen refuses every action.
 * **The field** is mapped from the memory match record's CMap rect of OUR slot (:class:`FieldMap`): game =
   ``(x0 + x * (x1 - x0) / 240, y0 + y * (y1 - y0) / 320)`` for a side-local point, the inverse of
   ``importer.LiveContext.xy``. Real 512 x 384 matches record rect0 (16, 256, 0, 320) and rect1 (256, 496, 0, 320).
@@ -34,12 +38,18 @@ Here nothing about the screen is assumed:
   Enactor protocol). Every row / result carries ``evidence``: per step the widget (path, class, name, rect) or the
   field point, the game point, the window point, the tree tick, every Escape and why, the abort reason.
 
-Kinds (:data:`UI_KINDS`): PlaceTower (shop card by tower name -> the field point -> Escape when the placed tower's
-panel shows), UpgradeTower / SellTower / SetTargeting / UseAbility (the tower clicked at its memory position -> the
-panel in the tree, checked to be that tower's when the tree names it -> the button by name -> Escape), SendBloons
-(toggles by name, their state from the tree; pages via the chevrons until the cell shows; a disabled cell is refused),
-ActivatePower (the power button by name, then the field point / target tower), :class:`IncomeBoost` (the boost button,
-verified by the income rising), CollectAt (``MemoryActionPlanner``'s hover at the pickups' memory positions).
+Kinds (:data:`UI_KINDS`): PlaceTower (the shop card = the unnamed ``CTowerSelectionButtons`` whose ``extra.tower``
+is the tower, at its loadout index -> the field point after the ghost's verdict -> Escape when the placed tower's
+panel shows), UpgradeTower / SellTower / SetTargeting (the tower clicked at its memory position -> the panel in the
+tree, checked to be that tower's by its ``tower_id`` -> ``FirstUpgrade`` / ``SecondUpgrade`` (enabled exactly when the
+path is available: ``CTowerUpgradeButtons_Tablet::SetAvailability``; disabled -> refused with the panel's state text),
+``Sell``, ``NextTargetMode`` until the unnamed ``target_box``'s text reads ``Target: <mode>`` -> Escape), UseAbility
+(the shop screen's ``CAbilityButton`` "Ability" whose sprite is the tower type's AbilityIcons.json icon: no panel),
+SendBloons (``Camo`` / ``Regen`` by ``extra.on`` / ``locked``; the cell = column of the set in BloonSets.json, row Top /
+Bottom, checked to carry the set's bloon type; ``PrevPage`` / ``NextPage`` until the column is between them),
+ActivatePower (the ``CPowerButton`` "Power_<flag>" of the power, then the field point / target tower),
+:class:`IncomeBoost` (the ``CIncomeBoostButton`` "Income" of ``extra.index``, verified by the income rising),
+CollectAt (``MemoryActionPlanner``'s hover at the pickups' memory positions).
 Refused ``unsupported: <kind>``: SetAimPoint (owner rule: no manual-aim towers), WithdrawBank (no memory postcondition)
 and every kind of ``enact.UNSUPPORTED``.
 """
@@ -153,58 +163,147 @@ class FieldMap:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# widget names (A1's inventory must confirm every one)
+# the binary-derived HUD table (screens_spec.json ``derived_hud``) and the tokens the locators use
 # ------------------------------------------------------------------------------------------------------------------
+SPEC_PATH = Path(__file__).with_name("screens_spec.json")
+_DERIVED: dict[str, Any] | None = None
+
+
+def derived_hud(path: str | Path | None = None) -> dict[str, Any]:
+    """The ``derived_hud`` key of ``screens_spec.json`` (rows with evidence, the rules), cached; ``{}`` without it."""
+    global _DERIVED
+    if path is None and _DERIVED is not None:
+        return _DERIVED
+    try:
+        d = json.loads(Path(path or SPEC_PATH).read_text(encoding="utf-8")).get("derived_hud") or {}
+    except (OSError, ValueError):
+        d = {}
+    if path is None:
+        _DERIVED = d
+    return d
+
+
+def derived_rows(screen: str | None = None) -> list[dict[str, Any]]:
+    """The derived rows (of one screen class)."""
+    return [r for r in derived_hud().get("rows") or () if screen is None or r.get("screen") == screen]
+
+
+def derived_row(row_id: str) -> dict[str, Any]:
+    """One derived row by id (``KeyError`` when the table has no such row)."""
+    for r in derived_rows():
+        if r.get("id") == row_id:
+            return r
+    raise KeyError(row_id)
+
+
+def row_matches(row: Mapping[str, Any], w: Any) -> bool:
+    """Is widget ``w`` an instance of derived row ``row`` (class, and the literal name or the name pattern)?"""
+    if str(getattr(w, "cls", "")) != row.get("cls"):
+        return False
+    name = str(getattr(w, "name", "") or "")
+    if row.get("name") is not None:
+        return name == row["name"]
+    pat = row.get("name_pattern")
+    return bool(pat and re.search(pat, name))
+
+
+def send_grid() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """BloonSets.json's Top / Bottom as the derived table carries them (``rules.send_grid``), else
+    ``screen.layout.SEND_TOP`` / ``SEND_BOTTOM`` (the same file, checked by a test)."""
+    g = (derived_hud().get("rules") or {}).get("send_grid") or {}
+    if g.get("top") and g.get("bottom"):
+        return tuple(g["top"]), tuple(g["bottom"])
+    from bloonsim.screen.layout import SEND_BOTTOM, SEND_TOP
+
+    return tuple(SEND_TOP), tuple(SEND_BOTTOM)
+
+
+def send_place(bloonset: str) -> tuple[int, int] | None:
+    """(column, row) of ``bloonset`` in the send scroller: column c holds Top[c] (row 0) over Bottom[c] (row 1)
+    (``CBloonSpawningScreen_Tablet::CreateScroller`` @0x10069b586); None: not a set of the grid."""
+    top, bottom = send_grid()
+    if bloonset in top:
+        return top.index(bloonset), 0
+    if bloonset in bottom:
+        return bottom.index(bloonset), 1
+    return None
+
+
 @dataclass(frozen=True)
 class UINames:
-    """What the enactor looks for in the tree. Names / texts are compared normalised (lower case, letters and digits
-    only), so "Monkey Apprentice" matches "MonkeyApprentice". The first name of each entry is A1's inventory (the
-    dylib's widget walk + ScreenDefinitions + the binary's button constructions, ui-tree-dylib hand-back
-    2026-11-04); the older guesses stay behind it. Located by ``extra`` (no name): the shop cards (unnamed
-    CTowerSelectionButtons, ``extra.tower``), the send cells (all named "BloonSet": ``extra.bloon`` + the row + the
-    order, :meth:`UIActionPlanner.send_cell`), the power buttons (``extra.power``), the income boosts (all named
-    "Income": ``extra.index``), the panel's tower (the panel screen's ``extra.tower_id`` / ``tower_type``)."""
+    """The tokens the enactor looks for in the tree: exactly the derived table's (``derived_hud`` rows; the test
+    ``test_names_are_the_derived_tables`` pins every one to its row). Names are compared exactly (the binary's
+    literals); a widget without a literal name is told by its class and ``extra`` fields: the shop cards (unnamed
+    CTowerSelectionButtons, ``extra.tower`` = the card's +0x158 tower name), the send cells (all "BloonSet": the
+    column / row of the set, checked by ``extra.bloon``), the power buttons ("Power_<flag>": ``extra.power`` /
+    ``power_flag``), the income boosts (all "Income": ``extra.index``), the panel's tower (the panel screen's
+    ``extra.tower_id``), the ability buttons (all "Ability": their sprite = the tower type's AbilityIcons icon), the
+    target mode box (unnamed: its sprite ``target_box``, its text ``Target: <mode>``)."""
 
     shop_screen: str = "CTowerSelectionScreen_Tablet"
     send_screen: str = "CBloonSpawningScreen_Tablet"
     income_screen: str = "CIncomeBoostScreen_Tablet"
-    #: a selected tower's panel (and the Mortar's target screen): ``live.actuate.TOWER_PANEL_CLASSES``
+    hud_screen: str = "CGameHudScreen_Tablet"
+    panel_screen: str = "CTowerUpgradeScreen_Tablet"
+    #: a selected tower's panel (and the manual target screen): ``live.actuate.TOWER_PANEL_CLASSES``
     panel_classes: str = TOWER_PANEL_CLASSES
     rules_popup: str = "CRuleSetPopup"
-    #: the class of a power button (the HUD's three)
+    confirm_popup: str = "CConfirmationScreen"
+    #: row shop_card
+    shop_card_cls: str = "CTowerSelectionButtons"
+    #: row power_button ("Power_%llu" of the power flag)
     power_button_cls: str = "CPowerButton"
-    upgrade: tuple[tuple[str, ...], tuple[str, ...]] = (
-        ("FirstUpgrade", "Upgrade0", "UpgradeButton0", "UpgradePath0", "Path0"),
-        ("SecondUpgrade", "Upgrade1", "UpgradeButton1", "UpgradePath1", "Path1"))
-    sell: tuple[str, ...] = ("Sell", "SellButton")
-    #: the targeting cycle button (A1: PrevTargetMode / NextTargetMode, the mode's text between them, read live)
-    target: tuple[str, ...] = ("NextTargetMode", "Target", "SetTarget", "TargetButton", "Targeting")
+    power_name_prefix: str = "Power_"
+    #: row upgrade_button (inside CTowerUpgradeButtons_Tablet)
+    upgrade: tuple[tuple[str, ...], tuple[str, ...]] = (("FirstUpgrade",), ("SecondUpgrade",))
+    upgrade_holder_cls: str = "CTowerUpgradeButtons_Tablet"
+    #: row sell_button
+    sell: tuple[str, ...] = ("Sell",)
+    #: rows next_target / prev_target; target_box (unnamed, sprite target_box, text "Target: <mode>")
+    target: tuple[str, ...] = ("NextTargetMode",)
     target_prev: tuple[str, ...] = ("PrevTargetMode",)
-    ability: tuple[str, ...] = ("Ability", "AbilityButton", "UseAbility")
+    target_box_sprite: str = "target_box"
+    target_prefix: str = "Target: "
+    #: the texts SetupTargetModeButton writes for the manual modes (0x40 / 0x80)
+    target_specials: tuple[tuple[str, str], ...] = (("Set Target", "ManualActive"), ("Follow Mouse", "ManualPassive"),
+                                                    ("Follow Touch", "ManualPassive"))
+    #: row ability_button (CTowerSelectionScreen_Tablet's ability scroller)
+    ability: tuple[str, ...] = ("Ability",)
+    ability_cls: str = "CAbilityButton"
+    #: rows prev_page / next_page / camo_toggle / regen_toggle
     next_page: tuple[str, ...] = ("NextPage",)
     prev_page: tuple[str, ...] = ("PrevPage",)
-    camo: tuple[str, ...] = ("Camo", "CamoToggle")
-    regrow: tuple[str, ...] = ("Regen", "Regrow", "RegenToggle", "RegrowToggle")
-    #: a popup's close widget (A1: CRuleSetPopup Continue, CEventsPanelPopup / CCrossPromoPopup Back,
-    #: CDisconnectScreen Ok; never DontShowCheck / Open / Quit: not in the list)
-    close: tuple[str, ...] = ("Continue", "Back", "Ok", "Close", "CloseButton", "X", "Okay", "Done", "Cancel", "No")
-    #: a boost button: ``extra.index`` (A1: every button is named "Income"), else one of these with ``{i}`` = its
-    #: index, else the text "+<boost>"
-    boost: tuple[str, ...] = ("IncomeBoost{i}", "Boost{i}", "BoostButton{i}")
-    #: the ``extra`` keys of a toggle's on / off state, and of its lock
-    toggle_state_keys: tuple[str, ...] = ("on", "checked", "selected", "toggled", "active", "state")
+    camo: tuple[str, ...] = ("Camo",)
+    regrow: tuple[str, ...] = ("Regen",)
+    toggle_cls: str = "CToggleButton"
+    #: the close widget of each in-match popup (rows rules_continue / confirm_no); the union for ``in`` tests
+    close: tuple[str, ...] = ("Continue", "ConfirmNo")
+    close_by_popup: tuple[tuple[str, str], ...] = (("CRuleSetPopup", "Continue"), ("CConfirmationScreen", "ConfirmNo"))
+    #: row income_button
+    boost_cls: str = "CIncomeBoostButton"
+    boost_name: str = "Income"
+    #: the ``extra`` keys of a toggle's state (CToggleButton IsOn / IsLocked)
+    toggle_state_keys: tuple[str, ...] = ("on",)
     toggle_locked_keys: tuple[str, ...] = ("locked",)
-    #: the ``extra`` keys naming the tower a panel belongs to: its game id / its type
-    panel_tower_id_keys: tuple[str, ...] = ("tower_id", "tower_gid", "gid")
-    panel_tower_type_keys: tuple[str, ...] = ("tower_type", "tower", "type")
-    #: names of a panel's title widget (its text names the tower type)
-    panel_title: tuple[str, ...] = ("TowerName", "Title", "Name")
-    #: the ``extra`` keys of a shop card's tower / a send cell's bloon set / a power button's power
-    card_keys: tuple[str, ...] = ("tower", "tower_type", "type")
-    cell_keys: tuple[str, ...] = ("bloonset", "set")
-    #: a send cell (A1: CBloonButton "BloonSet", ``extra.bloon`` = the bloon TYPE, ``extra.bloon_flag``)
-    cell_name: str = "BloonSet"
+    #: the panel screen's ``extra`` keys (CTowerUpgradeScreen_Tablet +0x4f8 -> the tower's id / type)
+    panel_tower_id_keys: tuple[str, ...] = ("tower_id",)
+    panel_tower_type_keys: tuple[str, ...] = ("tower_type",)
+    #: the ``extra`` keys of a shop card's tower / a power button's power
+    card_keys: tuple[str, ...] = ("tower",)
     power_keys: tuple[str, ...] = ("power",)
+    #: row send_cell (in its CBloonButtonScrollerItem column)
+    cell_name: str = "BloonSet"
+    cell_cls: str = "CBloonButton"
+    cell_item_cls: str = "CBloonButtonScrollerItem"
+    #: names of the never_click rows: refused by every click step
+    never_click: tuple[str, ...] = ("Quit", "ConfirmYes", "Rules", "Info", "SwitchHand", "SetManualTarget",
+                                    "CollectBalance", "NextFlightMode", "PrevFlightMode", "Trash", "DontShowCheck",
+                                    "Upgrades", "Everyplay", "Report", "CannedChat_Selection", "Set_Prev", "Set_Next")
+    #: the end screens (rows end_home / win_home / gameover_home): every action refused while one is up
+    end_screens: tuple[str, ...] = ("CEndGameScreen", "CWinScreen", "CGameOverScreen")
+
+    def close_of(self, popup_cls: str) -> str | None:
+        return dict(self.close_by_popup).get(str(popup_cls))
 
 
 def _norm(s: Any) -> str:
@@ -247,8 +346,42 @@ def _extra(w: Any) -> Mapping[str, Any]:
 
 
 def _named(w: Any, names: Iterable[str]) -> bool:
-    want = {_norm(n) for n in names}
-    return _norm(getattr(w, "name", "")) in want or _norm(getattr(w, "text", "")) in want
+    """The widget's name is one of the binary's literals ``names`` (exact: the CBaseButton +0x80 string)."""
+    return str(getattr(w, "name", "") or "") in set(names)
+
+
+def _sprite(w: Any) -> str:
+    return str(_extra(w).get("sprite") or "")
+
+
+def _buttonlike(w: Any) -> bool:
+    if getattr(w, "kind", "widget") == "screen":
+        return False
+    if getattr(w, "button", False) or getattr(w, "touch", False) or "button" in str(getattr(w, "cls", "")).lower():
+        return True  # ui_tree.is_button_like, plus named widgets and the walker's identity extras
+    return bool(str(getattr(w, "name", "") or "")) or bool(set(_extra(w)) & {"tower", "bloon_flag", "power_flag", "cost"})
+
+
+def dump_buttons(snap: Any, screen_cls: str | None, *, limit: int = 40) -> list[str]:
+    """The button-like widgets of a screen (every screen: ``None``) as ``cls "name" sprite {extra}`` strings: what a
+    refusal shows when the widget it needs is not in the tree."""
+    roots = [w for w in (getattr(snap, "widgets", None) or ()) if getattr(w, "kind", "widget") == "screen"
+             and (screen_cls is None or str(getattr(w, "cls", "")) == screen_cls)]
+    out: list[str] = []
+    for w in getattr(snap, "widgets", None) or ():
+        if not _buttonlike(w):
+            continue
+        if screen_cls is not None and not any(_under(w, r) for r in roots):
+            continue
+        ex = {k: v for k, v in _extra(w).items() if k in ("tower", "bloon", "bloon_flag", "power", "power_flag", "index",
+                                                          "cost", "boost", "on", "locked", "available", "sprite")}
+        out.append(f"{getattr(w, 'cls', '')} {str(getattr(w, 'name', '') or '')!r}"
+                   f"{'' if getattr(w, 'visible', False) else ' hidden'}"
+                   f"{'' if getattr(w, 'enabled', False) else ' disabled'} {ex}")
+        if len(out) >= limit:
+            out.append("...")
+            break
+    return out
 
 
 def wjson(w: Any) -> dict[str, Any]:
@@ -269,27 +402,6 @@ def bloon_of_set(bloonset: str) -> str | None:
     return m.group(1) if m else None
 
 
-def send_rows(top: Sequence[str] | None = None, bottom: Sequence[str] | None = None) -> dict[str, tuple[int, str, int]]:
-    """bloonset -> (row, bloon type, k): the send panel's row (0: ``layout.SEND_TOP``, the upper; 1:
-    ``SEND_BOTTOM``) and that the set is the k-th cell of its bloon type in its row, left to right
-    (``ScreenDefinitions/BloonSpawningScreen/BloonSets.json`` order: RainbowSpaced1 is the bottom row's first Rainbow,
-    RainbowGroup1 its second). A1: every cell is named "BloonSet" and knows only its bloon type."""
-    if top is None or bottom is None:
-        from bloonsim.screen.layout import SEND_BOTTOM, SEND_TOP
-
-        top, bottom = SEND_TOP if top is None else top, SEND_BOTTOM if bottom is None else bottom
-    out: dict[str, tuple[int, str, int]] = {}
-    for row, names in enumerate((top, bottom)):
-        seen: dict[str, int] = {}
-        for n in names:
-            b = bloon_of_set(n)
-            if b is None:
-                continue
-            out.setdefault(n, (row, b, seen.get(b, 0)))
-            seen[b] = seen.get(b, 0) + 1
-    return out
-
-
 def cell_bloon(w: Any) -> str | None:
     """A send cell's bloon type from the tree (``extra.bloon``, else ``extra.bloon_flag`` through the flag table)."""
     ex = _extra(w)
@@ -307,8 +419,9 @@ def greyed(w: Any) -> str | None:
     """Why the client shows widget ``w`` as not usable (ui-tree-2: ``Widget.grey``, a shop card's ``available``
     False with its ``availability`` code, a locked / disabled extra), None when it looks usable."""
     ex = _extra(w)
-    if ex.get("available") is False:
-        return f"unavailable (availability {ex.get('availability')}: unaffordable / none left / locked)"
+    if ex.get("available") is False:  # CTowerSelectionButtons +0x1a0 = CheckTowerAvailability (derived row shop_card)
+        return (f"unavailable (availability {ex.get('availability')}: CheckTowerAvailability non-zero = none left / "
+                f"unaffordable by the card's cost mode)")
     for k in ("locked", "disabled"):
         if ex.get(k):
             return k
@@ -336,6 +449,41 @@ def upgrade_state(snap: Any, w: Any) -> str | None:
         if s:
             return str(s)
     return None
+
+
+#: CTowerUpgradeButtons_Tablet::SetAvailability's texts of the disabled states (derived rule upgrade_states)
+UPGRADE_STATE_TEXTS: dict[str, str] = {"CAN'T\nAFFORD": "unaffordable", "UPGRADE\nPATH\nCLOSED": "path closed",
+                                       "LOCKED": "locked", "XP TO\nUNLOCK": "xp to unlock", "MAX\nUPGRADES": "max upgrades"}
+
+
+def upgrade_reason(snap: Any, w: Any, holder_cls: str = "CTowerUpgradeButtons_Tablet") -> str | None:
+    """Why the Tablet panel shows upgrade button ``w`` disabled: the state / name text of its
+    CTowerUpgradeButtons_Tablet (``SetAvailability``: CAN'T\\nAFFORD, UPGRADE\\nPATH\\nCLOSED, LOCKED, XP TO\\nUNLOCK,
+    MAX\\nUPGRADES); None when no such text is in the tree."""
+    ws = list(getattr(snap, "widgets", ()) or ())
+    holder = None
+    p = getattr(w, "parent", None)
+    while isinstance(p, int) and 0 <= p < len(ws):
+        if str(getattr(ws[p], "cls", "")) == holder_cls:
+            holder = ws[p]
+            break
+        p = getattr(ws[p], "parent", None)
+    if holder is None:
+        return None
+    for x in ws:
+        if _under(x, holder) and str(getattr(x, "text", "") or "") in UPGRADE_STATE_TEXTS and getattr(x, "visible", True):
+            return UPGRADE_STATE_TEXTS[str(x.text)]
+    return None
+
+
+def target_mode_of_text(text: str, names: "UINames") -> str | None:
+    """The targeting mode a ``target_box`` text names: ``Target: <mode>`` (FlagToString of the mode, the
+    TARGET_MODE_FLAGS names), ``Set Target`` (ManualActive), ``Follow Mouse`` / ``Follow Touch`` (ManualPassive);
+    None for any other text."""
+    t = str(text or "")
+    if t.startswith(names.target_prefix):
+        return t[len(names.target_prefix):].strip() or None
+    return dict(names.target_specials).get(t.strip())
 
 
 def toggle_state(w: Any, keys: Sequence[str]) -> bool | None:
@@ -468,9 +616,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     max_page_clicks: int = 8
     #: a HUD widget at most this many square units big that contains a field point covers it (placements refused)
     cover_max_area: float = 0.2 * 512.0 * 384.0
-    #: locate a power button by its index among the power buttons (sorted by x) when no name matches (an assumption:
-    #: off until A1 confirms the order)
-    power_index_fallback: bool = False
+    #: tower type -> its ability icons (AbilityIcons.json Items: Icon / AltIcon); None: the data file, else {}
+    ability_icons: Mapping[str, tuple[str, ...]] | None = None
     #: the income boost buttons ((cost, boost) per index; None: the data file, else :data:`DEFAULT_BOOSTS`)
     boosts: tuple[tuple[float, float], ...] | None = None
     sleep: Callable[[float], None] = time.sleep
@@ -560,6 +707,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         if s is None:
             raise PlanError("the UI tree is unavailable (no snapshot: dylib not loaded or the ring stalled)")
         self._window_check(s, plan=True)
+        end = [c for c in self.names.end_screens if self._roots(s, c)]
+        if end:  # derived rows end_home / win_home / gameover_home: the match is over, nothing is enacted
+            raise PlanError(f"the match is over: end screen {end[0]} in the UI tree (tick {getattr(s, 'tick', None)})")
         if getattr(s, "truncated", False):
             self._note(tree="truncated", screens=list(getattr(s, "truncated_screens", ()) or ()),
                        tick=getattr(s, "tick", None))
@@ -619,14 +769,16 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 if getattr(w, "visible", False)]
 
     def _is_rules(self, w: Any) -> bool:
-        return str(getattr(w, "cls", "")) == self.names.rules_popup
+        """A modal in-match popup with a derived close widget (CRuleSetPopup Continue, CConfirmationScreen
+        ConfirmNo): closed before anything else, wherever the target is."""
+        return self.names.close_of(str(getattr(w, "cls", ""))) is not None
 
     def _popups(self, snap: Any) -> list[Any]:
         try:
             pops = list(snap.popups() or ())
         except Exception:  # noqa: BLE001 - a tree without the popup list: the rules popup by class only
             pops = []
-        pops += self._roots(snap, self.names.rules_popup)
+        pops += self._roots(snap, self.names.rules_popup) + self._roots(snap, self.names.confirm_popup)
         out, seen = [], set()
         for p in pops:
             if getattr(p, "visible", False) and _path(p) not in seen:
@@ -635,7 +787,12 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return sorted(out, key=lambda p: not self._is_rules(p))
 
     def _close_widget(self, snap: Any, popup: Any) -> Any:
-        c = [w for w in self._find(snap, lambda w: _under(w, popup) and _named(w, self.names.close))
+        """The popup's derived close widget (CRuleSetPopup "Continue", CConfirmationScreen "ConfirmNo", never
+        ConfirmYes / DontShowCheck); None for a popup without one (the guard then presses Escape)."""
+        name = self.names.close_of(str(getattr(popup, "cls", "")))
+        if name is None:
+            return None
+        c = [w for w in self._find(snap, lambda w: _under(w, popup) and _named(w, (name,)))
              if getattr(w, "visible", False)]
         c.sort(key=lambda w: (not getattr(w, "enabled", False), int(getattr(w, "depth", 0))))
         return c[0] if c else None
@@ -689,43 +846,98 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             return w
         return None
 
-    # widgets by role
-    def shop_card(self, snap: Any, tower: str) -> Any:
-        keys = self.names.card_keys
+    # widgets by role (the derived table's tokens: rows shop_card, send_cell, prev_page / next_page, camo_toggle /
+    # regen_toggle, power_button, income_button, upgrade_button, sell_button, target_box, next_target, ability_button)
+    def missing(self, snap: Any, screen_cls: str | None, what: str) -> str:
+        """The refusal text for a widget the tree does not show: what was looked for and the button-like widgets of
+        that screen (no blind input); also noted in the evidence."""
+        dump = dump_buttons(snap, screen_cls)
+        self._note(missing=what, screen=screen_cls, buttons=dump, tick=getattr(snap, "tick", None))
+        on = f"under {screen_cls}" if screen_cls else "in the UI tree"
+        return f"{what}: not {on} (tick {getattr(snap, 'tick', None)}); its buttons: {dump[:12]}"
 
-        def pred(w: Any) -> bool:
-            return _named(w, (tower,)) or any(_norm(_extra(w).get(k)) == _norm(tower) for k in keys)
-        c = self._in_screen(snap, self.names.shop_screen, pred)
+    def shop_cards(self, snap: Any) -> list[Any]:
+        """The shop cards in tree order (= the CDynamicScroller's AddItem order = the match's tower list order)."""
+        cls = self.names.shop_card_cls
+        roots = self._roots(snap, self.names.shop_screen)
+        return [w for w in self._find(snap, lambda w: str(getattr(w, "cls", "")) == cls)
+                if any(_under(w, r) for r in roots)]
+
+    def shop_card(self, snap: Any, tower: str) -> Any:
+        """The unnamed CTowerSelectionButtons whose ``extra.tower`` (+0x158, the match's tower-list string) is
+        ``tower`` (row shop_card)."""
+        keys = self.names.card_keys
+        c = [w for w in self.shop_cards(snap) if any(str(_extra(w).get(k) or "") == tower for k in keys)]
+        c.sort(key=lambda w: not getattr(w, "visible", False))
         return c[0] if c else None
 
-    def send_cell(self, snap: Any, bloonset: str) -> Any:
-        """The cell of ``bloonset``: a widget named / tagged with the set (a build that publishes it), else A1's
-        shape: the "BloonSet" cells of the send panel split into the two rows by y (the upper row = ``SEND_TOP``),
-        the k-th cell of the set's bloon type in its row, left to right (:func:`send_rows`); None when the tree does
-        not show that many."""
-        keys = self.names.cell_keys
+    def card_order_problem(self, snap: Any, tower: str, loadout: Sequence[str]) -> str | None:
+        """The derived shop order rule: card i is the loadout's tower i. A contradiction (the card of ``tower`` at
+        another index than ``tower``'s loadout index) is reported, None when consistent or not checkable."""
+        if not loadout or tower not in loadout:
+            return None
+        names = [str(_extra(w).get("tower") or "") for w in self.shop_cards(snap)]
+        if not all(names) or len(names) != len(loadout):
+            return None
+        idx = names.index(tower) if tower in names else -1
+        if idx != list(loadout).index(tower):
+            return f"shop order {names} is not the loadout order {list(loadout)}"
+        return None
 
-        def pred(w: Any) -> bool:
-            return _named(w, (bloonset,)) or any(_norm(_extra(w).get(k)) == _norm(bloonset) for k in keys)
-        c = self._in_screen(snap, self.names.send_screen, pred)
-        if c:
-            return c[0]
-        where = send_rows().get(bloonset)
-        if where is None:
+    def send_cells(self, snap: Any) -> list[Any]:
+        nm = self.names
+        return self._in_screen(snap, nm.send_screen, lambda w: str(getattr(w, "name", "")) == nm.cell_name
+                               and str(getattr(w, "cls", "")) in (nm.cell_cls, ""))
+
+    def send_columns(self, snap: Any) -> list[list[Any]]:
+        """The send scroller's columns, each a list of its cells by y (row 0 = the upper): by the cells'
+        CBloonButtonScrollerItem parent in tree order (CreateScroller adds one item per column, in order); a tree
+        without the item parents: clustered by x."""
+        cells = sorted(self.send_cells(snap), key=lambda w: getattr(w, "index", 0))
+        ws = list(getattr(snap, "widgets", ()) or ())
+        by_item: dict[int, list[Any]] = {}
+        loose: list[Any] = []
+        for c in cells:
+            p = getattr(c, "parent", None)
+            if isinstance(p, int) and 0 <= p < len(ws) and str(getattr(ws[p], "cls", "")) == self.names.cell_item_cls:
+                by_item.setdefault(p, []).append(c)
+            else:
+                loose.append(c)
+        if by_item and not loose:
+            cols = [by_item[k] for k in sorted(by_item)]
+        else:
+            cols = []
+            w0 = max((_rect(c)[2] for c in cells), default=1.0) or 1.0
+            for c in sorted(cells, key=lambda c: _center(c)[0]):
+                if cols and abs(_center(c)[0] - _center(cols[-1][0])[0]) < w0 / 2.0:
+                    cols[-1].append(c)
+                else:
+                    cols.append([c])
+        return [sorted(col, key=lambda c: _center(c)[1]) for col in cols]
+
+    def send_cell(self, snap: Any, bloonset: str) -> Any:
+        """The cell of ``bloonset`` (row send_cell, rule send_grid): column c of the scroller holds Top[c] over
+        Bottom[c]; the cell must carry the set's bloon type (``extra.bloon`` / ``bloon_flag``); None otherwise."""
+        place = send_place(bloonset)
+        want = bloon_of_set(bloonset)
+        if place is None or want is None:
             return None
-        row, bloon, k = where
-        cells = self._in_screen(snap, self.names.send_screen,
-                                lambda w: _norm(getattr(w, "name", "")) == _norm(self.names.cell_name)
-                                and cell_bloon(w) is not None)
-        if not cells:
+        c, row = place
+        top, bottom = send_grid()
+        cols = self.send_columns(snap)
+        if c >= len(cols):
             return None
-        ys = sorted({round(_rect(w)[1], 1) for w in cells})
-        h = max(_rect(w)[3] for w in cells) or 1.0
-        split = (ys[0] + ys[-1]) / 2.0 if ys[-1] - ys[0] > h / 2.0 else None
-        rows = ([w for w in cells if _rect(w)[1] < split], [w for w in cells if _rect(w)[1] >= split]) \
-            if split is not None else (cells, [])
-        same = sorted((w for w in rows[row] if _norm(cell_bloon(w)) == _norm(bloon)), key=lambda w: _rect(w)[0])
-        return same[k] if k < len(same) else None
+        col = cols[c]
+        rows_here = [r for r, names in enumerate((top, bottom)) if c < len(names)]
+        cell = None
+        if len(col) == len(rows_here) and row in rows_here:
+            cell = col[rows_here.index(row)]
+        else:  # a cell missing from the column: the one of the set's bloon type when it is unique
+            same = [x for x in col if _norm(cell_bloon(x)) == _norm(want)]
+            cell = same[0] if len(same) == 1 else None
+        if cell is None or _norm(cell_bloon(cell)) != _norm(want):
+            return None
+        return cell
 
     def send_widget(self, snap: Any, names: Sequence[str]) -> Any:
         c = self._in_screen(snap, self.names.send_screen, lambda w: _named(w, names))
@@ -737,39 +949,112 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     def chevron(self, snap: Any, direction: str) -> Any:
         return self.send_widget(snap, self.names.next_page if direction == "next" else self.names.prev_page)
 
-    def power_button(self, snap: Any, power: str, index: int | None) -> Any:
-        cls, keys = self.names.power_button_cls, self.names.power_keys
-        btns = self._find(snap, lambda w: str(getattr(w, "cls", "")) == cls)
-        named = [w for w in btns if _named(w, (power,)) or any(_norm(_extra(w).get(k)) == _norm(power) for k in keys)]
-        if not named:
-            named = [w for w in self._find(snap, lambda w: any(_norm(_extra(w).get(k)) == _norm(power) for k in keys))]
-        if named:
-            return sorted(named, key=lambda w: int(getattr(w, "depth", 0)))[0]
-        if self.power_index_fallback and index is not None:
-            order = sorted((w for w in btns if getattr(w, "visible", False)), key=lambda w: _center(w)[0])
-            return order[index] if 0 <= index < len(order) else None
-        return None
+    def _power_of(self, w: Any) -> str | None:
+        """A power button's power: ``extra.power`` (the trace's names), else its flag (``extra.power_flag``, else the
+        decimal of its name "Power_<flag>") through the importer's name tables."""
+        ex = _extra(w)
+        for k in self.names.power_keys:
+            if ex.get(k):
+                return str(ex[k])
+        flag = ex.get("power_flag")
+        name = str(getattr(w, "name", "") or "")
+        if flag is None and name.startswith(self.names.power_name_prefix):
+            try:
+                flag = int(name[len(self.names.power_name_prefix):])
+            except ValueError:
+                flag = None
+        names = getattr(getattr(self.importer, "ctx", None), "names", None)
+        fn = getattr(names, "power", None)
+        if flag is None or not callable(fn):
+            return None
+        try:
+            s = str(fn(int(flag)))
+        except Exception:  # noqa: BLE001 - an unknown flag: no name
+            return None
+        return None if not s or s.startswith("?") else s
+
+    def power_buttons(self, snap: Any) -> list[Any]:
+        cls = self.names.power_button_cls
+        return self._find(snap, lambda w: str(getattr(w, "cls", "")) == cls)
+
+    def power_button(self, snap: Any, power: str, index: int | None = None) -> Any:
+        """The CPowerButton "Power_<flag>" whose power is ``power`` (row power_button; ``index`` is not used: the
+        buttons' x order is not derived)."""
+        hits = [w for w in self.power_buttons(snap) if self._power_of(w) == power]
+        hits.sort(key=lambda w: (not getattr(w, "visible", False), int(getattr(w, "depth", 0))))
+        return hits[0] if hits else None
 
     def boost_button(self, snap: Any, index: int, boost: float | None) -> Any:
-        """``extra.index`` first (A1: the four buttons are all named "Income", with ``extra.cost / boost /
-        index``), then a name with the index, then the text "+<boost>"."""
-        by_index = self._in_screen(snap, self.names.income_screen, lambda w: _extra(w).get("index") == index)
+        """The CIncomeBoostButton "Income" of IncomeBoostButtons.json row ``index``: ``extra.index`` (from its +0x260
+        cost / +0x270 boost), else the button whose child text reads "+<boost>" (its "+%lu" label)."""
+        nm = self.names
+
+        def is_boost(w: Any) -> bool:
+            return str(getattr(w, "cls", "")) == nm.boost_cls or str(getattr(w, "name", "")) == nm.boost_name
+        btns = self._in_screen(snap, nm.income_screen, is_boost)
+        by_index = [w for w in btns if _extra(w).get("index") == index]
         if by_index:
             return by_index[0]
-        names = [n.format(i=index) for n in self.names.boost]
-        texts = [f"+{boost:g}"] if boost is not None else []
-        c = self._in_screen(snap, self.names.income_screen,
-                            lambda w: _named(w, names) or (bool(texts) and _norm(getattr(w, "text", "")) in
-                                                           {_norm(t) for t in texts}))
-        return c[0] if c else None
+        if boost is None:
+            return None
+        label = f"+{boost:g}"
+        for w in btns:
+            if any(str(getattr(x, "text", "") or "").strip() == label for x in self._find(snap, lambda x: _under(x, w))):
+                return w
+        return None
 
     def in_panel(self, snap: Any, panel: Any, names: Sequence[str]) -> Any:
         c = [w for w in self._find(snap, lambda w: _under(w, panel) and _named(w, names))]
         c.sort(key=lambda w: (not getattr(w, "visible", False), int(getattr(w, "depth", 0))))
         return c[0] if c else None
 
+    def target_box(self, snap: Any, panel: Any) -> Any:
+        """The panel's targeting box: the unnamed CSpriteButton whose sprite is ``target_box`` (row target_box)."""
+        c = [w for w in self._find(snap, lambda w: _under(w, panel) and not str(getattr(w, "name", "") or "")
+                                   and _sprite(w) == self.names.target_box_sprite)]
+        return c[0] if c else None
+
+    def target_readout(self, snap: Any, panel: Any) -> tuple[Any, str | None]:
+        """(the text widget, the mode it names): the CTextObject under the target box (``Target: <mode>``), else any
+        panel text of that shape; (None, None) when the tree shows none."""
+        box = self.target_box(snap, panel)
+        scope = box if box is not None else panel
+        for w in self._find(snap, lambda w: _under(w, scope) and str(getattr(w, "text", "") or "")):
+            m = target_mode_of_text(w.text, self.names)
+            if m is not None:
+                return w, m
+        return None, None
+
+    def ability_icons_of(self, tower_type: str) -> tuple[str, ...]:
+        """The tower type's ability icons (AbilityIcons.json Items[tower]: Icon, AltIcon), from :attr:`ability_icons`
+        or the data file."""
+        if self.ability_icons is None:
+            table: dict[str, tuple[str, ...]] = {}
+            try:
+                from bloonsim.ui.catalog import make_catalog
+
+                items = (make_catalog(self.gd).raw("ScreenDefinitions/AbilitySelectionScreen/AbilityIcons.json")
+                         or {}).get("Items") or {}
+                for t, rows in items.items():
+                    table[str(t)] = tuple(str(r[k]) for r in rows for k in ("Icon", "AltIcon") if r.get(k))
+            except Exception:  # noqa: BLE001 - no data file: no icons (UseAbility refuses)
+                table = {}
+            self.ability_icons = table
+        return tuple(self.ability_icons.get(tower_type, ()))
+
+    def ability_button(self, snap: Any, tower_type: str) -> Any:
+        """The shop screen's CAbilityButton "Ability" whose sprite is one of the tower type's icons (row
+        ability_button)."""
+        nm = self.names
+        icons = set(self.ability_icons_of(tower_type))
+        btns = self._in_screen(snap, nm.shop_screen, lambda w: str(getattr(w, "cls", "")) == nm.ability_cls
+                               and _named(w, nm.ability))
+        hits = [w for w in btns if _sprite(w) in icons]
+        return hits[0] if hits else None
+
     def panel_identity(self, snap: Any, panel: Any) -> dict[str, Any]:
-        """What the tree says the panel's tower is: ``tower_id`` (the game's id) / ``tower_type`` (empty: unknown)."""
+        """What the tree says the panel's tower is: ``tower_id`` (the game's id, CTowerUpgradeScreen_Tablet +0x4f8 ->
+        +0x110) / ``tower_type`` (the trace's name of its +0x118 flag); empty: unknown."""
         ex, nm = _extra(panel), self.names
         out: dict[str, Any] = {}
         for k in nm.panel_tower_id_keys:
@@ -780,10 +1065,6 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             if ex.get(k):
                 out["tower_type"] = str(ex[k])
                 break
-        if "tower_type" not in out:
-            t = self.in_panel(snap, panel, nm.panel_title)
-            if t is not None and str(getattr(t, "text", "")).strip():
-                out["tower_type"] = str(t.text)
         return out
 
     def _id_map(self) -> Mapping[int, int] | None:
@@ -839,6 +1120,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._note(step="escape", why=why, tick=getattr(snap, "tick", None))
 
     def _click(self, io: Any, snap: Any, w: Any, what: str) -> None:
+        if _named(w, self.names.never_click):  # derived never_click rows (Quit = surrender, ConfirmYes, Rules, ...)
+            # sent=False: the executor adds whether earlier steps of the order posted input (t_last_input)
+            raise UIAbort(f"{what}: widget {wjson(w)['path']} is a never-click widget ({w.name}): not clicked")
         self._window_check(snap, sent=True)  # the first click of an order was checked by _clear (sent right there)
         gp = _center(w)
         wp = self.window_pt(gp)
@@ -876,7 +1160,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         snap, w, posted = self._clear(io, locate, None, what)
         sent = posted or sent_before
         if w is None:
-            raise UIAbort(f"{what}: no such widget in the UI tree (tick {getattr(snap, 'tick', None)})", sent=sent)
+            raise UIAbort(f"{what}: no such widget in the UI tree: " + self.missing(snap, None, what), sent=sent)
         if not getattr(w, "visible", False):
             raise UIAbort(f"{what}: widget {wjson(w)['path']} not visible", sent=sent)
         if not getattr(w, "enabled", False):
@@ -970,20 +1254,25 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise UIAbort(f"{what}: the tower panel closed before the click", sent=True)
         return snap, pans[0]
 
-    def _run_panel_button(self, io: Any, names: Sequence[str], what: str, *, anywhere: bool = False,
-                          upgrade: bool = False) -> bool:
+    def _run_panel_button(self, io: Any, names: Sequence[str], what: str, *, upgrade: bool = False) -> bool:
+        """Click the panel's button named one of ``names`` (rows upgrade_button / sell_button). Not there, hidden,
+        disabled or greyed: Escape and abort with the reason (the Tablet upgrade button is disabled exactly when the
+        path is not available: the reason is its CTowerUpgradeButtons_Tablet's state text)."""
         snap, pn = self._panel_now(io, what)
         w = self.in_panel(snap, pn, names)
-        if w is None and anywhere:
-            c = [x for x in self._find(snap, lambda x: _named(x, names)) if getattr(x, "visible", False)]
-            w = c[0] if c else None
         state = None
-        if w is None or not getattr(w, "visible", False) or not getattr(w, "enabled", False):
-            state = "no widget named " + "/".join(names) if w is None else \
-                f"widget {wjson(w)['path']} {'disabled' if getattr(w, 'visible', False) else 'not visible'}"
+        if w is None:
+            state = self.missing(snap, self.names.panel_screen, "no widget named " + "/".join(names))
+        elif not getattr(w, "visible", False) or not getattr(w, "enabled", False):
+            state = f"widget {wjson(w)['path']} {'disabled' if getattr(w, 'visible', False) else 'not visible'}"
+            if upgrade:
+                why = upgrade_reason(snap, w, self.names.upgrade_holder_cls)
+                if why:
+                    state += f" (the panel shows {why})"
         elif upgrade:
             us = upgrade_state(snap, w)
-            self._note(step=f"{what} box", upgrade_state=us, widget=wjson(w), tick=getattr(snap, "tick", None))
+            self._note(step=f"{what} box", upgrade_state=us, reason=upgrade_reason(snap, w, self.names.upgrade_holder_cls),
+                       widget=wjson(w), tick=getattr(snap, "tick", None))
             if us is not None and us != "available":
                 state = f"the upgrade box shows {us}"
         if state is None and greyed(w):
@@ -995,50 +1284,37 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return True
 
     def _run_target(self, io: Any, tv: Any, mode: str, modes: Sequence[str]) -> bool:
-        """The targeting: a panel widget named the mode (clicked once), else the cycling button clicked until its text
-        reads the mode (text not a mode: the memory count of clicks)."""
+        """The targeting (rows target_box / next_target): NextTargetMode clicked until the target box's text reads
+        ``Target: <mode>`` (ChangeTargetMode(+1) cycles the tower's own mode list). No box text or no enabled
+        NextTargetMode (a tower with one mode): Escape, abort with the panel's buttons (never a blind count)."""
         what = f"targeting {mode}"
         snap, pn = self._panel_now(io, what)
         cyc = self.in_panel(snap, pn, self.names.target)
-        known = {_norm(m) for m in modes}
-        direct = [w for w in self._find(snap, lambda w: _under(w, pn) and _norm(getattr(w, "name", "")) == _norm(mode))
-                  if cyc is None or _path(w) != _path(cyc)]
-        if direct and getattr(direct[0], "enabled", False):
-            self._click(io, snap, direct[0], what)
-            return True
-        if cyc is None or not getattr(cyc, "enabled", False):
+        rd, cur = self.target_readout(snap, pn)
+        self._note(step=f"{what} readout", text=getattr(rd, "text", None), mode=cur, tick=getattr(snap, "tick", None))
+        if rd is None:
+            why = self.missing(snap, self.names.panel_screen, "no target box text (Target: <mode>)")
+            self._escape(io, f"{what}: no readout", snap)
+            raise UIAbort(f"{what}: {why}; Escape pressed", sent=True)
+        if _norm(cur) == _norm(mode):
+            return False
+        if cyc is None or not getattr(cyc, "enabled", False) or not getattr(cyc, "visible", False):
+            why = self.missing(snap, self.names.panel_screen, "no enabled NextTargetMode (one mode only?)")
             self._escape(io, f"{what}: no target button", snap)
-            raise UIAbort(f"{what}: no enabled target button in the panel; Escape pressed", sent=True)
-
-        def readout(s: Any) -> Any:
-            """The mode's text (A1: a text widget of the panel between PrevTargetMode and NextTargetMode, read
-            live): the cycle button's own text when it reads a mode, else the panel's text widget that does."""
-            c = self.in_panel(s, pn, self.names.target)
-            if c is not None and _norm(getattr(c, "text", "")) in known:
-                return c
-            ts = [w for w in self._find(s, lambda w: _under(w, pn) and _norm(getattr(w, "text", "")) in known)
-                  if getattr(w, "visible", False)]
-            return ts[0] if ts else None
-        rd = readout(snap)
-        if rd is None:  # the tree does not show the mode: the memory count
-            cur = tv.targeting if tv.targeting in modes else modes[0]
-            n = (list(modes).index(mode) - list(modes).index(cur)) % len(modes)
-            for i in range(n):
-                self._click(io, snap, cyc, f"{what} (cycle {i + 1} of {n}, from memory {cur})")
-                self.sleep(self.timing.after_click)
-            return n > 0
+            raise UIAbort(f"{what}: {why}; Escape pressed", sent=True)
         clicks = 0
-        while _norm(getattr(rd, "text", "")) != _norm(mode):
-            if clicks >= len(modes):
-                raise UIAbort(f"{what}: the mode reads {rd.text!r} after {clicks} clicks", sent=True)
+        while _norm(cur) != _norm(mode):
+            if clicks >= max(len(modes), 1) + 1:
+                raise UIAbort(f"{what}: the box reads {rd.text!r} after {clicks} clicks", sent=True)
             prev = getattr(rd, "text", "")
             self._click(io, snap, cyc, f"{what} (cycle {clicks + 1}: reads {prev!r})")
             clicks += 1
-            s = self._wait(lambda s: (lambda r: r is not None and getattr(r, "text", "") != prev)(readout(s)),
-                           self.ui_wait_s)
+            s = self._wait(lambda s: (lambda r: r[0] is not None and getattr(r[0], "text", "") != prev)(
+                self.target_readout(s, pn)), self.ui_wait_s)
             if s is None:
-                raise UIAbort(f"{what}: the mode still reads {prev!r} after the click", sent=True)
-            snap, rd = s, readout(s)
+                raise UIAbort(f"{what}: the box still reads {prev!r} after the click", sent=True)
+            snap = s
+            rd, cur = self.target_readout(s, pn)
             cyc = self.in_panel(s, pn, self.names.target) or cyc
         return clicks > 0
 
@@ -1185,8 +1461,12 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         snap = self._snap_plan()
         card = self.shop_card(snap, a.tower)
         if card is None:
-            raise PlanError(f"no shop card widget for {a.tower} under {self.names.shop_screen} (tick "
-                            f"{getattr(snap, 'tick', None)})")
+            raise PlanError("no shop card widget for " + self.missing(snap, self.names.shop_screen,
+                                                                     f"CTowerSelectionButtons extra.tower {a.tower}"))
+        bad_order = self.card_order_problem(snap, a.tower, loadout)
+        if bad_order is not None:  # the derived shop order rule contradicted: something unknown is on screen
+            raise PlanError(f"shop card {a.tower}: {bad_order} (CreateTowerScroller adds the match's tower list in "
+                            f"order): not clicked")
         self._usable(snap, card, f"shop card {a.tower}")
         if greyed(card):
             raise PlanError(f"shop card {a.tower} {greyed(card)} in the UI tree (tick {getattr(snap, 'tick', None)})")
@@ -1281,10 +1561,21 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 raise GameRefusal(RejectReason.NO_ABILITY, f"tower {tv.id} has no ability slot {a.slot}")
             if left > 0.0:
                 raise GameRefusal(RejectReason.ABILITY_NOT_READY, f"tower {tv.id} ability ready in {left:.2f} s")
-        _fm, steps = self._tower_steps(est, tv, f"ability {tv.id}")
-        return steps + [UIStep("ability", lambda io: self._run_panel_button(io, self.names.ability, "ability",
-                                                                            anywhere=True)),
-                        Step("wait", seconds=self.timing.after_click), _verify(), self._escape_after("ability")]
+        # row ability_button: the shop screen's CAbilityButton "Ability" of the tower type's icon (no tower panel);
+        # it fires the button's next ready weapon of that ability (CAbilityButton::FireNextWeapon), not a chosen one
+        snap = self._snap_plan()
+        btn = self.ability_button(snap, tv.type_name)
+        if btn is None:
+            icons = self.ability_icons_of(tv.type_name)
+            raise PlanError("ability: " + self.missing(snap, self.names.shop_screen, f"CAbilityButton \"Ability\" "
+                                                                                   f"with sprite in {list(icons)}"))
+        self._usable(snap, btn, f"ability {tv.type_name}")
+        self._note(plan="UseAbility", button=wjson(btn), sprite=_sprite(btn), tower_id=int(tv.id),
+                   note="FireNextWeapon fires the button's next ready weapon of this ability type",
+                   tick=getattr(snap, "tick", None))
+        what = f"ability {tv.type_name}"
+        return [UIStep(what, lambda io: self._run_click(io, lambda s: self.ability_button(s, tv.type_name), what)),
+                Step("wait", seconds=self.timing.after_click), _verify()]
 
     def _plan_SendBloons(self, a: SendBloons, est: Any) -> list[Any]:
         obs = est.observation
@@ -1308,7 +1599,10 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise PlanError(f"send {bs}: no {self.names.send_screen} in the UI tree")
         cell = self.send_cell(snap, bs)
         if cell is None:
-            raise PlanError(f"send {bs}: no send cell widget named {bs} under {self.names.send_screen}")
+            place = send_place(bs)
+            raise PlanError(f"send {bs}: no send cell " + self.missing(
+                snap, self.names.send_screen, f"CBloonButton \"BloonSet\" of bloon {bloon_of_set(bs)} at (column, row) "
+                                              f"{place} ({len(self.send_columns(snap))} columns in the tree)"))
         if not getattr(cell, "enabled", False):
             raise GameRefusal(RejectReason.SEND_LOCKED, f"the UI tree shows the send cell {bs} disabled "
                                                         f"({wjson(cell)['path']}, tick {getattr(snap, 'tick', None)})")
@@ -1354,7 +1648,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         snap = self._snap_plan()
         btn = self.power_button(snap, a.power, index)
         if btn is None:
-            raise PlanError(f"no power button widget for {a.power} ({self.names.power_button_cls})")
+            raise PlanError(f"no power button widget for {a.power}: " + self.missing(
+                snap, None, f"CPowerButton \"Power_<flag>\" of {a.power}"))
         if getattr(btn, "visible", False) and not getattr(btn, "enabled", False):
             raise GameRefusal(RejectReason.POWER_NOT_READY, f"the UI tree shows the {a.power} button disabled "
                                                             f"({wjson(btn)['path']})")
@@ -1402,7 +1697,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                             f"panel replaces it)")
         btn = self.boost_button(snap, i, boost)
         if btn is None:
-            raise PlanError(f"income boost {i}: no button widget under {self.names.income_screen}")
+            raise PlanError(f"income boost {i}: no button widget: " + self.missing(
+                snap, self.names.income_screen, f"CIncomeBoostButton \"Income\" index {i} (+{boost:g})"))
         self._usable(snap, btn, f"income boost {i}")
         self._note(plan="IncomeBoost", button=wjson(btn), cost=cost, boost=boost, tick=getattr(snap, "tick", None))
         what = f"income boost {i}"
@@ -1501,7 +1797,8 @@ def dump_evidence(result: Any) -> str:
                        "evidence": evidence_of(result)}, default=str)
 
 
-__all__ = ["DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "UIAbort", "UIActionPlanner", "UIEnactor", "UIExecutor",
-           "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED", "bloon_of_set",
-           "cell_bloon", "dump_evidence", "evidence_of", "greyed", "send_rows", "toggle_state", "ui_unsupported_reason",
-           "upgrade_state", "wjson"]
+__all__ = ["DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "SPEC_PATH", "UIAbort", "UIActionPlanner", "UIEnactor",
+           "UIExecutor", "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED",
+           "UPGRADE_STATE_TEXTS", "bloon_of_set", "cell_bloon", "derived_hud", "derived_row", "derived_rows",
+           "dump_buttons", "dump_evidence", "evidence_of", "greyed", "row_matches", "send_grid", "send_place",
+           "target_mode_of_text", "toggle_state", "ui_unsupported_reason", "upgrade_reason", "upgrade_state", "wjson"]
