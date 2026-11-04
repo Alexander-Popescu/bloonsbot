@@ -271,10 +271,22 @@ def ui_geometry(ui: Any) -> Any:
     return getattr(ui, "geometry_", None)
 
 
+def geometry_unusable(g: Any) -> str | None:
+    """Why geometry ``g`` cannot map a point (``Geometry.unusable_reason``), None when it can. Only the mapping
+    matters: input goes through the in-process ring, so the window's occlusion / key / main / app-active / Space /
+    overlay state never refuses a point (ui-no-focus-hold)."""
+    fn = getattr(g, "unusable_reason", None)
+    if callable(fn):
+        return fn()
+    usable = getattr(g, "usable", None)
+    return "no input mapping" if callable(usable) and not usable() else None
+
+
 class UIWindowInput:
     """The armed ``--ui`` backend: the enactor's points are window points already (``ui_tree.game_to_window``: the
     in-process ring's space), so nothing is added; a point outside the tree's current window (0..win_w, 0..win_h)
-    or with no geometry is refused (``ValueError``), never sent."""
+    or with no / an unknown geometry (:func:`geometry_unusable`) is refused (``ValueError``), never sent. The window
+    being occluded, inactive, not key or on another Space is no refusal: the ring does not need focus."""
 
     def __init__(self, inner: Any, ui: Any) -> None:
         self.inner = inner
@@ -284,9 +296,9 @@ class UIWindowInput:
         g = ui_geometry(self.ui)
         if g is None:
             raise ValueError(f"input point {x:.1f},{y:.1f}: the UI tree has no window geometry")
-        usable = getattr(g, "usable", None)
-        if callable(usable) and not usable():  # ui-tree-2: minimised / occluded / off screen / the Steam overlay
-            raise ValueError(f"input point {x:.1f},{y:.1f}: the game window is not usable for input")
+        why = geometry_unusable(g)
+        if why is not None:  # the mapping unknown; occluded / not key / inactive / other Space do not matter (ring)
+            raise ValueError(f"input point {x:.1f},{y:.1f}: the window geometry is unknown ({why})")
         if not (0.0 <= float(x) < float(g.win_w) and 0.0 <= float(y) < float(g.win_h)):
             raise ValueError(f"input point {x:.1f},{y:.1f} outside the game window ({g.win_w:.0f}x{g.win_h:.0f})")
         return float(x), float(y)
@@ -324,9 +336,10 @@ DISCONNECT_TEXT = r"opponent has disconnected|opponent disconnected|reconnect|lo
 class UIStopHook:
     """``LiveLoop.stop_fn`` for ``--ui``: a reason while the UI tree shows a disconnect / reconnecting screen (a
     catalogue class of role ``popup_disconnect``, or a visible text of :data:`DISCONNECT_TEXT`: whole texts since
-    ui-tree-2) or while the game window is not usable for input (``Geometry.usable``: minimised, occluded, off screen,
-    the Steam overlay), else None. The loop then submits nothing (hands off: the surrender flow would give us the
-    loss; a click into a hidden window is lost) and logs the reason. Classified once per snapshot."""
+    ui-tree-2), else None. The loop then submits nothing (hands off: the surrender flow would give us the loss) and
+    logs the reason. Classified once per snapshot. The window state (occluded, minimised, not key, inactive, another
+    Space, the overlay) is never a stop (ui-no-focus-hold): input goes through the in-process ring, which needs no
+    focus; an unknown geometry refuses the point itself (:class:`UIWindowInput`)."""
 
     def __init__(self, ui: Any, catalogue: Any = None) -> None:
         import re
@@ -350,13 +363,6 @@ class UIStopHook:
         return self._why
 
     def _reason(self, snap: Any) -> str | None:
-        g = getattr(snap, "geometry", None)
-        usable = getattr(g, "usable", None)
-        if callable(usable) and not usable():
-            st = g.window_state() if callable(getattr(g, "window_state", None)) else {}
-            bad = [k for k in ("minimised", "occluded", "overlay") if st.get(k)] + (
-                ["off screen"] if st.get("on_screen") is False else [])
-            return f"the game window is not usable for input ({', '.join(bad) or 'no mapping'})"
         if self.cat is None:
             from bloonsim.live.screens import default_catalogue
 

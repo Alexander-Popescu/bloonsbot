@@ -52,8 +52,8 @@ to the record cap), ``walk_order``; on ``CTowerPlacementScreen``: ``placement_va
 :meth:`Snapshot.draw_order` / :meth:`Snapshot.top_at` / :meth:`Snapshot.covered_by` (z order: screens as the client
 draws them, then the tree's draw order), :attr:`Snapshot.placement_valid`, :meth:`Snapshot.lobby_stage`,
 :meth:`Snapshot.texts`, :attr:`Snapshot.truncated_screens`, and the window state on :class:`Geometry`
-(``minimised`` / ``occluded`` / ``on_screen`` / ``key_window`` / ``app_active`` / ``overlay_active`` /
-:meth:`Geometry.usable`).
+(``minimised`` / ``occluded`` / ``on_screen`` / ``key_window`` / ``app_active`` / ``overlay_active``: informational
+only, :meth:`Geometry.window_notes`; :meth:`Geometry.usable` = the mapping is known and the window exists).
 
 ui-walk-fix: the walker classifies from the RTTI base-class descriptors (``__dynamic_cast`` had dropped every
 CSprite / CTextObject / button), a child it cannot prove is walked with ``F_UNCERTAIN``, and :attr:`Geometry.method`
@@ -368,11 +368,38 @@ class Geometry:
                 "frame": (self.win_x, self.win_y, self.win_w, self.win_h), "input_scale": self.input_scale,
                 "backing_scale": self.backing_scale}
 
+    def unusable_reason(self) -> str | None:
+        """Why no game point can be mapped to a window point, None when it can (see :meth:`usable`)."""
+        if not self.valid:
+            return "geometry not valid"
+        if not (self.input_scale > 0):
+            return f"no input mapping (method {self.method_name}, inputScale {self.input_scale})"
+        if not (self.win_w > 0 and self.win_h > 0):
+            return "no window frame"
+        return None
+
     def usable(self) -> bool:
-        """Clicks can land: a mapping, and the window neither minimised, occluded, off screen nor under the Steam
-        overlay (a bit not read counts as fine)."""
-        return (self.valid and self.input_scale > 0 and self.minimised is not True and self.occluded is not True
-                and self.on_screen is not False and self.overlay_active is not True)
+        """Clicks can land: the geometry is known (a method read the input mapping) and the window exists (a frame).
+
+        ui-no-focus-hold: input goes through the in-process ring (InProcBackend), not OS events, so occlusion, the
+        key / main window, app activity, the active Space, being off screen and the Steam overlay do not affect it
+        (bench matches 1-2 played with the window hidden on another Space): those bits are informational only
+        (:meth:`window_notes`). Minimised does not hold either: if the client stops drawing, the "no frame" rule
+        handles the stall."""
+        return self.unusable_reason() is None
+
+    def window_notes(self) -> list[str]:
+        """The informational window-state flags that are set now (``minimised``, ``occluded``, ``not key``, ...), for
+        a log row when they change; never a reason to hold input."""
+        out = []
+        for name, v, bad in (("minimised", self.minimised, True), ("occluded", self.occluded, True),
+                             ("off screen", self.on_screen, False), ("not key", self.key_window, False),
+                             ("not main", self._bit(W_MAIN), False), ("app inactive", self.app_active, False),
+                             ("app hidden", self.app_hidden, True), ("other space", self.on_active_space, False),
+                             ("overlay", self.overlay_active, True)):
+            if v is bad:
+                out.append(name)
+        return out
 
     def to_json(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}

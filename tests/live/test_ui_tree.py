@@ -561,16 +561,29 @@ def test_long_texts_in_the_segment():
 def test_window_state_bits():
     base = dict(input_scale=2.0, input_off_x=0.0, input_off_y=0.0, true_height=768, win_x=0, win_y=0, win_w=1024,
                 win_h=796, view_x=0, view_y=0, view_w=1024, view_h=768)
-    ok = U.W_READ | U.W_VISIBLE | U.W_OCC_VISIBLE | U.W_ON_SCREEN | U.W_FULLY_ON_SCREEN | U.W_KEY | U.W_APP_ACTIVE
+    ok = (U.W_READ | U.W_VISIBLE | U.W_OCC_VISIBLE | U.W_ON_SCREEN | U.W_FULLY_ON_SCREEN | U.W_KEY | U.W_APP_ACTIVE
+          | U.W_MAIN | U.W_ACTIVE_SPACE)
     g = U.Geometry(**base, win_state=ok)
     assert g.usable() and g.minimised is False and g.occluded is False and g.on_screen and g.key_window
-    assert g.overlay_active is None
-    assert not U.Geometry(**base, win_state=ok | U.W_MINIATURIZED).usable()
-    assert not U.Geometry(**base, win_state=ok & ~U.W_OCC_VISIBLE).usable()  # covered / another Space
-    assert not U.Geometry(**base, win_state=ok & ~(U.W_ON_SCREEN | U.W_FULLY_ON_SCREEN)).usable()  # off screen
-    assert not U.Geometry(**base, win_state=ok, overlay=U.OVERLAY_ACTIVE).usable()  # the Steam overlay is open
+    assert g.overlay_active is None and g.window_notes() == [] and g.unusable_reason() is None
+    # ui-no-focus-hold: the window state is informational; input goes through the in-process ring (no focus needed)
+    mini = U.Geometry(**base, win_state=ok | U.W_MINIATURIZED)
+    assert mini.usable() and "minimised" in mini.window_notes()
+    occ = U.Geometry(**base, win_state=ok & ~U.W_OCC_VISIBLE)  # covered / another Space
+    assert occ.usable() and occ.window_notes() == ["occluded"]
+    off = U.Geometry(**base, win_state=ok & ~(U.W_ON_SCREEN | U.W_FULLY_ON_SCREEN))
+    assert off.usable() and off.window_notes() == ["off screen"]
+    assert U.Geometry(**base, win_state=ok, overlay=U.OVERLAY_ACTIVE).usable()  # the Steam overlay is open
+    # bench_ui_1's state: occluded, not key / main, app inactive, on screen, on the active Space
+    bench = U.Geometry(**base, win_state=U.W_READ | U.W_VISIBLE | U.W_ON_SCREEN | U.W_ACTIVE_SPACE)
+    assert bench.usable() and bench.window_notes() == ["occluded", "not key", "not main", "app inactive"]
     unk = U.Geometry(**base)  # bits not read: unknown, not a refusal
-    assert unk.minimised is None and unk.occluded is None and unk.usable()
+    assert unk.minimised is None and unk.occluded is None and unk.usable() and unk.window_notes() == []
+    # only an unknown mapping refuses, with its reason
+    assert U.Geometry(**dict(base, input_scale=0.0), win_state=ok).unusable_reason().startswith("no input mapping")
+    assert U.Geometry(**base, valid=False).unusable_reason() == "geometry not valid"
+    nofr = U.Geometry(**dict(base, win_w=0.0, win_h=0.0), win_state=ok)
+    assert not nofr.usable() and nofr.unusable_reason() == "no window frame"
     w = SegWriter(CLASSES)
     w.publish([pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_TOP)], [])
     w.geometry(U.Geometry(**base, win_state=ok | U.W_MINIATURIZED, overlay=U.OVERLAY_INACTIVE, overlay_events=3))

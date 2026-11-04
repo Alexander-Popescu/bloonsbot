@@ -716,19 +716,32 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return s
 
     def _window_check(self, snap: Any, *, plan: bool = False, sent: bool = False) -> None:
-        """ui-tree-2 ``Geometry.usable()``: a minimised / occluded / off-screen window or the Steam overlay up takes
-        no click: refused at plan time (:class:`PlanError`), an abort before the next input at run time; the window
-        state goes into the evidence. A tree without the state bits counts as usable."""
+        """``Geometry.usable()`` (ui-no-focus-hold): only an unknown mapping (no valid geometry / inputScale / window
+        frame) takes no click: refused at plan time (:class:`PlanError`), an abort before the next input at run time.
+        The window state (occluded, minimised, not key / main, app inactive, another Space, the overlay) is
+        informational: input goes through the in-process ring, which needs no focus; it goes into the evidence once
+        each time it changes, never a refusal. A tree without a geometry is left to ``to_window``."""
         g = getattr(snap, "geometry", None)
-        usable = getattr(g, "usable", None)
-        if not callable(usable) or usable():
+        if g is None:
             return
-        st = g.window_state() if callable(getattr(g, "window_state", None)) else {}
-        bad = [k for k, v in (("minimised", st.get("minimised")), ("occluded", st.get("occluded")),
-                              ("off screen", st.get("on_screen") is False), ("overlay", st.get("overlay"))) if v]
-        self._note(step="window not usable", window_state={k: v for k, v in st.items() if k != "frame"},
-                   tick=getattr(snap, "tick", None))
-        msg = f"the game window is not usable for input ({', '.join(bad) or 'no mapping'}): no click"
+        notes_fn = getattr(g, "window_notes", None)
+        notes = tuple(notes_fn()) if callable(notes_fn) else ()
+        if notes != getattr(self, "_win_notes", ()):
+            self._win_notes = notes
+            st = g.window_state() if callable(getattr(g, "window_state", None)) else {}
+            self._note(step="window state", notes=list(notes), tick=getattr(snap, "tick", None),
+                       window_state={k: v for k, v in st.items() if k != "frame"},
+                       note="informational: the in-process input ring needs no focus")
+        why_fn = getattr(g, "unusable_reason", None)
+        if callable(why_fn):
+            why = why_fn()
+        else:
+            usable = getattr(g, "usable", None)
+            why = "no input mapping" if callable(usable) and not usable() else None
+        if why is None:
+            return
+        self._note(step="window geometry unknown", why=why, tick=getattr(snap, "tick", None))
+        msg = f"the window geometry is unknown ({why}): no click"
         if plan:
             raise PlanError(msg)
         raise UIAbort(msg, sent=sent)

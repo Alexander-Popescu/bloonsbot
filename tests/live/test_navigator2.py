@@ -286,6 +286,69 @@ def test_enter_practice_on_the_fixed_real_menu_clicks_quickplay_then_the_repeat_
     assert "3 times" in e.value.why
 
 
+#: bench_ui_1 / bench_ui_1b's window state at the held QuickPlay click: occluded, not key / main, app inactive, on
+#: screen, on the active Space (the in-process ring needs none of those)
+BENCH_UI_1_WIN = U.W_READ | U.W_VISIBLE | U.W_ON_SCREEN | U.W_ACTIVE_SPACE
+
+
+def _with_geometry(tree: Any, **kw: Any) -> None:
+    from dataclasses import replace
+
+    s = tree.snapshot()
+    s.geometry = replace(s.geometry, **kw)
+
+
+def test_an_occluded_inactive_window_still_gets_the_click():
+    """ui-no-focus-hold: bench_ui_1 held QuickPlay because the window was occluded / not key / the app inactive;
+    input goes through the in-process ring, so the click is sent (the same two clicks as at full focus) and the state
+    is one informational nav_window_state row."""
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED)
+    _with_geometry(tree, win_state=BENCH_UI_1_WIN)
+    assert tree.snapshot().geometry.occluded is True and tree.snapshot().geometry.usable()
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    assert "3 times" in e.value.why  # the one-frame record: the repeat rule, as with a focused window
+    steps = [r for r in nav.rows if r["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["QuickPlay", "QuickPlay"] and len(inp.clicks) == 2
+    assert not [r for r in nav.rows if r["kind"] == "nav_click_held"]
+    ws = [r for r in nav.rows if r["kind"] == "nav_window_state"]
+    assert len(ws) == 1 and ws[0]["notes"] == ["occluded", "not key", "not main", "app inactive"]
+    assert ws[0]["window_state"]["occluded"] is True
+
+
+def test_a_minimised_window_is_a_warning_not_a_hold():
+    echoed: list[str] = []
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED, echo=echoed.append)
+    _with_geometry(tree, win_state=BENCH_UI_1_WIN | U.W_MINIATURIZED)
+    with pytest.raises(N.NavigationStuck):
+        nav.enter_practice()
+    assert len(inp.clicks) == 2 and any("minimised" in s for s in echoed)
+
+
+def test_an_unknown_geometry_holds_the_click_with_its_reason_and_never_counts_it():
+    """A held click is a wait, not an action: the repeat rule never sees it (bench_ui_1: three holds counted as three
+    identical clicks -> nav_stuck); the goal's timeout ends it, the hold logged once with its reason."""
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED)
+    _with_geometry(tree, input_scale=0.0)
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    assert "goal timeout" in e.value.why and "times" not in e.value.why
+    assert inp.clicks == [] and len(nav._actions) == 0
+    held = [r for r in nav.rows if r["kind"] == "nav_click_held"]
+    assert len(held) == 1 and held[0]["held"].startswith("the window geometry is unknown (no input mapping")
+    assert held[0]["widget"]["name"] == "QuickPlay"
+
+
+def test_a_click_with_no_window_point_is_uncounted():
+    """``to_window`` answering None (the geometry gone between the read and the send): no input, and the click is
+    taken back off the repeat rule's window, so the goal's timeout ends it, never the repeat rule."""
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED, to_window=lambda x, y: None)
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    assert "goal timeout" in e.value.why and inp.clicks == [] and len(nav._actions) == 0
+    assert len([r for r in nav.rows if r["kind"] == "nav_no_window"]) == 1
+
+
 def test_observe_on_the_fixed_real_menu_clicks_quickplay_by_identity_and_stops_when_the_screen_stays(tmp_path):
     nav, tree, inp, clock = real_nav(REAL_MENU_FIXED, record_dir=tmp_path / "ui")
     with pytest.raises(N.NavigationStuck) as e:

@@ -763,6 +763,8 @@ class Navigator2:
         self.last_card_texts: list[str] = []
         self._lobby_stage: str | None = None
         self._truncated_logged = False
+        #: the informational window flags last logged (``Geometry.window_notes``; never a hold)
+        self._window_notes: tuple | None = None
         self._goal_now: Goal = Goal(self)
         #: widget key -> (its rect, consecutive reads it has kept it) over the loop's reads (the settle rule)
         self._rects: dict[tuple, tuple[tuple, int]] = {}
@@ -838,6 +840,7 @@ class Navigator2:
             for s in (c.spec, c.popup_spec):
                 if s is not None and s.stop:
                     self._stuck(g, snap, c, f"stop screen {s.id} ({s.notes})")
+            saved: dict[str, Any] | None = None
             a = g.done(snap, c)
             if a is None:
                 if self.clock() - g.t0 > g.timeout_s:
@@ -859,6 +862,10 @@ class Navigator2:
                         a = self._settle_wait(g, snap, c, a, hold)
                     else:
                         self._settle_key = None
+                        held = self._click_held(snap, a.widget)
+                        if held is not None:  # not sent either: undone, a wait (the repeat rule never counts it)
+                            g.__dict__.update(saved)
+                            a = self._held_wait(g, snap, c, a, held)
             if a.kind in ("done", "fail"):
                 r = GoalResult(g.name, a.kind == "done", c.role, a.why, steps, detail=a.detail)
                 self._row("nav_goal_end", goal=g.name, ok=r.ok, why=r.why, role=c.role, steps=steps,
@@ -871,7 +878,13 @@ class Navigator2:
                 steps += 1
                 if steps > g.max_steps:
                     self._stuck(g, snap, c, f"step budget {g.max_steps} spent")
-            self._do(g, snap, c, a)
+            if not self._do(g, snap, c, a) and a.kind == "click":
+                # the click was not sent (no window point): not an action for the repeat rule or the step budget
+                if self._actions:
+                    self._actions.pop()
+                steps -= 1
+                if saved is not None:
+                    g.__dict__.update(saved)
 
     def state_key(self, snap: Any, c: Classified) -> tuple:
         """The screen state for the repeat rule: the stack, the popup, the lobby stage and what the visible buttons
@@ -977,6 +990,22 @@ class Navigator2:
                 ex = getattr(lb, "extra", None) or {}
                 self._row("nav_lobby_stage", goal=g.name, stage=stage, state=ex.get("lobby_state"),
                           phase=ex.get("lobby_phase"), next=ex.get("lobby_next"))
+        geo = getattr(snap, "geometry", None)
+        notes_fn = getattr(geo, "window_notes", None)
+        if callable(notes_fn):  # ui-no-focus-hold: informational only, logged once per change, never a hold
+            try:
+                notes = tuple(notes_fn())
+            except Exception:  # noqa: BLE001
+                notes = ()
+            if notes != self._window_notes:
+                first = self._window_notes is None
+                self._window_notes = notes
+                if notes or not first:
+                    self._row("nav_window_state", goal=g.name, notes=list(notes), window_state=_window_state(snap),
+                              note="informational: the in-process input ring needs no focus, input is not held")
+                if "minimised" in notes:
+                    self.echo("  warning: the game window is minimised (input is not held; a stalled frame ring "
+                              "is the no-frame rule's case)")
         if getattr(snap, "truncated", False) and not self._truncated_logged:
             self._truncated_logged = True
             self._row("nav_tree_truncated", goal=g.name, screens=list(getattr(snap, "truncated_screens", ()) or ()),
@@ -1049,27 +1078,31 @@ class Navigator2:
             if gap > 0:
                 self._sleep(gap)
 
-    def _do(self, g: Goal, snap: Any, c: Classified, a: Act) -> None:
+    def _held_wait(self, g: Goal, snap: Any, c: Classified, a: Act, held: str) -> Act:
+        """A click :meth:`_click_held` holds (geometry unknown, greyed, covered): logged once per hold, then a wait of
+        ``poll_s``. A wait is no action, so the repeat rule never counts a held click (bench_ui_1: three holds had
+        counted as three identical clicks -> ``nav_stuck``)."""
+        note = (g.name, c.role, held)
+        if note != self._wait_note:
+            self._wait_note = note
+            self._row("nav_click_held", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why,
+                      held=held, window_state=_window_state(snap))
+            self.echo(f"  not clicking {getattr(a.widget, 'name', '')!r}: {held}")
+        return Act("wait", wait_s=self.cfg.poll_s, why=f"held: {held} ({a.why})", widget=a.widget,
+                   detail={"held": held})
+
+    def _do(self, g: Goal, snap: Any, c: Classified, a: Act) -> bool:
+        """Send ``a``; False when a click was not sent (no window point), so the loop uncounts it."""
         if a.kind == "click":
-            held = self._click_held(snap, a.widget)
-            if held is not None:  # ui-tree-2: no input while the window is unusable / the widget greyed or covered
-                note = (g.name, c.role, held)
-                if note != self._wait_note:
-                    self._wait_note = note
-                    self._row("nav_click_held", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why,
-                              held=held, window_state=_window_state(snap))
-                    self.echo(f"  not clicking {getattr(a.widget, 'name', '')!r}: {held}")
-                self._sleep(self.cfg.poll_s)
-                return
             cx, cy = centre(a.widget)
             p = self.to_window(cx, cy)
-            if p is None:  # the window geometry is unknown (moved off-screen, minimised, not read yet): no input
+            if p is None:  # the window geometry is unknown (not read yet, no frame): no input
                 note = (g.name, c.role, "no window")
                 if note != self._wait_note:
                     self._wait_note = note
                     self._row("nav_no_window", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why)
                 self._sleep(self.cfg.poll_s)
-                return
+                return False
             self._pace()
             x, y = p
             self._row("nav_step", goal=g.name, role=c.role, cls=c.cls, popup=c.popup_cls, action="click",
@@ -1084,20 +1117,29 @@ class Navigator2:
             self._settle(snap)
         else:
             note = (g.name, c.role, a.why)
-            if note != self._wait_note:
+            if "held" not in a.detail and note != self._wait_note:  # a held click logged its own row
                 self._wait_note = note
                 self._row("nav_wait", goal=g.name, role=c.role, why=a.why)
             self._sleep(a.wait_s if a.wait_s > 0 else self.cfg.poll_s)
+        return True
 
     def _click_held(self, snap: Any, w: Any) -> str | None:
-        """Why a click on ``w`` must not be sent now (ui-tree-2), None to send it: the window not usable
-        (``Geometry.usable``: minimised, occluded, off screen, the Steam overlay), the widget greyed (``Widget.grey``,
-        ``available`` False, ``locked`` / ``disabled``), or another widget / a modal popup drawn over it
-        (``Snapshot.covered_by``). Each is a wait: the goal's timeout ends a state that never clears."""
+        """Why a click on ``w`` must not be sent now (ui-tree-2), None to send it: the window geometry unknown
+        (``Geometry.usable`` / ``unusable_reason``: no valid mapping or no window frame), the widget greyed
+        (``Widget.grey``, ``available`` False, ``locked`` / ``disabled``), or another widget / a modal popup drawn over
+        it (``Snapshot.covered_by``). Each is a wait, not an action (the repeat rule does not count it): the goal's
+        timeout ends a state that never clears. The window's occlusion / key / main / app-active / Space / overlay
+        state is never a hold (ui-no-focus-hold: the in-process ring needs no focus; logged by :meth:`_observe`)."""
         g = getattr(snap, "geometry", None)
-        usable = getattr(g, "usable", None)
-        if callable(usable) and not usable():
-            return "the game window is not usable for input"
+        why_fn = getattr(g, "unusable_reason", None)
+        if callable(why_fn):
+            why = why_fn()
+            if why is not None:
+                return f"the window geometry is unknown ({why})"
+        else:
+            usable = getattr(g, "usable", None)
+            if callable(usable) and not usable():
+                return "the window geometry is unknown"
         ex = getattr(w, "extra", None) or {}
         if ex.get("available") is False or ex.get("locked") or ex.get("disabled") or ex.get("grey"):
             return "the widget is greyed / locked"

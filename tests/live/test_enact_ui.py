@@ -478,6 +478,7 @@ class FakeClient:
         self.extra_over: dict[str, dict] = {}
         self.cover_over: str | None = None
         self.win_state: int = 0
+        self.geo_over: dict = {}  # geometry fields overridden (an unknown mapping: input_scale 0)
         self.power_names = False  # extra.power published (the live run passes the trace's names); else the flag
 
     # ---- state helpers ----
@@ -654,10 +655,11 @@ class FakeClient:
                 ex.update(self.extra_over.get(_hid(w) or "", {}))
             s["widgets"] = self._prune(s.get("widgets") or [])
         out = {"tick": self.tick, "screens": screens}
-        if self.win_state:
+        if self.win_state or self.geo_over:
             out["geometry"] = {"input_scale": 2.0, "input_off_x": 0.0, "input_off_y": 0.0, "true_height": 742,
                                "win_x": 0.0, "win_y": 0.0, "win_w": 1089.0, "win_h": 770.0, "view_x": 0.0,
-                               "view_y": 0.0, "view_w": 1089.0, "view_h": 742.0, "win_state": self.win_state}
+                               "view_y": 0.0, "view_w": 1089.0, "view_h": 742.0, "win_state": self.win_state,
+                               **self.geo_over}
         return out
 
     def _prune(self, ws):
@@ -1164,15 +1166,31 @@ def test_a_widget_drawn_over_the_target_is_not_clicked(rig_factory):
     assert rig.run(PlaceTower("Bloonchipper", 112.0, 214.0)).status == "ok"
 
 
-def test_an_unusable_window_refuses_before_any_input(rig_factory):
-    from bloonsim.live.ui_tree import W_MINIATURIZED, W_ON_SCREEN, W_READ
+def test_an_occluded_inactive_window_still_takes_input(rig_factory):
+    """ui-no-focus-hold: the in-process ring needs no focus; bench_ui_1's state (occluded, not key / main, app
+    inactive) and a minimised window are informational evidence, not a refusal."""
+    from bloonsim.live.ui_tree import W_ACTIVE_SPACE, W_MINIATURIZED, W_ON_SCREEN, W_READ, W_VISIBLE
 
     rig = rig_factory()
     g = rig.game
-    g.win_state = W_READ | W_MINIATURIZED | W_ON_SCREEN
+    g.win_state = W_READ | W_VISIBLE | W_ON_SCREEN | W_ACTIVE_SPACE  # occluded, key / main / app_active False
     r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
-    _assert_refused(r, g, contains="window is not usable for input (minimised")
-    g.win_state = W_READ | W_ON_SCREEN | (1 << 2)  # visible, on screen: usable
+    assert r.status == "ok", r.reason
+    ev = [e for e in evidence_of(r) if e.get("step") == "window state"]
+    assert ev and "occluded" in ev[0]["notes"] and "app inactive" in ev[0]["notes"]
+    g.win_state = W_READ | W_MINIATURIZED | W_ON_SCREEN
+    assert rig.run(PlaceTower("Bloonchipper", 112.0, 214.0)).status == "ok"
+
+
+def test_an_unknown_geometry_refuses_before_any_input(rig_factory):
+    rig = rig_factory()
+    g = rig.game
+    g.geo_over = {"input_scale": 0.0}
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    _assert_refused(r, g, contains="window geometry is unknown (no input mapping")
+    g.geo_over = {"win_w": 0.0, "win_h": 0.0}
+    _assert_refused(rig.run(PlaceTower("Bloonchipper", 112.0, 214.0)), g, contains="(no window frame)")
+    g.geo_over = {}
     assert rig.run(PlaceTower("Bloonchipper", 112.0, 214.0)).status == "ok"
 
 
