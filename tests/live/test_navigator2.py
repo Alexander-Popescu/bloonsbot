@@ -1950,3 +1950,176 @@ def test_observe_routes_and_the_training_route_unchanged(tmp_path):
     assert r.ok and r.detail["route"] == "training"
     assert [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"] == ["QuickPlay", "TrainingScreen",
                                                                                 "Back", "Back"]
+
+
+# ======================================================================================================================
+# the rematch lobby on e10_match4's REAL records (nav-rematch). Match 4 ended in the rematch lobby: the navigator
+# pressed its Quit (label BACK) at 16:39:39, the lobby went CLobbyModule_Rematch phase 3 -> CLobbyModule_BackOut
+# (sliding out: no exit widget at all) and the navigator stopped with nav_stuck 'no exit widget' 0.5 s later, 4.2 s
+# into the visit (exit_wait_s 3). real_rematch_lobby.json holds the trace's R_UI2 snapshots of that visit, keyed here
+# by module + phase: Setup1, WaitForOpponent1, PayOut1, Rematch1 (entering, no Quit), Rematch2 (live: Quit, Rematch,
+# Report, ShareReplay), Rematch3 (next 8: the press took), BackOut3. The trace ends there (the game was quit); the
+# rooms after it are observe_rooms_3's real CRoomSelectScreen (match 3: BACK -> the rooms 1.6 s later)
+# ======================================================================================================================
+REAL_REMATCH = FIX / "real_rematch_lobby.json"
+
+
+def rematch_records() -> dict[str, U.Snapshot]:
+    d = json.loads(REAL_REMATCH.read_text(encoding="utf-8"))
+    assert d["format"] == "btdb_ui_record_set/1" and d["real"] is True and d["session"] == "e10_match4"
+    out: dict[str, U.Snapshot] = {}
+    for r in d["records"]:
+        s = U.snapshot_from_record(r, source=f"{REAL_REMATCH.name}#{r['trace_index']}")
+        assert s.lobby_stage() == r["lobby_module"]
+        out[r["lobby_module"].replace("CLobbyModule_", "") + str(r["lobby_phase"])] = s
+    return out
+
+
+def _without(snap: U.Snapshot, name: str) -> U.Snapshot:
+    """The real tree with one button (and its subtree) gone."""
+    s = copy.copy(snap)
+    s.widgets = [w for w in snap.widgets if name not in tuple(w.path)]
+    s._draw = None
+    return s
+
+
+def test_the_real_rematch_lobby_record_is_match_4s_visit_and_its_exit_is_the_rematch_modules_quit():
+    """The real tree: the modules in the binary's order; the live REMATCH? module's quit exit ranks its 'Quit'
+    (CFlashingButton, label BACK, quit_icon) with identity CLobbyModule_Rematch.Quit (the exit's first row: the
+    lobby modules' Quit rows tie on the name); Rematch / Report / ShareReplay carry nothing; BackOut has no exit."""
+    recs = rematch_records()
+    assert list(recs) == ["Setup1", "WaitForOpponent1", "PayOut1", "Rematch1", "Rematch2", "Rematch3", "BackOut3"]
+    cat = S.default_catalogue()
+    nav = N.Navigator2(U.RecordTree([]), Input())
+    e = cat.by_id("rematch_lobby").exits[0]
+    for k, s in recs.items():
+        c = cat.classify(s)
+        assert c.role == "rematch_lobby" and c.stack == ("CLobbyScreen",), k
+        assert N.Navigator2.lobby_info(s)["lobby_module"] == "CLobbyModule_" + k[:-1]
+    live = recs["Rematch2"]
+    info = N.Navigator2.lobby_info(live)
+    assert (info["lobby_state"], info["lobby_phase"]) == (3, N.LOBBY_LIVE_PHASE)
+    rk = cat.rank(live, S.Catalogue.scope(live, "CLobbyScreen"), "quit", e.derived, classes=["CLobbyScreen"],
+                  never=cat.locs("recovery_never"))
+    assert rk.best is not None and rk.best.name == "Quit" and rk.best.cls == "CFlashingButton"
+    top = next(r for r in rk.rows if r.widget is rk.best)
+    assert top.identity == "CLobbyModule_Rematch.Quit"
+    texts, sprites = S.labels_of(live, rk.best)
+    assert texts == ["BACK"] and "quit_icon" in sprites
+    assert [round(v, 1) for v in rk.best.rect] == [-19.8, 321.8, 143.5, 64.5]
+    others = {r.widget.name: r for r in rk.rows if r.widget is not rk.best}
+    assert others["Rematch"].identity == "CLobbyModule_Rematch.Rematch" and others["Rematch"].score == 0
+    assert {"Report", "ShareReplay", "Card_0", "Card_1"} <= set(others)
+    assert all(r.score == 0 for r in others.values())
+    assert N.Navigator2.lobby_info(recs["Rematch3"])["lobby_next"] == 8
+    back = recs["BackOut3"]
+    assert N.Navigator2.lobby_info(back)["lobby_state"] == 8 and N.LOBBY_BACKOUT == back.lobby_stage()
+    rk2 = cat.rank(back, S.Catalogue.scope(back, "CLobbyScreen"), "quit", e.derived, classes=["CLobbyScreen"])
+    assert rk2.best is None and not rk2.pending
+    del nav
+
+
+def _rematch_frames(recs: dict[str, U.Snapshot], *, entering_s: float = 0.5, backout_s: float = 2.0,
+                    after: Any = "rooms"):
+    """Match 4's visit at its pace (the trace's wall clock: Setup 0.2 s, WaitForOpponent 0.1 s, PayOut 2.3 s, REMATCH?
+    entering 0.5 s, live until the press, phase 3 0.5 s, BackOut), then the rooms."""
+    frames = [(recs["Setup1"], "time", 0.2), (recs["WaitForOpponent1"], "time", 0.1), (recs["PayOut1"], "time", 2.3),
+              (recs["Rematch1"], "time", entering_s), (recs["Rematch2"], "click", 0.35),
+              (recs["Rematch3"], "time", 0.5), (recs["BackOut3"], "time" if after else "end", backout_s)]
+    if after == "rooms":
+        frames.append((U.load_record(REAL_ROOMS), "end", 0.0))
+    return frames
+
+
+def test_leave_the_real_rematch_lobby_by_its_quit_then_wait_through_backout_to_the_rooms():
+    """Match 4's stop, replayed on its real trees: one click, the live REMATCH? module's Quit (CLobbyModule_Rematch
+    .Quit), sent only once the module is live and the button settled; then CLobbyModule_BackOut (no exit widget at
+    all, well past exit_wait_s into the visit) is waited through to the rooms: done, never stuck, never Rematch."""
+    recs = rematch_records()
+    nav, tree, inp, clock = game_nav(_rematch_frames(recs))
+    r = nav.leave_match()
+    assert r.ok and r.role == "room_select", r
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["Quit"]
+    assert steps[0]["ranking"]["ranking"][0]["identity"] == "CLobbyModule_Rematch.Quit"
+    assert "CLobbyModule_Rematch (state 3, phase 2" in steps[0]["why"]
+    assert [i for i, _t in tree.clicks] == [4]  # the live REMATCH? frame, nothing before it
+    quit_w = next(w for w in recs["Rematch2"].widgets if w.name == "Quit")
+    rem = next(w for w in recs["Rematch2"].widgets if w.name == "Rematch")
+    assert inp.clicks == [U.game_to_window(*S.centre(quit_w), recs["Rematch2"].geometry)]
+    assert U.game_to_window(*S.centre(rem), recs["Rematch2"].geometry) not in inp.clicks
+    leaving = [x for x in nav.rows if x["kind"] == "nav_rematch_leaving"]
+    assert len(leaving) == 1 and leaving[0]["pressed"] is True
+    back_t = [t for t, x in enumerate(nav.rows) if x["kind"] == "nav_lobby_stage"
+              and x["stage"] == "CLobbyModule_BackOut"]
+    assert back_t and not any(x["kind"] == "nav_stuck" for x in nav.rows)
+    # the visit was older than exit_wait_s when BackOut showed (the old 'no exit widget' stop)
+    assert sum(s for _snap, how, s in _rematch_frames(recs)[:6] if how == "time") + 0.35 > nav.cfg.exit_wait_s
+
+
+def test_the_rematch_lobby_waits_for_its_exit_to_go_live():
+    """The pending / not-live wait: through Setup / WaitForOpponent / PayOut and a long REMATCH? entry (phase 1: a
+    press there is dropped by CLobbyScreen::Process) no input at all; the click comes on the live frame."""
+    recs = rematch_records()
+    nav, tree, inp, clock = game_nav(_rematch_frames(recs, entering_s=12.0))
+    assert nav.leave_match().ok
+    assert [i for i, _t in tree.clicks] == [4] and tree.clicks[0][1] > 12.0
+    waits = [x["why"] for x in nav.rows if x["kind"] == "nav_wait" and x["role"] == "rematch_lobby"]
+    assert any("CLobbyModule_PayOut (state 2, phase 1" in w and "not live yet" in w for w in waits)
+    assert any("CLobbyModule_Rematch (state 3, phase 1" in w and "not live yet" in w for w in waits)
+
+
+def test_a_rematch_lobby_whose_exit_never_goes_live_is_stuck_without_input():
+    """PayOut forever: waited for rematch_exit_s, then stuck with the dump; nothing is clicked (the player cards are
+    never an exit)."""
+    recs = rematch_records()
+    nav, tree, inp, clock = game_nav([(recs["PayOut1"], "end", 0.0)])
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.leave_match()
+    assert "no live exit within 45 s" in e.value.why and "CLobbyModule_PayOut" in e.value.why
+    assert inp.clicks == []
+    assert nav.rows[-1]["kind"] == "nav_stuck" and nav.rows[-1]["snapshot"]
+
+
+def test_the_rematch_lobby_backing_out_by_itself_is_left_without_input():
+    """The opponent declined / left or the offer ran out: the lobby backs out by itself (CLobbyModule_BackOut ->
+    ReturnToMenu); the rooms are reached with no click."""
+    recs = rematch_records()
+    frames = [(recs["PayOut1"], "time", 2.0), (recs["Rematch1"], "time", 0.5), (recs["BackOut3"], "time", 1.5),
+              (U.load_record(REAL_ROOMS), "end", 0.0)]
+    nav, tree, inp, clock = game_nav(frames)
+    r = nav.leave_match()
+    assert r.ok and r.role == "room_select" and inp.clicks == []
+    leaving = [x for x in nav.rows if x["kind"] == "nav_rematch_leaving"]
+    assert len(leaving) == 1 and leaving[0]["pressed"] is False
+
+
+def test_a_backout_that_never_reaches_the_menu_is_stuck_after_backout_s():
+    recs = rematch_records()
+    nav, tree, inp, clock = game_nav(_rematch_frames(recs, after=None))
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.leave_match()
+    assert "after it began leaving" in e.value.why and len(inp.clicks) == 1
+    assert clock() >= nav.cfg.backout_s
+
+
+def test_the_rematch_lobby_never_presses_rematch():
+    """The live REMATCH? tree without its Quit: Rematch ('GO!', the rematch request) is never pressed, nothing else
+    either; stuck after rematch_exit_s. A ranking that would hand the Rematch widget over is refused."""
+    recs = rematch_records()
+    nav, tree, inp, clock = game_nav([(_without(recs["Rematch2"], "Quit"), "end", 0.0)])
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.leave_match()
+    assert "no live exit" in e.value.why and inp.clicks == []
+    nav, tree, inp, clock = game_nav([(recs["Rematch2"], "end", 0.0)])
+    real_rank = nav.rank_exit
+
+    def rank_rematch(snap, c, ex, **kw):
+        rk = real_rank(snap, c, ex, **kw)
+        rk.best = next(w for w in snap.widgets if w.name == "Rematch")
+        return rk
+
+    nav.rank_exit = rank_rematch
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.leave_match()
+    assert "refused" in e.value.why and "Rematch" in e.value.why and inp.clicks == []

@@ -68,6 +68,14 @@ of a tier ``RoomYellow_Club``, its ad button ``RoomYellow_WATCHAD``), the carous
 NextCard (one card per press, disabled at that end, no wrap). :meth:`enter_arena` finds the chosen room's enter button
 by its exact name (:func:`room_button_name`), pages toward it until it is in view and enabled, and presses it: the one
 click into a room card anywhere (:meth:`Navigator2.room_click_refused` refuses every other, in every goal).
+
+**The rematch lobby** (e10_match4: CLobbyScreen alone after the end screen; its modules Setup -> WaitForOpponent ->
+PayOut -> Rematch 'REMATCH?', the binary's CLobbyScreen::Process / CLobbyModule_Rematch::HandleButton /
+CLobbyModule_BackOut, :data:`LOBBY_LIVE_PHASE`): left by the REMATCH? module's Quit (label BACK, derived
+CLobbyModule_Rematch.Quit: CLobbyModule::Quit), never its Rematch, pressed only while the module is live (phase 2)
+and settled; until then waited for (``rematch_exit_s``). After the press took, or when the lobby backs out by itself
+(CLobbyModule_BackOut: no exit widget at all while it slides out; match 4 stopped there as 'no exit widget'), the
+menu is waited for (``backout_s``): CLobbyScreen::ReturnToMenu shows the rooms and the goal is done.
 """
 
 from __future__ import annotations
@@ -178,6 +186,11 @@ class NavConfig:
     # the match
     match_start_s: float = 180.0
     lobby_reready_s: float = 8.0
+    # the rematch lobby (e10_match4): its exit not live yet (Setup / WaitForOpponent / PayOut / REMATCH? entering)
+    # waited this long from the first read of it, then stuck; after the exit press took (or the lobby backs out by
+    # itself: CLobbyModule_BackOut), the way out to the menu is waited for this long, then stuck
+    rematch_exit_s: float = 45.0
+    backout_s: float = 20.0
     # per-goal step budgets (inputs, not polls)
     steps: dict[str, int] = field(default_factory=lambda: {
         "reach": 30, "enter_arena": 80, "pick_loadout": 60, "enter_practice": 30, "wait_match_start": 20,
@@ -239,6 +252,18 @@ ENTER_REFUSED_LABELS = re.compile(r"(?i)\bget\s*more\b|\bjoin\s*club\b")
 #: the ad prompt the enter press may raise (ShowVideoPrompt: CConfirmationScreen ids VideoMedallions / VideoEnergy):
 #: its decline, whose HandleButton case calls GoToMatchMakingScreen(true) (0x1000cd054)
 AD_DECLINES: tuple[str, ...] = ("ConfirmNoVideoMedallions", "ConfirmNoVideoEnergy")
+#: the lobby's modules as the binary runs them (ui-tree-2 ``lobby_module`` / ``lobby_state`` / ``lobby_phase`` /
+#: ``lobby_next`` of CLobbyScreen). CLobbyScreen::Process (0x100558572) hands a pending button press to
+#: CLobbyScreen::HandleButton only while the current module's phase is 2 (0x1005585bb: ``cmpl $0x2, 0x8(module)``;
+#: otherwise the press is dropped, 0x1005585c9); a module whose phase reaches 0 with no next module (-1) ends the
+#: screen: state 7 -> EnterGame (the match), any other -> ReturnToMenu (0x100558600..0x100558629: the rooms).
+#: CLobbyModule_Rematch::HandleButton: 'Quit' (label BACK) -> CLobbyModule::Quit() (0x100053752: the leave flag, then
+#: PlayerDisconnected: the module exits, phase 3, next 8 = CLobbyModule_BackOut); 'Rematch' -> SendNetEvent(0x2d) +
+#: SetRematchReady (0x1000538ed / 0x100053910: the rematch request, never pressed). CLobbyModule_BackOut::Exit sets
+#: phase 3 and starts the slide-out transition, ::Process sets phase 0 once it ended (0x1003a7463)
+LOBBY_LIVE_PHASE = 2
+LOBBY_BACKOUT = "CLobbyModule_BackOut"
+LOBBY_ENTER_GAME_STATE = 7
 
 
 def buttons_cut(snap: Any) -> bool:
@@ -371,6 +396,10 @@ class LeaveState:
         self.quit_t: float | None = None
         self.yes_clicks = 0
         self.tutorial_clicks = 0
+        #: the rematch lobby: first read of it, the exit press, when it was seen leaving (BackOut / the press took)
+        self.rematch_t0: float | None = None
+        self.rematch_press_t: float | None = None
+        self.rematch_left_t: float | None = None
 
 
 class LeaveMatch(Goal):
@@ -2166,8 +2195,70 @@ class Navigator2:
                 return _wait("the end screen: no Home yet (it may move on by itself)")
             return self.no_exit(snap, c, "the end screen: no derived Home button")
         if c.role == "rematch_lobby":
-            return None  # the catalogue's quit meaning
+            return self._rematch_act(snap, c, st)
         return None
+
+    @staticmethod
+    def lobby_info(snap: Any) -> dict[str, Any]:
+        """The lobby's current module (ui-tree-2: CLobbyScreen's ``lobby_module`` / ``lobby_state`` / ``lobby_phase``
+        / ``lobby_next``); empty when the tree does not carry them (an older dylib, a generated tree)."""
+        fn = getattr(snap, "screen_widget", None)
+        lb = fn("CLobbyScreen") if callable(fn) else None
+        ex = getattr(lb, "extra", None) or {}
+        return {k: ex.get(k) for k in ("lobby_module", "lobby_state", "lobby_phase", "lobby_next")
+                if ex.get(k) is not None}
+
+    def _rematch_act(self, snap: Any, c: Classified, st: LeaveState) -> Act:
+        """The rematch lobby (e10_match4: Setup -> WaitForOpponent -> PayOut -> CLobbyModule_Rematch 'REMATCH?'):
+        left by the catalogue's quit exit, the REMATCH? module's Quit (label BACK; derived CLobbyModule_Rematch.Quit,
+        never its Rematch, never a never-list widget), pressed only while the lobby's module is live (phase 2: the
+        only phase CLobbyScreen::Process hands a press on; a tree without the lobby fields: the buttons decide) and
+        settled (the settle rule). Not live yet / no exit in the tree: waited for, up to ``rematch_exit_s`` from the
+        first read, then stuck with the dump. Once the press took (the exit left the tree / the module is no longer
+        live) or the lobby backs out by itself (CLobbyModule_BackOut: the opponent declined / left, the offer ran
+        out), the way out is waited for, up to ``backout_s``: CLobbyScreen::ReturnToMenu shows the rooms (done), or
+        a rematch both accepted starts a match (the goal surrenders it)."""
+        cfg = self.cfg
+        now = self.clock()
+        if st.rematch_t0 is None:
+            st.rematch_t0 = now
+        info = self.lobby_info(snap)
+        stage, phase, state, nxt = (info.get("lobby_module"), info.get("lobby_phase"), info.get("lobby_state"),
+                                    info.get("lobby_next"))
+        where = f"{stage} (state {state}, phase {phase}, next {nxt})" if stage else "no lobby module read"
+        live = phase is None or phase == LOBBY_LIVE_PHASE
+        e = next((x for x in (c.spec.exits if c.spec is not None else ()) if x.meaning == "quit"), None)
+        rk = self.rank_exit(snap, c, e) if e is not None and stage != LOBBY_BACKOUT else None
+        best = rk.best if rk is not None else None
+        if stage == LOBBY_BACKOUT or st.rematch_press_t is not None and not (live and best is not None):
+            # leaving: the press took, or the lobby backs out by itself; CLobbyScreen::Process ends the screen when
+            # the module's transition ended (ReturnToMenu, or EnterGame for state 7)
+            if st.rematch_left_t is None:
+                st.rematch_left_t = now
+                self._row("nav_rematch_leaving", goal=self._goal_now.name, stage=stage, state=state, phase=phase,
+                          next=nxt, pressed=st.rematch_press_t is not None,
+                          note="the rematch lobby is leaving: waiting for the menu (CLobbyScreen::ReturnToMenu)")
+            if now - st.rematch_left_t > cfg.backout_s:
+                self._stuck(self._goal_now, snap, c, f"rematch_lobby: still on it {cfg.backout_s:g} s after it began "
+                                                     f"leaving ({where})")
+            to = "a match (both accepted a rematch)" if stage == LOBBY_BACKOUT and state == LOBBY_ENTER_GAME_STATE \
+                else "the menu"
+            why = "the exit press took" if st.rematch_press_t is not None else "the lobby backs out by itself"
+            return _wait(f"rematch_lobby: {why}: {where}: waiting for {to}", cfg.poll_s)
+        if live and best is not None:
+            never = self.cat.locs("rematch_accept_never")
+            ident = next((r.identity for r in rk.rows if r.widget is best), None)
+            if any(loc.matches(best) for loc in never) or (ident or "").endswith(".Rematch"):
+                self._stuck(self._goal_now, snap, c, f"refused: the rematch lobby's exit ranked "
+                                                     f"{describe(best)['name']!r} ({ident}), a rematch accept")
+            st.rematch_press_t = now
+            return _click(best, f"rematch_lobby: its exit ({ident or 'quit'}; {where}): no rematch", rk)
+        if now - st.rematch_t0 > cfg.rematch_exit_s:
+            self._stuck(self._goal_now, snap, c, f"rematch_lobby: no live exit within {cfg.rematch_exit_s:g} s "
+                                                 f"({where}; quit: {rk.why if rk is not None else 'no quit exit'})")
+        why = (f"the module is not live yet (a press is handed on in phase {LOBBY_LIVE_PHASE} only)" if not live
+               else f"no exit yet ({rk.why if rk is not None else 'no quit exit'})")
+        return _wait(f"rematch_lobby: {where}: {why}: waiting for its exit", cfg.poll_s)
 
     def _leave_popup(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:
         """The surrender dialog the Quit? flag opened: its derived ConfirmYes button (no position fallback)."""

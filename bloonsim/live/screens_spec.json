@@ -867,15 +867,16 @@
       "CLobbyModule_WaitForOpponent.Quit",
       "CLobbyModule_Loadout.Back"
      ],
-     "why": "rematch-no: CLobbyModule_Rematch.Quit (the REMATCH? module's BACK, quit_button_active; never its Rematch 'GO!'); CLobbyModule_Loadout.Quit: Quit; CLobbyModule_WaitForOpponent.Quit: Quit; CLobbyModule_Loadout.Back: Back"
+     "why": "rematch-no: CLobbyModule_Rematch.Quit (the REMATCH? module's BACK, quit_button_active; HandleButton 'Quit' -> CLobbyModule::Quit 0x100053752; never its Rematch 'GO!': SendNetEvent 0x2d + SetRematchReady); CLobbyModule_Loadout.Quit: Quit; CLobbyModule_WaitForOpponent.Quit: Quit; CLobbyModule_Loadout.Back: Back. e10_match4's real tree: one CFlashingButton 'Quit' labelled BACK (sprites button_tab_left, yellow_button_flash, quit_icon, button_tab_shine) at game (-19.8, 321.8, 143.5, 64.5) once CLobbyModule_Rematch is live (phase 2), beside Rematch (CSpriteChangeButton), Report, ShareReplay, Card_0 / Card_1 (the player cards) and CannedChat_Selection"
     }
    ],
    "timeout_s": 60,
-   "notes": "after an arena match: CLobbyScreen alone (CLobbyModule_PayOut: the medallion pay-out animation, then CLobbyModule_Rematch: 'REMATCH?' with the opponent's answer in a speech bubble, 'Opponent declined', BACK). Match 1: no end screen at all, this screen directly (the runner did not know it, waited 60 s); match 2: the end screen moved here by itself; match 3: HOME not needed, BACK worked (23:11:39)",
+   "notes": "after an arena match: CLobbyScreen alone (CLobbyModule_PayOut: the medallion pay-out animation, then CLobbyModule_Rematch: 'REMATCH?' with the opponent's answer in a speech bubble, 'Opponent declined', BACK). Match 1: no end screen at all, this screen directly (the runner did not know it, waited 60 s); match 2: the end screen moved here by itself; match 3: HOME not needed, BACK worked (23:11:39). Match 4 (tests/live/fixtures/ui/real_rematch_lobby.json, the trace's R_UI2 records): the modules Setup (state 0) -> WaitForOpponent (1) -> PayOut (2, ~2.3 s) -> Rematch (3: phase 1 entering, no Quit in the tree; phase 2 live with Quit) -> after the Quit press Rematch phase 3 next 8 -> CLobbyModule_BackOut (state 8, phase 3: the slide-out, no exit widget at all) -> CLobbyScreen::ReturnToMenu (the rooms, ~1.5 s in match 3). CLobbyScreen::Process hands a press on only in the module's phase 2 (0x1005585bb). The navigator had pressed Quit (16:39:39) and then stopped with nav_stuck 'no exit widget' during BackOut (16:39:40): the leave now waits for the menu after the press / on BackOut",
    "seen": [
     "e10_match1",
     "e10_match2",
     "e10_match3",
+    "e10_match4",
     "bench_1",
     "bench_2",
     "bench_3",
@@ -14069,7 +14070,8 @@
      {
       "func": "CLobbyModule_Rematch::HandleButton",
       "addr": "0x100053705",
-      "next_screen_literal": null
+      "next_screen_literal": null,
+      "calls": "CLobbyModule::Quit() at 0x100053752 (the leave flag, then PlayerDisconnected: next module CLobbyModule_BackOut state 8 -> CLobbyScreen::ReturnToMenu)"
      }
     ]
    }

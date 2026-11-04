@@ -762,6 +762,7 @@ class Catalogue:
         rows = [r for r in self.derived_on(*classes) if not r.wrapper]
         trusted = set(derived)
         want = trusted | set(extra)
+        want_order = {rid: i for i, rid in enumerate(dict.fromkeys([*derived, *extra]))}
         # UILayout actors several rows share (backgrounds, glows) identify nothing
         cnt: dict[str, int] = {}
         for r in rows:
@@ -785,12 +786,14 @@ class Catalogue:
             tied = [(t, r) for t, r in scores if t[0] == scores[0][0][0]] if scores else []
             # a unique best; or rows whose literals the widget matches equally (one button, several construction
             # sites: the leaderboard reward's two 'Accept'; the lobby modules' 'Quit' of LoadOut / MapSelect /
-            # WaitForOpponent / Rematch): the asked exit's row among them, else none
+            # WaitForOpponent / Rematch): the asked exit's row among them, in the exit's own order (the rematch
+            # lobby's exit lists CLobbyModule_Rematch.Quit first: e10_match4's BACK-labelled Quit is that row, not
+            # the loadout's QUIT), else none
             if scores and scores[0][0][0] >= MIN_IDENTITY:
                 if len(tied) == 1:
                     (iscore, iwhy), irow = tied[0]
                 else:
-                    hit = [(t, r) for t, r in tied if r.id in want]
+                    hit = sorted(((t, r) for t, r in tied if r.id in want), key=lambda tr: want_order.get(tr[1].id, 0))
                     if hit:
                         (iscore, iwhy), irow = hit[0]
                 ident = irow.id if irow is not None else None
