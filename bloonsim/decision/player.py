@@ -242,6 +242,11 @@ ENACT_KNOBS: dict[str, float] = {
     "refuse_decisions": 10,  # an enactor refusal (not a game rule): skipped this long (the loop's hold)
     "rule_hold_decisions": 1,  # a game-rule refusal the State cannot re-check: skipped this long
     "unseen_ticks": 240,  # an ok placement / upgrade the State does not show this long after: a failure
+    # [dec-rush] a send the game refused as locked (``send_locked``: the UI tree shows its cell disabled while the
+    # State's quote says unlocked; E10 match 4: PinkGroup1 re-issued 148 times, every kill set refused): the set is
+    # locked for us for this many seconds (the eco, the kill finder and the line pick among the others), then one
+    # probe; each refused probe doubles the lock; an ok send clears it
+    "send_locked_s": 30.0,
 }
 
 #: the game-rule refusals whose precondition the State shows (``SearchPlayer._enact_rule_ok``)
@@ -298,6 +303,9 @@ class EnactMemory:
     * a refused ``unsupported`` kind is never emitted again this match;
     * a game-rule refusal (cash, locked, power not ready, ...): the action is re-issued only once the State shows its
       precondition (``SearchPlayer._enact_rule_ok``), never spammed;
+    * [dec-rush] a send refused as ``send_locked`` (the game's panel shows the cell disabled; the State's quote cannot
+      clear it): the set is locked for us ``send_locked_s`` seconds, doubled by each refused probe after a lock
+      expired, cleared by an ok send; locked sets are shown locked in the send menu and left out of our kill lattice;
     * a ``dropped: disarmed`` result: the enactor is off, nothing more is emitted (logged once);
     * an ok placement / upgrade the State does not show ``unseen_ticks`` later, and a placement whose result never came
       (the pending timeout), count as failed placements.
@@ -319,6 +327,9 @@ class EnactMemory:
         self.banned: dict[str, int] = {}  # tower -> last decision it is unplaceable on
         self.substitute: set[str] = set()
         self.blocked: dict[tuple[str, Any], int] = {}  # key -> last decision it is skipped on
+        self.locked: dict[str, int] = {}  # [dec-rush] bloonset the game refused as locked -> last tick locked
+        self.locked_n: dict[str, int] = {}  # [dec-rush] its refusals after an expired lock (the lock doubles)
+        self.tick = -1  # the tick of the current decision (the locks are in ticks)
         self.unsupported: set[str] = set()
         self.rule: dict[tuple[str, Any], tuple[str, int, int]] = {}  # key -> (rejected, tick, decision)
         self.watch: list[tuple[Any, int, Any]] = []  # (action, tick, expected) of an ok placement / upgrade
@@ -333,7 +344,8 @@ class EnactMemory:
     @property
     def active(self) -> bool:
         """Any rule can apply (a result or a timeout was recorded)."""
-        return bool(self.fails or self.tower_fails or self.unsupported or self.rule or self.stopped or self.blocked)
+        return bool(self.fails or self.tower_fails or self.unsupported or self.rule or self.stopped or self.blocked
+                    or self.locked)
 
     def _knob(self, name: str) -> int:
         return int(self.k[name])
@@ -358,7 +370,13 @@ class EnactMemory:
         return any(math.hypot(float(p[0]) - x, float(p[1]) - y) <= r for x, y in self.spots.get(tower, ()))
 
     def blocked_sets(self) -> set[str]:
-        return {k[1] for k, until in self.blocked.items() if k[0] == "SendBloons" and self.decision <= until}
+        return {k[1] for k, until in self.blocked.items()
+                if k[0] == "SendBloons" and self.decision <= until} | self.locked_sets()
+
+    def locked_sets(self) -> set[str]:
+        """[dec-rush] The sets the game refused as locked whose lock has not expired (part of :meth:`blocked_sets`;
+        the kill finder's lattice leaves them out)."""
+        return {s for s, until in self.locked.items() if self.tick <= until}
 
     def note(self, tick: int, msg: str) -> None:
         self.log.append(f"t{tick} enact: {msg}")
@@ -402,6 +420,20 @@ class EnactMemory:
         rejected = detail.get("rejected")
         if status == "refused" and rejected:
             self.rule[key] = (str(rejected), int(tick), self.decision)
+            if kind == "SendBloons" and str(rejected) == "send_locked":
+                # [dec-rush] the game's own send panel is the truth about what is unlocked: the State's quote (the
+                # sim's unlock rounds) cannot clear it, so the set is locked for us for a while (eco, kill, line):
+                # send_locked_s, doubled by every probe after an expired lock that the game refuses again (the
+                # refusals of one burst while it is locked do not escalate)
+                s = key[1]
+                if self.tick <= self.locked.get(s, -1):
+                    return
+                n = self.locked_n[s] = self.locked_n.get(s, 0) + 1
+                span = int(round(float(self.k["send_locked_s"]) * 60.0 * (2 ** (n - 1))))
+                until = self.locked[s] = max(int(tick), self.tick) + span
+                self.note(tick, f"send {s} refused by the game as locked (refusal {n}): locked for us until tick "
+                                f"{until} (the eco, the kill finder and the line use the other sets), then one probe")
+                return
             self.note(tick, f"{kind} {key[1]} refused by the game rule {rejected}: re-issued once the State shows "
                             f"its precondition")
             if kind == "PlaceTower" and str(rejected) == "invalid_placement":
@@ -436,8 +468,11 @@ class EnactMemory:
         kind = type(a).__name__
         if kind == "PlaceTower":
             self.watch.append((a, int(tick), None))  # confirmed by the State (``check_state``)
-        elif kind == "SendBloons" and key in self.blocked:
-            del self.blocked[key]  # the enactor cleared the set
+        elif kind == "SendBloons":
+            if key in self.blocked:
+                del self.blocked[key]  # the enactor cleared the set
+            self.locked.pop(key[1], None)  # [dec-rush] the game took it: not locked
+            self.locked_n.pop(key[1], None)
 
     def place_failed(self, a: Any, reason: str, tick: int) -> None:
         """A placement failed outside a result (not in the State after an ok, no result by the pending timeout)."""
@@ -520,7 +555,7 @@ class EnactMemory:
                 "banned": dict(self.banned), "substitute": sorted(self.substitute), "pauses": self.pauses,
                 "paused_until": self.paused_until, "blocked": {f"{k[0]}:{k[1]}": v for k, v in self.blocked.items()},
                 "unsupported": sorted(self.unsupported), "rule": {f"{k[0]}:{k[1]}": v[0] for k, v in self.rule.items()},
-                "stopped": self.stopped, "stats": dict(self.stats), "log": list(self.log[:60])}
+                "locked": dict(self.locked), "stopped": self.stopped, "stats": dict(self.stats), "log": list(self.log[:60])}
 
 
 class SearchPlayer(LineMixin, ScriptedPlayer):
@@ -682,6 +717,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._option_pending: list[dict[str, Any]] = []
         self._next_threat = 0
         self._next_kill = 0
+        self._kill_last: Any = None  # [dec-rush] the latest applied kill think result (the kill scan's row)
+        self._kill_scan_row: dict[str, Any] | None = None
         self._threat_busy = False
         self._kill_busy = False
         self._kill_sig: tuple | None = None
@@ -1044,6 +1081,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return ()
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
         self.enact.decision += 1
+        self.enact.tick = int(obs.tick)
         react: list[Any] = []
         early = False
         self._react_now = ()
@@ -1131,9 +1169,55 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         for p in out:
             self.stats["by_kind"][p.kind] = self.stats["by_kind"].get(p.kind, 0) + 1
         self._act_out = tuple(p.action for p in out)
+        self._kill_scan_record(obs, out)
         if early:  # already handed to the runner (early_submit)
             return tuple(p.action for p in out if p.kind != "react")
         return self._act_out
+
+    # ------------------------------------------------------------------ [dec-rush] the always-on kill scan
+    def _kill_scan_on(self) -> bool:
+        """Behaviour key ``kill.scan`` (owner, 2026-11-04: "always always always be scanning what rush would instantly
+        win the game"): the kill think is due on every decision (no ``kill_period_s`` wait; the kill gate's memory of
+        the plans known to fail against this board and cash makes a decision with nothing new cost no fork), and every
+        decision logs the scan's row (:meth:`_kill_scan_record`)."""
+        b = getattr(self, "behaviour", None)
+        return bool(b.get("kill.scan", False)) if b is not None else False
+
+    def _kill_scan_record(self, obs: "Observation", out: Sequence[_Pending]) -> None:
+        """[dec-rush] The kill scan's row of this decision (``DecisionRecord.kill_scan``): the latest applied kill
+        verdict (its think tick, verdict, the best candidate: the robust kill, else the fragile one, else the plan
+        that took most lives; its cost, the lives it takes against the lives the opponent had), the opponent's lives
+        and cash now, our free cash, whether the candidate is affordable now, the kill order out and the sends this
+        decision issued, the sets the game refused as locked."""
+        if not self._kill_scan_on():
+            self._kill_scan_row = None
+            return
+        res = self._kill_last
+        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending if p not in out)
+        row: dict[str, Any] = {"tick": int(obs.tick), "round": int(obs.round), "cash": round(free, 2),
+                               "opp_lives": obs.opponent.lives, "opp_cash": getattr(obs.opponent, "cash", None)}
+        if res is None:
+            row["verdict"] = "no think yet"
+        else:
+            v = res.best or res.fragile
+            if v is None:
+                ev = [x for x in res.evaluated if x.verdict not in ("pruned", "error")]
+                v = max(ev, key=lambda x: (x.lives_taken, -x.plan.cost), default=None)
+            row.update(think=int(res.tick), verdict=str(res.verdict), lives=res.lives, forks=int(res.forks))
+            if v is not None:
+                cost = float(v.plan.cost)
+                row.update(best=v.plan.key, cost=round(cost, 2), lives_taken=int(v.lives_taken),
+                           plan_verdict=str(v.verdict), affordable=bool(cost <= free + 1e-9))
+                if v.reactions:
+                    row["reactions"] = dict(v.reactions)
+        k = self._kill
+        row["order"] = None if k is None else {"label": k.label, "issued": k.issued, "left": len(k.sends)}
+        row["sends_out"] = sum(1 for p in out if p.kind == "send")
+        row["busy"] = bool(self._kill_busy)
+        locked = self._locked_sets()
+        if locked:
+            row["locked"] = sorted(locked)
+        self._kill_scan_row = row
 
     # ------------------------------------------------------------------ the spend decision (one purchase path)
     def _spend(self, obs: "Observation", react: Sequence[Any], react_costs: Sequence[float]) -> list[_Pending]:
@@ -1219,6 +1303,29 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self.spend_stats[k] = self.spend_stats.get(k, 0) + 1
                 return
         super()._fire_rush(obs, rush, st, budget, out)
+
+    def _queue_capacity(self, obs: "Observation") -> int:
+        """[dec-rush] Behaviour key ``sends.burst`` (N > 0): up to N sends per decision (the eco sends and a kill
+        order's sends go out grouped, as the pros send: eco gaps p50 0.20 s, 89 % of eco sends in bursts,
+        ``decision/human_timing.json``), still bounded by the receiver's queue (``queue_limit`` less what is queued
+        and in flight); absent / 0: the line's ``sends_per_decision`` (the scripted rule: meta sends one per
+        decision)."""
+        b = getattr(self, "behaviour", None)
+        burst = int(b.get("sends.burst", 0) or 0) if b is not None else 0
+        if burst <= 0:
+            return super()._queue_capacity(obs)
+        if obs.tick < self._send_backoff_until:
+            return 0
+        mine = sum(1 for p in self._decision_out if p.kind == "send")  # this decision's sends so far
+        left = burst - mine
+        if left <= 0:
+            return 0
+        visible = obs.opponent_board.incoming_sends
+        if visible is not None:
+            used = len(visible) + sum(1 for p in self._pending if p.kind == "send") + mine
+        else:
+            used = sum(1 for q in self._queue if q[0] > obs.tick)  # (``_issue_send`` queued this decision's too)
+        return max(0, min(left, self.cfg.queue_limit - used))
 
     def _responding(self, now: int) -> bool:
         """The reaction policy responds to a rush at ``now`` (the forks assume no other spending meanwhile)."""
@@ -1826,8 +1933,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.think_cancelled.append(t)
 
     def _lattice(self, state: Any, sender: int, tick: int, **kw: Any) -> Any:
-        """A LATTICE query (``rushes.lattice_for_state(state, sender, gd, **kw)``): the ``Lattice``."""
+        """A LATTICE query (``rushes.lattice_for_state(state, sender, gd, **kw)``): the ``Lattice``. [dec-rush] Our
+        own lattice (the kill gate, the kill think, the kill curve) leaves out the sets the game refused as locked
+        (:meth:`_locked_sets`): no rush is planned from a send the game will not take."""
+        locked = self._locked_sets() if self._me is not None and int(sender) == int(self._me) else frozenset()
+        if locked:
+            kw = {**kw, "exclude": locked}
         return self._query("LATTICE", state, {"sender": int(sender), **kw}, tick=tick).answer.lattice
+
+    def _locked_sets(self) -> frozenset[str]:
+        """[dec-rush] The bloonsets the live game refused as locked (``send_locked`` from the UI tree) and that are
+        still blocked (:meth:`EnactMemory.locked_sets`); empty in a headless match (no enactor results)."""
+        m = self.enact
+        return frozenset(m.locked_sets()) if m.active else frozenset()
 
     def _think(self, obs: "Observation", event: Any = None) -> None:
         """The thinks due in this decision cycle, in the order of ``forkpool.think_order`` (``fork_priority``),
@@ -2244,6 +2362,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             towers = tuple(sorted({t.type_name for t in (obs.opponent_board.towers or ())}))
         out = dict(reaction_delay=int(delay), places=bool(cfg.kill_defender_places),
                    defender_forks=int(cfg.kill_defender_forks), defender_towers=tuple(towers))
+        mode = str(self.behaviour.get("kill.robust_sets", "joint") or "joint")
+        if mode != "joint":  # [dec-rush] behaviour ``kill.robust_sets`` (killfinder.ROBUST_MODES; absent: the rule before)
+            out["robust_mode"] = mode
         if self.behaviour.get("counter.defender", False):
             # [train-counter] counter.defender: the table's top-3 fixes for the opponent's board family at the round
             # bucket, offered to the kill finder's defender purchase choice (an opponent-model change: off by default)
@@ -3222,6 +3343,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             elif d.kind == "kill":
                 self._kill_busy = False
                 res = d.payload
+                self._kill_last = res  # [dec-rush] the kill scan's latest verdict
                 h = self._kill_hold
                 if h is not None and h.get("released"):  # the released save-for-kill hold ends with this think
                     self._kill_hold = None
@@ -3740,6 +3862,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._option_row(obs, "end", "send_plan", a.key, k.gate,
                                  f"expired: {k.issued} of {k.issued + len(k.sends)} sends issued", k.cost)
             self._kill = None
+            return False
+        locked = self._locked_sets()
+        bad = sorted({s for s, _, _ in k.sends} & locked) if locked else []
+        if bad:
+            # [dec-rush] the game refused a set of this rush as locked: the rest of it is not the rush the forks
+            # judged (a partial rush), so the order ends and the next kill think plans without the set
+            self.kill_gate_stats["locked"] = self.kill_gate_stats.get("locked", 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill dropped {k.label}: {','.join(bad)} refused by the game "
+                               f"as locked ({k.issued} of {k.issued + len(k.sends)} sends issued); re-think without it")
+            self._option_row(obs, "end", "send_plan", a.key, k.gate, f"dropped: {','.join(bad)} locked", k.cost)
+            self._kill = None
+            self._kill_sig = None
+            self._next_kill = obs.tick
             return False
         act.emit(obs, a)
         if not k.sends and not k.sells:
@@ -4562,6 +4697,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _kill_period_s(self) -> float:
         """``kill_period_s``, times ``optype.compute``'s ``kill_period_s_mult`` above the act floor (more often)."""
+        if self._kill_scan_on():  # [dec-rush] the always-on scan: due on every decision while none is in flight
+            return 0.0
         _, over = self._optype_compute()
         m = over.get("kill_period_s_mult")
         return float(self.scfg.kill_period_s) * float(m) if m else self.scfg.kill_period_s

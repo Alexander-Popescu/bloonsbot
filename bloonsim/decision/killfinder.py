@@ -120,6 +120,11 @@ DEFENDER_FORKS = 3
 REACTION_DELAY_TICKS: dict[float, int] = {0.1: 72, 0.5: 297, 0.9: 905}
 #: the quantile a kill must survive: the fastest plausible defender (p10)
 DEFENDER_DELAY_Q = 0.1
+#: [dec-rush] the reaction sets a kill must survive to be robust (:meth:`KillFinder.robust_sets`): "joint" = every
+#: available reaction together (and the income model without the eco sell), the rule before; "single" = each
+#: available reaction alone, i.e. the opponent's best single affordable reaction (E10 match 4: the joint set held
+#: kills that every single reaction lost to)
+ROBUST_MODES: tuple[str, ...] = ("joint", "single")
 
 
 def defender_delay(priors: Any = None, q: float = DEFENDER_DELAY_Q) -> tuple[int, str]:
@@ -367,10 +372,16 @@ class KillFinder:
                  reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
                  defender_towers: Sequence[str] | None = None,
                  defender_fixes: Sequence[tuple[str, Any]] = (),
-                 delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False) -> None:
+                 delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False,
+                 robust_mode: str = "joint") -> None:
         from bloonsim.decision.forkpool import Recipe, root_of, seal_recipe
         from bloonsim.fast.rollout import Rollout
 
+        if robust_mode not in ROBUST_MODES:
+            raise ValueError(f"robust_mode {robust_mode!r} (one of {ROBUST_MODES})")
+        #: [dec-rush] which reaction sets a kill must survive (:meth:`robust_sets`): parent-side only (the jobs carry
+        #: their reactions), so no recipe entry
+        self.robust_mode = str(robust_mode)
         reactions = tuple(reactions)  # iterated once below; kept for the recipe
         # [live-resident] the base is a pure function of this recipe (forkpool "Transfer"): the root state (or the
         # original of a ``perturb_rng`` sample), this constructor's arguments and the edits recorded after it
@@ -524,6 +535,11 @@ class KillFinder:
         spends the cash on upgrades at the first reaction)."""
         if not self.reactions:
             return ()
+        if self.robust_mode == "single":
+            # [dec-rush] the defender's best single reaction it can afford (each available reaction alone: a power
+            # with a use left, sell-and-upgrade with its real cash, the income model building from cash and income
+            # at the reaction delay); the joint set of every reaction at once is not a move one human makes in time
+            return tuple((r,) for r in self.reactions)
         out = [self.reactions]
         # (the defender model off -- no placements, no lookahead -- keeps the joint set alone: the rule before)
         if "income" in self.reactions and "sell_buy" in self.reactions and (self.places or self.defender_forks):
@@ -1129,7 +1145,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
               defender_towers: Sequence[str] | None = None, defender_fixes: Sequence[tuple[str, Any]] = (),
               should_stop: Callable[[], bool] | None = None, shadow: bool = False,
-              delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False) -> KillResult:
+              delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False,
+              robust_mode: str = "joint") -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -1151,7 +1168,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                               require_native=require_native, attacker_cash=attacker_cash, executor=executor,
                               escalate=escalate, reaction_delay=reaction_delay, places=places,
                               defender_forks=defender_forks, defender_towers=defender_towers,
-                              defender_fixes=defender_fixes, delay_by_class=delay_by_class, focus=focus)
+                              defender_fixes=defender_fixes, delay_by_class=delay_by_class, focus=focus,
+                              robust_mode=robust_mode)
     if shadow:
         kf.shadow = True
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
@@ -1241,9 +1259,10 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         # every robustness set must still kill (the joint reactions, then the income model without the eco sell:
         # KillFinder.robust_sets); the first that does not decides "fragile". Not gated by the budget (a think may
         # overshoot by these forks, as by the one robust re-check before)
+        single = kf.robust_mode == "single"
         for i, rs in enumerate(kf.robust_sets()):
             f = capped(kf.fork(kf.kill_job(v.plan, rs, leak_hint=v.leak_tick)))
-            name = "all" if i == 0 else "+".join(rs)
+            name = "+".join(rs) if single or i > 0 else "all"
             v.reactions[name] = f.verdict
             v.reaction_delay = int(getattr(f, "delay", 0))
             v.defender = v.defender + tuple(getattr(f, "choices", ()))
@@ -1253,16 +1272,20 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                 break
         if f.verdict == "kill":
             for r in kf.reactions:
-                v.reactions[r] = "kill*"
+                v.reactions.setdefault(r, "kill*")
             v.robust = True
             return True
         v.robust = False
         v.note = (v.note + "; " if v.note else "") + f"reactions: {f.lives_taken} lives taken"
+        if single:
+            v.note += f" ({name} alone)"
         if f.verdict in ("held", "unresolved"):  # what a reacting defender survives: prune its subsets too
             failures.append((v.plan, f.lives_taken, "reactions"))
         if bud.report_reactions and v.plan.composition not in reported:
             reported.add(v.plan.composition)
             for r in kf.reactions:
+                if single and r in v.reactions:  # already forked alone
+                    continue
                 if not left():
                     break
                 v.reactions[r] = capped(kf.fork(kf.kill_job(v.plan, (r,), leak_hint=v.leak_tick))).verdict

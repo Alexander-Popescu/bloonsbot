@@ -384,6 +384,10 @@ class DecisionRecord:
     #: _optype_record``: p, type, floor_types, consumers, overrides, kill_grant, cash typed / untyped); None (and
     #: absent from the dict) otherwise
     optype: dict[str, Any] | None = None
+    #: [dec-rush] the always-on kill scan's row (``SearchPlayer._kill_scan_row``: the latest kill verdict against the
+    #: opponent's board, cash and lives now, its best candidate, the lives it takes, affordable now, what was done);
+    #: None (and absent from the dict) without the behaviour key ``kill.scan``
+    kill_scan: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {"type": "decision", "ids": self.ids, "versions": self.versions, "state": self.state,
@@ -396,6 +400,8 @@ class DecisionRecord:
             d["margin"] = self.margin
         if self.optype is not None:
             d["optype"] = self.optype
+        if self.kill_scan is not None:
+            d["kill_scan"] = self.kill_scan
         return d
 
     @classmethod
@@ -850,8 +856,13 @@ class DecisionLogger:
         pending = getattr(p, "_option_pending", None)
         options = self._options(p, orders, list(pending or ()))
         margin = arb.get("margin") if arb is not None else None  # [train-macro] boundary decisions only
+        # [dec-rush] the always-on kill scan's row of this decision (behaviour ``kill.scan``; None otherwise): every
+        # decision with one is recorded (one line per decision: the best candidate, lives it takes, the verdict)
+        scan = getattr(p, "_kill_scan_row", None)
+        if scan is not None and scan.get("tick") != now:
+            scan = None
         worth = bool(thinks or spend or events or options or launched or cancelled or margin is not None
-                     or (decided and any(getattr(x, "kind", "") != "collect" for x in out)))
+                     or scan is not None or (decided and any(getattr(x, "kind", "") != "collect" for x in out)))
         if not decided or (not worth and not (self.sample_every and self.n_acts % self.sample_every == 0)):
             return
         if pending:
@@ -866,7 +877,8 @@ class DecisionLogger:
                              status=self._status(p, obs), latency={"act_wall_ms": round(dt * 1000.0, 3)},
                              spend=dict(spend) if spend is not None else None, events=events, orders=orders,
                              thinks_launched=[t.query_id for t in launched] if launched else None,
-                             margin=margin, optype=arb.get("optype") if arb is not None else None)
+                             margin=margin, optype=arb.get("optype") if arb is not None else None,
+                             kill_scan=dict(scan) if scan is not None else None)
         self.n_decisions += 1
         self.sink.write(rec.to_dict())
 
