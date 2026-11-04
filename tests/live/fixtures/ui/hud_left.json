@@ -1,0 +1,32 @@
+{
+ "note": "Fake UI snapshot of the arena HUD, our field on the left (slot 0; E10 match 2 shape). Written by hand for tests/live/test_enact_ui.py, not read from the game. Rects in game screen units (512 x 384, origin top-left, y down), placed from the measured tablet layout and match 2/3's trace touch points (e.g. shop card 2 centre (142.91, 341.31), send cells (337.00 / 370.12 / 403.24 / 436.62, 338.97)). Widget names are the enactor's assumptions (bloonsim.live.enact_ui.UINames) until A1's inventory confirms them.",
+ "match": {"local_slot": 0, "screen_w": 512, "screen_h": 384,
+           "rect0_a": 16.0, "rect0_b": 256.0, "rect0_c": 0.0, "rect0_d": 320.0,
+           "rect1_a": 256.0, "rect1_b": 496.0, "rect1_c": 0.0, "rect1_d": 320.0},
+ "window": {"content_w": 1089.0, "content_h": 742.0, "title_h": 28.0},
+ "loadout": ["MonkeyApprentice", "BananaFarm", "Bloonchipper", "MortarTower"],
+ "powers": ["TrackPower_MonkeyGlue", "EconomyPower_EcoBoost", "BloonPower_ImprovedBoost"],
+ "popup_classes": ["CRuleSetPopup", "CCannedChatScreen", "CConfirmationScreen"],
+ "widgets": [
+  {"path": ["CGameScreen"], "cls": "CGameScreen", "name": "", "text": "", "rect": [-25.8, 0.0, 563.6, 384.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CInGameBorders"], "cls": "CInGameBorders", "name": "", "text": "", "rect": [-25.8, 0.0, 563.6, 384.0], "visible": true, "enabled": false, "extra": {}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet"], "cls": "CGameHudScreen_Tablet", "name": "", "text": "", "rect": [-25.8, 0.0, 563.6, 384.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet", "TrackPower_MonkeyGlue"], "cls": "CPowerButton", "name": "TrackPower_MonkeyGlue", "text": "", "rect": [209.9, 14.5, 30.0, 30.0], "visible": true, "enabled": true, "extra": {"power": "TrackPower_MonkeyGlue"}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet", "EconomyPower_EcoBoost"], "cls": "CPowerButton", "name": "EconomyPower_EcoBoost", "text": "", "rect": [241.3, 35.2, 30.0, 30.0], "visible": true, "enabled": true, "extra": {"power": "EconomyPower_EcoBoost"}},
+  {"path": ["CGameScreen", "CGameHudScreen_Tablet", "BloonPower_ImprovedBoost"], "cls": "CPowerButton", "name": "BloonPower_ImprovedBoost", "text": "", "rect": [273.6, 14.5, 30.0, 30.0], "visible": true, "enabled": true, "extra": {"power": "BloonPower_ImprovedBoost"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet"], "cls": "CTowerSelectionScreen_Tablet", "name": "", "text": "", "rect": [40.0, 318.0, 175.0, 66.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "MonkeyApprentice"], "cls": "CTowerSelectionButton", "name": "MonkeyApprentice", "text": "", "rect": [48.72, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "MonkeyApprentice"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "BananaFarm"], "cls": "CTowerSelectionButton", "name": "BananaFarm", "text": "", "rect": [88.05, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "BananaFarm"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "Bloonchipper"], "cls": "CTowerSelectionButton", "name": "Bloonchipper", "text": "", "rect": [128.41, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "Bloonchipper"}},
+  {"path": ["CGameScreen", "CTowerSelectionScreen_Tablet", "MortarTower"], "cls": "CTowerSelectionButton", "name": "MortarTower", "text": "", "rect": [168.26, 323.31, 29.0, 36.0], "visible": true, "enabled": true, "extra": {"tower": "MortarTower"}},
+  {"path": ["CGameScreen", "CBloonSpawningScreen_Tablet"], "cls": "CBloonSpawningScreen_Tablet", "name": "", "text": "", "rect": [298.0, 318.0, 214.0, 66.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CBloonSpawningScreen_Tablet", "PrevPage"], "cls": "CButton", "name": "PrevPage", "text": "", "rect": [303.1, 339.7, 15.0, 27.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CBloonSpawningScreen_Tablet", "NextPage"], "cls": "CButton", "name": "NextPage", "text": "", "rect": [453.5, 338.9, 15.0, 26.0], "visible": true, "enabled": true, "extra": {}},
+  {"path": ["CGameScreen", "CBloonSpawningScreen_Tablet", "Camo"], "cls": "CToggleButton", "name": "Camo", "text": "Camo", "rect": [472.5, 324.2, 32.0, 29.0], "visible": true, "enabled": true, "extra": {"on": false}},
+  {"path": ["CGameScreen", "CBloonSpawningScreen_Tablet", "Regen"], "cls": "CToggleButton", "name": "Regen", "text": "Regen", "rect": [472.5, 354.2, 32.0, 29.0], "visible": true, "enabled": true, "extra": {"on": false}},
+  {"path": ["CGameScreen", "CCannedChatScreen"], "cls": "CCannedChatScreen", "name": "", "text": "", "rect": [-20.0, 150.0, 18.0, 18.0], "visible": true, "enabled": true, "extra": {}}
+ ],
+ "send_cells": {"root": ["CGameScreen", "CBloonSpawningScreen_Tablet"], "xs": [337.0, 370.12, 403.24, 436.62], "pitch": 33.2, "y": [338.97, 368.99], "w": 26.0, "h": 27.0, "visible": 4, "step": 4,
+   "top": ["RedGroup1", "BlueGroup1", "GreenGroup1", "YellowGroup1", "PinkGroup1", "WhiteGroup1", "BlackGroup1", "ZebraGroup1", "LeadGroup1", "CeramicGroup1", "MOABGroup1", "BFBGroup1", "ZOMGGroup1"],
+   "bottom": ["BlueSpaced1", "PinkSpaced1", "BlackSpaced1", "WhiteSpaced1", "LeadSpaced1", "ZebraSpaced1", "RainbowSpaced1", "RainbowGroup1", "CeramicSpaced1", "MOABSpaced1", "BFBSpaced1", "ZOMGSpaced1"]}
+}
