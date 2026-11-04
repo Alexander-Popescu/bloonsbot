@@ -418,8 +418,11 @@
     {
      "to": "dismiss",
      "meaning": "ok",
-     "derived": [],
-     "why": "collect the weekly reward (free), else close (generic: a button whose name / text / sprite says it)"
+     "derived": [
+      "CLeaderboardRewardScreen.Accept@0x1003a42c2",
+      "CLeaderboardRewardScreen.Accept@0x1003a44de"
+     ],
+     "why": "collect the weekly reward (free): CLeaderboardRewardScreen's 'Accept' (two construction sites, one button; COLLECT near it); else the generic ok words"
     }
    ],
    "notes": "not seen in any session: from the binary's class list; the weekly leaderboard reward (Weekly Roundup layouts: chest_roundup_panel): opens by itself over the main menu after a week's end",
@@ -727,8 +730,10 @@
     {
      "to": "dismiss",
      "meaning": "ok",
-     "derived": [],
-     "why": "collect (free), else close (generic: a button whose name / text / sprite says it)"
+     "derived": [
+      "CGuildWarChestRewardScreen.Collect"
+     ],
+     "why": "collect (free): CGuildWarChestRewardScreen.Collect (COLLECT); else the generic ok words"
     }
    ],
    "notes": "not seen in any session: from the binary's class list; the clan war chest reward (Clan Chests layouts) opening over the menu",
@@ -857,11 +862,12 @@
      "to": "room_select",
      "meaning": "quit",
      "derived": [
+      "CLobbyModule_Rematch.Quit",
       "CLobbyModule_Loadout.Quit",
       "CLobbyModule_WaitForOpponent.Quit",
       "CLobbyModule_Loadout.Back"
      ],
-     "why": "CLobbyModule_Loadout.Quit: Quit; CLobbyModule_WaitForOpponent.Quit: Quit; CLobbyModule_Loadout.Back: Back"
+     "why": "rematch-no: CLobbyModule_Rematch.Quit (the REMATCH? module's BACK, quit_button_active; never its Rematch 'GO!'); CLobbyModule_Loadout.Quit: Quit; CLobbyModule_WaitForOpponent.Quit: Quit; CLobbyModule_Loadout.Back: Back"
     }
    ],
    "timeout_s": 60,
@@ -14824,6 +14830,459 @@
    }
   }
  ],
+ "screen_bases_doc": "Screen class -> its base classes that are screens (RTTI: the class's __si / __vmi type_info base descriptors, from the static inventory tests/live/fixtures/ui/screen_definitions_index.json, built from the 6.24 binary). screens.Catalogue.derived_on gives a class its bases' rows too (CSpectatorHudScreen_Tablet shows CSpectatorHudScreen::Init's buttons); CBaseScreen's rows are its SetupButton helpers and are not inherited.",
+ "screen_bases": {
+  "BattleCardPlacementScreen": [
+   "PlacementScreen"
+  ],
+  "BonusXpAdPopupScreen": [
+   "CPopupScreenBase"
+  ],
+  "CAbilitiesSelectionScreen_Phone": [
+   "CBloonsBaseScreen"
+  ],
+  "CAbilitiesSelectionScreen_Phone5": [
+   "CBloonsBaseScreen"
+  ],
+  "CAbilitiesSelectionScreen_Tablet": [
+   "CBloonsBaseScreen"
+  ],
+  "CAchievementScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CAgeGatePromptPopup": [
+   "CPopupScreenBase"
+  ],
+  "CAircraftPathScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CAlertScreen": [
+   "CPopupScreenBase"
+  ],
+  "CAlreadyOnlineScreen": [
+   "CPopupScreenBase"
+  ],
+  "CBadgeInfoScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CBattleCardDeckScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CBlankScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CBloonSpawningScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CBloonSpawningScreen_Phone": [
+   "CBloonSpawningScreen"
+  ],
+  "CBloonSpawningScreen_Tablet": [
+   "CBloonSpawningScreen"
+  ],
+  "CBloonSpawningScreen_Widescreen": [
+   "CBloonSpawningScreen"
+  ],
+  "CBloonsBaseScreen": [
+   "CBaseScreen"
+  ],
+  "CBuyOneUseTowerPopup": [
+   "CPopupScreenBase"
+  ],
+  "CCannedChatScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CChallengePopup": [
+   "CPopupScreenBase"
+  ],
+  "CClubJoinPopup": [
+   "CPopupScreenBase"
+  ],
+  "CConfirmationScreen": [
+   "CPopupScreenBase"
+  ],
+  "CCrossPromoPopup": [
+   "CPopupScreenBase"
+  ],
+  "CCustomClubScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CDGSplashScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CDecalShopScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CDisconnectScreen": [
+   "CPopupScreenBase"
+  ],
+  "CEditorAssetSelectionScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CEditorHudScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CEditorScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CEndGameScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CEventInfoPopup": [
+   "CPopupScreenBase"
+  ],
+  "CEventsPanelPopup": [
+   "CPopupScreenBase"
+  ],
+  "CExistingAccountPopup": [
+   "CPopupScreenBase"
+  ],
+  "CGameHudScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGameHudScreen_Phone": [
+   "CGameHudScreen"
+  ],
+  "CGameHudScreen_Tablet": [
+   "CGameHudScreen"
+  ],
+  "CGameOverScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGameScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGenericInfoScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGiftScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildChatScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGuildCreateScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildInfoScreen": [
+   "CGenericInfoScreen"
+  ],
+  "CGuildLeaderboardsScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGuildListScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGuildManagementScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGuildMembersScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGuildMigrationScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildOptionsScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildRemoteMembersScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CGuildSymbolCreatorScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildTOCScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildWarChestRewardScreen": [
+   "CPopupScreenBase"
+  ],
+  "CGuildWarChestScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CInGameBorders": [
+   "CBloonsBaseScreen"
+  ],
+  "CInGameTowerSelectionScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CIncomeBoostScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CIncomeBoostScreen_Phone": [
+   "CIncomeBoostScreen"
+  ],
+  "CIncomeBoostScreen_Tablet": [
+   "CIncomeBoostScreen"
+  ],
+  "CIncomeBoostScreen_Widescreen": [
+   "CIncomeBoostScreen"
+  ],
+  "CInfoBoxPopUp": [
+   "CBloonsBaseScreen"
+  ],
+  "CInputBlockScreen": [
+   "CPopupScreenBase"
+  ],
+  "CJoinPrivateMatchPopup": [
+   "CPopupScreenBase"
+  ],
+  "CLeaderboardRewardScreen": [
+   "CPopupScreenBase"
+  ],
+  "CLeaderboardScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CLiNKMatchmakingScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CLinkAccountPopup": [
+   "CPopupScreenBase"
+  ],
+  "CLobbyScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CLoginScreen": [
+   "CPopupScreenBase"
+  ],
+  "CMainMenuScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CManualTargetScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CMedallionBuyPopup": [
+   "CPopupScreenBase"
+  ],
+  "CNKLoginInputBlockingScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CNewCardPopup": [
+   "CPopupScreenBase"
+  ],
+  "CPlayWithFriendsScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CPlayerStatsOverlayScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CPlayerStatsScreen": [
+   "CPopupScreenBase"
+  ],
+  "CPopupScreenBase": [
+   "CBloonsBaseScreen"
+  ],
+  "CPowerInfoPopup": [
+   "CPopupScreenBase"
+  ],
+  "CPowerSelectPopup": [
+   "CPopupScreenBase"
+  ],
+  "CPowersManagementScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CPowersTowersBloonsMenuScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CPrivateGameInviteReceivedScreen": [
+   "CPopupScreenBase"
+  ],
+  "CPrivateGameInviteScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CReportPlayerScreen": [
+   "CPopupScreenBase"
+  ],
+  "CRoomSelectScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CRuleSetPopup": [
+   "CPopupScreenBase"
+  ],
+  "CSandboxHud": [
+   "CBloonsBaseScreen"
+  ],
+  "CSaveDataScreen": [
+   "CPopupScreenBase"
+  ],
+  "CScreenManager": [
+   "CBaseScreen"
+  ],
+  "CSelectPlayScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CSettingsScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CSharePopup": [
+   "CPopupScreenBase"
+  ],
+  "CSignInPopup": [
+   "CPopupScreenBase"
+  ],
+  "CSocialPlayScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CSpectateWaitScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CSpectatorCardLoadoutScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CSpectatorHudScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CSpectatorHudScreen_Phone": [
+   "CSpectatorHudScreen"
+  ],
+  "CSpectatorHudScreen_Tablet": [
+   "CSpectatorHudScreen"
+  ],
+  "CSpectatorTowerLoadoutScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CStarterPackPopup": [
+   "CPopupScreenBase"
+  ],
+  "CStoreScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTextInputScreen": [
+   "CBaseScreen"
+  ],
+  "CTipsScreen": [
+   "CPopupScreenBase"
+  ],
+  "CTitleOverlayScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentGamePendingScreen": [
+   "CPopupScreenBase"
+  ],
+  "CTournamentOpenHallOfFameScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentOpenScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentOpenSubScreen_Base": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentOpenSubScreen_LiveArea": [
+   "CTournamentOpenSubScreen_Base"
+  ],
+  "CTournamentOpenSubScreen_StagingArea": [
+   "CTournamentOpenSubScreen_Base"
+  ],
+  "CTournamentScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentScreen_BaseSetup": [
+   "CTournamentSubScreen"
+  ],
+  "CTournamentScreen_LiveArea": [
+   "CTournamentSubScreen"
+  ],
+  "CTournamentScreen_StagingArea": [
+   "CTournamentSubScreen"
+  ],
+  "CTournamentSelectScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentSubScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTournamentsMenuScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTowerPlacementScreen": [
+   "PlacementScreen"
+  ],
+  "CTowerSelectionScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTowerSelectionScreen_Phone": [
+   "CTowerSelectionScreen"
+  ],
+  "CTowerSelectionScreen_Tablet": [
+   "CTowerSelectionScreen"
+  ],
+  "CTowerSelectionScreen_Widescreen": [
+   "CTowerSelectionScreen"
+  ],
+  "CTowerTargetScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTowerUpgradeScreen_Phone": [
+   "CBloonsBaseScreen"
+  ],
+  "CTowerUpgradeScreen_Tablet": [
+   "CBloonsBaseScreen"
+  ],
+  "CTowersShopScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTrainingScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTransitionScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTutorialOverlayScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CTutorialQuitConfirmationScreen": [
+   "CPopupScreenBase"
+  ],
+  "CWinScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "CardBattleTutorialOverlay": [
+   "CBloonsBaseScreen"
+  ],
+  "CardInformationPopupScreen": [
+   "CPopupScreenBase"
+  ],
+  "CardLockedPopupScreen": [
+   "CPopupScreenBase"
+  ],
+  "CardPromotionPopup": [
+   "CPopupScreenBase"
+  ],
+  "ConvertXpPopupScreen": [
+   "CPopupScreenBase"
+  ],
+  "CustomClubAdvancedRulesScreen": [
+   "CPopupScreenBase"
+  ],
+  "DailySpinPopup": [
+   "CPopupScreenBase"
+  ],
+  "LinkPromptPopup": [
+   "CPopupScreenBase"
+  ],
+  "OfferwallPromptPopup": [
+   "CPopupScreenBase"
+  ],
+  "PlacementScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "PowerUnlockPopupScreen": [
+   "CPopupScreenBase"
+  ],
+  "Replays::CReplaySelectScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "TournamentAdvancedSettingsScreen": [
+   "CPopupScreenBase"
+  ],
+  "TournamentOpen_BadgeRewardScreen": [
+   "CBloonsBaseScreen"
+  ],
+  "TournamentRuleInfoPopup": [
+   "CPopupScreenBase"
+  ]
+ },
  "derived_hud": {
   "version": 1,
   "binary": {

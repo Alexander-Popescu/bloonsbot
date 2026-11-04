@@ -11,6 +11,7 @@ repeat rule, the refusals) are unit tests."""
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -113,6 +114,77 @@ def snap_of(stack: list[str], popups: list[str] = ()) -> Snap:
     ws = [W(("root", c), c, c, "", Rect(0, 0, 1089, 770), depth=1) for c in stack]
     pw = [W(("popup", c), c, c, "", Rect(100, 100, 500, 400), depth=1) for c in popups]
     return Snap(ws + pw, stack[0] if stack else "", pw)
+
+
+# ======================================================================================================================
+# DERIVED trees: generated from the spec's derived rows (marked: source "derived:..."), for screens no real record
+# holds yet. The rows ARE the binary's buttons (name / prefix / text / icon literals at their constructor calls); a
+# generated tree is those buttons laid out on a grid in the 512 x 384 game view (positions are the only invention, and
+# nothing reads them but the click point)
+# ======================================================================================================================
+GEOM = U.FakeUITree.DEFAULT_GEOMETRY
+
+
+def derived_buttons(cat: S.Catalogue, cls: str, *, rect_of=None, skip: tuple[str, ...] = ()) -> list[dict]:
+    """The named derived rows of ``cls`` (its own, its bases', its hosted components') as fixture widgets, one per
+    distinct identity (rows that differ only by their call site are one button)."""
+    out, seen = [], set()
+    for r in cat.derived_on(cls):
+        if r.wrapper or not (r.name or r.name_prefix) or r.id in skip:
+            continue
+        key = (r.name or r.name_prefix, r.text, r.type)
+        if key in seen:
+            continue
+        seen.add(key)
+        i = len(out)
+        rect = rect_of(r, i) if rect_of is not None else [4 + (i % 8) * 63, 30 + (i // 8) * 25, 60, 20]
+        w = {"cls": r.type or "CFlashingButton", "name": r.name or (r.name_prefix + "Gen"), "button": True,
+             "rect": rect, "extra": {"derived": r.id}}
+        kids = []
+        if r.text:
+            kids.append({"cls": "CTextObject", "text": r.text, "button": False, "rect": rect})
+        for s in r.sprites[:1]:
+            kids.append({"cls": "CSprite", "button": False, "extra": {"sprite": s}, "rect": rect})
+        if kids:
+            w["children"] = kids
+        out.append(w)
+    return out
+
+
+def derived_snapshot(cat: S.Catalogue, cls: str, *, under: str | None = None, extra_widgets: list[dict] = (),
+                     tick: int = 1, **kw: Any) -> U.Snapshot:
+    """One generated snapshot: screen ``cls`` with its derived buttons (inside ``under``'s screen when given, as the
+    menu's sub-screens are), source ``derived:<cls>``."""
+    scr = {"cls": cls, "widgets": derived_buttons(cat, cls, **kw) + list(extra_widgets)}
+    if cat.spec_for(cls) is not None and cat.spec_for(cls).popup:
+        scr["popup"] = True
+    root = {"cls": under, "widgets": [], "children": [scr]} if under else scr
+    return U.snapshot_from_json({"tick": tick, "screens": [root]}, geometry=GEOM, source=f"derived:{cls}")
+
+
+class ClickAdvancingTree(U.FakeUITree):
+    """Generated snapshots in order: each click (the Input below calls :meth:`clicked`) shows the next one."""
+
+    def clicked(self) -> None:
+        self.advance()
+
+
+class AdvancingInput(Input):
+    def __init__(self, tree: ClickAdvancingTree) -> None:
+        super().__init__()
+        self.tree = tree
+
+    def click(self, x: float, y: float) -> None:
+        super().click(x, y)
+        self.tree.clicked()
+
+
+def derived_nav(snaps: list[U.Snapshot], cfg: N.NavConfig | None = None):
+    clock = Clock()
+    tree = ClickAdvancingTree(snaps, geometry=GEOM, synthetic=True, source="derived")
+    inp = AdvancingInput(tree)
+    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=cfg or N.NavConfig(tree_wait_s=2.0))
+    return nav, tree, inp, clock
 
 
 # ======================================================================================================================
@@ -239,7 +311,7 @@ def test_observe_on_the_real_main_menu_writes_its_record_and_stops_without_input
     nav, tree, inp, clock = real_nav(REAL_MENU, record_dir=tmp_path / "ui")
     with pytest.raises(N.NavigationStuck) as e:
         nav.observe()
-    assert "no widget of certain identity for 'play'" in e.value.why and inp.clicks == []
+    assert "no widget for 'play' on menu (no button-like widget in the tree)" in e.value.why and inp.clicks == []
     p = tmp_path / "ui" / "CMainMenuScreen.json"
     d = json.loads(p.read_text(encoding="utf-8"))
     assert d["real"] is True and d["screen"] == "CMainMenuScreen" and d["buttons"] == []
@@ -304,19 +376,14 @@ def test_a_key_press_is_refused_by_the_loop():
     assert "blind input" in e.value.why  # Input.key would have raised AssertionError
 
 
-def test_an_unobserved_screen_is_refused_and_the_real_record_observes_the_main_menu():
-    obs = N.observed_classes()
-    assert obs["CMainMenuScreen"].endswith("real_main_menu.json")
-    assert {"CTitleOverlayScreen", "CPlayerStatsOverlayScreen"} <= set(obs)
-    assert "CSelectPlayScreen" not in obs and "CConfirmationScreen" not in obs
+def test_no_record_is_a_precondition_for_a_click():
+    """Owner 2026-11-04: "you have the source code you have every possible button". ``require_observed`` (the run's
+    argument) is ignored: a click on a screen no real record holds is allowed (only the repeat rule refuses)."""
+    assert not hasattr(N, "observed_classes")
     nav, tree, inp, clock = real_nav(REAL_MENU, require_observed=True, observed={})
     snap, c = _one(nav, tree)
-    with pytest.raises(N.NavigationStuck) as e:
-        nav._check_click(N.Goal(nav), snap, c, N.Act("click", widget=snap.widgets[18], why="x"))
-    assert "unobserved screen CMainMenuScreen" in e.value.why
-    nav, tree, inp, clock = real_nav(REAL_MENU, require_observed=True)  # the default: the real records
-    snap, c = _one(nav, tree)
-    nav._check_click(N.Goal(nav), snap, c, N.Act("click", widget=snap.widgets[18], why="x"))  # observed: allowed
+    nav._check_click(N.Goal(nav), snap, c, N.Act("click", widget=snap.widgets[18], why="x"))
+    assert nav.observed == {}
 
 
 def test_no_exit_reads_again_then_stops():
@@ -521,3 +588,249 @@ def test_role_distances():
     assert cat.distance("rematch_lobby", "menu") == 3
     assert cat.distance("end", "menu") == 1
     assert cat.distance("game", "menu") is None
+
+
+# ======================================================================================================================
+# the settle rule on the two REAL main menus: observe_1 tick 465 (animating in) and the fixed walker's at rest
+# ======================================================================================================================
+REAL_MENU_ANIMATING = FIX / "real_main_menu_animating.json"
+
+
+class SwitchingTree(U.RecordTree):
+    """The animating record for the first ``n`` reads, then the at-rest one (the game's frames as the menu slides
+    in, as two real frames)."""
+
+    def __init__(self, snapshots, n: int) -> None:
+        super().__init__(snapshots)
+        self.n = n
+        self.reads = 0
+
+    def snapshot(self):
+        self.reads += 1
+        if self.reads > self.n:
+            self.cursor = len(self.snapshots) - 1
+        return super().snapshot()
+
+
+def test_the_animating_real_main_menu_has_every_button_in_the_tree_but_none_clickable():
+    s = U.load_record(REAL_MENU_ANIMATING)
+    assert (s.tick, s.top) == (465, "CMainMenuScreen") and s.geometry is not None
+    qp = next(w for w in s.widgets if w.name == "QuickPlay")
+    assert qp.button and qp.touch and qp.enabled and not qp.visible and qp.rect.x < -390  # off the left edge
+    nav = N.Navigator2(U.RecordTree([s]), Input())
+    c = nav.cat.classify(s)
+    rk = nav.cat.rank(s, nav.scope(s, c), "play", ("CMainMenuScreen.QuickPlay",), classes=["CMainMenuScreen"])
+    assert rk.best is None and [r.identity for r in rk.pending] == ["CMainMenuScreen.QuickPlay"]
+    assert rk.pending[0].why[-1] == "pending: not visible yet" and rk.why.startswith("pending: 1 button(s)")
+    assert rk.record()["pending"][0]["name"] == "QuickPlay"
+
+
+def test_the_goal_waits_on_the_animating_menu_then_clicks_quickplay_at_rest():
+    """observe_1: the walk stopped in 3 s without a click while the menu slid in. Now: no input while QuickPlay is
+    in the tree but not visible (the rank row lists it pending), then the at-rest frame: QuickPlay clicked once its
+    rect has held for two reads."""
+    clock = Clock()
+    tree = SwitchingTree([U.load_record(REAL_MENU_ANIMATING), U.load_record(REAL_MENU_FIXED)], n=20)
+    inp = Input()
+    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=N.NavConfig(tree_wait_s=2.0))
+    t_click = []
+    inp.click = lambda x, y: (t_click.append(clock.now), Input.click(inp, x, y))  # type: ignore[method-assign]
+    with pytest.raises(N.NavigationStuck):  # the at-rest record is one frame: the repeat rule ends it
+        nav.enter_practice()
+    steps = [r for r in nav.rows if r["kind"] == "nav_step"]
+    assert steps and steps[0]["widget"]["name"] == "QuickPlay"
+    assert t_click[0] > 4.0  # past the old 3 s stop: it waited through the animating reads
+    ranks = [r for r in nav.rows if r["kind"] == "nav_rank" and r["meaning"] == "play"]
+    assert ranks[0]["picked"] is None and ranks[0]["pending"][0]["name"] == "QuickPlay"
+    assert any("waiting for it to come into view" in r["why"] for r in nav.rows if r["kind"] == "nav_wait")
+    assert any(r["why"].startswith("settling: 'QuickPlay' moving") for r in nav.rows if r["kind"] == "nav_wait")
+
+
+def test_the_animating_menu_that_never_settles_is_stuck_after_settle_s_with_the_pending_dump():
+    nav, tree, inp, clock = real_nav(REAL_MENU_ANIMATING)
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    assert inp.clicks == [] and "never came into view within 15 s" in e.value.why
+    assert nav.cfg.settle_s <= clock.now <= nav.cfg.settle_s + 1.0
+    stuck = [r for r in nav.rows if r["kind"] == "nav_stuck"][0]
+    assert "QuickPlay" in {p["name"] for p in stuck["pending"]}
+
+
+def test_a_moving_button_is_clicked_only_after_its_rect_holds_for_two_reads():
+    cat = S.default_catalogue()
+    xs = [10, 60, 110, 130, 130, 130, 130]
+    snaps = [derived_snapshot(cat, "CTrainingScreen", under="CMainMenuScreen", tick=i,
+                              rect_of=lambda r, j, x=x: [x, 200, 36, 20] if r.name == "Practice" else
+                              [4 + j * 40, 300, 36, 20])
+             for i, x in enumerate(xs)]
+
+    class PerRead(U.FakeUITree):  # each read is the next frame (the button sliding, then at rest)
+        def snapshot(self):
+            s = super().snapshot()
+            self.cursor = min(self.cursor + 1, len(self.snapshots) - 1)
+            return s
+
+    clock = Clock()
+    tree = PerRead(snaps, geometry=GEOM)
+    inp = Input()
+    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=N.NavConfig(tree_wait_s=2.0))
+    with pytest.raises(N.NavigationStuck):
+        nav.enter_practice()
+    steps = [r for r in nav.rows if r["kind"] == "nav_step"]
+    assert steps and steps[0]["widget"]["name"] == "Practice" and steps[0]["widget"]["rect"][0] == 130
+
+
+# ======================================================================================================================
+# the derived table is the authority: goals proceed on screens no real record holds (generated DERIVED trees)
+# ======================================================================================================================
+def test_enter_practice_walks_menu_select_play_training_on_derived_trees():
+    """No real record of CSelectPlayScreen / CTrainingScreen exists; the goal goes through their derived buttons:
+    QuickPlay -> TrainingScreen (BATTLE SCHOOL) -> Practice, each the derived row's identity."""
+    cat = S.default_catalogue()
+    snaps = [derived_snapshot(cat, "CMainMenuScreen", tick=1),
+             derived_snapshot(cat, "CSelectPlayScreen", under="CMainMenuScreen", tick=2),
+             derived_snapshot(cat, "CTrainingScreen", under="CMainMenuScreen", tick=3),
+             derived_snapshot(cat, "CLobbyScreen", under="CMainMenuScreen", tick=4)]
+    assert all(s.source.startswith("derived:") for s in snaps)
+    nav, tree, inp, clock = derived_nav(snaps)
+    r = nav.enter_practice()
+    assert r.ok and r.why == "in the practice lobby"
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["QuickPlay", "TrainingScreen", "Practice"]
+    picked = [s["ranking"]["ranking"][0]["identity"] for s in steps]
+    assert picked == ["CMainMenuScreen.QuickPlay", "CSelectPlayScreen.TrainingScreen", "CTrainingScreen.Practice"]
+
+
+def test_to_main_menu_from_a_screen_without_a_catalogued_route_leaves_by_its_derived_back():
+    """CSpectatorHudScreen_Tablet: no catalogued exit and no row of its own; its RTTI base CSpectatorHudScreen's
+    rows come with it and the generic meanings resolve on them (here a BACK-free HUD: its Quit is home_button only,
+    so the token 'home' of the HOME widget is the way out)."""
+    cat = S.default_catalogue()
+    assert cat.ancestors("CSpectatorHudScreen_Tablet")[:2] == ["CSpectatorHudScreen_Tablet", "CSpectatorHudScreen"]
+    assert "CSpectatorHudScreen.Quit" in {r.id for r in cat.derived_on("CSpectatorHudScreen_Tablet")}
+    home = {"cls": "CCompoundSpriteButton", "name": "", "button": True, "rect": [200, 300, 40, 30],
+            "children": [{"cls": "CSprite", "button": False, "extra": {"sprite": "home_button"}}]}
+    snaps = [derived_snapshot(cat, "CSpectatorHudScreen_Tablet", extra_widgets=[home], tick=1),
+             derived_snapshot(cat, "CMainMenuScreen", tick=2)]
+    nav, tree, inp, clock = derived_nav(snaps)
+    r = nav.to_main_menu()
+    assert r.ok
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert len(steps) == 1 and "leave by its home" in steps[0]["why"]
+
+
+def test_a_popup_without_derived_close_rows_closes_by_its_rows_words_or_tokens():
+    """CTutorialQuitConfirmationScreen's catalogued 'no' has no rows listed: QuitNo (name tokens quit, no) carries it
+    from the table; never QuitYes."""
+    cat = S.default_catalogue()
+    assert cat.meaning_rows("no", "CTutorialQuitConfirmationScreen") == ("CTutorialQuitConfirmationScreen.QuitNo",)
+    snaps = [derived_snapshot(cat, "CTutorialQuitConfirmationScreen", under="CMainMenuScreen", tick=1),
+             derived_snapshot(cat, "CMainMenuScreen", tick=2)]
+    nav, tree, inp, clock = derived_nav(snaps)
+    assert nav.to_main_menu().ok
+    assert [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"] == ["QuitNo"]
+
+
+def test_leave_the_rematch_lobby_by_its_derived_quit_never_rematch():
+    """rematch-no: the rematch lobby's quit exit is the lobby modules' derived Quit (the never-list's '^Quit$' guards
+    guessed words, not the catalogued exit's own rows); Rematch ('GO!') is never clicked."""
+    cat = S.default_catalogue()
+    snaps = [derived_snapshot(cat, "CLobbyScreen", tick=1),
+             derived_snapshot(cat, "CRoomSelectScreen", under="CMainMenuScreen", tick=2)]
+    assert cat.classify(snaps[0]).role == "rematch_lobby"
+    nav, tree, inp, clock = derived_nav(snaps)
+    assert nav.leave_match().ok
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["Quit"]
+    assert steps[0]["ranking"]["ranking"][0]["identity"].endswith(".Quit")
+
+
+def _catalogue_classes(cat: S.Catalogue) -> list[str]:
+    """Every catalogue entry's class (a pattern family: every RTTI class it covers, else a sample name) and every
+    RTTI screen class (spec ``screen_bases``)."""
+    rtti = sorted(set(cat.bases) | {b for v in cat.bases.values() for b in v})
+    out = []
+    for s in cat.screens:
+        if s.cls:
+            out.append(s.cls)
+        else:
+            hits = [c for c in rtti if re.search(s.cls_pattern, c)]
+            out.extend(hits or ["CZzz" + re.sub(r"[^A-Za-z]", "", s.cls_pattern)[-12:] + "Popup"])
+    return sorted(set(out) | set(rtti))
+
+
+def test_every_catalogue_screen_resolves_the_generic_exits():
+    """Owner 2026-11-04: no screen is left with "nothing known". On every catalogue / RTTI class each generic meaning
+    resolves: through the class's rows that carry it by their own words (a DERIVED tree of the class's buttons: the
+    winner is one of those rows) or, when no row carries it, through the live widget's tokens (the class's buttons
+    plus one unnamed button whose icon says the word: the winner is it)."""
+    cat = S.default_catalogue()
+    classes = _catalogue_classes(cat)
+    assert len(cat.screens) >= 106 and len(classes) >= 151
+    never = cat.locs("recovery_never")
+    failures = []
+    for cls in classes:
+        for m in S.GENERIC_MEANINGS:
+            rows = cat.meaning_rows(m, cls)
+            word = m if m != "ok" else "ok"
+            tok = {"cls": "CSpriteButton", "name": "", "button": True, "rect": [400, 340, 40, 30],
+                   "children": [{"cls": "CSprite", "button": False, "extra": {"sprite": f"{word}_button"}}]}
+            snap = derived_snapshot(cat, cls, extra_widgets=[] if rows else [tok])
+            ws = S.Catalogue.scope(snap, cls)
+            rk = cat.rank(snap, ws, m, (), classes=[cls], never=never, extra=rows)
+            if rk.best is None:
+                failures.append((cls, m, rows, rk.why))
+                continue
+            top = next(r for r in rk.rows if r.widget is rk.best)
+            if rows and not (top.identity in rows or top.why[0].startswith("word=")):
+                failures.append((cls, m, rows, top.identity))
+            if not rows and rk.best.name != "":
+                failures.append((cls, m, "token", rk.best.name))
+    assert not failures, failures[:20]
+
+
+@pytest.mark.parametrize("cls,meaning,row", [
+    ("CMainMenuScreen", "play", "CMainMenuScreen.QuickPlay"),
+    ("CMainMenuScreen", "social_play", "CMainMenuScreen.SocialPlay"),
+    ("CSelectPlayScreen", "arena", "CSelectPlayScreen.ArenaMode"),
+    ("CSelectPlayScreen", "training", "CSelectPlayScreen.TrainingScreen"),
+    ("CSelectPlayScreen", "back", "CSelectPlayScreen.Back"),
+    ("CTrainingScreen", "practice", "CTrainingScreen.Practice"),
+    ("CTrainingScreen", "back", "CTrainingScreen.Back"),
+    ("CRoomSelectScreen", "back", "CRoomSelectScreen.Back"),
+    ("CLiNKMatchmakingScreen", "back", "CLiNKMatchmakingScreen.Back"),
+    ("CLobbyScreen", "ready", "CLobbyModule_Loadout.Ready"),
+    ("CConfirmationScreen", "no", "CConfirmationScreen.ConfirmNo"),
+    ("CRuleSetPopup", "continue", "CRuleSetPopup.Continue"),
+    ("CDisconnectScreen", "ok", "CDisconnectScreen.Ok"),
+    ("CEndGameScreen", "home", "CEndGameScreen.Home"),
+    ("CWinScreen", "home", "CWinScreen.Home"),
+    ("CGameOverScreen", "home", "CGameOverScreen.Home"),
+    ("CLeaderboardRewardScreen", "ok", "CLeaderboardRewardScreen.Accept@0x1003a42c2"),  # two sites, one button
+    ("CGuildWarChestRewardScreen", "ok", "CGuildWarChestRewardScreen.Collect"),
+])
+def test_the_goals_meanings_resolve_on_their_screens_derived_trees(cls, meaning, row):
+    """Every meaning a goal needs is a catalogued exit whose derived row wins on the screen's DERIVED tree."""
+    cat = S.default_catalogue()
+    spec = cat.spec_for(cls, (cls, "CMainMenuScreen"))
+    e = next(x for x in spec.exits if x.meaning == meaning)
+    assert row in e.derived
+    snap = derived_snapshot(cat, cls)
+    rk = cat.rank(snap, S.Catalogue.scope(snap, cls), meaning, e.derived, classes=[cls],
+                  never=cat.locs("recovery_never"))
+    assert rk.best is not None and next(r for r in rk.rows if r.widget is rk.best).identity == row, rk.record()
+
+
+def test_the_widget_keys_the_goals_need_resolve_on_derived_trees():
+    """The lobby's confirm / quit, the rematch lobby's quit (never Rematch), the surrender YES: their derived rows'
+    locators find the derived button."""
+    cat = S.default_catalogue()
+    for key, cls, name in (("confirm", "CLobbyScreen", "Confirm"), ("lobby_quit", "CLobbyScreen", "Quit"),
+                           ("quit_yes", "CConfirmationScreen", "ConfirmYesGen"),
+                           ("quit_flag", "CGameHudScreen_Tablet", "Quit"), ("practice", "CTrainingScreen", "Practice")):
+        snap = derived_snapshot(cat, cls)
+        w, _ = S.Catalogue.find(S.Catalogue.scope(snap, cls), cat.locs(key))
+        assert w is not None and w.name == name, key
+    rem = cat.by_id("rematch_lobby").exits[0]
+    assert rem.meaning == "quit" and "CLobbyModule_Rematch.Quit" in rem.derived
+    assert "CLobbyModule_Rematch.Rematch" not in rem.derived

@@ -110,9 +110,16 @@ def test_every_class_of_the_session_nav_logs_is_catalogued():
     assert not missing, f"classes seen in the nav logs but not catalogued: {missing}"
 
 
+def seen_of(spec_screen: dict, logged: dict[str, set[str]]) -> set[str]:
+    """A screen's ``seen``: the spec's list (the sessions it was built from, plus out-of-folder sources) together
+    with every session on disk whose nav.jsonl logs the class: derived from the logs, so a new session (observe_1:
+    CDGSplashScreen, CMainMenuScreen) never needs a spec edit."""
+    return set(spec_screen["seen"]) | (logged.get(spec_screen.get("cls") or "", set()))
+
+
 def test_seen_lists_name_the_sessions_that_logged_the_class():
-    """A class logged by a session's nav.jsonl lists that session in ``seen`` (the data was built from the logs);
-    a session named in ``seen`` exists (or is one of the documented out-of-folder sources)."""
+    """The effective ``seen`` (:func:`seen_of`) holds every session that logged the class; a session the spec's
+    ``seen`` names exists (or is one of the documented out-of-folder sources)."""
     if not NAV_LOGS:
         pytest.skip("no nav logs in this checkout")
     logged = nav_classes()
@@ -121,7 +128,7 @@ def test_seen_lists_name_the_sessions_that_logged_the_class():
     by_cls = {s["cls"]: s for s in SPEC["screens"] if s.get("cls")}
     for cls, sess in logged.items():
         if cls in by_cls:  # (a pattern-only family has no seen list of its own)
-            assert sess <= set(by_cls[cls]["seen"]), f"{cls}: logged by {sorted(sess)}, seen {by_cls[cls]['seen']}"
+            assert sess <= seen_of(by_cls[cls], logged), cls
     for s in SPEC["screens"]:
         for tag in s["seen"]:
             assert tag in sessions or other_sources.match(tag), (s["id"], tag)

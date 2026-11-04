@@ -27,10 +27,20 @@ sprite tokens say back / close / no / cancel / ok / continue; none: stuck.
 **Repeats** (the backstop): the same (screen state, action) pair 3 times within the goal's last 12 actions is
 ``nav_stuck`` + :class:`NavigationStuck` (an A-B oscillation trips after 3 cycles).
 
-**Unobserved screens**: with ``require_observed`` (the run's armed / dry routes), a click on a screen class no real
-ui tree record exists for is refused (``NavigationStuck("unobserved screen")``); the read-only :meth:`observe` walk is
-how screens get observed: menu -> select play -> training -> back -> back, certain-identity widgets only, each distinct
-screen's real tree written to ``<record_dir>/<class>.json`` ("ui tree records": memory reads, never screenshots).
+**The derived table is the authority** (owner, 2026-11-04: "you have the source code you have every possible
+button"). Every screen class with derived rows (its own, its RTTI bases', its hosted components') is acted on by
+looking its buttons up in the live tree; no real ui tree record is a precondition for a click on any screen (the
+``require_observed`` / ``observed`` arguments are accepted and ignored). Every screen also resolves the generic
+meanings (back / home / close / cancel / no / ok / continue: :meth:`screens.Catalogue.generic_exits`) through the
+rows whose own words carry them, else the live widget's tokens; a screen with no catalogued exit toward the goal is
+left by them. The read-only :meth:`observe` walk (menu -> select play -> training -> back -> back) writes each
+distinct screen's real tree to ``<record_dir>/<class>.json`` (memory reads, never screenshots): just a walk.
+
+**Settle before every click** (observe_1, tick 465: the main menu's buttons all in the tree, sliding in from beyond
+the left edge, not visible yet). A derived button that EXISTS but is not clickable yet (not visible, no area, outside
+the view: the ranking's ``pending``) is waited for, read every ``poll_s`` for up to ``settle_s``; a click goes only to
+a widget in view whose rect is unchanged over ``settle_reads`` consecutive reads (a moving target is never clicked);
+one that never settles is stuck, with the dump.
 
 **Tree not published yet** (the dylib loads before its UI ring has a frame): the tree is waited for up to
 ``tree_wait_s``; then :class:`TreeUnavailable` (a clear stop; there is no other navigator and no capture).
@@ -38,41 +48,19 @@ screen's real tree written to ``<record_dir>/<class>.json`` ("ui tree records": 
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
-from bloonsim.live.screens import (MATCH_ROLES, TRANSIENT_ROLES, Catalogue, Classified, Exit, Ranking, button_like,
-                                   centre, check_tower, clickable, default_catalogue, describe, labels_of, rect_xywh,
-                                   tower_of, wkey)
-
-#: where real ui tree records live (tests' real fixtures; observe runs' <session>/ui/)
-REPO = Path(__file__).resolve().parents[2]
-RECORD_GLOBS: tuple[tuple[Path, str], ...] = ((REPO / "tests/live/fixtures/ui", "real_*.json"),
-                                              (REPO / "game_data/live_sessions", "*/ui/*.json"))
-
-
-def observed_classes(globs: Iterable[tuple[Path, str]] = RECORD_GLOBS) -> dict[str, str]:
-    """Screen class -> the real ui tree record that holds it (``real: true`` files; every drawn screen class of the
-    record counts as observed)."""
-    out: dict[str, str] = {}
-    for root, pat in globs:
-        if not Path(root).is_dir():
-            continue
-        for p in sorted(Path(root).glob(pat)):
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(d, dict) or not d.get("real"):
-                continue
-            for c in list(d.get("screens") or ()) + ([d["top"]] if d.get("top") else []):
-                out.setdefault(str(c), str(p))
-    return out
+from bloonsim.live.screens import (GENERIC_MEANINGS, MATCH_ROLES, MEANING_WORDS, TRANSIENT_ROLES, Catalogue,
+                                   Classified, Exit, Ranking, button_like, centre, check_tower, clickable,
+                                   default_catalogue, describe, in_view, labels_of, pending_reason, rect_xywh,
+                                   tower_of, view_bounds, wkey)
 
 
 def button_dump(snap: Any, ws: Sequence[Any] | None = None) -> list[dict[str, Any]]:
@@ -134,6 +122,8 @@ class NavConfig:
     poll_s: float = 0.25
     change_timeout_s: float = 3.0  # after an input: wait this long at most for the tree to change
     exit_wait_s: float = 3.0  # an exit's widget missing: the tree is read again this long, then stuck
+    settle_s: float = 15.0  # an exit's widget in the tree but not clickable yet / moving: waited for this long
+    settle_reads: int = 2  # a click goes to a widget whose rect is unchanged over this many consecutive reads
     stuck_repeats: int = 3  # the same (screen state, action) this often ...
     stuck_window: int = 12  # ... within the goal's last this many actions: stuck
     tree_wait_s: float = 30.0
@@ -339,12 +329,13 @@ class EnterPractice(Goal):
     def act(self, snap: Any, c: Classified) -> Act:
         nav = self.nav
         if c.role == "training":
-            w, _ = Catalogue.find(nav.scope(snap, c), nav.cat.locs("practice"))
-            if w is None:
-                return nav.no_exit(snap, c, "Battle School: no derived Practice button (CTrainingScreen.Practice)")
+            rk = nav.rank_meaning(snap, c, "practice")
+            if rk is None or rk.best is None:
+                return nav.no_exit(snap, c, "Battle School: no derived Practice button (CTrainingScreen.Practice)"
+                                            + (f" ({rk.why})" if rk is not None and rk.why else ""))
             if self.clicks == 0 or nav.dwell() > nav.cfg.exit_wait_s:
                 self.clicks += 1
-                return _click(w, "Battle School's practice button (derived CTrainingScreen.Practice)")
+                return _click(rk.best, "Battle School's practice button (derived CTrainingScreen.Practice)", rk)
             return _wait("Battle School: the practice click has not moved the screen yet")
         if c.role in ("matchmaking",) or c.role in TRANSIENT_ROLES:
             return _wait(f"{c.role}: connecting to the practice lobby")
@@ -433,8 +424,8 @@ class EnterArena(Goal):
 
 class Observe(Goal):
     """The read-only walk that makes real ui tree records: main menu -> select play -> training -> back -> back,
-    each step's widget the best-ranked one whose IDENTITY is the exit's derived row (no generic word, no popup
-    closed but by a derived row), each distinct screen's tree written once (:meth:`Navigator2.write_record`)."""
+    each step's widget the best-ranked one for the exit's meaning (the derived table, like every goal), each distinct
+    screen's tree written once (:meth:`Navigator2.write_record`). Just a walk: no other goal depends on it."""
 
     name = "observe"
     PLAN: tuple[tuple[str, str], ...] = (("menu", "play"), ("select_play", "training"), ("training", "back"),
@@ -458,12 +449,6 @@ class Observe(Goal):
             return _done("observed: back on the main menu", records=list(self.written))
         return None
 
-    def popup(self, snap: Any, c: Classified) -> Act | None:
-        rk = self.nav.rank_close(snap, c, identity_only=True)
-        if rk is not None and rk.best is not None:
-            return _click(rk.best, f"{c.popup_cls}: its derived {rk.meaning} button", rk)
-        return self.nav.no_exit(snap, c, f"observe: popup {c.popup_cls} without a derived close button")
-
     def act(self, snap: Any, c: Classified) -> Act:
         nav = self.nav
         if c.role in TRANSIENT_ROLES:
@@ -476,14 +461,13 @@ class Observe(Goal):
                     nav.clock() - self.t_click <= nav.cfg.change_timeout_s + nav.cfg.exit_wait_s:
                 return _wait(f"observe: the {self.PLAN[self.i - 1][1]} click has not moved the screen yet")
             return nav.no_exit(snap, c, f"observe: expected {role}, on {c.role}")
-        exits = [e for e in (c.spec.exits if c.spec else ()) if e.meaning == meaning and e.derived]
-        for e in exits:
-            rk = nav.rank_exit(snap, c, e, identity_only=True)
-            if rk.best is not None:
-                self.i += 1
-                self.t_click = nav.clock()
-                return _click(rk.best, f"observe: {role} -> {e.to} ({meaning})", rk)
-        return nav.no_exit(snap, c, f"observe: no widget of certain identity for {meaning!r} on {role}")
+        rk = nav.rank_meaning(snap, c, meaning)
+        if rk is not None and rk.best is not None:
+            self.i += 1
+            self.t_click = nav.clock()
+            return _click(rk.best, f"observe: {role} ({meaning})", rk)
+        return nav.no_exit(snap, c, f"observe: no widget for {meaning!r} on {role}"
+                                    + (f" ({rk.why})" if rk is not None and rk.why else ""))
 
 
 class Slot:
@@ -735,9 +719,10 @@ class Navigator2:
     """Goals over the live UI tree (module docstring). ``tree``: ``snapshot()``; ``input``: ``click / move`` in
     window points; ``to_window(x, y)``: tree units -> window points (default: the tree's own ``to_window`` when it
     has one, else unchanged); ``log``: a ``SessionLog`` (``row(kind, **fields)``) or None (rows kept in
-    :attr:`rows`); ``quit_game()``: ends the process (:meth:`quit`). ``require_observed``: refuse a click on a screen
-    class no real ui tree record holds (``observed``: class -> record path, default :func:`observed_classes`);
-    ``record_dir``: where :meth:`observe` writes the real ui tree records."""
+    :attr:`rows`); ``quit_game()``: ends the process (:meth:`quit`). ``require_observed`` / ``observed``: accepted
+    for the callers and ignored (no record is a precondition for a click: the derived table is the authority);
+    ``record_dir``: where :meth:`observe` writes the real ui tree records (:attr:`observed`: class -> the record
+    written)."""
 
     def __init__(self, tree: UITreeLike, input: InputLike, *, catalogue: Catalogue | None = None, log: Any = None,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
@@ -756,9 +741,8 @@ class Navigator2:
         self.to_window: Callable[[float, float], tuple[float, float]] = tw if callable(tw) else (lambda x, y: (x, y))
         self.quit_game = quit_game
         self.echo = echo or (lambda s: None)
-        self.require_observed = bool(require_observed)
-        self.observed: dict[str, str] = dict(observed) if observed is not None else (
-            observed_classes() if require_observed else {})
+        del require_observed  # ignored (class docstring)
+        self.observed: dict[str, str] = dict(observed or {})
         self.record_dir = Path(record_dir) if record_dir is not None else None
         self.records: dict[str, str] = {}
         self.rows: list[dict[str, Any]] = []
@@ -780,6 +764,12 @@ class Navigator2:
         self._lobby_stage: str | None = None
         self._truncated_logged = False
         self._goal_now: Goal = Goal(self)
+        #: widget key -> (its rect, consecutive reads it has kept it) over the loop's reads (the settle rule)
+        self._rects: dict[tuple, tuple[tuple, int]] = {}
+        self._settle_key: tuple | None = None
+        self._settle_t0 = 0.0
+        #: this loop iteration's rankings had a candidate that exists but is not clickable yet
+        self._pending_now: list[str] = []
 
     # ---- goals ----
     def reach(self, role: str) -> GoalResult:
@@ -844,6 +834,7 @@ class Navigator2:
             snap = self._snapshot(g)
             c = self.cat.classify(snap)
             self._observe(g, snap, c)
+            self._pending_now = []
             for s in (c.spec, c.popup_spec):
                 if s is not None and s.stop:
                     self._stuck(g, snap, c, f"stop screen {s.id} ({s.notes})")
@@ -851,6 +842,7 @@ class Navigator2:
             if a is None:
                 if self.clock() - g.t0 > g.timeout_s:
                     self._stuck(g, snap, c, f"goal timeout {g.timeout_s:g} s")
+                saved = self._goal_state(g)
                 if c.popup_cls is not None:
                     a = g.popup(snap, c) or self._popup_step(g, snap, c)
                 elif c.role == "unknown":
@@ -860,6 +852,13 @@ class Navigator2:
                     to = c.spec.timeout_s if c.spec is not None else 0.0
                     if a.kind == "wait" and to and self.dwell() > to:
                         self._stuck(g, snap, c, f"{c.role} for over {to:g} s")
+                if a.kind == "click":
+                    hold = self._unsettled(snap, a.widget)
+                    if hold is not None:  # not sent: the goal's bookkeeping of it is undone
+                        g.__dict__.update(saved)
+                        a = self._settle_wait(g, snap, c, a, hold)
+                    else:
+                        self._settle_key = None
             if a.kind in ("done", "fail"):
                 r = GoalResult(g.name, a.kind == "done", c.role, a.why, steps, detail=a.detail)
                 self._row("nav_goal_end", goal=g.name, ok=r.ok, why=r.why, role=c.role, steps=steps,
@@ -885,13 +884,37 @@ class Navigator2:
         stage = stage_fn() if callable(stage_fn) else None
         return (c.stack, c.popup_cls, stage, hash(seen))
 
+    @staticmethod
+    def _goal_state(g: Goal) -> dict[str, Any]:
+        """The goal's own fields (not the navigator), copied: restored when its click is held for the settle rule,
+        so a click that was not sent is not counted by the goal (attempts, READY pressed, the walk's step)."""
+        return {k: copy.deepcopy(v) for k, v in g.__dict__.items() if k != "nav"}
+
+    def _unsettled(self, snap: Any, w: Any) -> str | None:
+        """Why ``w`` must not be clicked yet (None: click it): not visible / no area, outside the game view, or its
+        rect not yet the same over ``settle_reads`` consecutive reads (it is moving: a screen animating in)."""
+        if not clickable(w):
+            return "not visible yet"
+        if not in_view(w, view_bounds(snap)):
+            return "outside the view"
+        r = self._rects.get(wkey(w))
+        n = r[1] if r is not None and r[0] == tuple(rect_xywh(getattr(w, "rect", None))) else 0
+        if n < self.cfg.settle_reads:
+            return f"moving (its rect held {n} of {self.cfg.settle_reads} reads)"
+        return None
+
+    def _settle_wait(self, g: Goal, snap: Any, c: Classified, a: Act, hold: str) -> Act:
+        """The click's widget is not settled: wait (``poll_s``) for up to ``settle_s``, then stuck with the dump."""
+        k = wkey(a.widget)
+        if self._settle_key != k:
+            self._settle_key, self._settle_t0 = k, self.clock()
+        name = describe(a.widget)["name"]
+        if self.clock() - self._settle_t0 > self.cfg.settle_s:
+            self._stuck(g, snap, c, f"{name!r} never settled within {self.cfg.settle_s:g} s ({hold}): {a.why}")
+        return _wait(f"settling: {name!r} {hold} ({a.why})", self.cfg.poll_s)
+
     def _check_click(self, g: Goal, snap: Any, c: Classified, a: Act) -> None:
-        """Before a click: the unobserved-screen refusal and the repeat rule (module docstring)."""
-        if self.require_observed and g.name != "observe":
-            for cls in [x for x in (c.popup_cls, c.cls) if x]:
-                if cls not in self.observed:
-                    self._stuck(g, snap, c, f"unobserved screen {cls}: no real ui tree record holds it (run the "
-                                            f"observe walk first); {a.why}")
+        """Before a click: the repeat rule (module docstring)."""
         pair = (self.state_key(snap, c), "click", wkey(a.widget))
         n = sum(1 for p in self._actions if p == pair) + 1
         self._actions.append(pair)
@@ -928,6 +951,16 @@ class Navigator2:
 
     def _observe(self, g: Goal, snap: Any, c: Classified) -> None:
         self.last = c
+        rects: dict[tuple, tuple[tuple, int]] = {}  # the settle rule: reads in view with the same rect
+        bounds = view_bounds(snap)
+        for w in getattr(snap, "widgets", ()) or ():
+            k, r = wkey(w), tuple(rect_xywh(getattr(w, "rect", None)))
+            if not (clickable(w) and in_view(w, bounds)):
+                rects[k] = (r, 0)
+                continue
+            old = self._rects.get(k)
+            rects[k] = (r, old[1] + 1 if old is not None and old[0] == r else 1)
+        self._rects = rects
         sig = c.signature()
         if sig != self._state_sig:
             self._state_sig = sig
@@ -1101,45 +1134,58 @@ class Navigator2:
                 pass
 
     def _stuck(self, g: Goal, snap: Any, c: Classified, why: str) -> None:
-        dump = [describe(w) for w in (getattr(snap, "widgets", ()) or ())]
-        self._row("nav_stuck", goal=g.name, why=why, **c.record(), buttons=button_dump(snap), snapshot=dump)
+        ws = list(getattr(snap, "widgets", ()) or ())
+        dump = [describe(w) for w in ws]
+        bounds = view_bounds(snap)
+        waiting = [dict(describe(w), pending=r) for w in ws if (r := pending_reason(w, bounds)) is not None]
+        self._row("nav_stuck", goal=g.name, why=why, **c.record(), buttons=button_dump(snap), pending=waiting,
+                  snapshot=dump)
         self.echo(f"  stuck: {why}")
         raise NavigationStuck(c.role, snap, why, g.name)
 
     # ---- exits: the ranking ----
-    def rank_exit(self, snap: Any, c: Classified, e: Exit, *, identity_only: bool = False,
-                  ws: Sequence[Any] | None = None) -> Ranking:
-        """:meth:`Catalogue.rank` of exit ``e`` over the current screen (the popup's subtree when one is up);
-        ``identity_only``: only a widget whose identity is one of the exit's derived rows (observe)."""
+    def _classes(self, c: Classified) -> list[str]:
+        return [x for x in (c.popup_cls, c.cls, *(c.unknown or ())) if x]
+
+    def rank_exit(self, snap: Any, c: Classified, e: Exit, *, ws: Sequence[Any] | None = None) -> Ranking:
+        """:meth:`Catalogue.rank` of exit ``e`` over the current screen (the popup's subtree when one is up). A
+        generic meaning also takes the screen's rows whose own words carry it (:meth:`Catalogue.meaning_rows`).
+        A candidate that exists but is not clickable yet is noted (``pending``: :meth:`no_exit` waits for it)."""
         if ws is None:
             ws = self._popup_scope(snap, c) if c.popup_cls is not None else self.scope(snap, c)
-        classes = [x for x in (c.popup_cls, c.cls, *(c.unknown or ())) if x]
+        classes = self._classes(c)
+        extra = tuple(x for x in self.cat.meaning_rows(e.meaning, *classes) if x not in e.derived) \
+            if e.meaning in MEANING_WORDS else ()
         never = self.cat.locs("recovery_never")
-        rk = self.cat.rank(snap, ws, e.meaning if not identity_only else f"{e.meaning}!", e.derived, classes=classes,
-                           never=never)
-        rk.meaning = e.meaning
-        if identity_only and rk.best is not None:
-            top = next((r for r in rk.rows if r.widget is rk.best), None)
-            if top is None or top.identity not in e.derived:
-                rk.best, rk.why = None, f"no widget of certain identity for {e.meaning!r}"
+        rk = self.cat.rank(snap, ws, e.meaning, e.derived, classes=classes, never=never, extra=extra)
+        if rk.best is None and rk.pending:
+            self._pending_now.append(f"{e.meaning}: {rk.why}")
         note = (c.signature(), e.to, e.meaning, wkey(rk.best) if rk.best is not None else None, rk.why)
         if note != self._rank_note:
             self._rank_note = note
             self._row("nav_rank", goal=self._goal_now.name, role=c.role, to=e.to, **rk.record())
         return rk
 
-    def rank_close(self, snap: Any, c: Classified, *, identity_only: bool = False) -> Ranking | None:
+    def rank_meaning(self, snap: Any, c: Classified, meaning: str) -> Ranking | None:
+        """The current screen's exit of ``meaning`` ranked (the catalogued one, else the generic one of
+        :meth:`Catalogue.generic_exits`); None when the screen has neither."""
+        spec = c.popup_spec if c.popup_cls is not None else c.spec
+        e = next((x for x in (spec.exits if spec is not None else ()) if x.meaning == meaning), None)
+        if e is None and meaning in GENERIC_MEANINGS:
+            e = next(x for x in self.cat.generic_exits(*self._classes(c)) if x.meaning == meaning)
+        return self.rank_exit(snap, c, e) if e is not None else None
+
+    def rank_close(self, snap: Any, c: Classified) -> Ranking | None:
         """The popup's / unknown screen's catalogued close exit ranked (its derived rows, else the generic words of
-        its meaning); None when the catalogue gives it no close exit and no generic close may be tried."""
+        its meaning); a screen the catalogue gives no close exit: the generic close (rows of the class whose own
+        words say back / close / no / cancel / ok / continue / later, else the live widget's tokens)."""
         spec = c.popup_spec if c.popup_cls is not None else (c.spec if c.role != "unknown" else None)
         exits = [e for e in (spec.exits if spec is not None else ()) if e.to == "dismiss" or c.popup_cls is None]
         if not exits:
             exits = [Exit(to="dismiss", meaning="close")]
         best: Ranking | None = None
         for e in exits:
-            if identity_only and not e.derived:
-                continue
-            rk = self.rank_exit(snap, c, e, identity_only=identity_only)
+            rk = self.rank_exit(snap, c, e)
             if rk.best is not None:
                 return rk
             best = best or rk
@@ -1147,10 +1193,15 @@ class Navigator2:
 
     def no_exit(self, snap: Any, c: Classified, why: str) -> Act:
         """No widget carries what the goal needs on this screen: the tree is read again for ``exit_wait_s`` (it may
-        lag), then the screen's buttons are logged and the navigation stops. Never a blind input."""
-        if self.dwell() <= self.cfg.exit_wait_s:
-            return _wait(f"{why}: reading the tree again")
-        self._stuck(self._goal_now, snap, c, why)
+        lag), then the screen's buttons are logged and the navigation stops. When the needed button EXISTS in the
+        tree but is not clickable yet (this read's rankings had it ``pending``: a screen animating in) the wait is
+        ``settle_s``. Never a blind input."""
+        limit = self.cfg.settle_s if self._pending_now else self.cfg.exit_wait_s
+        if self.dwell() <= limit:
+            return _wait(f"{why}: " + ("waiting for it to come into view" if self._pending_now
+                                       else "reading the tree again"))
+        self._stuck(self._goal_now, snap, c, why + (f" (never came into view within {limit:g} s)"
+                                                    if self._pending_now else ""))
         raise AssertionError("unreachable")
 
     def _popup_step(self, g: Goal, snap: Any, c: Classified) -> Act:
@@ -1192,16 +1243,30 @@ class Navigator2:
             if d is not None:
                 ranked.append((d, e))
         ranked.sort(key=lambda de: de[0])
-        if not ranked:
-            if c.role == "matchmaking":
-                return _wait("matchmaking")
-            return _fail(f"no route from {c.role} to {target}")
+        if not ranked and c.role == "matchmaking":
+            return _wait("matchmaking")
         whys = []
         for _d, e in ranked:
             rk = self.rank_exit(snap, c, e)
             if rk.best is not None:
                 return _click(rk.best, f"{c.role} -> {e.to} toward {target} ({e.meaning})", rk)
             whys.append(f"{e.meaning}: {rk.why}")
+        # no catalogued exit toward the target (or the closest one is itself a way back): the screen is left by the
+        # generic meanings (its rows that carry them, else the widget's tokens); never while a needed button is
+        # still coming into view
+        if not self._pending_now and (not ranked or ranked[0][1].meaning in GENERIC_MEANINGS):
+            done = {e.meaning for _d, e in ranked}
+            for e in self.cat.generic_exits(*self._classes(c)):
+                if e.meaning in done:
+                    continue
+                rk = self.rank_exit(snap, c, e)
+                if rk.best is not None:
+                    return _click(rk.best, f"{c.role}: leave by its {e.meaning} toward {target} ({e.why})", rk)
+                if rk.pending:
+                    break
+            if not ranked and not self._pending_now:
+                return self.no_exit(snap, c, f"no route from {c.role} to {target}: no catalogued exit and no "
+                                             f"generic back / home / close / cancel / no / ok / continue button")
         return self.no_exit(snap, c, f"{c.role}: no exit widget toward {target} ({'; '.join(whys)})")
 
     def _leave_act(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:

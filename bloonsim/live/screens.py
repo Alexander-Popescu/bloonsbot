@@ -11,9 +11,13 @@ text / sprite / UILayout literals passed there, the handler's compare of the nam
 every button-like widget actually present in the real tree (a button / touch target, visible, enabled, not grey)
 by its name, its texts (own and its labels') and its sprites (own and its icons') against the screen's derived
 rows, gives each widget the identity of the row it matches best (uniquely), and the exit's best widget is the one
-clicked; the ranking is logged. Generic popups (no derived row for their buttons) are closed only by a button whose
-name / text / sprite tokens say back / close / no / cancel / ok / continue (:data:`MEANING_WORDS`). No key, no
-position, no guessed name: a meaning no widget matches is a stop (navigator2).
+clicked; the ranking is logged. A class's rows are its own, its RTTI bases' (the spec's ``screen_bases``) and its
+hosted components'. The generic meanings (:data:`GENERIC_MEANINGS`: back / home / close / cancel / no / ok /
+continue) resolve on EVERY screen (:meth:`Catalogue.generic_exits`): through the rows whose own literals end on the
+word (:meth:`Catalogue.meaning_rows`), else through the live widget's name / text / sprite tokens
+(:data:`MEANING_WORDS`). A button in the tree that is not clickable yet (not visible, no area, outside the view) is a
+``pending`` candidate, never ignored. No key, no position, no guessed name: a meaning no widget matches is a stop
+(navigator2).
 
 Schema (JSON)::
 
@@ -71,10 +75,22 @@ MEANING_WORDS: dict[str, frozenset[str]] = {
     "ok": frozenset({"ok", "okay", "continue"}),
     "continue": frozenset({"continue", "ok"}),
     "no": frozenset({"no", "cancel"}),
-    "close": frozenset({"close", "back", "no", "cancel", "ok", "continue"}),
+    "cancel": frozenset({"cancel"}),
+    # "later": the binary's own dismiss name on offer popups (CClubJoinPopup / CStarterPackPopup / CEventInfoPopup)
+    "close": frozenset({"close", "back", "no", "cancel", "ok", "continue", "later"}),
     # a popup that may be an offer: never its ok / continue (they may buy, watch, join)
-    "close_offer": frozenset({"close", "back", "no", "cancel"}),
+    "close_offer": frozenset({"close", "back", "no", "cancel", "later"}),
 }
+#: the generic exit meanings every screen resolves (owner, 2026-11-04: "you have every possible button"): through the
+#: screen's (and its RTTI bases') derived rows whose name / text / icon tokens say the word
+#: (:meth:`Catalogue.meaning_rows`), else through the live widget's tokens. In the order a screen is left by them when
+#: the catalogue gives it no exit toward the goal (navigator2's route fallback)
+GENERIC_MEANINGS: tuple[str, ...] = ("back", "home", "close", "cancel", "no", "ok", "continue")
+#: a generic meaning's words in preference order (after the meaning's own word): the tie-break of two buttons
+WORD_ORDER: tuple[str, ...] = ("close", "back", "cancel", "no", "later", "home", "ok", "okay", "continue")
+#: RTTI bases whose rows are helpers, not buttons of every screen (CBaseScreen::SetupButton / SetupColouredButton: the
+#: caller's construction carries the name, and that caller's row is the identity)
+HELPER_BASES = frozenset({"CBaseScreen"})
 #: identity scores (Catalogue.rank): a derived row's name equal / prefix, its text equal (own or a label's), one of its
 #: sprites (own or an icon's), its UILayout actors (each, at most 3); an identity needs MIN_IDENTITY and a unique best
 SCORE_NAME, SCORE_PREFIX, SCORE_TEXT, SCORE_SPRITE, SCORE_LAYOUT, SCORE_TYPE = 100, 90, 60, 40, 10, 5
@@ -154,6 +170,72 @@ def button_like(w: Any) -> bool:
         return False
     ex = getattr(w, "extra", None) or {}
     return not (ex.get("grey") or ex.get("available") is False or ex.get("locked") or ex.get("disabled"))
+
+
+def button_kind(w: Any) -> bool:
+    """A widget that IS a button / touch target, whatever its visibility (the tree has it: it is known). A screen
+    widget never; a duck without the flags: its class ends in Button."""
+    if getattr(w, "kind", "widget") == "screen":
+        return False
+    if hasattr(w, "button") or hasattr(w, "touch"):
+        return bool(getattr(w, "button", False) or getattr(w, "touch", False))
+    return str(getattr(w, "cls", "")).endswith("Button")
+
+
+def view_bounds(snap: Any) -> tuple[float, float, float, float] | None:
+    """The game view's extent in tree units (x0, y0, x1, y1) from the snapshot's published geometry, None unknown."""
+    g = getattr(snap, "geometry", None)
+    if g is None:
+        return None
+    try:
+        from bloonsim.live.ui_tree import game_bounds
+
+        return game_bounds(g)
+    except Exception:  # noqa: BLE001 - a duck geometry: no bounds
+        return None
+
+
+def in_view(w: Any, bounds: tuple[float, float, float, float] | None, tol: float = 1.0) -> bool:
+    """The widget's centre lies in the game view (``bounds``; unknown: true) and the walker did not mark it off
+    screen (``extra.onscreen`` False: e.g. the main menu's buttons sliding in from beyond the left edge)."""
+    if (getattr(w, "extra", None) or {}).get("onscreen") is False:
+        return False
+    if bounds is None:
+        return True
+    x, y = centre(w)
+    return bounds[0] - tol <= x <= bounds[2] + tol and bounds[1] - tol <= y <= bounds[3] + tol
+
+
+def pending_reason(w: Any, bounds: tuple[float, float, float, float] | None) -> str | None:
+    """Why a button that exists in the tree cannot be clicked YET (None: it can, or it never will: greyed /
+    disabled / locked are refusals, not waits): not visible, no area, off screen / outside the view."""
+    if not button_kind(w):
+        return None
+    ex = getattr(w, "extra", None) or {}
+    if ex.get("grey") or ex.get("available") is False or ex.get("locked") or ex.get("disabled") or \
+            not getattr(w, "enabled", True):
+        return None
+    if not getattr(w, "visible", True):
+        return "not visible yet"
+    _x, _y, ww, hh = rect_xywh(getattr(w, "rect", None))
+    if ww <= 0 or hh <= 0:
+        return "no area yet"
+    if not in_view(w, bounds):
+        return "outside the view"
+    return None
+
+
+def row_tokens(row: "Derived") -> set[str]:
+    """The word a derived row's own literals end on: its name's / name prefix's last token (``ConfirmNo`` -> no,
+    ``SignIn_Back`` -> back, ``ReportPlayer_Cancel`` -> cancel; ``BackUpData`` -> data, not back) and its whole text
+    (``BACK`` -> back). Never its UILayout compounds (a YES button's compound list holds ``ingame_ok_button``)."""
+    out: set[str] = set()
+    toks = tokens(row.name or row.name_prefix or "")
+    if toks:
+        out.add(toks[-1])
+    if row.text:
+        out.add(norm_text(row.text))
+    return out
 
 
 def labels_of(snap: Any, w: Any, depth: int = 3) -> tuple[list[str], list[str]]:
@@ -261,6 +343,7 @@ class Ranked:
     identity: str | None
     score: int
     why: list[str]
+    pref: int = 0  # a generic meaning: its word's preference (WORD_ORDER), the tie-break of equal scores
 
     def record(self) -> dict[str, Any]:
         d = describe(self.widget)
@@ -279,10 +362,14 @@ class Ranking:
     rows: list[Ranked] = field(default_factory=list)
     why: str = ""
     buttons: int = 0
+    #: buttons that carry the meaning and EXIST in the tree but cannot be clicked yet (not visible / no area / off
+    #: screen: a screen animating in); each Ranked's ``why`` ends with the reason. The navigator waits for them
+    pending: list[Ranked] = field(default_factory=list)
 
     def record(self, top: int = 12) -> dict[str, Any]:
         return {"meaning": self.meaning, "picked": describe(self.best) if self.best is not None else None,
-                "why": self.why, "buttons": self.buttons, "ranking": [r.record() for r in self.rows[:top]]}
+                "why": self.why, "buttons": self.buttons, "ranking": [r.record() for r in self.rows[:top]],
+                "pending": [r.record() for r in self.pending[:top]]}
 
 
 # ======================================================================================================================
@@ -548,7 +635,11 @@ class Catalogue:
     def __init__(self, screens: Sequence[ScreenSpec], widgets: Mapping[str, Sequence[Locator]] | None = None, *,
                  screen_class_pattern: str = SCREEN_CLASS_PATTERN,
                  recovery_words: Sequence[str] = RECOVERY_WORDS, room_exclude: str | None = "club",
-                 derived: Sequence[Derived] = (), widget_derived: Mapping[str, Sequence[str]] | None = None) -> None:
+                 derived: Sequence[Derived] = (), widget_derived: Mapping[str, Sequence[str]] | None = None,
+                 bases: Mapping[str, Sequence[str]] | None = None) -> None:
+        #: screen class -> its RTTI base classes (the spec's ``screen_bases``): a class's buttons are its own rows and
+        #: its bases' (CSpectatorHudScreen_Tablet shows CSpectatorHudScreen::Init's buttons)
+        self.bases: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in (bases or {}).items()}
         ids = [s.id for s in screens]
         dup = {i for i in ids if ids.count(i) > 1}
         if dup:
@@ -593,26 +684,69 @@ class Catalogue:
             widgets[k] = tuple(locs)
         return cls(screens, widgets, screen_class_pattern=merged.get("screen_class_pattern", SCREEN_CLASS_PATTERN),
                    recovery_words=merged.get("recovery_words", RECOVERY_WORDS),
-                   room_exclude=merged.get("room_exclude", "club"), derived=derived, widget_derived=wd)
+                   room_exclude=merged.get("room_exclude", "club"), derived=derived, widget_derived=wd,
+                   bases=merged.get("screen_bases") or {})
 
     # ---- the client's own buttons ----
+    def ancestors(self, cls: str | None) -> list[str]:
+        """``cls`` and its RTTI bases (transitively, breadth first; the helper bases left out)."""
+        if not cls:
+            return []
+        out, todo = [cls], [cls]
+        while todo:
+            for b in self.bases.get(todo.pop(0), ()):
+                if b not in out and b not in HELPER_BASES:
+                    out.append(b)
+                    todo.append(b)
+        return out
+
     def derived_on(self, *classes: str | None) -> list[Derived]:
-        """The derived rows of these screen classes (their own constructions and their hosted components')."""
-        return [r for r in self.derived.values() if any(r.on(c) for c in classes if c)]
+        """The derived rows of these screen classes: their own constructions, their RTTI bases' and their hosted
+        components'."""
+        cl = [a for c in classes for a in self.ancestors(c)]
+        return [r for r in self.derived.values() if any(r.on(c) for c in cl)]
+
+    def meaning_rows(self, meaning: str, *classes: str | None) -> tuple[str, ...]:
+        """The derived rows of these classes that carry a generic ``meaning`` by their own words (:func:`row_tokens`
+        against :data:`MEANING_WORDS`): e.g. 'no' on CTutorialQuitConfirmationScreen is QuitNo, 'ok' on
+        CDisconnectScreen is Ok, 'back' on CSignInPopup is SignIn_Back."""
+        words = MEANING_WORDS.get(meaning, frozenset())
+        if not words:
+            return ()
+        return tuple(r.id for r in self.derived_on(*classes) if not r.wrapper and row_tokens(r) & words)
+
+    def generic_exits(self, *classes: str | None) -> list[Exit]:
+        """Every generic meaning (:data:`GENERIC_MEANINGS`) as an exit of these classes (``to`` "dismiss": leave
+        this screen); ranked, a meaning takes the rows that carry it by their own words (:meth:`meaning_rows`, named
+        in ``why``) and, when no row carries it, the live widget's tokens alone. Every screen has them: nothing is
+        left with 'nothing known'."""
+        out = []
+        for m in GENERIC_MEANINGS:  # the rows ride as rank's ``extra`` (the never-list still applies to them)
+            rows = self.meaning_rows(m, *classes)
+            out.append(Exit(to="dismiss", meaning=m,
+                            why="generic: " + ("derived " + ", ".join(rows) if rows else "tokens of the live widget")))
+        return out
 
     def rank(self, snap: Any, ws: Sequence[Any], meaning: str, derived: Sequence[str] = (),
              classes: Sequence[str | None] = (), exclude: Iterable[tuple] = (),
-             never: Sequence[Locator] = ()) -> Ranking:
+             never: Sequence[Locator] = (), extra: Sequence[str] = ()) -> Ranking:
         """Score every button-like widget of ``ws`` for ``meaning`` (module docstring). Each widget's identity: the
         derived row of ``classes`` (the screen / popup) it matches best, uniquely and with at least
-        :data:`MIN_IDENTITY`. With ``derived`` rows, the candidates are the widgets whose identity is one of them;
-        a generic meaning (:data:`MEANING_WORDS`) also takes a widget whose name / text / sprite tokens hold one of
-        its words and whose identity is not another derived row. ``never`` widgets (buy / rematch ...) never count.
-        The best candidate; two different widgets with the same best score: none (ambiguous)."""
+        :data:`MIN_IDENTITY`. With ``derived`` rows (the catalogued exit's) and ``extra`` rows (the rows that carry a
+        generic meaning by their own words, :meth:`meaning_rows`), the candidates are the widgets whose identity is
+        one of them; a generic meaning (:data:`MEANING_WORDS`) also takes a widget whose name / text / sprite tokens
+        hold one of its words and whose identity is not another derived row. ``never`` widgets (buy / rematch ...)
+        never count unless their identity is one of the catalogued exit's ``derived`` rows (the lobby's own Quit).
+        The best candidate; two different widgets with the same best score: none (ambiguous). A button outside the
+        game view counts as not there yet; a candidate that exists but is not clickable yet (not visible, no area,
+        off screen: :func:`pending_reason`) is listed in ``pending``, never ignored."""
         ex = set(exclude)
-        btns = [w for w in ws if button_like(w) and wkey(w) not in ex]
+        bounds = view_bounds(snap)
+        btns = [w for w in ws if button_like(w) and in_view(w, bounds) and wkey(w) not in ex]
+        waiting = [(w, r) for w in ws if wkey(w) not in ex and (r := pending_reason(w, bounds)) is not None]
         rows = [r for r in self.derived_on(*classes) if not r.wrapper]
-        want = set(derived)
+        trusted = set(derived)
+        want = trusted | set(extra)
         # UILayout actors several rows share (backgrounds, glows) identify nothing
         cnt: dict[str, int] = {}
         for r in rows:
@@ -620,40 +754,87 @@ class Catalogue:
                 cnt[x] = cnt.get(x, 0) + 1
         common = frozenset(x for x, n in cnt.items() if n > 1)
         words = MEANING_WORDS.get(meaning, frozenset())
-        ranked: list[Ranked] = []
-        for w in btns:
+        # a generic meaning's words in preference order (its own word first): two buttons that both close a popup
+        # (BACK and CANCEL) are not ambiguous, the preferred word wins
+        order = [x for x in ((meaning,) + WORD_ORDER) if x in words]
+        order = list(dict.fromkeys(order))
+
+        def pref_of(toks: set[str]) -> int:
+            return next((len(order) - i for i, x in enumerate(order) if x in toks), 0)
+
+        def score_of(w: Any) -> Ranked:
             texts, sprites = labels_of(snap, w)
             scores = sorted(((identity_score(r, w, texts, sprites, common), r) for r in rows),
                             key=lambda t: -t[0][0])
-            ident, iscore, iwhy = None, 0, []
-            if scores and scores[0][0][0] >= MIN_IDENTITY and (len(scores) < 2 or scores[1][0][0] < scores[0][0][0]):
-                (iscore, iwhy), r0 = scores[0]
-                ident = r0.id
-            score, why = 0, []
+            ident, iscore, iwhy, irow = None, 0, [], None
+            tied = [(t, r) for t, r in scores if t[0] == scores[0][0][0]] if scores else []
+            # a unique best; or rows whose literals the widget matches equally (one button, several construction
+            # sites: the leaderboard reward's two 'Accept'; the lobby modules' 'Quit' of LoadOut / MapSelect /
+            # WaitForOpponent / Rematch): the asked exit's row among them, else none
+            if scores and scores[0][0][0] >= MIN_IDENTITY:
+                if len(tied) == 1:
+                    (iscore, iwhy), irow = tied[0]
+                else:
+                    hit = [(t, r) for t, r in tied if r.id in want]
+                    if hit:
+                        (iscore, iwhy), irow = hit[0]
+                ident = irow.id if irow is not None else None
+            toks = set(tokens(getattr(w, "name", ""))) | {norm_text(t) for t in texts} | \
+                {t for s in sprites for t in sprite_tokens(s)} | {x for t in texts for x in norm_text(t).split()}
+            score, why, pref = 0, [], 0
             if ident is not None and ident in want:
-                score, why = iscore, iwhy
+                score, why, pref = iscore, iwhy, pref_of(toks | row_tokens(irow))
             elif words and (ident is None or ident in want):
-                toks = set(tokens(getattr(w, "name", ""))) | {norm_text(t) for t in texts} | \
-                    {t for s in sprites for t in sprite_tokens(s)} | {x for t in texts for x in norm_text(t).split()}
-                hit = sorted(words & toks)
+                hit = sorted(words & toks, key=lambda x: -pref_of({x}))
                 if hit:
-                    score, why = SCORE_WORD, [f"word={hit[0]}"]
-            if score and any(n.matches(w) for n in never):
+                    score, why, pref = SCORE_WORD, [f"word={hit[0]}"], pref_of(set(hit))
+            if score and ident not in trusted and any(n.matches(w) for n in never):
                 score, why = 0, why + ["never-list"]
-            ranked.append(Ranked(w, ident, score, why or ([f"identity {ident}"] if ident else [])))
-        ranked.sort(key=lambda r: -r.score)
-        out = Ranking(meaning=meaning, rows=ranked, buttons=len(btns))
+            return Ranked(w, ident, score, why or ([f"identity {ident}"] if ident else []), pref)
+
+        ranked = sorted((score_of(w) for w in btns), key=lambda r: (-r.score, -r.pref))
+        pending = []
+        for w, reason in waiting:
+            r = score_of(w)
+            if r.score > 0:
+                r.why = r.why + [f"pending: {reason}"]
+                pending.append(r)
+        pending.sort(key=lambda r: (-r.score, -r.pref))
+        out = Ranking(meaning=meaning, rows=ranked, buttons=len(btns), pending=pending)
         cands = [r for r in ranked if r.score > 0]
-        if not btns:
+        if not cands and pending:
+            p = pending[0]
+            out.why = f"pending: {len(pending)} button(s) carry {meaning!r} but are not clickable yet " \
+                      f"({describe(p.widget)['name']!r} {p.why[-1][len('pending: '):]})"
+        elif not btns:
             out.why = "no button-like widget in the tree"
         elif not cands:
             out.why = f"no button carries {meaning!r} (derived {list(derived)})"
-        elif len(cands) > 1 and cands[1].score == cands[0].score and wkey(cands[1].widget) != wkey(cands[0].widget):
-            out.why = f"ambiguous: {len([c for c in cands if c.score == cands[0].score])} buttons score " \
-                      f"{cands[0].score} for {meaning!r}"
         else:
-            out.best = cands[0].widget
+            top = [c for c in cands if (c.score, c.pref) == (cands[0].score, cands[0].pref)]
+            order = list(derived)
+            if len({wkey(c.widget) for c in top}) == 1 or (words and self._same_button(cands)):
+                out.best = cands[0].widget
+            elif all(c.identity in trusted for c in top):
+                # several of the exit's own rows (the lobby's Quit and Back): equivalent by the catalogue; its order
+                out.best = min(top, key=lambda c: order.index(c.identity)).widget
+            else:
+                out.why = f"ambiguous: {len(top)} buttons score {cands[0].score} for {meaning!r}"
         return out
+
+    def _same_button(self, cands: Sequence[Ranked]) -> bool:
+        """A generic meaning's tie between buttons that are the same button of the binary (identities whose rows
+        share the name / prefix: CTextInputScreen's two 'Cancel' call sites) or carry the same word: not ambiguous,
+        each one leaves the screen the same way (the first in tree order is taken)."""
+        top = [c for c in cands if (c.score, c.pref) == (cands[0].score, cands[0].pref)]
+
+        def key(c: Ranked) -> str:
+            if c.identity is not None and c.identity in self.derived:
+                r = self.derived[c.identity]
+                return "row:" + str(r.name or r.name_prefix or r.id)
+            return "|".join(c.why)
+
+        return len({key(c) for c in top}) == 1
 
     @classmethod
     def load(cls, path: Path | None = SPEC_PATH) -> "Catalogue":
