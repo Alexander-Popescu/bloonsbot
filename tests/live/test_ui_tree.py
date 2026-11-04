@@ -28,16 +28,26 @@ UI_FIXTURES = ("ui_main_menu", "ui_room_select", "ui_lobby_picker", "ui_hud_left
 # a Python writer of the segment (mirror of ui_walk.h's Walker::publish) for planted buffers
 # ======================================================================================================================
 def pack_screen(cls: int, *, depth: int = 0, flags: int = U.S_DRAWN, parent: int = U.NO_PARENT, name: str = "",
-                first: int = 0, n: int = 0, xval: int = 0, xid: int = 0, xkind: int = 0, ptr: int = 0x1000) -> bytes:
-    return U.SCREEN.pack(ptr, cls, depth, flags, 2, 0, 1.0, first, n, 1, parent, name.encode()[:31], xval, xid, xkind)
+                first: int = 0, n: int = 0, xval: int = 0, xid: int = 0, xkind: int = 0, ptr: int = 0x1000,
+                z: float = 1.0, xstate: int = 0, xf: tuple[float, float] = (0.0, 0.0), xaux: int = 0,
+                order: int = 0) -> bytes:
+    return U.SCREEN.pack(ptr, cls, depth, flags, 2, 0, z, first, n, 1, parent, name.encode()[:31], xval, xid, xkind,
+                         xstate, xf[0], xf[1], xaux, order)
 
 
 def pack_rec(cls: int, rect: tuple[float, float, float, float], *, parent: int = U.NO_PARENT, depth: int = 0,
              screen: int = 0, flags: int = U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED, name: str = "", text: str = "",
-             extra: str = "", extra2: str = "", xval: int = 0, xkind: int = 0, obj: int = 0x2000) -> bytes:
+             extra: str = "", extra2: str = "", xval: int = 0, xkind: int = 0, obj: int = 0x2000, xstate: int = 0,
+             vflags: int = 0, colour: int = 0, sprite: str = "") -> bytes:
     x, y, w, h = rect
     return U.REC.pack(parent, depth, screen, cls, flags, x, y, w, h, x, y, obj, 0, 0, 0, 0, 0, 0, 1, w, h, 1.0, 1.0,
-                      name.encode()[:47], text.encode()[:47], extra.encode()[:31], extra2.encode()[:31], xval, xkind)
+                      name.encode()[:47], text.encode()[:47], extra.encode()[:31], extra2.encode()[:31], xval, xkind,
+                      xstate, vflags, colour, sprite.encode()[:31])
+
+
+def pack_long(rec: int, text: str) -> bytes:
+    b = text.encode()
+    return U.LONG.pack(rec, len(b), 0, b[:U.LONG_LEN - 1])
 
 
 class SegWriter:
@@ -55,20 +65,24 @@ class SegWriter:
     def geometry(self, g: U.Geometry, seq: int = 2) -> None:
         U.GEOM.pack_into(self.buf, U.GEOM_OFF, seq, 0, g.input_scale, g.input_off_x, g.input_off_y, g.true_height,
                          g.win_x, g.win_y, g.win_w, g.win_h, g.view_x, g.view_y, g.view_w, g.view_h,
-                         g.backing_scale, int(g.retina_fix), g.window_number, 1, 0, 0)
+                         g.backing_scale, int(g.retina_fix), g.window_number, 1, g.win_state, g.overlay,
+                         g.overlay_events)
 
     def publish(self, screens: list[bytes], recs: list[bytes], *, frame: int = 1, top: int = 0, flags: int = 0,
-                dropped: int = 0, torn: bool = False) -> None:
+                dropped: int = 0, torn: bool = False, longs: list[bytes] = ()) -> None:
         k = self.k
         base = U.SLOTS_OFF + (k % U.N_SLOTS) * U.SLOT_BYTES
         U.SLOT_HDR.pack_into(self.buf, base, 2 * k + 1, frame, 123, len(recs), len(screens), flags, 5000, 1, top,
-                             dropped, 0, 0)
+                             dropped, 0, len(longs), 0)
         for i, s in enumerate(screens):
             o = base + U.SCREENS_OFF + i * U.SCREEN.size
             self.buf[o:o + U.SCREEN.size] = s
         for i, r in enumerate(recs):
             o = base + U.RECS_OFF + i * U.REC.size
             self.buf[o:o + U.REC.size] = r
+        for i, ln in enumerate(longs):
+            o = base + U.LONG_OFF + i * U.LONG.size
+            self.buf[o:o + U.LONG.size] = ln
         if not torn:
             struct.pack_into("<Q", self.buf, base, 2 * k + 2)
         self.k = k + 1
@@ -77,7 +91,9 @@ class SegWriter:
 
 CLASSES = ["15CMainMenuScreen", "12CLobbyScreen", "13CRuleSetPopup", "7CSprite", "15CFlashingButton",
            "11CTextObject", "12CTowerButton", "22CTowerSelectionButtons", "13CToggleButton", "18CIncomeBoostButton",
-           "12CPowerButton", "26CTowerUpgradeScreen_Tablet", "12CBloonButton", "N7Replays19CReplaySelectScreenE"]
+           "12CPowerButton", "26CTowerUpgradeScreen_Tablet", "12CBloonButton", "N7Replays19CReplaySelectScreenE",
+           "21CTowerPlacementScreen", "11CGameScreen", "20CLobbyModule_Loadout", "12CAlertScreen", "13CSpriteButton",
+           "16CSomeNewPopupXyz"]
 C = {demangle: i for i, demangle in enumerate(U.demangle(c) for c in CLASSES)}
 
 
@@ -129,17 +145,34 @@ def planted() -> SegWriter:
 # ======================================================================================================================
 def test_layout_sizes_match_the_walker():
     h = (ROOT / "tools" / "trace" / "ui_walk.h").read_text(encoding="utf-8")
-    assert "sizeof(UiRec) == 240" in h and "sizeof(UiScreen) == 80" in h and "sizeof(UiSlotHdr) == 64" in h
-    assert "sizeof(UiGeom) == 128" in h and "sizeof(UiSegHdr) == 256" in h
-    assert U.REC.size == 240 and U.SCREEN.size == 80 and U.SLOT_HDR.size == 64 and U.GEOM.size == 128
-    assert U.SLOT_BYTES == 126976 and U.SEG_BYTES == 1052672
+    assert "sizeof(UiRec) == 272" in h and "sizeof(UiScreen) == 96" in h and "sizeof(UiSlotHdr) == 64" in h
+    assert "sizeof(UiGeom) == 128" in h and "sizeof(UiSegHdr) == 256" in h and "sizeof(UiLongText) == 512" in h
+    assert "kSlotBytes == 290816 && kSegBytes == 2363392" in h and f'kMagic[9] = "{U.MAGIC.decode()}"' in h
+    assert U.REC.size == 272 and U.SCREEN.size == 96 and U.SLOT_HDR.size == 64 and U.GEOM.size == 128
+    assert U.SLOT_BYTES == 290816 and U.SEG_BYTES == 2363392
     for name, val in (("kMaxRecs", U.MAX_RECS), ("kMaxScreens", U.MAX_SCREENS), ("kMaxClasses", U.MAX_CLASSES),
                       ("kStrLen", U.STR_LEN), ("kExtraLen", U.EXTRA_LEN), ("kClassLen", U.CLASS_LEN),
-                      ("kSlots", U.N_SLOTS)):
+                      ("kSlots", U.N_SLOTS), ("kMaxLong", U.MAX_LONG), ("kLongLen", U.LONG_LEN),
+                      ("kVersion", U.VERSION)):
         m = re.search(rf"constexpr uint32_t {name} = (\d+);", h)
         assert m and int(m.group(1)) == val, name
+    for name, val in (("kSPopup", U.S_POPUP), ("kSCut", U.S_CUT), ("kVSprite", U.V_SPRITE), ("kVLong", U.V_LONG),
+                      ("kXPlacement", U.X_PLACEMENT), ("kXLobby", U.X_LOBBY), ("kPlaceOk", U.PLACE_OK),
+                      ("kPlaceBad", U.PLACE_BAD)):
+        m = re.search(rf"constexpr uint8_t {name} = (?:1u << )?(\d+)", h)
+        assert m, name
+        got = int(m.group(1))
+        assert (1 << got if "1u <<" in m.group(0) else got) == val, name
+    for name, val in (("kWMiniaturized", U.W_MINIATURIZED), ("kWOccVisible", U.W_OCC_VISIBLE),
+                      ("kWOnScreen", U.W_ON_SCREEN), ("kWAppActive", U.W_APP_ACTIVE), ("kWRead", U.W_READ)):
+        m = re.search(rf"constexpr uint32_t {name} = 1u << (\d+);", h)
+        assert m and 1 << int(m.group(1)) == val, name
+    lay = json.loads((ROOT / "tools" / "trace" / "btdb_layout.json").read_text(encoding="utf-8"))["layout"]["UI"]
+    assert (lay["RGBA_PLACE_OK"], lay["RGBA_PLACE_BAD"], lay["RGBA_NEVER_MOVED"]) == (
+        U.RGBA_PLACE_OK, U.RGBA_PLACE_BAD, U.RGBA_NEVER_MOVED)
     rc = (ROOT / "tools" / "trace" / "recorder.cpp").read_text(encoding="utf-8")
-    assert re.search(r"R_UI = 25,", rc) and re.search(r"R_UICLASS = 26,", rc)
+    assert re.search(r"R_UI = 25,", rc) and re.search(r"R_UICLASS = 26,", rc) and re.search(r"R_UI2 = 27,", rc)
+    assert "put(R_UI2, r.b)" in rc and "put(R_UI, r.b)" not in rc
 
 
 def test_no_snapshot_before_the_first_frame():
@@ -294,18 +327,31 @@ def write_trace(path: Path, records: list[tuple[int, bytes]]) -> None:
 def test_trace_records(tmp_path):
     recs = [(U.R_UICLASS, struct.pack("<HH", i, len(c)) + c.encode()) for i, c in enumerate(CLASSES)]
     geom = bytearray(128)
-    U.GEOM.pack_into(geom, 0, 2, 9, 2.0, 0.0, 0.0, 768, 0, 0, 1024, 796, 0, 0, 1024, 768, 2.0, 0, 1, 1, 0, 0)
+    U.GEOM.pack_into(geom, 0, 2, 9, 2.0, 0.0, 0.0, 768, 0, 0, 1024, 796, 0, 0, 1024, 768, 2.0, 0, 1, 1,
+                     U.W_READ | U.W_VISIBLE | U.W_OCC_VISIBLE | U.W_ON_SCREEN, U.OVERLAY_INACTIVE, 1)
+    msg = "Session Expired. Your session has expired, please sign in again to keep playing."
     for frame, name in ((10, "Store"), (11, "Settings")):
-        scr = pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_TOP, n=2)
-        rr = pack_rec(C["CSprite"], (0, 0, 512, 384)) + pack_rec(C["CFlashingButton"], (20, 320, 60, 50), parent=0,
-                                                              depth=1, name=name)
-        recs.append((U.R_UI, U.UI_META.pack(frame, 1000 * frame, 2, 1, 0, 0, 900, 0) + bytes(geom) + scr + rr))
+        scr = pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_TOP, n=3)
+        rr = (pack_rec(C["CSprite"], (0, 0, 512, 384)) +
+              pack_rec(C["CFlashingButton"], (20, 320, 60, 50), parent=0, depth=1, name=name) +
+              pack_rec(C["CTextObject"], (100, 100, 300, 40), parent=0, depth=1, text=msg,
+                       flags=U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_TEXT | U.F_TEXT_CUT, vflags=U.V_LONG))
+        longs = struct.pack("<I", 1) + pack_long(2, msg)
+        recs.append((U.R_UI2, U.UI_META.pack(frame, 1000 * frame, 3, 1, 0, 0, 900, 0) + bytes(geom) + scr + rr +
+                     longs))
     recs.insert(3, (99, b"\x00" * 3))  # some other record type between: skipped
+    recs.insert(4, (U.R_UI, b"\x00" * 64))  # a layout-1 record: skipped
     p = tmp_path / "m.btrace"
     write_trace(p, recs)
     snaps = list(U.iter_trace_snapshots(p))
     assert [s.tick for s in snaps] == [10, 11]
     assert snaps[1].first(name="Settings") is not None and snaps[0].top_screen() == "CMainMenuScreen"
+    whole = snaps[0].first(cls="CTextObject")
+    assert whole.text == msg and whole.extra["text_whole"] and whole.extra["text_len"] == len(msg)
+    assert snaps[0].find(text="please sign in again") and snaps[0].texts() == [msg]
+    g = snaps[0].geometry
+    assert g.on_screen is True and g.minimised is False and g.occluded is False and g.overlay_active is False
+    assert g.usable()
     t = U.TraceUITree(p)
     assert len(t) == 2 and t.snapshot().tick == 11
     assert t.at_wall(10500).tick == 10 and t.to_window(0, 0) == (0.0, 28.0)
@@ -326,12 +372,14 @@ def test_walker_bench_segment(tmp_path):
     run = subprocess.run([str(exe), str(seg), "50", "20"], capture_output=True, text=True, timeout=120)
     out = json.loads(run.stdout.strip().splitlines()[-1])
     assert run.returncode == 0 and out["failures"] == 0, run.stdout + run.stderr
-    assert out["p95_us"] < 1000.0  # well under 1 ms a frame
+    assert out["p95_us"] < 1000.0 and out["cap_p95_us"] < 1000.0  # well under 1 ms a frame, also at the record cap
+    assert out["cap_widgets"] == U.MAX_RECS and out["cap_dropped"] > 0
     s = U.UITree.from_file(seg).snapshot()
     assert s is not None and len([w for w in s.widgets if w.kind == "widget"]) == out["widgets"]
-    assert s.top_screen() == "CRuleSetPopup"
-    assert s.all_screens == ("CMainMenuScreen", "CLobbyScreen", "CRuleSetPopup", "CTowerUpgradeScreen_Tablet")
-    assert s.popups() == []  # the bench's popup is not drawn
+    assert s.top_screen() == "CAlertScreen"
+    assert s.all_screens == ("CMainMenuScreen", "CLobbyScreen", "CRuleSetPopup", "CTowerUpgradeScreen_Tablet",
+                             "CTowerPlacementScreen", "CAlertScreen")
+    assert [p.cls for p in s.popups()] == ["CAlertScreen"]  # the rules popup is not drawn
     play = s.first(name="^PlayButton$")
     assert play.rect == U.Rect(412, 560, 200, 80) and play.visible and play.touch
     assert not s.first(name="^CloseButton$").visible and not s.first(name="ReadyButton").visible
@@ -342,6 +390,198 @@ def test_walker_bench_segment(tmp_path):
     assert s.screen_widget("CTowerUpgradeScreen_Tablet").extra["tower_id"] == 7
     lb = s.first(name="^AVeryLong")
     assert len(lb.name) == 47 and lb.extra["flags"] & U.F_NAME_CUT
+    # ui-tree-2: sprites, greyed / locked / unavailable, the ghost, the lobby stage, the alert's whole text, order
+    assert play.extra["sprite"] == "play_button" and play.extra["rgba"] == (255, 255, 255, 255) and not play.grey
+    assert lb.extra["sprite"] == "upgrade_box_grey" and lb.extra["upgrade_state"] == "locked" and lb.grey
+    assert lb.extra["rgba"] == (0x80, 0x80, 0x80, 0xFF)
+    shop = s.first(cls="CTowerSelectionButtons")
+    assert shop.extra["available"] is False and shop.extra["availability"] == 1 and shop.grey
+    slot = s.first(cls="CTowerButton", pred=lambda w: w.extra.get("empty"))
+    assert slot.extra["disabled"] and not slot.enabled and slot.grey
+    cell = s.first(cls="CBloonButton")
+    assert cell.extra["locked"] is True and cell.grey and cell.extra["sprite"] == "bloon_set_bg"
+    assert s.placement_valid is False
+    pl = s.placement()
+    assert pl.extra["ghost_tower_id"] == 11 and pl.extra["ghost_pos"] == (123.0, 77.0)
+    assert pl.extra["placement_rgba"] == U.RGBA_PLACE_BAD
+    assert s.lobby_stage() == "CLobbyModule_TowerSelect"
+    lob = s.screen_widget("CLobbyScreen")
+    assert (lob.extra["lobby_phase"], lob.extra["lobby_state"], lob.extra["lobby_next"]) == (2, 5, -1)
+    cd = s.first(text="^0:15$")
+    assert cd is not None and cd.under(lob) and cd.screen == "CLobbyScreen"
+    alert = s.popups()[0]
+    msg = s.first(text="opponent has disconnected")
+    assert msg.under(alert) and msg.extra["text_whole"] and msg.text.endswith("well played!") and len(msg.text) > 47
+    assert alert.extra["popup"] and alert.extra["walk_order"] == 0 and alert.extra["z"] == -10.0
+    assert s.truncated is False and s.truncated_screens == ()
+    # the alert (z -10, the manager's last child) is drawn last: it covers the play button below it (a modal)
+    assert s.covered_by(play) is alert and s.screen_rank(msg) == max(s._srank.values())
+
+
+# ======================================================================================================================
+# ui-tree-2: placement ghost, lobby stage, greyed states, z order / hit test, truncation, window state
+# ======================================================================================================================
+BTN = U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_BUTTON | U.F_TOUCH
+
+
+def _one(screens: list[bytes], recs: list[bytes] = (), **kw) -> U.Snapshot:
+    w = SegWriter(CLASSES)
+    w.publish(screens, list(recs), **kw)
+    return U.UITree.from_buffer(w.buf).snapshot()
+
+
+@pytest.mark.parametrize("xstate, rgba, want", [(U.PLACE_OK, U.RGBA_PLACE_OK, True),
+                                                 (U.PLACE_BAD, U.RGBA_PLACE_BAD, False),
+                                                 (U.PLACE_UNKNOWN, U.RGBA_NEVER_MOVED, None)])
+def test_placement_validity(xstate, rgba, want):
+    s = _one([pack_screen(C["CGameScreen"], first=0, n=0),
+              pack_screen(C["CTowerPlacementScreen"], parent=0, depth=1, z=-1.0, xkind=U.X_PLACEMENT, xstate=xstate,
+                          xaux=rgba, xid=12, xval=0x4, xf=(140.0, 200.0), flags=U.S_DRAWN | U.S_TOP)])
+    assert s.placement_valid is want
+    p = s.placement()
+    assert p.extra["placement_rgba"] == rgba and p.extra["ghost_pos"] == (140.0, 200.0)
+    assert p.extra["ghost_tower_id"] == 12 and p.extra["ghost_tower_flag"] == 4
+    assert _one([pack_screen(C["CGameScreen"], flags=U.S_DRAWN | U.S_TOP)]).placement_valid is None  # no ghost
+
+
+def test_lobby_stage():
+    s = _one([pack_screen(C["CMainMenuScreen"]),
+              pack_screen(C["CLobbyScreen"], parent=0, depth=1, xkind=U.X_LOBBY, xval=C["CLobbyModule_Loadout"] + 1,
+                          xid=6, xstate=2, xaux=0xFFFFFFFF, flags=U.S_DRAWN | U.S_TOP)])
+    assert s.lobby_stage() == "CLobbyModule_Loadout"
+    lob = s.screen_widget("CLobbyScreen")
+    assert (lob.extra["lobby_state"], lob.extra["lobby_phase"], lob.extra["lobby_next"]) == (6, 2, -1)
+    s = _one([pack_screen(C["CLobbyScreen"], xkind=U.X_LOBBY, xval=0, flags=U.S_DRAWN | U.S_TOP)])
+    assert s.lobby_stage() is None
+    assert _one([pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_TOP)]).lobby_stage() is None
+
+
+def test_grey_states():
+    spr = U.V_SPRITE | U.V_COLOUR
+    recs = [pack_rec(C["CSprite"], (0, 0, 512, 384)),
+            pack_rec(C["CSpriteButton"], (10, 10, 40, 20), parent=0, depth=1, flags=BTN & ~U.F_ENABLED, name="Off"),
+            pack_rec(C["CSpriteButton"], (60, 10, 40, 20), parent=0, depth=1, flags=BTN, name="First",
+                     vflags=spr, sprite="upgrade_box_red", colour=0xFFFFFFFF),
+            pack_rec(C["CSpriteButton"], (110, 10, 40, 20), parent=0, depth=1, flags=BTN, name="Second",
+                     vflags=spr, sprite="upgrade_box_grey", colour=0xFFFFFFFF),
+            pack_rec(C["CSpriteButton"], (160, 10, 40, 20), parent=0, depth=1, flags=BTN, name="Ready",
+                     vflags=spr, sprite="ready_button_disabled", colour=0xFF808080),
+            pack_rec(C["CSprite"], (210, 10, 40, 20), parent=0, depth=1, vflags=spr, sprite="grey_panel_bg",
+                     colour=0xFFFFFFFF),
+            pack_rec(C["CTowerSelectionButtons"], (260, 10, 30, 30), parent=0, depth=1, extra="SuperMonkey",
+                     xval=0x8, xkind=U.X_SHOP_CARD, xstate=1),
+            pack_rec(C["CTowerSelectionButtons"], (300, 10, 30, 30), parent=0, depth=1, extra="DartMonkey",
+                     xval=0x1, xkind=U.X_SHOP_CARD, xstate=0),
+            pack_rec(C["CBloonButton"], (340, 10, 30, 30), parent=0, depth=1, flags=BTN, name="BloonSet", xval=0x40,
+                     xkind=U.X_BLOON_BUTTON, xstate=1),
+            pack_rec(C["CTowerButton"], (380, 10, 30, 30), parent=0, depth=1, flags=U.F_VISIBLE | U.F_SHOWN,
+                     extra2="bonus_tower_question_mark", xkind=U.X_TOWER_BUTTON, xstate=1)]
+    s = _one([pack_screen(C["CGameScreen"], n=len(recs), flags=U.S_DRAWN | U.S_TOP)], recs)
+    g = {w.name or w.extra.get("tower") or w.cls: w for w in s.widgets if w.kind == "widget"}
+    assert g["Off"].grey and not g["Off"].enabled
+    assert g["First"].extra["upgrade_state"] == "unaffordable" and not g["First"].grey  # red = short of cash
+    assert g["Second"].extra["upgrade_state"] == "locked" and g["Second"].grey
+    assert g["Ready"].grey and g["Ready"].extra["rgba"] == (0x80, 0x80, 0x80, 0xFF)
+    deco = s.first(pred=lambda w: w.extra.get("sprite") == "grey_panel_bg")
+    assert not deco.grey  # a decoration's texture name does not grey it (not a touch target)
+    assert g["SuperMonkey"].grey and g["SuperMonkey"].extra["available"] is False
+    assert not g["DartMonkey"].grey and g["DartMonkey"].extra["available"] is True
+    assert g["BloonSet"].extra["locked"] and g["BloonSet"].grey
+    assert g["CTowerButton"].extra["disabled"] and g["CTowerButton"].grey
+
+
+def test_draw_order_and_hit_test():
+    # game (z 0) -> [behind (z 0.5: drawn before the game), panel (z -1: over the game)]; an alert popup on top
+    screens = [pack_screen(C["CGameScreen"], first=0, n=2, z=0.0),
+               pack_screen(C["CSprite"], parent=0, depth=1, first=2, n=1, z=0.5, name="Behind"),
+               pack_screen(C["CTowerUpgradeScreen_Tablet"], parent=0, depth=1, first=3, n=2, z=-1.0),
+               pack_screen(C["CAlertScreen"], first=5, n=2, z=-10.0, flags=U.S_DRAWN | U.S_TOP | U.S_POPUP)]
+    recs = [pack_rec(C["CSprite"], (0, 0, 512, 384)),
+            pack_rec(C["CSpriteButton"], (100, 100, 50, 50), parent=0, depth=1, flags=BTN, name="Field"),
+            pack_rec(C["CSpriteButton"], (300, 100, 40, 40), screen=1, flags=BTN, name="Under"),
+            pack_rec(C["CSprite"], (80, 80, 100, 100), screen=2),
+            pack_rec(C["CSpriteButton"], (110, 130, 40, 20), parent=3, depth=1, screen=2, flags=BTN, name="Sell"),
+            pack_rec(C["CSprite"], (106, 92, 300, 200), screen=3),
+            pack_rec(C["CSpriteButton"], (206, 230, 100, 40), parent=5, depth=1, screen=3, flags=BTN, name="OK")]
+    s = _one(screens, recs, top=3)
+    names = [w.name or w.cls for w in s.draw_order()]
+    assert names == ["Under", "CSprite", "Field", "CSprite", "Sell", "CSprite", "OK"]
+    assert s.top_at(320, 120).name == "Under"  # the only touch target there (the game's sprite is not one)
+    assert s.top_at(320, 120, touch_only=False).cls == "CSprite" and s.top_at(320, 120, touch_only=False).screen \
+        == "CAlertScreen"
+    assert s.top_at(125, 140).name == "Sell" and s.top_at(256, 250).name == "OK" and s.top_at(5, 5) is None
+    field, ok = s.first(name="^Field$"), s.first(name="^OK$")
+    assert s.covered_by(field).cls == "CAlertScreen"  # a drawn popup above: modal
+    assert s.covered_by(ok) is None
+    assert s.screen_rank(ok) > s.screen_rank(field) > s.screen_rank(s.first(name="^Under$"))
+    # the same without the popup: the panel's Sell button covers a point of the field button, its centre is free
+    s = _one(screens[:3], recs[:5], top=0)
+    field = s.first(name="^Field$")
+    assert s.covered_by(field) is None and s.covered_by(field, at=(125, 140)).name == "Sell"
+    assert not s.covered(s.first(name="^Sell$"))
+
+
+def test_rtti_popup_flag_and_truncated_screens():
+    s = _one([pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_CUT, n=1),
+              pack_screen(C["CSomeNewPopupXyz"], flags=U.S_DRAWN | U.S_TOP | U.S_POPUP, first=1, n=1)],
+             [pack_rec(C["CSprite"], (0, 0, 10, 10)), pack_rec(C["CSprite"], (0, 0, 10, 10), screen=1)],
+             flags=U.SLOT_TRUNCATED, dropped=5)
+    assert "CSomeNewPopupXyz" not in U.POPUP_CLASSES and [p.cls for p in s.popups()] == ["CSomeNewPopupXyz"]
+    assert s.truncated and s.truncated_screens == ("CMainMenuScreen",)
+
+
+def test_long_texts_in_the_segment():
+    msg = "Try Again! We could not reach the Ninja Kiwi servers. Check your connection and try again."
+    s = _one([pack_screen(C["CAlertScreen"], n=1, flags=U.S_DRAWN | U.S_TOP | U.S_POPUP)],
+             [pack_rec(C["CTextObject"], (10, 10, 200, 40), text=msg, vflags=U.V_LONG,
+                       flags=U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_TEXT | U.F_TEXT_CUT)],
+             longs=[pack_long(0, msg)])
+    t = s.first(cls="CTextObject")
+    assert t.text == msg and t.extra["text_whole"] and s.find(text="Try Again!") == [t]
+
+
+def test_window_state_bits():
+    base = dict(input_scale=2.0, input_off_x=0.0, input_off_y=0.0, true_height=768, win_x=0, win_y=0, win_w=1024,
+                win_h=796, view_x=0, view_y=0, view_w=1024, view_h=768)
+    ok = U.W_READ | U.W_VISIBLE | U.W_OCC_VISIBLE | U.W_ON_SCREEN | U.W_FULLY_ON_SCREEN | U.W_KEY | U.W_APP_ACTIVE
+    g = U.Geometry(**base, win_state=ok)
+    assert g.usable() and g.minimised is False and g.occluded is False and g.on_screen and g.key_window
+    assert g.overlay_active is None
+    assert not U.Geometry(**base, win_state=ok | U.W_MINIATURIZED).usable()
+    assert not U.Geometry(**base, win_state=ok & ~U.W_OCC_VISIBLE).usable()  # covered / another Space
+    assert not U.Geometry(**base, win_state=ok & ~(U.W_ON_SCREEN | U.W_FULLY_ON_SCREEN)).usable()  # off screen
+    assert not U.Geometry(**base, win_state=ok, overlay=U.OVERLAY_ACTIVE).usable()  # the Steam overlay is open
+    unk = U.Geometry(**base)  # bits not read: unknown, not a refusal
+    assert unk.minimised is None and unk.occluded is None and unk.usable()
+    w = SegWriter(CLASSES)
+    w.publish([pack_screen(C["CMainMenuScreen"], flags=U.S_DRAWN | U.S_TOP)], [])
+    w.geometry(U.Geometry(**base, win_state=ok | U.W_MINIATURIZED, overlay=U.OVERLAY_INACTIVE, overlay_events=3))
+    s = U.UITree.from_buffer(w.buf).snapshot()
+    st = s.window_state()
+    assert st["minimised"] is True and st["overlay"] is False and st["on_screen"] is True
+    assert s.geometry.overlay_events == 3
+
+
+def test_placement_popup_fixture():
+    t = U.FakeUITree.load(FIX / "ui_placement_popup.json")
+    assert t.synthetic and "SYNTHETIC" in t.notes and len(t.snapshots) == 3
+    s0, s1, s2 = t.snapshots
+    assert s0.placement_valid is True and s1.placement_valid is False and s2.placement_valid is None
+    card = s0.first(cls="CTowerSelectionButtons", pred=lambda w: w.extra.get("tower") == "DartlingGun")
+    assert s0.top_at(*card.centre) is card and s0.covered_by(card) is None
+    assert s0.first(pred=lambda w: w.extra.get("tower") == "SuperMonkey").grey
+    card1 = s1.first(cls="CTowerSelectionButtons")
+    assert s1.covered_by(card1).cls == "CAlertScreen"  # the alert is modal over the HUD
+    assert [p.cls for p in s1.popups()] == ["CAlertScreen"]
+    ok = s1.first(name="^OK$")
+    assert s1.top_at(*ok.centre) is ok and s1.covered_by(ok) is None
+    assert s1.top_at(65, 310).name == "FirstUpgrade"  # the tower panel covers that field point
+    assert s1.first(name="^SecondUpgrade$").grey and not s1.first(name="^FirstUpgrade$").grey
+    assert s1.first(text="opponent has disconnected").text.endswith("well played!")
+    assert "$1,250" in s1.texts(under=s1.screen_widget("CTowerUpgradeScreen_Tablet"))
+    assert s2.lobby_stage() == "CLobbyModule_Loadout" and s2.first(name="^Ready$").grey
+    assert s2.first(text=r"^0:12$").under(s2.screen_widget("CLobbyScreen"))
+    assert s0.geometry.on_screen and s0.geometry.usable()
 
 
 # ======================================================================================================================

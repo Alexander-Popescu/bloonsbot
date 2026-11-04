@@ -1,9 +1,10 @@
-"""The game's live UI widget tree: the recorder's ``/btdb_ui`` segment, the trace's R_UI records, JSON fixtures.  [IO]
+"""The game's live UI widget tree: the recorder's ``/btdb_ui`` segment, the trace's R_UI2 records, JSON fixtures. [IO]
 
 The enactment overhaul's A1. The recorder (``tools/trace/recorder.cpp`` + the walker ``tools/trace/ui_walk.h``) walks
 the client's screen tree after every frame on the game thread (the DrawView hook) and publishes it here: every screen
-of the CScreenManager (class, name, drawn state, the parent screen) and every widget under it (at most 512 per frame,
-strings cut at 47 bytes) with its parent, depth, class, button name, text, world rect in game units, the flags
+of the CScreenManager (class, name, drawn state, the parent screen) and every widget under it (at most 1024 per frame,
+popups walked first; names cut at 47 bytes, texts too but up to 16 cut texts a frame come whole) with its parent,
+depth, class, button name, text, world rect in game units, the flags
 visible / enabled / pressed / touch target, and class-specific fields (a lobby card's tower, a shop card's tower type,
 a send cell's bloon type, a toggle's state, an income boost's cost, a power button's power, the tower panel's tower).
 The binary layout of the client is documented with its evidence in ``ui_walk.h`` (generated constants:
@@ -39,6 +40,20 @@ IncomeBoostButtons.json order), ``power_flag`` / ``power`` (power buttons; ``pow
 ``tower_id`` / ``tower_flag`` / ``tower_type`` on the ``CTowerUpgradeScreen_Tablet`` screen widget (the selected
 tower: ``tower_id`` is the trace's / memory feed's game tower id), and always ``obj`` (the object address),
 ``flags`` (the raw kF* bits), ``shown`` (own shown byte), ``onscreen``.
+
+Layout 2 (ui-tree-2) adds, per widget: ``sprite`` (the CSprite's texture name), ``rgba`` (its vertex colour),
+``upgrade_state`` (a tower-panel upgrade box: available / unaffordable / locked), ``disabled`` (a lobby card),
+``availability`` / ``available`` (a shop card), ``locked`` (a send cell), ``grey`` (any of those, a disabled button,
+or a greyed texture name: :attr:`Widget.grey`), ``text_len`` / ``text_whole`` (a cut text copied whole from the
+long-text table: ``text`` is then the whole text); per screen widget: ``z``, ``popup`` (RTTI), ``cut`` (lost widgets
+to the record cap), ``walk_order``; on ``CTowerPlacementScreen``: ``placement_valid`` (True / False / None),
+``placement_rgba``, ``ghost_tower_id`` / ``ghost_tower_flag`` / ``ghost_tower_type`` / ``ghost_pos``; on
+``CLobbyScreen``: ``lobby_module`` (the stage's class), ``lobby_state`` / ``lobby_phase`` / ``lobby_next``. And
+:meth:`Snapshot.draw_order` / :meth:`Snapshot.top_at` / :meth:`Snapshot.covered_by` (z order: screens as the client
+draws them, then the tree's draw order), :attr:`Snapshot.placement_valid`, :meth:`Snapshot.lobby_stage`,
+:meth:`Snapshot.texts`, :attr:`Snapshot.truncated_screens`, and the window state on :class:`Geometry`
+(``minimised`` / ``occluded`` / ``on_screen`` / ``key_window`` / ``app_active`` / ``overlay_active`` /
+:meth:`Geometry.usable`).
 """
 
 from __future__ import annotations
@@ -59,11 +74,13 @@ from bloonsim.constants import BLOON_TYPE_FLAGS
 # the segment layout (tools/trace/ui_walk.h; keep equal to its static_asserts)
 # ======================================================================================================================
 SEGMENT_NAME = "btdb_ui"
-MAGIC = b"BTDBUI01"
-VERSION = 1
-MAX_RECS = 512
+MAGIC = b"BTDBUI02"
+VERSION = 2
+MAX_RECS = 1024
 MAX_SCREENS = 24
 MAX_CLASSES = 512
+MAX_LONG = 16  # whole texts of cut text records per snapshot
+LONG_LEN = 504  # bytes kept per long text (NUL included)
 STR_LEN = 48  # name / text: 47 bytes + NUL
 EXTRA_LEN = 32
 CLASS_LEN = 64
@@ -73,21 +90,27 @@ SLOTS_OFF = CLASSES_OFF + MAX_CLASSES * CLASS_LEN  # 36864
 N_SLOTS = 8
 
 SEG_HDR = struct.Struct("<8s10I3Q6IQ24x")  # UiSegHdr up to the geometry (128 bytes)
-GEOM = struct.Struct("<QQfffi8ddIIIIQ")  # UiGeom (128 bytes, at 128)
+GEOM = struct.Struct("<QQfffi9d6I")  # UiGeom (128 bytes, at 128)
 GEOM_OFF = 128
-SLOT_HDR = struct.Struct("<3Q8IQ")  # UiSlotHdr (64)
-SCREEN = struct.Struct("<QHBBIIfHHHH32sQIB3x")  # UiScreen (80)
-REC = struct.Struct("<HBBHH6fQHBBBBBB4f48s48s32s32sQB7x")  # UiRec (240)
-UI_META = struct.Struct("<QQIIIIII")  # R_UI payload head (40)
-SLOT_BYTES = (SLOT_HDR.size + MAX_SCREENS * SCREEN.size + MAX_RECS * REC.size + 4095) & ~4095  # 126976
-SEG_BYTES = SLOTS_OFF + N_SLOTS * SLOT_BYTES  # 1052672
+SLOT_HDR = struct.Struct("<3Q10I")  # UiSlotHdr (64)
+SCREEN = struct.Struct("<QHBBIIfHHHH32sQIBB2xffII")  # UiScreen (96)
+REC = struct.Struct("<HBBHH6fQHBBBBBB4f48s48s32s32sQBBBxI32s")  # UiRec (272)
+LONG = struct.Struct("<HHI504s")  # UiLongText (512)
+UI_META = struct.Struct("<QQIIIIII")  # R_UI2 payload head (40)
+SLOT_BYTES = (SLOT_HDR.size + MAX_SCREENS * SCREEN.size + MAX_RECS * REC.size + MAX_LONG * LONG.size
+              + 4095) & ~4095  # 290816
+SEG_BYTES = SLOTS_OFF + N_SLOTS * SLOT_BYTES  # 2363392
 SCREENS_OFF = SLOT_HDR.size  # within a slot
 RECS_OFF = SCREENS_OFF + MAX_SCREENS * SCREEN.size
-assert SEG_HDR.size == 128 and GEOM.size == 128 and SLOT_HDR.size == 64 and SCREEN.size == 80 and REC.size == 240
+LONG_OFF = RECS_OFF + MAX_RECS * REC.size
+assert SEG_HDR.size == 128 and GEOM.size == 128 and SLOT_HDR.size == 64 and SCREEN.size == 96 and REC.size == 272
+assert LONG.size == 512 and SLOT_BYTES == 290816 and SEG_BYTES == 2363392
 
-#: trace record types (recorder.cpp; deliberately not in the trace schema: other readers skip them)
+#: trace record types (recorder.cpp; deliberately not in the trace schema: other readers skip them). R_UI (25) is
+#: the layout-1 record (80-byte screens, 240-byte records) the recorder no longer writes: skipped.
 R_UI = 25
 R_UICLASS = 26
+R_UI2 = 27
 
 # record flags (UiRec.flags)
 F_VISIBLE = 1 << 0  # own shown byte
@@ -109,6 +132,13 @@ S_DRAWN = 1 << 0
 S_NAME_CUT = 1 << 1
 S_NO_BLOCK = 1 << 2
 S_TOP = 1 << 3
+S_POPUP = 1 << 4  # derives from CPopupScreenBase (RTTI)
+S_CUT = 1 << 5  # lost widgets to the record cap
+# record vflags (UiRec.vflags)
+V_SPRITE = 1 << 0
+V_COLOUR = 1 << 1
+V_LONG = 1 << 2
+V_SPRITE_CUT = 1 << 3
 # slot flags
 SLOT_TRUNCATED = 1 << 0
 SLOT_ROOTS_CUT = 1 << 1
@@ -119,7 +149,24 @@ HDR_ACTIVE = 1 << 0
 HDR_DORMANT = 1 << 1
 HDR_CLASSES_FULL = 1 << 2
 # class-specific kinds (UiRec.xkind / UiScreen.xkind)
-X_NONE, X_TOWER_BUTTON, X_BLOON_BUTTON, X_SHOP_CARD, X_TOGGLE, X_INCOME_BOOST, X_POWER, X_TOWER_PANEL = range(8)
+(X_NONE, X_TOWER_BUTTON, X_BLOON_BUTTON, X_SHOP_CARD, X_TOGGLE, X_INCOME_BOOST, X_POWER, X_TOWER_PANEL, X_PLACEMENT,
+ X_LOBBY) = range(10)
+PLACE_UNKNOWN, PLACE_OK, PLACE_BAD = 0, 1, 2
+#: the ghost's CBaseTower +0x164 range indicator CRGBA (r in the low byte): update_tower_can_place / the ctor
+RGBA_PLACE_OK, RGBA_PLACE_BAD, RGBA_NEVER_MOVED = 0x40000000, 0x400000FF, 0x80FFFFFF
+# window state bits (UiGeom.win_state)
+W_MINIATURIZED = 1 << 0
+W_VISIBLE = 1 << 1
+W_OCC_VISIBLE = 1 << 2
+W_KEY = 1 << 3
+W_MAIN = 1 << 4
+W_APP_ACTIVE = 1 << 5
+W_APP_HIDDEN = 1 << 6
+W_ACTIVE_SPACE = 1 << 7
+W_ON_SCREEN = 1 << 8
+W_FULLY_ON_SCREEN = 1 << 9
+W_READ = 1 << 31
+OVERLAY_NONE, OVERLAY_INACTIVE, OVERLAY_ACTIVE = 0, 1, 2
 NO_PARENT = 0xFFFF
 NO_CLASS = 0xFFFF
 
@@ -160,6 +207,14 @@ INCOME_BOOSTS: tuple[tuple[int, int], ...] = ((50, 2), (300, 15), (1000, 70), (7
 _BLOON_BY_FLAG = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 #: the tower panel and the screens whose widgets are the in-match HUD (live.screens / live.enact_ui)
 TOWER_PANEL_CLASS = "CTowerUpgradeScreen_Tablet"
+#: the placement ghost's screen (its validity: Snapshot.placement_valid)
+PLACEMENT_CLASS = "CTowerPlacementScreen"
+#: CTowerUpgradeButtons' box sprite per availability (its ctor loads in_game_hud upgrade_box_green / _red / _grey)
+UPGRADE_BOX_STATES: dict[str, str] = {"upgrade_box_green": "available", "upgrade_box_red": "unaffordable",
+                                      "upgrade_box_grey": "locked"}
+#: a sprite name that marks a greyed / disabled / locked widget (the client greys by swapping the texture: shop cards
+#: <icon>_greyed, upgrade_box_grey, *_disabled, *_locked)
+GREY_SPRITE = re.compile(r"(?i)(gr[ae]y|disabled|locked|inactive)")
 
 
 def tower_of_icon(icon: str | None) -> str | None:
@@ -230,14 +285,75 @@ class Geometry:
     window_number: int = 0
     valid: bool = True
     wall_ns: int = 0
+    win_state: int = 0  # W_* bits (0: not read)
+    overlay: int = OVERLAY_NONE  # the last Steam overlay callback (OVERLAY_*)
+    overlay_events: int = 0
 
     @classmethod
     def unpack(cls, buf: Any, off: int = 0) -> "Geometry | None":
-        (seq, wall, sc, ox, oy, th, wx, wy, ww, wh, vx, vy, vw, vh, bs, rf, wn, valid, _pad,
-         _res) = GEOM.unpack_from(buf, off)
+        (seq, wall, sc, ox, oy, th, wx, wy, ww, wh, vx, vy, vw, vh, bs, rf, wn, valid, ws, ov,
+         ovn) = GEOM.unpack_from(buf, off)
         if seq & 1 or not valid:
             return None
-        return cls(sc, ox, oy, th, wx, wy, ww, wh, vx, vy, vw, vh, bs, bool(rf), wn, bool(valid), wall)
+        return cls(sc, ox, oy, th, wx, wy, ww, wh, vx, vy, vw, vh, bs, bool(rf), wn, bool(valid), wall, ws, ov, ovn)
+
+    # ---- the window's state (ui-tree-2; None while the bits were not read) ----
+    def _bit(self, b: int) -> bool | None:
+        return bool(self.win_state & b) if self.win_state & W_READ else None
+
+    @property
+    def minimised(self) -> bool | None:
+        return self._bit(W_MINIATURIZED)
+
+    @property
+    def on_screen(self) -> bool | None:
+        """The window frame meets a display (more than a 16 pt sliver)."""
+        return self._bit(W_ON_SCREEN)
+
+    @property
+    def fully_on_screen(self) -> bool | None:
+        return self._bit(W_FULLY_ON_SCREEN)
+
+    @property
+    def occluded(self) -> bool | None:
+        """AppKit says no part of the window is visible (another Space, covered, minimised, off screen)."""
+        v = self._bit(W_OCC_VISIBLE)
+        return None if v is None else not v
+
+    @property
+    def key_window(self) -> bool | None:
+        return self._bit(W_KEY)
+
+    @property
+    def app_active(self) -> bool | None:
+        return self._bit(W_APP_ACTIVE)
+
+    @property
+    def app_hidden(self) -> bool | None:
+        return self._bit(W_APP_HIDDEN)
+
+    @property
+    def on_active_space(self) -> bool | None:
+        return self._bit(W_ACTIVE_SPACE)
+
+    @property
+    def overlay_active(self) -> bool | None:
+        """The Steam overlay is open (None: no overlay callback seen since the recorder loaded)."""
+        return None if self.overlay == OVERLAY_NONE else self.overlay == OVERLAY_ACTIVE
+
+    def window_state(self) -> dict[str, Any]:
+        return {"minimised": self.minimised, "visible": self._bit(W_VISIBLE), "occluded": self.occluded,
+                "on_screen": self.on_screen, "fully_on_screen": self.fully_on_screen, "key": self.key_window,
+                "main": self._bit(W_MAIN), "app_active": self.app_active, "app_hidden": self.app_hidden,
+                "active_space": self.on_active_space, "overlay": self.overlay_active,
+                "frame": (self.win_x, self.win_y, self.win_w, self.win_h), "input_scale": self.input_scale,
+                "backing_scale": self.backing_scale}
+
+    def usable(self) -> bool:
+        """Clicks can land: a mapping, and the window neither minimised, occluded, off screen nor under the Steam
+        overlay (a bit not read counts as fine)."""
+        return (self.valid and self.input_scale > 0 and self.minimised is not True and self.occluded is not True
+                and self.on_screen is not False and self.overlay_active is not True)
 
     def to_json(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
@@ -339,10 +455,16 @@ class Widget:
     touch: bool = False  # handles touches (IInput)
     button: bool = False
     children: list[int] = field(default_factory=list)
+    screen_index: int = -1  # index of its screen widget in Snapshot.widgets (a screen widget: itself)
 
     @property
     def centre(self) -> tuple[float, float]:
         return self.rect.centre
+
+    @property
+    def grey(self) -> bool:
+        """Greyed / disabled / locked / unavailable as the client shows it (``extra['grey']``; a disabled widget)."""
+        return bool(self.extra.get("grey")) or not self.enabled
 
     def under(self, other: "Widget") -> bool:
         """Is this widget inside ``other``'s subtree (path prefix, not itself)?"""
@@ -373,6 +495,9 @@ class Snapshot:
     seq: int = 0
     drawn_known: bool = True
     source: str = ""
+    long_dropped: int = 0  # cut texts the walker could not copy whole (more than MAX_LONG in the frame)
+    _draw: list[Widget] | None = field(default=None, repr=False)
+    _srank: dict[int, int] = field(default_factory=dict, repr=False)
 
     @property
     def frame(self) -> int:
@@ -380,7 +505,13 @@ class Snapshot:
 
     @property
     def truncated(self) -> bool:
+        """The record cap was reached: some widgets are missing (the walker drops the bottom of the stack first:
+        :attr:`truncated_screens` names the screens that lost widgets; popups are walked first)."""
         return bool(self.flags & SLOT_TRUNCATED)
+
+    @property
+    def truncated_screens(self) -> tuple[str, ...]:
+        return tuple(w.cls for w in self.widgets if w.kind == "screen" and w.extra.get("cut"))
 
     def top_screen(self) -> str | None:
         """The class of the top screen (the screen manager's last child)."""
@@ -390,8 +521,120 @@ class Snapshot:
         return [w for w in self.widgets if w.kind == "screen"]
 
     def popups(self) -> list[Widget]:
-        """The visible popup screen widgets (classes deriving from CPopupScreenBase), in tree order (topmost last)."""
-        return [w for w in self.widgets if w.kind == "screen" and w.cls in POPUP_CLASSES and w.visible]
+        """The visible popup screen widgets (classes deriving from CPopupScreenBase: the static list or the walker's
+        RTTI flag), in tree order (topmost last)."""
+        return [w for w in self.widgets if w.kind == "screen" and w.visible
+                and (w.cls in POPUP_CLASSES or w.extra.get("popup"))]
+
+    # ---- ui-tree-2: draw order, hit test, placement ghost, lobby stage, window ----
+    def draw_order(self) -> list[Widget]:
+        """Every widget (not the screen widgets) in the client's draw order, bottom first. Screens as
+        CBaseScreen::_DrawVector draws them: each screen's child screens in list order (sorted by z descending), the
+        screen itself just before its first child with z < 0, else after all of them; a screen's widgets in their
+        tree's pre-order (BaseDrawChildren's order). Several roots of one screen keep the walker's discovery order
+        (the client's own Draw() may draw them in another order: the one approximation here)."""
+        if self._draw is not None:
+            return self._draw
+        screens = [w for w in self.widgets if w.kind == "screen"]
+        own: dict[int, list[Widget]] = {}
+        loose: list[Widget] = []
+        for w in self.widgets:
+            if w.kind == "screen":
+                continue
+            if w.screen_index >= 0:
+                own.setdefault(w.screen_index, []).append(w)
+            else:
+                loose.append(w)
+        kids: dict[int | None, list[Widget]] = {}
+        for s in screens:
+            par = s.parent if s.parent is not None and self.widgets[s.parent].kind == "screen" else None
+            kids.setdefault(par, []).append(s)
+        out: list[Widget] = []
+        rank: dict[int, int] = {}
+
+        def emit(s: Widget) -> None:
+            rank[s.index] = len(rank)
+            out.extend(own.get(s.index, ()))
+
+        def visit(s: Widget, depth: int = 0) -> None:
+            drawn = False
+            for c in (kids.get(s.index, ()) if depth < 32 else ()):
+                if not drawn and float(c.extra.get("z", 0.0) or 0.0) < 0:
+                    emit(s)
+                    drawn = True
+                visit(c, depth + 1)
+            if not drawn:
+                emit(s)
+        for s in kids.get(None, ()):
+            visit(s)
+        out.extend(loose)  # flat fixtures: no screen membership, list order
+        self._draw, self._srank = out, rank
+        return out
+
+    def screen_rank(self, w: Widget) -> int:
+        """Where ``w``'s screen is drawn among the screens (0 = first, i.e. at the bottom); -1 unknown."""
+        self.draw_order()
+        return self._srank.get(w.screen_index if w.kind != "screen" else w.index, -1)
+
+    def top_at(self, x: float, y: float, *, touch_only: bool = True) -> Widget | None:
+        """The top-most shown widget whose rect holds the game point (x, y): the last one in :meth:`draw_order`
+        (``touch_only``: touch targets only, i.e. IInput classes / buttons). None when nothing is there."""
+        for w in reversed(self.draw_order()):
+            if not w.visible or w.rect.w <= 0 or w.rect.h <= 0 or not w.rect.contains(x, y):
+                continue
+            if touch_only and not (w.touch or w.button):
+                continue
+            return w
+        return None
+
+    def covered_by(self, w: Widget, at: tuple[float, float] | None = None) -> Widget | None:
+        """What would take a click on ``w`` (at its centre, or ``at``) instead of it: a drawn popup screen above w's
+        screen that w is not inside (popups are modal), else the top-most touch target there when it is neither w,
+        inside w, nor one of w's ancestors (a button's label is not covered by its button). None = free to click."""
+        mine = self.screen_rank(w)
+        for p in self.popups():
+            if p is w or p.index == w.screen_index or w.under(p):
+                continue
+            if self.screen_rank(p) > mine >= 0:
+                return p
+        cx, cy = at if at is not None else w.centre
+        top = self.top_at(cx, cy)
+        if top is None or top is w or top.under(w) or w.under(top):
+            return None
+        return top
+
+    def covered(self, w: Widget, at: tuple[float, float] | None = None) -> bool:
+        return self.covered_by(w, at) is not None
+
+    def placement(self) -> Widget | None:
+        """The placement ghost's screen widget (CTowerPlacementScreen; extra: ``placement_valid``,
+        ``ghost_tower_flag`` / ``ghost_tower_id`` / ``ghost_tower_type``, ``ghost_pos`` (field units),
+        ``placement_rgba``), None when no tower is being placed."""
+        cands = [w for w in self.widgets if w.kind == "screen" and w.cls == PLACEMENT_CLASS]
+        return next((w for w in cands if w.visible), cands[0] if cands else None)
+
+    @property
+    def placement_valid(self) -> bool | None:
+        """The client's own can-place verdict for the ghost where it stands now (cash and CMap::CanPlaceTower: mask,
+        track, edge, other towers): True / False; None when no ghost is up or it has not been moved yet (the verdict
+        is computed when the ghost follows the pointer: hover the point, wait a frame, read, then click)."""
+        p = self.placement()
+        return None if p is None else p.extra.get("placement_valid")
+
+    def lobby_stage(self) -> str | None:
+        """The lobby's current module class (``CLobbyModule_TowerSelect``, ``CLobbyModule_Loadout``,
+        ``CLobbyModule_WaitForOpponent``, ...), None outside the lobby / unreadable."""
+        lb = self.screen_widget("CLobbyScreen")
+        return lb.extra.get("lobby_module") if lb is not None else None
+
+    def texts(self, under: Widget | None = None, *, visible: bool | None = True) -> list[str]:
+        """The non-empty texts (whole: long texts included) in tree order, optionally inside ``under``'s subtree."""
+        return [w.text for w in self.widgets if w.kind == "widget" and w.text
+                and (visible is None or w.visible == visible) and (under is None or w.under(under))]
+
+    def window_state(self) -> dict[str, Any]:
+        """The window / app / overlay state this snapshot's geometry carries (empty without a geometry)."""
+        return self.geometry.window_state() if self.geometry is not None else {}
 
     def find(self, cls: str | None = None, name: str | None = None, text: str | None = None,
              pred: Callable[[Widget], bool] | None = None, *, visible: bool | None = None,
@@ -473,7 +716,7 @@ class _Labels:
 
 def _build(tick: int, screens: Sequence[_Scr], recs: Sequence[_Rec], *, geometry: Geometry | None = None,
            wall_ns: int = 0, flags: int = 0, dropped: int = 0, walk_ns: int = 0, seq: int = 0,
-           source: str = "") -> Snapshot:
+           source: str = "", long_dropped: int = 0) -> Snapshot:
     bounds = game_bounds(geometry)
     labels = _Labels()
     widgets: list[Widget] = []
@@ -505,7 +748,8 @@ def _build(tick: int, screens: Sequence[_Scr], recs: Sequence[_Rec], *, geometry
         path = labels.label(par.path if par is not None else (), s.cls)
         sw = Widget(path=path, cls=s.cls, name=s.name, text="", visible=vis, enabled=True,
                     depth=(par.depth + 1) if par is not None else 0, extra=dict(s.extra), kind="screen",
-                    index=len(widgets), parent=par.index if par is not None else None, screen=s.cls)
+                    index=len(widgets), parent=par.index if par is not None else None, screen=s.cls,
+                    screen_index=len(widgets))
         if par is not None:
             par.children.append(sw.index)
         widgets.append(sw)
@@ -530,7 +774,7 @@ def _build(tick: int, screens: Sequence[_Scr], recs: Sequence[_Rec], *, geometry
                         rect=Rect(float(x), float(y), float(w), float(h)), visible=shown and onscreen and vis,
                         enabled=bool(r.flags & F_ENABLED), depth=base.depth + 1, extra=ex, kind="widget",
                         index=len(widgets), parent=base.index, screen=s.cls, pressed=bool(r.flags & F_PRESSED),
-                        touch=bool(r.flags & F_TOUCH), button=bool(r.flags & F_BUTTON))
+                        touch=bool(r.flags & F_TOUCH), button=bool(r.flags & F_BUTTON), screen_index=sw.index)
             base.children.append(wd.index)
             widgets.append(wd)
             rec_widget[ri] = wd
@@ -545,7 +789,8 @@ def _build(tick: int, screens: Sequence[_Scr], recs: Sequence[_Rec], *, geometry
     top = next((s.cls for s in screens if s.top), None)
     return Snapshot(tick=int(tick), widgets=widgets, screens=drawn or alls, all_screens=alls, top=top,
                     wall_ns=int(wall_ns), geometry=geometry, flags=int(flags), dropped=int(dropped),
-                    walk_ns=int(walk_ns), seq=int(seq), drawn_known=bool(drawn), source=source)
+                    walk_ns=int(walk_ns), seq=int(seq), drawn_known=bool(drawn), source=source,
+                    long_dropped=int(long_dropped))
 
 
 # ---- raw records -> builder input ----------------------------------------------------------------------------------
@@ -573,12 +818,22 @@ def _resolve(fn: Callable[[int], str] | None, flag: int) -> str | None:
     return None if not s or s.startswith("?") else s
 
 
-def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: Names) -> dict[str, Any]:
+def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: Names, *, xstate: int = 0,
+               vflags: int = 0, colour: int = 0, sprite: str = "", flags: int = 0) -> dict[str, Any]:
     ex: dict[str, Any] = {"obj": obj}
+    grey = False
+    if vflags & V_SPRITE:
+        ex["sprite"] = sprite
+        if vflags & V_COLOUR:
+            ex["rgba"] = (colour & 0xFF, (colour >> 8) & 0xFF, (colour >> 16) & 0xFF, (colour >> 24) & 0xFF)
+        if sprite in UPGRADE_BOX_STATES:
+            ex["upgrade_state"] = UPGRADE_BOX_STATES[sprite]
     if xkind == X_TOWER_BUTTON:
         ex["icon"] = extra2
         ex["tower_flag"] = xval
         ex["empty"] = xval == 0
+        ex["disabled"] = bool(xstate)
+        grey |= bool(xstate)
         t = tower_of_icon(extra2) if xval else None
         if t is None and xval:
             t = _resolve(names.tower, xval)
@@ -590,13 +845,19 @@ def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: 
         ex["tower_type"] = extra
         ex["icon"] = extra2
         ex["tower_flag"] = xval
+        ex["availability"] = xstate  # CheckTowerAvailability: 0 available, else unaffordable / none left / locked
+        ex["available"] = xstate == 0
+        grey |= xstate != 0
     elif xkind == X_BLOON_BUTTON:
         ex["bloon_flag"] = xval
+        ex["locked"] = bool(xstate)
+        grey |= bool(xstate)
         if xval in _BLOON_BY_FLAG:
             ex["bloon"] = _BLOON_BY_FLAG[xval]
     elif xkind == X_TOGGLE:
         ex["on"] = bool(xval & 1)
         ex["locked"] = bool(xval & 2)
+        grey |= bool(xval & 2)
     elif xkind == X_INCOME_BOOST:
         cost, boost = xval & 0xFFFFFFFF, xval >> 32
         ex["cost"], ex["boost"] = cost, boost
@@ -608,38 +869,72 @@ def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: 
         p = _resolve(names.power, xval)
         if p:
             ex["power"] = p
+    if (flags & F_BUTTON) and not (flags & F_ENABLED):
+        grey = True
+    if sprite and GREY_SPRITE.search(sprite) and ((flags & (F_BUTTON | F_TOUCH)) or xkind):
+        grey = True
+    ex["grey"] = grey
     return ex
 
 
 def _decode(meta: tuple, geom: Geometry | None, scr_buf: bytes, rec_buf: bytes, classes: Sequence[str],
-            names: Names, *, source: str, seq: int = 0) -> Snapshot:
+            names: Names, *, source: str, seq: int = 0, long_buf: bytes = b"", n_long: int = 0,
+            long_dropped: int = 0) -> Snapshot:
     frame, wall_ns, n_recs, n_screens, top_i, flags, walk_ns, dropped = meta
 
     def cname(i: int) -> str:
         return demangle(classes[i]) if 0 <= i < len(classes) and classes[i] else f"?class{i}"
     screens: list[_Scr] = []
     for i in range(n_screens):
-        (_ptr, cls, depth, sflags, _state, _raw, _fade, _first, _nrec, _nroot, parent, name, xval, xid,
-         xkind) = SCREEN.unpack_from(scr_buf, i * SCREEN.size)
-        ex: dict[str, Any] = {"obj": _ptr, "state": _state, "screen_flags": sflags}
+        (_ptr, cls, depth, sflags, _state, _raw, z, _first, _nrec, _nroot, parent, name, xval, xid, xkind, xstate,
+         xf0, xf1, xaux, order) = SCREEN.unpack_from(scr_buf, i * SCREEN.size)
+        ex: dict[str, Any] = {"obj": _ptr, "state": _state, "screen_flags": sflags, "z": z,
+                              "popup": bool(sflags & S_POPUP), "cut": bool(sflags & S_CUT), "walk_order": order}
         if xkind == X_TOWER_PANEL and (xid or xval):
             ex["tower_id"] = xid
             ex["tower_flag"] = xval
             t = _resolve(names.tower, xval)
             if t:
                 ex["tower_type"] = t
+        elif xkind == X_PLACEMENT:
+            # the ghost's own can-place verdict (CBaseTower +0x164: black = ok, red = refused, white = not moved)
+            ex["placement_valid"] = {PLACE_OK: True, PLACE_BAD: False}.get(xstate)
+            ex["placement_rgba"] = xaux
+            if xid or xval:
+                ex["ghost_tower_id"] = xid
+                ex["ghost_tower_flag"] = xval
+                ex["ghost_pos"] = (xf0, xf1)
+                t = _resolve(names.tower, xval)
+                if t:
+                    ex["ghost_tower_type"] = t
+        elif xkind == X_LOBBY:
+            ex["lobby_module"] = cname(int(xval) - 1) if xval else None
+            ex["lobby_state"] = xid
+            ex["lobby_phase"] = xstate
+            ex["lobby_next"] = xaux - (1 << 32) if xaux >= 1 << 31 else xaux
         screens.append(_Scr(cls=cname(cls), name=_cstr(name), drawn=bool(sflags & S_DRAWN),
                             top=bool(sflags & S_TOP) or i == top_i, depth=depth,
                             parent=None if parent == NO_PARENT else int(parent), extra=ex))
+    longs: dict[int, tuple[str, int, bool]] = {}
+    for i in range(min(int(n_long), MAX_LONG, len(long_buf) // LONG.size)):
+        rec_i, ln, cut, txt = LONG.unpack_from(long_buf, i * LONG.size)
+        longs[int(rec_i)] = (_cstr(txt), int(ln), bool(cut))
     recs: list[_Rec] = []
     for i in range(n_recs):
         (parent, _depth, screen, cls, rflags, x, y, w, h, _ox, _oy, obj, _nch, _ax, _ay, _bf, _bp, _bs2, _sr,
-         _lw, _lh, _sx, _sy, name, text, extra, extra2, xval, xkind) = REC.unpack_from(rec_buf, i * REC.size)
+         _lw, _lh, _sx, _sy, name, text, extra, extra2, xval, xkind, xstate, vflags, colour,
+         sprite) = REC.unpack_from(rec_buf, i * REC.size)
+        ex = _rec_extra(xkind, _cstr(extra), _cstr(extra2), xval, obj, names, xstate=xstate, vflags=vflags,
+                        colour=colour, sprite=_cstr(sprite), flags=rflags)
+        txt = _cstr(text)
+        if i in longs:
+            txt, ln, cut = longs[i]
+            ex["text_len"] = ln
+            ex["text_whole"] = not cut
         recs.append(_Rec(parent=None if parent == NO_PARENT else int(parent), screen=int(screen), cls=cname(cls),
-                         name=_cstr(name), text=_cstr(text), rect=(x, y, w, h), flags=rflags,
-                         extra=_rec_extra(xkind, _cstr(extra), _cstr(extra2), xval, obj, names)))
+                         name=_cstr(name), text=txt, rect=(x, y, w, h), flags=rflags, extra=ex))
     return _build(frame, screens, recs, geometry=geom, wall_ns=wall_ns, flags=flags, dropped=dropped,
-                  walk_ns=walk_ns, seq=seq, source=source)
+                  walk_ns=walk_ns, seq=seq, source=source, long_dropped=long_dropped)
 
 
 # ======================================================================================================================
@@ -762,17 +1057,19 @@ class UITree:
             if s1 != 2 * k + 2:
                 continue  # the writer lapped this slot (or is in it): read the newer one
             shdr = bytes(self.buf[base:base + SLOT_HDR.size])
-            (_seq, frame, wall_ns, n_recs, n_screens, flags, walk_ns, _n_roots, top, dropped, n_classes,
-             _res) = SLOT_HDR.unpack(shdr)
-            n_recs, n_screens = min(n_recs, MAX_RECS), min(n_screens, MAX_SCREENS)
+            (_seq, frame, wall_ns, n_recs, n_screens, flags, walk_ns, _n_roots, top, dropped, n_classes, n_long,
+             long_dropped) = SLOT_HDR.unpack(shdr)
+            n_recs, n_screens, n_long = min(n_recs, MAX_RECS), min(n_screens, MAX_SCREENS), min(n_long, MAX_LONG)
             scr = bytes(self.buf[base + SCREENS_OFF:base + SCREENS_OFF + n_screens * SCREEN.size])
             recs = bytes(self.buf[base + RECS_OFF:base + RECS_OFF + n_recs * REC.size])
+            longs = bytes(self.buf[base + LONG_OFF:base + LONG_OFF + n_long * LONG.size])
             s2 = struct.unpack_from("<Q", self.buf, base)[0]
             if s2 != s1:
                 continue
             n_cls = max(n_classes, struct.unpack_from("<I", self.buf, 76)[0])
             snap = _decode((frame, wall_ns, n_recs, n_screens, top, flags, walk_ns, dropped), self.geometry(), scr,
-                           recs, self._class_table(n_cls), self.names, source=self.source, seq=ws)
+                           recs, self._class_table(n_cls), self.names, source=self.source, seq=ws, long_buf=longs,
+                           n_long=n_long, long_dropped=long_dropped)
             self._last, self._last_ws = snap, ws
             return snap
         return None
@@ -800,7 +1097,7 @@ class UITree:
 
 
 # ======================================================================================================================
-# the trace (R_UICLASS / R_UI records of a .btrace)
+# the trace (R_UICLASS / R_UI2 records of a .btrace)
 # ======================================================================================================================
 def iter_trace_snapshots(path: str | Path, *, names: Any = None) -> Iterator[Snapshot]:
     """Every UI snapshot a trace file holds, in order (the recorder writes one when the tree changed: structure /
@@ -826,7 +1123,7 @@ def iter_trace_snapshots(path: str | Path, *, names: Any = None) -> Iterator[Sna
                 while len(classes) <= i:
                     classes.append("")
                 classes[i] = payload[4:4 + n].decode("utf-8", "replace")
-            elif t == R_UI:
+            elif t == R_UI2:
                 meta = UI_META.unpack_from(payload, 0)
                 n_recs, n_screens = meta[2], meta[3]
                 off = UI_META.size
@@ -838,7 +1135,10 @@ def iter_trace_snapshots(path: str | Path, *, names: Any = None) -> Iterator[Sna
                 scr = payload[off:off + n_screens * SCREEN.size]
                 off += n_screens * SCREEN.size
                 recs = payload[off:off + n_recs * REC.size]
-                yield _decode(meta, geom, scr, recs, classes, nm, source=str(path))
+                off += n_recs * REC.size
+                n_long = struct.unpack_from("<I", payload, off)[0] if len(payload) >= off + 4 else 0
+                longs = payload[off + 4:off + 4 + min(n_long, MAX_LONG) * LONG.size]
+                yield _decode(meta, geom, scr, recs, classes, nm, source=str(path), long_buf=longs, n_long=n_long)
 
 
 class TraceUITree:
@@ -900,6 +1200,8 @@ def snapshot_from_json(d: Mapping[str, Any], *, geometry: Geometry | None = None
                     fl |= F_PRESSED
                 if w.get("button", bool(w.get("name"))):
                     fl |= F_BUTTON | F_TOUCH
+                if w.get("touch"):
+                    fl |= F_TOUCH
                 if w.get("text"):
                     fl |= F_TEXT
                 r = w.get("rect") or [0, 0, 0, 0]
@@ -911,9 +1213,12 @@ def snapshot_from_json(d: Mapping[str, Any], *, geometry: Geometry | None = None
 
         def add_screen(s: Mapping[str, Any], parent: int | None, depth: int) -> None:
             si = len(screens)
+            ex = dict(s.get("extra") or {})
+            for k in ("z", "popup", "cut"):  # the screen's z value, RTTI popup flag, record-cap cut (live fields)
+                if k in s:
+                    ex[k] = s[k]
             screens.append(_Scr(cls=str(s["cls"]), name=str(s.get("name") or ""), drawn=bool(s.get("drawn", True)),
-                                top=bool(s.get("top", False)), depth=depth, parent=parent,
-                                extra=dict(s.get("extra") or {})))
+                                top=bool(s.get("top", False)), depth=depth, parent=parent, extra=ex))
             add_widgets(s.get("widgets") or (), si, None)
             for c in s.get("children") or ():
                 add_screen(c, si, depth + 1)
