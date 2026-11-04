@@ -265,6 +265,9 @@ class Derived:
     type: str = ""
     name: str | None = None
     name_prefix: str | None = None
+    #: a name the code builds at run time from data (``Room`` + the room's data name: ``RoomYellow``), as a regex
+    #: over the whole name; the row's evidence says how it is built
+    name_pattern: str | None = None
     text: str | None = None
     sprites: tuple[str, ...] = ()
     compounds: tuple[str, ...] = ()
@@ -278,23 +281,27 @@ class Derived:
     def from_json(cls, d: Mapping[str, Any]) -> "Derived":
         if not d.get("evidence"):
             raise ValueError(f"derived row {d.get('id')}: no evidence")
+        if d.get("name_pattern"):
+            re.compile(d["name_pattern"])
         return cls(id=str(d["id"]), screen=str(d["screen"]), type=str(d.get("type") or ""), name=d.get("name"),
-                   name_prefix=d.get("name_prefix"), text=d.get("text"), sprites=tuple(d.get("sprites") or ()),
-                   compounds=tuple(d.get("compounds") or ()), compound_sprites=tuple(d.get("compound_sprites") or ()),
-                   host=d.get("host"), wrapper=bool(d.get("wrapper")), opens=d.get("opens"),
-                   evidence=dict(d.get("evidence") or {}))
+                   name_prefix=d.get("name_prefix"), name_pattern=d.get("name_pattern"), text=d.get("text"),
+                   sprites=tuple(d.get("sprites") or ()), compounds=tuple(d.get("compounds") or ()),
+                   compound_sprites=tuple(d.get("compound_sprites") or ()), host=d.get("host"),
+                   wrapper=bool(d.get("wrapper")), opens=d.get("opens"), evidence=dict(d.get("evidence") or {}))
 
     def on(self, cls: str | None) -> bool:
         return cls is not None and (self.screen == cls or self.host == cls)
 
     def locators(self) -> list["Locator"]:
-        """The identity as locators (the goals' widget keys): name exact / prefix, or an unnamed row's class with an
-        empty name; then the text exactly."""
+        """The identity as locators (the goals' widget keys): name exact / prefix / pattern, or an unnamed row's
+        class with an empty name; then the text exactly."""
         out: list[Locator] = []
         if self.name:
             out.append(Locator(name="^" + re.escape(self.name) + "$"))
         elif self.name_prefix:
             out.append(Locator(name="^" + re.escape(self.name_prefix)))
+        elif self.name_pattern:
+            out.append(Locator(name=self.name_pattern))
         elif self.type and not self.wrapper:
             out.append(Locator(cls="^" + re.escape(self.type) + "$", name="^$"))
         if self.text:
@@ -313,7 +320,10 @@ def identity_score(row: Derived, w: Any, texts: Sequence[str], sprites: Sequence
     elif row.name_prefix and name.startswith(row.name_prefix):
         s += SCORE_PREFIX
         why.append(f"name^{row.name_prefix}")
-    elif row.name is None and row.name_prefix is None and not name and row.type and \
+    elif row.name_pattern and name and re.search(row.name_pattern, name):
+        s += SCORE_PREFIX
+        why.append(f"name~{row.name_pattern}")
+    elif row.name is None and row.name_prefix is None and row.name_pattern is None and not name and row.type and \
             str(getattr(w, "cls", "")) == row.type and not row.wrapper:
         s += MIN_IDENTITY // 2  # an unnamed row: its class and no name (half an identity; sprites decide)
         why.append(f"unnamed {row.type}")
@@ -636,10 +646,14 @@ class Catalogue:
                  screen_class_pattern: str = SCREEN_CLASS_PATTERN,
                  recovery_words: Sequence[str] = RECOVERY_WORDS, room_exclude: str | None = "club",
                  derived: Sequence[Derived] = (), widget_derived: Mapping[str, Sequence[str]] | None = None,
-                 bases: Mapping[str, Sequence[str]] | None = None) -> None:
+                 bases: Mapping[str, Sequence[str]] | None = None,
+                 components: Mapping[str, Sequence[str]] | None = None) -> None:
         #: screen class -> its RTTI base classes (the spec's ``screen_bases``): a class's buttons are its own rows and
         #: its bases' (CSpectatorHudScreen_Tablet shows CSpectatorHudScreen::Init's buttons)
         self.bases: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in (bases or {}).items()}
+        #: screen class -> the component classes it builds whose buttons are its own (the spec's
+        #: ``screen_components``: CRoomSelectScreen's CDeck carousel with PrevCard / NextCard)
+        self.components: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in (components or {}).items()}
         ids = [s.id for s in screens]
         dup = {i for i in ids if ids.count(i) > 1}
         if dup:
@@ -685,7 +699,7 @@ class Catalogue:
         return cls(screens, widgets, screen_class_pattern=merged.get("screen_class_pattern", SCREEN_CLASS_PATTERN),
                    recovery_words=merged.get("recovery_words", RECOVERY_WORDS),
                    room_exclude=merged.get("room_exclude", "club"), derived=derived, widget_derived=wd,
-                   bases=merged.get("screen_bases") or {})
+                   bases=merged.get("screen_bases") or {}, components=merged.get("screen_components") or {})
 
     # ---- the client's own buttons ----
     def ancestors(self, cls: str | None) -> list[str]:
@@ -701,9 +715,10 @@ class Catalogue:
         return out
 
     def derived_on(self, *classes: str | None) -> list[Derived]:
-        """The derived rows of these screen classes: their own constructions, their RTTI bases' and their hosted
-        components'."""
+        """The derived rows of these screen classes: their own constructions, their RTTI bases', their hosted
+        components' (a row's ``host``) and their built components' (``screen_components``)."""
         cl = [a for c in classes for a in self.ancestors(c)]
+        cl += [k for a in list(cl) for k in self.components.get(a, ()) if k not in cl]
         return [r for r in self.derived.values() if any(r.on(c) for c in cl)]
 
     def meaning_rows(self, meaning: str, *classes: str | None) -> tuple[str, ...]:
@@ -831,7 +846,7 @@ class Catalogue:
         def key(c: Ranked) -> str:
             if c.identity is not None and c.identity in self.derived:
                 r = self.derived[c.identity]
-                return "row:" + str(r.name or r.name_prefix or r.id)
+                return "row:" + str(r.name or r.name_prefix or r.name_pattern or r.id)
             return "|".join(c.why)
 
         return len({key(c) for c in top}) == 1

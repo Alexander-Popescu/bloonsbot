@@ -58,7 +58,16 @@ a widget in view whose rect is unchanged over ``settle_reads`` consecutive reads
 one that never settles is stuck, with the dump.
 
 **Tree not published yet** (the dylib loads before its UI ring has a frame): the tree is waited for up to
-``tree_wait_s``; then :class:`TreeUnavailable` (a clear stop; there is no other navigator and no capture).
+``tree_wait_s``; then :class:`TreeUnavailable` (a clear stop; there is no other navigator and no capture). A
+TRUNCATED tree (the walker's record cap cut it: observe_rooms_2 lost CRoomSelectScreen's Back) is read again for up to
+``truncated_wait_s`` before a missing exit is a stop, logged ``nav_truncated_wait`` ("truncated: Back may be cut").
+
+**The arena rooms** (observe_rooms_2's real tree, the binary's CRoomSelectScreen::CreateRoomList / CreateRoomCard /
+HandleButton and CDeck): a card's enter button is named ``Room`` + the room's data name (``RoomYellow``; the club room
+of a tier ``RoomYellow_Club``, its ad button ``RoomYellow_WATCHAD``), the carousel is paged by CDeck's PrevCard /
+NextCard (one card per press, disabled at that end, no wrap). :meth:`enter_arena` finds the chosen room's enter button
+by its exact name (:func:`room_button_name`), pages toward it until it is in view and enabled, and presses it: the one
+click into a room card anywhere (:meth:`Navigator2.room_click_refused` refuses every other, in every goal).
 """
 
 from __future__ import annotations
@@ -145,6 +154,7 @@ class NavConfig:
     stuck_repeats: int = 3  # the same (screen state, action) this often ...
     stuck_window: int = 12  # ... within the goal's last this many actions: stuck
     tree_wait_s: float = 30.0
+    truncated_wait_s: float = 15.0  # a truncated tree missing an exit's widget: read again this long, then stuck
     # real ui tree records (the observe walk): written only once the screen has settled
     record_after_s: float = 1.0  # at least this long after the stack changed / the last click
     record_stable_s: float = 0.25  # the screen's button rects unchanged over two reads at least this far apart
@@ -153,6 +163,7 @@ class NavConfig:
     queue_s: float = 300.0  # matchmaking longer than this: cancel, back to the rooms, retry
     matchmaking_tries: int = 3
     room_pages: int = 12  # chevron clicks per direction on the room carousel
+    enter_wait_s: float = 10.0  # after the enter press: a bare menu / select play is waited through this long
     # the lobby
     picker_pages: int = 12
     pick_attempts: int = 3
@@ -203,20 +214,62 @@ class Act:
 TRANSITION_CLASS = "CTransitionScreen"
 #: the Card Battle tutorial's overlay (bench_ui_2 tick 1479: a Battle School click that landed on CARD BATTLE HELP)
 TUTORIAL_OVERLAY = "CardBattleTutorialOverlay"
-#: BATTLE ARENAS' room carousel and its cards (the spec's room_select entry: CRoomScrollerItem cards, three per view;
-#: each card's enter button is an unnamed CSpriteChangeButton of CRoomSelectScreen::CreateRoomCard)
+#: BATTLE ARENAS' room carousel and its cards (the spec's room_select entry; observe_rooms_2's real tree):
+#: CRoomSelectScreen > ... > CDeck > PrevCard / NextCard and CRoomScrollerItem(#n) > CFlipCard > ... > the card's
+#: buttons: 'Room<name>' (enter: derived CRoomSelectScreen.Room), 'Room<name>_WATCHAD' (an ad), 'Help<name>' (flip)
 ROOM_SCREEN = "CRoomSelectScreen"
 ROOM_CARD = re.compile(r"CRoomScrollerItem")
+ROOM_ENTER_ROW = "CRoomSelectScreen.Room"
+#: the carousel's chevrons (CDeck::CDeck's literals; CDeck::Process disables PrevCard at the first card and NextCard
+#: at the last: no wrap)
+CHEVRON_ROWS = {"left": "CDeck.PrevCard", "right": "CDeck.NextCard"}
 #: labels a click on the room carousel (or a popup over it) may never carry: an entry / fee / medallion count, a
 #: join / play / battle prompt, any digit (a fee, a prize)
 ROOM_NEVER_TEXT = re.compile(r"(?i)\benter|\bentry\b|\bfee\b|medal|\bjoin\b|\bplay\b|\bbattle|\bpay\b|\bbuy\b|\d")
+#: the arena rooms' data names (RoomInfo's json 'name', server data: the replays' room_name values Yellow, White,
+#: Lead, Ceramic, MOAB, BFB, ZOMG and their '_Club' rooms; Rainbow from the card art level_card_04_rainbow only, in
+#: the level card order 01_yellow, 02_white, 03_lead, 04_rainbow, 05_ceramic, 06_moab, 07_bfb, ..., 31_zomg). The
+#: enter button is 'Room' + the name (CreateRoomList's Format('Room%s') 0x1000c98ed)
+ARENA_ROOMS: tuple[str, ...] = ("Yellow", "White", "Lead", "Rainbow", "Ceramic", "MOAB", "BFB", "ZOMG")
+#: words of an owner's room name that are not the data name ('Yellow Stadium' -> Yellow)
+ROOM_NAME_WORDS = re.compile(r"(?i)\b(stadium|arena|room|bloon|battle)s?\b")
+#: the enter button's labels that do not enter (CreateCardEntryCost): 'Get More' (the medallions are short of the
+#: fee: the press opens CStoreScreen, 0x1000ce0d9 / 0x1000cd576), 'Join Club' (a club room, 0x1000ce35f)
+ENTER_REFUSED_LABELS = re.compile(r"(?i)\bget\s*more\b|\bjoin\s*club\b")
+#: the ad prompt the enter press may raise (ShowVideoPrompt: CConfirmationScreen ids VideoMedallions / VideoEnergy):
+#: its decline, whose HandleButton case calls GoToMatchMakingScreen(true) (0x1000cd054)
+AD_DECLINES: tuple[str, ...] = ("ConfirmNoVideoMedallions", "ConfirmNoVideoEnergy")
 
 
-def _takes_touch(w: Any) -> bool:
-    """A widget that takes a click (ui_tree: a button / IInput class); a widget without the flags counts as one."""
-    if not hasattr(w, "touch") and not hasattr(w, "button"):
+def buttons_cut(snap: Any) -> bool:
+    """The tree may lack a button: the walker's record cap cut it and its counts say button-like widgets were cut or
+    children never walked (layout 3: ``Snapshot.cut``; observe_rooms_3 cut sprites only), or it gives no counts
+    (layout 2: observe_rooms_2 lost Back)."""
+    if not getattr(snap, "truncated", False):
+        return False
+    cut = getattr(snap, "cut", None) or {}
+    if "button" not in cut:
         return True
-    return bool(getattr(w, "touch", False) or getattr(w, "button", False))
+    return bool(cut.get("button") or cut.get("unwalked"))
+
+
+def room_button_name(room: str) -> str:
+    """The enter button's name of the owner's room ``room``: 'Room' + its data name (:data:`ARENA_ROOMS`, matched
+    case-insensitively after dropping stadium / arena / room / bloon: 'Yellow Stadium' -> RoomYellow, 'zomg' ->
+    RoomZOMG); 'RoomX' is taken as given; a single-word name the table does not hold is used verbatim (a server room
+    the replays have not shown). A club room (a '_Club' / 'club' name) or an ad button is never entered: ValueError."""
+    s = str(room or "").strip()
+    if re.search(r"(?i)club|_watchad", s):
+        raise ValueError(f"room {room!r}: a club room / an ad button is never entered")
+    if re.fullmatch(r"Room[A-Za-z0-9_]+", s):
+        return s
+    key = "".join(ROOM_NAME_WORDS.sub(" ", s).split())
+    name = next((r for r in ARENA_ROOMS if r.lower() == key.lower()), None)
+    if name is None:
+        if not re.fullmatch(r"[A-Za-z0-9_]+", key):
+            raise ValueError(f"room {room!r}: not an arena room name ({', '.join(ARENA_ROOMS)})")
+        name = key
+    return "Room" + name
 
 
 def _window_state(snap: Any) -> dict[str, Any] | None:
@@ -398,59 +451,79 @@ class EnterArena(Goal):
     name = "enter_arena"
     expects_menus = True
 
+    """BATTLE ARENAS -> the chosen room's matchmaking -> its lobby. The room is identified by its enter button's NAME
+    (:func:`room_button_name`: 'Yellow Stadium' -> RoomYellow; never a '_Club' or '_WATCHAD' button, never a title
+    word, never a card position): :meth:`Navigator2.room_enter_button` places it against the view; off-view to the
+    left the carousel is paged with PrevCard, to the right with NextCard (one card per press; a disabled chevron is
+    that end), until it is in view, visible and enabled; then it is pressed (the one click
+    :meth:`Navigator2.room_click_refused` allows inside a card, and only in this goal). Not in the tree (the walker's
+    record cap cut the cards: observe_rooms_2): a sweep left to PrevCard's end, then right to NextCard's end. Its label
+    'Get More' (the medallions are short of the fee: the press would open the store) or 'Join Club' is refused. After
+    the press: the screen closes (a bare menu is waited through for ``enter_wait_s``), an ad prompt (CConfirmationScreen
+    FREE MEDALLIONS / FREE ENERGY) is declined by its ConfirmNoVideo* (the binary's decline goes on to matchmaking), a
+    store screen ends the goal; matchmaking longer than ``queue_s`` is cancelled and the room entered again, at most
+    ``matchmaking_tries`` presses."""
+
     def __init__(self, nav: "Navigator2", room: str) -> None:
         super().__init__(nav, room)
         self.room = room
+        self.button = room_button_name(room)
+        #: the names this goal may press on the room screen (room_click_refused's allow-list)
+        self.allow: tuple[str, ...] = (self.button,) + AD_DECLINES
         self.entered = 0
+        self.t_entered: float | None = None
         self.cancelled = 0
-        self.dir = "left"
-        self.dir_pages = 0
-        self.view_before_page: tuple | None = None
+        self.declined = 0
         self.pages = 0
+        self.side_pages: dict[str, int] = {"left": 0, "right": 0}
+        #: the target not in the (truncated) tree: the side being swept, then the other; the ends reached
+        self.sweep: str | None = None
+        self.ends: list[str] = []
+        self.wait_key: tuple | None = None
+        self.wait_t0 = 0.0
 
     @property
     def timeout_s(self) -> float:
         cfg = self.nav.cfg
         return 180.0 + cfg.matchmaking_tries * (cfg.queue_s + 60.0)
 
+    def _waited(self, *key: Any) -> float:
+        """Seconds the goal has been in the waiting state ``key`` (a new key starts the clock)."""
+        if key != self.wait_key:
+            self.wait_key, self.wait_t0 = key, self.nav.clock()
+        return self.nav.clock() - self.wait_t0
+
+    def detail(self) -> dict[str, Any]:
+        return {"room": self.room, "button": self.button, "entered": self.entered, "cancelled": self.cancelled,
+                "page_turns": self.pages, "declined": self.declined, "ends": list(self.ends)}
+
     def done(self, snap: Any, c: Classified) -> Act | None:
         if c.clean and c.role == "lobby":
-            return _done(f"in the {self.room} lobby", entered=self.entered, cancelled=self.cancelled,
-                         page_turns=self.pages)
+            return _done(f"in the {self.room} lobby ({self.button})", **self.detail())
+        return None
+
+    def popup(self, snap: Any, c: Classified) -> Act | None:
+        """The ad prompt the enter press may raise (ShowVideoPrompt): its ConfirmNoVideo* (the decline goes on to
+        GoToMatchMakingScreen); any other popup: the catalogued dismiss."""
+        if self.entered and c.popup_cls == "CConfirmationScreen" and self.declined < 2:
+            ws = self.nav._popup_scope(snap, c)
+            w = next((x for x in ws if button_like(x) and str(getattr(x, "name", "") or "") in AD_DECLINES), None)
+            if w is not None:
+                self.declined += 1
+                return _click(w, f"the ad prompt after entering {self.button}: {w.name} (CRoomSelectScreen::"
+                                 f"HandleButton's decline: GoToMatchMakingScreen)")
         return None
 
     def act(self, snap: Any, c: Classified) -> Act:
         nav, cfg = self.nav, self.nav.cfg
         if c.role == "room_select":
-            ws = nav.scope(snap, c)
-            card = nav._room_card(snap, c, ws, self.room)
-            if card is not None:
-                if self.entered >= cfg.matchmaking_tries:
-                    return _fail(f"no match after {self.entered} tries at {self.room}")
-                self.entered += 1
-                self.view_before_page = None
-                a = _click(card, f"enter {self.room} (try {self.entered} of {cfg.matchmaking_tries}; card texts "
-                                 f"{nav.last_card_texts})")
-                a.detail["card_texts"] = list(nav.last_card_texts)
-                return a
-            view = nav._room_view(ws)
-            if self.view_before_page is not None and view == self.view_before_page:
-                if not self._turn():
-                    return _fail(f"no {self.room} card in any view after {self.pages} page turns")
-            elif self.dir_pages >= cfg.room_pages and not self._turn():
-                return _fail(f"no {self.room} card after {self.pages} page turns")
-            prev_w, next_w = nav._room_chevrons(ws)
-            w = prev_w if self.dir == "left" else next_w
-            if w is None:
-                if self._turn():
-                    return _wait("no chevron this way: the other way")
-                if nav.dwell() > cfg.exit_wait_s:
-                    return _fail(f"no {self.room} card and no chevrons on the room carousel")
-                return _wait("room carousel: no chevron yet")
-            self.view_before_page = view
-            self.dir_pages += 1
-            self.pages += 1
-            return _click(w, f"page {self.dir} looking for {self.room} (turn {self.pages})", content=True)
+            return self._rooms(snap, c)
+        if self.entered and c.cls == "CStoreScreen":
+            return _fail(f"{self.button} opened the store (not enough medallions for the fee: BuyMoreMedallions)",
+                         **self.detail())
+        if self.entered and c.role in ("menu", "select_play") and self.t_entered is not None and \
+                nav.clock() - self.t_entered <= cfg.enter_wait_s:
+            return _wait(f"{self.button} pressed: the room screen closed, waiting for matchmaking")
         if c.role == "matchmaking":
             if nav.dwell() > cfg.queue_s:
                 for e in (c.spec.exits if c.spec else ()):
@@ -466,11 +539,86 @@ class EnterArena(Goal):
             return _fail(f"in a match ({c.role}): leave it first")
         return nav._route_act(snap, c, "room_select")
 
-    def _turn(self) -> bool:
-        if self.dir == "left":
-            self.dir, self.dir_pages, self.view_before_page = "right", 0, None
-            return True
-        return False
+    def _rooms(self, snap: Any, c: Classified) -> Act:
+        """One step on the carousel: press the target's enter button when it is in view and enabled, else page
+        toward it (:class:`EnterArena`)."""
+        nav, cfg = self.nav, self.nav.cfg
+        w, rec = nav.room_enter_button(snap, c, self.button)
+        st = rec["state"]
+        if st == "ready":
+            if self.entered >= cfg.matchmaking_tries:
+                return _fail(f"no match after {self.entered} presses of {self.button}", **self.detail())
+            refused = nav.room_click_refused(snap, c, w, allow=self.allow)
+            if refused is not None:
+                return _fail(f"{self.button}: refused ({refused})", **self.detail())
+            self.entered += 1
+            self.t_entered = nav.clock()
+            self.sweep = None
+            a = _click(w, f"enter {self.room}: its enter button {self.button} (press {self.entered} of "
+                          f"{cfg.matchmaking_tries}; labels {rec['labels']})")
+            a.detail.update(button=self.button, labels=list(rec["labels"]), card_texts=list(rec["card_texts"]))
+            nav.last_card_texts = list(rec["card_texts"])
+            return a
+        if st == "refused":
+            return _fail(f"{self.button}: {rec['why']}", **self.detail())
+        if st in ("pending", "disabled"):
+            if self._waited(st, self.button) <= cfg.settle_s:
+                return _wait(f"{self.button} in view: {rec['why']}", cfg.poll_s)
+            return _fail(f"{self.button} in view but {rec['why']} for {cfg.settle_s:g} s (the room is not available)",
+                         **self.detail())
+        if st in ("left", "right"):
+            self.sweep = None
+            return self._page(snap, c, st, rec, w)
+        # missing: not in the tree
+        if not rec["truncated"]:
+            if self._waited(st, self.button) <= cfg.exit_wait_s:
+                return _wait(f"no {self.button} in the tree: reading it again", cfg.poll_s)
+            return _fail(f"no {self.button} on the room carousel (enter buttons in the tree: {rec['rooms']})",
+                         **self.detail())
+        if self.sweep is None:
+            self.sweep = next((s for s in ("left", "right") if s not in self.ends), None)
+            if self.sweep is None:
+                return _fail(f"no {self.button} in the truncated tree after both ends ({self.pages} page turns; "
+                             f"enter buttons seen: {rec['rooms']})", **self.detail())
+        return self._page(snap, c, self.sweep, rec, None)
+
+    def _page(self, snap: Any, c: Classified, side: str, rec: dict[str, Any], target: Any) -> Act:
+        nav, cfg = self.nav, self.nav.cfg
+        w, ch = nav.room_chevron(snap, c, side)
+        if ch["state"] == "end":
+            if target is None and self.sweep == side:  # the sweep reached this end: the other way next
+                if side not in self.ends:
+                    self.ends.append(side)
+                nav._row("nav_room_sweep_end", goal=self.name, side=side, button=self.button, why=ch["why"],
+                         pages=self.pages)
+                self.sweep = None
+                return _wait(f"no {self.button} in the tree up to the {side} end ({ch['why']})", 0.0)
+            if self._waited("end", side) <= cfg.settle_s:
+                return _wait(f"{self.button} is to the {side} but {ch['why']}", cfg.poll_s)
+            return _fail(f"{self.button} is to the {side} ({rec['why']}) but {ch['why']}", **self.detail())
+        if w is None:
+            limit = cfg.settle_s if ch["state"] == "pending" else \
+                (cfg.truncated_wait_s if ch["truncated"] else cfg.exit_wait_s)
+            if self._waited(ch["state"], side) <= limit:
+                return _wait(f"paging {side} toward {self.button}: {ch['why']}", cfg.poll_s)
+            return _fail(f"paging {side} toward {self.button}: {ch['why']}", **self.detail())
+        if self.side_pages[side] >= cfg.room_pages:
+            return _fail(f"{self.button}: {self.side_pages[side]} page turns {side} and it is not in view",
+                         **self.detail())
+        refused = nav.room_click_refused(snap, c, w, allow=self.allow)
+        if refused is not None:
+            return _fail(f"the {side} chevron {w.name!r}: refused ({refused})", **self.detail())
+        self.side_pages[side] += 1
+        self.pages += 1
+        a = _click(w, f"page {side} toward {self.button} ({rec['why']}; {ch['name']}, turn {self.pages})",
+                   content=True)
+        # the repeat rule's progress (a truncated tree shows the same visible texts on every page) and the click's
+        # effect (the target card moves)
+        a.detail["progress"] = [rec.get("x"), self.pages if target is None else None]
+        watch = wkey(target) if target is not None else rec.get("anchor")
+        if watch is not None:
+            a.detail["watch"] = watch
+        return a
 
 
 #: the observe walk's routes: (role, step, argument) in order. ``click``: the best-ranked widget of the meaning;
@@ -501,9 +649,10 @@ class Observe(Goal):
     visible=False), and before the walk clicks anything on it; the carousel is recorded again after each page turn
     (``<class>_page_<side>_1.json``). On the arena route a popup / unknown screen is closed only by a widget whose
     identity is a derived row (its close), and no click ever goes to a room card, an enter button or a widget whose
-    labels say enter / fee / medallions (:meth:`Navigator2.room_click_refused`). A missing chevron skips that page turn
-    (logged, in the result's ``skipped``), the walk goes on back to the menu. Just a walk: no other goal depends on
-    it."""
+    labels say enter / fee / medallions (:meth:`Navigator2.room_click_refused`). The chevrons are CDeck's PrevCard /
+    NextCard by name (:meth:`Navigator2.room_chevron`); a disabled one (the carousel's end) or a missing one skips
+    that page turn (logged, in the result's ``skipped``), the walk goes on back to the menu. Just a walk: no other
+    goal depends on it."""
 
     name = "observe"
     expects_menus = True
@@ -619,7 +768,8 @@ class Observe(Goal):
             self.t_click = nav.clock()
             return _click(rk.best, f"observe: {role} ({arg})", rk)
         return nav.no_exit(snap, c, f"observe: no widget for {arg!r} on {role}"
-                                    + (f" ({rk.why})" if rk is not None and rk.why else ""))
+                                    + (f" ({rk.why})" if rk is not None and rk.why else ""),
+                           missing=nav.exit_names(c, arg))
 
     def _guard(self, snap: Any, c: Classified, w: Any, what: str) -> None:
         """Never a click on a room card / an enter button / an entry fee: stuck instead (belt and braces: no step
@@ -633,9 +783,14 @@ class Observe(Goal):
         w, rec = nav.room_chevron(snap, c, side)
         waited = nav.clock() - max(self.t_step, nav._dwell_t0)
         if w is None:
-            if rec["pending"] and waited <= cfg.settle_s:
+            # pending: coming into view; missing: read again (a truncated tree longer: it may be cut); the end (the
+            # chevron disabled: CDeck::Process at the first / last card): no page that way, skipped at once
+            if rec["state"] == "pending" and waited <= cfg.settle_s:
                 return _wait(f"observe: the {side} chevron is not clickable yet", cfg.poll_s)
-            if not rec["pending"] and waited <= cfg.exit_wait_s:
+            limit = cfg.truncated_wait_s if rec["truncated"] else cfg.exit_wait_s
+            if rec["state"] == "missing" and waited <= limit:
+                if rec["truncated"]:
+                    nav.truncated_note(snap, c, [rec["name"]])
                 return _wait(f"observe: no {side} chevron ({rec['why']}): reading the tree again", cfg.poll_s)
             skip = [f"chevron {side}"]
             self._advance()
@@ -650,9 +805,12 @@ class Observe(Goal):
         self._advance()
         self.t_click = nav.clock()
         self.after = f"the {side} chevron"
-        a = _click(w, f"observe: the room carousel's {side} chevron (an unnamed {w.cls} at the {side} edge at "
-                      f"carousel height, outside every room card, no text)", content=True)
-        a.detail["chevron"] = {k: rec[k] for k in ("side", "band", "cards")}
+        a = _click(w, f"observe: the room carousel's {side} chevron {rec['name']!r} (derived {rec['row']})",
+                   content=True)
+        a.detail["chevron"] = {k: rec[k] for k in ("side", "name", "row", "cards")}
+        cards = nav._room_cards(nav.scope(snap, c))
+        if cards:  # the page turn's effect: the first card moves (off-view cards keep their texts and flags)
+            a.detail["watch"] = wkey(cards[0])
         return a
 
     def popup(self, snap: Any, c: Classified) -> Act | None:
@@ -983,6 +1141,7 @@ class Navigator2:
         self.last_card_texts: list[str] = []
         self._lobby_stage: str | None = None
         self._truncated_logged = False
+        self._trunc_note: tuple | None = None
         #: the informational window flags last logged (``Geometry.window_notes``; never a hold)
         self._window_notes: tuple | None = None
         self._goal_now: Goal = Goal(self)
@@ -1122,6 +1281,12 @@ class Navigator2:
                 return r
             if a.kind == "key":  # no goal makes one; refused all the same (no blind input)
                 self._stuck(g, snap, c, f"a key press ({a.key}) is blind input: refused ({a.why})")
+            if a.kind == "click" and (c.cls == ROOM_SCREEN or c.screen_role == "room_select"):
+                # every goal: no click into a room card / on a fee, but the one enter_arena allows (its room's)
+                refused = self.room_click_refused(snap, c, a.widget, allow=getattr(g, "allow", ()))
+                if refused is not None:
+                    self._stuck(g, snap, c, f"refused to click {describe(a.widget)['name']!r} on the room screen: "
+                                            f"{refused} ({a.why})")
             if a.kind == "click":
                 self._check_click(g, snap, c, a)
                 steps += 1
@@ -1176,8 +1341,10 @@ class Navigator2:
         return _wait(f"settling: {name!r} {hold} ({a.why})", self.cfg.poll_s)
 
     def _check_click(self, g: Goal, snap: Any, c: Classified, a: Act) -> None:
-        """Before a click: the repeat rule (module docstring)."""
-        pair = (self.state_key(snap, c), "click", wkey(a.widget))
+        """Before a click: the repeat rule (module docstring). A goal's ``progress`` detail (the carousel's target
+        position: a truncated tree shows the same visible texts on every page) is part of the state."""
+        prog = a.detail.get("progress")
+        pair = (self.state_key(snap, c), "click", wkey(a.widget), repr(prog) if prog is not None else None)
         n = sum(1 for p in self._actions if p == pair) + 1
         self._actions.append(pair)
         if n >= self.cfg.stuck_repeats:
@@ -1434,92 +1601,165 @@ class Navigator2:
             out = [t] if t else []
         return out
 
-    def room_click_refused(self, snap: Any, c: Classified, w: Any) -> str | None:
-        """Why the observe walk must never click ``w`` on the room carousel (or a popup over it), None when it may:
-        it is inside a room card (its enter button), or its own / its labels' texts or name say enter / entry / fee /
-        medallions / join / play / battle / pay / buy or hold a digit (a fee, a prize). Other screens: None."""
+    def room_click_refused(self, snap: Any, c: Classified, w: Any, allow: Sequence[str] = ()) -> str | None:
+        """Why no goal may click ``w`` on the room carousel (or a popup over it), None when it may. ``allow``: the
+        exact widget names the asking goal may press (enter_arena: its room's enter button, e.g. RoomYellow, and the
+        ad prompt's decline ConfirmNoVideo*; every other goal: none): such a widget is refused only when it is a club
+        room's / an ad button ('_Club' / '_WATCHAD') or its label says Get More / Join Club (CreateCardEntryCost: the
+        press would open the store / the club popup). Every other widget is refused when it is inside a room card
+        (an enter / ad / help button) or its own / its labels' texts or name say enter / entry / fee / medallions /
+        join / play / battle / pay / buy or hold a digit (a fee, a prize). Other screens: None."""
         if c.cls != ROOM_SCREEN and c.screen_role != "room_select":
+            return None
+        name = str(getattr(w, "name", "") or "")
+        texts, _sprites = labels_of(snap, w)
+        if name and name in set(allow):
+            if re.search(r"(?i)_club$|_watchad", name):
+                return f"{name!r} is a club room's / an ad button: never pressed"
+            bad = [t for t in texts if ENTER_REFUSED_LABELS.search(t)]
+            if bad:
+                return f"{name!r}'s label says {bad} (the press would not enter: the store / the club popup)"
             return None
         if self._under(w, self._room_cards(self.scope(snap, c))):
             return "inside a room card"
-        texts, _sprites = labels_of(snap, w)
-        bad = [t for t in texts + [str(getattr(w, "name", "") or "")] if t and ROOM_NEVER_TEXT.search(t)]
+        bad = [t for t in texts + [name] if t and ROOM_NEVER_TEXT.search(t)]
         if bad:
             return f"its labels say {bad}"
         return None
 
-    def room_chevron(self, snap: Any, c: Classified, side: str) -> tuple[Any, dict[str, Any]]:
-        """The room carousel's ``side`` ("left" / "right") chevron and the ranking record (logged ``nav_chevron``).
-        The rule (no chevron row is derived: CRoomSelectScreen's unnamed rows are CSpriteChangeButtons, the
-        CreateRoomCard enter buttons among them): a button of the screen's own (not a child screen's) of an unnamed
-        derived row's class with no name, outside and not overlapping every room card (CRoomScrollerItem), with no
-        text in its labels, its centre at carousel height (the cards' vertical extent; no card in the tree: the
-        middle half of the view) and in the ``chevron_edge`` outer band of the view on that side; of several, the
-        outermost. A candidate that exists but is not clickable yet is ``pending``."""
-        cfg = self.cfg
-        ws = self.scope(snap, c)
+    @staticmethod
+    def _view_of(snap: Any, c: Classified) -> tuple[float, float, float, float]:
+        """The game view's extent (the snapshot's geometry; none: the screen's own rect, else 512 x 384)."""
         bounds = view_bounds(snap)
         if bounds is None:
             root = next((w for w in getattr(snap, "widgets", ()) or () if getattr(w, "cls", "") == c.cls), None)
             bx, by, bw, bh = rect_xywh(getattr(root, "rect", None))
             bounds = (bx, by, bx + bw, by + bh) if bw > 0 and bh > 0 else (0.0, 0.0, 512.0, 384.0)
-        x0, y0, x1, y1 = bounds
-        vw, vh = max(1e-6, x1 - x0), max(1e-6, y1 - y0)
+        return bounds
+
+    def room_chevron(self, snap: Any, c: Classified, side: str) -> tuple[Any, dict[str, Any]]:
+        """The room carousel's ``side`` ("left" / "right") chevron: CDeck's PrevCard / NextCard by its derived name
+        (:data:`CHEVRON_ROWS`; observe_rooms_2's real tree: CSpriteButton 'PrevCard' / 'NextCard', sprite
+        scroll_arrow_shared, children of CDeck) and its record (logged ``nav_chevron``). ``state``: ``ready`` (the
+        widget, clickable in view), ``end`` (it is disabled: CDeck::Process disables PrevCard at the first card and
+        NextCard at the last; no wrap), ``pending`` (not visible / not in view yet), ``missing`` (not in the tree;
+        ``truncated``: the walker's cap may have cut it)."""
+        rid = CHEVRON_ROWS[side]
+        row = self.cat.derived.get(rid)
+        name = row.name if row is not None and row.name else ("PrevCard" if side == "left" else "NextCard")
+        ws = self.scope(snap, c)
+        bounds = self._view_of(snap, c)
         cards = self._room_cards(ws)
-        crects = [rect_xywh(w.rect) for w in cards if rect_xywh(w.rect)[2] > 0 and rect_xywh(w.rect)[3] > 0]
-        if crects:
-            band = (min(r[1] for r in crects), max(r[1] + r[3] for r in crects))
-        else:
-            band = (y0 + 0.25 * vh, y0 + 0.75 * vh)
-        types = {r.type for r in self.cat.derived_on(ROOM_SCREEN)
-                 if r.name is None and r.name_prefix is None and r.type and not r.wrapper} or {"CSpriteChangeButton"}
-        rows, ok = [], []
-        for w in ws:
-            if not button_kind(w) or str(getattr(w, "name", "") or "") or str(getattr(w, "cls", "")) not in types:
-                continue
-            if str(getattr(w, "screen", "") or c.cls) != c.cls:
-                continue
-            why = []
-            x, y, ww, hh = rect_xywh(w.rect)
-            cx, cy = centre(w)
-            if self._under(w, cards):
-                why.append("inside a room card")
-            elif any(x < r[0] + r[2] and r[0] < x + ww and y < r[1] + r[3] and r[1] < y + hh for r in crects):
-                why.append("overlaps a room card")
-            texts, sprites = labels_of(snap, w)
-            if texts:
-                why.append(f"has text {texts}")
-            if not band[0] <= cy <= band[1]:
-                why.append(f"not at carousel height (y {cy:.1f} outside {band[0]:.1f}..{band[1]:.1f})")
-            frac = (cx - x0) / vw
-            if side == "right" and frac < 1.0 - cfg.chevron_edge or side == "left" and frac > cfg.chevron_edge:
-                why.append(f"not at the {side} edge (x at {frac:.2f} of the view)")
-            pend = pending_reason(w, bounds)
-            rows.append({**describe(w), "sprites": sprites, "x_frac": round(frac, 3), "ok": not why,
-                         "pending": pend, "why": why})
-            if not why:
-                ok.append((w, pend))
-        ready = [w for w, p in ok if p is None]
-        rec: dict[str, Any] = {"side": side, "band": [round(band[0], 1), round(band[1], 1)], "cards": len(cards),
-                               "candidates": rows, "picked": None, "pending": bool(ok) and not ready, "why": ""}
+        cands = [w for w in ws if button_kind(w) and str(getattr(w, "name", "") or "") == name]
+        truncated = buttons_cut(snap)
+        rec: dict[str, Any] = {"side": side, "row": rid, "name": name, "found": len(cands), "state": "missing",
+                               "pending": False, "truncated": truncated, "cards": len(cards), "picked": None,
+                               "why": ""}
         best = None
-        if ready:
-            ready.sort(key=lambda w: centre(w)[0], reverse=side == "right")
-            if len(ready) > 1 and abs(centre(ready[0])[0] - centre(ready[1])[0]) < 1.0:
-                rec["why"] = f"ambiguous: {len(ready)} buttons at the {side} edge"
-            else:
-                best = ready[0]
-                rec["picked"] = describe(best)
-        elif ok:
-            rec["why"] = f"{len(ok)} candidate(s) not clickable yet ({ok[0][1]})"
+        if not cands:
+            rec["why"] = f"no {name} in the tree" + (" (the tree is truncated: it may be cut)" if truncated else "")
         else:
-            rec["why"] = f"no unnamed {'/'.join(sorted(types))} at the {side} edge at carousel height " \
-                         f"({len(rows)} unnamed button(s) of the class, {len(cards)} room card(s))"
-        note = (c.signature(), side, wkey(best) if best is not None else None, rec["why"])
+            w = next((x for x in cands if clickable(x) and in_view(x, bounds)), cands[0])
+            rec["widget"] = describe(w)
+            ex = getattr(w, "extra", None) or {}
+            pend = pending_reason(w, bounds)
+            if not getattr(w, "enabled", True) or ex.get("disabled"):
+                rec["state"], rec["why"] = "end", f"{name} is disabled: the carousel's {side} end (CDeck::Process)"
+            elif pend is not None:
+                rec["state"], rec["pending"], rec["why"] = "pending", True, f"{name} {pend}"
+            else:
+                rec["state"], rec["picked"], best = "ready", describe(w), w
+        note = (c.signature(), side, wkey(best) if best is not None else None, rec["state"], rec["why"])
         if note != self._rank_note:
             self._rank_note = note
             self._row("nav_chevron", goal=self._goal_now.name, role=c.role, **rec)
         return best, rec
+
+    def room_enter_button(self, snap: Any, c: Classified, button: str) -> tuple[Any, dict[str, Any]]:
+        """The carousel's enter button named ``button`` (exactly: 'RoomYellow', never 'RoomYellow_Club' /
+        'RoomYellow_WATCHAD') and where it is (logged ``nav_room_target`` once per change). ``state``: ``ready``
+        (in view, visible, enabled, its label one that enters), ``refused`` (its label says Get More / Join Club),
+        ``left`` / ``right`` (its centre beyond that edge of the view: page that way), ``disabled`` (in view and
+        visible, not enabled: CRoomScrollerItem::SetAvailable / SetButtonsDisabled), ``pending`` (in view, not
+        visible / no area / moving in), ``missing`` (not in the tree; ``truncated``: it may be cut). ``rooms``: every
+        enter button name in the tree (the derived CRoomSelectScreen.Room pattern)."""
+        ws = self.scope(snap, c)
+        x0, y0, x1, y1 = bounds = self._view_of(snap, c)
+        row = self.cat.derived.get(ROOM_ENTER_ROW)
+        pat = re.compile(row.name_pattern if row is not None and row.name_pattern else r"^Room(?!.*_WATCHAD$).+$")
+        enters = [w for w in ws if button_kind(w) and pat.search(str(getattr(w, "name", "") or ""))]
+        hits = [w for w in enters if str(getattr(w, "name", "") or "") == button]
+        truncated = buttons_cut(snap)
+        rec: dict[str, Any] = {"button": button, "state": "missing", "why": "", "found": len(hits),
+                               "rooms": sorted({str(w.name) for w in enters}), "truncated": truncated, "x": None,
+                               "view": [round(x0, 1), round(x1, 1)], "labels": [], "card_texts": []}
+        #: an enter button in the tree whose move shows a page turn (the target, else the first: a sweep)
+        anchor = wkey(hits[0] if hits else enters[0]) if enters else None
+        w = None
+        if not hits:
+            rec["why"] = f"no {button} in the tree" + (" (the tree is truncated: it may be cut)" if truncated else "")
+        else:
+            mid = (x0 + x1) / 2.0
+            w = min(hits, key=lambda h: (not clickable(h), abs(centre(h)[0] - mid)))
+            cx, cy = centre(w)
+            rec["x"] = round(cx, 1)
+            rec["widget"] = describe(w)
+            texts, _sprites = labels_of(snap, w)
+            rec["labels"] = texts
+            card = next((k for k in self._room_cards(ws) if self._under(w, [k])), None)
+            if card is not None:
+                kp = tuple(getattr(card, "path", ()) or ())
+                rec["card_texts"] = [str(t.text) for t in ws if str(getattr(t, "text", "") or "").strip()
+                                     and (len(str(t.text)) > 1 or str(t.text).isdigit())  # not a layout-2 glyph
+                                     and tuple(getattr(t, "path", ()) or ())[:len(kp)] == kp]
+            if cx < x0:
+                rec["state"], rec["why"] = "left", f"{button} off the view to the left (x {cx:.0f} < {x0:.0f})"
+            elif cx > x1:
+                rec["state"], rec["why"] = "right", f"{button} off the view to the right (x {cx:.0f} > {x1:.0f})"
+            elif getattr(w, "visible", True) and not getattr(w, "enabled", True):
+                rec["state"], rec["why"] = "disabled", f"{button} is disabled"
+            elif not clickable(w) or not in_view(w, bounds):
+                rec["state"], rec["why"] = "pending", f"{button} {pending_reason(w, bounds) or 'not clickable yet'}"
+            elif any(ENTER_REFUSED_LABELS.search(t) for t in texts):
+                rec["state"], rec["why"] = "refused", f"its label says {texts} (CreateCardEntryCost: Get More = " \
+                                                      f"the medallions are short of the fee; Join Club = a club room)"
+            else:
+                rec["state"], rec["why"] = "ready", f"{button} in view and enabled"
+        note = ("target", c.signature(), button, rec["state"], rec["x"])
+        if note != self._rank_note:
+            self._rank_note = note
+            self._row("nav_room_target", goal=self._goal_now.name, role=c.role,
+                      **{k: v for k, v in rec.items() if k != "card_texts"})
+        rec["anchor"] = anchor
+        return w, rec
+
+    def exit_names(self, c: Classified, meaning: str) -> list[str]:
+        """The names of the derived rows of the current screen's exit of ``meaning`` (the spec's): what a log row
+        says may be missing ('Back')."""
+        spec = c.popup_spec if c.popup_cls is not None else c.spec
+        e = next((x for x in (spec.exits if spec is not None else ()) if x.meaning == meaning), None)
+        out = []
+        for rid in (e.derived if e is not None else ()):
+            r = self.cat.derived.get(rid)
+            if r is not None:
+                n = r.name or r.name_prefix or r.name_pattern or r.id
+                if n not in out:
+                    out.append(n)
+        return out
+
+    def truncated_note(self, snap: Any, c: Classified, missing: Sequence[str]) -> str:
+        """The truncated tree's note ("truncated: Back may be cut"), logged ``nav_truncated_wait`` once per screen
+        state and missing set."""
+        what = " / ".join(missing) if missing else "the widget"
+        why = f"truncated: {what} may be cut"
+        note = (self._goal_now.name, c.signature(), tuple(missing))
+        if note != self._trunc_note:
+            self._trunc_note = note
+            self._row("nav_truncated_wait", goal=self._goal_now.name, role=c.role, why=why, missing=list(missing),
+                      screens=list(getattr(snap, "truncated_screens", ()) or ()), limit_s=self.cfg.truncated_wait_s,
+                      note="the walker's record cap cut the tree: read again before the stop")
+            self.echo(f"  {why}: reading the tree again (up to {self.cfg.truncated_wait_s:g} s)")
+        return why
 
     # ---- acting ----
     def _pace(self) -> None:
@@ -1606,10 +1846,11 @@ class Navigator2:
     # ---- the click-effect rule (bench_ui_2: QuickPlay clicked again 0.57 s after the first, TrainingScreen again
     # 0.56 s after the first; the second landed on CTrainingScreen's CARD BATTLE HELP and opened a tutorial match) ----
     def _effect_of(self, s: Any, c2: Classified, k: tuple, stack0: tuple, role0: str, st: dict[str, Any],
-                   content_sig: int | None) -> str | None:
+                   content_sig: int | None, watch: tuple | None = None) -> str | None:
         """What a read shows of the click's effect (None: nothing yet): the screen stack / the top screen's role
         changed, the clicked widget left the tree / is not visible (or disabled) any more / its pressed flag cycled,
-        or (an in-screen click) the screen's content changed."""
+        or (an in-screen click) the screen's content changed or the watched widget (``watch``: its key and rect, the
+        carousel's target card) moved."""
         if c2.stack != stack0:
             return "screen: the stack changed"
         if c2.role != role0:
@@ -1625,6 +1866,11 @@ class Navigator2:
             return "widget: its pressed flag cycled"
         if content_sig is not None and self._sig(s) != content_sig:
             return "content: the screen's widgets changed"
+        if watch is not None:
+            wk, r0 = watch
+            ww = next((w for w in getattr(s, "widgets", ()) or () if wkey(w) == wk), None)
+            if ww is not None and tuple(rect_xywh(getattr(ww, "rect", None))) != r0:
+                return f"content: {wk[2]!r} moved"
         return None
 
     def _await_effect(self, g: Goal, snap: Any, c: Classified, a: Act) -> str | None:
@@ -1637,6 +1883,11 @@ class Navigator2:
         t_click = self.clock()
         st: dict[str, Any] = {}
         content_sig = self._sig(snap) if a.content else None
+        watch = None
+        wk = a.detail.get("watch")
+        if wk is not None:
+            w0 = next((w for w in getattr(snap, "widgets", ()) or () if wkey(w) == tuple(wk)), None)
+            watch = (tuple(wk), tuple(rect_xywh(getattr(w0, "rect", None)))) if w0 is not None else None
         last, last_c = snap, c
         eff: str | None = None
         deadline = t_click + cfg.click_effect_s
@@ -1649,7 +1900,7 @@ class Navigator2:
             if s is None or not self._has_content(s):
                 continue
             last, last_c = s, self.cat.classify(s)
-            eff = self._effect_of(s, last_c, k, c.stack, c.role, st, content_sig)
+            eff = self._effect_of(s, last_c, k, c.stack, c.role, st, content_sig, watch)
         waited = round(self.clock() - t_click, 2)
         self.last_effect = eff
         name = describe(a.widget)["name"]
@@ -1792,17 +2043,24 @@ class Navigator2:
             best = best or rk
         return best
 
-    def no_exit(self, snap: Any, c: Classified, why: str) -> Act:
+    def no_exit(self, snap: Any, c: Classified, why: str, *, missing: Sequence[str] = ()) -> Act:
         """No widget carries what the goal needs on this screen: the tree is read again for ``exit_wait_s`` (it may
         lag), then the screen's buttons are logged and the navigation stops. When the needed button EXISTS in the
         tree but is not clickable yet (this read's rankings had it ``pending``: a screen animating in) the wait is
-        ``settle_s``. Never a blind input."""
+        ``settle_s``. A TRUNCATED tree (the walker's record cap cut widgets: observe_rooms_2's room screen lost its
+        Back) is read again for ``truncated_wait_s``, logged ``nav_truncated_wait`` ("truncated: Back may be cut";
+        ``missing``: the exit's row names). Never a blind input."""
         limit = self.cfg.settle_s if self._pending_now else self.cfg.exit_wait_s
+        trunc = ""
+        if buttons_cut(snap):
+            limit = max(limit, self.cfg.truncated_wait_s)
+            trunc = self.truncated_note(snap, c, list(missing))
         if self.dwell() <= limit:
             return _wait(f"{why}: " + ("waiting for it to come into view" if self._pending_now
-                                       else "reading the tree again"))
+                                       else f"{trunc}: reading the tree again" if trunc else "reading the tree again"))
         self._stuck(self._goal_now, snap, c, why + (f" (never came into view within {limit:g} s)"
-                                                    if self._pending_now else ""))
+                                                    if self._pending_now else "")
+                    + (f" ({trunc}; the tree stayed truncated for {limit:g} s)" if trunc else ""))
         raise AssertionError("unreachable")
 
     def _popup_step(self, g: Goal, snap: Any, c: Classified) -> Act:
@@ -1868,7 +2126,8 @@ class Navigator2:
             if not ranked and not self._pending_now:
                 return self.no_exit(snap, c, f"no route from {c.role} to {target}: no catalogued exit and no "
                                              f"generic back / home / close / cancel / no / ok / continue button")
-        return self.no_exit(snap, c, f"{c.role}: no exit widget toward {target} ({'; '.join(whys)})")
+        return self.no_exit(snap, c, f"{c.role}: no exit widget toward {target} ({'; '.join(whys)})",
+                            missing=self.exit_names(c, ranked[0][1].meaning) if ranked else ())
 
     def _leave_act(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:
         cfg = self.cfg
@@ -1979,55 +2238,3 @@ class Navigator2:
             return None
         m = re.search(r"\d+(\.\d+)?", str(getattr(w, "text", "") or ""))
         return float(m.group(0)) if m else None
-
-    def _room_view(self, ws: Sequence[Any]) -> tuple:
-        return tuple(sorted((str(getattr(w, "text", "")), round(rect_xywh(w.rect)[0])) for w in ws
-                            if clickable(w) and str(getattr(w, "text", "")).strip()))
-
-    def _room_card(self, snap: Any, c: Classified, ws: Sequence[Any], room: str) -> Any:
-        """The enter widget of the card titled ``room`` (whole-text match, case-insensitive) in view; a card holding
-        the catalogue's ``room_exclude`` text (the timed Club Arena of the same name) is never entered."""
-        pat = re.compile(r"^\s*" + re.escape(room.strip()) + r"\s*$", re.I)
-        bounds = None
-        root = next((w for w in getattr(snap, "widgets", ()) or () if getattr(w, "cls", "") == c.cls), None)
-        if root is not None:
-            bx, by, bw, bh = rect_xywh(root.rect)
-            if bw > 0 and bh > 0:
-                bounds = (bx, by, bx + bw, by + bh)
-        excl = re.compile(self.cat.room_exclude, re.I) if self.cat.room_exclude else None
-        for t in ws:
-            if not clickable(t) or not pat.search(str(getattr(t, "text", "") or "")):
-                continue
-            if bounds is not None:
-                x, y = centre(t)
-                if not (bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]):
-                    continue
-            card_path = tuple(getattr(t, "path", ()) or ())[:-1]
-            card = [w for w in ws if tuple(getattr(w, "path", ()) or ())[:len(card_path)] == card_path]
-            if excl is not None and any(excl.search(str(getattr(w, "text", "") or "")) for w in card):
-                continue
-            # ui-tree-2: the card's whole texts (title, entry fee, prize) go into the enter click's log row
-            self.last_card_texts = [str(getattr(w, "text", "") or "") for w in card
-                                    if getattr(w, "text", "") and getattr(w, "visible", True)]
-            return self._room_enter(ws, card, t)  # None: no derived enter button in the card
-        return None
-
-    def _room_chevrons(self, ws: Sequence[Any]) -> tuple[Any, Any]:
-        """(prev, next) of the room carousel: the catalogue's ``room_prev`` / ``room_next`` (derived rows only: none
-        is known yet, so both are None and a room not in view is a stop, never a guessed chevron)."""
-        pw, _ = Catalogue.find(ws, self.cat.locs("room_prev"))
-        nw, _ = Catalogue.find(ws, self.cat.locs("room_next"))
-        return pw, nw
-
-    def _room_enter(self, ws: Sequence[Any], card: Sequence[Any], title: Any) -> Any:
-        """The enter button of the card titled ``title``: a ``room_enter`` match (derived: CRoomSelectScreen::
-        CreateRoomCard's unnamed CSpriteChangeButtons) inside the card (the title's parent's subtree); of several,
-        the one nearest below the title. None: no such button in the card (nothing outside the card is tried)."""
-        locs = self.cat.locs("room_enter")
-        tx, ty = centre(title)
-        for loc in locs:  # the locators in their priority order
-            cands = [w for w in card if clickable(w) and loc.matches(w) and w is not title and _takes_touch(w)]
-            if cands:
-                below = [w for w in cands if centre(w)[1] > ty] or cands
-                return min(below, key=lambda w: (abs(centre(w)[0] - tx), abs(centre(w)[1] - ty)))
-        return None

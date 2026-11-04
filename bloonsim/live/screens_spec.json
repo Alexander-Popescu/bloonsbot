@@ -199,11 +199,9 @@
      "to": "matchmaking",
      "meaning": "room_enter",
      "derived": [
-      "CRoomSelectScreen.unnamed@0x1000d0d87",
-      "CRoomSelectScreen.unnamed@0x1000d11b1",
-      "CRoomSelectScreen.unnamed@0x1000d24c1"
+      "CRoomSelectScreen.Room"
      ],
-     "why": "CRoomSelectScreen.unnamed@0x1000d0d87: unnamed CSpriteChangeButton; CRoomSelectScreen.unnamed@0x1000d11b1: unnamed CSpriteChangeButton; CRoomSelectScreen.unnamed@0x1000d24c1: unnamed CSpriteChangeButton"
+     "why": "CRoomSelectScreen.Room: 'Room' + the room's data name (RoomYellow); only enter_arena presses one, the chosen room's by its exact name (navigator2.room_click_refused refuses every other)"
     },
     {
      "to": "select_play",
@@ -215,11 +213,13 @@
     }
    ],
    "timeout_s": 120,
-   "notes": "BATTLE ARENAS' room carousel (CRoomScrollerItem cards, three per view, the LEFT / RIGHT chevrons (63, 401) / (1026, 401) page it, it wraps, 5 page dots). It opens on a different view each launch (match 1: the last view, 7 LEFT clicks to the first; matches 2/3: 4 page turns) and the dots read 39 (dark) on some launches (match 2 attempt 1: a repeated view stopped the run before any room click). Rooms seen: Yellow Stadium (entry 5 medallions, the left card of the first view). Also the friends route's private rooms (CLASSIC RULES Enter Battle!, no fee)",
+   "notes": "BATTLE ARENAS' room carousel. The real tree (observe_rooms_3, untruncated): CRoomSelectScreen > ... > Back (CFlashingButton, BACK) and Leaderboard (WEEKLY COMPETITION), and CDeck (the scroller) > PrevCard / NextCard (CSpriteButton, sprite scroll_arrow_shared, game x -14 / 488 at carousel height; CDeck.PrevCard / NextCard: one card per press, disabled at that end, no wrap) and nine cards CRoomScrollerItem(#n) > CFlipCard > ..., 190 apart (x -1264 .. 256 with the view at the right end: the last card centred). Per card its enter button 'Room<name>' (CSpriteChangeButton, label Entry Cost / Get More / Use Free Entry! / Enter Battle! / Join Club and the fee): RoomYellow (the Yellow room = Yellow Stadium, Entry Cost 5, PRIZE 10, the first card), RoomWhite (20), RoomRainbow (500), RoomCeramic (2,000), RoomMOAB (10,000) and the club rooms RoomYellow_Club, RoomLead_Club, RoomCeramic_Club, RoomMOAB_Club (golden_unlock_button_large: never entered); its 'Room<name>_WATCHAD' (an ad: never), its 'Help<name>' info / close icons (flip the card), the rule texts (FREE POWERUPS, PLAY WITH FIRE, BANANZA!, BOOSTS ONLY, OLD SCHOOL, ...), 'Active Players: N', 'Time Left: ...' on timed rooms. The off-view cards are visible=False and their buttons enabled=False. Room names are the server room data's 'name'. No Upgrades / Deck button on this screen: CreateObjects builds Upgrades (0x1000c84b4) only behind the +0x434 flag and Deck (0x1000c896c) only in game mode 3 (s_matchmakingData+0x8 == 3 at 0x1000c88cf: card battles); their rows are dropped. observe_rooms_2's tree (layout 2) was cut by the 1024-record cap after three cards. Also the friends route's private rooms (CLASSIC RULES Enter Battle!, no fee)",
    "seen": [
     "e10_match1",
     "e10_match2",
-    "e10_match3"
+    "e10_match3",
+    "observe_rooms_2",
+    "observe_rooms_3"
    ]
   },
   {
@@ -2149,13 +2149,7 @@
   ],
   "room_enter": [
    {
-    "derived": "CRoomSelectScreen.unnamed@0x1000d0d87"
-   },
-   {
-    "derived": "CRoomSelectScreen.unnamed@0x1000d11b1"
-   },
-   {
-    "derived": "CRoomSelectScreen.unnamed@0x1000d24c1"
+    "derived": "CRoomSelectScreen.Room"
    }
   ],
   "practice": [
@@ -2194,8 +2188,16 @@
   ],
   "picker": [],
   "lobby_timer": [],
-  "room_next": [],
-  "room_prev": [],
+  "room_next": [
+   {
+    "derived": "CDeck.NextCard"
+   }
+  ],
+  "room_prev": [
+   {
+    "derived": "CDeck.PrevCard"
+   }
+  ],
   "end_continue": [],
   "room_title": [
    {
@@ -2469,18 +2471,18 @@
   {
    "id": "nav-carousel-view",
    "layer": "navigation",
-   "trigger": "the arena carousel opens on a different view each launch (the last view, dot 5, in match 1; four turns from the first in matches 2 and 3); it wraps; its page dots read dark (39) on some launches",
-   "detect": "CRoomSelectScreen; the room cards (CRoomScrollerItem) with their titles in the tree",
-   "handling": "find the wanted room by its title text in the tree; page with the chevron until it is in view (at most 8 turns, the carousel wraps); never a fixed card position; never enter a card whose title holds 'club' or a tournament; if the title never appears: BACK and report 'room not found'",
-   "verify": "the entered card's title equals the wanted room; CLiNKMatchmakingScreen follows; the medallion count dropped by the fee",
-   "seen": "e10_match1 (7 LEFT clicks), e10_match2 attempt 1 (a repeated view before the first: stopped before any room click), e10_match2/3 (4 turns, logo diff 0.0)"
+   "trigger": "the arena carousel opens on another view each launch (match 1: the last view; matches 2/3: four turns from the first; observe_rooms_2: the right end, NextCard disabled); it does not wrap (CDeck::ButtonPressed clamps the index)",
+   "detect": "CRoomSelectScreen; the enter buttons by name ('Room' + the room's data name: RoomYellow) inside CRoomScrollerItem cards, their rects against the view; PrevCard / NextCard with their enabled flags",
+   "handling": "enter_arena: the chosen room's enter button by its exact name (never a '_Club' or '_WATCHAD' one); off-view to the left: PrevCard, to the right: NextCard, one press per turn, until it is in view, visible and enabled, then press it; not in the tree (a truncated tree): sweep left to PrevCard's end, then right to NextCard's end; never a fixed card position, never a title word; a label 'Get More' (not enough medallions) or 'Join Club': refused",
+   "verify": "the pressed button's name equals the chosen room's; CLiNKMatchmakingScreen follows (or the FREE MEDALLIONS / FREE ENERGY ad prompt, declined by its ConfirmNoVideo*); the medallion count dropped by the fee",
+   "seen": "e10_match1 (7 LEFT clicks), e10_match2/3 (4 turns), observe_rooms_2 / observe_rooms_3 (the real tree: RoomYellow .. RoomMOAB_Club, NextCard disabled at the right end)"
   },
   {
    "id": "nav-room-fee-medallions",
    "layer": "navigation",
    "trigger": "the room's entry fee exceeds the medallions, or a higher arena is entered by mistake (fees 5 .. thousands)",
-   "detect": "the card's fee label vs the player stats overlay's medallion count; CMedallionBuyPopup after the click",
-   "handling": "compare before the click; refuse a room whose fee is above the run's cap (policy: the configured arena only); close the buy popup; report",
+   "detect": "the enter button's own label: 'Get More' when the medallions are short of the fee (CRoomSelectScreen::CreateCardEntryCost 0x1000ce0d9); the press would open CStoreScreen ('BuyMoreMedallions', HandleButton 0x1000cd576)",
+   "handling": "refuse the press when the label says Get More (or Join Club); a store screen after the press ends enter_arena with the reason; never buy",
    "verify": "no buy popup; the medallion delta equals the fee (39,519 -> 39,514 in match 1)",
    "seen": "e10_match1 (Yellow Stadium, 5 medallions)"
   },
@@ -8378,7 +8380,8 @@
       "addr": "0x1000cc7f3",
       "next_screen_literal": null
      }
-    ]
+    ],
+    "seen": "observe_rooms_3: CFlashingButton 'Back' [-19.8, 321.8, 143.5, 64.5], label BACK"
    }
   },
   {
@@ -8408,108 +8411,98 @@
       "addr": "0x1000cc77c",
       "next_screen_literal": null
      }
-    ]
+    ],
+    "seen": "observe_rooms_3: CFlashingButton 'Leaderboard' [389.5, 321.8, 143.0, 64.5], label WEEKLY COMPETITION"
    }
   },
   {
-   "id": "CRoomSelectScreen.Upgrades",
-   "screen": "CRoomSelectScreen",
-   "type": "CSpriteChangeButton",
-   "name": "Upgrades",
-   "sound": "TAP",
-   "evidence": {
-    "file": "game_data/bin/BTDB-Steam (6.24; objdump -d of the function named)",
-    "func": "CRoomSelectScreen::CreateObjects",
-    "construct": "0x1000c84b4",
-    "callee": "CSpriteChangeButton::CSpriteChangeButton",
-    "name": "literal",
-    "handler_compares": [
-     {
-      "func": "CRoomSelectScreen::HandleButton",
-      "addr": "0x1000cc7bb",
-      "next_screen_literal": null
-     }
-    ]
-   }
-  },
-  {
-   "id": "CRoomSelectScreen.Deck",
-   "screen": "CRoomSelectScreen",
-   "type": "CFlashingButton",
-   "name": "Deck",
-   "compounds": [
-    "notification_circle_animation.json",
-    "edit_deck_button.json"
-   ],
-   "compound_sprites": [
-    "notification_circle",
-    "edit_deck_button_left",
-    "edit_deck_button_mid",
-    "edit_deck_button_right",
-    "edit_deck_button_locked_left",
-    "edit_deck_button_locked_mid",
-    "edit_deck_button_locked_right",
-    "icon_card_battles"
-   ],
-   "texts_near": [
-    "EDIT DECK   "
-   ],
-   "sound": "TAP",
-   "evidence": {
-    "file": "game_data/bin/BTDB-Steam (6.24; objdump -d of the function named)",
-    "func": "CRoomSelectScreen::CreateObjects",
-    "construct": "0x1000c896c",
-    "callee": "CFlashingButton::CFlashingButton",
-    "name": "literal",
-    "handler_compares": [
-     {
-      "func": "CRoomSelectScreen::HandleButton",
-      "addr": "0x1000cc86b",
-      "next_screen_literal": null
-     }
-    ]
-   }
-  },
-  {
-   "id": "CRoomSelectScreen.unnamed@0x1000d0d87",
+   "id": "CRoomSelectScreen.Room",
    "screen": "CRoomSelectScreen",
    "type": "CSpriteChangeButton",
    "name": null,
+   "name_pattern": "^Room(?!.*_WATCHAD$).+$",
+   "sprites": [
+    "unlock_button_large",
+    "unlock_button_square",
+    "golden_unlock_button_large"
+   ],
    "sound": "TAP",
+   "opens": "CLiNKMatchmakingScreen (after the room screen's transition out; see evidence.handler)",
    "evidence": {
     "file": "game_data/bin/BTDB-Steam (6.24; objdump -d of the function named)",
     "func": "CRoomSelectScreen::CreateRoomCard",
     "construct": "0x1000d0d87",
     "callee": "CSpriteChangeButton::CSpriteChangeButton",
-    "name": null
+    "name": "'Room' + the room's data name: CreateRoomCard's first std::string argument (rdx, kept at -0x128 by 0x1000cff0f) is CreateRoomList's StringHelper::Format('Room%s' 0x1000c98ed, RoomInfo+0x0) (0x1000c9917 -> -0x98 -> -0x120 -> rdx at 0x1000c9b22); RoomInfo+0x0 is the room json's 'name' (CRoomDataList::Create 0x10040550c: server room data, no table in the binary). Real tree observe_rooms_2: 'RoomYellow' (the Yellow room, Entry Cost 5, PRIZE 10) and 'RoomYellow_Club' (the club room of the same tier: a club room's name ends '_Club', its sprite golden_unlock_button_large)",
+    "sprites": "unlock_button_large / _greyed / _pressed (0x1000d0c10..0x1000d0c32), unlock_button_square* (0x1000d0bd9..0x1000d0bfb), golden_unlock_button_large* for a club room (0x1000d0b7f..0x1000d0ba1)",
+    "label": "CreateCardEntryCost (called at 0x1000d0ed4): 'Entry Cost' (0x1000ce0bf, medallions >= the fee), 'Get More' (0x1000ce0d9, medallions < the fee: the press opens the store), 'Use Free\\nEntry!' (0x1000ce0ee, an arena ticket), 'Enter Battle!' (0x1000ce024, no fee), 'Join Club' (0x1000ce35f, a club room without membership); then the fee digits",
+    "disabled": "CRoomScrollerItem::SetAvailable / SetButtonsDisabled -> CSpriteChangeButton::SetDisabled (0x1004b6b18, 0x1004b6be0): observe_rooms_2 shows the off-view cards' enter buttons enabled=False",
+    "handler": "CRoomSelectScreen::HandleButton: a name containing 'Room' (find, cmpl $0x6d6f6f52 at 0x1000cc8e6) -> the card's room (GetAncestorByType<CBaseScrollerItem> 0x1000cc95e); not signed in -> ShowSignInPrompt (0x1000cd308); a club room without membership -> ShowClubInfoPopup / ClubJoinPopup (0x1000cdae0); a name holding '_WATCHAD' -> a rewarded ad (0x1000cd36f); medallions < the entry cost and no ticket -> CStoreScreen 'BuyMoreMedallions' (0x1000cd576); else the name is kept (+0x3e8) and the screen closes (vtable +0xe8, 0x1000cdb15); ProcessTransOutEnd -> ShowVideoPrompt (0x1000cc57d: a CConfirmationScreen 'FREE MEDALLIONS' / 'FREE ENERGY', id VideoMedallions / VideoEnergy, only when the ad handler waits for one) else GoToMatchMakingScreen (LiNKMatchmakingScreen 0x1000ce8ee); the prompt's ConfirmNoVideo* -> GoToMatchMakingScreen(true) (0x1000cd054). No fee confirmation popup",
+    "handler_compares": [
+     {
+      "func": "CRoomSelectScreen::HandleButton",
+      "addr": "0x1000cc8e6",
+      "next_screen_literal": "LiNKMatchmakingScreen"
+     }
+    ],
+    "seen": "observe_rooms_3 (the untruncated tree, 9 cards): RoomYellow (Entry Cost 5, PRIZE 10), RoomYellow_Club, RoomWhite (20 / 40), RoomLead_Club (100 / 200), RoomRainbow (500 / 1,000), RoomCeramic (2,000 / 4,000), RoomCeramic_Club, RoomMOAB (10,000 / 20,000), RoomMOAB_Club; no ZOMG / BFB room on that day"
    }
   },
   {
-   "id": "CRoomSelectScreen.unnamed@0x1000d11b1",
+   "id": "CRoomSelectScreen.Room_WATCHAD",
    "screen": "CRoomSelectScreen",
    "type": "CSpriteChangeButton",
    "name": null,
+   "name_pattern": "^Room.+_WATCHAD$",
+   "text": "Watch Ad\nfor FREE\nEntry",
+   "sprites": [
+    "unlock_button_large",
+    "unlock_button_square",
+    "golden_unlock_button_large"
+   ],
    "sound": "TAP",
+   "opens": "a rewarded ad (C_AdHandler::ShowRewardedAd 'freeplay', 'Room_WATCHAD'): never clicked",
    "evidence": {
     "file": "game_data/bin/BTDB-Steam (6.24; objdump -d of the function named)",
     "func": "CRoomSelectScreen::CreateRoomCard",
     "construct": "0x1000d11b1",
     "callee": "CSpriteChangeButton::CSpriteChangeButton",
-    "name": null
+    "name": "StringHelper::Format('%s_WATCHAD' 0x1000d108e, the enter button's name -0x128) at 0x1000d10d4: e.g. RoomYellow_WATCHAD; the same three sprite infos as the enter button (-0x70 / -0x120 / -0x160)",
+    "text": "'Watch Ad\\nfor FREE\\nEntry' at 0x1000d12ce",
+    "handler": "CRoomSelectScreen::HandleButton: 'Room' in the name, then find('_WATCHAD') (0x1000cd36f) -> C_AdHandler::ShowRewardedAd (0x1000cd3ef)"
    }
   },
   {
-   "id": "CRoomSelectScreen.unnamed@0x1000d24c1",
+   "id": "CRoomSelectScreen.Help",
    "screen": "CRoomSelectScreen",
    "type": "CSpriteChangeButton",
    "name": null,
+   "name_prefix": "Help",
+   "sprites": [
+    "blue_info_icon",
+    "blue_close_icon",
+    "gold_info_icon",
+    "gold_close_icon",
+    "grey_info_icon"
+   ],
    "sound": "TAP",
+   "opens": "in-screen: the card flips to its rules side and back (CRoomSelectScreen::FlipCard)",
    "evidence": {
     "file": "game_data/bin/BTDB-Steam (6.24; objdump -d of the function named)",
     "func": "CRoomSelectScreen::CreateRoomCard",
     "construct": "0x1000d24c1",
     "callee": "CSpriteChangeButton::CSpriteChangeButton",
-    "name": null
+    "name": "'Help' + the room's data name: CreateRoomCard's second std::string argument (rcx, kept at -0x278 by 0x1000cff08) is CreateRoomList's StringHelper::Format('Help%s' 0x1000c9938, RoomInfo+0x0) (-0xe0 -> -0x100 -> rcx at 0x1000c9b29). Real tree observe_rooms_2: two per card (the front's info icon, the back's close icon), 'HelpYellow' / 'HelpYellow_Club'",
+    "sprites": "gold_info_icon / blue_info_icon (0x1000d2322 / 0x1000d2329), gold_close_icon / blue_close_icon (0x1000d233e / 0x1000d2345), grey_info_icon (0x1000d2461)",
+    "handler": "CRoomSelectScreen::HandleButton: a name containing 'Help' (find, cmpl $0x706c6548 at 0x1000cc6b3) -> the card's index (+0xd4) -> CRoomSelectScreen::FlipCard (jmp 0x1000ca90c at 0x1000cc745): nothing else",
+    "handler_compares": [
+     {
+      "func": "CRoomSelectScreen::HandleButton",
+      "addr": "0x1000cc6b3",
+      "next_screen_literal": null
+     }
+    ],
+    "seen": "observe_rooms_3: Help<name> twice per card (HelpYellow, HelpWhite, HelpLead_Club, ... HelpMOAB_Club)"
    }
   },
   {
@@ -13409,8 +13402,16 @@
     "func": "CDeck::CDeck",
     "construct": "0x100678e40",
     "callee": "CSpriteButton::CSpriteButton",
-    "name": "literal"
-   }
+    "name": "literal",
+    "literals": "'PrevCard' literal (0x100678de3), sprite scroll_arrow_shared (0x100678e0d), member +0x290",
+    "handler": "CDeck::ButtonPressed (0x100679594): the button is +0x290 (PrevCard) or +0x298 (NextCard), at most one press per 0.15 s (0x1006795db), index -1 / +1 clamped to 0 .. cards-1 (MATHS::clampi 0x100679647), then AutoScroll: the carousel does not wrap. CDeck::Process (0x10067944a): each frame PrevCard is enabled iff the index != 0 and NextCard iff the index != cards-1 (and the input is the mouse), alpha 100 / 220 (0x1006794f5 / 0x1006794fe). Real tree observe_rooms_2: PrevCard enabled, NextCard enabled=False with the view at the right end",
+    "hosted_by": "CRoomSelectScreen::CreateRoomList builds its CDeck at 0x1000c960e (also CBadgeInfoScreen / CAchievementScreen / CTowersShopScreen / CDecalShopScreen / CShopDisplayList: spec screen_components)",
+    "seen": "observe_rooms_2 / observe_rooms_3: PrevCard [-14, 158.6, 38, 66.8] enabled, alpha 220; NextCard [488, 158.6, 38, 66.8] enabled=False, alpha 100, the view at the right end (the last card, RoomMOAB_Club, centred at x 256)"
+   },
+   "sprites": [
+    "scroll_arrow_shared"
+   ],
+   "opens": "in-screen: the carousel one card left; disabled at that end (no wrap)"
   },
   {
    "id": "CDeck.NextCard",
@@ -13422,8 +13423,16 @@
     "func": "CDeck::CDeck",
     "construct": "0x100678ff3",
     "callee": "CSpriteButton::CSpriteButton",
-    "name": "literal"
-   }
+    "name": "literal",
+    "literals": "'NextCard' literal (0x100678f96), sprite scroll_arrow_shared (0x100678fc0), member +0x298",
+    "handler": "CDeck::ButtonPressed (0x100679594): the button is +0x290 (PrevCard) or +0x298 (NextCard), at most one press per 0.15 s (0x1006795db), index -1 / +1 clamped to 0 .. cards-1 (MATHS::clampi 0x100679647), then AutoScroll: the carousel does not wrap. CDeck::Process (0x10067944a): each frame PrevCard is enabled iff the index != 0 and NextCard iff the index != cards-1 (and the input is the mouse), alpha 100 / 220 (0x1006794f5 / 0x1006794fe). Real tree observe_rooms_2: PrevCard enabled, NextCard enabled=False with the view at the right end",
+    "hosted_by": "CRoomSelectScreen::CreateRoomList builds its CDeck at 0x1000c960e (also CBadgeInfoScreen / CAchievementScreen / CTowersShopScreen / CDecalShopScreen / CShopDisplayList: spec screen_components)",
+    "seen": "observe_rooms_2 / observe_rooms_3: PrevCard [-14, 158.6, 38, 66.8] enabled, alpha 220; NextCard [488, 158.6, 38, 66.8] enabled=False, alpha 100, the view at the right end (the last card, RoomMOAB_Club, centred at x 256)"
+   },
+   "sprites": [
+    "scroll_arrow_shared"
+   ],
+   "opens": "in-screen: the carousel one card right; disabled at that end (no wrap)"
   },
   {
    "id": "CFlashingButton.unnamed@0x1005a7cc5",
@@ -16569,5 +16578,11 @@
     "CGameOverScreen"
    ]
   }
+ },
+ "screen_components_doc": "Screen class -> the component classes it builds whose buttons are its own (not RTTI bases): CRoomSelectScreen ::CreateRoomList constructs the CDeck carousel (0x1000c960e), whose PrevCard / NextCard are the room screen's chevrons. screens.Catalogue.derived_on gives a screen its components' rows",
+ "screen_components": {
+  "CRoomSelectScreen": [
+   "CDeck"
+  ]
  }
 }

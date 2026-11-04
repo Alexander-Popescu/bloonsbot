@@ -486,7 +486,10 @@ def test_exits_are_meanings_over_derived_rows_and_keys_or_locator_lists_are_refu
         S.Exit.from_json({"to": "menu", "meaning": "teleport"})
     assert cat.locs("practice")[0] == S.Locator(name="^Practice$")
     assert cat.locs("quit_yes")[0] == S.Locator(name="^ConfirmYes")
-    assert cat.locs("room_next") == () and cat.locs("room_prev") == ()  # no evidence: nothing to click
+    # the carousel's chevrons: CDeck::CDeck's literals (observe_rooms_2's real tree)
+    assert cat.locs("room_next") == (S.Locator(name="^NextCard$"),)
+    assert cat.locs("room_prev") == (S.Locator(name="^PrevCard$"),)
+    assert cat.locs("room_enter") == (S.Locator(name="^Room(?!.*_WATCHAD$).+$"),)
 
 
 def test_derived_identity_scoring_of_the_rows_own_literals():
@@ -1329,145 +1332,492 @@ def test_a_moving_button_holds_the_record_until_its_rect_holds(tmp_path):
     assert not (tmp_path / "ui").exists()  # a derived tree is never written as a real record
 
 
-# ---- the arena route ---------------------------------------------------------------------------------------------
-#: the real window geometry (the fixed walker's main menu): the spec's room_select notes put the carousel's LEFT /
-#: RIGHT chevrons at window (63, 401) / (1026, 401) = game (6.8, 193.0) / (505.2, 193.0)
+# ---- the arena route: the REAL carousel (observe_rooms_3; observe_rooms_2's cut tree) -------------------------------
+#: the real window geometry (the fixed walker's main menu)
 REAL_GEOM = U.load_record(REAL_MENU_FIXED).geometry
+#: observe_rooms_3's CRoomSelectScreen record (tick 781, layout 3: per-glyph texts folded, the cap keeps buttons):
+#: every button of the screen. Back / Leaderboard, CDeck's PrevCard / NextCard (NextCard disabled: the view at the
+#: carousel's right end), nine cards RoomYellow .. RoomMOAB_Club 190 apart, the last two in view
+REAL_ROOMS = FIX / "real_room_select.json"
+#: observe_rooms_2's record (tick 783, layout 2): the 1024-record cap cut it after three cards, Back among the cut
+REAL_ROOMS_CUT = FIX / "real_room_select_cut.json"
+#: observe_rooms_3's enter buttons in card order (the server's rooms that day)
+ROOMS_3 = ["RoomYellow", "RoomYellow_Club", "RoomWhite", "RoomLead_Club", "RoomRainbow", "RoomCeramic",
+           "RoomCeramic_Club", "RoomMOAB", "RoomMOAB_Club"]
+#: the cards' spacing (CRoomScrollerItem x -1264, -1074, ..., 256) and the records' card index: the last card is
+#: centred (x 256) at the right end, so the first is at x 256 at index 0 and both records are at index 8
+CARD_STEP = 190.0
+LAST = 8
 
 
-def carousel_snapshot(titles: tuple[str, str, str], *, chevrons: bool = True, extra: list[dict] = (),
-                      popup: dict | None = None, tick: int = 1) -> U.Snapshot:
-    """A DERIVED CRoomSelectScreen: its named derived rows (Back / Leaderboard / Upgrades / Deck), three room cards
-    (CRoomScrollerItem: a title, a fee text, the card's enter button = an unnamed CSpriteChangeButton, the class of
-    CRoomSelectScreen::CreateRoomCard's unnamed rows) and, with ``chevrons``, two more unnamed CSpriteChangeButtons
-    (an arrow sprite, no text) at the noted chevron points. Titles, fee texts, card rects and sprite names are
-    invented (no real record of the carousel exists yet)."""
+def carousel_at(index: int, *, path: Path = REAL_ROOMS, back: bool = False, label: str | None = None) -> U.Snapshot:
+    """A REAL carousel record (``path``) some page turns later: at card ``index`` (the records are at :data:`LAST`)
+    every widget of every CRoomScrollerItem moved by ``(LAST - index) * CARD_STEP`` (CDeck scrolls its cards, nothing
+    else); a card whose centre is in the view: its subtree visible / on screen and its buttons enabled, else none of
+    them (the records' off-view cards; the one simplification: an in-view card's hidden flip side shows too);
+    PrevCard enabled iff ``index > 0``, NextCard iff ``index < LAST`` (CDeck::Process, its alpha 220 / 100).
+    ``back``: the cut record with its Back added and the truncation flag cleared (the walker without its cap);
+    ``label``: the Yellow card's 'Entry Cost' label replaced (CreateCardEntryCost's other literals)."""
+    from dataclasses import replace
+
+    s = U.load_record(path)
+    x0, _y0, x1, _y1 = S.view_bounds(s)
+    dx = (LAST - index) * CARD_STEP
+    cards = [w for w in s.widgets if w.cls == "CRoomScrollerItem"]
+    out = []
+    for w in s.widgets:
+        card = next((k for k in cards if w is k or w.under(k)), None)
+        if card is not None:
+            seen = x0 <= card.rect.x + dx <= x1
+            ex = dict(w.extra, onscreen=seen)  # the walker's on-screen flag follows the card
+            if w.button:
+                ex["grey"] = not seen
+            w = replace(w, rect=U.Rect(w.rect.x + dx, w.rect.y, w.rect.w, w.rect.h), visible=seen,
+                        enabled=seen if w.button else w.enabled, extra=ex)
+            if label is not None and w.text == "Entry Cost" and "RoomYellow" in w.path:
+                w = replace(w, text=label)
+        elif w.name in ("PrevCard", "NextCard"):
+            on = index > 0 if w.name == "PrevCard" else index < LAST
+            w = replace(w, enabled=on, extra=dict(w.extra, grey=not on, rgba=(255, 255, 255, 220 if on else 100)))
+        out.append(w)
+    if back:
+        scr = next(w for w in out if w.kind == "screen" and w.cls == "CRoomSelectScreen")
+        out.append(U.Widget(path=scr.path + ("Back",), cls="CFlashingButton", name="Back",
+                            rect=U.Rect(-19.8, 321.8, 143.5, 64.5), visible=True, enabled=True, depth=scr.depth + 1,
+                            index=len(out), parent=scr.index, screen="CRoomSelectScreen", touch=True, button=True,
+                            screen_index=scr.index))
+    snap = copy.copy(s)
+    snap.widgets, snap._draw = out, None
+    if back:
+        snap.flags = 0
+    return snap
+
+
+class CarouselGame:
+    """The game around a real carousel record (``path``). ``before``: frames shown first, each moving on 0.5 s after
+    any click (the real menu, select play); then the carousel at ``index``: a press inside an enabled PrevCard /
+    NextCard's rect (the click's game point) turns one card 0.2 s later; a press of a widget named in ``on_press``
+    shows those frames (``(snapshot, "click" | "time" | "end", s)``: on after a click / by itself after ``s``); any
+    other press does nothing. ``back_delay``: (the cut record) the untruncated tree, Back in it, that long after the
+    first page turn."""
+
+    def __init__(self, clock: Clock, *, before: list[U.Snapshot] = (), index: int = LAST, path: Path = REAL_ROOMS,
+                 on_press: dict[str, list] | None = None, label: str | None = None,
+                 back_delay: float | None = None) -> None:
+        self.clock, self.before, self.index, self.label, self.path = clock, list(before), index, label, path
+        self.on_press = on_press or {}
+        self.back_delay, self.back_t = back_delay, None
+        self.i = 0
+        self.after: list | None = None
+        self.j = 0
+        self.t_shown = clock()
+        self.due: tuple[float, Any] | None = None
+        self.presses: list[tuple[str, int]] = []  # (the pressed widget's name, the carousel index)
+        self._cache: dict[tuple, U.Snapshot] = {}
+
+    def _step(self) -> None:
+        now = self.clock()
+        if self.due is not None and now >= self.due[0]:
+            fn, self.due = self.due[1], None
+            fn()
+            self.t_shown = now
+        if self.after is not None:
+            _snap, how, s = self.after[self.j]
+            if how == "time" and now - self.t_shown >= s and self.j < len(self.after) - 1:
+                self.j, self.t_shown = self.j + 1, now
+
+    def carousel(self) -> U.Snapshot:
+        back = self.back_t is not None and self.clock() >= self.back_t
+        k = (self.index, back)
+        if k not in self._cache:
+            self._cache[k] = carousel_at(self.index, path=self.path, back=back, label=self.label)
+        return self._cache[k]
+
+    def snapshot(self) -> U.Snapshot:
+        self._step()
+        if self.i < len(self.before):
+            return self.before[self.i]
+        if self.after is not None:
+            return self.after[self.j][0]
+        return self.carousel()
+
+    def to_window(self, x: float, y: float):
+        return U.game_to_window(x, y, self.snapshot().geometry)
+
+    def _later(self, s: float, fn) -> None:
+        if self.due is None:
+            self.due = (self.clock() + s, fn)
+
+    def press(self, x: float, y: float) -> None:
+        s = self.snapshot()
+        if self.i < len(self.before):
+            self.presses.append((f"before:{s.top}", -1))
+            self._later(0.5, lambda: setattr(self, "i", self.i + 1))
+            return
+        if self.after is not None:
+            _snap, how, d = self.after[self.j]
+            self.presses.append(("after", self.j))
+            if how == "click" and self.j < len(self.after) - 1:
+                self._later(d, lambda: setattr(self, "j", self.j + 1))
+            return
+        gx, gy = U.window_to_game(x, y, s.geometry)
+        hits = [w for w in s.widgets if w.button and w.visible and w.enabled and w.rect.contains(gx, gy)]
+        w = max(hits, key=lambda h: h.depth) if hits else None
+        name = w.name if w is not None else ""
+        self.presses.append((name, self.index))
+        if name in ("PrevCard", "NextCard"):
+            step = -1 if name == "PrevCard" else 1
+            self._later(0.2, lambda: setattr(self, "index", max(0, min(LAST, self.index + step))))
+            if self.back_delay is not None and self.back_t is None:
+                self.back_t = self.clock() + self.back_delay
+        elif name in self.on_press:
+            frames = self.on_press[name]
+            self._later(0.5, lambda: (setattr(self, "after", frames), setattr(self, "j", 0)))
+
+
+class CarouselInput(Input):
+    def __init__(self, game: CarouselGame) -> None:
+        super().__init__()
+        self.game = game
+
+    def click(self, x: float, y: float) -> None:
+        super().click(x, y)
+        self.game.press(x, y)
+
+
+def carousel_nav(game: CarouselGame, **kw: Any):
+    clock = game.clock
+    nav = N.Navigator2(game, CarouselInput(game), clock=clock, sleep=clock.sleep,
+                       config=kw.pop("cfg", None) or N.NavConfig(tree_wait_s=2.0), **kw)
+    return nav
+
+
+def matchmaking_snapshot() -> U.Snapshot:
+    return derived_snapshot(S.default_catalogue(), "CLiNKMatchmakingScreen", under="CMainMenuScreen", tick=9)
+
+
+def menus_before() -> list[U.Snapshot]:
+    return [U.load_record(REAL_MENU_FIXED), nav_record(REAL_SELECT_PLAY)[1]]
+
+
+def test_the_real_room_select_record_is_observe_rooms_3s_carousel():
+    """observe_rooms_3's record: Back (BACK) and Leaderboard (WEEKLY COMPETITION), no Upgrades / Deck; the named
+    chevrons (CDeck's PrevCard / NextCard, NextCard disabled at the right end, alpha 220 / 100); nine cards with their
+    named enter buttons (RoomYellow 'Entry Cost' 5 .. RoomMOAB_Club 10,000), the last two in view and enabled, the
+    rest off the view to the left; its cap cut sprites only, no button."""
+    d = json.loads(REAL_ROOMS.read_text(encoding="utf-8"))
+    assert d["real"] is True and d["format"] == U.RECORD_FORMAT and d["session"].endswith("observe_rooms_3")
+    s = U.load_record(REAL_ROOMS)
+    assert (s.tick, s.top) == (781, "CMainMenuScreen") and s.truncated and s.cut_buttons == 0
+    assert not N.buttons_cut(s) and N.buttons_cut(U.load_record(REAL_ROOMS_CUT))
+    own = {w.name: w for w in s.widgets if w.button and w.screen == "CRoomSelectScreen"}
+    assert own["Back"].cls == own["Leaderboard"].cls == "CFlashingButton"
+    assert tuple(round(v, 1) for v in own["Back"].rect) == (-19.8, 321.8, 143.5, 64.5)
+    assert "Upgrades" not in own and "Deck" not in own
+    prev, nxt = own["PrevCard"], own["NextCard"]
+    assert (prev.cls, tuple(round(v, 1) for v in prev.rect), prev.enabled) == (
+        "CSpriteButton", (-14.0, 158.6, 38.0, 66.8), True)
+    assert (nxt.cls, tuple(round(v, 1) for v in nxt.rect), nxt.enabled) == (
+        "CSpriteButton", (488.0, 158.6, 38.0, 66.8), False)
+    assert prev.extra["sprite"] == nxt.extra["sprite"] == "scroll_arrow_shared"
+    # CDeck::Process's alpha: 220 enabled, 100 disabled (0x1006794fe / 0x1006794f5)
+    assert (prev.extra["rgba"][3], prev.extra["grey"], nxt.extra["rgba"][3], nxt.extra["grey"]) == (220, False, 100,
+                                                                                                    True)
+    assert prev.path[-2] == "CDeck" and nxt.path[-2] == "CDeck"
+    assert [round(w.rect.x) for w in s.widgets if w.cls == "CRoomScrollerItem"] == [-1264 + 190 * k for k in range(9)]
+    enters = [w for w in s.widgets if w.button and re.fullmatch(r"Room\w+", w.name)]
+    assert [w.name for w in enters] == ROOMS_3
+    assert all(w.extra["sprite"] == ("golden_unlock_button_large" if w.name.endswith("_Club") else
+                                     "unlock_button_large") for w in enters)
+    assert [w.name for w in enters if w.visible and w.enabled] == ["RoomMOAB", "RoomMOAB_Club"]
+    assert {w.name for w in s.widgets if w.button and w.name.startswith("Help")} == {
+        "Help" + n[4:] for n in ROOMS_3}
+    cut = U.load_record(REAL_ROOMS_CUT)  # observe_rooms_2: three cards, no Back
+    assert cut.truncated and not any(w.name == "Back" for w in cut.widgets)
+    assert [w.name for w in cut.widgets if w.button and w.name.startswith("Room")] == ROOMS_3[:2]
+
+
+def test_the_room_rows_are_the_binarys_names_room_help_watchad_and_cdecks_chevrons():
     cat = S.default_catalogue()
-    unnamed = {r.type for r in cat.derived_on("CRoomSelectScreen") if r.name is None}
-    assert unnamed == {"CSpriteChangeButton"}
-    btns = derived_buttons(cat, "CRoomSelectScreen", rect_of=lambda r, i: [40 + i * 70, 340, 60, 30])
-    assert sorted(b["name"] for b in btns) == ["Back", "Deck", "Leaderboard", "Upgrades"]
+    room, ad, hlp = (cat.derived[f"CRoomSelectScreen.{x}"] for x in ("Room", "Room_WATCHAD", "Help"))
+    assert room.name is None and room.name_pattern and room.evidence["construct"] == "0x1000d0d87"
+    assert "Room%s" in room.evidence["name"] and "0x1000c98ed" in room.evidence["name"]
+    assert "0x1000cc8e6" in room.evidence["handler"] and "GoToMatchMakingScreen" in room.evidence["handler"]
+    assert ad.evidence["construct"] == "0x1000d11b1" and "%s_WATCHAD" in ad.evidence["name"]
+    assert hlp.name_prefix == "Help" and hlp.evidence["construct"] == "0x1000d24c1" and "FlipCard" in hlp.opens
+    pat = re.compile(room.name_pattern)
+    assert all(pat.search(n) for n in ROOMS_3) and not pat.search("RoomYellow_WATCHAD")
+    assert re.search(ad.name_pattern, "RoomYellow_WATCHAD") and not re.search(ad.name_pattern, "RoomYellow")
+    assert not any(r.id.startswith("CRoomSelectScreen.unnamed@") for r in cat.derived.values())
+    on = {r.id for r in cat.derived_on("CRoomSelectScreen")}
+    assert {"CDeck.PrevCard", "CDeck.NextCard", "CRoomSelectScreen.Room", "CRoomSelectScreen.Back"} <= on
+    assert "CRoomSelectScreen.Upgrades" not in on and "CRoomSelectScreen.Deck" not in on  # not on this screen
+    assert cat.derived["CDeck.PrevCard"].sprites == ("scroll_arrow_shared",)
+    assert "clampi" in cat.derived["CDeck.NextCard"].evidence["handler"]
+    assert cat.by_id("room_select").exits[0].derived == ("CRoomSelectScreen.Room",)
+    s = U.load_record(REAL_ROOMS)  # the real tree's buttons take those identities
+    ws = S.Catalogue.scope(s, "CRoomSelectScreen")
+    rk = cat.rank(s, ws, "room_enter", ("CRoomSelectScreen.Room",), classes=["CRoomSelectScreen"])
+    ids = {r.widget.name: r.identity for r in rk.rows}
+    assert ids["RoomMOAB"] == ids["RoomMOAB_Club"] == "CRoomSelectScreen.Room"
+    assert ids["PrevCard"] == "CDeck.PrevCard" and ids["Back"] == "CRoomSelectScreen.Back"
+    assert ids["HelpMOAB"] == "CRoomSelectScreen.Help" and ids["Leaderboard"] == "CRoomSelectScreen.Leaderboard"
+
+
+def test_the_chevrons_are_found_by_name_with_their_enabled_flags():
+    s = U.load_record(REAL_ROOMS)
+    nav = N.Navigator2(U.RecordTree([s]), Input())
+    c = nav.cat.classify(s)
+    assert (c.role, c.cls) == ("room_select", "CRoomSelectScreen")
+    left, rl = nav.room_chevron(s, c, "left")
+    right, rr = nav.room_chevron(s, c, "right")
+    assert left is not None and left.name == "PrevCard" and (rl["state"], rl["row"]) == ("ready", "CDeck.PrevCard")
+    assert right is None and rr["state"] == "end" and "NextCard is disabled" in rr["why"]
+    assert nav.room_click_refused(s, c, left) is None  # a chevron: never refused
+    s0 = carousel_at(0)  # eight page turns later: the first card centred, PrevCard disabled
+    left, rl = nav.room_chevron(s0, c, "left")
+    right, rr = nav.room_chevron(s0, c, "right")
+    assert left is None and rl["state"] == "end" and right is not None and right.name == "NextCard"
+    rows = [r for r in nav.rows if r["kind"] == "nav_chevron"]
+    assert {r["state"] for r in rows} == {"ready", "end"}
+
+
+def test_the_yellow_cards_enter_button_is_refused_outside_enter_arena_allowed_inside_for_the_chosen_room_only():
+    s = carousel_at(1)  # the first view: RoomYellow the left card, visible, enabled
+    nav = N.Navigator2(U.RecordTree([s]), Input())
+    c = nav.cat.classify(s)
+    by = {w.name: w for w in s.widgets if w.button}
+    yellow, club = by["RoomYellow"], by["RoomYellow_Club"]
+    assert yellow.visible and yellow.enabled and S.in_view(yellow, S.view_bounds(s))
+    for w in (yellow, club, by["HelpYellow"], by["RoomWhite"]):  # every other goal: never a card's button
+        assert nav.room_click_refused(s, c, w) == "inside a room card"
+    assert nav.room_click_refused(s, c, yellow, allow=("RoomYellow",)) is None
+    assert nav.room_click_refused(s, c, yellow, allow=("RoomWhite",)) == "inside a room card"
+    assert "club room" in nav.room_click_refused(s, c, club, allow=("RoomYellow_Club",))
+    assert nav.room_click_refused(s, c, club, allow=("RoomYellow",)) == "inside a room card"
+    assert nav.room_click_refused(s, c, by["HelpYellow"], allow=("RoomYellow",)) == "inside a room card"
+    assert nav.room_click_refused(s, c, by["Back"], allow=("RoomYellow",)) is None
+    w, rec = nav.room_enter_button(s, c, "RoomYellow")
+    assert w is yellow and rec["state"] == "ready" and rec["labels"] == ["Entry Cost"]
+    assert "5" in rec["card_texts"]  # the fee digits sit deeper in the card (CreateCardEntryCost's value display)
+    assert rec["rooms"] == sorted(ROOMS_3) and "PRIZE" in rec["card_texts"] and "FREE POWERUPS" in rec["card_texts"]
+    w, rec = nav.room_enter_button(U.load_record(REAL_ROOMS), c, "RoomYellow")  # the record: off to the left
+    assert rec["state"] == "left" and rec["x"] == -1264.0
+    w, rec = nav.room_enter_button(U.load_record(REAL_ROOMS), c, "RoomMOAB")  # the record's own left card
+    assert rec["state"] == "ready" and rec["labels"] == ["Entry Cost"] and "10,000" in rec["card_texts"]
+    # the medallions short of the fee: the same card's label is 'Get More' (the press would open the store)
+    g = carousel_at(1, label="Get More")
+    gy = next(x for x in g.widgets if x.name == "RoomYellow")
+    assert "Get More" in nav.room_click_refused(g, c, gy, allow=("RoomYellow",))
+    assert nav.room_enter_button(g, c, "RoomYellow")[1]["state"] == "refused"
+
+
+def test_room_button_names_from_the_owners_room_names():
+    assert N.room_button_name("Yellow Stadium") == "RoomYellow"
+    assert N.room_button_name("Yellow") == "RoomYellow"
+    assert N.room_button_name("zomg") == "RoomZOMG" and N.room_button_name("BFB Arena") == "RoomBFB"
+    assert N.room_button_name("RoomLead") == "RoomLead" and N.room_button_name("Ceramic Room") == "RoomCeramic"
+    assert N.room_button_name("moab") == "RoomMOAB" and N.room_button_name("Rainbow") == "RoomRainbow"
+    # every non-club enter button of the real carousel is reached from its room's plain name
+    assert [N.room_button_name(n[4:]) for n in ROOMS_3 if not n.endswith("_Club")] == [
+        n for n in ROOMS_3 if not n.endswith("_Club")]
+    for bad in ("Yellow Club", "RoomYellow_Club", "ZOMG_Club", "RoomYellow_WATCHAD", "two words!"):
+        with pytest.raises(ValueError):
+            N.room_button_name(bad)
+    nav = N.Navigator2(U.RecordTree([U.load_record(REAL_ROOMS)]), Input())
+    with pytest.raises(ValueError):
+        nav.enter_arena("Yellow Club")
+
+
+def test_enter_arena_pages_left_to_the_yellow_card_and_presses_room_yellow_only():
+    """From the real menu: QuickPlay, ArenaMode, then observe_rooms_3's carousel at its right end: RoomYellow is off
+    the view to the left, so PrevCard seven times (one card each; the target card moves each time) until the Yellow
+    card is the left card of the first view (e10_match1: '7 LEFT clicks to the first'), then RoomYellow (in view,
+    enabled, 'Entry Cost'); matchmaking, the lobby. Never NextCard, never a club card, never RoomMOAB in view first."""
+    clock = Clock()
+    game = CarouselGame(clock, before=menus_before(),
+                        on_press={"RoomYellow": [(matchmaking_snapshot(), "time", 3.0), (lobby_snapshot(), "end", 0)]})
+    log = TimedLog(clock)
+    nav = carousel_nav(game, log=log)
+    r = nav.enter_arena("Yellow Stadium")
+    assert r.ok and r.why == "in the Yellow Stadium lobby (RoomYellow)", r
+    assert r.detail["page_turns"] == 7 and r.detail["entered"] == 1 and r.detail["button"] == "RoomYellow"
+    names = [p[0] for p in game.presses]
+    assert names == ["before:CMainMenuScreen", "before:CMainMenuScreen"] + ["PrevCard"] * 7 + ["RoomYellow"]
+    assert [p[1] for p in game.presses[2:]] == [8, 7, 6, 5, 4, 3, 2, 1]
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["QuickPlay", "ArenaMode"] + ["PrevCard"] * 7 + ["RoomYellow"]
+    assert "its enter button RoomYellow" in steps[-1]["why"] and steps[-1]["detail"]["labels"] == ["Entry Cost"]
+    eff = [x["effect"] for x in nav.rows if x["kind"] == "nav_click_effect" and x["widget"] == "PrevCard"]
+    # each turn's effect: the target card moved (or a flag flipped: NextCard enabled, a card into the view)
+    assert len(eff) == 7 and all(e.startswith("content: ") for e in eff)
+    assert not [x for x in nav.rows if x["kind"] in ("nav_click_no_effect", "nav_stuck")]
+    targets = [x for x in nav.rows if x["kind"] == "nav_room_target"]
+    assert targets[0]["state"] == "left" and targets[-1]["state"] == "ready"
+
+
+def test_enter_arena_presses_the_record_s_own_moab_card_without_paging_never_its_club_twin():
+    clock = Clock()
+    game = CarouselGame(clock, on_press={"RoomMOAB": [(matchmaking_snapshot(), "time", 2.0),
+                                                      (lobby_snapshot(), "end", 0)]})
+    nav = carousel_nav(game)
+    r = nav.enter_arena("MOAB")
+    assert r.ok and r.detail["page_turns"] == 0 and [p[0] for p in game.presses] == ["RoomMOAB"]
+
+
+def test_enter_arena_fails_for_a_room_the_untruncated_carousel_does_not_hold():
+    """observe_rooms_3 holds every button (no ZOMG room that day): no sweep, no press, the rooms it has listed."""
+    clock = Clock()
+    game = CarouselGame(clock)
+    nav = carousel_nav(game)
+    r = nav.enter_arena("ZOMG")
+    assert not r.ok and r.why.startswith("no RoomZOMG on the room carousel") and "RoomYellow" in r.why, r
+    assert game.presses == []
+
+
+def test_enter_arena_declines_the_ad_prompt_the_press_may_raise():
+    """ShowVideoPrompt: a CConfirmationScreen (FREE MEDALLIONS, id VideoMedallions) after the press; its
+    ConfirmNoVideoMedallions is the binary's decline (GoToMatchMakingScreen(true)), never its YES (an ad)."""
+    prompt = U.snapshot_from_json({"tick": 20, "screens": [{"cls": "CMainMenuScreen", "widgets": [], "children": [
+        {"cls": "CConfirmationScreen", "popup": True, "widgets": [
+            {"cls": "CFlashingButton", "name": "ConfirmYesVideoMedallions", "button": True, "rect": [300, 250, 90, 40]},
+            {"cls": "CFlashingButton", "name": "ConfirmNoVideoMedallions", "button": True,
+             "rect": [120, 250, 90, 40]}]}]}]}, geometry=REAL_GEOM, source="derived:CConfirmationScreen")
+    clock = Clock()
+    game = CarouselGame(clock, index=1, on_press={"RoomYellow": [
+        (prompt, "click", 0.5), (matchmaking_snapshot(), "time", 2.0), (lobby_snapshot(), "end", 0)]})
+    nav = carousel_nav(game)
+    r = nav.enter_arena("Yellow")
+    assert r.ok and r.detail["declined"] == 1 and r.detail["page_turns"] == 0
+    steps = [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"]
+    assert steps == ["RoomYellow", "ConfirmNoVideoMedallions"]
+
+
+def test_enter_arena_never_presses_a_get_more_room():
+    """The medallions short of the fee: the Yellow card's label is 'Get More' (CreateCardEntryCost); the press would
+    open the store: enter_arena pages to it and stops without pressing it."""
+    clock = Clock()
+    game = CarouselGame(clock, index=2, label="Get More", on_press={"RoomYellow": [(lobby_snapshot(), "end", 0)]})
+    nav = carousel_nav(game)
+    r = nav.enter_arena("Yellow Stadium")
+    assert not r.ok and "Get More" in r.why
+    assert [p[0] for p in game.presses] == ["PrevCard"]  # index 2 -> 1: the Yellow card in view, refused
+
+
+def test_enter_arena_sweeps_a_cut_tree_for_a_room_it_does_not_hold():
+    """observe_rooms_2's cut tree (layout 2: buttons may be cut) does not hold RoomZOMG: a sweep left to PrevCard's
+    end (disabled at the first card), then right to NextCard's end, then the goal fails; nothing but the two chevrons
+    is pressed."""
+    clock = Clock()
+    game = CarouselGame(clock, index=5, path=REAL_ROOMS_CUT)
+    nav = carousel_nav(game)
+    r = nav.enter_arena("ZOMG")
+    assert not r.ok and "no RoomZOMG in the truncated tree after both ends" in r.why, r
+    assert [p[0] for p in game.presses] == ["PrevCard"] * 5 + ["NextCard"] * 8
+    assert r.detail["ends"] == ["left", "right"] and r.detail["entered"] == 0
+    assert [x["side"] for x in nav.rows if x["kind"] == "nav_room_sweep_end"] == ["left", "right"]
+
+
+def test_a_cut_room_screen_without_back_is_read_again_then_stuck():
+    """observe_rooms_2: the room screen's Back cut by the record cap, the observe walk stuck after exit_wait_s. Now a
+    cut tree is read again for truncated_wait_s ("truncated: Back may be cut"), then the stop, no click. The
+    untruncated observe_rooms_3 tree has its Back: reach select play presses it at once."""
+    nav, tree, inp, clock = real_nav(REAL_ROOMS_CUT)
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.reach("select_play")
+    assert "truncated: Back may be cut" in e.value.why and inp.clicks == []
+    assert clock.now >= nav.cfg.truncated_wait_s > nav.cfg.exit_wait_s
+    rows = [r for r in nav.rows if r["kind"] == "nav_truncated_wait"]
+    assert rows and rows[0]["missing"] == ["Back"] and rows[0]["why"] == "truncated: Back may be cut"
+    assert "CRoomSelectScreen" in rows[0]["screens"]
+    nav, tree, inp, clock = real_nav(REAL_ROOMS)
+    with pytest.raises(N.NavigationStuck):  # the record stays: the Back click changes nothing, the cap stops it
+        nav.reach("select_play")
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert steps[0]["widget"]["name"] == "Back" and steps[0]["ranking"]["ranking"][0]["identity"] == (
+        "CRoomSelectScreen.Back")
+    assert not [r for r in nav.rows if r["kind"] == "nav_truncated_wait"]
+
+
+def test_the_arena_route_on_observe_rooms_3_skips_the_right_end_pages_left_and_goes_back(tmp_path):
+    """The observe walk over observe_rooms_3's carousel (observe_rooms_3 itself skipped both page turns: the old
+    unnamed-chevron rule): NextCard disabled (the right end): that page turn and its record skipped at once;
+    PrevCard: one card left (index 8 -> 7), recorded; Back, select play's Back, the menu. No click into a card."""
+    clock = Clock()
+    log = TimedLog(clock)
+    game = CarouselGame(clock, before=menus_before(), on_press={"Back": [
+        (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0), (U.load_record(REAL_MENU_FIXED), "end", 0)]})
+    nav = carousel_nav(game, log=log, record_dir=tmp_path / "ui")
+    r = nav.observe("arena")
+    assert r.ok and "1 step(s) skipped" in r.why, r
+    assert [s["step"] for s in r.detail["skipped"]] == ["chevron right"]
+    assert r.detail["skipped"][0]["skipped"] == ["chevron right", "record page_right_1"]
+    assert "NextCard is disabled" in r.detail["skipped"][0]["why"]
+    assert [p[0] for p in game.presses] == ["before:CMainMenuScreen", "before:CMainMenuScreen", "PrevCard", "Back",
+                                            "after"]
+    assert [p[1] for p in game.presses if p[0] == "PrevCard"] == [8]
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert steps[2]["detail"]["chevron"]["name"] == "PrevCard" and steps[3]["widget"]["name"] == "Back"
+    assert [v["key"] for v in r.detail["views"]] == ["CRoomSelectScreen", "CRoomSelectScreen_page_left_1"]
+    assert not [x for x in nav.rows if x["kind"] in ("nav_stuck", "nav_truncated_wait")]
+
+
+def test_the_arena_route_on_the_cut_tree_waits_for_the_cut_back(tmp_path):
+    """observe_rooms_2's cut tree: Back missing, the walk reads again ('truncated: Back may be cut') until the
+    untruncated tree shows it 6 s after the page turn (past exit_wait_s, within truncated_wait_s), then Back."""
+    clock = Clock()
+    log = TimedLog(clock)
+    game = CarouselGame(clock, before=menus_before(), path=REAL_ROOMS_CUT, back_delay=6.0, on_press={"Back": [
+        (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0), (U.load_record(REAL_MENU_FIXED), "end", 0)]})
+    nav = carousel_nav(game, log=log, record_dir=tmp_path / "ui")
+    r = nav.observe("arena")
+    assert r.ok and "1 step(s) skipped" in r.why, r
+    assert [p[0] for p in game.presses] == ["before:CMainMenuScreen", "before:CMainMenuScreen", "PrevCard", "Back",
+                                            "after"]
+    trunc = [kw for _t, k, kw in log.rows if k == "nav_truncated_wait"]
+    assert trunc and trunc[0]["why"] == "truncated: Back may be cut"
+    t_back = log.times("nav_step")[3]
+    assert t_back - log.times("nav_step")[2] >= 6.0  # Back clicked only once the tree showed it
+    assert not [x for x in nav.rows if x["kind"] == "nav_stuck"]
+
+
+def carousel_snapshot(*, chevrons: bool = True, extra: list[dict] = (), popup: dict | None = None,
+                      tick: int = 1) -> U.Snapshot:
+    """A DERIVED CRoomSelectScreen for the cases no real record holds (a popup over the carousel): the screen's named
+    derived rows (Back / Leaderboard) and, as observe_rooms_3's real tree has them, a CDeck with
+    PrevCard / NextCard (``chevrons``) and three CRoomScrollerItem cards with their RoomX / HelpX buttons. Positions
+    and the rooms after Yellow are invented."""
+    cat = S.default_catalogue()
+    named = [r for r in cat.derived_on("CRoomSelectScreen") if r.screen == "CRoomSelectScreen" and r.name]
+    btns = [{"cls": r.type, "name": r.name, "button": True, "rect": [40 + i * 70, 340, 60, 30]}
+            for i, r in enumerate(named)]
     cards = []
-    for i, t in enumerate(titles):
-        x = 60 + i * 140
-        cards.append({"cls": "CRoomScrollerItem", "button": False, "rect": [x, 110, 125, 180], "children": [
-            {"cls": "CTextObject", "text": t, "button": False, "rect": [x + 10, 118, 105, 16]},
-            {"cls": "CTextObject", "text": str(5 * (i + 1)), "button": False, "rect": [x + 10, 220, 40, 16]},
-            {"cls": "CSpriteChangeButton", "name": "", "button": True, "rect": [x + 22, 250, 80, 30],
-             "children": [{"cls": "CSprite", "button": False, "extra": {"sprite": "enter_button"},
-                           "rect": [x + 22, 250, 80, 30]}]}]})
-    chev = [{"cls": "CSpriteChangeButton", "name": "", "button": True, "rect": [cx - 15, 173, 30, 40],
-             "children": [{"cls": "CSprite", "button": False, "extra": {"sprite": f"arrow_{side}"},
-                           "rect": [cx - 15, 173, 30, 40]}]}
-            for side, cx in (("left", 6.8), ("right", 505.2))] if chevrons else []
-    room = {"cls": "CRoomSelectScreen", "widgets": btns + cards + chev + list(extra)}
+    for i, room in enumerate(("Yellow", "Yellow_Club", "White")):
+        x = 66 + i * 190
+        cards.append({"cls": "CRoomScrollerItem", "button": False, "rect": [x, 192, 0, 0], "children": [
+            {"cls": "CFlipCard", "button": False, "rect": [x - 95, 61, 190, 262], "children": [
+                {"cls": "CSpriteChangeButton", "name": f"Help{room}", "button": True, "rect": [x + 50, 135, 24, 26],
+                 "extra": {"sprite": "blue_info_icon"}},
+                {"cls": "CSpriteChangeButton", "name": f"Room{room}", "button": True, "rect": [x - 73, 196, 147, 48],
+                 "extra": {"sprite": "unlock_button_large"},
+                 "children": [{"cls": "CTextObject", "text": "Entry Cost", "button": False,
+                               "rect": [x, 202, 0, 0]}]}]}]})
+    deck = {"cls": "CDeck", "button": False, "rect": [-85.3, 0, 682.7, 384], "children": (
+        [{"cls": "CSpriteButton", "name": "PrevCard", "button": True, "rect": [-14, 158.6, 38, 66.8],
+          "extra": {"sprite": "scroll_arrow_shared"}},
+         {"cls": "CSpriteButton", "name": "NextCard", "button": True, "rect": [488, 158.6, 38, 66.8],
+          "extra": {"sprite": "scroll_arrow_shared"}}] if chevrons else []) + cards}
+    room = {"cls": "CRoomSelectScreen", "widgets": btns + [deck] + list(extra)}
     kids = [room] + ([popup] if popup else [])
     return U.snapshot_from_json({"tick": tick, "screens": [{"cls": "CMainMenuScreen", "widgets": [],
                                                             "children": kids}]},
                                 geometry=REAL_GEOM, source="derived:CRoomSelectScreen")
 
 
-PAGE_A = ("Yellow Stadium", "Arena Two", "Arena Three")
-PAGE_B = ("Arena Four", "Arena Five", "Arena Six")
-
-
-def test_the_chevron_rule_on_a_derived_carousel_picks_the_edge_buttons_never_a_card():
-    s = carousel_snapshot(PAGE_A)
-    nav = N.Navigator2(U.RecordTree([s]), Input())
-    c = nav.cat.classify(s)
-    assert (c.role, c.cls) == ("room_select", "CRoomSelectScreen")
-    right, rec = nav.room_chevron(s, c, "right")
-    left, _ = nav.room_chevron(s, c, "left")
-    assert right is not None and left is not None and right is not left
-    assert abs(right.centre[0] - 505.2) < 0.1 and abs(left.centre[0] - 6.8) < 0.1
-    assert rec["cards"] == 3 and rec["band"] == [110.0, 290.0]
-    whys = {tuple(r["rect"]): r["why"] for r in rec["candidates"]}
-    enter = [w for w in s.widgets if w.cls == "CSpriteChangeButton" and w.name == "" and
-             any(w.under(card) for card in s.widgets if card.cls == "CRoomScrollerItem")]
-    assert len(enter) == 3
-    for w in enter:  # every card's enter button: a candidate of the class, rejected, and never clickable by the walk
-        assert "inside a room card" in whys[tuple(round(v, 1) for v in w.rect)]
-        assert nav.room_click_refused(s, c, w) == "inside a room card"
-    assert [r for r in nav.rows if r["kind"] == "nav_chevron"][0]["picked"]["rect"][0] == 490.2
-    back = next(w for w in s.widgets if w.name == "Back")
-    assert nav.room_click_refused(s, c, back) is None and nav.room_click_refused(s, c, right) is None
-    # a stray unnamed button with an ENTER label at the right edge, outside every card: never a chevron, never clicked
-    stray = {"cls": "CSpriteChangeButton", "name": "", "button": True, "rect": [480, 300, 40, 20],
-             "children": [{"cls": "CTextObject", "text": "ENTER", "button": False, "rect": [480, 300, 40, 20]}]}
-    s2 = carousel_snapshot(PAGE_A, chevrons=False, extra=[stray])
-    c2 = nav.cat.classify(s2)
-    w, rec2 = nav.room_chevron(s2, c2, "right")
-    assert w is None and "no unnamed CSpriteChangeButton at the right edge" in rec2["why"]
-    sw = next(x for x in s2.widgets if x.cls == "CSpriteChangeButton" and x.rect.x == 480)
-    assert nav.room_click_refused(s2, c2, sw).startswith("its labels say ['ENTER']")
-
-
-def _arena_frames(*, chevrons: bool = True, after_arena: U.Snapshot | None = None):
-    """menu (real, fixed walker) -> select play (real, bench_ui_2's logged screen) -> the derived carousel (page A)
-    -> page B (after the right chevron) -> page A again (after the left chevron) -> select play -> the menu."""
+def _arena_frames(*, after_arena: U.Snapshot):
+    """menu (real, fixed walker) -> select play (real, bench_ui_2's logged screen) -> ``after_arena``."""
     menu, sp = U.load_record(REAL_MENU_FIXED), nav_record(REAL_SELECT_PLAY)[1]
-    if after_arena is not None:
-        return [(menu, "click", 1.0), (sp, "click", 1.0), (after_arena, "end", 0.0)]
-    pages = [carousel_snapshot(PAGE_A, chevrons=chevrons, tick=10), carousel_snapshot(PAGE_B, tick=11),
-             carousel_snapshot(PAGE_A, tick=12)]
-    if not chevrons:
-        return [(menu, "click", 1.0), (sp, "click", 1.0), (pages[0], "click", 1.0), (sp, "click", 1.0),
-                (menu, "end", 0.0)]
-    return [(menu, "click", 1.0), (sp, "click", 1.0), (pages[0], "click", 0.5), (pages[1], "click", 0.5),
-            (pages[2], "click", 1.0), (sp, "click", 1.0), (menu, "end", 0.0)]
-
-
-def test_the_arena_route_walks_the_carousel_one_page_each_way_and_back_to_the_menu(tmp_path):
-    clock = Clock()
-    log = TimedLog(clock)
-    tree = GameTree(clock, _arena_frames())
-    inp = GameInput(tree, clock)
-    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=N.NavConfig(tree_wait_s=2.0), log=log,
-                       record_dir=tmp_path / "ui")
-    r = nav.observe("arena")
-    assert r.ok and r.why == "observed (arena): back on the main menu", r
-    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
-    assert [(s["role"], s["widget"]["name"]) for s in steps] == [
-        ("menu", "QuickPlay"), ("select_play", "ArenaMode"), ("room_select", ""), ("room_select", ""),
-        ("room_select", "Back"), ("select_play", "Back")]
-    assert steps[1]["ranking"]["ranking"][0]["identity"] == "CSelectPlayScreen.ArenaMode"
-    assert steps[4]["ranking"]["ranking"][0]["identity"] == "CRoomSelectScreen.Back"
-    assert steps[5]["ranking"]["ranking"][0]["identity"] == "CSelectPlayScreen.Back"
-    assert [s["widget"]["rect"][0] for s in steps[2:4]] == [490.2, -8.2]  # right chevron, then left
-    assert [i for i, _t in tree.clicks] == [0, 1, 2, 3, 4, 5]  # one click per frame, none into a card
-    assert r.detail["skipped"] == [] and r.detail["route"] == "arena"
-    assert [v["key"] for v in r.detail["views"]] == ["CRoomSelectScreen", "CRoomSelectScreen_page_right_1",
-                                                    "CRoomSelectScreen_page_left_1"]
-    assert [v["view"][0][0] for v in r.detail["views"]] == ["Yellow Stadium", "Arena Four", "Yellow Stadium"]
-    assert r.detail["records"] == [str(tmp_path / "ui" / "CMainMenuScreen.json")]  # the derived screens: no file
-    # every record step after its settle: >= 1 s after the stack change / the click, then the next click
-    recs = [(t, kw) for t, k, kw in log.rows if k == "nav_observe_record"]
-    clicks = log.times("nav_step")
-    by_key = {kw["key"]: t for t, kw in recs}
-    assert by_key["CRoomSelectScreen_page_right_1"] >= clicks[2] + 1.0
-    assert by_key["CRoomSelectScreen_page_left_1"] >= clicks[3] + 1.0
-    assert by_key["CRoomSelectScreen_page_right_1"] <= clicks[3]
-    assert by_key["CRoomSelectScreen_page_left_1"] <= clicks[4]
-    assert all(kw["settled"] for _t, kw in recs)
-    page = next(kw for _t, kw in recs if kw["key"] == "CRoomSelectScreen_page_right_1")
-    assert page["after"]["click"] == "the right chevron" and page["after"]["effect"].startswith("content")
-    chev = [kw for _t, k, kw in log.rows if k == "nav_chevron" and kw["picked"] is not None]
-    assert [x["side"] for x in chev] == ["right", "left"] and all(x["cards"] == 3 for x in chev)
-
-
-def test_the_arena_route_without_chevrons_skips_the_page_turns_and_clicks_no_card(tmp_path):
-    clock = Clock()
-    tree = GameTree(clock, _arena_frames(chevrons=False))
-    inp = GameInput(tree, clock)
-    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=N.NavConfig(tree_wait_s=2.0),
-                       record_dir=tmp_path / "ui")
-    r = nav.observe("arena")
-    assert r.ok and "2 step(s) skipped" in r.why
-    assert [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"] == ["QuickPlay", "ArenaMode", "Back",
-                                                                                "Back"]
-    assert [s["step"] for s in r.detail["skipped"]] == ["chevron right", "chevron left"]
-    assert r.detail["skipped"][0]["skipped"] == ["chevron right", "record page_right_1"]
-    assert len([x for x in nav.rows if x["kind"] == "nav_observe_skip"]) == 2
+    return [(menu, "click", 1.0), (sp, "click", 1.0), (after_arena, "end", 0.0)]
 
 
 def test_the_arena_route_stops_at_once_on_an_online_screen(tmp_path):
@@ -1485,28 +1835,30 @@ def test_the_arena_route_stops_at_once_on_an_online_screen(tmp_path):
 
 
 def test_a_popup_over_the_carousel_is_closed_only_by_its_derived_close(tmp_path):
-    """CRuleSetPopup over the carousel: closed by its derived Continue (identity CRuleSetPopup.Continue); an unknown
-    popup whose only button says OK (a word, no derived identity) is never clicked: the walk stops."""
+    """CRuleSetPopup over the carousel: closed by its derived Continue (identity CRuleSetPopup.Continue), then the
+    walk goes on to the chevrons (PrevCard / NextCard by name); an unknown popup whose only button says OK (a word, no
+    derived identity) is never clicked: the walk stops."""
     cat = S.default_catalogue()
     rules = {"cls": "CRuleSetPopup", "popup": True,
              "widgets": derived_buttons(cat, "CRuleSetPopup", rect_of=lambda r, i: [200 + i * 70, 260, 60, 24])}
-    over = carousel_snapshot(PAGE_A, popup=rules, tick=10)
+    over = carousel_snapshot(popup=rules, tick=10)
     frames = [(U.load_record(REAL_MENU_FIXED), "click", 1.0), (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0),
-              (over, "click", 1.0), (carousel_snapshot(PAGE_A, tick=11), "end", 0.0)]
+              (over, "click", 1.0), (carousel_snapshot(tick=11), "end", 0.0)]
     clock = Clock()
     tree = GameTree(clock, frames)
     nav = N.Navigator2(tree, GameInput(tree, clock), clock=clock, sleep=clock.sleep,
                        config=N.NavConfig(tree_wait_s=2.0), record_dir=tmp_path / "ui")
-    with pytest.raises(N.NavigationStuck):  # the last frame stays: the right chevron's click turns no page
+    with pytest.raises(N.NavigationStuck):  # the last frame stays: the chevrons' clicks turn no page
         nav.observe("arena")
     steps = [s for s in nav.rows if s["kind"] == "nav_step"]
     assert steps[2]["popup"] == "CRuleSetPopup" and "its derived close CRuleSetPopup.Continue" in steps[2]["why"]
-    assert steps[3]["widget"]["rect"][0] == 490.2  # then the right chevron
+    assert steps[3]["widget"]["name"] == "NextCard"  # then the right chevron, by name
+    assert all(s["widget"]["name"] not in ("RoomYellow", "RoomYellow_Club", "RoomWhite") for s in steps)
     odd = {"cls": "CZzzRoomInfoPopup", "popup": True, "widgets": [
         {"cls": "CSpriteButton", "name": "", "button": True, "rect": [240, 260, 60, 24],
          "children": [{"cls": "CTextObject", "text": "OK", "button": False, "rect": [240, 260, 60, 24]}]}]}
     frames = [(U.load_record(REAL_MENU_FIXED), "click", 1.0), (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0),
-              (carousel_snapshot(PAGE_A, popup=odd, tick=10), "end", 0.0)]
+              (carousel_snapshot(popup=odd, tick=10), "end", 0.0)]
     clock = Clock()
     tree = GameTree(clock, frames)
     nav = N.Navigator2(tree, GameInput(tree, clock), clock=clock, sleep=clock.sleep,
@@ -1514,6 +1866,19 @@ def test_a_popup_over_the_carousel_is_closed_only_by_its_derived_close(tmp_path)
     with pytest.raises(N.NavigationStuck) as e:
         nav.observe("arena")
     assert "no derived close" in e.value.why and [i for i, _t in tree.clicks] == [0, 1]
+
+
+def test_every_goal_refuses_a_room_card_click_on_the_room_screen():
+    """The guard of the loop: a goal other than enter_arena that ranks a card's enter button (reach matchmaking over
+    the room_enter exit) is stuck before the click, never presses it."""
+    clock = Clock()
+    inp = Input()
+    nav = N.Navigator2(U.RecordTree([carousel_at(0)]), inp, clock=clock, sleep=clock.sleep,
+                       config=N.NavConfig(tree_wait_s=2.0))
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.reach("matchmaking")
+    assert "refused to click" in e.value.why and "inside a room card" in e.value.why
+    assert inp.clicks == []
 
 
 def test_observe_routes_and_the_training_route_unchanged(tmp_path):
