@@ -1,0 +1,340 @@
+{
+ "format": "btdb_nav_buttons/1",
+ "real": true,
+ "session": "game_data/live_sessions/bench_ui_2",
+ "screen": "CSelectPlayScreen",
+ "role": "select_play",
+ "tick": 1060,
+ "nav_line": 48,
+ "el": 10.754,
+ "why": "the screen at the first TrainingScreen click (el 10.754; first read tick 1060, line 45)",
+ "how": "bench_ui_2's nav.jsonl: the trace holds no R_UI2 record (recorder.log 'ui walk: ... trace records 0'; iter_trace_snapshots finds 0), so the real tree of this screen is the button list the live navigator logged (its ranking row: every button-like widget of the screen with its class, name, rect and the derived identity, the labels its score matched). 'tree' rebuilds those buttons for the tests (the labels as children); the geometry is recorder.log's 13:36:26 ivar read (window 85611)",
+ "top": "CMainMenuScreen",
+ "stack": [
+  "CMainMenuScreen",
+  "CSelectPlayScreen",
+  "CTitleOverlayScreen",
+  "CPlayerStatsOverlayScreen"
+ ],
+ "buttons": [
+  {
+   "name": "TrainingScreen",
+   "cls": "CFlashingButton",
+   "rect": [
+    133.0,
+    285.2,
+    196.0,
+    51.6
+   ],
+   "identity": "CSelectPlayScreen.TrainingScreen",
+   "score": 175,
+   "why": [
+    "name=TrainingScreen",
+    "text=BATTLE SCHOOL",
+    "layout=tutorial_icon"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [
+     "BATTLE SCHOOL"
+    ],
+    "sprites": [
+     "tutorial_icon"
+    ]
+   },
+   "logged_path": [
+    "CMainMenuScreen",
+    "CSelectPlayScreen",
+    "CBasePositionableObject",
+    "CBasePositionableObject#5",
+    "TrainingScreen"
+   ]
+  },
+  {
+   "name": "ArenaMode",
+   "cls": "CFlashingButton",
+   "rect": [
+    126.6,
+    152.9,
+    208.7,
+    54.2
+   ],
+   "identity": "CSelectPlayScreen.ArenaMode",
+   "score": 0,
+   "why": [
+    "identity CSelectPlayScreen.ArenaMode"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "CardBattleMode",
+   "cls": "CFlashingButton",
+   "rect": [
+    183.0,
+    189.2,
+    196.0,
+    51.6
+   ],
+   "identity": "CSelectPlayScreen.CardBattleMode",
+   "score": 0,
+   "why": [
+    "identity CSelectPlayScreen.CardBattleMode"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "AssaultMode",
+   "cls": "CFlashingButton",
+   "rect": [
+    133.0,
+    221.2,
+    196.0,
+    51.6
+   ],
+   "identity": "CSelectPlayScreen.AssaultMode",
+   "score": 0,
+   "why": [
+    "identity CSelectPlayScreen.AssaultMode"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "DefenseMode",
+   "cls": "CFlashingButton",
+   "rect": [
+    183.0,
+    253.2,
+    196.0,
+    51.6
+   ],
+   "identity": "CSelectPlayScreen.DefenseMode",
+   "score": 0,
+   "why": [
+    "identity CSelectPlayScreen.DefenseMode"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "Back",
+   "cls": "CFlashingButton",
+   "rect": [
+    -22.0,
+    321.5,
+    143.5,
+    64.5
+   ],
+   "identity": "CSelectPlayScreen.Back",
+   "score": 0,
+   "why": [
+    "identity CSelectPlayScreen.Back"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "Store",
+   "cls": "CStoreButton",
+   "rect": [
+    413.0,
+    340.2,
+    122.0,
+    41.5
+   ],
+   "identity": "CSelectPlayScreen.Store",
+   "score": 0,
+   "why": [
+    "identity CSelectPlayScreen.Store"
+   ],
+   "sprite": "tutorial_store_button",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  }
+ ],
+ "tree": {
+  "tick": 1060,
+  "geometry": {
+   "input_scale": 1.9322916269302368,
+   "input_off_x": 49.83334732055664,
+   "input_off_y": 0.0,
+   "true_height": 742,
+   "win_x": 271.0,
+   "win_y": 103.0,
+   "win_w": 1089.0,
+   "win_h": 770.0,
+   "view_x": 0.0,
+   "view_y": 0.0,
+   "view_w": 1089.0,
+   "view_h": 742.0,
+   "backing_scale": 2.0,
+   "retina_fix": false,
+   "window_number": 85611,
+   "valid": true,
+   "method": 1
+  },
+  "screens": [
+   {
+    "cls": "CMainMenuScreen",
+    "top": true,
+    "widgets": [],
+    "children": [
+     {
+      "cls": "CSelectPlayScreen",
+      "widgets": [
+       {
+        "cls": "CFlashingButton",
+        "name": "TrainingScreen",
+        "button": true,
+        "rect": [
+         133.0,
+         285.2,
+         196.0,
+         51.6
+        ],
+        "extra": {},
+        "children": [
+         {
+          "cls": "CTextObject",
+          "text": "BATTLE SCHOOL",
+          "button": false,
+          "rect": [
+           133.0,
+           285.2,
+           196.0,
+           51.6
+          ]
+         },
+         {
+          "cls": "CSprite",
+          "button": false,
+          "extra": {
+           "sprite": "tutorial_icon"
+          },
+          "rect": [
+           133.0,
+           285.2,
+           196.0,
+           51.6
+          ]
+         }
+        ]
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "ArenaMode",
+        "button": true,
+        "rect": [
+         126.6,
+         152.9,
+         208.7,
+         54.2
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "CardBattleMode",
+        "button": true,
+        "rect": [
+         183.0,
+         189.2,
+         196.0,
+         51.6
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "AssaultMode",
+        "button": true,
+        "rect": [
+         133.0,
+         221.2,
+         196.0,
+         51.6
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "DefenseMode",
+        "button": true,
+        "rect": [
+         183.0,
+         253.2,
+         196.0,
+         51.6
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "Back",
+        "button": true,
+        "rect": [
+         -22.0,
+         321.5,
+         143.5,
+         64.5
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CStoreButton",
+        "name": "Store",
+        "button": true,
+        "rect": [
+         413.0,
+         340.2,
+         122.0,
+         41.5
+        ],
+        "extra": {
+         "sprite": "tutorial_store_button"
+        }
+       }
+      ]
+     },
+     {
+      "cls": "CTitleOverlayScreen"
+     },
+     {
+      "cls": "CPlayerStatsOverlayScreen"
+     }
+    ]
+   }
+  ]
+ },
+ "click": {
+  "widget": "TrainingScreen",
+  "point": [
+   496.2,
+   628.9
+  ],
+  "game_point": [
+   231.0,
+   311.0
+  ],
+  "note": "clicked at 10.754 and again at 11.317 (same point): the second landed on CTrainingScreen's CardBattleTutorial"
+ }
+}

@@ -24,6 +24,18 @@ guessed name anywhere. When no widget carries the meaning on a KNOWN screen the 
 logged and :class:`NavigationStuck` is raised. A popup is closed only by a widget whose identity or name / text /
 sprite tokens say back / close / no / cancel / ok / continue; none: stuck.
 
+**Click effect** (bench_ui_2: QuickPlay and TrainingScreen each clicked twice 0.57 s apart; the second TrainingScreen
+click landed on CTrainingScreen's CARD BATTLE HELP and opened a tutorial match). After a click no further input is
+sent until its effect shows: the stack or the top screen's role changes, or the clicked widget leaves the tree /
+stops being visible / its pressed flag cycles (an in-screen click: any change of the screen's content), the tree
+re-read every ``effect_poll_s`` for up to ``click_effect_s``. Nothing: ``nav_click_no_effect`` (the top screen, its
+buttons) and only then one more click on that widget; at most ``max_clicks_per_widget`` per widget per screen visit.
+No click is ever sent while a CTransitionScreen is on the stack.
+
+**An unexpected match** (a goal through the menus classifies a match, a tutorial included): :meth:`leave_match`
+runs (the tutorial overlay's own Quit, else the HUD's Quit flag -> the confirmation's YES: the one place a YES is
+pressed, since leaving is the intent), then the goal resumes; at most once per goal.
+
 **Repeats** (the backstop): the same (screen state, action) pair 3 times within the goal's last 12 actions is
 ``nav_stuck`` + :class:`NavigationStuck` (an A-B oscillation trips after 3 cycles).
 
@@ -120,7 +132,10 @@ class TreeUnavailable(NavigationStuck):
 class NavConfig:
     min_click_gap_s: float = 0.5  # never two inputs closer than this in menus
     poll_s: float = 0.25
-    change_timeout_s: float = 3.0  # after an input: wait this long at most for the tree to change
+    change_timeout_s: float = 3.0  # (the observe walk's grace; the click-effect rule below waits after a click)
+    click_effect_s: float = 3.0  # after a click: no further input until its effect is seen, at most this long
+    effect_poll_s: float = 0.1  # ... the tree re-read this often while waiting for it
+    max_clicks_per_widget: int = 2  # a navigation widget is clicked at most this often per screen visit
     exit_wait_s: float = 3.0  # an exit's widget missing: the tree is read again this long, then stuck
     settle_s: float = 15.0  # an exit's widget in the tree but not clickable yet / moving: waited for this long
     settle_reads: int = 2  # a click goes to a widget whose rect is unchanged over this many consecutive reads
@@ -171,6 +186,16 @@ class Act:
     why: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
     ranking: Ranking | None = None
+    #: an in-screen click (a picker card / page, an unpick, READY, a carousel page): its effect is any change of
+    #: the screen's content, and the goal counts its own repeats; a navigation click (False) expects the screen to
+    #: change, at most ``max_clicks_per_widget`` per screen visit
+    content: bool = False
+
+
+#: the wipe between screens: no click is ever sent while it is on the stack (bench_ui_2: a click into the wipe)
+TRANSITION_CLASS = "CTransitionScreen"
+#: the Card Battle tutorial's overlay (bench_ui_2 tick 1479: a Battle School click that landed on CARD BATTLE HELP)
+TUTORIAL_OVERLAY = "CardBattleTutorialOverlay"
 
 
 def _takes_touch(w: Any) -> bool:
@@ -190,8 +215,8 @@ def _window_state(snap: Any) -> dict[str, Any] | None:
     return {k: v for k, v in st.items() if k != "frame"} if st else None
 
 
-def _click(w: Any, why: str, ranking: Ranking | None = None) -> Act:
-    return Act("click", widget=w, why=why, ranking=ranking)
+def _click(w: Any, why: str, ranking: Ranking | None = None, *, content: bool = False) -> Act:
+    return Act("click", widget=w, why=why, ranking=ranking, content=content)
 
 
 def _wait(why: str, s: float = 0.0) -> Act:
@@ -216,12 +241,16 @@ class Goal:
     name = "goal"
     #: a disconnect popup ends this goal (the caller is in a flow that cannot continue)
     ends_on_disconnect = False
+    #: a goal through the menus: a match found on the way (a tutorial a stray click opened) is left with
+    #: :meth:`Navigator2.leave_match` and the goal resumes, at most once per goal
+    expects_menus = False
 
     def __init__(self, nav: "Navigator2", *args: Any) -> None:
         self.nav = nav
         self.args = args
         self.t0 = nav.clock()
         self.disconnects0 = nav.disconnects
+        self.matches_left = 0
 
     @property
     def timeout_s(self) -> float:
@@ -250,6 +279,7 @@ class Reach(Goal):
     def __init__(self, nav: "Navigator2", role: str) -> None:
         super().__init__(nav, role)
         self.target = role
+        self.expects_menus = role not in MATCH_ROLES
 
     @property
     def timeout_s(self) -> float:
@@ -269,6 +299,7 @@ class LeaveState:
         self.quit_clicks = 0
         self.quit_t: float | None = None
         self.yes_clicks = 0
+        self.tutorial_clicks = 0
 
 
 class LeaveMatch(Goal):
@@ -312,6 +343,7 @@ class ToMainMenu(LeaveMatch):
 
 class EnterPractice(Goal):
     name = "enter_practice"
+    expects_menus = True
 
     def __init__(self, nav: "Navigator2") -> None:
         super().__init__(nav)
@@ -346,6 +378,7 @@ class EnterPractice(Goal):
 
 class EnterArena(Goal):
     name = "enter_arena"
+    expects_menus = True
 
     def __init__(self, nav: "Navigator2", room: str) -> None:
         super().__init__(nav, room)
@@ -399,7 +432,7 @@ class EnterArena(Goal):
             self.view_before_page = view
             self.dir_pages += 1
             self.pages += 1
-            return _click(w, f"page {self.dir} looking for {self.room} (turn {self.pages})")
+            return _click(w, f"page {self.dir} looking for {self.room} (turn {self.pages})", content=True)
         if c.role == "matchmaking":
             if nav.dwell() > cfg.queue_s:
                 for e in (c.spec.exits if c.spec else ()):
@@ -428,6 +461,7 @@ class Observe(Goal):
     screen's tree written once (:meth:`Navigator2.write_record`). Just a walk: no other goal depends on it."""
 
     name = "observe"
+    expects_menus = True
     PLAN: tuple[tuple[str, str], ...] = (("menu", "play"), ("select_play", "training"), ("training", "back"),
                                          ("select_play", "back"))
 
@@ -568,7 +602,7 @@ class PickLoadout(Goal):
             w, _ = Catalogue.find(ws, nav.cat.locs("confirm"))
             if w is not None and self.confirms < 3:
                 self.confirms += 1
-                return _click(w, "the practice lobby's map stage: CONFIRM")
+                return _click(w, "the practice lobby's map stage: CONFIRM", content=True)
             if now - self.lobby_t0 > cfg.picker_wait_s:
                 self.forced = f"no picker after {cfg.picker_wait_s:g} s"
                 return self._ready(ws, self.forced)
@@ -594,14 +628,14 @@ class PickLoadout(Goal):
                 self.unpicks += 1
                 self.history.append({"unpick": wrong[-1].tower, "why": "slots full"})
                 return _click(wrong[-1].widget, f"unpick {wrong[-1].tower}: the slots are full and "
-                                                f"{self.wanted[self.i]} is still missing")
+                                                f"{self.wanted[self.i]} is still missing", content=True)
         t = self.wanted[self.i]
         card = next((w for w, tw in cards if tw == t), None)
         if card is not None:
             self.pending = (t, picked, now)
             self.dir, self.dir_pages, self.view_before_page = "right", 0, None  # the next search: both ways again
             self.history.append({"pick": t, "card": getattr(card, "name", "")})
-            return _click(card, f"pick {t} (attempt {self.attempts[t] + 1} of {cfg.pick_attempts})")
+            return _click(card, f"pick {t} (attempt {self.attempts[t] + 1} of {cfg.pick_attempts})", content=True)
         return self._page(ws, cards, t)
 
     def _verify(self, slots: list[Slot], now: float) -> Act | None:
@@ -632,7 +666,7 @@ class PickLoadout(Goal):
         bad = [s for s in new if s.tower not in self.wanted]
         if bad and self.unpicks < cfg.max_unpicks:
             self.unpicks += 1
-            return _click(bad[0].widget, f"unpick {bad[0].tower}: the card for {t} picked it")
+            return _click(bad[0].widget, f"unpick {bad[0].tower}: the card for {t} picked it", content=True)
         return None
 
     def _page(self, ws: list[Any], cards: list[tuple[Any, str]], t: str) -> Act:
@@ -660,7 +694,7 @@ class PickLoadout(Goal):
             return _wait(f"no {t} card and no chevrons: skipped")
         self.view_before_page = view
         self.dir_pages += 1
-        return _click(w, f"page the picker {self.dir} looking for {t}")
+        return _click(w, f"page the picker {self.dir} looking for {t}", content=True)
 
     def _ready(self, ws: list[Any], why: str) -> Act:
         w, _ = Catalogue.find(ws, self.nav.cat.locs("ready"))
@@ -672,7 +706,7 @@ class PickLoadout(Goal):
         self.readied = True
         self.ready_t = self.nav.clock()
         self.ready_clicks += 1
-        return _click(w, f"READY: {why}")
+        return _click(w, f"READY: {why}", content=True)
 
 
 class WaitMatchStart(Goal):
@@ -701,7 +735,7 @@ class WaitMatchStart(Goal):
             w, _ = Catalogue.find(ws, nav.cat.locs("ready"))
             if w is not None and nav.dwell() > nav.cfg.lobby_reready_s and self.ready_clicks < 2:
                 self.ready_clicks += 1
-                return _click(w, "still in the lobby with READY enabled")
+                return _click(w, "still in the lobby with READY enabled", content=True)
             return _wait("lobby: waiting for the match")
         if c.role in ("matchmaking",) or c.role in TRANSIENT_ROLES:
             return _wait(f"{c.role}: waiting for the match")
@@ -772,6 +806,10 @@ class Navigator2:
         self._settle_t0 = 0.0
         #: this loop iteration's rankings had a candidate that exists but is not clickable yet
         self._pending_now: list[str] = []
+        #: the click-effect rule: this screen visit's navigation clicks, widget key -> {n, t, effect}; a visit is one
+        #: classified screen (role, class, popup, stack), so the record starts afresh when the screen changes
+        self._clicks: dict[tuple, dict[str, Any]] = {}
+        self._visit_sig: tuple | None = None
 
     # ---- goals ----
     def reach(self, role: str) -> GoalResult:
@@ -846,7 +884,9 @@ class Navigator2:
                 if self.clock() - g.t0 > g.timeout_s:
                     self._stuck(g, snap, c, f"goal timeout {g.timeout_s:g} s")
                 saved = self._goal_state(g)
-                if c.popup_cls is not None:
+                if g.expects_menus and (c.screen_role in MATCH_ROLES or c.screen_role == "rematch_lobby"):
+                    a = self._leave_unexpected_match(g, snap, c)
+                elif c.popup_cls is not None:
                     a = g.popup(snap, c) or self._popup_step(g, snap, c)
                 elif c.role == "unknown":
                     a = self._close(g, snap, c, f"unknown screen {list(c.unknown) or [c.top]}")
@@ -855,6 +895,10 @@ class Navigator2:
                     to = c.spec.timeout_s if c.spec is not None else 0.0
                     if a.kind == "wait" and to and self.dwell() > to:
                         self._stuck(g, snap, c, f"{c.role} for over {to:g} s")
+                if a.kind == "click" and TRANSITION_CLASS in c.stack:
+                    # never into the wipe between screens (bench_ui_2 tick 1368: the menu under a CTransitionScreen)
+                    g.__dict__.update(saved)
+                    a = self._transition_wait(g, c, a)
                 if a.kind == "click":
                     hold = self._unsettled(snap, a.widget)
                     if hold is not None:  # not sent: the goal's bookkeeping of it is undone
@@ -866,6 +910,11 @@ class Navigator2:
                         if held is not None:  # not sent either: undone, a wait (the repeat rule never counts it)
                             g.__dict__.update(saved)
                             a = self._held_wait(g, snap, c, a, held)
+                if a.kind == "click" and not a.content:
+                    gate = self._click_gate(g, snap, c, a)
+                    if gate is not None:  # the last click's effect is still due: undone, a wait
+                        g.__dict__.update(saved)
+                        a = gate
             if a.kind in ("done", "fail"):
                 r = GoalResult(g.name, a.kind == "done", c.role, a.why, steps, detail=a.detail)
                 self._row("nav_goal_end", goal=g.name, ok=r.ok, why=r.why, role=c.role, steps=steps,
@@ -975,6 +1024,9 @@ class Navigator2:
             rects[k] = (r, old[1] + 1 if old is not None and old[0] == r else 1)
         self._rects = rects
         sig = c.signature()
+        if sig != self._visit_sig:  # a new screen visit: the click-effect rule's per-widget counts start afresh
+            self._visit_sig = sig
+            self._clicks = {}
         if sig != self._state_sig:
             self._state_sig = sig
             self._row("nav_state", goal=g.name, tick=getattr(snap, "tick", None), **c.record())
@@ -1046,8 +1098,13 @@ class Navigator2:
         except Exception:  # noqa: BLE001
             top = ""
         ws = getattr(snap, "widgets", ()) or ()
+
+        def ex(w: Any) -> tuple:
+            e = getattr(w, "extra", None) or {}
+            return tuple(str(e.get(x, "")) for x in ("tower", "icon", "empty", "sprite"))  # a slot / card's tower
+
         return hash((top, tuple((wkey(w), str(getattr(w, "text", "")), bool(getattr(w, "visible", True)),
-                                 bool(getattr(w, "enabled", True))) for w in ws)))
+                                 bool(getattr(w, "enabled", True)), ex(w)) for w in ws)))
 
     # ---- real ui tree records ----
     def write_record(self, snap: Any, c: Classified) -> str | None:
@@ -1114,7 +1171,7 @@ class Navigator2:
             self.input.click(x, y)
             self._last_input = self.clock()
             self._wait_note = None
-            self._settle(snap)
+            self._await_effect(g, snap, c, a)
         else:
             note = (g.name, c.role, a.why)
             if "held" not in a.detail and note != self._wait_note:  # a held click logged its own row
@@ -1153,18 +1210,126 @@ class Navigator2:
                 return f"{getattr(cov, 'cls', '?')} {getattr(cov, 'name', '')!r} is drawn over it"
         return None
 
-    def _settle(self, before: Any) -> None:
-        """After an input: poll until the tree changes, at most ``change_timeout_s``."""
-        sig0 = self._sig(before)
-        deadline = self.clock() + self.cfg.change_timeout_s
-        while self.clock() < deadline:
-            self._sleep(self.cfg.poll_s)
+    # ---- the click-effect rule (bench_ui_2: QuickPlay clicked again 0.57 s after the first, TrainingScreen again
+    # 0.56 s after the first; the second landed on CTrainingScreen's CARD BATTLE HELP and opened a tutorial match) ----
+    def _effect_of(self, s: Any, c2: Classified, k: tuple, stack0: tuple, role0: str, st: dict[str, Any],
+                   content_sig: int | None) -> str | None:
+        """What a read shows of the click's effect (None: nothing yet): the screen stack / the top screen's role
+        changed, the clicked widget left the tree / is not visible (or disabled) any more / its pressed flag cycled,
+        or (an in-screen click) the screen's content changed."""
+        if c2.stack != stack0:
+            return "screen: the stack changed"
+        if c2.role != role0:
+            return f"screen: the role changed ({role0} -> {c2.role})"
+        w2 = next((w for w in getattr(s, "widgets", ()) or () if wkey(w) == k), None)
+        if w2 is None:
+            return "widget: it left the tree"
+        if not clickable(w2) or not in_view(w2, view_bounds(s)):
+            return "widget: it is not visible / enabled any more"
+        if bool(getattr(w2, "pressed", False)):
+            st["pressed"] = True
+        elif st.get("pressed"):
+            return "widget: its pressed flag cycled"
+        if content_sig is not None and self._sig(s) != content_sig:
+            return "content: the screen's widgets changed"
+        return None
+
+    def _await_effect(self, g: Goal, snap: Any, c: Classified, a: Act) -> str | None:
+        """After a click: no further input until its effect shows (:meth:`_effect_of`), the tree re-read every
+        ``effect_poll_s`` for up to ``click_effect_s``. Nothing: ``nav_click_no_effect`` with the tree's top screen and
+        its buttons (only then may the goal click the same widget a second time). The click is recorded for this
+        screen visit (:meth:`_click_gate`)."""
+        cfg = self.cfg
+        k = wkey(a.widget)
+        t_click = self.clock()
+        st: dict[str, Any] = {}
+        content_sig = self._sig(snap) if a.content else None
+        last, last_c = snap, c
+        eff: str | None = None
+        deadline = t_click + cfg.click_effect_s
+        while eff is None and self.clock() < deadline:
+            self._sleep(cfg.effect_poll_s)
             try:
                 s = self.tree.snapshot()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the ring between frames: read again
                 s = None
-            if s is not None and self._sig(s) != sig0:
-                return
+            if s is None or not self._has_content(s):
+                continue
+            last, last_c = s, self.cat.classify(s)
+            eff = self._effect_of(s, last_c, k, c.stack, c.role, st, content_sig)
+        waited = round(self.clock() - t_click, 2)
+        name = describe(a.widget)["name"]
+        if not a.content:
+            rec = self._clicks.setdefault(k, {"n": 0})
+            rec.update(n=rec["n"] + 1, t=t_click, effect=eff, noted=eff is None)
+        if eff is not None:
+            self._row("nav_click_effect", goal=g.name, role=c.role, widget=name, effect=eff, after_s=waited)
+            return eff
+        self._row("nav_click_no_effect", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why,
+                  waited_s=waited, top=last_c.top, stack=list(last_c.stack), now_role=last_c.role,
+                  buttons=button_dump(last), note=f"nothing changed within {cfg.click_effect_s:g} s of the click")
+        self.echo(f"  no effect of the click on {name!r} within {cfg.click_effect_s:g} s")
+        return None
+
+    def _click_gate(self, g: Goal, snap: Any, c: Classified, a: Act) -> Act | None:
+        """Before a navigation click: None to send it, else a wait. A widget already clicked on this screen visit is
+        clicked again only after its first click showed no effect for ``click_effect_s`` (``nav_click_no_effect``;
+        a click that showed only a widget effect, the screen not changing, is waited for until then), and at most
+        ``max_clicks_per_widget`` times per visit: one more is ``nav_stuck``."""
+        cfg = self.cfg
+        k = wkey(a.widget)
+        rec = self._clicks.get(k)
+        if rec is None:
+            return None
+        name = describe(a.widget)["name"]
+        if rec["n"] >= cfg.max_clicks_per_widget:
+            self._stuck(g, snap, c, f"{name!r} clicked {rec['n']} times on this screen with no screen change (at most "
+                                    f"{cfg.max_clicks_per_widget} per widget per screen visit): {a.why}")
+        if rec.get("effect") is not None and not rec.get("noted"):
+            if self.clock() - rec["t"] < cfg.click_effect_s:
+                return _wait(f"the click on {name!r} showed {rec['effect']}: waiting for the screen to change",
+                             cfg.effect_poll_s)
+            rec["noted"] = True
+            self._row("nav_click_no_effect", goal=g.name, role=c.role, widget=describe(a.widget), why=a.why,
+                      waited_s=round(self.clock() - rec["t"], 2), top=c.top, stack=list(c.stack), now_role=c.role,
+                      buttons=button_dump(snap), note=f"the click showed {rec['effect']} but the screen did not change "
+                                                      f"within {cfg.click_effect_s:g} s")
+        return None
+
+    def _transition_wait(self, g: Goal, c: Classified, a: Act) -> Act:
+        """A click while a CTransitionScreen is on the stack: not sent, a wait (logged once per screen state)."""
+        note = (g.name, c.signature(), "transition")
+        if note != self._wait_note:
+            self._wait_note = note
+            self._row("nav_wait", goal=g.name, role=c.role, why=f"{TRANSITION_CLASS} on the stack: no click "
+                                                                 f"({describe(a.widget)['name']!r}: {a.why})")
+        return Act("wait", wait_s=self.cfg.effect_poll_s, why=f"{TRANSITION_CLASS} on the stack ({a.why})",
+                   detail={"held": "transition"})
+
+    def _leave_unexpected_match(self, g: Goal, snap: Any, c: Classified) -> Act:
+        """A goal through the menus found a match (bench_ui_2: the Card Battle tutorial a stray click opened):
+        :class:`LeaveMatch` runs (the HUD's Quit flag -> the surrender / quit confirmation's YES, the one place a YES
+        is pressed, since leaving is the intent; the tutorial overlay's own Quit first), then the goal resumes with
+        its clock moved past the leave. At most once per goal; a second match is the goal's failure."""
+        if g.matches_left >= 1:
+            return _fail(f"in a match ({c.role}) again after leaving one: leave it first")
+        self._row("nav_unexpected_match", goal=g.name, role=c.role, screen_role=c.screen_role, stack=list(c.stack),
+                  unknown=list(c.unknown), note="a goal through the menus found a match: leave_match, then resume")
+        self.echo(f"  unexpected match ({c.role} {list(c.stack)}): leaving it, then {g.name} resumes")
+        g.matches_left += 1
+        t0 = self.clock()
+        actions, goal_now = self._actions, self._goal_now
+        try:
+            r = self.run(LeaveMatch(self))
+        finally:
+            self._actions, self._goal_now = actions, goal_now
+            self._row("nav_goal", goal=g.name, args=[str(x) for x in g.args], resumed=True)
+        g.t0 += self.clock() - t0
+        self._row("nav_unexpected_match_left", goal=g.name, ok=r.ok, why=r.why, role=r.role, steps=r.steps,
+                  took_s=round(self.clock() - t0, 2))
+        if not r.ok:
+            return _fail(f"an unexpected match ({c.role}) could not be left: {r.why}")
+        return _wait(f"left the unexpected match ({r.why}): {g.name} resumes", 0.0)
 
     def _row(self, kind: str, **kw: Any) -> None:
         r = {"kind": kind, **kw}
@@ -1321,6 +1486,14 @@ class Navigator2:
                     rk = self.rank_exit(snap, c, e, ws=Catalogue.scope(snap, mt.cls))
                     if rk.best is not None:
                         return _click(rk.best, "close the aim screen before quitting", rk)
+            if TUTORIAL_OVERLAY in c.stack and st.tutorial_clicks < 2:
+                # the Card Battle tutorial's own exit: its one button, 'Quit' (label GOT IT!), whose handler sends
+                # a CLostGameEvent (the tutorial ends as a loss; derived CardBattleTutorialOverlay.Quit)
+                tw, _ = Catalogue.find(Catalogue.scope(snap, TUTORIAL_OVERLAY), self.cat.locs("tutorial_quit"))
+                if tw is not None:
+                    st.tutorial_clicks += 1
+                    return _click(tw, "the Card Battle tutorial's own exit (derived CardBattleTutorialOverlay.Quit, "
+                                      "GOT IT!: HandleButton('Quit') sends CLostGameEvent)")
             if st.quit_t is not None and self.clock() - st.quit_t < 5.0:
                 return _wait("the Quit? flag was pressed: waiting for its dialog")
             if st.quit_clicks >= 3:

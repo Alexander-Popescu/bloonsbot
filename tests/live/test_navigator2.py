@@ -1,6 +1,7 @@
 """Navigator2 on REAL ui tree records only (owner, 2026-11-04: behaviour tests run on real tree records; a synthetic
 fixture is never the evidence for a behaviour). The records are ``tests/live/fixtures/ui/real_*.json``: the walker's
-own bytes (``ui_tree.record_json``), read from the game (bench_ui_0's ``/btdb_ui`` segment; observe runs).
+own bytes (``ui_tree.record_json``), read from the game (bench_ui_0's ``/btdb_ui`` segment; observe runs), and
+bench_ui_2's screens as its live nav log listed their buttons (``btdb_nav_buttons/1``: its trace has no R_UI2 record).
 
 What the real main menu of bench_ui_0 shows: the walker emitted no button / sprite / text record at all (every
 drawable child rejected), so every goal there must stop with a dump and NO input; the hook
@@ -10,6 +11,7 @@ repeat rule, the refusals) are unit tests."""
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -272,9 +274,13 @@ def test_the_fixed_walkers_real_main_menu_ranks_quickplay_and_names_every_button
     assert all(v == f"CMainMenuScreen.{k}" for k, v in named.items() if k != "CrossPromo")
 
 
-def test_enter_practice_on_the_fixed_real_menu_clicks_quickplay_then_the_repeat_rule_stops_it():
-    """The record is one frame: after the QuickPlay click the screen does not change, so the same (state, action)
-    comes again; the third is refused (two clicks sent, then nav_stuck), never a loop."""
+#: the click-effect rule's stop: a navigation widget clicked twice on one screen visit with no screen change
+CAP_WHY = "clicked 2 times on this screen with no screen change"
+
+
+def test_enter_practice_on_the_fixed_real_menu_clicks_quickplay_then_the_click_cap_stops_it():
+    """The record is one frame: the QuickPlay click shows no effect for 3 s (nav_click_no_effect), the one retry
+    neither; a third is refused (two clicks sent, then nav_stuck), never a loop."""
     nav, tree, inp, clock = real_nav(REAL_MENU_FIXED)
     with pytest.raises(N.NavigationStuck) as e:
         nav.enter_practice()
@@ -283,7 +289,7 @@ def test_enter_practice_on_the_fixed_real_menu_clicks_quickplay_then_the_repeat_
     assert steps[0]["ranking"]["picked"]["name"] == "QuickPlay"
     x, y = inp.clicks[0]
     assert abs(x - 500.06) < 0.5 and abs(y - 389.34) < 0.5  # the button's centre through the published geometry
-    assert "3 times" in e.value.why
+    assert CAP_WHY in e.value.why
 
 
 #: bench_ui_1 / bench_ui_1b's window state at the held QuickPlay click: occluded, not key / main, app inactive, on
@@ -307,7 +313,7 @@ def test_an_occluded_inactive_window_still_gets_the_click():
     assert tree.snapshot().geometry.occluded is True and tree.snapshot().geometry.usable()
     with pytest.raises(N.NavigationStuck) as e:
         nav.enter_practice()
-    assert "3 times" in e.value.why  # the one-frame record: the repeat rule, as with a focused window
+    assert CAP_WHY in e.value.why  # the one-frame record: the click cap, as with a focused window
     steps = [r for r in nav.rows if r["kind"] == "nav_step"]
     assert [s["widget"]["name"] for s in steps] == ["QuickPlay", "QuickPlay"] and len(inp.clicks) == 2
     assert not [r for r in nav.rows if r["kind"] == "nav_click_held"]
@@ -897,3 +903,330 @@ def test_the_widget_keys_the_goals_need_resolve_on_derived_trees():
     rem = cat.by_id("rematch_lobby").exits[0]
     assert rem.meaning == "quit" and "CLobbyModule_Rematch.Quit" in rem.derived
     assert "CLobbyModule_Rematch.Rematch" not in rem.derived
+
+
+# ======================================================================================================================
+# the click-effect rule on bench_ui_2's REAL screens (nav-click-effect). bench_ui_2's trace holds no R_UI2 record
+# (recorder.log: "trace records 0"), so its real CSelectPlayScreen / CTrainingScreen / tutorial trees are the ones the
+# live navigator logged (real_select_play / real_training / real_cardbattle_tutorial.json, format btdb_nav_buttons/1:
+# every button-like widget of the screen with its class, name, rect, derived identity and the labels its score matched,
+# rebuilt as a tree for the tests). What happened there: QuickPlay clicked at 9.21 s and again at 9.78 s, select play
+# at 10.22; TrainingScreen at 10.75 and again at 11.32, training at 11.77; the second TrainingScreen click landed on
+# CTrainingScreen's CardBattleTutorial at game (231, 311) and opened a Card Battle tutorial match
+# ======================================================================================================================
+REAL_SELECT_PLAY = FIX / "real_select_play.json"
+REAL_TRAINING = FIX / "real_training.json"
+REAL_TUTORIAL = FIX / "real_cardbattle_tutorial.json"
+
+
+def nav_record(path: Path) -> tuple[dict, U.Snapshot]:
+    d = json.loads(path.read_text(encoding="utf-8"))
+    assert d["real"] is True and d["format"] == "btdb_nav_buttons/1" and d["session"].endswith("bench_ui_2")
+    return d, U.snapshot_from_json(d["tree"], source=f"{d['session']}:{path.name}")
+
+
+def nav_record_snap(path: Path, *, drop: tuple[str, ...] = (), add: dict[str, list[dict]] | None = None,
+                    roots: list[dict] = ()) -> U.Snapshot:
+    """A record's tree with screens dropped (``drop``), widgets added to a screen (``add``: class -> widgets) or
+    root screens added (``roots``): the same real screen one frame later / earlier."""
+    d = json.loads(path.read_text(encoding="utf-8"))
+    t = copy.deepcopy(d["tree"])
+
+    def edit(scrs: list[dict]) -> list[dict]:
+        out = []
+        for s in scrs:
+            if s["cls"] in drop:
+                continue
+            s["widgets"] = list(s.get("widgets") or ()) + list((add or {}).get(s["cls"], ()))
+            s["children"] = edit(s.get("children") or [])
+            out.append(s)
+        return out
+
+    t["screens"] = edit(t["screens"]) + [dict(r) for r in roots]
+    return U.snapshot_from_json(t, source=f"{d['session']}:{path.name} (edited)")
+
+
+class GameTree:
+    """The game's pace: each frame either moves on ``delay_s`` after a click (``on_click``) or by itself
+    ``after_s`` after it showed; until then the current frame keeps animating (a screen widget's visibility flips on
+    every read: the tree changes, the screen does not; bench_ui_2's double clicks came out of such frames).
+    ``ignore`` clicks are swallowed (the game did not take them)."""
+
+    def __init__(self, clock: Clock, frames: list[tuple[U.Snapshot, str, float]], *, ignore: int = 0) -> None:
+        self.clock = clock
+        self.frames = frames  # (snapshot, "click" | "time" | "end", seconds)
+        self.i = 0
+        self.t_shown = clock()
+        self.due: float | None = None
+        self.ignore = ignore
+        self.reads = 0
+        self.clicks: list[tuple[int, float]] = []  # (frame index, time) of every click
+
+    def _step(self) -> None:
+        snap, how, s = self.frames[self.i]
+        now = self.clock()
+        if how == "time" and now - self.t_shown >= s or self.due is not None and now >= self.due:
+            self.i, self.due, self.t_shown = self.i + 1, None, now
+
+    def clicked(self) -> None:
+        self.clicks.append((self.i, self.clock()))
+        if self.ignore > 0:
+            self.ignore -= 1
+            return
+        snap, how, s = self.frames[self.i]
+        if how == "click" and self.due is None:
+            self.due = self.clock() + s
+
+    def snapshot(self) -> U.Snapshot:
+        self._step()
+        self.reads += 1
+        snap = self.frames[self.i][0]
+        if self.frames[self.i][1] == "end":
+            return snap
+        s = copy.copy(snap)
+        ws = list(snap.widgets)
+        k = next((j for j, w in enumerate(ws) if w.kind == "screen" and w.cls == "CTitleOverlayScreen"), None)
+        if k is not None and self.reads % 2:
+            from dataclasses import replace
+
+            ws[k] = replace(ws[k], visible=not ws[k].visible)
+            s.widgets = ws
+            s._draw = None
+        return s
+
+    def to_window(self, x: float, y: float):
+        return U.game_to_window(x, y, self.frames[self.i][0].geometry)
+
+
+class GameInput(Input):
+    def __init__(self, tree: GameTree, clock: Clock) -> None:
+        super().__init__()
+        self.tree, self.clock, self.times = tree, clock, []
+
+    def click(self, x: float, y: float) -> None:
+        super().click(x, y)
+        self.times.append(self.clock())
+        self.tree.clicked()
+
+
+def game_nav(frames, *, ignore: int = 0, **kw: Any):
+    clock = Clock()
+    tree = GameTree(clock, frames, ignore=ignore)
+    inp = GameInput(tree, clock)
+    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=N.NavConfig(tree_wait_s=2.0), **kw)
+    return nav, tree, inp, clock
+
+
+def lobby_snapshot() -> U.Snapshot:
+    """No real lobby record exists: the lobby is its DERIVED tree (the goal's done check only reads its class)."""
+    return derived_snapshot(S.default_catalogue(), "CLobbyScreen", under="CMainMenuScreen", tick=9)
+
+
+def test_the_bench_ui_2_records_are_the_logged_screens_and_the_derived_table_agrees():
+    """BATTLE SCHOOL is CSelectPlayScreen.TrainingScreen (name, label BATTLE SCHOOL, layout tutorial_icon), PRACTICE
+    is CTrainingScreen.Practice; the four Battle School buttons sit where the log saw them, and the second
+    TrainingScreen click's game point (231, 311) lies in CardBattleTutorial's rect (the stray click)."""
+    cat = S.default_catalogue()
+    d, sp = nav_record(REAL_SELECT_PLAY)
+    assert (d["tick"], d["screen"], d["role"]) == (1060, "CSelectPlayScreen", "select_play")
+    assert [b["name"] for b in d["buttons"]] == ["TrainingScreen", "ArenaMode", "CardBattleMode", "AssaultMode",
+                                                 "DefenseMode", "Back", "Store"]
+    assert all(b["identity"] == f"CSelectPlayScreen.{b['name']}" for b in d["buttons"])
+    c = cat.classify(sp)
+    assert c.role == "select_play" and c.cls == "CSelectPlayScreen"
+    e = next(x for x in c.spec.exits if x.meaning == "training")
+    rk = cat.rank(sp, S.Catalogue.scope(sp, c.cls), e.meaning, e.derived, classes=[c.cls])
+    top = next(r for r in rk.rows if r.widget is rk.best)
+    assert (top.identity, top.score, top.why) == ("CSelectPlayScreen.TrainingScreen", 175,
+                                                  ["name=TrainingScreen", "text=BATTLE SCHOOL", "layout=tutorial_icon"])
+    assert {r.widget.name: r.identity for r in rk.rows} == {b["name"]: b["identity"] for b in d["buttons"]}
+    x, y = sp.to_window(*top.widget.centre)
+    assert (round(x, 1), round(y, 1)) == tuple(d["click"]["point"]) == (496.2, 628.9)  # the logged click point
+    gx, gy = d["click"]["game_point"]
+    assert (gx, gy) == (231.0, 311.0)
+
+    d, tr = nav_record(REAL_TRAINING)
+    assert (d["tick"], d["screen"]) == (1243, "CTrainingScreen")
+    rects = {b["name"]: b["rect"] for b in d["buttons"]}
+    assert rects == {"Practice": [108.5, 234.8, 245.0, 64.5], "SandboxMode": [108.5, 154.8, 245.0, 64.5],
+                     "Tutorial": [158.5, 194.8, 245.0, 64.5], "CardBattleTutorial": [152.4, 273.1, 257.2, 67.7],
+                     "Back": [-22.0, 321.5, 143.5, 64.5]}
+    cbx, cby, cbw, cbh = rects["CardBattleTutorial"]
+    assert cbx <= gx <= cbx + cbw and cby <= gy <= cby + cbh  # the second TrainingScreen click pressed it
+    c = cat.classify(tr)
+    rk = cat.rank(tr, S.Catalogue.scope(tr, c.cls), "practice", ("CTrainingScreen.Practice",), classes=[c.cls])
+    top = next(r for r in rk.rows if r.widget is rk.best)
+    assert (top.identity, top.score, top.why) == ("CTrainingScreen.Practice", 165, ["name=Practice", "text=PRACTICE"])
+    assert {r.widget.name: r.identity for r in rk.rows} == {b["name"]: b["identity"] for b in d["buttons"]}
+    spec = json.loads(S.SPEC_PATH.read_text(encoding="utf-8"))
+    rows = {r["id"]: r for r in spec["derived"]}
+    for b in d["buttons"]:  # the derived table carries the live rects it was seen with
+        assert rows[b["identity"]]["seen_in_tree"]["rect"] == b["rect"], b["name"]
+    assert rows["CSelectPlayScreen.TrainingScreen"]["seen_in_tree"]["labels_matched"] == {
+        "texts": ["BATTLE SCHOOL"], "sprites": ["tutorial_icon"]}
+
+    d, tu = nav_record(REAL_TUTORIAL)
+    assert d["stack"] == ["CTransitionScreen", "CGameScreen", "CGameHudScreen_Tablet", "CInGameBorders",
+                          "CardBattleTutorialOverlay"] and d["top"] == "CTransitionScreen" and d["buttons"] == []
+    c = cat.classify(tu)
+    assert (c.role, c.unknown) == ("game", ()) and list(c.stack) == d["stack"]
+
+
+def test_the_tutorial_overlays_derived_exit_is_its_quit_got_it():
+    cat = S.default_catalogue()
+    row = cat.derived["CardBattleTutorialOverlay.Quit"]
+    assert (row.name, row.text, row.type) == ("Quit", "GOT IT!", "CFlashingButton")
+    assert "CLostGameEvent" in row.evidence["handler"] and "0x10048a4cb" in row.evidence["handler"]
+    assert cat.locs("tutorial_quit")[0] == S.Locator(name="^Quit$")
+    assert S.Locator(name="^QuitYes$") in cat.locs("quit_yes")  # the tutorial's quit confirmation's YES
+    assert cat.spec_for("CardBattleTutorialOverlay").decor and cat.spec_for("CardBattleTutorialOverlay").role == "game"
+
+
+def test_menu_select_play_training_practice_one_click_per_screen_when_each_effect_arrives():
+    """The game's pace (each next screen 1 s after its click, the tree animating meanwhile): exactly one click per
+    screen, each followed by its effect (the stack changed); no click is ever repeated."""
+    frames = [(U.load_record(REAL_MENU_FIXED), "click", 1.0), (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0),
+              (nav_record(REAL_TRAINING)[1], "click", 1.0), (lobby_snapshot(), "end", 0.0)]
+    nav, tree, inp, clock = game_nav(frames)
+    r = nav.enter_practice()
+    assert r.ok and r.why == "in the practice lobby"
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert [s["widget"]["name"] for s in steps] == ["QuickPlay", "TrainingScreen", "Practice"]
+    assert [i for i, _t in tree.clicks] == [0, 1, 2]  # one click on each screen, none into the next one
+    eff = [x for x in nav.rows if x["kind"] == "nav_click_effect"]
+    assert [x["effect"] for x in eff] == ["screen: the stack changed"] * 3
+    assert all(0.9 <= x["after_s"] <= 1.2 for x in eff)
+    assert not [x for x in nav.rows if x["kind"] == "nav_click_no_effect"]
+    assert abs(inp.clicks[1][0] - 496.2) < 0.1 and abs(inp.clicks[1][1] - 628.9) < 0.1  # bench_ui_2's point
+
+
+def test_a_click_with_no_effect_for_3_s_is_logged_and_retried_once():
+    """The game swallows the first QuickPlay click: nothing changes for 3 s -> nav_click_no_effect (the top screen
+    and its buttons), then the one retry, which works."""
+    frames = [(U.load_record(REAL_MENU_FIXED), "click", 1.0), (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0),
+              (nav_record(REAL_TRAINING)[1], "click", 1.0), (lobby_snapshot(), "end", 0.0)]
+    nav, tree, inp, clock = game_nav(frames, ignore=1)
+    assert nav.enter_practice().ok
+    steps = [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"]
+    assert steps == ["QuickPlay", "QuickPlay", "TrainingScreen", "Practice"]
+    no = [x for x in nav.rows if x["kind"] == "nav_click_no_effect"]
+    assert len(no) == 1 and no[0]["widget"]["name"] == "QuickPlay" and no[0]["top"] == "CMainMenuScreen"
+    assert no[0]["waited_s"] >= 3.0 and "QuickPlay" in {b["name"] for b in no[0]["buttons"]}
+    assert inp.times[1] - inp.times[0] >= 3.0  # the retry only after the 3 s
+
+
+def test_two_clicks_without_effect_stop_the_goal_never_a_third():
+    nav, tree, inp, clock = real_nav(REAL_MENU_FIXED)
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    assert CAP_WHY in e.value.why and len(inp.clicks) == 2
+    no = [x for x in nav.rows if x["kind"] == "nav_click_no_effect"]
+    assert len(no) == 2 and all(x["top"] == "CMainMenuScreen" and len(x["buttons"]) == 16 for x in no)
+
+
+def test_a_pressed_cycle_is_an_effect_and_the_same_widget_waits_for_the_screen():
+    """The click shows on the widget (pressed, then released) but the screen does not change: the effect is the
+    pressed cycle; the goal's next click on the same widget waits until click_effect_s after the first, is logged
+    nav_click_no_effect, then sent once; never a third."""
+    menu = U.load_record(REAL_MENU_FIXED)
+    qp = next(i for i, w in enumerate(menu.widgets) if w.name == "QuickPlay")
+    from dataclasses import replace
+
+    def pressed(on: bool) -> U.Snapshot:
+        s = copy.copy(menu)
+        s.widgets = list(menu.widgets)
+        s.widgets[qp] = replace(menu.widgets[qp], pressed=on)
+        s._draw = None
+        return s
+
+    clock = Clock()
+
+    class PressTree(U.RecordTree):
+        def __init__(self) -> None:
+            super().__init__([menu])
+            self.t_click: float | None = None
+
+        def snapshot(self):
+            if self.t_click is not None and 0.0 < clock.now - self.t_click < 0.25:
+                return pressed(True)
+            return menu
+
+    tree = PressTree()
+    inp = Input()
+    inp.click = lambda x, y: (setattr(tree, "t_click", clock.now), Input.click(inp, x, y))  # type: ignore
+    nav = N.Navigator2(tree, inp, clock=clock, sleep=clock.sleep, config=N.NavConfig(tree_wait_s=2.0))
+    t = []
+    orig = inp.click
+    inp.click = lambda x, y: (t.append(clock.now), orig(x, y))  # type: ignore
+    with pytest.raises(N.NavigationStuck) as e:
+        nav.enter_practice()
+    assert CAP_WHY in e.value.why and len(inp.clicks) == 2
+    eff = [x for x in nav.rows if x["kind"] == "nav_click_effect"]
+    assert eff and eff[0]["effect"] == "widget: its pressed flag cycled" and eff[0]["after_s"] < 0.5
+    assert t[1] - t[0] >= nav.cfg.click_effect_s  # the retry waited for the screen first
+    no = [x for x in nav.rows if x["kind"] == "nav_click_no_effect"]
+    assert "the screen did not change" in no[0]["note"]
+
+
+def _tutorial_frames() -> list[U.Snapshot]:
+    """bench_ui_2's tutorial match: the logged stack with the CTransitionScreen on top (real), then the same match
+    without it, the overlay's DERIVED button (Quit 'GOT IT!') and the HUD's derived Quit flag added (no widget of the
+    tutorial was logged)."""
+    cat = S.default_catalogue()
+    over = derived_buttons(cat, "CardBattleTutorialOverlay", rect_of=lambda r, i: [200, 250, 90, 30])
+    hud = [b for b in derived_buttons(cat, "CGameHudScreen_Tablet", rect_of=lambda r, i: [480, 360, 24, 20])
+           if b["extra"]["derived"] == "CGameHudScreen_Tablet.Quit"]
+    assert [b["name"] for b in over] == ["Quit"] and [b["name"] for b in hud] == ["Quit"]
+    with_t = nav_record(REAL_TUTORIAL)[1]
+    without = nav_record_snap(REAL_TUTORIAL, drop=("CTransitionScreen",),
+                              add={"CardBattleTutorialOverlay": over, "CGameHudScreen_Tablet": hud})
+    return [with_t, without]
+
+
+def test_a_tutorial_match_found_by_a_menu_goal_is_left_and_the_goal_resumes():
+    """bench_ui_2 ended 'in a match (game): leave it first'. Now: no click while the transition is up; leave_match
+    presses the overlay's own exit (Quit, GOT IT!), the main menu comes back, enter_practice resumes and walks
+    menu -> select play -> training -> practice, one click per screen."""
+    with_t, without = _tutorial_frames()
+    frames = [(with_t, "time", 1.0), (without, "click", 1.0), (U.load_record(REAL_MENU_FIXED), "click", 1.0),
+              (nav_record(REAL_SELECT_PLAY)[1], "click", 1.0), (nav_record(REAL_TRAINING)[1], "click", 1.0),
+              (lobby_snapshot(), "end", 0.0)]
+    nav, tree, inp, clock = game_nav(frames)
+    r = nav.enter_practice()
+    assert r.ok and r.why == "in the practice lobby"
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert [(s["goal"], s["widget"]["name"]) for s in steps] == [
+        ("leave_match", "Quit"), ("enter_practice", "QuickPlay"), ("enter_practice", "TrainingScreen"),
+        ("enter_practice", "Practice")]
+    assert "CardBattleTutorialOverlay.Quit" in steps[0]["why"]
+    assert [i for i, _t in tree.clicks] == [1, 2, 3, 4] and inp.times[0] >= 1.0  # nothing during the transition
+    um = [x for x in nav.rows if x["kind"] == "nav_unexpected_match"]
+    assert len(um) == 1 and um[0]["goal"] == "enter_practice" and um[0]["role"] == "game"
+    left = [x for x in nav.rows if x["kind"] == "nav_unexpected_match_left"]
+    assert len(left) == 1 and left[0]["ok"] is True
+
+
+def test_a_second_unexpected_match_is_the_goals_failure():
+    with_t, without = _tutorial_frames()
+    frames = [(without, "click", 1.0), (U.load_record(REAL_MENU_FIXED), "click", 1.0), (without, "end", 0.0)]
+    nav, tree, inp, clock = game_nav(frames)
+    r = nav.enter_practice()
+    assert not r.ok and "again after leaving one" in r.why
+    assert len([x for x in nav.rows if x["kind"] == "nav_unexpected_match"]) == 1
+
+
+def test_no_click_while_a_transition_screen_is_on_the_stack():
+    """bench_ui_2 tick 1368: a CTransitionScreen over the menu while its buttons are still in the tree. No click
+    until it leaves; then the select play screen's BATTLE SCHOOL, once."""
+    sp_t = nav_record_snap(REAL_SELECT_PLAY, roots=[{"cls": "CTransitionScreen", "top": True}])
+    sp = nav_record(REAL_SELECT_PLAY)[1]
+    nav0 = N.Navigator2(U.RecordTree([sp_t]), Input())
+    c = nav0.cat.classify(sp_t)
+    assert c.role == "select_play" and "CTransitionScreen" in c.stack
+    frames = [(sp_t, "time", 2.0), (sp, "click", 1.0), (nav_record(REAL_TRAINING)[1], "end", 0.0)]
+    nav, tree, inp, clock = game_nav(frames)
+    assert nav.reach("training").ok
+    assert [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"] == ["TrainingScreen"]
+    assert inp.times[0] >= 2.0 and [i for i, _t in tree.clicks] == [1]
+    waits = [x for x in nav.rows if x["kind"] == "nav_wait" and "CTransitionScreen on the stack" in x["why"]]
+    assert len(waits) == 1 and "TrainingScreen" in waits[0]["why"]

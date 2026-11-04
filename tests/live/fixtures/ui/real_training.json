@@ -1,0 +1,245 @@
+{
+ "format": "btdb_nav_buttons/1",
+ "real": true,
+ "session": "game_data/live_sessions/bench_ui_2",
+ "screen": "CTrainingScreen",
+ "role": "training",
+ "tick": 1243,
+ "nav_line": 51,
+ "el": 11.772,
+ "why": "the screen's first read (el 11.772, tick 1243): Practice still moving (its rect held 1 of 2 reads); CardBattleTutorial drawn larger (257.2 x 67.7 vs 245 x 64.5): pressed by the second TrainingScreen click at game point (231, 311)",
+ "how": "bench_ui_2's nav.jsonl: the trace holds no R_UI2 record (recorder.log 'ui walk: ... trace records 0'; iter_trace_snapshots finds 0), so the real tree of this screen is the button list the live navigator logged (its ranking row: every button-like widget of the screen with its class, name, rect and the derived identity, the labels its score matched). 'tree' rebuilds those buttons for the tests (the labels as children); the geometry is recorder.log's 13:36:26 ivar read (window 85611)",
+ "top": "CMainMenuScreen",
+ "stack": [
+  "CMainMenuScreen",
+  "CTrainingScreen",
+  "CTitleOverlayScreen",
+  "CPlayerStatsOverlayScreen"
+ ],
+ "buttons": [
+  {
+   "name": "Practice",
+   "cls": "CFlashingButton",
+   "rect": [
+    108.5,
+    234.8,
+    245.0,
+    64.5
+   ],
+   "identity": "CTrainingScreen.Practice",
+   "score": 165,
+   "why": [
+    "name=Practice",
+    "text=PRACTICE"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [
+     "PRACTICE"
+    ],
+    "sprites": []
+   },
+   "logged_path": [
+    "CMainMenuScreen",
+    "CTrainingScreen",
+    "CBasePositionableObject",
+    "Practice"
+   ]
+  },
+  {
+   "name": "SandboxMode",
+   "cls": "CFlashingButton",
+   "rect": [
+    108.5,
+    154.8,
+    245.0,
+    64.5
+   ],
+   "identity": "CTrainingScreen.SandboxMode",
+   "score": 0,
+   "why": [
+    "identity CTrainingScreen.SandboxMode"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "Tutorial",
+   "cls": "CFlashingButton",
+   "rect": [
+    158.5,
+    194.8,
+    245.0,
+    64.5
+   ],
+   "identity": "CTrainingScreen.Tutorial",
+   "score": 0,
+   "why": [
+    "identity CTrainingScreen.Tutorial"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "CardBattleTutorial",
+   "cls": "CFlashingButton",
+   "rect": [
+    152.4,
+    273.1,
+    257.2,
+    67.7
+   ],
+   "identity": "CTrainingScreen.CardBattleTutorial",
+   "score": 0,
+   "why": [
+    "identity CTrainingScreen.CardBattleTutorial"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  },
+  {
+   "name": "Back",
+   "cls": "CFlashingButton",
+   "rect": [
+    -22.0,
+    321.5,
+    143.5,
+    64.5
+   ],
+   "identity": "CTrainingScreen.Back",
+   "score": 0,
+   "why": [
+    "identity CTrainingScreen.Back"
+   ],
+   "sprite": "",
+   "labels": {
+    "texts": [],
+    "sprites": []
+   }
+  }
+ ],
+ "tree": {
+  "tick": 1243,
+  "geometry": {
+   "input_scale": 1.9322916269302368,
+   "input_off_x": 49.83334732055664,
+   "input_off_y": 0.0,
+   "true_height": 742,
+   "win_x": 271.0,
+   "win_y": 103.0,
+   "win_w": 1089.0,
+   "win_h": 770.0,
+   "view_x": 0.0,
+   "view_y": 0.0,
+   "view_w": 1089.0,
+   "view_h": 742.0,
+   "backing_scale": 2.0,
+   "retina_fix": false,
+   "window_number": 85611,
+   "valid": true,
+   "method": 1
+  },
+  "screens": [
+   {
+    "cls": "CMainMenuScreen",
+    "top": true,
+    "widgets": [],
+    "children": [
+     {
+      "cls": "CTrainingScreen",
+      "widgets": [
+       {
+        "cls": "CFlashingButton",
+        "name": "Practice",
+        "button": true,
+        "rect": [
+         108.5,
+         234.8,
+         245.0,
+         64.5
+        ],
+        "extra": {},
+        "children": [
+         {
+          "cls": "CTextObject",
+          "text": "PRACTICE",
+          "button": false,
+          "rect": [
+           108.5,
+           234.8,
+           245.0,
+           64.5
+          ]
+         }
+        ]
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "SandboxMode",
+        "button": true,
+        "rect": [
+         108.5,
+         154.8,
+         245.0,
+         64.5
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "Tutorial",
+        "button": true,
+        "rect": [
+         158.5,
+         194.8,
+         245.0,
+         64.5
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "CardBattleTutorial",
+        "button": true,
+        "rect": [
+         152.4,
+         273.1,
+         257.2,
+         67.7
+        ],
+        "extra": {}
+       },
+       {
+        "cls": "CFlashingButton",
+        "name": "Back",
+        "button": true,
+        "rect": [
+         -22.0,
+         321.5,
+         143.5,
+         64.5
+        ],
+        "extra": {}
+       }
+      ]
+     },
+     {
+      "cls": "CTitleOverlayScreen"
+     },
+     {
+      "cls": "CPlayerStatsOverlayScreen"
+     }
+    ]
+   }
+  ]
+ }
+}

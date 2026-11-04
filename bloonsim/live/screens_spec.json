@@ -246,7 +246,7 @@
     }
    ],
    "timeout_s": 60,
-   "notes": "BATTLE SCHOOL (benches 1-4, practice runs 13-17): its practice button is the only thing ever clicked there (tutorials / lessons never)",
+   "notes": "BATTLE SCHOOL (benches 1-4, practice runs 13-17): its practice button is the only thing ever clicked there (tutorials / lessons never). bench_ui_2 (tick 1243, sliding in): SANDBOX (108.5, 154.8, 245 x 64.5), TUTORIAL (158.5, 194.8), PRACTICE (108.5, 234.8), CARD BATTLE HELP (152.4, 273.1, 257.2 x 67.7: pressed), BACK (-22, 321.5); CARD BATTLE HELP lies under select play's BATTLE SCHOOL point (231, 311), so a repeated BATTLE SCHOOL click opens the Card Battle tutorial match (the click-effect rule; tests/live/fixtures/ui/real_training.json)",
    "seen": [
     "bench_1",
     "bench_2",
@@ -1275,6 +1275,17 @@
    ]
   },
   {
+   "id": "card_battle_tutorial_overlay",
+   "role": "game",
+   "priority": 0,
+   "cls": "CardBattleTutorialOverlay",
+   "decor": true,
+   "notes": "the Card Battle tutorial's overlay over the tutorial match (CTrainingScreen's CARD BATTLE HELP opens it: bench_ui_2 tick 1479, stack CTransitionScreen, CGameScreen, CGameHudScreen_Tablet, CInGameBorders, CardBattleTutorialOverlay, after a second Battle School click landed on CARD BATTLE HELP). RTTI base CBloonsBaseScreen (not a popup); a match HUD child, never the role. Its one button (CardBattleTutorialOverlay::Init 0x10048ada5): CFlashingButton 'Quit' (UILayout In Game Pop Ups/ingame_ok_button.json, label CTextObject 'GOT IT!' 0x10048ae9a) in a CPoppingObject; CardBattleTutorialOverlay::HandleButton compares 'Quit' (0x10048a4cb) and sends a CLostGameEvent (0x10048a55d: the tutorial ends as a loss), HandleBackButton calls HandleButton('Quit') (0x10048a604). leave_match clicks it first (widget key tutorial_quit), else the HUD's Quit flag",
+   "seen": [
+    "bench_ui_2"
+   ]
+  },
+  {
    "id": "sandbox_hud",
    "role": "game",
    "priority": 0,
@@ -2160,6 +2171,14 @@
   "quit_yes": [
    {
     "derived": "CConfirmationScreen.ConfirmYes"
+   },
+   {
+    "derived": "CTutorialQuitConfirmationScreen.QuitYes"
+   }
+  ],
+  "tutorial_quit": [
+   {
+    "derived": "CardBattleTutorialOverlay.Quit"
    }
   ],
   "end_home": [
@@ -3139,6 +3158,33 @@
    "handling": "the pacing layer spaces inputs (pro gaps) and moves the cursor in steps; a reaction below the pro p10 is flagged, not sent faster",
    "verify": "no bot quantile below the pro p10 in the session report",
    "seen": "docs/live/ACCOUNT_SAFETY_2026-11-01.md; e10 readings"
+  },
+  {
+   "id": "nav-click-no-effect",
+   "layer": "navigation",
+   "trigger": "a navigation click is sent and the game has not reacted yet (its next screen takes ~1 s: bench_ui_2 QuickPlay 9.21 s -> select play 10.22 s, TrainingScreen 10.75 s -> training 11.77 s)",
+   "detect": "after the click the tree is re-read every 100 ms for up to click_effect_s (3 s): the stack, the top screen's role, the clicked widget (gone / not visible / pressed flag cycled)",
+   "handling": "no further input until the effect shows; nothing in 3 s: nav_click_no_effect (top screen, stack, buttons), then at most one more click on that widget in this screen visit; a third is nav_stuck",
+   "verify": "nav_click_effect / nav_click_no_effect rows; one nav_step per screen in a clean walk",
+   "seen": "bench_ui_2 (the double clicks: QuickPlay twice, TrainingScreen twice)"
+  },
+  {
+   "id": "nav-stray-click-tutorial-match",
+   "layer": "navigation",
+   "trigger": "a click lands on the next screen's button while it slides in (bench_ui_2: the second TrainingScreen click at game (231, 311) pressed CTrainingScreen's CARD BATTLE HELP) and a Card Battle tutorial match opens",
+   "detect": "a menu goal (reach / enter_practice / enter_arena / observe) classifies role game (stack CGameScreen, CGameHudScreen_Tablet, CInGameBorders, CardBattleTutorialOverlay)",
+   "handling": "leave_match (the overlay's own Quit 'GOT IT!' first: CLostGameEvent; else the HUD Quit flag -> the quit confirmation's YES), then the goal resumes; at most once per goal",
+   "verify": "nav_unexpected_match / nav_unexpected_match_left rows, the goal's own end row",
+   "seen": "bench_ui_2 (the goal failed 'in a match (game): leave it first' before this rule)"
+  },
+  {
+   "id": "nav-click-into-transition",
+   "layer": "navigation",
+   "trigger": "a CTransitionScreen (the wipe) is on the stack over a menu screen whose buttons are still in the tree (bench_ui_2 tick 1368: CTransitionScreen over CMainMenuScreen)",
+   "detect": "CTransitionScreen in the classified stack",
+   "handling": "no click is sent while it is there: a wait (the goal's bookkeeping undone)",
+   "verify": "a nav_wait row naming CTransitionScreen, no nav_step",
+   "seen": "bench_ui_2"
   }
  ],
  "derived_doc": "Every button the client constructs (A1's inventory tests/live/fixtures/ui/screen_definitions_index.json: the constructor call sites), with the literals the code passes at the call read from the binary: name (a literal, SMainButtonInfo's, a CreateButton argument, or a prefix the code appends an id to), text (CreateButton's text literal), sprites (icon sprites), compounds (UILayout files; compound_sprites: their actors), texts_near (text literals constructed after the call before the next button: may belong to the next widget), and the handler functions of the class that compare the name (evidence.handler_compares: the address of the inline std::string compare; next_screen_literal: the nearest screen literal after it, unverified). 'opens' is set only where the branch was read by hand. A locator exists only as a reference to a row here (screens.py derives the name / text / sprite tokens from the row).",
@@ -8879,6 +8925,25 @@
       "next_screen_literal": null
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CStoreButton",
+    "name": "Store",
+    "rect": [
+     413.0,
+     340.2,
+     122.0,
+     41.5
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -8913,7 +8978,26 @@
      }
     ]
    },
-   "opens": "CRoomSelectScreen"
+   "opens": "CRoomSelectScreen",
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CFlashingButton",
+    "name": "ArenaMode",
+    "rect": [
+     126.6,
+     152.9,
+     208.7,
+     54.2
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
+   }
   },
   {
    "id": "CSelectPlayScreen.CustomClub",
@@ -8976,6 +9060,25 @@
       "next_screen_literal": "StoreScreen"
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CFlashingButton",
+    "name": "CardBattleMode",
+    "rect": [
+     183.0,
+     189.2,
+     196.0,
+     51.6
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -9009,6 +9112,25 @@
       "next_screen_literal": null
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CFlashingButton",
+    "name": "AssaultMode",
+    "rect": [
+     133.0,
+     221.2,
+     196.0,
+     51.6
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -9042,6 +9164,25 @@
       "next_screen_literal": "StoreScreen"
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CFlashingButton",
+    "name": "DefenseMode",
+    "rect": [
+     183.0,
+     253.2,
+     196.0,
+     51.6
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -9081,7 +9222,30 @@
      }
     ]
    },
-   "opens": "CTrainingScreen"
+   "opens": "CTrainingScreen",
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CFlashingButton",
+    "name": "TrainingScreen",
+    "rect": [
+     133.0,
+     285.2,
+     196.0,
+     51.6
+    ],
+    "labels_matched": {
+     "texts": [
+      "BATTLE SCHOOL"
+     ],
+     "sprites": [
+      "tutorial_icon"
+     ]
+    },
+    "settled": true,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
+   }
   },
   {
    "id": "CSelectPlayScreen.Back",
@@ -9121,7 +9285,26 @@
      }
     ]
    },
-   "opens": "CMainMenuScreen"
+   "opens": "CMainMenuScreen",
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1060,
+    "nav_line": 48,
+    "cls": "CFlashingButton",
+    "name": "Back",
+    "rect": [
+     -22.0,
+     321.5,
+     143.5,
+     64.5
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
+   }
   },
   {
    "id": "CSelectPlayScreen.unnamed@0x10062897b",
@@ -11660,6 +11843,25 @@
       "next_screen_literal": null
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1243,
+    "nav_line": 51,
+    "cls": "CFlashingButton",
+    "name": "SandboxMode",
+    "rect": [
+     108.5,
+     154.8,
+     245.0,
+     64.5
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -11692,6 +11894,25 @@
       "next_screen_literal": null
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1243,
+    "nav_line": 51,
+    "cls": "CFlashingButton",
+    "name": "Tutorial",
+    "rect": [
+     158.5,
+     194.8,
+     245.0,
+     64.5
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -11717,7 +11938,28 @@
      }
     ]
    },
-   "opens": "CLiNKMatchmakingScreen (practice lobby)"
+   "opens": "CLiNKMatchmakingScreen (practice lobby)",
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1243,
+    "nav_line": 51,
+    "cls": "CFlashingButton",
+    "name": "Practice",
+    "rect": [
+     108.5,
+     234.8,
+     245.0,
+     64.5
+    ],
+    "labels_matched": {
+     "texts": [
+      "PRACTICE"
+     ],
+     "sprites": []
+    },
+    "settled": false,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
+   }
   },
   {
    "id": "CTrainingScreen.CardBattleTutorial",
@@ -11741,6 +11983,25 @@
       "next_screen_literal": null
      }
     ]
+   },
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1243,
+    "nav_line": 51,
+    "cls": "CFlashingButton",
+    "name": "CardBattleTutorial",
+    "rect": [
+     152.4,
+     273.1,
+     257.2,
+     67.7
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
    }
   },
   {
@@ -11777,7 +12038,26 @@
      }
     ]
    },
-   "opens": "CSelectPlayScreen"
+   "opens": "CSelectPlayScreen",
+   "seen_in_tree": {
+    "session": "bench_ui_2",
+    "tick": 1243,
+    "nav_line": 51,
+    "cls": "CFlashingButton",
+    "name": "Back",
+    "rect": [
+     -22.0,
+     321.5,
+     143.5,
+     64.5
+    ],
+    "labels_matched": {
+     "texts": [],
+     "sprites": []
+    },
+    "settled": null,
+    "note": "the live tree's button (nav log ranking row); rects are run-time values"
+   }
   },
   {
    "id": "CTrainingScreen.unnamed@0x10054b1db",
@@ -12015,6 +12295,8 @@
    "screen": "CardBattleTutorialOverlay",
    "type": "CFlashingButton",
    "name": "Quit",
+   "text": "GOT IT!",
+   "opens": "CLostGameEvent (the tutorial match ends as a loss; then its end screen)",
    "compounds": [
     "ingame_ok_button.json"
    ],
@@ -12034,6 +12316,9 @@
     "construct": "0x10048ada5",
     "callee": "CFlashingButton::CFlashingButton",
     "name": "literal",
+    "name_literal": "0x10048ad1d: 'Quit' (0x100b53842); compound 0x10048ad31 / 0x10048ad44: 'Assets/JSON/UILayout/In Game Pop Ups/' + 'ingame_ok_button.json'; sound 0x10048ad75 'TAP'",
+    "label": "0x10048ae9a: CTextObject 'GOT IT!' (0x100b7ab48, font oetztype_30_yellow_grey_stroke) parented to the button (+0x108) at 0x10048aee4",
+    "handler": "CardBattleTutorialOverlay::HandleButton: cmp 'Quit' (0x10048a4cb) -> new CLostGameEvent (vtable 0x100c30240) -> CEventManager::SendEvent (0x10048a55d); HandleBackButton: HandleButton('Quit') at 0x10048a604 unless the button's flag (+0x78 bit 0) is set; ButtonPressed keeps a pressed CFlashingButton (+0x2e0) for Process",
     "handler_compares": [
      {
       "func": "CardBattleTutorialOverlay::HandleButton",
