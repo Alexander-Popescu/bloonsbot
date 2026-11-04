@@ -804,6 +804,16 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._enact_inbox: list[Any] = []
         self._enact_logged = 0
         self._pop_sets: dict[str, frozenset] = {}
+        #: [dec-defence] the field survival scan (behaviour ``scan.on``; :meth:`_scan_step`): the latest no-purchase
+        #: forecast (``vulnfinder.FieldScan``) and its signature, the purchase search in flight, the signature of the
+        #: last search (with the cash it could spend), every decision's scan line (tick, text)
+        self._scan: Any = None
+        self._scan_sig: tuple | None = None
+        self._scan_busy = False
+        self._scan_search_sig: tuple | None = None
+        self._scan_last: Any = None  # the latest finished search (``vulnfinder.FieldScan`` with its table)
+        self._scan_acts: set[str] = set()  # the actions of the scan's latest choice (repr): waited for once issued
+        self.scan_log: list[tuple[int, str]] = []
 
     def _enact_knobs(self) -> dict[str, float]:
         b = getattr(self, "behaviour", None)
@@ -1053,6 +1063,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             try:
                 self._collect(obs)  # deferred: the thinks due by now finish here (their _Due applies just below)
                 self._apply_due(obs, skip="kill")  # M3: kill dues after the event detection (they may be gated)
+                # [dec-defence] the field survival scan: every decision, before the reactions and every think (its
+                # search is a priority-0 think; its need outranks the threat thinks' and is due now)
+                self._scan_step(obs)
                 # order on a rush event (DESIGN.md "Rush events and reaction cadence"): 1. the armed reactions fire
                 # on this decision (the policy saw the wave: no think is waited for); 2. the vulnerability re-check
                 # against the wave on the field; 3. the kill think on the opponent's lowered cash
@@ -1231,7 +1244,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if int(obs.tick) <= self._danger_field_until:
             return True
         need = self._need
-        return need is not None and need.source == "event"
+        return need is not None and need.source in ("event", "scan")  # [dec-defence] the scan's need: field bloons
 
     # ---- [dec-eco-target] the eco floor's income target (behaviour key ``eco.target``) ----
     def _eco_target(self) -> str | None:
@@ -1327,6 +1340,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 reserves.append(h)
         c.reserves = tuple(reserves)
         c.eco = self._eco_candidate(obs)
+        if c.line is not None or c.eco is not None:
+            why = self._scan_hold_reason()
+            if why:  # [dec-defence] the board dies to the field: no line step, no eco before the defence is in
+                c.line = c.eco = None
+                self.spend_stats["scan_held"] = self.spend_stats.get("scan_held", 0) + 1
         if self.cfg.collect_bananas:
             c.collect = CollectAction(n=len(obs.my_board.collectables or ()))
         return c
@@ -1459,6 +1477,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         now = int(obs.tick)
         cur = self._need
         span = int(round(self.scfg.defence_order_s / self._dt()))
+        if (cur is not None and cur.source == "scan" and source != "scan" and cur.cand.label != cand.label
+                and now <= cur.expires):
+            # [dec-defence] the field survival scan's need outranks a threat think's: kept until bought or dropped
+            self.orders.append(f"t{now} r{obs.round} fix need {cand.label} ({source}) deferred: the scan's "
+                               f"{cur.cand.label} comes first")
+            return
         if react:
             needed_by = now + span  # not due before a send appears (the rush event moves it to now)
         if cur is not None and cur.cand.label == cand.label:
@@ -1731,6 +1755,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     def _think_error(self, obs: "Observation", tk: Any, exc: Any) -> None:
         if tk.kind in ("threat", "event"):
             self._threat_busy = False
+        elif tk.kind == "scan":
+            self._scan_busy = False
         elif tk.kind in ("kill", "counter"):
             self._kill_busy = False
         elif tk.kind == "survive" and self._counter is not None:
@@ -1906,6 +1932,196 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 and obs.tick >= self._next_threat and not self._skip_threat(obs)):
             self._threat_busy = self._vuln_think(obs) is not False
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
+
+    # ------------------------------------------------------------------ [dec-defence] the field survival scan
+    def _scan_on(self) -> bool:
+        """Behaviour key ``scan.on`` (``pro.json``: on; absent = off, every other behaviour unchanged), the defence on
+        and the player bound to a match (the belief the fork starts from)."""
+        return bool(self.behaviour.get("scan.on", False)) and bool(self.scfg.defence) and self._match is not None
+
+    def _scan_param(self, key: str, default: Any) -> Any:
+        v = self.behaviour.get(f"scan.{key}")
+        return default if v is None else v
+
+    def _scan_sig_of(self, obs: "Observation") -> tuple:
+        """What the scan's forecast depends on besides the clock: the round, our towers and their tiers, our lives,
+        the waves seen on our field and queued toward us, the purchases not acknowledged yet."""
+        towers = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2))
+                              for t in (obs.my_board.towers or ()) if t.kind == "tower"))
+        q = obs.my_board.incoming_sends
+        return (int(obs.round), towers, int(obs.me.lives or 0), len(self.field_sends or ()),
+                len(q) if q is not None else -1,
+                tuple(sorted(repr(p.action) for p in self._pending if p.kind in ("place", "upgrade", "sell"))))
+
+    def _scan_field_text(self, obs: "Observation") -> str:
+        from bloonsim.decision.features import bloon_rbe
+
+        bl = obs.my_board.bloons or ()
+        rbe = sum(bloon_rbe(b.type_name)[0] for b in bl)
+        q = obs.my_board.incoming_sends
+        return f"field {len(bl)} bloons RBE {rbe:.0f}" + (f" +{len(q)} waves queued" if q else "")
+
+    def _scan_step(self, obs: "Observation") -> None:
+        """The field survival scan, every decision (owner rule 2026-11-04: "always always always be scanning ... what
+        defences would be needed to survive the current bloons on the field asap"; E10 match 4: round 25's natural
+        bloons took all 112 lives at t32704-32716 with $9,700 unspent, every threat think "accept" or "no fix": the
+        threat thinks judge the opponent's sends against a no-rush baseline that stops at the break, so a round that
+        kills the board alone was never seen).
+
+        1. The forecast (the decider, in-process, one native fork of our field: ``vulnfinder.scan_field``): from the
+           belief, the opponent sending nothing more, to death or ``scan.horizon_s``, never stopped at a break. Re-run
+           only when :meth:`_scan_sig_of` changed or the forecast is ``scan.refresh_ticks`` old.
+        2. When it loses more than ``scan.max_loss`` lives (or dies): the purchase search, a ``scan`` think (priority
+           0, ahead of every periodic think; ``thinks.run_scan``): the fix table's candidates the cash pays now
+           (``_defence_candidates`` with ``cap`` = our cash, ``limit`` = ``scan.candidates``), then pairs; its choice
+           is a fix need due now (source ``scan``) that the fix rung buys at once, before the eco floor, the line and
+           eco (``_field_danger``), and that no threat think's need replaces or drops (``_set_need``, ``_apply_due``).
+           One search at a time; again when the forecast or the cash (``scan.cash_step``) changed.
+        3. One line per decision in ``orders`` and :attr:`scan_log`: the field (bloons, RBE, queued waves), the lives
+           the board loses, and the defence chosen or "holds"."""
+        if not self._scan_on() or int(obs.round) < 1 or obs.match_over:
+            return
+        from bloonsim.decision.vulnfinder import scan_field
+
+        now = int(obs.tick)
+        sig = self._scan_sig_of(obs)
+        cur = self._scan
+        fresh = False
+        if cur is None or sig != self._scan_sig or now - int(cur.tick) >= int(self._scan_param("refresh_ticks", 300)):
+            belief = self._belief()
+            why = self._native_refusal(belief)
+            if why is not None:
+                self._think_unsupported(obs, "scan", why)
+                return
+            horizon = self._scan_horizon(belief, obs.player)
+            t0 = time.perf_counter()
+            cur = scan_field(belief, obs.player, self._gd_(), horizon=horizon,
+                             max_loss=int(self._scan_param("max_loss", 10)), strip_attacker=self.scfg.strip_other)
+            self.spend_stats["scan_forecasts"] = self.spend_stats.get("scan_forecasts", 0) + 1
+            self.spend_stats["scan_wall_ms"] = round(self.spend_stats.get("scan_wall_ms", 0.0)
+                                                     + (time.perf_counter() - t0) * 1000.0, 2)
+            self._scan, self._scan_sig, fresh = cur, sig, True
+        need = self._need
+        mine = need is not None and need.source == "scan"
+        if not cur.failing:
+            verdict = "holds"
+            if mine and need.done == 0:
+                self._drop_need(obs, f"the scan at t{cur.tick} holds without it")
+        elif mine:
+            verdict = f"defend {need.cand.label} ${need.cand.cost:.0f} ({need.done}/{need.n_parts} bought)"
+        elif self._scan_busy:
+            verdict = "searching"
+        elif self._scan_waiting(sig):
+            # the scan's own purchase is not in the State yet: no second buy on the board it does not show
+            verdict = "waiting for " + ", ".join(self._scan_waiting(sig))
+        else:
+            cash = self._own_cash(obs)
+            ssig = (sig, int(cash // max(1.0, float(self._scan_param("cash_step", 250.0)))))
+            if fresh or ssig != self._scan_search_sig:
+                self._scan_search_sig = ssig
+                self._scan_launch(obs, cur, cash)
+                verdict = "searching" if self._scan_busy else self._scan_verdict_text()
+            else:
+                verdict = self._scan_verdict_text()
+        dead = f" (dead at t{cur.death_tick})" if cur.dead else f" (fork error: {cur.error[:80]})" if cur.error else ""
+        line = (f"t{now} r{obs.round} scan: {self._scan_field_text(obs)}; the board loses {cur.lost} of "
+                f"{cur.lives} lives{dead} [forecast t{cur.tick}, {cur.horizon} ticks] -> {verdict}")
+        self.scan_log.append((now, line))
+        self.orders.append(line)
+
+    def _scan_horizon(self, belief: Any, me: int) -> int:
+        """The forecast's ticks: what the current round still spawns on our field (its spawn window, ``CRound::
+        GetDuration``, less the time since the round started) plus ``scan.tail_s`` for its last bloons to cross,
+        within ``scan.min_s`` .. ``scan.horizon_s`` (E10 match 4: round 25 spawned for 36.9 s from t31236; the board
+        died at t32716, 24.6 s in)."""
+        dt = self._dt()
+        hi = float(self._scan_param("horizon_s", 60.0))
+        lo = min(hi, float(self._scan_param("min_s", 10.0)))
+        try:
+            left = float(belief.sides[me].round.spawn_window) - (float(belief.time)
+                                                                  - float(belief.round.round_started_at))
+        except Exception:  # noqa: BLE001 - a state without the round clock: the longest forecast
+            left = hi
+        s = min(hi, max(lo, max(0.0, left) + float(self._scan_param("tail_s", 20.0))))
+        return max(1, int(round(s / dt)))
+
+    def _scan_hold_reason(self) -> str:
+        """Why the spend decision makes no line step and no eco send now: the latest forecast fails and its
+        defence is being searched, bought, or waiting for its result ("" otherwise, the scan off included)."""
+        cur = self._scan
+        if cur is None or not cur.failing or not self._scan_on():
+            return ""
+        need = self._need
+        if need is not None and need.source == "scan":
+            return "buy"
+        if self._scan_busy:
+            return "search"
+        if self._scan_sig is not None and self._scan_waiting(self._scan_sig):
+            return "wait"
+        return ""
+
+    def _scan_waiting(self, sig: tuple) -> list[str]:
+        """The scan's own purchases still pending in ``sig`` (issued, not acknowledged)."""
+        return [a for a in sig[-1] if a in self._scan_acts]
+
+    def _scan_verdict_text(self) -> str:
+        last = getattr(self, "_scan_last", None)
+        if last is None:
+            return "no search yet"
+        if last.choice is None:
+            return f"no defence found (search t{last.tick}: {len(last.table)} purchases forked)"
+        return f"chose {last.choice.label} at t{last.tick}"
+
+    def _scan_launch(self, obs: "Observation", cur: Any, cash: float) -> None:
+        """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
+        from bloonsim.decision.thinks import ThinkInput, run_scan, ticket
+
+        belief = self._belief()
+        cands = self._defence_candidates(obs, belief, cap=cash, limit=int(self._scan_param("candidates", 24)))
+        latency = int(self._scan_param("latency_ticks", self.scfg.rush_latency_ticks))
+        tk = ticket("scan", int(obs.tick), int(obs.tick) + latency)
+        params = dict(me=obs.player, candidates=cands, horizon=int(cur.horizon), max_loss=int(cur.max_loss),
+                      cash=float(cash), strip_attacker=self.scfg.strip_other,
+                      max_forks=int(self._scan_param("max_forks", 40)), combo_top=int(self._scan_param("combo_top", 3)),
+                      base=cur)
+        inp = ThinkInput(kind="scan", tick=int(obs.tick), round=int(obs.round), state=belief, qkind="SCAN",
+                         params=params, budget=None, applies_at=int(obs.tick) + latency,
+                         fin=dict(t0=time.perf_counter(), cash=float(cash), n=len(cands)))
+        self._scan_busy = True
+        self._launch(obs, tk, inp, run_scan, self._finish_scan)
+
+    def _finish_scan(self, obs: "Observation", inp: Any, out: Any, tm: Any) -> None:
+        """The scan search's result: a fix need due now (source ``scan``) when it found a purchase and the latest
+        forecast still fails; one order line with its table."""
+        self._scan_busy = False
+        res = out.answer
+        self._scan_last = res
+        f = inp.fin
+        tick, rnd = int(inp.tick), int(inp.round)
+        self.spend_stats["scan_searches"] = self.spend_stats.get("scan_searches", 0) + 1
+        best = sorted(res.table, key=lambda r: (bool(r[3]), int(r[2]), float(r[1])))[:4]
+        table = ", ".join(f"{lb} ${c:.0f}: {'dead' if d else f'-{n}'}" for lb, c, n, d in best)
+        if res.choice is not None:
+            outcome = (f"defend {res.choice.label} ${res.choice.cost:.0f}: loses {res.choice_lost}"
+                       + (" (still dies)" if res.choice_dead else "") + f" vs {res.lost}"
+                       + (" (dies)" if res.dead else ""))
+        else:
+            outcome = f"no purchase beats none ({res.lost} lives" + (", dies" if res.dead else "") + ")"
+        wall = (tm.run_ms / 1000.0) if tm is not None and tm.run_ms is not None else time.perf_counter() - f["t0"]
+        self.thinks.append(ThinkRecord(kind="scan", tick=tick, round=rnd, forks=int(res.forks), ticks=int(res.ticks),
+                                       max_fork_ticks=int(res.horizon), wall_s=wall,
+                                       outcome=f"{outcome} [{f['n']} candidates, ${f['cash']:.0f}; best: {table}]"))
+        self.orders.append(f"t{obs.tick} r{obs.round} scan search t{tick}: {outcome} [{len(res.table)} forked; "
+                           f"best: {table}]")
+        cur = self._scan
+        if res.choice is None or cur is None or not cur.failing:
+            return
+        need = self._need
+        if need is not None and need.source == "scan":
+            return
+        self.spend_stats["scan_buys"] = self.spend_stats.get("scan_buys", 0) + 1
+        self._scan_acts = {repr(a) for a in res.choice.actions}
+        self._set_need(obs, res.choice, int(obs.tick), "scan", ("field",))
 
     def _checkpoint_rounds(self) -> frozenset[int]:
         """``SearchConfig.checkpoint_rounds`` as a set of rounds."""
@@ -3201,7 +3417,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._threat_status = "safe" if rep.safe else "accept"
                     self._danger_until = -1
                     self._danger_field_until = -1
-                    if self._need is not None and self._need.source != "checkpoint":
+                    if self._need is not None and self._need.source not in ("checkpoint", "scan"):
                         self._drop_need(obs, f"the report at t{rep.tick} holds without it")
                     continue
                 if getattr(rep, "status", None) == "unresolved":
@@ -4314,7 +4530,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         line = set(getattr(self.cfg, "towers", ()) or ())
         return tuple(t for t in self.info.my_towers if t not in MANUAL_AIM_TOWERS or t in line)
 
-    def _defence_candidates(self, obs: "Observation", belief: Any) -> list["DefenceCandidate"]:
+    def _defence_candidates(self, obs: "Observation", belief: Any, *, cap: float | None = None,
+                            limit: int | None = None) -> list["DefenceCandidate"]:
+        """The fix table's candidates (the line's next defence steps, one upgrade of a defence tower, a new tower).
+        ``cap``: the dearest candidate (default the cash plus ``fix_cash_payouts`` payouts); ``limit``: how many are
+        kept (default ``fix_candidates``). [dec-defence] The field survival scan passes the cash it may spend now and
+        its own, larger limit (its table must reach the dear upgrade that holds: E10 match 4, the Ace's 2/3 at $3,300
+        was the eighth cheapest of the table)."""
         from bloonsim.analysis.eco import step_cost
         from bloonsim.decision.reactions import upgrades_native
         from bloonsim.decision.search import DefenceCandidate
@@ -4324,7 +4546,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         econ = set(self.cfg.defence.economy_towers)
         cash = float(obs.me.cash or 0.0)
-        cap = cash + cfg.fix_cash_payouts * float(obs.me.income or 0.0)
+        if cap is None:
+            cap = cash + cfg.fix_cash_payouts * float(obs.me.income or 0.0)
         out: list[DefenceCandidate] = []
         seen: set[tuple] = set()
 
@@ -4410,7 +4633,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         plan = [c for c in out if c.kind == "plan"]
         extra = [c for c in out if c.kind != "plan"]
         keep = plan[: cfg.fix_max_plan_steps] + extra
-        return keep[: max(1, cfg.fix_candidates)]
+        return keep[: max(1, cfg.fix_candidates if limit is None else int(limit))]
 
     # ------------------------------------------------------------------ checkpoints (B2, flag checkpoint_reserve)
     def _checkpoint_plan(self, obs: "Observation", belief: Any) -> Any:

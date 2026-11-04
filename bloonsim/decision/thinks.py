@@ -33,16 +33,17 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 __all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "PERIODIC_KINDS", "PRIORITY", "ROLE", "SOFT_NATIVE_PREFIXES",
            "THINK_MODES", "ThinkContext", "ThinkInput", "ThinkOutput", "ThinkRunner", "ThinkTicket", "ThinkTiming",
            "early_defence", "pool_delta", "pool_snapshot", "prefer_plan_step", "race_deaths", "race_kill_tick",
-           "run_curve", "run_kill", "run_loop", "run_query", "run_threat", "soft_native_error", "ticket"]
+           "run_curve", "run_kill", "run_loop", "run_query", "run_scan", "run_threat", "soft_native_error", "ticket"]
 
 THINK_MODES = ("inline", "deferred")
 #: think kinds (a ticket's ``kind``)
-KINDS = ("threat", "event", "survive", "kill", "counter", "curve", "loop")
+KINDS = ("threat", "event", "survive", "kill", "counter", "curve", "loop", "scan")
 #: the declog role of a kind (``ThinkTicket.query_id`` = "<role>@<launch tick>", the decision log's query id)
 ROLE = {"threat": "threat", "event": "event", "survive": "survive", "kill": "kill", "counter": "kill",
-        "curve": "curve", "loop": "loop"}
-#: 0 event / survive / counter (and a rush event's kill think), 1 periodic threat / kill / curve, 2 loop
-PRIORITY = {"event": 0, "survive": 0, "counter": 0, "threat": 1, "kill": 1, "curve": 1, "loop": 2}
+        "curve": "curve", "loop": "loop", "scan": "scan"}
+#: 0 event / survive / counter (and a rush event's kill think) / the field survival scan's search, 1 periodic threat /
+#: kill / curve, 2 loop
+PRIORITY = {"event": 0, "survive": 0, "counter": 0, "scan": 0, "threat": 1, "kill": 1, "curve": 1, "loop": 2}
 #: the kinds a rush event supersedes (``SearchPlayer._think``: queued, running or finished-not-applied tickets)
 PERIODIC_KINDS = frozenset({"threat", "kill", "curve", "loop"})
 EVENT_KINDS = frozenset({"event", "survive", "counter"})
@@ -427,6 +428,23 @@ def no_purchase_forks(q: Any) -> int:
     tail = "|" + NO_FIX_LABEL
     return sum(1 for r in (getattr(q, "fork_records", None) or ())
                if str((getattr(r, "question", None) or {}).get("reaction_set") or "").endswith(tail))
+
+
+def run_scan(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
+    """[dec-defence] The field survival scan's purchase search (``vulnfinder.scan_fix`` on ``inp.params``, the
+    no-purchase fork the decider ran passed as ``base``; the forks on ``ctx.forks``)."""
+    from bloonsim.decision.vulnfinder import scan_fix
+
+    out = ThinkOutput()
+    p = dict(inp.params)
+    n0 = int(p["base"].forks) if p.get("base") is not None else 0
+    t0 = int(p["base"].ticks) if p.get("base") is not None else 0
+    me = int(p.pop("me"))
+    cands = p.pop("candidates")
+    res = scan_fix(inp.state, me, ctx.gd, cands, executor=ctx.forks, should_stop=stop, **p)
+    out.spends.append(("scan", int(res.forks) - n0, int(res.ticks) - t0))
+    out.answer = res
+    return out
 
 
 def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
