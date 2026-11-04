@@ -72,6 +72,11 @@ launch_traced.py`` imports this module when it runs under a plain ``python3``).
                  occlusion, occlusion_visible); hide_pump: on (bool), note (the dylib calls the game's HTTP manager
                  itself while the hidden window's frame is stalled, harvest only); hide_warning: mode, note
                  (``policy``: this game quits when its window is ordered out)
+  ui_*           the UI-tree segment (feature ``ui``): ui_armed (name, bytes, slots, widgets, image (lo, hi)), ui_off
+                 (reason: off, invalid name, shm / mmap / RTTI failure), ui_geometry (ok, method: ``ivars`` /
+                 ``reshape formula`` / ``frames only`` / None, note), ui_overlay (hooked False, note: no overlay
+                 flag), ui_selfcheck / ui_walk (text: the self-check rows, the periodic walk stats), ui_warning (text:
+                 ``ui tree:`` no top screen / no buttons, other ``ui:`` problems)
   warning        text (zlib failure, net ticks off the game thread, a skipped hook, an unknown feature name)
   other          text (a line no pattern knows; never raised on)
   ============== ==================================================================================================
@@ -201,6 +206,9 @@ _HIDE_ON_SCREEN = re.compile(r"\bon screen (\d+)x(\d+) px \(([^)]*)\)")
 _HIDE_VISIBLE = re.compile(r"\bvisible=(\d)")
 _HIDE_OCCLUSION = re.compile(r"\bocclusion (0x[0-9a-fA-F]+|0) \(visible bit (\d)\)")
 _HIDE_WINDOW_MODES = ("offscreen", "invisible")
+#: ui-tree: the UI-tree segment, its window geometry, the overlay hook and the self-check / walk stats (recorder.cpp ui_*)
+_UI_ARMED = re.compile(r"^ui (\S+) armed \((\d+) bytes: (\d+) slots x (\d+) widgets, image (\S+)-(\S+)\)$")
+_UI_GEO_METHOD = re.compile(r"^ui geometry \(([^)]*)\): (.*)$")
 
 
 def _hide_window(note: str) -> dict[str, Any]:
@@ -370,6 +378,26 @@ def parse_line(line: str) -> LogEvent | None:
             return ev("hide", mode=m.group(1), ok=m.group(2) == "applied", note=m.group(3), **extra)
         if m := _HIDE_WARN.match(text):
             return ev("hide_warning", mode=m.group(1), note=m.group(2))
+    if text.startswith(("ui ", "ui:")):
+        if m := _UI_ARMED.match(text):
+            return ev("ui_armed", name=m.group(1), bytes=int(m.group(2)), slots=int(m.group(3)),
+                      widgets=int(m.group(4)), image=(m.group(5), m.group(6)))
+        if "ui segment off" in text or text.startswith("ui segment name "):
+            return ev("ui_off", reason=text)
+        if text.startswith("ui geometry unavailable: "):
+            return ev("ui_geometry", ok=False, method=None, note=text[len("ui geometry unavailable: "):])
+        if m := _UI_GEO_METHOD.match(text):
+            return ev("ui_geometry", ok=True, method=m.group(1), note=m.group(2))
+        if text.startswith("ui geometry: "):
+            return ev("ui_geometry", ok=True, method=None, note=text[len("ui geometry: "):])
+        if "overlay callback" in text:
+            return ev("ui_overlay", hooked=False, note=text.split(": ", 1)[-1])
+        if text.startswith("ui self-check: "):
+            return ev("ui_selfcheck", text=text[len("ui self-check: "):])
+        if text.startswith("ui walk: "):
+            return ev("ui_walk", text=text[len("ui walk: "):])
+        if text.startswith(("ui tree: ", "ui: ")):
+            return ev("ui_warning", text=text.split(": ", 1)[1])
     if any(w in text for w in _WARNINGS) or _HOOK_SKIPPED.match(text):
         return ev("warning", text=text)
     return ev("other", text=text)

@@ -1753,6 +1753,23 @@ def _loadout_arg(s: str) -> tuple[str, ...]:
         raise argparse.ArgumentTypeError(str(e)) from e
 
 
+def _live_loadout_arg(s: str) -> tuple[str, ...]:
+    """``arena --loadout``: :func:`_loadout_arg` plus [live-no-manual-aim]: a tower of ``loadouts.MANUAL_AIM_TOWERS``
+    (the bot cannot aim it live; owner rule 2026-11-03) is refused at the command line, before any lock or launch."""
+    import argparse
+
+    from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
+
+    towers = _loadout_arg(s)
+    banned = [t for t in towers if t in MANUAL_AIM_TOWERS]
+    if banned:
+        raise argparse.ArgumentTypeError(
+            f"loadout {','.join(towers)}: {', '.join(banned)} is a manual-aim tower (loadouts.MANUAL_AIM_TOWERS: "
+            f"{', '.join(MANUAL_AIM_TOWERS)}); the live bot plays no manual-aim tower (owner rule 2026-11-03). "
+            "Pick other towers or leave --loadout out for the bot's own loadout table")
+    return towers
+
+
 def default_live_loadout() -> tuple[str, ...]:
     """The practice / arena ``--loadout`` default: the loadout table's choice (no table row for ``practice``: the
     pooled row) with the manual-aim towers' rows skipped ([live-no-manual-aim] ``loadouts.MANUAL_AIM_TOWERS``,
@@ -1794,7 +1811,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                          "nav/, --once-file nav/arena_once.json, --summary summary.json, --latency-log lat.jsonl, "
                          "--decision-log dec.jsonl.gz, --actuation-log act.jsonl, the reading reading.md. One match "
                          "per session dir")
-    ar.add_argument("--loadout", type=_loadout_arg, default=None, help="as practice's (the arena lobby's picker)")
+    ar.add_argument("--loadout", type=_live_loadout_arg, default=None,
+                    help="as practice's (the arena lobby's picker); a manual-aim tower (DartlingGun, MortarTower) is "
+                         "refused")
     ar.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     ar.add_argument("--nav-dir", default=None, help="the navigation's log (default <session dir>/nav)")
     ar.add_argument("--shots-dir", default="screen_calibration/lobby",

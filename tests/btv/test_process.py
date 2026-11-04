@@ -513,8 +513,9 @@ def _c_formats(src: str) -> list[str]:
 
 def _render(fmt: str) -> str:
     vals = {"d": "1", "u": "3", "zu": "5", "llu": "7", "lx": "1a", "#lx": "0x1a2b", "#llx": "0x3c4d", "s": "text",
-            "ld": "4", ".1f": "1.5"}
-    return re.sub(r"%(\.1f|#?(?:ll|l|z)?[dusx])", lambda m: vals[m.group(1)], fmt)
+            "ld": "4", ".1f": "1.5", "#x": "0x5e", "x": "2f", "lld": "8", "lu": "6", "zd": "9"}
+    return re.sub(r"%[-+]?\d*(\.\d+f|#?(?:ll|l|z)?[dusx])",
+                  lambda m: "1.5" if m.group(1).endswith("f") else vals[m.group(1)], fmt)
 
 
 def test_every_recorder_format_string_is_typed():
@@ -582,6 +583,35 @@ def test_every_recorder_format_string_is_typed():
     assert sum(k == "replay" for k in kinds.values()) == 1
     assert sum(k == "replay_skip" for k in kinds.values()) == 6
     assert sum(k == "replay_off" for k in kinds.values()) == 2
+    # ui-tree: the UI-tree segment's lines
+    ui = {f: k for f, k in kinds.items() if f.startswith(("ui ", "ui:"))}
+    assert ui and all(k.startswith("ui_") for k in ui.values()), ui
+    assert {"ui_armed", "ui_off", "ui_geometry", "ui_overlay", "ui_selfcheck", "ui_walk", "ui_warning"} <= \
+        set(ui.values()), set(ui.values())
+    assert sum(k == "ui_armed" for k in ui.values()) == 1 and sum(k == "ui_geometry" for k in ui.values()) == 4
+    assert sum(k == "ui_overlay" for k in ui.values()) == 2
+
+
+def test_ui_lines():
+    """ui-tree: the segment / geometry / overlay / self-check lines parse to typed ``ui_*`` events."""
+    ev = P.parse_log(
+        "[2026-11-04 12:00:00] ui btdb_ui armed (1048576 bytes: 4 slots x 2048 widgets, image 0x100000-0x2000000)\n"
+        "[2026-11-04 12:00:00] ui segment off (BTDB_TRACE_UI=off)\n"
+        "[2026-11-04 12:00:01] ui geometry: NSGLView ivar encodings inputScale 'f' inputOffset '{CVec2=ff}' "
+        "trueHeight 'i' trueWidth 'i' targetRes '{CVec2=ff}'\n"
+        "[2026-11-04 12:00:01] ui geometry (ivars): inputScale 1.0000 inputOffset (0.00, 0.00) trueHeight 768\n"
+        "[2026-11-04 12:00:01] ui geometry unavailable: no NSGLView\n"
+        "[2026-11-04 12:00:02] ui: overlay callback slot 0x10 holds 0x20, expected 0x30: no overlay flag\n"
+        "[2026-11-04 12:00:05] ui self-check: top screen CMainMenuScreen: 12 button-like widgets, 10 named\n"
+        "[2026-11-04 12:00:05] ui tree: no buttons on CLobbyScreen -- THE UI TREE CANNOT DRIVE THIS SCREEN (3 "
+        "widgets on it)\n"
+        "[2026-11-04 12:00:10] ui walk: 600 walks, mean 120.0 us\n")
+    assert [e.kind for e in ev] == ["ui_armed", "ui_off", "ui_geometry", "ui_geometry", "ui_geometry", "ui_overlay",
+                                    "ui_selfcheck", "ui_warning", "ui_walk"]
+    assert (ev[0]["name"], ev[0]["bytes"], ev[0]["slots"], ev[0]["widgets"]) == ("btdb_ui", 1048576, 4, 2048)
+    assert ev[3]["method"] == "ivars" and ev[3]["ok"] and ev[4]["ok"] is False and ev[4]["note"] == "no NSGLView"
+    assert ev[2]["method"] is None and ev[2]["note"].startswith("NSGLView ivar encodings")
+    assert ev[7]["text"].startswith("no buttons on CLobbyScreen")
 
 
 def test_replay_lines():

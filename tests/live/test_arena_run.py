@@ -13,6 +13,7 @@ second invocation is refused.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,8 +36,9 @@ LOBBY = MM + ("CLobbyScreen",)
 HUD = ("CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CIncomeBoostScreen_Tablet")
 END = HUD + ("CEndGameScreen",)
 READY_ART = {"lobby_screen/ready_icon": (1013.9, 712.4, 0.92)}
-LOADOUT = ("BananaFarm", "DartlingGun", "GlueGunner")
-#: BananaFarm and GlueGunner on picker page 1, DartlingGun on page 2: two page turns + three cards
+#: no manual-aim tower ([live-no-manual-aim]: ``arena --loadout`` refuses one)
+LOADOUT = ("BananaFarm", "HeliPilot", "GlueGunner")
+#: BananaFarm and GlueGunner on picker page 1, HeliPilot on page 2: two page turns + three cards
 PICK_INPUTS = 5
 
 
@@ -732,6 +734,25 @@ def test_default_loadout_has_no_manual_aim_tower(tmp_path, mode_file):
     assert any(s.startswith(f"loadout: {','.join(lo)} ") for s in lines), lines
 
 
+@pytest.mark.parametrize("loadout,banned", [("BananaFarm,DartlingGun,GlueGunner", "DartlingGun"),
+                                            ("MortarTower", "MortarTower"),
+                                            ("DartlingGun,MortarTower", "DartlingGun, MortarTower")])
+def test_an_explicit_manual_aim_loadout_is_refused_at_the_cli(tmp_path, mode_file, capsys, loadout, banned):
+    """[live-no-manual-aim] ``arena --loadout`` with a Dartling / Mortar is a usage error (exit 2) before any lock,
+    session dir or launch; the message names the tower and the rule."""
+    import bloonsim.live.run as R
+
+    store = {}
+    with pytest.raises(SystemExit) as e:
+        R.main(_arena_args(tmp_path, *GO, "--loadout", loadout), out=lambda s: None, confirm=no_stdin,
+               arena_game=factory_for([], store))
+    assert e.value.code == 2 and "launches" not in store
+    err = capsys.readouterr().err
+    assert f"{banned} is a manual-aim tower" in err and "no manual-aim tower" in err
+    assert not (tmp_path / "nav" / "arena_once.json").exists()
+    assert R._live_loadout_arg("BananaFarm,HeliPilot,GlueGunner") == LOADOUT
+
+
 def test_arena_launch_enter_session_leave_quit_and_never_a_second_match(monkeypatch, tmp_path, mode_file):
     import bloonsim.live.run as R
 
@@ -1323,3 +1344,431 @@ def test_lazy_tree_and_the_ui_window_input():
     with pytest.raises(ValueError, match=r"window geometry is unknown \(no input mapping"):
         R.UIWindowInput(inner, nomap).click(512.0, 412.0)
     assert sent == [(512.0, 412.0), (512.0, 412.0)]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# arena --ui end to end on a fake game: the real menu record -> select play -> observe_rooms_3's carousel (paged left
+# to RoomYellow) -> matchmaking -> the lobby (a derived picker: each pick read back from the slots) -> READY -> the
+# rules popup -> the match (a fake feed of a few frames, a fake enactor) -> the end screen's Home -> the rematch
+# lobby's Quit -> the main menu -> quit. Every widget is located in the tree; nothing is captured, no key is sent
+# ------------------------------------------------------------------------------------------------------------------
+#: the lobby picker's two pages (BananaFarm / GlueGunner on the first, HeliPilot on the second: two page turns)
+PICKER_PAGES = (("DartMonkey", "TackTower", "BananaFarm", "GlueGunner", "SniperMonkey", "NinjaMonkey"),
+                ("MonkeyAce", "HeliPilot", "DartlingGun", "MortarTower", "Bloonchipper", "MonkeyVillage"))
+#: a club room / an ad / the rematch lobby's join-club, rematch and double-prize buttons: never pressed
+NEVER_PRESSED = re.compile(r"(?i)club|watchad|rematch|doubleprize")
+
+
+class ArenaUIGame:
+    """The game as its UI tree shows it, reacting to presses (window points, hit-tested against the current tree):
+    ``rooms`` (:class:`test_navigator2.CarouselGame`: the real menu and select play records, then observe_rooms_3's
+    carousel; RoomYellow -> matchmaking 3 s -> the lobby), ``lobby`` (the derived CLobbyScreen: picker cards ``Tower``
+    with their tower, slots ``TowerLoadout`` filled 0.3 s after a card press, NextPage / PrevPage turning the page
+    0.2 s later and disabled at the ends, READY greyed 0.3 s after its press, the match 2 s after), ``rules`` (the
+    HUD under CRuleSetPopup; Continue -> the bare HUD 1 s later), ``hud`` (until the feed's last frame:
+    :meth:`end_match`), ``end`` (CEndGameScreen; Home -> the rematch lobby), ``rematch`` (the derived bare CLobbyScreen;
+    its Quit -> the main menu), ``menu`` (the real main menu record)."""
+
+    def __init__(self, clock) -> None:
+        self.clock = clock
+        self.cat = N2T.S.default_catalogue()
+        self._lobby_from = U_snapshot({"tick": 0, "screens": [{"cls": "CLobbyScreen"}]})  # the carousel's hand-off
+        self.rooms = N2T.CarouselGame(clock, before=N2T.menus_before(), on_press={
+            "RoomYellow": [(N2T.matchmaking_snapshot(), "time", 3.0), (self._lobby_from, "end", 0.0)]})
+        self.phase = "rooms"
+        self.page = 0
+        self.slots: list[str | None] = [None, None, None]
+        self.ready_greyed = False
+        self.due: list[tuple[float, object]] = []
+        self.presses: list[tuple[str, str]] = []  # (phase, the pressed widget's name; '' = nothing hit)
+        self.picks: list[str] = []  # the towers of the pressed picker cards
+        self.phases = ["rooms"]
+        self._cache: dict[tuple, object] = {}
+        self.closed = 0
+
+    # ---- the clock ----
+    def _later(self, s: float, fn) -> None:
+        self.due.append((self.clock() + s, fn))
+
+    def _go(self, phase: str) -> None:
+        self.phase = phase
+        self.phases.append(phase)
+
+    def _step(self) -> None:
+        now = self.clock()
+        for d in sorted((d for d in self.due if d[0] <= now), key=lambda d: d[0]):
+            self.due.remove(d)
+            d[1]()
+
+    def end_match(self) -> None:
+        """The feed's last frame (game over): the end screen is up."""
+        if self.phase == "hud":
+            self._go("end")
+
+    # ---- the tree ----
+    def _lobby(self) -> object:
+        key = ("lobby", self.page, tuple(self.slots), self.ready_greyed)
+        if key not in self._cache:
+            cards = [{"cls": "CTowerButton", "name": "Tower", "button": True, "rect": [60 + 65 * i, 120, 56, 56],
+                      "extra": {"tower": t}} for i, t in enumerate(PICKER_PAGES[self.page])]
+            slots = [{"cls": "CTowerButton", "name": "TowerLoadout", "button": True, "rect": [60 + 70 * i, 250, 56, 56],
+                      "extra": {"tower": t} if t else {"empty": True}} for i, t in enumerate(self.slots + [None])]
+            btns = [{"cls": "CSpriteChangeButton", "name": "PrevPage", "button": True, "rect": [16, 136, 30, 40],
+                     "enabled": self.page > 0},
+                    {"cls": "CSpriteChangeButton", "name": "NextPage", "button": True, "rect": [466, 136, 30, 40],
+                     "enabled": self.page < len(PICKER_PAGES) - 1},
+                    {"cls": "CFlashingButton", "name": "Ready", "button": True, "rect": [380, 330, 100, 40],
+                     "enabled": not self.ready_greyed, "extra": {"grey": self.ready_greyed},
+                     "children": [{"cls": "CTextObject", "text": "READY!", "button": False,
+                                   "rect": [380, 330, 100, 40]}]},
+                    {"cls": "CFlashingButton", "name": "Quit", "button": True, "rect": [20, 330, 100, 40]}]
+            self._cache[key] = U_snapshot(
+                {"tick": 500 + len(self._cache), "screens": [{"cls": "CMainMenuScreen", "widgets": [], "children": [
+                    {"cls": "CLobbyScreen", "widgets": cards + slots + btns}]}]}, geometry=N2T.REAL_GEOM)
+        return self._cache[key]
+
+    def _phase_snapshot(self) -> object:
+        p = self.phase
+        if p == "lobby":
+            return self._lobby()
+        if p not in self._cache:
+            self._cache[p] = {
+                "rules": lambda: N2T.hud_snapshot(rules=True, tick=900),
+                "hud": lambda: N2T.hud_snapshot(tick=901),
+                "end": lambda: N2T.hud_snapshot(end=True, tick=902),
+                "rematch": lambda: N2T.derived_snapshot(self.cat, "CLobbyScreen", tick=903),
+                "menu": lambda: N2T.U.load_record(N2T.REAL_MENU_FIXED),
+            }[p]()
+        return self._cache[p]
+
+    def snapshot(self):
+        self._step()
+        if self.phase == "rooms":
+            s = self.rooms.snapshot()
+            if s is not self._lobby_from:
+                return s
+            self._go("lobby")
+        return self._phase_snapshot()
+
+    def to_window(self, x: float, y: float):
+        return N2T.U.game_to_window(x, y, self.snapshot().geometry)
+
+    def close(self) -> None:
+        self.closed += 1
+
+    # ---- input ----
+    def press(self, x: float, y: float) -> None:
+        if self.phase == "rooms":
+            self.rooms.press(x, y)
+            self.presses.append(("rooms", self.rooms.presses[-1][0]))
+            return
+        s = self.snapshot()
+        gx, gy = N2T.U.window_to_game(x, y, s.geometry)
+        hits = [w for w in s.widgets if w.button and w.visible and w.enabled and w.rect.contains(gx, gy)]
+        w = max(hits, key=lambda h: h.depth) if hits else None
+        name = w.name if w is not None else ""
+        self.presses.append((self.phase, name))
+        p = self.phase
+        if p == "lobby" and name == "Tower":
+            t = w.extra["tower"]
+            self.picks.append(t)
+
+            def pick(t=t):
+                if t not in self.slots and None in self.slots:
+                    self.slots[self.slots.index(None)] = t
+            self._later(0.3, pick)
+        elif p == "lobby" and name in ("NextPage", "PrevPage"):
+            self._later(0.2, lambda d=1 if name == "NextPage" else -1: setattr(self, "page", self.page + d))
+        elif p == "lobby" and name == "Ready":
+            self._later(0.3, lambda: setattr(self, "ready_greyed", True))
+            self._later(2.0, lambda: self._go("rules"))
+        elif p == "rules" and name == "Continue":
+            self._later(1.0, lambda: self._go("hud"))
+        elif p == "end" and name == "Home":
+            self._later(1.0, lambda: self._go("rematch"))
+        elif p == "rematch" and name == "Quit":
+            self._later(1.0, lambda: self._go("menu"))
+
+
+def U_snapshot(d: dict, **kw):
+    return N2T.U.snapshot_from_json(d, **kw)
+
+
+class ArenaUIInput:
+    """The navigation's input: every click goes to the game's hit test; a key is recorded (none may come)."""
+
+    def __init__(self, game: ArenaUIGame) -> None:
+        self.game = game
+        self.clicks: list[tuple[float, float]] = []
+        self.keys: list[str] = []
+
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self.clicks.append((x, y))
+        self.game.press(x, y)
+
+    def move(self, x: float, y: float) -> None:
+        pass
+
+    def key(self, name: str) -> None:
+        self.keys.append(name)
+
+
+def _st(tick: int, my_lives: int, opp_lives: int, over: int) -> SimpleNamespace:
+    """One feed state: the snapshot frames RunFeed's game-over check reads and the Observation final_state reads."""
+    frames = {s: SimpleNamespace(tick=tick, frame={"over1": 0, "over2": over}, player={"lives": lv})
+              for s, lv in ((0, my_lives), (1, opp_lives))}
+    obs = SimpleNamespace(tick=tick, round=3 + tick // 300, me=SimpleNamespace(lives=my_lives, cash=650.0),
+                          opponent=SimpleNamespace(lives=opp_lives, cash=420.0),
+                          my_board=SimpleNamespace(towers=[object(), object()]),
+                          opponent_board=SimpleNamespace(towers=[object()]))
+    return SimpleNamespace(tick=tick, observation=obs, estimate=SimpleNamespace(snapshot=SimpleNamespace(frames=frames)))
+
+
+def test_arena_ui_end_to_end_menu_rooms_lobby_match_end_rematch_menu_quit(monkeypatch, tmp_path, mode_file):
+    """``arena --ui`` from the launch to the quit on the fake game above: the room is entered by RoomYellow after
+    paging, the picks are read back from the slots, the rules popup closed by Continue, the match played on the fake
+    feed (game over on its last frame: a win), left by the end screen's Home and the rematch lobby's Quit; the once
+    file says the match started, the session dir holds the summary and the reading, exit 0. No capture, no key (no
+    Escape), no press of a club / ad / rematch button."""
+    import bloonsim.live.enact_ui as EU
+    import bloonsim.live.feed as LF
+    import bloonsim.live.loop as LL
+    import bloonsim.live.run as R
+    import bloonsim.match.match as MM_
+    from bloonsim.live.actuate import GuardResult
+    from bloonsim.screen import backends as B
+    from bloonsim.screen import imaging
+
+    captures: list[str] = []
+
+    def no_capture(what):
+        def f(*a, **k):
+            captures.append(what)
+            raise AssertionError(f"a capture on the --ui path: {what}")
+        return f
+
+    monkeypatch.setattr(PR, "wait_window_onscreen", no_capture("wait_window_onscreen"))
+    monkeypatch.setattr(B, "list_windows", no_capture("list_windows"))
+    monkeypatch.setattr(B, "find_game_window", no_capture("find_game_window"))
+    monkeypatch.setattr(imaging, "save_png", no_capture("save_png"))
+    monkeypatch.setattr(PR, "activate_pid", no_capture("activate_pid"))
+
+    sdir = tmp_path / "arena_ui"
+    store: dict = {}
+
+    def factory(nav_dir, **kw):
+        store.setdefault("launches", []).append(kw)
+        clock = N2T.Clock()
+        ui = ArenaUIGame(clock)
+        inp = ArenaUIInput(ui)
+        proc = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU")])
+        w = world(proc, clock, FakeTrace(proc, list(LOADOUT) + ["MonkeyVillage"], place_after=999))
+        w.grab = no_capture("world.grab")
+        log = Log()
+        pg = PR.PracticeGame(w, nav_dir, log, echo=None, timeouts=kw.get("timeouts"))
+        for name in ("grab", "save", "keep", "find", "steady_grab", "shot", "main_menu"):
+            setattr(pg.nav, name, no_capture(f"nav.{name}"))
+        pg.ui_tree, pg.ui_input = ui, inp
+        store.update(ui=ui, inp=inp, proc=proc, game=pg, log=log, clock=clock)
+        return pg
+
+    # the match: the recorder's trace (planted), the guard (planted OK), the in-process ring (a fake), the feed and
+    # the enactor (fakes), the player and the loop (fakes that step the feed and submit one action per frame)
+    trace = sdir / "traces" / "validation" / "btdb_planted_Arena_m1.btrace"
+    trace.parent.mkdir(parents=True)
+    trace.write_bytes(b"x")
+    reader = SimpleNamespace(path=str(trace), header={"match": {"index": 1, "live_online": True}}, closed=0)
+    reader.close = lambda: setattr(reader, "closed", reader.closed + 1)
+    imp = SimpleNamespace(gd=None, ms=None, ctx=SimpleNamespace(
+        names=("planted names",), rects=[(0.0, 240.0, 0.0, 320.0), (0.0, 240.0, 0.0, 320.0)],
+        config=SimpleNamespace(map_name="park", mode="Arena")))
+    opened = []
+
+    def opener(trace_arg, **kw):
+        opened.append(kw)
+        return reader, imp, 0
+
+    guards = []
+
+    def guard(rd, **kw):
+        guards.append(kw)
+        return GuardResult(True, "planted: the one live online Arena match (test)", mode="Arena")
+
+    monkeypatch.setattr(R, "guard_reader", guard)
+
+    class Ring:
+        made = []
+
+        def __init__(self):
+            Ring.made.append(self)
+            self.events = []
+
+        def status(self):
+            return True, ""
+
+        def click(self, x, y, button="left"):
+            self.events.append(("click", x, y))
+
+        def key(self, name):
+            self.events.append(("key", name))
+
+    monkeypatch.setattr(R, "InProcBackend", Ring)
+    STATES = [_st(100, 150, 150, 0), _st(160, 150, 120, 0), _st(220, 150, 40, 0), _st(280, 150, 0, 1)]
+
+    class Feed:
+        channel, source_kind = "ring", "memory"
+
+        def __init__(self, rd, im, slot, freshness=None):
+            assert rd is reader and im is imp and slot == 0
+            self.reader, self.i, self.t, self.last = rd, 0, 0.0, None
+            store["feed"] = self
+
+        def clock(self):
+            return self.t
+
+        def decision_kwargs(self):
+            return {"react_stamp_ticks": 30}
+
+        @property
+        def done(self):
+            return self.i >= len(STATES)
+
+        def step(self, timeout=5.0):
+            st = STATES[self.i]
+            self.i += 1
+            self.t += 1.0
+            self.last = st
+            if self.i == len(STATES):
+                store["ui"].end_match()
+            return st
+
+    monkeypatch.setattr(LF, "MemoryFeed", Feed)
+
+    class Actuator:
+        def __init__(self):
+            self.disarmed, self.session, self.rows = None, None, 0
+
+        def disarm(self, reason):
+            self.disarmed = self.disarmed or reason
+
+        def idle(self):
+            return True
+
+        def summary(self):
+            return {"rows": self.rows, "ok": self.rows, "by_kind": {"Planted": self.rows}, "dry_run": False}
+
+    class Enactor:
+        def __init__(self, feed, ui, to_window, backend, gd, **kw):
+            self.feed, self.ui, self.backend, self.kw = feed, ui, backend, kw
+            self.actuator = Actuator()
+            self.submitted, self.closed = [], 0
+            store["enactor"] = self
+
+        def submit(self, action, *, tick, obs=None, decision=0, early=False):
+            self.submitted.append((tick, action))
+            self.actuator.rows += 1
+
+        def poll(self):
+            return []
+
+        def close(self):
+            self.closed += 1
+
+        def summary(self):
+            return self.actuator.summary()
+
+    monkeypatch.setattr(EU, "UIEnactor", Enactor)
+    monkeypatch.setattr(MM_, "match_info", lambda ms, gd, slot: SimpleNamespace(slot=slot))
+    monkeypatch.setattr(LL, "make_search_player", lambda *a, **kw: SimpleNamespace(forks=None))
+
+    class Loop:
+        def __init__(self, feed, player, enactor, clock, *, stop_fn=None, **kw):
+            self.feed, self.enactor, self.stop_fn = feed, enactor, stop_fn
+            self.log = SimpleNamespace(session=None)
+            self.first_tick = self.last_tick = None
+            self.frames, self.stops = 0, []
+            store["loop"] = self
+
+        def run(self, *, seconds=None, max_ticks=None):
+            while not self.feed.done:
+                st = self.feed.step(timeout=1.0)
+                self.frames += 1
+                self.first_tick = self.first_tick if self.first_tick is not None else st.tick
+                self.last_tick = st.tick
+                why = self.stop_fn() if self.stop_fn is not None else None
+                self.stops.append(why)
+                if why is None:
+                    self.enactor.submit("planted action", tick=st.tick, obs=st.observation, decision=self.frames)
+            return {}
+
+        def on_results(self, results):
+            pass
+
+        def summary(self):
+            return {"decisions": self.frames, "frames": self.frames}
+
+    monkeypatch.setattr(LL, "LiveLoop", Loop)
+    calls = []
+    monkeypatch.setattr(R, "_match_reading_tool", lambda: _fake_tool(calls))
+
+    lines = []
+    args = ["arena", "--ui", "--session-dir", str(sdir), "--workers", "0", "--shots-dir", str(tmp_path / "shots"),
+            "--quiet", *GO, "--loadout", ",".join(LOADOUT)]
+    rc = R.main(args, opener=opener, out=lines.append, confirm=no_stdin, arena_game=factory,
+                ui_tree=lambda names=None: store["ui"])
+    assert rc == R.EXIT_OK, lines
+    ui, inp, proc, log = store["ui"], store["inp"], store["proc"], store["log"]
+
+    # the walk: every screen in order, one RoomYellow press after paging left, the picks read back, Continue, Home, Quit
+    assert ui.phases == ["rooms", "lobby", "rules", "hud", "end", "rematch", "menu"]
+    room_presses = [n for p, n in ui.presses if p == "rooms"]
+    assert room_presses[:2] == ["before:CMainMenuScreen", "before:CMainMenuScreen"]
+    assert room_presses[2:] == ["PrevCard"] * 7 + ["RoomYellow"]
+    assert ui.slots == list(LOADOUT) and ui.ready_greyed
+    lobby = [n for p, n in ui.presses if p == "lobby"]
+    # in the loadout's order: BananaFarm (page 1), HeliPilot (NextPage), GlueGunner (PrevPage), each read back from
+    # the slots before the next one (one card press each), then READY
+    assert lobby == ["Tower", "NextPage", "Tower", "PrevPage", "Tower", "Ready"], lobby
+    assert ui.picks == list(LOADOUT)
+    assert [n for p, n in ui.presses if p not in ("rooms", "lobby")] == ["Continue", "Home", "Quit"]
+    goals = [(r["step"], r["ok"], r["role"]) for r in log.kinds("ui_goal")]
+    assert goals == [("enter arena", True, "lobby"), ("pick loadout", True, "lobby"),  # READY greyed: done
+                     ("wait match start", True, "game"), ("leave match", True, "menu")], goals
+    steps = [r for r in log.kinds("nav_step")]
+    names = [s["widget"]["name"] for s in steps]
+    assert names == (["QuickPlay", "ArenaMode"] + ["PrevCard"] * 7 + ["RoomYellow"] + lobby
+                     + ["Continue", "Home", "Quit"])
+    assert not [n for _p, n in ui.presses if NEVER_PRESSED.search(n)] and not [n for n in names
+                                                                              if NEVER_PRESSED.search(n)]
+    assert not log.kinds("nav_stuck") and not log.kinds("nav_click_no_effect")
+    # no capture, no key (no Escape) anywhere, no input but the tree's clicks
+    assert captures == [] and inp.keys == [] and proc.inputs == [] and not log.kinds("capture")
+    assert len(inp.clicks) == len(ui.presses) == len(names)
+    # the match: the guard asked for online with the typed line, the ring built after it, the fake feed played out
+    assert len(opened) == 1 and opened[0]["trace_dir"] == str(sdir / "traces")
+    assert guards and guards[0]["allow_online"] is True and guards[0]["online_line"] == LINE
+    assert len(Ring.made) == 1 and Ring.made[0].events == []
+    en = store["enactor"]
+    assert en.kw["dry_run"] is False and en.kw["guard"].ok and en.kw["log_path"] == str(sdir / "act.jsonl")
+    assert en.kw["field_map"].rect == (0.0, 240.0, 0.0, 320.0) and en.ui is ui and en.closed == 1
+    assert [t for t, _a in en.submitted] == [100, 160, 220, 280] and store["loop"].stops == [None] * 4
+    assert en.actuator.disarmed and reader.closed == 1 and ui.closed == 1
+    # the session dir: the once file (the match started), the summary (session, ui, arena blocks), the reading
+    once = json.loads((sdir / "nav" / "arena_once.json").read_text())
+    assert once["started"] is True and once["attempts"] == 1 and once["lobby_reached"] is True
+    assert once["session_dir"] == str(sdir)
+    summ = json.loads((sdir / "summary.json").read_text())
+    assert summ["ended"] == "match ended" and summ["final"]["result"] == "win" and summ["guard"]["ok"]
+    assert summ["ui"]["stop_hook_hits"] == 0 and summ["ui"]["field_map"]["slot"] == 0 and summ["armed"] is True
+    assert summ["session"]["cmd"] == "arena" and summ["session"]["actions"] == 4
+    block = summ["arena"]
+    assert block["entered"] and block["lobby_reached"] and block["left"] == "ok" and block["quit"] == "term"
+    assert block["result"] == "win" and block["loadout"] == list(LOADOUT) and block["stop"] is None
+    assert block["loadout_seen"][:3] == list(LOADOUT) and block["session_dir"] == str(sdir)
+    assert calls == [(trace, sdir, True)]
+    text = (sdir / "reading.md").read_text()
+    assert f"with the trace `{trace.name}`" in text and "Class: **verdict**." in text
+    assert lines[-1].startswith(f"reading: {sdir / 'reading.md'} (class verdict")
+    assert {p.name for p in sdir.iterdir()} >= {"nav", "traces", "summary.json", "reading.md"}
+    assert proc.quit_calls == 1 and not proc.alive()
+    assert len(store["launches"]) == 1 and store["launches"][0]["allow_matchmaking"] is True

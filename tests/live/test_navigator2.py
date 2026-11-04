@@ -1868,6 +1868,59 @@ def test_a_popup_over_the_carousel_is_closed_only_by_its_derived_close(tmp_path)
     assert "no derived close" in e.value.why and [i for i, _t in tree.clicks] == [0, 1]
 
 
+def hud_snapshot(*, rules: bool = False, end: bool = False, tick: int = 1) -> U.Snapshot:
+    """A DERIVED match screen: CGameScreen > CGameHudScreen_Tablet with the HUD's named derived buttons (its Quit flag,
+    ...) and CInGameBorders, as bench_ui_2's logged match stack; ``rules``: CRuleSetPopup over it with its derived
+    buttons (Continue); ``end``: CEndGameScreen over it with its derived buttons (Home, ...). Positions are invented
+    (the HUD row at the bottom, the popup's in the centre)."""
+    cat = S.default_catalogue()
+    hud = derived_buttons(cat, "CGameHudScreen_Tablet", rect_of=lambda r, i: [10 + (i % 16) * 30, 350, 24, 20])
+    kids = [{"cls": "CGameHudScreen_Tablet", "widgets": hud}, {"cls": "CInGameBorders"}]
+    if rules:
+        kids.append({"cls": "CRuleSetPopup", "popup": True,
+                     "widgets": derived_buttons(cat, "CRuleSetPopup", rect_of=lambda r, i: [200 + i * 70, 260, 60, 24])})
+    if end:
+        kids.append({"cls": "CEndGameScreen",
+                     "widgets": derived_buttons(cat, "CEndGameScreen", rect_of=lambda r, i: [120 + i * 70, 200, 60, 30])})
+    return U.snapshot_from_json({"tick": tick, "screens": [{"cls": "CGameScreen", "widgets": [], "children": kids}]},
+                                geometry=REAL_GEOM, source="derived:CGameHudScreen_Tablet")
+
+
+def test_wait_match_start_closes_the_rules_popup_by_continue_and_is_done_only_on_the_bare_hud():
+    """The match opens under CRuleSetPopup: wait_match_start presses the popup's derived Continue (identity
+    CRuleSetPopup.Continue, never a HUD button), sends nothing until the click's effect shows (the popup leaves 1 s
+    later), and is ok only on the HUD with no popup (role game). A popup the click never removes is never ok."""
+    cat = S.default_catalogue()
+    over, bare = hud_snapshot(rules=True, tick=20), hud_snapshot(rules=False, tick=21)
+    c = cat.classify(over)
+    assert (c.role, c.screen_role, c.popup_cls) == ("popup_rules", "game", "CRuleSetPopup") and not c.clean
+    assert cat.classify(bare).clean and cat.classify(bare).role == "game"
+    assert "Continue" in {b["name"] for b in derived_buttons(cat, "CRuleSetPopup")}
+    hud_names = {b["name"] for b in derived_buttons(cat, "CGameHudScreen_Tablet")}
+    assert hud_names and "Quit" in hud_names
+
+    nav, tree, inp, clock = game_nav([(over, "click", 1.0), (bare, "end", 0.0)])
+    r = nav.wait_match_start()
+    assert r.ok and r.role == "game" and r.why == "the match is on, no popup over it"
+    steps = [s for s in nav.rows if s["kind"] == "nav_step"]
+    assert len(steps) == 1 and steps[0]["popup"] == "CRuleSetPopup" and steps[0]["widget"]["name"] == "Continue"
+    assert "CRuleSetPopup.Continue" in json.dumps(steps[0]), steps[0]
+    assert [i for i, _t in tree.clicks] == [0] and len(inp.clicks) == 1  # one click, on the popup frame
+    eff = [x for x in nav.rows if x["kind"] == "nav_click_effect"]
+    assert len(eff) == 1 and eff[0]["effect"] == "screen: the stack changed" and 0.9 <= eff[0]["after_s"] <= 1.2
+    assert clock.now >= 1.0  # done only after the popup left
+
+    # the game never takes the click: the popup stays, the goal is never ok (two clicks at most, then stuck)
+    nav, tree, inp, clock = game_nav([(over, "click", 1.0), (bare, "end", 0.0)], ignore=99)
+    try:
+        r = nav.wait_match_start()
+        assert not r.ok
+    except N.NavigationStuck as e:
+        assert e.role == "popup_rules"
+    assert len(inp.clicks) == 2 and tree.i == 0
+    assert [s["widget"]["name"] for s in nav.rows if s["kind"] == "nav_step"] == ["Continue", "Continue"]
+
+
 def test_every_goal_refuses_a_room_card_click_on_the_room_screen():
     """The guard of the loop: a goal other than enter_arena that ranks a card's enter button (reach matchmaking over
     the room_enter exit) is stuck before the click, never presses it."""
