@@ -183,21 +183,307 @@ class WindowInput:
 
 
 def _input_backend(armed: bool, guard: GuardResult | None, *, echo: bool = True,
-                   window: Callable[[], Any] | None = None) -> Any:
+                   window: Callable[[], Any] | None = None, wrap: Callable[[Any], Any] | None = None) -> Any:
     """The input backend: ``DryRunBackend`` unless ``armed``; armed only for a match whose ``OfflineGuard.check``
-    passed: the in-process ring (the only ``InProcBackend`` of ``bloonsim/live``) behind :class:`WindowInput`, once
-    its segment is live (``InProcBackend.status``: attached, active, not dormant, heartbeat)."""
+    passed: the in-process ring (the only ``InProcBackend`` of ``bloonsim/live``) behind :class:`WindowInput`
+    (``wrap``: another wrapper of the ring, ``--ui``'s :class:`UIWindowInput`), once its segment is live
+    (``InProcBackend.status``: attached, active, not dormant, heartbeat)."""
     if not armed:
         return DryRunBackend(echo=echo)
     if guard is None or not guard.ok:
         raise Refused(f"refusing --armed: {guard.reason if guard is not None else 'no guard result'}")
-    if window is None:
+    if window is None and wrap is None:
         raise Refused("refusing --armed: no game window (the in-process input needs the window origin)")
     inner = InProcBackend()
     ok, why = inner.status()
     if not ok:
         raise Refused(f"refusing --armed: the in-process input (/btdb_input) is not ready: {why}")
-    return WindowInput(inner, window)
+    return wrap(inner) if wrap is not None else WindowInput(inner, window)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# --ui: the game's own UI tree (ui_tree / navigator2 / enact_ui) in place of the calibration and the fixed points
+# ------------------------------------------------------------------------------------------------------------------
+class LazyUITree:
+    """The recorder's ``/btdb_ui`` tree (:class:`bloonsim.live.ui_tree.UITree`), attached on first use: the dylib
+    publishes it once the client draws, so a read before that (or a segment of another layout) is ``None`` and the
+    attach is tried again after ``retry_s``. ``names``: the trace's tower / power name tables (the HUD's power
+    buttons); ``attach``: ``UITree.attach`` (tests pass a fake's)."""
+
+    def __init__(self, *, names: Any = None, attach: Callable[..., Any] | None = None, retry_s: float = 1.0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.names = names
+        self._attach = attach
+        self.retry_s = float(retry_s)
+        self.clock = clock
+        self.tree: Any = None
+        self.error: str | None = None
+        self._next_try = -math.inf
+
+    def _get(self) -> Any:
+        if self.tree is None and self.clock() >= self._next_try:
+            fn = self._attach
+            if fn is None:
+                from bloonsim.live.ui_tree import UITree
+
+                fn = UITree.attach
+            try:
+                self.tree = fn(names=self.names)
+                self.error = None
+            except (FileNotFoundError, ValueError, OSError) as e:
+                self.error = f"{type(e).__name__}: {e}"
+                self._next_try = self.clock() + self.retry_s
+        return self.tree
+
+    def snapshot(self) -> Any:
+        t = self._get()
+        if t is None:
+            return None
+        try:
+            return t.snapshot()
+        except ValueError as e:  # a layout mismatch: another recorder build
+            self.error = f"{type(e).__name__}: {e}"
+            return None
+
+    def to_window(self, x: float, y: float) -> tuple[float, float] | None:
+        t = self._get()
+        return None if t is None else t.to_window(x, y)
+
+    def geometry(self) -> Any:
+        return ui_geometry(self._get())
+
+    def close(self) -> None:
+        close = getattr(self.tree, "close", None)
+        if callable(close):
+            close()
+
+
+def ui_geometry(ui: Any) -> Any:
+    """The window geometry of a UI tree source (``geometry()``; ``FakeUITree.geometry_``), None when unknown."""
+    if ui is None:
+        return None
+    g = getattr(ui, "geometry", None)
+    if callable(g):
+        try:
+            return g()
+        except Exception:  # noqa: BLE001 - an unreadable header is "unknown"
+            return None
+    return getattr(ui, "geometry_", None)
+
+
+class UIWindowInput:
+    """The armed ``--ui`` backend: the enactor's points are window points already (``ui_tree.game_to_window``: the
+    in-process ring's space), so nothing is added; a point outside the tree's current window (0..win_w, 0..win_h)
+    or with no geometry is refused (``ValueError``), never sent."""
+
+    def __init__(self, inner: Any, ui: Any) -> None:
+        self.inner = inner
+        self.ui = ui
+
+    def _pt(self, x: float, y: float) -> tuple[float, float]:
+        g = ui_geometry(self.ui)
+        if g is None:
+            raise ValueError(f"input point {x:.1f},{y:.1f}: the UI tree has no window geometry")
+        if not (0.0 <= float(x) < float(g.win_w) and 0.0 <= float(y) < float(g.win_h)):
+            raise ValueError(f"input point {x:.1f},{y:.1f} outside the game window ({g.win_w:.0f}x{g.win_h:.0f})")
+        return float(x), float(y)
+
+    def move(self, x: float, y: float) -> None:
+        self.inner.move(*self._pt(x, y))
+
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self.inner.click(*self._pt(x, y), button)
+
+    def down(self, x: float, y: float) -> None:
+        self.inner.down(*self._pt(x, y))
+
+    def up(self, x: float, y: float) -> None:
+        self.inner.up(*self._pt(x, y))
+
+    def key(self, name: str) -> None:
+        self.inner.key(name)
+
+    def sleep(self, seconds: float) -> None:
+        self.inner.sleep(seconds)
+
+
+def _ui_input_backend(armed: bool, guard: GuardResult | None, *, echo: bool, ui: Any) -> Any:
+    """:func:`_input_backend` for ``--ui``: the same refusals, the ring behind :class:`UIWindowInput` (no
+    calibration window)."""
+    return _input_backend(armed, guard, echo=echo, wrap=lambda inner: UIWindowInput(inner, ui))
+
+
+#: texts of the hands-off screens in the match (screens_spec: match-opponent-disconnected / match-our-reconnecting /
+#: match-disconnect-screen)
+DISCONNECT_TEXT = r"opponent has disconnected|opponent disconnected|reconnect|lost connection|you have disconnected"
+
+
+class UIStopHook:
+    """``LiveLoop.stop_fn`` for ``--ui``: a reason while the UI tree shows a disconnect / reconnecting screen (a
+    catalogue class of role ``popup_disconnect``, or a visible text of :data:`DISCONNECT_TEXT`), else None. The loop
+    then submits nothing (hands off: the surrender flow would give us the loss). Classified once per snapshot."""
+
+    def __init__(self, ui: Any, catalogue: Any = None) -> None:
+        import re
+
+        self.ui = ui
+        self.cat = catalogue
+        self.rx = re.compile(DISCONNECT_TEXT, re.I)
+        self._snap: Any = None
+        self._why: str | None = None
+        self.hits = 0
+
+    def __call__(self) -> str | None:
+        snap = self.ui.snapshot() if self.ui is not None else None
+        if snap is None:
+            return None
+        if snap is self._snap:
+            return self._why
+        self._snap, self._why = snap, self._reason(snap)
+        if self._why:
+            self.hits += 1
+        return self._why
+
+    def _reason(self, snap: Any) -> str | None:
+        if self.cat is None:
+            from bloonsim.live.screens import default_catalogue
+
+            self.cat = default_catalogue()
+        try:
+            c = self.cat.classify(snap)
+        except Exception:  # noqa: BLE001 - a snapshot the catalogue cannot read: the texts still count
+            c = None
+        if c is not None and "popup_disconnect" in (c.role, c.screen_role):
+            return f"disconnect screen {c.popup_cls or c.cls}"
+        for w in getattr(snap, "widgets", ()) or ():
+            t = str(getattr(w, "text", "") or "")
+            if t and getattr(w, "visible", True) and self.rx.search(t):
+                return f"disconnect text {t[:60]!r}"
+        return None
+
+
+class UIGame:
+    """``--ui`` navigation for ``practice`` / ``arena``: the :class:`practice.PracticeGame` (process, log, quit,
+    loadout check) whose walk into the match and out of it is :class:`navigator2.Navigator2` over the UI tree
+    (``tree``; ``input``: the world's guarded in-process backend, window points). The old navigator
+    (``game.nav``) is Navigator2's injected fallback while no match screen was seen (the tree not published: the
+    whole old route runs) and keeps the flags the run reads (``lobby_reached``, ``started``, ``end_name``,
+    ``taken``). A stuck goal is a :class:`practice.Abort` (``EXITED``, hard, when the process is gone)."""
+
+    def __init__(self, game: Any, *, tree: Any, input: Any = None, config: Any = None,
+                 echo: Callable[[str], None] | None = None) -> None:
+        from bloonsim.live.navigator2 import NavConfig, Navigator2
+
+        self.game = game
+        self.nav = game.nav
+        self.tree = tree
+        w = game.world
+        t = game.nav.t
+        cfg = config or NavConfig(queue_s=float(t.queue_s), match_start_s=float(t.match_start_s))
+        self.nav2 = Navigator2(tree, input if input is not None else w.backend, log=game.log, clock=w.clock,
+                               sleep=w.sleep, config=cfg, fallback=self._fallback,
+                               echo=echo or getattr(game.nav, "echo", None))
+        self.results: list[Any] = []
+        self._whole = False
+        self._loadout: tuple[str, ...] = ()
+        self._shots: Path | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.game, name)
+
+    # ---- the goals ----
+    def _goal(self, step: str, fn: Callable[[], Any]) -> Any:
+        from bloonsim.live import practice as PR
+        from bloonsim.live.navigator2 import NavigationStuck
+
+        self.nav.check_alive()
+        try:
+            r = fn()
+        except NavigationStuck as e:
+            self._dead_check()
+            raise PR.Abort(f"{step}: {e}", str(getattr(e, "role", "UNKNOWN") or "UNKNOWN")) from e
+        except (PR.Abort, KeyboardInterrupt):
+            raise
+        except Exception as e:  # noqa: BLE001 - any other failure is a stop, as PracticeGame._step's
+            self.game.log.row("error", step=step, error=f"{type(e).__name__}: {e}")
+            self._dead_check()
+            raise PR.Abort(f"{step}: {type(e).__name__}: {e}", "UNKNOWN") from e
+        finally:
+            if self.nav2.match_seen and self.nav.lobby_reached:
+                self.nav.started = True  # a match screen after the lobby: the one match
+        self.results.append(r)
+        self.game.log.row("ui_goal", step=step, ok=r.ok, role=r.role, why=r.why, via=r.via, steps=r.steps)
+        if not r.ok:
+            self._dead_check()
+            raise PR.Abort(f"{step}: {r.why}", r.role)
+        return r
+
+    def _dead_check(self) -> None:
+        """The game gone: the hard ``EXITED`` :class:`practice.Abort` (raised by the old navigator's check)."""
+        self.nav.check_alive()
+
+    def _into_match(self, loadout: Sequence[str] | None, first: Callable[[], Any], step: str) -> Any:
+        self._whole = False
+        self._loadout = tuple(loadout or ())
+        r = self._goal(step, first)
+        self.nav.lobby_reached = True
+        if not self._whole:
+            self._goal("pick loadout", lambda: self.nav2.pick_loadout(list(self._loadout)))
+            self.nav.enter_match()
+            r = self._goal("wait match start", self.nav2.wait_match_start)
+            self.nav.started = True
+        self.game.check_loadout(self._loadout)
+        return r
+
+    def enter_arena(self, loadout: Sequence[str] | None = None, *, shots_dir: Path | None = None) -> Any:
+        from bloonsim.live import practice as PR
+
+        self._shots = Path(shots_dir) if shots_dir is not None else None
+        return self._into_match(loadout, lambda: self.nav2.enter_arena(PR.ARENA_ROOM), "enter arena")
+
+    def enter_practice(self, loadout: Sequence[str] | None = None) -> Any:
+        return self._into_match(loadout, self.nav2.enter_practice, "enter practice")
+
+    def leave_match(self, *, to_menu: bool = True, wait_end_s: float = 0.0) -> Any:
+        r = self._goal("leave match", lambda: self.nav2.leave_match(wait_end_s))
+        self.nav.exit_match("left the match (ui)")
+        if to_menu and r.role != "menu":
+            r = self._goal("main menu", self.nav2.to_main_menu)
+        return r
+
+    # ---- the old navigator before the first match screen ----
+    def _fallback(self, goal: str, *args: Any) -> Any:
+        """Navigator2's ``fallback``: the tree is not there. ``enter_arena`` / ``enter_practice`` run the old whole
+        route (lobby, picks, READY, the match start); the lobby goals after it are done by then; a menu goal is the
+        old main-menu wait."""
+        g = self.game
+        if goal == "enter_arena":
+            g.enter_arena(self._loadout, shots_dir=self._shots)
+            self._whole = True
+            return True
+        if goal == "enter_practice":
+            g.enter_practice(self._loadout)
+            self._whole = True
+            return True
+        if goal in ("pick_loadout", "wait_match_start"):
+            return bool(self._whole)
+        if goal in ("reach", "to_main_menu"):
+            self.nav.main_menu("ui fallback: main menu")
+            return True
+        return False
+
+
+def ui_game(a: Any, game: Any) -> Any:
+    """``game`` itself, or with ``--ui`` its :class:`UIGame` (the tree: the game's ``ui_tree`` when a test planted
+    one, else ``a.ui_tree_factory`` / :class:`LazyUITree`; the input: ``ui_input`` or the world's backend)."""
+    if not getattr(a, "ui", False):
+        return game
+    tree = getattr(game, "ui_tree", None)
+    if tree is None:
+        factory = getattr(a, "ui_tree_factory", None) or (lambda names=None: LazyUITree(names=names))
+        tree = factory(names=None)
+    game.log.row("ui_navigation", tree=str(getattr(tree, "source", None) or type(tree).__name__))
+    return UIGame(game, tree=tree, input=getattr(game, "ui_input", None))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -754,9 +1040,6 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
                stop_file: Path, out: Callable[[str], None],
                window_finder: Callable[[], Any] | None) -> tuple[int, dict[str, Any]]:
     from bloonsim.live.feed import MemoryFeed
-    from bloonsim.live.loop import LiveLoop, make_search_player
-    from bloonsim.live.ring import RingGap
-    from bloonsim.match.match import match_info
     from bloonsim.screen.live import FreshnessLog
 
     guard = guard_reader(reader, allow_modes=allow_modes, allow_private=bool(getattr(a, "allow_private", False)),
@@ -768,6 +1051,9 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
         out(f"refusing --armed: {guard.reason}")
         summ["ended"] = "refused"
         return EXIT_REFUSED, summ
+    if getattr(a, "ui", False):
+        return _one_match_ui(a, reader, imp, slot, guard, summ, armed=armed, probe=probe, stop_file=stop_file,
+                             out=out)
     cfg = imp.ctx.config
     my_side = imp.ms.sides[slot].map_side
     calib = calib_path(a.calib, map_name=cfg.map_name, my_side=my_side)
@@ -816,6 +1102,67 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
                          log_path=a.actuation_log, stop_file=stop_file, clock=feed.clock,
                          max_rate_s=a.max_rate or None, max_actions=a.max_actions or None, verify=armed,
                          publish_slack=slack, echo=None if a.quiet else out, session=a.session)
+    # the enactment side behind its contract (live.enact): the loop sees only the Enactor; the run keeps the
+    # actuator itself for the safety wiring (RunFeed's and Ctrl-C's disarm)
+    return _play(a, reader, imp, slot, feed, act, MemoryEnactor(act), summ, probe=probe, stop_file=stop_file,
+                 out=out)
+
+
+def _one_match_ui(a: Any, reader: Any, imp: Any, slot: int, guard: GuardResult, summ: dict[str, Any], *,
+                  armed: bool, probe: bool, stop_file: Path, out: Callable[[str], None]) -> tuple[int, dict[str, Any]]:
+    """``--ui``: :func:`_one_match` without a calibration. The UI tree (:class:`LazyUITree` with the trace's name
+    tables; ``a.ui_tree_factory`` in tests), the field mapping from the match record (``importer.ctx.rects`` of our
+    slot: never guessed; without it placements are refused), :class:`enact_ui.UIEnactor` as the Enactor (its
+    actuator: the same stop file, rate / action caps, Ctrl-C and RunFeed disarm, actuation log), the stop hook
+    :class:`UIStopHook` (hands off on a disconnect screen). The guard and every lock before are unchanged."""
+    from bloonsim.live.enact_ui import FieldMap, UIEnactor
+    from bloonsim.live.feed import MemoryFeed
+    from bloonsim.screen.live import FreshnessLog
+
+    factory = getattr(a, "ui_tree_factory", None) or (lambda names=None: LazyUITree(names=names))
+    ui = factory(names=getattr(imp.ctx, "names", None))
+    fm = FieldMap.from_rects(getattr(imp.ctx, "rects", None), slot)
+    summ["calibration"] = None
+    summ["calibration_problems"] = []
+    summ["ui"] = {"tree": str(getattr(ui, "source", None) or type(ui).__name__),
+                  "field_map": None if fm is None else {"slot": fm.slot, "rect": list(fm.rect)}}
+    out(f"ui: enactment on the UI tree; field mapping {summ['ui']['field_map']}")
+    if fm is None:
+        out("ui: no CMap rect for our slot in the match record: placements are refused (never guessed)")
+    try:
+        backend = _ui_input_backend(armed, guard, echo=not armed and not a.quiet, ui=ui)
+    except Refused as e:
+        out(str(e))
+        summ["ended"] = "refused"
+        return EXIT_REFUSED, summ
+    feed = MemoryFeed(reader, imp, slot, freshness=FreshnessLog(every=0))
+    slack = PUBLISH_SLACK_S.get(str(feed.channel), 2.0)
+    enactor = UIEnactor(feed, ui, ui.to_window, backend, imp.gd, dry_run=not armed, guard=guard if armed else None,
+                        field_map=fm, log_path=a.actuation_log, clock=feed.clock,
+                        planner_kw={"tracker": ToggleTracker(a.toggles_start), "verify_timeout_s": a.verify_timeout},
+                        executor_kw={"verify": armed, "publish_slack": slack},
+                        actuator_kw={"max_rate_s": a.max_rate or None, "max_actions": a.max_actions or None,
+                                     "stop_file": stop_file, "echo": None if a.quiet else out})
+    act = enactor.actuator
+    act.session = a.session
+    hook = UIStopHook(ui)
+    close = getattr(ui, "close", None)
+    rc, summ = _play(a, reader, imp, slot, feed, act, enactor, summ, probe=probe, stop_file=stop_file, out=out,
+                     stop_fn=hook, on_close=close if callable(close) else None)
+    summ["ui"]["stop_hook_hits"] = hook.hits
+    return rc, summ
+
+
+def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor: Any, summ: dict[str, Any], *,
+          probe: bool, stop_file: Path, out: Callable[[str], None], stop_fn: Callable[[], str | None] | None = None,
+          on_close: Callable[[], Any] | None = None) -> tuple[int, dict[str, Any]]:
+    """The player, the loop and the match summary (both enactment paths): ``act`` the actuator (disarms),
+    ``enactor`` the loop's Enactor, ``stop_fn`` the loop's stop hook, ``on_close`` after the enactor closed."""
+    from bloonsim.live.loop import LiveLoop, make_search_player
+    from bloonsim.live.ring import RingGap
+    from bloonsim.match.match import match_info
+
+    gd = imp.gd
     sink = None
     if probe:
         lp: Any = ProbePlayer(gd, slot, kinds=[k.strip() for k in a.actions.split(",") if k.strip()],
@@ -830,12 +1177,10 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
                                 clock=feed.clock, overrides=ov, log_sink=sink,
                                 match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
                                 spot_margin=SPOT_MARGIN_PX)
-    # the enactment side behind its contract (live.enact): the loop sees only the Enactor; the run keeps the
-    # actuator itself for the safety wiring (RunFeed's and Ctrl-C's disarm)
-    enactor = MemoryEnactor(act)
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
-    loop = LiveLoop(rfeed, lp, enactor, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe)
+    loop = LiveLoop(rfeed, lp, enactor, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe,
+                    stop_fn=stop_fn)
     loop.log.session = a.session
     t0 = time.monotonic()
     ended = None
@@ -863,6 +1208,8 @@ def _one_match(a: Any, reader: Any, imp: Any, slot: int, *, armed: bool, probe: 
             loop.on_results(flushed)
         if not probe:
             _close_player(lp)
+        if on_close is not None:
+            on_close()
     summ.update(ended=ended or rfeed.ended or "time", wall_s=round(time.monotonic() - t0, 2), loop=loop.summary(),
                 actuator=enactor.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind),
                 final=final_state(feed))
@@ -939,6 +1286,7 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
         _add_practice_block(a.summary, block)
         return EXIT_NAV
     game.log.row("practice_session", session=a.session, armed=bool(a.armed), loadout=list(a.loadout))
+    game = ui_game(a, game)
     rc = EXIT_NAV
     sink: list[dict[str, Any]] = []
     old_term = None
@@ -1204,6 +1552,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         _add_practice_block(a.summary, block, key="arena")
         return EXIT_NAV
     game.log.row("arena_session", session=a.session, loadout=list(a.loadout), attempt=attempt)
+    game = ui_game(a, game)
     rc = EXIT_NAV
     sink: list[dict[str, Any]] = []
     old_term = None
@@ -1335,8 +1684,10 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
 # ------------------------------------------------------------------------------------------------------------------
 # CLI
 # ------------------------------------------------------------------------------------------------------------------
-def _common(p: Any) -> None:
-    p.add_argument("--calib", required=True, help="calibration JSON (screen.calibrate), or 'synthetic'")
+def _common(p: Any, *, calib_required: bool = True) -> None:
+    p.add_argument("--calib", required=calib_required, default=None,
+                   help="calibration JSON (screen.calibrate), or 'synthetic'" + (
+                       "" if calib_required else " (required unless --ui)"))
     p.add_argument("--hotkeys", choices=("layout", "on", "off"), default="layout",
                    help="override the layout's use_hotkeys (unconfirmed client behaviour, §7b)")
     p.add_argument("--deselect", choices=("layout", "escape", "click_empty", "none"), default="layout",
@@ -1350,7 +1701,11 @@ def _common(p: Any) -> None:
 
 
 def _session_args(p: Any, *, probe: bool) -> None:
-    _common(p)
+    _common(p, calib_required=False)
+    p.add_argument("--ui", action="store_true",
+                   help="the enactment overhaul's path: every widget located in the game's UI tree (/btdb_ui): "
+                        "UIEnactor in the match (no calibration), Navigator2 for the practice / arena route (the old "
+                        "navigator only while the tree is not published); default off")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--dry-run", action="store_true", help="the default: print the clicks, send nothing")
     g.add_argument("--armed", action="store_true", help="post real input (offline Training matches only)")
@@ -1409,7 +1764,9 @@ def default_live_loadout() -> tuple[str, ...]:
 def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,
          confirm: Callable[[str], str] = input, out: Callable[[str], None] = print,
          window_finder: Callable[[], Any] | None = None, practice_game: Callable[..., Any] | None = None,
-         arena_game: Callable[..., Any] | None = None) -> int:
+         arena_game: Callable[..., Any] | None = None, ui_tree: Callable[..., Any] | None = None) -> int:
+    """``ui_tree``: the ``--ui`` tree factory (``names=`` -> a tree; tests pass a fake's; default
+    :class:`LazyUITree`)."""
     import argparse
 
     ap = argparse.ArgumentParser(description="the live bot on the real client (offline, plus E10's one arena match; "
@@ -1468,6 +1825,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     r.add_argument("--echo", action="store_true", help="print every planned click")
     r.set_defaults(max_rate=0.0, max_actions=0)
     a = ap.parse_args(argv)
+    if a.cmd != "replay" and not a.ui and a.calib is None:
+        ap.error("--calib is required (unless --ui)")
+    a.ui_tree_factory = ui_tree
     a.session = new_session_id()
     a.argv = list(sys.argv[1:] if argv is None else argv)
     out(f"session {a.session}")

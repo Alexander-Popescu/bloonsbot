@@ -830,3 +830,57 @@ def test_real_chain_on_the_planted_training_trace(monkeypatch, gd, training, tmp
     if armed and place["verdict"] == "failed":  # clicked through the fake ring in window points, never verified
         assert place["clicks"] and place["reason"].startswith("verify failed")
     assert (tmp_path / "s" / "act.jsonl").exists() or not any(r["action"] for r in rep["rows"])
+
+
+@pytest.mark.needs_game_data
+def test_ui_bench_dry_run_on_the_planted_trace_and_fake_trees(gd, training, tmp_path):
+    """``--ui --dry-run`` on fakes: Navigator2 into the practice match and out on test_navigator2's fake tree (no
+    fixed point, nothing through the old navigator), the bench through ``UIEnactor`` on the synthetic practice HUD
+    (hud_practice.json: the Income Boost panel) with the field mapping from the match's rects; the same schedule
+    and report; no calibration, no window lookup."""
+    import test_navigator2 as N2T
+    from test_run import IDENTITY_RECTS, UI_FIX
+
+    from bloonsim.live.ui_tree import FakeUITree
+
+    store = {}
+
+    def factory(nav_dir, **kw):
+        clock = N2T.Clock()
+        tree = N2T.FakeGame("menu", clock, rules=False)
+        proc = FakeGame([{"state": "MAIN_MENU", "classes": MM}])
+        g = PR.PracticeGame(world(proc, clock, FakeTrace(proc, ["BananaFarm"], place_after=999)), nav_dir, Log(),
+                            echo=None)
+        g.ui_tree = g.ui_input = tree
+        store.update(tree=tree, proc=proc, game=g)
+        return g
+
+    def no_window():
+        raise AssertionError("--ui never lists windows")
+
+    hud = FakeUITree.load(UI_FIX / "hud_practice.json")
+    lines = []
+    rc = EB.main(_args(tmp_path, "--dry-run", "--ui", "--loadout", "BananaFarm", "--kinds", "place,boost,power",
+                       "--cash-wait-s", "0.5", "--boost-wait-s", "0.2", "--power-wait-s", "0.2", "--idle-s", "1",
+                       "--verify-bound", "1"),
+                 opener=_training_opener(gd, training, [], rects=IDENTITY_RECTS), out=lines.append,
+                 window_finder=no_window, practice_game=factory, ui_tree=lambda names=None: hud)
+    assert rc == 0, lines
+    tree, proc = store["tree"], store["proc"]
+    assert tree.lobby.slots[0] == "BananaFarm" and "confirm_button" in N2T.clicked(tree)
+    assert tree.screen == "menu" and N2T.clicked(tree)[-3:] == ["quit_flag", "yes_button", "home_button"]
+    assert proc.inputs == [] and proc.quit_calls == 1
+    rep = json.loads((tmp_path / "s" / "bench.json").read_text())
+    assert rep["calibration"] is None and rep["ui"]["field_map"] == {"slot": 0, "rect": [0.0, 240.0, 0.0, 320.0]}
+    assert rep["practice"]["left"] == "ok" and rep["practice"]["quit"] == "term"
+    assert sorted(r["kind"] for r in rep["rows"]) == sorted(["place", "power"] + ["boost"] * 4), rep["rows"]
+    assert all(r["verdict"] in ("dry-run", "unavailable", "not run", "skipped") for r in rep["rows"]), rep["rows"]
+    assert not any(r["kind"] == "cleanup" for r in rep["rows"])
+    acts = [json.loads(x) for x in (tmp_path / "s" / "act.jsonl").read_text().splitlines()] if (
+        tmp_path / "s" / "act.jsonl").exists() else []
+    assert all(r["dry_run"] for r in acts)
+    boosts = [r for r in acts if r.get("kind") == "IncomeBoost"]
+    assert boosts and all(r["action"].startswith("IncomeBoost(index=") and "cost" not in r["action"] for r in boosts)
+    assert all(r["ok"] for r in boosts)  # each button located in the tree (extra.index) and clicked, dry
+    print(f"\n--ui bench: {[(r['kind'], r['verdict'], r['reason'][:50]) for r in rep['rows']]}; "
+          f"{len(acts)} actuator rows, {len(boosts)} boost rows")

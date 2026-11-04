@@ -1128,3 +1128,215 @@ def test_pending_buttons_are_refused_at_submit_and_not_capped():
     assert all(r["reason"].startswith("pending: ") for r in act.rows)
     act.submit(PlaceTower("DartMonkey", 10.0, 10.0), decision=2, tick=11, early=False)
     assert len(submitted) == 1 and act.summary()["pending"] == {"SendBloons": 50}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# --ui: Navigator2 over the UI tree (test_navigator2's fake game: its snapshots are ui_tree.Snapshots built from the
+# fixtures/ui screens; it is the tree and the input), the old navigator only as the fallback before the match
+# ------------------------------------------------------------------------------------------------------------------
+import test_navigator2 as N2T  # noqa: E402
+
+
+def ui_make(tmp_path, *, start: str = "menu", tree_kw: dict | None = None):
+    """A PracticeGame whose process / screen segment / capture is a practice fake that must never be used (no
+    input, no capture), and test_navigator2's fake game as the UI tree and input on one clock."""
+    clock = N2T.Clock()
+    tree = N2T.FakeGame(start, clock, **(tree_kw or {"queue_s": 20}))
+    proc = FakeGame([S("MAIN_MENU", MM, detect="MAIN_MENU")])
+    w = world(proc, clock, FakeTrace(proc, list(N2T.LOADOUT), place_after=999))
+
+    def no_grab():
+        raise AssertionError("a capture on the --ui path")
+
+    w.grab = no_grab
+    log = Log()
+    pg = PR.PracticeGame(w, tmp_path / "nav", log, echo=None,
+                         timeouts=PR.Timeouts(queue_s=120.0, match_start_s=180.0))
+    return tree, proc, pg, log
+
+
+def test_ui_arena_route_into_the_match_and_out_without_fixed_points(tmp_path):
+    import bloonsim.live.run as R
+
+    tree, proc, pg, log = ui_make(tmp_path)
+    g = R.UIGame(pg, tree=tree, input=tree)
+    r = g.enter_arena(N2T.LOADOUT, shots_dir=tmp_path / "shots")
+    assert r.ok and r.role == "game", r
+    assert tree.entered_rooms == ["Yellow Stadium"]  # by its title, never the club card
+    assert tree.lobby.slots == N2T.LOADOUT and tree.lobby.ready_t is not None
+    assert tree.screen == "game" and tree.popup is None  # the rules popup closed by its Continue
+    assert "rules_continue" in N2T.clicked(tree) and "dont_show" not in N2T.clicked(tree)
+    assert pg.nav.lobby_reached and pg.nav.started and pg.nav.in_match
+    assert pg.loadout == list(N2T.LOADOUT)  # the trace's loadout check as before
+    assert [x["step"] for x in log.kinds("ui_goal")] == ["enter arena", "pick loadout", "wait match start"]
+    assert not log.kinds("click") and proc.inputs == []  # no fixed point, nothing through the old navigator
+    assert not log.kinds("nav_fallback") and N2T.paced(tree)
+    # the match ends by itself: the end screen moves to the rematch lobby, its Quit, then back to the main menu
+    tree.goto("end_arena")
+    r = g.leave_match(to_menu=True, wait_end_s=60.0)
+    assert r.ok and r.role == "menu" and tree.screen == "menu", r
+    assert "rematch_quit" in N2T.clicked(tree) and "rematch_button" not in N2T.clicked(tree)
+    assert "quit_flag" not in N2T.clicked(tree)  # no surrender
+    assert not pg.nav.in_match and proc.inputs == []
+
+
+def test_ui_practice_route_confirm_pick_ready_and_surrender(tmp_path):
+    import bloonsim.live.run as R
+
+    tree, proc, pg, log = ui_make(tmp_path, tree_kw={"rules": False})
+    g = R.UIGame(pg, tree=tree, input=tree)
+    g.enter_practice(["DartMonkey", "MortarTower", "DartlingGun"])
+    assert tree.screen == "game" and "confirm_button" in N2T.clicked(tree)
+    assert tree.lobby.slots == ["DartMonkey", "MortarTower", "DartlingGun"]
+    g.leave_match(to_menu=True)
+    assert tree.screen == "menu" and N2T.clicked(tree)[-3:] == ["quit_flag", "yes_button", "home_button"]
+    assert proc.inputs == [] and not log.kinds("click")
+
+
+def test_ui_tree_never_published_falls_back_to_the_whole_old_route(tmp_path):
+    """No snapshot within tree_wait_s before any match screen: Navigator2 hands enter_arena to the old navigator
+    (the whole fixed-point route of the tests above: lobby, picks, READY, the match), the lobby goals are done by
+    then."""
+    import bloonsim.live.run as R
+
+    fake, pg, log, shots = make(arena_route(2), tmp_path)
+    tree = N2T.FakeGame("menu", pg.world.clock, available_after=1e9)
+    g = R.UIGame(pg, tree=tree, input=tree)
+    g.enter_arena(LOADOUT, shots_dir=shots)
+    assert fake.cur["classes"] == HUD and pg.nav.lobby_reached and pg.nav.started
+    fb = log.kinds("nav_fallback")
+    assert [x["goal"] for x in fb] == ["enter_arena"] and "no UI tree snapshot" in fb[0]["why"]
+    assert clicks(log)[:2] == ["main_menu.quick_play", "quick_play.battle_arenas"]
+    assert "arena.ready" in clicks(log) and tree.clicks == []
+    assert [x["via"] for x in log.kinds("ui_goal")] == ["fallback"]
+
+
+def test_ui_stuck_goal_is_an_abort_and_a_dead_game_is_exited(tmp_path):
+    import bloonsim.live.run as R
+    from bloonsim.live.navigator2 import NavConfig
+
+    tree, proc, pg, log = ui_make(tmp_path, start="login")
+    g = R.UIGame(pg, tree=tree, input=tree, config=NavConfig(tree_wait_s=1.0))
+    with pytest.raises(PR.Abort) as e:
+        g.enter_arena(N2T.LOADOUT)
+    assert not e.value.hard and not pg.nav.lobby_reached and not pg.nav.started
+    proc._alive = False
+    with pytest.raises(PR.Abort) as e:
+        g.leave_match(to_menu=True)
+    assert e.value.state == "EXITED" and e.value.hard
+
+
+def ui_factory_for(store, *, tree_kw=None):
+    def factory(nav_dir, **kw):
+        store.setdefault("launches", []).append(kw)
+        tree, proc, pg, log = ui_make(Path(nav_dir).parent, tree_kw=tree_kw)
+        pg.ui_tree, pg.ui_input = tree, tree
+        store.update(tree=tree, proc=proc, game=pg, log=log)
+        return pg
+
+    return factory
+
+
+def test_arena_ui_launch_enter_session_leave_quit_and_never_a_second_match(monkeypatch, tmp_path, mode_file):
+    """``arena --ui`` end to end on the fake tree: the same locks, once file, session, leave and quit as the old
+    route's test above; the walk is Navigator2's (no fixed point, no capture)."""
+    import bloonsim.live.run as R
+
+    seen = {}
+
+    def fake_session(a, *, probe, opener, confirm, out, window_finder, sink=None):
+        seen["ui"], seen["online_line"] = a.ui, confirm("armed in a live online Arena match: ...")
+        store["tree"].goto("end_arena")  # the match ends by itself
+        sink.append({"ended": "match ended", "final": {"result": "win", "my_lives": 50, "opp_lives": 0}})
+        return R.EXIT_OK
+
+    monkeypatch.setattr(R, "_session", fake_session)
+    store = {}
+    lines = []
+    rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--ui", "--accept-ban-risk", LINE, "--loadout",
+                            ",".join(N2T.LOADOUT)), out=lines.append, confirm=no_stdin,
+                arena_game=ui_factory_for(store))
+    assert rc == R.EXIT_OK, lines
+    assert seen == {"ui": True, "online_line": LINE}
+    tree, proc = store["tree"], store["proc"]
+    assert tree.entered_rooms == ["Yellow Stadium"] and tree.lobby.slots == N2T.LOADOUT
+    assert tree.screen == "menu" and proc.quit_calls == 1 and proc.inputs == []
+    assert store["log"].kinds("ui_navigation") and not store["log"].kinds("click")
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert block["result"] == "win" and block["entered"] and block["lobby_reached"]
+    assert block["left"] == "ok" and block["quit"] == "term" and block["shots"] == [] and block["end_shot"] is None
+    once = json.loads((tmp_path / "nav" / "arena_once.json").read_text())
+    assert once["started"] is True and once["attempts"] == 1
+    store2 = {}
+    assert R.main(_arena_args(tmp_path, "--armed", "--online", "--ui", "--accept-ban-risk", LINE), out=lambda s: None,
+                  confirm=no_stdin, arena_game=ui_factory_for(store2)) == R.EXIT_REFUSED
+    assert "launches" not in store2
+
+
+def test_arena_ui_stopped_before_the_match_counts_no_match(monkeypatch, tmp_path, mode_file):
+    import bloonsim.live.run as R
+
+    monkeypatch.setattr(R, "_session", lambda *a, **k: pytest.fail("no session before the match"))
+    store = {}
+    rc = R.main(_arena_args(tmp_path, "--armed", "--online", "--ui", "--accept-ban-risk", LINE), out=lambda s: None,
+                confirm=no_stdin, arena_game=ui_factory_for(store, tree_kw={"queue_s": 1e9}))
+    assert rc == R.EXIT_NAV
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert block["stop"].startswith("before the match") and not block["entered"] and block["quit"] == "term"
+    once = json.loads((tmp_path / "nav" / "arena_once.json").read_text())
+    assert not once.get("started") and once["attempts"] == 1
+
+
+def test_ui_stop_hook_on_disconnect_screens_and_texts():
+    import bloonsim.live.run as R
+    from bloonsim.live.ui_tree import FakeUITree, snapshot_from_json
+
+    clock = N2T.Clock()
+    tree = N2T.FakeGame("game", clock, rules=False)
+    hook = R.UIStopHook(tree)
+    assert hook() is None
+    tree.popup = "disconnect"
+    assert hook() == "disconnect screen CDisconnectScreen" and hook.hits == 1
+
+    def hud(text):
+        return snapshot_from_json({"screens": [{"cls": "CGameScreen", "top": True, "widgets": [
+            {"cls": "CTextObject", "text": text, "rect": [100, 100, 300, 40], "button": False}]}]})
+
+    for text in ("Your opponent has disconnected, waiting for their response.", "Reconnecting...",
+                 "Your connection has been lost, attempting to reconnect..."):
+        fake = FakeUITree([hud(text)])
+        h = R.UIStopHook(fake)
+        assert h() and h() and h.hits == 1, text  # once per snapshot
+    assert R.UIStopHook(FakeUITree([hud("$650")]))() is None
+    assert R.UIStopHook(FakeUITree([]))() is None  # no tree yet: no reason
+
+
+def test_lazy_tree_and_the_ui_window_input():
+    import bloonsim.live.run as R
+    from bloonsim.live.ui_tree import FakeUITree
+
+    calls = []
+    clock = N2T.Clock()
+
+    def attach(names=None):
+        calls.append(names)
+        if len(calls) == 1:
+            raise FileNotFoundError("/btdb_ui")
+        return FakeUITree([N2T.FakeGame("menu", clock).snapshot()], geometry=FakeUITree.DEFAULT_GEOMETRY)
+
+    lazy = R.LazyUITree(names="N", attach=attach, retry_s=1.0, clock=clock)
+    assert lazy.snapshot() is None and "FileNotFoundError" in lazy.error
+    assert lazy.snapshot() is None and len(calls) == 1  # not retried within retry_s
+    clock.sleep(1.0)
+    assert lazy.snapshot() is not None and calls == ["N", "N"]
+    assert lazy.to_window(256.0, 192.0) == (512.0, 412.0)  # the default fake geometry: x2 + the 28 pt title bar
+    sent = []
+    inner = type("I", (), {"click": lambda self, x, y, b="left": sent.append((x, y)), "key": lambda self, k: None,
+                           "move": lambda self, x, y: None, "sleep": lambda self, s: None})()
+    ui_in = R.UIWindowInput(inner, lazy)
+    ui_in.click(512.0, 412.0)
+    with pytest.raises(ValueError):
+        ui_in.click(2000.0, 10.0)  # outside the 1024 x 796 window: refused, never sent
+    with pytest.raises(ValueError):
+        R.UIWindowInput(inner, R.LazyUITree(attach=lambda names=None: (_ for _ in ()).throw(OSError("x")))).click(1, 1)
+    assert sent == [(512.0, 412.0)]

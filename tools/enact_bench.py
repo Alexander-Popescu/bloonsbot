@@ -9,6 +9,13 @@ action kind on the real client one by one. This bench does that check.
         --loadout BananaFarm,GlueGunner,BombTower [--kinds place,upgrade,sell,send,toggle,collect,boost,ability,
         power,target] [--calib 'screen_calibration/calib_{map}.json']
 
+``--ui`` (the enactment overhaul's path, as ``live.run --ui``): Navigator2 over the game's UI tree into the practice
+match and out, ``enact_ui.UIEnactor`` in it (every widget located in the tree at click time; no calibration), the
+same schedule, verdicts and report (no Deselect cleanup rows: the enactor's guard closes a panel left open):
+
+    python3 -I tools/venv_run.py . -m tools.enact_bench --armed --ui --session-dir \\
+        game_data/live_sessions/bench_ui_1 --loadout BananaFarm,GlueGunner,BombTower
+
 It launches and navigates exactly as ``python -m bloonsim.live.run practice`` does (``practice.PracticeGame.launch``
 with the recorder dylib, ``enter_practice`` into an offline Battle School practice match with ``--loadout``; the
 navigation works blind, on fixed points, when captures are black). In the match it does **not** run the decision
@@ -410,40 +417,72 @@ class BenchPlanner(MemoryActionPlanner):
             chk._frame = f_boost
             return chk
         if isinstance(action, CollectAt):
-            if self.pickups is None:
-                return None
-            read = self.pickups(est)
-            near = sorted((math.hypot(p.x - action.x, p.y - action.y), p.ptr, p) for p in read.alive())
-            if not near or near[0][0] > COLLECT_RADIUS:
-                raise PlanError(f"no banana within {COLLECT_RADIUS:g} of {action.x:.1f},{action.y:.1f} at tick {t0}")
-            target = near[0][2]
-            cash0 = obs.me.cash
-            chk = MemCheck("collect", f"pickup {target.ptr:#x} at {target.x:.1f},{target.y:.1f} gone", t0)
-            seen = {"pulls": 0, "last": target}
-
-            def f_collect(e: Any) -> bool:
-                cur = self.pickups(e)
-                seen["pulls"] += cur.pulls
-                mine = next((p for p in cur.pickups if p.ptr == target.ptr), None)
-                if mine is not None and not mine.dead:
-                    seen["last"] = mine
-                    return False
-                last = seen["last"]
-                chk.info = {"pickup_ptr": f"{target.ptr:#x}", "x": round(target.x, 2), "y": round(target.y, 2),
-                            "record": "dead" if mine is not None else "gone", "cursor_pulls": seen["pulls"],
-                            "cash_before": cash0, "cash_after": e.observation.me.cash,
-                            "elapsed": last.elapsed, "lifetime": last.lifetime}
-                if (seen["pulls"] == 0 and last.lifetime and last.elapsed is not None
-                        and last.elapsed >= last.lifetime - 0.25):
-                    chk.mismatch = (f"the pickup expired (elapsed {last.elapsed:.2f} of {last.lifetime:.2f} s, no "
-                                    f"cursor pull): not a collection")
-                return True
-
-            chk._frame = f_collect
-            return chk
+            return collect_check(self.pickups, action, est)
         if isinstance(action, Deselect):
             return None
         return super().memory_check(action, est, asked=asked)
+
+
+def collect_check(pickups: Callable[[Any], PickupRead] | None, action: Any, est: Any) -> MemCheck | None:
+    """The bench's ``CollectAt`` memory check (``pickups(estimate) -> PickupRead``: the frame's pickups): the target
+    pickup's record gone or dead (an expiry without a cursor pull is a mismatch); None without ``pickups``."""
+    if pickups is None:
+        return None
+    obs = est.observation
+    t0 = int(obs.tick)
+    read = pickups(est)
+    near = sorted((math.hypot(p.x - action.x, p.y - action.y), p.ptr, p) for p in read.alive())
+    if not near or near[0][0] > COLLECT_RADIUS:
+        raise PlanError(f"no banana within {COLLECT_RADIUS:g} of {action.x:.1f},{action.y:.1f} at tick {t0}")
+    target = near[0][2]
+    cash0 = obs.me.cash
+    chk = MemCheck("collect", f"pickup {target.ptr:#x} at {target.x:.1f},{target.y:.1f} gone", t0)
+    seen = {"pulls": 0, "last": target}
+
+    def f_collect(e: Any) -> bool:
+        cur = pickups(e)
+        seen["pulls"] += cur.pulls
+        mine = next((p for p in cur.pickups if p.ptr == target.ptr), None)
+        if mine is not None and not mine.dead:
+            seen["last"] = mine
+            return False
+        last = seen["last"]
+        chk.info = {"pickup_ptr": f"{target.ptr:#x}", "x": round(target.x, 2), "y": round(target.y, 2),
+                    "record": "dead" if mine is not None else "gone", "cursor_pulls": seen["pulls"],
+                    "cash_before": cash0, "cash_after": e.observation.me.cash,
+                    "elapsed": last.elapsed, "lifetime": last.lifetime}
+        if (seen["pulls"] == 0 and last.lifetime and last.elapsed is not None
+                and last.elapsed >= last.lifetime - 0.25):
+            chk.mismatch = (f"the pickup expired (elapsed {last.elapsed:.2f} of {last.lifetime:.2f} s, no "
+                            f"cursor pull): not a collection")
+        return True
+
+    chk._frame = f_collect
+    return chk
+
+
+def ui_action(action: Any) -> Any:
+    """``--ui``: the bench's :class:`IncomeBoost` as ``enact_ui.IncomeBoost`` (the button located by its index in
+    the tree); every other action unchanged."""
+    if isinstance(action, IncomeBoost):
+        from bloonsim.live.enact_ui import IncomeBoost as UIIncomeBoost
+
+        return UIIncomeBoost(int(action.index))
+    return action
+
+
+def with_collect_check(planner: Any, pickups: Callable[[Any], PickupRead] | None) -> Any:
+    """``--ui``: the UI planner's memory checks plus the bench's :func:`collect_check` for ``CollectAt`` (the enactor
+    builds its own planner: the check is set on the instance)."""
+    inner = planner.memory_check
+
+    def memory_check(action: Any, est: Any, *, asked: tuple[float, float] | None = None) -> MemCheck | None:
+        if isinstance(action, CollectAt) and pickups is not None:
+            return collect_check(pickups, action, est)
+        return inner(action, est, asked=asked)
+
+    planner.memory_check = memory_check
+    return planner
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -585,7 +624,10 @@ class Bench:
                  track_point: Callable[[Any], tuple[float, float] | None] | None = None,
                  screen: Callable[[], Any] | None = None, recorder: InputRecorder | None = None,
                  cfg: BenchConfig | None = None, out: Callable[[str], None] | None = None,
-                 on_row: Callable[[dict[str, Any]], None] | None = None) -> None:
+                 on_row: Callable[[dict[str, Any]], None] | None = None, ui: bool = False) -> None:
+        #: ``--ui``: the actuator is ``enact_ui.UIEnactor``'s (its guard closes a panel left open: no Deselect
+        #: cleanup row; the Income Boost buttons as ``enact_ui.IncomeBoost``)
+        self.ui = bool(ui)
         self.schedule = list(schedule)
         self.act = actuator
         self.gd = gd
@@ -763,7 +805,7 @@ class Bench:
             self._interleave(cur, st, now)
             return
         action, target = r
-        if not self.dry_run and not cur.cleaned and self._panel_open():
+        if not self.dry_run and not self.ui and not cur.cleaned and self._panel_open():
             cur.cleanup = cur.cleaned = True
             self._submit(cur, Deselect(), st)
             return
@@ -819,6 +861,8 @@ class Bench:
     def _submit(self, cur: _Cur, action: Any, st: Any) -> None:
         cur.rec_i = len(self.recorder.events) if self.recorder is not None else 0
         cur.t_submit = self.clock()
+        if self.ui:
+            action = ui_action(action)
         try:
             t = self.act.submit(action, decision=cur.n, tick=int(st.observation.tick), early=False)
         except Exception as e:  # noqa: BLE001 - recorded, the bench goes on
@@ -1236,6 +1280,8 @@ def bench_match(a: Any, reader: Any, imp: Any, slot: int, *, game: Any, out: Cal
     cfg = imp.ctx.config
     report["map"] = cfg.map_name
     report["slot"] = slot
+    if getattr(a, "ui", False):
+        return bench_match_ui(a, reader, imp, slot, guard, game=game, out=out, report=report, on_row=on_row)
     my_side = imp.ms.sides[slot].map_side
     calib = R.calib_path(a.calib, map_name=cfg.map_name, my_side=my_side)
     fallback = R.calib_fallback(a.calib, calib)
@@ -1289,6 +1335,69 @@ def bench_match(a: Any, reader: Any, imp: Any, slot: int, *, game: Any, out: Cal
                            log_path=a.actuation_log, stop_file=a.stop_file, clock=feed.clock,
                            max_rate_s=a.max_rate or None, max_actions=a.max_actions or None, verify=armed,
                            publish_slack=slack, echo=None if a.quiet else out, session=a.session)
+    return _run_bench(a, feed, act, recorder, guard, slot=slot, gd=gd, helpers=helpers, slack=slack, game=game,
+                      out=out, report=report, on_row=on_row)
+
+
+def bench_match_ui(a: Any, reader: Any, imp: Any, slot: int, guard: Any, *, game: Any, out: Callable[[str], None],
+                   report: dict[str, Any], on_row: Callable[[dict[str, Any]], None] | None = None) -> int:
+    """``--ui``: :func:`bench_match` on the UI tree: no calibration; ``live.run``'s ``--ui`` chain (the tree with
+    the trace's name tables, the field mapping from the match record, the ring behind ``UIWindowInput`` after the
+    guard, :class:`enact_ui.UIEnactor`'s actuator with the bench's ``CollectAt`` check); the same schedule, verdicts
+    and report."""
+    from bloonsim.live import run as R
+    from bloonsim.live.actuate import ToggleTracker
+    from bloonsim.live.enact_ui import FieldMap, UIEnactor
+    from bloonsim.live.feed import MemoryFeed
+    from bloonsim.screen.live import FreshnessLog
+
+    armed = bool(a.armed)
+    factory = getattr(a, "ui_tree_factory", None) or (lambda names=None: R.LazyUITree(names=names))
+    ui = factory(names=getattr(imp.ctx, "names", None))
+    fm = FieldMap.from_rects(getattr(imp.ctx, "rects", None), slot)
+    report["calibration"] = None
+    report["calibration_problems"] = []
+    report["ui"] = {"tree": str(getattr(ui, "source", None) or type(ui).__name__),
+                    "field_map": None if fm is None else {"slot": fm.slot, "rect": list(fm.rect)}}
+    out(f"ui: enactment on the UI tree; field mapping {report['ui']['field_map']}")
+    try:
+        inner = R._ui_input_backend(armed, guard, echo=False, ui=ui)
+    except R.Refused as e:
+        out(str(e))
+        report["ended"] = "refused"
+        return EXIT_REFUSED
+    feed = MemoryFeed(reader, imp, slot, freshness=FreshnessLog(every=0))
+    recorder = recording_backend(inner, None, feed.clock)  # the UI path's points are window points already
+    gd = imp.gd
+    classes = ClassTable(getattr(imp.ctx.names, "classes", None), getattr(reader, "path", None))
+    helpers = live_helpers(imp, gd, slot, classes)
+    report["loadout_match"] = list(imp.ctx.config.loadouts[slot].towers)
+    slack = R.PUBLISH_SLACK_S.get(str(feed.channel), 2.0)
+    enactor = UIEnactor(feed, ui, ui.to_window, recorder, gd, dry_run=not armed, guard=guard if armed else None,
+                        field_map=fm, log_path=a.actuation_log, clock=feed.clock,
+                        planner_kw={"tracker": ToggleTracker(a.toggles_start), "verify_timeout_s": a.verify_timeout},
+                        executor_kw={"verify": armed, "publish_slack": slack},
+                        actuator_kw={"max_rate_s": a.max_rate or None, "max_actions": a.max_actions or None,
+                                     "stop_file": a.stop_file, "echo": None if a.quiet else out})
+    with_collect_check(enactor.planner, lambda est: helpers["pickups"](est))
+    act = enactor.actuator
+    act.session = a.session
+    try:
+        return _run_bench(a, feed, act, recorder, guard, slot=slot, gd=gd, helpers=helpers, slack=slack, game=game,
+                          out=out, report=report, on_row=on_row, ui=True)
+    finally:
+        close = getattr(ui, "close", None)
+        if callable(close):
+            close()
+
+
+def _run_bench(a: Any, feed: Any, act: Any, recorder: Any, guard: Any, *, slot: int, gd: Any,
+               helpers: Mapping[str, Callable[..., Any]], slack: float, game: Any, out: Callable[[str], None],
+               report: dict[str, Any], on_row: Callable[[dict[str, Any]], None] | None, ui: bool = False) -> int:
+    """The bench on a built actuator (both paths): the verify windows, the schedule, :class:`Bench` on the
+    :class:`live.run.RunFeed`, the disarm and the actuator's summary."""
+    from bloonsim.live import run as R
+
     bounds = getattr(act.executor, "verify_bounds", None)
     if isinstance(bounds, dict):
         if a.verify_bound is not None:  # one detached window for every kind
@@ -1304,7 +1413,7 @@ def bench_match(a: Any, reader: Any, imp: Any, slot: int, *, game: Any, out: Cal
     screen = getattr(getattr(game, "world", None), "read_screen", None)
     bench = Bench(schedule, act, gd=gd, slot=slot, clock=feed.clock, spot=helpers["spot"],
                   pickups=helpers["pickups"], track_point=helpers["track_point"], screen=screen, recorder=recorder,
-                  cfg=bcfg, out=out, on_row=on_row)
+                  cfg=bcfg, out=out, on_row=on_row, ui=ui)
     report["bench"] = bench
     try:
         with R._SigintDisarm(act):
@@ -1415,6 +1524,9 @@ def parse_args(argv: Sequence[str] | None) -> Any:
     p.add_argument("--power-wait-s", type=float, default=60.0, help="power: wait this long for it to be ready")
     p.add_argument("--max-s", type=float, default=900.0, help="the whole bench in the match")
     p.add_argument("--quiet", action="store_true")
+    p.add_argument("--ui", action="store_true",
+                   help="the UI-tree path (live.run --ui): Navigator2 into the practice match, enact_ui.UIEnactor in "
+                        "it, no calibration (--calib unused); the same schedule, verdicts and report")
     a = p.parse_args(argv)
     a.trace = None
     return a
@@ -1422,14 +1534,17 @@ def parse_args(argv: Sequence[str] | None) -> Any:
 
 def main(argv: Sequence[str] | None = None, *, opener: Callable[..., Any] | None = None,
          out: Callable[[str], None] = print, window_finder: Callable[[], Any] | None = None,
-         practice_game: Callable[..., Any] | None = None, session: Callable[..., int] | None = None) -> int:
+         practice_game: Callable[..., Any] | None = None, session: Callable[..., int] | None = None,
+         ui_tree: Callable[..., Any] | None = None) -> int:
     """The command (module docstring). ``practice_game``: ``practice.PracticeGame.launch`` (tests pass a fake
     game's); ``session(a, game, out, report, opener=, window_finder=, on_row=) -> rc``: :func:`run_bench_session`
-    (tests pass one on a fake feed and actuator)."""
+    (tests pass one on a fake feed and actuator); ``ui_tree``: the ``--ui`` tree factory (``names=`` -> a tree;
+    default ``live.run.LazyUITree``)."""
     from bloonsim.live import practice as PR
-    from bloonsim.live.run import new_session_id
+    from bloonsim.live.run import new_session_id, ui_game
 
     a = parse_args(argv)
+    a.ui_tree_factory = ui_tree
     a.session = new_session_id()
     a.argv = list(sys.argv[1:] if argv is None else argv)
     sdir = session_paths(a)
@@ -1464,7 +1579,8 @@ def main(argv: Sequence[str] | None = None, *, opener: Callable[..., Any] | None
         save()
         return EXIT_NAV
     game.log.row("bench_session", session=a.session, armed=bool(a.armed), loadout=list(a.loadout),
-                 kinds=list(a.kinds))
+                 kinds=list(a.kinds), ui=bool(a.ui))
+    game = ui_game(a, game)
     rc = EXIT_NAV
     old_term = None
     if threading.current_thread() is threading.main_thread():

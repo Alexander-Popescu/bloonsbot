@@ -146,6 +146,59 @@ def test_match3_right_side_mapping_is_proved_on_the_trace():
     assert abs(wx - 760.9) < 0.2 and abs(wy - 441.5) < 0.2
 
 
+M3_TRACE = Path("game_data/live_sessions/e10_match3/traces/validation/btdb_20261103_231025_concrete_alley_Arena_m1.btrace")
+
+
+def _m3_trace() -> Path | None:
+    here = Path(__file__).resolve()
+    for root in (here.parents[2], here.parents[4]):  # this checkout, then the main checkout above wt/<branch>
+        if (root / M3_TRACE).is_file():
+            return root / M3_TRACE
+    return None
+
+
+def test_field_mapping_replayed_on_the_match3_trace():
+    """[ui-integrate] The run's ``--ui`` field mapping read from the match-3 trace itself (not transcribed): the match
+    record gives slot 1 and rect1; the same rects as the importer's (``trace.diff._rects``: ``LiveContext.rects``,
+    which ``FieldMap.from_context`` reads); every tower record of each slot lies in that slot's rect, and its
+    side-local point is the importer's ``LiveContext.xy``. The trace has no R_UI records (recorded before
+    ui-tree-dylib): the locators are proved on the synthetic fixtures only, the live bench proves them on the game."""
+    path = _m3_trace()
+    if path is None:
+        pytest.skip(f"{M3_TRACE} not on disk (git-ignored)")
+    from bloonsim.live.importer import LiveContext
+    from bloonsim.live.ui_tree import iter_trace_snapshots
+    from bloonsim.trace import diff as D
+    from bloonsim.trace.reader import Trace
+
+    tr = Trace(path)
+    m = tr.match
+    fm = FieldMap.from_match(m)
+    assert fm.slot == 1 and fm.rect == (256.0, 496.0, 0.0, 320.0)
+    assert D.rect_usable(m) and [tuple(map(float, r)) for r in D._rects(m)] == [FieldMap.from_match(m, slot=0).rect,
+                                                                               fm.rect]
+    assert FieldMap.from_context(SimpleNamespace(rects=D._rects(m), local_slot=m["local_slot"])) == fm
+    ctx = LiveContext(gd=None, config=None, names=None, local_slot=1, rects=D._rects(m))
+    seen = {0: 0, 1: 0}
+    frames = {0: 0, 1: 0}
+    for fr in tr.frames():
+        frames[fr.slot] += 1
+        side = FieldMap.from_match(m, slot=fr.slot)
+        for t in fr.towers:
+            x, y = float(t["x"]), float(t["y"])
+            assert side.contains(x, y), (fr.slot, fr.tick, x, y)
+            lx, ly = side.to_local(x, y)
+            ix, iy = ctx.xy(fr.slot, x, y)
+            assert abs(lx - ix) < 1e-3 and abs(ly - iy) < 1e-3
+            gx, gy = side.to_game(lx, ly)
+            assert abs(gx - x) < 1e-3 and abs(gy - y) < 1e-3
+            seen[fr.slot] += 1
+    # the opponent's (slot 0) towers all in rect0; ours: none in the whole match (the old mapping clicked our five
+    # placements onto rect0, the opponent's field: test_match3_right_side_mapping_is_proved_on_the_trace)
+    assert frames[0] > 0 and frames[1] > 0 and seen[0] > 0 and seen[1] == 0, (frames, seen)
+    assert next(iter_trace_snapshots(path), None) is None  # no R_UI records in this trace
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # 2. the fake client
 # ------------------------------------------------------------------------------------------------------------------

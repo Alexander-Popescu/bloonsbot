@@ -319,14 +319,14 @@ class PacedReader:
         return out
 
 
-def _training_opener(gd, training, readers):
+def _training_opener(gd, training, readers, rects=None):
     from bloonsim.live.importer import Importer, LiveContext
     from bloonsim.trace.view import Names
 
     path, config, (towers, powers) = training
 
     def opener(trace, **kw):
-        ctx = LiveContext(gd=gd, config=config, names=Names(towers, powers, 0, 1), local_slot=0, offset=0, rects=None,
+        ctx = LiveContext(gd=gd, config=config, names=Names(towers, powers, 0, 1), local_slot=0, offset=0, rects=rects,
                           path_index_is_route=True)
         r = PacedReader(path)
         readers.append(r)
@@ -451,6 +451,69 @@ def test_armed_on_an_offline_training_match_builds_the_backend_after_the_guard(m
           f"({sum(1 for r in rows if r['ok'])} ok), ended {summ['ended']!r}, frames {summ['loop']['frames']}, "
           f"warm {summ['loop']['warm_up_ms']} ms, wall {summ['wall_s']} s, think {summ['loop']['think_ms']}, "
           f"{summ['actuator']['by_kind']}, reasons {sorted({r['reason'][:40] for r in rows})}")
+
+
+UI_FIX = Path(__file__).resolve().parent / "fixtures" / "ui"
+#: the planted match is a sim export (side-local coordinates): identity CMap rects keep its import unchanged
+IDENTITY_RECTS = [(0.0, 240.0, 0.0, 320.0), (0.0, 240.0, 0.0, 320.0)]
+
+
+@pytest.mark.needs_game_data
+@pytest.mark.parametrize("screen", ["hud", "disconnect"])
+def test_live_ui_dry_run_wires_the_ui_enactor_without_a_calibration(no_quartz, gd, training, tmp_path, screen):
+    """``live --ui``: no --calib, no window finder; the UIEnactor on the injected tree (the synthetic HUD), the field
+    mapping from the match record's rects, every actuation row dry with its evidence list; on a disconnect screen
+    the stop hook holds every decision's actions (nothing submitted)."""
+    from bloonsim.live.ui_tree import FakeUITree, snapshot_from_json
+
+    if screen == "hud":
+        tree = FakeUITree.load(UI_FIX / "hud_left.json")
+    else:
+        tree = FakeUITree([snapshot_from_json({"screens": [
+            {"cls": "CGameScreen", "widgets": [], "children": [{"cls": "CGameHudScreen_Tablet", "widgets": []}]},
+            {"cls": "CDisconnectScreen", "top": True, "widgets": [
+                {"cls": "CTextObject", "text": "Your opponent has disconnected", "rect": [100, 100, 300, 40],
+                 "button": False}]}]})], geometry=FakeUITree.DEFAULT_GEOMETRY)
+    asked = []
+    args = ["live", "--ui", "--trace-dir", str(tmp_path), "--workers", "0", "--actuation-log",
+            str(tmp_path / "act.jsonl"), "--latency-log", str(tmp_path / "lat.jsonl"), "--summary",
+            str(tmp_path / "sum.json"), "--preset", _small_preset(), "--idle-s", "1", "--verify-timeout", "0.2",
+            "--max-rate", "0", "--quiet"]
+    lines = []
+
+    def no_window():
+        raise AssertionError("--ui never lists windows")
+
+    rc = no_quartz.main(args, opener=_training_opener(gd, training, [], rects=IDENTITY_RECTS), out=lines.append,
+                        window_finder=no_window, ui_tree=lambda names=None: asked.append(names) or tree)
+    assert rc == 0, lines
+    assert len(asked) == 1 and asked[0] is not None  # the trace's name tables (power buttons by name)
+    summ = json.loads((tmp_path / "sum.json").read_text())
+    assert summ["calibration"] is None and summ["calibration_problems"] == [] and not summ["armed"]
+    assert summ["ui"]["field_map"] == {"slot": 0, "rect": [0.0, 240.0, 0.0, 320.0]}
+    assert summ["actuator"]["dry_run"] is True and summ["ended"]
+    rows = [json.loads(x) for x in (tmp_path / "act.jsonl").read_text().splitlines()] if (
+        tmp_path / "act.jsonl").exists() else []
+    assert all(r["dry_run"] is True for r in rows)
+    lat = [json.loads(x) for x in (tmp_path / "lat.jsonl").read_text().splitlines()]
+    assert lat and summ["loop"]["decisions"] == len(lat)
+    if screen == "hud":
+        assert all("evidence" in r for r in rows if r.get("seq") is not None)
+        assert summ["ui"]["stop_hook_hits"] == 0
+    else:
+        assert summ["ui"]["stop_hook_hits"] == 1  # one snapshot, classified once
+        assert [r for r in rows if r.get("seq") is not None] == []  # nothing submitted
+        stopped = {r["stopped"] for r in lat if r.get("stopped")}
+        assert stopped <= {"stop hook: disconnect screen CDisconnectScreen"}, stopped
+    print(f"\n--ui {screen}: {len(lat)} decisions, {len(rows)} rows, by kind {summ['actuator'].get('by_kind')}, "
+          f"reasons {sorted({str(r.get('reason'))[:50] for r in rows})}")
+
+
+@pytest.mark.needs_game_data
+def test_live_without_calib_and_without_ui_is_an_argument_error(no_quartz, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        no_quartz.main(["live", "--trace-dir", str(tmp_path)], out=lambda s: None)
+    assert e.value.code == 2
 
 
 @pytest.mark.needs_game_data
