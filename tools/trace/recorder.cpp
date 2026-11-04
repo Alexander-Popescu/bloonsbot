@@ -34,6 +34,12 @@
 //     per screen its name (CBaseScreen+0x118) and class (typeinfo through vptr[-1]), a seqlock-protected snapshot
 //     rewritten only when the tree changes plus a per-frame heartbeat. Reader: bloonsim/btv/memscreen.py. Menus too:
 //     it is the only part of the recorder that runs outside a match.
+//   * UI widget tree (ui-tree-dylib, with the screen segment): a ~708 KiB POSIX shared-memory segment (default
+//     /btdb_ui) holding, after every DrawView, every widget of every screen in the manager's tree (class, button
+//     name, text, world rect in game screen units, shown / enabled / pressed / touch-target flags; at most 512 per
+//     frame), an append-only class table and the window mapping (NSGLView inputScale / inputOffset / trueHeight,
+//     window frame, view rect). Layout, offsets and their evidence: tools/trace/ui_walk.h; reader:
+//     bloonsim/live/ui_tree.py. A recorded match also gets the tree as R_UICLASS / R_UI records when it changes.
 //   * input commands (btv-inproc, feature `input`, off by default): a 4 KiB POSIX shared-memory segment (default
 //     /btdb_input, InpSeg below) into which the Battles TV auto-recorder (bloonsim/btv/inproc.py) writes UI
 //     navigation commands (mouse move / down / up / click / drag, keys). A CFRunLoopTimer on the main run loop drains
@@ -137,10 +143,13 @@
 //   BTDB_TRACE_RING_SLOT_KB  ring slot size in KiB (default 1024; a larger commit is written as an overflow marker)
 //   BTDB_TRACE_SCREEN     screen-state segment name (default btdb_screen, i.e. /btdb_screen); "off" = no segment and
 //                         no DrawView hook
+//   BTDB_TRACE_UI         UI tree segment name (default btdb_ui, i.e. /btdb_ui); "off" = no UI tree (needs screen)
 
 #include "btdb_layout.h"
+#include "ui_walk.h"
 
 #include <CommonCrypto/CommonDigest.h>
+#include <malloc/malloc.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -216,6 +225,14 @@ enum : uint16_t {
     R_AIRCRAFT = 22,
     R_NETTICK = 23,
     R_PLAYERS = 24,
+    // ui-tree-dylib: the UI widget tree (variable size; deliberately NOT declared in kSchemas, so every existing
+    // reader skips them as unknown types; bloonsim/live/ui_tree.py reads them from the raw records):
+    //   R_UI      <QQIIIIII frame wall_ns n_recs n_screens top_screen flags walk_ns dropped, then the 128-byte UiGeom,
+    //             n_screens x UiScreen (80), n_recs x UiRec (240) (tools/trace/ui_walk.h)
+    //   R_UICLASS <HH id len, then len bytes: the class table entry id (Itanium typeinfo name), once per trace file
+    //             before the first R_UI that uses it
+    R_UI = 25,
+    R_UICLASS = 26,
     R_NOTE = 30,
 };
 
@@ -930,6 +947,8 @@ void scr_walk(ScrSeg& s, uintptr_t parent, int depth) {
     }
 }
 
+void ui_on_frame(uintptr_t mgr, uint64_t now);  // ui-tree-dylib (below)
+
 // after every DrawView (game thread): heartbeat, then the snapshot of CApp+0x38's tree
 void on_screen(uintptr_t app) {
     ScrSeg* d = g_scr.seg;
@@ -958,6 +977,7 @@ void on_screen(uintptr_t app) {
         scr_walk(s, mgr, 0);
     }
     screen_publish(s, now);
+    ui_on_frame(mgr, now);  // the widget tree of the same screens (/btdb_ui)
 }
 
 // go_dormant / process exit: the flags say so (published even when nothing else changed)
@@ -1527,6 +1547,433 @@ struct MatchState {
     uintptr_t setup_profile[2] = {0, 0};  // CGameProfile the last setup record of the slot describes
 } g_match;
 uint32_t g_match_counter = 0;
+
+// ---------------------------------------------------------------------------------------------------------------
+// UI widget tree (ui-tree-dylib; walker, offsets and evidence: tools/trace/ui_walk.h; reader: bloonsim/live/ui_tree.py).
+// Rides on the screen feature: when the screen segment is open, a second segment (default /btdb_ui, ~708 KiB) gets,
+// after every DrawView, the widget tree of every screen in the manager's tree (8 snapshot slots, seqlock per slot),
+// plus an append-only class table and the window mapping (UiGeom: NSGLView inputScale / inputOffset / trueHeight,
+// the window frame and the view's rect, written by a 0.25 s timer on the main run loop, the only thread AppKit may
+// be asked from). During a recorded match (trace file open) the tree also goes into the .btrace as R_UICLASS / R_UI
+// records when it changed (structure, names, texts or flags: at most every 100 ms; rects only: at most every 1 s).
+// Only memory reads and AppKit getters; nothing is written to the game.
+extern "C" void* __dynamic_cast(const void* static_ptr, const void* static_type, const void* dst_type,
+                                ptrdiff_t src2dst_offset);  // libc++abi
+
+constexpr uint64_t kUiFileMinNs = 100000000ull;       // structure / name / text / flag change: at most every 100 ms
+constexpr uint64_t kUiFileRectMinNs = 1000000000ull;  // rect-only change: at most every 1 s
+constexpr double kUiGeomTickS = 0.25;
+constexpr uint64_t kUiLogEveryNs = 300000000000ull;   // a cost line every 5 min (and once 10 s after the first walk)
+
+struct Ui {
+    btdb_ui::Walker* w = nullptr;
+    std::string name;
+    CFRunLoopTimerRef geo_timer = nullptr;
+    uintptr_t ti_pos = 0, ti_btn = 0, ti_txt = 0, ti_input = 0, ti_tower = 0, ti_bloon = 0, ti_shop = 0,
+              ti_toggle = 0, ti_boost = 0, ti_power = 0, ti_panel = 0;
+    uintptr_t abi_vt[3] = {0, 0, 0};  // libc++abi __class_type_info / __si_ / __vmi_ address points
+    bool geo_logged = false;
+    bool geo_bad_logged = false;
+    // trace file
+    uint32_t file_match = 0xffffffffu;
+    std::vector<bool> classes_sent;
+    uint64_t file_sig = 0, file_rect_sig = 0, file_last_ns = 0;
+    uint64_t file_records = 0;
+    // cost
+    uint64_t first_ns = 0, last_log_ns = 0, walks = 0, sum_ns = 0;
+    uint32_t over_1ms = 0;
+    bool logged_first = false;
+} g_ui;
+
+size_t ui_block_size(const void* p) { return malloc_size(p); }
+uint64_t ui_now_ns() { return wall_now_ns(); }
+
+// btdb_ui::Env::classify over the live image (see ui_walk.h for the meaning of the result)
+int ui_classify(uintptr_t obj, uintptr_t vptr, btdb_ui::ClassInfo* out) {
+    const btdb_ui::Env& E = g_ui.w->env;
+    if (vptr < E.img_lo + 16 || vptr + 8 > E.img_hi || (vptr & 7)) return 0;
+    int64_t ott = rd<int64_t>(vptr - 16, 0);  // offset to top
+    uintptr_t ti = rd<uintptr_t>(vptr - 8, 0);  // typeinfo of the complete object
+    if (ott > 0 || ott < -0x100000) return 0;
+    if (ti < E.img_lo || ti + 16 > E.img_hi || (ti & 7)) return 0;
+    uintptr_t tv = rd<uintptr_t>(ti, 0);
+    if (!tv || (tv != g_ui.abi_vt[0] && tv != g_ui.abi_vt[1] && tv != g_ui.abi_vt[2])) return 0;
+    uintptr_t np = rd<uintptr_t>(ti, 8) & ~(1ULL << 63);
+    if (np < E.img_lo || np >= E.img_hi) return 0;
+    // the complete object: its own (primary) vtable must say offset 0 and the same typeinfo, else this object is not
+    // a consistent instance (a stray vtable address in data): undecided, nothing is cached
+    uintptr_t full = static_cast<uintptr_t>(static_cast<int64_t>(obj) + ott);
+    if (!btdb_ui::in_range(full) || (full & 7)) return -1;
+    uintptr_t fv = rd<uintptr_t>(full, 0);
+    if (fv < E.img_lo + 16 || fv >= E.img_hi || (fv & 7)) return -1;
+    if (rd<int64_t>(fv - 16, 0) != 0 || rd<uintptr_t>(fv - 8, 0) != ti) return -1;
+    out->ti = ti;
+    out->name = reinterpret_cast<const char*>(np);
+    void* fp = reinterpret_cast<void*>(full);
+    const void* st = reinterpret_cast<const void*>(ti);
+    void* p = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_pos), -1);
+    if (p) {
+        out->pos = true;
+        out->pos_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(p) - static_cast<intptr_t>(obj));
+        void* b = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_btn), -1);
+        void* t = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_txt), -1);
+        void* in = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_input), -1);
+        if (b) {
+            out->button = true;
+            out->btn_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(b) - reinterpret_cast<intptr_t>(p));
+        }
+        if (t) {
+            out->text = true;
+            out->txt_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(t) - reinterpret_cast<intptr_t>(p));
+        }
+        out->input = in != nullptr;
+        // the class-specific fields (ui_walk.h kX*): the first class of this list the object derives from
+        const std::pair<uintptr_t, uint8_t> kinds[] = {
+            {g_ui.ti_shop, btdb_ui::kXShopCard},   {g_ui.ti_tower, btdb_ui::kXTowerButton},
+            {g_ui.ti_bloon, btdb_ui::kXBloonButton}, {g_ui.ti_toggle, btdb_ui::kXToggle},
+            {g_ui.ti_boost, btdb_ui::kXIncomeBoost}, {g_ui.ti_power, btdb_ui::kXPower}};
+        for (const auto& k : kinds) {
+            void* x = __dynamic_cast(fp, st, reinterpret_cast<const void*>(k.first), -1);
+            if (x) {
+                out->xkind = k.second;
+                out->x_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(x) - reinterpret_cast<intptr_t>(p));
+                break;
+            }
+        }
+    } else if (void* x = __dynamic_cast(fp, st, reinterpret_cast<const void*>(g_ui.ti_panel), -1)) {
+        // a screen: the tower panel (its selected tower; x_delta relative to the address holding vptr)
+        out->xkind = btdb_ui::kXTowerPanel;
+        out->x_delta = static_cast<int32_t>(reinterpret_cast<intptr_t>(x) - static_cast<intptr_t>(obj));
+    }
+    return 1;
+}
+
+uint32_t ui_crypt_u32(uintptr_t p) { return crypt_u32(p); }
+
+// the main image's address span (every segment but __PAGEZERO, slid)
+bool ui_image_span(uintptr_t* lo, uintptr_t* hi) {
+    const mach_header_64* mh = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
+    if (!mh || mh->magic != MH_MAGIC_64) return false;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(mh) + sizeof(mach_header_64);
+    uint64_t a = ~0ull, b = 0;
+    for (uint32_t i = 0; i < mh->ncmds; ++i) {
+        const load_command* lc = reinterpret_cast<const load_command*>(p);
+        if (lc->cmd == LC_SEGMENT_64) {
+            const segment_command_64* sc = reinterpret_cast<const segment_command_64*>(p);
+            if (sc->vmsize && sc->initprot != 0) {  // __PAGEZERO has no access
+                a = std::min<uint64_t>(a, sc->vmaddr);
+                b = std::max<uint64_t>(b, sc->vmaddr + sc->vmsize);
+            }
+        }
+        p += lc->cmdsize;
+    }
+    if (a >= b) return false;
+    *lo = static_cast<uintptr_t>(a + g_slide);
+    *hi = static_cast<uintptr_t>(b + g_slide);
+    return true;
+}
+
+// main thread (CFRunLoopTimer): the window mapping into UiGeom under its seqlock
+void ui_geom_tick(CFRunLoopTimerRef, void*) {
+    if (!g_ui.w || g_dormant) return;
+    void* pool = objc_autoreleasePoolPush();
+    btdb_ui::UiGeom g{};
+    static id* p_nsapp = reinterpret_cast<id*>(dlsym(RTLD_DEFAULT, "NSApp"));
+    id app = p_nsapp ? *p_nsapp : nullptr;
+    id del = msg_id(app, "delegate");
+    id view = nullptr;
+    if (del && strcmp(class_of(del), "AppDelegate") == 0)
+        view = responds(del, sel("glView")) ? msg_id(del, "glView") : ivar_id(del, "m_glView");
+    id win = (view && strcmp(class_of(view), "NSGLView") == 0) ? msg_id(view, "window") : nullptr;
+    const char* why = nullptr;
+    if (!win) {
+        why = "no game window yet";
+    } else {
+        Class vc = object_getClass(view);
+        Ivar iv_s = class_getInstanceVariable(vc, "inputScale");
+        Ivar iv_o = class_getInstanceVariable(vc, "inputOffset");
+        Ivar iv_h = class_getInstanceVariable(vc, "trueHeight");
+        const char* ts = iv_s ? ivar_getTypeEncoding(iv_s) : nullptr;
+        const char* to = iv_o ? ivar_getTypeEncoding(iv_o) : nullptr;
+        const char* th = iv_h ? ivar_getTypeEncoding(iv_h) : nullptr;
+        // -[NSGLView mouseDown:] reads inputScale as a float, convertPoint:fromView: inputOffset as two floats
+        // (cvtps2pd) and trueHeight as a 32-bit int: refuse any other encoding
+        bool enc_ok = ts && strcmp(ts, "f") == 0 && to && to[0] == '{' && strstr(to, "=ff}") && th &&
+                      (strcmp(th, "i") == 0 || strcmp(th, "I") == 0);
+        if (!enc_ok) {
+            why = "NSGLView ivar types differ (inputScale / inputOffset / trueHeight)";
+        } else {
+            const uint8_t* vb = reinterpret_cast<const uint8_t*>(view);
+            memcpy(&g.input_scale, vb + ivar_getOffset(iv_s), 4);
+            memcpy(&g.input_off_x, vb + ivar_getOffset(iv_o), 4);
+            memcpy(&g.input_off_y, vb + ivar_getOffset(iv_o) + 4, 4);
+            memcpy(&g.true_height, vb + ivar_getOffset(iv_h), 4);
+            NSRectX fr{}, bounds{}, vr{};
+            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&fr, win, sel("frame"));
+            reinterpret_cast<void (*)(NSRectX*, id, SEL)>(objc_msgSend_stret)(&bounds, view, sel("bounds"));
+            reinterpret_cast<void (*)(NSRectX*, id, SEL, NSRectX, id)>(objc_msgSend_stret)(
+                &vr, view, sel("convertRect:toView:"), bounds, nullptr);
+            g.win_x = fr.x;
+            g.win_y = fr.y;
+            g.win_w = fr.w;
+            g.win_h = fr.h;
+            g.view_x = vr.x;
+            g.view_y = vr.y;
+            g.view_w = vr.w;
+            g.view_h = vr.h;
+            g.backing_scale = responds(win, sel("backingScaleFactor"))
+                                  ? reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(win, sel("backingScaleFactor"))
+                                  : 0.0;
+            SEL rf = sel("shouldUseMojaveRetinaFix");
+            g.retina_fix = responds(view, rf) ? (reinterpret_cast<signed char (*)(id, SEL)>(objc_msgSend)(view, rf) != 0)
+                                              : 0;
+            g.window_number = static_cast<uint32_t>(reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(win, sel("windowNumber")));
+            g.valid = 1;
+        }
+    }
+    objc_autoreleasePoolPop(pool);
+    g.wall_ns = wall_now_ns();
+    btdb_ui::UiGeom* d = &g_ui.w->hdr()->geom;
+    uint64_t k = __atomic_load_n(&d->seq, __ATOMIC_ACQUIRE);
+    if (k & 1) ++k;
+    __atomic_store_n(&d->seq, k + 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(reinterpret_cast<uint8_t*>(d) + 8, reinterpret_cast<const uint8_t*>(&g) + 8, sizeof g - 8);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&d->seq, k + 2, __ATOMIC_RELEASE);
+    if (g.valid && !g_ui.geo_logged) {
+        g_ui.geo_logged = true;
+        logf("ui geometry: inputScale %.4f inputOffset (%.2f, %.2f) trueHeight %d window %u frame (%.1f, %.1f, %.1f, "
+             "%.1f) view-in-window (%.1f, %.1f, %.1f, %.1f) backing %.1f retina_fix %u",
+             g.input_scale, g.input_off_x, g.input_off_y, g.true_height, g.window_number, g.win_x, g.win_y, g.win_w,
+             g.win_h, g.view_x, g.view_y, g.view_w, g.view_h, g.backing_scale, g.retina_fix);
+    } else if (!g.valid && why && !g_ui.geo_bad_logged && strcmp(why, "no game window yet") != 0) {
+        g_ui.geo_bad_logged = true;
+        logf("ui geometry unavailable: %s", why);
+    }
+}
+
+// recorder_init (feature screen, after screen_open): the segment, the walker and the geometry timer. Never fatal.
+void ui_open() {
+    const char* e = getenv("BTDB_TRACE_UI");
+    std::string name = (e && *e) ? e : "btdb_ui";
+    if (name == "off") {
+        logf("ui segment off (BTDB_TRACE_UI=off)");
+        return;
+    }
+    if (name[0] == '/') name.erase(0, 1);
+    if (name.empty() || name.size() > 30 || name.find('/') != std::string::npos) {
+        logf("ui segment name '%s' invalid (1-30 characters, no '/'): ui segment off", name.c_str());
+        return;
+    }
+    uintptr_t lo = 0, hi = 0;
+    if (!ui_image_span(&lo, &hi)) {
+        logf("ui: main image span unreadable: ui segment off");
+        return;
+    }
+    const char* abi[3] = {"_ZTVN10__cxxabiv117__class_type_infoE", "_ZTVN10__cxxabiv120__si_class_type_infoE",
+                          "_ZTVN10__cxxabiv121__vmi_class_type_infoE"};
+    for (int i = 0; i < 3; ++i) {
+        void* s = dlsym(RTLD_DEFAULT, abi[i]);
+        if (!s) {
+            logf("ui: libc++abi symbol %s not found: ui segment off", abi[i]);
+            return;
+        }
+        g_ui.abi_vt[i] = reinterpret_cast<uintptr_t>(s) + 16;  // the vtable's address point
+    }
+    // the four typeinfos the walker casts to must be what gen_layout.py pinned (their own vtable = libc++abi's)
+    g_ui.ti_pos = slid(D_typeinfo_for_CBasePositionableObject);
+    g_ui.ti_btn = slid(D_typeinfo_for_CBaseButton);
+    g_ui.ti_txt = slid(D_typeinfo_for_CTextObject);
+    g_ui.ti_input = slid(D_typeinfo_for_IInput);
+    g_ui.ti_tower = slid(D_typeinfo_for_CTowerButton);
+    g_ui.ti_bloon = slid(D_typeinfo_for_CBloonButton);
+    g_ui.ti_shop = slid(D_typeinfo_for_CTowerSelectionButtons);
+    g_ui.ti_toggle = slid(D_typeinfo_for_CToggleButton);
+    g_ui.ti_boost = slid(D_typeinfo_for_CIncomeBoostButton);
+    g_ui.ti_power = slid(D_typeinfo_for_CPowerButton);
+    g_ui.ti_panel = slid(D_typeinfo_for_CTowerUpgradeScreen_Tablet);
+    for (uintptr_t ti : {g_ui.ti_pos, g_ui.ti_btn, g_ui.ti_txt, g_ui.ti_input, g_ui.ti_tower, g_ui.ti_bloon,
+                         g_ui.ti_shop, g_ui.ti_toggle, g_ui.ti_boost, g_ui.ti_power, g_ui.ti_panel}) {
+        uintptr_t tv = rd<uintptr_t>(ti, 0);
+        if (tv != g_ui.abi_vt[0] && tv != g_ui.abi_vt[1] && tv != g_ui.abi_vt[2]) {
+            logf("ui: typeinfo at %#lx has vtable %#lx (not libc++abi's): ui segment off", (unsigned long)unslid(ti),
+                 (unsigned long)tv);
+            return;
+        }
+    }
+    std::string shm = "/" + name;
+    shm_unlink(shm.c_str());
+    int fd = shm_open(shm.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        logf("ui shm_open(%s) failed (errno %d): ui segment off", shm.c_str(), errno);
+        return;
+    }
+    if (ftruncate(fd, static_cast<off_t>(btdb_ui::kSegBytes)) != 0) {
+        logf("ui ftruncate failed (errno %d): ui segment off", errno);
+        close(fd);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    void* p = mmap(nullptr, btdb_ui::kSegBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        logf("ui mmap failed (errno %d): ui segment off", errno);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    btdb_ui::Walker* w = new (std::nothrow) btdb_ui::Walker();
+    if (!w) {
+        munmap(p, btdb_ui::kSegBytes);
+        shm_unlink(shm.c_str());
+        logf("ui: walker allocation failed: ui segment off");
+        return;
+    }
+    w->env.img_lo = lo;
+    w->env.img_hi = hi;
+    w->env.block_size = &ui_block_size;
+    w->env.classify = &ui_classify;
+    w->env.now_ns = &ui_now_ns;
+    w->env.crypt_u32 = &ui_crypt_u32;
+    g_ui.w = w;
+    g_ui.name = name;
+    w->init(static_cast<uint8_t*>(p));
+    CFRunLoopTimerRef t = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + kUiGeomTickS,
+                                               kUiGeomTickS, 0, 0, &ui_geom_tick, nullptr);
+    if (t) {
+        g_ui.geo_timer = t;
+        CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
+    } else {
+        logf("ui: geometry timer could not be created: the segment has no window mapping");
+    }
+    logf("ui %s armed (%u bytes: %u slots x %u widgets, image %#lx-%#lx)", name.c_str(), btdb_ui::kSegBytes,
+         btdb_ui::kSlots, btdb_ui::kMaxRecs, (unsigned long)lo, (unsigned long)hi);
+}
+
+void ui_mark(uint32_t set, uint32_t clear) {
+    if (g_ui.w) g_ui.w->mark(set, clear);
+}
+
+void ui_close() {
+    if (!g_ui.w) return;
+    ui_mark(0, btdb_ui::kHdrActive);
+    if (g_ui.geo_timer) CFRunLoopTimerInvalidate(g_ui.geo_timer);
+    shm_unlink(("/" + g_ui.name).c_str());  // the mapping stays (a late frame cannot touch unmapped memory)
+}
+
+inline uint64_t fnv(uint64_t h, const void* p, size_t n) {
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+
+// game thread, after a walk: R_UICLASS / R_UI into the trace file of the current match when the tree changed
+void ui_trace_record(uint64_t now) {
+    using namespace btdb_ui;
+    if (!g_feat_trace || !g_match.recording || !g_out.f) return;
+    const Walker& w = *g_ui.w;
+    const UiSlotHdr& sh = w.last_hdr;
+    if (g_ui.file_match != g_match.index) {
+        g_ui.file_match = g_match.index;
+        g_ui.classes_sent.assign(kMaxClasses, false);
+        g_ui.file_sig = g_ui.file_rect_sig = 0;
+        g_ui.file_last_ns = 0;
+    }
+    uint64_t sig = 1469598103934665603ull, rsig = sig;
+    sig = fnv(sig, &sh.n_recs, 4);
+    sig = fnv(sig, &sh.n_screens, 4);
+    sig = fnv(sig, &sh.top_screen, 4);
+    for (uint32_t i = 0; i < sh.n_screens; ++i) {
+        const UiScreen& s = w.last_scr[i];
+        sig = fnv(sig, &s.cls, 2);
+        sig = fnv(sig, &s.flags, 1);
+        sig = fnv(sig, &s.state, 4);
+        sig = fnv(sig, s.name, sizeof s.name);
+    }
+    const uint16_t kSigFlags = kFVisible | kFShown | kFEnabled | kFPressed;
+    for (uint32_t i = 0; i < sh.n_recs; ++i) {
+        const UiRec& r = w.last_recs[i];
+        uint16_t f = r.flags & kSigFlags;
+        sig = fnv(sig, &r.parent, 2);
+        sig = fnv(sig, &r.cls, 2);
+        sig = fnv(sig, &f, 2);
+        sig = fnv(sig, r.name, sizeof r.name);
+        sig = fnv(sig, r.text, sizeof r.text);
+        int32_t q[4] = {static_cast<int32_t>(lrintf(r.x)), static_cast<int32_t>(lrintf(r.y)),
+                        static_cast<int32_t>(lrintf(r.w)), static_cast<int32_t>(lrintf(r.h))};
+        rsig = fnv(rsig, q, sizeof q);
+    }
+    bool first = g_ui.file_last_ns == 0;
+    uint64_t since = now - g_ui.file_last_ns;
+    bool due = first || (sig != g_ui.file_sig && since >= kUiFileMinNs) ||
+               (rsig != g_ui.file_rect_sig && since >= kUiFileRectMinNs);
+    if (!due) return;
+    std::string out;
+    auto put = [&out](uint16_t type, const std::string& payload) {
+        uint16_t z = 0;
+        uint32_t n = static_cast<uint32_t>(payload.size());
+        out.append(reinterpret_cast<const char*>(&type), 2);
+        out.append(reinterpret_cast<const char*>(&z), 2);
+        out.append(reinterpret_cast<const char*>(&n), 4);
+        out.append(payload);
+    };
+    for (uint32_t i = 0; i < w.n_classes() && i < kMaxClasses; ++i) {
+        if (g_ui.classes_sent[i]) continue;
+        g_ui.classes_sent[i] = true;
+        const char* nm = w.class_name(i);
+        Rec r;
+        r.u16(static_cast<uint16_t>(i));
+        uint16_t n = static_cast<uint16_t>(strnlen(nm, kClassLen));
+        r.u16(n);
+        r.bytes(nm, n);
+        put(R_UICLASS, r.b);
+    }
+    Rec r;
+    r.u64(sh.frame);
+    r.u64(sh.wall_ns);
+    r.u32(sh.n_recs);
+    r.u32(sh.n_screens);
+    r.u32(sh.top_screen);
+    r.u32(sh.flags);
+    r.u32(sh.walk_ns);
+    r.u32(sh.dropped);
+    UiGeom geom;
+    memcpy(&geom, &g_ui.w->hdr()->geom, sizeof geom);  // a torn copy is possible but harmless (seq is in it)
+    r.bytes(&geom, sizeof geom);
+    r.bytes(w.last_scr, sh.n_screens * sizeof(UiScreen));
+    r.bytes(w.last_recs, sh.n_recs * sizeof(UiRec));
+    put(R_UI, r.b);
+    {
+        std::lock_guard<std::mutex> lk(g_out.mu);
+        g_out.pending.append(out);
+    }
+    g_ui.file_sig = sig;
+    g_ui.file_rect_sig = rsig;
+    g_ui.file_last_ns = now;
+    ++g_ui.file_records;
+}
+
+void ui_on_frame(uintptr_t mgr, uint64_t now) {
+    if (!g_ui.w || g_dormant) return;
+    g_ui.w->heartbeat(now);
+    g_ui.w->frame(mgr);
+    const btdb_ui::UiSlotHdr& sh = g_ui.w->last_hdr;
+    ++g_ui.walks;
+    g_ui.sum_ns += sh.walk_ns;
+    if (sh.walk_ns > 1000000u) ++g_ui.over_1ms;
+    if (!g_ui.first_ns) g_ui.first_ns = now;
+    bool first_log = !g_ui.logged_first && now - g_ui.first_ns > 10000000000ull;
+    if (first_log || (g_ui.last_log_ns && now - g_ui.last_log_ns > kUiLogEveryNs)) {
+        g_ui.logged_first = true;
+        g_ui.last_log_ns = now;
+        logf("ui walk: %llu walks, mean %.1f us, max %.1f us, over 1 ms %u; last: %u widgets %u roots %u screens "
+             "%u classes dropped %u flags %#x; trace records %llu",
+             (unsigned long long)g_ui.walks, g_ui.walks ? g_ui.sum_ns / 1000.0 / g_ui.walks : 0.0,
+             g_ui.w->hdr()->walk_ns_max / 1000.0, g_ui.over_1ms, sh.n_recs, sh.n_roots, sh.n_screens,
+             g_ui.w->n_classes(), sh.dropped, sh.flags, (unsigned long long)g_ui.file_records);
+    }
+    ui_trace_record(now);
+}
 
 bool is_projectile_vtable(uintptr_t vptr) {
     uint64_t u = unslid(vptr);
@@ -3385,6 +3832,7 @@ void go_dormant(const char* why) {
     remove_screen_hook();  // btv-memscreen: the DrawView entry is restored like every other hooked entry
     remove_replay_hook();  // replay-dump: so is the DownloadedReplay callback slot
     screen_mark(kScrFlagDormant, kScrFlagActive);
+    ui_mark(btdb_ui::kHdrDormant, btdb_ui::kHdrActive);  // ui-tree-dylib: no further walk (ui_on_frame checks)
     g_dormant = true;
     input_mark(kInpFlagDormant, 0);  // btv-inproc: the drain refuses every command from now on (input_refusing)
     harvest_mark(kHrvFlagDormant, 0);  // btv-headless: so does the harvest drain (harvest_refusing)
@@ -3728,7 +4176,10 @@ void recorder_init() {
     logf("hooks armed: slide=%#lx every=%d zlevel=%d allow_online=%d dir=%s", (unsigned long)g_slide, g_every,
          g_zlevel, g_allow_online, g_dir.c_str());
     if (g_feat_ring) ring_open();
-    if (g_feat_screen && screen_open()) install_screen_hook();  // btv-memscreen: menus run before any match
+    if (g_feat_screen && screen_open()) {  // btv-memscreen: menus run before any match
+        ui_open();                         // ui-tree-dylib: the widget tree rides on the same DrawView hook
+        install_screen_hook();
+    }
     if (g_feat_input) input_open();                              // btv-inproc
     if (g_feat_replay) install_replay_hook();                    // replay-dump
     if (g_feat_harvest && !g_feat_replay)                        // btv-headless: the fetches use the replay writer
@@ -3743,6 +4194,7 @@ __attribute__((destructor)) void recorder_fini() {
     out_close();
     ring_close();
     screen_close();
+    ui_close();
     input_close();
     harvest_close();
     hide_close();

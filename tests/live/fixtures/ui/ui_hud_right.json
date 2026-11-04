@@ -1,0 +1,836 @@
+{
+ "synthetic": true,
+ "notes": "SYNTHETIC: written by hand (ui-tree-dylib scratch generator), not read from the game. Classes and button names are the static inventory's (screen_definitions_index.json: literal names of the binary's button constructions, RTTI classes, the walker's extra keys); rects (game units 512 x 384, top-left origin), texts and counts are invented until a live dump replaces them.",
+ "geometry": {
+  "input_scale": 2.0,
+  "input_off_x": 0.0,
+  "input_off_y": 0.0,
+  "true_height": 768,
+  "win_x": 100.0,
+  "win_y": 80.0,
+  "win_w": 1024.0,
+  "win_h": 796.0,
+  "view_x": 0.0,
+  "view_y": 0.0,
+  "view_w": 1024.0,
+  "view_h": 768.0,
+  "backing_scale": 2.0,
+  "retina_fix": false,
+  "window_number": 1,
+  "valid": true
+ },
+ "tick": 1000,
+ "local_slot": 1,
+ "screens": [
+  {
+   "cls": "CGameScreen",
+   "name": "GameScreen",
+   "top": true,
+   "widgets": [
+    {
+     "cls": "CSprite",
+     "rect": [
+      0,
+      0,
+      512,
+      384
+     ],
+     "button": false
+    }
+   ],
+   "children": [
+    {
+     "cls": "CInGameBorders",
+     "name": "InGameBorders",
+     "widgets": [
+      {
+       "cls": "CSprite",
+       "rect": [
+        -26,
+        0,
+        26,
+        384
+       ],
+       "button": false
+      },
+      {
+       "cls": "CSprite",
+       "rect": [
+        512,
+        0,
+        26,
+        384
+       ],
+       "button": false
+      }
+     ]
+    },
+    {
+     "cls": "CGameHudScreen_Tablet",
+     "name": "GameHud",
+     "widgets": [
+      {
+       "cls": "CSprite",
+       "rect": [
+        0,
+        0,
+        512,
+        60
+       ],
+       "button": false,
+       "children": [
+        {
+         "cls": "CPowerButton",
+         "name": "",
+         "rect": [
+          210,
+          14,
+          30,
+          30
+         ],
+         "button": true,
+         "extra": {
+          "power_flag": 77
+         }
+        },
+        {
+         "cls": "CPowerButton",
+         "name": "",
+         "rect": [
+          242,
+          14,
+          30,
+          30
+         ],
+         "button": true,
+         "extra": {
+          "power_flag": 18
+         }
+        },
+        {
+         "cls": "CPowerButton",
+         "name": "",
+         "rect": [
+          274,
+          14,
+          30,
+          30
+         ],
+         "button": true,
+         "extra": {
+          "power_flag": 48
+         }
+        },
+        {
+         "cls": "CSpriteButton",
+         "name": "Rules",
+         "rect": [
+          470,
+          5,
+          18,
+          18
+         ],
+         "button": true
+        },
+        {
+         "cls": "CColouredButton",
+         "name": "Quit",
+         "rect": [
+          490,
+          5,
+          18,
+          18
+         ],
+         "button": true
+        },
+        {
+         "cls": "CTextObject",
+         "text": "$650",
+         "rect": [
+          20,
+          8,
+          60,
+          14
+         ],
+         "button": false
+        },
+        {
+         "cls": "CTextObject",
+         "text": "Round 1",
+         "rect": [
+          100,
+          8,
+          60,
+          14
+         ],
+         "button": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "cls": "CTowerSelectionScreen_Tablet",
+     "name": "TowerSelection",
+     "widgets": [
+      {
+       "cls": "CSprite",
+       "rect": [
+        40,
+        318,
+        175,
+        66
+       ],
+       "button": false,
+       "children": [
+        {
+         "cls": "CDynamicScroller",
+         "rect": [
+          44,
+          320,
+          168,
+          40
+         ],
+         "button": false,
+         "children": [
+          {
+           "cls": "CTowerSelectionButtons",
+           "name": "",
+           "rect": [
+            48,
+            323,
+            29,
+            36
+           ],
+           "button": false,
+           "extra": {
+            "tower": "MonkeyApprentice",
+            "tower_type": "MonkeyApprentice",
+            "icon": "apprentice_icon",
+            "tower_flag": 32768
+           }
+          },
+          {
+           "cls": "CTowerSelectionButtons",
+           "name": "",
+           "rect": [
+            88,
+            323,
+            29,
+            36
+           ],
+           "button": false,
+           "extra": {
+            "tower": "BananaFarm",
+            "tower_type": "BananaFarm",
+            "icon": "banana_farm_icon",
+            "tower_flag": 8192
+           }
+          },
+          {
+           "cls": "CTowerSelectionButtons",
+           "name": "",
+           "rect": [
+            128,
+            323,
+            29,
+            36
+           ],
+           "button": false,
+           "extra": {
+            "tower": "Bloonchipper",
+            "tower_type": "Bloonchipper",
+            "icon": "bloonchipper_icon",
+            "tower_flag": 1048576
+           }
+          },
+          {
+           "cls": "CTowerSelectionButtons",
+           "name": "",
+           "rect": [
+            168,
+            323,
+            29,
+            36
+           ],
+           "button": false,
+           "extra": {
+            "tower": "MortarTower",
+            "tower_type": "MortarTower",
+            "icon": "mortar_icon",
+            "tower_flag": 4096
+           }
+          }
+         ]
+        },
+        {
+         "cls": "CAbilityButton",
+         "name": "Ability",
+         "rect": [
+          220,
+          330,
+          30,
+          30
+         ],
+         "button": true,
+         "visible": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "cls": "CBloonSpawningScreen_Tablet",
+     "name": "BloonSpawning",
+     "widgets": [
+      {
+       "cls": "CSprite",
+       "rect": [
+        298,
+        318,
+        214,
+        66
+       ],
+       "button": false,
+       "children": [
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          337.0,
+          339,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 2,
+          "bloon": "Red"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$15",
+           "rect": [
+            337.0,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          370.2,
+          339,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 4,
+          "bloon": "Blue"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$30",
+           "rect": [
+            370.2,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          403.4,
+          339,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 8,
+          "bloon": "Green"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$45",
+           "rect": [
+            403.4,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          436.6,
+          339,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 16,
+          "bloon": "Yellow"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$60",
+           "rect": [
+            436.6,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          469.8,
+          339,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 32,
+          "bloon": "Pink"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$75",
+           "rect": [
+            469.8,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          503.0,
+          339,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 128,
+          "bloon": "White"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$90",
+           "rect": [
+            503.0,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          536.2,
+          339,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 64,
+          "bloon": "Black"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$105",
+           "rect": [
+            536.2,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          569.4000000000001,
+          339,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 512,
+          "bloon": "Zebra"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$120",
+           "rect": [
+            569.4000000000001,
+            359,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          337.0,
+          369,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 4,
+          "bloon": "Blue"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$15",
+           "rect": [
+            337.0,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          370.2,
+          369,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 32,
+          "bloon": "Pink"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$30",
+           "rect": [
+            370.2,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          403.4,
+          369,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 64,
+          "bloon": "Black"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$45",
+           "rect": [
+            403.4,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          436.6,
+          369,
+          26,
+          27
+         ],
+         "visible": true,
+         "button": true,
+         "extra": {
+          "bloon_flag": 128,
+          "bloon": "White"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$60",
+           "rect": [
+            436.6,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          469.8,
+          369,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 256,
+          "bloon": "Lead"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$75",
+           "rect": [
+            469.8,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          503.0,
+          369,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 512,
+          "bloon": "Zebra"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$90",
+           "rect": [
+            503.0,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          536.2,
+          369,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 1024,
+          "bloon": "Rainbow"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$105",
+           "rect": [
+            536.2,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CBloonButton",
+         "name": "BloonSet",
+         "rect": [
+          569.4000000000001,
+          369,
+          26,
+          27
+         ],
+         "visible": false,
+         "button": true,
+         "extra": {
+          "bloon_flag": 1024,
+          "bloon": "Rainbow"
+         },
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "$120",
+           "rect": [
+            569.4000000000001,
+            389,
+            26,
+            7
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CSpriteButton",
+         "name": "PrevPage",
+         "rect": [
+          303,
+          340,
+          15,
+          27
+         ],
+         "button": true
+        },
+        {
+         "cls": "CSpriteButton",
+         "name": "NextPage",
+         "rect": [
+          453,
+          339,
+          15,
+          26
+         ],
+         "button": true
+        },
+        {
+         "cls": "CToggleButton",
+         "name": "Camo",
+         "rect": [
+          472,
+          324,
+          32,
+          29
+         ],
+         "button": true,
+         "extra": {
+          "on": false,
+          "locked": false
+         }
+        },
+        {
+         "cls": "CToggleButton",
+         "name": "Regen",
+         "rect": [
+          472,
+          354,
+          32,
+          29
+         ],
+         "button": true,
+         "extra": {
+          "on": false,
+          "locked": false
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "cls": "CCannedChatScreen",
+     "name": "CannedChat",
+     "widgets": [
+      {
+       "cls": "CSpriteButton",
+       "name": "",
+       "rect": [
+        2,
+        150,
+        18,
+        18
+       ],
+       "button": true
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

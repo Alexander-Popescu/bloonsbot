@@ -35,7 +35,16 @@
   "uf_case_followed": -527,
   "uf_case_live": -710,
   "uf_case_popular": -682,
-  "uf_case_trending": -581
+  "uf_case_trending": -581,
+  "ui_align_x0_centre": -486,
+  "ui_align_x1_plus_half": -362,
+  "ui_align_x2_minus_half": -355,
+  "ui_align_x5_custom": -298,
+  "ui_align_y0_centre": -277,
+  "ui_align_y3_plus_half": -110,
+  "ui_align_y4_minus_half": -103,
+  "ui_align_y5_custom": -89,
+  "ui_half": 0.5
  },
  "data": {
   "CCryptStoreXORStaticRandKey<double>::s_Key": 4307952320,
@@ -62,13 +71,26 @@
   "_OBJC_IVAR_$_NSGLView.m_pAppClass": 4307951080,
   "_g_bSkipGameConnection": 4309064968,
   "typeinfo for CAircraft": 4307602664,
+  "typeinfo for CBaseButton": 4307865440,
+  "typeinfo for CBasePositionableObject": 4307868744,
+  "typeinfo for CBaseScreen": 4307873232,
+  "typeinfo for CBloonButton": 4307639048,
   "typeinfo for CBloonsTD5Game": 4307460112,
   "typeinfo for CGameScreen": 4307746800,
+  "typeinfo for CIncomeBoostButton": 4307646728,
+  "typeinfo for CPowerButton": 4307714176,
   "typeinfo for CProjectile": 4307694584,
   "typeinfo for CScreenManager": 4307932768,
+  "typeinfo for CTextObject": 4307936056,
+  "typeinfo for CToggleButton": 4307742440,
+  "typeinfo for CTowerButton": 4307635808,
+  "typeinfo for CTowerSelectionButtons": 4307630504,
+  "typeinfo for CTowerUpgradeScreen_Tablet": 4307848296,
+  "typeinfo for IInput": 4307865424,
   "vtable for CAircraft": 4307602008,
   "vtable for CAircraftManager": 4307505712,
   "vtable for CApp": 4307871656,
+  "vtable for CBasePositionableObject": 4307868224,
   "vtable for CBloonsTD5Game": 4307457216,
   "vtable for CCurlHttpRequestManager": 4307902696,
   "vtable for CGameScreen": 4307744304,
@@ -1827,6 +1849,420 @@
    "meaning": "CBaseScreen ctor: +0x118 std::string = the name argument",
    "name": "screen.ctor_name",
    "pattern": "lea\\s+rdi, \\[rbx \\+ 0x118\\]"
+  },
+  {
+   "address": "0x10073e46b",
+   "meaning": "CBasePositionableObject::Draw returns when +0x18 (shown) == 0",
+   "name": "ui.po_shown",
+   "pattern": "cmp\\s+byte ptr \\[rdi \\+ 0x18\\], 0x0"
+  },
+  {
+   "address": "0x1008e26b3",
+   "meaning": "GetVisibleConcat: shown = +0x18 and every parent's",
+   "name": "ui.po_shown_concat",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x18\\], 0x0"
+  },
+  {
+   "address": "0x1008e26a1",
+   "meaning": "GetVisibleConcat: +0x20 parent*",
+   "name": "ui.po_parent",
+   "pattern": "mov\\s+rdi, qword ptr \\[rdi \\+ 0x20\\]"
+  },
+  {
+   "address": "0x10073e969",
+   "meaning": "_AddChild: child+0x20 = the new parent",
+   "name": "ui.po_parent_store",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x20\\], r14"
+  },
+  {
+   "address": "0x10073e4a6",
+   "meaning": "BaseDrawChildren: +0x28 child list head .next = the first child's node",
+   "name": "ui.po_children",
+   "pattern": "mov\\s+r14, qword ptr \\[rdi \\+ 0x28\\]"
+  },
+  {
+   "address": "0x10073e4b3",
+   "meaning": "BaseDrawChildren: child = node - 0x8 (the sibling hook at child+0x8)",
+   "name": "ui.po_node",
+   "pattern": "lea\\s+rdi, \\[r14 - 0x8\\]"
+  },
+  {
+   "address": "0x10073e4c3",
+   "meaning": "BaseDrawChildren: node +0x0 = next node (the head = end)",
+   "name": "ui.po_node_next",
+   "pattern": "mov\\s+r14, qword ptr \\[r14\\]"
+  },
+  {
+   "address": "0x10073e979",
+   "meaning": "_AddChild: the child's node = child+0x8, linked before the head +0x28 (at the end)",
+   "name": "ui.po_node_link",
+   "pattern": "lea\\s+rax, \\[rbx \\+ 0x8\\]"
+  },
+  {
+   "address": "0x100079f98",
+   "meaning": "GetW: +0x3c unscaled width (* scale x)",
+   "name": "ui.po_w",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rdi \\+ 0x3c\\]"
+  },
+  {
+   "address": "0x100079fac",
+   "meaning": "GetH: +0x40 unscaled height (* scale y)",
+   "name": "ui.po_h",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rdi \\+ 0x40\\]"
+  },
+  {
+   "address": "0x1000f3488",
+   "meaning": "SetW: +0x44/+0x48 = (W, H) * (0.5, 0.5) (ui_half)",
+   "name": "ui.po_half",
+   "pattern": "mulps\\s+xmm0, xmmword ptr \\[rip \\+ 0xa1a5e1\\]"
+  },
+  {
+   "address": "0x100831276",
+   "meaning": "SetVerts alignment x 5: the custom anchor +0x4c",
+   "name": "ui.po_anchor_x",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x4c\\]"
+  },
+  {
+   "address": "0x10083135f",
+   "meaning": "SetVerts alignment y 5: the custom anchor +0x50",
+   "name": "ui.po_anchor_y",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x50\\]"
+  },
+  {
+   "address": "0x100831236",
+   "meaning": "SetVerts alignment x 1: centre offset +W/2",
+   "name": "ui.po_align_half_x",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x44\\]"
+  },
+  {
+   "address": "0x10083123d",
+   "meaning": "SetVerts alignment x 2: centre offset -W/2 (xorps sign next)",
+   "name": "ui.po_align_neg_x",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x44\\]"
+  },
+  {
+   "address": "0x10083134a",
+   "meaning": "SetVerts alignment y 3: centre offset +H/2",
+   "name": "ui.po_align_half_y",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x48\\]"
+  },
+  {
+   "address": "0x100831351",
+   "meaning": "SetVerts alignment y 4: centre offset -H/2 (xorps sign next)",
+   "name": "ui.po_align_neg_y",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x48\\]"
+  },
+  {
+   "address": "0x10073e514",
+   "meaning": "GetTransform: +0x54 CMatrix (world after UpdateTransform)",
+   "name": "ui.po_world",
+   "pattern": "lea\\s+rax, \\[rdi \\+ 0x54\\]"
+  },
+  {
+   "address": "0x10073e6a4",
+   "meaning": "UpdateTransform: world = parent+0x54 * this+0x54 (CMatrix::operator*)",
+   "name": "ui.po_world_mul",
+   "pattern": "call\\s+0x1008d4cd2"
+  },
+  {
+   "address": "0x10073e55c",
+   "meaning": "FlagDirty: +0x94 transform dirty",
+   "name": "ui.po_dirty",
+   "pattern": "mov\\s+byte ptr \\[rdi \\+ 0x94\\], 0x1"
+  },
+  {
+   "address": "0x1000f34b4",
+   "meaning": "SetAlignmentXY: +0x98 SPRITE_ALIGNMENT x",
+   "name": "ui.po_align_x",
+   "pattern": "mov\\s+dword ptr \\[rdi \\+ 0x98\\], esi"
+  },
+  {
+   "address": "0x1000f34ba",
+   "meaning": "SetAlignmentXY: +0x9c SPRITE_ALIGNMENT y",
+   "name": "ui.po_align_y",
+   "pattern": "mov\\s+dword ptr \\[rdi \\+ 0x9c\\], edx"
+  },
+  {
+   "address": "0x100079ea0",
+   "meaning": "SetXY: +0xb0/+0xb4 local position",
+   "name": "ui.po_pos",
+   "pattern": "movlps\\s+qword ptr \\[rdi \\+ 0xb0\\], xmm0"
+  },
+  {
+   "address": "0x100079f28",
+   "meaning": "SetAngle: +0xbc angle (degrees)",
+   "name": "ui.po_angle",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0xbc\\], xmm0"
+  },
+  {
+   "address": "0x100079ef8",
+   "meaning": "SetScale: +0xc0/+0xc4 scale",
+   "name": "ui.po_scale",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0xc0\\], xmm0"
+  },
+  {
+   "address": "0x10073e5f7",
+   "meaning": "UpdateLocalTransform: CMatrix::Reset(pos +0xb0, angle +0xbc) then Scale(+0xc0)",
+   "name": "ui.po_local_reset",
+   "pattern": "call\\s+0x1008d41fe"
+  },
+  {
+   "address": "0x1008e170e",
+   "meaning": "CCompoundSprite ctor: operator new(0xc8) + CBasePositionableObject() = sizeof",
+   "name": "ui.po_size",
+   "pattern": "mov\\s+edi, 0xc8"
+  },
+  {
+   "address": "0x1008d428c",
+   "meaning": "CMatrix::Reset: m0 = cos",
+   "name": "ui.mat_cos",
+   "pattern": "movss\\s+dword ptr \\[rbx\\], xmm1"
+  },
+  {
+   "address": "0x1008d4290",
+   "meaning": "CMatrix::Reset: m1 = sin (m4 = -sin, m5 = cos next)",
+   "name": "ui.mat_sin",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ 0x4\\], xmm0"
+  },
+  {
+   "address": "0x1008d4232",
+   "meaning": "CMatrix::Reset: m12 = x (m13 = y)",
+   "name": "ui.mat_tx",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0x30\\], xmm1"
+  },
+  {
+   "address": "0x1008d539e",
+   "meaning": "CMatrix::Scale: column 1 *= sy (column 0 *= sx)",
+   "name": "ui.mat_scale_y",
+   "pattern": "mulss\\s+xmm0, dword ptr \\[rdi \\+ 4\\*rax \\+ 0x10\\]"
+  },
+  {
+   "address": "0x10072889d",
+   "meaning": "CBaseButton::SetDisabled: +0x78 bit 0 = disabled",
+   "name": "ui.btn_disabled",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x78\\], ecx"
+  },
+  {
+   "address": "0x100727b47",
+   "meaning": "CBaseButton ctor: +0x80 std::string = the name argument (copy-constructed at 0x100727bd5)",
+   "name": "ui.btn_name",
+   "pattern": "lea\\s+r15, \\[rbx \\+ 0x80\\]"
+  },
+  {
+   "address": "0x100727bc9",
+   "meaning": "CBaseButton ctor: CInput::RegisterCallback(this): a button is an IInput",
+   "name": "ui.btn_input",
+   "pattern": "call\\s+0x100850bf4"
+  },
+  {
+   "address": "0x1008e9144",
+   "meaning": "CSpriteButton::SetPressed: CBaseButton +0xe0 = 1",
+   "name": "ui.btn_pressed",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0xe0\\], 0x1"
+  },
+  {
+   "address": "0x1008e91b6",
+   "meaning": "CSpriteButton::SetReleased: +0xe0 = 0",
+   "name": "ui.btn_released",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0xe0\\], 0x0"
+  },
+  {
+   "address": "0x1008e905c",
+   "meaning": "CSpriteButton::Input: +0xe1 second press state",
+   "name": "ui.btn_state2",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0xe1\\], 0x1"
+  },
+  {
+   "address": "0x1008e8e5f",
+   "meaning": "CSpriteButton ctor: the CSprite base at +0x108 (CBaseButton at +0)",
+   "name": "ui.spritebutton_sprite",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x108\\]"
+  },
+  {
+   "address": "0x10074d95f",
+   "meaning": "CBaseScreen::SetupButton parents button+0x108 (the CSprite part) into the tree",
+   "name": "ui.setupbutton_parent",
+   "pattern": "mov\\s+edi, 0x108"
+  },
+  {
+   "address": "0x10093c924",
+   "meaning": "CTextObject::SetText: +0xf8 std::string text",
+   "name": "ui.txt_text",
+   "pattern": "lea\\s+r14, \\[rbx \\+ 0xf8\\]"
+  },
+  {
+   "address": "0x10074d399",
+   "meaning": "CBaseScreen::_Draw -> vtbl+0x98 Draw",
+   "name": "ui.scr_draw_slot",
+   "pattern": "jmp\\s+qword ptr \\[rax \\+ 0x98\\]"
+  },
+  {
+   "address": "0x10074d38c",
+   "meaning": "CBaseScreen::_Draw: drawn only in state +0x138 == 2",
+   "name": "ui.scr_state",
+   "pattern": "cmp\\s+dword ptr \\[rdi \\+ 0x138\\], 0x2"
+  },
+  {
+   "address": "0x10074d2ed",
+   "meaning": "_DrawVector: +0x110 bit 0x80 = not drawn",
+   "name": "ui.scr_nodraw",
+   "pattern": "test\\s+byte ptr \\[r12 \\+ 0x110\\], -0x80"
+  },
+  {
+   "address": "0x10074d2db",
+   "meaning": "_DrawVector: child +0x13c f32",
+   "name": "ui.scr_fade",
+   "pattern": "ucomiss\\s+xmm0, dword ptr \\[r14 \\+ 0x13c\\]"
+  },
+  {
+   "address": "0x1005aea80",
+   "meaning": "CMainMenuScreen::Draw draws the embedded root CMainMenuScreen+0x7c8 (one example of a screen root)",
+   "name": "ui.mainmenu_root",
+   "pattern": "add\\s+rdi, 0x7c8"
+  },
+  {
+   "address": "0x10032fb57",
+   "meaning": "CTowerButton::Change: +0x140 = the tower type flag (0 = empty slot)",
+   "name": "ui.towerbtn_flag",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x140\\], rax"
+  },
+  {
+   "address": "0x10032fb45",
+   "meaning": "CTowerButton::Change: +0x148 = STowerInfo*",
+   "name": "ui.towerbtn_info",
+   "pattern": "mov\\s+qword ptr \\[rdi \\+ 0x148\\], rdx"
+  },
+  {
+   "address": "0x10032fb63",
+   "meaning": "CTowerButton::Change: STowerInfo+0x8 std::string = the icon sprite (texture shop_towers)",
+   "name": "ui.towerbtn_icon",
+   "pattern": "test\\s+byte ptr \\[rdx \\+ 0x8\\], 0x1"
+  },
+  {
+   "address": "0x10032fba6",
+   "meaning": "CTowerButton::Change: no tower -> the +0x150 std::string sprite (texture lobby_screen)",
+   "name": "ui.towerbtn_default",
+   "pattern": "lea\\s+rdx, \\[r14 \\+ 0x150\\]"
+  },
+  {
+   "address": "0x10032f4e8",
+   "meaning": "CTowerButton ctor: +0x138 = its inner (compound) button; CTowerButton itself is a CBasePositionableObject",
+   "name": "ui.towerbtn_button",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x138\\], r12"
+  },
+  {
+   "address": "0x1003388b8",
+   "meaning": "CBloonButton ctor: +0x240 = SBloonSetInfo* (the r8 argument)",
+   "name": "ui.bloonbtn_set",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x240\\], rax"
+  },
+  {
+   "address": "0x1003388f6",
+   "meaning": "CBloonButton ctor: SBloonSetInfo+0x10 CCryptVar<uint> = the bloon type (FlagToString)",
+   "name": "ui.bloonset_type",
+   "pattern": "lea\\s+r15, \\[rax \\+ 0x10\\]"
+  },
+  {
+   "address": "0x100310a3f",
+   "meaning": "CTowerSelectionButtons ctor: +0x148 = the tower flag (first argument)",
+   "name": "ui.shop_flag",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x148\\], rax"
+  },
+  {
+   "address": "0x100310636",
+   "meaning": "CTowerSelectionButtons ctor: +0x158 std::string = the first string argument (copy at 0x100310a4a)",
+   "name": "ui.shop_type",
+   "pattern": "lea\\s+rax, \\[rbx \\+ 0x158\\]"
+  },
+  {
+   "address": "0x100310641",
+   "meaning": "CTowerSelectionButtons ctor: +0x170 std::string = the second string argument (copy at 0x100310a61)",
+   "name": "ui.shop_icon",
+   "pattern": "lea\\s+rax, \\[rbx \\+ 0x170\\]"
+  },
+  {
+   "address": "0x1006c263f",
+   "meaning": "CreateTowerScroller (Tablet): StringToFlag(the profile's tower name) -> the flag; the same string is the ctor's first string",
+   "name": "ui.shop_type_arg",
+   "pattern": "call\\s+0x100029c08"
+  },
+  {
+   "address": "0x1006c2690",
+   "meaning": "CreateTowerScroller (Tablet): GetSpriteInfoPtr(.., [rbp-0x60]) = the icon; [rbp-0x60] is the ctor's second string",
+   "name": "ui.shop_icon_arg",
+   "pattern": "call\\s+0x100920540"
+  },
+  {
+   "address": "0x1006c274f",
+   "meaning": "CreateTowerScroller (Tablet) builds each shop card as a CTowerSelectionButtons",
+   "name": "ui.shop_ctor_call",
+   "pattern": "call\\s+0x100310b4a"
+  },
+  {
+   "address": "0x1004b2b48",
+   "meaning": "CToggleButton::IsOn: (+0x240 sprite)+0x18",
+   "name": "ui.toggle_on",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x240\\]"
+  },
+  {
+   "address": "0x1004b2b38",
+   "meaning": "CToggleButton::IsLocked: (+0x248 sprite)+0x18",
+   "name": "ui.toggle_lock",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x248\\]"
+  },
+  {
+   "address": "0x1003493ea",
+   "meaning": "CIncomeBoostButton ctor: +0x260 CCryptVar<uint> = the cost argument",
+   "name": "ui.boost_cost",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x260\\]"
+  },
+  {
+   "address": "0x100349401",
+   "meaning": "CIncomeBoostButton ctor: +0x270 CCryptVar<uint> = the boost argument",
+   "name": "ui.boost_boost",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x270\\]"
+  },
+  {
+   "address": "0x1004639c2",
+   "meaning": "CPowerButton ctor: +0x370 u64 = the power type (the rcx argument)",
+   "name": "ui.power_type",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x370\\], rsi"
+  },
+  {
+   "address": "0x100466673",
+   "meaning": "CPowerButton::GetPowerCategory: CPowerFactory::GetPowerInfo(+0x370)",
+   "name": "ui.power_type_use",
+   "pattern": "mov\\s+rsi, qword ptr \\[rdi \\+ 0x370\\]"
+  },
+  {
+   "address": "0x1006c8684",
+   "meaning": "CTowerUpgradeScreen_Tablet::Init: +0x4f8 = the selected CBaseTower* (IScreenData+0x8)",
+   "name": "ui.panel_tower",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x4f8\\], rax"
+  },
+  {
+   "address": "0x1006ca3d3",
+   "meaning": "CTowerUpgradeScreen_Tablet::Input: another tower picked -> +0x4f8, then CBaseTower::SetSelected",
+   "name": "ui.panel_tower_sel",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x4f8\\], r15"
+  },
+  {
+   "address": "0x1006cd940",
+   "meaning": "CTowerUpgradeScreen_Tablet::HandleEvent(CTowerRemovedEvent): closes when the removed tower is +0x4f8",
+   "name": "ui.panel_tower_removed",
+   "pattern": "cmp\\s+rax, qword ptr \\[rdi \\+ 0x4f8\\]"
+  },
+  {
+   "address": "0x1008b8f96",
+   "meaning": "-[NSGLView convertPoint:fromView:]: y = trueHeight - y - inputOffset.y (x = x - inputOffset.x)",
+   "name": "ui.view_true_height",
+   "pattern": "subsd\\s+xmm3, xmm1"
+  },
+  {
+   "address": "0x1008b9061",
+   "meaning": "-[NSGLView mouseDown:]: CInput point = convertPoint / inputScale",
+   "name": "ui.view_input_scale",
+   "pattern": "divsd\\s+xmm0, xmm2"
   },
   {
    "address": "0x1004c13b8",
@@ -3928,6 +4364,49 @@
    "NODE_KEY": 32,
    "NODE_VALUE": 40,
    "USES": 112
+  },
+  "UI": {
+   "BLB_SET": 576,
+   "BSET_TYPE": 16,
+   "BTN_FLAGS": 120,
+   "BTN_NAME": 128,
+   "BTN_PRESSED": 224,
+   "BTN_STATE2": 225,
+   "IBB_BOOST": 624,
+   "IBB_COST": 608,
+   "PANEL_TOWER": 1272,
+   "PO_ALIGN_X": 152,
+   "PO_ALIGN_Y": 156,
+   "PO_ANCHOR": 76,
+   "PO_ANGLE": 188,
+   "PO_CHILDREN": 40,
+   "PO_DIRTY": 148,
+   "PO_H": 64,
+   "PO_NODE": 8,
+   "PO_PARENT": 32,
+   "PO_POS": 176,
+   "PO_SCALE": 192,
+   "PO_SIZE": 200,
+   "PO_VISIBLE": 24,
+   "PO_W": 60,
+   "PO_WORLD": 84,
+   "PWR_TYPE": 880,
+   "SCR_DRAWN_STATE": 2,
+   "SCR_FADE": 316,
+   "SCR_FLAGS": 272,
+   "SCR_FLAG_NODRAW": 128,
+   "SCR_STATE": 312,
+   "SHP_FLAG": 328,
+   "SHP_ICON": 368,
+   "SHP_TYPE": 344,
+   "TGL_LOCK": 584,
+   "TGL_ON": 576,
+   "TINFO_ICON": 8,
+   "TWB_BUTTON": 312,
+   "TWB_DEFAULT": 336,
+   "TWB_FLAG": 320,
+   "TWB_INFO": 328,
+   "TXT_TEXT": 248
   },
   "WAVE": {
    "BLOON": 8,

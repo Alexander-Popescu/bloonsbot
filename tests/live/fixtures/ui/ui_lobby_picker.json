@@ -1,0 +1,676 @@
+{
+ "synthetic": true,
+ "notes": "SYNTHETIC: written by hand (ui-tree-dylib scratch generator), not read from the game. Classes and button names are the static inventory's (screen_definitions_index.json: literal names of the binary's button constructions, RTTI classes, the walker's extra keys); rects (game units 512 x 384, top-left origin), texts and counts are invented until a live dump replaces them.",
+ "geometry": {
+  "input_scale": 2.0,
+  "input_off_x": 0.0,
+  "input_off_y": 0.0,
+  "true_height": 768,
+  "win_x": 100.0,
+  "win_y": 80.0,
+  "win_w": 1024.0,
+  "win_h": 796.0,
+  "view_x": 0.0,
+  "view_y": 0.0,
+  "view_w": 1024.0,
+  "view_h": 768.0,
+  "backing_scale": 2.0,
+  "retina_fix": false,
+  "window_number": 1,
+  "valid": true
+ },
+ "tick": 300,
+ "screens": [
+  {
+   "cls": "CMainMenuScreen",
+   "name": "MainMenu",
+   "top": true,
+   "children": [
+    {
+     "cls": "CLobbyScreen",
+     "name": "Lobby",
+     "widgets": [
+      {
+       "cls": "CSprite",
+       "rect": [
+        0,
+        0,
+        512,
+        384
+       ],
+       "button": false,
+       "children": [
+        {
+         "cls": "CSprite",
+         "rect": [
+          40,
+          160,
+          210,
+          140
+         ],
+         "button": false,
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "Choose Towers",
+           "rect": [
+            90,
+            165,
+            110,
+            14
+           ],
+           "button": false
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            50,
+            185,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "dart_monkey_icon",
+            "tower_flag": 2,
+            "empty": false,
+            "tower": "DartMonkey",
+            "tower_type": "DartMonkey"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              50,
+              185,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            90,
+            185,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "tack_shooter_icon",
+            "tower_flag": 4,
+            "empty": false,
+            "tower": "TackTower",
+            "tower_type": "TackTower"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              90,
+              185,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            130,
+            185,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "banana_farm_icon",
+            "tower_flag": 8192,
+            "empty": false,
+            "tower": "BananaFarm",
+            "tower_type": "BananaFarm"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              130,
+              185,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            170,
+            185,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "apprentice_icon",
+            "tower_flag": 32768,
+            "empty": false,
+            "tower": "MonkeyApprentice",
+            "tower_type": "MonkeyApprentice"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              170,
+              185,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            210,
+            185,
+            35,
+            45
+           ],
+           "visible": false,
+           "button": false,
+           "extra": {
+            "icon": "bloonchipper_icon",
+            "tower_flag": 1048576,
+            "empty": false,
+            "tower": "Bloonchipper",
+            "tower_type": "Bloonchipper"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              210,
+              185,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            50,
+            235,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "mortar_icon",
+            "tower_flag": 4096,
+            "empty": false,
+            "tower": "MortarTower",
+            "tower_type": "MortarTower"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              50,
+              235,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            90,
+            235,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "ice_icon",
+            "tower_flag": 1024,
+            "empty": false,
+            "tower": "IceTower",
+            "tower_type": "IceTower"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              90,
+              235,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            130,
+            235,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "dartling_gun_icon",
+            "tower_flag": 131072,
+            "empty": false,
+            "tower": "DartlingGun",
+            "tower_type": "DartlingGun"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              130,
+              235,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            170,
+            235,
+            35,
+            45
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "monkey_ace_icon",
+            "tower_flag": 16384,
+            "empty": false,
+            "tower": "MonkeyAce",
+            "tower_type": "MonkeyAce"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              170,
+              235,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            210,
+            235,
+            35,
+            45
+           ],
+           "visible": false,
+           "button": false,
+           "extra": {
+            "icon": "supermonkey_icon",
+            "tower_flag": 64,
+            "empty": false,
+            "tower": "SuperMonkey",
+            "tower_type": "SuperMonkey"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "Tower",
+             "rect": [
+              210,
+              235,
+              35,
+              45
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CSpriteChangeButton",
+           "name": "PrevPage",
+           "rect": [
+            42,
+            210,
+            12,
+            30
+           ],
+           "button": true
+          },
+          {
+           "cls": "CSpriteChangeButton",
+           "name": "NextPage",
+           "rect": [
+            236,
+            210,
+            12,
+            30
+           ],
+           "button": true
+          }
+         ]
+        },
+        {
+         "cls": "CSprite",
+         "rect": [
+          265,
+          160,
+          220,
+          110
+         ],
+         "button": false,
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "Towers Loadout",
+           "rect": [
+            320,
+            165,
+            110,
+            14
+           ],
+           "button": false
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            272,
+            205,
+            47,
+            47
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "banana_farm_icon",
+            "tower_flag": 8192,
+            "empty": false,
+            "tower": "BananaFarm",
+            "tower_type": "BananaFarm"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "TowerLoadout",
+             "rect": [
+              272,
+              205,
+              47,
+              47
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            324,
+            205,
+            47,
+            47
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "apprentice_icon",
+            "tower_flag": 32768,
+            "empty": false,
+            "tower": "MonkeyApprentice",
+            "tower_type": "MonkeyApprentice"
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "TowerLoadout",
+             "rect": [
+              324,
+              205,
+              47,
+              47
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            376,
+            205,
+            47,
+            47
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "bonus_tower_question_mark",
+            "tower_flag": 0,
+            "empty": true
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "TowerLoadout",
+             "rect": [
+              376,
+              205,
+              47,
+              47
+             ],
+             "button": true
+            }
+           ]
+          },
+          {
+           "cls": "CTowerButton",
+           "name": "",
+           "rect": [
+            428,
+            205,
+            47,
+            47
+           ],
+           "visible": true,
+           "button": false,
+           "extra": {
+            "icon": "bonus_tower_question_mark",
+            "tower_flag": 0,
+            "empty": true
+           },
+           "children": [
+            {
+             "cls": "CCompoundSpriteButton",
+             "name": "TowerLoadout",
+             "rect": [
+              428,
+              205,
+              47,
+              47
+             ],
+             "button": true
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "cls": "CSpriteChangeButton",
+         "name": "Randomise",
+         "rect": [
+          265,
+          280,
+          60,
+          24
+         ],
+         "button": true
+        },
+        {
+         "cls": "CSpriteChangeButton",
+         "name": "Spy",
+         "rect": [
+          335,
+          280,
+          60,
+          24
+         ],
+         "button": true
+        },
+        {
+         "cls": "CFlashingButton",
+         "name": "Ready",
+         "rect": [
+          400,
+          340,
+          130,
+          35
+         ],
+         "button": true,
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "READY!",
+           "rect": [
+            400,
+            340,
+            130,
+            35
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CFlashingButton",
+         "name": "Quit",
+         "rect": [
+          10,
+          340,
+          120,
+          35
+         ],
+         "button": true,
+         "children": [
+          {
+           "cls": "CTextObject",
+           "text": "QUIT",
+           "rect": [
+            10,
+            340,
+            120,
+            35
+           ],
+           "button": false
+          }
+         ]
+        },
+        {
+         "cls": "CTextObject",
+         "text": "27",
+         "rect": [
+          250,
+          10,
+          45,
+          35
+         ],
+         "button": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "cls": "CTitleOverlayScreen",
+     "name": "TitleOverlay",
+     "widgets": [
+      {
+       "cls": "CSprite",
+       "rect": [
+        0,
+        0,
+        512,
+        30
+       ],
+       "button": false
+      }
+     ]
+    },
+    {
+     "cls": "CPlayerStatsOverlayScreen",
+     "name": "PlayerStatsOverlay",
+     "widgets": [
+      {
+       "cls": "CTextObject",
+       "text": "Level 31",
+       "rect": [
+        400,
+        4,
+        60,
+        12
+       ],
+       "button": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
