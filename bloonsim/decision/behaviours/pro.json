@@ -124,6 +124,20 @@
   "floor": true,
   "in_danger": true
  },
+ "enact": {
+  "spot_px": 12.0,
+  "tower_substitute": 2,
+  "tower_ban": 3,
+  "ban_decisions": 20,
+  "place_streak": 3,
+  "pause_decisions": 20,
+  "send_failures": 2,
+  "repeat_failures": 2,
+  "refuse_decisions": 10,
+  "rule_hold_decisions": 1,
+  "unseen_ticks": 240,
+  "note": "2026-11-04 (branch dec-reactions, enactment overhaul A5; E10 match 3: 18 placements failed, each re-issued at the same spot 4 times while 150 lives drained): the live player's memory of the enactor's results (decision/player.py EnactMemory; the same values are the code's defaults, ENACT_KNOBS). A failed placement's spot and every candidate within spot_px are not tried again for that tower; tower_substitute failures of a tower type: the next placement is another tower popping the same bloons (the line's next place step, else the fix table's); tower_ban failures: unplaceable for ban_decisions decisions; place_streak failed placements in a row: no placement for pause_decisions decisions (sends and powers instead), then one try; send_failures failed sends of a set: the set skipped ban_decisions decisions or until an ok; repeat_failures of any other identical action: skipped ban_decisions; an enactor refusal: refuse_decisions (the loop's hold); a game-rule refusal the State cannot re-check: rule_hold_decisions; an ok placement not in the State unseen_ticks later is a failure. Decisions = the player's spend decisions. Only enactor results feed it: a headless match never has one, so every harness result is unchanged"
+ },
  "threat": {
   "classes": true,
   "react": true,

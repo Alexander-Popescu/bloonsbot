@@ -137,6 +137,10 @@ LATENCY_FIELDS: dict[str, str] = {
              "submit_to_effect_ms, reason] (status ok / failed / refused / dropped)",
     "held": "actions of this decision not submitted: their (kind, target) was refused in the last "
             "refuse_decisions decisions",
+    # branch dec-reactions
+    "stopped": "why this decision's actions were not submitted at all (null: they were): the match is over, our "
+               "lives are 0, the opponent's lives are 0, the enactor is disarmed, or the stop hook "
+               "(``LiveLoop.stop_fn``: e.g. the opponent-disconnected dialog) holds",
 }
 
 
@@ -320,6 +324,8 @@ class DecisionRequest:
     issued: list[float] = field(default_factory=list)  # issue times of this decision's actions
     early: int = 0
     held: int = 0  # actions not submitted: their (kind, target) refused lately
+    stopped: str | None = None  # [dec-reactions] actions not submitted at all: why (LiveLoop._stop_reason)
+    stopped_n: int = 0
 
     @property
     def state(self) -> GameState:
@@ -358,6 +364,10 @@ class LivePlayer:
         self.line_pick: dict[str, Any] | None = None
         self.echo: Callable[[str], None] | None = None
         self._acted = False
+        #: [dec-reactions] the enactor's results not handed to the player yet (:meth:`note_results`, loop thread)
+        self._results: list[Any] = []
+        self._results_lock = threading.Lock()
+        self._enact_echoed = 0
         bind = getattr(player, "bind_match", None)
         if bind is not None:
             bind(self.view, self.index)
@@ -525,13 +535,42 @@ class LivePlayer:
         if c is not None:
             c.max_forks = 0
 
+    def note_results(self, results: Sequence[Any]) -> None:
+        """[dec-reactions] The enactor's results (``live.enact.ActionResult``, every status), from the loop thread
+        (``LiveLoop.on_results``); handed to the player at its next act (:meth:`decide`)."""
+        with self._results_lock:
+            self._results.extend(results)
+
+    def _hand_results(self) -> None:
+        """Before an act: the results noted since the last one to ``SearchPlayer.enact_results`` (the player's
+        failure memory, ``decision.player.EnactMemory``); a player without it ignores them."""
+        hand = getattr(self.player, "enact_results", None)
+        with self._results_lock:
+            res, self._results = self._results, []
+        if hand is not None:
+            hand(res)
+
+    def _echo_reactions(self) -> None:
+        """The memory's new rule lines on ``echo`` (one printed line per rule that fired)."""
+        log = getattr(getattr(self.player, "enact", None), "log", None)
+        if not isinstance(log, list):
+            return
+        if self.echo is not None:
+            for line in log[self._enact_echoed:]:
+                self.echo(line)
+        self._enact_echoed = len(log)
+
     def decide(self, req: DecisionRequest) -> tuple[Sequence[Any], dict[str, Any]]:
         """One act on the request's :class:`~bloonsim.live.state.GameState` (``req.state``: the Observation, and the
-        fork base as the bound match's state); ``req.kind`` only picks ``act(urgent=True)`` for an event."""
+        fork base as the bound match's state); ``req.kind`` only picks ``act(urgent=True)`` for an event. The
+        enactor's results since the last act go to the player first ([dec-reactions]: :meth:`_hand_results`)."""
         st = req.state
         obs = st.obs
         self._follow_obs(obs)  # [live-loadout-line] the line of our loadout before the first act
+        if not self._acted:
+            self._enact_echoed = 0  # the reset of the first act made a new memory
         self._acted = True
+        self._hand_results()
         p = self.player
         self.view.state = st.base
         urgent = req.kind == "event" and hasattr(p, "warm_up")  # SearchPlayer.act(obs, urgent=True)
@@ -547,6 +586,7 @@ class LivePlayer:
             out = p.act(obs, urgent=True) if urgent else p.act(obs)
         finally:
             self.view.state = None
+            self._echo_reactions()
         info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev,
                                 "decision_id": f"t{int(obs.tick)}",
                                 "decision_logged": None if n_log is None else int(log.n_decisions) > n_log}
@@ -872,6 +912,15 @@ class LiveLoop:
     (a game-rule refusal, ``detail["rejected"]``, is not: the player sees it in ``action_results``); ``dropped``
     logged.
 
+    [dec-reactions] Every result (every status) is also handed to the player (``LivePlayer.note_results`` -> before
+    its next act ``SearchPlayer.enact_results``): the decision side's failure memory
+    (``decision.player.EnactMemory``) picks the alternative (another spot, another tower, another set, no placement
+    for a while, never an unsupported kind again, a game-rule refusal only once the State shows its precondition), so
+    a failed action is never repeated blindly. And the loop stops submitting (every action of the decision dropped,
+    the row's ``stopped``, one note per cause) once the match is over, our lives or the opponent's are 0, the enactor
+    is disarmed (its ``disarmed`` or a ``dropped: disarmed`` result) or ``stop_fn()`` returns a reason (e.g. the
+    opponent-disconnected dialog seen on the UI tree).
+
     ``period_ticks``: the decision cadence (the player's own: 6); a periodic decision's deadline is the next decision
     frame's expected arrival (its frame's build time + ``period_ticks`` / 60 s / speed, or ``deadline_s`` after
     dispatch when given). ``event_deadline_s``: a send-triggered decision's deadline after the send frame was built.
@@ -882,9 +931,16 @@ class LiveLoop:
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
                  warm_up: bool = True, think_mode: str | None = None, aim: Any = None,
-                 screen_probe: Any = None, refuse_decisions: int = REFUSE_DECISIONS) -> None:
+                 screen_probe: Any = None, refuse_decisions: int = REFUSE_DECISIONS,
+                 stop_fn: Callable[[], str | None] | None = None) -> None:
         self.feed = feed
         self.player = player
+        #: [dec-reactions] ``fn() -> reason | None``: while it returns a reason nothing is submitted (the
+        #: opponent-disconnected dialog, a navigator that knows the match is left); None = no such hook
+        self.stop_fn = stop_fn
+        self._disarmed: str | None = None
+        self.stop_notes: list[str] = []
+        self.stopped_actions = 0
         #: [live-aim-act] the hand aim (``live.aim.AimPolicy``, :meth:`_aims`) issued after the player's decide:
         #: None = built at the first decision when our loadout has a Dartling / Mortar (the feed importer's map),
         #: False = off
@@ -1013,10 +1069,52 @@ class LiveLoop:
             until = self._refused.get(action_key(action))
         return until is not None and seq <= until
 
+    def _stop_reason(self, obs: Any) -> str | None:
+        """[dec-reactions] Why nothing may be submitted now (None: submit)."""
+        if self._disarmed is None:
+            try:
+                d = getattr(self.enactor, "disarmed", None)
+            except Exception:  # noqa: BLE001 - a wrapper's pass-through without the attribute
+                d = None
+            if callable(d):
+                d = d()
+            if isinstance(d, str) and d:
+                self._disarmed = f"the enactor is disarmed: {d}"
+        if self._disarmed is not None:
+            return self._disarmed
+        if bool(getattr(obs, "match_over", False)):
+            return "the match is over"
+        lives = getattr(getattr(obs, "me", None), "lives", None)
+        if isinstance(lives, (int, float)) and lives <= 0:
+            return "our lives are 0"
+        opp = getattr(getattr(obs, "opponent", None), "lives", None)
+        if isinstance(opp, (int, float)) and opp <= 0:
+            return "the opponent's lives are 0"
+        if self.stop_fn is not None:
+            try:
+                why = self.stop_fn()
+            except Exception as e:  # noqa: BLE001 - a broken hook stops the input, never the loop
+                why = f"stop hook error {type(e).__name__}: {e}"
+            if why:
+                return f"stop hook: {why}"
+        return None
+
     def _issue(self, actions: Sequence[Any], req: DecisionRequest, early: bool) -> None:
         """Hand ``actions`` to the enactor (``Enactor.submit`` never blocks), except those held back by a recent
-        refusal (counted in the row's ``held``)."""
+        refusal (counted in the row's ``held``); none at all while :meth:`_stop_reason` gives a reason (the row's
+        ``stopped``; one note per reason)."""
         tick = int(req.obs.tick)
+        if actions:
+            why = self._stop_reason(req.obs)
+            if why is not None:
+                req.stopped = why
+                req.stopped_n += len(actions)
+                with self._res_lock:
+                    self.stopped_actions += len(actions)
+                    if why not in self.stop_notes:
+                        self.stop_notes.append(why)
+                        self.result_notes.append(f"t{tick} d{req.seq} stopped submitting: {why}")
+                return
         for a in actions:
             if self._held_back(a, req.seq):
                 req.held += 1
@@ -1048,6 +1146,11 @@ class LiveLoop:
                                          f"{r.reason}")
                 if r.status == "refused" and not r.detail.get("rejected") and self.refuse_decisions:
                     self._refused[action_key(r.action)] = self._seq + self.refuse_decisions
+                if r.status == "dropped" and str(r.reason).startswith("disarmed") and self._disarmed is None:
+                    self._disarmed = f"the enactor is disarmed: {r.reason}"
+        note = getattr(self.player, "note_results", None)  # [dec-reactions] the decision side's failure memory
+        if note is not None:
+            note(list(results))
 
     def _take_result_rows(self) -> list[list[Any]]:
         with self._res_lock:
@@ -1123,6 +1226,7 @@ class LiveLoop:
             "think_mode": self.think_mode, "round": int(getattr(req.obs, "round", 0) or 0),
             "thinks_launched": info.get("thinks_launched", []), "thinks_finished": info.get("thinks_finished", []),
             "pool": info.get("pool"), "enact": self._take_result_rows(), "held": req.held,
+            "stopped": req.stopped,
         }
         if req.preempted:
             row["overrun_ms"] = None  # the deadline was moved to the send: no budget to overrun
@@ -1319,6 +1423,7 @@ class LiveLoop:
 
         return {**{s: sum(1 for r in res if r.status == s) for s in STATUSES}, "by_kind": by_kind,
                 "held": sum(int(r.get("held") or 0) for r in self.log.rows),
+                "stopped": list(self.stop_notes), "stopped_actions": int(self.stopped_actions),
                 "submit_to_input_ms": dist([r.submit_to_input_ms for r in res if r.submit_to_input_ms is not None]),
                 "submit_to_effect_ms": dist([r.submit_to_effect_ms for r in res
                                              if r.submit_to_effect_ms is not None]),
@@ -1354,6 +1459,9 @@ class LiveLoop:
         if self.screen_at_first_place is not None:
             out["screen_at_first_place"] = self.screen_at_first_place
         out["enact"] = self.enact_summary()
+        mem = getattr(getattr(self.player, "player", None), "enact", None)
+        if mem is not None and hasattr(mem, "summary"):  # [dec-reactions] the decision side's failure memory
+            out["reactions"] = mem.summary()
         fr = getattr(self.feed, "freshness", None)
         if fr is not None and fr.rows:
             sm = fr.summary()

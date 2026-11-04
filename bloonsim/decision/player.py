@@ -224,6 +224,305 @@ def empty_board_fix(gd: Any, inp: dict[str, Any] | None, rep: Any, fix_rep: Any,
     return best[1], why
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# [dec-reactions] the live player's memory of the enactor's results (enactment overhaul A5)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: the knobs of :class:`EnactMemory` (behaviour keys ``enact.<name>``; these values when the behaviour has none).
+#: Decisions are the player's own spend decisions (its ``think_every_ticks`` cadence; live about one a second).
+ENACT_KNOBS: dict[str, float] = {
+    "spot_px": 12.0,  # a failed placement's spot: no candidate within this many px of it is tried again
+    "tower_substitute": 2,  # failed placements of one tower type: the next placement is another tower
+    "tower_ban": 3,  # failed placements of one tower type: it is unplaceable for ban_decisions decisions
+    "ban_decisions": 20,
+    "place_streak": 3,  # failed placements in a row (any tower): no placement for pause_decisions decisions
+    "pause_decisions": 20,  # then one placement is tried again (a failed try pauses again: the streak goes on)
+    "send_failures": 2,  # failed sends of one set in a row: the set is skipped for ban_decisions (or until an ok)
+    "repeat_failures": 2,  # failures in a row of any other identical action: skipped for ban_decisions
+    "refuse_decisions": 10,  # an enactor refusal (not a game rule): skipped this long (the loop's hold)
+    "rule_hold_decisions": 1,  # a game-rule refusal the State cannot re-check: skipped this long
+    "unseen_ticks": 240,  # an ok placement / upgrade the State does not show this long after: a failure
+}
+
+#: the game-rule refusals whose precondition the State shows (``SearchPlayer._enact_rule_ok``)
+_RULE_CASH = frozenset({"insufficient_cash"})
+_RULE_SEND = frozenset({"send_locked", "modifier_locked", "unknown_send"})
+_RULE_POWER = frozenset({"power_not_ready", "power_locked", "power_no_uses"})
+_RULE_TOWER = frozenset({"no_such_tower", "not_owner"})
+
+
+def enact_key(action: Any) -> tuple[str, Any]:
+    """The memory's key of an action: the tower type of a placement, (tower id, path) of an upgrade, the bloon set of a
+    send, the action itself (its repr) for every other kind (an identical action)."""
+    k = type(action).__name__
+    if k == "PlaceTower":
+        return k, action.tower
+    if k == "UpgradeTower":
+        return k, (int(action.tower_id), int(action.path))
+    if k == "SendBloons":
+        return k, action.bloonset
+    return k, repr(action)
+
+
+@dataclass(slots=True)
+class EnactFail:
+    """The failed / refused results of one :func:`enact_key` this match."""
+
+    n: int = 0  # failed or refused (not a game rule) this match
+    streak: int = 0  # of which in a row (an ok resets it)
+    reason: str = ""
+    tick: int = -1
+    decision: int = -1
+
+
+class EnactMemory:
+    """[dec-reactions] What the live player learnt from the enactor's results this match (``live.enact``: ``failed``
+    / ``refused`` / ``dropped``, ``ok``), so it never repeats a failed action blindly (owner: "it should never not know
+    exactly what to do"). The rules (knobs :data:`ENACT_KNOBS`):
+
+    * a placement that failed at spot S: S and every candidate within ``spot_px`` of it are not tried again for that
+      tower (the next-best spot of the spot policy: book order, then the SpotPlanner, margin rule on);
+    * ``tower_substitute`` failures of one tower type: the next placement is another tower (``substitute``: the
+      next place step of the line, else the fix table's tower, that pops the most of the same bloons); one placement
+      of another tower clears it;
+    * ``tower_ban`` failures: the tower type is unplaceable for ``ban_decisions`` decisions (logged): the line skips
+      its steps, the fixes leave it out;
+    * ``place_streak`` failed placements in a row (any tower): no placement for ``pause_decisions`` decisions (the
+      cash goes to the eco sends and the powers instead of the same click); then one placement is tried, and its
+      failure pauses again (the streak goes on until a placement stands in the State);
+    * ``send_failures`` failed sends of one set in a row: the set is skipped for ``ban_decisions`` decisions or until
+      an ok send of it (the eco policy picks among the other unlocked sets); an enactor refusal of a set: skipped
+      ``refuse_decisions`` decisions (the loop's hold);
+    * an upgrade that failed: the tower is looked up in the State (gone: its steps are dropped); like every other
+      action, ``repeat_failures`` failures in a row of the identical action skip it for ``ban_decisions``;
+    * a refused ``unsupported`` kind is never emitted again this match;
+    * a game-rule refusal (cash, locked, power not ready, ...): the action is re-issued only once the State shows its
+      precondition (``SearchPlayer._enact_rule_ok``), never spammed;
+    * a ``dropped: disarmed`` result: the enactor is off, nothing more is emitted (logged once);
+    * an ok placement / upgrade the State does not show ``unseen_ticks`` later, and a placement whose result never came
+      (the pending timeout), count as failed placements.
+
+    Only the live loop feeds it (``live.loop.LivePlayer``: ``SearchPlayer.enact_results``); a headless match never
+    produces an enactor result, so a harness player's memory stays empty and its decisions are unchanged."""
+
+    def __init__(self, knobs: dict[str, float] | None = None) -> None:
+        self.k = dict(ENACT_KNOBS)
+        self.k.update(knobs or {})
+        self.live = False  # the live loop drives the player (``SearchPlayer.enact_results`` was called)
+        self.decision = 0  # spend decisions so far
+        self.fails: dict[tuple[str, Any], EnactFail] = {}
+        self.tower_fails: dict[str, int] = {}
+        self.spots: dict[str, list[tuple[float, float]]] = {}
+        self.place_streak = 0
+        self.pauses = 0
+        self.paused_until = -1
+        self.banned: dict[str, int] = {}  # tower -> last decision it is unplaceable on
+        self.substitute: set[str] = set()
+        self.blocked: dict[tuple[str, Any], int] = {}  # key -> last decision it is skipped on
+        self.unsupported: set[str] = set()
+        self.rule: dict[tuple[str, Any], tuple[str, int, int]] = {}  # key -> (rejected, tick, decision)
+        self.watch: list[tuple[Any, int, Any]] = []  # (action, tick, expected) of an ok placement / upgrade
+        self.upgrade_checks: list[tuple[int, int, str]] = []
+        self.stopped: str | None = None
+        self.log: list[str] = []  # every rule that fired (``SearchPlayer`` copies new lines to ``orders``)
+        self.stats: Counter = Counter()
+        self.seen_results: set[tuple[int, int, str]] = set()  # live engine results already ingested
+        self._dropped_noted: set[tuple[str, Any, str]] = set()
+
+    # ---- state ----
+    @property
+    def active(self) -> bool:
+        """Any rule can apply (a result or a timeout was recorded)."""
+        return bool(self.fails or self.tower_fails or self.unsupported or self.rule or self.stopped or self.blocked)
+
+    def _knob(self, name: str) -> int:
+        return int(self.k[name])
+
+    def is_blocked(self, key: tuple[str, Any]) -> bool:
+        until = self.blocked.get(key)
+        return until is not None and self.decision <= until
+
+    def paused(self) -> bool:
+        return self.decision <= self.paused_until
+
+    def banned_now(self, tower: str) -> bool:
+        until = self.banned.get(tower)
+        return until is not None and self.decision <= until
+
+    def place_blocked(self, tower: str) -> bool:
+        """No placement of ``tower`` on this decision (placements paused, or the tower unplaceable)."""
+        return self.paused() or self.banned_now(tower)
+
+    def near_failed(self, tower: str, p: tuple[float, float]) -> bool:
+        r = float(self.k["spot_px"])
+        return any(math.hypot(float(p[0]) - x, float(p[1]) - y) <= r for x, y in self.spots.get(tower, ()))
+
+    def blocked_sets(self) -> set[str]:
+        return {k[1] for k, until in self.blocked.items() if k[0] == "SendBloons" and self.decision <= until}
+
+    def note(self, tick: int, msg: str) -> None:
+        self.log.append(f"t{tick} enact: {msg}")
+
+    def note_once(self, key: Any, tick: int, msg: str) -> None:
+        if key not in self._dropped_noted:
+            self._dropped_noted.add(key)
+            self.note(tick, msg)
+
+    def _block(self, key: tuple[str, Any], n: int) -> int:
+        until = self.decision + int(n)
+        self.blocked[key] = max(self.blocked.get(key, -1), until)
+        return until
+
+    # ---- results ----
+    def record(self, r: Any, tick: int) -> None:
+        """One enactor result (``live.enact.ActionResult``)."""
+        a = r.action
+        kind = type(a).__name__
+        key = enact_key(a)
+        status = str(r.status)
+        reason = str(r.reason or "")
+        detail = dict(getattr(r, "detail", None) or {})
+        self.stats[f"{kind}:{status}"] += 1
+        if status == "ok":
+            if detail.get("dry_run"):
+                return  # planned, no input reached the game: no evidence either way
+            ticket = getattr(r, "ticket", None)
+            self._ok(a, key, int(getattr(ticket, "tick", tick)))  # unseen_ticks count from the decision's tick
+            return
+        if status == "dropped":
+            if reason.startswith("disarmed") and self.stopped is None:
+                self.stopped = reason
+                self.note(tick, f"the enactor is disarmed ({reason[:80]}): nothing more is emitted")
+            return  # never attempted: not a failure of the action
+        if status == "refused" and reason.startswith("unsupported"):
+            if kind not in self.unsupported:
+                self.unsupported.add(kind)
+                self.note(tick, f"{kind} refused as unsupported: never emitted again this match")
+            return
+        rejected = detail.get("rejected")
+        if status == "refused" and rejected:
+            self.rule[key] = (str(rejected), int(tick), self.decision)
+            self.note(tick, f"{kind} {key[1]} refused by the game rule {rejected}: re-issued once the State shows "
+                            f"its precondition")
+            if kind == "PlaceTower" and str(rejected) == "invalid_placement":
+                self._place_fail(a, reason, tick)
+            return
+        f = self.fails.setdefault(key, EnactFail())
+        f.n += 1
+        f.streak += 1
+        f.reason, f.tick, f.decision = reason, int(tick), self.decision
+        if status == "refused":
+            until = self._block(key, self._knob("refuse_decisions"))
+            self.note(tick, f"{kind} {key[1]} refused by the enactor ({reason[:80]}): skipped until decision {until}")
+        if kind == "PlaceTower":
+            self._place_fail(a, reason, tick)
+        elif kind == "SendBloons":
+            if f.streak >= self._knob("send_failures"):
+                until = self._block(key, self._knob("ban_decisions"))
+                self.note(tick, f"send {a.bloonset} failed {f.streak} times ({reason[:60]}): skipped until decision "
+                                f"{until} or an ok send; the eco picks among the other sets")
+        else:
+            if kind == "UpgradeTower":
+                self.upgrade_checks.append((int(a.tower_id), int(a.path), reason))
+            if f.streak >= self._knob("repeat_failures"):
+                until = self._block(key, self._knob("ban_decisions"))
+                self.note(tick, f"{kind} {key[1]} failed {f.streak} times in a row ({reason[:60]}): skipped until "
+                                f"decision {until}")
+
+    def _ok(self, a: Any, key: tuple[str, Any], tick: int) -> None:
+        f = self.fails.get(key)
+        if f is not None:
+            f.streak = 0
+        kind = type(a).__name__
+        if kind == "PlaceTower":
+            self.watch.append((a, int(tick), None))  # confirmed by the State (``check_state``)
+        elif kind == "SendBloons" and key in self.blocked:
+            del self.blocked[key]  # the enactor cleared the set
+
+    def place_failed(self, a: Any, reason: str, tick: int) -> None:
+        """A placement failed outside a result (not in the State after an ok, no result by the pending timeout)."""
+        key = enact_key(a)
+        f = self.fails.setdefault(key, EnactFail())
+        f.n += 1
+        f.streak += 1
+        f.reason, f.tick, f.decision = reason, int(tick), self.decision
+        self._place_fail(a, reason, tick)
+
+    def _place_fail(self, a: Any, reason: str, tick: int) -> None:
+        t = str(a.tower)
+        self.spots.setdefault(t, []).append((float(a.x), float(a.y)))
+        n = self.tower_fails[t] = self.tower_fails.get(t, 0) + 1
+        self.place_streak += 1
+        what = f"PlaceTower {t} at ({float(a.x):.0f},{float(a.y):.0f}) failed ({reason[:70]}): failure {n} of {t}"
+        if n >= self._knob("tower_ban"):
+            until = self.banned[t] = self.decision + self._knob("ban_decisions")
+            self.substitute.discard(t)
+            self.note(tick, f"{what}; {t} unplaceable until decision {until}")
+        elif n >= self._knob("tower_substitute"):
+            self.substitute.add(t)
+            self.note(tick, f"{what}; the next placement is another tower")
+        else:
+            self.note(tick, f"{what}; the next attempt takes another spot")
+        if self.place_streak >= self._knob("place_streak"):
+            self.paused_until = self.decision + self._knob("pause_decisions")
+            self.pauses += 1
+            self.note(tick, f"{self.place_streak} placements failed in a row: no placement until decision "
+                            f"{self.paused_until} (sends and powers meanwhile)")
+
+    def place_confirmed(self, tower: str) -> None:
+        """A placement of ``tower`` stands in the State: the tower and the placement path work."""
+        self.place_streak = 0
+        self.tower_fails[tower] = 0
+        self.substitute.discard(tower)
+        f = self.fails.get(("PlaceTower", tower))
+        if f is not None:
+            f.streak = 0
+
+    def take_upgrade_checks(self) -> list[tuple[int, int, str]]:
+        out, self.upgrade_checks = self.upgrade_checks, []
+        return out
+
+    def check_state(self, obs: Any) -> list[Any]:
+        """The ok placements against the State: a confirmed one leaves the watch list; one the State does not show
+        ``unseen_ticks`` after its result is a failed placement (returned: its pending is released)."""
+        if not self.watch:
+            return []
+        towers = tuple(getattr(getattr(obs, "my_board", None), "towers", None) or ())
+        now = int(obs.tick)
+        keep: list[tuple[Any, int, Any]] = []
+        failed: list[Any] = []
+        r = float(self.k["spot_px"])
+        for a, tick, exp in self.watch:
+            if any(t.type_name == a.tower and math.hypot(t.x - a.x, t.y - a.y) <= r for t in towers):
+                self.place_confirmed(a.tower)
+                continue
+            if now - tick >= self._knob("unseen_ticks"):
+                self.place_failed(a, f"ok but not in the State {now - tick} ticks later", now)
+                failed.append(a)
+                continue
+            keep.append((a, tick, exp))
+        self.watch = keep
+        return failed
+
+    def dropped(self, a: Any, why: str, tick: int) -> None:
+        """An action the guard did not emit (counted; one log line per (key, why))."""
+        key = enact_key(a)
+        self.stats["guard:" + why.split(":")[0]] += 1
+        k = (key[0], key[1], why.split(":")[0])
+        if k not in self._dropped_noted:
+            self._dropped_noted.add(k)
+            self.note(tick, f"{key[0]} {key[1]} not emitted: {why}")
+
+    def summary(self) -> dict[str, Any]:
+        """The match's reactions (the live loop's summary block ``reactions``)."""
+        return {"decisions": self.decision, "tower_fails": dict(self.tower_fails),
+                "failed_spots": {t: [[round(x, 1), round(y, 1)] for x, y in v] for t, v in self.spots.items()},
+                "banned": dict(self.banned), "substitute": sorted(self.substitute), "pauses": self.pauses,
+                "paused_until": self.paused_until, "blocked": {f"{k[0]}:{k[1]}": v for k, v in self.blocked.items()},
+                "unsupported": sorted(self.unsupported), "rule": {f"{k[0]}:{k[1]}": v[0] for k, v in self.rule.items()},
+                "stopped": self.stopped, "stats": dict(self.stats), "log": list(self.log[:60])}
+
+
 class SearchPlayer(LineMixin, ScriptedPlayer):
     """See the module docstring. ``SearchPlayer(SearchConfig(), gd=gd)``; call :meth:`bind_match` before the match
     starts to enable the searches (``bloonsim.decision.arena.play`` does). Unbound (no belief state for the forks)
@@ -498,6 +797,22 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._optype_grant: dict[str, Any] | None = None
         #: [proline] the sends the line's scheduled rushes issued (:meth:`_line_rush`)
         self.line_rush_sends = 0
+        #: [dec-reactions] the enactor's results this match (:class:`EnactMemory`; fed by :meth:`enact_results`, the
+        #: live loop only), the results not applied yet, the log lines already copied to ``orders``, the tower ->
+        #: bloons it pops table of the substitutes
+        self.enact = EnactMemory(self._enact_knobs())
+        self._enact_inbox: list[Any] = []
+        self._enact_logged = 0
+        self._pop_sets: dict[str, frozenset] = {}
+
+    def _enact_knobs(self) -> dict[str, float]:
+        b = getattr(self, "behaviour", None)
+        out: dict[str, float] = {}
+        for k in ENACT_KNOBS:
+            v = b.get(f"enact.{k}") if b is not None else None
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out[k] = float(v)
+        return out
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -703,6 +1018,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.info is None:
             raise RuntimeError("SearchPlayer.act called before reset")
         self._ingest(obs)
+        self._enact_apply(obs)  # [dec-reactions] the enactor's results since the last act (live only)
         if self._heads is None:
             from bloonsim.decision.reactions import IntervalHeads
 
@@ -727,6 +1043,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if obs.match_over or obs.tick < self._next_think:
             return ()
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
+        self.enact.decision += 1
         react: list[Any] = []
         early = False
         self._react_now = ()
@@ -740,6 +1057,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 # on this decision (the policy saw the wave: no think is waited for); 2. the vulnerability re-check
                 # against the wave on the field; 3. the kill think on the opponent's lowered cash
                 react = self._react(obs)  # before the think: the forks copy the policy's memory as of now
+                if react and self.enact.active:  # [dec-reactions] no blocked / failed action, even a reflex
+                    react = [p.action for p in self._enact_guard(obs, [_Pending(a, int(obs.tick), "react")
+                                                                       for a in react])]
                 if react:  # what the reaction's purchases cost (I3: out of this decision's kill think and budget)
                     towers = {t.id: t for t in self._my_towers(obs)}
                     react_costs = [float(self._action_cost(obs, a, towers) or 0.0) for a in react]
@@ -799,6 +1119,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._note(f"tick {obs.tick}: checkpoints failed: {type(e).__name__}: {e}")
         out = self._spend(obs, react, react_costs)  # the one purchase path
         out.extend(self._book_targeting_pending(obs))  # the book picks' targeting modes (behaviour switch; no cash)
+        if self.enact.active:  # [dec-reactions] the backstop: nothing blocked by the enactor's results leaves
+            out = self._enact_guard(obs, out, skip_kind="react")  # the reactions were guarded before
+        self._enact_flush(obs)
         self._pending.extend(out)
         log = self._spend_log
         log.extend((obs.tick, float(p.cost), p.kind) for p in out if p.cost > 0)
@@ -833,7 +1156,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         As of ``act-actions`` (``decision/actions.py``): the rungs are the default arbiter (:class:`PriorityArbiter`)
         over a :class:`Candidates` list built by :meth:`_candidates`; every emission goes through the
         :class:`MacroAction` of its kind and every hold is a :class:`HoldAction`; order and conditions unchanged.
+
+        [dec-reactions] A send set the enactor's results block (:class:`EnactMemory`) is shown locked in the send menu
+        of this decision: the eco policy, the kill order and the line's rushes pick among the other sets.
         """
+        blocked = self.enact.blocked_sets() if self.enact.active else ()
+        if blocked and obs.send_menu:
+            obs = replace(obs, send_menu=tuple(replace(o, unlocked=False) if o.bloonset in blocked else o
+                                               for o in obs.send_menu))
         budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
         out: list[_Pending] = []
         self._decision_out = out  # sends_per_decision counts this decision's sends
@@ -1089,7 +1419,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _fix_step(self, obs: "Observation", act: Actuation) -> str:
         """The fix need's part of the spend decision (rung 2): "" (none), "hold" (not due yet: a :class:`HoldAction`
-        of its cost less our income until the due tick) or "buy" (due: bought as cash allows, :meth:`_buy_need`)."""
+        of its cost less our income until the due tick) or "buy" (due: bought as cash allows, :meth:`_buy_need`).
+        [dec-reactions] First the need's next part is checked against the enactor's results
+        (:meth:`_enact_patch_need`: another spot, another tower, or the need dropped)."""
+        if self._need is not None and self.enact.active:
+            self._enact_patch_need(obs)
         need = self._need
         if need is None:
             return ""
@@ -2335,6 +2669,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         board = [(t.type_name, int(t.p1), int(t.p2)) for t in self._my_towers(obs) if t.kind == "tower"]
         board += [(p.action.tower, 0, 0) for p in self._pending if isinstance(p.action, PlaceTower)]
         places = tuple(c for c in cands if len(c.actions) == 1 and isinstance(c.actions[0], PlaceTower))
+        m = self.enact
+        if m.active:  # [dec-reactions] never a tower the enactor's results made unplaceable
+            places = tuple(c for c in places if not m.banned_now(c.actions[0].tower))
         return {"board": tuple(board), "cash": self._own_cash(obs), "cands": places,
                 "reserve": float(b.get("threat.empty_board_reserve", 0.0) or 0.0),
                 "need": self._need.cand.label if self._need is not None else None}
@@ -3563,6 +3900,405 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._gate_cache[key] = gv
         return done(gv)
 
+    # ------------------------------------------------------------------ [dec-reactions] the enactor's results
+    def enact_results(self, results: Sequence[Any]) -> None:
+        """The live loop's hand-over (``live.loop.LivePlayer.decide``, before every act): the enactor's results
+        (``live.enact.ActionResult``) since the previous act, possibly none. The first call marks the player live (the
+        State-based rules of :class:`EnactMemory` apply from then on); the results are applied at the next act
+        (:meth:`_enact_apply`). Never called by the harness."""
+        self.enact.live = True
+        self._enact_inbox.extend(results)
+
+    def _enact_apply(self, obs: "Observation") -> None:
+        """The results handed over since the last act into :attr:`enact`; a not-ok result releases its pending
+        purchase (the step may choose its alternative at once); the ok placements the State does not show are
+        failures; a failed upgrade of a tower the State no longer holds drops its steps."""
+        m = self.enact
+        if not m.live:
+            return
+        inbox, self._enact_inbox = self._enact_inbox, []
+        tick = int(obs.tick)
+        for r in inbox:
+            m.record(r, tick)
+            if r.status != "ok":
+                self._enact_release(r.action)
+        for a in m.check_state(obs):
+            self._enact_release(a)
+        if m.upgrade_checks:
+            ids = {t.id for t in self._my_towers(obs)}
+            for tid, path, why in m.take_upgrade_checks():
+                if tid in ids:
+                    continue
+                refs = [ref for ref, x in self._refs.items() if x == tid]
+                for ref in refs:
+                    self._dead_refs[ref] = True
+                m.note(tick, f"UpgradeTower #{tid} path {path} failed ({why[:50]}) and tower {tid} is not in the State: "
+                             f"its steps are dropped" + (f" (ref {','.join(refs)})" if refs else ""))
+        self._enact_flush(obs)
+
+    def _enact_release(self, action: Any) -> bool:
+        """Drop the pending purchase of ``action`` (a not-ok result: nothing happened, or it did not take)."""
+        for i, p in enumerate(self._pending):
+            if p.action == action:
+                del self._pending[i]
+                if p.kind == "send" and p.queue_entry is not None and p.queue_entry in self._queue:
+                    self._queue.remove(p.queue_entry)
+                return True
+        return False
+
+    def _enact_flush(self, obs: "Observation") -> None:
+        """The memory's new log lines into ``orders`` (the decision log's ``orders`` of this act)."""
+        log = self.enact.log
+        if len(log) > self._enact_logged:
+            self.orders.extend(f"{x} (r{int(obs.round)})" for x in log[self._enact_logged:])
+            self._enact_logged = len(log)
+
+    def _ingest(self, obs: "Observation") -> None:
+        """``ScriptedPlayer._ingest`` with, live only ([dec-reactions]): an engine result of the live enactor
+        (``info["live"]``) taken once (the Observation's ``r.tick >= since_tick`` reports a result stamped with a
+        newer frame's tick twice: E10 match 3 re-issued a placement while its first try was still in flight), and a
+        placement whose result never came by the pending timeout and that the State does not show counted as a failed
+        placement (:meth:`EnactMemory.place_failed`)."""
+        m = self.enact
+        if m.live:
+            res = obs.action_results
+            if res:
+                keep = []
+                for r in res:
+                    info = r.info
+                    if isinstance(info, dict) and "live" in info:
+                        k = (int(r.seq), int(r.tick), repr(r.action))
+                        if k in m.seen_results:
+                            continue
+                        m.seen_results.add(k)
+                    keep.append(r)
+                if len(keep) != len(res):
+                    obs = replace(obs, action_results=tuple(keep))
+            self._enact_stale(obs)
+        super()._ingest(obs)
+
+    def _enact_stale(self, obs: "Observation") -> None:
+        from bloonsim.players.scripted import PENDING_TIMEOUT_TICKS
+
+        now = int(obs.tick)
+        towers = tuple(obs.my_board.towers or ())
+        r = float(self.enact.k["spot_px"])
+        for p in self._pending:
+            a = p.action
+            if not isinstance(a, PlaceTower) or now - p.tick <= PENDING_TIMEOUT_TICKS:
+                continue
+            if any(t.type_name == a.tower and math.hypot(t.x - a.x, t.y - a.y) <= r for t in towers):
+                continue
+            self.enact.place_failed(a, f"no result and not in the State {now - p.tick} ticks after it was issued",
+                                    now)
+
+    def _enact_guard(self, obs: "Observation", out: list[_Pending], skip_kind: str | None = None) -> list[_Pending]:
+        """The backstop of every emission (reactions first, then the spend decision's purchases): an action blocked by
+        the enactor's results (:meth:`_enact_block`) is not emitted (counted, logged once per key and cause); an
+        emitted placement of another tower clears the substitute flags; an emitted game-rule refusal is re-armed."""
+        m = self.enact
+        keep: list[_Pending] = []
+        for p in out:
+            if skip_kind is not None and p.kind == skip_kind:
+                keep.append(p)
+                continue
+            why = self._enact_block(obs, p.action)
+            if why is not None:
+                m.dropped(p.action, why, int(obs.tick))
+                continue
+            keep.append(p)
+        for p in keep:
+            a = p.action
+            m.rule.pop(enact_key(a), None)  # its precondition held: re-issued (a new refusal records it again)
+            if isinstance(a, PlaceTower) and m.substitute:
+                m.substitute = {t for t in m.substitute if t == a.tower}
+        return keep
+
+    def _enact_block(self, obs: "Observation", a: Any) -> str | None:
+        """Why ``a`` must not be emitted now (None: it may)."""
+        m = self.enact
+        if m.stopped:
+            return f"stopped: {m.stopped[:60]}"
+        kind = type(a).__name__
+        if kind in m.unsupported:
+            return "unsupported: refused as unsupported this match"
+        key = enact_key(a)
+        if m.is_blocked(key):
+            return f"blocked: until decision {m.blocked[key]}"
+        if isinstance(a, PlaceTower):
+            if m.paused():
+                return f"paused: placements paused until decision {m.paused_until}"
+            if m.banned_now(a.tower):
+                return f"unplaceable: until decision {m.banned[a.tower]}"
+            if m.near_failed(a.tower, (a.x, a.y)):
+                return "failed spot: a placement of it failed within spot_px"
+        rule = m.rule.get(key)
+        if rule is not None and not self._enact_rule_ok(obs, a, rule):
+            return f"rule: {rule[0]} not cleared in the State yet"
+        return None
+
+    def _enact_rule_ok(self, obs: "Observation", a: Any, rule: tuple[str, int, int]) -> bool:
+        """The precondition of a game-rule refusal holds in this State (a newer one than the refusal's): the cash for
+        it, the set / modifier unlocked, the power ready with a use left, the tower still ours; any other rule: once
+        ``rule_hold_decisions`` decisions passed."""
+        rej, tick, dec = rule
+        if int(obs.tick) <= int(tick):
+            return False
+        if rej in _RULE_CASH:
+            cost = self._enact_cost(obs, a)
+            return cost is None or float(obs.me.cash or 0.0) >= float(cost) - 1e-6
+        if rej in _RULE_SEND:
+            opt = next((o for o in obs.send_menu if o.bloonset == getattr(a, "bloonset", None)), None)
+            if opt is None or not opt.unlocked:
+                return False
+            if rej == "modifier_locked":
+                return (not getattr(a, "camo", False) or opt.camo_cost is not None) and \
+                    (not getattr(a, "regrow", False) or opt.regrow_cost is not None)
+            return True
+        if rej in _RULE_POWER:
+            pv = self._power_views(obs).get(getattr(a, "power", ""))
+            return pv is not None and pv.uses_left > 0 and pv.ready_in <= 0.0
+        if rej in _RULE_TOWER:
+            tid = getattr(a, "tower_id", None)
+            return tid is not None and any(t.id == tid for t in self._my_towers(obs))
+        return self.enact.decision > int(dec) + int(self.enact.k["rule_hold_decisions"])
+
+    def _enact_cost(self, obs: "Observation", a: Any) -> float | None:
+        if isinstance(a, (PlaceTower, UpgradeTower)):
+            return self._action_cost(obs, a, {t.id: t for t in self._my_towers(obs)})
+        if type(a).__name__ == "SendBloons":
+            opt = next((o for o in obs.send_menu if o.bloonset == a.bloonset), None)
+            return None if opt is None else self._send_cost(opt, bool(a.camo), bool(a.regrow))[0]
+        return None
+
+    def _enact_patch_need(self, obs: "Observation") -> None:
+        """The fix need's next part against the enactor's results: a placement of an unplaceable tower (or one to
+        substitute) becomes the fix table's next tower that pops the most of the same bloons, a placement at a failed
+        spot moves to the next-best spot, an upgrade that is blocked (or a placement nothing can replace) drops the
+        need (the eco is not held for a purchase that cannot happen; the next threat think re-plans)."""
+        need = self._need
+        m = self.enact
+        c = need.cand
+        tick = int(obs.tick)
+        if c.kind == "plan":
+            for k in range(need.done, len(c.steps)):
+                i = c.steps[k]
+                if self._step_skipped[i] or self._step_is_done(i, obs):
+                    continue
+                s = self.cfg.build[i]
+                if s.kind == "place" and m.place_blocked(s.tower):
+                    self._enact_drop_need(obs, f"its step {i} places {s.tower} (unplaceable or placements paused)")
+                elif s.kind == "upgrade":
+                    tid = self._refs.get(s.ref)
+                    if tid is not None and m.is_blocked(("UpgradeTower", (int(tid), int(s.path)))):
+                        self._enact_drop_need(obs, f"its step {i} upgrades #{tid} path {s.path} (blocked)")
+                return
+            return
+        acts = list(c.actions)
+        cost = float(c.cost)
+        changed: list[str] = []
+        k_ = self.knowledge
+        for k in range(need.done, len(acts)):
+            a = acts[k]
+            if isinstance(a, PlaceTower):
+                t = a.tower
+                if m.place_blocked(t) or self._enact_deferred(t):
+                    new = None
+                    if not m.paused():
+                        for sub in self._substitutes(t):
+                            spot = self._enact_spot(obs, sub)
+                            if spot is not None:
+                                new = PlaceTower(sub, spot[0], spot[1])
+                                break
+                    if new is None and m.place_blocked(t):
+                        self._enact_drop_need(obs, f"{t} unplaceable or placements paused, no other tower for it")
+                        return
+                    if new is not None:
+                        if k_ is not None:
+                            cost += float(k_.place_cost(new.tower) or 0.0) - float(k_.place_cost(t) or 0.0)
+                        acts[k] = new
+                        changed.append(f"{t} -> {new.tower} at ({new.x:.0f},{new.y:.0f})")
+                        continue
+                if m.near_failed(t, (a.x, a.y)):
+                    spot = self._enact_spot(obs, t)
+                    if spot is None:
+                        self._enact_drop_need(obs, f"no other spot for {t}")
+                        return
+                    acts[k] = PlaceTower(t, spot[0], spot[1])
+                    changed.append(f"{t} moved to ({spot[0]:.0f},{spot[1]:.0f})")
+            elif isinstance(a, UpgradeTower) and m.is_blocked(enact_key(a)):
+                self._enact_drop_need(obs, f"its upgrade #{a.tower_id} path {a.path} is blocked")
+                return
+        if changed:
+            need.cand = replace(c, actions=tuple(acts), cost=max(0.0, cost))
+            m.note(tick, f"fix {c.label}: {'; '.join(changed)}")
+
+    def _enact_drop_need(self, obs: "Observation", why: str) -> None:
+        label = self._need.cand.label if self._need is not None else "?"
+        self.enact.stats["fix_dropped"] += 1
+        self.enact.note_once(("fix", label, why), int(obs.tick), f"fix {label} dropped: {why}")
+        self._drop_need(obs, f"enact: {why}")
+
+    def _enact_deferred(self, tower: str) -> bool:
+        """``tower`` failed ``tower_substitute`` times and another loadout tower can take its next placement."""
+        return tower in self.enact.substitute and bool(self._substitutes(tower))
+
+    def _pop_set(self, tower: str) -> frozenset:
+        """(bloon, camo) pairs ``tower`` pops at tier 0 (:func:`tower_damage` / :func:`pops`; cached per match)."""
+        s = self._pop_sets.get(tower)
+        if s is None:
+            gd = self._gd_()
+            d = tower_damage(gd, tower)
+            s = frozenset((name, camo) for name, b in gd.bloons.items() for camo in (False, True) if pops(d, b, camo))
+            self._pop_sets[tower] = s
+        return s
+
+    def _substitutes(self, tower: str) -> list[str]:
+        """The loadout towers that may take a placement of ``tower`` (a defence tower): placeable now, not a manual-aim
+        tower (``_new_tower_types``), not an economy tower, popping at least one bloon it pops; the most of its bloons
+        first, then the cheaper."""
+        m = self.enact
+        econ = set(self.cfg.defence.economy_towers)
+        if tower in econ:
+            return []
+        want = self._pop_set(tower)
+        k = self.knowledge
+        ranked = []
+        for sub in self._new_tower_types():
+            if sub == tower or sub in econ or m.place_blocked(sub):
+                continue
+            cost = k.place_cost(sub) if k is not None else None
+            if cost is None:
+                continue
+            shared = len(want & self._pop_set(sub)) if want else len(self._pop_set(sub))
+            if shared > 0:
+                ranked.append((-shared, float(cost), sub))
+        return [s for _, _, s in sorted(ranked)]
+
+    def _line_substitute(self, obs: "Observation", i: int) -> int | None:
+        """The line's next place step after ``i`` whose tower may take the placement of step ``i``'s tower."""
+        build = self.cfg.build
+        t = build[i].tower
+        subs = set(self._substitutes(t))
+        if not subs:
+            return None
+        for j in range(i + 1, len(build)):
+            s = build[j]
+            if s.kind != "place" or s.tower == t or s.tower not in subs:
+                continue
+            if self._step_skipped[j] or self._step_is_done(j, obs):
+                continue
+            return j
+        return None
+
+    def _next_step(self, obs: "Observation") -> int | None:
+        """``ScriptedPlayer._next_step`` with the enactor's results ([dec-reactions]; an empty memory: exactly the
+        base): the place steps of an unplaceable tower (and every later step on their refs) are passed over while it
+        is, a blocked upgrade is passed over, and a place step whose tower is to be substituted yields to the line's
+        next place step of a tower that pops the same bloons."""
+        m = self.enact
+        if not m.active:
+            return super()._next_step(obs)
+        build = self.cfg.build
+        held: set[str] = set()
+        for i, s in enumerate(build):
+            if self._step_skipped[i]:
+                continue
+            if self._step_is_done(i, obs):
+                self._step_done[i] = True
+                continue
+            if s.ref in held:
+                continue
+            if s.kind == "place":
+                if m.place_blocked(s.tower):
+                    held.add(s.ref)
+                    continue
+                if self._enact_deferred(s.tower):
+                    j = self._line_substitute(obs, i)
+                    if j is not None:
+                        return j
+                return i
+            if s.kind == "upgrade":
+                tid = self._refs.get(s.ref)
+                if tid is not None and m.is_blocked(("UpgradeTower", (int(tid), int(s.path)))):
+                    continue
+            return i
+        return None
+
+    def _buy_step(self, obs: "Observation", i: int, urgent: bool, budget: _Budget, out: list[_Pending]) -> None:
+        """``ScriptedPlayer._buy_step`` with the enactor's results ([dec-reactions]): no placement of an unplaceable
+        tower; a tower to substitute yields to the line's next place step of another tower, else to the fix table's
+        (:meth:`_substitutes`) at its best spot (the pending keeps the step: it waits for that result)."""
+        m = self.enact
+        s = self.cfg.build[i]
+        if m.active and s.kind == "place":
+            if m.place_blocked(s.tower):
+                return
+            if self._enact_deferred(s.tower):
+                j = self._line_substitute(obs, i)
+                if j is not None:
+                    super()._buy_step(obs, j, urgent, budget, out)
+                    return
+                if self._enact_substitute(obs, i, urgent, budget, out):
+                    return
+        super()._buy_step(obs, i, urgent, budget, out)
+
+    def _enact_substitute(self, obs: "Observation", i: int, urgent: bool, budget: _Budget,
+                          out: list[_Pending]) -> bool:
+        s = self.cfg.build[i]
+        k = self.knowledge
+        for sub in self._substitutes(s.tower):
+            cost = k.place_cost(sub) if k is not None else None
+            if cost is None:
+                continue
+            cost += self.cfg.price_margin
+            if cost > budget.free:
+                if urgent:
+                    budget.reserve += cost
+                return True  # the substitute waits for its cash (no third try of the same tower meanwhile)
+            spot = self._enact_spot(obs, sub)
+            if spot is None:
+                continue
+            out.append(_Pending(PlaceTower(sub, spot[0], spot[1]), int(obs.tick), "place", cost=cost, step=i, ref=""))
+            budget.spend(cost)
+            self.enact.note(int(obs.tick), f"line step {i} ({s.tower}): {sub} placed instead at "
+                                           f"({spot[0]:.0f},{spot[1]:.0f})")
+            return True
+        return False
+
+    def _choose_spot(self, obs: "Observation", s: Any) -> Any:
+        """``ScriptedPlayer._choose_spot`` with no candidate within ``spot_px`` of a failed placement of the tower
+        ([dec-reactions]: such candidates are blacklisted in turn, so the next-best spot of the same policy comes)."""
+        m = self.enact
+        if not m.spots.get(s.tower):
+            return super()._choose_spot(obs, s)
+        black = self._blacklist.setdefault(s.tower, [])
+        for _ in range(48):
+            p = super()._choose_spot(obs, s)
+            if p is None or not m.near_failed(s.tower, p):
+                return p
+            black.append((float(p[0]), float(p[1])))
+        return None
+
+    def _enact_spot(self, obs: "Observation", tower: str, occupied: Any = None) -> Any:
+        """The best coverage spot of a new ``tower`` (``_defence_candidates`` step 3, the substitutes): the
+        SpotPlanner's choice, away from the failed placements of the tower ([dec-reactions])."""
+        planner = self.planner
+        if planner is None or self.knowledge is None:
+            return None
+        occ = self._occupied(obs) if occupied is None else occupied
+        rng = self.knowledge.tower_range.get(tower, 0.0)
+        m = self.enact
+        if not m.spots.get(tower):
+            return planner.choose(tower, "coverage", rng, occ, self._blacklist.get(tower, []))
+        black = self._blacklist.setdefault(tower, [])
+        for _ in range(48):
+            p = planner.choose(tower, "coverage", rng, occ, black)
+            if p is None or not m.near_failed(tower, p):
+                return p
+            black.append((float(p[0]), float(p[1])))
+        return None
+
     # ------------------------------------------------------------------ defence candidates
     def _new_tower_types(self) -> tuple[str, ...]:
         """The loadout towers a fix may place new (``_defence_candidates`` step 3; ``warm_up`` warms their tables):
@@ -3607,6 +4343,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             seen.add(key)
             out.append(DefenceCandidate(actions=actions, cost=cost, label=label, kind=kind, steps=steps))
 
+        # [dec-reactions] the enactor's results (live only): no unplaceable tower, no tower to substitute, no blocked
+        # upgrade, no failed spot (empty memory: everything as before)
+        m = self.enact if self.enact.active else None
         # 1. the base plan's next defence steps (prefixes)
         acts: list = []
         steps: list[int] = []
@@ -3619,6 +4358,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if s.kind == "place":
                 if s.tower in econ:
                     continue
+                if m is not None and (m.place_blocked(s.tower) or self._enact_deferred(s.tower)):
+                    break
                 spot = self._choose_spot(obs, s)
                 if spot is None:
                     break
@@ -3631,6 +4372,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     break
                 tv = self._tower_view(obs, s.ref)
                 if tv is None:
+                    break
+                if m is not None and m.is_blocked(("UpgradeTower", (int(tv.id), int(s.path)))):
                     break
                 acts.append(UpgradeTower(tv.id, s.path))
             else:
@@ -3649,6 +4392,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 tiers[path] += 1
                 if tiers[path] > len(tdef.upgrade_prices[path]) or (tiers[0], tiers[1]) not in tdef.legal_combos:
                     continue
+                if m is not None and m.is_blocked(("UpgradeTower", (int(t.id), path))):
+                    continue
                 add((UpgradeTower(t.id, path),), f"up:{t.type_name[:6]}#{t.id}.{path}->{tiers[0]}{tiers[1]}")
         # 3. a new defence tower at the best coverage spot
         if self.planner is not None and self.knowledge is not None:
@@ -3656,8 +4401,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             for tower in self._new_tower_types():
                 if tower in econ:
                     continue
-                rng = self.knowledge.tower_range.get(tower, 0.0)
-                spot = self.planner.choose(tower, "coverage", rng, occupied, self._blacklist.get(tower, []))
+                if m is not None and (m.place_blocked(tower) or self._enact_deferred(tower)):
+                    continue  # the fix table's next tower takes its place
+                spot = self._enact_spot(obs, tower, occupied)
                 if spot is not None:
                     add((PlaceTower(tower, spot[0], spot[1]),), f"new:{tower[:8]}")
         out = self.behaviour.hooks.fix_rank(out)  # default: (cost, label)
