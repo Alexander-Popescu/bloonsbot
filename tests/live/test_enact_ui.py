@@ -1324,7 +1324,8 @@ def test_an_upgrade_the_panel_shows_unavailable_escapes_without_a_click(rig_fact
 
 def test_the_upgrade_buttons_own_greyscale_texture_is_not_a_grey_state(rig_factory):
     """bench_ui_3 row 3: FirstUpgrade visible, enabled, no state text, cash 250 >= 200 at tick 729, and the walker's
-    grey flag set only because the Tablet button's texture is named upgrade_box_red_greyscale (ui_tree.GREY_SPRITE):
+    grey flag set only because the Tablet button's texture is named upgrade_box_red_greyscale (the old ui_tree.GREY_SPRITE substring rule; ui_tree.grey_sprite
+    no longer does so, and the enactor still holds if a grey flag comes with that texture):
     it was refused as "greyed". The derived row: enabled = SetAvailability state 0, so the button is clicked."""
     rig, g, tid = _tower_rig(rig_factory)
     g.extra_over["FirstUpgrade"] = {"grey": True}

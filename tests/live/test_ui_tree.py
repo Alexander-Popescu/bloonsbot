@@ -508,6 +508,34 @@ def test_grey_states():
     assert g["CTowerButton"].extra["disabled"] and g["CTowerButton"].grey
 
 
+@pytest.mark.parametrize("sprite,grey", [
+    ("upgrade_box_red_greyscale", False), ("upgrade_box_greyscale", False), ("upgrade_box_red", False),
+    ("dart_monkey_icon", False), ("upgrade_path_green_cell", False), ("unlock_button", False),
+    ("dart_monkey_icon_greyed", True), ("round_button_greyed", True), ("upgrade_box_grey", True),
+    ("ready_button_disabled", True), ("button_tab_right_disabled", True), ("edit_deck_button_locked_mid", True),
+    ("bloon_padlock", True), ("tab_inactive", True), ("Ready_Icon_Greyed2", True)])
+def test_grey_sprite_matches_whole_greyed_variant_tokens_never_greyscale(sprite, grey):
+    assert U.grey_sprite(sprite) is grey
+
+
+def test_the_tablet_upgrade_buttons_greyscale_texture_is_not_grey():
+    """bench_ui_3 row 3: FirstUpgrade (CSpriteButton, enabled) on its own texture upgrade_box_red_greyscale was marked
+    grey by the old substring rule; the greyed variants still are."""
+    spr = U.V_SPRITE | U.V_COLOUR
+    recs = [pack_rec(C["CSprite"], (0, 0, 512, 384)),
+            pack_rec(C["CSpriteButton"], (60, 10, 40, 20), parent=0, depth=1, flags=BTN, name="FirstUpgrade",
+                     vflags=spr, sprite="upgrade_box_red_greyscale", colour=0xFFFFFFFF),
+            pack_rec(C["CSpriteButton"], (110, 10, 40, 20), parent=0, depth=1, flags=BTN, name="Card",
+                     vflags=spr, sprite="dart_monkey_icon_greyed", colour=0xFFFFFFFF),
+            pack_rec(C["CSpriteButton"], (160, 10, 40, 20), parent=0, depth=1, flags=BTN, name="Box",
+                     vflags=spr, sprite="upgrade_box_grey", colour=0xFFFFFFFF)]
+    s = _one([pack_screen(C["CGameScreen"], n=len(recs), flags=U.S_DRAWN | U.S_TOP)], recs)
+    g = {w.name: w for w in s.widgets if w.kind == "widget" and w.name}
+    assert g["FirstUpgrade"].enabled and g["FirstUpgrade"].grey is False
+    assert g["FirstUpgrade"].extra["grey"] is False and "upgrade_state" not in g["FirstUpgrade"].extra
+    assert g["Card"].grey is True and g["Box"].grey is True
+
+
 def test_draw_order_and_hit_test():
     # game (z 0) -> [behind (z 0.5: drawn before the game), panel (z -1: over the game)]; an alert popup on top
     screens = [pack_screen(C["CGameScreen"], first=0, n=2, z=0.0),

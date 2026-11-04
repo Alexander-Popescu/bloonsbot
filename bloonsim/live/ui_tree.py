@@ -225,9 +225,20 @@ PLACEMENT_CLASS = "CTowerPlacementScreen"
 #: CTowerUpgradeButtons' box sprite per availability (its ctor loads in_game_hud upgrade_box_green / _red / _grey)
 UPGRADE_BOX_STATES: dict[str, str] = {"upgrade_box_green": "available", "upgrade_box_red": "unaffordable",
                                       "upgrade_box_grey": "locked"}
-#: a sprite name that marks a greyed / disabled / locked widget (the client greys by swapping the texture: shop cards
-#: <icon>_greyed, upgrade_box_grey, *_disabled, *_locked)
-GREY_SPRITE = re.compile(r"(?i)(gr[ae]y|disabled|locked|inactive)")
+#: the name tokens of the client's greyed-variant textures (the client greys by swapping the texture; derived_hud
+#: sprites: shop cards / HUD buttons <icon>_greyed (round_button_greyed, ff_icon_greyed, ready_icon_greyed),
+#: upgrade_box_grey, ready_button_disabled / button_tab_right_disabled, edit_deck_button_locked_*, the send cells'
+#: bloon_padlock). Whole tokens only: a base texture tinted at run time such as upgrade_box_red_greyscale (the Tablet
+#: upgrade button's own texture, ctor 0x1002e6429) or upgrade_box_greyscale is the button's normal look, not grey.
+GREY_TOKENS: frozenset[str] = frozenset({"greyed", "grayed", "grey", "gray", "disabled", "locked", "inactive",
+                                         "padlock"})
+_TOKEN_SPLIT = re.compile(r"[^a-z]+")
+
+
+def grey_sprite(name: str | None) -> bool:
+    """A texture name that is a greyed / disabled / locked variant: one of its ``_``-separated tokens (letters only,
+    case-insensitive) is in :data:`GREY_TOKENS`; ``greyscale`` never counts."""
+    return any(t in GREY_TOKENS for t in _TOKEN_SPLIT.split(str(name or "").lower()))
 
 
 def tower_of_icon(icon: str | None) -> str | None:
@@ -920,7 +931,7 @@ def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: 
             ex["power"] = p
     if (flags & F_BUTTON) and not (flags & F_ENABLED):
         grey = True
-    if sprite and GREY_SPRITE.search(sprite) and ((flags & (F_BUTTON | F_TOUCH)) or xkind):
+    if sprite and grey_sprite(sprite) and ((flags & (F_BUTTON | F_TOUCH)) or xkind):
         grey = True
     ex["grey"] = grey
     return ex
