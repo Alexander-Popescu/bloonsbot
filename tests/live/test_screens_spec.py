@@ -1,0 +1,210 @@
+"""The screen catalogue data ``bloonsim/live/screens_spec.json`` (agent A4 of the enactment overhaul): it validates
+through ``screens.Catalogue.load`` (merged over the starter), every screen class any session log or ``memscreen``'s
+table names is catalogued, every edge case has all its fields, and the ``seen`` lists agree with the nav logs."""
+
+from __future__ import annotations
+
+import glob
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from bloonsim.btv import memscreen as M
+from bloonsim.live import screens as S
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = json.loads(S.SPEC_PATH.read_text(encoding="utf-8"))
+#: the session logs are untracked: a worktree under <repo>/wt/<branch> reads the main checkout's
+_DATA_ROOTS = [ROOT] + ([ROOT.parents[1]] if ROOT.parent.name == "wt" else [])
+NAV_LOGS = next((sorted(glob.glob(str(r / "game_data" / "live_sessions" / "*" / "nav" / "nav.jsonl")))
+                 for r in _DATA_ROOTS if (r / "game_data" / "live_sessions").is_dir()), [])
+CLASS_RE = re.compile(r"\b(?:[A-Za-z]+::)?C[A-Za-z0-9_]*(?:Screen|Popup|Overlay|Panel|Borders)[A-Za-z0-9_]*\b")
+LAYERS = ("navigation", "match", "process", "decision")
+CASE_FIELDS = ("id", "layer", "trigger", "detect", "handling", "verify", "seen")
+#: words a dismiss exit must never press on a popup that may be an offer (the owner never buys anything)
+NEVER_WORDS = ("buy", "purchase", "get it", "watch", "spin", "accept", "join", "unlock", "surrender", "upgrades")
+
+
+def nav_classes() -> dict[str, set[str]]:
+    """Class -> the session folders whose nav.jsonl names it."""
+    out: dict[str, set[str]] = {}
+    for p in NAV_LOGS:
+        sess = Path(p).parents[1].name
+        for line in Path(p).read_text(encoding="utf-8").splitlines():
+            for c in set(CLASS_RE.findall(line)):
+                out.setdefault(c, set()).add(sess)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the schema
+# ------------------------------------------------------------------------------------------------------------------
+def test_spec_loads_through_the_catalogue():
+    cat = S.Catalogue.load()  # the spec file merged over the starter: raises on any schema error
+    assert cat.by_id("lobby") is not None and cat.by_id("rules_popup") is not None
+    ids = [s["id"] for s in SPEC["screens"]]
+    assert len(ids) == len(set(ids)), "screen ids twice in the spec"
+    assert SPEC["version"] == 1 and not SPEC.get("replace_starter")
+    for s in SPEC["screens"]:
+        assert s["role"] in S.ROLES, s["id"]
+        assert s["notes"], f"{s['id']}: no notes"
+        assert isinstance(s["seen"], list)
+        for e in s.get("exits", ()):
+            assert e["to"] in S.EXIT_TARGETS, (s["id"], e)
+            assert e["locators"], (s["id"], e)
+
+
+def test_every_starter_id_is_kept_and_every_spec_entry_has_a_class():
+    cat = S.Catalogue.load()
+    for st in S.STARTER["screens"]:
+        assert cat.by_id(st["id"]) is not None, st["id"]
+    for s in SPEC["screens"]:
+        assert s.get("cls") or s.get("cls_pattern"), s["id"]
+
+
+def test_every_memscreen_class_is_catalogued():
+    cat = S.Catalogue.load()
+    for cls in M.CLASS_STATES:
+        assert cat.spec_for(cls) is not None, f"memscreen class {cls} is not in the catalogue"
+
+
+def test_every_class_of_the_session_nav_logs_is_catalogued():
+    if not NAV_LOGS:
+        pytest.skip("no game_data/live_sessions/*/nav/nav.jsonl in this checkout")
+    cat = S.Catalogue.load()
+    missing = [c for c in nav_classes() if cat.spec_for(c) is None]
+    assert not missing, f"classes seen in the nav logs but not catalogued: {missing}"
+
+
+def test_seen_lists_name_the_sessions_that_logged_the_class():
+    """A class logged by a session's nav.jsonl lists that session in ``seen`` (the data was built from the logs);
+    a session named in ``seen`` exists (or is one of the documented out-of-folder sources)."""
+    if not NAV_LOGS:
+        pytest.skip("no nav logs in this checkout")
+    logged = nav_classes()
+    sessions = {Path(p).parents[1].name for p in NAV_LOGS}
+    other_sources = re.compile(r"^(practice_nav|btv_harvest|lobby_shots(_run\d+)?|memscreen_table)$")
+    by_cls = {s["cls"]: s for s in SPEC["screens"] if s.get("cls")}
+    for cls, sess in logged.items():
+        if cls in by_cls:  # (a pattern-only family has no seen list of its own)
+            assert sess <= set(by_cls[cls]["seen"]), f"{cls}: logged by {sorted(sess)}, seen {by_cls[cls]['seen']}"
+    for s in SPEC["screens"]:
+        for tag in s["seen"]:
+            assert tag in sessions or other_sources.match(tag), (s["id"], tag)
+
+
+def test_classification_of_the_recorded_stacks():
+    """The stacks the three arena matches logged classify as the roles the navigator needs."""
+    cat = S.Catalogue.load()
+
+    class Snap:
+        def __init__(self, stack, popups=()):
+            self.screens = list(stack)
+            self.widgets = []
+            self._p = list(popups)
+
+        def top_screen(self):
+            return self.screens[-1] if self.screens else ""
+
+        def popups(self):
+            return self._p
+
+    menu = ["CMainMenuScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"]
+    assert cat.classify(Snap(menu)).role == "menu"
+    assert cat.classify(Snap(["CDGSplashScreen"])).role == "splash"
+    assert cat.classify(Snap(["CEventsPanelPopup"])).role == "popup_news"
+    assert cat.classify(Snap(["CCrossPromoPopup"])).role == "popup_news"
+    assert cat.classify(Snap(["CMainMenuScreen", "CSelectPlayScreen"] + menu[1:])).role == "select_play"
+    assert cat.classify(Snap(["CMainMenuScreen", "CRoomSelectScreen"] + menu[1:])).role == "room_select"
+    assert cat.classify(Snap(["CMainMenuScreen", "CTrainingScreen"] + menu[1:])).role == "training"
+    assert cat.classify(Snap(["CMainMenuScreen", "CLiNKMatchmakingScreen"] + menu[1:])).role == "matchmaking"
+    assert cat.classify(Snap(["CMainMenuScreen", "CLiNKMatchmakingScreen", "CLobbyScreen"] + menu[1:])).role == "lobby"
+    assert cat.classify(Snap(["CMainMenuScreen", "CLobbyScreen"] + menu[1:])).role == "lobby"
+    assert cat.classify(Snap(["CLobbyScreen"])).role == "rematch_lobby"
+    assert cat.classify(Snap(["CTransitionScreen"])).role == "loading"
+    hud = ["CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CBloonSpawningScreen_Tablet",
+           "CCannedChatScreen", "CInGameBorders"]
+    c = cat.classify(Snap(hud + ["CRuleSetPopup"]))
+    assert c.role == "popup_rules" and c.screen_role == "game" and c.popup_cls == "CRuleSetPopup"
+    assert cat.classify(Snap(hud)).role == "game" and cat.classify(Snap(hud)).clean
+    practice = ["CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CIncomeBoostScreen_Tablet",
+                "CInGameBorders"]
+    assert cat.classify(Snap(practice)).role == "game"
+    assert cat.classify(Snap(hud[:4] + ["CTowerUpgradeScreen_Tablet", "CEndGameScreen", "CInGameBorders"])).role == "end"
+    assert cat.classify(Snap(hud[:4] + ["CConfirmationScreen", "CInGameBorders"])).role == "popup_generic"
+    # families from the binary's class list
+    assert cat.classify(Snap(["CMainMenuScreen", "CGuildChatScreen"])).role == "menu_sub"
+    assert cat.classify(Snap(["CMainMenuScreen", "CTournamentSelectScreen"])).role == "menu_sub"
+    assert cat.classify(Snap(["CMainMenuScreen", "CMedallionBuyPopup"])).role == "popup_generic"
+    assert cat.classify(Snap(["CMainMenuScreen", "CDailyRewardPopup"])).role == "popup_reward"
+    assert cat.classify(Snap(["CMainMenuScreen", "CStarterPackPopup"])).role == "popup_generic"
+    assert cat.classify(Snap(["CLoginScreen"])).popup_spec.stop and cat.by_id("sign_in_popup").stop
+
+
+def test_purchase_popups_never_dismiss_with_a_buy_word():
+    """A popup that may be an offer dismisses with close-like words only; an ok-first exit is reserved for popups
+    that cannot cost anything."""
+    for s in SPEC["screens"]:
+        if s["role"] not in S.POPUP_ROLES:
+            continue
+        for e in s.get("exits", ()):
+            for loc in e["locators"]:
+                for v in loc.values():
+                    for w in NEVER_WORDS:
+                        assert not re.search(rf"^{re.escape(w)}$", str(v), re.I), (s["id"], loc)
+    for sid in ("buy_one_use_tower", "medallion_buy", "club_join_popup", "rewarded_ad_popup", "card_locked_popup",
+                "convert_xp_popup", "sale_family"):
+        s = next(x for x in SPEC["screens"] if x["id"] == sid)
+        words = [loc.get("word") for e in s["exits"] for loc in e["locators"]]
+        assert "ok" not in words and "yes" not in words, sid
+
+
+def test_roles_still_route():
+    cat = S.Catalogue.load()
+    assert cat.distance("menu", "room_select") == 2
+    assert cat.distance("rematch_lobby", "menu") == 3
+    assert cat.distance("end", "menu") == 1
+    assert cat.distance("game", "menu") is None
+    assert cat.distance("lobby", "menu") == 1
+    assert cat.distance("menu_sub", "menu") == 1
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the edge cases
+# ------------------------------------------------------------------------------------------------------------------
+def test_edge_cases_complete():
+    cases = SPEC["edge_cases"]
+    assert len(cases) >= 90
+    ids = [c["id"] for c in cases]
+    assert len(ids) == len(set(ids)), "edge case ids twice"
+    for c in cases:
+        assert tuple(c) == CASE_FIELDS, c.get("id")
+        assert c["layer"] in LAYERS, c["id"]
+        for f in CASE_FIELDS:
+            assert isinstance(c[f], str) and c[f].strip(), (c["id"], f)
+        assert c["id"].startswith({"navigation": "nav-", "match": "match-", "process": "proc-",
+                                   "decision": "dec-"}[c["layer"]]), c["id"]
+    by_layer = {l: sum(1 for c in cases if c["layer"] == l) for l in LAYERS}
+    assert all(by_layer[l] >= 10 for l in LAYERS), by_layer
+    # the design's must-handle list is covered
+    for needle in ("rules-popup", "lobby-intro", "lobby-clock", "lottery", "rematch", "carousel", "disconnect",
+                   "reconnecting", "tie", "lives-zero", "cash", "placement-invalid", "side", "send-cell",
+                   "camo-regrow", "game-speed", "unknown-screen", "dylib", "ring-stall", "window", "stop-file",
+                   "loadout-any", "unmodelled", "no-pro-line", "refused", "unsupported", "steam-overlay",
+                   "update", "login", "store-popup", "reward-popup"):
+        assert any(needle in c["id"] for c in cases), needle
+
+
+def test_edge_case_seen_references_real_evidence():
+    """A case that claims a session names one that exists (or the documented sources); a case not seen says so."""
+    sessions = {Path(p).parents[1].name for p in NAV_LOGS}
+    for c in SPEC["edge_cases"]:
+        s = c["seen"]
+        if "not yet seen" in s or "never" in s or "UNSEEN" in s:
+            continue
+        if NAV_LOGS:
+            names = re.findall(r"\b(e10_match\d|bench_\d|e4_\w+)\b", s)
+            for n in names:
+                assert n in sessions, (c["id"], n)
