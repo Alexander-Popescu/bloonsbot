@@ -1,0 +1,4112 @@
+{
+ "version": 1,
+ "screens": [
+  {
+   "id": "splash",
+   "role": "splash",
+   "priority": 5,
+   "cls": "CDGSplashScreen",
+   "timeout_s": 60,
+   "hands_off": true,
+   "notes": "the launch splash (kiwi / ninja splash, ScreenDefinitions/NinjaSplashScreen: 3 s stage); 4-6 s to the main menu in every session; nothing to click",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "transition",
+   "role": "loading",
+   "priority": 5,
+   "cls": "CTransitionScreen",
+   "timeout_s": 90,
+   "hands_off": true,
+   "notes": "the wipe between every menu / lobby / match screen (memscreen LOADING; 1-3 s; the match load after READY took 45 s in e10_match3: lobby 23:09:40 -> loading 23:10:25 -> game 23:10:28). CLoadingScreen of the design has no typeinfo in this build: this class is the loading screen",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "blank",
+   "role": "loading",
+   "priority": 5,
+   "cls": "CBlankScreen",
+   "timeout_s": 30,
+   "hands_off": true,
+   "notes": "not seen in any session: from the binary's class list; an empty placeholder screen the manager shows between screens",
+   "seen": []
+  },
+  {
+   "id": "input_block",
+   "role": "loading",
+   "priority": 6,
+   "cls": "CInputBlockScreen",
+   "timeout_s": 60,
+   "hands_off": true,
+   "notes": "not seen in any session: from the binary's class list; a modal input blocker (CInputBlockScreenTextEvent sets its text: a server call in flight). Wait it out; after the timeout the generic recovery (Escape) and a report",
+   "seen": []
+  },
+  {
+   "id": "nk_login_block",
+   "role": "loading",
+   "priority": 6,
+   "cls": "CNKLoginInputBlockingScreen",
+   "timeout_s": 60,
+   "hands_off": true,
+   "notes": "not seen in any session: from the binary's class list; the input blocker while the NK account login runs at start; waited through; a CLoginScreen after it stops the run",
+   "seen": []
+  },
+  {
+   "id": "main_menu",
+   "role": "menu",
+   "priority": 10,
+   "cls": "CMainMenuScreen",
+   "exits": [
+    {
+     "to": "select_play",
+     "locators": [
+      {
+       "text": "^quick\\s*play$"
+      },
+      {
+       "name": "quick_?play"
+      },
+      {
+       "name": "^play_button"
+      },
+      {
+       "word": "play"
+      }
+     ],
+     "why": "Quick Play (UILayout/Main Menu/quick_play_button, play_button)"
+    },
+    {
+     "to": "menu_sub",
+     "locators": [
+      {
+       "text": "social\\s*play"
+      },
+      {
+       "name": "play_with_friends|social"
+      }
+     ],
+     "why": "Social Play (never for an arena run: tournaments / private lobbies)"
+    }
+   ],
+   "notes": "the top screen of every menu stack; the sub-screens (CSelectPlayScreen, CRoomSelectScreen, CTrainingScreen, CLiNKMatchmakingScreen, CLobbyScreen, ...) are its children; it slides in for ~2 s (an Escape then opens the quit prompt, btv dry run 1). Children CTitleOverlayScreen and CPlayerStatsOverlayScreen are always there. Buttons (UILayout/Main Menu): quick_play, social play, battles_tv, leaderboards, store, towers_bloons, clans, card_battles, tutorial, settings (gear), custom_club; the invite / club notification bars appear over it",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "title_overlay",
+   "role": "menu",
+   "priority": 0,
+   "cls": "CTitleOverlayScreen",
+   "decor": true,
+   "notes": "the main menu's title bar overlay: a child of CMainMenuScreen in every menu stack (never the role)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "player_stats_overlay",
+   "role": "menu",
+   "priority": 0,
+   "cls": "CPlayerStatsOverlayScreen",
+   "decor": true,
+   "notes": "the main menu's player stats strip (name, medallions, rank): a child of CMainMenuScreen in every menu stack (never the role). Its medallion count is the read-back of a room entry fee / a pay-out",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "select_play",
+   "role": "select_play",
+   "priority": 20,
+   "cls": "CSelectPlayScreen",
+   "exits": [
+    {
+     "to": "room_select",
+     "locators": [
+      {
+       "text": "battle\\s*arenas?"
+      },
+      {
+       "name": "arena_button|arena"
+      }
+     ],
+     "why": "BATTLE ARENAS (the top of five; fixed point (540, 364) of the 1089x770 window)"
+    },
+    {
+     "to": "training",
+     "locators": [
+      {
+       "text": "battle\\s*school"
+      },
+      {
+       "name": "battle_school|school|training"
+      }
+     ],
+     "why": "BATTLE SCHOOL (the lowest of five; fixed point (537, 618))"
+    },
+    {
+     "to": "select_play",
+     "locators": [
+      {
+       "text": "^custom\\s*club$"
+      },
+      {
+       "name": "custom_club"
+      }
+     ],
+     "why": "CUSTOM CLUB opens its own room select (club rooms: never entered, room_exclude 'club')"
+    },
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK bottom-left"
+    }
+   ],
+   "notes": "Quick Play's mode menu: BATTLE ARENAS / CARD BATTLES / ASSAULT MODE / DEFENSE MODE / BATTLE SCHOOL (also CREATE BATTLE's chooser in the friends route). A child widget appearing under it (a highlight) is not the next screen: keep waiting for the class change (test_take_lobby_shots)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "room_select",
+   "role": "room_select",
+   "priority": 20,
+   "cls": "CRoomSelectScreen",
+   "exits": [
+    {
+     "to": "matchmaking",
+     "locators": [
+      {
+       "name": "room_enter|enter|entry"
+      },
+      {
+       "text": "enter\\s*battle|^\\d+$"
+      }
+     ],
+     "why": "a room card's entry box (its medallion fee is paid on entry; the card is chosen by its title, never by position; club / tournament cards never)"
+    },
+    {
+     "to": "select_play",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK bottom-left"
+    }
+   ],
+   "timeout_s": 120,
+   "notes": "BATTLE ARENAS' room carousel (CRoomScrollerItem cards, three per view, the LEFT / RIGHT chevrons (63, 401) / (1026, 401) page it, it wraps, 5 page dots). It opens on a different view each launch (match 1: the last view, 7 LEFT clicks to the first; matches 2/3: 4 page turns) and the dots read 39 (dark) on some launches (match 2 attempt 1: a repeated view stopped the run before any room click). Rooms seen: Yellow Stadium (entry 5 medallions, the left card of the first view). Also the friends route's private rooms (CLASSIC RULES Enter Battle!, no fee)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3"
+   ]
+  },
+  {
+   "id": "training",
+   "role": "training",
+   "priority": 20,
+   "cls": "CTrainingScreen",
+   "exits": [
+    {
+     "to": "matchmaking",
+     "locators": [
+      {
+       "text": "^\\s*practice\\s*$|practice\\s*mode|training\\s*mode"
+      },
+      {
+       "name": "practice_button|practice"
+      }
+     ],
+     "why": "the practice button (art lobby_screen/practice_icon; CONNECTING for a second, then the practice lobby)"
+    },
+    {
+     "to": "select_play",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK"
+    }
+   ],
+   "timeout_s": 60,
+   "notes": "BATTLE SCHOOL (benches 1-4, practice runs 13-17): its practice button is the only thing ever clicked there (tutorials / lessons never)",
+   "seen": [
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "social_play",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CSocialPlayScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "Social Play: TOURNAMENTS (upper ~(540, 418), never clicked) and PLAY WITH FRIENDS (lower ~(540, 492)); seen in the lobby-shots runs (docs/io/LIVE_CALIBRATION.md section 9), not in a nav.jsonl of this folder",
+   "seen": [
+    "lobby_shots_run3"
+   ]
+  },
+  {
+   "id": "play_with_friends",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CPlayWithFriendsScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "PLAY WITH FRIENDS: CREATE BATTLE ~(545, 414), JOIN BATTLE ~(545, 492) (the E5 private route; never in an arena run)",
+   "seen": [
+    "lobby_shots_run8"
+   ]
+  },
+  {
+   "id": "private_invite_received",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CPrivateGameInviteReceivedScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "decline"
+      },
+      {
+       "name": "cancel_invite|decline"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "DECLINE (never ACCEPT: a private match is not an arena match)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a friend's private match invite arriving (accept_invite_button_arena / assault / defensive, cancel_invite_button in UILayout/Main Menu; 'Your opponent declined the match invite.')",
+   "seen": []
+  },
+  {
+   "id": "private_invite",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CPrivateGameInviteScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the invite sender's screen of the friends route",
+   "seen": []
+  },
+  {
+   "id": "join_private_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CJoinPrivateMatchPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close / cancel (never JOIN)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; JOIN BATTLE's room-code popup (CTextInputScreen under it)",
+   "seen": []
+  },
+  {
+   "id": "text_input",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CTextInputScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "cancel / close the keyboard screen"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the text entry screen (room code, search, clan chat): the bot never types in a menu",
+   "seen": []
+  },
+  {
+   "id": "settings",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CSettingsScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      }
+     ],
+     "key": "Escape",
+     "why": "its BACK (art lobby_screen/back_icon at ~(60, 700))"
+    }
+   ],
+   "notes": "settings (the gear): the version string lives here (settings_version.png of the lobby-shots run); left open by a human it sits over the main menu",
+   "seen": [
+    "lobby_shots"
+   ]
+  },
+  {
+   "id": "leaderboard",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CLeaderboardScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "the leaderboards (global / friends / weekly tabs, CLeaderboardUIListItem rows): the Battles TV route and the weekly-board flag check",
+   "seen": [
+    "btv_harvest",
+    "lobby_shots"
+   ]
+  },
+  {
+   "id": "leaderboard_reward",
+   "role": "popup_reward",
+   "priority": 95,
+   "cls": "CLeaderboardRewardScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "collect"
+      },
+      {
+       "word": "claim"
+      }
+     ],
+     "why": "collect the weekly reward (free), else close"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the weekly leaderboard reward (Weekly Roundup layouts: chest_roundup_panel): opens by itself over the main menu after a week's end",
+   "seen": []
+  },
+  {
+   "id": "player_stats",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CPlayerStatsScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "a player's stats page (from a leaderboard row); Battles TV route only. The class name has no own typeinfo string in the binary (found inside a mangled symbol only)",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "badge_info",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CBadgeInfoScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "word": "back"
+      }
+     ]
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a badge's info popup (player stats)",
+   "seen": []
+  },
+  {
+   "id": "tips",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CTipsScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      },
+      {
+       "word": "continue"
+      }
+     ],
+     "key": "Escape",
+     "why": "close the tip (CTipScreenClosedEvent)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the tips / tutorial hint screen (CTipPopupEvent opens it; tutorial_box, tutorial_tower_placer layouts; 'Have you played before?' played_before_popup on a fresh profile)",
+   "seen": []
+  },
+  {
+   "id": "replay_list",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "Replays::CReplaySelectScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "Battles TV's replay list (categories, search, rows); its sign-in prompt (ShowSignInPrompt -> CLoginScreen) stops the run",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "spectate_wait",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CSpectateWaitScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "timeout_s": 90,
+   "notes": "Battles TV: waiting for a replay to load (spinner + BACK)",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "spectator_hud",
+   "role": "menu_sub",
+   "priority": 45,
+   "cls": "CSpectatorHudScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      },
+      {
+       "word": "exit"
+      },
+      {
+       "word": "home"
+      },
+      {
+       "name": "home_button"
+      }
+     ],
+     "key": "Escape",
+     "why": "HOME (UILayout/Battles TV/home_button) -> its quit confirmation (POPUP, YES) -> the menu"
+    }
+   ],
+   "notes": "a Battles TV replay playing (play / pause / fast_forward / restart / like / share buttons); an own match never shows it",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "spectator_hud_tablet",
+   "role": "menu_sub",
+   "priority": 0,
+   "cls": "CSpectatorHudScreen_Tablet",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list (nav logs name the base class); the tablet layout of the spectator HUD",
+   "seen": []
+  },
+  {
+   "id": "spectator_hud_phone",
+   "role": "menu_sub",
+   "priority": 0,
+   "cls": "CSpectatorHudScreen_Phone",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the phone layout of the spectator HUD",
+   "seen": []
+  },
+  {
+   "id": "spectator_tower_loadout",
+   "role": "menu_sub",
+   "priority": 0,
+   "cls": "CSpectatorTowerLoadoutScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the replay's loadout strip",
+   "seen": []
+  },
+  {
+   "id": "spectator_card_loadout",
+   "role": "menu_sub",
+   "priority": 0,
+   "cls": "CSpectatorCardLoadoutScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the replay's card loadout strip (card battles)",
+   "seen": []
+  },
+  {
+   "id": "store",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CStoreScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK / close; never a store card"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the store (medallion / energy / skins / packs cards: store_card_button). Never clicked: every purchase word is forbidden",
+   "seen": []
+  },
+  {
+   "id": "towers_shop",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CTowersShopScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the towers shop / upgrades screen (the end screen's UPGRADES leads here: never pressed)",
+   "seen": []
+  },
+  {
+   "id": "powers_towers_bloons_menu",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CPowersTowersBloonsMenuScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the TOWERS & BLOONS menu (towers_bloons_button): powers / towers / bloons tabs",
+   "seen": []
+  },
+  {
+   "id": "powers_management",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CPowersManagementScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the powers management page (equip / buy powers): never changed by the bot",
+   "seen": []
+  },
+  {
+   "id": "battle_card_deck",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CBattleCardDeckScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; card battles deck editor (the deck_button_round / edit_deck_button; the lobby's CLobbyModule_EditDeck opens it in a card battle lobby)",
+   "seen": []
+  },
+  {
+   "id": "custom_club",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CCustomClubScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; CUSTOM CLUB (club rooms with custom rules): never entered",
+   "seen": []
+  },
+  {
+   "id": "custom_club_rules",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls": "CustomClubAdvancedRulesScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a club room's advanced rules page",
+   "seen": []
+  },
+  {
+   "id": "guild_family",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls_pattern": "^CGuild\\w*Screen$",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; every clan screen (CGuildChat / Create / Info / InfoSub / Management / Members / Migration / Options / RemoteMembers / SymbolCreator / TOC / WarChest / WarChestReward): BACK to the menu; a clan chest reward screen may open by itself after a clan event",
+   "seen": []
+  },
+  {
+   "id": "guild_war_chest_reward",
+   "role": "popup_reward",
+   "priority": 95,
+   "cls": "CGuildWarChestRewardScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "collect"
+      },
+      {
+       "word": "claim"
+      }
+     ],
+     "why": "collect (free), else close"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the clan war chest reward (Clan Chests layouts) opening over the menu",
+   "seen": []
+  },
+  {
+   "id": "tournament_family",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls_pattern": "^CTournament\\w*Screen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; every tournament screen (Select / Open / HallOfFame / StagingArea / LiveArea / GamePending): BACK; a tournament game pending screen means a tournament match is about to start: the bot never joins one, so reaching it is a navigation error (stop after the back)",
+   "seen": []
+  },
+  {
+   "id": "tournament_game_pending",
+   "role": "matchmaking",
+   "priority": 26,
+   "cls": "CTournamentGamePendingScreen",
+   "stop": true,
+   "notes": "not seen in any session: from the binary's class list; a tournament match pending: not an arena match; the run stops (never queued by the bot)",
+   "seen": []
+  },
+  {
+   "id": "editor_family",
+   "role": "menu_sub",
+   "priority": 20,
+   "cls_pattern": "^CEditor\\w*Screen$",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK (UILayout/Main Menu/back_button, small_back_button)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the developer map editor screens (CEditorScreen / EditorHud / EditorAssetSelection): not reachable from the shipped menu; BACK",
+   "seen": []
+  },
+  {
+   "id": "matchmaking",
+   "role": "matchmaking",
+   "priority": 25,
+   "cls": "CLiNKMatchmakingScreen",
+   "exits": [
+    {
+     "to": "room_select",
+     "locators": [
+      {
+       "word": "cancel"
+      },
+      {
+       "name": "cancel"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "cancel the queue (BACK)"
+    }
+   ],
+   "timeout_s": 150,
+   "notes": "CONNECTING / the arena queue (LookForQuickMatch): an opponent in 26 / 43 / 58 s in the three arena matches; a second in practice (the practice lobby follows). The practice navigator's queue limit is 120 s. In e10_match2 it stayed in the stack beside CLobbyScreen for the lobby's first seconds. A matchmaking screen anywhere but the arena queue and the practice CONNECTING step stops the run",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "lobby",
+   "role": "lobby",
+   "priority": 30,
+   "cls": "CLobbyScreen",
+   "requires": [
+    "CMainMenuScreen"
+   ],
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "text": "^\\s*quit\\s*$"
+      },
+      {
+       "name": "quit_button"
+      },
+      {
+       "name": "quit"
+      }
+     ],
+     "why": "the lobby's QUIT (quit_button_active; a practice lobby only: an arena lobby forfeits the entry fee)"
+    },
+    {
+     "to": "loading",
+     "locators": [
+      {
+       "text": "^\\s*ready!?\\s*$"
+      },
+      {
+       "name": "ready_button_green|ready_button_active"
+      },
+      {
+       "name": "ready"
+      }
+     ],
+     "why": "READY! (ready_button_green when enabled; ready_button_disabled grey until three towers are picked)"
+    }
+   ],
+   "timeout_s": 120,
+   "notes": "the pre-match lobby, a child of the main menu. Stages (CLobbyModule_*: Map, MapSelect, MapRandomise, PayIn, TowerSelect, EditDeck, WaitForOpponent, PayOut, Rematch, Reconnect, BackOut): arena = an intro animation (trophy + coins, PayIn, ~8-10 s, no picker: match 1's five picks and READY landed in it and were lost) -> the picker ('Choose Towers', 4x2 cards per view, chevrons scroll three columns per click, the last one column; page layout differed between matches) + the loadout slots 1 2 3 + the bonus (lottery) slot + the power slots + the map card with 'Skip Map? xN' + READY! + the 30 s clock (runs out: a random loadout, match 1) -> WaitForOpponent ('hurry up' button) -> the match load. Practice = a map stage with CONFIRM first, then the same picker. The rematch lobby after a match is the same class without CMainMenuScreen (id rematch_lobby)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "rematch_lobby",
+   "role": "rematch_lobby",
+   "priority": 30,
+   "cls": "CLobbyScreen",
+   "excludes": [
+    "CMainMenuScreen"
+   ],
+   "exits": [
+    {
+     "to": "room_select",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      },
+      {
+       "word": "leave"
+      },
+      {
+       "name": "leave_button"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK bottom-left (71, 708) ('Opponent declined' / REMATCH? ; never the rematch accept)"
+    }
+   ],
+   "timeout_s": 60,
+   "notes": "after an arena match: CLobbyScreen alone (CLobbyModule_PayOut: the medallion pay-out animation, then CLobbyModule_Rematch: 'REMATCH?' with the opponent's answer in a speech bubble, 'Opponent declined', BACK). Match 1: no end screen at all, this screen directly (the runner did not know it, waited 60 s); match 2: the end screen moved here by itself; match 3: HOME not needed, BACK worked (23:11:39)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "queue_game_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CQueueGamePopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "close"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a queued-game popup (an event class CQueueGamePopup is observed by the lobby / matchmaking code): treat as generic, log its text",
+   "seen": []
+  },
+  {
+   "id": "power_select_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CPowerSelectPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close without a change (the loadout's powers are left as they are)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the lobby's power slot picker (CPowerButton cards); the bot never changes powers in the lobby unless a goal asks for it (then by power name and read-back)",
+   "seen": []
+  },
+  {
+   "id": "buy_one_use_tower",
+   "role": "popup_generic",
+   "priority": 93,
+   "cls": "CBuyOneUseTowerPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close / cancel; NEVER ok (a medallion purchase)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; 'buy this tower for one use' (a locked tower card clicked in the picker): a purchase popup",
+   "seen": []
+  },
+  {
+   "id": "medallion_buy",
+   "role": "popup_generic",
+   "priority": 93,
+   "cls": "CMedallionBuyPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close / cancel; NEVER a buy"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; not enough medallions for the room's entry (or a purchase prompt): the run reports and goes back to the menu",
+   "seen": []
+  },
+  {
+   "id": "new_card_popup",
+   "role": "popup_reward",
+   "priority": 95,
+   "cls": "CNewCardPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "collect"
+      }
+     ],
+     "why": "OK (a card battles unlock; no cost)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a new battle card unlocked (CTowerCardUnlockedEvent)",
+   "seen": []
+  },
+  {
+   "id": "card_info_popup",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CardInformationPopupScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ]
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a battle card's info",
+   "seen": []
+  },
+  {
+   "id": "card_locked_popup",
+   "role": "popup_generic",
+   "priority": 93,
+   "cls": "CardLockedPopupScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close; NEVER unlock / buy"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a locked card (purchase offer; CQueuedPurchasesUpdated observer)",
+   "seen": []
+  },
+  {
+   "id": "convert_xp_popup",
+   "role": "popup_generic",
+   "priority": 93,
+   "cls": "ConvertXpPopupScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close; never convert"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; XP -> medallion conversion offer",
+   "seen": []
+  },
+  {
+   "id": "game",
+   "role": "game",
+   "priority": 40,
+   "cls": "CGameScreen",
+   "notes": "the match (own, practice or arena): the top screen with the HUD children below it; a popup child (CRuleSetPopup, CConfirmationScreen, CEndGameScreen) outranks it. In-match exits are goals, not widgets: surrender = quit_flag -> CConfirmationScreen YES; the end comes by itself",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "hud",
+   "role": "game",
+   "priority": 0,
+   "cls": "CGameHudScreen_Tablet",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind. The tablet HUD: four shop cards (loadout order, the lottery tower fourth; CTowerSelectionButtons), cash / income, lives, round, the Quit? flag (531, 749), the powers (CPowerButton; arena: top centre, practice: elsewhere), abilities (CAbilityButton). Layout differs between arena and practice; the phone / widescreen variants have never been seen",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "hud_phone",
+   "role": "game",
+   "priority": 0,
+   "cls": "CGameHudScreen_Phone",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the phone HUD layout (a window narrower than the tablet threshold?): if it ever appears the field mapping and every panel differ: log and stop the enactment",
+   "seen": []
+  },
+  {
+   "id": "hud_base",
+   "role": "game",
+   "priority": 0,
+   "cls": "CGameHudScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list as a runtime class (the base of the _Tablet / _Phone HUDs; the trace's input records name it)",
+   "seen": []
+  },
+  {
+   "id": "tower_selection",
+   "role": "game",
+   "priority": 0,
+   "cls": "CTowerSelectionScreen_Tablet",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind. The shop panel (CTowerSelectionButtons: a card per loadout tower with its price; a card greys when cash is short); the card is found by its tower icon / name, never by x",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "tower_selection_base",
+   "role": "game",
+   "priority": 0,
+   "cls": "CTowerSelectionScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list as a runtime class (base of the _Tablet / _Widescreen shop panels)",
+   "seen": []
+  },
+  {
+   "id": "tower_selection_widescreen",
+   "role": "game",
+   "priority": 0,
+   "cls": "CTowerSelectionScreen_Widescreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the widescreen shop panel",
+   "seen": []
+  },
+  {
+   "id": "ingame_tower_selection",
+   "role": "game",
+   "priority": 0,
+   "cls": "CInGameTowerSelectionScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; an in-game tower selection screen (sabotage / card battles variant)",
+   "seen": []
+  },
+  {
+   "id": "tower_placement",
+   "role": "game",
+   "priority": 0,
+   "cls": "CTowerPlacementScreen",
+   "decor": true,
+   "notes": "the placement ghost after a shop card click (TryPlaceTower validates the spot: mask, edge, overlap, water; the ghost is red when invalid); too short-lived for the 1 Hz nav reads, so never in a nav log, but present in the tree between the card click and the field click. Read its validity flag before the field click; Escape cancels it",
+   "seen": []
+  },
+  {
+   "id": "tower_upgrade",
+   "role": "game",
+   "priority": 0,
+   "cls": "CTowerUpgradeScreen_Tablet",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind. A tower's panel is open (after a placement the new tower stays selected: match 2; after a field click on a tower): two upgrade buttons (CTowerUpgradeButtons: price, greyed when locked / short), SELL with the value, the targeting button (cycles First / Last / Close / Strong), Set Target for manual towers (opens CManualTargetScreen). It covers the send / income panel: close it (Escape, or a click on empty field) before any other action; sell only through the panel of the intended tower (its header / position read back)",
+   "seen": [
+    "e10_match2"
+   ]
+  },
+  {
+   "id": "tower_upgrade_phone",
+   "role": "game",
+   "priority": 0,
+   "cls": "CTowerUpgradeScreen_Phone",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the phone layout of the tower panel",
+   "seen": []
+  },
+  {
+   "id": "bloon_spawning",
+   "role": "game",
+   "priority": 0,
+   "cls": "CBloonSpawningScreen_Tablet",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind (arena / assault: the send panel, bottom-right, always open): a 4x2 grid of bloon-set tiles (CBloonButton / CBloonQueueButton; ScreenDefinitions/BloonSpawningScreen/BloonSets.json: Top = Red..ZOMG Group1, Bottom = Blue/Pink/Black/White/Lead/Zebra/Rainbow Spaced1, RainbowGroup1, Ceramic/MOAB/BFB/ZOMG Spaced1), paged by two chevrons, a locked tile shows its unlock round, the camo and regen toggles with their counts on the right. 100 of 115 sends failed to verify in match 2 and 10 of 16 in match 3 with fixed points: the cell must be found by set name, its page turned, its enabled state read",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3"
+   ]
+  },
+  {
+   "id": "bloon_spawning_base",
+   "role": "game",
+   "priority": 0,
+   "cls": "CBloonSpawningScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list as a runtime class (base; SendBloons / sendBloon analytics live here)",
+   "seen": []
+  },
+  {
+   "id": "bloon_spawning_widescreen",
+   "role": "game",
+   "priority": 0,
+   "cls": "CBloonSpawningScreen_Widescreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the widescreen send panel",
+   "seen": []
+  },
+  {
+   "id": "income_boost",
+   "role": "game",
+   "priority": 0,
+   "cls": "CIncomeBoostScreen_Tablet",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind (practice / defence modes: the Income Boost panel stands where the arena has the send panel: four CIncomeBoostButton with cost 50 / 300 / 1000 / 7500, boost +2 / +15 / +70 / +700, cooldown 3 / 12 / 60 / 180 s from ScreenDefinitions/IncomeBoostButtons.json; benches 1-4). A send in a match that shows this class is unavailable (bench 1 rows 12-15)",
+   "seen": [
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "income_boost_base",
+   "role": "game",
+   "priority": 0,
+   "cls": "CIncomeBoostScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list (base class)",
+   "seen": []
+  },
+  {
+   "id": "income_boost_phone",
+   "role": "game",
+   "priority": 0,
+   "cls": "CIncomeBoostScreen_Phone",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list",
+   "seen": []
+  },
+  {
+   "id": "income_boost_widescreen",
+   "role": "game",
+   "priority": 0,
+   "cls": "CIncomeBoostScreen_Widescreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list",
+   "seen": []
+  },
+  {
+   "id": "abilities_tablet",
+   "role": "game",
+   "priority": 0,
+   "cls": "CAbilitiesSelectionScreen_Tablet",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list in a nav log; the ability bar (CAbilityButton per tower ability, ScreenDefinitions/AbilitySelectionScreen/AbilityIcons.json; a button is dark while cooling down). Read the ready state before a click",
+   "seen": []
+  },
+  {
+   "id": "abilities_phone",
+   "role": "game",
+   "priority": 0,
+   "cls": "CAbilitiesSelectionScreen_Phone",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list",
+   "seen": []
+  },
+  {
+   "id": "canned_chat",
+   "role": "game",
+   "priority": 0,
+   "cls": "CCannedChatScreen",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind (online matches only: the chat bubble; its panel opens on a click and covers part of the HUD; incoming chat shows a bubble over the opponent's side). Never opened by the bot; closed if open",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3"
+   ]
+  },
+  {
+   "id": "borders",
+   "role": "game",
+   "priority": 0,
+   "cls": "CInGameBorders",
+   "decor": true,
+   "notes": "a match HUD child (CGameScreen's subtree); never defines the role; read its widgets, never click blind (the black borders around the field at the window's aspect; its class has no Screen suffix: listed by name)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "sandbox_hud",
+   "role": "game",
+   "priority": 0,
+   "cls": "CSandboxHud",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; the sandbox HUD (LoadAbilityIcons): a dev / sandbox mode, not reachable in the shipped menu",
+   "seen": []
+  },
+  {
+   "id": "manual_target",
+   "role": "game",
+   "priority": 41,
+   "cls": "CManualTargetScreen",
+   "exits": [
+    {
+     "to": "game",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "done"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "cancel"
+      }
+     ],
+     "why": "its button if any; else a press-and-release on the map point sets the aim and closes it (Escape does not, run 17; the practice navigator clicks the field point AIM_CLOSE (300, 350))"
+    }
+   ],
+   "notes": "a Mortar's aim screen (reticle over the map; CManualTargetScreen::Input waits for a press + release, sets the tower's manual target and unloads itself). Opened by the tower panel's Set Target; left open it swallows the next field click",
+   "seen": [
+    "lobby_shots_run16"
+   ]
+  },
+  {
+   "id": "aircraft_path",
+   "role": "game",
+   "priority": 41,
+   "cls": "CAircraftPathScreen",
+   "exits": [
+    {
+     "to": "game",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "done"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "cancel"
+      }
+     ],
+     "why": "close it; a map click sets the path point"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the Ace / Heli flight path screen (a map click sets the path centre)",
+   "seen": []
+  },
+  {
+   "id": "power_info_popup",
+   "role": "popup_generic",
+   "priority": 85,
+   "cls": "CPowerInfoPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "close"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a power's info popup in a match (a long press / right click on a power button?)",
+   "seen": []
+  },
+  {
+   "id": "rules_popup",
+   "role": "popup_rules",
+   "priority": 100,
+   "cls": "CRuleSetPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "x"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "ok"
+      },
+      {
+       "word": "continue"
+      }
+     ],
+     "why": "its close X ((665, 177) of the 1089x770 window; modal: it swallowed every field click of match 1); the 'Don't show again' checkbox (667, 625) (CCheckBoxWidget) stops it for next time"
+    }
+   ],
+   "notes": "the rules popup at match start: arena 'FREE POWERUPS / USE WISELY' (ingame_rule_arena_title); classic rules / free boosts / tournament / club variants (UILayout classic_rules_popup, classic_rules&free_boosts_rules_popup, free_boosts_rules_popup, battle_arena_rules). Seen in all three arena matches; closed with one click in matches 2 and 3 (0.6 s)",
+   "seen": [
+    "e10_match1",
+    "e10_match2",
+    "e10_match3"
+   ]
+  },
+  {
+   "id": "confirmation",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CConfirmationScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "no"
+      },
+      {
+       "name": "ingame_no_button|no_button"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "NO (ingame_no_button) unless the goal is the surrender: then YES"
+    }
+   ],
+   "notes": "the yes / no confirmation: SURRENDER? ('Are you sure you want to surrender and lose the game?', the Quit? flag; practice run 17 nav_quit_popup.png, practice_nav log), 'Quit Bloons TD Battles?' (Escape on the main menu), LEAVE? (a lobby's QUIT). The class has no own typeinfo string in the binary (found inside a mangled symbol); memscreen POPUP",
+   "seen": [
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "tutorial_quit_confirmation",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CTutorialQuitConfirmationScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "no"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "close"
+      }
+     ],
+     "why": "NO"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the tutorial's quit prompt",
+   "seen": []
+  },
+  {
+   "id": "alert",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CAlertScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "retry"
+      },
+      {
+       "text": "try\\s*again"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "OK / Try Again! / Retry"
+    }
+   ],
+   "notes": "the one-button alert (ingame_ok_button / ok_button_right): server errors ('Try Again!', 'Session Expired', 'Connection', 'no internet', 'ALREADY ONLINE!', 'Sorry, you were disconnected before the game started.', 'Sorry, you have been disconnected too many times.', 'Tournaments are undergoing maintenance'); memscreen POPUP. Its text is logged whole: a connection / version text ends the run after the dismiss",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "generic_info",
+   "role": "popup_generic",
+   "priority": 90,
+   "cls": "CGenericInfoScreen",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "OK"
+    }
+   ],
+   "notes": "an info popup with OK (CGenericInfoSubScreen pages inside); memscreen POPUP",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "generic_info_sub",
+   "role": "popup_generic",
+   "priority": 0,
+   "cls": "CGenericInfoSubScreen",
+   "decor": true,
+   "notes": "not seen in any session: from the binary's class list; a page of CGenericInfoScreen",
+   "seen": []
+  },
+  {
+   "id": "events_panel",
+   "role": "popup_news",
+   "priority": 100,
+   "cls": "CEventsPanelPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      }
+     ],
+     "key": "Escape",
+     "why": "its BACK (art lobby_screen/back_icon ~(69, 704); fixed NEWS_BACK (68, 705))"
+    }
+   ],
+   "notes": "the BATTLES NEWS / events panel the client opens by itself ~4-7 s after the main menu (match 1 at +12 s; not every launch: matches 2 and 3 never showed it). CEventsPanelScrollerItem rows; never a row click (events / store links)",
+   "seen": [
+    "e10_match1",
+    "lobby_shots",
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "cross_promo",
+   "role": "popup_news",
+   "priority": 100,
+   "cls": "CCrossPromoPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "back"
+      },
+      {
+       "name": "^(small_)?back_button"
+      },
+      {
+       "name": "back"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      }
+     ],
+     "key": "Escape",
+     "why": "BACK ((117, 698) found by art; fixed PROMO_BACK (202, 708)); never GET IT / download_button"
+    }
+   ],
+   "notes": "the cross-promotion ad ('Enjoying Bloons TD Battles? ... GET IT / BACK', UILayout/Cross Promo) the client opens 3 s after the main menu returns from a match (benches 1-4, match 3, practice run 2026-11-02 22:02 where it stopped the run as unknown). The class has no own typeinfo string in the binary",
+   "seen": [
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "everyplay_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CEveryplayPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "close (never record / share)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the replay recording / sharing prompt (record_video_button, everyplay_button)",
+   "seen": []
+  },
+  {
+   "id": "share_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CSharePopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close (never share)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the share sheet",
+   "seen": []
+  },
+  {
+   "id": "challenge_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CChallengePopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close / decline (never accept a challenge)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; a challenge from a friend (docs/live/REPLAY_DUMP_2026-10-29.md mentions it)",
+   "seen": []
+  },
+  {
+   "id": "club_join_popup",
+   "role": "popup_generic",
+   "priority": 93,
+   "cls": "CClubJoinPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close; NEVER join (a purchase)"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the club membership offer (join_club_popup layouts)",
+   "seen": []
+  },
+  {
+   "id": "rewarded_ad_popup",
+   "role": "popup_generic",
+   "priority": 93,
+   "cls": "CRewardedAdPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "why": "close / no thanks; NEVER watch"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; 'watch an ad for ...' (ad_boost_button in the lobby; WatchAdForEntry on Battles TV)",
+   "seen": []
+  },
+  {
+   "id": "web_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "CDrawWebPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "close"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; an embedded web view (news link, support)",
+   "seen": []
+  },
+  {
+   "id": "steam_web_popup",
+   "role": "popup_generic",
+   "priority": 92,
+   "cls": "C_SteamWebPopup",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "close"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list; the Steam web view variant (store / overlay links)",
+   "seen": []
+  },
+  {
+   "id": "sign_in_popup",
+   "role": "popup_disconnect",
+   "priority": 120,
+   "cls": "CSignInPopup",
+   "stop": true,
+   "notes": "not seen in any session: from the binary's class list; the NK account sign-in prompt: only a human can answer; the run stops",
+   "seen": []
+  },
+  {
+   "id": "existing_account_popup",
+   "role": "popup_disconnect",
+   "priority": 120,
+   "cls": "CExistingAccountPopup",
+   "stop": true,
+   "notes": "not seen in any session: from the binary's class list; 'an existing account was found' (profile conflict): human only; the run stops",
+   "seen": []
+  },
+  {
+   "id": "login",
+   "role": "popup_disconnect",
+   "priority": 120,
+   "cls": "CLoginScreen",
+   "stop": true,
+   "notes": "the login screen (credentials): the run stops (memscreen LOGIN); never clicked",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "already_online",
+   "role": "popup_disconnect",
+   "priority": 120,
+   "cls": "CAlreadyOnlineScreen",
+   "stop": true,
+   "notes": "'ALREADY ONLINE!' (the account open elsewhere): the run stops (memscreen LOGIN)",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "popup_base",
+   "role": "popup_generic",
+   "priority": 79,
+   "cls": "CPopupScreenBase",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "key": "Escape",
+     "why": "the generic words"
+    }
+   ],
+   "notes": "not seen in any session: from the binary's class list as a runtime class (the base of the popups); a popup whose own class is missing from the catalogue matches popup_family",
+   "seen": []
+  },
+  {
+   "id": "reward_family",
+   "role": "popup_reward",
+   "priority": 95,
+   "cls_pattern": "(Reward|LevelUp|RankUp|Medallion|Daily|Prize|Chest|Unlock|Spin)\\w*(Popup|Screen)$",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "collect"
+      },
+      {
+       "word": "claim"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      }
+     ],
+     "key": "Escape",
+     "why": "collect / claim / OK (free rewards only; a price or a buy word makes it popup_generic's close path)"
+    }
+   ],
+   "notes": "level-up / rank-up / medallion / daily spin / prize / chest / unlock popups ('You Earned ... Medallions!', 'UNLOCKED!', new_arena_popup, 2x_rewards_popup, Daily Spin): no own class seen yet; the family pattern. Their texts: 'You Earned', 'Unlocked!', 'CLAIM', 'COLLECT', 'SPIN!', 'Continue'",
+   "seen": []
+  },
+  {
+   "id": "sale_family",
+   "role": "popup_generic",
+   "priority": 96,
+   "cls_pattern": "(Sale|Starter|Pack|Boost|Offer|Promo|Store|Buy|Purchase|Club)\\w*Popup$",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "name": "cross|close|exit"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      }
+     ],
+     "key": "Escape",
+     "why": "close / LATER / x; NEVER a buy word"
+    }
+   ],
+   "notes": "store offers (generic_sale_popup, sale_banner_popup, starter_pack_popup, club_starter_pack_popup, medallion_sale_popup, 2x_energy / 2x_medallion popups, new_arena_popup's store link): a class of this family is closed without ever pressing ok / get / buy",
+   "seen": []
+  },
+  {
+   "id": "popup_family",
+   "role": "popup_generic",
+   "priority": 80,
+   "cls_pattern": "Popup$",
+   "exits": [
+    {
+     "to": "dismiss",
+     "locators": [
+      {
+       "word": "close"
+      },
+      {
+       "word": "x"
+      },
+      {
+       "word": "cancel"
+      },
+      {
+       "word": "no"
+      },
+      {
+       "word": "later"
+      },
+      {
+       "word": "back"
+      },
+      {
+       "word": "ok"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "done"
+      }
+     ],
+     "key": "Escape",
+     "why": "the generic words, the harmless ones first"
+    }
+   ],
+   "notes": "any other *Popup class: close-like words before ok (an unknown popup may be an offer)",
+   "seen": []
+  },
+  {
+   "id": "end_game",
+   "role": "end",
+   "priority": 50,
+   "cls": "CEndGameScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "home"
+      },
+      {
+       "name": "home_button"
+      },
+      {
+       "name": "ingame_home_button"
+      }
+     ],
+     "why": "HOME ((136.8, 688.9); art in_game_pop_ups/home_icon)"
+    },
+    {
+     "to": "rematch_lobby",
+     "locators": [
+      {
+       "word": "continue"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "continue (an arena end moves on by itself)"
+    }
+   ],
+   "timeout_s": 30,
+   "notes": "VICTORY / DEFEAT / TIE! over the HUD (banner_name_winner / loser, defeat_skull; HOME and UPGRADES buttons; UPGRADES opens the towers shop: never). Practice: HOME -> the main menu (benches). Arena: it showed for 3 s in matches 2 and 3 and moved to the rematch lobby by itself; match 1 had no end screen at all. Also the place of the client's DataSpotCheck",
+   "seen": [
+    "e10_match2",
+    "e10_match3",
+    "bench_1",
+    "bench_2",
+    "bench_3",
+    "bench_4",
+    "practice_nav"
+   ]
+  },
+  {
+   "id": "win",
+   "role": "end",
+   "priority": 50,
+   "cls": "CWinScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "home"
+      },
+      {
+       "name": "home_button"
+      }
+     ],
+     "why": "HOME"
+    },
+    {
+     "to": "rematch_lobby",
+     "locators": [
+      {
+       "word": "continue"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "continue"
+    }
+   ],
+   "timeout_s": 30,
+   "notes": "the win screen variant (CWinScreen::Init runs the DataSpotCheck too); memscreen END_GAME; never seen in an own match (CEndGameScreen was)",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "game_over",
+   "role": "end",
+   "priority": 50,
+   "cls": "CGameOverScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "home"
+      },
+      {
+       "name": "home_button"
+      }
+     ],
+     "why": "HOME"
+    },
+    {
+     "to": "rematch_lobby",
+     "locators": [
+      {
+       "word": "continue"
+      },
+      {
+       "word": "ok"
+      }
+     ],
+     "why": "continue"
+    }
+   ],
+   "timeout_s": 30,
+   "notes": "the game-over screen variant; memscreen END_GAME; never seen in an own match",
+   "seen": [
+    "btv_harvest"
+   ]
+  },
+  {
+   "id": "disconnect",
+   "role": "popup_disconnect",
+   "priority": 110,
+   "cls": "CDisconnectScreen",
+   "exits": [
+    {
+     "to": "menu",
+     "locators": [
+      {
+       "word": "ok"
+      },
+      {
+       "word": "okay"
+      },
+      {
+       "word": "continue"
+      },
+      {
+       "word": "home"
+      },
+      {
+       "word": "close"
+      }
+     ],
+     "why": "OK, then the main menu"
+    }
+   ],
+   "notes": "'DISCONNECTED!' / 'You have disconnected.' / 'Lost connection to your opponent.' / 'OPPONENT DISCONNECTED!' (CGameScreen::OnDisconnect; connection_broken_icon): the match is over for us (a loss unless the opponent dropped). Before it: 'Your opponent has disconnected, waiting for their response. Please do not leave the match at this time as you will receive a loss.' (hands off) and 'Your connection has been lost, attempting to reconnect...' / 'Reconnecting...' (hands off)",
+   "seen": [
+    "btv_harvest"
+   ]
+  }
+ ],
+ "widgets": {
+  "news_back": [
+   {
+    "name": "^(small_)?back_button"
+   },
+   {
+    "word": "back"
+   }
+  ],
+  "promo_back": [
+   {
+    "name": "^(small_)?back_button"
+   },
+   {
+    "word": "back"
+   },
+   {
+    "word": "later"
+   }
+  ],
+  "promo_never": [
+   {
+    "name": "download_button|get_now"
+   },
+   {
+    "text": "get\\s*it|download"
+   }
+  ],
+  "rules_close": [
+   {
+    "word": "x"
+   },
+   {
+    "word": "close"
+   },
+   {
+    "name": "cross|close|exit"
+   }
+  ],
+  "rules_dont_show": [
+   {
+    "text": "don.?t\\s*show"
+   },
+   {
+    "name": "dont_?show|checkbox"
+   },
+   {
+    "cls": "CCheckBoxWidget"
+   }
+  ],
+  "lottery_slot": [
+   {
+    "name": "bonus_tower|lottery|random|slot_?4|slot\\[3\\]"
+   },
+   {
+    "text": "\\?"
+   }
+  ],
+  "power_slot": [
+   {
+    "name": "power_?slot|power_?recess|powers_recess"
+   },
+   {
+    "cls": "CPowerButton"
+   }
+  ],
+  "skip_map": [
+   {
+    "text": "skip\\s*map"
+   },
+   {
+    "name": "skip_?map|map_?randomi[sz]e|refresh_button"
+   }
+  ],
+  "hurry_up": [
+   {
+    "text": "hurry\\s*up"
+   },
+   {
+    "name": "hurry_up_button"
+   }
+  ],
+  "lobby_quit": [
+   {
+    "text": "^\\s*quit\\s*$"
+   },
+   {
+    "name": "quit_button_active"
+   },
+   {
+    "name": "quit"
+   }
+  ],
+  "lobby_leave": [
+   {
+    "text": "^\\s*leave\\s*$"
+   },
+   {
+    "name": "leave_button"
+   }
+  ],
+  "rematch_accept_never": [
+   {
+    "text": "rematch\\s*\\?|^\\s*rematch\\s*$"
+   },
+   {
+    "name": "rematch|join_button"
+   }
+  ],
+  "shop_card": [
+   {
+    "cls": "CTowerSelectionButtons|CSpriteButton"
+   },
+   {
+    "name": "tower_?card|shop|tower_?icon"
+   }
+  ],
+  "shop_card_price": [
+   {
+    "name": "price|cost"
+   }
+  ],
+  "upgrade_path1": [
+   {
+    "name": "upgrade.*(1|left|a)|path_?1"
+   },
+   {
+    "cls": "CTowerUpgradeButtons"
+   }
+  ],
+  "upgrade_path2": [
+   {
+    "name": "upgrade.*(2|right|b)|path_?2"
+   },
+   {
+    "cls": "CTowerUpgradeButtons"
+   }
+  ],
+  "sell": [
+   {
+    "text": "^\\s*sell"
+   },
+   {
+    "name": "sell"
+   }
+  ],
+  "target_mode": [
+   {
+    "text": "^(first|last|close|strong)$"
+   },
+   {
+    "name": "target(ing)?_?(mode|button)|priority"
+   }
+  ],
+  "set_target": [
+   {
+    "text": "set\\s*target"
+   },
+   {
+    "name": "set_?target|manual_?target"
+   }
+  ],
+  "send_cell": [
+   {
+    "cls": "CBloonQueueButton|CBloonButton|CBloonSelectionButton"
+   },
+   {
+    "name": "bloon|send|spawn"
+   }
+  ],
+  "send_next": [
+   {
+    "name": "(right|next).*(arrow|chevron|button)|(arrow|chevron).*(right|next)"
+   },
+   {
+    "cls": "ArrowButton"
+   }
+  ],
+  "send_prev": [
+   {
+    "name": "(left|prev).*(arrow|chevron|button)|(arrow|chevron).*(left|prev)"
+   },
+   {
+    "cls": "ArrowButton"
+   }
+  ],
+  "camo_toggle": [
+   {
+    "text": "^\\s*camo"
+   },
+   {
+    "name": "camo"
+   },
+   {
+    "cls": "CToggleButton"
+   }
+  ],
+  "regrow_toggle": [
+   {
+    "text": "^\\s*regen|^\\s*regrow"
+   },
+   {
+    "name": "regen|regrow"
+   },
+   {
+    "cls": "CToggleButton"
+   }
+  ],
+  "income_boost": [
+   {
+    "cls": "CIncomeBoostButton"
+   },
+   {
+    "name": "income_?boost|boost"
+   }
+  ],
+  "ability": [
+   {
+    "cls": "CAbilityButton|CAbilitySelectionButton"
+   },
+   {
+    "name": "ability"
+   }
+  ],
+  "power": [
+   {
+    "cls": "CPowerButton"
+   },
+   {
+    "name": "power"
+   }
+  ],
+  "chat": [
+   {
+    "name": "chat|speech_bubble"
+   },
+   {
+    "cls": "CCannedChatScreen"
+   }
+  ],
+  "quit_no": [
+   {
+    "word": "no"
+   },
+   {
+    "name": "ingame_no_button|no_button"
+   },
+   {
+    "word": "cancel"
+   }
+  ],
+  "end_upgrades_never": [
+   {
+    "word": "upgrades"
+   },
+   {
+    "name": "ingame_upgrades_button|upgrades"
+   }
+  ],
+  "alert_ok": [
+   {
+    "word": "ok"
+   },
+   {
+    "word": "okay"
+   },
+   {
+    "name": "ingame_ok_button|ok_button"
+   },
+   {
+    "word": "retry"
+   },
+   {
+    "text": "try\\s*again"
+   }
+  ],
+  "alert_text": [
+   {
+    "cls": "Label|Text"
+   }
+  ],
+  "room_card": [
+   {
+    "cls": "CRoomScrollerItem"
+   },
+   {
+    "name": "room|arena_card"
+   }
+  ],
+  "room_fee": [
+   {
+    "name": "medallion|fee|cost|entry"
+   }
+  ],
+  "medallions": [
+   {
+    "name": "medallion"
+   },
+   {
+    "cls": "CPlayerStatsOverlayScreen"
+   }
+  ],
+  "invite_decline": [
+   {
+    "word": "decline"
+   },
+   {
+    "name": "cancel_invite|decline"
+   }
+  ],
+  "recovery_never": [
+   {
+    "text": "buy|purchase|get\\s*it|download|watch|spin|unlock|join|accept|yes|surrender|upgrades"
+   },
+   {
+    "name": "buy|purchase|store|download|get_now|ad_boost|spin_button|join_button|accept_invite"
+   }
+  ]
+ },
+ "edge_cases": [
+  {
+   "id": "proc-dylib-not-loaded",
+   "layer": "process",
+   "trigger": "the game is up but the recorder dylib's rings (/btdb_screen, /btdb_ui, /btdb_input) are not there yet, or the game was launched without it",
+   "detect": "ScreenReader.attach / UITree.snapshot raise FileNotFoundError or the segment's magic is missing; recorder.log has no 'armed' line",
+   "handling": "wait up to 20 s polling every 0.5 s (the dylib arms in the first frames: 'recorder ok' 0.3-0.8 s after launch in every session); only here a screen capture may stand in (the UI tree is unavailable); after the timeout: quit the game, report 'no dylib', never click",
+   "verify": "the screen segment's frames counter moves and the UI tree's seq advances",
+   "seen": "every session (the 'recorder' / 'input_ready' rows)"
+  },
+  {
+   "id": "proc-ring-stall",
+   "layer": "process",
+   "trigger": "no new frame / snapshot for N s while the game should be drawing (frozen client, a modal OS dialog, the hook gone dormant, the game minimised)",
+   "detect": "ScrSeg.frame_wall_ns heartbeat older than 2 s (memscreen stale_s) / the trace feed's idle_s (30 s)",
+   "handling": "no input while stale; after 5 s check the process (alive? window on screen?); bring the window back (activate / unminimise through the dylib's window helper); after 30 s end the match loop with 'no frame for 30 s' and leave by the navigator; a disarmed actuator stays disarmed",
+   "verify": "the heartbeat moves again within 2 s of the window fix, or the run ends with the reason logged",
+   "seen": "e10_match1: the run ended by 'no frame for 30 s' 1:40 after the loss (the ring's ended flag never came)"
+  },
+  {
+   "id": "proc-window-moved-resized",
+   "layer": "process",
+   "trigger": "the game window is moved or resized (by the OS, a human, a Space change) during a run",
+   "detect": "the dylib's window frame log line / the UITree snapshot's window size differs from the last one",
+   "handling": "nothing to recalibrate: every widget rect comes from the tree in game units and the input ring takes window points; refresh the game-unit -> window-point mapping (one place) from the new size; a size below the tablet threshold (the HUD class flips to _Phone) stops the enactment",
+   "verify": "the next click's target widget rect maps inside the new window; a CGameHudScreen_Tablet stays in the stack",
+   "seen": "the lobby-shots runs (captures went black when the window left the visible Space, run 15); not in a match"
+  },
+  {
+   "id": "proc-window-offscreen-minimised",
+   "layer": "process",
+   "trigger": "the window is off-screen, minimised, or on another Space: the game stops drawing (DrawView not called)",
+   "detect": "the screen segment's heartbeat stalls while the pid is alive; the dylib's 'on screen' check says off",
+   "handling": "ask the dylib to move the window on screen and raise it (the recorder has MoveToActiveSpace handling); do not click until the heartbeat moves; if it never does, treat as proc-ring-stall",
+   "verify": "heartbeat moving; the top screen class unchanged",
+   "seen": "lobby-shots run 15 (black captures)"
+  },
+  {
+   "id": "proc-window-not-focused",
+   "layer": "process",
+   "trigger": "another app is the key window; a human types elsewhere",
+   "detect": "NSApp active state (the dylib can read it); not needed for correctness",
+   "handling": "no action: in-process input calls the view's handlers directly (mouseDown / mouseMoved) so focus is irrelevant for the bot; log once; never activate the window during a match unless the heartbeat stalls",
+   "verify": "clicks keep verifying (the effect arrives) with the window unfocused",
+   "seen": "benches 1-4 ran unattended (the owner's terminal was focused); in-process input landed every time"
+  },
+  {
+   "id": "proc-backing-scale",
+   "layer": "process",
+   "trigger": "backing scale 1 vs 2 (an external monitor), or the window dragged between screens of different scale",
+   "detect": "the capture frame size vs window points (2178x1540 frame for the 1089x770 window = scale 2 in every session)",
+   "handling": "no dependency: the input ring takes window points and the tree's rects are game units; the one mapping reads the view's inputScale / bounds each snapshot",
+   "verify": "a click on a widget centre lands inside its rect in the game's own touch record (trace player touches)",
+   "seen": "all sessions at scale 2; scale 1 never seen"
+  },
+  {
+   "id": "proc-steam-overlay",
+   "layer": "process",
+   "trigger": "the Steam overlay (Shift+Tab, a Steam notification / popup) covers the game and takes the input",
+   "detect": "GameOverlayActivated_t (CSteamInterface callback) is observed by the client: the dylib can hook / read its flag; otherwise: inputs stop taking effect while the tree is unchanged",
+   "handling": "wait while the overlay is active (hands off, no clicks); after 30 s log a report; never send Shift+Tab (the overlay hotkey may differ); the owner disables the overlay for the game in Steam settings before unattended runs",
+   "verify": "the overlay flag clears and the next click verifies",
+   "seen": "not yet seen, from the definitions (CSteamInterface GameOverlayActivated_t)"
+  },
+  {
+   "id": "proc-game-crash",
+   "layer": "process",
+   "trigger": "the game process exits during a run (crash, SIGTERM from outside, 'game_exited')",
+   "detect": "the pid is gone (AttachedGame.alive false) / the rings' heartbeat stops",
+   "handling": "end the run: write the summary with 'the game exited', the match reading, no relaunch inside the same session (the arena once file refuses a second match)",
+   "verify": "summary.stop says exited; no dangling input",
+   "seen": "e10_match2: the game exited by itself 21 s after HOME (15:39:44)"
+  },
+  {
+   "id": "proc-second-game-process",
+   "layer": "process",
+   "trigger": "a second BTDB process is running (a human's session, a stale launch) when the run starts",
+   "detect": "more than one process named BTDB-Steam / more than one ring segment",
+   "handling": "refuse to launch; attach only to the process whose ring is armed and whose mode file matches; report",
+   "verify": "exactly one pid in the summary",
+   "seen": "not yet seen, from the definitions (the launch helper lists processes)"
+  },
+  {
+   "id": "proc-stop-file-ctrl-c",
+   "layer": "process",
+   "trigger": "the STOP file appears, Ctrl-C, SIGTERM (the coordinator stopping a run)",
+   "detect": "stop_file.exists() in RunFeed.done; the SIGINT / SIGTERM handlers",
+   "handling": "disarm the actuator first (no more input), then leave politely: in a match wait for its end without input unless the stop says 'leave now' (then the surrender flow: Quit? flag -> SURRENDER? YES, a loss); on a menu: quit the game; always write the summary and the reading",
+   "verify": "act.jsonl has no row after the disarm; the game is quit or the report says why not",
+   "seen": "e10_match1 (SIGTERM, quit_done term); practice runs (stop file)"
+  },
+  {
+   "id": "proc-max-ticks-max-actions",
+   "layer": "process",
+   "trigger": "the run's --max-ticks reached, or the actuator's action cap (400 / match) or rate cap (4 / s) trips",
+   "detect": "RunFeed's max ticks; ScreenActuator.disarm('max actions' / 'rate')",
+   "handling": "disarm; keep observing; leave at the match end by the navigator (no surrender); the cap is reported as the stop reason",
+   "verify": "summary.stop names the cap; the end screen is left normally",
+   "seen": "e10 runs use --max-ticks 60000 (never reached); caps never tripped"
+  },
+  {
+   "id": "proc-actuator-disarmed-header-change",
+   "layer": "process",
+   "trigger": "the match header changes under the actuator (a new match started, a replay, the map changed)",
+   "detect": "RunFeed._end on a header change; the trace's header record",
+   "handling": "disarm; re-run the guard on the new header; only an explicitly allowed new match re-arms (never automatic)",
+   "verify": "no input after the disarm; the new match is reported",
+   "seen": "not yet seen, from the definitions (guard code path)"
+  },
+  {
+   "id": "proc-mode-file-and-locks",
+   "layer": "process",
+   "trigger": "an online run without the dylib's matchmaking mode file, the typed ban-risk line, the once file (a second arena launch) or with the STOP file present",
+   "detect": "the launch checks of live.run arena (tools/trace/build/btdb_recorder.mode, arena_once.json, STOP)",
+   "handling": "refuse before any launch with the exact lock named; never bypass",
+   "verify": "exit 3 / 4 with the lock in the summary",
+   "seen": "e10 runs (locks given by --accept-ban-risk); the once file refused nothing yet"
+  },
+  {
+   "id": "proc-screen-segment-truncated",
+   "layer": "process",
+   "trigger": "the screen stack has more than 24 entries or is deeper than 6 (the screen segment's limits) or the UI tree ring has more widgets than its cap",
+   "detect": "ScrSeg flags TRUNCATED / ENT_DEPTH_CUT; the UI ring's truncated flag",
+   "handling": "treat the snapshot as partial: a popup may be hidden; prefer the top screen and the popups() list (A1 must publish popups first, then the top screen's subtree); log the truncation once per screen",
+   "verify": "no truncated flag on the next snapshot after the ring size is raised",
+   "seen": "not yet seen, from the definitions (7 entries max so far)"
+  },
+  {
+   "id": "proc-tree-unavailable-in-match",
+   "layer": "process",
+   "trigger": "the UI tree ring stops updating in a match while the trace feed still runs (the DrawView hook lost, a ring version mismatch)",
+   "detect": "UITree snapshot seq frozen while the trace tick advances",
+   "handling": "no screen capture in a match (owner rule); fall back to memory-only enactment for actions whose preconditions the memory state can check (placement spot validity via the mask, cash) and refuse the rest (sends, panels); log 'ui tree stale'",
+   "verify": "the refusal reasons say 'ui tree stale'; no blind clicks",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-splash-wait",
+   "layer": "navigation",
+   "trigger": "the launch splash",
+   "detect": "top screen CDGSplashScreen (role splash)",
+   "handling": "wait, no input (4-6 s); timeout 60 s then report",
+   "verify": "CMainMenuScreen becomes the top screen",
+   "seen": "every launch (e10_match1-3, benches 1-4, practice runs)"
+  },
+  {
+   "id": "nav-news-panel",
+   "layer": "navigation",
+   "trigger": "the BATTLES NEWS / events panel opens over the main menu ~4-7 s after it appears (not every launch), or again after a return to the menu",
+   "detect": "CEventsPanelPopup in the stack (role popup_news)",
+   "handling": "press its BACK (locator word back; fixed (68, 705)); never a row; then re-read; at most 2 presses then Escape; a menu step starts only when the stack is the bare main menu",
+   "verify": "the class leaves the stack within 2 s; CMainMenuScreen + its two overlays remain",
+   "seen": "e10_match1 (+12 s, closed by art), lobby-shots runs, btv dry runs"
+  },
+  {
+   "id": "nav-cross-promo",
+   "layer": "navigation",
+   "trigger": "the cross-promotion ad ('Enjoying Bloons TD Battles? GET IT / BACK') 3 s after the main menu returns from a match",
+   "detect": "CCrossPromoPopup in the stack (role popup_news)",
+   "handling": "BACK (found by art at (117, 698); fixed PROMO_BACK (202, 708)); never GET IT (download_button); the news-back and promo-back fixed points alternate when no art matches",
+   "verify": "the class leaves the stack; the menu is bare",
+   "seen": "benches 1-4, e10_match3, practice run 2026-11-02 22:02 (stopped the run as UNKNOWN before the class was known)"
+  },
+  {
+   "id": "nav-menu-animating",
+   "layer": "navigation",
+   "trigger": "the main menu slides in for ~2 s after a screen is left; a click or an Escape during the slide hits nothing or opens the quit prompt",
+   "detect": "CMainMenuScreen just became top (change_wall_ns < 2 s ago)",
+   "handling": "settle 2 s (recover_settle_s) before any menu click; never Escape on the main menu",
+   "verify": "the next click's target widget is clickable (enabled) in the tree",
+   "seen": "btv dry run 1 (2026-10-27): a second escape 1.4 s after the first opened the quit prompt"
+  },
+  {
+   "id": "nav-quit-prompt",
+   "layer": "navigation",
+   "trigger": "'Quit Bloons TD Battles? NO / YES' opened by an Escape on the main menu",
+   "detect": "CConfirmationScreen over CMainMenuScreen",
+   "handling": "press NO (never YES unless the goal is 'quit the game')",
+   "verify": "the popup leaves the stack",
+   "seen": "btv dry run 1"
+  },
+  {
+   "id": "nav-reward-popup",
+   "layer": "navigation",
+   "trigger": "a reward / level-up / rank-up / new arena / weekly roundup / daily spin / clan chest popup opens by itself over the menu (after a match, a week's end, a login streak)",
+   "detect": "a reward_family class or a popup whose text holds 'You Earned' / 'UNLOCKED!' / 'CLAIM' / 'COLLECT' / 'Continue'",
+   "handling": "press collect / claim / continue / ok (free); never SPIN when a price shows, never a store link; log the text; at most 3 popups in a row then the generic recovery",
+   "verify": "the popup leaves; the medallion overlay count changed by the reward (logged)",
+   "seen": "not yet seen, from the definitions (UILayout new_arena_popup, Weekly Roundup, Daily Spin, CLeaderboardRewardScreen, CGuildWarChestRewardScreen)"
+  },
+  {
+   "id": "nav-store-popup",
+   "layer": "navigation",
+   "trigger": "a sale / starter pack / 2x medallions / club offer / medallion-buy popup opens by itself (timed offers) or after a locked card click",
+   "detect": "sale_family / CMedallionBuyPopup / CClubJoinPopup / CRewardedAdPopup / CBuyOneUseTowerPopup, or any popup whose text holds buy / purchase / ad / watch / get / unlock / spend",
+   "handling": "close with close / x / LATER / cancel / back only; an ok on a popup with a price word is forbidden; Escape; log",
+   "verify": "the popup leaves; the medallion count did not drop",
+   "seen": "not yet seen, from the definitions (UILayout *_sale_popup, starter_pack_popup, join_club_popup, 2x_*_popup)"
+  },
+  {
+   "id": "nav-update-required",
+   "layer": "navigation",
+   "trigger": "the client needs an update (version mismatch with the server) or a matchmaking version / SKU mismatch",
+   "detect": "an alert / popup with 'Update' / 'Version' / 'new version' (update_popup layout; CMatchmakingVersionMismatchEvent, CSKUMismatchEvent)",
+   "handling": "dismiss once, do not retry the queue; quit the game; report 'update required' (a human updates Steam)",
+   "verify": "the report names the text; no second queue attempt",
+   "seen": "not yet seen, from the definitions (UILayout update_popup.json)"
+  },
+  {
+   "id": "nav-maintenance-server-busy",
+   "layer": "navigation",
+   "trigger": "servers under maintenance / busy / an unspecified server error",
+   "detect": "an alert with 'maintenance' / 'Try Again!' / 'Retry' / 'ERROR' / 'Connection' (under_maintenance_popup layout)",
+   "handling": "press OK / Retry once; wait 30 s; one more attempt at the goal; then quit and report 'server'",
+   "verify": "the goal screen is reached on the retry or the report says server",
+   "seen": "not yet seen, from the definitions (under_maintenance_popup.json, 'Tournaments are undergoing maintenance')"
+  },
+  {
+   "id": "nav-connection-lost-menu",
+   "layer": "navigation",
+   "trigger": "no internet / connection lost while on the menus (before a match)",
+   "detect": "an alert with 'no internet' / 'OFFLINE' / 'Connection' / 'timeout'; CDisconnectScreen outside a match",
+   "handling": "OK; wait 30 s; retry the goal once; else quit with 'offline'",
+   "verify": "the queue is entered on the retry, or the report",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-login-prompt",
+   "layer": "navigation",
+   "trigger": "a login / sign-in / already-online / existing-account screen",
+   "detect": "CLoginScreen / CSignInPopup / CNKLoginInputBlockingScreen (persisting) / CAlreadyOnlineScreen / CExistingAccountPopup (stop: true)",
+   "handling": "no input at all; report 'needs a human'; quit the game after 60 s",
+   "verify": "nothing was clicked (act / nav logs); the report says login",
+   "seen": "btv design (memscreen LOGIN); never on this account"
+  },
+  {
+   "id": "nav-session-expired",
+   "layer": "navigation",
+   "trigger": "'Session Expired' alert (the NK session token lapsed during a long run)",
+   "detect": "CAlertScreen text 'Session Expired'",
+   "handling": "OK; back to the main menu; the client re-logs by itself; retry the goal once",
+   "verify": "the main menu shows the player stats overlay with the medallion count (logged in)",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-sub-screen-left-open",
+   "layer": "navigation",
+   "trigger": "the run starts (or returns to the menu) with a sub-screen open: settings, leaderboard, store, towers & bloons, clans, tournaments, social play, Battles TV, a replay",
+   "detect": "a menu_sub role class in the stack (CSettingsScreen, CLeaderboardScreen, CStoreScreen, CGuild*, CTournament*, CSocialPlayScreen, Replays::CReplaySelectScreen, CSpectatorHudScreen)",
+   "handling": "its BACK / HOME exit (locator), Escape as the key fallback, until the stack is the bare main menu; at most 6 hops (Catalogue.distance)",
+   "verify": "CMainMenuScreen alone with its two overlays",
+   "seen": "lobby-shots run (settings, weekly board); never in an arena run"
+  },
+  {
+   "id": "nav-select-play-highlight",
+   "layer": "navigation",
+   "trigger": "a child widget appears under CSelectPlayScreen (the pressed button's highlight) and looks like a new screen",
+   "detect": "the stack unchanged except a child of CSelectPlayScreen",
+   "handling": "keep waiting for the target class (CRoomSelectScreen / CTrainingScreen); 25 s per step",
+   "verify": "the target class is top",
+   "seen": "test_take_lobby_shots (planted); real runs showed a 0.5 s gap where the stack was the bare menu between CSelectPlayScreen and CRoomSelectScreen (all e10 logs)"
+  },
+  {
+   "id": "nav-carousel-view",
+   "layer": "navigation",
+   "trigger": "the arena carousel opens on a different view each launch (the last view, dot 5, in match 1; four turns from the first in matches 2 and 3); it wraps; its page dots read dark (39) on some launches",
+   "detect": "CRoomSelectScreen; the room cards (CRoomScrollerItem) with their titles in the tree",
+   "handling": "find the wanted room by its title text in the tree; page with the chevron until it is in view (at most 8 turns, the carousel wraps); never a fixed card position; never enter a card whose title holds 'club' or a tournament; if the title never appears: BACK and report 'room not found'",
+   "verify": "the entered card's title equals the wanted room; CLiNKMatchmakingScreen follows; the medallion count dropped by the fee",
+   "seen": "e10_match1 (7 LEFT clicks), e10_match2 attempt 1 (a repeated view before the first: stopped before any room click), e10_match2/3 (4 turns, logo diff 0.0)"
+  },
+  {
+   "id": "nav-room-fee-medallions",
+   "layer": "navigation",
+   "trigger": "the room's entry fee exceeds the medallions, or a higher arena is entered by mistake (fees 5 .. thousands)",
+   "detect": "the card's fee label vs the player stats overlay's medallion count; CMedallionBuyPopup after the click",
+   "handling": "compare before the click; refuse a room whose fee is above the run's cap (policy: the configured arena only); close the buy popup; report",
+   "verify": "no buy popup; the medallion delta equals the fee (39,519 -> 39,514 in match 1)",
+   "seen": "e10_match1 (Yellow Stadium, 5 medallions)"
+  },
+  {
+   "id": "nav-queue-timeout",
+   "layer": "navigation",
+   "trigger": "no opponent found within the queue limit (120 s in the practice navigator)",
+   "detect": "CLiNKMatchmakingScreen top for longer than the limit",
+   "handling": "press its cancel / BACK; wait for CRoomSelectScreen; re-enter the room once (a second fee); then report 'no opponent'",
+   "verify": "the lobby appears on the retry or the report",
+   "seen": "opponents found in 26-58 s in all three matches; the timeout never fired"
+  },
+  {
+   "id": "nav-queue-error",
+   "layer": "navigation",
+   "trigger": "the queue ends with an error (matchmaking error, invalid match, match does not exist, server busy, version mismatch, SKU mismatch)",
+   "detect": "an alert / CDisconnectScreen over CLiNKMatchmakingScreen / CRoomSelectScreen; MatchmakingEvents::CMatchmakingError",
+   "handling": "OK; back to the room select; one retry; a version / SKU text: no retry, report (nav-update-required)",
+   "verify": "the lobby on the retry or the report",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-unexpected-matchmaking",
+   "layer": "navigation",
+   "trigger": "a matchmaking screen appears anywhere but the arena room entry and the practice CONNECTING step (a mis-click on an arena / assault / join button)",
+   "detect": "CLiNKMatchmakingScreen with a goal that did not ask for it",
+   "handling": "cancel it at once (BACK / Escape); if a lobby follows: QUIT the lobby (a practice lobby) or play it out without a forfeit (an arena lobby: leaving loses the fee and counts a loss: play it); report",
+   "verify": "no unplanned match in the summary",
+   "seen": "practice navigator rule (runs 3-12); never triggered"
+  },
+  {
+   "id": "nav-opponent-declined-invite",
+   "layer": "navigation",
+   "trigger": "a private invite declined / all invites declined (friends route only)",
+   "detect": "an alert 'Your opponent declined the match invite.' / 'All invites have been declined.'",
+   "handling": "OK; back to the menu",
+   "verify": "the menu",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-private-invite-received",
+   "layer": "navigation",
+   "trigger": "a friend's invite arrives (notification bar / CPrivateGameInviteReceivedScreen) during a run",
+   "detect": "invite_notification_bar / accept_invite_button_* in the tree; the screen class",
+   "handling": "DECLINE / cancel_invite; never accept; keep the goal",
+   "verify": "the bar / screen leaves",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-lobby-intro-animation",
+   "layer": "navigation",
+   "trigger": "the arena lobby opens with an intro animation (trophy + coins; PayIn) for ~8-10 s without the picker: clicks land on nothing",
+   "detect": "CLobbyScreen with no picker widget ('Choose Towers' panel / cards) in the tree yet",
+   "handling": "wait for the picker widgets (cards clickable) before any pick; at most 20 s; then pick; the picks must fit in the 30 s clock: pick as soon as the cards are enabled",
+   "verify": "the three loadout slots read back the wanted towers (tower_of each slot)",
+   "seen": "e10_match1 (five picks lost in the intro: random loadout Bomb/Spike/Ace+Sniper), e10_match2 (picker up after 8.5 s), e10_match3 (10.3 s)"
+  },
+  {
+   "id": "nav-lobby-clock",
+   "layer": "navigation",
+   "trigger": "the lobby's 30 s clock runs out before READY!: the game picks a random loadout (and READY for us)",
+   "detect": "the countdown widget's text / the lobby's timer; the loadout slots",
+   "handling": "deadline-aware picking: picks start at once when the cards are enabled; if the clock is below 8 s with picks missing: press READY! with what is picked (decision: play what we have); never let the clock expire with zero picks",
+   "verify": "the match's loadout (trace / memory MatchInfo.my_towers) equals the picks; loadout_check ok",
+   "seen": "e10_match1 (clock ran out, loadout_check ok: false)"
+  },
+  {
+   "id": "nav-lobby-prefilled-slots",
+   "layer": "navigation",
+   "trigger": "the slots are pre-filled from the last lobby (the client remembers the loadout)",
+   "detect": "the loadout slot widgets already show towers (tower_of)",
+   "handling": "read first; change only slots that differ from the wanted loadout (a card click fills the next empty slot / replaces the selected one: select the slot first); READY! only after the read-back matches",
+   "verify": "slots == wanted after the picks",
+   "seen": "benches: slots held BombTower / BananaFarm / GlueGunner from the previous bench on launch (training picks landed on the expected pages)"
+  },
+  {
+   "id": "nav-picker-page-layout",
+   "layer": "navigation",
+   "trigger": "the picker's card order / page layout differs between lobbies (Bloonchipper on page 3 in match 3, page 2 before; the chevron scrolls three columns, the last click one)",
+   "detect": "the picker cards in the tree carry the tower icon / name; the chevrons' enabled state",
+   "handling": "locate the card by tower (tower_of), page with the next chevron until found (at most 6), never a fixed page count; verify the slot after each click",
+   "verify": "the slot's tower equals the card's",
+   "seen": "e10_match3 (card page changed; loadout_check ok: false: got MonkeyApprentice/BananaFarm/Bloonchipper/Mortar), e10_match1/2"
+  },
+  {
+   "id": "nav-picker-card-locked",
+   "layer": "navigation",
+   "trigger": "a wanted tower's card is locked (not unlocked on the account, a one-use buy popup) or disabled",
+   "detect": "the card widget disabled / a lock sprite; CBuyOneUseTowerPopup after the click",
+   "handling": "close the popup (never buy); pick the loadout table's next row (decision: alternative loadout); log",
+   "verify": "no purchase; the slots hold an unlocked alternative",
+   "seen": "not yet seen, from the definitions (all 21 towers unlocked on this account)"
+  },
+  {
+   "id": "nav-lottery-tower",
+   "layer": "navigation",
+   "trigger": "the fourth slot is the lobby's lottery / bonus tower (random each lobby; refresh costs medallions?)",
+   "detect": "the bonus_tower_button slot's tower (tower_of) in the tree; the match record's fourth tower",
+   "handling": "never try to pick or refresh it; read it and hand it to the decision side (follow_loadout: appended last); a manual-aim lottery tower is never placed (owner rule 2026-11-03)",
+   "verify": "MatchInfo.my_towers[3] equals the slot",
+   "seen": "e10_match1 (Sniper), e10_match2 (MonkeyEngineer), e10_match3 (MortarTower), benches (Dart / Tack / Village / Ace)"
+  },
+  {
+   "id": "nav-power-slots",
+   "layer": "navigation",
+   "trigger": "the power slots show last time's powers; a power slot click opens CPowerSelectPopup",
+   "detect": "the power slot widgets (CPowerButton) and their names",
+   "handling": "leave the powers as they are (the bot plays with Monkey Glue / Eco Boost / Improved Boost it found); only change when a goal names powers, by read-back",
+   "verify": "the match's powers equal the slots",
+   "seen": "all three arena matches (same three powers)"
+  },
+  {
+   "id": "nav-ready-disabled",
+   "layer": "navigation",
+   "trigger": "READY! is grey (ready_button_disabled) with fewer than three picks or during the intro",
+   "detect": "the ready widget's enabled flag",
+   "handling": "never click it disabled; finish the picks; if still disabled with three slots filled: re-read the slots (a pick may have replaced another)",
+   "verify": "the ready widget enabled, then the click; CTransitionScreen follows",
+   "seen": "e10_match1 (READY! grey at 23:17:36 with three empty slots)"
+  },
+  {
+   "id": "nav-opponent-not-ready",
+   "layer": "navigation",
+   "trigger": "after our READY! the opponent is still picking (WaitForOpponent; hurry_up_button)",
+   "detect": "CLobbyScreen stays with READY pressed; the hurry-up widget",
+   "handling": "wait (no input) up to the lobby clock + 30 s; never the hurry-up (it is a taunt); then the match load",
+   "verify": "CTransitionScreen then CGameScreen",
+   "seen": "e10_match1 (38 s), e10_match3 (45 s)"
+  },
+  {
+   "id": "nav-opponent-left-lobby",
+   "layer": "navigation",
+   "trigger": "the opponent leaves / disconnects in the lobby (CLobbyOpponentDisconnected; 'OpponentDisconnectedInLobby'; the lobby backs out: CLobbyModule_BackOut)",
+   "detect": "CLobbyScreen leaves the stack without CTransitionScreen -> CGameScreen; an alert text 'Opponent Disconnected'",
+   "handling": "OK if an alert; expect CRoomSelectScreen; re-enter the room once (the fee is refunded by the client: verify the medallion count); then report",
+   "verify": "the queue again, or the report",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-skip-map",
+   "layer": "navigation",
+   "trigger": "the lobby offers a map with 'Skip Map? xN' (CLobbyModule_MapRandomise); the match 1 lobby showed Marsh and the match was on patch (someone skipped)",
+   "detect": "the map card's name text and the skip widget's count",
+   "handling": "decision: skip only when the map has no pro line / is in the avoid list and skips remain; at most one skip; read the new map name back; the opponent may skip too (the name changes without our click)",
+   "verify": "the lobby's map name equals the trace's map at match start",
+   "seen": "e10_match1 (Marsh -> patch), e10_match2 (frozen_river), e10_match3 (concrete_alley)"
+  },
+  {
+   "id": "nav-lobby-no-map-vote",
+   "layer": "navigation",
+   "trigger": "map votes do not exist in this client: only the skip",
+   "detect": "n/a",
+   "handling": "nothing; the catalogue has no vote screen",
+   "verify": "n/a",
+   "seen": "the binary's lobby modules (Map, MapSelect, MapRandomise)"
+  },
+  {
+   "id": "nav-rules-popup",
+   "layer": "navigation",
+   "trigger": "the rules popup at match start (arena FREE POWERUPS; classic / free boosts / tournament / club variants): modal, swallows every click under it",
+   "detect": "CRuleSetPopup in CGameScreen's subtree (role popup_rules)",
+   "handling": "close it before the bot gets input: its X (word x / close; fixed (665, 177)); at most 2 clicks; optionally tick 'Don't show again'; the decision loop starts only when the stack has no popup",
+   "verify": "the class gone within 5 s; the first placement verifies",
+   "seen": "e10_match1 (never closed: every placement lost), e10_match2/3 (closed with one click)"
+  },
+  {
+   "id": "nav-popup-mid-match",
+   "layer": "navigation",
+   "trigger": "a popup opens during the match: a stray Quit? click's SURRENDER? prompt, a power info popup, a one-use tower buy popup, a tip, a disconnect / reconnect notice",
+   "detect": "a popup-role class or popups() entry in the snapshot each tick (the in-match watcher; the old runner read no screen classes once the bot played)",
+   "handling": "pause actions; SURRENDER? -> NO; buy -> close; info / tip -> ok; disconnect notices -> hands off (match-opponent-disconnected); then resume; every action's precondition includes 'no popup over the HUD'",
+   "verify": "the popup gone before the next action; no YES ever sent by the watcher",
+   "seen": "e10_match1 reading 0e (watcher missing); none observed mid-match yet"
+  },
+  {
+   "id": "nav-end-screen-variants",
+   "layer": "navigation",
+   "trigger": "the match ends: CEndGameScreen (VICTORY / DEFEAT / TIE!), CWinScreen or CGameOverScreen; in the arena it moves to the rematch lobby by itself after ~3 s; match 1 showed no end screen",
+   "detect": "an end-role class over CGameScreen, or CLobbyScreen alone (rematch_lobby), or the trace's game over",
+   "handling": "wait the settle (3 s); if an end screen is still up: HOME (never UPGRADES); if the rematch lobby: BACK; loop at most 6 times until no game / end / lobby class is left; then the main menu goal",
+   "verify": "CRoomSelectScreen or the main menu; the medallion count updated",
+   "seen": "e10_match2 (end 3 s -> transition -> rematch lobby, HOME clicked blind, the game then exited), e10_match3 (end -> rematch lobby -> BACK -> room select), benches (practice end -> HOME -> menu)"
+  },
+  {
+   "id": "nav-rematch-lobby",
+   "layer": "navigation",
+   "trigger": "after the match: CLobbyScreen alone with REMATCH? / 'Opponent declined' / BACK; the pay-out animation (coins) runs first",
+   "detect": "CLobbyScreen without CMainMenuScreen in the stack (role rematch_lobby)",
+   "handling": "wait until BACK is enabled (pay-out); press BACK (fixed (71, 708)); never the rematch accept (join_button); a rematch offer from the opponent (opponentWantsRematch speech bubble) is ignored",
+   "verify": "CTransitionScreen then CRoomSelectScreen",
+   "seen": "e10_match1 (unknown: waited 60 s, then SIGTERM), e10_match3 (BACK ok)"
+  },
+  {
+   "id": "nav-medallion-payout-overlay",
+   "layer": "navigation",
+   "trigger": "the medallion pay-out / rank change animation after an arena match (CLobbyModule_PayOut; 'You Earned ... Medallions!'; a new arena unlock popup when promoted)",
+   "detect": "the rematch lobby's BACK disabled; a reward_family popup",
+   "handling": "wait for BACK enabled (at most 15 s); collect / continue a reward popup; log the medallion delta",
+   "verify": "medallions before vs after equal the arena's win / loss amount",
+   "seen": "e10_match1 (39,519 -> 39,514: -5 fee, loss)"
+  },
+  {
+   "id": "nav-game-exits-after-home",
+   "layer": "navigation",
+   "trigger": "the client exits by itself shortly after the post-match HOME / BACK (match 2: 21 s after HOME)",
+   "detect": "the pid gone while the navigator waits for the main menu",
+   "handling": "treat as a normal end (the match is over, the summary written); report 'game exited'",
+   "verify": "summary.quit says already_exited",
+   "seen": "e10_match2 (15:39:44 game_exited)"
+  },
+  {
+   "id": "nav-unknown-screen",
+   "layer": "navigation",
+   "trigger": "a class the catalogue does not know is the top screen, or a known screen has no exit for the goal",
+   "detect": "Catalogue.classify role unknown / Classified.unknown non-empty; the goal's distance None",
+   "handling": "generic recovery: dump the whole tree to the nav log; find a Back / Close / X / OK / Cancel / Continue / Done / No widget (recovery_words, harmless words first; never a recovery_never word: buy / get / watch / spin / accept / yes / surrender / upgrades); press it; re-read after the settle; else Escape (at most 2, never in a match); else quit the game with the report; never spam, never stall silently",
+   "verify": "a known role within 10 s, or the quit with the tree dumped",
+   "seen": "e10_match1 (CLobbyScreen alone unknown: 60 s stall), practice 2026-11-02 (CCrossPromoPopup unknown: quit)"
+  },
+  {
+   "id": "nav-tutorial-fresh-profile",
+   "layer": "navigation",
+   "trigger": "a fresh profile: the tutorial, 'Have you played before?' (played_before_popup), tips (CTipsScreen) at the first screens",
+   "detect": "CTipsScreen / played_before popup / tutorial_box widgets",
+   "handling": "answer 'played before' (the yes-like choice is the harmless one here: it skips the tutorial); close tips; never start the tutorial match",
+   "verify": "the main menu without tips",
+   "seen": "not yet seen, from the definitions (this account is old)"
+  },
+  {
+   "id": "nav-clan-tournament-notifications",
+   "layer": "navigation",
+   "trigger": "clan invite / club bars, tournament start notifications, chat pack offers over the menu",
+   "detect": "club_invite_notification_bar / notification_panel widgets; CGuild* / CTournament* screens",
+   "handling": "ignore bars; BACK out of any such screen; never join / accept",
+   "verify": "the bare main menu",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "nav-practice-lobby-confirm",
+   "layer": "navigation",
+   "trigger": "the practice lobby has a map stage with CONFIRM before the picker (the ready-tick art matches CONFIRM)",
+   "detect": "CLobbyScreen under CTrainingScreen's route; a confirm widget",
+   "handling": "CONFIRM first, then the picker; the same read-back picks",
+   "verify": "the picker cards appear after CONFIRM",
+   "seen": "benches 1-4, practice runs 13-17"
+  },
+  {
+   "id": "match-tower-stays-selected",
+   "layer": "match",
+   "trigger": "after a placement the new tower stays selected (its panel open): the next shop click hits the panel; a field click elsewhere deselects or selects another tower",
+   "detect": "CTowerUpgradeScreen_Tablet in the stack right after tower_placed",
+   "handling": "deselect after every placement (Escape, or a click on an empty field spot read from the mask); every action's precondition: no panel open unless the action needs that panel",
+   "verify": "the panel class gone before the next action",
+   "seen": "e10_match2 (reading: 'a placed tower stays selected' killed the enactment), benches (key[escape] after each place)"
+  },
+  {
+   "id": "match-panel-covers-target",
+   "layer": "match",
+   "trigger": "an open tower panel / chat panel / aim screen covers the shop card, send cell, power or boost button the action needs",
+   "detect": "the target widget's rect intersects a visible panel widget above it (depth / z), or the target is not clickable",
+   "handling": "close the covering panel first (its close / Escape / a field click); re-locate; then act; never click through",
+   "verify": "the target widget is the top-most at its centre (hit test in the tree) before the click",
+   "seen": "benches (panel open after upgrade / target: escape); e10_match2 (reading 0d: the HUD under the rules popup)"
+  },
+  {
+   "id": "match-aim-screen-open",
+   "layer": "match",
+   "trigger": "a Mortar's CManualTargetScreen left open swallows the next field click",
+   "detect": "CManualTargetScreen in the stack",
+   "handling": "press + release on the intended aim point (sets the aim and closes it), or the practice fixed field point; never a shop click while it is up",
+   "verify": "the class gone; the tower's manual_x/y updated",
+   "seen": "lobby-shots run 16/17; practice navigator leave_match"
+  },
+  {
+   "id": "match-chat-panel",
+   "layer": "match",
+   "trigger": "the canned chat panel is open (a stray click on the bubble) or an incoming chat bubble shows",
+   "detect": "CCannedChatScreen's panel widgets visible / enabled",
+   "handling": "close it (its bubble toggle / Escape); ignore incoming chat; never send chat",
+   "verify": "the panel hidden",
+   "seen": "e10 matches (class present, panel never opened)"
+  },
+  {
+   "id": "match-send-panel-by-mode",
+   "layer": "match",
+   "trigger": "the bottom-right panel is the send panel in arena / assault (CBloonSpawningScreen_Tablet) but the Income Boost panel in practice / defence (CIncomeBoostScreen_Tablet); a fixed point hits the wrong button",
+   "detect": "which of the two classes is in the stack",
+   "handling": "sends only when CBloonSpawningScreen_Tablet is present (else refuse 'unavailable in practice'); income boosts only with CIncomeBoostScreen_Tablet; the cells by widget",
+   "verify": "send_queued on the opponent's field (mirror queue record) / the income delta",
+   "seen": "bench 1 rows 12-15 (unavailable), e10 matches (send panel present)"
+  },
+  {
+   "id": "match-send-cell-page",
+   "layer": "match",
+   "trigger": "the wanted bloon set is on another page of the 4x2 grid (Top list: Red..ZOMG Group1; Bottom: Spaced sets) and the chevrons page both rows",
+   "detect": "the cell widget for the set name not visible; the chevrons' enabled state",
+   "handling": "page with the next / prev chevron until the cell is visible (at most 4), read its enabled state, then click; verify by the queued wave record (set, camo, regen)",
+   "verify": "send_queued verifies within 1 s; the cash dropped by the send cost",
+   "seen": "e10_match2 (100 of 115 sends failed to verify with fixed points), e10_match3 (10 of 16)"
+  },
+  {
+   "id": "match-send-locked-round",
+   "layer": "match",
+   "trigger": "a bloon set is locked until its unlock round (the tile shows the round: 2 / 4 / 6 / 8 on page 1) or its cooldown / queue is full",
+   "detect": "the cell disabled / its lock label; BloonSpawnQueue length in memory",
+   "handling": "refuse with 'locked until round N' (a game rule, not held back); the decision picks another set or waits; never click a disabled cell",
+   "verify": "no click on a disabled cell in act.jsonl",
+   "seen": "e10_match1 reading 0d (locked tiles)"
+  },
+  {
+   "id": "match-camo-regrow-toggles",
+   "layer": "match",
+   "trigger": "the camo / regen toggles are sticky across sends and have their own unlock rounds and counts",
+   "detect": "the toggle widgets' state (CToggleButton pressed) and count labels",
+   "handling": "set the toggle to the wanted state before the send (one click flips it), read it back, send, and reset it after when the next send is plain",
+   "verify": "the queued wave's camo / regen flags equal the request",
+   "seen": "bench rows 14-15 (toggle camo / regrow: unavailable in practice); arena sends were all plain"
+  },
+  {
+   "id": "match-cash-short-at-click",
+   "layer": "match",
+   "trigger": "cash at the click is below the price (a send / income boost / collection changed it since the think; the price changed)",
+   "detect": "the card / button price label vs the player's cash in memory, read right before the click; the button greyed",
+   "handling": "re-read cash <= 100 ms before the click; refuse with 'cash short' when below; never click a greyed card (the client ignores it: a wasted click and a selected card)",
+   "verify": "cash dropped by the price after the verified action",
+   "seen": "bench 1 rows 10-11 (unavailable: cash < cost, waited 30 s)"
+  },
+  {
+   "id": "match-placement-invalid-spot",
+   "layer": "match",
+   "trigger": "the placement spot is refused by the client: on the track, off the mask, an edge spot (the ghost moves the point), overlapping a tower, water for a land tower",
+   "detect": "CTowerPlacementScreen's validity (the ghost's colour / can-place flag) in the tree before the field click; tower_placed missing from the trace within 1 s after",
+   "handling": "check the client's own validity flag with the ghost over the point; if invalid, try the planner's next spot (the decision side's alternative), never the same point twice; Escape cancels the ghost",
+   "verify": "tower_placed with x, y within 3 units of the ask",
+   "seen": "e10_match3 (18 placements failed: edge spots 98,112 moved to 97,112; right side), bench_3 row 7 (BananaFarm 22,20 verify failed: place_point's search)"
+  },
+  {
+   "id": "match-placement-side-mapping",
+   "layer": "match",
+   "trigger": "we are the right-side player (slot 1): the field rect differs (rect1), the x axis is mirrored for the field points",
+   "detect": "the match record's local slot and CMap rect for our slot (memory), the HUD unchanged",
+   "handling": "map field units to screen through our slot's rect (never calibration files); verify each placement by the trace record; a first failed placement on a side triggers a mapping self-check (a cheap tower at a known-valid spot) before any other",
+   "verify": "the first placement of the match verifies",
+   "seen": "e10_match3 (right side, every placement lost), e10_match1/2 (left)"
+  },
+  {
+   "id": "match-shop-card-order-price",
+   "layer": "match",
+   "trigger": "the shop cards are in loadout order with the lottery tower fourth; a price differs (a Village discount, a sale, a free tower in the arena's FREE POWERUPS)",
+   "detect": "the card widgets' tower (icon / name) and price label",
+   "handling": "find the card by tower, read its price; the decision's cost model takes the read price; never a fixed card index",
+   "verify": "the placed tower type equals the card's; the cash delta equals the read price",
+   "seen": "e10_match1 (random loadout: the fixed card order was wrong), benches"
+  },
+  {
+   "id": "match-upgrade-refused",
+   "layer": "match",
+   "trigger": "an upgrade is refused: the other path is past tier 2 (one path above 2), cash short, max tier, the panel belongs to another tower",
+   "detect": "the upgrade button's enabled state and price; the panel's tower id / type / position vs the intended tower",
+   "handling": "open the intended tower's panel (field click on its memory position), verify the panel is its (header / sell value / tiers match the record), then the path button only if enabled; else refuse with the reason",
+   "verify": "tower_upgraded for that tower id with the path / tier asked",
+   "seen": "benches (upgrades landed through the panel), e10_match2 (3 upgrades ok)"
+  },
+  {
+   "id": "match-sell-wrong-tower",
+   "layer": "match",
+   "trigger": "a sell could hit another tower's panel (towers close together; the selection landed on a neighbour)",
+   "detect": "the open panel's tower identity vs the intended one (sell value equals the record's sell value; the tower's screen rect contains the click)",
+   "handling": "sell only through the panel of the intended tower: verify identity before the SELL click; abort otherwise (never a blind sell)",
+   "verify": "tower_sold event with the intended tower id",
+   "seen": "benches (sell ok on the last tower); never a wrong sell so far"
+  },
+  {
+   "id": "match-targeting-cycle",
+   "layer": "match",
+   "trigger": "the targeting button cycles First / Last / Close / Strong; the current mode must be read to reach the wanted one",
+   "detect": "the button's text / the tower record's target_mode",
+   "handling": "press until the text equals the wanted mode (at most 4), reading after each press",
+   "verify": "targeting_changed with the mode asked",
+   "seen": "benches (First -> Last ok)"
+  },
+  {
+   "id": "match-ability-not-ready",
+   "layer": "match",
+   "trigger": "an ability button is cooling down / the tower has no ability yet (tier < 4)",
+   "detect": "the ability widget's enabled state / the Observation's ability_ready timer",
+   "handling": "refuse 'ability not ready' (a game rule); the decision re-asks when ready",
+   "verify": "the ability timer rises after the click",
+   "seen": "benches (no ability tower)"
+  },
+  {
+   "id": "match-powers-position-and-uses",
+   "layer": "match",
+   "trigger": "the powers sit elsewhere in the arena HUD than in practice; a power's uses are exhausted; a track power needs a map point, a tower power a tower",
+   "detect": "the CPowerButton widgets by power name; the uses label; the power tracker in memory",
+   "handling": "find the button by name, read uses > 0, click, then the map / tower target; refuse when exhausted",
+   "verify": "power_activated event with the power name",
+   "seen": "benches (Monkey Glue ok), e10_match1 reading 0d (arena positions)"
+  },
+  {
+   "id": "match-collectables",
+   "layer": "match",
+   "trigger": "bananas / collectables appear and expire (lifetime) on our field; the Income panel's 'collect' is a hover at the item",
+   "detect": "CCollectableTask records of our slot in memory (position, lifetime)",
+   "handling": "hover (MOVE) at the item's screen point before it expires; cursor pull; verify the record gone and cash up; never a click on the field (it could place / select)",
+   "verify": "cash up by the banana's value; the record gone",
+   "seen": "bench 4 row 9 (banana collected by a move), bench 2 (skipped: no farm)"
+  },
+  {
+   "id": "match-game-speed",
+   "layer": "match",
+   "trigger": "the client has no game-speed control in a live match (fast forward exists only in Battles TV replays); under load it slows down ('minimum_slowdown_time_scale')",
+   "detect": "the trace's tick rate vs wall time (the loop's behind_real_time flag)",
+   "handling": "schedule by trace ticks, never wall seconds; pacing (human-like gaps) measured in ticks",
+   "verify": "the actuation rows' tick vs t_submit stay consistent",
+   "seen": "e10_match1 (behind_real_time set; 68 s of trace in 98 s of wall)"
+  },
+  {
+   "id": "match-opponent-disconnected",
+   "layer": "match",
+   "trigger": "'Your opponent has disconnected, waiting for their response. Please do not leave the match at this time as you will receive a loss.' (OpponentDisconnected; the game pauses)",
+   "detect": "the notice widget / text in the tree; the trace's ticks stop; eNET_OpponentDisconnected",
+   "handling": "hands off: no input at all (the surrender flow would give us the loss); wait up to 120 s; then either the match resumes (CPlayerReconnectedEvent) or CDisconnectScreen / the end screen (a win) follows",
+   "verify": "ticks resume, or an end-role / disconnect class",
+   "seen": "not yet seen, from the definitions (lobby.py OPPONENT_WAIT state; the E5 screenshots were never taken)"
+  },
+  {
+   "id": "match-our-reconnecting",
+   "layer": "match",
+   "trigger": "'Your connection has been lost, attempting to reconnect...' / 'Reconnecting...' (our network drops)",
+   "detect": "the notice text; the trace's net ticks stop; lobby.py RECONNECTING",
+   "handling": "hands off; wait up to 60 s; the client reconnects (eNET_ReconnectedMatch) or shows CDisconnectScreen; after a reconnect re-read the whole state (the memory record is re-synced) before any action",
+   "verify": "ticks resume and the next action verifies, or the disconnect handling",
+   "seen": "not yet seen, from the definitions (lobby.py)"
+  },
+  {
+   "id": "match-disconnect-screen",
+   "layer": "match",
+   "trigger": "CDisconnectScreen: 'DISCONNECTED!' / 'You have disconnected.' / 'Lost connection to your opponent.' / 'Sorry, you were disconnected before the game started.' / 'disconnected too many times'",
+   "detect": "the class (role popup_disconnect, priority 110)",
+   "handling": "press OK; expect the main menu or the rematch lobby; the match result is 'disconnect' in the summary (a loss for us unless the text says the opponent); no retry of the match",
+   "verify": "the menu; the reading says disconnect",
+   "seen": "not yet seen, from the definitions (btv memscreen DISCONNECT mapping)"
+  },
+  {
+   "id": "match-opponent-surrendered-quit",
+   "layer": "match",
+   "trigger": "OPPONENT SURRENDERED! / 'Your opponent has quit' / 'Your opponent has been disconnected because they weren't playing by the rules!'",
+   "detect": "the end-role class with the WINNER banner; the trace's game over with their lives > 0",
+   "handling": "handle as a win: the end flow; nothing else",
+   "verify": "result win in the reading",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "match-lives-zero-ours",
+   "layer": "match",
+   "trigger": "our lives reach 0: the match is over for us (LOSER / DEFEAT)",
+   "detect": "the trace's game-over flags (over1 / over2) / lives 0; the end-role class",
+   "handling": "disarm the actuator at game over (no sends after: match 3 refused 'disarmed: match ended'); the end flow; the reading",
+   "verify": "no action row after the game-over tick",
+   "seen": "e10_match1-3 (all three losses by lives)"
+  },
+  {
+   "id": "match-lives-zero-theirs",
+   "layer": "match",
+   "trigger": "the opponent's lives reach 0 (WINNER / VICTORY)",
+   "detect": "the trace's game over with our lives > 0",
+   "handling": "disarm; the end flow (HOME / rematch BACK); the medallion gain logged",
+   "verify": "result win",
+   "seen": "not yet seen, from the definitions (no win yet)"
+  },
+  {
+   "id": "match-tie",
+   "layer": "match",
+   "trigger": "both reach 0 in the same tick (TIE! banner)",
+   "detect": "the end-role class with TIE!; both lives 0",
+   "handling": "disarm; the end flow; result 'draw'",
+   "verify": "result draw in the reading",
+   "seen": "not yet seen, from the definitions ('TIE!' string in the binary)"
+  },
+  {
+   "id": "match-surrender-prompt",
+   "layer": "match",
+   "trigger": "the Quit? flag opens SURRENDER? NO / YES (a stray click, or the leave goal)",
+   "detect": "CConfirmationScreen over CGameScreen",
+   "handling": "NO unless the goal is 'leave now' (then YES = a loss, logged as surrender); the watcher never answers YES",
+   "verify": "the popup gone; the match continues",
+   "seen": "practice run 17 (nav_quit_popup.png), practice navigator leave_match"
+  },
+  {
+   "id": "match-no-pause",
+   "layer": "match",
+   "trigger": "online matches cannot be paused; Escape in a match only deselects / cancels a ghost",
+   "detect": "n/a",
+   "handling": "never rely on a pause; think while the game runs (the async loop)",
+   "verify": "n/a",
+   "seen": "all matches"
+  },
+  {
+   "id": "match-executor-closed-pending",
+   "layer": "match",
+   "trigger": "the match ends (or the run stops) while actions are in flight: their verification never comes",
+   "detect": "ActionResult 'executor closed before the verification'",
+   "handling": "mark them dropped (not failed): no alternative, no retry; the reading counts them apart",
+   "verify": "act.jsonl rows with status dropped",
+   "seen": "e10_match3 (3 rows), e10_match2 (1 row)"
+  },
+  {
+   "id": "match-income-boost-panel",
+   "layer": "match",
+   "trigger": "practice / defence: the Income Boost buttons (+2 $50 / +15 $300 / +70 $1000 / +700 $7500, cooldowns 3 / 12 / 60 / 180 s)",
+   "detect": "CIncomeBoostScreen_Tablet; the CIncomeBoostButton widgets' enabled state (cooldown / cash)",
+   "handling": "click only an enabled button with cash >= cost; verify income up by the boost and cash down by the cost",
+   "verify": "income_before / after in the bench row",
+   "seen": "benches 1-4 (rows landed; +70 landed in bench 3)"
+  },
+  {
+   "id": "match-dartling-hover-aim",
+   "layer": "match",
+   "trigger": "every Dartling-family tower follows the hover point each frame (no selection); a hover over a Dartling's own footprint does not re-aim it; the opponent sees our cursor moves",
+   "detect": "the tower's manual_x / y (CBaseTower+0x264) in the trace",
+   "handling": "aim = MOVE commands to the field point in human-like steps; keep the cursor off Dartling footprints; verify manual_x / y within 8 units; a hover elsewhere (a menu click) re-aims it: re-aim after every other action",
+   "verify": "manual aim within 8 of the ask",
+   "seen": "e10_match2 (2 of 4 SetAimPoint verified), docs/live/DETECTOR_STATIC B3"
+  },
+  {
+   "id": "match-hud-layout-variant",
+   "layer": "match",
+   "trigger": "the HUD is the phone / widescreen variant (window aspect) instead of _Tablet",
+   "detect": "CGameHudScreen_Phone / *_Widescreen classes in the stack",
+   "handling": "stop the enactment (unknown layout), log the tree, play nothing; the navigator leaves at the end",
+   "verify": "the report names the variant",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "dec-loadout-any",
+   "layer": "decision",
+   "trigger": "the match's loadout differs from the wanted one (random loadout after the clock, wrong picks, the lottery tower)",
+   "detect": "MatchInfo.my_towers from the trace / memory vs the picks (loadout_check)",
+   "handling": "rebuild the plan from the actual loadout: the loadout table's line for exactly those picks, else the nearest pro line (most shared towers), else the fallback strategy retargeted; never error, never play nothing",
+   "verify": "a round-1 placement exists in the plan for every loadout",
+   "seen": "e10_match1 (random loadout: no opening at all, 0 placements), e10_match3 (wrong picks: ok false)"
+  },
+  {
+   "id": "dec-lottery-tower-use",
+   "layer": "decision",
+   "trigger": "the fourth (lottery) tower is in the loadout; it may be a manual-aim tower (Mortar, Dartling) or one the engine models poorly",
+   "detect": "my_towers[3]; loadouts.MANUAL_AIM_TOWERS",
+   "handling": "use it in the forks only when modelled and not manual-aim (owner rule 2026-11-03: never placed); the key stays the three picks",
+   "verify": "no PlaceTower of a manual-aim lottery tower in act.jsonl",
+   "seen": "e10_match3 (MortarTower lottery: not placed)"
+  },
+  {
+   "id": "dec-unmodelled-tower",
+   "layer": "decision",
+   "trigger": "a tower type (or upgrade) the engine does not model is in the loadout (ours or the opponent's)",
+   "detect": "the engine's tower table lacks the type; the fork raises",
+   "handling": "drop it from our forks (never error); model the opponent's as its nearest modelled type for threat; log 'unmodelled: X' once",
+   "verify": "no fork exception in dec.jsonl; the think completes",
+   "seen": "not yet seen, from the definitions (all 21 towers are in the engine; CobraMonkey / MonkeyEngineer sentries verified on traces)"
+  },
+  {
+   "id": "dec-no-pro-line",
+   "layer": "decision",
+   "trigger": "no pro line for the loadout key on this map (or at all)",
+   "detect": "prolines lookup misses per-map and pooled",
+   "handling": "nearest_pro_line by shared towers (ties: most games), retargeted; else the fallback strategy; the eco target unset stays unset",
+   "verify": "a line with at least one step is installed (dec.jsonl line_step rows)",
+   "seen": "e10_match1 (pro line wanted Wizard / Bloonchipper: no step for Bomb / Spike / Ace)"
+  },
+  {
+   "id": "dec-refused-or-failed-action",
+   "layer": "decision",
+   "trigger": "an action comes back failed / refused (verify failed, locked, cash short, invalid spot, unsupported)",
+   "detect": "ActionResult.status and reason in on_results",
+   "handling": "never repeat the same (kind, target) blindly: hold it back (refuse_decisions), choose the alternative by reason: invalid spot -> next spot of the plan (then the next tower); locked set -> next set or wait; cash short -> wait for cash; unsupported kind -> drop the kind for this match; log the reason",
+   "verify": "no identical failed action within the hold window",
+   "seen": "e10_match3 (the same spot 4x, the same send 7x before the hold), e10_match2 (100 identical send failures)"
+  },
+  {
+   "id": "dec-unsupported-kind",
+   "layer": "decision",
+   "trigger": "the enactor refuses a kind as unsupported (no widget for it in this mode: sends in practice, abilities without a tower, a target screen for a non-manual tower)",
+   "detect": "ActionResult refused with 'unsupported: <kind>'",
+   "handling": "drop the kind from the plan for the match (not just hold); eco through the other channel when one exists (income boosts in practice)",
+   "verify": "no further actions of that kind",
+   "seen": "bench 1 (sends unavailable in practice), e10_match1 (send_panel pending: 19 plan errors)"
+  },
+  {
+   "id": "dec-cash-race",
+   "layer": "decision",
+   "trigger": "the think planned on cash that is gone at enactment (a send and a placement in the same decision; a collection expected)",
+   "detect": "the enactor's precondition re-read refuses 'cash short'",
+   "handling": "order a decision's actions by priority (defence first), re-plan on the fresh cash next tick; never both when the sum exceeds cash",
+   "verify": "no two actions of one decision whose costs exceed the cash at submit",
+   "seen": "e10_match2 (sends and placements interleaved; cash 0-200 for long stretches)"
+  },
+  {
+   "id": "dec-opponent-disconnect-freeze",
+   "layer": "decision",
+   "trigger": "the opponent disconnected / we are reconnecting: the game is paused",
+   "detect": "the enactor's hands-off state (match-opponent-disconnected)",
+   "handling": "no decisions while paused; after resume re-read the board before continuing (the plan's assumed state may be stale)",
+   "verify": "no action rows during the pause",
+   "seen": "not yet seen, from the definitions"
+  },
+  {
+   "id": "dec-game-over",
+   "layer": "decision",
+   "trigger": "our lives 0 / theirs 0 / a tie: the match is over",
+   "detect": "the game-over flags",
+   "handling": "stop deciding; discard pending actions; the reading classifies the fatal moment",
+   "verify": "no action after the game-over tick",
+   "seen": "e10_match3 (refused: disarmed: match ended)"
+  },
+  {
+   "id": "dec-late-effect-after-failed",
+   "layer": "decision",
+   "trigger": "an action marked failed (verify timeout) lands later (slow client, frame-to-input 3.2 s p50 in match 2): a retry would double it (two towers, two sends)",
+   "detect": "a tower_placed / send_queued matching the failed action's target after its verify window",
+   "handling": "before any retry, re-read the board / queue for the effect; count a late effect as ok (dedupe by target); the verify window follows the measured latency (p90 + margin)",
+   "verify": "no duplicate tower at one spot; no double send",
+   "seen": "e10_match2 (latency p50 3.2 s, p90 9.3 s; 2 PlaceTower failed)"
+  },
+  {
+   "id": "dec-side-right-coordinates",
+   "layer": "decision",
+   "trigger": "we play the right side: the decision's field coordinates are in field units for our slot; mirroring is the enactor's job",
+   "detect": "MatchInfo.slot / side",
+   "handling": "the decision never assumes left; the spots are field units of our own track; the enactor maps through our rect",
+   "verify": "placements on the right side verify",
+   "seen": "e10_match3 (right side: everything failed with the left mapping)"
+  },
+  {
+   "id": "dec-skip-map-policy",
+   "layer": "decision",
+   "trigger": "the lobby offers a map: skip or play?",
+   "detect": "the map name vs the loadout table's lines",
+   "handling": "skip (once, when skips remain) only when no line and no fallback covers the map; else play",
+   "verify": "the match's map is in the table or the fallback was logged",
+   "seen": "e10_match1 (Marsh skipped by someone -> patch)"
+  },
+  {
+   "id": "dec-rematch-policy",
+   "layer": "decision",
+   "trigger": "the opponent offers a rematch",
+   "detect": "the rematch lobby",
+   "handling": "never accept (one match per go; the once file); BACK",
+   "verify": "no second match in the session",
+   "seen": "e10_match1/3"
+  },
+  {
+   "id": "dec-send-channel-by-mode",
+   "layer": "decision",
+   "trigger": "eco sends do not exist in practice; income boosts do not exist in the arena",
+   "detect": "which panel class the enactor reports",
+   "handling": "eco plans use the channel the enactor offers; the other channel's steps are dropped, not errors",
+   "verify": "no plan errors for the absent channel",
+   "seen": "bench 1 (sends unavailable), e10 (boosts absent)"
+  },
+  {
+   "id": "dec-tower-limit-and-space",
+   "layer": "decision",
+   "trigger": "the planned spot list is exhausted (every spot refused) for a tower",
+   "detect": "n consecutive invalid-spot refusals for one tower",
+   "handling": "ask the placement mask for a valid spot nearest the plan's (engine mask + the client's validity flag); after 3 refusals of the tower: the next tower of the fix",
+   "verify": "a placement verifies or the fix is re-planned",
+   "seen": "e10_match3 (Bloonchipper: 4 spots, all refused)"
+  },
+  {
+   "id": "dec-human-timing",
+   "layer": "decision",
+   "trigger": "the action stream must look human (gaps, hold times, cursor steps) while reacting fast enough",
+   "detect": "live_session_report quantiles vs the pro p10",
+   "handling": "the pacing layer spaces inputs (pro gaps) and moves the cursor in steps; a reaction below the pro p10 is flagged, not sent faster",
+   "verify": "no bot quantile below the pro p10 in the session report",
+   "seen": "docs/live/ACCOUNT_SAFETY_2026-11-01.md; e10 readings"
+  }
+ ]
+}
