@@ -1,0 +1,107 @@
+{
+  "_doc": "Fake UI tree screens for tests/live/test_navigator2.py. Stacks are the class lists of game_data/live_sessions/*/nav/nav.jsonl; widget names / texts are stand-ins until agent A1's tree dump (window points, 1089 x 770). on_click: a screen id, 'dismiss' (a popup closes), 'goto:<id>' (a popup closes and the screen changes) or '@<action>' (dynamic: the lobby / the room carousel). after: {s, goto} a timed transition ('queue' = FakeGame.queue_s).",
+  "screens": {
+    "splash": {"stack": ["CDGSplashScreen"], "widgets": [], "after": {"s": 4, "goto": "menu"}},
+    "menu": {
+      "stack": ["CMainMenuScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [
+        {"under": "CMainMenuScreen", "name": "quick_play_button", "text": "QUICK PLAY", "rect": [290, 360, 110, 55], "on_click": "select_play"},
+        {"under": "CMainMenuScreen", "name": "settings_button", "text": "", "rect": [20, 700, 50, 50]},
+        {"under": "CMainMenuScreen", "name": "store_button", "text": "STORE", "rect": [950, 700, 120, 50]},
+        {"under": "CTitleOverlayScreen", "name": "title_bar", "text": "BTD BATTLES", "rect": [300, 0, 500, 60]}
+      ]
+    },
+    "select_play": {
+      "stack": ["CMainMenuScreen", "CSelectPlayScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [
+        {"under": "CMainMenuScreen", "name": "quick_play_button", "text": "QUICK PLAY", "rect": [20, 300, 60, 40]},
+        {"under": "CSelectPlayScreen", "name": "battle_arenas_button", "text": "BATTLE ARENAS", "rect": [430, 340, 220, 50], "on_click": "menu_to_rooms"},
+        {"under": "CSelectPlayScreen", "name": "card_battles_button", "text": "CARD BATTLES", "rect": [430, 400, 220, 50]},
+        {"under": "CSelectPlayScreen", "name": "assault_button", "text": "ASSAULT MODE", "rect": [430, 460, 220, 50]},
+        {"under": "CSelectPlayScreen", "name": "defense_button", "text": "DEFENSE MODE", "rect": [430, 520, 220, 50]},
+        {"under": "CSelectPlayScreen", "name": "battle_school_button", "text": "BATTLE SCHOOL", "rect": [430, 590, 220, 50], "on_click": "training"},
+        {"under": "CSelectPlayScreen", "name": "back_button", "text": "BACK", "rect": [20, 680, 200, 60], "on_click": "menu"}
+      ]
+    },
+    "menu_to_rooms": {"stack": ["CMainMenuScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"], "widgets": [], "after": {"s": 0.5, "goto": "rooms"}},
+    "rooms": {
+      "stack": ["CMainMenuScreen", "CRoomSelectScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [
+        {"under": "CRoomSelectScreen", "name": "back_button", "text": "BACK", "rect": [20, 680, 200, 60], "on_click": "select_play"},
+        {"under": "CRoomSelectScreen", "name": "carousel_arrow_left", "text": "", "rect": [30, 370, 60, 60], "on_click": "@room_left"},
+        {"under": "CRoomSelectScreen", "name": "carousel_arrow_right", "text": "", "rect": [995, 370, 60, 60], "on_click": "@room_right"}
+      ]
+    },
+    "matchmaking": {
+      "stack": ["CMainMenuScreen", "CLiNKMatchmakingScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [
+        {"under": "CLiNKMatchmakingScreen", "name": "status_label", "text": "SEARCHING...", "rect": [400, 300, 300, 50]},
+        {"under": "CLiNKMatchmakingScreen", "name": "cancel_button", "text": "CANCEL", "rect": [450, 600, 200, 60], "on_click": "rooms"}
+      ],
+      "after": {"s": "queue", "goto": "lobby"}
+    },
+    "training": {
+      "stack": ["CMainMenuScreen", "CTrainingScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [
+        {"under": "CTrainingScreen", "name": "lesson_button", "text": "LESSONS", "rect": [600, 500, 150, 80]},
+        {"under": "CTrainingScreen", "name": "practice_button", "text": "PRACTICE", "rect": [260, 500, 150, 80], "on_click": "connecting"},
+        {"under": "CTrainingScreen", "name": "back_button", "text": "BACK", "rect": [20, 680, 200, 60], "on_click": "select_play"}
+      ]
+    },
+    "connecting": {
+      "stack": ["CMainMenuScreen", "CLiNKMatchmakingScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [{"under": "CLiNKMatchmakingScreen", "name": "status_label", "text": "CONNECTING", "rect": [400, 300, 300, 50]}],
+      "after": {"s": 1.5, "goto": "lobby_practice"}
+    },
+    "loading": {"stack": ["CTransitionScreen"], "widgets": [], "after": {"s": 2, "goto": "game"}},
+    "loading_menu": {"stack": ["CTransitionScreen"], "widgets": [], "after": {"s": 1, "goto": "menu"}},
+    "loading_rematch": {"stack": ["CTransitionScreen"], "widgets": [], "after": {"s": 1, "goto": "rematch"}},
+    "game": {
+      "stack": ["CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CBloonSpawningScreen_Tablet", "CCannedChatScreen", "CInGameBorders"],
+      "widgets": [
+        {"under": "CGameHudScreen_Tablet", "name": "cash_label", "text": "650", "rect": [480, 700, 100, 30]},
+        {"under": "CGameHudScreen_Tablet", "name": "quit_flag", "text": "Quit?", "rect": [500, 735, 60, 28], "on_click": "@popup:surrender"},
+        {"under": "CTowerSelectionScreen_Tablet", "name": "shop_card_0", "text": "", "rect": [1000, 100, 80, 80]}
+      ]
+    },
+    "end": {
+      "stack": ["CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CBloonSpawningScreen_Tablet", "CEndGameScreen", "CInGameBorders"],
+      "widgets": [
+        {"under": "CEndGameScreen", "name": "result_label", "text": "DEFEAT", "rect": [400, 200, 300, 80]},
+        {"under": "CEndGameScreen", "name": "home_button", "text": "HOME", "rect": [90, 650, 100, 80], "on_click": "loading_menu"}
+      ]
+    },
+    "end_arena": {
+      "stack": ["CGameScreen", "CGameHudScreen_Tablet", "CTowerSelectionScreen_Tablet", "CBloonSpawningScreen_Tablet", "CEndGameScreen", "CInGameBorders"],
+      "widgets": [{"under": "CEndGameScreen", "name": "result_label", "text": "DEFEAT", "rect": [400, 200, 300, 80]}],
+      "after": {"s": 2, "goto": "loading_rematch"}
+    },
+    "rematch": {
+      "stack": ["CLobbyScreen"],
+      "widgets": [
+        {"under": "CLobbyScreen", "name": "status_label", "text": "Opponent declined", "rect": [400, 600, 300, 40]},
+        {"under": "CLobbyScreen", "name": "back_button", "text": "BACK", "rect": [20, 680, 200, 60], "on_click": "rooms"}
+      ]
+    },
+    "store_unknown": {
+      "stack": ["CMainMenuScreen", "CStoreScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+      "widgets": [
+        {"under": "CStoreScreen", "name": "buy_button", "text": "BUY", "rect": [500, 400, 120, 60]},
+        {"under": "CStoreScreen", "name": "back_button", "text": "BACK", "rect": [20, 680, 200, 60], "on_click": "menu"}
+      ]
+    },
+    "weird_escape": {
+      "stack": ["CWeirdScreen"],
+      "widgets": [{"under": "CWeirdScreen", "name": "buy_button", "text": "BUY", "rect": [500, 400, 120, 60]}],
+      "on_escape": "menu"
+    },
+    "weird_stuck": {
+      "stack": ["CWeirdScreen"],
+      "widgets": [{"under": "CWeirdScreen", "name": "help_button", "text": "?", "rect": [500, 400, 60, 60]}]
+    },
+    "login": {
+      "stack": ["CLoginScreen"],
+      "widgets": [{"under": "CLoginScreen", "name": "ok_button", "text": "OK", "rect": [500, 400, 120, 60]}]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "_doc": "The lobby's static widgets (lobby_loadout.png: Choose Towers 4 x 2 cards with chevrons, Towers Loadout 1 2 3 + the bonus ?, READY!, QUIT, the countdown). FakeLobby adds the cards (name tower_card_<n>, the tower only in extra.icon: the TowerIcons.json icon) and fills the slots (extra.icon) from its state.",
+  "stack": ["CMainMenuScreen", "CLobbyScreen", "CTitleOverlayScreen", "CPlayerStatsOverlayScreen"],
+  "panel": {"name": "choose_towers_panel", "rect": [100, 370, 420, 260]},
+  "arrows": {"left": {"name": "picker_arrow_left", "rect": [110, 470, 30, 60]}, "right": {"name": "picker_arrow_right", "rect": [480, 470, 30, 60]}},
+  "card_grid": {"x0": 150, "dx": 80, "y": [420, 520], "w": 70, "h": 90, "view": 4, "step": 3},
+  "slots": [
+    {"name": "loadout_slot_1", "rect": [545, 410, 95, 95]},
+    {"name": "loadout_slot_2", "rect": [650, 410, 95, 95]},
+    {"name": "loadout_slot_3", "rect": [755, 410, 95, 95]},
+    {"name": "loadout_slot_bonus", "rect": [860, 410, 95, 95]}
+  ],
+  "buttons": [
+    {"name": "quit_button", "text": "QUIT", "rect": [20, 680, 240, 70], "on_click": "menu"},
+    {"name": "ready_button", "text": "READY!", "rect": [800, 680, 260, 70], "on_click": "@ready"},
+    {"name": "confirm_button", "text": "CONFIRM", "rect": [800, 680, 260, 70], "on_click": "@confirm", "practice_map_stage": true},
+    {"name": "map_skip_button", "text": "Skip Map?", "rect": [430, 160, 200, 40]}
+  ],
+  "timer": {"name": "lobby_timer", "rect": [500, 20, 90, 70]}
+}

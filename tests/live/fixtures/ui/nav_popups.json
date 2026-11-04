@@ -1,0 +1,36 @@
+{
+  "_doc": "Fake popups (modal: while one is up only its own widgets take clicks). screen_like: the class is in the screen stack too (memscreen showed CEventsPanelPopup / CCrossPromoPopup / CRuleSetPopup that way); otherwise it is reported by Snapshot.popups() only.",
+  "popups": {
+    "news": {"cls": "CEventsPanelPopup", "screen_like": true, "widgets": [
+      {"name": "event_banner", "text": "WEEKEND EVENT", "rect": [200, 150, 600, 300]},
+      {"name": "back_button", "text": "BACK", "rect": [20, 680, 200, 60], "on_click": "dismiss"}]},
+    "promo": {"cls": "CCrossPromoPopup", "screen_like": true, "widgets": [
+      {"name": "promo_image", "text": "", "rect": [200, 150, 600, 300]},
+      {"name": "get_it_button", "text": "GET IT NOW", "rect": [450, 500, 200, 60]},
+      {"name": "back_button", "text": "BACK", "rect": [150, 680, 200, 60], "on_click": "dismiss"}]},
+    "reward": {"cls": "CLevelUpPopup", "screen_like": true, "widgets": [
+      {"name": "share_button", "text": "SHARE", "rect": [300, 500, 150, 60]},
+      {"name": "continue_button", "text": "CONTINUE", "rect": [600, 500, 150, 60], "on_click": "dismiss"}]},
+    "alert": {"cls": "CAlertScreen", "screen_like": true, "widgets": [
+      {"name": "message", "text": "Server busy, try again", "rect": [300, 250, 400, 100]},
+      {"name": "ok_button", "text": "OK", "rect": [480, 450, 120, 60], "on_click": "dismiss"}]},
+    "mystery": {"cls": "CMysteryDialog", "screen_like": false, "widgets": [
+      {"name": "message", "text": "Something new!", "rect": [300, 250, 400, 100]},
+      {"name": "closeButton", "text": "", "rect": [760, 200, 40, 40], "on_click": "dismiss"}]},
+    "rules": {"cls": "CRuleSetPopup", "screen_like": true, "widgets": [
+      {"name": "rules_text", "text": "FREE POWERUPS / USE WISELY", "rect": [350, 200, 400, 200]},
+      {"name": "close_x", "text": "X", "rect": [650, 160, 30, 30], "on_click": "dismiss"}]},
+    "disconnect": {"cls": "CDisconnectScreen", "screen_like": true, "widgets": [
+      {"name": "message", "text": "Connection lost", "rect": [300, 250, 400, 100]},
+      {"name": "ok_button", "text": "OK", "rect": [480, 450, 120, 60], "on_click": "goto:menu"}]},
+    "surrender": {"cls": "CConfirmationScreen", "screen_like": true, "widgets": [
+      {"name": "message", "text": "SURRENDER?", "rect": [400, 300, 300, 80]},
+      {"name": "no_button", "text": "NO", "rect": [240, 510, 100, 60], "on_click": "dismiss"},
+      {"name": "yes_button", "text": "YES", "rect": [640, 510, 100, 60], "on_click": "goto:end"}]},
+    "no_opponent": {"cls": "CAlertScreen", "screen_like": true, "widgets": [
+      {"name": "message", "text": "No opponent found", "rect": [300, 250, 400, 100]},
+      {"name": "ok_button", "text": "OK", "rect": [480, 450, 120, 60], "on_click": "goto:rooms"}]},
+    "stuck_popup": {"cls": "CStickyPopup", "screen_like": true, "widgets": [
+      {"name": "message", "text": "Please wait", "rect": [300, 250, 400, 100]}]}
+  }
+}
