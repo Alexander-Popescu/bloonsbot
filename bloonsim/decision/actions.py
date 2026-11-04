@@ -911,6 +911,10 @@ class PriorityArbiter:
         now = int(obs.tick)
         if c.reaction is not None and c.reaction.initiation(obs):
             act.emit(obs, c.reaction)
+        if c.collect is not None:
+            # [dec-farm] the bananas before any eco send of the decision (the floor here, rung 6 later): a farm's
+            # pickups are hovered first, only the rush reaction goes before them
+            act.emit(obs, c.collect)
         floor = self._eco_floor(obs, c, act)
         responding = bool(p._responding(now))
         fix = p._fix_step(obs, act)
@@ -1038,8 +1042,6 @@ class PriorityArbiter:
                 act.emit(obs, h)
             if c.eco is not None:
                 act.emit(obs, c.eco)
-        if c.collect is not None:
-            act.emit(obs, c.collect)
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
                            responding=ex.responding)
 
@@ -1296,8 +1298,6 @@ class MarginArbiter(PriorityArbiter):
                 act.emit(obs, h)
             if c.eco is not None:
                 act.emit(obs, c.eco)
-        if c.collect is not None:
-            act.emit(obs, c.collect)
         _ = p
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
                            responding=ex.responding)
