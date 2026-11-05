@@ -129,7 +129,19 @@ ROBUST_MODES: tuple[str, ...] = ("joint", "single")
 #: windows (``opponent.ResponseProfile``): the ``income`` model, the ``save`` / ``up1`` tiers and the recorded pro
 #: responses buy; ``sell_buy`` sells and buys (kept when he has shown either). Powers / abilities are never skipped.
 OBSERVED_KINDS: dict[str, tuple[str, ...]] = {"income": ("buy",), "save": ("buy",), "up1": ("buy",),
-                                              "pro": ("buy",), "sell_buy": ("buy", "sell")}
+                                              "pro": ("buy",), "sell_buy": ("buy", "sell"), "takedown": ("buy",)}
+#: [takedown] loadout towers whose ability kills a MOAB-class bloon outright: type -> (path, tier, ability slot).
+#: Game data (engine.abilities.ability_slots): MonkeyBuccaneer 0-4 Monkey Pirates, slot 3, the harpoon
+#: (projectiles._cutoff_now, CHarpoon::OnCutOffEnd: Damage 20000 + Kill). Apprentice 0-4 (slot 5, Summon Phoenix)
+#: is a damage ability, not a takedown; Ace has no ability slot at any legal tier. e10_match14_ceramic: all four
+#: BFB orders (t24072 / t25341 / t27096 / t28045) were taken down by a Buccaneer placed at the spawn, 0-4, harpoon,
+#: sold ~100 ticks later.
+TAKEDOWN_TOWERS: dict[str, tuple[int, int, int]] = {"MonkeyBuccaneer": (1, 4, 3)}
+#: [takedown] ticks between the takedown set's steps, and from the harpoon to the resale
+TAKEDOWN_STEP_TICKS = 30
+TAKEDOWN_SELL_TICKS = 100
+#: [takedown] bloon name prefixes of the MOAB class (a plan with one of them triggers the set)
+MOAB_CLASS: tuple[str, ...] = ("MOAB", "BFB", "ZOMG", "DDT")
 #: reactions kept whatever the profile (``kill.observed_profile.keep``; default: sell_buy, the analysis's
 #: "frozen + sell_buy verdict only" for a defender who never bought during a rush)
 OBSERVED_KEEP: tuple[str, ...] = ("sell_buy",)
@@ -162,7 +174,7 @@ def observed_filter(sets: Sequence[tuple[str, ...]], profile: Mapping[str, Any] 
     for s in sets:
         s = tuple(s)
         head = s[0] if s else ""
-        if head in ("save", "up1") or head.startswith("pro:"):
+        if head in ("save", "up1", "takedown") or head.startswith("pro:"):
             if unshown(head):
                 notes.append(f"set {'+'.join(s)} skipped for the observed profile ({why})")
                 continue
@@ -633,12 +645,42 @@ class KillFinder:
             # [dec-rush] the defender's best single reaction it can afford (each available reaction alone: a power
             # with a use left, sell-and-upgrade with its real cash, the income model building from cash and income
             # at the reaction delay); the joint set of every reaction at once is not a move one human makes in time
-            return self._observed(tuple((r,) for r in self.reactions) + self.save_sets() + self.pro_sets())
+            return self._observed(tuple((r,) for r in self.reactions) + self.save_sets() + self.pro_sets()
+                                  + self.takedown_sets())
         out = [self.reactions]
         # (the defender model off -- no placements, no lookahead -- keeps the joint set alone: the rule before)
         if "income" in self.reactions and "sell_buy" in self.reactions and (self.places or self.defender_forks):
             out.append(tuple(r for r in self.reactions if r != "sell_buy"))
-        return self._observed(tuple(out) + self.save_sets() + self.pro_sets())
+        return self._observed(tuple(out) + self.save_sets() + self.pro_sets() + self.takedown_sets())
+
+    def takedown_type(self) -> str | None:
+        """[takedown] The defender's loadout tower with a MOAB-takedown ability (:data:`TAKEDOWN_TOWERS`), or None."""
+        gd = getattr(self, "gd", None)
+        return next((t for t in getattr(self, "defender_towers", ()) or ()
+                     if t in TAKEDOWN_TOWERS and gd is not None and t in gd.towers), None)
+
+    def takedown_sets(self) -> tuple[tuple[str, ...], ...]:
+        """[takedown] ``("takedown",)`` when his loadout holds a takedown tower and the building defender is
+        modelled (``income`` / ``places``): e10_match14_ceramic, four BFB kills judged robust by every set were each
+        taken down by a Buccaneer placed at the spawn, tiered to 0-4, the harpoon fired and the ship sold. The set
+        only acts against a plan with a MOAB-class send (:meth:`_takedown_plan`); its affordability is the
+        ``unaffordable`` rule's (his cash + payouts + resale)."""
+        if self.takedown_type() is None or not ("income" in getattr(self, "_requested", ()) or self.places):
+            return ()
+        return (("takedown",),)
+
+    def _takedown_plan(self, plan: RushPlan | None) -> bool:
+        """[takedown] ``plan`` sends a MOAB-class bloon (:data:`MOAB_CLASS`)."""
+        if plan is None or not plan.sends:
+            return False
+        for s in plan.sends:
+            try:
+                b = str(self.gd.send(s.bloonset).bloon)
+            except Exception:  # noqa: BLE001 -- an unknown set is not a blimp
+                continue
+            if b.upper().startswith(MOAB_CLASS):
+                return True
+        return False
 
     def set_profile(self, profile: Mapping[str, Any] | None) -> None:
         """[kill.observed_profile] The opponent's observed rush response profile (``opponent.ResponseProfile.kw``;
@@ -936,6 +978,10 @@ class KillFinder:
             st.inc_next = max(plan.first_spawn_tick, start) + delay + 2
         if plan is not None and "abilities" in reactions:  # [dec-kill-human] ready tower abilities from the reaction on
             st.abil_next = max(plan.first_spawn_tick, start) + delay
+        if plan is not None and "takedown" in reactions and self._takedown_plan(plan):
+            # [takedown] place / tier / harpoon / sell from the first spawn (+ the delay) on (:meth:`_takedown_step`)
+            st.td = {"next": max(plan.first_spawn_tick, start) + delay, "tid": None, "fired": None, "eco_sold": False,
+                     "done": False}
         try:
             self._drive(st, plan, end)
         except NativeRequired as e:
@@ -1200,7 +1246,11 @@ class KillFinder:
                 for u in _ability_actions(r.state, self.gd, d, ready_only=True):
                     sa = r.submit(d, u)
                     st.out_seq[sa.seq] = (-1, d, u, ("react", 0))
+            if st.td is not None and not st.td["done"] and now >= st.td["next"]:
+                self._takedown_step(st, now)
             nxt = ev[st.ei][0] if st.ei < len(ev) else end
+            if st.td is not None and not st.td["done"]:
+                nxt = min(nxt, st.td["next"])
             if st.inc_next is not None:
                 nxt = min(nxt, st.inc_next)
             if st.abil_next is not None:
@@ -1248,6 +1298,81 @@ class KillFinder:
         if st.verdict == "unresolved" and (plan is None or (st.sends_in() and st.gone(d, self.attacker))):
             st.verdict = "held"  # no rush, or the rush is gone exactly at the horizon
 
+    def _takedown_step(self, st: "_KillRun", now: int) -> None:
+        """[takedown] One step of the takedown cycle (e10_match14_ceramic t25339-t25731): place his takedown tower at
+        his best spot (``placement_candidates``), tier it on the ability path as his cash allows (one eco tower sold
+        once when short, as he sold a 2-0 farm), fire the ability once it is ready with a sent bloon alive, sell the
+        tower :data:`TAKEDOWN_SELL_TICKS` later. Every action is a real fork input (refused when unaffordable)."""
+        from bloonsim.data.upgrades import tiers_of
+        from bloonsim.engine.abilities import ability_ready
+        from bloonsim.match.actions import SellTower, UpgradeTower, UseAbility
+
+        td = st.td
+        td["next"] = now + TAKEDOWN_STEP_TICKS
+        d, gd, r = self.side, self.gd, st.r
+        typ = self.takedown_type()
+        if typ is None:
+            td["done"] = True
+            return
+        path, tier, slot = TAKEDOWN_TOWERS[typ]
+        ms = r.state
+        cash = float(r.cash(d))
+        sd = ms.sides[d]
+
+        def submit(x: Any, label: str) -> None:
+            sa = r.submit(d, x)
+            st.out_seq[sa.seq] = (-1, d, x, ("react", 0))
+            st.choices.append((now, f"takedown:{label}"))
+
+        def eco_sale() -> None:
+            if td["eco_sold"]:
+                return
+            sells = self._sell_buy_actions(ms)[0][:1]
+            if sells:
+                td["eco_sold"] = True
+                submit(sells[0], f"sell_eco:{sells[0].tower_id}")
+
+        if td["tid"] is None or td["tid"] not in sd.towers:
+            base = self._ms.sides[d].towers
+            new = [int(t.id) for t in sd.towers.values()
+                   if t.kind == "tower" and t.type_name == typ and t.id not in base]
+            if new:
+                td["tid"] = new[0]
+            elif td["fired"] is not None:
+                td["done"] = True
+                return
+            else:
+                cands = placement_candidates(ms, gd, d, (typ,))
+                if not cands:
+                    td["done"] = True
+                    return
+                if cands[0][0] <= cash:
+                    submit(cands[0][1], "place:" + typ)
+                else:
+                    eco_sale()
+                return
+        t = sd.towers[td["tid"]]
+        if td["fired"] is not None:
+            if now >= td["fired"] + TAKEDOWN_SELL_TICKS:
+                submit(SellTower(int(t.id)), f"sell:{t.id}")
+                td["done"] = True
+            return
+        p = list(tiers_of(tuple(t.upgrade_seq)))
+        if p[path] < tier:
+            pm = float(gd.rules.price_modifier)
+            prices = gd.towers[typ].upgrade_prices[path]
+            k, left = p[path], cash
+            while k < tier and k < len(prices) and float(prices[k]) * pm <= left:
+                left -= float(prices[k]) * pm
+                submit(UpgradeTower(int(t.id), path), f"tier:{t.id}.{path}")
+                k += 1
+            if k < tier:
+                eco_sale()
+            return
+        if ability_ready(t, slot) and r.sent_alive(d):
+            submit(UseAbility(int(t.id), slot), f"fire:{t.id}.{slot}")
+            td["fired"] = now
+
     def _lookahead(self, st: "_KillRun", plan: RushPlan | None, end: int, opts: Mapping[str, Sequence[Any]]) -> str:
         """The defender's choice among its purchase options (``up`` / ``big`` / ``place``: :meth:`_drive`): one
         sub-fork per option (a clone of the fork now, the option bought, the rest played with the cheaper rule and no
@@ -1279,7 +1404,7 @@ class _KillRun:
 
     __slots__ = ("r", "ev", "ei", "out_seq", "bought", "rejected", "leak", "death", "stop", "verdict", "note",
                  "sent_total", "lives0", "inc_next", "inc_min", "place_min", "look", "subforks", "sub_ticks",
-                 "choices", "abil_next", "save")
+                 "choices", "abil_next", "save", "td")
 
     def __init__(self, r: Any, ev: list, sent_total: int, lives0: int, stop: Any) -> None:
         self.r = r
@@ -1304,6 +1429,7 @@ class _KillRun:
         self.choices: list[tuple[int, str]] = []
         self.abil_next: int | None = None  # next ``abilities`` check (None: no ability reaction)
         self.save = False  # [m9] the ``save`` reaction: cash kept for his dearest reachable next tier
+        self.td: dict[str, Any] | None = None  # [takedown] the takedown cycle's state (None: no takedown set)
 
     def clone(self) -> "_KillRun":
         c = _KillRun.__new__(_KillRun)
@@ -1314,6 +1440,7 @@ class _KillRun:
         c.out_seq = dict(self.out_seq)
         c.rejected = list(self.rejected)
         c.choices = list(self.choices)
+        c.td = dict(self.td) if self.td is not None else None
         c.subforks = c.sub_ticks = 0
         return c
 
