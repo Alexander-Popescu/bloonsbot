@@ -61,7 +61,8 @@ def _armed(gd, ms, cash, **cfg_kw):
 def test_match5_t3419_sale_is_the_last_resort_under_the_rule(gd):
     """t3419 (round 4, $433, RedGroup1 waves on our track): the only non-economy tower is the Sub the sale upgrades,
     so no other sale covers the $817 the upgrades lack: under the rule (rush on the field + cash short + no
-    non-economy sale covers it) the farm sale still goes. The rule does not stop this one; it is recorded."""
+    non-economy sale covers it) the farm sale still goes with the forecast unknown (a fork's policy); the live
+    arming's forecast stops it (dec-farm-2: test_match5_t3419_no_sale_for_a_5_life_leak)."""
     from bloonsim.decision.reactions import ReactionView
     from bloonsim.match.scenario import TowerSpec
 
@@ -91,6 +92,88 @@ def test_a_non_economy_sale_that_covers_the_shortfall_keeps_the_farm(gd):
     assert _sells(acts) == []
     assert any(type(a).__name__ == "UpgradeTower" for a in acts)
     assert any("non-economy sale" in str(x) for x in pol.log)
+
+
+def _t3419(gd, **cfg_kw):
+    from bloonsim.match.scenario import TowerSpec
+
+    ms = _state(gd, 433.0, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=(0,)),
+                                   TowerSpec("BananaFarm", *FARM, upgrade_seq=(0,))))
+    return ms, _armed(gd, ms, 433.0, **cfg_kw)
+
+
+def _fire(pol, r, t0, loss, lethal, collected=None):
+    from bloonsim.decision.reactions import ReactionView
+
+    pol.arm((r,), t0, pol.trigger, loss=loss, lethal=lethal)
+    if collected:
+        pol.collected.update(collected)
+    return pol.decide(ReactionView(tick=t0 + 6, lives=150, started=[120], names=["RedGroup1"], cash=433.0))
+
+
+@pytest.mark.needs_game_data
+def test_match5_t3419_no_sale_for_a_5_life_leak(gd):
+    """[dec-farm-2] t3419: the no-fix forecast loses 5 of 150 lives (< react.sell_min_loss 25, not lethal): no
+    sale, the upgrades go out from the $433 on hand, the leak is accepted."""
+    ms, (pol, r, t0) = _t3419(gd, sell_min_loss=25.0, farm_sell_before_payback=False)
+    acts = _fire(pol, r, t0, 5.0, False)
+    assert _sells(acts) == []
+    ups = [a for a in acts if type(a).__name__ == "UpgradeTower"]
+    assert ups and r.buy_min <= 433.0
+    assert any("leak 5 lives < 25: no sale" in str(x) for x in pol.log)
+
+
+@pytest.mark.needs_game_data
+def test_farm_not_paid_back_is_kept_unless_lethal(gd):
+    """[dec-farm-2] A 40-life forecast (above the threshold, not lethal): the 1-0 farm ($1,500 spent, $1,200 sell +
+    $225 bananas) is not paid back: kept. Lethal: sold. Paid back (bananas $300): sold."""
+    for loss, lethal, bananas, sold in ((40.0, False, 225.0, 0), (150.0, True, 225.0, 1), (40.0, False, 300.0, 1)):
+        ms, (pol, r, t0) = _t3419(gd, sell_min_loss=25.0, farm_sell_before_payback=False)
+        farm = next(tid for tid, _ in r.sell_values)
+        assert dict(r.eco_spent)[farm] == pytest.approx(1500.0, abs=1.0)
+        acts = _fire(pol, r, t0, loss, lethal, {farm: bananas})
+        assert len(_sells(acts)) == sold, (loss, lethal, bananas)
+
+
+@pytest.mark.needs_game_data
+def test_pro_behaviour_sets_the_sale_rules(gd):
+    ms = _state(gd, 1150.0, round_=1, towers=())
+    p = _line_player(gd, ms)
+    assert p.reactions.cfg.sell_min_loss == 25.0 and p.reactions.cfg.farm_sell_before_payback is False
+
+
+@pytest.mark.needs_game_data
+def test_match5_step6_binds_to_the_placed_farm_and_fires_once(gd):
+    """[dec-farm-2] Match 5 round 20: step 6 (place farm t4) issued, no result before the pending timeout, the farm
+    stands 3 px from the issued spot: the step binds to it, is done, and does not reopen (was a second farm at
+    t22282)."""
+    from bloonsim.match.actions import PlaceTower
+    from bloonsim.match.scenario import TowerSpec
+    from bloonsim.players.scripted import PENDING_TIMEOUT_TICKS, _Pending
+
+    second = (89.4, 199.9)
+    ms = _state(gd, 3000.0, round_=6, towers=(TowerSpec("BananaFarm", *FARM, upgrade_seq=(0, 0)),
+                                             TowerSpec("BananaFarm", *second, upgrade_seq=())))
+    p = _line_player(gd, ms)
+    for i in range(6):
+        p._step_done[i] = True
+    obs = _obs(gd, ms)
+    s6 = p.cfg.build[6]
+    assert s6.kind == "place" and s6.tower == "BananaFarm"
+    first = next(t for t in obs.my_board.towers if abs(t.x - FARM[0]) < 1.0)
+    p._refs[p.cfg.build[0].ref] = first.id
+    issue = int(obs.tick) - PENDING_TIMEOUT_TICKS - 100
+    p._pending.append(_Pending(PlaceTower("BananaFarm", second[0] + 3.0, second[1]), issue, "place", cost=1100.0,
+                               step=6, ref=s6.ref))
+    p._tower_seen = {first.id: issue - 1}
+    p._ingest(obs)
+    assert not any(x.kind == "place" for x in p._pending)  # timed out, as live
+    two = next(t for t in obs.my_board.towers if t.id != first.id)
+    assert p._refs[s6.ref] == two.id and p._step_done[6]
+    i, _, _ = p._line_open(obs)
+    assert i != 6
+    p._ingest(obs)
+    assert p._step_done[6] and p._line_open(obs)[0] != 6
 
 
 def _line_player(gd, ms, behaviour="pro"):
