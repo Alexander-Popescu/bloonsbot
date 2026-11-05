@@ -232,6 +232,11 @@ def empty_board_fix(gd: Any, inp: dict[str, Any] | None, rep: Any, fix_rep: Any,
 #: Decisions are the player's own spend decisions (its ``think_every_ticks`` cadence; live about one a second).
 ENACT_KNOBS: dict[str, float] = {
     "spot_px": 12.0,  # a failed placement's spot: no candidate within this many px of it is tried again
+    # [dec-placement-water] a placement the client's ghost refused (red at the spot: the client's own can-place
+    # verdict, E10 match 5): the spot and its footprint neighbourhood (this many footprint diameters, at least
+    # spot_px) are bad for that tower this match; ghost_ban ghost refusals of one tower: unplaceable ban_decisions
+    "ghost_spot_scale": 1.0,
+    "ghost_ban": 2,
     "tower_substitute": 2,  # failed placements of one tower type: the next placement is another tower
     "tower_ban": 3,  # failed placements of one tower type: it is unplaceable for ban_decisions decisions
     "ban_decisions": 20,
@@ -327,6 +332,11 @@ class EnactMemory:
         self.fails: dict[tuple[str, Any], EnactFail] = {}
         self.tower_fails: dict[str, int] = {}
         self.spots: dict[str, list[tuple[float, float]]] = {}
+        self.spot_r: dict[str, list[float]] = {}  # [dec-placement-water] per failed spot: its exclusion radius
+        self.ghost_fails: dict[str, int] = {}  # [dec-placement-water] ghost refusals per tower this match
+        #: [dec-placement-water] tower -> placement footprint (``SearchPlayer`` sets the map geometry's): a ghost
+        #: refusal's neighbourhood radius
+        self.footprints: dict[str, Any] = {}
         self.place_streak = 0
         self.pauses = 0
         self.paused_until = -1
@@ -372,8 +382,21 @@ class EnactMemory:
         return self.paused() or self.banned_now(tower)
 
     def near_failed(self, tower: str, p: tuple[float, float]) -> bool:
-        r = float(self.k["spot_px"])
-        return any(math.hypot(float(p[0]) - x, float(p[1]) - y) <= r for x, y in self.spots.get(tower, ()))
+        r0 = float(self.k["spot_px"])
+        rs = self.spot_r.get(tower, ())
+        return any(math.hypot(float(p[0]) - x, float(p[1]) - y) <= (rs[i] if i < len(rs) else r0)
+                   for i, (x, y) in enumerate(self.spots.get(tower, ())))
+
+    def ghost_radius(self, tower: str) -> float:
+        """[dec-placement-water] The neighbourhood a ghost refusal bans: ``ghost_spot_scale`` footprint diameters
+        (circle: 2 x PlacementRadius; rect: the longer side), at least ``spot_px``: a candidate inside it overlaps the
+        refused footprint, so it is not "another spot" (match 5 retried 16 px away)."""
+        r0 = float(self.k["spot_px"])
+        fp = self.footprints.get(tower)
+        if fp is None:
+            return r0
+        d = 2.0 * float(fp.radius) if fp.use_radius else max(float(fp.w), float(fp.h))
+        return max(r0, d * float(self.k["ghost_spot_scale"]))
 
     def blocked_sets(self) -> set[str]:
         return {k[1] for k, until in self.blocked.items()
@@ -491,11 +514,19 @@ class EnactMemory:
 
     def _place_fail(self, a: Any, reason: str, tick: int) -> None:
         t = str(a.tower)
+        ghost = "placement ghost is red" in reason
+        r = self.ghost_radius(t) if ghost else float(self.k["spot_px"])
         self.spots.setdefault(t, []).append((float(a.x), float(a.y)))
+        rs = self.spot_r.setdefault(t, [])
+        rs.extend([float(self.k["spot_px"])] * (len(self.spots[t]) - 1 - len(rs)))
+        rs.append(r)
         n = self.tower_fails[t] = self.tower_fails.get(t, 0) + 1
+        g = self.ghost_fails[t] = self.ghost_fails.get(t, 0) + int(ghost)
         self.place_streak += 1
         what = f"PlaceTower {t} at ({float(a.x):.0f},{float(a.y):.0f}) failed ({reason[:70]}): failure {n} of {t}"
-        if n >= self._knob("tower_ban"):
+        if ghost:
+            what += f" (ghost refusal {g}: no {t} within {r:.0f} px of it this match)"
+        if n >= self._knob("tower_ban") or (ghost and g >= self._knob("ghost_ban")):
             until = self.banned[t] = self.decision + self._knob("ban_decisions")
             self.substitute.discard(t)
             self.note(tick, f"{what}; {t} unplaceable until decision {until}")
@@ -4705,6 +4736,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         inbox, self._enact_inbox = self._enact_inbox, []
         tick = int(obs.tick)
+        geom = getattr(self.knowledge, "geometry", None)
+        if not m.footprints and geom is not None:
+            m.footprints = dict(geom.footprints)  # [dec-placement-water] a ghost refusal's neighbourhood radius
         for r in inbox:
             m.record(r, tick)
             if r.status != "ok":
