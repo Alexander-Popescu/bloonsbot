@@ -327,6 +327,27 @@ def state(t: "TowerState") -> AirState | None:
     return st if isinstance(st, AirState) else None
 
 
+def restore_flight(t: "TowerState", *, mode: int, path_index: int, on_path: bool, dist: float,
+                   vel: tuple[float, float]) -> AirState | None:
+    """[m15-r26] Put an imported aircraft back on its recorded flight state (the recorder's v4 aircraft record:
+    ``mode`` +0x340, ``path_index`` +0x360, ``on_path`` +0x364, ``dist`` +0x368, ``vel_x/y`` +0x36c). An aircraft
+    created by the importer starts a fresh :class:`AirState` (``dist`` 0, ``vel`` 0): its first :func:`_on_path`
+    step then places it at the path's start point, a jump from the recorded position (e10_match15_ceramic slot 0,
+    frame 36012: the Ace plane at (57.7, 112.8), ``dist`` 2.34 on path 0, was at (156.7, 160.1) 30 ticks later in
+    the fork while the game's plane flew (70.9, 152.2)), so its dart rings cross the track at the wrong times (the
+    sim's darts hit the round-26 Ceramics 20 times by 36168 against the game's 9 pierce drops by 36200). Returns
+    the state, or None for a tower without one (no change)."""
+    st = state(t)
+    if st is None:
+        return None
+    st.mode = int(mode)
+    st.path_index = int(path_index)
+    st.on_path = bool(on_path)
+    st.dist = f32(float(dist))
+    st.vel = (f32(float(vel[0])), f32(float(vel[1])))
+    return st
+
+
 def _field(gd: "GameData", t: "TowerState", name: str, default: Any) -> Any:
     from bloonsim.engine.towers import tower_field
 
