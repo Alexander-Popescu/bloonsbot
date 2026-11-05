@@ -329,6 +329,16 @@ class ReactionConfig:
     #: tower is the last thing sold: no eco sale while one non-economy tower the reaction does not buy for
     #: (``Reaction.other_cover``) is worth the cash the purchases lack (behaviour key ``farm.sell_last``)
     farm_sell_last: bool = False
+    #: [dec-farm-2, owner after E10 match 5: "why sell before profit is made?"; t3419 sold the farm against a forecast
+    #: of 5 lives lost] proportionality under the sell gate: a SellTower (any tower) goes out only when the arming's
+    #: no-fix forecast loses at least this many lives or is lethal (:meth:`ReactionPolicy.arm` ``loss`` /
+    #: ``lethal``); below it the purchases go out as the cash allows and the leak is accepted. 0 = off; a forecast
+    #: unknown (a fork's policy, an arming without one) keeps the rule before (behaviour key ``react.sell_min_loss``)
+    sell_min_loss: float = 0.0
+    #: [dec-farm-2] False: an eco tower is never sold before it has paid back (bananas collected
+    #: ``ReactionPolicy.collected`` + its sell value >= the cash spent on it) unless the forecast is lethal
+    #: (behaviour key ``farm.sell_before_payback``; True = the rule before)
+    farm_sell_before_payback: bool = True
     # ---- power scarcity (DESIGN "Power scarcity"; ``bounds.json`` ``power_policy``, read by :meth:`from_script`;
     # the defaults here are off, so a bare ReactionConfig() keeps the rules before 2026-10-19 branch dec-powers) ----
     #: power reactions fire only on the judged rush: the finder sets ``Trigger.power_price`` / ``power_classes``
@@ -444,6 +454,15 @@ class Reaction:
     #: [dec-farm-policy] the largest sell value of one non-economy tower the reaction's actions do not touch (the
     #: sale that would cover the shortfall instead of the farm: ``ReactionConfig.farm_sell_last``)
     other_cover: float = 0.0
+    #: [dec-farm-2] the eco sells' (tower id, cash spent on the tower), the payback rule's basis
+    #: (``ReactionConfig.farm_sell_before_payback``)
+    eco_spent: tuple[tuple[int, float], ...] = ()
+
+
+def _eco_spent(ms: "MatchState", side: int, ids: Iterable[int]) -> tuple[tuple[int, float], ...]:
+    """[dec-farm-2] (tower id, ``total_spent``) of ``side``'s towers ``ids`` (in that order)."""
+    towers = ms.sides[side].towers
+    return tuple((int(i), float(towers[i].total_spent)) for i in ids if i in towers)
 
 
 def _other_cover(ms: "MatchState", gd: "GameData", side: int, eco: Iterable[str], actions: Iterable[Any]) -> float:
@@ -543,7 +562,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 cash_need=max(0.0, float(prices[0]) - sum(v for _, v in sv)),
                                 sell_values=tuple((int(tid), float(v)) for tid, v in sv),
                                 buy_cost=float(sum(prices)), buy_min=float(prices[0]),
-                                other_cover=_other_cover(ms, gd, side, eco, ups)))
+                                other_cover=_other_cover(ms, gd, side, eco, ups),
+                                eco_spent=_eco_spent(ms, side, (tid for tid, _ in sv))))
         if cfg.sell_rush_only:
             # [dec-farm] the same upgrades from the cash alone (no sale): the vulnerability finder's joint set takes
             # this one and arms the selling one only when the forks show the cash-only set breaks
@@ -577,7 +597,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 + float(cfg.price_buy_per_sell) * len(sells_needed), cost=cost,
                                 note=f"{len(sells_needed)} eco sells", cash_need=max(0.0, cost - freed),
                                 sell_values=tuple(sold), buy_cost=cost, buy_min=cost,
-                                other_cover=_other_cover(ms, gd, side, eco, c.actions)))
+                                other_cover=_other_cover(ms, gd, side, eco, c.actions),
+                                eco_spent=_eco_spent(ms, side, (tid for tid, _ in sold))))
     out.sort(key=lambda r: (r.price, r.key))
     return out
 
@@ -942,6 +963,12 @@ class ReactionPolicy:
         self._rbe: dict[str, int] = {}
         #: live: the waves of unknown first tick (an interval spawn modifier, M6) seen once (:class:`IntervalHeads`)
         self.heads = IntervalHeads(gd)
+        #: [dec-farm-2] the arming's no-fix forecast (lives lost, lethal; None = unknown: a fork's copy, an arming
+        #: without one), read by the proportionality and payback rules of :meth:`gated`
+        self.forecast_loss: float | None = None
+        self.forecast_lethal = False
+        #: [dec-farm-2] bananas collected per eco tower id (fed by the caller when known; missing = 0)
+        self.collected: dict[int, float] = {}
 
     # ---- trigger helpers ----
     def bloon_of(self, bloonset: str) -> str:
@@ -1030,6 +1057,26 @@ class ReactionPolicy:
 
         if not self.rush_on_field():
             return tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min), "no rush on the field: no sale"
+        loss, lethal = self.forecast_loss, bool(self.forecast_lethal)
+        if loss is not None and not lethal and float(self.cfg.sell_min_loss) > 0 \
+                and float(loss) < float(self.cfg.sell_min_loss):
+            # [dec-farm-2] proportionality: no SellTower of any tower for a leak below the threshold
+            return (tuple(a for a in r.actions if type(a).__name__ != "SellTower"), float(r.buy_min),
+                    f"leak {float(loss):.0f} lives < {float(self.cfg.sell_min_loss):.0f}: no sale")
+        if loss is not None and not lethal and not self.cfg.farm_sell_before_payback:
+            spent = dict(r.eco_spent)
+            unpaid = {tid for tid, v in r.sell_values
+                      if float(self.collected.get(tid, 0.0)) + float(v) < spent.get(tid, 0.0) - 1e-6}
+            if unpaid:
+                # [dec-farm-2] payback: an eco tower not yet paid back is not sold short of a lethal forecast
+                ids = ids - unpaid
+                r = replace(r, actions=tuple(a for a in r.actions
+                                             if not (type(a).__name__ == "SellTower" and int(a.tower_id) in unpaid)),
+                            sell_values=tuple(x for x in r.sell_values if x[0] not in unpaid))
+                self.log.append(PolicyLog(self._obs_tick, f"sell gate {r.key}: {len(unpaid)} eco not paid back "
+                                                          f"(forecast {float(loss):.0f} lives, not lethal): kept"))
+                if not r.sell_values:
+                    return r.actions, float(r.buy_min), "eco not paid back: no sale"
         if avail is None:
             return r.actions, float(r.cash_need), ""
         short = float(r.buy_cost) - float(avail)
@@ -1051,11 +1098,13 @@ class ReactionPolicy:
         return acts, max(0.0, float(r.buy_min) - freed), note
 
     # ---- arming ----
-    def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: "float | Trigger | None" = None) -> None:
+    def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: "float | Trigger | None" = None, *,
+            loss: float | None = None, lethal: bool = False) -> None:
         """Arm ``reactions`` from ``from_tick`` on (replaces the armed set; actions already issued keep their
         retries). ``gate_rbe``: the arming's :class:`Trigger` (the finder's, the same in its forks), or the RBE
         threshold of an RBE-only trigger (at least ``cfg.min_rbe``; the finder scales it with the rushes it judged,
-        so eco sends do not fire the reactions).
+        so eco sends do not fire the reactions). [dec-farm-2] ``loss`` / ``lethal``: the arming's no-fix forecast
+        (lives lost without reactions, and whether that kills us; None = unknown) for :meth:`gated`.
 
         Outside a response a new trigger is needed. **During a response** (the previous set triggered within
         ``window_s``: a think that ran on the rush itself, e.g. the rush-event re-check, applies its result while the
@@ -1070,7 +1119,9 @@ class ReactionPolicy:
         self.trigger = self._as_trigger(gate_rbe)
         self.gate_rbe = self.trigger.rbe
         self._next_arm = None
-        gate = (f"gate {self.gate_rbe:.0f}" if self.trigger.kind == "rbe"
+        self.forecast_loss = None if loss is None else float(loss)
+        self.forecast_lethal = bool(lethal)
+        gate =(f"gate {self.gate_rbe:.0f}" if self.trigger.kind == "rbe"
                 else f"gate {self.gate_rbe:.0f} trigger {self.trigger.describe()}")
         self.power_wait = ()  # recomputed when the new set fires
         self._rejudge_cash_wait(t, carry)
@@ -1155,6 +1206,8 @@ class ReactionPolicy:
         p._next_arm = self._next_arm
         p._pending, p._obs_tick, p._rbe = list(self._pending), self._obs_tick, self._rbe
         p.heads = self.heads.copy()
+        # [dec-farm-2] a fork judges what a reaction set can hold: the live forecast's sale rules are not its own
+        p.forecast_loss, p.forecast_lethal, p.collected = None, False, dict(self.collected)
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)

@@ -946,6 +946,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.opponent import OpponentModel
 
         self._init_search_state()
+        #: [dec-farm-2] line place steps issued and not bound yet: ref -> (step, PlaceTower, issue tick); and the tick
+        #: each own tower id was first seen (:meth:`_bind_placed`)
+        self._place_track: dict[str, tuple[int, Any, int]] = {}
+        self._tower_seen: dict[int, int] = {}
         if hasattr(self.arbiter, "reset"):  # [train-macro] the margin arbiter's running option
             self.arbiter.reset()
         if self.think_runner is None or isinstance(self.think_runner, InlineRunner):
@@ -3244,13 +3248,32 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
             abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",),
-            sell_rush_only=self._sell_rush_only(), farm_sell_last=bool(self._farm_key("sell_last", False)))
+            sell_rush_only=self._sell_rush_only(), farm_sell_last=bool(self._farm_key("sell_last", False)),
+            sell_min_loss=float(self._react_key("sell_min_loss", 25.0)),
+            farm_sell_before_payback=bool(self._farm_key("sell_before_payback", True)))
         return ReactionPolicy(self._gd_(), me, rc)
 
     # ---- [dec-farm-policy] the farm rules (behaviour block ``farm``; absent = the rules before) ----
     def _farm_key(self, key: str, default: Any = None) -> Any:
         b = getattr(self, "behaviour", None)
         return b.get(f"farm.{key}", default) if b is not None else default
+
+    def _react_key(self, key: str, default: Any = None) -> Any:
+        """[dec-farm-2] Behaviour key ``react.<key>`` (``react.sell_min_loss``: the proportionality threshold)."""
+        b = getattr(self, "behaviour", None)
+        v = b.get(f"react.{key}", default) if b is not None else default
+        return default if v is None else v
+
+    @staticmethod
+    def _forecast(rep: Any) -> tuple[float | None, bool]:
+        """[dec-farm-2] The no-fix forecast of a vulnerability report: the worst lives lost by a judged plan's
+        no-reaction fork (``RushVuln.base``) and whether one kills us; (None, False) without a fork."""
+        bases = [v.base for v in getattr(rep, "vulns", ()) or () if getattr(v, "base", None) is not None]
+        if not bases:
+            return None, False
+        lethal = any(b.death_tick is not None or (b.lives_before > 0 and b.lives_lost >= b.lives_before)
+                     for b in bases)
+        return float(max(b.lives_lost for b in bases)), lethal
 
     def _line_open(self, obs: "Observation") -> tuple[int | None, bool, bool]:
         """``LineMixin._line_open`` with the farm rules (owner after E10 match 5: "if farming is the eco method do
@@ -4025,7 +4048,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 rep, fix, event, tol, early_accept, needed_by = (*d.payload, False, None)[:6]
                 react = bool(d.payload[6]) if len(d.payload) > 6 else False  # [dec-threat-classes] a react fix
                 if self.reactions is not None:
-                    self.reactions.arm(rep.armed, obs.tick, rep.trigger if rep.trigger is not None else rep.gate_rbe)
+                    loss, lethal = self._forecast(rep)
+                    self.reactions.arm(rep.armed, obs.tick, rep.trigger if rep.trigger is not None else rep.gate_rbe,
+                                       loss=loss, lethal=lethal)
                 self._accept_leaks(obs, rep, fix, tol)
                 if event is not None:
                     left = min(((v.outcome or v.base).lives_before - (v.outcome or v.base).lives_lost
@@ -4852,7 +4877,50 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if len(keep) != len(res):
                     obs = replace(obs, action_results=tuple(keep))
             self._enact_stale(obs)
+        track = getattr(self, "_place_track", None)
+        if track is not None:
+            for p in self._pending:
+                if p.kind == "place" and p.step is not None and p.ref and p.ref not in track:
+                    track[p.ref] = (int(p.step), p.action, int(p.tick))
         super()._ingest(obs)
+        if track is not None:
+            self._bind_placed(obs)
+
+    def _bind_placed(self, obs: "Observation") -> None:
+        """[dec-farm-2] A line place step whose tower ref did not resolve after its placement (E10 match 5: step 6's
+        result never came, the pending timed out at 600 ticks, the spot match is 1 px and the State's farm stood
+        elsewhere by a few px: the step reopened and placed a second farm at t22282) binds to the placed tower: an own
+        tower of the step's type no ref names, first seen at or after the issue tick, the nearest to the issued spot
+        (ties by id). Bound, the step is done and never reopens; a result carrying the tower id binds first (the
+        scripted ``_on_result``). A placement that never shows within twice the pending timeout is forgotten."""
+        from bloonsim.players.scripted import PENDING_TIMEOUT_TICKS
+
+        track: dict[str, tuple[int, Any, int]] = self._place_track
+        seen = self._tower_seen
+        towers = tuple(obs.my_board.towers or ())
+        for t in towers:
+            seen.setdefault(int(t.id), int(obs.tick))
+        if not track:
+            return
+        taken = set(self._refs.values())
+        for ref, (step, a, tick) in list(track.items()):
+            if ref in self._refs or self._dead_refs.get(ref):
+                track.pop(ref, None)
+                continue
+            cands = [t for t in towers if t.type_name == a.tower and int(t.id) not in taken
+                     and seen.get(int(t.id), -1) >= tick]
+            if not cands:
+                if not any(p.kind == "place" and p.ref == ref for p in self._pending) and \
+                        int(obs.tick) - tick > 2 * PENDING_TIMEOUT_TICKS:
+                    track.pop(ref, None)  # never appeared: the step may be tried again (the rule before)
+                continue
+            t = min(cands, key=lambda c: (math.hypot(c.x - a.x, c.y - a.y), c.id))
+            self._refs[ref] = int(t.id)
+            taken.add(int(t.id))
+            self._step_done[step] = True
+            track.pop(ref, None)
+            self._note(f"tick {obs.tick}: step {step} bound {ref} to tower {t.id} ({a.tower}, "
+                       f"{math.hypot(t.x - a.x, t.y - a.y):.1f} px from the issued spot)")
 
     def _enact_stale(self, obs: "Observation") -> None:
         from bloonsim.players.scripted import PENDING_TIMEOUT_TICKS

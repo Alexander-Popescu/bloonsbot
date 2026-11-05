@@ -34,7 +34,8 @@
   "default": "",
   "trigger": "class",
   "eco_lookback_s": 120.0,
-  "note": "SearchConfig react_* aliases: the arming gates and trigger kind (reactions.Trigger). react_delay_s / react_stamp_ticks are latency modelling, not behaviour"
+  "sell_min_loss": 25,
+  "note": "SearchConfig react_* aliases: the arming gates and trigger kind (reactions.Trigger). react_delay_s / react_stamp_ticks are latency modelling, not behaviour. sell_min_loss (dec-farm-2, E10 match 5 t3419: the farm sold against a forecast of 5 lives lost): under react.sell_rush_only a SellTower goes out only when the arming's no-fix forecast loses at least this many lives or is lethal; below it the purchases go as the cash allows and the leak is accepted"
  },
  "leak_tolerance": {
   "lives": "0:35,10:15,13:5,22:0",
@@ -123,7 +124,8 @@
   "last_place_round": 13,
   "tier_before_next": 2,
   "sell_last": true,
-  "note": "2026-11-04 (branch dec-farm-policy; owner after E10 match 5: 'why sell before profit is made? why place two late game and not upgrade? if farming is the eco method do so early and confidently'). From the 285 pro matches (400 player-matches holding the farm): farm #1 placed round 1 (p50; p75 2), at 2-0 by round 5 (p50); farm #2 round 6, #3 round 8.5; the previous farm is at tier 2+ when the next goes down in 1,811 of 1,915 placements; the last farm placement p50 round 13 (game length p50 19, p25 13; a 2-0 farm pays back $3,000 / $420 = 7.1 rounds). last_place_round: a line step placing an eco tower after this round is skipped. tier_before_next: a line step placing an eco tower waits while one of ours stands below this tier on its best path (the line's own farm upgrade steps come first). sell_last: under react.sell_rush_only, no eco sale while one non-economy tower the reaction does not buy for is worth the cash its purchases lack"
+  "sell_before_payback": false,
+  "note": "sell_before_payback false (dec-farm-2): an eco tower is never sold before bananas collected + its sell value reach the cash spent on it, unless the no-fix forecast is lethal. 2026-11-04 (branch dec-farm-policy; owner after E10 match 5: 'why sell before profit is made? why place two late game and not upgrade? if farming is the eco method do so early and confidently'). From the 285 pro matches (400 player-matches holding the farm): farm #1 placed round 1 (p50; p75 2), at 2-0 by round 5 (p50); farm #2 round 6, #3 round 8.5; the previous farm is at tier 2+ when the next goes down in 1,811 of 1,915 placements; the last farm placement p50 round 13 (game length p50 19, p25 13; a 2-0 farm pays back $3,000 / $420 = 7.1 rounds). last_place_round: a line step placing an eco tower after this round is skipped. tier_before_next: a line step placing an eco tower waits while one of ours stands below this tier on its best path (the line's own farm upgrade steps come first). sell_last: under react.sell_rush_only, no eco sale while one non-economy tower the reaction does not buy for is worth the cash its purchases lack"
  },
  "eco": {
   "above_fix_hold": true,
