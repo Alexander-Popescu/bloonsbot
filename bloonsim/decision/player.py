@@ -3218,8 +3218,38 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
             abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",),
-            sell_rush_only=self._sell_rush_only())
+            sell_rush_only=self._sell_rush_only(), farm_sell_last=bool(self._farm_key("sell_last", False)))
         return ReactionPolicy(self._gd_(), me, rc)
+
+    # ---- [dec-farm-policy] the farm rules (behaviour block ``farm``; absent = the rules before) ----
+    def _farm_key(self, key: str, default: Any = None) -> Any:
+        b = getattr(self, "behaviour", None)
+        return b.get(f"farm.{key}", default) if b is not None else default
+
+    def _line_open(self, obs: "Observation") -> tuple[int | None, bool, bool]:
+        """``LineMixin._line_open`` with the farm rules (owner after E10 match 5: "if farming is the eco method do
+        so early and confidently"): a line step placing an eco tower after round ``farm.last_place_round`` (the pros'
+        p50 round of their last farm placement) is skipped, the line goes on; up to that round it waits while one
+        of our eco towers stands below tier ``farm.tier_before_next`` on its best path (the pros' previous farm is
+        at tier 2+ when the next goes down in 1,811 of 1,915 placements)."""
+        while True:
+            i, open_, urgent = super()._line_open(obs)
+            if i is None:
+                return i, open_, urgent
+            s = self.cfg.build[i]
+            eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
+            if s.kind != "place" or s.tower not in eco:
+                return i, open_, urgent
+            last = self._farm_key("last_place_round")
+            if last is not None and int(obs.round) > int(last):
+                self._skip(i, f"farm rule: round {int(obs.round)} is past farm.last_place_round {int(last)}")
+                continue
+            tier = self._farm_key("tier_before_next")
+            if tier is not None:
+                low = [t for t in self._my_towers(obs) if t.type_name in eco and max(t.p1, t.p2) < int(tier)]
+                if low:
+                    return i, False, False
+            return i, open_, urgent
 
     def _sell_rush_only(self) -> bool:
         """[dec-farm] Behaviour key ``react.sell_rush_only`` (default on; owner 2026-11-04: "you shouldnt sell if a

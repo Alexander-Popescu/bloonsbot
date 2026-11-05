@@ -119,6 +119,12 @@
  },
  "doc": "Pro defaults candidate (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 8, 2026-10-31): champion 0 (default.json) with spot_rank.book = 'pro' (maps_ai/book_pro.json, 589 pro spots from 285 pro-room matches, no scorer) and spot_rank.targeting = true (the book's targeting mode once the tower stands). The per-map loadout and the pro opening lines (plans/pro, six-purchase openings) come through the player spec 'loadout=map' (decision.loadouts + Planner.line_for), not through this file. Opponent priors are not attached (bounds fit: quantile decision open). Evaluated by the one paired run of section 6.4 against champion 0; registered in champions.json only if it wins. 2026-10-31 (branch dec-eco-above-holds, docs/strategy/results/pro_paired_2026-10-31.md 'Reading'): eco.above_fix_hold = true and eco.in_danger = true (rung 6 eco runs above a fix need's hold and in the no-fix danger pause; a fix being bought still blocks eco). 2026-11-01 (branch dec-eco-floor, docs/strategy/results/pro_eco_floor_2026-10-31.md): eco.floor = true (the line window's eco quota, EcoPolicy.sends_per_round, goes out right after the reactions, before every hold, except while sends are on our field or a kill order is out; the pro opening lines' steps are never urgent).",
  "note": "written by bloonsim.train.behaviours.write_behaviour from default (d67d84f9a3677718)",
+ "farm": {
+  "last_place_round": 13,
+  "tier_before_next": 2,
+  "sell_last": true,
+  "note": "2026-11-04 (branch dec-farm-policy; owner after E10 match 5: 'why sell before profit is made? why place two late game and not upgrade? if farming is the eco method do so early and confidently'). From the 285 pro matches (400 player-matches holding the farm): farm #1 placed round 1 (p50; p75 2), at 2-0 by round 5 (p50); farm #2 round 6, #3 round 8.5; the previous farm is at tier 2+ when the next goes down in 1,811 of 1,915 placements; the last farm placement p50 round 13 (game length p50 19, p25 13; a 2-0 farm pays back $3,000 / $420 = 7.1 rounds). last_place_round: a line step placing an eco tower after this round is skipped. tier_before_next: a line step placing an eco tower waits while one of ours stands below this tier on its best path (the line's own farm upgrade steps come first). sell_last: under react.sell_rush_only, no eco sale while one non-economy tower the reaction does not buy for is worth the cash its purchases lack"
+ },
  "eco": {
   "above_fix_hold": true,
   "floor": true,
