@@ -966,6 +966,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.spec is not None:  # [speculate] nothing of the last match is cached or in flight
             self.spec = Speculator.from_behaviour(self.behaviour, workers=self.spec.workers)
         self._spec_scan = None
+        self._spec_threat = None
+        self._spec_kf = None
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
@@ -2228,8 +2230,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.speculate import board_hash
 
         opp = obs.opponent
-        return (int(obs.round), board_hash(getattr(getattr(obs, "opp_board", None), "towers", None)
-                                           or getattr(opp, "towers", None)),
+        return (int(obs.round), board_hash(getattr(getattr(obs, "opponent_board", None), "towers", None)),
                 int(float(getattr(opp, "cash", 0) or 0) // 250), int(getattr(opp, "lives", 0) or 0),
                 board_hash(getattr(obs.my_board, "towers", None)), int(float(obs.me.cash or 0) // 250))
 
@@ -2301,7 +2302,74 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 items.append(SpecItem("survive", survive_key(c.label, hz), (), job,
                                       closeness=1.0 if cost <= cash else max(0.1, cash / max(1.0, cost)),
                                       note=str(c.label)))
+        items.extend(self._spec_threat_eco(obs, cash))
         return items
+
+    def _spec_threat_eco(self, obs: "Observation", cash: float) -> list[Any]:
+        """Threat items: his next-round plans of the last threat think (``rushes.upcoming_round`` = next round; the
+        reserve plan ``threats.reserve_target`` first, at most ``speculate.threat_top``) against our board plus the
+        threat reserve's defence (none set: no purchase). Eco items: the tier-4 continuation step and the next tier
+        of our dearest farm, each bought at the fork point and judged against the reserve plan (else his cheapest
+        next-round plan)."""
+        from bloonsim.decision.rushes import upcoming_round
+        from bloonsim.decision.speculate import eco_item, threat_item
+        from bloonsim.decision.threats import reserve_plan, reserve_target
+        from bloonsim.decision.vulnfinder import _scan_forker
+        from bloonsim.match.actions import UpgradeTower
+
+        th = getattr(self, "_spec_threat", None)
+        if th is None:
+            return []
+        belief, rep, cands, rnd = th
+        nxt = int(rnd) + 1
+        vs = [v for v in getattr(rep, "vulns", ()) or () if upcoming_round(v.plan) == nxt]
+        if not vs:
+            return []
+        rp = reserve_plan(nxt, float(self.behaviour.get("threat.profile_pct", 10.0)),
+                          int(self.behaviour.get("threat.profile_min_rushes", 20)))
+        rkey = reserve_target(rep, rp)[0] if rp is not None else None
+        vs.sort(key=lambda v: (v.plan.key != rkey, float(getattr(v.plan, "cost", 0.0) or 0.0)))
+        me, gd, strip = obs.player, self._gd_(), self.scfg.strip_other
+        his = float(getattr(obs.opponent, "cash", 0.0) or 0.0)
+        tr = getattr(self, "threat_reserve", None)
+        res_c = next((c for c in cands if tr is not None and str(c.label) == str(tr.defence)), None)
+        res_acts = tuple(res_c.actions) if res_c is not None else ()
+
+        def fork(plan: Any, acts: Sequence[Any], tag: str) -> Any:
+            def run() -> Any:
+                vf = _scan_forker(belief, me, gd, int(self._spec_hz(plan)), acts, strip_attacker=strip,
+                                  executor=self._spec_executor)
+                try:
+                    return vf.fork(vf.vuln_job(plan, None, set_key=f"spec|{tag}|{plan.key}"))
+                finally:
+                    vf.close()
+            return run
+
+        self._spec_executor = self._think_ctx().forks
+        out: list[Any] = []
+        for v in vs[:int(self.behaviour.get("speculate.threat_top", 4))]:
+            out.append(threat_item(fork(v.plan, res_acts, "threat"), v.plan, his_cash=his,
+                                   reserve=getattr(res_c, "label", None)))
+        worst = vs[0].plan
+        moves: list[tuple[str, Any, float]] = []
+        if self._tier4_on():
+            t4 = self._tier4_next(obs)
+            if t4 is not None:
+                moves.append((f"tier4 {t4[0]}:{t4[1]}", UpgradeTower(int(t4[0]), int(t4[1])), float(t4[2])))
+        farms = [t for t in self._my_towers(obs) if t.type_name == "BananaFarm"]
+        if farms:
+            f = max(farms, key=lambda t: (int(t.p1) + int(t.p2), -int(t.id)))
+            moves.append((f"farm {f.id} next tier", UpgradeTower(int(f.id), 0 if int(f.p1) >= int(f.p2) else 1),
+                          0.0))
+        for label, a, cost in moves:
+            out.append(eco_item(fork(worst, (a,), "eco"), label, cost=cost, cash=cash))
+        return out
+
+    def _spec_hz(self, plan: Any) -> int:
+        """A threat / eco speculation fork's horizon: the plan's last purchase + the kill window (ticks from now)."""
+        pts = tuple(getattr(plan, "purchase_ticks", ()) or ())
+        t0 = int(getattr(plan, "tick0", 0) or 0)
+        return max(60, (int(pts[-1]) - t0 if pts else 0) + int(round(float(self.scfg.kill_sim_s) * 60)))
 
     def _spec_finder(self, obs: "Observation", sig: tuple) -> Any:
         """The speculation's KillFinder on the belief now (the send-time re-check's keywords), one per signature."""
@@ -4220,6 +4288,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         base = ... if not self._deferred else f["base"]
         rep = out.answer
         self._add_notes(out.notes)
+        if self.spec is not None and self._deferred and not survive:  # [speculate] threat / eco items' plans
+            self._spec_threat = (inp.state, rep, list(inp.extra.get("cands") or ()), int(rnd))
         if event is None:
             self._last_baseline_lost = rep.baseline_lost
             self._last_baseline = (tick, tuple(rep.baseline_leaks))

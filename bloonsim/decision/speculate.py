@@ -120,8 +120,8 @@ def board_hash(towers: Any) -> int:
     if not towers:
         return 0
     try:
-        rows = sorted((str(getattr(t, "type_name", getattr(t, "type", ""))), str(getattr(t, "tiers", getattr(
-            t, "path", ""))), int(getattr(t, "x", 0) or 0), int(getattr(t, "y", 0) or 0)) for t in towers)
+        rows = sorted((str(getattr(t, "type_name", "")), int(getattr(t, "p1", 0) or 0), int(getattr(t, "p2", 0) or 0),
+                       int(getattr(t, "x", 0) or 0), int(getattr(t, "y", 0) or 0)) for t in towers)
     except TypeError:
         return 0
     return hash(tuple(rows))
