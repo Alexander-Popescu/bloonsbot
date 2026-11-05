@@ -65,7 +65,10 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   bot's error or Ctrl-C), after the quit: the match reading (``tools/match_reading.py``) of the session folder
   (``--session-dir``) with the newest ``<session>/traces/validation/*.btrace``, written to
   ``<session>/reading.md`` (:func:`write_reading`; never raises, a failure is the file's header), and one line
-  naming it with the class and the first fix; ``--no-reading`` turns it off.
+  naming it with the class and the first fix; ``--no-reading`` turns it off. ``--overlay`` (default on for
+  ``arena``, off for ``practice``): right after the launch the overlay child ``python -m bloonsim.live.overlay
+  --session <session dir> --beside`` (:func:`start_overlay`; its pid in the nav.jsonl ``overlay`` row, its output
+  ``<nav dir>/overlay.log``), terminated after the game's quit, also on Ctrl-C or an error (:func:`stop_overlay`).
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
   tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
   ``--count`` actions; each actuation row holds the decision frame's source time, the input times and the verifying
@@ -1253,6 +1256,104 @@ def _add_practice_block(path: str | None, block: dict[str, Any], key: str = "pra
     _write_json(path, d)
 
 
+#: ``--overlay``: the overlay child (``python -m bloonsim.live.overlay``), run from the repo root
+OVERLAY_MODULE = "bloonsim.live.overlay"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+#: the overlay child's output file in the nav dir
+OVERLAY_LOG = "overlay.log"
+
+
+def _popen(*args: Any, **kw: Any) -> Any:
+    """``subprocess.Popen`` (tests replace :data:`overlay_popen`)."""
+    import subprocess
+
+    return subprocess.Popen(*args, **kw)
+
+
+#: the overlay child's process factory (``Popen``-like: ``pid``, ``poll()``, ``terminate()``, ``wait(t)``,
+#: ``kill()``); tests set a fake
+overlay_popen: Callable[..., Any] = _popen
+
+
+def overlay_argv(a: Any, *, session_dir: Path, stop_file: Path, pid: int | None) -> list[str]:
+    """The overlay child's command line: ``--session <session dir> --beside`` plus the run's trace dir / ring / stop
+    file (the overlay finds the recorder's ring and the stop file there), the game's pid (its window), and each of
+    the run's logs given explicitly (``practice``: they need not sit in the session folder)."""
+    argv = [sys.executable, "-m", OVERLAY_MODULE, "--session", str(session_dir), "--beside",
+            "--trace-dir", str(a.trace_dir), "--ring-name", str(a.ring_name), "--stop-file", str(stop_file)]
+    if pid is not None:
+        argv += ["--pid", str(int(pid))]
+    for flag, key in (("--latency-log", "latency_log"), ("--decision-log", "decision_log"),
+                      ("--actuation-log", "actuation_log"), ("--summary", "summary")):
+        v = getattr(a, key, None)
+        if v:
+            argv += [flag, str(v)]
+    return argv
+
+
+def start_overlay(a: Any, game: Any, *, session_dir: Path, stop_file: Path, nav_dir: Path,
+                  out: Callable[[str], None]) -> Any:
+    """``--overlay``: start the overlay child once the game (and its window) is up; its pid and command line go to
+    nav.jsonl (``overlay`` row). Read-only, click-through, on the game's Space only (the overlay's own window
+    settings). Returns the process, None when ``--overlay`` is off or it could not start (a failure is logged and
+    printed, never a stop: the run goes on without it)."""
+    if not getattr(a, "overlay", False):
+        return None
+    argv = overlay_argv(a, session_dir=session_dir, stop_file=stop_file, pid=getattr(game, "pid", None))
+    log_path = Path(nav_dir) / OVERLAY_LOG
+    fh = None
+    try:
+        import subprocess
+
+        Path(nav_dir).mkdir(parents=True, exist_ok=True)
+        fh = open(log_path, "ab")
+        proc = overlay_popen(argv, cwd=str(_REPO_ROOT), stdin=subprocess.DEVNULL, stdout=fh,
+                             stderr=subprocess.STDOUT)
+    except (OSError, ValueError) as e:
+        if fh is not None:
+            fh.close()
+        game.log.row("overlay", pid=None, argv=argv, error=f"{type(e).__name__}: {e}")
+        out(f"overlay: not started ({type(e).__name__}: {e}); the run goes on without it")
+        return None
+    proc._btdb_log = fh  # closed by stop_overlay
+    game.log.row("overlay", pid=getattr(proc, "pid", None), argv=argv, log=str(log_path))
+    out(f"overlay: pid {getattr(proc, 'pid', None)} (output {log_path})")
+    return proc
+
+
+def stop_overlay(proc: Any, log: Any, *, grace_s: float = 3.0) -> str | None:
+    """Terminate the overlay child (SIGTERM, then SIGKILL after ``grace_s``); logs ``overlay_stop`` with how it
+    ended. Never raises. Returns ``exited`` (it had ended by itself), ``terminated``, ``killed`` or an error."""
+    if proc is None:
+        return None
+    how: str | None
+    try:
+        if proc.poll() is not None:
+            how = "exited"
+        else:
+            proc.terminate()
+            try:
+                proc.wait(grace_s)
+                how = "terminated"
+            except Exception:  # noqa: BLE001 - subprocess.TimeoutExpired
+                proc.kill()
+                proc.wait(grace_s)
+                how = "killed"
+    except Exception as e:  # noqa: BLE001 - the run's end goes on
+        how = f"error: {type(e).__name__}: {e}"
+    fh = getattr(proc, "_btdb_log", None)
+    if fh is not None:
+        try:
+            fh.close()
+        except OSError:
+            pass
+    try:
+        log.row("overlay_stop", pid=getattr(proc, "pid", None), how=how, rc=proc.poll())
+    except Exception:  # noqa: BLE001
+        pass
+    return how
+
+
 def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[str], str],
                  out: Callable[[str], None], window_finder: Callable[[], Any] | None,
                  practice_game: Callable[..., Any] | None = None) -> int:
@@ -1298,7 +1399,10 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
 
         old_term = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGTERM, on_term)
+    overlay = None
     try:
+        overlay = start_overlay(a, game, session_dir=Path(a.summary).parent if a.summary else Path(a.trace_dir),
+                                stop_file=stop_file, nav_dir=nav_dir, out=out)
         try:
             game.enter_practice(a.loadout)
         except PR.Abort as e:
@@ -1325,6 +1429,7 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
         if old_term is not None:
             signal.signal(signal.SIGTERM, old_term)
         block["quit"] = game.quit()
+        block["overlay"] = stop_overlay(overlay, game.log)
         game.log.row("practice_end", rc=rc, **{k: block[k] for k in ("entered", "left", "quit", "stop")})
         _add_practice_block(a.summary, block)
         out(f"practice: game quit ({block['quit']}); navigation log {block['nav_log']}")
@@ -1564,7 +1669,9 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
 
         old_term = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGTERM, on_term)
+    overlay = None
     try:
+        overlay = start_overlay(a, game, session_dir=sdir, stop_file=stop_file, nav_dir=nav_dir, out=out)
         try:
             game.enter_arena(a.loadout, shots_dir=Path(a.shots_dir))
         except PR.Abort as e:
@@ -1609,6 +1716,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
             signal.signal(signal.SIGTERM, old_term)
         block["shots"] = list(game.nav.taken)
         block["quit"] = game.quit()
+        block["overlay"] = stop_overlay(overlay, game.log)
         game.log.row("arena_end", rc=rc, **{k: block[k] for k in ("lobby_reached", "entered", "result", "left", "quit",
                                                                    "stop")})
         _add_practice_block(a.summary, block, key="arena")
@@ -1807,6 +1915,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                          "manual-aim tower skipped)")
     pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")
+    pr.add_argument("--overlay", action=argparse.BooleanOptionalAction, default=False,
+                    help="show the live overlay (python -m bloonsim.live.overlay --beside: read-only, click-through, "
+                         "on the game's Space) from the launch to the end of the run (default off for practice)")
     ar = sub.add_parser("arena", help="E10: launch the game in matchmaking mode, play ONE live online Battle Arena "
                                       "match in Yellow Stadium (armed, --online), leave, quit")
     _session_args(ar, probe=False)
@@ -1832,6 +1943,10 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                     help="the typed line 'I accept the ban risk' given non-interactively, for both locks (the "
                          "matchmaking launch and --online); only on the owner's go (2026-11-02: one Yellow Stadium "
                          "match). Default: asked on stdin")
+    ar.add_argument("--overlay", action=argparse.BooleanOptionalAction, default=True,
+                    help="show the live overlay (python -m bloonsim.live.overlay --session <session dir> --beside: "
+                         "read-only, click-through, on the game's Space) from the launch to the end of the run; its "
+                         "pid is the nav.jsonl 'overlay' row (default on; --no-overlay: none)")
     ar.add_argument("--no-reading", dest="reading", action="store_false",
                     help="do not write the match reading (<session dir>/reading.md, tools/match_reading.py) at "
                          "the end")

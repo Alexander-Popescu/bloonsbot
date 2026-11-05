@@ -622,6 +622,56 @@ def session_root(monkeypatch, tmp_path):
     return root
 
 
+class FakeOverlay:
+    """The overlay child (``run.overlay_popen``'s process): records its start and how it was stopped (``hang``: it
+    ignores SIGTERM)."""
+
+    def __init__(self, argv, *, hang=False, **kw) -> None:
+        self.argv, self.kw, self.hang = list(argv), kw, hang
+        self.pid = 9100
+        self.rc = None
+        self.calls: list[str] = []
+
+    def poll(self):
+        return self.rc
+
+    def terminate(self):
+        self.calls.append("terminate")
+        if not self.hang:
+            self.rc = -15
+
+    def wait(self, timeout=None):
+        import subprocess
+
+        self.calls.append("wait")
+        if self.rc is None:
+            raise subprocess.TimeoutExpired("overlay", timeout)
+        return self.rc
+
+    def kill(self):
+        self.calls.append("kill")
+        self.rc = -9
+
+
+@pytest.fixture(autouse=True)
+def overlays(monkeypatch):
+    """No real overlay window in a test: every ``--overlay`` child is a :class:`FakeOverlay` (``made``)."""
+    import bloonsim.live.run as R
+
+    made: list[FakeOverlay] = []
+    opts: dict = {}
+
+    def popen(argv, **kw):
+        if opts.get("fail"):
+            raise OSError("planted: no python")
+        p = FakeOverlay(argv, hang=opts.get("hang", False), **kw)
+        made.append(p)
+        return p
+
+    monkeypatch.setattr(R, "overlay_popen", popen)
+    return SimpleNamespace(made=made, opts=opts)
+
+
 @pytest.fixture
 def mode_file(monkeypatch, tmp_path):
     import bloonsim.live.run as R
@@ -1772,3 +1822,153 @@ def test_arena_ui_end_to_end_menu_rooms_lobby_match_end_rematch_menu_quit(monkey
     assert {p.name for p in sdir.iterdir()} >= {"nav", "traces", "summary.json", "reading.md"}
     assert proc.quit_calls == 1 and not proc.alive()
     assert len(store["launches"]) == 1 and store["launches"][0]["allow_matchmaking"] is True
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# --overlay: the overlay child from the launch to the end of the run
+# ------------------------------------------------------------------------------------------------------------------
+def _kinds(log) -> list[str]:
+    return [r["kind"] for r in log.rows]
+
+
+def _assert_overlay_window(overlays, log, sdir, how="terminated"):
+    """One overlay child: ``python -m bloonsim.live.overlay --session <sdir> --beside`` with the run's trace dir /
+    ring / stop file / the game's pid, from the repo root; its pid in the nav log right after the launch's rows
+    (before the first navigation row), stopped after the game's quit."""
+    import bloonsim.live.run as R
+
+    assert len(overlays.made) == 1
+    p = overlays.made[0]
+    a = p.argv
+    assert a[:3] == [sys.executable, "-m", "bloonsim.live.overlay"]
+    assert a[a.index("--session") + 1] == str(sdir) and "--beside" in a
+    assert a[a.index("--pid") + 1] == "4242" and a[a.index("--ring-name") + 1] == "btdb_live"
+    assert p.kw["cwd"] == str(R._REPO_ROOT)
+    rows = log.kinds("overlay")
+    assert len(rows) == 1 and rows[0]["pid"] == 9100 and rows[0]["argv"] == a
+    kinds = _kinds(log)
+    stop = log.kinds("overlay_stop")
+    assert len(stop) == 1 and stop[0]["pid"] == 9100 and stop[0]["how"] == how
+    assert kinds.index("quit") < kinds.index("overlay_stop")  # the game quits first, then the overlay goes
+    assert "terminate" in p.calls and p.rc is not None
+    return p
+
+
+def test_arena_starts_the_overlay_by_default_and_stops_it_at_the_end(monkeypatch, tmp_path, mode_file, overlays):
+    import bloonsim.live.run as R
+
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading")
+    assert rc == R.EXIT_OK, lines
+    log = store["game"].log
+    p = _assert_overlay_window(overlays, log, tmp_path)
+    a = p.argv
+    assert a[a.index("--trace-dir") + 1] == str(tmp_path)
+    assert a[a.index("--stop-file") + 1] == str(tmp_path / "STOP")
+    assert a[a.index("--summary") + 1] == str(tmp_path / "sum.json")
+    assert any(s.startswith("overlay: pid 9100") for s in lines), lines
+    kinds = _kinds(log)
+    assert kinds.index("arena_session") < kinds.index("overlay") < kinds.index("loadout_check")
+    block = json.loads((tmp_path / "sum.json").read_text())["arena"]
+    assert block["overlay"] == "terminated"
+
+
+@pytest.mark.parametrize("raises", [KeyboardInterrupt(), RuntimeError("planted bot error")],
+                         ids=["ctrl_c", "error"])
+def test_the_overlay_is_stopped_on_ctrl_c_and_on_an_error(monkeypatch, tmp_path, mode_file, overlays, raises):
+    import bloonsim.live.run as R
+
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading", session_raises=raises)
+    if isinstance(raises, RuntimeError):
+        assert isinstance(rc, RuntimeError)  # the bot's error goes on up, after the quit and the overlay's stop
+    else:
+        assert rc == R.EXIT_NAV and "arena: interrupted" in lines
+    _assert_overlay_window(overlays, store["game"].log, tmp_path)
+
+
+def test_the_overlay_is_stopped_when_the_match_is_never_entered(monkeypatch, tmp_path, mode_file, overlays):
+    import bloonsim.live.run as R
+
+    store = {}
+    factory = factory_for([S("MAIN_MENU", MM, detect="MAIN_MENU"), S("UNKNOWN", ("CSomethingNewScreen",))], store)
+    rc = R.main(_arena_args(tmp_path, *GO, "--no-reading"), out=lambda s: None, confirm=no_stdin,
+                arena_game=factory)
+    assert rc == R.EXIT_NAV
+    _assert_overlay_window(overlays, store["game"].log, tmp_path)
+
+
+def test_no_overlay_starts_nothing(monkeypatch, tmp_path, mode_file, overlays):
+    import bloonsim.live.run as R
+
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading", "--no-overlay")
+    assert rc == R.EXIT_OK, lines
+    assert overlays.made == [] and not store["game"].log.kinds("overlay")
+    assert not store["game"].log.kinds("overlay_stop")
+    assert json.loads((tmp_path / "sum.json").read_text())["arena"]["overlay"] is None
+
+
+def test_an_overlay_that_ignores_sigterm_is_killed(monkeypatch, tmp_path, mode_file, overlays):
+    import bloonsim.live.run as R
+
+    overlays.opts["hang"] = True
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading")
+    assert rc == R.EXIT_OK, lines
+    p = _assert_overlay_window(overlays, store["game"].log, tmp_path, how="killed")
+    assert p.calls == ["terminate", "wait", "kill", "wait"]
+
+
+def test_an_overlay_that_cannot_start_is_logged_and_the_run_goes_on(monkeypatch, tmp_path, mode_file, overlays):
+    import bloonsim.live.run as R
+
+    overlays.opts["fail"] = True
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading")
+    assert rc == R.EXIT_OK, lines
+    row, = store["game"].log.kinds("overlay")
+    assert row["pid"] is None and "planted: no python" in row["error"]
+    assert not store["game"].log.kinds("overlay_stop") and store["fake"].quit_calls == 1
+    assert any(s.startswith("overlay: not started (OSError") for s in lines), lines
+
+
+def test_an_overlay_that_exited_by_itself_is_not_terminated(monkeypatch, tmp_path, mode_file, overlays):
+    import bloonsim.live.run as R
+
+    class Gone(FakeOverlay):
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(R, "overlay_popen", lambda argv, **kw: overlays.made.append(Gone(argv, **kw))
+                        or overlays.made[-1])
+    rc, lines, store = _arena_run(monkeypatch, tmp_path, "--no-reading")
+    assert rc == R.EXIT_OK, lines
+    stop, = store["game"].log.kinds("overlay_stop")
+    assert stop["how"] == "exited" and overlays.made[0].calls == []
+
+
+def test_practice_overlay_is_off_by_default_and_on_with_the_flag(tmp_path, overlays):
+    """``practice --overlay``: the same child, ``--session`` = the summary's folder, the run's logs named; without the
+    flag none."""
+    import bloonsim.live.run as R
+    from test_practice import Recorded, _practice_args
+    from test_practice import factory_for as practice_factory_for
+
+    steps = [S("MAIN_MENU", MM, detect="MAIN_MENU", finds={"lobby_screen/play_icon": (340.9, 387.7, 0.9)}),
+             S("UNKNOWN", ("CSomethingNewScreen",))]
+    Recorded.order = []
+    store = {}
+    assert R.main(_practice_args(tmp_path, "--armed"), out=lambda s: None,
+                  practice_game=practice_factory_for(steps, store)) == R.EXIT_NAV
+    assert overlays.made == [] and not store["game"].log.kinds("overlay")
+    store = {}
+    assert R.main(_practice_args(tmp_path, "--armed", "--overlay"), out=lambda s: None,
+                  practice_game=practice_factory_for(steps, store)) == R.EXIT_NAV
+    p = _assert_overlay_window(overlays, store["game"].log, tmp_path)
+    a = p.argv
+    assert a[a.index("--latency-log") + 1] == str(tmp_path / "lat.jsonl")
+    assert a[a.index("--actuation-log") + 1] == str(tmp_path / "act.jsonl")
+    assert json.loads((tmp_path / "sum.json").read_text())["practice"]["overlay"] == "terminated"
+
+
+def test_stop_overlay_without_a_child_is_a_no_op():
+    import bloonsim.live.run as R
+
+    log = Log()
+    assert R.stop_overlay(None, log) is None and log.rows == []
