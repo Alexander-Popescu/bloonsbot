@@ -2288,3 +2288,80 @@ def test_consecutive_upgrades_on_one_tower_reuse_its_open_panel(rig_factory):
         assert up1 - up0 >= row["total_s"] - 0.01, (up1 - up0, row)
         assert up1 - up0 < row["total_s"] + 0.25, ("no Escape, no select, no card-to-field lead in between",
                                                    up1 - up0, r.detail["gaps"])
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [enact-burst-prepage] a boosted kill burst turns its first send's page before the boost
+# ------------------------------------------------------------------------------------------------------------------
+BURST_LEAD_TICKS = 14
+TICK_S = 1.0 / 60.0
+
+
+def _submit_burst(rig, actions_gaps, timeout=15.0):
+    """One decision's burst: each (action, gap_s) submitted at once, as ``LiveLoop._issue`` does."""
+    with rig.lock:
+        st = rig.game.frame()
+        rig.enactor.observe(st)
+        ts = [rig.enactor.submit(a, tick=int(st.observation.tick), decision=7, gap_s=gap) for a, gap in actions_gaps]
+    got, t_end = [], time.monotonic() + timeout
+    while time.monotonic() < t_end and len(got) < len(ts):
+        got += rig.enactor.poll()
+        time.sleep(0.005)
+    by = {r.ticket.id: r for r in got}
+    assert len(by) == len(ts), f"{len(by)} of {len(ts)} results"
+    return [by[t.id] for t in ts]
+
+
+def test_a_boosted_burst_turns_the_first_sends_page_before_the_boost(rig_factory):
+    """E10 match 5: the only boosted kill burst lost 1.56 s between the boost and the BFB because the two NextPage
+    clicks came after the boost. Now: NextPage, NextPage, boost, cell, the cell on the plan's lead (14 ticks) from the
+    boost +- one tick."""
+    from bloonsim.live.enact import is_bloon_boost
+    from bloonsim.screen.actuator import HumanGaps
+
+    assert is_bloon_boost("BloonPower_ImprovedBoost") and is_bloon_boost("BloonPower_Boost")
+    assert not is_bloon_boost("EconomyPower_EcoBoost") and not is_bloon_boost("TrackPower_MonkeyGlue")
+    assert send_where("BFBSpaced1")["page"] == 2
+    rig = rig_factory(human=HumanGaps.load(), rnd=20)
+    g = rig.game
+    _timed(g)
+    lead = BURST_LEAD_TICKS * TICK_S
+    boost, send = _submit_burst(rig, [(ActivatePower("BloonPower_ImprovedBoost"), None),
+                                      (SendBloons("BFBSpaced1"), lead)])
+    assert boost.status == "ok" and send.status == "ok", [(r.status, r.reason, evidence_of(r)) for r in (boost, send)]
+    assert _steps(boost) == ["next page (for BFBSpaced1)", "next page (for BFBSpaced1)",
+                             "power BloonPower_ImprovedBoost"], _steps(boost)
+    assert not any("page" in s for s in _steps(send)), ("the send's page step posts nothing: its page is shown",
+                                                        _steps(send))
+    assert _steps(send)[-1] == "send cell BFBSpaced1"
+    assert g.scroll == 8 and "BFBSpaced1" in g.sent
+    clicks = [t for k, t, _x, _y in g.timed if k == "click"]
+    assert len(clicks) == 4, g.timed
+    dt = clicks[3] - clicks[2]
+    assert abs(dt - lead) <= TICK_S, (dt, lead, send.detail.get("gaps"))
+    pre = [e for e in evidence_of(boost) if e.get("plan") == "burst prepage"]
+    assert len(pre) == 1 and pre[0]["send"] == "BFBSpaced1" and pre[0]["shown"] is False
+
+
+@pytest.mark.parametrize("case", ["locked", "no_chevron"])
+def test_a_burst_whose_first_send_cannot_go_is_held_without_the_boost(rig_factory, case):
+    """The first send's cell locked or its page unreachable: no boost, no input at all; the burst's sends go with it."""
+    rig = rig_factory(rnd=20)
+    g = rig.game
+    if case == "locked":
+        g.send_menu["BFBSpaced1"]["unlocked"] = False
+    else:
+        g.removed.add("NextPage")
+    boost, send = _submit_burst(rig, [(ActivatePower("BloonPower_ImprovedBoost"), None),
+                                      (SendBloons("BFBSpaced1"), BURST_LEAD_TICKS * TICK_S)])
+    assert boost.status == "refused" and "burst held (no boost)" in boost.reason, (boost.status, boost.reason)
+    assert send.status == "refused" and "burst held" in send.reason, (send.status, send.reason)
+    assert g.inputs == [] and g.powers["BloonPower_ImprovedBoost"]["uses"] == 3
+
+
+def test_a_boost_without_a_burst_send_behind_it_is_one_click(rig_factory):
+    rig = rig_factory()
+    g = rig.game
+    r = rig.run(ActivatePower("BloonPower_ImprovedBoost"))
+    assert r.status == "ok", r.reason
+    assert _steps(r) == ["power BloonPower_ImprovedBoost"] and g.scroll == 0
