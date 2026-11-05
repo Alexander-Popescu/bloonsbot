@@ -317,6 +317,164 @@ def finder_kwargs(model: HumanReactionModel, *, cls: str | None = None, classes:
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# [T2, OVERHAUL_PLAN_2026-11-05] the pro response set: what each pro actually bought against a rush
+# ------------------------------------------------------------------------------------------------------------------
+#
+# The catalogue above says *which kinds* of reactions pros use; the kill fork's defender then buys the cheapest
+# thing of each kind and died to a 45 s drip that the human held without a life lost (E10 match 6 t9804: he bought
+# Chipper 2-3, Engineer 0-2, Engineer 2-3 + sentries). The response table keeps, per rush of the pro rooms, the
+# defender's own purchase sequence inside the rush window (place / upgrade / eco sell / defensive power / ability,
+# with the tower type, the upgrade path and the tick after the first spawn), his cash at the first spawn and his
+# loadout. The kill finder picks the :data:`RESPONSE_N` recorded responses of the rush's threat class whose defender
+# was nearest in cash and loadout (:func:`select_responses`) and replays each on the defender's board in its own fork
+# (``killfinder`` reaction ``pro:<i>``, followed by the ``income`` lookahead model): a kill is robust only when it
+# survives every one. The table also holds the pros' burst window (:data:`BURST_Q` of the recorded rush clusters'
+# first-to-last send span): a plan whose sends span longer is a drip, not a rush (``killfinder`` "drip").
+
+RESPONSE_SCHEMA = "bloonsim-human-responses"
+RESPONSE_FILE = Path(__file__).with_name("human_responses.json")
+#: recorded responses per robustness check (the plan: N >= 4)
+RESPONSE_N = 4
+#: spending actions kept per recorded response (the first ones of the window)
+RESPONSE_MAX_ACTIONS = 12
+#: the burst window quantile of the recorded rush clusters' send spans
+BURST_Q = 0.95
+#: response op codes
+RESPONSE_OPS = ("place", "upgrade", "sell_eco", "power", "ability")
+
+
+def _defender_cash(acts: Sequence[Mapping[str, Any]], d: int, t0: int) -> float | None:
+    """The defender's cash at tick ``t0``: ``cash_before`` of his first action at or after ``t0`` (any type), else of
+    his last one before it."""
+    last = None
+    for a in acts:
+        if int(a["p"]) != d or a.get("cash_before") is None:
+            continue
+        if int(a["tick"]) >= t0:
+            return float(a["cash_before"])
+        last = float(a["cash_before"])
+    return last
+
+
+def response_entry(a: Mapping[str, Any], t0: int) -> list[Any] | None:
+    """``[dt, op, tower_type, path, power]`` of one recorded spending action (None: not a response op)."""
+    typ = a["type"]
+    dt = int(a["tick"]) - int(t0)
+    if typ == "PlaceTower":
+        return [dt, "place", str(a.get("tower_type")), -1, ""]
+    if typ == "UpgradeTower":
+        return [dt, "upgrade", str(a.get("tower_type")), int(a.get("path", 0)), ""]
+    if typ == "SellTower" and a.get("tower_type") in ECO_SELL_TYPES:
+        return [dt, "sell_eco", str(a.get("tower_type")), -1, ""]
+    if typ == "ActivatePower" and _defensive_power(a):
+        return [dt, "power", "", -1, str(a.get("power"))]
+    if typ == "UseAbility":
+        return [dt, "ability", str(a.get("tower_type")), -1, ""]
+    return None
+
+
+def rush_responses(rec: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """One row per rush event of ``rec``: family, round, span (first to last send, ticks), the defender's cash at the
+    first spawn, his loadout towers, the recorded response sequence and the outcome."""
+    from bloonsim.trace.dataset_tables import rush_events
+
+    acts = rec.get("actions") or ()
+    out = []
+    for e in rush_events(dict(rec)):
+        d = int(e["defender"])
+        pls = rec.get("players") or []
+        pl = pls[d] if len(pls) > d else {}
+        t0, t1 = int(e["first_spawn"]), int(e["window_end"])
+        seq = []
+        for a in acts:
+            if int(a["p"]) != d or not t0 <= int(a["tick"]) <= t1:
+                continue
+            x = response_entry(a, t0)
+            if x is not None:
+                seq.append(x)
+                if len(seq) >= RESPONSE_MAX_ACTIONS:
+                    break
+        out.append({"match_id": e["match_id"], "family": e["family"], "round": e["round"], "span": e["span"],
+                    "cash": _defender_cash(acts, d, t0), "loadout": [str(t) for t in (pl.get("towers") or ())],
+                    "seq": seq, "lives_lost": e["lives_lost"], "died": bool(e["died"])})
+    return out
+
+
+def fit_responses(recs: Iterable[Mapping[str, Any]], *, holdout: Iterable[str] = (), rooms: str = "pro"
+                  ) -> dict[str, Any]:
+    """The response table (JSON-able) of the pro rooms' rushes minus the ``holdout`` match ids."""
+    from bloonsim.trace.propos import select_records
+
+    hold = {str(m) for m in holdout}
+    sel, _ = select_records(list(recs), rooms)
+    sel = [r for r in sel if r["match_id"] not in hold]
+    rows: list[dict[str, Any]] = []
+    for r in sel:
+        rows += rush_responses(r)
+    spans = sorted(int(r["span"]) for r in rows)
+    burst = spans[min(len(spans) - 1, max(0, int(math.ceil(BURST_Q * len(spans))) - 1))] if spans else 0
+    by: dict[str, list[list[Any]]] = defaultdict(list)
+    for r in rows:
+        if r["cash"] is None:
+            continue
+        by[str(r["family"])].append([round(float(r["cash"]), 1), r["loadout"], r["seq"], r["match_id"],
+                                     r["lives_lost"], r["died"]])
+    return {"schema": RESPONSE_SCHEMA, "version": 1, "rooms": rooms, "matches": len(sel), "rushes": len(rows),
+            "holdout": sorted(hold), "burst_q": BURST_Q, "burst_window_ticks": int(burst),
+            "span_p50": spans[len(spans) // 2] if spans else 0,
+            "classes": {k: v for k, v in sorted(by.items())}}
+
+
+_RESP: dict[str, dict[str, Any] | None] = {}
+
+
+def load_responses(path: str | Path | None = None) -> dict[str, Any] | None:
+    """The response table of ``path`` (default :data:`RESPONSE_FILE`), loaded once; None when the file is absent."""
+    p = str(Path(path) if path is not None else RESPONSE_FILE)
+    if p not in _RESP:
+        f = Path(p)
+        _RESP[p] = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+    return _RESP[p]
+
+
+def select_responses(table: Mapping[str, Any], cls: str | None, cash: float, loadout: Sequence[str] = (),
+                     n: int = RESPONSE_N) -> list[list[list[Any]]]:
+    """The ``n`` recorded response sequences of threat class ``cls`` (pooled over every class when it has fewer than
+    ``n`` non-empty ones) whose defender was nearest: ``|ln((cash + 100) / (his + 100))|`` plus the share of the
+    response's tower types outside ``loadout`` (when given). Empty responses are not candidates (they hold
+    nothing that the no-reaction fork does not already test). Ties: table order."""
+    classes = table.get("classes") or {}
+    rows = [r for r in classes.get(str(cls), ()) if r[2]] if cls is not None else []
+    if len(rows) < n:
+        rows = [r for v in classes.values() for r in v if r[2]]
+    lo = set(str(t) for t in loadout)
+
+    def key(r: Sequence[Any]) -> float:
+        k = abs(math.log((float(cash) + 100.0) / (float(r[0]) + 100.0)))
+        if lo:
+            types = [e[2] for e in r[2] if e[1] in ("place", "upgrade") and e[2]]
+            if types:
+                k += sum(1 for t in types if t not in lo) / len(types)
+        return k
+
+    order = sorted(range(len(rows)), key=lambda i: (key(rows[i]), i))
+    return [[list(e) for e in rows[i][2]] for i in order[:max(0, int(n))]]
+
+
+def response_sets(table: Mapping[str, Any] | None, cash: float, loadout: Sequence[str] = (),
+                  n: int = RESPONSE_N) -> dict[str, tuple[tuple[tuple[Any, ...], ...], ...]]:
+    """Per threat class of ``table`` (and ``""`` = pooled): :func:`select_responses` as tuples (the kill finder's
+    ``pro_responses``)."""
+    if not table:
+        return {}
+    out = {}
+    for c in [*sorted(table.get("classes") or {}), None]:
+        sel = select_responses(table, c, cash, loadout, n)
+        out["" if c is None else str(c)] = tuple(tuple(tuple(e) for e in s) for s in sel)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -326,7 +484,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     f.add_argument("--holdout", nargs="*", default=(), help="match ids left out of the fit")
     s = sub.add_parser("show")
     s.add_argument("file", nargs="?", default=str(MODEL_FILE))
+    fr = sub.add_parser("fit-responses")
+    fr.add_argument("--dataset", default=None)
+    fr.add_argument("--out", default=str(RESPONSE_FILE))
+    fr.add_argument("--holdout", nargs="*", default=())
     a = ap.parse_args(argv)
+    if a.cmd == "fit-responses":
+        from bloonsim.trace import dataset as DS
+
+        ds = Path(a.dataset).expanduser().resolve() if a.dataset else DS.default_dataset_dir()
+        data = fit_responses(DS.load_matches(ds), holdout=a.holdout)
+        Path(a.out).write_text(json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        n = {k: len(v) for k, v in data["classes"].items()}
+        print(f"wrote {a.out}: {data['matches']} matches, {data['rushes']} rushes, per class {n}, burst window "
+              f"p{int(BURST_Q * 100)} {data['burst_window_ticks']} ticks (span p50 {data['span_p50']})")
+        return 0
     if a.cmd == "fit":
         from bloonsim.trace import dataset as DS
 

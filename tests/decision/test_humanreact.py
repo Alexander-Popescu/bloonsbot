@@ -104,7 +104,7 @@ def test_class_delay_decides_the_robust_verdict(gd):
     ms, plan = _planted(gd)
     assert HR.threat_class(plan.sends, gd) == "Blimp"
     kw = dict(gd=gd, attacker_cash=4000.0, reactions=("income",), reaction_delay=0, places=True, focus=True,
-              defender_towers=("SuperMonkey",))
+              defender_towers=("SuperMonkey",), pro_responses=False, burst_window=None)  # the class delay alone
     late = find_kill(ms, 1, [plan], KillBudget(**BUD), delay_by_class=(("Blimp", 6000),), **kw)
     assert late.verdict == "kill" and late.best.robust and late.best.reaction_delay == 6000, late.as_dict()
     pro = find_kill(ms, 1, [plan], KillBudget(**BUD), delay_by_class=(("Blimp", 174), ("RBG", 9999)), **kw)
@@ -156,3 +156,107 @@ def test_powers_and_abilities_availability(gd):
     assert "abilities" in with_income.reactions
     assert REACTIONS == ("tower_boost", "red_hot_spikes", "sell_buy")
     assert "delay_by_class" not in kf._recipe.ctor_kwargs and "focus" not in kf._recipe.ctor_kwargs
+    # [T2] the legacy catalogue alone keeps the rule before: no pro response sets, no drip window
+    assert kf.pro_responses == {} and kf.burst_window is None and kf.pro_sets() == ()
+
+
+# ---- [T2, OVERHAUL_PLAN_2026-11-05] the pro response set and the drip rule ----
+
+TABLE = {"schema": HR.RESPONSE_SCHEMA, "burst_window_ticks": 1922, "classes": {
+    "BWZ": [[500.0, ["Bloonchipper", "IceTower"], [[100, "upgrade", "Bloonchipper", 1, ""]], "m1", 0, False],
+            [5000.0, ["Bloonchipper"], [[50, "place", "Bloonchipper", -1, ""]], "m2", 0, False],
+            [600.0, ["Ninja"], [[80, "upgrade", "Ninja", 0, ""]], "m3", 0, False],
+            [550.0, ["Bloonchipper"], [], "m4", 3, False]],
+    "Blimp": [[700.0, ["DartMonkey"], [[10, "power", "", -1, "TowerPower_Boost"]], "m5", 0, False]]}}
+
+
+def test_select_responses_nearest_cash_and_loadout_first_and_no_empty():
+    got = HR.select_responses(TABLE, "BWZ", 520.0, ("Bloonchipper", "IceTower"), n=2)
+    assert got == [[[100, "upgrade", "Bloonchipper", 1, ""]], [[80, "upgrade", "Ninja", 0, ""]]]
+    # a class with fewer non-empty rows than n pools every class
+    assert len(HR.select_responses(TABLE, "Blimp", 700.0, (), n=4)) == 4
+
+
+def test_response_sets_per_class_and_pooled():
+    rs = HR.response_sets(TABLE, 520.0, ("Bloonchipper",), n=2)
+    assert set(rs) == {"BWZ", "Blimp", ""}
+    assert all(len(v) == 2 for v in rs.values())
+    assert HR.response_sets(None, 1.0) == {}
+
+
+def test_response_entry_ops():
+    assert HR.response_entry({"type": "UpgradeTower", "tick": 120, "tower_type": "Ninja", "path": 1}, 100) == \
+        [20, "upgrade", "Ninja", 1, ""]
+    assert HR.response_entry({"type": "SellTower", "tick": 100, "tower_type": "BananaFarm"}, 100)[1] == "sell_eco"
+    assert HR.response_entry({"type": "SellTower", "tick": 100, "tower_type": "Ninja"}, 100) is None
+    assert HR.response_entry({"type": "SetTargeting", "tick": 100}, 100) is None
+
+
+def test_insert_event_keeps_the_pending_part_sorted():
+    from bloonsim.decision.killfinder import _insert_event
+
+    ev = [(5, 0, 0, None, "a"), (10, 1, 0, None, "b"), (30, 2, 0, None, "c")]
+    _insert_event(ev, 1, (20, 9, 0, None, "x"))
+    assert [e[4] for e in ev] == ["a", "b", "x", "c"]
+
+
+def test_drip_rule_and_pro_sets_without_a_base():
+    from types import SimpleNamespace
+
+    from bloonsim.decision.killfinder import KillFinder
+
+    kf = KillFinder.__new__(KillFinder)
+    kf.burst_window = 1922
+    kf.pro_responses = {"": ((("1",),),) * 4}
+    kf.reactions = ("sell_buy", "income")
+    assert kf.is_drip(SimpleNamespace(purchase_ticks=(0, 11, 2736)))
+    assert not kf.is_drip(SimpleNamespace(purchase_ticks=(0, 130)))
+    kf.burst_window = None
+    assert not kf.is_drip(SimpleNamespace(purchase_ticks=(0, 99999)))
+    assert kf.pro_sets() == tuple((f"pro:{i}", "income") for i in range(4))
+
+
+def test_committed_response_table_loads():
+    t = HR.load_responses()
+    if t is None:
+        pytest.skip("human_responses.json absent")
+    assert t["schema"] == HR.RESPONSE_SCHEMA and t["burst_window_ticks"] > 0
+    assert sum(len(v) for v in t["classes"].values()) > 1000
+
+
+@pytest.mark.parametrize("name,key,drip", [("m6:t9804", "20xBlackSpaced1+4xWhiteSpaced1|human|boost:first", True),
+                                           ("m6:t14576", "6xZebraSpaced1+c+r|human|boost:first", False)])
+def test_m6_kill_orders_are_not_robust_against_the_pro_responses(name, key, drip):
+    """E10 match 6: both kill orders were 'robust' against the catalogue reactions and took 0 lives. Against the
+    recorded pro responses at least one of the 4 holds (t9804's plan is also a drip: 2736 ticks > 1922)."""
+    _native()
+    lp = pytest.importorskip("tests.decision._live_positions")
+    try:
+        pos = lp.position(name)
+    except Exception as e:  # noqa: BLE001 - the session is absent on this machine
+        pytest.skip(f"{name}: {e}")
+    from bloonsim.analysis._core import get_gd
+    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.decision.rushes import lattice_for_state
+
+    fork, gd = pos.state, (getattr(pos, "gd", None) or get_gd(None))  # the match's own game data (ruleset)
+    cash, income = float(fork.players[0].cash), float(fork.players[0].income)
+    plan = None
+    for c in (cash, 1560, 2970):
+        lat = lattice_for_state(fork, 0, gd, cash=c, income=income, spacing_options="human,allout,spaced:2",
+                                horizon_s=6.0, max_pairs=8, order="pro", boost_variants=True)
+        plan = next((p for p in lat.plans(4096) if p.key == key), None)
+        if plan is None:
+            plan = next((q for p0 in lat.plans(4096) for q in lat.siblings(p0) if q.key == key), None)
+        if plan is not None:
+            break
+    if plan is None:
+        pytest.skip(f"{key} not in the lattice")
+    reacts = ("tower_boost", "red_hot_spikes", "sell_buy", "income", "powers", "abilities")
+    kf = KillFinder(fork, 1, gd, sim_s=60.0, reactions=reacts, attacker_cash=cash, reaction_delay=72,
+                    robust_mode="single")
+    assert kf.is_drip(plan) is drip
+    f0 = kf.run(plan, ())
+    assert f0.verdict == "kill"
+    verdicts = [kf.run(plan, rs, leak_hint=f0.leak_tick).verdict for rs in kf.pro_sets()]
+    assert len(verdicts) >= 4 and any(v != "kill" for v in verdicts), verdicts
