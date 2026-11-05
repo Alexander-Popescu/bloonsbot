@@ -262,6 +262,10 @@
  },
  "kill": {
   "scan": true,
+  "effective_cost": true,
+  "effective_gate": false,
+  "moab_retry_rounds": 2,
+  "effective_cost_note": "2026-11-05 (e10_match14_ceramic r20-r22: four BFB kill orders $2,500 each, 67 s apart, 0 lives, our income 542 -> 445 -> 372 -> 287 -> 150; LOSS r25): player._kill_effective. A rush's effective cost = its price + its income loss (RushPlan.eco, the send catalogue's per-send income change summed, negative for MOAB-class sends; the engine applies it in match.economy.update_income on the send) x the payouts of the remaining rounds (econ.send_penalty: econ.rem_rounds with econ.game_len_round / min_rem_rounds / farm_curve.json, econ.rem_payouts), logged on the kill order line ('+ eco -X/payout x R rounds = $Y effective'). effective_gate true would decline a kill whose effective cost is over the free cash (off: a robust kill still goes, the doctrine). moab_retry_rounds: a MOAB-class order is not sent while a MOAB-class order of the last N rounds took 0 lives (his lives now >= his lives at that order), one 'kill.gate' line; N = 2 hand-set (rush_burst.json / rush_profile.json carry no re-send-after-a-held-MOAB statistic yet; open item)",
   "finisher": true,
   "finisher_note": "2026-11-05 (E10 match 12: his 3 lives t16789-t20878 r15-r18, robust affordable kills $648-$4,125 at 25+ decisions all held by the counter-rush race 'unresolved: survive check incomplete (16 of 17 plans unjudged)' - the survive re-check yielded its budget to the always-on kill scan - and the match ended at r19 by an eco Pink leak): player._finisher / _finish_now: the cheapest robust kill of the think (its fork took all his lives) that our free cash pays and whose RBE >= his lives goes out now, regardless of the counter-rush wait, the race, the response or danger state; one 'kill.finisher' line",
   "gate": true,

@@ -209,6 +209,34 @@ def rem_payouts(gd: Any, round_h: int, r_rem: int, period_s: float = 6.0) -> flo
     return float(ticks) / (float(period_s) / float(DT))
 
 
+MOAB_CLASS = ("MOAB", "BFB", "ZOMG", "DDT")
+
+
+def moab_class(composition: Iterable[tuple[str, int]]) -> bool:
+    """A plan composition with a MOAB-class send (MOAB / BFB / ZOMG / DDT group)."""
+    return any(any(m in str(k).upper() for m in MOAB_CLASS) for k, _ in composition)
+
+
+def send_penalty(eco: float, rnd: int, b: Any = None, gd: Any = None, payouts: float | None = None
+                 ) -> tuple[float, int, float]:
+    """[kill.effective_cost] The income a rush costs over the rest of the match: ``(loss per payout, remaining
+    rounds, total)``. ``eco`` is the plan's income delta (``RushPlan.eco`` = the send catalogue's per-send income
+    change summed; negative for MOAB-class sends: the engine's ``update_income`` on a send); the remaining rounds are
+    the planner's (:func:`rem_rounds`, ``econ.game_len_round`` / ``min_rem_rounds`` / farm_curve.json), the payouts
+    in them :func:`rem_payouts` (``payouts`` overrides). A plan that raises income costs nothing more."""
+    loss = max(0.0, -float(eco or 0.0))
+    r_rem = rem_rounds(int(rnd), int(knob(b, "game_len_round")), int(knob(b, "min_rem_rounds")),
+                       curve_rem_rounds(int(rnd)) if knob(b, "rem_from_curve") else None)
+    if loss <= 0:
+        return 0.0, r_rem, 0.0
+    if payouts is None:
+        try:
+            payouts = rem_payouts(gd, int(rnd), r_rem)
+        except Exception:  # noqa: BLE001 - no rounds table (no game data): no penalty priced
+            payouts = 0.0
+    return loss, r_rem, loss * float(payouts)
+
+
 def farm_rate(gd: Any, farms: Iterable[tuple[str, int, int]]) -> float:
     """Bananas per round of ``farms`` ((type, p1, p2)): MaxShots x MoneyRange x MoneyMultiplier from the game data."""
     from bloonsim.decision.opponent import _farm_value_per_round
