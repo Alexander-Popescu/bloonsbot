@@ -4961,6 +4961,36 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._kill_sig = None
             self._next_kill = obs.tick
             return False
+        done = self.__dict__.setdefault("_kill_rechecked", set())
+        rk = (str(k.label), int(k.created))
+        if k.issued == 0 and self.behaviour.get("kill.recheck", False) and rk not in done:
+            # [m9] the send-time re-check (e10_match9b t32252: the gate forked 840 ticks before the 1xZOMG went out
+            # and he built a Sniper 2-3 in the gap; 0 of 78 lives): the plan is forked again on the board and cash
+            # now, every robust set included, before its first send. Synchronous: the sends wait for it.
+            done.add(rk)
+            from bloonsim.decision.killfinder import recheck_order
+
+            cfg = self.scfg
+            kw = dict(sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin, reactions=self._kill_reactions(),
+                      assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other,
+                      **self._defender_model(obs))
+            try:
+                ok, why, taken, lives = recheck_order(
+                    self._belief("kill"), 1 - obs.player, self._gd_(), list(k.sends), list(k.offsets),
+                    int(k.boost_offset) if k.boost else None, int(obs.tick), **kw)
+            except Exception as e:  # noqa: BLE001 -- a failed re-check never blocks the order it cannot judge
+                ok, why, taken, lives = True, f"error {type(e).__name__}", 0, 0
+                self.orders.append(f"t{obs.tick} r{obs.round} kill re-check error {k.label}: {e}")
+            if not ok:
+                self.spend_stats["kill_recheck_dropped"] = self.spend_stats.get("kill_recheck_dropped", 0) + 1
+                self.orders.append(f"t{obs.tick} r{obs.round} kill re-check failed at t{obs.tick}: {why} "
+                                   f"{taken}/{lives} ({k.label})")
+                self._option_row(obs, "end", "send_plan", a.key, k.gate, f"dropped: kill re-check failed: {why}",
+                                 k.cost)
+                self._kill = None
+                self._kill_sig = None
+                self._next_kill = obs.tick
+                return False
         n0 = len(act.out)
         act.emit(obs, a)
         self._urgency_mark(act.out, n0, self._kill_urgency(obs, k))  # [live-urgency]

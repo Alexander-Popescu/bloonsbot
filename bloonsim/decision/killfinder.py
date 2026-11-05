@@ -1271,6 +1271,41 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
 SAVE_PAY_TICKS = 360
 
 
+def recheck_order(state: "MatchState", side: int, gd: "GameData", sends: Sequence[tuple[str, bool, bool]],
+                  offsets: Sequence[int], boost_offset: int | None, tick: int,
+                  **kw: Any) -> tuple[bool, str, int, int]:
+    """[m9] The send-time re-check of a kill order (e10_match9b t32252: the gate forked 840 ticks before the send and
+    he built a Sniper 2-3 in the gap): ``sends`` (bloonset, camo, regrow) at ``tick`` + ``offsets`` (none: all at
+    ``tick``), the boost at ``tick + boost_offset``, forked on ``state`` (the board and cash now) with no reaction and
+    then every :meth:`KillFinder.robust_sets` set (``kw``: the KillFinder's keywords). Returns (still a robust kill,
+    the first failing set ("frozen" for the no-reaction fork, "" when it kills), lives taken, his lives)."""
+    from bloonsim.analysis._core import SendOrder
+
+    t0 = int(tick)
+    pts = tuple(t0 + (int(offsets[i]) if i < len(offsets) else 0) for i in range(len(sends)))
+    so = tuple(SendOrder(s, camo=bool(c), regrow=bool(r)) for s, c, r in sends)
+    comp: dict[str, int] = {}
+    for s, c, r in sends:
+        key = s + ("+c" if c else "") + ("+r" if r else "")
+        comp[key] = comp.get(key, 0) + 1
+    plan = RushPlan(sends=so, purchase_ticks=pts, wave_starts=(), wave_pops=(), first_spawn_tick=pts[0] if pts else t0,
+                    boost_tick=None if boost_offset is None else t0 + int(boost_offset),
+                    composition=tuple(comp.items()), spacing="recheck", boost="first" if boost_offset is not None
+                    else "none", fraction=1.0, level=0, cost=0.0, eco=0.0, rbe=0, prior=0.0, tick0=t0)
+    kf = KillFinder(state, side, gd, **kw)
+    try:
+        f = kf.run(plan, ())
+        if f.verdict != "kill":
+            return False, "frozen", int(f.lives_taken), int(f.lives_before)
+        for rs in kf.robust_sets():
+            g = kf.run(plan, rs, leak_hint=f.leak_tick)
+            if g.verdict != "kill":
+                return False, "+".join(rs), int(g.lives_taken), int(g.lives_before)
+        return True, "", int(f.lives_taken), int(f.lives_before)
+    finally:
+        kf.close()
+
+
 #: [m9] the share of a tower's spend the ``save`` reaction assumes a sale returns
 SAVE_SELL_SHARE = 0.7
 
