@@ -1151,8 +1151,8 @@ def verdicts(R: dict[str, Any]) -> dict[str, Any] | None:
                              "dead": bool(m.group("dead")), "horizon": int(m.group("n")), "fix": None, "fix_cost": None}
             if dm and x["fix"] is None:
                 x["fix"], x["fix_cost"] = dm.group("label"), int(dm.group("cost"))
-    fixes = sorted((int(a.get("verify_tick") or a["tick"]), a) for a in act if a.get("ok") and a.get("tick") is not None
-                   and _act_why(a) == "fix:scan")
+    fixes = sorted(((int(a.get("verify_tick") or a["tick"]), a) for a in act if a.get("ok") and a.get("tick") is not None
+                    and _act_why(a) == "fix:scan"), key=lambda ta: ta[0])  # equal ticks: never compare the dicts
     forecasts = []
     for f, x in sorted(fc.items()):
         failing = x["dead"] or x["forecast"] > max_loss
