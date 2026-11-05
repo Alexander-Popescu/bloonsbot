@@ -2811,9 +2811,16 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.config import leak_tolerance
 
         try:
-            return max(0, int(leak_tolerance(str(table), int(rnd))))
+            tol = max(0, int(leak_tolerance(str(table), int(rnd))))
         except (TypeError, ValueError):
             return base
+        from types import SimpleNamespace
+
+        from bloonsim.decision.actions import rule_note  # [rule logging] once per round, the tolerance in use
+
+        rule_note(self, SimpleNamespace(tick=getattr(self, "_spend_tick", 0), round=int(rnd)),
+                  "scan.max_loss_by_round", f"tolerance {tol} lives (scan.max_loss {base})", per_round=True)
+        return tol
 
     def _scan_sig_of(self, obs: "Observation") -> tuple:
         """What the scan's forecast depends on besides the clock: the round, our towers and their tiers, our lives,
@@ -3028,7 +3035,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         m = self.enact if self.enact.active else None
         seen = {tuple(repr(a) for a in c.actions) for c in cands}
         for c in path_chains(belief, obs.player, self._gd_(), cap=budget, exclude=self.cfg.defence.economy_towers,
-                             max_steps=int(self._scan_param("chain_steps", 3)),  # [eco-first] 4: tier-4 chains
+                             # [eco-first] 4: tier-4 chains; a lethal forecast always reaches tier 4 (E10 m10b r23)
+                             max_steps=max(int(self._scan_param("chain_steps", 3)), 4 if bool(cur.dead) else 0),
                              blocked=(lambda tid, path: m.is_blocked(("UpgradeTower", (tid, path))))
                              if m is not None else None):
             k = tuple(repr(a) for a in c.actions)
@@ -3087,6 +3095,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                        outcome=f"{outcome} [{f['n']} candidates, ${f['cash']:.0f}; best: {table}]"))
         self.orders.append(f"t{obs.tick} r{obs.round} scan search t{tick}: {outcome} [{len(res.table)} forked; "
                            f"best: {table}]")
+        for note in getattr(res, "notes", None) or ():  # [rule logging] the scan rules that shaped the choice
+            knob = str(note).split(":", 1)[0]
+            self.spend_stats[knob] = self.spend_stats.get(knob, 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} {note}")
         cur = self._scan
         if res.choice is None or cur is None or not cur.failing:
             return
@@ -3839,6 +3851,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         for entry in self.reactions.log[before:]:
             if not entry.what.startswith("arm"):
                 self.orders.append(f"t{entry.tick} r{obs.round} react {entry.what}")
+                # [rule logging] the react knobs' counters (their lines are the policy's own, copied above)
+                knob = ("react.scan_gated" if "scan holds" in entry.what
+                        else "react.cash_bound" if entry.what.startswith("cash bound") else "")
+                if knob:
+                    self.spend_stats[knob] = self.spend_stats.get(knob, 0) + 1
         if acts:
             span = int(round(self.scfg.react_window_s / self._dt()))
             for rec in self.rush_events[-4:]:
@@ -4275,6 +4292,23 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             **self._boost_variants_kw()),
             tick=obs.tick).answer.plans  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
         cands = self._defence_candidates(obs, belief)
+        lscan = getattr(self, "_scan", None)
+        if lscan is not None and bool(getattr(lscan, "dead", False)) and event is None:
+            # [E10 match 10b r21-23] the latest field forecast DIES: the cap is the cash + the window's income (the
+            # payouts until the death) and the table reaches tier-4 chains
+            try:
+                from bloonsim.decision.vulnfinder import path_chains, scan_budget
+
+                dt = lscan.death_tick if lscan.death_tick is not None else obs.tick
+                lcap = scan_budget(float(obs.me.cash or 0.0), float(obs.me.income or 0.0),
+                                   self._payouts_until(int(obs.tick), int(dt)))
+                seen = {tuple(repr(a) for a in c.actions) for c in cands}
+                for c in path_chains(belief, me, self._gd_(), cap=lcap, exclude=self.cfg.defence.economy_towers,
+                                     max_steps=4):
+                    if tuple(repr(a) for a in c.actions) not in seen:
+                        cands.append(c)
+            except Exception as e:  # noqa: BLE001 - the table as before
+                self._note(f"tick {obs.tick}: lethal cap: {type(e).__name__}: {e}")
         tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
         if survive:
             tol = max(0, int(obs.me.lives or 0) - int(cfg.counter_rush_min_lives))
@@ -5293,6 +5327,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._kill_sig = None
                 self._next_kill = obs.tick
                 return False
+            # [rule logging] the ok case, once per order (rk is in done from here on)
+            self.spend_stats["kill.recheck"] = self.spend_stats.get("kill.recheck", 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill.recheck: kill re-check ok {why} {taken}/{lives} "
+                               f"({k.label})")
         n0 = len(act.out)
         act.emit(obs, a)
         self._urgency_mark(act.out, n0, self._kill_urgency(obs, k))  # [live-urgency]

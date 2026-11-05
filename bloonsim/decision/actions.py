@@ -1030,6 +1030,31 @@ class EcoOneAction(EcoSendAction):
         return [q.action for q in out[n:]]
 
 
+def rule_note(p: Any, obs: Any, knob: str, what: str, per_round: bool = False) -> None:
+    """[rule logging] A behaviour rule that ACTED: ``spend_stats[knob] += 1`` and one ``orders`` line
+    ``t<tick> r<round> <knob>: <what>`` (``per_round``: at most one line per round for the quiet per-decision rules;
+    the counter counts every act). Logging only: a stub player without ``orders`` / ``spend_stats`` is skipped."""
+    try:
+        st = getattr(p, "spend_stats", None)
+        if isinstance(st, dict):
+            st[knob] = st.get(knob, 0) + 1
+        orders = getattr(p, "orders", None)
+        if not isinstance(orders, list):
+            return
+        rnd = int(getattr(obs, "round", 0) or 0)
+        if per_round:
+            seen = getattr(p, "_rule_note_round", None)
+            if not isinstance(seen, dict):
+                seen = {}
+                p._rule_note_round = seen
+            if seen.get(knob) == rnd:
+                return
+            seen[knob] = rnd
+        orders.append(f"t{int(getattr(obs, 'tick', 0) or 0)} r{rnd} {knob}: {what}")
+    except Exception:  # noqa: BLE001 - logging never changes a decision
+        return
+
+
 def farm_step_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
     """[E10 match 7] The line's next step is an eco tower placement (the pro openings put the farm first) that may go
     down (``_farm_defended``: a defence stands, the scan holds) but the cash is short of its price: the eco floor
@@ -1049,9 +1074,13 @@ def farm_step_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
             return False
         k = getattr(p, "knowledge", None)
         cost = k.place_cost(line.tower) if k is not None else None
-        return cost is not None and float(obs.me.cash) < float(cost)
+        waits = cost is not None and float(obs.me.cash) < float(cost)
     except Exception:  # noqa: BLE001 - a stub player without the farm rules
         return False
+    if waits:
+        rule_note(p, obs, "farm.before_eco", f"eco floor held for {line.tower} ${float(cost):.0f} "
+                                             f"(cash {float(obs.me.cash):.0f})", per_round=True)
+    return waits
 
 
 def scan_freezes_eco(p: Any) -> bool:
@@ -1156,6 +1185,8 @@ def eco_spend_held(obs: "Observation", act: Actuation, c: "Candidates") -> Itera
     for reason, amt in (("farm", farm_step_reserve(p, obs, c)), ("kill_due", kill_due_reserve(p))):
         if amt > 0:
             extra.append(amt)
+            rule_note(p, obs, "farm.reserve_eco" if reason == "farm" else "eco.kill_due_reserve",
+                      f"eco held ${amt:.0f} ({reason} reserve)", per_round=True)
             if not any(h.reason == reason for h in act.holds):
                 act.holds.append(HoldAction(amount=amt, until=None, reason=reason, source=reason,
                                             text=f"{reason} reserve ${amt:.0f}"))
@@ -1220,6 +1251,8 @@ def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> 
     st = getattr(p, "spend_stats", None)
     if isinstance(st, dict):
         st["policy_farms"] = st.get("policy_farms", 0) + 1
+    rule_note(p, obs, "farm.policy_farms", f"place {tower} #{n + 1} ${float(cost):.0f} at "
+                                           f"({float(spot[0]):.0f},{float(spot[1]):.0f})")
     return True
 
 
@@ -1259,6 +1292,7 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
         act.emit(obs, line)
         if len(act.out) > n:
             count("farm_first_line")
+            rule_note(p, obs, "farm.first", f"line step {line.tower} ${float(cost):.0f}")
             return "line"
         return ""
     mine = list(p._my_towers(obs))
@@ -1281,6 +1315,7 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
                                 cost=float(cost)))
         act.budget.spend(float(cost))
         count("farm_first_place")
+        rule_note(p, obs, "farm.first", f"place {tower} #1 ${float(cost):.0f}")
         return "place"
     top = int(b.get("farm.first_tier", 2) or 0)
     towers = {t.id: t for t in mine}
@@ -1295,8 +1330,10 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
         act.out.append(_Pending(a, int(obs.tick), "upgrade", cost=float(cost)))
         act.budget.spend(float(cost))
         count("farm_first_upgrade")
+        rule_note(p, obs, "farm.first", f"upgrade {t.type_name}#{t.id} path {path} ${float(cost):.0f}")
         return "upgrade"
     if policy_farm(p, obs, c, act):
+        rule_note(p, obs, "farm.first", "policy farm")
         return "policy"
     return ""
 
@@ -1352,6 +1389,8 @@ def idle_cash(p: Any, obs: "Observation", act: Actuation) -> bool:
         st = getattr(p, "spend_stats", None)
         if isinstance(st, dict):
             st["idle_cash_buys"] = st.get("idle_cash_buys", 0) + 1
+        rule_note(p, obs, "eco.idle_cash", f"upgrade {t.type_name}#{t.id} path {path} ${float(cost):.0f} "
+                                           f"(free {free:.0f} idle since r{since})")
         return True
     return False
 

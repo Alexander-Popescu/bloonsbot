@@ -1709,6 +1709,8 @@ class FieldScan:
     searched: bool = False
     deep: int = 0  # [E10 match 8] purchases forked again at depth (scan_fix ``deep``)
     error: str = ""  # the no-purchase fork could not run (``ForkOutcome.note`` of an "error" verdict)
+    #: [rule logging] "<knob>: <what>" lines of the rules that acted on the choice (player._finish_scan copies them)
+    notes: list[str] = field(default_factory=list, compare=False)
 
     @property
     def failing(self) -> bool:
@@ -1992,7 +1994,10 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         else (0, int(res.lost))
     budget = [max(0, int(max_forks))]
 
-    def run_stage(cands: Sequence[Any], h: int | None = None) -> list[tuple[Any, ForkOutcome]]:
+    def run_stage(cands: Sequence[Any], h: int | None = None, force: bool = False) -> list[tuple[Any, ForkOutcome]]:
+        # ``force`` (the singles of a failing forecast): every candidate is forked once, past ``max_forks`` and the
+        # time stop (E10 match 10b t25038: the scan started past its late stop and forked 0 of 13 candidates with
+        # $4,527 in hand; the board died at r23)
         hz = int(horizon if h is None else h)
         grid = []
         out = []
@@ -2004,9 +2009,9 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
                 res.table.append((str(c.label), round(float(c.cost), 2), int(hit.record.lives_lost),
                                   hit.record.verdict == "dead"))
                 continue
-            if budget[0] <= 0:
+            if budget[0] <= 0 and not force:
                 break
-            budget[0] -= 1
+            budget[0] = max(0, budget[0] - 1)
             vf = _scan_forker(_granted(state, me, float(c.cost) - float(cash)), me, gd, hz, c.actions,
                               strip_attacker=strip_attacker, executor=executor)
             job = vf.vuln_job(None, None, set_key="scan|" + str(c.label) + ("|deep" if h is not None else ""),
@@ -2016,7 +2021,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             grid.append((c, vf, job))
         try:
             for c, vf, job in grid:
-                if should_stop is not None and should_stop():
+                if should_stop is not None and not force and should_stop():
                     break
                 o = vf.fork(job)
                 res.forks += 1
@@ -2034,7 +2039,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         return o.verdict != "dead" and int(o.lives_lost) <= res.max_loss
 
     singles = [c for c in candidates if float(c.cost) <= cap + 1e-9]
-    outs = run_stage(singles)
+    outs = run_stage(singles, force=True)
     if not any(ok(o) for _c, o in outs) and outs and budget[0] > 0 and not (should_stop is not None and should_stop()):
         # step 2: the best partial purchases, each with one more purchase (the same one again: its next tier)
         top = sorted(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))[: max(0, int(combo_top))]
@@ -2068,16 +2073,43 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         order = sorted((s for s in sells if not s[2]), key=lambda s: -float(s[1]))
         if res.dead:
             order += sorted((s for s in sells if s[2]), key=lambda s: -float(s[1]))
+        # [E10 match 10b t26390] a lethal forecast: up to three towers for sale, each alone and two together, and
+        # the buys include the two-step ones (the best partial purchases + one more, priced past the cash cap)
+        n_sell = 3 if res.dead else 2
+        sale_sets: list[tuple[tuple[int, ...], float]] = [((int(t),), float(v)) for t, v, _e in order[:n_sell]]
+        if res.dead:
+            top3 = order[:n_sell]
+            sale_sets += [((int(a[0]), int(b[0])), float(a[1]) + float(b[1]))
+                          for i, a in enumerate(top3) for b in top3[i + 1:]]
+        buys: list[Any] = [c for c in candidates if c.actions and not _is_free(c.actions[0])]
+        top_sale = max((v for _s, v in sale_sets), default=0.0)
+        seen_b = {tuple(sorted(repr(x) for x in c.actions)) for c in buys}
+        for a, _o in sorted(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))[: max(1, int(combo_top))]:
+            if not a.actions or any(_is_free(x) for x in a.actions):
+                continue
+            for b in buys:
+                acts = tuple(a.actions) + tuple(b.actions)
+                key = tuple(sorted(repr(x) for x in acts))
+                if key in seen_b:
+                    continue
+                seen_b.add(key)
+                try:
+                    cost = float(step_cost(state, me, acts, gd))
+                except Exception:  # noqa: BLE001 - e.g. a tier past the path's last
+                    continue
+                if cost > cap + top_sale + 1e-9:
+                    continue
+                buys.append(DefenceCandidate(actions=acts, cost=cost, label=f"{a.label}+{b.label}", kind="extra"))
         sc: list[Any] = []
-        for tid, value, _eco in order[:2]:
-            for c in candidates:
-                if any(getattr(a, "tower_id", None) == tid for a in c.actions) or _is_free(c.actions[0]) \
-                        if c.actions else True:
+        for tids, value in sale_sets:
+            for c in buys:
+                if any(getattr(a, "tower_id", None) in tids for a in c.actions):
                     continue
                 if float(c.cost) <= cap + 1e-9 or float(c.cost) > cap + float(value) + 1e-9:
                     continue  # within the budget alone it was forked already; past the sale it is unaffordable
-                sc.append(DefenceCandidate(actions=(SellTower(int(tid)),) + tuple(c.actions),
-                                           cost=float(c.cost) - float(value), label=f"sell:{tid}+{c.label}",
+                sc.append(DefenceCandidate(actions=tuple(SellTower(t) for t in tids) + tuple(c.actions),
+                                           cost=float(c.cost) - float(value),
+                                           label="sell:" + "+".join(str(t) for t in tids) + f"+{c.label}",
                                            kind="sell"))
         sc.sort(key=lambda c: float(c.cost))
         outs += run_stage(sc)
@@ -2122,6 +2154,16 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     else:
         return res
     res.choice, res.choice_lost, res.choice_dead = c, int(o.lives_lost), o.verdict == "dead"
+    # [rule logging] the rules that shaped the choice (a new list: ``replace(base)`` shares the base's)
+    lab, notes = str(getattr(c, "label", "")), []
+    if prefer and held and prefers_tower(c, prefer):
+        notes.append(f"scan.prefer_line: chose {lab} (line tower {prefer})")
+    if getattr(c, "kind", "") == "sell" or lab.startswith("sell:"):
+        notes.append(f"scan.sell_to_defend: chose {lab} ${float(c.cost):.0f}")
+    if "tgt:" in lab:
+        notes.append(f"scan.targeting_candidates: chose {lab}")
+    if notes:
+        res.notes = list(res.notes) + notes
     return res
 
 
