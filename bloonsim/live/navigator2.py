@@ -1133,13 +1133,33 @@ class PickLoadout(Goal):
         return _click(w, f"READY: {why}", content=True)
 
 
+def _same_place(a: tuple, b: tuple) -> bool:
+    """Two xywh rects of one widget read twice are the same place when the centres are within 3 units and the sizes
+    within 25 % (a pulsing button is not moving)."""
+    if a == b:
+        return True
+    if len(a) < 4 or len(b) < 4:
+        return False
+    ax, ay, aw, ah = (float(v) for v in a[:4])
+    bx, by, bw, bh = (float(v) for v in b[:4])
+    if abs((ax + aw / 2) - (bx + bw / 2)) > 3.0 or abs((ay + ah / 2) - (by + bh / 2)) > 3.0:
+        return False
+    return abs(aw - bw) <= 0.25 * max(aw, bw, 1.0) and abs(ah - bh) <= 0.25 * max(ah, bh, 1.0)
+
+
 class WaitMatchStart(Goal):
+    """Wait for the match after READY. [e10_match7] A map skip sends the lobby back to CLobbyModule_TowerSelect with
+    the picks reset: then the loadout is picked again (a fresh :class:`PickLoadout` over the towers of the last
+    ``pick_loadout``) and READY pressed again; the stuck rule never ends a live lobby."""
+
     name = "wait_match_start"
     ends_on_disconnect = True
 
     def __init__(self, nav: "Navigator2") -> None:
         super().__init__(nav)
         self.ready_clicks = 0
+        self.picker: PickLoadout | None = None
+        self.repicks = 0
 
     @property
     def timeout_s(self) -> float:
@@ -1156,6 +1176,22 @@ class WaitMatchStart(Goal):
         nav = self.nav
         if c.role == "lobby":
             ws = nav.scope(snap, c)
+            stage_fn = getattr(snap, "lobby_stage", None)
+            stage = stage_fn() if callable(stage_fn) else None
+            wanted = getattr(nav, "last_loadout", None)
+            if self.picker is None and wanted and stage == "CLobbyModule_TowerSelect" \
+                    and set(wanted) - {s.tower for s in nav._slots(ws) if s.tower}:
+                # the picks are gone (a map skip): pick the loadout again
+                self.repicks += 1
+                self.picker = PickLoadout(nav, wanted, getattr(nav, "last_powers", ()) or ())
+                nav._row("nav_lobby_repick", goal=self.name, stage=stage, wanted=list(wanted), n=self.repicks)
+                nav.echo(f"  lobby back at tower select (map skip): picking {list(wanted)} again")
+            if self.picker is not None:
+                d = self.picker.done(snap, c)
+                if d is None:
+                    return self.picker.act(snap, c)
+                self.picker = None
+                return _wait(f"loadout picked again: {d.why}")
             w, _ = Catalogue.find(ws, nav.cat.locs("ready"))
             if w is not None and nav.dwell() > nav.cfg.lobby_reready_s and self.ready_clicks < 2:
                 self.ready_clicks += 1
@@ -1263,6 +1299,7 @@ class Navigator2:
             from bloonsim.decision.loadouts import LIVE_POWERS
 
             powers = LIVE_POWERS
+        self.last_loadout, self.last_powers = tuple(towers), tuple(powers)  # wait_match_start re-picks after a map skip
         return self._goal(PickLoadout(self, towers, powers))
 
     def enter_practice(self) -> GoalResult:
@@ -1411,7 +1448,7 @@ class Navigator2:
         if not in_view(w, view_bounds(snap)):
             return "outside the view"
         r = self._rects.get(wkey(w))
-        n = r[1] if r is not None and r[0] == tuple(rect_xywh(getattr(w, "rect", None))) else 0
+        n = r[1] if r is not None and _same_place(r[0], tuple(rect_xywh(getattr(w, "rect", None)))) else 0
         if n < self.cfg.settle_reads:
             return f"moving (its rect held {n} of {self.cfg.settle_reads} reads)"
         return None
@@ -1423,6 +1460,11 @@ class Navigator2:
             self._settle_key, self._settle_t0 = k, self.clock()
         name = describe(a.widget)["name"]
         if self.clock() - self._settle_t0 > self.cfg.settle_s:
+            if c.role == "lobby" and in_view(a.widget, view_bounds(snap)) and clickable(a.widget):
+                # a live lobby is never left for a widget that keeps pulsing: clicked where it is now
+                self._row("nav_settle_forced", goal=g.name, widget=name, hold=hold, why=a.why)
+                self._settle_key = None
+                return a
             self._stuck(g, snap, c, f"{name!r} never settled within {self.cfg.settle_s:g} s ({hold}): {a.why}")
         return _wait(f"settling: {name!r} {hold} ({a.why})", self.cfg.poll_s)
 
@@ -1474,7 +1516,9 @@ class Navigator2:
                 rects[k] = (r, 0)
                 continue
             old = self._rects.get(k)
-            rects[k] = (r, old[1] + 1 if old is not None and old[0] == r else 1)
+            # the same place: centre within 3 units and size within 25 % (a CFlashingButton such as the lobby's
+            # READY pulses its scale every frame: e10_match7 held it "moving" for 15 s and the run quit)
+            rects[k] = (r, old[1] + 1 if old is not None and _same_place(old[0], r) else 1)
         self._rects = rects
         sig = c.signature()
         if sig != self._visit_sig:  # a new screen visit: the click-effect rule's per-widget counts start afresh
