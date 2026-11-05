@@ -198,8 +198,12 @@ def _obs(gd, ms):
 @pytest.mark.needs_game_data
 def test_match5_round20_farm_step_is_skipped(gd):
     """Round 20 with step 6 (the second farm) next: past farm.last_place_round 13 it is skipped, no farm placed
-    (match 5 placed two at t21624 / t22282 and never upgraded them)."""
-    ms = _state(gd, 2022.0, round_=20, lives=30, towers=())
+    (match 5 placed two at t21624 / t22282 and never upgraded them). Two farms stand (farm.min_farms 2, E10 match
+    9b: the last round is no skip while fewer eco towers stand)."""
+    from bloonsim.match.scenario import TowerSpec
+
+    ms = _state(gd, 2022.0, round_=20, lives=30, towers=(TowerSpec("BananaFarm", *FARM, upgrade_seq=(0, 0)),
+                                                        TowerSpec("BananaFarm", 89.4, 199.9, upgrade_seq=(0, 0))))
     p = _line_player(gd, ms)
     for i in range(6):
         p._step_done[i] = True
