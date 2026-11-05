@@ -2667,8 +2667,27 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
         from bloonsim.decision.thinks import ThinkInput, run_scan, ticket
 
+        from bloonsim.decision.vulnfinder import leaker_class, path_chains, scan_budget
+
         belief = self._belief()
-        cands = self._defence_candidates(obs, belief, cap=cash, limit=int(self._scan_param("candidates", 24)))
+        # [T5] the table: every 1-3 tier purchase within the cash + the income before the forecast's first leak
+        # (E10 match 6 t19209: capped at $770 on hand, the blimp answers at $1,900-2,300 were never forked)
+        first = cur.leak_tick if cur.leak_tick is not None else cur.death_tick
+        pays = self._payouts_until(int(obs.tick), int(first)) if first is not None else 0
+        budget = scan_budget(cash, float(obs.me.income or 0.0), pays)
+        q = obs.my_board.incoming_sends or ()
+        cls = leaker_class([(s.bloonset, bool(s.camo)) for s in q]
+                           + [(b.type_name, bool(getattr(b, "camo", False))) for b in (obs.my_board.bloons or ())])
+        cands = self._defence_candidates(obs, belief, cap=budget, limit=int(self._scan_param("candidates", 64)))
+        m = self.enact if self.enact.active else None
+        seen = {tuple(repr(a) for a in c.actions) for c in cands}
+        for c in path_chains(belief, obs.player, self._gd_(), cap=budget, exclude=self.cfg.defence.economy_towers,
+                             blocked=(lambda tid, path: m.is_blocked(("UpgradeTower", (tid, path))))
+                             if m is not None else None):
+            k = tuple(repr(a) for a in c.actions)
+            if k not in seen:
+                seen.add(k)
+                cands.append(c)
         if self._scan_powers_on():
             cands = self._power_candidates(obs, belief) + list(cands)  # [dec-powers] the holds that cost no cash
         latency = int(self._scan_param("latency_ticks", self.scfg.rush_latency_ticks))
@@ -2676,10 +2695,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         params = dict(me=obs.player, candidates=cands, horizon=int(cur.horizon), max_loss=int(cur.max_loss),
                       cash=float(cash), strip_attacker=self.scfg.strip_other,
                       max_forks=int(self._scan_param("max_forks", 40)), combo_top=int(self._scan_param("combo_top", 3)),
-                      base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None)
+                      base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None,
+                      budget=float(budget), cls=cls)
         inp = ThinkInput(kind="scan", tick=int(obs.tick), round=int(obs.round), state=belief, qkind="SCAN",
                          params=params, budget=None, applies_at=int(obs.tick) + latency,
-                         fin=dict(t0=time.perf_counter(), cash=float(cash), n=len(cands)))
+                         fin=dict(t0=time.perf_counter(), cash=float(budget), n=len(cands)))
         self._scan_busy = True
         self._launch(obs, tk, inp, run_scan, self._finish_scan)
 
