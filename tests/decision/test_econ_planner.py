@@ -241,6 +241,109 @@ def test_econ_step_reuses_a_fresh_verdict_on_the_same_position():
     assert launched == [1700, 2600]
 
 
+# ---- (b) / (e) the rung (stub players, no forks) ----------------------------------------------------------------
+
+class _Budget:
+    def __init__(self, cash):
+        self.cash, self.reserve = float(cash), 0.0
+
+    @property
+    def free(self):
+        return self.cash - self.reserve
+
+    def spend(self, c):
+        self.cash -= float(c)
+
+
+def _verdict(kind, key, cost, tick=1000, before=("BananaFarm", 2, 0), board=None, afford=None):
+    from bloonsim.decision import econ as E
+    from bloonsim.match.actions import UpgradeTower
+
+    m = E.EconMove(kind, key, float(cost), UpgradeTower(7, 0) if kind in ("farm", "wait") else None, "BananaFarm#7 3-0",
+                   before=before, after=("BananaFarm", 3, 0), afford_tick=afford)
+    vals = [E.MoveValue(E.EconMove("hold", "hold"), 1000.0), E.MoveValue(E.EconMove("eco", "eco"), 1100.0),
+            E.MoveValue(m, 1500.0)]
+    return E.EconVerdict(tick=tick, round=13, best=m, values=vals, horizon_tick=tick + 2400, sig=(13, board or ()),
+                         rate_ours=612.0, rate_his=1580.0, eco_send="PinkGroup1", eco_quota=4)
+
+
+def _econ_player(verdict, towers, *, scan_failing=False, on=True):
+    from types import SimpleNamespace as NS
+
+    board = tuple(sorted((t.id, t.type_name, t.p1, t.p2) for t in towers))
+    if verdict is not None and verdict.sig == (13, ()):
+        verdict.sig = (13, board)
+    return NS(behaviour={"econ.on": on}, _econ=verdict, _pending=[], spend_stats={}, orders=[], _kill=None,
+              threat_reserve=NS(amount=600.0, until=None, round_=13), _due=[], _think_pending={},
+              _scan=NS(failing=scan_failing, lost=88, lives=148), _scan_on=lambda: True,
+              _my_towers=lambda obs: towers, cfg=NS(defence=NS(economy_towers=("BananaFarm",))))
+
+
+def _act(p, cash):
+    from types import SimpleNamespace as NS
+
+    return NS(player=p, out=[], holds=[], budget=_Budget(cash), emit=lambda obs, a: None)
+
+
+def test_econ_rung_buys_the_farm_above_the_reserves_and_holds_below():
+    from types import SimpleNamespace as NS
+
+    from bloonsim.decision import actions as A
+
+    farm = NS(id=7, type_name="BananaFarm", p1=2, p2=0)
+    obs = NS(tick=1100, round=13)
+    ex = NS(responding=False, fix="", holding=False)
+    p = _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm])
+    assert A.econ_live(p, obs, ex)
+    act = _act(p, 4000.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "upgrade"
+    assert act.out[0].action.tower_id == 7 and act.budget.free == 800.0 and p._econ_bought == 1100
+    assert any("econ: BananaFarm#7 3-0 $3,200 now" in o for o in p.orders)
+    assert A.econ_reserve(p, obs, 800.0) == 0.0  # bought: the eco rungs spend the rest
+    p = _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm])
+    act = _act(p, 3500.0)  # 3,500 - 3,200 < the 600 threat reserve: held, eco keeps above it
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "" and act.out == []
+    assert act.holds[0].reason == "econ" and act.holds[0].amount == 3200.0
+    assert A.econ_reserve(p, obs, 3500.0) == 3200.0
+    p = _econ_player(_verdict("wait", "wait:farm:up:7:0", 3200, afford=1400), [farm])
+    act = _act(p, 2000.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "" and act.holds[0].source == "wait"
+    assert p.spend_stats["econ_waits"] == 1 and any("wait BananaFarm#7" in o for o in p.orders)
+    p = _econ_player(_verdict("eco", "eco", 0), [farm])
+    p._econ.best = p._econ.values[1].move
+    act = _act(p, 2000.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "" and act.holds == [] and A.econ_reserve(p, obs, 2000) == 0
+
+
+def test_econ_yields_to_the_fix_stale_and_fallback():
+    """(b) a failing scan: not live, one "yields to the fix" line, the farm rule path instead; a stale verdict, a
+    changed board, a kill order, a fix buy: not live; (e) no verdict / econ.on off: farm_first unchanged."""
+    from types import SimpleNamespace as NS
+
+    from bloonsim.decision import actions as A
+
+    farm = NS(id=7, type_name="BananaFarm", p1=2, p2=0)
+    obs = NS(tick=1100, round=13)
+    ex = NS(responding=False, fix="", holding=False)
+    p = _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm], scan_failing=True)
+    assert not A.econ_live(p, obs, ex) and p.spend_stats["econ_yield_fix"] == 1
+    assert any("econ: yields to the fix (scan loses 88 of 148)" in o for o in p.orders)
+    assert A.econ_reserve(p, obs, 5000.0) == 0.0
+    p = _econ_player(_verdict("farm", "farm:up:7:0", 3200, tick=100), [farm])
+    assert not A.econ_live(p, NS(tick=1100, round=13), ex) and p.spend_stats["econ_stale"] == 1
+    p = _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm])
+    assert not A.econ_live(p, obs, NS(responding=False, fix="buy", holding=False))
+    farm.p1 = 3  # the board changed since the think
+    assert not A.econ_live(p, obs, ex)
+    farm.p1 = 2
+    p._kill = object()
+    assert not A.econ_live(p, obs, ex)
+    for p in (_econ_player(None, [farm]), _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm], on=False)):
+        assert not A.econ_live(p, obs, ex)
+        p.behaviour = {}  # farm.first off: farm_first returns "" exactly as before
+        assert A.farm_rung(p, obs, NS(line=None), _act(p, 4000.0), ex) == ""
+
+
 # ---- the economy rate per side ------------------------------------------------------------------------------------
 
 @requires("m13:t26000")

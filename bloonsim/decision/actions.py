@@ -1064,6 +1064,8 @@ def farm_step_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("farm.before_eco", False)):
         return False
+    if getattr(p, "_econ", None) is not None and econ_live(p, obs):
+        return False  # [econ] the planner's reserve stands in eco_spend_held instead
     held = farm1_hold(p, obs)
     if held is not None:  # [E10 match 13] farm #1 outside the line waited for: the floor stands down as well
         return True
@@ -1149,6 +1151,8 @@ def farm_step_reserve(p: Any, obs: "Observation", c: "Candidates") -> float:
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("farm.reserve_eco", False)):
         return 0.0
+    if getattr(p, "_econ", None) is not None and econ_live(p, obs):
+        return 0.0  # [econ] the planner's reserve replaces the rule's guess (econ_reserve)
     line = getattr(c, "line", None)
     try:
         from bloonsim.decision.reactions import ECO_TOWERS
@@ -1315,7 +1319,20 @@ def eco_spend_held(obs: "Observation", act: Actuation, c: "Candidates") -> Itera
     ``kill_due`` the first time per decision. Yields the total held."""
     p = act.player
     extra = []
-    for reason, amt in (("farm", farm_step_reserve(p, obs, c)), ("kill_due", kill_due_reserve(p))):
+    pairs = [("farm", farm_step_reserve(p, obs, c)), ("kill_due", kill_due_reserve(p))]
+    if getattr(p, "_econ", None) is not None:  # [econ] the planner's verdict: its move's price (or the free cash)
+        pairs.append(("econ", econ_reserve(p, obs, float(act.budget.free) - sum(a for _, a in pairs))))
+    for reason, amt in pairs:
+        if reason == "econ":
+            if amt > 0:
+                extra.append(amt)
+                if not any(h.reason == "econ" for h in act.holds):
+                    act.holds.append(HoldAction(amount=amt, until=None, reason="econ", source="eco",
+                                                text=f"econ reserve ${amt:.0f}"))
+                st = getattr(p, "spend_stats", None)
+                if isinstance(st, dict):
+                    st["eco_econ_reserve"] = st.get("eco_econ_reserve", 0) + 1
+            continue
         if amt > 0:
             extra.append(amt)
             running = reason == "kill_due" and kill_think_hold(p)[0] >= amt  # the running kill think's launch hold
@@ -1350,6 +1367,163 @@ def _eco_names(p: Any) -> tuple[str, ...]:
         return tuple(ECO_TOWERS)
 
 
+# ------------------------------------------------------------------ the economy planner's rung (decision/econ.py)
+
+def _econ_knob(p: Any, name: str) -> Any:
+    from bloonsim.decision.econ import knob
+
+    return knob(getattr(p, "behaviour", None), name)
+
+
+def _econ_board(p: Any, obs: "Observation") -> tuple:
+    try:
+        return tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in p._my_towers(obs)))
+    except Exception:  # noqa: BLE001 - a stub player without towers
+        return ()
+
+
+def econ_live(p: Any, obs: "Observation", ex: Any = None) -> bool:
+    """[econ] The economy planner's verdict governs the farm rung (docs/decision/ECONOMY_PLANNER_2026-11-05.md §2):
+    ``econ.on``, a verdict (``p._econ``) not older than ``econ.max_age_ticks``, our board as the verdict saw it (a
+    purchase since: a new think), the field survival scan not failing (the fix rung owns the cash: one line
+    "econ: yields to the fix"), no kill order out, and with the arbiter's ``ex`` no rush response, no fix being
+    bought, no kill order in progress. Off / no verdict / stale: today's farm rules, unchanged."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("econ.on", False)):
+        return False
+    v = getattr(p, "_econ", None)
+    if v is None:
+        return False
+    now = int(getattr(obs, "tick", 0) or 0)
+    if scan_freezes_eco(p):
+        cur = getattr(p, "_scan", None)
+        rule_note(p, obs, "econ_yield_fix", f"econ: yields to the fix (scan loses {getattr(cur, 'lost', '?')} of "
+                                            f"{getattr(cur, 'lives', '?')})", per_round=True)
+        return False
+    if now - int(v.tick) > int(_econ_knob(p, "max_age_ticks")):
+        rule_note(p, obs, "econ_stale", f"econ: stale verdict t{int(v.tick)} (age {now - int(v.tick):,}): farm rules",
+                  per_round=True)
+        return False
+    sig = getattr(v, "sig", None)
+    if isinstance(sig, tuple) and len(sig) >= 2 and sig[1] != _econ_board(p, obs):
+        return False  # our board changed since the think (its own purchase included): the next think decides
+    if getattr(p, "_kill", None) is not None:
+        return False
+    if ex is not None and (ex.responding or ex.fix == "buy" or ex.holding):
+        return False
+    return True
+
+
+def econ_reserve(p: Any, obs: "Observation", free: float) -> float:
+    """What the live verdict keeps from every eco rung (§2): a farm move not bought yet or a ``wait`` keeps its
+    price, ``hold`` keeps the free cash, ``eco`` nothing (the eco rungs spend as today). 0 when not live."""
+    if not econ_live(p, obs):
+        return 0.0
+    v = p._econ
+    m = v.best
+    if m.kind == "farm":
+        return 0.0 if getattr(p, "_econ_bought", None) == int(obs.tick) else float(m.cost)
+    if m.kind == "wait":
+        return float(m.cost)
+    if m.kind == "hold":
+        return max(0.0, float(free))
+    return 0.0
+
+
+def _econ_reserves_now(p: Any, obs: "Observation") -> float:
+    """The planner's survival reserves now: the threat reserve (its round not passed) + a due / pending kill."""
+    tr = getattr(p, "threat_reserve", None)
+    thr = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
+    r_res = getattr(tr, "round_", None) if tr is not None else None
+    if r_res is not None and int(obs.round) > int(r_res):
+        thr = 0.0
+    return thr + max(kill_due_reserve(p), _kill_order_cost(p))
+
+
+def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> str:
+    """[econ] The farm rung under the planner's verdict (§2): ``farm:*`` buys when the free cash covers its price
+    above the reserves (the line's own open eco-tower place step emitted for a placement: "line"), else holds the
+    price (``HoldAction(reason="econ")``; the eco rungs keep it through :func:`eco_spend_held`); ``wait:*`` holds;
+    ``hold`` holds the free cash from eco; ``eco`` emits nothing. Returns "line" / "place" / "upgrade" / ""."""
+    v = p._econ
+    m = v.best
+    st = getattr(p, "spend_stats", None)
+
+    def count(k: str) -> None:
+        if isinstance(st, dict):
+            st[k] = st.get(k, 0) + 1
+
+    until = int(v.tick) + int(_econ_knob(p, "max_age_ticks"))
+    eco_v = v.value_of("eco")
+    best_v = v.value_of(m.key)
+    vs = f"{best_v:+,.0f}" if best_v is not None else "?"
+    tail = (f" vs eco {v.eco_send} x{v.eco_quota} {eco_v:,.0f}" if eco_v is not None else "") + \
+        (f"; ours {v.rate_ours:,.0f}/round vs his {v.rate_his:,.0f}/round"
+         if v.rate_ours is not None and v.rate_his is not None else "")
+    if m.kind == "eco":
+        return ""
+    if m.kind == "hold":
+        amt = max(0.0, float(act.budget.free))
+        if amt > 0 and not any(h.reason == "econ" for h in act.holds):
+            act.holds.append(HoldAction(amount=amt, until=until, reason="econ", source="hold",
+                                        text=f"econ hold ${amt:.0f}"))
+            count("econ_holds")
+            rule_note(p, obs, "econ", f"hold ${amt:,.0f}: V {vs}{tail}", per_round=True)
+        return ""
+    if getattr(p, "_econ_bought", None) == int(obs.tick):
+        return ""
+    if any(getattr(q, "kind", "") in ("place", "upgrade") for q in getattr(p, "_pending", ()) or ()):
+        return ""
+    cost = float(m.cost)
+    reserves = _econ_reserves_now(p, obs)
+    free = float(act.budget.free)
+    if m.kind == "farm" and free - cost >= reserves - 1e-9:
+        if m.key == "farm:place":
+            line = getattr(c, "line", None)
+            if (line is not None and getattr(line, "open", False) and getattr(line, "step_kind", "") == "place"
+                    and getattr(line, "tower", None) in _eco_names(p)):
+                n = len(act.out)
+                act.emit(obs, line)
+                if len(act.out) == n:
+                    return ""
+                kind = "line"
+            else:
+                act.out.append(_Pending(m.action, int(obs.tick), "place", cost=cost))
+                act.budget.spend(cost)
+                kind = "place"
+        else:
+            towers = {t.id: t for t in p._my_towers(obs)}
+            t = towers.get(int(getattr(m.action, "tower_id", -1)))
+            if t is None or (m.before is not None and (int(t.p1), int(t.p2)) != (int(m.before[1]), int(m.before[2]))):
+                return ""  # the farm changed since the think
+            act.out.append(_Pending(m.action, int(obs.tick), "upgrade", cost=cost))
+            act.budget.spend(cost)
+            kind = "upgrade"
+        p._econ_bought = int(obs.tick)
+        count("econ_buys")
+        rule_note(p, obs, "econ", f"{m.label} ${cost:,.0f} now: V {vs} at H t{v.horizon_tick}{tail}")
+        return kind
+    src = "wait" if m.kind == "wait" else "farm"
+    if not any(h.reason == "econ" for h in act.holds):
+        act.holds.append(HoldAction(amount=cost, until=until, reason="econ", source=src,
+                                    text=f"econ {src} {m.label} ${cost:.0f}"))
+        count("econ_waits" if src == "wait" else "econ_holds")
+        at = f" (afford t{m.afford_tick})" if m.afford_tick is not None else ""
+        rule_note(p, obs, "econ", f"{'wait ' if src == 'wait' else ''}{m.label} ${cost:,.0f}{at}: V {vs}{tail}; "
+                                  f"eco held ${cost:,.0f} (free {free:,.0f}, reserves {reserves:,.0f})", per_round=True)
+    return ""
+
+
+def farm_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation, ex: Any) -> str:
+    """The farm rung (after the fix rung, before the line's other steps): nothing while a rush response or a fix
+    buy runs; the planner's verdict when live (:func:`econ_rung`, ECONOMY_PLANNER §2), else :func:`farm_first`."""
+    if ex.responding or ex.fix == "buy":
+        return ""
+    if getattr(p, "_econ", None) is not None and econ_live(p, obs, ex):
+        return econ_rung(p, obs, c, act)
+    return farm_first(p, obs, c, act)
+
+
 def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> bool:
     """[E10 match 9b fix 2] behaviour key ``farm.policy_farms``: farms outside the line (one farm all match 9b;
     pros #2 round 6, #3 round 8.5): farm #2 once farm #1 is at tier 2 and the free cash covers its price, farm #3
@@ -1358,6 +1532,8 @@ def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> 
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("farm.policy_farms", False)):
         return False
+    if getattr(p, "_econ", None) is not None and econ_live(p, obs):
+        return False  # [econ] the planner places the farms
     eco = _eco_names(p)
     line = getattr(c, "line", None)
     if line is not None and getattr(line, "step_kind", "") == "place" and getattr(line, "tower", None) in eco:
@@ -1517,6 +1693,9 @@ def idle_cash(p: Any, obs: "Observation", act: Actuation) -> bool:
     # three farms sat at 2-0 under a $3,200 3-0)
     kill = max(kill_due_reserve(p), _kill_order_cost(p))
     free = float(act.budget.free) - held - kill
+    live = getattr(p, "_econ", None) is not None and econ_live(p, obs)
+    if live:  # [econ] the planner owns the farms: its held price stays, idle cash buys defence tiers only
+        free -= econ_reserve(p, obs, free)
     if kill > 0 and not note_kill_think_hold(p, obs, "idle purchase", free=free):
         rule_note(p, obs, "eco.kill_due_reserve", f"idle purchase: kill reserve ${kill:.0f} (kill due / order out): "
                                                   f"${free:.0f} free", per_round=True)
@@ -1536,7 +1715,7 @@ def idle_cash(p: Any, obs: "Observation", act: Actuation) -> bool:
     mine = list(p._my_towers(obs))
     towers = {t.id: t for t in mine}
     order = sorted((t for t in mine if t.type_name not in eco), key=lambda t: -(t.p1 + t.p2))
-    farm_order = sorted((t for t in mine if t.type_name in eco), key=lambda t: (t.p1 + t.p2, t.id))
+    farm_order = [] if live else sorted((t for t in mine if t.type_name in eco), key=lambda t: (t.p1 + t.p2, t.id))
     lead = bool(farm_order) and rnd < int(b.get("farm.idle_first_round", 0) or 0)
     if lead:
         step = _idle_farm_step(p, obs, act, free, since)
@@ -1769,7 +1948,7 @@ class PriorityArbiter:
         p = act.player
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
         # [farms first] the farm rung: after the fix rung, before every other line step, idle cash and eco
-        ff = farm_first(p, obs, c, act) if not ex.responding and ex.fix != "buy" else ""
+        ff = farm_rung(p, obs, c, act, ex)
         if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None and ff != "line":
             act.emit(obs, c.line)
         if not ex.holding and not ex.responding and ex.fix != "buy":
@@ -2032,7 +2211,7 @@ class MarginArbiter(PriorityArbiter):
             return self._margin(obs, c, act, ex)
         p = act.player
         why = f"margin:{o.kind}"
-        ff = farm_first(p, obs, c, act) if not ex.responding and ex.fix != "buy" else ""  # [farms first]
+        ff = farm_rung(p, obs, c, act, ex)  # [farms first] / [econ]
         if o.kind == "line":
             if c.line is not None and ff != "line":
                 act.emit(obs, c.line)
