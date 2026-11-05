@@ -67,7 +67,7 @@ map and our map side (a practice match's map is the lobby's choice: riverside, j
   ``<session>/reading.md`` (:func:`write_reading`; never raises, a failure is the file's header), and one line
   naming it with the class and the first fix; ``--no-reading`` turns it off. ``--overlay`` (default on for
   ``arena``, off for ``practice``): right after the launch the overlay child ``python -m bloonsim.live.overlay
-  --session <session dir> --beside`` (:func:`start_overlay`; its pid in the nav.jsonl ``overlay`` row, its output
+  --session <session dir>`` over the game window (:func:`start_overlay`; its pid in the nav.jsonl ``overlay`` row, its output
   ``<nav dir>/overlay.log``), terminated after the game's quit, also on Ctrl-C or an error (:func:`stop_overlay`).
 * ``probe``: the same feed and actuator with :class:`ProbePlayer` instead of the decision player: a cheap loadout
   tower on the first legal book spot, a targeting cycle on it, its sale, one action every ``--interval-s`` (2 s),
@@ -1276,10 +1276,11 @@ overlay_popen: Callable[..., Any] = _popen
 
 
 def overlay_argv(a: Any, *, session_dir: Path, stop_file: Path, pid: int | None) -> list[str]:
-    """The overlay child's command line: ``--session <session dir> --beside`` plus the run's trace dir / ring / stop
+    """The overlay child's command line: ``--session <session dir>`` (over the game window, not beside it: the owner
+    watches the match through it) plus the run's trace dir / ring / stop
     file (the overlay finds the recorder's ring and the stop file there), the game's pid (its window), and each of
     the run's logs given explicitly (``practice``: they need not sit in the session folder)."""
-    argv = [sys.executable, "-m", OVERLAY_MODULE, "--session", str(session_dir), "--beside",
+    argv = [sys.executable, "-m", OVERLAY_MODULE, "--session", str(session_dir),
             "--trace-dir", str(a.trace_dir), "--ring-name", str(a.ring_name), "--stop-file", str(stop_file)]
     if pid is not None:
         argv += ["--pid", str(int(pid))]
@@ -1916,8 +1917,8 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")
     pr.add_argument("--overlay", action=argparse.BooleanOptionalAction, default=False,
-                    help="show the live overlay (python -m bloonsim.live.overlay --beside: read-only, click-through, "
-                         "on the game's Space) from the launch to the end of the run (default off for practice)")
+                    help="show the live overlay (python -m bloonsim.live.overlay, over the game window: read-only, "
+                         "click-through, on the game's Space) from the launch to the end of the run (default off for practice)")
     ar = sub.add_parser("arena", help="E10: launch the game in matchmaking mode, play ONE live online Battle Arena "
                                       "match in Yellow Stadium (armed, --online), leave, quit")
     _session_args(ar, probe=False)
@@ -1944,8 +1945,8 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
                          "matchmaking launch and --online); only on the owner's go (2026-11-02: one Yellow Stadium "
                          "match). Default: asked on stdin")
     ar.add_argument("--overlay", action=argparse.BooleanOptionalAction, default=True,
-                    help="show the live overlay (python -m bloonsim.live.overlay --session <session dir> --beside: "
-                         "read-only, click-through, on the game's Space) from the launch to the end of the run; its "
+                    help="show the live overlay (python -m bloonsim.live.overlay --session <session dir>, over the game "
+                         "window: read-only, click-through, on the game's Space) from the launch to the end of the run; its "
                          "pid is the nav.jsonl 'overlay' row (default on; --no-overlay: none)")
     ar.add_argument("--no-reading", dest="reading", action="store_false",
                     help="do not write the match reading (<session dir>/reading.md, tools/match_reading.py) at "

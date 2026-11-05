@@ -1841,7 +1841,7 @@ def _assert_overlay_window(overlays, log, sdir, how="terminated"):
     p = overlays.made[0]
     a = p.argv
     assert a[:3] == [sys.executable, "-m", "bloonsim.live.overlay"]
-    assert a[a.index("--session") + 1] == str(sdir) and "--beside" in a
+    assert a[a.index("--session") + 1] == str(sdir) and "--beside" not in a  # over the game window, not beside it
     assert a[a.index("--pid") + 1] == "4242" and a[a.index("--ring-name") + 1] == "btdb_live"
     assert p.kw["cwd"] == str(R._REPO_ROOT)
     rows = log.kinds("overlay")
