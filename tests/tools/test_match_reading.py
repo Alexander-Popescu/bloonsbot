@@ -485,3 +485,22 @@ def test_real_e10_match6_verdicts_when_present():
     assert f["verdict"] == "true forecast" and f["failing"] and f["recorded"] > 0
     assert V["summary"]["eco_in_danger"] > 0
     assert "## 7. Verdicts vs reality" in MR.markdown(R)
+
+
+def test_economy_columns_and_the_econ_think_line():
+    """[econ] the per-round economy (income x payouts + farm bananas, ``decision.econ.economy_rate``) from the
+    reading's board strings, and the econ think's line (best move, margins, both economies)."""
+    from bloonsim.decision import econ as E
+    from bloonsim.decision.opponent import _farm_value_per_round
+
+    MR.economy_of([], 0.0, 10)  # loads the game data once
+    gd = MR._GD[0]
+    two = MR.economy_of(["BananaFarm 2-0", "BananaFarm 2-0", "DartMonkey 2-2"], 300.0, 10)
+    want = 300.0 * E.round_ticks(gd, 10) / (float(gd.rules.give_cash_timer) * 60.0) \
+        + 2 * _farm_value_per_round(id(gd), gd, "BananaFarm", 2, 0)
+    assert two is not None and abs(two - want) < 1e-2  # DT is the engine's float tick, not exactly 1/60
+    assert MR.economy_of(["BananaFarm 2-0"], None, 10) is None
+    t = MR.think_line({"kind": "econ", "role": "econ", "tick": 13860, "forks": 6, "answer": "farm:up:7:0 9000 | ...",
+                       "verdict": "best:farm:up:7:0", "margin_eco": 420.0, "margin_hold": 900.0,
+                       "economy_us": 612.0, "economy_them": 1580.0})
+    assert t["verdict"] == "econ" and t["best"] == "farm:up:7:0" and t["economy_them"] == 1580.0

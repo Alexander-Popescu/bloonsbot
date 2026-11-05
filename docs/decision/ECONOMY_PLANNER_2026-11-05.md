@@ -1,6 +1,6 @@
 # Economy planner: farm investment futures (design of record, 2026-11-05)
 
-Status 2026-11-05: steps 1, 2 and 6 (tool, farm_curve.json, positions, tests (a)/(c)) in 34e75d2 / 674cb69; steps 3-5 (think, rung, pro.json `econ`) and 7 (smoke) open; nothing live (`econ.on` unset = off).
+Status 2026-11-05: steps 1-6 on main (34e75d2 / 674cb69; sell-back in V 538b4ab; think + per-side economy rate c859598; rung 3e1ccad; pro.json `econ` block with `econ.on` true, match_reading economy columns in the step-5 commit); open: the speculate pre-fork item (`speculate.kinds` "econ"), the 10-minute headless smoke (step 7, skipped by the owner), test (b) on the real m6 / m10b positions (stub tests only), m11:t4080 xfail.
 
 Owner, after E10 matches 12 / 13 (two wins with a losing economy): "he had a disgusting edge on money throughout
 the whole games through his farms. you also dont invest in farms even with tons of money, are you not simulating

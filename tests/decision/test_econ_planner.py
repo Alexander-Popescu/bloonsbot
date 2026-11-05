@@ -338,6 +338,11 @@ def test_econ_yields_to_the_fix_stale_and_fallback():
     farm.p1 = 2
     p._kill = object()
     assert not A.econ_live(p, obs, ex)
+    p = _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm])
+    p._econ.values = None  # a broken verdict: one error line, nothing emitted, the farm rules (farm.first off: "")
+    act = _act(p, 4000.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "" and act.out == [] and act.budget.free == 4000.0
+    assert p.spend_stats["econ_error"] == 1
     for p in (_econ_player(None, [farm]), _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm], on=False)):
         assert not A.econ_live(p, obs, ex)
         p.behaviour = {}  # farm.first off: farm_first returns "" exactly as before

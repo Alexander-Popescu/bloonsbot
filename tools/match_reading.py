@@ -330,6 +330,33 @@ def _log_tick_frames(tick: int, offset: int) -> tuple[int, int]:
     return f - 1, f
 
 
+_GD: list[Any] = []
+
+
+def economy_of(towers: list[str] | None, income: Any, rnd: int) -> float | None:
+    """[econ] One side's economy per round (``decision.econ.economy_rate``: income x the round's payouts + the
+    farms' bananas from the tier data) from the reading's board strings ("<type> <p0>-<p1>"); None when unknown."""
+    if income is None:
+        return None
+    try:
+        from types import SimpleNamespace as NS
+
+        from bloonsim.decision.econ import economy_rate
+
+        if not _GD:
+            from bloonsim.data.gamedata import load_game_data
+
+            _GD.append(load_game_data())
+        board = []
+        for s in towers or ():
+            name, tiers = str(s).rsplit(" ", 1)
+            a, b = tiers.split("-")
+            board.append(NS(type_name=name.replace(" ", ""), p1=int(a), p2=int(b), kind="tower"))
+        return economy_rate(board, float(income), _GD[0], int(rnd))
+    except Exception:  # noqa: BLE001 - reporting only
+        return None
+
+
 def rounds_table(rec: dict[str, Any], scan: FieldScan, leaks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows = []
     rs = sorted({int(r["round"]) for r in rec["rounds"]} | {0})
@@ -358,6 +385,7 @@ def rounds_table(rec: dict[str, Any], scan: FieldScan, leaks: list[dict[str, Any
                            "towers": scan.board[s].get(r), "sends": sends, "leaked": by,
                            "sends_cost": sum(float(x.get("cost") or 0.0) for x in rec["sends"]
                                              if int(x["p"]) == s and int(x["r"]) == r)}
+            row["p"][s]["economy"] = economy_of(row["p"][s]["towers"], row["p"][s]["income"], r)
         rows.append(row)
     return rows
 
@@ -410,6 +438,11 @@ _BREAK = re.compile(r"break:(?P<plan>\S+?):(?P<verdict>[a-z_]+) \((?P<n>\d+) fai
 
 def think_line(t: dict[str, Any]) -> dict[str, Any]:
     ans = str(t.get("answer") or "")
+    if (t.get("role") or t.get("kind")) == "econ":  # the economy planner (ECONOMY_PLANNER §4)
+        return {"tick": t.get("tick"), "role": "econ", "forks": int(t.get("forks") or 0), "answer": ans[:200],
+                "verdict": "econ", "best": str(t.get("verdict") or "").removeprefix("best:"),
+                "margin_eco": t.get("margin_eco"), "margin_hold": t.get("margin_hold"),
+                "economy_us": t.get("economy_us"), "economy_them": t.get("economy_them")}
     m = _BREAK.search(ans)
     out = {"tick": t.get("tick"), "role": t.get("role") or t.get("kind"), "forks": int(t.get("forks") or 0),
            "answer": ans[:200], "verdict": "safe" if "; safe" in ans else ("unresolved" if "unresolved" in ans
@@ -1306,8 +1339,9 @@ def markdown(R: dict[str, Any]) -> str:
           f"Lives at the round's end, cash and income at its start, the board at its end (type path0-path1), the sends "
           f"made that round, lives lost that round and the bloons that leaked ({us} / {them}).", "",
           f"| round | start | lives {us} | lives {them} | cash {us} | cash {them} | income {us} | income {them} | "
+          f"economy {us} | economy {them} | "
           f"board {us} | board {them} | sends {them} | sends {us} | lost {us} (leaked) | lost {them} (leaked) |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in R["rounds"]:
         a, b = r["p"][slot], r["p"][opp]
 
@@ -1324,7 +1358,8 @@ def markdown(R: dict[str, Any]) -> str:
 
         L.append("| " + " | ".join("-" if c is None else _cell(c) for c in (
             r["round"], clock(r["start"]), a.get("lives"), b.get("lives"), money(a.get("cash")), money(b.get("cash")),
-            a.get("income"), b.get("income"), board(a), board(b), sends(b), sends(a), lost(a), lost(b))) + " |")
+            a.get("income"), b.get("income"), money(a.get("economy")), money(b.get("economy")), board(a), board(b),
+            sends(b), sends(a), lost(a), lost(b))) + " |")
     L.append("")
     if R.get("mirrors"):
         L += [f"Slot(s) {', '.join(str(s) for s in R['mirrors'])} are mirrors in this trace (network copies): their "

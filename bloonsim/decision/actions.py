@@ -1382,7 +1382,20 @@ def _econ_board(p: Any, obs: "Observation") -> tuple:
         return ()
 
 
+def _econ_error(p: Any, obs: "Observation", where: str, e: Exception) -> None:
+    """An error in the planner's rung: one line, the farm rules for this decision (never a lost act)."""
+    rule_note(p, obs, "econ_error", f"econ: {where} failed: {type(e).__name__}: {e}: farm rules", per_round=True)
+
+
 def econ_live(p: Any, obs: "Observation", ex: Any = None) -> bool:
+    try:
+        return _econ_live(p, obs, ex)
+    except Exception as e:  # noqa: BLE001 - the planner never stops a decision
+        _econ_error(p, obs, "econ_live", e)
+        return False
+
+
+def _econ_live(p: Any, obs: "Observation", ex: Any = None) -> bool:
     """[econ] The economy planner's verdict governs the farm rung (docs/decision/ECONOMY_PLANNER_2026-11-05.md §2):
     ``econ.on``, a verdict (``p._econ``) not older than ``econ.max_age_ticks``, our board as the verdict saw it (a
     purchase since: a new think), the field survival scan not failing (the fix rung owns the cash: one line
@@ -1419,8 +1432,11 @@ def econ_reserve(p: Any, obs: "Observation", free: float) -> float:
     price, ``hold`` keeps the free cash, ``eco`` nothing (the eco rungs spend as today). 0 when not live."""
     if not econ_live(p, obs):
         return 0.0
-    v = p._econ
-    m = v.best
+    try:
+        m = p._econ.best
+    except Exception as e:  # noqa: BLE001
+        _econ_error(p, obs, "econ_reserve", e)
+        return 0.0
     if m.kind == "farm":
         return 0.0 if getattr(p, "_econ_bought", None) == int(obs.tick) else float(m.cost)
     if m.kind == "wait":
@@ -1520,7 +1536,14 @@ def farm_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation, ex: A
     if ex.responding or ex.fix == "buy":
         return ""
     if getattr(p, "_econ", None) is not None and econ_live(p, obs, ex):
-        return econ_rung(p, obs, c, act)
+        n_out, n_holds, cash = len(act.out), len(act.holds), float(act.budget.cash)
+        try:
+            return econ_rung(p, obs, c, act)
+        except Exception as e:  # noqa: BLE001 - the planner never stops a decision: undo, then the farm rules
+            del act.out[n_out:]
+            del act.holds[n_holds:]
+            act.budget.cash = cash
+            _econ_error(p, obs, "econ_rung", e)
     return farm_first(p, obs, c, act)
 
 

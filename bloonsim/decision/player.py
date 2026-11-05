@@ -1281,6 +1281,30 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         for q in out[n0:]:
             self._urgency_tags.setdefault(id(q), (q, tag))
 
+    def _react_tags(self, react: Sequence[Any], rt: dict[str, Any]) -> list[tuple[Any, dict[str, Any]]]:
+        """[react-scan-first] The reaction's actions with their tags: the scan's holding purchase the policy issued
+        first (``pol.issued_fix``, matched by action, each copy once) is tagged ``fix:scan`` with the scan need's
+        deadline (``pol.scan_hold_deadline``), the rest ``rt`` (``react``)."""
+        pol = self.reactions
+        left: dict[str, int] = {}
+        for a in (tuple(getattr(pol, "issued_fix", ()) or ()) if pol is not None else ()):
+            left[repr(a)] = left.get(repr(a), 0) + 1
+        if not left:
+            return [(a, rt) for a in react]
+        dl = getattr(pol, "scan_hold_deadline", None)
+        ft = dict(rt, why="fix:scan")
+        if dl is not None:
+            ft["deadline_tick"] = int(dl)
+        out = []
+        for a in react:
+            k = repr(a)
+            if left.get(k, 0) > 0:
+                left[k] -= 1
+                out.append((a, ft))
+            else:
+                out.append((a, rt))
+        return out
+
     def _urgency_emit(self, obs: "Observation", out: Sequence[_Pending]) -> None:
         """This act's tags of ``out`` (after the guard): the urgent rungs' tags, a reaction's (kind ``react``), else
         routine (the pending's kind)."""
@@ -1359,7 +1383,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     dl = self._react_deadline_tick(obs)  # [live-deadline] the scan's first leak caps the sample
                     if dl is not None:
                         rt["deadline_tick"] = dl
-                    self._urgency_out.extend((a, rt) for a in react)
+                    self._urgency_out.extend(self._react_tags(react, rt))
                 if react and self.early_submit is not None:
                     # a live runner takes the reaction now, before the thinks spend their wall time (in the
                     # simulator the match waits for act, so the actions apply at this tick either way)
@@ -4192,6 +4216,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if pol is None:
             return
         pol.income = float(obs.me.income or 0.0)  # [react-cash-bound] one payout
+        # [react-scan-first] the scan need's holding purchase and its deadline (a firing reaction issues it first)
+        need = getattr(self, "_need", None)
+        if need is not None and need.source == "scan":
+            pol.scan_hold_actions = tuple(need.cand.actions)
+            pol.scan_hold_deadline = int(need.needed_by)
+        else:
+            pol.scan_hold_actions, pol.scan_hold_deadline = (), None
         if not (pol.cfg.sale_confirm or getattr(pol.cfg, "scan_gated", False)):
             return
         cur = getattr(self, "_scan", None)
