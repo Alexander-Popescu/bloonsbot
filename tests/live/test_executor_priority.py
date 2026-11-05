@@ -318,3 +318,73 @@ def test_collects_still_go_first():
     col = CollectAt(x=100.0, y=100.0)
     ex.submit(col, decision=3)
     assert _queued(ex) == [col, up, send]
+
+
+REACT = {"urgency": "urgent", "why": "react", "trigger_age_s": 0.0}
+SCAN = {"urgency": "urgent", "why": "fix:scan", "trigger_age_s": 0.0}
+
+
+def test_scan_fix_goes_ahead_of_the_react_chain_and_keeps_its_copy():
+    """e10_match12 t16563 / t16627: the react chain's Ace 44 path-2 copy was dropped as superseded by the fix's
+    (decision 504), the fix's copy then waited behind eight Chipper tiers and was itself superseded."""
+    ex, _ = _exe()
+    chain = [UpgradeTower(844, 0), UpgradeTower(44, 1), UpgradeTower(1435, 0)]
+    for a in chain:
+        ex.submit(a, decision=501, urgency=REACT)
+    fix = UpgradeTower(44, 1)
+    tf = ex.submit(fix, decision=504, urgency=SCAN)
+    assert _queued(ex) == [fix, chain[0], chain[2]]  # the react copy of 44/1 dropped, the fix ahead of the chain
+    late = ex.submit(UpgradeTower(44, 1), decision=541, urgency=REACT)  # a later react copy while the fix is queued
+    assert late.result is not None and "superseded by fix:scan" in late.result.reason
+    assert ex.drop_reason(tf) is None  # a newer react decision never supersedes the fix
+    newer = ex.submit(UpgradeTower(44, 1), decision=524, urgency=SCAN)  # the fix's own re-issue still does
+    assert "superseded" in (tf.result.reason if tf.result else ex.drop_reason(tf) or "")
+    assert newer.result is None
+
+
+def test_kill_order_stays_ahead_of_a_scan_fix():
+    ex, _ = _exe()
+    k = UpgradeTower(5, 0)
+    ex.submit(k, decision=1, urgency={"urgency": "urgent", "why": "kill:x", "trigger_age_s": 0.0})
+    r = UpgradeTower(6, 0)
+    ex.submit(r, decision=1, urgency=REACT)
+    f = UpgradeTower(7, 0)
+    ex.submit(f, decision=2, urgency=SCAN)
+    assert _queued(ex) == [k, f, r]
+
+
+class _CellHuman(_Human):
+    def sample(self, kind, hi=None):
+        return {"send_switch": 0.3, "send_repeat": 0.25}.get(kind, 6.41)  # m13 t3603: pair sample 6.41 s
+
+    def between(self, prev, action):
+        from bloonsim.screen.actuator import HumanGaps
+
+        return HumanGaps.between(prev, action)
+
+
+def test_purchase_behind_twelve_queued_sends_goes_after_the_current_cell():
+    """e10_match13 fix 5: farm #1 (t3603) waited 4.26 s of a 6.41 s `pair:SendBloons->PlaceTower` sample after the
+    current send; farm #3 (t11171) 3.10 s of `pair:CollectAt->PlaceTower`. A purchase goes after the current cell."""
+    from bloonsim.match.actions import PlaceTower
+    from bloonsim.screen.actuator import InputPacer
+
+    ex, clock = _exe()
+    ex.pacer = InputPacer(lambda: _CellHuman(), lambda: Timing(), lambda: clock[0], lambda s: None)
+    sends = [SendBloons(bloonset="PinkGroup1") for _ in range(12)]
+    for i, s in enumerate(sends):
+        ex.submit(s, decision=1, t_decision=99.0, urgency=ECO)  # the live eco cells: routine, sampled gaps
+    ex.pacer.last, ex.pacer.prev = clock[0], sends[0]  # the current cell's last input just went
+    farm = PlaceTower(tower="BananaFarm", x=54.0, y=246.0)
+    tf = ex.submit(farm, decision=13, t_decision=clock[0], urgency={"urgency": "routine", "why": "farm"})
+    assert _queued(ex)[0] is farm
+    ex.pacer.begin(farm, t_ready=clock[0], urgency=tf.urgency)
+    assert ex.pacer.not_before - clock[0] <= 0.3 + 1e-9  # within one send gap
+    row = ex.pacer.log[0]
+    assert row["capped"] == "send cell" and row["kind"] == "pair:SendBloons->PlaceTower"
+    ex.pacer.prev = CollectAt(x=1.0, y=1.0)
+    ex.pacer.begin(farm, t_ready=clock[0], urgency=tf.urgency)
+    assert ex.pacer.not_before - clock[0] <= 0.3 + 1e-9
+    ex.pacer.prev = UpgradeTower(3, 0)  # not after a send cell: the pair gap stands
+    ex.pacer.begin(farm, t_ready=clock[0], urgency=tf.urgency)
+    assert abs(ex.pacer.not_before - clock[0] - 6.41) < 1e-9

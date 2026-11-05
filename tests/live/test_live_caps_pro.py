@@ -173,7 +173,8 @@ def _frames(ex, clock):
 
 def test_a_long_sampled_gap_is_pacing_not_age_and_the_old_frame_is_replanned():
     clock = VClock()
-    h = HumanGaps({"distinct": _const(0.3), "send_switch": _const(0.2), "hud_field": _const(0.5),
+    # send_switch above the pair: the purchase-after-a-send-cell cap (e10_match13 fix 5) does not bind here
+    h = HumanGaps({"distinct": _const(0.3), "send_switch": _const(6.0), "hud_field": _const(0.5),
                    "pair:SendBloons->PlaceTower": _const(5.0)}, rng=__import__("random").Random(1))
     steps = {"PlaceTower": [Step("click", (2.0, 2.0), note="card"), Step("move", (3.0, 3.0), gap="hud_field"),
                             Step("click", (3.0, 3.0), note="field", gap="hover")]}

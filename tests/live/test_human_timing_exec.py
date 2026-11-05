@@ -180,16 +180,20 @@ def test_a_decision_gap_replaces_the_sample_and_a_long_pair_gap_is_kept_whole():
     p.before("send_switch")
     assert clock() - t0 == pytest.approx(0.7, abs=1e-6)
     p.after()
-    # [live-caps-pro] a slow pair (send -> place, p50 5.3 s) keeps its whole sample: never cut to an age budget (the
-    # stale rule measures from the paced time, tests/live/test_live_caps_pro.py)
+    # [live-caps-pro] a slow pair is never cut to an age budget (the stale rule measures from the paced time,
+    # tests/live/test_live_caps_pro.py); [e10_match13 fix 5] but a purchase right after a send cell goes after that
+    # cell: its gap is the pair sample or one send-cell sample, whichever is shorter
     t = h.table("pair:SendBloons->PlaceTower")
+    cell = h.table("send_switch")
     tot = []
     for _ in range(200):
         p.prev = SendBloons("RedGroup1")
         p.begin(PlaceTower("DartMonkey", 10, 10))
         tot.append(p.log[0]["total_s"])
-    assert all(t.q[0] - 1e-6 <= x <= t.q[-1] + 1e-6 for x in tot)
-    assert max(tot) > 3.0 and statistics.median(tot) == pytest.approx(t.q[9], rel=0.2)
+        if p.log[0].get("capped") == "send cell":
+            assert p.log[0]["total_s"] == pytest.approx(max(h.floor_s, p.log[0]["cell_s"]), abs=1e-4)
+    assert all(x <= t.q[-1] + 1e-6 for x in tot)
+    assert statistics.median(tot) <= max(cell.q[-1], h.floor_s) + 1e-6
 
 
 def test_an_urgent_order_waits_the_reaction_time_from_its_trigger_not_the_pair_gap():

@@ -488,6 +488,17 @@ class InputPacer:
         kind = h.between(prev, action)
         src = "decision" if gap_s is not None else "sampled"
         total = max(h.floor_s, float(gap_s)) if gap_s is not None else h.sample(kind)
+        cell = None
+        if gap_s is None and is_purchase(action) and isinstance(prev, (SendBloons, CollectAt)):
+            # [e10_match13 fix 5] a purchase after a send-chain cell (or a collect between cells) goes after the
+            # CURRENT cell only: its gap is one send gap, not the pair table's send -> placement time (farm #1
+            # t3603 waited 4.26 s of a 6.41 s `pair:SendBloons->PlaceTower` sample, farm #3 t11171 3.10 s of
+            # `pair:CollectAt->PlaceTower`)
+            cell = h.sample("send_switch")
+            if cell < total:
+                total = max(h.floor_s, cell)
+            else:
+                cell = None
         lead = h.lead(action)
         g_lead = h.sample(lead) if lead else 0.0
         if lead:
@@ -499,6 +510,8 @@ class InputPacer:
                "table": h.table(kind).kind, "total_s": round(total, 4), "first_s": round(first, 4), "src": src, **tag}
         if lead:
             row.update(lead=lead, lead_s=round(g_lead, 4))
+        if cell is not None:
+            row.update(capped="send cell", cell_s=round(cell, 4))
         self.log.append(row)
 
     def _begin_urgent(self, action: Any, prev: Any, u: Urgency, ready: float) -> None:
@@ -1334,13 +1347,58 @@ class AsyncExecutor:
                 prev = self._newest.get(t.key)
                 if prev is None or int(decision) > prev:
                     self._newest[t.key] = int(decision)
+                rk = (t.key, self.why_rank(t))
+                nb = getattr(self, "_newest_by", None)
+                if nb is None:
+                    nb = self._newest_by = {}
+                p2 = nb.get(rk)
+                if p2 is None or int(decision) > p2:
+                    nb[rk] = int(decision)
         return t
+
+    @staticmethod
+    def why_rank(t: Any) -> int:
+        """[react-scan-first] The supersede rank of an order's ``why``: 2 a fix (``fix:scan`` / ``fix:threat`` ...,
+        the survival scan's choice), 1 a reaction (``react``), 0 anything else. A copy of the same target from a lower
+        rank never supersedes a higher one (e10_match12 t16563-t17252: the scan's Ace camo tier dropped 3x as
+        superseded across the react chain and the fix)."""
+        why = str(getattr(getattr(t, "urgency", None), "why", "") or "")
+        return 2 if why.startswith(("fix", "scan")) else 1 if why.startswith("react") else 0
+
+    def _superseder(self, t: ActionTicket) -> int | None:
+        """The newest decision that submitted an order with ``t``'s key at ``t``'s rank or above (None: none)."""
+        rank = self.why_rank(t)
+        nb = getattr(self, "_newest_by", None)
+        if nb is None:
+            return self._newest.get(t.key)
+        ds = [d for (k, r), d in nb.items() if k == t.key and r >= rank]
+        return max(ds) if ds else None
+
+    def _live_higher(self, t: ActionTicket) -> ActionTicket | None:
+        """[react-scan-first] A queued or running order with ``t``'s key and a higher rank (``t`` is its copy)."""
+        if t.key is None:
+            return None
+        rank = self.why_rank(t)
+        with self._q.mutex:
+            cands = [o for o in list(self._q.queue) if o is not None]
+        cur = self._current
+        if cur is not None:
+            cands.append(cur)
+        for o in cands:
+            if o is not t and o.key == t.key and self.why_rank(o) > rank and not o.done.is_set():
+                return o
+        return None
 
     def submit(self, action: Any, *, decision: int | None = None, t_decision: float | None = None,
                gap_s: float | None = None, urgency: Any = None) -> ActionTicket:
         t = self.new_ticket(action, decision=decision, t_decision=t_decision, gap_s=gap_s, urgency=urgency)
         if isinstance(action, CollectAt):  # [live-collect-now] the collect lane: ahead of every queued order
             self._put_collect(t)
+            return t
+        hi = self._live_higher(t)
+        if hi is not None:  # [react-scan-first] the fix's copy of this target is queued / running: it stays
+            self._drop(t, f"superseded by {getattr(hi.urgency, 'why', '')} order seq {hi.seq} at submit "
+                          f"({' '.join(str(k) for k in t.key)})")
             return t
         self._purge_superseded(t)
         if self._routine_superseded(t):  # [live-priority] already older than a submitted order of its key
@@ -1398,12 +1456,15 @@ class AsyncExecutor:
         i = len(dq)
         jump = lane == 2 and self._jumper(t)
         send = self._routine_send(t)
+        fix = lane == 1 and self.why_rank(t) == 2
         jumped = 0
         while i > 0 and dq[i - 1] is not None:
             o = dq[i - 1]
             lo = self.lane(o)
             if lo > lane or (front_of_lane and lo == lane and not (send and self._jumper(o))):
                 pass
+            elif fix and lo == 1 and self.why_rank(o) == 1:
+                pass  # [react-scan-first] the fix's purchase ahead of the queued reaction chain
             elif jump and self._routine_send(o):
                 jumped += 1
             else:
@@ -1427,11 +1488,18 @@ class AsyncExecutor:
         if t.key is None or t.decision is None:
             return
         out: list[ActionTicket] = []
+        rank = self.why_rank(t)
         with self._q.mutex:
             dq = self._q.queue
             for o in list(dq):
-                if o is not None and o is not t and o.key == t.key and o.decision is not None \
-                        and int(o.decision) < int(t.decision) and o.gap_s is None and self.lane(o) == 2:
+                if o is None or o is t or o.key != t.key or o.decision is None or o.gap_s is not None:
+                    continue
+                ro = self.why_rank(o)
+                if ro > rank:
+                    continue  # [react-scan-first] a fix's copy is never superseded by a lower rank's
+                if (int(o.decision) < int(t.decision) and self.lane(o) == 2) or \
+                        (ro < rank and int(o.decision) <= int(t.decision)):
+                    # the routine rule, and [react-scan-first] a react copy queued when the fix's copy comes in
                     dq.remove(o)
                     out.append(o)
         for o in out:
@@ -1718,7 +1786,7 @@ class AsyncExecutor:
                         f"panel waits, its sampled gap not counted{age})")
         if t.key is not None and t.decision is not None and t.gap_s is None:
             with self._vcv:
-                newest = self._newest.get(t.key)
+                newest = self._superseder(t)  # [react-scan-first] at its rank or above only
             if newest is not None and newest > int(t.decision):
                 return f"superseded by decision {newest} ({' '.join(str(k) for k in t.key)})"
         return None

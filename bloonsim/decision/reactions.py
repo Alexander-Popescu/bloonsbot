@@ -193,6 +193,99 @@ def upgrades_native(ms: "MatchState", gd: "GameData", side: int, actions: Iterab
     return True
 
 
+#: [react-field-fit] (id(gd), tower type, path-1 tier, path-2 tier) -> (sees camo, pops lead); None = unresolved
+_POPS: dict[tuple[int, str, int, int], tuple[bool, bool] | None] = {}
+
+
+def tower_pops(gd: "GameData", tower: str, p1: int, p2: int) -> tuple[bool, bool] | None:
+    """[react-field-fit] (sees camo, pops lead) of ``tower`` at tiers ``p1-p2`` from the game data's resolved weapons
+    (``player.tower_damage`` / ``player.pops``: a damage type outside the Lead bloon's ``damage_immunity``, the
+    tower's or its aircraft's ``can_target_camo``); None when the tower does not resolve (never filtered). E.g. the
+    data: Bloonchipper x-0 sees no camo, x-1+ does, every tier pops lead; MonkeyAce sees camo from x-2, pops lead
+    from x-1 (path 2) or 4-0."""
+    k = (id(gd), str(tower), int(p1), int(p2))
+    if k in _POPS:
+        return _POPS[k]
+    from bloonsim.decision.player import pops, tower_damage
+
+    try:
+        d = tower_damage(gd, str(tower), int(p1), int(p2))
+    except Exception:  # noqa: BLE001 - an unreadable tier: unknown, never filtered
+        d = None
+    out = None
+    if d is not None and d[0]:
+        lead = gd.bloons.get("Lead") if hasattr(gd.bloons, "get") else None
+        out = (bool(d[1]), bool(pops(d, lead, False)) if lead is not None else True)
+    if len(_POPS) > 4096:
+        _POPS.clear()
+    _POPS[k] = out
+    return out
+
+
+def pop_props(ms: "MatchState", gd: "GameData", side: int, actions: Iterable[Any]
+              ) -> tuple[tuple[bool, bool] | None, ...]:
+    """[react-field-fit] Per action of ``actions`` (parallel): ``(camo, lead)`` = whether the purchase serves a camo /
+    a lead field, None for a non-purchase or an unknown tower. A PlaceTower: its type at 0-0. An UpgradeTower to tier
+    ``n`` on path ``p``: the tower at tier ``n'`` on ``p`` (the other path at its tier before ``actions``) for the
+    highest ``n' >= n`` the chain buys on that path pops it (an upgrade on the way to a camo tier is kept; a path-1
+    tier of a Chipper whose camo comes from path 2 is not)."""
+    from bloonsim.data.upgrades import tiers_of
+
+    acts = list(actions)
+    towers = ms.sides[int(side)].towers
+    base: dict[int, tuple[str, list[int]]] = {}
+    tier_at: list[tuple[int, int, int] | None] = []  # (tower id, path, tier after) per action
+    top: dict[tuple[int, int], int] = {}
+    cur: dict[int, list[int]] = {}
+    for a in acts:
+        if type(a).__name__ != "UpgradeTower":
+            tier_at.append(None)
+            continue
+        tid, p = int(a.tower_id), int(a.path)
+        t = towers.get(tid)
+        if t is None or p not in (0, 1):
+            tier_at.append(None)
+            continue
+        if tid not in base:
+            base[tid] = (str(t.type_name), list(tiers_of(tuple(t.upgrade_seq))))
+            cur[tid] = list(base[tid][1])
+        cur[tid][p] += 1
+        tier_at.append((tid, p, cur[tid][p]))
+        top[(tid, p)] = max(top.get((tid, p), 0), cur[tid][p])
+    out: list[tuple[bool, bool] | None] = []
+    for a, ta in zip(acts, tier_at):
+        kind = type(a).__name__
+        if kind == "PlaceTower":
+            out.append(tower_pops(gd, str(a.tower), 0, 0) if str(a.tower) in gd.towers else None)
+            continue
+        if ta is None:
+            out.append(None)
+            continue
+        tid, p, n = ta
+        typ, t0 = base[tid]
+        camo = lead = False
+        known = False
+        for n2 in range(n, top[(tid, p)] + 1):
+            tiers = list(t0)
+            tiers[p] = n2
+            v = tower_pops(gd, typ, tiers[0], tiers[1])
+            if v is None:
+                continue
+            known = True
+            camo, lead = camo or v[0], lead or v[1]
+        out.append((camo, lead) if known else None)
+    return tuple(out)
+
+
+def field_fit(props: tuple[bool, bool] | None, field: tuple[bool, bool] | None) -> bool:
+    """[react-field-fit] Whether a purchase of ``props`` (:func:`pop_props`) serves the field ``(camo, lead)``: on a
+    camo and / or lead field it must pop at least one of those properties; a plain field, an unknown field or an
+    unknown purchase: always."""
+    if props is None or field is None or not (field[0] or field[1]):
+        return True
+    return bool((field[0] and props[0]) or (field[1] and props[1]))
+
+
 _PLACE_PLANNERS: dict[tuple[str, str, tuple[str, ...], float], Any] = {}
 
 
@@ -498,6 +591,9 @@ class Reaction:
     #: [react-cash-bound] the price of each purchase action (UpgradeTower / PlaceTower) in the order ``actions``
     #: carries them (empty: unknown, the reaction is all-or-nothing on ``cash_need``)
     prices: tuple[float, ...] = ()
+    #: [react-field-fit] per action (parallel to ``actions``; empty: unknown): ``(camo, lead)`` the purchase serves
+    #: (:func:`pop_props`), None for a non-purchase; the policy drops the purchases that do not fit the field
+    pops: tuple[tuple[bool, bool] | None, ...] = ()
 
 
 def _is_purchase(a: Any) -> bool:
@@ -610,7 +706,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 buy_cost=float(sum(prices)), buy_min=float(prices[0]),
                                 other_cover=_other_cover(ms, gd, side, eco, ups),
                                 eco_spent=_eco_spent(ms, side, (tid for tid, _ in sv)),
-                                prices=tuple(float(p) for p in prices)))
+                                prices=tuple(float(p) for p in prices),
+                                pops=pop_props(ms, gd, side, tuple(sells) + tuple(ups))))
         if cfg.sell_rush_only:
             # [dec-farm] the same upgrades from the cash alone (no sale): the vulnerability finder's joint set takes
             # this one and arms the selling one only when the forks show the cash-only set breaks
@@ -621,7 +718,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                 out.append(Reaction(key="upgrades", kind="upgrades", actions=tuple(ups0),
                                     price=float(cfg.price_buy) + c0 / float(cfg.price_buy_cost_div), cost=c0,
                                     note=f"{len(ups0)} upgrades from the cash", cash_need=float(prices0[0]),
-                                    prices=tuple(float(p) for p in prices0)))
+                                    prices=tuple(float(p) for p in prices0),
+                                    pops=pop_props(ms, gd, side, ups0)))
     if cfg.buys:
         for c in candidates:
             cost = float(c.cost)
@@ -646,7 +744,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 note=f"{len(sells_needed)} eco sells", cash_need=max(0.0, cost - freed),
                                 sell_values=tuple(sold), buy_cost=cost, buy_min=cost,
                                 other_cover=_other_cover(ms, gd, side, eco, c.actions),
-                                eco_spent=_eco_spent(ms, side, (tid for tid, _ in sold))))
+                                eco_spent=_eco_spent(ms, side, (tid for tid, _ in sold)),
+                                pops=pop_props(ms, gd, side, tuple(sells_needed) + tuple(c.actions))))
     out.sort(key=lambda r: (r.price, r.key))
     return out
 
@@ -940,6 +1039,23 @@ class ReactionView:
     results: Sequence[tuple[Any, ...]] = ()
     names: Sequence[str] = ()
     cash: float | None = None
+    #: [react-field-fit] ``(camo, lead)`` bloons on our field or queued to spawn on it (None: not known, no filter)
+    field: tuple[bool, bool] | None = None
+
+
+def field_props(obs: "Observation") -> tuple[bool, bool] | None:
+    """[react-field-fit] ``(camo, lead)`` of our field: a camo bloon / a Lead bloon on our track or queued to spawn
+    on it (``my_board.bloons`` / ``incoming_sends``); None when the board hides its bloons."""
+    b = getattr(obs, "my_board", None)
+    bloons = getattr(b, "bloons", None)
+    if bloons is None:
+        return None
+    camo = any(bool(x.camo) for x in bloons)
+    lead = any(str(x.type_name) == "Lead" for x in bloons)
+    for s in getattr(b, "incoming_sends", None) or ():
+        camo = camo or bool(getattr(s, "camo", False))
+        lead = lead or str(getattr(s, "bloonset", "")).startswith("Lead")
+    return camo, lead
 
 
 @dataclass(slots=True)
@@ -1024,6 +1140,13 @@ class ReactionPolicy:
         #: cheapest purchase that holds (None: no scan / no holding purchase found), for ``cfg.sale_confirm``
         self.scan_forecast: tuple[float, bool] | None = None
         self.scan_hold_cost: float | None = None
+        #: [react-scan-first] the survival scan's holding purchase for the field on it (its actions, e.g. the Ace's
+        #: camo tier; empty: none) and its deadline tick: a firing reaction issues it first and drops its own copies
+        #: of it (e10_match12 t16563: the scan's `up:Monkey#44.1->32 $550: loses 10 vs 138` queued behind nine Chipper
+        #: tiers); ``issued_fix``: those actions as issued at the last decision (the caller tags them ``fix:scan``)
+        self.scan_hold_actions: tuple[Any, ...] = ()
+        self.scan_hold_deadline: int | None = None
+        self.issued_fix: tuple[Any, ...] = ()
         #: [react-scan-gate] the tick of ``scan_forecast`` (None: unknown), the lives it may lose and still hold (the
         #: scan's ``max_loss``), its age limit (``refresh_ticks`` x 2) and the lives at the arming
         self.scan_tick: int | None = None
@@ -1407,6 +1530,8 @@ class ReactionPolicy:
         lost = int(self.last_lives) - int(view.lives) if leak and self.last_lives is not None else 0
         self.last_lives = int(view.lives)
         self.issued_keys = ()
+        self.issued_fix = ()
+        fld = getattr(view, "field", None)
         #: [dec-react-cash] the cash this decision may still spend (None: not known, no cash gate)
         avail = None if view.cash is None else float(view.cash)
         if view.results and self.waiting:
@@ -1502,9 +1627,27 @@ class ReactionPolicy:
             # the power gate (Trigger.power_*): powers wait for the judged rush, the other reactions go out now
             gated = self.trigger.powers_gated and not self._power_fires()[0]
             wait = []
+            strip: list[tuple] = []
+            hold = tuple(getattr(self, "scan_hold_actions", ()) or ())
+            if hold and not getattr(self, "eco_only", False):
+                # [react-scan-first] the scan's holding purchase first (the fix rung's choice), then the reaction's
+                # own candidates without their copies of it
+                for a in hold:
+                    self.queue.append(_Issued(a, cfg.retries, "fix:scan"))
+                strip = [action_key(a) for a in hold]
+                self.issued_fix = hold
+                self.log.append(PolicyLog(t, "scan hold first: " + ",".join(
+                    f"{type(a).__name__}({getattr(a, 'tower_id', getattr(a, 'tower', ''))}"
+                    f"{', ' + str(a.path) if hasattr(a, 'path') else ''})" for a in hold)))
             for r in self.armed:
                 if r.key in self.fired_keys:
                     continue  # already issued in this response (re-armed during it)
+                if not getattr(self, "eco_only", False):
+                    r2 = self._field_fit(r, fld, t, strip)
+                    if r2 is None:
+                        skipped.add(r.key)
+                        continue
+                    r = r2
                 if getattr(self, "eco_only", False) and not (
                         r.actions and all(type(a).__name__ == "SetTargeting" for a in r.actions)):
                     if natural:  # [react-natural-leak] the sell gate's own note stays (nothing is bought)
@@ -1586,6 +1729,62 @@ class ReactionPolicy:
         self.waiting.extend(go)
         self.log.append(PolicyLog(t, "issue " + ",".join(type(a).__name__ for a in out)))
         return out
+
+    def _field_fit(self, r: Reaction, fld: tuple[bool, bool] | None, t: int,
+                   strip: Sequence[tuple] = ()) -> Reaction | None:
+        """[react-field-fit] ``r`` with the purchases that do not serve the field ``fld`` (:func:`field_fit` on
+        ``r.pops``: a camo field keeps only camo-popping purchases, a lead field lead-popping ones) and the copies of
+        the scan's holding purchase (``strip``: action keys, one copy each) dropped; its prices and cash need follow.
+        None: nothing left to buy (a ``buy`` is kept or dropped whole; a power / targeting reaction is unchanged)."""
+        if r.kind not in ("sell_buy", "upgrades", "buy") or (not strip and (fld is None or not (fld[0] or fld[1]))):
+            return r
+        pops = r.pops if len(r.pops) == len(r.actions) else (None,) * len(r.actions)
+        if r.kind == "buy":
+            buys = [p for a, p in zip(r.actions, pops) if _is_purchase(a)]
+            if buys and not any(field_fit(p, fld) for p in buys):
+                self.log.append(PolicyLog(t, f"field fit {r.key}: no purchase pops the field "
+                                             f"(camo={fld[0]}, lead={fld[1]}): dropped"))
+                return None
+            return r
+        left = list(strip)
+        prices = list(r.prices) if len(r.prices) == sum(1 for a in r.actions if _is_purchase(a)) else None
+        acts: list[Any] = []
+        kept_p: list[float] = []
+        kept_pops: list[tuple[bool, bool] | None] = []
+        dropped: list[str] = []
+        k = 0
+        for a, p in zip(r.actions, pops):
+            if not _is_purchase(a):
+                acts.append(a)
+                kept_pops.append(p)
+                continue
+            price = prices[k] if prices is not None else 0.0
+            k += 1
+            ak = action_key(a)
+            if ak in left:
+                left.remove(ak)
+                dropped.append(f"{type(a).__name__}({getattr(a, 'tower_id', '')}, {getattr(a, 'path', '')}) scan's")
+                continue
+            if not field_fit(p, fld):
+                dropped.append(f"{type(a).__name__}({getattr(a, 'tower_id', '')}, {getattr(a, 'path', '')})")
+                continue
+            acts.append(a)
+            kept_pops.append(p)
+            kept_p.append(price)
+        if not dropped:
+            return r
+        n_buys = sum(1 for a in acts if _is_purchase(a))
+        note = "" if fld is None else f" (camo={fld[0]}, lead={fld[1]})"
+        self.log.append(PolicyLog(t, f"field fit {r.key}{note}: dropped {len(dropped)}: " + ", ".join(dropped)))
+        if n_buys == 0:
+            return None
+        sold = sum(v for _, v in r.sell_values)
+        first = kept_p[0] if kept_p else 0.0
+        need = max(0.0, first - sold) if r.kind == "sell_buy" else first
+        return replace(r, actions=tuple(acts), pops=tuple(kept_pops),
+                       prices=tuple(kept_p) if prices is not None else (), cash_need=need if prices is not None
+                       else r.cash_need, buy_cost=float(sum(kept_p)) if prices is not None else r.buy_cost,
+                       buy_min=first if prices is not None else r.buy_min)
 
     def _cash_cut(self, r: Reaction, acts: Sequence[Any], avail: float | None,
                   t: int) -> tuple[tuple[Any, ...], tuple[float, ...]]:
@@ -1684,7 +1883,7 @@ class ReactionPolicy:
         results, self._results = self._results, []
         return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=[r for r, _ in pend],
                             results=results, names=[n for _, n in pend],
-                            cash=None if cash is None else float(cash))
+                            cash=None if cash is None else float(cash), field=field_props(obs))
 
     def live(self, obs: "Observation", cash: float | None = None) -> list[Any]:
         """One live decision: the actions to submit now (``cash``: :meth:`live_view`)."""
