@@ -1419,8 +1419,11 @@ def recheck_order(state: "MatchState", side: int, gd: "GameData", sends: Sequenc
         comp[key] = comp.get(key, 0) + 1
     plan = RushPlan(sends=so, purchase_ticks=pts, wave_starts=(), wave_pops=(), first_spawn_tick=pts[0] if pts else t0,
                     boost_tick=None if boost_offset is None else t0 + int(boost_offset),
-                    composition=tuple(comp.items()), spacing="recheck", boost="first" if boost_offset is not None
-                    else "none", fraction=1.0, level=0, cost=0.0, eco=0.0, rbe=0, prior=0.0, tick0=t0)
+                    composition=tuple(comp.items()), spacing="recheck",
+                    # [boost-exit] a boost after the first send is the exit timing (the label only; the tick decides)
+                    boost="none" if boost_offset is None
+                    else ("exit" if pts and t0 + int(boost_offset) > pts[0] else "first"),
+                    fraction=1.0, level=0, cost=0.0, eco=0.0, rbe=0, prior=0.0, tick0=t0)
     from bloonsim.decision.speculate import cached as _spec_cached
 
     kf = KillFinder(state, side, gd, **kw)
@@ -1899,6 +1902,21 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             elif w is not None:
                 b.note = (b.note + "; " if b.note else "") + (
                     f"boost kept: unboosted {w.verdict}" + (f" t{w.death_tick}" if w.death_tick is not None else ""))
+    if res.best is not None and res.best.plan.boost in ("first", "mid"):
+        # [boost-exit] owner 2026-11-05: the boost right before the anchor bloon exits the send queue is preferred
+        # whenever it kills too (the forks judge): a robust kill of the same plan with the exit timing replaces it
+        b = res.best
+        ex_key = b.plan.key.split("|boost:")[0] + "|boost:exit"
+        ex = next((q for q in plans if q.key == ex_key), None)
+        if ex is not None:
+            w = next((x for x in res.evaluated if x.plan.key == ex_key and x.verdict != "pruned"), None)
+            if w is None and left():
+                w = evaluate(ex)
+            if w is not None and w.kill and w.robust is not False:
+                res.best = w
+                w.note = (w.note + "; " if w.note else "") + f"boost:exit preferred over boost:{b.plan.boost}"
+            elif w is not None:
+                b.note = (b.note + "; " if b.note else "") + f"boost:exit {w.verdict}"
     if res.best is not None:
         return finish("kill")
     if res.fragile is not None:

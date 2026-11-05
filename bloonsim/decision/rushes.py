@@ -60,6 +60,7 @@ from bloonsim.analysis._core import BLOON_BOOST, SendOrder, secs_to_ticks, ticks
 from bloonsim.analysis.sends import Rush, SendVariant, SenderView, dominant_variants, runtime_ticks
 from bloonsim.constants import DT, SEND_QUEUE_SIZE
 from bloonsim.decision.behaviour import PlanPrior
+from bloonsim.decision.burst import boost_cfg as _boost_cfg
 from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
@@ -280,7 +281,7 @@ class RushPlan:
     boost_tick: int | None  # absolute tick of the Bloon Boost activation (None = no boost)
     composition: tuple[tuple[str, int], ...]  # (variant key, count) in purchase order
     spacing: str
-    boost: str  # "none" | "first" | "mid"
+    boost: str  # "none" | "first" | "mid" | "exit" (after the anchor send, before its spawn: burst.exit_boost_tick)
     fraction: float
     level: int
     cost: float
@@ -699,6 +700,8 @@ class Lattice:
     boost_variants: bool = False
     #: [T3] built with the WIDE_FAMILIES compositions
     wide: bool = False
+    #: [boost-exit] set while :meth:`variant_plans` builds an exit plan's lead-timed twin
+    _force_first: bool = False
 
     def __init__(self, round: int, cash: float, eco_state: SenderView, unlocked: Sequence[SendVariant],
                  powers: PowerAvail | None = None,
@@ -782,9 +785,9 @@ class Lattice:
         LATTICE_STATS["derived"] += 1
         key = self._memo_key
         if key is not None:
-            ck, _, krnd, pw, sps, opts = key
+            ck, _, krnd, pw, sps, opts, bcfg = key
             opts = tuple(sorted({**dict(opts), "horizon_s": h}.items()))
-            lat._memo_key = (ck, lat.view, krnd, pw, sps, opts)
+            lat._memo_key = (ck, lat.view, krnd, pw, sps, opts, bcfg)
             gd_hit = _LATTICES.get(key)
             if gd_hit is not None and lat._memo_key not in _LATTICES:
                 _remember(lat._memo_key, gd_hit[0], lat)
@@ -968,15 +971,32 @@ class Lattice:
             return d
 
         common: dict | None = None
+        exit_on = burst.boost_timing() == "exit" and not self._force_first
         for mode in modes:
+            bt = None
+            d = None
+            if mode == "exit" and not exit_on:
+                mode = "first"  # a variant of an exit plan built while the lead timing is forced
+            if mode in ("first", "exit") and exit_on:
+                mode = "first"
+                # [boost-exit] the anchor send first, the boost right before that bloon exits the send queue (its
+                # wave's start + first spawn: the queue delay, dynamic); the "first" timing when it cannot follow
+                d = run(view.tick + secs_to_ticks(sp.start_delay_s))
+                if d is not None:
+                    spawn = d.wave_starts[anchor] + first_spawn_ticks(seq[anchor])
+                    bt = burst.exit_boost_tick(d.purchase_ticks, anchor, spawn)
+                    if bt is not None:
+                        mode = "exit"
+                    else:
+                        d = None
             key = f"{comp_key}|{sp.name}" + (f"|boost:{mode}" if mode != "none" else "")
             if skip is not None and key in skip:
                 continue
-            start = view.tick + secs_to_ticks(sp.start_delay_s) + (lead if mode == "first" and anchor == 0 else 0)
-            d = run(start, gaps_b if mode == "first" else gaps)
+            if d is None:
+                start = view.tick + secs_to_ticks(sp.start_delay_s) + (lead if mode == "first" and anchor == 0 else 0)
+                d = run(start, gaps_b if mode == "first" else gaps)
             if d is None:
                 continue
-            bt = None
             if mode == "first":
                 bt = d.purchase_ticks[anchor] - lead
             elif mode == "mid":
@@ -1031,6 +1051,16 @@ class Lattice:
         boost_ok = plan.boost == "none" and "first" in self.modes
         if boost_ok:
             variants.append((list(comp), "first"))
+        lead_twin = None
+        if plan.boost == "exit" and "first" in self.modes:
+            # [boost-exit] the forks judge the timing: an exit-boosted plan's twin with the boost the lead before the
+            # anchor send (the "first" timing), forked when the exit one does not kill
+            self._force_first = True
+            try:
+                lead_twin = [p for p in self._build(list(comp), counts, shares, plan.fraction, plan.level,
+                                                    [(sp_i, sp)], ["first"]) if p.boost == "first"]
+            finally:
+                self._force_first = False
         for camo, regrow in ((False, True), (True, False), (True, True), (False, False)):
             m = modded(camo, regrow)
             if m is None:
@@ -1040,6 +1070,8 @@ class Lattice:
                 variants.append((m, "first"))
         budget = min(self.avail, max(float(plan.cost), self.avail * float(plan.fraction)))
         seen: dict[str, RushPlan] = {}
+        for p in lead_twin or ():
+            seen.setdefault(p.key, p)
         for vs, md in variants:
             # the same cash as the plan: every count scaled to the variant's price (at least one send of each set)
             cost = sum(v.cost * c for v, c in zip(vs, counts))
@@ -1170,7 +1202,7 @@ class Lattice:
         # bisection on the arrival tick, the start after the last pop): earlier pops are left out.
         arrive = v.tick + v.latency_ticks
         return (id(self.comps), grid, v.latency_ticks, tuple(p - v.tick for p in v.queue_pops if p >= arrive),
-                self.spacings, tuple(self.modes), self.max_sends, self.prior, memo_key)
+                self.spacings, tuple(self.modes), self.max_sends, self.prior, memo_key, _boost_cfg())
 
     def _end_rel(self) -> int:
         """The dispatch window's end relative to the tick (``dispatch``'s ``end``: the last payout + 1)."""
@@ -1370,7 +1402,7 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
             flags = {k: True for k, on in (("board_camo", board_camo), ("boost_variants", variants)) if on}
             opts = tuple(sorted((k, tuple(v) if isinstance(v, (list, tuple)) else v)
                                 for k, v in {**kw, **flags}.items()))
-            key = (ck, view, rnd, pw, parse_spacings(spacing_options), opts)
+            key = (ck, view, rnd, pw, parse_spacings(spacing_options), opts, _boost_cfg())
             _LATTICES.get(key)  # an unhashable option: TypeError, no memo
         except TypeError:
             key = None

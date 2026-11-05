@@ -12,7 +12,9 @@ apart):
 * **order**: a mixed rush (MOAB-class and smaller bloons) starts with the MOAB-class send in most rushes
   (``order.moab_first_share``);
 * **boost**: the Bloon Boost of a boosted rush is fired ``boost_lead`` ticks before its first send (activations up
-  to 10 s before the first send; the share fired after the first send is ``boost.after_share``).
+  to 10 s before the first send; the share fired after the first send is ``boost.after_share``). With
+  ``powers.boost_timing`` "exit" (owner, 2026-11-05) the anchor send goes first and the boost right before that bloon
+  comes out of the send queue (:func:`exit_boost_tick`).
 
 The kill lattice's ``human`` spacing (``rushes.SpacingOption``) draws one gap per consecutive pair of a plan's sends
 from these grids (a seeded draw per plan composition, so the same plan has the same schedule in every think, in the
@@ -221,6 +223,69 @@ def boost_lead(seed_key: str, blimp: bool, cover_cap_ticks: int | None = DEFAULT
     if cover_cap_ticks is not None:
         lead = min(lead, max(q[0][1], float(cover_cap_ticks)))
     return max(1, int(round(lead)))
+
+
+#: [boost-exit] owner, 2026-11-05 (Ceramic Crucible): "you have the bloon boost delay wrong, it should send the moab
+#: and then delay the boost so the boost occurs right before the bloon exits, dynamically selected based on bloon
+#: delay". The Bloon Boost is a spawn modifier (``engine.tasks.powers_bloon``: applied in ``CBloonManager::Add`` to a
+#: bloon spawned while it lasts, 12 s from the cast; a bloon already on the track is never boosted), so the exit that
+#: matters is the anchor bloon's exit from the send queue onto his track: its wave's start (``dispatch``: arrival =
+#: purchase + latency, after the queue ahead of it pops) + the wave's first spawn. ``exit`` timing: the anchor send
+#: first, the boost ``margin`` ticks before that spawn (never before the anchor send + 1), so the 12 s window starts
+#: at the bloon's exit instead of running down while it waits in the queue; ``first`` = the lead before the send.
+BOOST_TIMINGS: tuple[str, ...] = ("first", "exit")
+#: the default margin (ticks) between the boost and the anchor's spawn: one live enactor input (pro.json
+#: ``threat.react_input_s`` 0.7 s), so a late power click still lands before the bloon comes out
+DEFAULT_EXIT_MARGIN_TICKS = 42
+_BOOST_CFG: list[tuple[str, int]] = []
+
+
+def _pro_powers() -> dict[str, Any]:
+    try:
+        d = json.loads(Path(__file__).with_name("behaviours").joinpath("pro.json").read_text(encoding="utf-8"))
+        return dict(d.get("powers") or {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def boost_cfg() -> tuple[str, int]:
+    """[boost-exit] (``powers.boost_timing``, ``powers.boost_exit_margin_ticks``) of pro.json, read once (the live
+    behaviour; ``first`` / the default margin when absent); :func:`set_boost_timing` overrides it."""
+    if not _BOOST_CFG:
+        pw = _pro_powers()
+        mode = str(pw.get("boost_timing", "first") or "first")
+        _BOOST_CFG.append((mode if mode in BOOST_TIMINGS else "first",
+                           max(0, int(pw.get("boost_exit_margin_ticks", DEFAULT_EXIT_MARGIN_TICKS)))))
+    return _BOOST_CFG[0]
+
+
+def boost_timing() -> str:
+    return boost_cfg()[0]
+
+
+def set_boost_timing(mode: str | None, margin_ticks: int | None = None) -> None:
+    """Override the timing (tests / a behaviour without pro.json); None = back to pro.json."""
+    _BOOST_CFG.clear()
+    if mode is not None:
+        if mode not in BOOST_TIMINGS:
+            raise ValueError(f"boost timing {mode!r} not one of {BOOST_TIMINGS}")
+        _BOOST_CFG.append((mode, DEFAULT_EXIT_MARGIN_TICKS if margin_ticks is None else max(0, int(margin_ticks))))
+
+
+def exit_boost_tick(purchase_ticks: Sequence[int], anchor: int, spawn_tick: int,
+                    margin_ticks: int | None = None) -> int | None:
+    """[boost-exit] The Bloon Boost tick of an ``exit`` plan: ``spawn_tick`` (the anchor bloon's exit from the send
+    queue) - ``margin_ticks``, never before the anchor's send + 1 (the send goes first). None when it cannot help:
+    the clamped tick is not before the spawn (no queue delay: the ``first`` timing is the one right before the exit),
+    or no send follows it (today's executor, ``actions.SendPlanAction.emit``, fires a boost just before the send
+    ``boost_index`` names; a boost after the last send has no send to go with)."""
+    if not purchase_ticks or not 0 <= anchor < len(purchase_ticks):
+        return None
+    m = boost_cfg()[1] if margin_ticks is None else max(0, int(margin_ticks))
+    bt = max(int(spawn_tick) - m, int(purchase_ticks[anchor]) + 1)
+    if bt >= int(spawn_tick) or bt > int(purchase_ticks[-1]):
+        return None
+    return bt
 
 
 #: [t4-burst-exec] a kill order whose inputs fall more than this many s behind its schedule is cancelled whole

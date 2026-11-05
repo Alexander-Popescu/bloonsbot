@@ -139,7 +139,12 @@ def test_match4_round18_pro_kill_moab_first_boost_and_human_gaps():
     v = res.best
     assert v.plan.sends[0].bloonset.startswith("MOAB") and v.plan.spacing == "human", v.plan.key
     burst = v.plan.burst("BloonPower_ImprovedBoost")
-    if v.plan.boost != "none":
+    if v.plan.boost == "exit":
+        # [boost-exit] the MOAB send first, the boost after it, right before the MOAB comes out of his queue
+        assert burst[0][1] == "send" and burst[0][2].startswith("MOAB"), burst
+        pw = [b for b in burst if b[1] == "power"]
+        assert len(pw) == 1 and pw[0][0] > burst[0][0], burst
+    elif v.plan.boost != "none":
         assert burst[0][1:] == ("power", "BloonPower_ImprovedBoost") and burst[1][2].startswith("MOAB"), burst
         assert "boost kept" in v.note, v.note
     sends = [b for b in burst if b[1] == "send"]
