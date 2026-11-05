@@ -1604,7 +1604,14 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
             cheap = int((load_bounds().get("lattice_policy") or {}).get("cheap_kills", 4))
         have = {p.key for p in plans}
         extra = []
-        for p in lat.minimal_plans() + lat.cheap_plans(int(cheap)):
+        # [T6] the next round's MOAB-class plans whose family the pro profile of that round rushes with >= 10 %
+        from bloonsim.decision.rushes import upcoming_threat_plans
+        from bloonsim.decision.threats import due_families
+
+        due = due_families(int(state.sides[1 - me].round.round) + 1)
+        nxt = upcoming_threat_plans(state, 1 - me, gd, cash=cash, income=income, powers=lat.powers, families=due,
+                                    horizon_s=horizon_s, boost_variants=boost_variants) if due else []
+        for p in lat.minimal_plans() + nxt + lat.cheap_plans(int(cheap)):
             if p.key not in have:
                 have.add(p.key)
                 extra.append(p)

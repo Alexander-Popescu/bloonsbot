@@ -34,8 +34,9 @@ tables; no wall time, no randomness.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, Iterator, Sequence
 
 from bloonsim.match.actions import PlaceTower, SellTower, SendBloons, UpgradeTower
 from bloonsim.players.scripted import ScriptedPlayer, _Pending
@@ -1038,6 +1039,35 @@ def scan_freezes_eco(p: Any) -> bool:
         return False
 
 
+@contextmanager
+def threat_reserve_held(obs: "Observation", act: Actuation) -> Iterator[float]:
+    """[T6] The reserve rung (OVERHAUL_PLAN_2026-11-05 §3 "Cash rungs": defence need > reserve for the profile's p50
+    threat > kill > farm > eco): while the player holds a ``threat_reserve`` (``threats.ThreatReserve``: the cheapest
+    holding defence against the pro profile's p50 plan of the coming round, still before its ``until``), every eco
+    emission inside this block spends only the cash above it (E10 match 6 r17: $4,500 of PinkGroup1 eco took the
+    cash from $3,803 to $143 with his round-18 MOAB affordable). The amount is held from the budget for the block
+    only (the fix, the line and the kill rungs keep the cash: the reserve is what eco may not take) and recorded as a
+    ``HoldAction(reason="threat")`` the first time per decision. Yields the amount held (0: none)."""
+    p = act.player
+    tr = getattr(p, "threat_reserve", None)
+    amt = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
+    until = getattr(tr, "until", None) if tr is not None else None
+    if amt <= 0 or (until is not None and int(obs.tick) >= int(until)):
+        yield 0.0
+        return
+    act.budget.reserve += amt
+    if not any(h.reason == "threat" for h in act.holds):
+        act.holds.append(HoldAction(amount=amt, until=until, reason="threat", source=str(getattr(tr, "plan", "")),
+                                    text=f"threat reserve ${amt:.0f} ({getattr(tr, 'defence', '')})"))
+        st = getattr(p, "spend_stats", None)
+        if isinstance(st, dict):
+            st["eco_threat_reserve"] = st.get("eco_threat_reserve", 0) + 1
+    try:
+        yield amt
+    finally:
+        act.budget.reserve -= amt
+
+
 class PriorityArbiter:
     """v1 (``act-actions``): today's seven rungs with today's conditions, digest-equal to the ``_spend`` before it
     (``DESIGN.md`` "The spend decision"):
@@ -1118,7 +1148,8 @@ class PriorityArbiter:
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
             return 0
         n = len(act.out)
-        act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
+        with threat_reserve_held(obs, act):
+            act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
         return sum(1 for q in act.out[n:] if q.kind == "send")
 
     @staticmethod
@@ -1157,14 +1188,17 @@ class PriorityArbiter:
             return 0
         n = len(act.out)
         if quota_n > 0:
-            act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
+            with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+                act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
         sent = sum(1 for q in act.out[n:] if q.kind == "send")
         limit = eco_sends_limit(p.cfg.eco, getattr(p, "behaviour", None))
         rest = min(left, limit) - sent
         if rest > 0 and opt is not None:
             n_t = len(act.out)
-            act.emit(obs, EcoOneAction(bloonsets=(opt.bloonset,), choice="target", reserve=float(p.cfg.eco_reserve),
-                                       max_sends=rest, open=True, gate=GATE_TARGET, licence=rest))
+            with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+                act.emit(obs, EcoOneAction(bloonsets=(opt.bloonset,), choice="target",
+                                           reserve=float(p.cfg.eco_reserve), max_sends=rest, open=True,
+                                           gate=GATE_TARGET, licence=rest))
             t = sum(1 for q in act.out[n_t:] if q.kind == "send")
             if t:
                 p.spend_stats["eco_floor_target"] = p.spend_stats.get("eco_floor_target", 0) + t
@@ -1207,7 +1241,8 @@ class PriorityArbiter:
             for h in c.reserves:  # R(t): eco only above it (B2); a kill waiting for one payout (capped)
                 act.emit(obs, h)
             if c.eco is not None:
-                act.emit(obs, c.eco)
+                with threat_reserve_held(obs, act):
+                    act.emit(obs, c.eco)
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
                            responding=ex.responding)
 
@@ -1451,8 +1486,9 @@ class MarginArbiter(PriorityArbiter):
                 act.emit(obs, h)
             menu = {m.bloonset: m for m in obs.send_menu}
             if o.bloonset in menu and c.eco is not None and not scan_freezes_eco(p):  # [T5] the eco freeze
-                act.emit(obs, EcoOneAction(bloonsets=(o.bloonset,), choice="one", reserve=c.eco.reserve,
-                                           max_sends=c.eco.max_sends, open=c.eco.open, gate=c.eco.gate))
+                with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+                    act.emit(obs, EcoOneAction(bloonsets=(o.bloonset,), choice="one", reserve=c.eco.reserve,
+                                               max_sends=c.eco.max_sends, open=c.eco.open, gate=c.eco.gate))
         elif o.kind == "build":
             ba = BuildAction(label=o.label, actions=tuple(o.actions), total=float(o.cost), progress=st.done,
                              gate=GateRef("gate", f"gate@t{st.started}", "held"))
@@ -1463,7 +1499,8 @@ class MarginArbiter(PriorityArbiter):
             for h in c.reserves:
                 act.emit(obs, h)
             if c.eco is not None and not scan_freezes_eco(p):  # [T5] the eco freeze
-                act.emit(obs, c.eco)
+                with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+                    act.emit(obs, c.eco)
         _ = p
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
                            responding=ex.responding)

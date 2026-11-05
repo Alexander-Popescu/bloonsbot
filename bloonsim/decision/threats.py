@@ -129,7 +129,8 @@ def classify(failing: Sequence[Any], inp: ThreatInputs, gd: Any, profile: Any = 
             continue
         fam = plan_family(p, gd)
         size = cost / inc
-        outside, reach = profile.outside(int(inp.round_), fam, size, inp.pct, inp.min_rushes)
+        # [T6] a next-round plan (rushes.upcoming_threat_plans) is judged against the profile of the round it lands in
+        outside, reach = profile.outside(plan_round(p, int(inp.round_)), fam, size, inp.pct, inp.min_rushes)
         if outside:
             out.append(ThreatClass(plan=p.key, cls="watch", action="none", cost=cost, family=fam, size=size,
                                    reach=reach))
@@ -203,5 +204,97 @@ def needed_by(rows: Sequence[ThreatClass], failing: Sequence[Any], default_of: A
     return min(ticks) if ticks else int(now)
 
 
-__all__ = ["ACTIONS", "CLASSES", "ClassDecision", "ThreatClass", "ThreatInputs", "affordable_at", "classify",
-           "decide", "needed_by", "react_window", "restrict"]
+# ------------------------------------------------------------------------------------------------------------------
+# [T6] the profile's due families and the threat reserve (OVERHAUL_PLAN_2026-11-05 T6, §3 "Cash rungs")
+# ------------------------------------------------------------------------------------------------------------------
+
+def plan_round(plan: Any, round_: int) -> int:
+    """The round a plan's sends land in: a next-round plan's (``rushes.upcoming_round``), else ``round_``."""
+    from bloonsim.decision.rushes import upcoming_round
+
+    r = upcoming_round(plan)
+    return int(round_) if r is None else max(int(round_), int(r))
+
+
+def family_shares(round_: int, profile: Any = None, min_rushes: int = 20) -> dict[str, float]:
+    """The pro rush profile's family shares (%) of ``round_`` (pooled with its neighbours to ``min_rushes``,
+    :meth:`.profiles.RushProfile.pooled`); {} when the profile has too few rushes."""
+    from bloonsim.decision.profiles import load_profile
+
+    prof = profile if profile is not None else load_profile(None)
+    p = prof.pooled(int(round_), int(min_rushes))
+    if p is None or not p["rushes"]:
+        return {}
+    n = float(p["rushes"])
+    return {str(f): 100.0 * float(k) / n for f, k in p["families"].items()}
+
+
+def due_families(round_: int, pct: float = 10.0, min_rushes: int = 20, profile: Any = None) -> dict[str, float]:
+    """The rule of T6: the families with a profile share of at least ``pct`` % at ``round_`` (E10 match 6, round 18:
+    Blimp 56 of 108 = 51.9 %; round 17: Blimp 4 of 48 = 8.3 %, below)."""
+    return {f: s for f, s in family_shares(round_, profile, min_rushes).items() if s >= float(pct)}
+
+
+@dataclass(frozen=True, slots=True)
+class ReservePlan:
+    """The profile's p50 threat of a round: its most frequent family and the round's p50 rush cost."""
+
+    round_: int
+    family: str
+    share: float  # % of the round's pro rushes
+    p50_cost: float
+    rate: float | None  # rushes per player-round
+
+
+def reserve_plan(round_: int, pct: float = 10.0, min_rushes: int = 20, profile: Any = None) -> ReservePlan | None:
+    """The profile's p50 plan of ``round_`` (round 18: Blimp, 51.9 %, $2,100, rate 0.675); None when no family
+    reaches ``pct`` % or the round has no cost row."""
+    from bloonsim.decision.profiles import load_profile
+
+    prof = profile if profile is not None else load_profile(None)
+    due = due_families(round_, pct, min_rushes, prof)
+    row = prof.rounds.get(int(round_)) or {}
+    p50 = (row.get("cost") or {}).get("p50")
+    if not due or p50 is None:
+        return None
+    fam = max(sorted(due), key=lambda f: due[f])
+    return ReservePlan(round_=int(round_), family=fam, share=round(due[fam], 2), p50_cost=float(p50),
+                       rate=row.get("rate"))
+
+
+@dataclass(frozen=True, slots=True)
+class ThreatReserve:
+    """Cash held above eco (the reserve rung, ``actions.PriorityArbiter``): the cheapest holding defence against the
+    profile's p50 plan of the coming round, until ``until`` (None: until replaced)."""
+
+    amount: float
+    plan: str  # the threat plan the defence holds (its key)
+    family: str
+    round_: int
+    defence: str = ""  # the defence's label
+    until: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"amount": round(float(self.amount), 2), "plan": self.plan, "family": self.family,
+                "round": self.round_, "defence": self.defence, "until": self.until}
+
+
+def reserve_from_fix(table: Sequence[tuple[str, float, bool, int]], plan: str, rp: ReservePlan,
+                     *, cash_now: float = 0.0, until: int | None = None) -> ThreatReserve | None:
+    """The reserve from a fix search's table against the reserve plan (``FixReport.table``: (label, cost, held,
+    lives lost)): the cheapest candidate that holds; none holding: the one losing the fewest lives, cheapest on a
+    tie. The reserve is that cost (cash held above eco; ``cash_now`` is not subtracted: eco stops at the reserve, the
+    defence is not bought before the threat). None without a candidate."""
+    rows = [r for r in table if r[1] is not None and float(r[1]) > 0]
+    if not rows:
+        return None
+    held = [r for r in rows if r[2]]
+    best = (min(held, key=lambda r: (float(r[1]), r[0])) if held
+            else min(rows, key=lambda r: (int(r[3]), float(r[1]), r[0])))
+    return ThreatReserve(amount=float(best[1]), plan=plan, family=rp.family, round_=rp.round_, defence=str(best[0]),
+                         until=until)
+
+
+__all__ = ["ACTIONS", "CLASSES", "ClassDecision", "ReservePlan", "ThreatClass", "ThreatInputs", "ThreatReserve",
+           "affordable_at", "classify", "decide", "due_families", "family_shares", "needed_by", "plan_round",
+           "react_window", "reserve_from_fix", "reserve_plan", "restrict"]
