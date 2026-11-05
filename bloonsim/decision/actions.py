@@ -1598,18 +1598,28 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
                 act.budget.spend(cost)
                 kind = "place"
         else:
-            from bloonsim.match.actions import SellTower
+            from bloonsim.match.actions import SellTower, WithdrawBank
 
             towers = {t.id: t for t in p._my_towers(obs)}
             seq = (m.action,) + tuple(getattr(m, "then", ()) or ())
-            ups = [a for a in seq if not isinstance(a, SellTower)]
+            ups = [a for a in seq if not isinstance(a, (SellTower, WithdrawBank))]
             t = towers.get(int(getattr(ups[0], "tower_id", -1))) if ups else None
             if t is None or (m.before is not None and (int(t.p1), int(t.p2)) != (int(m.before[1]), int(m.before[2]))):
                 return ""  # the farm changed since the think
-            if any(isinstance(a, SellTower) and int(a.tower_id) not in towers for a in seq):
-                return ""  # a farm to sell is gone
-            # [bank chain] the further path tiers, in order (priced above); [sell to fund] the sales first
+            if any(isinstance(a, (SellTower, WithdrawBank)) and int(a.tower_id) not in towers for a in seq):
+                return ""  # a farm to sell / a bank to withdraw is gone
+            # [bank chain] the further path tiers, in order (priced above); [sell to fund] the sales first;
+            # [econ.withdraw] the withdrawals first (the move's cost is net of them)
+            led = getattr(p, "_bank_ledger", None)
             for a in seq:
+                if isinstance(a, WithdrawBank):
+                    amt = float(led.balances.get(int(a.tower_id), 0.0)) if led is not None else 0.0
+                    act.out.append(_Pending(a, int(obs.tick), "withdraw", cost=0.0))
+                    if led is not None:
+                        led.withdrawn(int(a.tower_id))
+                    rule_note(p, obs, "econ.withdraw", f"econ: withdraw Bank#{int(a.tower_id)} ${amt:,.0f} "
+                                                       f"(funds {str(m.label).split(' -> ', 1)[-1]})")
+                    continue
                 kind_a = "sell" if isinstance(a, SellTower) else "upgrade"
                 act.out.append(_Pending(a, int(obs.tick), kind_a, cost=cost if a is ups[0] else 0.0))
             act.budget.spend(cost)
@@ -1627,6 +1637,110 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
         rule_note(p, obs, "econ", f"{'wait ' if src == 'wait' else ''}{m.label} ${cost:,.0f}{at}: V {vs}{tail}; "
                                   f"eco held ${cost:,.0f} (free {free:,.0f}, reserves {reserves:,.0f})", per_round=True)
     return ""
+
+
+def bank_ledger(p: Any, obs: "Observation") -> Any:
+    """[econ.withdraw] The player's :class:`.econ.BankLedger` (created on first use) updated on our board and round
+    (once per tick)."""
+    from bloonsim.decision.econ import BankLedger
+
+    led = getattr(p, "_bank_ledger", None)
+    if led is None:
+        led = BankLedger()
+        p._bank_ledger = led
+    tick = int(getattr(obs, "tick", 0) or 0)
+    if getattr(p, "_bank_ledger_tick", None) != tick:
+        eco = set(_eco_names(p))
+        farms = [f for f in _econ_board(p, obs) if f[1] in eco]
+        led.update(p._gd_(), farms, int(getattr(obs, "round", 0) or 0))
+        p._bank_ledger_tick = tick
+    return led
+
+
+def withdraw_on(p: Any) -> bool:
+    """``econ.withdraw`` on and the enactor has not refused ``WithdrawBank`` as unsupported (live: enact_ui refuses
+    it, ``EnactMemory.unsupported`` then stops every withdrawal and the kill funding from the banks)."""
+    if not bool(_econ_knob(p, "withdraw")):
+        return False
+    return "WithdrawBank" not in (getattr(getattr(p, "enact", None), "unsupported", None) or ())
+
+
+def bank_withdrawable(p: Any, obs: "Observation") -> float:
+    """[econ.withdraw] What our banks hold (the ledger's lower bound); 0 with the knob off or on an error."""
+    if not withdraw_on(p):
+        return 0.0
+    try:
+        return float(bank_ledger(p, obs).total())
+    except Exception as e:  # noqa: BLE001 - no ledger: nothing withdrawable
+        _econ_error(p, obs, "bank_withdrawable", e)
+        return 0.0
+
+
+def _withdraw_need(p: Any, obs: "Observation") -> tuple[float, str]:
+    """The dearest cash need of rungs 2-3 now (never an eco send): a fix need being bought (the scan's purchases
+    included: ``_need`` in its ``buy`` state), a kill order out not yet sent, a pending kill, a due kill."""
+    needs: list[tuple[float, str]] = []
+    need = getattr(p, "_need", None)
+    if need is not None and getattr(need, "state", "") == "buy":
+        cand = getattr(need, "cand", None)
+        needs.append((float(getattr(cand, "cost", 0.0) or 0.0), f"fix {getattr(cand, 'label', '?')}"))
+    k = getattr(p, "_kill", None)
+    if k is not None and int(getattr(k, "issued", 0) or 0) == 0:
+        needs.append((float(getattr(k, "cost", 0.0) or 0.0), f"kill {getattr(k, 'label', '?')}"))
+    kp = getattr(p, "_kill_pending", None)
+    if isinstance(kp, dict):
+        plan = kp.get("plan")
+        needs.append((float(kp.get("cost") or 0.0), f"kill {getattr(plan, 'key', '?')}"))
+    due = kill_due_reserve(p)
+    if due > 0:
+        needs.append((float(due), "kill due"))
+    return max(needs, key=lambda x: x[0], default=(0.0, ""))
+
+
+def bank_rung(p: Any, obs: "Observation", act: Actuation) -> int:
+    """[econ.withdraw] Rung 1b (before the fix and the kill order): withdraw a bank's whole balance (``WithdrawBank``:
+    engine.collectables.withdraw_bank pays the balance into the cash, the game's ``CollectBalance`` button) when
+    (a) it is at its cap (engine.collectables.deposit_to_bank caps the balance at MaxMoney: the deposits stop) or
+    (b) a fix / kill need (:func:`_withdraw_need`) exceeds the free cash by at most the banks' balances (largest
+    first). The withdrawn amount is credited to this decision's budget, so the need's purchase goes in the same
+    decision after the withdrawal. Never for an eco send. One ``econ.withdraw`` line per withdrawal. Returns the
+    withdrawals emitted."""
+    if not withdraw_on(p):
+        return 0
+    try:
+        led = bank_ledger(p, obs)
+        if led.total() <= 0:
+            return 0
+        from bloonsim.match.actions import WithdrawBank
+
+        busy = {int(getattr(q.action, "tower_id", -1)) for q in list(getattr(p, "_pending", ()) or ()) + list(act.out)
+                if isinstance(getattr(q, "action", None), WithdrawBank)}
+        todo: list[tuple[int, float, str]] = [(t, b, "at cap") for t, b in led.at_cap() if t not in busy]
+        need, what = _withdraw_need(p, obs)
+        short = need - float(act.budget.free) - sum(b for _, b, _ in todo)
+        if short > 1e-9:
+            have = {t for t, _, _ in todo}
+            rest = {t: b for t, b in led.balances.items() if t not in have and t not in busy}
+            if sum(b for b in rest.values() if b > 0) + 1e-9 >= short:
+                got = 0.0
+                for t, b in sorted(rest.items(), key=lambda kv: (-kv[1], kv[0])):
+                    if got >= short - 1e-9:
+                        break
+                    if b > 0:
+                        todo.append((int(t), float(b), f"funds {what}"))
+                        got += float(b)
+        st = getattr(p, "spend_stats", None)
+        for tid, amt, why in todo:
+            act.out.append(_Pending(WithdrawBank(int(tid)), int(obs.tick), "withdraw", cost=0.0))
+            act.budget.spend(-float(amt))
+            led.withdrawn(int(tid))
+            if isinstance(st, dict):
+                st["econ_withdrawals"] = st.get("econ_withdrawals", 0) + 1
+            rule_note(p, obs, "econ.withdraw", f"econ: withdraw Bank#{int(tid)} ${amt:,.0f} ({why})")
+        return len(todo)
+    except Exception as e:  # noqa: BLE001 - the withdrawal never stops a decision
+        _econ_error(p, obs, "bank_rung", e)
+        return 0
 
 
 def econ_line_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
@@ -1985,6 +2099,7 @@ class PriorityArbiter:
             act.emit(obs, c.collect)
         floor = self._eco_floor(obs, c, act)
         responding = bool(p._responding(now))
+        bank_rung(p, obs, act)  # [econ.withdraw] a full bank, or the fix / kill need's shortfall, before rungs 2-3
         fix = p._fix_step(obs, act)
         holding = p._kill_orders(obs, act)
         # a fix need drops it (no survival verdict)

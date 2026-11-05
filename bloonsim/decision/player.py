@@ -3385,6 +3385,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             # our cash: pending purchases and this decision's reaction purchases left out (I3: a buy reaction issued in
             # this act is not pending yet)
             cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending) - self._react_spend
+            from bloonsim.decision.actions import bank_withdrawable
+
+            cash += bank_withdrawable(self, obs)  # [econ.withdraw] our banks fund a kill (rung 1b withdraws them)
             sig = self._kill_signature(obs, cash)
             gate = None
             st = self.kill_gate_stats
@@ -3717,7 +3720,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                           income=float(obs.me.income or 0.0), income_mult=float(getattr(pl, "income_multiplier", 1.0)),
                           farms=farms, moves=tuple(moves), eco=eco, eco_quota=int(quota),
                           max_loss=int(self._scan_max_loss(rnd)), knobs=dict(k), latency=lat + int(k["enact_ticks"]),
-                          rate_ours=round(ours["total"], 1), rate_his=round(his["total"], 1))
+                          rate_ours=round(ours["total"], 1), rate_his=round(his["total"], 1),
+                          banks=self._econ_banks(obs, k))
         tk = ticket("econ", tick, tick + lat)
         ti = ThinkInput(kind="econ", tick=tick, round=rnd, state=belief, qkind="ECON",
                         params={"inp": inp, "strip_attacker": bool(self.scfg.strip_other)}, budget=None,
@@ -3725,6 +3729,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                         fin=dict(t0=time.perf_counter(), key=self._econ_position(obs), parts=(ours, his), n_max=n_max,
                                  launch=self._econ_launch_pos(obs)))
         return tk, ti
+
+    def _econ_banks(self, obs: "Observation", k: dict[str, Any]) -> tuple[tuple[int, float], ...]:
+        """[econ.withdraw] Our banks' balances for the planner (the ledger's lower bound); () with the knob off."""
+        from bloonsim.decision.actions import bank_ledger, withdraw_on
+
+        if not k.get("withdraw") or not withdraw_on(self):
+            return ()
+
+        try:
+            return tuple(sorted(bank_ledger(self, obs).balances.items()))
+        except Exception as e:  # noqa: BLE001 - no balances: no withdraw candidate
+            self._note(f"tick {obs.tick}: econ banks: {type(e).__name__}: {e}")
+            return ()
 
     def _econ_launch_pos(self, obs: "Observation") -> tuple:
         """[e10_match15 t41055] The position a verdict's freshness compares: our board, his board, our cash."""
@@ -6070,7 +6087,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if cost > avail + 1e-6:
                 return f"${spent:.0f} spent since the think at t{res.tick}: ${avail:.0f} of its funding left"
             return ""
-        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        from bloonsim.decision.actions import bank_withdrawable
+
+        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending) + bank_withdrawable(self, obs)
         if cost > free + 1e-6:
             return f"free cash ${free:.0f}"
         return ""

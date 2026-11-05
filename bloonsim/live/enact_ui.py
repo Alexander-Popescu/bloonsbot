@@ -111,7 +111,9 @@ UI_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower",
 UI_UNSUPPORTED: dict[str, str] = {
     **UNSUPPORTED,
     "SetAimPoint": "owner rule: no manual-aim towers",
-    "WithdrawBank": "no memory postcondition (the bank balance is not in the Observation)",
+    "WithdrawBank": ("no confirmed locator: screens_spec.json derived_hud 'collect_balance' (CTowerUpgradeScreen_Tablet "
+                     "CSpriteButton 'CollectBalance', SetupBankButton 0x1006cdde8) is never_click and not confirmed "
+                     "in a real tree; no memory postcondition (the bank balance is not in the Observation)"),
 }
 #: the IncomeBoostButtons.json rows (cost, income boost), used when the data file is not found
 DEFAULT_BOOSTS: tuple[tuple[float, float], ...] = ((50.0, 2.0), (300.0, 15.0), (1000.0, 70.0), (7500.0, 700.0))

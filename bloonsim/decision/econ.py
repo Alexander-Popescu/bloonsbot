@@ -44,7 +44,7 @@ DEFAULTS: dict[str, Any] = {
     "enact_ticks": 48, "collect_ticks": 48, "collect_rate": 0.98, "expired_warn": 0.1, "game_len_round": 19,
     "min_rem_rounds": 3, "rem_from_curve": True, "sell_value": True, "match_his_farms": True, "farm_cap": 9,
     "max_farms_from_curve": True, "rate_gap_farm": 2.0, "yield_leak_ticks": 600, "bank_chain": True,
-    "sell_fund": True,
+    "sell_fund": True, "withdraw": False,
 }
 
 
@@ -356,19 +356,141 @@ def bank_params(gd: Any, typ: str, p1: int, p2: int) -> tuple[float, float, floa
     return dep, cap, ic
 
 
-def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_rem: float
+def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_rem: float, held: float = 0.0
                ) -> tuple[float, float]:
     """(the banana rate of the non-bank farms, the banks' value past H): per bank its deposits over ``r_rem`` rounds
-    capped at its MaxMoney (the bot does not withdraw yet: a full bank stops), plus the compounding of its IncomeChange
-    (+ic at every round end after H: ic x P_rem x (R_rem - 1) / 2 on top of V's income_H x P_rem)."""
+    capped at its MaxMoney less what it already holds at H (``held``: the fork's bank balances at H, filled bank by
+    bank; a full bank stops depositing until it is withdrawn: engine.collectables.deposit_to_bank caps the balance
+    at MaxMoney), plus the compounding of its IncomeChange (+ic at every round end after H: ic x P_rem x
+    (R_rem - 1) / 2 on top of V's income_H x P_rem)."""
     rate = bank = 0.0
+    left = max(0.0, float(held))
     for t, a, b in farms:
         dep, cap, ic = bank_params(gd, str(t), int(a), int(b)) if int(b) >= 3 else (0.0, 0.0, 0.0)
         if cap <= 0:
             rate += farm_rate(gd, [(t, a, b)])
             continue
-        bank += min(dep * float(r_rem), cap) + ic * float(p_rem) * max(0.0, float(r_rem) - 1.0) / 2.0
+        take = min(cap, left)
+        left -= take
+        bank += min(dep * float(r_rem), cap - take) + ic * float(p_rem) * max(0.0, float(r_rem) - 1.0) / 2.0
     return rate, bank
+
+
+def bank_interest(gd: Any, typ: str, p1: int, p2: int) -> float:
+    """The bank weapon's ``InterestMultiplier`` (1.0 without one)."""
+    try:
+        rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
+    except Exception:  # noqa: BLE001 - illegal / unknown combo
+        return 1.0
+    for w in rt.weapons:
+        if w is not None and w.params.get("MaxMoney"):
+            return float(w.params.get("InterestMultiplier", 1.0) or 1.0)
+    return 1.0
+
+
+@dataclass(slots=True)
+class BankLedger:
+    """Our own banks' balances, a LOWER bound (the Observation carries no balance: ``TowerView`` has none; live,
+    ``enact_ui`` has no memory postcondition for it). Per round change r -> r+1 (engine.collectables: the interest
+    at every round start, ``trunc(balance x InterestMultiplier)`` capped at MaxMoney; the deposits capped at
+    MaxMoney): the interest on the balance before the round's deposits (under either ``bank_interest_order``), then
+    the round's deposits (:func:`bank_params`) only for a round the tower was a bank from its start. A withdrawal
+    (``WithdrawBank``: the whole balance, ``engine.collectables.withdraw_bank`` / the game's ``CollectBalance``
+    button, ``CWeapon::GivePlayerBankedMoney``) empties it. ``since``: the round a tower was first seen as a bank."""
+
+    balances: dict[int, float] = field(default_factory=dict)
+    caps: dict[int, float] = field(default_factory=dict)
+    since: dict[int, int] = field(default_factory=dict)
+    round: int | None = None
+
+    def update(self, gd: Any, farms: Iterable[tuple[int, str, int, int]], rnd: int) -> None:
+        banks: dict[int, tuple[float, float, float]] = {}
+        for tid, typ, p1, p2 in farms:
+            if int(p2) < 3:
+                continue
+            dep, cap, _ic = bank_params(gd, str(typ), int(p1), int(p2))
+            if cap > 0:
+                banks[int(tid)] = (dep, cap, bank_interest(gd, str(typ), int(p1), int(p2)))
+        for tid in [t for t in self.balances if t not in banks]:  # sold
+            self.balances.pop(tid, None)
+            self.caps.pop(tid, None)
+            self.since.pop(tid, None)
+        r0, rnd = self.round, int(rnd)
+        if r0 is not None and rnd > r0:
+            for r in range(r0, rnd):  # round r ended, round r + 1 started
+                for tid, (dep, cap, mult) in banks.items():
+                    s = self.since.get(tid)
+                    if s is None:
+                        continue
+                    bal = min(float(math.trunc(self.balances.get(tid, 0.0) * mult)), cap)
+                    if s < r:
+                        bal = min(bal + dep, cap)
+                    self.balances[tid] = bal
+        for tid, (_dep, cap, _mult) in banks.items():
+            self.caps[tid] = cap
+            self.since.setdefault(tid, rnd)
+            self.balances.setdefault(tid, 0.0)
+        self.round = rnd if r0 is None else max(int(r0), rnd)
+
+    def withdrawn(self, tid: int) -> None:
+        if int(tid) in self.balances:
+            self.balances[int(tid)] = 0.0
+
+    def total(self) -> float:
+        return sum(max(0.0, b) for b in self.balances.values())
+
+    def at_cap(self) -> list[tuple[int, float]]:
+        return [(t, b) for t, b in sorted(self.balances.items())
+                if b > 0 and self.caps.get(t, 0.0) > 0 and b >= self.caps[t] - 1e-6]
+
+    def funding(self, short: float) -> list[tuple[int, float]]:
+        """The banks to withdraw (largest balance first) to cover ``short``; [] when all of them do not."""
+        if short <= 1e-9 or self.total() + 1e-9 < short:
+            return []
+        out, got = [], 0.0
+        for tid, bal in sorted(self.balances.items(), key=lambda kv: (-kv[1], kv[0])):
+            if got >= short - 1e-9:
+                break
+            if bal > 0:
+                out.append((int(tid), float(bal)))
+                got += float(bal)
+        return out
+
+
+def withdraw_moves(moves: Sequence[EconMove], banks: dict[int, float], free: float, reserves: float,
+                   max_n: int = 1) -> list[EconMove]:
+    """[econ.withdraw] The planner's ``withdraw`` candidates: a farm upgrade / bank chain / sell-to-fund move not
+    affordable above the reserves by at most our banks' balances, funded by withdrawing them (largest first); the
+    fork withdraws then buys at the same tick (``action`` = the first WithdrawBank, ``then`` = the rest + the move's
+    purchases); cost = the net price (move price - the withdrawn balances). Its V against hold's (the balance kept
+    in the bank, its interest and the cap stopping the deposits: :func:`bank_split` ``held``) decides. Dearest
+    first, at most ``max_n``. Placements are not funded (a cheap step; the place path emits one action)."""
+    from bloonsim.match.actions import SellTower, UpgradeTower, WithdrawBank
+
+    total = sum(b for b in banks.values() if b > 0)
+    if total <= 0:
+        return []
+    out: list[EconMove] = []
+    for m in sorted(moves, key=lambda x: (-x.cost, x.key)):
+        if m.kind != "farm" or not isinstance(m.action, (UpgradeTower, SellTower)):
+            continue
+        short = m.cost - (float(free) - float(reserves))
+        if short <= 1e-9 or short > total + 1e-9:
+            continue
+        got, acts = 0.0, []
+        for tid, bal in sorted(banks.items(), key=lambda kv: (-kv[1], kv[0])):
+            if got >= short - 1e-9:
+                break
+            if bal > 0:
+                got += float(bal)
+                acts.append(WithdrawBank(int(tid)))
+        ids = "+".join(str(a.tower_id) for a in acts)
+        out.append(EconMove("farm", f"withdraw:{ids}:{m.key}", max(0.0, m.cost - got), acts[0],
+                            f"withdraw Bank#{ids} ${got:,.0f} -> {m.label}", before=m.before, after=m.after,
+                            then=tuple(acts[1:]) + (m.action,) + tuple(m.then), sold=m.sold))
+        if len(out) >= int(max_n):
+            break
+    return out
 
 
 def terminal_value(o: Any, *, rate: float, r_rem: float, p_rem: float, collect_rate: float,
@@ -574,6 +696,25 @@ class EconInput:
     cached: dict[str, Any] = field(default_factory=dict)  # move key -> EconOutcome read from the speculation
     rate_ours: float | None = None  # economy_rate of our board / his visible board (the verdict's line)
     rate_his: float | None = None
+    #: [econ.withdraw] our banks' balances (BankLedger, a lower bound): planted in the fork state, and the withdraw
+    #: candidates (:func:`withdraw_moves`)
+    banks: tuple[tuple[int, float], ...] = ()
+
+
+def _plant_banks(state: Any, gd: Any, me: int, banks: Sequence[tuple[int, float]]) -> Any:
+    """A clone of ``state`` with our banks' balances set (the belief carries none for our side)."""
+    from bloonsim.engine.collectables import _sync_bank
+    from bloonsim.match.snapshot import clone_state
+
+    st = clone_state(state, drop_events=True)
+    towers = st.sides[int(me)].towers
+    for tid, bal in banks:
+        tw = towers.get(int(tid))
+        bk = _sync_bank(gd, tw) if tw is not None else None
+        if bk is not None:
+            bk.balance = float(bal)
+            bk.last_round_end_balance = float(bal)
+    return st
 
 
 def fork_plan(move: EconMove, tick: int, latency: int) -> tuple[tuple[int, Any], ...]:
@@ -595,6 +736,8 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
     lat = int(inp.latency)
     cap = int(k["horizon_max_ticks"])
     cr = float(k["collect_rate"])
+    if inp.banks and any(float(b) > 0 for _, b in inp.banks):
+        state = _plant_banks(state, gd, inp.me, inp.banks)
     vf = _scan_forker(state, inp.me, gd, cap, strip_attacker=strip_attacker, executor=executor)
     notes: list[str] = []
     forks = ticks = 0
@@ -606,6 +749,8 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         H = min(H, t + cap)
         limit = int(starts[int(k["wait_rounds"])]) if len(starts) > int(k["wait_rounds"]) else H
         now, later = split_moves(inp.moves, inp.free, inp.reserves)
+        if k.get("withdraw") and inp.banks:
+            now = now + withdraw_moves(later, {int(t): float(b) for t, b in inp.banks}, inp.free, inp.reserves)
         waits: list[EconMove] = []
         if "wait" in k["moves"]:
             for m in sorted(later, key=lambda m: (m.cost, m.key)):
@@ -659,7 +804,7 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
     hold_o = outs["hold"]
     sv = bool(k.get("sell_value", True))
     # [e10_match15] a bank's value past H (its deposits under the cap, the compounding IncomeChange): bank_split
-    rate0, bank0 = bank_split(gd, farms0, r_rem, p_rem)
+    rate0, bank0 = bank_split(gd, farms0, r_rem, p_rem, held=float(getattr(hold_o, "bank", 0.0) or 0.0))
     v_hold = terminal_value(hold_o, rate=rate0, r_rem=r_rem, p_rem=p_rem, collect_rate=cr,
                             income_mult=inp.income_mult, sell=sv) + bank0
     vals.append(MoveValue(EconMove("hold", "hold"), v_hold, hold_o, cached="hold" in inp.cached))
@@ -674,7 +819,8 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         o = outs[m.key]
         n_left = 0 if m.kind == "wait" else eco_chain(inp.free - m.cost, inp.reserves, eco_cost, inp.eco_quota)
         e = e_of(n_left) if "eco" in k["moves"] else 0.0
-        rate_m, bank_m = bank_split(gd, farms_after(farms0, m), r_rem, p_rem)
+        rate_m, bank_m = bank_split(gd, farms_after(farms0, m), r_rem, p_rem,
+                                    held=float(getattr(o, "bank", 0.0) or 0.0))
         v = terminal_value(o, rate=rate_m, r_rem=r_rem, p_rem=p_rem,
                            collect_rate=cr, income_mult=inp.income_mult, sell=sv) + bank_m + e
         ok, why = survive(o)
