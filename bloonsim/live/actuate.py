@@ -1167,6 +1167,15 @@ class MemoryActionPlanner(ActionPlanner):
                 steps += [Step("move", self.field_pt(c.x, c.y), note=f"hover pickup {c.id} at {c.x:.1f},{c.y:.1f}",
                                gap="hover"),
                           Step("wait", seconds=0.1)]
+            # [live-collect-now] park: the pointer rests on our nearest BananaFarm after the sweep (owner, match 2:
+            # "keep the mouse near the edge for collection"): its next pickups land within the client's 20-unit pull
+            farms = [(math.hypot(float(t.x) - ax, float(t.y) - ay), float(t.x), float(t.y))
+                     for t in (est.observation.my_board.towers or ())
+                     if str(getattr(t, "type_name", "")) == "BananaFarm"]
+            if steps and farms:
+                _d, fx, fy = min(farms)
+                steps.append(Step("move", self.field_pt(fx, fy), note=f"park at farm {fx:.1f},{fy:.1f}",
+                                  gap="hover"))
         else:
             steps = list(super().plan(action, est))
         check = self.memory_check(action, est, asked=asked)

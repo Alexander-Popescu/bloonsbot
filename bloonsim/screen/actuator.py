@@ -444,6 +444,12 @@ class InputPacer:
             self._begin_urgent(action, prev, u, ready)
             return
         tag = {} if urgency is None else {"urgency": urgency.level, "why": urgency.why}
+        if isinstance(action, CollectAt):  # [live-collect-now] immediate: one floor after the previous input, no pair gap
+            fl = float(getattr(h, "floor_s", 0.0) or 0.0) if h is not None else 0.0
+            self.not_before = None if self.last is None else self.last + fl
+            self.due = ready
+            self.log.append({"gap": "between", "rule": "collect", "kind": "collect", "first_s": round(fl, 4), **tag})
+            return
         if self.last is None or prev is None:
             self.due = ready
             self.log.append({"gap": "between", "rule": "decision" if gap_s is not None else "routine", "kind": None,
@@ -1047,6 +1053,9 @@ class Executor:
 DEFAULT_VERIFY_BOUNDS: dict[str, float] = {"SendBloons": 2.0, "PlaceTower": 3.0, "*": 2.0}
 #: the reason prefix of an order dropped before planning (stale / superseded)
 DROPPED_PREFIX = "dropped: "
+#: [live-collect-now] a CollectAt's reach: the own pickups within 40 of its point (2 x the client's hover claim range
+#: 20, ``engine.collectables.HOVER_CLAIM_RANGE``; ``live.actuate``'s hover plan uses the same reach)
+COLLECT_REACH = 40.0
 #: the reason prefix of an order finished by ``AsyncExecutor.close``
 CLOSED_PREFIX = "executor closed"
 
@@ -1108,6 +1117,8 @@ class ActionTicket:
     gaps: list[dict[str, Any]] | None = None
     #: [live-urgency] the decision side's urgency tag (None: untagged, routine)
     urgency: Urgency | None = None
+    #: [live-collect-now] a CollectAt's soonest pickup expiry (s left) at submit (the collect lane's order)
+    collect_expiry: float = math.inf
 
     @property
     def ok(self) -> bool:
@@ -1259,11 +1270,67 @@ class AsyncExecutor:
     def submit(self, action: Any, *, decision: int | None = None, t_decision: float | None = None,
                gap_s: float | None = None, urgency: Any = None) -> ActionTicket:
         t = self.new_ticket(action, decision=decision, t_decision=t_decision, gap_s=gap_s, urgency=urgency)
+        if isinstance(action, CollectAt):  # [live-collect-now] the collect lane: ahead of every queued order
+            self._put_collect(t)
+            return t
         try:
             self._q.put_nowait(t)
         except queue.Full:
             self._finish(t, ExecResult(action, False, "queue full"))
         return t
+
+    # ---- [live-collect-now] the collect lane (e10_match10b: "you let bananas despawn") ----
+    #: s of a pickup's life a collect needs left at go time (the executor slot + the hover + the client's pull):
+    #: a pickup with less is skipped (a "skipped:" row), not hovered
+    COLLECT_MARGIN_S = 0.4
+
+    def pickup_expiry(self, action: Any, est: Any = None) -> float:
+        """The soonest expiry (s left) of the own pickups a CollectAt reaches (within 40 of its point) in ``est``
+        (default: the newest frame); ``math.inf``: none known or none expiring (``expires_in`` 0 = never)."""
+        if est is None:
+            cur = self._latest
+            est = getattr(cur, "estimate", None)
+        obs = getattr(est, "observation", None)
+        board = getattr(obs, "my_board", None)
+        best = math.inf
+        ax, ay = float(getattr(action, "x", 0.0)), float(getattr(action, "y", 0.0))
+        for c in (getattr(board, "collectables", None) or ()):
+            if math.hypot(float(c.x) - ax, float(c.y) - ay) <= COLLECT_REACH:
+                e = float(getattr(c, "expires_in", 0.0) or 0.0)
+                if e > 0.0:
+                    best = min(best, e)
+        return best
+
+    def _put_collect(self, t: ActionTicket) -> None:
+        """Queue a CollectAt at the front, behind the queued collects that expire sooner (one sweep, soonest
+        expiry first). A full queue: the collect still goes in (it is cheap and the pickup is money)."""
+        exp = self.pickup_expiry(t.action)
+        t.collect_expiry = exp
+        with self._q.mutex:
+            dq = self._q.queue
+            i = 0
+            while i < len(dq) and dq[i] is not None and isinstance(dq[i].action, CollectAt) \
+                    and getattr(dq[i], "collect_expiry", math.inf) <= exp:
+                i += 1
+            dq.insert(i, t)
+            self._q.unfinished_tasks += 1
+            self._q.not_empty.notify()
+
+    def collect_skip(self, t: ActionTicket, est: Any) -> str | None:
+        """Why a CollectAt is skipped at go time (None: hover it): every pickup in reach expires within
+        :attr:`COLLECT_MARGIN_S` (the hover would land after it is gone), or a frame shows no own pickup in reach
+        any more (collected by an earlier sweep or the parked pointer)."""
+        board = getattr(getattr(est, "observation", None), "my_board", None)
+        if board is not None:
+            ax, ay = float(t.action.x), float(t.action.y)
+            if not any(math.hypot(float(c.x) - ax, float(c.y) - ay) <= COLLECT_REACH
+                       for c in (getattr(board, "collectables", None) or ())):
+                return f"skipped: no own pickup within {COLLECT_REACH:g} of {ax:.1f},{ay:.1f} (collected since)"
+        e = self.pickup_expiry(t.action, est)
+        if e < float(self.COLLECT_MARGIN_S):
+            return (f"skipped: pickup expires in {e:.2f} s (< margin {self.COLLECT_MARGIN_S:g} s), "
+                    f"{self.clock() - float(t.t_submit):.2f} s after submit")
+        return None
 
     def observe(self, s: Any) -> list[ActionTicket]:
         """Publish the newest stamped observation (the detached verifications are checked on it); returns the
@@ -1386,6 +1453,8 @@ class AsyncExecutor:
         once :meth:`InputPacer.begin` has put it on the paced timeline) it is more than ``max_age_s`` behind its paced
         time (module docstring: a gap still pending is pacing, not age). [t4-burst-exec] ``burst_guard`` (set by
         ``live.actuate.ScreenActuator``: ``KillBurstGuard``) decides a kill order's verdict instead."""
+        if isinstance(t.action, CollectAt):  # [live-collect-now] a collect is never stale nor superseded
+            return None
         g = getattr(self, "burst_guard", None)
         if g is not None:
             v = g.drop_reason(self, t, paced=paced)
@@ -1464,6 +1533,11 @@ class AsyncExecutor:
         if cur is None:
             self._finish(t, ExecResult(t.action, False, "no observation to plan from"))
             return
+        if isinstance(t.action, CollectAt):  # [live-collect-now] a pickup about to expire: skipped, logged
+            skip = self.collect_skip(t, cur.estimate)
+            if skip is not None:
+                self._finish(t, ExecResult(t.action, False, skip))
+                return
         try:
             steps = self.planner.plan(t.action, cur.estimate)
         except PlanError as exc:
