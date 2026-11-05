@@ -345,7 +345,8 @@ def _edge_setup(gd, *, importer=True):
              SideState(index=1, map_name="bloon_circles", map_side="right")]
     imp = SimpleNamespace(ms=SimpleNamespace(sides=sides),
                           ctx=SimpleNamespace(config=SimpleNamespace(map_name="bloon_circles"))) if importer else None
-    pl = MemoryActionPlanner(_calib("left", "bloon_circles"), gd, BENCH1_LOADOUT, (), importer=imp)
+    # the edge move alone (the jitter on top of it: test_jittered_farm_spots_keep_the_big_room)
+    pl = MemoryActionPlanner(_calib("left", "bloon_circles"), gd, BENCH1_LOADOUT, (), importer=imp, place_jitter=False)
     # the planted frame of row 1: tick 2187, cash 1100 (= the BananaFarm's price; the client's checks are cash >=
     # price: CanAffordTower @0x100576e96 and tower_placement::can_place @0x10053bcce both setae)
     obs = SimpleNamespace(player=0, tick=2187, me=SimpleNamespace(cash=1100.0), events=())
@@ -407,13 +408,13 @@ PARK_PRO_FARM = (23.94, 20.96)
 BENCH2_FARM = ((220.0, 20.0), (219.0, 21.0), (219.08999633789062, 21.149999618530273))
 
 
-def _side_setup(gd, map_name, loadout):
+def _side_setup(gd, map_name, loadout, *, jitter=False):
     from bloonsim.engine.state import SideState
 
     sides = [SideState(index=0, map_name=map_name, map_side="left"),
              SideState(index=1, map_name=map_name, map_side="right")]
     imp = SimpleNamespace(ms=SimpleNamespace(sides=sides), ctx=SimpleNamespace(config=SimpleNamespace(map_name=map_name)))
-    pl = MemoryActionPlanner(_calib("left", map_name), gd, loadout, (), importer=imp)
+    pl = MemoryActionPlanner(_calib("left", map_name), gd, loadout, (), importer=imp, place_jitter=jitter)
     obs = SimpleNamespace(player=0, tick=6485, me=SimpleNamespace(cash=1112.0), events=())
     return pl, SimpleNamespace(observation=obs), sides[0]
 
@@ -473,6 +474,26 @@ def test_big_footprints_keep_the_big_margin_and_small_ones_are_unchanged(gd):
             assert q == p, tower
         else:  # bench_3 row 8 moved it 1 unit (the bomb standing); here on the empty side the same 1-unit rule
             assert math.hypot(q[0] - p[0], q[1] - p[1]) <= 1.5 and _room(side, gd, "park", tower, *q, 0.99)
+
+
+def test_jittered_farm_spots_keep_the_big_room(gd):
+    """The placement jitter (owner 2026-11-04) on park's real side state: every jittered point of the book's farm
+    spots (the corner spot after its edge move included) keeps the big footprint's room, the points differ, and a
+    small tower's keep the small room; each placement's record is logged."""
+    from bloonsim.live.actuate import PLACE_MARGIN_BIG
+
+    pl, est, side = _side_setup(gd, "park", ("BombTower", "BananaFarm", "GlueGunner", "MonkeyVillage"), jitter=True)
+    for p in ((22.0, 20.0), (62.0, 20.0), (20.0, 258.0)):
+        pts = [pl.place_point(PlaceTower("BananaFarm", *p), est) for _ in range(25)]
+        # the corner spot (22, 20) has room on one side only: some draws fall back to its moved point
+        assert len(set(pts)) >= (15 if p == (22.0, 20.0) else 20), p
+        for q in pts:
+            assert _room(side, gd, "park", "BananaFarm", *q, PLACE_MARGIN_BIG - 0.05), (p, q)
+        assert pl.last_jitter["size"] == "big" and pl.last_jitter["bound"] > 0
+    for _ in range(25):
+        q = pl.place_point(PlaceTower("BombTower", 126.0, 146.0), est)
+        assert _room(side, gd, "park", "BombTower", *q, 0.99) and q != (126.0, 146.0)
+    assert pl.last_jitter["size"] == "small" and pl.last_jitter.get("offset")
 
 
 def test_bench1_and_bench2_farm_spots_with_the_big_margin(gd):

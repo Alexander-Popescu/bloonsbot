@@ -892,7 +892,9 @@ def _names():
 class Rig:
     """The enactor on a fake client, with a frame thread at ~200 Hz."""
 
-    def __init__(self, side="left", *, to_window=None, **kw):
+    def __init__(self, side="left", *, to_window=None, human=None, **kw):
+        """``human``: the planner's gap tables / jitter RNG (``screen.actuator.HumanGaps``); None here (the exact
+        click points and no waits the tests below pin), on in the human-timing tests at the end."""
         self.game = FakeClient(side, **kw)
         g = self.game
         imp = SimpleNamespace(ctx=SimpleNamespace(rects=g.rects, local_slot=g.slot, names=_names()),
@@ -902,7 +904,7 @@ class Rig:
         self.enactor = UIEnactor(
             feed, g, to_window or g.win.to_window, g, fake_gd(), dry_run=False, guard=OK_GUARD, timing=FAST,
             planner_kw=dict(ui_wait_s=0.3, select_wait_s=0.3, place_panel_wait_s=0.1, ui_poll_s=0.002,
-                            ability_icons=ABILITY_ICONS),
+                            ability_icons=ABILITY_ICONS, human=human),
             executor_kw=dict(publish_slack=0.1),
             actuator_kw=dict(max_rate_s=None, max_actions=None,
                              verify_bounds={"SendBloons": 0.6, "PlaceTower": 0.6, "*": 0.6}))
@@ -1607,6 +1609,7 @@ def test_every_row_carries_its_evidence(rig_factory):
 # 9. the locators on generated trees
 # ------------------------------------------------------------------------------------------------------------------
 def _planner(g, **kw):
+    kw.setdefault("human", None)
     return UIActionPlanner(None, fake_gd(), (), (), ui=g, to_window=g.win.to_window, ability_icons=ABILITY_ICONS, **kw)
 
 
@@ -1750,7 +1753,7 @@ def _m4_gd():
 
 def _real_planner(tree):
     return UIActionPlanner(None, _m4_gd(), (), (), timing=FAST, ui=tree, to_window=tree.to_window, ui_wait_s=0.05,
-                           ui_poll_s=0.001, sleep=lambda s: None)
+                           ui_poll_s=0.001, sleep=lambda s: None, human=None)
 
 
 def _m4_est(rnd, *sets):
@@ -2005,3 +2008,119 @@ def test_upgrades_send_nothing_with_match4s_real_dispatch(rig_factory, path):
     assert g.sent == [] and g.toggles == {"camo": False, "regrow": False}
     ev = next(e for e in evidence_of(res) if e.get("step") == f"upgrade path {path + 1}")
     assert ev["click_point"]["clearance"] >= 0.75
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# 11. human input timing and click jitter (branch live-human-timing; screen.actuator module docstring)
+# ------------------------------------------------------------------------------------------------------------------
+def _timed(g):
+    """Record each input's monotonic time on the fake client (``g.timed``: (kind, t, x, y))."""
+    g.timed = []
+    for kind in ("click", "move"):
+        orig = getattr(g, kind)
+
+        def wrap(x, y, *a, _o=orig, _k=kind):
+            g.timed.append((_k, time.monotonic(), x, y))
+            return _o(x, y, *a)
+
+        setattr(g, kind, wrap)
+    key0 = g.key
+
+    def key(name):
+        g.timed.append(("key", time.monotonic(), None, None))
+        return key0(name)
+
+    g.key = key
+
+
+def _run_many(rig, actions, timeout=15.0):
+    """Submit ``actions`` at once (one decision), wait for every result."""
+    with rig.lock:
+        st = rig.game.frame()
+        rig.enactor.observe(st)
+        ts = [rig.enactor.submit(a, tick=int(st.observation.tick), decision=1) for a in actions]
+    got, t_end = [], time.monotonic() + timeout
+    while time.monotonic() < t_end and len(got) < len(ts):
+        got += rig.enactor.poll()
+        time.sleep(0.005)
+    by = {r.ticket.id: r for r in got}
+    assert len(by) == len(ts), f"{len(by)} of {len(ts)} results"
+    return [by[t.id] for t in ts]
+
+
+def test_a_nine_send_burst_is_paced_like_the_pros_and_logged(rig_factory):
+    from bloonsim.screen.actuator import HumanGaps
+
+    pro = json.loads((Path(__file__).resolve().parents[2] / "bloonsim" / "decision" / "human_timing.json")
+                     .read_text())["send_bursts"]["nine_sends_s"]
+    h = HumanGaps.load()
+    rig = rig_factory(human=h)
+    g = rig.game
+    _timed(g)
+    res = _run_many(rig, [SendBloons("RedGroup1") for _ in range(9)])
+    assert all(r.status == "ok" for r in res), [(r.status, r.reason) for r in res]
+    cell = g.widget("RedGroup1")
+    clicks = [(t, x, y) for k, t, x, y in g.timed if k == "click"]
+    assert len(clicks) == 9
+    gaps = [b[0] - a[0] for a, b in zip(clicks, clicks[1:])]
+    total = clicks[-1][0] - clicks[0][0]
+    # the eight gaps are send_repeat draws (p5 .. p95) plus the rig's own latency: one burst sits in the pros'
+    # nine-send range, never all in one tick, never a constant
+    t = h.table("send_repeat")
+    assert min(gaps) >= t.q[0] - 0.005 and len({round(x, 3) for x in gaps}) > 4, gaps
+    assert pro["p5"] * 0.8 <= total <= pro["p95"] + 9 * 0.06, (total, pro)
+    # every click lands inside the cell's inner 60 %, not at one point
+    cx, cy, cw, ch = tuple(cell.rect)
+    x0, y0 = g.win.to_window(cx + 0.2 * cw, cy + 0.2 * ch)
+    x1, y1 = g.win.to_window(cx + 0.8 * cw, cy + 0.8 * ch)
+    assert all(x0 - 1e-6 <= x <= x1 + 1e-6 and y0 - 1e-6 <= y <= y1 + 1e-6 for _, x, y in clicks), (clicks, x0, x1)
+    assert len({(round(x, 2), round(y, 2)) for _, x, y in clicks}) == 9
+    # the rows log the gaps: the between-actions gap of a repeat send is the send_repeat table's
+    rows = [row for row in rig.enactor.actuator.rows if row.get("seq") is not None]
+    later = [row for row in rows if row["gaps"] and row["gaps"][0].get("kind") == "send_repeat"]
+    assert len(later) == 8, [row["gaps"][:1] for row in rows]
+    assert all(t.q[0] - 1e-3 <= row["gaps"][0]["total_s"] <= t.q[-1] + 1e-3 for row in later)
+    jit = [e["jitter"] for r in res for e in evidence_of(r) if e.get("step") == "send cell RedGroup1"]
+    assert len(jit) == 9 and all(j.get("offset") for j in jit)
+
+
+def test_a_ui_placement_samples_its_card_to_field_gap(rig_factory):
+    from bloonsim.screen.actuator import HumanGaps
+
+    h = HumanGaps.load()
+    rig = rig_factory(human=h)
+    g = rig.game
+    _timed(g)
+    seen = []
+    for x in (60.0, 112.0):
+        g.timed.clear()
+        r = rig.run(PlaceTower("Bloonchipper", x, 214.0))
+        assert r.status == "ok", (r.reason, evidence_of(r))
+        row = next(e for e in r.detail["gaps"] if e.get("gap") == "hud_field")
+        t = h.table("hud_field")
+        assert t.q[0] - 1e-3 <= row["planned_s"] <= t.q[-1] + 1e-3
+        (k0, t0, *_), (k1, t1, *_) = g.timed[0], g.timed[1]
+        assert (k0, k1) == ("click", "move") and t1 - t0 >= row["planned_s"] - 0.01, (g.timed, row)
+        seen.append(row["planned_s"])
+    assert seen[0] != seen[1]
+
+
+def test_jittered_upgrade_clicks_keep_the_clearance_on_match4s_real_dispatch(rig_factory):
+    """The click jitter on match 4's real rects (the upgrade buttons over the PinkSpaced1 cell / the Regen toggle):
+    the random point keeps the clearance, so nothing is sent and no toggle flips, and the points differ."""
+    from bloonsim.screen.actuator import HumanGaps
+
+    real = {"up": [(349.0, 329.0, 51.5, 50.5), (454.0, 329.0, 51.5, 50.5)],
+            "cells_x": (337.125, 370.375, 403.625, 436.875), "pitch": PITCH, "cells_y": (339.0, 369.0),
+            "cell_wh": (30.5, 30.0), "camo": (473.75, 324.0, 30.5, 30.0), "regen": (473.75, 354.0, 30.5, 30.0),
+            "next": (454.0, 337.0, 14.5, 34.0), "prev": (304.0, 337.0, 14.0, 34.0)}
+    rig, g, tid = _tower_rig(rig_factory, rnd=13, human=HumanGaps.load())
+    g.real_dispatch, g.geom_over = True, real
+    pts = []
+    for path in (0, 1, 0, 1):
+        res = rig.run(UpgradeTower(tid, path))
+        assert res.status == "ok", (res.reason, evidence_of(res))
+        ev = next(e for e in evidence_of(res) if e.get("step") == f"upgrade path {path + 1}")
+        pts.append(tuple(ev["game"]))
+    assert g.sent == [] and g.toggles == {"camo": False, "regrow": False}
+    assert len(set(pts)) == 4

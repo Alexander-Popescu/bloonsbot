@@ -630,7 +630,9 @@ def test_bench1_row1_farm_spot_is_moved_off_the_side_rect_edge(gd):
                                                                      map_side="right")]),
                           ctx=SimpleNamespace(config=SimpleNamespace(map_name="bloon_circles")))
     cal = Calibration(sim_ui_geometry(), sim_ui_layout(), "bloon_circles", "left")
-    p = EB.BenchPlanner(cal, gd, ("BombTower", "BananaFarm", "GlueGunner", "DartMonkey"), (), importer=imp)
+    # the edge move alone (the placement jitter on top of it is random per click: tests/live/test_actuate.py)
+    p = EB.BenchPlanner(cal, gd, ("BombTower", "BananaFarm", "GlueGunner", "DartMonkey"), (), importer=imp,
+                        place_jitter=False)
     est = SimpleNamespace(observation=SimpleNamespace(player=0, tick=2187, me=SimpleNamespace(cash=1100.0),
                                                       events=()))
     steps = p.plan(PlaceTower("BananaFarm", 220.0, 300.0), est)

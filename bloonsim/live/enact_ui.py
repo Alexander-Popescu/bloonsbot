@@ -60,6 +60,13 @@ ActivatePower (the ``CPowerButton`` "Power_<flag>" of the power, then the field 
 CollectAt (``MemoryActionPlanner``'s hover at the pickups' memory positions).
 Refused ``unsupported: <kind>``: SetAimPoint (owner rule: no manual-aim towers), WithdrawBank (no memory postcondition)
 and every kind of ``enact.UNSUPPORTED``.
+
+Human input (branch live-human-timing; ``screen.actuator`` module docstring): every input of a gesture waits a gap
+drawn from the pro tables on the executor's pacer (:meth:`UIActionPlanner._pace`; the order's between-actions gap is
+waited before the tree is read for its first input, :meth:`UIActionPlanner._settle`), no fixed waits between the
+steps; a widget click lands at a random point of the inner :data:`CLICK_INNER` of its rect that keeps the
+:data:`CLICK_CLEARANCE` rule (:func:`jitter_click_point`, recorded as the click's ``jitter`` evidence); a placement's
+field point is jittered around the decision's spot by ``MemoryActionPlanner.jitter_point``.
 """
 
 from __future__ import annotations
@@ -272,6 +279,11 @@ def send_where(bloonset: str) -> dict[str, Any] | None:
 #: the upgrade AND a PinkSpaced1 went out, 18 times; SecondUpgrade's centre lay inside the Regen toggle and flipped it
 #: at every path-2 upgrade)
 CLICK_CLEARANCE = 0.75
+#: a widget click lands at a uniform random point of the inner share of the widget's rect (owner 2026-11-04: not its
+#: exact centre every time), the :data:`CLICK_CLEARANCE` rule kept; :data:`CLICK_JITTER_TRIES` draws, then the point
+#: :func:`click_point` chose
+CLICK_INNER = 0.6
+CLICK_JITTER_TRIES = 12
 
 
 def _rect_dist(p: tuple[float, float], r: tuple[float, float, float, float]) -> float:
@@ -358,6 +370,37 @@ def click_point(snap: Any, w: Any, clearance: float = CLICK_CLEARANCE) -> tuple[
     info.update(clearance=round(best_key[1], 3), moved=True, centre=_pt(c),
                 inside_disabled=not best_key[0])
     return best, info
+
+
+def jitter_click_point(snap: Any, w: Any, gp: tuple[float, float], info: Mapping[str, Any], rng: Any, *,
+                       clearance: float = CLICK_CLEARANCE, inner: float = CLICK_INNER,
+                       tries: int = CLICK_JITTER_TRIES) -> tuple[tuple[float, float], dict[str, Any]]:
+    """A random point for a click on ``w`` (``gp``: :func:`click_point`'s point, ``info`` its info): uniform in the
+    inner ``inner`` share of the rect (around its centre), kept only when it keeps ``clearance`` from every enabled
+    button over the rect (:func:`click_conflicts`), from the disabled ones too unless ``gp`` itself lies inside one,
+    and (with any conflict) from the rect's own edges; ``tries`` draws, then ``gp``. Returns (point, record)."""
+    x, y, ww, h = _rect(w)
+    rec: dict[str, Any] = {"inner": inner}
+    if rng is None or ww <= 0 or h <= 0:
+        rec["why"] = "no rng / empty rect"
+        return gp, rec
+    hard, soft = click_conflicts(snap, w)
+    need_soft = not info.get("inside_disabled")
+    cx, cy = x + ww / 2.0, y + h / 2.0
+
+    def d(p: tuple[float, float], group: list[Any]) -> float:
+        return min((_rect_dist(p, _rect(o)) for o in group), default=math.inf)
+
+    for i in range(1, max(1, int(tries)) + 1):
+        p = (cx + (rng.random() - 0.5) * inner * ww, cy + (rng.random() - 0.5) * inner * h)
+        if hard or soft:
+            own = min(p[0] - x, x + ww - p[0], p[1] - y, y + h - p[1])
+            if own < clearance or d(p, hard) < clearance or (need_soft and d(p, soft) < clearance):
+                continue
+        rec.update(offset=[round(p[0] - cx, 3), round(p[1] - cy, 3)], tries=i)
+        return p, rec
+    rec.update(why=f"no draw kept the clearance in {tries}: click_point's point", tries=int(tries))
+    return gp, rec
 
 
 @dataclass(frozen=True)
@@ -697,6 +740,7 @@ class UIStep:
     seconds: float = 0.0
     check: Any = None
     timeout: float = 0.0
+    gap: Any = None  # the gesture paces its own inputs (UIActionPlanner._pace)
 
 
 class UIExecutor(AsyncExecutor):
@@ -792,6 +836,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     max_page_clicks: int = 8
     #: :data:`CLICK_CLEARANCE` (a click point's distance from the other screens' buttons over its widget)
     click_clearance: float = CLICK_CLEARANCE
+    #: widget clicks at a random point of the rect's inner :data:`CLICK_INNER` (:func:`jitter_click_point`; needs
+    #: ``human``, whose RNG it draws on)
+    click_jitter: bool = True
     #: a HUD widget at most this many square units big that contains a field point covers it (placements refused)
     cover_max_area: float = 0.2 * 512.0 * 384.0
     #: tower type -> its ability icons (AbilityIcons.json Items: Icon / AltIcon); None: the data file, else {}
@@ -1340,15 +1387,37 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     def _note(self, **kw: Any) -> None:
         self._evidence().append(kw)
 
+    # ---- input pacing (screen.actuator module docstring: every input waits its sampled gap) ------------------
+    def _pace(self, kind: str | None, what: str = "") -> None:
+        p = self.pacer
+        if p is not None:
+            p.before(kind, what)
+
+    def _posted(self, kind: str = "click") -> None:
+        p = self.pacer
+        if p is not None:
+            p.after(kind)
+
+    def _settle(self, what: str = "") -> None:
+        """The order's between-actions gap, waited before the tree is read for its first input."""
+        p = self.pacer
+        if p is not None:
+            p.settle(what)
+
     def _escape(self, io: Any, why: str, snap: Any = None) -> None:
+        self._pace("key", "escape")
         io.key("escape")
+        self._posted("key")
         self._note(step="escape", why=why, tick=getattr(snap, "tick", None))
 
-    def _click(self, io: Any, snap: Any, w: Any, what: str, *, require_top: bool = False) -> None:
+    def _click(self, io: Any, snap: Any, w: Any, what: str, *, require_top: bool = False,
+               gap: str | None = "button_to_button") -> None:
         """Click widget ``w`` at :func:`click_point` (its centre unless another screen's button lies under it: the
-        client gives a touch to every screen's button under the point, E10 match 4). No free point: aborted, nothing
-        clicked. ``require_top``: the hit test (:meth:`Snapshot.top_at`) at the point must be ``w`` (or inside it),
-        else aborted (a panel button clicked before its panel is drawn over the HUD)."""
+        client gives a touch to every screen's button under the point, E10 match 4), moved to a random point of its
+        inner rect (:func:`jitter_click_point`, the clearance kept). No free point: aborted, nothing clicked.
+        ``require_top``: the hit test (:meth:`Snapshot.top_at`) at the point must be ``w`` (or inside it), else
+        aborted (a panel button clicked before its panel is drawn over the HUD). ``gap``: the gap kind before the
+        click (the order's first input waits the between-actions gap instead)."""
         if _named(w, self.names.never_click):  # derived never_click rows (Quit = surrender, ConfirmYes, Rules, ...)
             # sent=False: the executor adds whether earlier steps of the order posted input (t_last_input)
             raise UIAbort(f"{what}: widget {wjson(w)['path']} is a never-click widget ({w.name}): not clicked")
@@ -1361,6 +1430,10 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise UIAbort(f"{what}: no point of widget {wjson(w)['path']} {wjson(w)['rect']} keeps "
                           f"{self.click_clearance:g} units from the enabled buttons of other screens over it ({over}): "
                           f"the click would reach them too; not clicked")
+        jit = None
+        rng = getattr(self.human, "rng", None) if self.click_jitter else None
+        if rng is not None:
+            gp, jit = jitter_click_point(snap, w, gp, info, rng, clearance=self.click_clearance)
         top_fn = getattr(snap, "top_at", None)
         if require_top and callable(top_fn):
             try:
@@ -1372,10 +1445,14 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                            tick=getattr(snap, "tick", None))
                 raise UIAbort(f"{what}: the hit test at game {gp[0]:.2f},{gp[1]:.2f} is {wjson(top)['path']} "
                               f"({getattr(top, 'name', '')}), not {wjson(w)['path']}: not clicked")
+        self._pace(gap, what)
         wp = self.window_pt(gp)
         io.click(*wp)
+        self._posted()
         ev: dict[str, Any] = dict(step=what, widget=wjson(w), game=_pt(gp), window=_pt(wp),
                                   tick=getattr(snap, "tick", None))
+        if jit is not None:
+            ev["jitter"] = jit
         if info.get("moved"):
             ev["click_point"] = {"centre": info.get("centre"), "clearance": info.get("clearance"),
                                  "inside_disabled": info.get("inside_disabled"),
@@ -1387,6 +1464,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         """Close whatever must close before the click on ``locate(snap)`` (or the game ``point``): (snapshot, the
         located widget, input posted). :class:`UIAbort` after :attr:`guard_rounds` rounds."""
         posted, why = False, ""
+        self._settle(what)
         for _ in range(max(1, int(self.guard_rounds))):
             snap = self._snap_run(sent=posted)
             w = locate(snap) if locate is not None else None
@@ -1400,7 +1478,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 raise UIAbort(f"{what}: {why}: not clicked", sent=posted)
             close = self._close_widget(snap, bw) if kind == "popup" else None
             if close is not None:
-                self._click(io, snap, close, f"close {bw.cls} before {what}")
+                self._click(io, snap, close, f"close {bw.cls} before {what}", gap="hud_field")
             else:
                 self._escape(io, f"{why} up before {what}", snap)
             posted = True
@@ -1409,7 +1487,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                                          for x in s.find(cls=cls)), self.ui_wait_s)
         raise UIAbort(f"{what}: {why} still up after {self.guard_rounds} tries", sent=posted)
 
-    def _run_click(self, io: Any, locate: Callable[[Any], Any], what: str, *, sent_before: bool = False) -> bool:
+    def _run_click(self, io: Any, locate: Callable[[Any], Any], what: str, *, sent_before: bool = False,
+                   gap: str | None = "button_to_button") -> bool:
         snap, w, posted = self._clear(io, locate, None, what)
         sent = posted or sent_before
         if w is None:
@@ -1421,7 +1500,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         why = greyed(w)
         if why:
             raise UIAbort(f"{what}: widget {wjson(w)['path']} {why}: not clicked", sent=sent)
-        self._click(io, snap, w, what)
+        self._click(io, snap, w, what, gap=gap)
         return True
 
     def _run_shop(self, io: Any, tower: str) -> bool:
@@ -1453,9 +1532,10 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             if escape_on_abort:
                 self._escape(io, f"abort {what}: cancel the held selection")
             raise UIAbort(str(e), sent=True) from e
-        if move_first:
+        if move_first:  # card -> field: the move carries the sub-step gap, the click after it waits one frame
+            self._pace("hud_field", what)
             io.move(*wp)
-            self.sleep(0.04)
+            self._posted("move")
         if ghost:
             t0 = getattr(snap, "tick", None)
             s = self._wait(lambda s: getattr(s, "tick", None) != t0, self.ghost_wait_s) or self._snapshot()
@@ -1468,13 +1548,16 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 self._escape(io, f"{what}: the placement ghost is red (the client refuses the spot)", s)
                 raise UIAbort(f"{what}: the client's placement ghost is red at game {gp[0]:.1f},{gp[1]:.1f} "
                               f"(track / mask / another tower / cash): not clicked, Escape pressed", sent=True)
+        self._pace("hover" if move_first else "hud_field", what)
         io.click(*wp)
+        self._posted()
         self._note(step=what, field=_pt((x, y)), slot=fm.slot, rect=list(fm.rect), game=_pt(gp), window=_pt(wp),
                    tick=getattr(snap, "tick", None))
         return True
 
     def _run_select(self, io: Any, fm: FieldMap, tv: Any, what: str) -> bool:
         """Click tower ``tv`` at its memory position, wait for its panel, check the panel is that tower's."""
+        self._settle(what)
         snap = self._snap_run()
         if self._panels(snap):  # whichever tower's panel is up: closed first, the click then opens ours
             self._escape(io, f"a tower panel was up before {what}", snap)
@@ -1482,8 +1565,10 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 raise UIAbort(f"{what}: a tower panel stayed up after Escape", sent=True)
         gp = fm.to_game(tv.x, tv.y)
         snap, _w, _p = self._clear(io, None, gp, what)
+        self._pace("hud_field", what)
         wp = self.window_pt(gp)
         io.click(*wp)
+        self._posted()
         self._note(step=what, tower_id=int(tv.id), type=tv.type_name, field=_pt((tv.x, tv.y)), slot=fm.slot,
                    game=_pt(gp), window=_pt(wp), tick=getattr(snap, "tick", None))
         s = self._wait(lambda s: bool(self._panels(s)), self.select_wait_s)
@@ -1568,7 +1653,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             self._escape(io, msg, snap)
             raise UIAbort(f"{msg} in the panel; Escape pressed", sent=True)
         try:  # the panel is drawn over the HUD at the point and no other screen's button is under it
-            self._click(io, snap, w, what, require_top=True)
+            self._click(io, snap, w, what, require_top=True, gap="hud_field")
         except UIAbort as e:
             self._escape(io, f"{what}: not clicked", snap)
             raise UIAbort(f"{e}; Escape pressed", sent=True) from e
@@ -1610,7 +1695,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 raise UIAbort(f"{what}: the box reads {rd.text!r} after {clicks} clicks", sent=True)
             prev = getattr(rd, "text", "")
             try:
-                self._click(io, snap, cyc, f"{what} (cycle {clicks + 1}: reads {prev!r})", require_top=True)
+                self._click(io, snap, cyc, f"{what} (cycle {clicks + 1}: reads {prev!r})", require_top=True,
+                            gap="hud_field" if clicks == 0 else "target_repeat")
             except UIAbort as e:
                 self._escape(io, f"{what}: not clicked", snap)
                 raise UIAbort(f"{e}; Escape pressed", sent=True) from e
@@ -1626,6 +1712,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
 
     def _run_deselect(self, io: Any, wait_s: float, what: str) -> bool:
         """Escape when (within ``wait_s``) a tower panel shows; nothing otherwise (never a blind Escape)."""
+        self._settle(what)
         s = self._wait(lambda s: bool(self._panels(s)), wait_s) if wait_s > 0 else self._snapshot()
         if s is None or not self._panels(s):
             self._note(step=what, did="no tower panel up: no Escape")
@@ -1661,7 +1748,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         # derived rows camo_toggle / regen_toggle: extra.on = CToggleButton +0x240 (the on sprite) shown
         self._note(step=f"{what} read", on=state if known else None, believed=believed, tree=known,
                    tick=getattr(snap, "tick", None))
-        self._click(io, snap, w, what)
+        self._click(io, snap, w, what, gap="send_switch")
         if self.tracker is not None:
             self.tracker.clicked(key)
         if known:
@@ -1714,7 +1801,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             posted = posted or pp
             if chev is None:
                 raise UIAbort(f"{direction} page chevron gone", sent=posted)
-            self._click(io, snap, chev, f"{direction} page (for {bloonset})")
+            self._click(io, snap, chev, f"{direction} page (for {bloonset})",
+                        gap="send_repeat" if posted else "send_switch")
             posted = True
             self._wait(lambda s: (lambda c: c is not None and self._shown(s, c))(self.send_cell(s, bloonset)),
                        self.ui_wait_s)
@@ -1794,10 +1882,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                    tick=getattr(snap, "tick", None))
         what = f"place {a.tower} at {a.x:.1f},{a.y:.1f}"
         return [UIStep(f"shop card {a.tower}", lambda io: self._run_shop(io, a.tower)),
-                Step("wait", seconds=self.timing.after_click),
                 UIStep(what, lambda io: self._run_field(io, fm, a.x, a.y, what, move_first=True,
                                                         escape_on_abort=True, ghost=True)),
-                Step("wait", seconds=self.timing.after_click),
                 _verify(),
                 UIStep("deselect after placement", lambda io: self._run_deselect(io, self.place_panel_wait_s,
                                                                                   "deselect after placement"))]
@@ -1809,8 +1895,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._clickable_point(snap, gp, f"select tower {tv.id}")
         self._note(plan=what, tower_id=int(tv.id), type=tv.type_name, field=_pt((tv.x, tv.y)), slot=fm.slot,
                    game=_pt(gp), tick=getattr(snap, "tick", None))
-        return fm, [UIStep(f"select tower {tv.id}", lambda io: self._run_select(io, fm, tv, f"select tower {tv.id}")),
-                    Step("wait", seconds=self.timing.after_click)]
+        return fm, [UIStep(f"select tower {tv.id}", lambda io: self._run_select(io, fm, tv, f"select tower {tv.id}"))]
 
     def _escape_after(self, what: str) -> UIStep:
         return UIStep(f"deselect after {what}", lambda io: self._run_deselect(io, 0.0, f"deselect after {what}"))
@@ -1845,13 +1930,12 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return steps + [UIStep(what, lambda io: self._run_panel_button(io, self.names.upgrade[path], what,
                                                                         upgrade=True, price=price, cash=cash0,
                                                                         tick=tick0)),
-                        Step("wait", seconds=self.timing.after_click), _verify(), self._escape_after(what)]
+                        _verify(), self._escape_after(what)]
 
     def _plan_SellTower(self, a: SellTower, est: Any) -> list[Any]:
         tv = self._own_tower(est, a.tower_id)
         _fm, steps = self._tower_steps(est, tv, f"sell {tv.id}")
-        return steps + [UIStep("sell", lambda io: self._run_panel_button(io, self.names.sell, "sell")),
-                        Step("wait", seconds=self.timing.after_click), _verify()]
+        return steps + [UIStep("sell", lambda io: self._run_panel_button(io, self.names.sell, "sell")), _verify()]
 
     def _plan_SetTargeting(self, a: SetTargeting, est: Any) -> list[Any]:
         tv = self._own_tower(est, a.tower_id)
@@ -1867,7 +1951,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise GameRefusal(RejectReason.INVALID_TARGET_MODE, f"{a.mode} not in {list(modes)} ({tv.type_name})")
         _fm, steps = self._tower_steps(est, tv, f"targeting {tv.id} -> {a.mode}")
         return steps + [UIStep(f"targeting {a.mode}", lambda io: self._run_target(io, tv, a.mode, modes)),
-                        Step("wait", seconds=self.timing.after_click), _verify(), self._escape_after("targeting")]
+                        _verify(), self._escape_after("targeting")]
 
     def _plan_UseAbility(self, a: UseAbility, est: Any) -> list[Any]:
         tv = self._own_tower(est, a.tower_id)
@@ -1894,7 +1978,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                    tick=getattr(snap, "tick", None))
         what = f"ability {tv.type_name}"
         return [UIStep(what, lambda io: self._run_click(io, lambda s: self.ability_button(s, tv.type_name), what)),
-                Step("wait", seconds=self.timing.after_click), _verify()]
+                _verify()]
 
     def _plan_SendBloons(self, a: SendBloons, est: Any) -> list[Any]:
         obs = est.observation
@@ -1944,8 +2028,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                    shown=state["shown"], page_turn=not state["shown"], cost=cost, tick=getattr(snap, "tick", None))
         what = f"send cell {bs}"
         return steps + [UIStep(f"page to {bs}", lambda io: self._run_page(io, bs)),
-                        UIStep(what, lambda io: self._run_click(io, lambda s: self.send_cell(s, bs), what)),
-                        Step("wait", seconds=self.timing.after_click), _verify()]
+                        UIStep(what, lambda io: self._run_click(io, lambda s: self.send_cell(s, bs), what,
+                                                                gap="send_switch")),
+                        _verify()]
 
     def _plan_ActivatePower(self, a: ActivatePower, est: Any) -> list[Any]:
         obs = est.observation
@@ -1977,15 +2062,13 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._note(plan="ActivatePower", button=wjson(btn), mode=mode, tick=getattr(snap, "tick", None))
         what = f"power {a.power}"
         steps: list[Any] = [UIStep(what, lambda io: self._run_click(
-            io, lambda s: self.power_button(s, a.power, index), what)), Step("wait", seconds=self.timing.after_click)]
+            io, lambda s: self.power_button(s, a.power, index), what))]
         if mode == "Tower":
             steps += [UIStep(f"{a.power} at {a.x:.1f},{a.y:.1f}", lambda io: self._run_field(
-                io, fm, float(a.x), float(a.y), f"{a.power} at {a.x:.1f},{a.y:.1f}", escape_on_abort=True)),
-                Step("wait", seconds=self.timing.after_click)]
+                io, fm, float(a.x), float(a.y), f"{a.power} at {a.x:.1f},{a.y:.1f}", escape_on_abort=True))]
         elif mode == "TargetTower":
             steps += [UIStep(f"{a.power} on tower {tv.id}", lambda io: self._run_field(
-                io, fm, tv.x, tv.y, f"{a.power} on tower {tv.id}", escape_on_abort=True)),
-                Step("wait", seconds=self.timing.after_click)]
+                io, fm, tv.x, tv.y, f"{a.power} on tower {tv.id}", escape_on_abort=True))]
         return steps + [_verify()]
 
     def boost_table(self) -> tuple[tuple[float, float], ...]:
@@ -2023,7 +2106,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._note(plan="IncomeBoost", button=wjson(btn), cost=cost, boost=boost, tick=getattr(snap, "tick", None))
         what = f"income boost {i}"
         return [UIStep(what, lambda io: self._run_click(io, lambda s: self.boost_button(s, i, boost), what)),
-                Step("wait", seconds=self.timing.after_click), _verify()]
+                _verify()]
 
     def memory_check(self, action: Any, est: Any, *, asked: tuple[float, float] | None = None) -> MemCheck | None:
         """``MemoryActionPlanner``'s predicates; :class:`IncomeBoost`: our income at least its boost above the
@@ -2078,7 +2161,10 @@ class UIEnactor(MemoryEnactor):
     def capabilities(self) -> frozenset[str]:
         return UI_KINDS
 
-    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False) -> Ticket:
+    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False,
+               gap_s: float | None = None) -> Ticket:
+        """``gap_s``: the decision's gap before this order (``screen.actuator`` module docstring; else the action's
+        ``gap_s`` attribute, else sampled from the pro tables)."""
         with self._lock:
             t = self._ticket(action, tick, decision, early)
             why = ui_unsupported_reason(action)
@@ -2090,7 +2176,7 @@ class UIEnactor(MemoryEnactor):
                 return t
             rows = self.actuator.rows
             n0 = len(rows)
-            et = self.actuator.submit(action, decision=int(decision), tick=int(tick), early=bool(early))
+            et = self.actuator.submit(action, decision=int(decision), tick=int(tick), early=bool(early), gap_s=gap_s)
             if et is None:  # refused / dropped at submit (strikes, collect cap, disarmed): its row was written
                 row = next((r for r in reversed(rows[n0:]) if r.get("seq") is None
                             and r.get("action") == repr(action)), None)
@@ -2117,7 +2203,7 @@ def dump_evidence(result: Any) -> str:
                        "evidence": evidence_of(result)}, default=str)
 
 
-__all__ = ["CLICK_CLEARANCE", "DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "SPEC_PATH", "UIAbort", "UIActionPlanner",
+__all__ = ["CLICK_CLEARANCE", "CLICK_INNER", "jitter_click_point", "DEFAULT_BOOSTS", "FieldMap", "IncomeBoost", "SPEC_PATH", "UIAbort", "UIActionPlanner",
            "UIEnactor", "UIExecutor", "UINames", "UIScreenActuator", "UIStep", "UI_KINDS", "UI_STEP", "UI_UNSUPPORTED",
            "UPGRADE_STATE_TEXTS", "bloon_of_set", "cell_bloon", "click_conflicts", "click_point", "derived_hud",
            "derived_row", "derived_rows", "dump_buttons", "dump_evidence", "evidence_of", "greyed", "row_matches",
