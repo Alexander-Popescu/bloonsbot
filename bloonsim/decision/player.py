@@ -975,6 +975,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: each own tower id was first seen (:meth:`_bind_placed`)
         self._place_track: dict[str, tuple[int, Any, int]] = {}
         self._tower_seen: dict[int, int] = {}
+        #: [E10 match 16] farm #1 first: the per-tick predicate's cache, the tick farm #1 was bought, the fix needs a
+        #: trusted lethal forecast set (label -> lethal), the threat-reserve lines logged ((label, round))
+        self._farm1_wanted_at = None
+        self._farm1_bought = None
+        self._fix_lethal: dict[str, bool] = {}
+        self._farm1_reserve_noted: set[tuple[str, int]] = set()
         if hasattr(self.arbiter, "reset"):  # [train-macro] the margin arbiter's running option
             self.arbiter.reset()
         if self.think_runner is None or isinstance(self.think_runner, InlineRunner):
@@ -1397,16 +1403,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 event = self._rush_event(obs)
                 if event is not None:
                     self._event_rec["react_wall_ms"] = round((time.perf_counter() - self._act_t0) * 1000.0, 2)
-                    need = self._need
-                    if need is not None and need.state == "react":  # [dec-threat-classes] the armed fix fires
-                        need.state = "new"
-                        self.orders.append(f"t{obs.tick} r{obs.round} fix react {need.cand.label}: rush event")
-                        need.needed_by = int(obs.tick) + int(self.scfg.fix_lead_ticks)
-                    elif need is not None and need.state == "hold":
-                        # the opponent rushes now: a fix held for a later start (the belief's estimate of when they
-                        # can afford it) is due on this decision (the latest safe moment has come)
-                        need.needed_by = min(int(need.needed_by), int(obs.tick) + int(self.scfg.fix_lead_ticks))
-                        self.orders.append(f"t{obs.tick} r{obs.round} fix due {need.cand.label}: rush event")
+                    self._rush_event_need(obs)
                 if event is None or not (self.scfg.attack and self.scfg.kill_finder):
                     # M3: a periodic kill due on the decision that detects a new rush is not sent ungated: with an
                     # event the event's kill think supersedes it (_think drops it and routes the kill through the
@@ -1855,6 +1852,25 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return bisect.bisect_right(pays, tick) - bisect.bisect_right(pays, now)
         return int((tick - now) * float(self._dt()) // 6.0)
 
+    def _rush_event_need(self, obs: "Observation") -> None:
+        """A rush event's effect on the fix need: an armed (``react``) threat fix fires (state ``new``, due now), a
+        held one is due now. [E10 match 16] Not while farm #1 is wanted and the scan of the real field holds
+        (:meth:`_farm1_keeps_reserve`): the reserve stays (t1892: 3 BlueSpaced1, $75, bought plan:2 $600)."""
+        need = self._need
+        if need is None:
+            return
+        if need.state == "react" and self._farm1_keeps_reserve(obs, need):
+            return
+        if need.state == "react":  # [dec-threat-classes] the armed fix fires
+            need.state = "new"
+            self.orders.append(f"t{obs.tick} r{obs.round} fix react {need.cand.label}: rush event")
+            need.needed_by = int(obs.tick) + int(self.scfg.fix_lead_ticks)
+        elif need.state == "hold":
+            # the opponent rushes now: a fix held for a later start (the belief's estimate of when they
+            # can afford it) is due on this decision (the latest safe moment has come)
+            need.needed_by = min(int(need.needed_by), int(obs.tick) + int(self.scfg.fix_lead_ticks))
+            self.orders.append(f"t{obs.tick} r{obs.round} fix due {need.cand.label}: rush event")
+
     def _fix_step(self, obs: "Observation", act: Actuation) -> str:
         """The fix need's part of the spend decision (rung 2): "" (none), "hold" (not due yet: a :class:`HoldAction`
         of its cost less our income until the due tick) or "buy" (due: bought as cash allows, :meth:`_buy_need`).
@@ -1870,6 +1886,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._drop_need(obs, "expired")
             return ""
         if need.state == "react":  # [dec-threat-classes] armed for the send: no hold, no buy until a rush event
+            return ""
+        if self._farm1_keeps_reserve(obs, need):  # [E10 match 16] farm #1 first while the real field holds
             return ""
         fa = FixAction.of(need, int(self.scfg.fix_lead_ticks))
         due = fa.due
@@ -1944,6 +1962,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             first = int(getattr(v.plan, "first_spawn_tick", obs.tick)) + int(getattr(o, "offset", 0) or 0)
             late = int(rt) - (int(o.leak_tick) - first)
             if late > 0:
+                self._preempt_lethal = (int(obs.tick), str(cand.label))  # [E10 match 16] a trusted lethal forecast
                 self.spend_stats["preempt_exceptions"] = self.spend_stats.get("preempt_exceptions", 0) + 1
                 self.orders.append(f"t{obs.tick} r{obs.round} preempt (reactive too late by {late} ticks): "
                                    f"{cand.label} ${cand.cost:.0f} vs {v.plan.key} (lethal, affordable now)")
@@ -4460,20 +4479,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         t3603 (round 3); match 12 the same; the pros place the farm in round 1-2 and the defence after.
         Returns None (no farm wait), ``(j, True)``: the line's own open eco place step ``j`` after ``i`` becomes the
         open step (its price reserved by ``actions.farm_step_reserve``), ``(None, True)``: farm #1 outside the line
-        (``actions.farm_first``) is unaffordable: step ``i`` waits and ``_farm1_hold`` = ``(tick, tower, price)``
-        holds its price from eco (``actions.farm_step_reserve``), ``(None, False)``: affordable, the farm rung buys
-        it first on this decision."""
+        (``actions.farm_first``): step ``i`` waits and ``_farm1_hold`` = ``(tick, tower, price)`` holds its price from
+        eco (``actions.farm_step_reserve``); affordable, the farm rung buys it on this decision (``actions.farm_rung``,
+        whatever the planner's verdict: [E10 match 16] t743 the step opened on 'affordable' and bought the Ace while
+        the rung's stale 'hold' verdict bought nothing). The test is :meth:`_farm1_wanted`."""
         self._farm1_hold = None
-        b = getattr(self, "behaviour", None)
-        if not self._farm_on() or b is None or not bool(b.get("farm.first", False)):
-            return None
-        mine = self._my_towers(obs)
-        if any(t.type_name in eco for t in mine):
-            return None
-        if any(getattr(q, "kind", "") == "place" and getattr(getattr(q, "action", None), "tower", None) in eco
-               for q in self._pending):
-            return None
-        if not self._farm_defended(obs, eco):
+        want = self._farm1_wanted(obs)
+        if want is None:
             return None
         build = self.cfg.build
         j = next((k for k in range(i + 1, len(build))
@@ -4481,39 +4493,121 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                   and not self._step_is_done(k, obs)), None)
         if j is not None and (obs.round < build[j].min_round or any(q.step == j for q in self._pending)):
             j = None  # not open yet: farm #1 outside the line (the farm rung)
-        tower = build[j].tower if j is not None else next((t for t in eco if t == "BananaFarm"), None)
-        if tower is None:
-            return None
+        if j is not None:
+            tower = build[j].tower
+            k = self.knowledge
+            cost = k.place_cost(tower) if k is not None else None
+            if cost is None:
+                return None
+        else:
+            tower, cost = want
+        cash = float(obs.me.cash)
         if j is None:
-            info = getattr(self, "info", None)
-            loadout = getattr(info, "my_towers", None) or ()
-            if tower not in tuple(loadout):
-                return None
-            try:
-                if self._enact_spot(obs, tower) is None:
-                    return None
-            except Exception:  # noqa: BLE001 - no spot finder: no place for the farm
-                return None
+            # [E10 match 16] affordable or not, the line waits and the farm rung buys farm #1 (t743: cash 1,150 >=
+            # 1,100, the rung on a stale planner 'hold' bought nothing and the opened line step bought the Ace)
+            self._farm1_hold = (int(obs.tick), tower, float(cost))
+        cur = getattr(self, "_scan", None)
+        why = "scan holds" if cur is not None and not getattr(cur, "error", "") else "no forecast yet"
+        rnd = int(obs.round)
+        if getattr(self, "_farm1_noted", None) != rnd:
+            self._farm1_noted = rnd
+            from bloonsim.decision.actions import rule_note
+
+            rule_note(self, obs, "farm.first", f"line waits for {tower} #1 ${float(cost):.0f} "
+                                               f"(cash {cash:.0f}, {why})")
+        return j, True
+
+    def _farm1_wanted(self, obs: "Observation") -> tuple[str, float] | None:
+        """[E10 match 16] Farm #1 still goes first, as ``(tower, price)``, else None: behaviour key ``farm.first``
+        with the farm policy on, no eco tower of ours stands or is in flight, the loadout has the farm, a spot for it,
+        and farm #1 may go down (``_farm_defended``: the scan's forecast holds; failing, the defence goes first).
+        The one predicate of every purchase path: the line's non-eco steps wait (:meth:`_farm1_wait`,
+        ``actions.econ_line_waits``), the farm rung buys farm #1 itself when the planner did not
+        (``actions.farm_rung``), a threat reserve is not bought while the real field holds
+        (:meth:`_farm1_keeps_reserve`). Match 16: the Ace first at t743 (a stale planner 'hold') and a Bloonchipper
+        at t1892 (a threat reserve bought on a $75 rush event, the scan holding) before the farm (t4700, round 4).
+        Cached per tick (the scan and the in-flight purchases in the key); one ``farm.first_wanted`` line per round."""
+        tick = int(obs.tick)
+        scan = getattr(self, "_scan", None)
+        pend = getattr(self, "_pending", ()) or ()
+        key = (tick, id(scan), len(pend), len(self._my_towers(obs)))
+        c = getattr(self, "_farm1_wanted_at", None)
+        if isinstance(c, tuple) and len(c) == 2 and c[0] == key:
+            return c[1]
+        got = self._farm1_wanted_now(obs, pend)
+        self._farm1_wanted_at = (key, got)
+        if got is not None:
+            from bloonsim.decision.actions import rule_note
+
+            rule_note(self, obs, "farm.first_wanted", f"{got[0]} #1 ${got[1]:.0f} before any defence purchase "
+                                                      f"(cash {float(obs.me.cash):.0f}){self._farm_why_tail()}",
+                      per_round=True)
+        return got
+
+    def _farm_why_tail(self) -> str:
+        why = getattr(self, "_farm_why", "")
+        return f"; {why}" if isinstance(why, str) and why else ""
+
+    def _farm1_wanted_now(self, obs: "Observation", pend: Any) -> tuple[str, float] | None:
+        b = getattr(self, "behaviour", None)
+        if not self._farm_on() or b is None or not bool(b.get("farm.first", False)):
+            return None
+        eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
+        if any(t.type_name in eco for t in self._my_towers(obs)):
+            return None
+        if any(getattr(q, "kind", "") == "place" and getattr(getattr(q, "action", None), "tower", None) in eco
+               for q in pend):
+            return None
+        tower = next((t for t in eco if t == "BananaFarm"), None)
+        info = getattr(self, "info", None)
+        if tower is None or tower not in tuple(getattr(info, "my_towers", None) or ()):
+            return None
+        if not self._farm_defended(obs, eco):
+            return None
         k = self.knowledge
         cost = k.place_cost(tower) if k is not None else None
         if cost is None:
             return None
-        cash = float(obs.me.cash)
-        if j is None and cash >= float(cost):
-            return None, False
-        cur = getattr(self, "_scan", None)
-        why = "scan holds" if cur is not None and not getattr(cur, "error", "") else "no forecast yet"
-        if cash < float(cost):
-            if j is None:
-                self._farm1_hold = (int(obs.tick), tower, float(cost))
-            rnd = int(obs.round)
-            if getattr(self, "_farm1_noted", None) != rnd:
-                self._farm1_noted = rnd
-                from bloonsim.decision.actions import rule_note
+        try:
+            if self._enact_spot(obs, tower) is None:
+                return None
+        except Exception:  # noqa: BLE001 - no spot finder: no place for the farm
+            return None
+        return tower, float(cost)
 
-                rule_note(self, obs, "farm.first", f"line waits for {tower} #1 ${float(cost):.0f} "
-                                                   f"(cash {cash:.0f}, {why})")
-        return j, True
+    def _farm1_keeps_reserve(self, obs: "Observation", need: Any) -> bool:
+        """[E10 match 16] A threat fix (source ``threat`` / ``event``, nothing of it bought yet) stays a reserve while
+        farm #1 is wanted (:meth:`_farm1_wanted`) and the field survival scan of the real field holds (a forecast,
+        no error, not ``failing``): no conversion on a rush event, no hold, no buy; its ``threat_reserve`` keeps
+        holding eco. Bought as before when the scan fails (the scan's own need), farm #1 stands, or the need is a
+        trusted lethal forecast (``_fix_lethal``: the pre-empt exception, an event re-check that dies). Match 16
+        t1892: plan:2 Bloonchipper $600 bought on 3 BlueSpaced1 ($75) with the scan losing 8 of 150 (tolerance 10).
+        One ``farm.first: threat buy <label> stays a reserve`` line per label and round."""
+        if need is None or getattr(need, "source", "") not in ("threat", "event"):
+            return False
+        if float(getattr(need, "spent", 0.0) or 0.0) > 0 or int(getattr(need, "done", 0) or 0) > 0:
+            return False
+        label = str(getattr(getattr(need, "cand", None), "label", "?"))
+        fl = getattr(self, "_fix_lethal", None)
+        if isinstance(fl, dict) and fl.get(label):
+            return False
+        cur = getattr(self, "_scan", None)
+        if cur is None or getattr(cur, "error", "") or bool(getattr(cur, "failing", False)):
+            return False
+        if self._farm1_wanted(obs) is None:
+            return False
+        rnd = int(obs.round)
+        seen = getattr(self, "_farm1_reserve_noted", None)
+        if not isinstance(seen, set):
+            seen = self._farm1_reserve_noted = set()
+        st = getattr(self, "spend_stats", None)
+        if isinstance(st, dict):
+            st["farm1_reserve_kept"] = st.get("farm1_reserve_kept", 0) + 1
+        if (label, rnd) not in seen:
+            seen.add((label, rnd))
+            self.orders.append(f"t{int(obs.tick)} r{rnd} farm.first: threat buy {label} stays a reserve "
+                               f"(scan holds, farm #1 wanted)")
+        return True
 
     def _farm_defence_step(self, obs: "Observation", i: int, eco: tuple[str, ...]) -> int | None:
         """[t7-farm] The line's next open non-eco place step after the waiting farm step ``i`` (the defence the farm
@@ -5576,6 +5670,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     plans = tuple(v.plan.key for v in rep.failing[: max(1, self.scfg.fix_threats)])
                     if event is None and not react and self._no_preempt(obs, rep, fix.choice):
                         react = True  # [no pre-emptive buy] a reserve, bought when his send is seen
+                    # [E10 match 16] a trusted lethal forecast is bought even while farm #1 is wanted: the
+                    # pre-empt exception (lethal, affordable now, the reactive buy too late) or an event re-check
+                    # (his rush on our field) that the sim says kills us
+                    lab = str(fix.choice.label)
+                    if event is None:
+                        lethal = getattr(self, "_preempt_lethal", None) == (int(obs.tick), lab)
+                    else:
+                        lethal = any(getattr(v, "verdict", "") == "dead"
+                                     for v in rep.failing[: max(1, self.scfg.fix_threats)])
+                    fl = getattr(self, "_fix_lethal", None)
+                    if not isinstance(fl, dict):
+                        fl = self._fix_lethal = {}
+                    fl[lab] = bool(lethal)
                     self._set_need(obs, fix.choice, int(needed_by if needed_by is not None else obs.tick),
                                    "event" if event is not None else "threat", plans, react=react)
                 else:

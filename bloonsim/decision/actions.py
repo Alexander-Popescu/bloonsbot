@@ -1292,7 +1292,28 @@ def farm1_hold(p: Any, obs: "Observation") -> "tuple[str, float] | None":
     h = getattr(p, "_farm1_hold", None)
     if not isinstance(h, tuple) or len(h) != 3 or int(h[0]) != int(getattr(obs, "tick", -1)):
         return None
+    if getattr(p, "_farm1_bought", None) == int(h[0]):
+        return None  # bought on this decision (farm_rung): nothing left to hold
     return str(h[1]), float(h[2])
+
+
+def farm1_wanted(p: Any, obs: "Observation") -> "tuple[str, float] | None":
+    """[E10 match 16] ``SearchPlayer._farm1_wanted`` (farm #1 still goes first, ``(tower, price)``) unless farm #1
+    was bought on this decision (``_farm1_bought``); None for a stub player without it or on an error."""
+    f = getattr(p, "_farm1_wanted", None)
+    if not callable(f) or getattr(p, "_farm1_bought", None) == int(getattr(obs, "tick", -1)):
+        return None
+    try:
+        got = f(obs)
+    except Exception:  # noqa: BLE001 - the predicate never stops a decision
+        return None
+    return got if isinstance(got, tuple) else None
+
+
+def _farm1_placed(p: Any, act: Actuation, n: int) -> bool:
+    """An eco tower placement among ``act.out[n:]``."""
+    eco = set(_eco_names(p)) | {"MonkeyBank"}
+    return any(isinstance(getattr(q, "action", None), PlaceTower) and q.action.tower in eco for q in act.out[n:])
 
 
 def farm_tier_step(p: Any, obs: "Observation") -> "tuple[Any, int, float | None] | None":
@@ -1800,7 +1821,21 @@ def econ_line_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
     """[e10_match14 t762] The line's non-eco step waits while the planner's best move is a farm move (``farm`` /
     ``wait``) that this decision did not buy: the farm goes first, the defence step after (the farm-first doctrine;
     match 14: the line's Ace $850 took the $1,150 the moment the farm became affordable because the planner's
-    "wait" verdict only held eco, and the farm came at t2899). A line step that IS the farm placement never waits."""
+    "wait" verdict only held eco, and the farm came at t2899). A line step that IS the farm placement never waits.
+    [E10 match 16 t743] Also, whatever the planner's verdict (``hold``, stale, absent), while farm #1 is wanted
+    (:func:`farm1_wanted`) and not bought on this decision: the verdict from a think launched at cash 900 (the farm
+    unaffordable) was ``hold``, so the Ace step opened at cash 1,150 and took the farm's $1,100."""
+    line = getattr(c, "line", None)
+    if (line is not None and getattr(line, "open", False)
+            and not (getattr(line, "step_kind", "") == "place" and getattr(line, "tower", None) in _eco_names(p))):
+        want = farm1_wanted(p, obs)
+        if want is not None:
+            rule_note(p, obs, "farm.first_line", f"line step {getattr(line, 'key', '?')} waits for {want[0]} #1 "
+                                                 f"${want[1]:,.0f} (cash {float(obs.me.cash):,.0f})", per_round=True)
+            st = getattr(p, "spend_stats", None)
+            if isinstance(st, dict):
+                st["farm1_line_waits"] = st.get("farm1_line_waits", 0) + 1
+            return True
     v = getattr(p, "_econ", None)
     if v is None or not econ_live(p, obs):
         return False
@@ -1822,19 +1857,40 @@ def econ_line_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
 
 def farm_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation, ex: Any) -> str:
     """The farm rung (after the fix rung, before the line's other steps): nothing while a rush response or a fix
-    buy runs; the planner's verdict when live (:func:`econ_rung`, ECONOMY_PLANNER §2), else :func:`farm_first`."""
+    buy runs; the planner's verdict when live (:func:`econ_rung`, ECONOMY_PLANNER §2), else :func:`farm_first`.
+    [E10 match 16 t743] While farm #1 is wanted (:func:`farm1_wanted`) and the planner bought nothing (a ``hold`` /
+    ``wait`` verdict from a think launched when the farm was unaffordable), :func:`farm_first` buys farm #1 on this
+    decision (the planner's hold of this call dropped); ``_farm1_bought`` = the tick of a farm #1 placement."""
     if ex.responding or ex.fix == "buy":
         return ""
+    n_out, n_holds = len(act.out), len(act.holds)
     if getattr(p, "_econ", None) is not None and econ_live(p, obs, ex):
-        n_out, n_holds, cash = len(act.out), len(act.holds), float(act.budget.cash)
+        cash = float(act.budget.cash)
         try:
-            return econ_rung(p, obs, c, act)
+            got = econ_rung(p, obs, c, act)
         except Exception as e:  # noqa: BLE001 - the planner never stops a decision: undo, then the farm rules
             del act.out[n_out:]
             del act.holds[n_holds:]
             act.budget.cash = cash
             _econ_error(p, obs, "econ_rung", e)
-    return farm_first(p, obs, c, act)
+        else:
+            if got or farm1_wanted(p, obs) is None:
+                if got and _farm1_placed(p, act, n_out):
+                    p._farm1_bought = int(obs.tick)
+                return got
+            n_h = len(act.holds)
+            got = farm_first(p, obs, c, act)
+            if got and _farm1_placed(p, act, n_out):
+                p._farm1_bought = int(obs.tick)
+                act.holds[n_holds:n_h] = [h for h in act.holds[n_holds:n_h] if h.reason != "econ"]
+                m = getattr(getattr(p, "_econ", None), "best", None)
+                rule_note(p, obs, "farm.first", f"farm #1 bought over the planner's '{getattr(m, 'kind', '?')}' "
+                                                f"verdict t{int(getattr(p._econ, 'tick', -1))}")
+            return got
+    got = farm_first(p, obs, c, act)
+    if got and _farm1_placed(p, act, n_out):
+        p._farm1_bought = int(obs.tick)
+    return got
 
 
 def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> bool:
@@ -1998,6 +2054,8 @@ def idle_cash(p: Any, obs: "Observation", act: Actuation) -> bool:
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("eco.idle_cash", False)):
         return False
+    if farm1_wanted(p, obs) is not None:
+        return False  # [E10 match 16] farm #1 first: no defence tier before it
     tr = getattr(p, "threat_reserve", None)
     held = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
     # [E10 match 13] the kill hold is a RESERVE, never a freeze: a running kill think's launch hold, a due kill, a
