@@ -573,12 +573,18 @@ class KillFinder:
             # [dec-rush] the defender's best single reaction it can afford (each available reaction alone: a power
             # with a use left, sell-and-upgrade with its real cash, the income model building from cash and income
             # at the reaction delay); the joint set of every reaction at once is not a move one human makes in time
-            return tuple((r,) for r in self.reactions) + self.pro_sets()
+            return tuple((r,) for r in self.reactions) + self.save_sets() + self.pro_sets()
         out = [self.reactions]
         # (the defender model off -- no placements, no lookahead -- keeps the joint set alone: the rule before)
         if "income" in self.reactions and "sell_buy" in self.reactions and (self.places or self.defender_forks):
             out.append(tuple(r for r in self.reactions if r != "sell_buy"))
-        return tuple(out) + self.pro_sets()
+        return tuple(out) + self.save_sets() + self.pro_sets()
+
+    def save_sets(self) -> tuple[tuple[str, ...], ...]:
+        """[m9] ``("save",)`` when the defender has the income model: he keeps his cash (income included) for the
+        dearest next tier it reaches by the horizon, then buys it (``_drive``), instead of the income model's
+        cheap tiers every second (e10_match9b: two ZOMG orders judged kills, both held by Super 2-3 / Sniper 4-2)."""
+        return (("save",),) if "income" in self.reactions else ()
 
     def pro_sets(self) -> tuple[tuple[str, ...], ...]:
         """[T2] One reaction set per recorded pro response (``pro:<i>``: the i-th response of the plan's threat class,
@@ -840,6 +846,9 @@ class KillFinder:
                 st.inc_next = max(st.inc_next, pro_end + 2)
             st.place_min = self._place_min() if self.places else None
         st.look = max(0, int(self.defender_forks)) if plan is not None and "income" in reactions else 0
+        if plan is not None and "save" in reactions:  # [m9] save for the dearest reachable next tier (_drive)
+            st.save = True
+            st.inc_next = max(plan.first_spawn_tick, start) + delay + 2
         if plan is not None and "abilities" in reactions:  # [dec-kill-human] ready tower abilities from the reaction on
             st.abil_next = max(plan.first_spawn_tick, start) + delay
         try:
@@ -957,7 +966,21 @@ class KillFinder:
                     continue
                 sa = r.submit(p, act)
                 st.out_seq[sa.seq] = (order, p, act, kind)
-            if st.inc_next is not None and now >= st.inc_next:
+            if st.save and st.inc_next is not None and now >= st.inc_next:
+                # [m9] e10_match9b t32252: 1xZOMG judged a kill by every set (income bought cheap tiers each second);
+                # the pro kept his cash (sold a Dartling) for Super 2-2 -> 2-3 and the ZOMG never leaked. The
+                # defender keeps his cash for the dearest next tier his cash + income reach by the horizon.
+                st.inc_next = now + INCOME_TICKS
+                cash = r.cash(d)
+                inc = float(getattr(r.state.players[d], "income", 0.0) or 0.0)
+                tgt = _save_target(r.state, self.gd, d, cash + inc * max(0, end - now) / SAVE_PAY_TICKS)
+                if tgt is None:
+                    st.inc_next = None
+                elif cash >= tgt[0]:
+                    sa = r.submit(d, tgt[1])
+                    st.out_seq[sa.seq] = (-1, d, tgt[1], ("react", 0))
+                    st.choices.append((now, f"save:{tgt[1].tower_id}.{tgt[1].path}"))
+            if not st.save and st.inc_next is not None and now >= st.inc_next:
                 st.inc_next = now + INCOME_TICKS
                 cash = r.cash(d)
                 up_ok = st.inc_min is not None and cash >= st.inc_min
@@ -1108,7 +1131,7 @@ class _KillRun:
 
     __slots__ = ("r", "ev", "ei", "out_seq", "bought", "rejected", "leak", "death", "stop", "verdict", "note",
                  "sent_total", "lives0", "inc_next", "inc_min", "place_min", "look", "subforks", "sub_ticks",
-                 "choices", "abil_next")
+                 "choices", "abil_next", "save")
 
     def __init__(self, r: Any, ev: list, sent_total: int, lives0: int, stop: Any) -> None:
         self.r = r
@@ -1132,6 +1155,7 @@ class _KillRun:
         self.sub_ticks = 0
         self.choices: list[tuple[int, str]] = []
         self.abil_next: int | None = None  # next ``abilities`` check (None: no ability reaction)
+        self.save = False  # [m9] the ``save`` reaction: cash kept for his dearest reachable next tier
 
     def clone(self) -> "_KillRun":
         c = _KillRun.__new__(_KillRun)
@@ -1222,6 +1246,37 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
         tiers[tid][path] += 1
         seqs[tid] = seqs[tid] + (path,)
         out.append(UpgradeTower(tid, path))
+
+
+#: [m9] ticks per income payment assumed by the ``save`` reaction's reach (cash + income x horizon / this)
+SAVE_PAY_TICKS = 360
+
+
+def _save_target(ms: "MatchState", gd: "GameData", side: int, reach: float) -> tuple[float, Any] | None:
+    """[m9] (price, UpgradeTower) of the dearest legal next tier on ``side``'s attack towers priced at most
+    ``reach`` (None: none)."""
+    from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.fast.bridge import upgrade_native
+    from bloonsim.match.actions import UpgradeTower
+
+    pm = float(gd.rules.price_modifier)
+    best = None
+    for t in ms.sides[side].towers.values():
+        if t.kind != "tower" or t.type_name not in gd.towers or t.type_name in ECO_TOWERS:
+            continue
+        td = gd.towers[t.type_name]
+        p = list(tiers_of(tuple(t.upgrade_seq)))
+        for path in (0, 1):
+            prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
+            n = [p[0], p[1]]
+            n[path] += 1
+            if p[path] >= len(prices) or not is_legal_combo(gd, t.type_name, n[0], n[1]):
+                continue
+            c = float(prices[p[path]]) * pm
+            if c <= reach and (best is None or (-c, t.id, path) < (-best[0], best[1], best[2])) \
+                    and upgrade_native(gd, t.type_name, tuple(t.upgrade_seq), path):
+                best = (c, int(t.id), path)
+    return None if best is None else (best[0], UpgradeTower(best[1], best[2]))
 
 
 def _insert_event(ev: list, lo: int, item: tuple) -> None:
