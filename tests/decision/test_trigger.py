@@ -374,7 +374,7 @@ def test_kill_pending_sent_when_cash_arrives(gd):
     obs = _obs(1000, 300.0)
     plan = SimpleNamespace(key="4xPinkSpaced1|allout", cost=400.0, sends=tuple(SendOrder("PinkSpaced1") for _ in range(4)),
                            spacing="allout", purchase_ticks=(1000, 1001, 1002, 1003), tick0=1000,
-                           offsets=lambda: (0, 1, 2, 3), boost_index=lambda: None)
+                           offsets=lambda: (0, 1, 2, 3), boost_index=lambda: None, boost_tick=None)
     res = KillResult(verdict="kill", best=PlanVerdict(plan=plan, verdict="kill", robust=True), evaluated=[], tick=1000,
                      side=1, lives=100, funding={"avail_now": 300.0, "avail_payout": 550.0, "payout_tick": 1200,
                                                  "sells": []})

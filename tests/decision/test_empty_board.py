@@ -141,8 +141,10 @@ def test_match1_threat_2652_empty_board_buys_a_bomb(gd):
     assert out0.endswith("-> no fix [classes preempt:10]") and p0._need is None and p0._threat_status == "unsafe"
     out = _decide(gd, p, obs, rep, _no_fix(cands, TABLE_2652), cands)
     assert "-> fix new:SniperMo $350 held=False [empty-board: empty board Blue,Red, $2400 held]" in out, out
-    assert p._need is not None and p._need.cand.label == "new:SniperMo" and p._need.state != "react"
-    assert p._need.needed_by == int(obs.tick)  # due now
+    # threat.buy_preemptive false (E10 match 10b): the empty-board fix is the cash reserve in the react state, bought
+    # when his sends are on the field (the reaction / survival scan), never before
+    assert p._need is not None and p._need.cand.label == "new:SniperMo" and p._need.state == "react"
+    assert p._need.needed_by >= int(obs.tick)  # the reserve's deadline: the reaction margin, no longer "due now"
     assert p.spend_stats["empty_board_buys"] == 1
     assert any("empty-board buy new:SniperMo $350" in o for o in p.orders)
     # the earlier thinks' fix (t1922-t2410: new:BombTower) pending as the need: it is kept
@@ -154,11 +156,12 @@ def test_match1_threat_2652_empty_board_buys_a_bomb(gd):
                        plans=())
     out2 = _decide(gd, p2, obs2, rep, _no_fix(cands, TABLE_2652), cands)
     assert "-> fix new:BombTowe $550 held=False [empty-board:" in out2 and p2._need.cand.label == "new:BombTowe"
-    # the buy itself: the spend decision places it this decision
+    # the spend decision: the reserve is not bought before his sends (threat.buy_preemptive false) and no farm goes
+    # down (BananaFarm is not in this loadout: farm_first checks info.my_towers); the need stays
     later = replace(obs, tick=int(obs.tick) + 84)
     bought = p._spend(later, [], [])
-    assert [type(b.action).__name__ for b in bought if b.kind == "place"] == ["PlaceTower"]
-    assert [b.action.tower for b in bought if b.kind == "place"] == ["SniperMonkey"]
+    assert [b.action.tower for b in bought if b.kind == "place"] == []
+    assert p._need is not None and p._need.cand.label == "new:SniperMo" and p._need.state == "react"
 
 
 @pytest.mark.needs_game_data
@@ -175,7 +178,7 @@ def test_match1_threat_1679_accept_becomes_a_buy(gd):
     p, obs = _setup(gd, 1650.0)
     out = _decide(gd, p, obs, rep, _no_fix(cands, TABLE_1679), cands)
     assert "-> fix new:BombTowe $550 held=False [empty-board: empty board Blue,Red, $1650 held]" in out, out
-    assert p._need.cand.label == "new:BombTowe" and p._need.state != "react" and p._threat_status == "unsafe"
+    assert p._need.cand.label == "new:BombTowe" and p._need.state == "react" and p._threat_status == "unsafe"
 
 
 @pytest.mark.needs_game_data

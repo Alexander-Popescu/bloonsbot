@@ -23,6 +23,7 @@ class _Budget:
 def _farm_player(towers, behaviour):
     k = NS(place_cost=lambda t: {"BananaFarm": 1000.0, "MonkeyAce": 900.0}.get(t, 500.0))
     p = NS(behaviour=behaviour, knowledge=k, _pending=[], spend_stats={}, cfg=NS(defence=NS(economy_towers=("BananaFarm",))),
+           info=NS(my_towers=("BananaFarm", "Bloonchipper", "MonkeyAce")),  # the loadout farm_first checks
            _my_towers=lambda obs: towers, _farm_defended=lambda obs, eco: True,
            _enact_spot=lambda obs, t: (100.0, 100.0),
            _action_cost=lambda obs, a, tw: 300.0 if tw[a.tower_id].type_name == "BananaFarm" else 700.0)

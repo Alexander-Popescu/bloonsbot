@@ -1426,8 +1426,13 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
     farms = [t for t in mine if t.type_name in eco]
     if not farms:
         tower = next((t for t in eco if t == "BananaFarm"), eco[0] if eco else None)
-        loadout = getattr(getattr(p, "info", None), "loadout", None) or getattr(p, "loadout", None)
-        if tower is None or (loadout and tower not in tuple(loadout)):
+        info = getattr(p, "info", None)
+        # the loadout is ``info.my_towers`` (``_new_tower_types``); ``info.loadout`` / ``p.loadout`` never existed,
+        # so the check was skipped and a farm outside the picks could be ordered (test_empty_board, loadout
+        # Bomb / Spike / Sniper placed a BananaFarm): the client has no card for it
+        loadout = (getattr(info, "my_towers", None) or getattr(info, "loadout", None)
+                   or getattr(p, "loadout", None))
+        if tower is None or not loadout or tower not in tuple(loadout):
             return ""
         cost = k.place_cost(tower) if k is not None else None
         if cost is None or float(cost) > float(act.budget.free):
