@@ -340,8 +340,10 @@ def test_econ_yields_to_the_fix_stale_and_fallback():
     obs = NS(tick=1100, round=13)
     ex = NS(responding=False, fix="", holding=False)
     p = _econ_player(_verdict("farm", "farm:up:7:0", 3200), [farm], scan_failing=True)
+    # [e10_match15 fix 7] the planner yields only to a fix purchase (the scan's choice holds) or a trusted lethal
+    p._scan = NS(failing=True, lost=88, lives=148, choice=NS(label="Chipper 0->23"), choice_lost=0, max_loss=10)
     assert not A.econ_live(p, obs, ex) and p.spend_stats["econ_yield_fix"] == 1
-    assert any("econ: yields to the fix (scan loses 88 of 148)" in o for o in p.orders)
+    assert any("econ: yields to the fix (scan loses 88 of 148: fix Chipper 0->23 holds)" in o for o in p.orders)
     assert A.econ_reserve(p, obs, 5000.0) == 0.0
     p = _econ_player(_verdict("farm", "farm:up:7:0", 3200, tick=100), [farm])
     assert not A.econ_live(p, NS(tick=1100, round=13), ex) and p.spend_stats["econ_stale"] == 1

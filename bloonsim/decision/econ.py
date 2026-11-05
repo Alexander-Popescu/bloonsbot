@@ -43,6 +43,8 @@ DEFAULTS: dict[str, Any] = {
     "wait_rounds": 1, "horizon_max_ticks": 4800, "period_ticks": 600, "max_age_ticks": 900, "margin": 50.0,
     "enact_ticks": 48, "collect_ticks": 48, "collect_rate": 0.98, "expired_warn": 0.1, "game_len_round": 19,
     "min_rem_rounds": 3, "rem_from_curve": True, "sell_value": True, "match_his_farms": True, "farm_cap": 9,
+    "max_farms_from_curve": True, "rate_gap_farm": 2.0, "yield_leak_ticks": 600, "bank_chain": True,
+    "sell_fund": True,
 }
 
 
@@ -74,6 +76,8 @@ class EconMove:
     after: tuple[str, int, int] | None = None
     n_eco: int = 0
     afford_tick: int | None = None
+    then: tuple = ()  # [bank chain] the further purchases bought with ``action`` (the same tick, in order)
+    sold: tuple = ()  # [sell to fund] the (type, p1, p2) levels of the farms the move sells (``action`` / ``then``)
 
 
 @dataclass(slots=True)
@@ -120,6 +124,9 @@ class EconVerdict:
     rate_his: float | None = None
     eco_send: str = ""
     eco_quota: int = 0
+    #: [e10_match15 t41055] the tick the verdict's age counts from: its finish tick when the position (our board, his
+    #: board, our cash within the best move's price) did not change during the think, else ``tick``
+    fresh_tick: int | None = None
 
     def value_of(self, key: str) -> float | None:
         return next((v.value for v in self.values if v.move.key == key), None)
@@ -281,15 +288,87 @@ def economy_rate(board: Iterable[Any] | None, income: float | None, gd: Any, rnd
     return economy_parts(board, income, gd, rnd)["total"]
 
 
-def max_farms_for(k: dict[str, Any], ours: float | None, his: float | None, his_farms: int) -> int:
-    """The farm count the candidates may place up to: ``econ.max_farms`` (the pro p90 of farms held), and with
+def curve_farms_p90(rnd: int) -> int | None:
+    """The pro p90 of farms held in round ``rnd`` (farm_curve.json ``rounds[r].farms.p90``: r20 3, r25 7, r30 15;
+    the last row past the table); None: no row."""
+    rows = load_farm_curve().get("rounds") or {}
+    row = rows.get(str(int(rnd)))
+    if row is None and rows:
+        last = max(int(x) for x in rows)
+        row = rows.get(str(last)) if int(rnd) > last else None
+    try:
+        return int(round(float(row["farms"]["p90"]))) if row else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def max_farms_for(k: dict[str, Any], ours: float | None, his: float | None, his_farms: int,
+                  rnd: int | None = None, own: int | None = None, placed_this_round: bool = False) -> int:
+    """The farm count the candidates may place up to: the pro p90 of farms held in round ``rnd``
+    (``econ.max_farms_from_curve``: :func:`curve_farms_p90`; else / no row ``econ.max_farms``), and with
     ``econ.match_his_farms`` while his economy rate exceeds ours, his visible farm count (match 13: his nine farms at
-    2-4 vs our three, his income 3,930 vs our 1,287 at r27), never above ``econ.farm_cap``."""
+    2-4 vs our three, his income 3,930 vs our 1,287 at r27), never above ``econ.farm_cap``. [e10_match15] Once his rate
+    is at least ``econ.rate_gap_farm`` (2) x ours, one farm more than ``own`` each round whatever the pro count and
+    the cap (his 29 farms vs our 5 at r30; rates 12,700 vs 5,599 at r20): ``placed_this_round`` = a farm already
+    went down this round."""
     n = int(k.get("max_farms", DEFAULTS["max_farms"]))
+    if rnd is not None and k.get("max_farms_from_curve", DEFAULTS["max_farms_from_curve"]):
+        c = curve_farms_p90(int(rnd))
+        if c is not None:
+            n = c
     if (k.get("match_his_farms", DEFAULTS["match_his_farms"]) and ours is not None and his is not None
             and float(his) > float(ours)):
         n = max(n, int(his_farms))
-    return min(n, int(k.get("farm_cap", DEFAULTS["farm_cap"])))
+    n = min(n, int(k.get("farm_cap", DEFAULTS["farm_cap"])))
+    gap = float(k.get("rate_gap_farm", DEFAULTS["rate_gap_farm"]) or 0.0)
+    if (own is not None and gap > 0 and ours is not None and his is not None and float(ours) > 0
+            and float(his) >= gap * float(ours)):
+        n = max(n, int(own) + (0 if placed_this_round else 1))
+    return n
+
+
+def bank_params(gd: Any, typ: str, p1: int, p2: int) -> tuple[float, float, float]:
+    """(deposits per round, MaxMoney, IncomeChange per round end) of an eco tower's bank weapon from the tier data
+    (research/towers/banana_farm.md: 0-3 45 x $15 = 675 / cap 5,000 / +30; 0-4 100 x $15 = 1,500 / 20,000 / +80;
+    2-3 945, 2-4 1,770); (0, 0, 0) for a tower without one. The engine models both (engine.collectables: [RE-ECO]
+    CONFIRMED interest and the cumulative FiresOnRoundEnd IncomeChange; engine.tasks.special.income_change)."""
+    try:
+        rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
+    except Exception:  # noqa: BLE001 - illegal / unknown combo
+        return 0.0, 0.0, 0.0
+    dep = cap = ic = 0.0
+    for w in rt.weapons:
+        if w is None:
+            continue
+        mm = w.params.get("MaxMoney")
+        for t in w.walk():
+            mr = t.params.get("MoneyRange") or [0, 0]
+            try:
+                val = 0.5 * (float(mr[0]) + float(mr[-1]))
+            except (TypeError, ValueError, IndexError):
+                val = 0.0
+            if t.type == "Collectable" and mm:
+                dep += val * float(t.params.get("MoneyMultiplier", 1.0) or 1.0) * float(w.params.get("MaxShots") or 1)
+            elif t.type == "IncomeChange":
+                ic += val
+        if mm:
+            cap = max(cap, float(mm))
+    return dep, cap, ic
+
+
+def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_rem: float
+               ) -> tuple[float, float]:
+    """(the banana rate of the non-bank farms, the banks' value past H): per bank its deposits over ``r_rem`` rounds
+    capped at its MaxMoney (the bot does not withdraw yet: a full bank stops), plus the compounding of its IncomeChange
+    (+ic at every round end after H: ic x P_rem x (R_rem - 1) / 2 on top of V's income_H x P_rem)."""
+    rate = bank = 0.0
+    for t, a, b in farms:
+        dep, cap, ic = bank_params(gd, str(t), int(a), int(b)) if int(b) >= 3 else (0.0, 0.0, 0.0)
+        if cap <= 0:
+            rate += farm_rate(gd, [(t, a, b)])
+            continue
+        bank += min(dep * float(r_rem), cap) + ic * float(p_rem) * max(0.0, float(r_rem) - 1.0) / 2.0
+    return rate, bank
 
 
 def terminal_value(o: Any, *, rate: float, r_rem: float, p_rem: float, collect_rate: float,
@@ -307,6 +386,9 @@ def farms_after(farms: Sequence[tuple[str, int, int]], move: EconMove) -> list[t
     out = list(farms)
     if move.kind not in ("farm", "wait") or move.after is None:
         return out
+    for s in move.sold:
+        if s in out:
+            out.remove(s)
     if move.before is not None and move.before in out:
         out.remove(move.before)
     out.append(move.after)
@@ -315,27 +397,54 @@ def farms_after(farms: Sequence[tuple[str, int, int]], move: EconMove) -> list[t
 
 def next_tier(p1: int, p2: int, bank: bool = False) -> list[tuple[int, int, int]]:
     """(path, p1', p2') of the farm's next tiers: the main path (``actions._next_tier``: one path to 4, the other to
-    2) and, with ``bank``, the bank path 2-3 / 2-4 of a 2-x farm (path 1 to 3 / 4 on a path-0 tier-2 farm)."""
+    2) and, with ``bank``, the bank path x-3 / x-4 of an x-2 / x-3 farm with path 0 at most 2 (0-3 / 2-3 Bank, x-4
+    BIA: e10_match15 his 0-3 at r8, 1-4 at r13)."""
     out = []
     path = 0 if p1 >= p2 else 1
     tier, other = (p1, p2) if path == 0 else (p2, p1)
     if not (tier >= 4 or (tier + 1 > 2 and other > 2)):
         out.append((path, p1 + (path == 0), p2 + (path == 1)))
-    if bank and p1 == 2 and p2 < 4 and p2 >= 2:
+    if bank and p1 <= 2 and 2 <= p2 < 4 and (1, p1, p2 + 1) not in out:
         out.append((1, p1, p2 + 1))
     return out
 
 
 def candidates(farms: Sequence[tuple[int, str, int, int]], *, cost_of: Callable[[Any], float | None],
-               place: tuple[str, float, Any] | None, max_farms: int, max_moves: int, bank: bool = False
-               ) -> list[EconMove]:
+               place: tuple[str, float, Any] | None, max_farms: int, max_moves: int, bank: bool = False,
+               tier_cost: Callable[[str, int, int], float | None] | None = None,
+               sell_of: Callable[[int], float | None] | None = None, free: float | None = None,
+               reserves: float | None = None) -> list[EconMove]:
     """The farm moves (affordable or not; :func:`split_moves` sorts them): ``farm:place`` (``place`` = (tower, cost,
     action) when fewer than ``max_farms`` farms stand) and the next tier of each farm level (one per (type, p1, p2):
     three 2-0 farms give one 3-0, the lowest id), cheapest first, at most ``max_moves``. ``cost_of(action)`` prices an
-    upgrade (None: not priced, skipped)."""
+    upgrade (None: not priced, skipped). With ``bank`` and ``tier_cost(type, path, tier)`` (the upgrade price from
+    ``tier``), the bank chain ``farm:bank:<id>`` of a farm below x-2 on path 1 (path 0 at most 2): every path-1 tier
+    to x-3 bought at once (2-0 -> 2-3: $250 + $3,500 + $2,800), so the Bank is reachable by one verdict; the bank
+    moves are kept past ``max_moves`` (one per level, the dearest main tiers are cut first). With ``sell_of`` and
+    ``free`` / ``reserves``, one more move: :func:`sell_fund` (his sell-to-fund cycle)."""
     from bloonsim.match.actions import UpgradeTower
 
     moves: list[EconMove] = []
+    banks: list[EconMove] = []
+    if bank and tier_cost is not None:
+        seen_b: set[tuple[str, int, int]] = set()
+        for tid, typ, p1, p2 in sorted(farms, key=lambda f: (-(f[2] + f[3]), f[0])):
+            if not (int(p1) <= 2 and int(p2) < 2) or (typ, p1, p2) in seen_b:
+                continue
+            seen_b.add((typ, p1, p2))
+            total, ok = 0.0, True
+            for tier in range(int(p2), 3):
+                c = tier_cost(str(typ), 1, tier)
+                if c is None:
+                    ok = False
+                    break
+                total += float(c)
+            if not ok:
+                continue
+            acts = [UpgradeTower(int(tid), 1) for _ in range(int(p2), 3)]
+            banks.append(EconMove("farm", f"farm:bank:{int(tid)}", total, acts[0], f"{typ}#{int(tid)} {p1}-3 bank",
+                                  before=(str(typ), int(p1), int(p2)), after=(str(typ), int(p1), 3),
+                                  then=tuple(acts[1:])))
     if place is not None and len(farms) < int(max_farms):
         tower, cost, act = place
         moves.append(EconMove("farm", "farm:place", float(cost), act, f"place {tower} #{len(farms) + 1}",
@@ -355,7 +464,55 @@ def candidates(farms: Sequence[tuple[int, str, int, int]], *, cost_of: Callable[
                                   f"{typ}#{int(tid)} {a}-{b}", before=(str(typ), int(p1), int(p2)),
                                   after=(str(typ), int(a), int(b))))
     moves.sort(key=lambda m: (m.cost, m.key))
-    return moves[: max(0, int(max_moves))]
+    banks.sort(key=lambda m: (m.cost, m.key))
+    banks = banks[:1]
+    bank_up = [m for m in moves if m.after is not None and m.before is not None and m.after[2] >= 3
+               and m.after[2] > m.before[2]]
+    keep = [m for m in moves if m not in bank_up]
+    n = max(0, int(max_moves))
+    must = (bank_up + banks)[:n]
+    rest = keep[: max(0, n - len(must))]
+    out = sorted(rest + must, key=lambda m: (m.cost, m.key))
+    if sell_of is not None and free is not None:
+        sf = sell_fund(out, farms, sell_of=sell_of, free=float(free), reserves=float(reserves or 0.0))
+        if sf is not None:
+            out.append(sf)
+    return out
+
+
+def sell_fund(moves: Sequence[EconMove], farms: Sequence[tuple[int, str, int, int]], *,
+              sell_of: Callable[[int], float | None], free: float, reserves: float, max_sells: int = 2,
+              max_tier_sum: int = 3) -> EconMove | None:
+    """[e10_match15, his cycle] One "sell farm A (+ B) to fund the tier of farm C" move: the dearest x-3+ / 3-0+
+    upgrade (or bank chain) not affordable above the reserves, funded by selling his way, the lowest-tier other farms
+    (tier sum <= ``max_tier_sum``: 2-0 / 2-1), one then two, at the engine's sell value (``sell_of(id)``:
+    engine.towers.sell_value); the fork sells then buys at the same tick. His trace: a 2-0 + 2-1 pair sold at
+    t10433 / t10447 (+$5,000) right before his first 0-3 Bank at t10483; a 2-1 at t20070 (+$2,765); 1-4s at t28030
+    (+$11,210) and t32481 (+$11,480). Cost = the net price (tier price - the sales); None without such a move."""
+    from bloonsim.match.actions import SellTower, UpgradeTower
+
+    want = [m for m in moves if m.kind == "farm" and isinstance(m.action, UpgradeTower) and m.after is not None
+            and max(m.after[1], m.after[2]) >= 3 and free - m.cost < reserves - 1e-9]
+    if not want:
+        return None
+    m = max(want, key=lambda x: (x.cost, x.key))
+    target = int(m.action.tower_id)
+    pool = sorted((f for f in farms if int(f[0]) != target and int(f[2]) + int(f[3]) <= int(max_tier_sum)),
+                  key=lambda f: (int(f[2]) + int(f[3]), int(f[0])))
+    got, sold, acts = 0.0, [], []
+    for tid, typ, p1, p2 in pool[: max(0, int(max_sells))]:
+        s = sell_of(int(tid))
+        if s is None:
+            continue
+        got += float(s)
+        sold.append((str(typ), int(p1), int(p2)))
+        acts.append(SellTower(int(tid)))
+        if free + got - m.cost >= reserves - 1e-9:
+            ids = "+".join(str(a.tower_id) for a in acts)
+            return EconMove("farm", f"farm:sellfund:{ids}:{m.key}", max(0.0, m.cost - got), acts[0],
+                            f"sell #{ids} (+${got:,.0f}) -> {m.label}", before=m.before, after=m.after,
+                            then=tuple(acts[1:]) + (m.action,) + tuple(m.then), sold=tuple(sold))
+    return None
 
 
 def split_moves(moves: Sequence[EconMove], free: float, reserves: float) -> tuple[list[EconMove], list[EconMove]]:
@@ -424,7 +581,7 @@ def fork_plan(move: EconMove, tick: int, latency: int) -> tuple[tuple[int, Any],
     if move.action is None:
         return ()
     t = int(move.afford_tick) if move.kind == "wait" and move.afford_tick is not None else int(tick) + int(latency)
-    return ((t, move.action),)
+    return ((t, move.action),) + tuple((t, a) for a in move.then)
 
 
 def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_attacker: bool = False) -> EconVerdict:
@@ -456,7 +613,7 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
                                  free=inp.free, reserves=inp.reserves, limit=min(limit, H))
                 if at is not None:
                     waits.append(EconMove("wait", "wait:" + m.key, m.cost, m.action, m.label, before=m.before,
-                                          after=m.after, afford_tick=at))
+                                          after=m.after, afford_tick=at, then=m.then, sold=m.sold))
                     break
         farm_moves = now if "farm" in k["moves"] else []
         jobs = [("hold", ())] + [(m.key, fork_plan(m, t, lat)) for m in farm_moves + waits]
@@ -501,8 +658,10 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
 
     hold_o = outs["hold"]
     sv = bool(k.get("sell_value", True))
-    v_hold = terminal_value(hold_o, rate=farm_rate(gd, farms0), r_rem=r_rem, p_rem=p_rem, collect_rate=cr,
-                            income_mult=inp.income_mult, sell=sv)
+    # [e10_match15] a bank's value past H (its deposits under the cap, the compounding IncomeChange): bank_split
+    rate0, bank0 = bank_split(gd, farms0, r_rem, p_rem)
+    v_hold = terminal_value(hold_o, rate=rate0, r_rem=r_rem, p_rem=p_rem, collect_rate=cr,
+                            income_mult=inp.income_mult, sell=sv) + bank0
     vals.append(MoveValue(EconMove("hold", "hold"), v_hold, hold_o, cached="hold" in inp.cached))
     eco_cost = inp.eco[1] if inp.eco is not None else 0.0
     if "eco" in k["moves"] and inp.eco is not None:
@@ -515,12 +674,13 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         o = outs[m.key]
         n_left = 0 if m.kind == "wait" else eco_chain(inp.free - m.cost, inp.reserves, eco_cost, inp.eco_quota)
         e = e_of(n_left) if "eco" in k["moves"] else 0.0
-        v = terminal_value(o, rate=farm_rate(gd, farms_after(farms0, m)), r_rem=r_rem, p_rem=p_rem,
-                           collect_rate=cr, income_mult=inp.income_mult, sell=sv) + e
+        rate_m, bank_m = bank_split(gd, farms_after(farms0, m), r_rem, p_rem)
+        v = terminal_value(o, rate=rate_m, r_rem=r_rem, p_rem=p_rem,
+                           collect_rate=cr, income_mult=inp.income_mult, sell=sv) + bank_m + e
         ok, why = survive(o)
         if ok and o.rejected:
             ok, why = False, "rejected " + ",".join(o.rejected)
-        mv = EconMove(m.kind, m.key, m.cost, m.action, m.label, m.before, m.after, n_left, m.afford_tick)
+        mv = EconMove(m.kind, m.key, m.cost, m.action, m.label, m.before, m.after, n_left, m.afford_tick, m.then, m.sold)
         vals.append(MoveValue(mv, v, o, eco=e, ok=ok, why=why, cached=m.key in inp.cached))
         # (§6 (a): the fork never collects, so ``expired`` is the bananas the real collector picks up, valued at
         # collect_rate above; ``econ.expired_warn`` waits for a fork that collects)

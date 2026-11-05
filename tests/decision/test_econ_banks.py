@@ -1,0 +1,181 @@
+"""e10_match15 (LOSS r30) economy fixes: banks in the planner, the farm count per round / the 2x rate gap, his
+sell-to-fund cycle, the verdict freshness and the yield rule (analysis.md fixes 4 and 7). No forks."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace as NS
+
+from tests.decision.test_econ_planner import _act, _econ_player
+
+
+def _gd():
+    from bloonsim.data.gamedata import load_game_data
+
+    return load_game_data()
+
+
+def test_bank_params_from_the_tier_data():
+    """research/towers/banana_farm.md: 0-3 45 x $15 = 675 / cap 5,000 / +30; 0-4 100 x $15 / 20,000 / +80;
+    2-3 63 deposits = 945; a 2-0 farm has no bank."""
+    from bloonsim.decision import econ as E
+
+    gd = _gd()
+    assert E.bank_params(gd, "BananaFarm", 0, 3) == (675.0, 5000.0, 30.0)
+    assert E.bank_params(gd, "BananaFarm", 0, 4) == (1500.0, 20000.0, 80.0)
+    assert E.bank_params(gd, "BananaFarm", 2, 3)[0] == 945.0
+    assert E.bank_params(gd, "BananaFarm", 2, 0) == (0.0, 0.0, 0.0)
+    rate, bank = E.bank_split(gd, [("BananaFarm", 0, 3), ("BananaFarm", 2, 0)], r_rem=10, p_rem=50)
+    assert rate == E.farm_rate(gd, [("BananaFarm", 2, 0)])
+    assert bank == min(675.0 * 10, 5000.0) + 30.0 * 50 * 9 / 2
+
+
+def test_r8_bank_0_3_beats_wait_place():
+    """A planted r8 position, $3,000, one 0-2 farm (his #1484 line: 0-3 at r8): the 0-3 Bank ($2,800, affordable)
+    is a candidate and, valued by V (the fork's cash / income at H, the bank's deposits under its cap and the
+    compounding +30), beats the wait-place / place / hold moves."""
+    from bloonsim.decision import econ as E
+    from bloonsim.decision import vulnfinder as V
+
+    gd = _gd()
+    price = {(5, 1): 2800.0}
+    farms = [(5, "BananaFarm", 0, 2)]
+    moves = E.candidates(farms, cost_of=lambda a: price.get((a.tower_id, a.path)),
+                         place=("BananaFarm", 1100.0, "P"), max_farms=3, max_moves=4, bank=True)
+    keys = [m.key for m in moves]
+    assert "farm:up:5:1" in keys and "farm:place" in keys
+    r_rem = E.rem_rounds(10, 19, 3, E.curve_rem_rounds(10))
+    p_rem = E.rem_payouts(gd, 10, r_rem)
+    inc, pays_h = 300.0, 2 * E.round_ticks(gd, 9) / 360.0
+
+    def o(cash, income, bank=0.0):
+        return V.EconOutcome(set_key="x", cash=cash, income=income, uncollected=0.0, expired=0.0, lives_lost=0,
+                             dead=False, verdict="econ", bank=bank)
+
+    def value(m, out):
+        rate, bank = E.bank_split(gd, E.farms_after([("BananaFarm", 0, 2)], m), r_rem, p_rem)
+        return E.terminal_value(out, rate=rate, r_rem=r_rem, p_rem=p_rem, collect_rate=0.98) + bank
+
+    up = next(m for m in moves if m.key == "farm:up:5:1")
+    pl = next(m for m in moves if m.key == "farm:place")
+    wait = E.EconMove("wait", "wait:farm:place", 1100.0, "P", before=None, after=("BananaFarm", 0, 0))
+    hold_o = o(3000.0 + inc * pays_h + 360.0, inc)
+    vals = [E.MoveValue(E.EconMove("hold", "hold"), value(E.EconMove("hold", "hold"), hold_o), hold_o),
+            E.MoveValue(up, value(up, o(200.0 + inc * pays_h, inc + 30.0, bank=675.0))),
+            E.MoveValue(pl, value(pl, o(1900.0 + inc * pays_h + 480.0, inc))),
+            E.MoveValue(wait, value(wait, o(1900.0 + inc * pays_h + 420.0, inc)))]
+    best = E.choose(vals, 50.0)
+    assert best.move.key == "farm:up:5:1", [(v.move.key, round(v.value)) for v in vals]
+    assert best.value > max(v.value for v in vals if v.move.kind == "wait")
+
+
+def test_bank_chain_and_sell_to_fund_candidates():
+    """The bank chain of a 2-0 farm (2-1 + 2-2 + 2-3 at once, $6,550) and his cycle: farm C's x-4 ($5,700) not
+    affordable with $3,000 is funded by selling the 2-0 and the 2-1 (tier sum <= 3): the fork sells then buys."""
+    from bloonsim.decision import econ as E
+    from bloonsim.match.actions import SellTower, UpgradeTower
+
+    tiers = {0: 250.0, 1: 3500.0, 2: 2800.0, 3: 5700.0}
+    chain = E.candidates([(7, "BananaFarm", 2, 0)], cost_of=lambda a: 3200.0, place=None, max_farms=3,
+                         max_moves=4, bank=True, tier_cost=lambda t, path, tier: tiers[tier] if path == 1 else None)
+    b = next(m for m in chain if m.key == "farm:bank:7")
+    assert b.cost == 6550.0 and b.after == ("BananaFarm", 2, 3) and len(b.then) == 2
+    assert E.fork_plan(b, 100, 48) == ((148, UpgradeTower(7, 1)),) * 3
+    farms = [(7, "BananaFarm", 2, 3), (3, "BananaFarm", 2, 0), (9, "BananaFarm", 2, 1)]
+    sells = {3: 2400.0, 9: 2600.0}
+    moves = E.candidates(farms, cost_of=lambda a: 5700.0 if a.tower_id == 7 and a.path == 1 else 3200.0,
+                         place=None, max_farms=3, max_moves=4, bank=True, sell_of=sells.get, free=3000.0,
+                         reserves=0.0)
+    sf = next(m for m in moves if m.key.startswith("farm:sellfund:"))
+    assert sf.key == "farm:sellfund:3+9:farm:up:7:1" and sf.cost == 700.0
+    assert sf.action == SellTower(3) and sf.then == (SellTower(9), UpgradeTower(7, 1))
+    assert E.farms_after([(t, a, b) for _, t, a, b in farms], sf) == [("BananaFarm", 2, 4)]
+    assert E.sell_fund(moves, farms, sell_of=sells.get, free=9000.0, reserves=0.0) is None  # affordable: no sale
+
+
+def test_max_farms_per_round_and_the_rate_gap():
+    """The current round's pro p90 (farm_curve.json: r20 3, r25 7, r30 15, under farm_cap 9); his rate >= 2x ours:
+    one farm more than ours each round, past the count and the cap (match 15: 29 farms vs our 5)."""
+    from bloonsim.decision import econ as E
+
+    k = dict(E.DEFAULTS)
+    assert (E.curve_farms_p90(20), E.curve_farms_p90(25), E.curve_farms_p90(30)) == (3, 7, 15)
+    assert E.max_farms_for(k, 900.0, 800.0, 20, rnd=20) == 3
+    assert E.max_farms_for(k, 900.0, 800.0, 20, rnd=25) == 7
+    assert E.max_farms_for(k, 900.0, 800.0, 20, rnd=30) == int(k["farm_cap"])
+    assert E.max_farms_for(k, 5599.0, 12700.0, 3, rnd=20, own=5) == 6  # 2x: farm #6 this round
+    assert E.max_farms_for(k, 5599.0, 12700.0, 3, rnd=20, own=5, placed_this_round=True) == 5
+    assert E.max_farms_for(k, 5599.0, 12700.0, 13, rnd=28, own=12) == 13
+    assert E.max_farms_for(k, 12473.0, 42127.0, 13, rnd=25, own=12) == 13  # past farm_cap 9
+    assert E.max_farms_for(k, 9000.0, 12700.0, 5, rnd=20, own=4) == 5  # his rate ahead < 2x: his living count
+
+
+def _v_4_0(tick, fresh=None):
+    from bloonsim.decision import econ as E
+    from bloonsim.match.actions import UpgradeTower
+
+    m = E.EconMove("farm", "farm:up:1022:0", 12500.0, UpgradeTower(1022, 0), "BananaFarm#1022 4-0",
+                   before=("BananaFarm", 3, 0), after=("BananaFarm", 4, 0))
+    vals = [E.MoveValue(E.EconMove("hold", "hold"), 1000.0), E.MoveValue(m, 22547.0)]
+    return E.EconVerdict(tick=tick, round=28, best=m, values=vals, horizon_tick=tick + 2400, sig=(13, ()),
+                         rate_ours=884.0, rate_his=4600.0, fresh_tick=fresh)
+
+
+def test_m15_t41055_buys_the_4_0_on_arrival_under_a_dead_forecast():
+    """t41055: 'farm:up 4-0 #1022' best now (V +21,547) arrived 988 ticks after its position (the scan's forks
+    starved the think) under a 'dead' forecast with nothing holding: the age counts from the finish tick and the
+    planner does not yield: the 4-0 is bought."""
+    from bloonsim.decision import actions as A
+
+    farm = NS(id=1022, type_name="BananaFarm", p1=3, p2=0)
+    obs = NS(tick=41055, round=28)
+    ex = NS(responding=False, fix="", holding=False)
+    dead = NS(failing=True, dead=True, lost=148, lives=148, tick=41000, leak_tick=43694, choice=None,
+              choice_lost=None, max_loss=10, searched=True)
+    p = _econ_player(_v_4_0(40067), [farm], scan_failing=True)
+    p._scan = dead
+    assert not A.econ_live(p, obs, ex) and p.spend_stats["econ_stale"] == 1  # old rule: stale (age 988)
+    p = _econ_player(_v_4_0(40067, fresh=41040), [farm], scan_failing=True)
+    p._scan = dead
+    p.threat_reserve = None
+    assert A.econ_live(p, obs, ex) and p.spend_stats.get("econ_yield_fix", 0) == 0
+    assert p.spend_stats["econ_no_yield"] == 1
+    act = _act(p, 13398.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "upgrade" and act.out[0].action.tower_id == 1022
+    assert any("econ: BananaFarm#1022 4-0 $12,500 now" in o for o in p.orders)
+
+
+def test_yield_only_to_a_fix_purchase_or_a_trusted_lethal():
+    from bloonsim.decision import actions as A
+
+    base = dict(failing=True, dead=True, lost=148, lives=148, tick=41000, max_loss=10, choice=None,
+                choice_lost=None, searched=True)
+    p = NS(behaviour={}, _pending=[])
+    assert A.econ_yield_reason(p, NS(**{**base, "leak_tick": 43694})) == ""  # dead, leak 2,694 ticks out: no
+    assert A.econ_yield_reason(p, NS(**{**base, "leak_tick": 41300})).startswith("lethal")  # trusted
+    assert A.econ_yield_reason(p, NS(**{**base, "leak_tick": 41300, "distrusted": True})) == ""
+    hold = {**base, "dead": False, "leak_tick": None, "choice": NS(label="Ace 3-0"), "choice_lost": 0}
+    assert A.econ_yield_reason(p, NS(**hold)) == "fix Ace 3-0 holds"
+    assert A.econ_yield_reason(p, NS(**{**hold, "choice_lost": 40})) == ""  # the choice does not hold
+    assert A.econ_yield_reason(NS(behaviour={}, _pending=[NS(ref="fix:Ace")]), NS(**{**hold, "choice": None})) \
+        == "fix purchase in flight"
+
+
+def test_finish_econ_counts_the_age_from_the_finish_on_an_unchanged_position():
+    from bloonsim.decision.player import SearchPlayer
+
+    def player(pos):
+        p = NS(spend_stats={}, thinks=[], orders=[], _note=lambda s: None)
+        p._econ_position = lambda obs: ("key",)
+        p._econ_launch_pos = lambda obs: pos
+        return p
+
+    launch = (((1022, "BananaFarm", 3, 0),), (), 13000.0)
+    ti = NS(fin=dict(t0=0.0, key=("key",), parts=({"total": 1.0}, {"total": 2.0}), n_max=3, launch=launch))
+    v = _v_4_0(40067)
+    p = player((launch[0], launch[1], 13398.0))  # cash moved $398 < the 4-0's $12,500
+    SearchPlayer._finish_econ(p, NS(tick=41040), ti, NS(answer=v), None)
+    assert p._econ.fresh_tick == 41040
+    v = _v_4_0(40067)
+    p = player((launch[0], ((5, "DartMonkey", 0, 0),), 13398.0))  # his board changed
+    SearchPlayer._finish_econ(p, NS(tick=41040), ti, NS(answer=v), None)
+    assert p._econ.fresh_tick == 40067
