@@ -1976,6 +1976,46 @@ def _scarcity(c: Any) -> int:
     return 1 if any(type(a).__name__ == "ActivatePower" for a in c.actions) else 0
 
 
+def _pick_hold(pick: Sequence[tuple[Any, "ForkOutcome"]], deep_key: dict[str, tuple],
+               max_loss: int) -> tuple[Any, "ForkOutcome", str | None]:
+    """:func:`scan_fix`'s choice among the holders ``pick`` (each within ``max_loss`` over the short window):
+    the fewest lives lost at depth (``deep_key``, the depth stage's :func:`_scan_key` by label; unforked at depth =
+    the worst case), then the cost, then an ability before a power use, then the short window's lives.
+
+    [E10 match 17, owner: "you were a bit liberal with the boosts again, you would want to keep them later in the
+    game unless you truly need them"] t16148 r14 Tower Boost -0 over tgt:BombTo#280->First -0, t17521 r16 the last
+    Red Hot Spikes -0 over tgt:Bloonc#712->First -1 (tolerance 10): a free non-power hold (a targeting change, an
+    ability, a $0 hold) whose depth verdict is also within ``max_loss`` beats every power use; a power is chosen
+    only when no such hold exists. Returns ``(candidate, outcome, note)``, the note ``scan.power_kept: ...`` when
+    a power was passed over (else None)."""
+
+    def dk(c: Any) -> tuple:
+        return deep_key.get(str(c.label), (1, 0))
+
+    def key(x: tuple[Any, Any]) -> tuple:
+        k = (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost))
+        return (dk(x[0]),) + k if deep_key else k
+
+    best = min(pick, key=key)
+    if not _scarcity(best[0]):
+        return best[0], best[1], None
+
+    def depth_ok(c: Any) -> bool:
+        if not deep_key:
+            return True  # no depth stage: the short window's hold is the verdict
+        d = dk(c)
+        return d[0] == 0 and int(d[1]) <= int(max_loss)
+
+    alts = [x for x in pick if not _scarcity(x[0]) and float(x[0].cost) <= 1e-9 and depth_ok(x[0])]
+    if not alts:
+        return best[0], best[1], None
+    c, o = min((x for x in pick if not _scarcity(x[0])), key=key)
+    n = int(dk(c)[1]) if deep_key else int(o.lives_lost)
+    note = (f"scan.power_kept: {getattr(best[0], 'label', '')} kept, {getattr(c, 'label', '')} holds "
+            f"(loses {n} <= {int(max_loss)}{' at depth' if deep_key else ''})")
+    return c, o, note
+
+
 #: [T5] the scan table's deepest purchase of one tower path (tiers bought in one candidate)
 SCAN_MAX_STEPS = 3
 #: [T5] the tier from which an upgrade counts as the MOAB-class answer of the damage-class ranking
@@ -2553,10 +2593,9 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             cheap = [x for x in held if not _scarcity(x[0]) and float(x[0].cost) <= float(power_over) + 1e-9]
             if cheap:  # [dec-powers-2] a purchase within the pros' threshold holds: the power use is kept
                 pick = cheap
-        if deep_key:
-            c, o = min(pick, key=lambda x: (dk(x[0]), float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
-        else:
-            c, o = min(pick, key=lambda x: (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
+        c, o, kept = _pick_hold(pick, deep_key, int(res.max_loss))
+        if kept:
+            res.notes = list(res.notes) + [kept]
     elif outs:
         if deep_key:
             c, o = min(outs, key=lambda x: (dk(x[0]), _scan_key(x[1]), float(x[0].cost)))
