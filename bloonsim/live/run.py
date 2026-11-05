@@ -674,9 +674,14 @@ class RunFeed:
     Game over: the recorder raises the ring's ended flag only from ``end_match``, i.e. when ``CGameScreen::Process``
     next sees other game objects (the next match) or at exit, so in an online match it never fired (E10 match 1: no
     "match ... ended" line, the run waited 30 s for ``idle_s``). A game-over frame ends the run as "match ended" at
-    that frame (``end_detail`` says which); ``idle_s`` stays the backstop. Game over = a slot's ``over1`` / ``over2``
-    (CGame+0xe15 / +0xe16) going 0 -> 1 during the run, or its lives at 0 after they were seen above 0. A flag
-    already set on the slot's first frame of the run is ignored for the whole run.
+    that frame (``end_detail`` says which); ``idle_s`` stays the backstop. Game over = a slot's ``over2``
+    (CGame+0xe16) going 0 -> 1 during the run, or its lives at 0 after they were seen above 0, held on ``confirm_n``
+    consecutive snapshots spanning at least ``confirm_s`` of trace time (ticks at 60 per second); only then is the
+    run ended and the actuator disarmed. A candidate that goes away first resets the count, the run goes on and
+    ``notes`` gets one line. An over2 already set on the slot's first frame of the run is ignored for the whole run.
+    ``over1`` (CGame+0xe15) never ends the run: E10 match 16 (riverside Arena, 2026-11-05 172851) had it pulse to 1
+    on both slots for one recorded frame at t21893 in round 19 (lives 147 / 73, over2 0, back to 0 at t21973), and
+    the run, which then took any 0 -> 1 of either flag as the end, disarmed and left a live match.
 
     What the flags do in the recorded traces (first frame, then changes):
     - over2 is the end-of-match flag: 0 at tick 1 everywhere; E10 match 1 (online Arena) 0 -> 1 on both slots at
@@ -690,8 +695,11 @@ class RunFeed:
       without either flag (live runs do not play Sandbox)."""
 
     def __init__(self, feed: Any, *, stop_file: Path | None = None, idle_s: float = 30.0,
-                 actuator: ScreenActuator | None = None, until: Callable[[], bool] | None = None) -> None:
+                 actuator: ScreenActuator | None = None, until: Callable[[], bool] | None = None,
+                 confirm_n: int = 3, confirm_s: float = 0.5) -> None:
         self.feed = feed
+        self.confirm_n = max(1, int(confirm_n))
+        self.confirm_s = max(0.0, float(confirm_s))
         self.stop_file = stop_file
         self.idle_s = float(idle_s)
         self.actuator = actuator
@@ -704,6 +712,10 @@ class RunFeed:
         self.end_detail: str | None = None
         self._lives_seen: set[int] = set()
         self._flags_first: dict[tuple[int, str], bool] = {}  # (slot, flag) -> set on the slot's first frame
+        # slot -> [first tick, last tick, snapshots, first description] of a game-over candidate not yet confirmed
+        self._cand: dict[int, list[Any]] = {}
+        self._over1_last: dict[int, bool] = {}
+        self.notes: list[str] = []  # pulses ignored (one line each, capped at NOTES_MAX)
 
     def __getattr__(self, name: str) -> Any:
         if name == "feed":
@@ -718,8 +730,20 @@ class RunFeed:
                 self.actuator.disarm(f"{why} ({detail})" if detail else why)
         return True
 
+    NOTES_MAX = 50
+    TICKS_PER_SECOND = 60  # = loop.TICKS_PER_SECOND (trace time of a frame tick)
+
+    def _note(self, line: str) -> None:
+        if len(self.notes) < self.NOTES_MAX:
+            self.notes.append(line)
+        elif len(self.notes) == self.NOTES_MAX:
+            self.notes.append("... further pulses not listed")
+
     def _game_over(self, st: Any) -> str | None:
-        """The newest snapshot's game-over frame, described, or None."""
+        """The game-over candidate confirmed by the newest snapshot, described, or None. A candidate = a slot's over2
+        risen during the run or its lives at 0 after they were seen above 0; confirmed once it held on ``confirm_n``
+        consecutive snapshots (a snapshot repeating the slot's last frame tick is not counted) spanning at least
+        ``confirm_s`` of trace time. over1 rising is only noted."""
         snap = getattr(getattr(st, "estimate", None), "snapshot", None)
         frames = getattr(snap, "frames", None) or {}
         for s in sorted(frames):
@@ -729,12 +753,32 @@ class RunFeed:
             if lives is not None and lives > 0:
                 self._lives_seen.add(s)
             o1, o2 = f.get("over1"), f.get("over2")
-            rose = False
-            for name, v in (("over1", o1), ("over2", o2)):
-                first = self._flags_first.setdefault((s, name), bool(v))
-                rose = rose or (bool(v) and not first)  # 0 -> 1 during the run; set from the first frame: ignored
-            if rose or (lives is not None and lives <= 0 and s in self._lives_seen):
-                return f"game over at tick {getattr(fr, 'tick', '?')}: slot {s} lives {lives}, over1 {o1} over2 {o2}"
+            tick = getattr(fr, "tick", None)
+            if tick is None:
+                tick = getattr(snap, "tick", None)
+            what = f"slot {s} over1 {o1} over2 {o2} lives {lives}"
+            b1 = bool(o1)
+            if b1 and self._over1_last.get(s) is False:  # 0 -> 1 during the run: never a game over
+                self._note(f"game-over flag pulse ignored at tick {tick}: {what} (over1 never ends the run)")
+            self._over1_last[s] = b1
+            first = self._flags_first.setdefault((s, "over2"), bool(o2))
+            cand = (bool(o2) and not first) or (lives is not None and lives <= 0 and s in self._lives_seen)
+            c = self._cand.get(s)
+            if not cand:
+                if c is not None:
+                    del self._cand[s]
+                    self._note(f"game-over flag pulse ignored at tick {c[0]}: {c[3]} (held {c[2]} snapshot(s) to "
+                               f"tick {c[1]}, gone at tick {tick})")
+                continue
+            t = tick / self.TICKS_PER_SECOND if isinstance(tick, (int, float)) else float(self.feed.clock())
+            if c is None:
+                c = self._cand[s] = [tick, tick, 0, what, t]
+            if c[2] == 0 or tick is None or tick != c[1]:
+                c[1] = tick
+                c[2] += 1
+            if c[2] >= self.confirm_n and t - c[4] >= self.confirm_s - 1e-9:
+                return (f"game over at tick {c[0]}: slot {s} lives {lives}, over1 {o1} over2 {o2} "
+                        f"(held {c[2]} snapshots to tick {tick})")
         return None
 
     @property
@@ -759,7 +803,7 @@ class RunFeed:
         self.t_last = self.feed.clock()
         if self.ended is None:
             over = self._game_over(st)
-            if over is not None:  # the actuator is disarmed before the loop sees this frame
+            if over is not None:  # confirmed: the actuator is disarmed before the loop sees this frame
                 self._end("match ended", over)
         return st
 
@@ -1257,7 +1301,8 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
             _close_player(lp)
         if on_close is not None:
             on_close()
-    summ.update(ended=ended or rfeed.ended or "time", wall_s=round(time.monotonic() - t0, 2), loop=loop.summary(),
+    summ.update(ended=ended or rfeed.ended or "time", end_detail=rfeed.end_detail, game_over_pulses=list(rfeed.notes),
+                wall_s=round(time.monotonic() - t0, 2), loop=loop.summary(),
                 actuator=enactor.summary(), channel=str(feed.channel), source_kind=str(feed.source_kind),
                 final=final_state(feed))
     if probe:

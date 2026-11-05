@@ -1667,7 +1667,9 @@ def test_arena_ui_end_to_end_menu_rooms_lobby_match_end_rematch_menu_quit(monkey
             self.events.append(("key", name))
 
     monkeypatch.setattr(R, "InProcBackend", Ring)
-    STATES = [_st(100, 150, 150, 0), _st(160, 150, 120, 0), _st(220, 150, 40, 0), _st(280, 150, 0, 1)]
+    # the game over held on 3 snapshots over >= 0.5 s of trace time (RunFeed's confirmation): 280, 310, 340
+    STATES = [_st(100, 150, 150, 0), _st(160, 150, 120, 0), _st(220, 150, 40, 0), _st(280, 150, 0, 1),
+              _st(310, 150, 0, 1), _st(340, 150, 0, 1)]
 
     class Feed:
         channel, source_kind = "ring", "memory"
@@ -1805,7 +1807,7 @@ def test_arena_ui_end_to_end_menu_rooms_lobby_match_end_rematch_menu_quit(monkey
     en = store["enactor"]
     assert en.kw["dry_run"] is False and en.kw["guard"].ok and en.kw["log_path"] == str(sdir / "act.jsonl")
     assert en.kw["field_map"].rect == (0.0, 240.0, 0.0, 320.0) and en.ui is ui and en.closed == 1
-    assert [t for t, _a in en.submitted] == [100, 160, 220, 280] and store["loop"].stops == [None] * 4
+    assert [t for t, _a in en.submitted] == [100, 160, 220, 280, 310, 340] and store["loop"].stops == [None] * 6
     assert en.actuator.disarmed and reader.closed == 1 and ui.closed == 1
     # the session dir: the once file (the match started), the summary (session, ui, arena blocks), the reading
     once = json.loads((sdir / "nav" / "arena_once.json").read_text())
@@ -1814,7 +1816,8 @@ def test_arena_ui_end_to_end_menu_rooms_lobby_match_end_rematch_menu_quit(monkey
     summ = json.loads((sdir / "summary.json").read_text())
     assert summ["ended"] == "match ended" and summ["final"]["result"] == "win" and summ["guard"]["ok"]
     assert summ["ui"]["stop_hook_hits"] == 0 and summ["ui"]["field_map"]["slot"] == 0 and summ["armed"] is True
-    assert summ["session"]["cmd"] == "arena" and summ["session"]["actions"] == 4
+    assert summ["session"]["cmd"] == "arena" and summ["session"]["actions"] == 6
+    assert summ["end_detail"].startswith("game over at tick 280: slot 0") and summ["game_over_pulses"] == []
     block = summ["arena"]
     assert block["entered"] and block["lobby_reached"] and block["left"] == "ok" and block["quit"] == "term"
     assert block["result"] == "win" and block["loadout"] == list(LOADOUT) and block["stop"] is None
