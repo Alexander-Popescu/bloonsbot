@@ -93,3 +93,55 @@ def test_r17_eco_stops_at_the_reserve():
     # past its until the reserve no longer holds
     spent, _ = _eco_spend(ThreatReserve(1900.0, "p", "Blimp", 18, until=17000), 3803.0)
     assert 3803.0 - spent < 90.0
+
+
+def _vuln(key: str, spacing: str, cost: float, verdict: str) -> SimpleNamespace:
+    return SimpleNamespace(plan=SimpleNamespace(key=key, spacing=spacing, cost=cost), verdict=verdict)
+
+
+def test_reserve_target_picks_the_next_round_plan_failing_first():
+    from bloonsim.decision.threats import reserve_target
+
+    rp = ReservePlan(round_=18, family="Blimp", share=51.85, p50_cost=2100.0, rate=0.675)
+    rep = SimpleNamespace(vulns=[_vuln("20xPinkGroup1|allout", "allout", 900.0, "dead"),
+                                 _vuln("1xMOABSpaced1|next:18|boost:first", "next:18", 1975.0, "dead"),
+                                 _vuln("1xMOABSpaced1|next:18", "next:18", 1500.0, "held")])
+    assert reserve_target(rep, rp) == ("1xMOABSpaced1|next:18|boost:first", True)
+    rep.vulns[1].verdict = "held"
+    assert reserve_target(rep, rp) == ("1xMOABSpaced1|next:18", False)  # every next-round plan holds: no reserve
+    assert reserve_target(SimpleNamespace(vulns=rep.vulns[:1]), rp) == (None, False)  # his cash pays none
+
+
+def test_player_sets_and_clears_the_reserve():
+    from bloonsim.decision.player import SearchPlayer
+
+    rp = ReservePlan(round_=18, family="Blimp", share=51.85, p50_cost=2100.0, rate=0.675)
+    p = SimpleNamespace(threat_reserve=None, spend_stats={}, orders=[])
+    table = [("up:Dart 3-2->4-2", 1900.0, True, 0), ("place:Ice", 750.0, False, 40), ("up:Ace 2-0->3-0", 2300.0,
+                                                                                         True, 0)]
+    SearchPlayer._set_threat_reserve(p, 18537, 17, rp, {"plan": "1xMOABSpaced1|next:18", "failing": True,
+                                                         "table": table})
+    tr = p.threat_reserve
+    assert (tr.amount, tr.defence, tr.round_, tr.until) == (1900.0, "up:Dart 3-2->4-2", 18, None)
+    assert p.spend_stats["threat_reserve_set"] == 1 and "threat reserve $1900" in p.orders[-1]
+    SearchPlayer._set_threat_reserve(p, 18900, 17, rp, {"plan": "1xMOABSpaced1|next:18", "failing": False,
+                                                        "table": None})  # the defence bought: the plan holds
+    assert p.threat_reserve is None and "cleared" in p.orders[-1]
+
+
+def test_reserve_clears_once_its_round_has_passed():
+    from bloonsim.players.scripted import _Budget
+
+    pl = _Player(ThreatReserve(1900.0, "1xMOABSpaced1|next:18", "Blimp", 18))
+    for rnd, held in ((18, 1900.0), (19, 0.0)):
+        act = Actuation(pl, _Budget(3803.0), [])
+        with threat_reserve_held(SimpleNamespace(tick=20000, round=rnd, send_menu=()), act) as amt:
+            assert amt == held
+    assert pl.threat_reserve is None
+
+
+def test_pro_behaviour_turns_on_the_reserve_and_the_wide_kill_lattice():
+    from bloonsim.decision.behaviour import load_behaviour
+
+    b = load_behaviour("pro")
+    assert b.get("threat.reserve") is True and b.get("kill.wide") is True

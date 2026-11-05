@@ -495,6 +495,25 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
         out.spends.append(("fix", spent, 0))
         if early is not None:
             fix, switched = prefer_plan_step(fix, cands)
+    reserve = None
+    if x.get("reserve") is not None and not survive:
+        # [T6 wiring] behaviour key threat.reserve: the FIX search against the profile's next-round plan alone
+        # (threats.reserve_target), its table read by threats.reserve_from_fix at finish
+        from bloonsim.decision.threats import reserve_target, restrict
+
+        rkey, rfail = reserve_target(rep, x["reserve"]["plan"])
+        reserve = {"plan": rkey, "failing": rfail, "table": None}
+        if rkey is not None and rfail and cands:
+            rforks = x["reserve"].get("forks")
+            if rforks is None:
+                rforks, _ = _cycle_after(x["cycle"], out.spends).grant(int(x["vuln_fix_forks"]), None)
+            past = {"past_break_ticks": int(x["past_break_ticks"])} if x.get("past_break_ticks") else {}
+            rq = run_query(ctx, "FIX", inp.state, dict(me=x["me"], report=restrict(rep, [rkey]), policy=x["policy"],
+                                                      candidates=cands, threats=1, plan_discount=x["plan_discount"],
+                                                      **x["common"], **past),
+                           Budget(rforks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop, notes=notes)
+            reserve["table"] = list(rq.answer.table)
+            out.spends.append(("fix", len(reserve["table"]) + (no_purchase_forks(rq) if past else 0), 0))
     race = None
     race_trace: list[tuple[dict[str, Any], Any]] = []
     if x["race_ok"] and not rep.safe:
@@ -503,6 +522,8 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
     out.answer = rep
     out.extra = {"fix": fix, "early": early, "fix_rep": fix_rep, "switched": switched, "race": race,
                  "race_trace": race_trace}
+    if reserve is not None:
+        out.extra["reserve"] = reserve
     if classes is not None:
         # nothing to act on now: no plan to pre-empt and no fix found (or nothing targeted at all): no danger pause
         preempt = any(r.action == "preempt" and r.plan in classes.targets for r in classes.rows)

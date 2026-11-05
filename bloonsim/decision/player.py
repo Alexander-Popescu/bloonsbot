@@ -793,6 +793,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._kill_sig: tuple | None = None
         self._threat_sig: tuple | None = None
         self._threat_safe = False
+        #: [T6] threats.ThreatReserve: cash eco may not take (actions.threat_reserve_held); behaviour key threat.reserve
+        self.threat_reserve: Any = None
         self._threat_skips = 0
         self._kill_hot = False  # the last kill think found a robust or fragile kill (fork_priority "auto")
         self._cycle: Any = None  # forkpool.CycleBudget of the current decision cycle
@@ -846,6 +848,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: (``kill_pending_reserve``) and the per-match counts of due kill thinks run / skipped (by reason)
         self._kill_gate: Any = None
         self._kill_pending: dict[str, Any] | None = None
+        #: [T4] round -> the kill plans whose burst the executor cancelled this round (never re-sent that round)
+        self._kill_cancelled: dict[int, set[str]] = {}
         self.kill_gate_stats: dict[str, Any] = {"due": 0, "ran": 0, "ran_event": 0, "ran_sell": 0, "skipped": {},
                                                 "found": 0, "sent": 0, "sent_sell": 0, "pending": 0,
                                                 "pending_sent": 0, "pending_dropped": 0}
@@ -3965,6 +3969,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             extra["classes"] = self._threat_class_inputs(obs, opp_cash)  # [dec-threat-classes] decision/threats.py
         # [dec-fork-horizon] the fix grid's forks run past the break (vulnfinder.fix_with_reactions), frozen at prep
         extra["past_break_ticks"] = max(0, int(self.behaviour.get("threat.fork_past_break_ticks", 0) or 0))
+        if not survive and event is None and bool(self.behaviour.get("threat.reserve", False)):
+            # [T6] the profile's p50 plan of the next round (share >= threat.profile_pct): its own FIX search
+            from bloonsim.decision.threats import reserve_plan
+
+            rp = reserve_plan(int(obs.round) + 1, float(self.behaviour.get("threat.profile_pct", 10.0)),
+                              int(self.behaviour.get("threat.profile_min_rushes", 20)))
+            if rp is not None:
+                rforks = None
+                if self._deferred:
+                    rforks, _ = cycle.grant(cfg.vuln_fix_forks, None)
+                    self._reserve("fix", rforks, 0)
+                extra["reserve"] = {"plan": rp, "forks": rforks}
         rec = self._event_rec if self._event_rec is not None and self._event_rec.get("tick") == obs.tick else None
         if rec is None and event is not None and c is not None and c.get("rec") is not None:
             rec = c["rec"]  # a counter-rush re-check: the event's record
@@ -4040,6 +4056,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                    base=base)
         if not survive:
             self._threat_safe = rep.safe
+        if ex.get("reserve") is not None and inp.extra.get("reserve") is not None:
+            self._set_threat_reserve(tick, rnd, inp.extra["reserve"]["plan"], ex["reserve"])
         worst = rep.failing[0] if rep.failing else None
         lives_left = min(((v.outcome or v.base).lives_before - (v.outcome or v.base).lives_lost
                           for v in rep.vulns if (v.outcome or v.base) is not None), default=f["lives"])
@@ -4093,6 +4111,26 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 needed_by = self._needed_by(tv, worst_fix)
         payload = (rep, fix, event, tol, early_accept, needed_by) + ((True,) if react else ())
         self._due.append(_Due(tick + latency, "vuln", payload))
+
+    def _set_threat_reserve(self, tick: int, rnd: int, rp: Any, res: dict[str, Any]) -> None:
+        """[T6] The threat reserve from a threat think (behaviour key ``threat.reserve``): the next round's profile
+        plan in the lattice and failing -> ``threats.reserve_from_fix`` over its own FIX table (the cheapest holding
+        defence, else the fewest lives lost); the plan held (its defence bought) or absent (his cash does not pay
+        it) -> cleared. Held until the reserve's round has passed (``actions.threat_reserve_held`` reads the
+        round; ``until`` None: the next round's end tick is not known in advance)."""
+        from bloonsim.decision.threats import reserve_from_fix
+
+        old = self.threat_reserve
+        tr = None
+        if res.get("plan") is not None and res.get("failing") and res.get("table"):
+            tr = reserve_from_fix(res["table"], str(res["plan"]), rp)
+        self.threat_reserve = tr
+        if tr is not None and (old is None or old.amount != tr.amount or old.plan != tr.plan):
+            self.spend_stats["threat_reserve_set"] = self.spend_stats.get("threat_reserve_set", 0) + 1
+            self.orders.append(f"t{tick} r{rnd} threat reserve ${tr.amount:.0f} for {tr.plan} ({tr.family} "
+                               f"{rp.share:.1f} % of round {tr.round_}): {tr.defence}")
+        elif tr is None and old is not None:
+            self.orders.append(f"t{tick} r{rnd} threat reserve cleared ({'held' if res.get('plan') else 'no plan'})")
 
     def _trigger_args(self, obs: "Observation", event: Any, plans: Sequence[Any]) -> dict[str, Any]:
         """The arming trigger of this think (``react_trigger``; DESIGN.md "Reaction triggers"): "class" = the bloon
@@ -4738,11 +4776,54 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                          + (f", spaced {list(a.offsets)}" if a.offsets else ", all-out"), k.cost)
         return k
 
+    def _kill_burst_cancelled(self, obs: "Observation", r: Any) -> None:
+        """[T4] The executor cancelled a kill order's burst whole (``live.actuate.KillBurstGuard``: an input slipped
+        more than ``burst.SLIP_CANCEL_S``; every later send of it comes back ``dropped: burst cancelled: ...``): the
+        order in progress (made at or before the result's ticket) and the pending kill end, their plans are
+        remembered as cancelled for this round (never re-sent this round; the kill gate's failure memory, so the
+        next kill scan picks a fresh verdict) and the kill think is due now. Later results of the same burst find
+        no order and only count."""
+        st = self.kill_gate_stats
+        st["burst_cancel_results"] = st.get("burst_cancel_results", 0) + 1
+        t_res = getattr(getattr(r, "ticket", None), "tick", None)
+        keys: set[str] = set()
+        k = self._kill
+        if k is not None and (t_res is None or int(k.created) <= int(t_res)):
+            keys.add(str(k.label))
+            self.orders.append(f"t{obs.tick} r{obs.round} kill cancelled {k.label}: the executor cancelled its burst "
+                               f"({k.issued} of {k.issued + len(k.sends)} sends issued; {str(r.reason)[:100]})")
+            self._option_row(obs, "end", "send_plan", SendPlanAction.of(k).key, k.gate, "cancelled: burst slipped",
+                             k.cost)
+            self._kill = None
+        if self._kill_pending is not None:
+            keys.add(str(self._kill_pending["plan"].key))
+            self._drop_kill_pending(obs, "burst cancelled")
+        if not keys:
+            return
+        st["burst_cancelled"] = st.get("burst_cancelled", 0) + 1
+        self._kill_cancelled.setdefault(int(obs.round), set()).update(keys)
+        gate = self._kill_gate
+        if gate is not None and isinstance(getattr(gate, "failed", None), dict):
+            for key in keys:
+                gate.failed.setdefault(key, 0)
+        self._kill_sig = None
+        self._next_kill = int(obs.tick)
+
     def _kill_orders(self, obs: "Observation", act: Actuation) -> bool:
         """Rung 3: the kill order in progress (:class:`.actions.SendPlanAction`). True while an order is out (the
         caller holds eco and line steps); an expired or fully issued order ends here (its option's end row)."""
         k = self._kill
         if k is None:
+            return False
+        if k.issued == 0 and str(k.label) in self._kill_cancelled.get(int(obs.round), ()):
+            # [T4] the same plan as a burst the executor cancelled this round: not re-sent, re-think now
+            self.kill_gate_stats["cancelled_resend"] = self.kill_gate_stats.get("cancelled_resend", 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill dropped {k.label}: its burst was cancelled this round")
+            self._option_row(obs, "end", "send_plan", SendPlanAction.of(k).key, k.gate, "dropped: cancelled this round",
+                             k.cost)
+            self._kill = None
+            self._kill_sig = None
+            self._next_kill = obs.tick
             return False
         a = SendPlanAction.of(k)
         if obs.tick > k.expires or not k.sends:
@@ -4957,6 +5038,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         for r in inbox:
             m.record(r, tick)
             if r.status != "ok":
+                if "burst cancelled" in str(r.reason or "")[:40]:
+                    self._kill_burst_cancelled(obs, r)
                 self._enact_release(r.action)
         for a in m.check_state(obs):
             self._enact_release(a)

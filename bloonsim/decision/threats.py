@@ -295,6 +295,22 @@ def reserve_from_fix(table: Sequence[tuple[str, float, bool, int]], plan: str, r
                          until=until)
 
 
+def reserve_target(rep: Any, rp: ReservePlan) -> tuple[str | None, bool]:
+    """[T6 wiring] The threat report's plan the reserve is searched for: a next-round plan of ``rp.round_``
+    (``rushes.upcoming_threat_plans``: in the lattice only when his cash plus the payouts until then pays it, and only
+    of the families that round's profile rushes with >= 10 %, ``due_families``), the cheapest failing one, else the
+    cheapest. Returns (its key, whether it fails); (None, False) when the lattice has no such plan."""
+    from bloonsim.decision.rushes import upcoming_round
+    from bloonsim.decision.vulnfinder import NOT_HELD
+
+    vs = [v for v in getattr(rep, "vulns", ()) or () if upcoming_round(v.plan) == int(rp.round_)]
+    if not vs:
+        return None, False
+    failing = [v for v in vs if v.verdict in NOT_HELD and v.verdict != "error"]
+    pick = min(failing or vs, key=lambda v: (float(getattr(v.plan, "cost", 0.0) or 0.0), v.plan.key))
+    return pick.plan.key, bool(failing)
+
+
 __all__ = ["ACTIONS", "CLASSES", "ClassDecision", "ReservePlan", "ThreatClass", "ThreatInputs", "ThreatReserve",
            "affordable_at", "classify", "decide", "due_families", "family_shares", "needed_by", "plan_round",
-           "react_window", "reserve_from_fix", "reserve_plan", "restrict"]
+           "react_window", "reserve_from_fix", "reserve_plan", "reserve_target", "restrict"]

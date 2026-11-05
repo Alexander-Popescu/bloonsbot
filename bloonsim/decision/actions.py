@@ -1052,6 +1052,10 @@ def threat_reserve_held(obs: "Observation", act: Actuation) -> Iterator[float]:
     tr = getattr(p, "threat_reserve", None)
     amt = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
     until = getattr(tr, "until", None) if tr is not None else None
+    rnd, r_res = getattr(obs, "round", None), getattr(tr, "round_", None) if tr is not None else None
+    if rnd is not None and r_res is not None and int(rnd) > int(r_res):  # the reserve's round has passed
+        p.threat_reserve = None
+        amt = 0.0
     if amt <= 0 or (until is not None and int(obs.tick) >= int(until)):
         yield 0.0
         return
