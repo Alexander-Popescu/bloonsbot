@@ -58,7 +58,9 @@ def test_minimal_moab_class_plans(gd):
     r18 = _keys(opponent_plans(_state(gd, 18, boost_uses_left=1), ME, gd, cash=10000.0, minimal=True, **kw))
     assert "1xMOABSpaced1|allout" in r18 and not any(k.startswith("1xBFB") for k in r18), r18
     r17 = _keys(opponent_plans(_state(gd, 17, boost_uses_left=1), ME, gd, cash=10000.0, minimal=True, **kw))
-    assert not any(k.startswith(("1xMOAB", "1xBFB", "1xZOMG")) for k in r17), r17
+    assert not any(k.startswith(("1xMOAB", "1xBFB", "1xZOMG")) and "|next:" not in k for k in r17), r17
+    # [T6] round 17: the round-18 MOAB (Blimp 56 of 108 pro rushes) bought at the next round's start
+    assert "1xMOABSpaced1|next:18" in r17 and not any(k.startswith(("1xBFB", "1xZOMG")) for k in r17), r17
     # no Bloon Boost left: the unboosted ones only
     nob = _keys(opponent_plans(_state(gd, 22, boost_uses_left=0), ME, gd, cash=10000.0, minimal=True, **kw))
     assert "1xMOABGroup1|allout" in nob and not any("boost" in k for k in nob), nob

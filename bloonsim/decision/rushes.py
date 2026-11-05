@@ -1286,6 +1286,65 @@ _NO_CAMO = "<camo>"
 _DAMAGE: dict[tuple, object] = {}
 
 
+#: [T6] the spacing name prefix of :func:`upcoming_threat_plans` (``next:<round>``): the round the plan's sends unlock
+UPCOMING_SPACING = "next:"
+
+
+def next_round_delay_s(state: "MatchState") -> float | None:
+    """Seconds until the next round starts by the earliest pending round timer (``RoundState.timers``; an upper
+    bound: the round may also start as soon as both fields complete); None without a pending timer."""
+    rs = state.round
+    pending = [float(t.threshold) - float(t.elapsed) for t in rs.timers if int(t.round) > int(rs.current)]
+    return max(0.0, min(pending)) if pending else None
+
+
+def upcoming_threat_plans(state: "MatchState", sender: int, gd: "GameData", *, cash: float,
+                          income: float | None = None, powers: PowerAvail | None = None,
+                          families: Iterable[str] | None = None, horizon_s: float = 6.0,
+                          bloons: Sequence[str] = MINIMAL_BLOONS, boost_variants: bool = False) -> list[RushPlan]:
+    """[T6, OVERHAUL_PLAN_2026-11-05 §2.4] The threat lattice's MOAB-class plans of the **next** round: one send of
+    each bloon of ``bloons`` that unlocks at the sender's round + 1 (E10 match 6: the MOAB unlocks at round 18; at
+    t18537, round 17, his $1,975 paid it and the 12-plan lattice had none until t19350), with and without his Bloon
+    Boost, bought at the next round's start (:func:`next_round_delay_s`, the spacing ``next:<round>``) when his cash
+    plus the payouts until then (and ``horizon_s`` after) pays it. ``families``: only the bloons whose rush family
+    (``dataset_tables.family_of``) is in it (the pro profile's families of that round with share >= pct,
+    ``threats.due_families``); None = every MOAB-class bloon. No pending round timer: no plan."""
+    from bloonsim.analysis.sends import catalogue, sender_view
+
+    delay = next_round_delay_s(state)
+    if delay is None:
+        return []
+    rnd = int(state.sides[sender].round.round) + 1
+    fams = None if families is None else set(families)
+    if fams is not None:
+        from bloonsim.trace.dataset_tables import family_of
+
+        bloons = tuple(b for b in bloons if family_of(b) in fams)
+    if not bloons:
+        return []
+    cat = tuple(v for v in catalogue(state, sender, gd, round=rnd, modifiers=((False, False),))
+                if v.bloon in bloons and int(v.unlock_round) == rnd)
+    if not cat:
+        return []
+    view = sender_view(state, sender, gd, cash=cash, income=income)
+    pw = powers if powers is not None else PowerAvail.from_state(state, sender, gd, variants=boost_variants)
+    sp = SpacingOption(f"{UPCOMING_SPACING}{rnd}", start_delay_s=float(delay))
+    lat = Lattice(rnd, view.cash, view, cat, pw, (sp,), horizon_s=float(delay) + float(horizon_s),
+                  max_variants=None, max_pairs=0)
+    return lat.minimal_plans(bloons)
+
+
+def upcoming_round(plan: RushPlan) -> int | None:
+    """The round of an :func:`upcoming_threat_plans` plan (its spacing ``next:<round>``), else None."""
+    sp = str(getattr(plan, "spacing", "") or "")
+    if not sp.startswith(UPCOMING_SPACING):
+        return None
+    try:
+        return int(sp[len(UPCOMING_SPACING):])
+    except ValueError:
+        return None
+
+
 def board_camo_detection(state: "MatchState", side: int, gd: "GameData") -> str:
     """[dec-powers] Camo detection of ``side``'s board: ``all`` (every tower that pops something sees camo itself:
     a camo flag changes none of its targets), ``some``, ``none`` (no popping tower sees camo; a village's radar is not
