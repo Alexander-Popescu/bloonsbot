@@ -2365,3 +2365,56 @@ def test_a_boost_without_a_burst_send_behind_it_is_one_click(rig_factory):
     r = rig.run(ActivatePower("BloonPower_ImprovedBoost"))
     assert r.status == "ok", r.reason
     assert _steps(r) == ["power BloonPower_ImprovedBoost"] and g.scroll == 0
+
+
+class _Snap:
+    """A minimal UI snapshot: ``widgets``, ``find(pred=)``, a fixed ``covered_by`` answer."""
+
+    def __init__(self, widgets, cover=None):
+        self.widgets, self.cover, self.tick = list(widgets), cover, 1
+
+    def find(self, pred=None, cls=None):
+        return [w for w in self.widgets if (pred is None or pred(w)) and (cls is None or w.cls == cls)]
+
+    def covered_by(self, w):
+        return self.cover
+
+
+def _sw(cls, name, path, rect=(0.0, 0.0, 20.0, 20.0), kind="widget", **extra):
+    return SimpleNamespace(cls=cls, name=name, path=tuple(path), rect=rect, visible=True, enabled=True, kind=kind,
+                           button=True, touch=True, screen_index=0, extra=extra)
+
+
+def test_ability_icon_under_a_child_widget_outside_the_shop_screen():
+    """[E10 match 9b] all 15 MOAB Assassin uses were refused: the three CAbilityButtons' own sprite read
+    tower_thumbs_box. The ability bar is searched anywhere in the tree and the icon read from a widget under the
+    button; a box-only bar is still refused (no guessed button)."""
+    p = _planner(FakeClient("left"))
+    hud = _sw("CAbilityBar", "", ("CGameScreen", "bar"), kind="screen")
+    other = _sw("CAbilityButton", "Ability", ("CGameScreen", "bar", "b0"), sprite="tower_thumbs_box")
+    other_icon = _sw("CSprite", "", ("CGameScreen", "bar", "b0", "i"), sprite="farm_icon")
+    mine = _sw("CAbilityButton", "Ability", ("CGameScreen", "bar", "b1"), sprite="tower_thumbs_box")
+    mine_icon = _sw("CSprite", "", ("CGameScreen", "bar", "b1", "i"), sprite="artillery_icon")
+    s = _Snap([hud, other, other_icon, mine, mine_icon])
+    assert p.ability_button(s, "MortarTower") is mine
+    assert p.ability_button(_Snap([hud, other, mine]), "MortarTower") is None
+
+
+def test_a_page_chevron_over_an_off_page_send_cell_is_no_blocker_when_locating_it():
+    """[E10 match 9b] 35 PinkGroup1 sends refused 'page to PinkGroup1: ...PrevPage drawn over the target: not
+    clicked': the page turn only locates the cell, so a chevron drawn over it does not stop the paging; any other
+    cover (and the cell click itself) still aborts."""
+    p = _planner(FakeClient("left"))
+    root = ("CGameScreen", "CGameHudScreen_Tablet", "CBloonSpawningScreen_Tablet")
+    cell = _sw("CBloonButton", "BloonSet", root + ("c9",))
+    prev = _sw("CSpriteButton", "PrevPage", root + ("PrevPage",))
+    snap = _Snap([cell, prev], cover=prev)
+    p._snap_run = lambda sent=False: snap
+    p._settle = lambda what="": None
+    p._window_check = lambda *a, **k: None
+    assert p._clear(None, lambda s: cell, None, "page to PinkGroup1", page_cover_ok=True) == (snap, cell, False)
+    with pytest.raises(UIAbort, match="PrevPage drawn over the target"):
+        p._clear(None, lambda s: cell, None, "page to PinkGroup1")
+    snap.cover = _sw("CSpriteButton", "Sell", ("CGameScreen", "x"))
+    with pytest.raises(UIAbort, match="drawn over the target"):
+        p._clear(None, lambda s: cell, None, "page to PinkGroup1", page_cover_ok=True)

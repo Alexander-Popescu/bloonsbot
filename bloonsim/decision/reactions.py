@@ -947,6 +947,8 @@ class ReactionPolicy:
         self._cls: dict[str, str] = {}
         self.last_lives: int | None = None
         self.triggered_at: int | None = None
+        #: [react-eco] the response fired on the opponent's eco stream: targeting only until a rush or a leak
+        self.eco_only = False
         self.fired = False
         #: keys of the reactions whose actions went out in the current response (a re-arming during the response
         #: does not issue them again: :meth:`arm`)
@@ -1028,6 +1030,15 @@ class ReactionPolicy:
         if any(str(name) not in ECO_GROUP_SETS for _, _, name in self.window):
             return False
         return sum(w[1] for w in self.window) < cap
+
+    def _rush_now(self, leak: bool) -> bool:
+        """[react-eco] A rush now: a leak (``on_leak``), or the window holds the trigger and is not the eco stream."""
+        if self.cfg.on_leak and leak:
+            return True
+        if not self.window:
+            return False
+        fires, why = self._fires()
+        return fires and not why.startswith("eco_stream")
 
     def _fires(self) -> tuple[bool, str]:
         """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition, or the
@@ -1368,10 +1379,16 @@ class ReactionPolicy:
                 else:
                     self.log.append(PolicyLog(t, f"cash wait expired {r.key}"))
             self.cash_wait = keep
+        if getattr(self, "eco_only", False) and self._rush_now(leak):
+            # [react-eco] the eco stream became a rush (a spaced set, regrow / camo, MOAB class, RBE at the cap) or a
+            # leak: the reactions skipped as eco-only fire now (they were never counted as fired)
+            self.eco_only = False
+            if self.fired:
+                self.fired = False
+                self.log.append(PolicyLog(t, f"eco stream became a rush (leak={leak}): full reaction"))
         if not self.fired:
             self.fired = True
-            if getattr(self, "eco_only", False) and not self.eco_stream():
-                self.eco_only = False  # the window became a rush (a spaced set, a dearer class): react in full
+            skipped: set[str] = set()
             # the power gate (Trigger.power_*): powers wait for the judged rush, the other reactions go out now
             gated = self.trigger.powers_gated and not self._power_fires()[0]
             wait = []
@@ -1381,6 +1398,7 @@ class ReactionPolicy:
                 if getattr(self, "eco_only", False) and not (
                         r.actions and all(type(a).__name__ == "SetTargeting" for a in r.actions)):
                     self.log.append(PolicyLog(t, f"eco stream: {r.key} not bought"))
+                    skipped.add(r.key)
                     continue
                 if gated and r.kind == "power":
                     wait.append(r)
@@ -1393,7 +1411,8 @@ class ReactionPolicy:
                     continue
                 enqueue(r)
             self.power_wait = tuple(wait)
-            self.fired_keys = self.fired_keys | {r.key for r in self.armed if r not in self.power_wait}
+            self.fired_keys = self.fired_keys | {r.key for r in self.armed
+                                                 if r not in self.power_wait and r.key not in skipped}
             if wait:
                 self.log.append(PolicyLog(t, f"powers wait {reaction_set_key(wait)}"))
         elif self.power_wait:
