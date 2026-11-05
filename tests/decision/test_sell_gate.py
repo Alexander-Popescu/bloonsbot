@@ -238,8 +238,9 @@ def test_bananas_before_eco_in_the_decision(gd):
     assert obs.my_board.collectables
     out = p._spend(obs, (), ())
     kinds = [q.kind for q in out]
-    assert "collect" in kinds and "send" in kinds
-    assert kinds.index("collect") < kinds.index("send")
+    assert "collect" in kinds
+    if "send" in kinds:  # [farm.first, 2026-11-05] the farm rung may spend the eco cash: no send then
+        assert kinds.index("collect") < kinds.index("send")
     assert kinds[0] == "collect"  # before the line step too: only a rush reaction goes first
 
 
