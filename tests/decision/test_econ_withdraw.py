@@ -151,3 +151,31 @@ def test_planner_withdraw_candidate_and_its_rung():
     assert [q.kind for q in act.out] == ["withdraw", "upgrade"] and act.budget.free == 1300.0
     assert p._bank_ledger.balances[64] == 0.0
     assert any("econ: withdraw Bank#64 $4,000 (funds BananaFarm#7 2-4)" in o for o in p.orders)
+
+
+def test_withdraw_at_any_time_candidate_and_its_rung():
+    """Owner 2026-11-05 "able to withdraw at any time": 'withdraw:64+65:cash' exists whenever a bank holds a
+    balance (no buy, no cap, no need); the rung emits the withdrawals alone."""
+    from bloonsim.decision import actions as A
+    from bloonsim.decision import econ as E
+    from bloonsim.decision.econ import BankLedger
+    from bloonsim.match.actions import WithdrawBank
+
+    assert E.withdraw_cash_move({64: 0.0}) is None
+    w = E.withdraw_cash_move({64: 1200.0, 65: 3000.0, 66: 0.0})
+    assert w.key == "withdraw:65+64:cash" and w.cost == 0.0 and w.then == (WithdrawBank(64),)
+    assert E.fork_plan(w, 100, 48) == ((148, WithdrawBank(65)), (148, WithdrawBank(64)))
+    banks = [NS(id=64, type_name="BananaFarm", p1=0, p2=3), NS(id=65, type_name="BananaFarm", p1=2, p2=3)]
+    v = E.EconVerdict(tick=1100, round=13, best=w, values=[E.MoveValue(E.EconMove("hold", "hold"), 1.0),
+                                                              E.MoveValue(w, 9000.0)], horizon_tick=3500,
+                      sig=(13, ()))
+    p = _econ_player(v, banks)
+    p.threat_reserve = None
+    p._bank_ledger = BankLedger(balances={64: 1200.0, 65: 3000.0}, caps={64: 5000.0, 65: 5000.0},
+                                since={64: 5, 65: 5}, round=13)
+    obs = NS(tick=1100, round=13)
+    ex = NS(responding=False, fix="", holding=False)
+    act = _act(p, 100.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "upgrade"
+    assert [q.action for q in act.out] == [WithdrawBank(65), WithdrawBank(64)]
+    assert p._bank_ledger.total() == 0.0

@@ -1604,7 +1604,8 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
             seq = (m.action,) + tuple(getattr(m, "then", ()) or ())
             ups = [a for a in seq if not isinstance(a, (SellTower, WithdrawBank))]
             t = towers.get(int(getattr(ups[0], "tower_id", -1))) if ups else None
-            if t is None or (m.before is not None and (int(t.p1), int(t.p2)) != (int(m.before[1]), int(m.before[2]))):
+            only_withdraw = not ups and all(isinstance(a, WithdrawBank) for a in seq)  # withdraw:<ids>:cash
+            if not only_withdraw and (t is None or (m.before is not None and (int(t.p1), int(t.p2)) != (int(m.before[1]), int(m.before[2])))):
                 return ""  # the farm changed since the think
             if any(isinstance(a, (SellTower, WithdrawBank)) and int(a.tower_id) not in towers for a in seq):
                 return ""  # a farm to sell / a bank to withdraw is gone

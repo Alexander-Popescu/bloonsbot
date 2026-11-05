@@ -493,6 +493,21 @@ def withdraw_moves(moves: Sequence[EconMove], banks: dict[int, float], free: flo
     return out
 
 
+def withdraw_cash_move(banks: dict[int, float]) -> EconMove | None:
+    """[owner 2026-11-05: "the bot is able to withdraw at any time"] ``withdraw:<ids>:cash``: every bank with a
+    balance withdrawn now, nothing bought (the cash in hand vs the balance kept compounding in the bank: the forks
+    value both against hold). None without a balance."""
+    from bloonsim.match.actions import WithdrawBank
+
+    acts = [WithdrawBank(int(t)) for t, b in sorted(banks.items(), key=lambda kv: (-kv[1], kv[0])) if b > 0]
+    if not acts:
+        return None
+    got = sum(b for b in banks.values() if b > 0)
+    ids = "+".join(str(a.tower_id) for a in acts)
+    return EconMove("farm", f"withdraw:{ids}:cash", 0.0, acts[0], f"withdraw Bank#{ids} ${got:,.0f}",
+                    then=tuple(acts[1:]))
+
+
 def terminal_value(o: Any, *, rate: float, r_rem: float, p_rem: float, collect_rate: float,
                    income_mult: float = 1.0, sell: bool = False) -> float:
     """V's fork part: ``cash_H + (uncollected + expired) x collect_rate + bank_H + income_H x P_rem + farm_rate x
@@ -750,7 +765,11 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         limit = int(starts[int(k["wait_rounds"])]) if len(starts) > int(k["wait_rounds"]) else H
         now, later = split_moves(inp.moves, inp.free, inp.reserves)
         if k.get("withdraw") and inp.banks:
-            now = now + withdraw_moves(later, {int(t): float(b) for t, b in inp.banks}, inp.free, inp.reserves)
+            bk = {int(t): float(b) for t, b in inp.banks}
+            now = now + withdraw_moves(later, bk, inp.free, inp.reserves)
+            wc = withdraw_cash_move(bk)
+            if wc is not None:
+                now.append(wc)
         waits: list[EconMove] = []
         if "wait" in k["moves"]:
             for m in sorted(later, key=lambda m: (m.cost, m.key)):
