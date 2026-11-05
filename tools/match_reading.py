@@ -887,6 +887,7 @@ def read_logs(sess: dict[str, Any], *, missing: str | None = None) -> dict[str, 
                          "latency": loop_latency(lat)}
     R["result"] = ("win" if winner == slot else "loss") if winner is not None else "unknown"
     R["classification"] = classify(R)
+    R["verdicts"] = verdicts(R)
     return R
 
 
@@ -950,12 +951,311 @@ def read_match(trace: str | Path | None = None, session: str | Path | None = Non
     R["fork_agreement"] = (fork_agreement(tpath, sess["paths"].get("decision"), slot, fatal, ctx.gd)
                            if sess is not None and any(r.get("type") == "fork" for r in dec) else None)
     R["classification"] = classify(R)
+    R["verdicts"] = verdicts(R)
     return R
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# 7. verdicts vs reality (the overhaul plan's section 6 measures; log + trace arithmetic, nothing re-simulated)
+# ------------------------------------------------------------------------------------------------------------------
+#: a kill order is a true kill when his recorded lives lost reach this share of the finder's predicted lives taken
+KILL_TRUE_FRAC = 0.5
+#: a kill order's recorded window: its first landed send to its last landed send plus this many ticks (travel)
+KILL_WINDOW_TAIL = 1800
+#: the scan's ``max_loss`` when the header does not log one (``player._scan_param("max_loss", 10)``)
+SCAN_MAX_LOSS = 10
+_KILL_ORDER = re.compile(r"^t(?P<t>\d+) r(?P<r>\d+) kill (?P<label>\S+\|\S*) \$(?P<cost>\d+)")
+_KILL_ISSUED = re.compile(r"^t(?P<t>\d+) r\d+ kill issued (?P<label>\S+?): ")
+_SCAN_FORECAST = re.compile(r"^t(?P<t>\d+) r(?P<r>\d+) scan: .*?the board loses (?P<lost>\d+) of (?P<of>\d+) lives"
+                            r"(?P<dead> \(dead at t\d+\))? \[forecast t(?P<f>\d+), (?P<n>\d+) ticks\] -> (?P<then>.*)$")
+_BLOONSET = re.compile(r"bloonset='(?P<b>[^']+)'")
+_DEFEND = re.compile(r"defend (?P<label>\S+) \$(?P<cost>\d+)")
+
+
+def plan_sets(label: str) -> dict[str, int]:
+    """``20xBlackSpaced1+4xWhiteSpaced1|human|boost:first`` -> {BlackSpaced1: 20, WhiteSpaced1: 4} (``+c`` / ``+r``
+    modifiers dropped: the act row names the bloonset)."""
+    out: dict[str, int] = {}
+    for part in label.split("|")[0].split("+"):
+        m = re.match(r"(\d+)x(\S+)", part)
+        if m:
+            out[m.group(2)] = out.get(m.group(2), 0) + int(m.group(1))
+    return out
+
+
+def _act_why(a: dict[str, Any]) -> str | None:
+    return next((g["why"] for g in a.get("gaps") or () if g.get("why")), None)
+
+
+def _drop_kind(a: dict[str, Any]) -> str | None:
+    reason = str(a.get("reason") or "")
+    if reason.startswith("burst cancelled") or "burst cancelled" in reason[:40]:
+        return "burst cancelled"
+    if a.get("dropped") or reason.startswith("dropped"):
+        for k in ("superseded", "stale", "burst cancelled"):
+            if k in reason:
+                return k
+        return "dropped"
+    return None
+
+
+def _his_inputs(rec: dict[str, Any], side: int, lo: int, hi: int) -> list[str] | None:
+    """His recorded placements / upgrades / sells / powers in frames ``lo..hi`` (the D5 record's derived inputs, the
+    same frames ``kill_truth.defender_inputs`` diffs); None without a trace."""
+    if rec.get("kind") == "session logs":
+        return None
+    out = []
+    for a in rec.get("actions") or ():
+        if int(a.get("p", -1)) != side or str(a.get("type")) not in DEFENSIVE_KINDS or a.get("tick") is None:
+            continue
+        if lo <= int(a["tick"]) <= hi:
+            extra = ", ".join(f"{k} {a[k]}" for k in ("tower", "tower_type", "tower_id", "path", "power", "upgrade")
+                              if a.get(k) is not None)
+            out.append(f"t{a['tick']} {a['type']}" + (f" ({extra})" if extra else ""))
+    return out
+
+
+def verdicts(R: dict[str, Any]) -> dict[str, Any] | None:
+    """Section 7: the kill orders, the scan forecasts and the eco sends of the logs against the recorded lives (the
+    trace's lives series, or the decision rows' in logs-only mode). None without session logs."""
+    sess = R.get("session")
+    if sess is None:
+        return None
+    dec, act = sess["decision"], sess["actuation"]
+    rec, slot = R["record"], int(R["slot"])
+    off = int(rec.get("tick_offset", 0) or 0)
+
+    def frame(t: Any) -> int:
+        return int(t) + off - 1
+
+    mine, his = rec["lives"].get(str(slot)) or [], rec["lives"].get(str(1 - slot)) or []
+
+    def lost(series: Sequence[Sequence[int]], lo: int, hi: int) -> int | None:
+        a, b = lives_at(series, lo - 1), lives_at(series, hi)
+        return None if a is None or b is None else max(0, a - b)
+
+    rows = [r for r in dec if r.get("type") == "decision" and (r.get("ids") or {}).get("tick") is not None]
+    hdr = next((r for r in dec if r.get("type") == "header"), None) or {}
+    comp = hdr.get("compute") or {}
+    max_loss = int(comp.get("scan_max_loss") or comp.get("max_loss") or SCAN_MAX_LOSS)
+    plans_of: dict[str, set[str]] = {}
+    eco_of: dict[str, set[str]] = {}
+    for r in rows:
+        did = str(r["ids"].get("decision_id") or f"t{r['ids']['tick']}")
+        for e in (r.get("choices") or {}).get("emitted") or ():
+            key = str(e.get("key") or "")
+            if e.get("kind") == "send_plan" and key.startswith("send:"):
+                plans_of.setdefault(did, set()).add(key[5:])
+            elif e.get("kind") == "eco_send" and key.startswith("eco:"):
+                eco_of.setdefault(did, set()).add(key[4:])
+
+    def bloonset(a: dict[str, Any]) -> str | None:
+        m = _BLOONSET.search(str(a.get("action") or ""))
+        return m.group("b") if m else None
+
+    # -- 1. kill orders
+    orders: list[dict[str, Any]] = []
+    issued_at: dict[str, int] = {}
+    for r in rows:
+        for o in r.get("orders") or ():
+            m = _KILL_ORDER.match(o)
+            if m and not any(orr["label"] == m.group("label") and orr["tick"] == int(m.group("t")) for orr in orders):
+                ks = r.get("kill_scan") or {}
+                kd = ks.get("order") or {}
+                sched = kd.get("schedule") or []
+                orders.append({"tick": int(m.group("t")), "round": int(m.group("r")), "label": m.group("label"),
+                               "cost": int(m.group("cost")),
+                               "predicted": ks.get("lives_taken") if ks.get("best") == m.group("label") or
+                               kd.get("label") == m.group("label") else None, "think": ks.get("think"),
+                               "plan_s": round((int(sched[-1][0]) - int(sched[0][0])) / TPS, 2) if sched else None})
+            m = _KILL_ISSUED.match(o)
+            if m:
+                issued_at.setdefault(m.group("label"), int(m.group("t")))
+    for k, o in enumerate(orders):
+        nxt = next((x["tick"] for x in orders[k + 1:] if x["label"] != o["label"]), None)
+        end = issued_at.get(o["label"], nxt if nxt is not None else 10 ** 9)
+        sets = plan_sets(o["label"])
+        sends = [a for a in act if a.get("kind") == "SendBloons" and a.get("tick") is not None
+                 and o["tick"] <= int(a["tick"]) <= end and o["label"] in plans_of.get(str(a.get("decision_id")), ())
+                 and bloonset(a) in sets]
+        landed = [a for a in sends if a.get("ok")]
+        drops = Counter(d for d in (_drop_kind(a) for a in sends) if d)
+        refused = sum(1 for a in sends if not a.get("ok") and not _drop_kind(a))
+        wall = [float(a["t_first_input"]) for a in landed if a.get("t_first_input") is not None]
+        vt = [int(a.get("verify_tick") or a["tick"]) for a in landed]
+        lo = frame(min(vt)) if vt else frame(o["tick"])
+        hi = (frame(max(vt)) if vt else frame(o["tick"])) + KILL_WINDOW_TAIL
+        got = lost(his, lo, hi)
+        pred = o["predicted"]
+        if landed and pred and got is not None and got >= KILL_TRUE_FRAC * float(pred):
+            verdict = "true kill"
+        elif drops.get("burst cancelled"):
+            verdict = "cancelled"
+        elif landed:
+            verdict = "false kill"
+        else:
+            verdict = "unsent"
+        o.update(sends=len(sends), planned=sum(sets.values()), landed=len(landed), refused=refused,
+                 dropped=dict(drops), first_to_last_s=round(max(wall) - min(wall), 2) if len(wall) > 1 else
+                 (0.0 if wall else None), window=[lo, hi], recorded=got, verdict=verdict,
+                 his_inputs=_his_inputs(rec, 1 - slot, lo, hi) if verdict == "false kill" else None)
+    # -- 2. scan forecasts (one row per forecast tick; the order lines repeat it while it stands)
+    fc: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        for o in r.get("orders") or ():
+            m = _SCAN_FORECAST.match(o)
+            if not m:
+                continue
+            f = int(m.group("f"))
+            x = fc.get(f)
+            dm = _DEFEND.search(m.group("then"))
+            if x is None:
+                x = fc[f] = {"tick": int(m.group("t")), "round": int(m.group("r")), "forecast_tick": f,
+                             "forecast": int(m.group("lost")), "of": int(m.group("of")),
+                             "dead": bool(m.group("dead")), "horizon": int(m.group("n")), "fix": None, "fix_cost": None}
+            if dm and x["fix"] is None:
+                x["fix"], x["fix_cost"] = dm.group("label"), int(dm.group("cost"))
+    fixes = sorted((int(a.get("verify_tick") or a["tick"]), a) for a in act if a.get("ok") and a.get("tick") is not None
+                   and _act_why(a) == "fix:scan")
+    forecasts = []
+    for f, x in sorted(fc.items()):
+        failing = x["dead"] or x["forecast"] > max_loss
+        lo, hi = frame(f), frame(f + x["horizon"])
+        got = lost(mine, lo, hi)
+        bought = next((t for t, a in fixes if f <= int(a["tick"]) <= f + x["horizon"]), None) if x["fix"] else None
+        if got is None:
+            v = "unknown"
+        elif failing:
+            v = "true forecast" if got > 0 else ("averted (fix bought)" if bought is not None else "false alarm")
+        else:
+            v = "true forecast" if got <= max_loss else "miss"
+        forecasts.append({**x, "failing": failing, "window": [lo, hi], "recorded": got, "bought": bought is not None,
+                          "bought_tick": bought, "verdict": v})
+    # -- 3. eco sends while the latest forecast was failing
+    fticks = [(x["tick"], x) for x in forecasts]
+    eco_rows = []
+    for a in act:
+        if a.get("kind") != "SendBloons" or not a.get("ok") or a.get("tick") is None:
+            continue
+        if bloonset(a) not in eco_of.get(str(a.get("decision_id")), ()):
+            continue
+        t = int(a["tick"])
+        i = bisect.bisect_right([ft for ft, _ in fticks], t) - 1
+        if i < 0 or not fticks[i][1]["failing"]:
+            continue
+        x = fticks[i][1]
+        price = float((a.get("effect") or {}).get("price") or 0.0)
+        eco_rows.append({"tick": t, "round": round_at(rec, slot, frame(t)), "bloonset": bloonset(a), "spent": price,
+                         "forecast": x["forecast"], "forecast_tick": x["forecast_tick"], "dead": x["dead"]})
+    # -- summary: the plan's section 6 measures
+    farms: dict[Any, int] = {}
+    farm_sales = 0
+    r10 = None
+    for a in sorted((a for a in act if a.get("ok") and a.get("tick") is not None), key=lambda a: int(a["tick"])):
+        eff = a.get("effect") or {}
+        tid = eff.get("tower_id")
+        if a.get("kind") == "PlaceTower" and "BananaFarm" in str(a.get("action")):
+            farms[tid] = 0
+        elif a.get("kind") == "UpgradeTower" and tid in farms and round_at(rec, slot, frame(a["tick"])) <= 10:
+            farms[tid] = max(farms[tid], int(eff.get("tier") or 0))
+        elif a.get("kind") == "SellTower" and (tid in farms or "BananaFarm" in str(a.get("action"))):
+            farm_sales += 1
+    r10 = sum(1 for v in farms.values() if v >= 2)
+    cov = [r for r in rows if "coverage" in json.dumps(r.get("choices") or {}) + json.dumps(r.get("status") or {})]
+    kb = ((sess.get("summary") or {}).get("actuator") or {}).get("kill_burst")
+    kill_drops = Counter()
+    for o in orders:
+        for k, n in o["dropped"].items():
+            kill_drops[k] += n
+    vc = Counter(o["verdict"] for o in orders)
+    fvc = Counter(x["verdict"] for x in forecasts)
+    over = [o for o in orders if o["first_to_last_s"] is not None and o["plan_s"] is not None]
+    summary = {"kill_orders": len(orders), "true_kill": vc["true kill"], "false_kill": vc["false kill"],
+               "unsent": vc["unsent"], "cancelled": vc["cancelled"],
+               "kill_sends_dropped_superseded_stale": kill_drops["superseded"] + kill_drops["stale"],
+               "kill_sends_dropped": dict(kill_drops), "executor_kill_burst": kb,
+               "max_first_to_last_s": max((o["first_to_last_s"] for o in over), default=None),
+               "max_over_plan_s": max((round(o["first_to_last_s"] - o["plan_s"], 2) for o in over), default=None),
+               "forecasts": len(forecasts), "true_forecast": fvc["true forecast"], "false_alarm": fvc["false alarm"],
+               "averted": fvc["averted (fix bought)"], "miss": fvc["miss"],
+               "eco_in_danger": round(sum(e["spent"] for e in eco_rows), 2), "eco_in_danger_n": len(eco_rows),
+               "farms_t2_by_r10": r10, "farms": len(farms), "farm_sales": farm_sales,
+               "ace_coverage": f"{len(cov)} decision rows" if cov else "not logged"}
+    return {"max_loss": max_loss, "kills": orders, "forecasts": forecasts, "eco": eco_rows, "summary": summary,
+            "lives_source": "decision rows (logs only)" if rec.get("kind") == "session logs" else "trace"}
 
 
 # ------------------------------------------------------------------------------------------------------------------
 # markdown
 # ------------------------------------------------------------------------------------------------------------------
+def _md_verdicts(R: dict[str, Any], L: list[str]) -> None:
+    V = R.get("verdicts")
+    L += ["## 7. Verdicts vs reality", ""]
+    if V is None:
+        L += ["No session logs: the bot's verdicts are not known.", ""]
+        return
+    L.append(f"Recorded lives from the {V['lives_source']}; the scan's max_loss {V['max_loss']}; a kill is true when "
+             f"his recorded lives lost reach {int(100 * KILL_TRUE_FRAC)} % of the predicted (window: first to last "
+             f"landed send + {KILL_WINDOW_TAIL} ticks).")
+    L += ["", "### Kill orders", ""]
+    if not V["kills"]:
+        L += ["No kill order.", ""]
+    else:
+        L += ["| tick | round | plan | cost | predicted | sends landed / planned | refused | dropped | first-to-last s "
+              "(plan s) | recorded lost | verdict |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for o in V["kills"]:
+            L.append(f"| t{o['tick']} | {o['round']} | {_cell(o['label'])} | {money(o['cost'])} | {o['predicted']} | "
+                     f"{o['landed']} / {o['planned']} | {o['refused']} | {_cell(counts_text(Counter(o['dropped'])))} | "
+                     f"{o['first_to_last_s']} ({o['plan_s']}) | {o['recorded']} | **{o['verdict']}** |")
+        L.append("")
+        for o in V["kills"]:
+            if o["verdict"] == "false kill":
+                hi = o["his_inputs"]
+                L.append(f"* False kill t{o['tick']} {o['label']}: his recorded inputs in frames {o['window'][0]}-"
+                         f"{o['window'][1]}: " + ("no trace" if hi is None else ("; ".join(hi[:12]) or "none")
+                                                  + (f" (+{len(hi) - 12} more)" if len(hi) > 12 else "")) + ".")
+        L.append("")
+    L += ["### Scan forecasts", ""]
+    if not V["forecasts"]:
+        L += ["No scan forecast.", ""]
+    else:
+        L += ["| tick | round | forecast lost (of) | fix | cost | bought | tick bought | recorded lost | verdict |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        for x in V["forecasts"]:
+            L.append(f"| t{x['tick']} | {x['round']} | {x['forecast']} ({x['of']}{', dead' if x['dead'] else ''}) | "
+                     f"{_cell(x['fix'])} | {money(x['fix_cost']) if x['fix_cost'] is not None else ''} | "
+                     f"{'y' if x['bought'] else 'n'} | {'t' + str(x['bought_tick']) if x['bought_tick'] else ''} | "
+                     f"{x['recorded']} | {x['verdict']} |")
+        L.append("")
+    L += ["### Eco during danger", ""]
+    if not V["eco"]:
+        L += ["No eco send while the latest forecast was failing.", ""]
+    else:
+        L += ["| tick | round | send | $ | forecast lost |", "|---|---|---|---|---|"]
+        for e in V["eco"]:
+            L.append(f"| t{e['tick']} | {e['round']} | {e['bloonset']} | {money(e['spent'])} | {e['forecast']}"
+                     f"{' (dead)' if e['dead'] else ''} |")
+        L.append(f"| total | | {len(V['eco'])} sends | {money(V['summary']['eco_in_danger'])} | |")
+        L.append("")
+    S = V["summary"]
+    L += ["### Measures (plan section 6)", ""]
+    L.append(f"* Kill orders: {S['kill_orders']} (true {S['true_kill']}, false {S['false_kill']}, unsent "
+             f"{S['unsent']}, cancelled {S['cancelled']}).")
+    L.append(f"* Kill sends dropped by the actuator as superseded or stale: {S['kill_sends_dropped_superseded_stale']}"
+             f" (target 0; all drops: {counts_text(Counter(S['kill_sends_dropped'])) or 'none'}; executor kill_burst: "
+             f"{S['executor_kill_burst'] if S['executor_kill_burst'] is not None else 'not logged'}).")
+    L.append(f"* First-to-last send of an order: max {S['max_first_to_last_s']} s, max over plan "
+             f"{S['max_over_plan_s']} s (target <= plan + 3 s).")
+    L.append(f"* Scan forecasts: {S['forecasts']} (true {S['true_forecast']}, false alarm {S['false_alarm']}, averted "
+             f"by a bought fix {S['averted']}, miss {S['miss']}).")
+    L.append(f"* Eco dollars spent while the survival scan forecast > max_loss: {money(S['eco_in_danger'])} "
+             f"({S['eco_in_danger_n']} sends; target $0).")
+    L.append(f"* Farms: {S['farms_t2_by_r10']} at tier >= 2 by round 10 (of {S['farms']} placed; target >= 2); farm "
+             f"sales: {S['farm_sales']}.")
+    L.append(f"* Ace (any aircraft) spot coverage: {S['ace_coverage']}.")
+    L.append("")
+
+
 def _cell(x: Any) -> str:
     return "" if x is None else str(x).replace("|", "\\|")
 
@@ -1083,6 +1383,7 @@ def markdown(R: dict[str, Any]) -> str:
                  f"(threat coverage {fa['coverage'].get('matched', 0)} of {fa['coverage'].get('rushes', 0)}).")
     L.append("")
     _md_classification(R, L)
+    _md_verdicts(R, L)
     return "\n".join(L) + "\n"
 
 
@@ -1217,6 +1518,7 @@ def markdown_logs(R: dict[str, Any]) -> str:
     L += ["## 5. The sim's view", "", "No trace: the engine replay and the bot's forks against what happened need the "
           "trace.", ""]
     _md_classification(R, L)
+    _md_verdicts(R, L)
     return "\n".join(L) + "\n"
 
 
