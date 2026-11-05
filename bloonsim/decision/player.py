@@ -3487,6 +3487,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if run:
                 st["ran"] += 1
                 st["ran_event"] += 1 if ev else 0
+                try:  # [kill.trust_think] the position this think judges (his board, lives, powers used)
+                    tp = self.__dict__.setdefault("_kill_think_pos", {})
+                    tp[int(obs.tick)] = self._kill_think_key(obs)
+                    for old in sorted(tp)[:-8]:
+                        tp.pop(old, None)
+                except Exception:  # noqa: BLE001 - a partial Observation: no trust for this think
+                    pass
                 if self._deferred:
                     tk, inp = self._prep_kill(obs, belief, cash, gate, event, sig)
                     self._launch(obs, tk, inp, run_kill, self._finish_kill)
@@ -4871,6 +4878,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.actions import rule_note
 
         c = self._counter
+        rf = self.__dict__.get("_kill_recheck_fail")
+        if rf is not None and rf[0] == int(obs.tick):  # the order was made and the send-time re-check dropped it
+            why = (f"the send-time re-check dropped {rf[1]}: set {rf[2]} took {rf[3]}/{rf[4]} (the think's verdict "
+                   f"not current, or the knob kill.trust_think off)")
+            rule_note(self, obs, "kill.gate", f"declined {v.plan.key} ${float(v.plan.cost):.0f} (robust, cash "
+                                              f"${free:.0f}, his {getattr(obs.opponent, 'lives', None)} lives): {why}")
+            return
         if c is not None:
             race = c.get("race")
             why = (f"counter-rush wait for a survive verdict on the rush event t{c['event'].tick}"
@@ -4879,8 +4893,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                    + f", expires t{c['expires']}")
         elif self._kill_pending is not None:
             why = f"kill_pending {self._kill_pending['plan'].key} until t{self._kill_pending['payout_tick']}"
+        elif self._need is not None and not (self._trust_think_on() and self._need_reserve(obs)):
+            why = f"fix need {self._need.cand.label} ({self._need.source}: comes before the kill)"
         elif self._kill_busy:
-            why = "a kill think in flight (its verdict replaces this one)"
+            why = "a kill think in flight (its verdict replaces this one; kill.resend sends it once)"
             self.kill_gate_stats["busy_declined"] = self.kill_gate_stats.get("busy_declined", 0) + 1
         elif self._responding(int(obs.tick)):
             why = "the reaction policy responds to a rush"
@@ -6190,6 +6206,68 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         k = self._obs_keys(obs)
         return (k["opp_towers"], k["opp_lives"])
 
+    def _kill_think_key(self, obs: "Observation") -> tuple:
+        """[kill.trust_think] The position a kill think judged: his board, his lives and the powers he used."""
+        k = self._obs_keys(obs)
+        return (k["opp_towers"], k["opp_lives"], k.get("n_acts"))
+
+    def _trust_think_on(self) -> bool:
+        """[kill.trust_think] Behaviour key ``kill.trust_think``; absent, on wherever ``kill.resend`` is (pro.json)."""
+        b = getattr(self, "behaviour", None) or {}
+        v = b.get("kill.trust_think")
+        return bool(b.get("kill.resend", False)) if v is None else bool(v)
+
+    def _need_reserve(self, obs: "Observation") -> str:
+        """[kill.trust_think] (e10_match17_ceramic t18987-t19292: the robust $792 / $990 kills declined 'fix need
+        up:BombTo#228.1->23', a $900 threat reserve against '1xMOABSpaced1|next:18', nothing bought, the scan of the
+        real field holding) The fix need is a RESERVE that never declines a robust affordable kill: source ``threat``
+        / ``event``, nothing of it bought, not a trusted lethal forecast (``_fix_lethal``) and the field scan's
+        latest forecast holds (``actions.scan_holds_field``). The kill wins the game now; the need keeps the
+        leftover cash. Returns its description, "" when the need (if any) still comes first (a scan-sourced need,
+        a failing / stale scan, a lethal forecast, a need under way)."""
+        need = self._need
+        if need is None or str(need.source) not in ("threat", "event"):
+            return ""
+        if int(getattr(need, "done", 0) or 0) > 0 or float(getattr(need, "spent", 0.0) or 0.0) > 0.0:
+            return ""
+        lab = str(need.cand.label)
+        fl = getattr(self, "_fix_lethal", None)
+        if isinstance(fl, dict) and fl.get(lab):
+            return ""
+        from bloonsim.decision.actions import scan_holds_field
+
+        held = scan_holds_field(self, obs)
+        if held is None:
+            return ""
+        return (f"the {need.source} reserve {lab} ${float(need.cand.cost):.0f} (nothing bought, the field scan "
+                f"holds: loses {held[0]} <= {held[1]})")
+
+    def _think_current(self, obs: "Observation", label: str) -> Any:
+        """[kill.trust_think] The latest applied kill think's robust best when it is still current for the order
+        ``label``: the same plan, robust, its fork took all his lives, his board / lives / powers used now those the
+        think judged (and those at its apply), no older than ``kill.trust_think_s`` (default 3 s). None otherwise."""
+        res = self._kill_last
+        if res is None or not getattr(res, "kill", False) or res.best is None:
+            return None
+        v = res.best
+        if getattr(v, "robust", None) is not True or str(v.plan.key) != str(label):
+            return None
+        lives = getattr(obs.opponent, "lives", None)
+        if lives is None or int(lives) > int(v.lives_taken):
+            return None
+        b = getattr(self, "behaviour", None) or {}
+        age_s = float(b.get("kill.trust_think_s", 3.0) or 0.0)
+        if int(obs.tick) - int(res.tick) > int(round(age_s / self._dt())):
+            return None
+        now = self._kill_think_key(obs)
+        then = (self.__dict__.get("_kill_think_pos") or {}).get(int(res.tick))
+        if then is None or then != now:
+            return None
+        pos = self.__dict__.get("_kill_last_pos")
+        if pos is not None and pos != now[:2]:
+            return None
+        return v
+
     def _kill_resend(self, obs: "Observation") -> bool:
         """[kill.resend] (e10_match15_ceramic r29 t41226-t42012: 1xZOMG $9,000 robust and affordable declined 45
         decisions / 786 ticks "a kill think in flight") With no order out and a kill think in flight, the latest
@@ -6209,7 +6287,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
         if float(res.best.cost) > free + 1e-9:
             return False
-        if (self._counter is not None or self._kill_pending is not None or self._need is not None
+        lives = getattr(obs.opponent, "lives", None)
+        taken = getattr(res.best, "lives_taken", None)
+        if lives is not None and taken is not None and int(lives) > int(taken):
+            return False
+        # [kill.trust_think] a threat / event fix need that is only a reserve (nothing bought, the field scan
+        # holds, no trusted lethal forecast) does not hold a robust kill: e10_match17 t19048 / t19109
+        reserve = self._need_reserve(obs) if self._need is not None and self._trust_think_on() else ""
+        if (self._counter is not None or self._kill_pending is not None or (self._need is not None and not reserve)
                 or self._responding(int(obs.tick)) or int(obs.tick) <= self._danger_until
                 or self._unheld_event(obs) is not None):
             return False
@@ -6222,6 +6307,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         rule_note(self, obs, "kill.resend", f"{res.best.plan.key} ${float(res.best.cost):.0f} (robust at "
                                             f"t{res.tick}, cash ${free:.0f}, position unchanged): sent with a kill "
                                             f"think in flight")
+        if reserve:
+            rule_note(self, obs, "kill.gate", f"sent {res.best.plan.key} over {reserve}: the kill wins now, the "
+                                              f"need keeps the leftover ${free - float(res.best.cost):.0f}")
         self._start_kill(obs, res)
         return self._kill is not None
 
@@ -6450,7 +6538,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             except Exception as e:  # noqa: BLE001 -- a failed re-check never blocks the order it cannot judge
                 ok, why, taken, lives = True, f"error {type(e).__name__}", 0, 0
                 self.orders.append(f"t{obs.tick} r{obs.round} kill re-check error {k.label}: {e}")
-            if not ok:
+            overruled = not ok and SearchPlayer._recheck_overruled(self, obs, k, why, taken, lives)
+            if not ok and not overruled:
+                self.__dict__["_kill_recheck_fail"] = (int(obs.tick), str(k.label), str(why), int(taken), int(lives))
                 self.spend_stats["kill_recheck_dropped"] = self.spend_stats.get("kill_recheck_dropped", 0) + 1
                 self.orders.append(f"t{obs.tick} r{obs.round} kill re-check failed at t{obs.tick}: {why} "
                                    f"{taken}/{lives} ({k.label})")
@@ -6460,10 +6550,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._kill_sig = None
                 self._next_kill = obs.tick
                 return False
-            # [rule logging] the ok case, once per order (rk is in done from here on)
-            self.spend_stats["kill.recheck"] = self.spend_stats.get("kill.recheck", 0) + 1
-            self.orders.append(f"t{obs.tick} r{obs.round} kill.recheck: kill re-check ok {why} {taken}/{lives} "
-                               f"({k.label})")
+            if ok:  # [rule logging] the ok case, once per order (rk is in done from here on)
+                self.spend_stats["kill.recheck"] = self.spend_stats.get("kill.recheck", 0) + 1
+                self.orders.append(f"t{obs.tick} r{obs.round} kill.recheck: kill re-check ok {why} {taken}/{lives} "
+                                   f"({k.label})")
         n0 = len(act.out)
         act.emit(obs, a)
         self._urgency_mark(act.out, n0, self._kill_urgency(obs, k))  # [live-urgency]
@@ -6473,6 +6563,37 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._option_row(obs, "end", "send_plan", a.key, k.gate, f"issued: all {k.issued} sends", k.cost)
             self._kill = None
             return False
+        return True
+
+    def _recheck_overruled(self, obs: "Observation", k: Any, why: str, taken: int, lives: int) -> bool:
+        """[kill.trust_think] The send-time re-check failed on reaction set ``why`` while the kill think it re-judges
+        is still current (:meth:`_think_current`: same plan, robust, his board / lives / powers used unchanged since
+        the think, at most ``kill.trust_think_s`` old) and that think judged the very same set a kill: the think's
+        full verdict stands and the order goes out (True; one ``kill.gate`` rule line).
+
+        Why the think is preferred there (e10_match17_ceramic t18987: kill@18864 '4xLeadSpaced1+c|human|boost:exit'
+        $792 robust on every set, 'income' included; the re-check 123 ticks later on the same board, lives and powers
+        said 'income 95/150', again at t19170 'income 108/150' for the $990 plan; tools/kill_truth.py --best 18987:
+        a true kill, 150/150 with his 10 recorded inputs; the order that went out at t19354 took 105): the re-check
+        exists for a board that CHANGED in the gap (e10_match9b t32252, a Sniper 2-3 built between the gate and the
+        send), which a signature check catches; on an unchanged position it re-forks the order rebuilt from its
+        sends and offsets (spacing ``recheck``), a coarser copy of the plan the think forked whole, so a conflict on
+        a set the think judged a kill is the copy's divergence, not new information. A ``frozen`` failure (the
+        no-reaction fork fails), a set the think did not judge a kill, a stale or moved verdict, or the knob off:
+        the re-check's drop stands (False)."""
+        if not SearchPlayer._trust_think_on(self) or str(why) in ("frozen", "") or str(why).startswith("error"):
+            return False
+        v = SearchPlayer._think_current(self, obs, str(k.label))
+        if v is None or (getattr(v, "reactions", None) or {}).get(str(why)) != "kill":
+            return False
+        from bloonsim.decision.actions import rule_note
+
+        res = self._kill_last
+        self.spend_stats["kill_recheck_overruled"] = self.spend_stats.get("kill_recheck_overruled", 0) + 1
+        rule_note(self, obs, "kill.gate", f"sent {k.label} ${float(k.cost):.0f} over the send-time re-check "
+                                          f"({why} {taken}/{lives}): the think at t{res.tick} "
+                                          f"({int(obs.tick) - int(res.tick)} ticks old, same board / lives / powers) "
+                                          f"judged {why} a kill, robust {v.lives_taken}/{lives}")
         return True
 
     def _buy_need(self, obs: "Observation", act: Actuation) -> bool:
