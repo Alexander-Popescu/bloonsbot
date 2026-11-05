@@ -354,6 +354,8 @@ class EnactMemory:
         self.log: list[str] = []  # every rule that fired (``SearchPlayer`` copies new lines to ``orders``)
         self.stats: Counter = Counter()
         self.seen_results: set[tuple[int, int, str]] = set()  # live engine results already ingested
+        #: placements failed by the pending timeout: (action, the timeout's tick); their late result is not a 2nd fail
+        self.timed_out: list[tuple[Any, int]] = []
         self._dropped_noted: set[tuple[str, Any, str]] = set()
 
     # ---- state ----
@@ -434,6 +436,11 @@ class EnactMemory:
             if detail.get("dry_run"):
                 return  # planned, no input reached the game: no evidence either way
             ticket = getattr(r, "ticket", None)
+            if kind == "PlaceTower" and self.timed_out and self._late_of_timeout(r, a):
+                f = self.fails.get(key)
+                if f is not None:
+                    f.streak = 0
+                return  # failed at the pending timeout already: no State watch (a second fail) for its late ok
             self._ok(a, key, int(getattr(ticket, "tick", tick)))  # unseen_ticks count from the decision's tick
             return
         if status == "dropped":
@@ -445,6 +452,10 @@ class EnactMemory:
             if kind not in self.unsupported:
                 self.unsupported.add(kind)
                 self.note(tick, f"{kind} refused as unsupported: never emitted again this match")
+            return
+        if kind == "PlaceTower" and self.timed_out and self._late_of_timeout(r, a):
+            self.note(tick, f"PlaceTower {key[1]} {status} late ({reason[:60]}): already counted as failed at the "
+                            f"pending timeout, not counted again")
             return
         rejected = detail.get("rejected")
         if status == "refused" and rejected:
@@ -503,8 +514,23 @@ class EnactMemory:
             self.locked.pop(key[1], None)  # [dec-rush] the game took it: not locked
             self.locked_n.pop(key[1], None)
 
-    def place_failed(self, a: Any, reason: str, tick: int) -> None:
-        """A placement failed outside a result (not in the State after an ok, no result by the pending timeout)."""
+    def _late_of_timeout(self, r: Any, a: Any) -> bool:
+        """The result ``r`` of placement ``a`` is the late result of a placement already failed by the pending timeout
+        (:meth:`place_failed`, ``timeout=True``): its ticket was issued before that timeout fired (E10 match 5 counted
+        MonkeyAce (74,146) and MonkeySub (194,54) twice). The entry is used up."""
+        ticket = getattr(r, "ticket", None)
+        t_issue = getattr(ticket, "tick", None)
+        for i, (b, t_out) in enumerate(self.timed_out):
+            if (b is a or b == a) and (t_issue is None or int(t_issue) < t_out):
+                del self.timed_out[i]
+                return True
+        return False
+
+    def place_failed(self, a: Any, reason: str, tick: int, *, timeout: bool = False) -> None:
+        """A placement failed outside a result (not in the State after an ok, no result by the pending timeout).
+        ``timeout``: its result may still arrive late; that result is not counted again (:meth:`_late_of_timeout`)."""
+        if timeout:
+            self.timed_out.append((a, int(tick)))
         key = enact_key(a)
         f = self.fails.setdefault(key, EnactFail())
         f.n += 1
@@ -4811,7 +4837,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if any(t.type_name == a.tower and math.hypot(t.x - a.x, t.y - a.y) <= r for t in towers):
                 continue
             self.enact.place_failed(a, f"no result and not in the State {now - p.tick} ticks after it was issued",
-                                    now)
+                                    now, timeout=True)
 
     def _enact_guard(self, obs: "Observation", out: list[_Pending], skip_kind: str | None = None) -> list[_Pending]:
         """The backstop of every emission (reactions first, then the spend decision's purchases): an action blocked by
