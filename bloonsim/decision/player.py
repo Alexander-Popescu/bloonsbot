@@ -3250,7 +3250,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",),
             sell_rush_only=self._sell_rush_only(), farm_sell_last=bool(self._farm_key("sell_last", False)),
             sell_min_loss=float(self._react_key("sell_min_loss", 25.0)),
-            farm_sell_before_payback=bool(self._farm_key("sell_before_payback", True)))
+            farm_sell_before_payback=bool(self._farm_key("sell_before_payback", True)),
+            sale_confirm=self._farm_on() and bool(self._farm_key("sale_confirm", True)),
+            sale_min_lives=float(self._farm_key("sale_min_lives", 40.0)))
         return ReactionPolicy(self._gd_(), me, rc)
 
     # ---- [dec-farm-policy] the farm rules (behaviour block ``farm``; absent = the rules before) ----
@@ -3281,14 +3283,23 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         p50 round of their last farm placement) is skipped, the line goes on; up to that round it waits while one
         of our eco towers stands below tier ``farm.tier_before_next`` on its best path (the pros' previous farm is
         at tier 2+ when the next goes down in 1,811 of 1,915 placements)."""
+        eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
+        if self._farm_on():
+            self._farm_refs(obs, eco)
         while True:
             i, open_, urgent = super()._line_open(obs)
             if i is None:
                 return i, open_, urgent
             s = self.cfg.build[i]
-            eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
             if s.kind != "place" or s.tower not in eco:
                 return i, open_, urgent
+            if self._farm_on() and not self._farm_defended(obs, eco):
+                j = self._farm_defence_step(obs, i, eco)
+                if j is not None:
+                    js = self.cfg.build[j]
+                    j_open = obs.round >= js.min_round and not any(p.step == j for p in self._pending)
+                    return j, j_open, obs.round >= js.deadline()
+                # no defence step left in the line: the farm goes on (the scan / fix rungs defend it)
             last = self._farm_key("last_place_round")
             if last is not None and int(obs.round) > int(last):
                 self._skip(i, f"farm rule: round {int(obs.round)} is past farm.last_place_round {int(last)}")
@@ -3299,6 +3310,108 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if low:
                     return i, False, False
             return i, open_, urgent
+
+    def _farm_on(self) -> bool:
+        """[t7-farm] The farm policy is on (the behaviour's ``farm`` block sets ``tier_before_next``; the pro
+        behaviour): the T7 rules below apply; absent, the rules before."""
+        return self._farm_key("tier_before_next") is not None
+
+    def _farm_refs(self, obs: "Observation", eco: tuple[str, ...]) -> None:
+        """[t7-farm] Line steps bound to a tower that is gone (E10 match 6: the farm t0 sold at t1583, its upgrade
+        steps 1 and 3 stayed the open line step for 11,000 ticks and the second farm step never became current):
+        the ref re-binds to an own tower of the same type no ref names; else an eco tower's place step re-opens
+        while ``round <= farm.replace_round`` (default ``farm.last_place_round``: the pros' farm window) unless a
+        line ``sell`` step sold it on purpose; else every open step on the ref is dropped."""
+        build = self.cfg.build
+        dead = [ref for ref, d in self._dead_refs.items() if d]
+        if not dead:
+            return
+        last = self._farm_key("replace_round", self._farm_key("last_place_round"))
+        for ref in dead:
+            steps = [i for i, s in enumerate(build) if s.ref == ref and not self._step_skipped[i]]
+            if not steps:
+                continue
+            open_ = [i for i in steps if build[i].kind != "place" and not self._step_done[i]]
+            places = [i for i in steps if build[i].kind == "place"]
+            if not open_ and not places:
+                continue
+            tower = self._ref_tower_type(ref)
+            named = set(self._refs.values())
+            spare = [t for t in self._my_towers(obs) if t.type_name == tower and t.id not in named]
+            if spare and open_:
+                t = min(spare, key=lambda c: c.id)
+                self._refs[ref] = int(t.id)
+                self._dead_refs.pop(ref, None)
+                self._note(f"tick {obs.tick}: ref {ref} re-bound to tower {t.id} ({tower}): its line steps go on")
+                continue
+            sold_on_purpose = any(build[i].kind == "sell" for i in steps)
+            if (tower in eco and places and not sold_on_purpose and last is not None
+                    and int(obs.round) <= int(last)
+                    and not any(p.kind == "place" and p.ref == ref for p in self._pending)):
+                self._dead_refs.pop(ref, None)
+                self._refs.pop(ref, None)
+                self._ref_pos.pop(ref, None)
+                for i in places:
+                    self._step_done[i] = False
+                self._note(f"tick {obs.tick}: eco tower {ref} is gone in round {int(obs.round)} <= {int(last)}: "
+                           f"its place step re-opens")
+                continue
+            for i in open_:
+                self._skip(i, f"tower {ref!r} is gone")
+
+    def _farm_defended(self, obs: "Observation", eco: tuple[str, ...]) -> bool:
+        """[t7-farm] Farm #1 goes down only behind a defence (the pros place it round 1 behind their r2-3 defence):
+        once one of our eco towers stands, always; before, at least one non-eco tower worth ``farm.first_defence``
+        dollars in all (default 0: any one) stands and the survival scan does not forecast a loss."""
+        mine = self._my_towers(obs)
+        if any(t.type_name in eco for t in mine):
+            return True
+        k = self.knowledge
+        value = 0.0
+        n = 0
+        for t in mine:
+            if t.type_name in eco:
+                continue
+            n += 1
+            c = k.place_cost(t.type_name) if k is not None else None
+            value += float(c or 0.0)
+        if n == 0 or value < float(self._farm_key("first_defence", 0.0) or 0.0):
+            return False
+        cur = getattr(self, "_scan", None)
+        return not (cur is not None and bool(getattr(cur, "failing", False)))
+
+    def _farm_defence_step(self, obs: "Observation", i: int, eco: tuple[str, ...]) -> int | None:
+        """[t7-farm] The line's next open non-eco place step after the waiting farm step ``i`` (the defence the farm
+        waits behind), None when the line has none left."""
+        build = self.cfg.build
+        for j in range(i + 1, len(build)):
+            s = build[j]
+            if s.kind != "place" or s.tower in eco or self._step_skipped[j] or self._step_is_done(j, obs):
+                continue
+            return j
+        return None
+
+    def _farm_scan_feed(self, obs: "Observation") -> None:
+        """[t7-farm] The survival scan's forecast and its cheapest holding purchase to the reaction policy's sell
+        gate (``ReactionConfig.sale_confirm``): ``(lives lost, dies)`` of the latest forecast (None without one or
+        on a fork error), and the cheapest row of the latest search (at most ``refresh_ticks`` x 2 older than the
+        forecast) that loses at most the scan's ``max_loss`` and does not die."""
+        pol = self.reactions
+        if pol is None or not pol.cfg.sale_confirm:
+            return
+        cur = getattr(self, "_scan", None)
+        if cur is None or getattr(cur, "error", ""):
+            pol.scan_forecast, pol.scan_hold_cost = None, None
+            return
+        pol.scan_forecast = (float(cur.lost), bool(cur.dead))
+        res = getattr(self, "_scan_last", None)
+        hold = None
+        age = 2 * int(self._scan_param("refresh_ticks", 300))
+        if res is not None and int(cur.tick) - int(res.tick) <= age:
+            ml = int(getattr(res, "max_loss", self._scan_param("max_loss", 10)))
+            costs = [float(c) for _, c, n, d in (res.table or ()) if not d and int(n) <= ml]
+            hold = min(costs) if costs else None
+        pol.scan_hold_cost = hold
 
     def _sell_rush_only(self) -> bool:
         """[dec-farm] Behaviour key ``react.sell_rush_only`` (default on; owner 2026-11-04: "you shouldnt sell if a
@@ -3323,6 +3436,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         # [dec-react-cash] our cash less what our issued purchases will take: a reaction the cash does not cover waits
         # for it (a buy armed when the cash was there, spent since by a line step) instead of being refused for cash
         cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        self._farm_scan_feed(obs)
         acts = self.reactions.live(obs, cash=cash)
         if need is not None and self._need is need and f"buy:{need.cand.label}" in self.reactions.issued_keys:
             # [dec-react-cash] the reaction bought the fix need's candidate (one think armed the buy and set the

@@ -339,6 +339,15 @@ class ReactionConfig:
     #: ``ReactionPolicy.collected`` + its sell value >= the cash spent on it) unless the forecast is lethal
     #: (behaviour key ``farm.sell_before_payback``; True = the rule before)
     farm_sell_before_payback: bool = True
+    #: [t7-farm] an economy sale needs the survival scan's word (``ReactionPolicy.scan_forecast``, the run-to-death
+    #: fork of our field, set by the live player each decision): its forecast is lethal, or it loses more than
+    #: ``sale_min_lives``; a threat fork's "dead" alone (E10 match 6 t1583: ``6xBlueSpaced1|allout: dead`` on a $225
+    #: send, the scan 88 of 148, reality 4) sells nothing. The sale then funds only the scan's cheapest holding
+    #: purchase (``ReactionPolicy.scan_hold_cost``): none when the cash covers it, none when no purchase holds short
+    #: of a lethal forecast. No scan forecast (a fork, a harness without one): the rule before (behaviour key
+    #: ``farm.sale_confirm``; False = the rule before)
+    sale_confirm: bool = False
+    sale_min_lives: float = 40.0
     # ---- power scarcity (DESIGN "Power scarcity"; ``bounds.json`` ``power_policy``, read by :meth:`from_script`;
     # the defaults here are off, so a bare ReactionConfig() keeps the rules before 2026-10-19 branch dec-powers) ----
     #: power reactions fire only on the judged rush: the finder sets ``Trigger.power_price`` / ``power_classes``
@@ -967,6 +976,10 @@ class ReactionPolicy:
         #: without one), read by the proportionality and payback rules of :meth:`gated`
         self.forecast_loss: float | None = None
         self.forecast_lethal = False
+        #: [t7-farm] the survival scan's latest forecast of our field ``(lives lost, dies)`` and the cost of its
+        #: cheapest purchase that holds (None: no scan / no holding purchase found), for ``cfg.sale_confirm``
+        self.scan_forecast: tuple[float, bool] | None = None
+        self.scan_hold_cost: float | None = None
         #: [dec-farm-2] bananas collected per eco tower id (fed by the caller when known; missing = 0)
         self.collected: dict[int, float] = {}
 
@@ -1057,7 +1070,26 @@ class ReactionPolicy:
 
         if not self.rush_on_field():
             return tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min), "no rush on the field: no sale"
-        loss, lethal = self.forecast_loss, bool(self.forecast_lethal)
+        target = float(r.buy_cost)  # the purchases the sale may fund
+        sf = self.scan_forecast if self.cfg.sale_confirm else None
+        if sf is not None:
+            # [t7-farm] the scan's run-to-death fork confirms the sale, not the threat fork's word
+            s_loss, s_dead = float(sf[0]), bool(sf[1])
+            unsold = tuple(a for a in r.actions if not is_sell(a))
+            if not s_dead and s_loss <= float(self.cfg.sale_min_lives):
+                return (unsold, float(r.buy_min), f"scan forecast {s_loss:.0f} lives, not lethal (<= "
+                                                  f"{float(self.cfg.sale_min_lives):.0f}): no sale")
+            hold = self.scan_hold_cost
+            if hold is None and not s_dead:
+                return unsold, float(r.buy_min), f"scan forecast {s_loss:.0f} lives, no holding purchase: no sale"
+            if hold is not None:
+                if avail is not None and float(avail) >= float(hold) - 1e-6:
+                    return (unsold, float(r.buy_min), f"cash {float(avail):.0f} covers the scan's holding purchase "
+                                                      f"${float(hold):.0f}: no sale")
+                target = min(target, float(hold))
+            loss, lethal = s_loss, s_dead
+        else:
+            loss, lethal = self.forecast_loss, bool(self.forecast_lethal)
         if loss is not None and not lethal and float(self.cfg.sell_min_loss) > 0 \
                 and float(loss) < float(self.cfg.sell_min_loss):
             # [dec-farm-2] proportionality: no SellTower of any tower for a leak below the threshold
@@ -1079,7 +1111,7 @@ class ReactionPolicy:
                     return r.actions, float(r.buy_min), "eco not paid back: no sale"
         if avail is None:
             return r.actions, float(r.cash_need), ""
-        short = float(r.buy_cost) - float(avail)
+        short = target - float(avail)
         if self.cfg.farm_sell_last and short > 1e-6 and float(r.other_cover) >= short:
             return (tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min),
                     f"cash {avail:.0f} short of {r.buy_cost:.0f}, a non-economy sale ({r.other_cover:.0f}) covers "
@@ -1087,7 +1119,7 @@ class ReactionPolicy:
         keep: set[int] = set()
         have, freed = float(avail), 0.0
         for tid, v in sorted(r.sell_values, key=lambda x: (x[1], x[0])):
-            if have >= float(r.buy_cost) - 1e-6:
+            if have >= target - 1e-6:
                 break
             keep.add(tid)
             have += v
@@ -1208,6 +1240,7 @@ class ReactionPolicy:
         p.heads = self.heads.copy()
         # [dec-farm-2] a fork judges what a reaction set can hold: the live forecast's sale rules are not its own
         p.forecast_loss, p.forecast_lethal, p.collected = None, False, dict(self.collected)
+        p.scan_forecast, p.scan_hold_cost = None, None
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)

@@ -223,9 +223,54 @@ def test_farm_step_waits_for_the_standing_farm_to_reach_tier_2(gd):
 
 @pytest.mark.needs_game_data
 def test_line_early_farm_step_still_goes(gd):
-    """Round 1, empty board: the line's step 0 (the first farm) is open under the farm rules."""
+    """Round 1: on an empty board the first farm waits behind a defence ([t7-farm]: the line's next non-eco place
+    step goes first); with one attack tower standing, step 0 (the first farm) is open."""
+    from bloonsim.match.scenario import TowerSpec
+
     ms = _state(gd, 1150.0, round_=1, towers=())
     p = _line_player(gd, ms)
     i, open_, _ = p._line_open(_obs(gd, ms))
+    assert i != 0 and p.cfg.build[i].kind == "place" and p.cfg.build[i].tower != "BananaFarm"
+    ms = _state(gd, 1150.0, round_=1, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))
+    p = _line_player(gd, ms)
+    i, open_, _ = p._line_open(_obs(gd, ms))
     assert (i, open_) == (0, True)
-    assert p.reactions is not None and p.reactions.cfg.farm_sell_last
+    assert p.reactions is not None and p.reactions.cfg.farm_sell_last and p.reactions.cfg.sale_confirm
+
+
+@pytest.mark.needs_game_data
+def test_m6_t1583_threat_fork_dead_without_the_scan_sells_nothing(gd):
+    """[t7-farm] E10 match 6 t1583: the threat fork armed the sale as lethal (6xBlueSpaced1: dead), the scan said 88
+    of 148 and found no holding purchase: no sale (the farm kept). The scan's holding purchase within the cash: no
+    sale. The scan forecasting death: the sale goes, funding only the holding purchase."""
+    for scan, hold, sold in (((88.0, False), None, 0), ((30.0, False), None, 0), ((88.0, False), 140.0, 0),
+                             ((148.0, True), None, 1), ((148.0, True), 600.0, 1)):
+        ms, (pol, r, t0) = _t3419(gd, sell_min_loss=25.0, farm_sell_before_payback=False, sale_confirm=True)
+        pol.scan_forecast, pol.scan_hold_cost = scan, hold
+        acts = _fire(pol, r, t0, 150.0, True)
+        assert len(_sells(acts)) == sold, (scan, hold)
+        if not sold:
+            assert any("no sale" in str(x) for x in pol.log) or any(type(a).__name__ == "UpgradeTower" for a in acts)
+
+
+@pytest.mark.needs_game_data
+def test_sold_farm_steps_reopen_within_the_window_and_drop_after(gd):
+    """[t7-farm] The farm t0 sold in round 2 (match 6): its place step re-opens (round <= farm.last_place_round)
+    and its upgrade steps wait for the new farm instead of staying the open step on a dead ref; in round 15 the
+    upgrade steps on the dead ref are dropped and the line goes on."""
+    from bloonsim.match.scenario import TowerSpec
+
+    ms = _state(gd, 900.0, round_=2, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))
+    p = _line_player(gd, ms)
+    ref = p.cfg.build[0].ref
+    p._step_done[0] = True
+    p._dead_refs[ref] = True
+    i, open_, _ = p._line_open(_obs(gd, ms))
+    assert i == 0 and not p._dead_refs.get(ref) and not p._step_done[0]
+    ms = _state(gd, 900.0, round_=15, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))
+    p = _line_player(gd, ms)
+    p._step_done[0] = True
+    p._dead_refs[ref] = True
+    i, _, _ = p._line_open(_obs(gd, ms))
+    ups = [j for j, s in enumerate(p.cfg.build) if s.ref == ref and s.kind == "upgrade"]
+    assert ups and all(p._step_skipped[j] for j in ups) and i not in ups
