@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from bloonsim.decision import econ
 from bloonsim.decision.player import SearchPlayer
+from bloonsim.match.actions import ActionResult, SendBloons
 
 
 def _plan(key: str = "1xBFBGroup1|human", cost: float = 2500.0, eco: float = -100.0) -> SimpleNamespace:
@@ -19,6 +20,8 @@ class _Stub:
     _start_kill = SearchPlayer._start_kill
     _kill_effective = SearchPlayer._kill_effective
     _moab_sent = SearchPlayer._moab_sent
+    _moab_result = SearchPlayer._moab_result
+    _moab_confirm = SearchPlayer._moab_confirm
     _spent_since = SearchPlayer._spent_since
 
     def __init__(self, gate: bool = False) -> None:
@@ -83,6 +86,7 @@ def test_second_bfb_after_a_zero_lives_hold_is_gated(monkeypatch) -> None:  # no
     monkeypatch.setattr(econ, "rem_payouts", lambda gd, rnd, r: 7.0)
     p = _Stub()
     p._start_kill(_obs(24000, 20, 50), _res(23990, _plan()))
+    p._moab_result(_obs(24010, 20, 50), SendBloons("BFBGroup1"))  # its first verified send
     p._kill = None  # the first order issued and ended
     p._start_kill(_obs(28020, 21, 50), _res(28010, _plan()))  # 67 s later, his lives unchanged
     assert p._kill is None
@@ -96,6 +100,43 @@ def test_second_bfb_after_a_zero_lives_hold_is_gated(monkeypatch) -> None:  # no
     assert p._kill is not None
     q = _Stub()
     q._start_kill(_obs(24000, 20, 50), _res(23990, _plan()))
+    q._moab_result(_obs(24010, 20, 50), SendBloons("BFBGroup1"))
     q._kill = None
     q._start_kill(_obs(40000, 23, 50), _res(39990, _plan()))
     assert q._kill is not None
+
+
+def _zomg() -> SimpleNamespace:
+    p = _plan("1xZOMGSpaced1|human|boost:exit", 9000.0, -400.0)
+    p.composition = (("ZOMGSpaced1", 1),)
+    return p
+
+
+def test_order_dropped_before_any_send_leaves_no_moab_record(monkeypatch) -> None:  # noqa: ANN001
+    """e10_match15_ceramic t36856: the 1xZOMG order the send-time re-check dropped ('sell_buy 0/73') before any send
+    declined the robust ZOMG at t41110 ('took 0 lives; no re-send within 2 rounds')."""
+    monkeypatch.setattr(econ, "rem_payouts", lambda gd, rnd, r: 9.0)
+    p = _Stub()
+    p._start_kill(_obs(36856, 26, 73, 14264.0), _res(36432, _zomg()))
+    assert p._kill is not None and not p.__dict__.get("_moab_orders")  # made, not yet a sent MOAB-class order
+    p._kill = None  # the re-check dropped it (k.issued == 0)
+    p._moab_confirm(SimpleNamespace(tick=36857, round=26, player=0, action_results=()))
+    assert p.__dict__.get("_moab_wait") is None and not p.__dict__.get("_moab_orders")
+    assert "dropped before any send: no MOAB-class record" in p.orders[-1]
+    p._start_kill(_obs(41110, 28, 73, 14118.0), _res(41000, _zomg()))  # the next robust ZOMG is not gated
+    assert p._kill is not None
+    assert not any("kill.gate" in x for x in p.orders)
+
+
+def test_verified_send_result_records_the_moab_order(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(econ, "rem_payouts", lambda gd, rnd, r: 9.0)
+    p = _Stub()
+    p._start_kill(_obs(36856, 26, 73, 14264.0), _res(36432, _zomg()))
+    order = p._kill
+    order.issued = 1
+    rs = (ActionResult(36858, 1, 1, SendBloons("ZOMGSpaced1"), True),  # his send: not ours
+          ActionResult(36858, 0, 2, SendBloons("ZOMGSpaced1"), False),  # refused: not a send
+          ActionResult(36859, 0, 3, SendBloons("ZOMGSpaced1"), True))
+    p._moab_confirm(SimpleNamespace(tick=36860, round=26, player=0, action_results=rs))
+    assert [m["key"] for m in p._moab_orders] == ["1xZOMGSpaced1|human|boost:exit"]
+    assert p._moab_orders[0]["lives"] == 73 and p._moab_wait is None

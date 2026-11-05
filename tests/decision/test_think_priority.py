@@ -101,6 +101,28 @@ def test_kill_yields_to_scan_not_to_threat():
         r.close()
 
 
+def test_kill_holding_an_affordable_kill_does_not_yield_to_scan():
+    """[kill.no_yield] e10_match15 r29: kill@40377 '[yielded for scan]', late 642 ticks; a hold ticket keeps running."""
+    r = ThreadRunner()
+    gate = threading.Event()
+    seen = {}
+
+    def kill(stop):
+        gate.wait(5.0)
+        seen["stop"] = stop()
+        return "kill"
+
+    try:
+        r.submit(ticket("kill", 0, 0, hold=True), kill)
+        _wait(lambda: r.ran == 1)
+        r.submit(ticket("scan", 0, 0), lambda stop: "scan")
+        gate.set()
+        _wait(lambda: "stop" in seen)
+        assert seen["stop"] is False and r.yielded == 0
+    finally:
+        r.close()
+
+
 def test_failing_scan_is_not_late_stopped():
     # every late-stop limit is in the past: the threat think stops, the scan think never does
     r = ThreadRunner(clock=lambda: 100.0, tick_time=lambda t: 0.0)

@@ -2981,6 +2981,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._scan_fail_since = None
         elif self._scan_fail_since is None:
             self._scan_fail_since = int(cur.tick)
+        self._scan_track(obs, cur)  # [scan.distrust_dead] the dead forecast against the real lives
         need = self._need
         mine = need is not None and need.source == "scan"
         if not cur.failing:
@@ -3055,6 +3056,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         need = self._need
         if need is not None and need.source == "scan":
             return "" if _all_free(repr(a) for a in need.cand.actions) else "buy"
+        if self._scan_distrusted():  # [scan.distrust_dead] an uncertain dead forecast holds no cash for its search
+            return ""
         if self._scan_busy:
             return "search"
         if self._scan_sig is not None:
@@ -3062,6 +3065,68 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if waiting and not _all_free(waiting):
                 return "wait"
         return ""
+
+    def _scan_track(self, obs: "Observation", cur: Any) -> None:
+        """[scan.distrust_dead] (e10_match15_ceramic: "loses 52 of 52 (dead)" on the natural rounds 26-29, 304 of 380
+        decisions, 0 real lives lost in each; every rung stood down, $25,571 unspent at the r30 death) The round's
+        dead forecasts against the real lives (the Observation's): the first dead forecast's tick, lives and its
+        forecast leak tick, the forecast's loss, the real lives lost since; the previous round's record (its real
+        loss up to the round change) when the round changes. :meth:`_scan_distrusted` reads it; one rule line per
+        round while it distrusts."""
+        rnd, now, lives = int(obs.round), int(obs.tick), int(obs.me.lives or 0)
+        t = getattr(self, "_scan_dead_t", None)
+        if t is None or int(t["round"]) != rnd:
+            prev = None
+            if t is not None and t.get("first") is not None and int(t["round"]) == rnd - 1:
+                prev = dict(round=int(t["round"]), lost=int(t["lost"]), tol=int(t["tol"]),
+                            real=max(0, int(t["lives_first"]) - lives))
+            t = dict(round=rnd, first=None, leak=None, lives_first=lives, lost=0, real=0, now=now,
+                     tol=int(cur.max_loss), prev=prev)
+            self._scan_dead_t = t
+        t["now"] = now
+        if bool(cur.dead) and not getattr(cur, "error", ""):
+            if t["first"] is None:
+                lk = cur.leak_tick if cur.leak_tick is not None else cur.death_tick
+                t["first"], t["lives_first"], t["leak"] = int(cur.tick), lives, None if lk is None else int(lk)
+            t["lost"] = max(int(t["lost"]), int(cur.lost))
+            t["tol"] = int(cur.max_loss)
+        if t["first"] is not None:
+            t["real"] = max(0, int(t["lives_first"]) - lives)
+        if self._scan_distrusted():
+            from bloonsim.decision.actions import rule_note
+
+            p = t["prev"]
+            why = (f"round {p['round']}'s dead forecast ({p['lost']} lost) lost {p['real']} real"
+                   if p is not None and int(p["real"]) <= int(p["tol"])
+                   else f"no leak in {int(self._scan_param('dead_grace_ticks', 600))} ticks")
+            rule_note(self, obs, "scan.distrust_dead", f"scan: dead forecast distrusted (round {rnd}: forecast "
+                                                       f"{t['lost']} lost, real {t['real']}; {why})", per_round=True)
+
+    def _scan_distrusted(self) -> bool:
+        """[scan.distrust_dead] The latest forecast is dead but reality contradicts it (:meth:`_scan_track`): this
+        round's real loss since the first dead forecast is within the tolerance, and either the previous round's
+        dead forecast ended with its real loss within the tolerance, or no life was lost by ``scan.dead_grace_ticks``
+        after the first dead forecast and its own forecast leak tick. The verdict is then "uncertain": the scan still
+        searches and buys a holding purchase, but it holds no cash, the planner does not yield, eco does not freeze
+        (``actions.scan_freezes_eco``), no eco tower is offered for sale and no "still dies" purchase is bought.
+        Off with ``scan.distrust_dead`` off (absent)."""
+        try:
+            if not bool(self._scan_param("distrust_dead", False)):
+                return False
+            cur = getattr(self, "_scan", None)
+            t = getattr(self, "_scan_dead_t", None)
+            if cur is None or not bool(cur.dead) or t is None or t.get("first") is None:
+                return False
+            if int(t["real"]) > int(t["tol"]):
+                return False  # the round really leaks: the forecast is trusted
+            p = t.get("prev")
+            if p is not None and int(p["real"]) <= int(p["tol"]):
+                return True
+            grace = int(self._scan_param("dead_grace_ticks", 600))
+            due = max(int(t["first"]) + grace, int(t["leak"]) if t.get("leak") is not None else 0)
+            return int(t["now"]) >= due and int(t["real"]) == 0
+        except Exception:  # noqa: BLE001 - a stub without the scan state: trusted (the rule before)
+            return False
 
     def _scan_waiting(self, sig: tuple) -> list[str]:
         """The scan's own purchases still pending in ``sig`` (issued, not acknowledged)."""
@@ -3110,12 +3175,83 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             eco = set(self.cfg.defence.economy_towers) | set(ECO_TOWERS)
             types = {t.type_name for t in self._my_towers(obs)}
             out = [(int(tid), float(v), False) for tid, v in sell_values(belief, self._gd_(), obs.player, types - eco)]
-            if bool(cur.dead):
+            if bool(cur.dead) and not self._scan_distrusted():  # [scan.distrust_dead] no farm sold to a doubted death
                 out += [(int(tid), float(v), True) for tid, v in sell_values(belief, self._gd_(), obs.player, eco)]
             return [s for s in out if s[1] > 0]
         except Exception as e:  # noqa: BLE001 - no sell values: the scan without sales
             self._note(f"tick {obs.tick}: scan sells: {type(e).__name__}: {e}")
             return []
+
+    def _scan_lethal_table(self, obs: "Observation", belief: Any, cands: list[Any], cash: float, cap: float,
+                           blocked: Any = None) -> list[Any]:
+        """[scan.lethal_table] (e10_match15_ceramic fix 5: 60 lethal forks at $14k-$19k held only Chipper 0->23 /
+        1->42 / 1->04, a new Ace and farm sells; no second 2-4 pair) A dead forecast with the cash over 2x the
+        dearest table candidate: every tower's tier-1..4 chain of both paths within ``cap`` (``vulnfinder.path_chains``
+        max_steps 4) and the pairs of two towers' deepest chains reaching tier >= ``SCAN_MOAB_TIER`` within ``cap``,
+        deepest pair first, at most ``scan.lethal_table_cap`` new rows (the sells stay last: ``scan_fix``'s sell
+        stage). One ``scan.lethal_table`` rule line with the count and the cut. New-tower chains are not built (a
+        placement's tower id is unknown before the fork). Off with ``scan.lethal_table`` off (absent)."""
+        if not bool(self._scan_param("lethal_table", False)):
+            return cands
+        dear = max((float(c.cost) for c in cands if float(c.cost) > 0.0), default=0.0)
+        if dear <= 0.0 or float(cash) <= 2.0 * dear:
+            return cands
+        from bloonsim.analysis.eco import step_cost
+        from bloonsim.decision.actions import rule_note
+        from bloonsim.decision.search import DefenceCandidate
+        from bloonsim.decision.vulnfinder import SCAN_MOAB_TIER, _max_tier, path_chains
+
+        me, gd = obs.player, self._gd_()
+        try:
+            chains = path_chains(belief, me, gd, cap=float(cap), exclude=self.cfg.defence.economy_towers,
+                                 max_steps=4, blocked=blocked)
+        except Exception as e:  # noqa: BLE001 - the table as before
+            self._note(f"tick {obs.tick}: scan lethal table: {type(e).__name__}: {e}")
+            return cands
+        seen = {tuple(sorted(repr(a) for a in c.actions)) for c in cands}
+        new: list[Any] = []
+        for c in chains:
+            k = tuple(sorted(repr(a) for a in c.actions))
+            if k not in seen:
+                seen.add(k)
+                new.append(c)
+        deepest: dict[tuple[int, int], Any] = {}  # (tower id, path) -> its longest chain
+        for c in chains:
+            a0 = c.actions[0]
+            key = (int(getattr(a0, "tower_id", -1)), int(getattr(a0, "path", -1)))
+            if key not in deepest or len(c.actions) > len(deepest[key].actions):
+                deepest[key] = c
+        def top(c: Any) -> int:  # the chain's final top tier (path_chains labels end "-><p1><p2>")
+            tail = str(c.label).rsplit("->", 1)[-1]
+            return max((int(ch) for ch in tail if ch.isdigit()), default=_max_tier(belief, me, c))
+
+        deep = [c for c in deepest.values() if top(c) >= SCAN_MOAB_TIER]
+        pairs: list[tuple[int, float, Any]] = []
+        for i, a in enumerate(deep):
+            for b in deep[i + 1:]:
+                if int(getattr(a.actions[0], "tower_id", -1)) == int(getattr(b.actions[0], "tower_id", -2)):
+                    continue  # one tower's two paths: one path's chain is the other's illegal combo
+                acts = tuple(a.actions) + tuple(b.actions)
+                k = tuple(sorted(repr(x) for x in acts))
+                if k in seen:
+                    continue
+                try:
+                    cost = float(step_cost(belief, me, acts, gd))
+                except Exception:  # noqa: BLE001 - e.g. a tier past the path's last
+                    continue
+                if cost > float(cap) + 1e-9:
+                    continue
+                seen.add(k)
+                pairs.append((top(a) + top(b), cost,
+                              DefenceCandidate(actions=acts, cost=cost, label=f"{a.label}+{b.label}", kind="extra")))
+        pairs.sort(key=lambda x: (-x[0], -x[1]))
+        room = max(0, int(self._scan_param("lethal_table_cap", 48)))
+        rows = new + [c for _t, _c, c in pairs]
+        kept, cut = rows[:room], max(0, len(rows) - room)
+        rule_note(self, obs, "scan.lethal_table", f"lethal table: {len(cands) + len(kept)} candidates "
+                                                  f"({len(new)} chains, {len(pairs)} pairs added, cash ${cash:.0f} > "
+                                                  f"2 x ${dear:.0f}), cut {cut} by cap {room}")
+        return list(cands) + kept
 
     def _scan_launch(self, obs: "Observation", cur: Any, cash: float) -> None:
         """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
@@ -3150,6 +3286,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if k not in seen:
                 seen.add(k)
                 cands.append(c)
+        if bool(cur.dead):  # [scan.lethal_table] e10_match15 fix 5: every chain and chain pairs at high cash
+            cands = self._scan_lethal_table(obs, belief, cands, float(cash), budget + sell_top,
+                                            (lambda tid, path: m.is_blocked(("UpgradeTower", (tid, path))))
+                                            if m is not None else None)
         if self._scan_powers_on():
             cands = self._power_candidates(obs, belief) + list(cands)  # [dec-powers] the holds that cost no cash
         if bool(self._scan_param("targeting_candidates", False)):
@@ -3209,6 +3349,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cur = self._scan
         if res.choice is None or cur is None or not cur.failing:
             return
+        if res.choice_dead and self._scan_distrusted():
+            # [scan.distrust_dead] an uncertain dead forecast buys a holding purchase only, never a "still dies" one
+            self.orders.append(f"t{obs.tick} r{obs.round} scan.distrust_dead: {res.choice.label} still dies in the "
+                               f"forecast: not bought (forecast distrusted)")
+            return
         need = self._need
         if need is not None and need.source == "scan":
             return
@@ -3233,6 +3378,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self._cycle.exhausted or self._stopped():
             return  # the cycle's budget (or the live deadline) went: the kill think runs at the next act
         ev = event is not None  # a rush event: the opponent just spent, think now
+        if self._kill_busy and not ev:
+            self._kill_late_cancel(obs)  # [kill.late_cancel] a think late by > one period: relaunched below
         if (cfg.attack and (ev or not self._kill_busy) and self._kill is None and obs.round >= cfg.kill_from_round
                 and (ev or obs.tick >= self._next_kill)):
             # our cash: pending purchases and this decision's reaction purchases left out (I3: a buy reaction issued in
@@ -3280,6 +3427,30 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 # nothing we afford now is a kill not already known to fail: the kill curve (save for a kill)
                 self._kill_curve_step(obs, belief, cash)
             self._next_kill = obs.tick + int(round(self._kill_period_s() / dt))
+
+    def _kill_late_cancel(self, obs: "Observation") -> bool:
+        """[kill.late_cancel] (e10_match15_ceramic r29: kill@40377 ran 11.9 s, late 642 ticks "[yielded for scan]",
+        its verdict empty when it came) A periodic kill think not back more than one kill period after its ready tick
+        is cancelled; the kill step relaunches it on the current position at once. One line per cancel. True when
+        one was cancelled."""
+        if not self._deferred or not bool(self.behaviour.get("kill.late_cancel", False)):
+            return False
+        period = max(1, int(round(self._kill_period_s() / self._dt())))
+        now = int(obs.tick)
+        late = [t for t, _i, _f in self._think_pending.values() if t.kind == "kill" and now - int(t.ready_tick) > period]
+        if not late:
+            return False
+        self._cancel_thinks({"kill"})
+        self._kill_busy = False
+        self._kill_sig = None
+        self._next_kill = now
+        st = self.kill_gate_stats
+        st["late_cancelled"] = st.get("late_cancelled", 0) + 1
+        for t in late:
+            self.orders.append(f"t{now} r{obs.round} kill.late_cancel: {t.query_id} cancelled, late "
+                               f"{now - int(t.ready_tick)} ticks > the kill period {period}: relaunched on the "
+                               f"current position")
+        return True
 
     def _kill_curve_step(self, obs: "Observation", belief: Any, cash: float) -> None:
         """The kill curve K(C) (``kill_save_payouts`` N > 0): the plans our cash affords only after 1 .. N more
@@ -3436,12 +3607,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         key = self._econ_position(obs)
         v = self._econ
-        if v is not None and key == self._econ_key and now - int(v.tick) < int(k["max_age_ticks"]):
+        from bloonsim.decision.actions import econ_fresh_tick, econ_yield_reason, scan_freezes_eco
+
+        if v is not None and key == self._econ_key and now - econ_fresh_tick(v) < int(k["max_age_ticks"]):
             self.spend_stats["econ_cache_hits"] = self.spend_stats.get("econ_cache_hits", 0) + 1
             return
-        from bloonsim.decision.actions import scan_freezes_eco
-
-        if scan_freezes_eco(self):
+        # [e10_match15 fix 7] a failing scan stops the think only when the planner would yield to it (a fix
+        # purchase or a trusted lethal forecast): a dead forecast with nothing holding keeps the planner thinking
+        if scan_freezes_eco(self) and econ_yield_reason(self, getattr(self, "_scan", None)):
             return
         belief = self._belief()
         if self._native_refusal(belief) is not None:
@@ -3479,7 +3652,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         ours = E.economy_parts(mine, obs.me.income, gd, rnd)
         his = E.economy_parts(obs.opponent_board.towers, obs.opponent.income, gd, rnd)
         his_farms = int(his["farm_count"])
-        n_max = E.max_farms_for(k, ours["total"], his["total"], his_farms)
+        seen = getattr(self, "_econ_round_farms", None)
+        if seen is None or int(seen[0]) != rnd:
+            seen = self._econ_round_farms = (rnd, len(farms))
+        n_max = E.max_farms_for(k, ours["total"], his["total"], his_farms, rnd=rnd, own=len(farms),
+                                placed_this_round=len(farms) > int(seen[1]))
         place = None
         tower = "BananaFarm" if "BananaFarm" in eco_types else (sorted(eco_types)[0] if eco_types else None)
         loadout = tuple(getattr(self.info, "my_towers", None) or ())
@@ -3496,8 +3673,25 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 return None
             return float(c) if c is not None else None
 
+        def tier_cost(typ: str, path: int, tier: int) -> float | None:
+            try:
+                c = self.knowledge.upgrade_cost(typ, int(path), int(tier))
+            except Exception:  # noqa: BLE001 - an unpriced tier: no bank chain
+                return None
+            return float(c) if c is not None else None
+
+        def sell_of(tid: int) -> float | None:
+            from bloonsim.engine.towers import sell_value
+
+            try:
+                t = belief.sides[me].towers.get(int(tid))
+                return float(sell_value(t, gd, rnd)) if t is not None else None
+            except Exception:  # noqa: BLE001 - no sell price: no sell-to-fund move
+                return None
+
         moves = E.candidates(farms, cost_of=cost_of, place=place, max_farms=n_max, max_moves=int(k["max_moves"]),
-                             bank=bool(k["bank"]))
+                             bank=bool(k["bank"]), tier_cost=tier_cost if k.get("bank_chain", True) else None,
+                             sell_of=sell_of if k.get("sell_fund", True) else None, free=free, reserves=reserves)
         eco, quota = None, 0
         try:
             menu = {o.bloonset: o for o in obs.send_menu}
@@ -3526,8 +3720,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         ti = ThinkInput(kind="econ", tick=tick, round=rnd, state=belief, qkind="ECON",
                         params={"inp": inp, "strip_attacker": bool(self.scfg.strip_other)}, budget=None,
                         applies_at=tick + lat,
-                        fin=dict(t0=time.perf_counter(), key=self._econ_key, parts=(ours, his), n_max=n_max))
+                        fin=dict(t0=time.perf_counter(), key=self._econ_position(obs), parts=(ours, his), n_max=n_max,
+                                 launch=self._econ_launch_pos(obs)))
         return tk, ti
+
+    def _econ_launch_pos(self, obs: "Observation") -> tuple:
+        """[e10_match15 t41055] The position a verdict's freshness compares: our board, his board, our cash."""
+        mine = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in self._my_towers(obs)))
+        try:
+            his = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2))
+                               for t in (obs.opponent_board.towers or ())))
+        except Exception:  # noqa: BLE001 - a hidden / partial board
+            his = None
+        return mine, his, float(obs.me.cash or 0.0)
 
     def _finish_econ(self, obs: "Observation", inp: ThinkInput, out: Any, tm: Any) -> None:
         """The planner's verdict: ``self._econ`` (with its position key), the statistics, the ``ThinkRecord`` with the
@@ -3535,6 +3740,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         v = out.answer
         f = inp.fin
         v.sig = self._econ_position(obs) if f.get("key") is None else f["key"]
+        # [e10_match15 t41055] a think that ran past max_age_ticks (the scan's forks starve it) was stale on arrival
+        # ("stale (age 988)": farm:up 4-0 #1022 best "now", never bought): on an unchanged position (our board, his
+        # board, our cash within the best move's price) its age counts from this finish tick
+        launch = f.get("launch")
+        v.fresh_tick = int(v.tick)
+        if launch is not None:
+            try:
+                now = self._econ_launch_pos(obs)
+                if (now[0] == launch[0] and now[1] == launch[1]
+                        and abs(float(now[2]) - float(launch[2])) <= max(float(v.best.cost), 1.0)):
+                    v.fresh_tick = max(int(v.tick), int(obs.tick))
+            except Exception as e:  # noqa: BLE001 - the position tick then
+                self._note(f"tick {obs.tick}: econ fresh: {type(e).__name__}: {e}")
         self._econ = v
         st = self.spend_stats
         st["econ_thinks"] = st.get("econ_thinks", 0) + 1
@@ -3831,7 +4049,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         kind = ("counter" if cfg.counter_rush else "kill") if ev else "kill"
         ready = int(obs.tick) + int(cfg.rush_latency_ticks if ev else cfg.latency_ticks)
         # the periodic kill scan: priority 2 with the survive / threat thinks; a rush event's: EVENT_KILL_PRIORITY 1
-        return ticket(kind, int(obs.tick), ready, event=ev), inp
+        # [kill.no_yield] (e10_match15 r29: kill@40377 "[yielded for scan]", late 642 ticks) the previous verdict holds
+        # a robust kill our cash pays: the think does not yield to the scan's forks (thinks.ThinkTicket.hold)
+        last = getattr(self, "_kill_last", None)
+        best = getattr(last, "best", None) if last is not None and getattr(last, "kill", False) else None
+        hold = (bool(self.behaviour.get("kill.no_yield", False)) and self._kill_hot and best is not None
+                and float(best.cost) <= float(cash) + 1e-9)
+        return ticket(kind, int(obs.tick), ready, event=ev, hold=hold), inp
 
     def _kill_launch_hold(self, inp: ThinkInput, cash: float) -> tuple[float, str]:
         """[E10 match 11] What a launched kill think holds from eco and ``eco.idle_cash`` until its finish
@@ -4487,6 +4711,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             why = f"kill_pending {self._kill_pending['plan'].key} until t{self._kill_pending['payout_tick']}"
         elif self._kill_busy:
             why = "a kill think in flight (its verdict replaces this one)"
+            self.kill_gate_stats["busy_declined"] = self.kill_gate_stats.get("busy_declined", 0) + 1
         elif self._responding(int(obs.tick)):
             why = "the reaction policy responds to a rush"
         elif int(obs.tick) <= self._danger_until:
@@ -5285,6 +5510,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._kill_busy = False
                 res = d.payload
                 self._kill_last = res  # [dec-rush] the kill scan's latest verdict
+                try:  # [kill.resend] the position the verdict stands for (his board and lives at its apply)
+                    self._kill_last_pos = self._kill_pos(obs)
+                except Exception:  # noqa: BLE001 - a partial Observation: no resend from this verdict
+                    self._kill_last_pos = None
                 h = self._kill_hold
                 if h is not None and h.get("released"):  # the released save-for-kill hold ends with this think
                     self._kill_hold = None
@@ -5728,13 +5957,90 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         return None
 
     def _moab_sent(self, obs: "Observation", plan: Any) -> None:
-        """[kill.moab_retry_rounds] Remember a MOAB-class kill order and his lives when it went out."""
+        """[kill.moab_retry_rounds] A MOAB-class kill order was made (``self._kill``): it waits for its first verified
+        SendBloons (:meth:`_moab_confirm`) before it counts as sent (e10_match15_ceramic t36856: the 1xZOMG order
+        the send-time re-check dropped before any send was recorded and declined the robust ZOMG at t41110)."""
         from bloonsim.decision.econ import moab_class
 
         lives = getattr(obs.opponent, "lives", None)
-        if lives is not None and moab_class(getattr(plan, "composition", ())):
-            self.__dict__.setdefault("_moab_orders", []).append(
-                {"key": str(plan.key), "tick": int(obs.tick), "round": int(obs.round), "lives": int(lives)})
+        comp = tuple(getattr(plan, "composition", ()) or ())
+        if lives is not None and moab_class(comp):
+            self.__dict__["_moab_wait"] = {
+                "key": str(plan.key), "tick": int(obs.tick), "round": int(obs.round), "lives": int(lives),
+                "sets": {str(s) for s, _n in comp}, "order": self.__dict__.get("_kill")}
+
+    def _moab_result(self, obs: "Observation", action: Any) -> bool:
+        """[kill.moab_retry_rounds] A verified send ``action`` of ours: the waiting MOAB-class order's first
+        SendBloons of its sets records it (his lives at the order); True when it did."""
+        from bloonsim.match.actions import SendBloons
+
+        w = self.__dict__.get("_moab_wait")
+        if w is None or not isinstance(action, SendBloons) or str(action.bloonset) not in w["sets"]:
+            return False
+        self.__dict__.setdefault("_moab_orders", []).append(
+            {"key": w["key"], "tick": int(obs.tick), "round": int(obs.round), "lives": w["lives"]})
+        self.__dict__["_moab_wait"] = None
+        return True
+
+    def _moab_confirm(self, obs: "Observation") -> None:
+        """[kill.moab_retry_rounds] Every decision: the accepted SendBloons results of this Observation confirm the
+        waiting MOAB-class order (:meth:`_moab_result`); an order gone before any send (dropped by the re-check, the
+        speculation, a lock, a cancelled burst) or past its expiry leaves no record."""
+        w = self.__dict__.get("_moab_wait")
+        if w is None:
+            return
+        me = getattr(obs, "player", None)
+        for r in getattr(obs, "action_results", None) or ():
+            if getattr(r, "accepted", False) and getattr(r, "player", me) == me and self._moab_result(obs, r.action):
+                return
+        o = w["order"]
+        exp = getattr(o, "expires", None)
+        exp = int(exp) + 600 if exp is not None else int(w["tick"]) + 3600
+        if (o is not self.__dict__.get("_kill") and int(getattr(o, "issued", 0) or 0) == 0) or int(obs.tick) > exp:
+            self.__dict__["_moab_wait"] = None
+            self.orders.append(f"t{obs.tick} r{obs.round} kill.moab: {w['key']} (order t{w['tick']}) "
+                               + ("expired with no verified send" if int(obs.tick) > exp else "dropped before any send")
+                               + ": no MOAB-class record")
+
+    def _kill_pos(self, obs: "Observation") -> tuple:
+        """[kill.resend] The position a kill verdict is judged on: his board (towers) and his lives."""
+        k = self._obs_keys(obs)
+        return (k["opp_towers"], k["opp_lives"])
+
+    def _kill_resend(self, obs: "Observation") -> bool:
+        """[kill.resend] (e10_match15_ceramic r29 t41226-t42012: 1xZOMG $9,000 robust and affordable declined 45
+        decisions / 786 ticks "a kill think in flight") With no order out and a kill think in flight, the latest
+        finished robust verdict goes out (once per verdict, through :meth:`_start_kill` and the synchronous send-time
+        re-check of :meth:`_kill_orders`) when our free cash pays it, his board and lives are those of the verdict and
+        no other hold (counter-rush, pending, fix need, response, danger, a rush on our field) stands. True when an
+        order was made."""
+        b = getattr(self, "behaviour", None) or {}
+        if not bool(b.get("kill.resend", False)) or not getattr(self, "_kill_busy", False) or self._kill is not None:
+            return False
+        res = self._kill_last
+        if res is None or not res.kill or res.best is None or getattr(res.best, "robust", True) is not True:
+            return False
+        sent = self.__dict__.setdefault("_kill_resent", set())
+        if int(res.tick) in sent:
+            return False
+        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        if float(res.best.cost) > free + 1e-9:
+            return False
+        if (self._counter is not None or self._kill_pending is not None or self._need is not None
+                or self._responding(int(obs.tick)) or int(obs.tick) <= self._danger_until
+                or self._unheld_event(obs) is not None):
+            return False
+        pos = self.__dict__.get("_kill_last_pos")
+        if pos is None or pos != self._kill_pos(obs):
+            return False
+        sent.add(int(res.tick))
+        from bloonsim.decision.actions import rule_note
+
+        rule_note(self, obs, "kill.resend", f"{res.best.plan.key} ${float(res.best.cost):.0f} (robust at "
+                                            f"t{res.tick}, cash ${free:.0f}, position unchanged): sent with a kill "
+                                            f"think in flight")
+        self._start_kill(obs, res)
+        return self._kill is not None
 
     def _spent_since(self, tick: int) -> float:
         """Cash committed to purchases issued after a think at ``tick`` (its own decision's reaction purchases are
@@ -5886,7 +6192,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     def _kill_orders(self, obs: "Observation", act: Actuation) -> bool:
         """Rung 3: the kill order in progress (:class:`.actions.SendPlanAction`). True while an order is out (the
         caller holds eco and line steps); an expired or fully issued order ends here (its option's end row)."""
+        # (class calls: the tests drive this method on stubs)
+        SearchPlayer._moab_confirm(self, obs)  # [kill.moab_retry_rounds] a MOAB-class order counts from its first send
         k = self._kill
+        if k is None and SearchPlayer._kill_resend(self, obs):  # [kill.resend] the finished robust verdict
+            k = self._kill
         if k is None:
             return False
         if k.issued == 0 and str(k.label) in self._kill_cancelled.get(int(obs.round), ()):

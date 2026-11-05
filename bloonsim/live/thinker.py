@@ -131,6 +131,8 @@ class ThreadRunner:
         """The queued ticket ``it`` yields to: priority <= ``YIELD_PRIORITY`` and above ``it``'s (the scan, then
         the kill scan); None when there is none."""
         p = int(it.ticket.priority)
+        if getattr(it.ticket, "hold", False):  # [kill.no_yield] a kill think holding an affordable kill
+            return None
         with self._cv:
             best = None
             for q, _s, other in self._heap:

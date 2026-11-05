@@ -75,14 +75,17 @@ class ThinkTicket:
     ready_tick: int  # launch + latency_ticks | rush_latency_ticks | tick_latency_ticks
     priority: int  # PRIORITY: 0 scan, 1 kill / counter, 2 threat / event / survive / curve, 3 loop, 4 spec
     event: bool = False  # a rush event's think (the event late stop, ThreadRunner.late_stop_event_ticks)
+    #: [kill.no_yield] a kill think whose previous verdict holds an affordable robust kill: never yields to a
+    #: waiting scan (e10_match15 r29: kill@40377 "[yielded for scan]", late 642 ticks)
+    hold: bool = False
 
 
 def ticket(kind: str, launch_tick: int, ready_tick: int, *, priority: int | None = None,
-           event: bool = False) -> ThinkTicket:
+           event: bool = False, hold: bool = False) -> ThinkTicket:
     if priority is None:
         priority = EVENT_KILL_PRIORITY if (event and kind in ("kill", "counter")) else PRIORITY[kind]
     return ThinkTicket(query_id=f"{ROLE[kind]}@{int(launch_tick)}", kind=kind, launch_tick=int(launch_tick),
-                       ready_tick=int(ready_tick), priority=int(priority), event=bool(event))
+                       ready_tick=int(ready_tick), priority=int(priority), event=bool(event), hold=bool(hold))
 
 
 @dataclass(slots=True)
