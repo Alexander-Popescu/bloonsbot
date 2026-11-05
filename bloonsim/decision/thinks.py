@@ -34,26 +34,27 @@ __all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "NO_LATE_STOP_KINDS", "PERIOD
            "YIELD_PRIORITY", "SOFT_NATIVE_PREFIXES",
            "THINK_MODES", "ThinkContext", "ThinkInput", "ThinkOutput", "ThinkRunner", "ThinkTicket", "ThinkTiming",
            "early_defence", "pool_delta", "pool_snapshot", "prefer_plan_step", "race_deaths", "race_kill_tick",
-           "run_curve", "run_kill", "run_loop", "run_query", "run_scan", "run_threat", "soft_native_error", "ticket"]
+           "run_curve", "run_econ", "run_kill", "run_loop", "run_query", "run_scan", "run_threat", "soft_native_error", "ticket"]
 
 THINK_MODES = ("inline", "deferred")
 #: think kinds (a ticket's ``kind``)
-KINDS = ("threat", "event", "survive", "kill", "counter", "curve", "loop", "scan")
+KINDS = ("threat", "event", "survive", "kill", "counter", "curve", "loop", "scan", "econ")
 #: the declog role of a kind (``ThinkTicket.query_id`` = "<role>@<launch tick>", the decision log's query id)
 ROLE = {"threat": "threat", "event": "event", "survive": "survive", "kill": "kill", "counter": "kill",
-        "curve": "curve", "loop": "loop", "scan": "scan"}
+        "curve": "curve", "loop": "loop", "scan": "scan", "econ": "econ"}
 #: the runner's order (lowest first, then submit order; E10 match 10b r23: the field survival scan waited 1,491 ms
 #: behind a threat think and was late-stopped with 0 forks): 0 the field survival scan (the bloons on our track
 #: now), 1 the kill scan (kill / counter: the rush that wins now), 2 threat / event / survive / curve (his possible
 #: rushes), 3 the anytime loop, 4 speculation (``speculate.SPEC_PRIORITY``)
-PRIORITY = {"scan": 0, "kill": 1, "counter": 1, "event": 2, "survive": 2, "threat": 2, "curve": 2, "loop": 3}
+PRIORITY = {"scan": 0, "kill": 1, "counter": 1, "event": 2, "survive": 2, "threat": 2, "curve": 2, "loop": 3,
+            "econ": 2}  # econ: the economy planner (docs/decision/ECONOMY_PLANNER_2026-11-05.md §1.1)
 #: a running think of a lower priority yields (its stop fires, partial verdict) to a waiting ticket of priority
 #: <= YIELD_PRIORITY (the scan and the kill scan); ``ThinkTiming.yielded_for`` names the waiting kind
 YIELD_PRIORITY = 1
 #: kinds never stopped by the late stop (a scan think runs only on a failing forecast: it always delivers)
 NO_LATE_STOP_KINDS = frozenset({"scan"})
 #: the kinds a rush event supersedes (``SearchPlayer._think``: queued, running or finished-not-applied tickets)
-PERIODIC_KINDS = frozenset({"threat", "kill", "curve", "loop"})
+PERIODIC_KINDS = frozenset({"threat", "kill", "curve", "loop", "econ"})
 EVENT_KINDS = frozenset({"event", "survive", "counter"})
 
 
@@ -682,6 +683,19 @@ def run_curve(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
                     stop=stop, notes=out.notes).answer
     out.spends.append(("curve", int(res.forks), int(res.ticks)))
     out.answer = res
+    return out
+
+
+def run_econ(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
+    """The economy planner's run (``econ.plan`` on the frozen :class:`~.econ.EconInput` in ``inp.params["inp"]``:
+    the baseline probe, then the hold / farm / wait forks at once on ``ctx.forks``; the moves' values)."""
+    from bloonsim.decision.econ import plan
+
+    out = ThinkOutput()
+    p = inp.params
+    v = plan(inp.state, ctx.gd, p["inp"], executor=ctx.forks, strip_attacker=bool(p.get("strip_attacker", False)))
+    out.spends.append(("econ", int(v.forks), int(v.ticks)))
+    out.answer = v
     return out
 
 

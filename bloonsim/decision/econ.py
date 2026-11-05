@@ -42,7 +42,7 @@ DEFAULTS: dict[str, Any] = {
     "on": False, "moves": ("hold", "eco", "farm", "wait"), "max_moves": 4, "max_farms": 3, "bank": False,
     "wait_rounds": 1, "horizon_max_ticks": 4800, "period_ticks": 600, "max_age_ticks": 900, "margin": 50.0,
     "enact_ticks": 48, "collect_ticks": 48, "collect_rate": 0.98, "expired_warn": 0.1, "game_len_round": 19,
-    "min_rem_rounds": 3, "rem_from_curve": True, "sell_value": True,
+    "min_rem_rounds": 3, "rem_from_curve": True, "sell_value": True, "match_his_farms": True, "farm_cap": 9,
 }
 
 
@@ -116,6 +116,10 @@ class EconVerdict:
     sig: Any = None
     notes: list[str] = field(default_factory=list)
     wall_s: float = 0.0
+    rate_ours: float | None = None  # economy_rate: income + farms + bank per round (ours / his visible board)
+    rate_his: float | None = None
+    eco_send: str = ""
+    eco_quota: int = 0
 
     def value_of(self, key: str) -> float | None:
         return next((v.value for v in self.values if v.move.key == key), None)
@@ -210,6 +214,54 @@ def farm_rate(gd: Any, farms: Iterable[tuple[str, int, int]]) -> float:
     from bloonsim.decision.opponent import _farm_value_per_round
 
     return sum(_farm_value_per_round(id(gd), gd, str(t), int(a), int(b)) for t, a, b in farms)
+
+
+def economy_parts(board: Iterable[Any] | None, income: float | None, gd: Any, rnd: int | None = None
+                  ) -> dict[str, float]:
+    """One side's economy per round (owner 2026-11-05: "are you bundling farm income with eco to give an overall eco
+    score to both players to compare"): ``income`` = the game's income x the payouts in round ``rnd`` (its length
+    from the rounds table / ``give_cash_timer``), ``farms`` = every eco tower's bananas per round from the tier data
+    (:func:`farm_rate`, the planner's rate; a bank's deposits are its Collectables), ``bank`` = the banks' interest
+    per round where the board carries balances (``TowerState.bank``: balance x (InterestMultiplier - 1), capped at
+    MaxMoney; a view without balances counts 0). ``board``: towers with ``type_name`` / ``p1`` / ``p2`` (an
+    Observation's ``TowerView`` or the engine's ``TowerState``); None (hidden) counts no towers."""
+    from bloonsim.constants import DT
+    from bloonsim.decision.reactions import ECO_TOWERS
+
+    eco = {t for t in ECO_TOWERS if t in gd.towers}
+    towers = [t for t in (board or ()) if getattr(t, "type_name", "") in eco
+              and getattr(t, "kind", "tower") in ("tower", None)]
+    r = int(rnd) if rnd is not None and int(rnd) >= 1 else 10
+    period = float(getattr(gd.rules, "give_cash_timer", 6.0) or 6.0)
+    pays = float(round_ticks(gd, r)) / (period / float(DT))
+    inc = float(income or 0.0) * pays
+    farms = farm_rate(gd, [(str(t.type_name), int(t.p1), int(t.p2)) for t in towers])
+    bank = 0.0
+    for t in towers:
+        b = getattr(t, "bank", None)
+        if b is None:
+            continue
+        bal = float(getattr(b, "balance", 0.0) or 0.0)
+        cap = float(getattr(b, "max_money", 0.0) or 0.0)
+        grown = bal * float(getattr(b, "interest_multiplier", 1.0) or 1.0)
+        bank += max(0.0, (min(grown, cap) if cap > 0 else grown) - bal)
+    return {"income": inc, "farms": farms, "bank": bank, "total": inc + farms + bank, "farm_count": float(len(towers))}
+
+
+def economy_rate(board: Iterable[Any] | None, income: float | None, gd: Any, rnd: int | None = None) -> float:
+    """One side's economy in $ per round: income + farms + bank interest (:func:`economy_parts`)."""
+    return economy_parts(board, income, gd, rnd)["total"]
+
+
+def max_farms_for(k: dict[str, Any], ours: float | None, his: float | None, his_farms: int) -> int:
+    """The farm count the candidates may place up to: ``econ.max_farms`` (the pro p90 of farms held), and with
+    ``econ.match_his_farms`` while his economy rate exceeds ours, his visible farm count (match 13: his nine farms at
+    2-4 vs our three, his income 3,930 vs our 1,287 at r27), never above ``econ.farm_cap``."""
+    n = int(k.get("max_farms", DEFAULTS["max_farms"]))
+    if (k.get("match_his_farms", DEFAULTS["match_his_farms"]) and ours is not None and his is not None
+            and float(his) > float(ours)):
+        n = max(n, int(his_farms))
+    return min(n, int(k.get("farm_cap", DEFAULTS["farm_cap"])))
 
 
 def terminal_value(o: Any, *, rate: float, r_rem: float, p_rem: float, collect_rate: float,
@@ -335,6 +387,8 @@ class EconInput:
     knobs: dict[str, Any] = field(default_factory=dict)
     latency: int = 48
     cached: dict[str, Any] = field(default_factory=dict)  # move key -> EconOutcome read from the speculation
+    rate_ours: float | None = None  # economy_rate of our board / his visible board (the verdict's line)
+    rate_his: float | None = None
 
 
 def fork_plan(move: EconMove, tick: int, latency: int) -> tuple[tuple[int, Any], ...]:
@@ -445,4 +499,5 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
     best = choose(vals, float(k["margin"]))
     return EconVerdict(tick=t, round=int(inp.round), best=best.move, values=vals, horizon_tick=H, forks=forks,
                        ticks=ticks, cash=inp.cash, free=inp.free, reserves=inp.reserves, income=inp.income,
-                       notes=notes, wall_s=time.perf_counter() - w0)
+                       notes=notes, wall_s=time.perf_counter() - w0, rate_ours=inp.rate_ours, rate_his=inp.rate_his,
+                       eco_send=inp.eco[0] if inp.eco is not None else "", eco_quota=int(inp.eco_quota))

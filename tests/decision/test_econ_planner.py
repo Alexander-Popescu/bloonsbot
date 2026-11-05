@@ -176,6 +176,123 @@ def test_m11_t4080_waits_for_the_2_0():
                      f"$850 reserve is not reached within one round ({v.answer()})")
 
 
+# ---- (d) the think: budget, the cache ---------------------------------------------------------------------------
+
+@requires("m13:t13860")
+def test_econ_think_budget_on_8_workers():
+    """``thinks.run_econ`` on the 8-worker pool: at most 6 forks, each within ``horizon_max_ticks``, under 1,000 ms
+    (cap 2,000 ms on a loaded machine: §5 (d)); the verdict equals the inline plan's."""
+    import time
+
+    from bloonsim.decision.forkpool import ForkPool
+    from bloonsim.decision.thinks import ThinkContext, ThinkInput, run_econ
+
+    pos = position("m13:t13860")
+    inp = econ_input(pos)
+    ti = ThinkInput(kind="econ", tick=inp.tick, round=inp.round, state=pos.state, qkind="ECON",
+                    params={"inp": inp}, budget=None, applies_at=inp.tick)
+    with ForkPool(pos.gd, 8) as pool:
+        ctx = ThinkContext(gd=pos.gd, behaviour=None, forks=pool)
+        run_econ(ti, None, ctx)  # warm the workers (the base recipe)
+        t0 = time.perf_counter()
+        out = run_econ(ti, None, ctx)
+        ms = (time.perf_counter() - t0) * 1000.0
+    v = out.answer
+    assert out.forks == v.forks <= 6 and all(mv.outcome is None or mv.outcome.ticks <= 4800 for mv in v.values)
+    assert ms < 2000.0, ms
+    inline, _ = run_plan("m13:t13860")
+    assert v.best.key == inline.best.key and [round(m.value, 3) for m in v.values] == \
+        [round(m.value, 3) for m in inline.values]
+
+
+def test_econ_step_reuses_a_fresh_verdict_on_the_same_position():
+    """``SearchPlayer._econ_step``: an unchanged position with a verdict younger than ``econ.max_age_ticks`` costs 0
+    forks (no launch, ``econ_cache_hits``); a changed position or an aged verdict launches; off without ``econ.on``."""
+    from types import SimpleNamespace as NS
+
+    from bloonsim.decision.player import SearchPlayer
+
+    launched = []
+    key = (5, (), 300.0, (), None)
+    p = NS(behaviour={"econ.on": True, "econ.period_ticks": 600, "econ.max_age_ticks": 900}, searching=True,
+           _forks=object(), _think_pending={}, spend_stats={}, _econ=NS(tick=1000), _econ_key=key,
+           _econ_launched=1000, _scan=None, _scan_on=lambda: False, _finish_econ=None)
+    p._econ_on = lambda: SearchPlayer._econ_on(p)
+    p._econ_busy = lambda: SearchPlayer._econ_busy(p)
+    p._econ_knobs = lambda: SearchPlayer._econ_knobs(p)
+    p._econ_position = lambda obs: obs.key
+    p._belief = lambda: "belief"
+    p._native_refusal = lambda b: None
+    p._prep_econ = lambda obs, b, k: ("tk", "inp")
+    p._launch = lambda obs, tk, inp, run, fin: launched.append(int(obs.tick))
+    obs = lambda t, k=key: NS(tick=t, round=5, match_over=False, key=k)  # noqa: E731
+    SearchPlayer._econ_step(p, obs(1300))  # within the period: nothing
+    SearchPlayer._econ_step(p, obs(1700))  # same position, verdict age 700 < 900: the cache
+    assert launched == [] and p.spend_stats["econ_cache_hits"] == 1
+    SearchPlayer._econ_step(p, obs(1700, (5, (), 360.0, (), None)))  # the income changed: a think
+    assert launched == [1700] and p._econ_launched == 1700
+    p._econ = NS(tick=1700)
+    SearchPlayer._econ_step(p, obs(2400, (5, (), 360.0, (), None)))  # unchanged, verdict age 700: the cache
+    assert launched == [1700] and p.spend_stats["econ_cache_hits"] == 2
+    SearchPlayer._econ_step(p, obs(2600, (5, (), 360.0, (), None)))  # unchanged, verdict age 900: a think
+    assert launched == [1700, 2600]
+    p.behaviour = {}
+    SearchPlayer._econ_step(p, obs(9000, (6,)))
+    assert launched == [1700, 2600]
+
+
+# ---- the economy rate per side ------------------------------------------------------------------------------------
+
+@requires("m13:t26000")
+def test_economy_rate_m13_t26000_his_farms_outpace_ours():
+    """r19 of match 13 (t26000): three farms each, his at higher tiers (farms $4,485 vs our $1,740 per round; nine
+    farms at 2-4 only by r25); his rate above ours, so ``econ.match_his_farms`` lifts the candidates' farm count to
+    his (capped by ``econ.farm_cap``)."""
+    from bloonsim.decision import econ as E
+
+    pos = position("m13:t26000")
+    st, me, gd = pos.state, pos.player, pos.gd
+    rnd = int(st.round.current)
+    ours = E.economy_parts(st.sides[me].towers.values(), st.players[me].income, gd, rnd)
+    his = E.economy_parts(st.sides[1 - me].towers.values(), st.players[1 - me].income, gd, rnd)
+    assert ours["farm_count"] == 3 and his["farm_count"] >= ours["farm_count"], (ours, his)
+    assert his["farms"] > ours["farms"] and his["total"] > ours["total"] > 0, (ours, his)
+    assert ours["farms"] == E.farm_rate(gd, [(t.type_name, t.p1, t.p2) for t in _farms(st, me)])
+    k = dict(E.DEFAULTS)
+    n = E.max_farms_for(k, ours["total"], his["total"], int(his["farm_count"]))
+    assert n == min(int(k["farm_cap"]), max(int(k["max_farms"]), int(his["farm_count"])))
+    assert E.max_farms_for(k, ours["total"], his["total"], 9) == min(9, int(k["farm_cap"]))  # his nine of r25
+    assert E.max_farms_for(k, ours["total"], his["total"], 30) == int(k["farm_cap"])  # the cap stands
+    assert E.max_farms_for(k, his["total"], ours["total"], 9) == int(k["max_farms"])  # ours ahead: the p90
+    assert E.max_farms_for({**k, "match_his_farms": False}, ours["total"], his["total"], 9) == int(k["max_farms"])
+
+
+def test_economy_rate_planted_board():
+    """A planted board: two 2-0 farms + a non-eco tower, income 300 at r10 = 300 x the payouts of r10 + 2 x the
+    2-0's bananas per round; a bank's interest counts balance x (multiplier - 1) under its cap."""
+    from types import SimpleNamespace as NS
+
+    from bloonsim.constants import DT
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision import econ as E
+    from bloonsim.decision.opponent import _farm_value_per_round
+
+    gd = load_game_data()
+    board = [NS(type_name="BananaFarm", p1=2, p2=0, kind="tower"), NS(type_name="BananaFarm", p1=2, p2=0,
+                                                                        kind="tower"),
+             NS(type_name="DartMonkey", p1=2, p2=2, kind="tower")]
+    pays = E.round_ticks(gd, 10) / (float(gd.rules.give_cash_timer) / DT)
+    got = E.economy_parts(board, 300.0, gd, 10)
+    f20 = _farm_value_per_round(id(gd), gd, "BananaFarm", 2, 0)
+    assert got["farm_count"] == 2 and f20 > 0
+    assert abs(got["income"] - 300.0 * pays) < 1e-6 and abs(got["farms"] - 2 * f20) < 1e-6
+    assert got["bank"] == 0.0 and abs(got["total"] - (300.0 * pays + 2 * f20)) < 1e-6
+    bank = NS(type_name="BananaFarm", p1=2, p2=3, kind="tower",
+              bank=NS(balance=1000.0, max_money=1100.0, interest_multiplier=1.15))
+    assert abs(E.economy_parts([bank], 0.0, gd, 10)["bank"] - 100.0) < 1e-6  # capped at MaxMoney
+    assert E.economy_rate(None, None, gd, 10) == 0.0
+
+
 # ---- the pure values (no forks) -----------------------------------------------------------------------------------
 
 def _o(cash=0.0, income=0.0, unc=0.0, exp=0.0, lost=0, dead=False):

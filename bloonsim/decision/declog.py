@@ -931,6 +931,8 @@ class DecisionLogger:
              "stopped_by_deadline": None, "applies_at": None, "answer": t.outcome, "cash_regime": t.cash_regime}
         if kind == "curve":
             d["curve"] = [{k: v for k, v in c.items() if k != "forks"} for c in curve if c.get("tick") == t.tick]
+        if kind == "econ" and getattr(t, "econ", None):  # the economy planner (ECONOMY_PLANNER §4)
+            d.update({k: v for k, v in t.econ.items() if k not in ("tick", "round", "forks")})
         if getattr(t, "ready_tick", None) is not None:  # think_mode="deferred": the ticket's ticks (live-async)
             d.update(query_id=t.query_id or d["query_id"], launch_tick=t.launch_tick, ready_tick=t.ready_tick,
                      finish_tick=t.finish_tick, late_ticks=t.late_ticks, cancelled=False, run_ms=t.run_ms,

@@ -47,7 +47,8 @@ from bloonsim.decision.lines import LineMixin
 from bloonsim.decision.speculate import SPEC_KIND, THINK_KINDS, Speculator
 from bloonsim.decision.thinks import (KINDS, THINK_MODES, InlineRunner, ThinkContext, ThinkInput, ThinkTiming,
                                       early_defence, pool_delta, pool_snapshot, prefer_plan_step, race_kill_tick,
-                                      run_curve, run_kill, run_loop, run_query, run_threat, soft_native_error, ticket)
+                                      run_curve, run_econ, run_kill, run_loop, run_query, run_threat, soft_native_error,
+                                      ticket)
 from bloonsim.match.actions import PlaceTower, UpgradeTower
 from bloonsim.players.scripted import ScriptedPlayer, _Budget, _Pending
 
@@ -88,6 +89,7 @@ class ThinkRecord:
     run_ms: float | None = None
     wait_ms: float | None = None
     yielded_for: str | None = None  # the waiting scan / kill kind it stopped early for (thinks.ThinkTiming)
+    econ: dict[str, Any] | None = None  # kind "econ": the verdict's declog fields (ECONOMY_PLANNER §4)
 
 
 class _ForkGuard:
@@ -936,6 +938,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._scan_last: Any = None  # the latest finished search (``vulnfinder.FieldScan`` with its table)
         self._scan_acts: set[str] = set()  # the actions of the scan's latest choice (repr): waited for once issued
         self.scan_log: list[tuple[int, str]] = []
+        #: the economy planner (behaviour ``econ.on``; :meth:`_econ_step`, docs/decision/ECONOMY_PLANNER_2026-11-05.md):
+        #: the latest verdict (``econ.EconVerdict``, ``sig`` = its position key), the key of the last launch, the tick
+        #: of the last launch, the tick the rung bought the verdict's move (its reserve is then released)
+        self._econ: Any = None
+        self._econ_key: Any = None
+        self._econ_launched: int | None = None
+        self._econ_bought: int | None = None
 
     def _enact_knobs(self) -> dict[str, float]:
         b = getattr(self, "behaviour", None)
@@ -1333,6 +1342,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 # [dec-defence] the field survival scan: every decision, before the reactions and every think (its
                 # search is a priority-0 think; its need outranks the threat thinks' and is due now)
                 self._scan_step(obs)
+                self._econ_step(obs)  # [econ] the economy planner's think (priority 2, after the scan)
                 # order on a rush event (DESIGN.md "Rush events and reaction cadence"): 1. the armed reactions fire
                 # on this decision (the policy saw the wave: no think is waited for); 2. the vulnerability re-check
                 # against the wave on the field; 3. the kill think on the opponent's lowered cash
@@ -3345,6 +3355,168 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                f"t{ready}): eco and line steps hold the cash")
         if len(self.kill_curve) < cfg.kill_trace_max:
             self.kill_curve.append(rec)
+
+    # ------------------------------------------------------------------ the economy planner (decision/econ.py)
+    def _econ_knobs(self) -> dict[str, Any]:
+        from bloonsim.decision.econ import DEFAULTS, knob
+
+        return {name: knob(self.behaviour, name) for name in DEFAULTS}
+
+    def _econ_on(self) -> bool:
+        b = getattr(self, "behaviour", None)
+        return bool(b is not None and b.get("econ.on", False)) and bool(self.searching) and self._forks is not None
+
+    def _econ_busy(self) -> bool:
+        return any(t.kind == "econ" for t, _i, _f in self._think_pending.values())
+
+    def _econ_position(self, obs: "Observation") -> tuple:
+        """The planner's position key (§1.1 cadence): the round, our board (id, type, tiers), our income, the
+        pending purchases, the scan's signature. A verdict is reused while it holds (0 forks)."""
+        towers = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in self._my_towers(obs)))
+        pend = tuple(sorted(repr(p.action) for p in self._pending if p.kind in ("place", "upgrade", "sell")))
+        return (int(obs.round), towers, round(float(obs.me.income or 0.0), 1), pend, self._scan_sig)
+
+    def _econ_step(self, obs: "Observation") -> None:
+        """The economy planner's think (``econ``, priority 2, periodic; ECONOMY_PLANNER §1.1): at most every
+        ``econ.period_ticks`` and only when the position changed (:meth:`_econ_position`) or the verdict reached
+        ``econ.max_age_ticks``; never while the scan fails (the fix rung owns the cash) or one is in flight."""
+        if not self._econ_on() or int(obs.round) < 1 or obs.match_over or self._econ_busy():
+            return
+        k = self._econ_knobs()
+        now = int(obs.tick)
+        last = self._econ_launched
+        if last is not None and now - int(last) < int(k["period_ticks"]):
+            return
+        key = self._econ_position(obs)
+        v = self._econ
+        if v is not None and key == self._econ_key and now - int(v.tick) < int(k["max_age_ticks"]):
+            self.spend_stats["econ_cache_hits"] = self.spend_stats.get("econ_cache_hits", 0) + 1
+            return
+        from bloonsim.decision.actions import scan_freezes_eco
+
+        if scan_freezes_eco(self):
+            return
+        belief = self._belief()
+        if self._native_refusal(belief) is not None:
+            return
+        got = self._prep_econ(obs, belief, k)
+        if got is None:
+            return
+        self._econ_key, self._econ_launched = key, now
+        self._launch(obs, got[0], got[1], run_econ, self._finish_econ)
+
+    def _prep_econ(self, obs: "Observation", belief: Any, k: dict[str, Any]) -> tuple[Any, ThinkInput] | None:
+        """The planner's frozen input (``econ.EconInput``): our farms and their next tiers priced by the engine's
+        quote, farm #k+1 at the enactor's spot (``econ.max_farms``, lifted to his farm count while his economy rate
+        is ahead: ``econ.match_his_farms``), the free cash (cash less pending), the reserves (threat reserve + kill
+        due / order), the eco rung's real send and quota (the window's first option and its quota, else the
+        income target's send and deficit: design §6 (e)), the scan's max loss, both economy rates."""
+        from bloonsim.decision import econ as E
+        from bloonsim.decision.actions import _kill_order_cost, kill_due_reserve
+        from bloonsim.decision.behaviour import eco_sends_limit
+
+        gd = self._gd_()
+        me, rnd, tick = int(obs.player), int(obs.round), int(obs.tick)
+        eco_types = set(self.cfg.defence.economy_towers)
+        mine = list(self._my_towers(obs))
+        towers = {t.id: t for t in mine}
+        farms = tuple((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in sorted(mine, key=lambda t: t.id)
+                      if t.type_name in eco_types and getattr(t, "kind", "tower") == "tower")
+        cash = float(obs.me.cash or 0.0)
+        free = cash - sum(float(p.cost) for p in self._pending)
+        tr = self.threat_reserve
+        thr = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
+        if tr is not None and getattr(tr, "round_", None) is not None and rnd > int(tr.round_):
+            thr = 0.0
+        reserves = thr + max(kill_due_reserve(self), _kill_order_cost(self))
+        ours = E.economy_parts(mine, obs.me.income, gd, rnd)
+        his = E.economy_parts(obs.opponent_board.towers, obs.opponent.income, gd, rnd)
+        his_farms = int(his["farm_count"])
+        n_max = E.max_farms_for(k, ours["total"], his["total"], his_farms)
+        place = None
+        tower = "BananaFarm" if "BananaFarm" in eco_types else (sorted(eco_types)[0] if eco_types else None)
+        loadout = tuple(getattr(self.info, "my_towers", None) or ())
+        if tower is not None and tower in loadout and len(farms) < n_max:
+            cost = self.knowledge.place_cost(tower)
+            spot = self._enact_spot(obs, tower) if cost is not None else None
+            if spot is not None:
+                place = (tower, float(cost), PlaceTower(tower, float(spot[0]), float(spot[1])))
+
+        def cost_of(a: Any) -> float | None:
+            try:
+                c = self._action_cost(obs, a, towers)
+            except Exception:  # noqa: BLE001 - an unpriced tier: not a candidate
+                return None
+            return float(c) if c is not None else None
+
+        moves = E.candidates(farms, cost_of=cost_of, place=place, max_farms=n_max, max_moves=int(k["max_moves"]),
+                             bank=bool(k["bank"]))
+        eco, quota = None, 0
+        try:
+            menu = {o.bloonset: o for o in obs.send_menu}
+            c = self._eco_candidate(obs)
+            opt = None
+            if c is not None and c.bloonsets and c.open:
+                opt, quota = menu.get(c.bloonsets[0]), int(c.max_sends)
+            if self._eco_target() is not None:
+                t_opt = opt if opt is not None else self._eco_target_send(obs)
+                gain = float(t_opt.income_change) if t_opt is not None else None
+                deficit = int(self._eco_target_deficit(obs, gain) or 0)
+                quota = min(max(quota, deficit), int(eco_sends_limit(self.cfg.eco, self.behaviour)))
+                opt = t_opt
+            if opt is not None and float(opt.cost) > 0 and quota > 0:
+                eco = (str(opt.bloonset), float(opt.cost), float(opt.income_change))
+        except Exception as e:  # noqa: BLE001 - the planner without an eco candidate
+            self._note(f"tick {tick}: econ eco candidate: {type(e).__name__}: {e}")
+        pl = belief.players[me]
+        lat = int(self.scfg.latency_ticks)
+        inp = E.EconInput(tick=tick, round=rnd, me=me, cash=cash, free=free, reserves=reserves,
+                          income=float(obs.me.income or 0.0), income_mult=float(getattr(pl, "income_multiplier", 1.0)),
+                          farms=farms, moves=tuple(moves), eco=eco, eco_quota=int(quota),
+                          max_loss=int(self._scan_max_loss(rnd)), knobs=dict(k), latency=lat + int(k["enact_ticks"]),
+                          rate_ours=round(ours["total"], 1), rate_his=round(his["total"], 1))
+        tk = ticket("econ", tick, tick + lat)
+        ti = ThinkInput(kind="econ", tick=tick, round=rnd, state=belief, qkind="ECON",
+                        params={"inp": inp, "strip_attacker": bool(self.scfg.strip_other)}, budget=None,
+                        applies_at=tick + lat,
+                        fin=dict(t0=time.perf_counter(), key=self._econ_key, parts=(ours, his), n_max=n_max))
+        return tk, ti
+
+    def _finish_econ(self, obs: "Observation", inp: ThinkInput, out: Any, tm: Any) -> None:
+        """The planner's verdict: ``self._econ`` (with its position key), the statistics, the ``ThinkRecord`` with the
+        declog fields (§4), one order line with both economy rates."""
+        v = out.answer
+        f = inp.fin
+        v.sig = self._econ_position(obs) if f.get("key") is None else f["key"]
+        self._econ = v
+        st = self.spend_stats
+        st["econ_thinks"] = st.get("econ_thinks", 0) + 1
+        st["econ_forks"] = st.get("econ_forks", 0) + int(v.forks)
+        best = v.value_of(v.best.key)
+        eco_v, hold_v = v.value_of("eco"), v.value_of("hold")
+        ours, his = f["parts"]
+        outcome = (f"econ best {v.best.key} ${v.best.cost:.0f} {best if best is None else round(best)} "
+                   f"({v.forks} forks)")
+        row = {"tick": int(v.tick), "round": int(v.round), "forks": int(v.forks), "answer": v.answer(),
+               "verdict": "best:" + v.best.key, "cash": round(v.cash, 2), "income": round(v.income, 2),
+               "free": round(v.free, 2), "reserves": round(v.reserves, 2), "horizon_tick": int(v.horizon_tick),
+               "eco_send": v.eco_send, "eco_quota": int(v.eco_quota), "max_farms": int(f["n_max"]),
+               "economy_us": round(ours["total"], 1), "economy_them": round(his["total"], 1),
+               "economy_us_parts": {a: round(b, 1) for a, b in ours.items()},
+               "economy_them_parts": {a: round(b, 1) for a, b in his.items()},
+               "margin_eco": None if best is None or eco_v is None else round(best - eco_v, 1),
+               "margin_hold": None if best is None or hold_v is None else round(best - hold_v, 1),
+               "moves": [mv.as_dict() for mv in v.values]}
+        wall = (tm.run_ms / 1000.0) if tm is not None and tm.run_ms is not None else float(v.wall_s)
+        self.thinks.append(ThinkRecord(kind="econ", tick=int(v.tick), round=int(v.round), forks=int(v.forks),
+                                       ticks=int(v.ticks),
+                                       max_fork_ticks=max((int(mv.outcome.ticks) for mv in v.values
+                                                           if mv.outcome is not None), default=0),
+                                       wall_s=wall, outcome=outcome, econ=row))
+        alt = " | ".join(f"{mv.move.key} {mv.value:.0f}{'' if mv.ok else ' x ' + mv.why}" for mv in v.values)
+        self.orders.append(f"t{int(v.tick)} r{int(v.round)} econ think: best {v.best.key} ${v.best.cost:.0f} "
+                           f"({alt}; H t{v.horizon_tick}, {v.forks} forks); ours {ours['total']:,.0f}/round vs "
+                           f"his {his['total']:,.0f}/round")
 
     def _obs_keys(self, obs: "Observation") -> dict[str, Any]:
         """The parts of this decision's signatures that are functions of the Observation and the belief model alone,
