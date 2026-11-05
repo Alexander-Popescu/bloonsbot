@@ -1363,6 +1363,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._note(f"tick {obs.tick}: checkpoints failed: {type(e).__name__}: {e}")
         out = self._spend(obs, react, react_costs)  # the one purchase path
         out.extend(self._book_targeting_pending(obs))  # the book picks' targeting modes (behaviour switch; no cash)
+        out.extend(self._targeting_pending(obs))  # [T11] the engine's best mode / flight path after a buy shows
         if self.enact.active:  # [dec-reactions] the backstop: nothing blocked by the enactor's results leaves
             out = self._enact_guard(obs, out, skip_kind="react")  # the reactions were guarded before
         self._enact_flush(obs)
@@ -1380,6 +1381,27 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if early:  # already handed to the runner (early_submit)
             return tuple(p.action for p in out if p.kind != "react")
         return self._act_out
+
+    def _targeting_pending(self, obs: "Observation") -> list[_Pending]:
+        """[T11] Behaviour key ``targeting.auto`` (``pro.json``: on; absent = off): after a placement or an upgrade
+        shows in the State, the tower's best targeting mode / flight path by the engine's forks
+        (``decision.targeting``: at most once per round per tower, one 'targeting' line in ``orders``); a different
+        best -> a SetTargeting (and, in the simulator, the Ace's TowerCommand flight_path). No cash."""
+        if (not self.behaviour.get("targeting.auto", False) or not self.searching or self._match is None
+                or obs.match_over or int(obs.round) < 1):
+            return []
+        from bloonsim.decision.targeting import AutoTargeting
+
+        at = getattr(self, "_autotarget", None)
+        if at is None or at.key is not self.info:
+            at = self._autotarget = AutoTargeting(key=self.info)
+        try:
+            acts = at.step(self, obs)
+        except Exception as e:  # noqa: BLE001 - robustness: the default mode rather than no player
+            self.orders.append(f"t{obs.tick} targeting_error {type(e).__name__}: {e}")
+            return []
+        busy = {p.action.tower_id for p in self._pending if p.kind == "target"}
+        return [_Pending(a, int(obs.tick), "target") for a in acts if a.tower_id not in busy]
 
     # ------------------------------------------------------------------ [dec-rush] the always-on kill scan
     def _kill_scan_on(self) -> bool:

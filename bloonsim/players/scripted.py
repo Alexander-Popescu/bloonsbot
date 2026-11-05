@@ -567,6 +567,8 @@ class SpotPlanner:
         self._valid: dict[str, np.ndarray] = {}
         self._cov: dict[tuple[float, str], np.ndarray] = {}
         self._pcov: dict[tuple[str, str], np.ndarray] = {}
+        #: [T11] per (tower, weighting): the flight path index that scored best at each candidate (-1: no path)
+        self._pbest: dict[tuple[str, str], np.ndarray] = {}
         self._min_dist: np.ndarray | None = None
 
     # ---- cached per-candidate quantities ----
@@ -618,7 +620,9 @@ class SpotPlanner:
         """[t8-aircraft] Per candidate: the time average, over the plane's pattern around that runway
         (``geom.aircraft[tower].offsets``, rounded to the grid), of the (weighted) track length within the plane's
         weapon reach; None for a tower without an aircraft. Disc coverage is taken on a grid padded by the pattern
-        (planes fly off the field) and shifted per pattern point."""
+        (planes fly off the field) and shifted per pattern point. [T11] A plane that follows a path (the Ace) scores
+        its best flight path per candidate (``decision.targeting.path_offsets``: the max over the three paths, the
+        lowest index on a tie); :meth:`best_path` reads the path chosen at a spot."""
         ar = self.geom.aircraft.get(tower)
         if ar is None:
             return None
@@ -626,12 +630,34 @@ class SpotPlanner:
         cov = self._pcov.get(key)
         if cov is not None:
             return cov
-        ny, nx = self.grid_shape
         if len(self.samples) == 0:
             cov = self._pcov[key] = np.zeros(len(self.cand))
+            self._pbest[key] = np.full(len(self.cand), -1, dtype=np.int64)
             return cov
+        from bloonsim.decision.targeting import path_offsets
+
+        paths = path_offsets(ar)
+        covs = np.stack([self._offsets_coverage(offs, float(ar.reach), weighting) for _, offs in paths])
+        best = np.argmax(covs, axis=0)  # the first maximum: the lowest path index on a tie
+        cov = self._pcov[key] = covs[best, np.arange(covs.shape[1])]
+        self._pbest[key] = np.asarray([paths[i][0] for i in range(len(paths))], dtype=np.int64)[best]
+        return cov
+
+    def best_path(self, tower: str, p: Point, weighting: str = "coverage") -> int | None:
+        """[T11] The flight path :meth:`pattern_coverage` scored best at the candidate nearest ``p`` (None: no
+        aircraft, or a plane that follows no path)."""
+        if self.pattern_coverage(tower, weighting) is None:
+            return None
+        best = self._pbest[(tower, weighting)]
+        i = int(np.argmin((self.cand[:, 0] - p[0]) ** 2 + (self.cand[:, 1] - p[1]) ** 2))
+        v = int(best[i])
+        return v if v >= 0 else None
+
+    def _offsets_coverage(self, offsets: np.ndarray, reach: float, weighting: str) -> np.ndarray:
+        """Per candidate: the time average over ``offsets`` of the (weighted) track length within ``reach``."""
+        ny, nx = self.grid_shape
         step = self.grid_step
-        off = np.rint(np.asarray(ar.offsets, dtype=np.float64) / step).astype(np.int64)  # (k, 2) cells (dx, dy)
+        off = np.rint(np.asarray(offsets, dtype=np.float64) / step).astype(np.int64)  # (k, 2) cells (dx, dy)
         x0, y0 = max(0, -int(off[:, 0].min())), max(0, -int(off[:, 1].min()))
         x1, y1 = max(0, int(off[:, 0].max())), max(0, int(off[:, 1].max()))
         half = step / 2.0
@@ -640,7 +666,7 @@ class SpotPlanner:
         gx, gy = np.meshgrid(ex, ey)
         pts = np.stack([gx.ravel(), gy.ravel()], axis=1)
         w = self._weights(weighting)
-        r2 = float(ar.reach) ** 2
+        r2 = float(reach) ** 2
         ext = np.zeros(len(pts))
         for i in range(0, len(pts), 512):
             d2 = ((pts[i:i + 512, None, :] - self.samples[None, :, :]) ** 2).sum(axis=2)
@@ -649,8 +675,7 @@ class SpotPlanner:
         acc = np.zeros((ny, nx))
         for dx, dy in off:
             acc += ext[y0 + dy:y0 + dy + ny, x0 + dx:x0 + dx + nx]
-        cov = self._pcov[key] = (acc / len(off)).ravel()
-        return cov
+        return (acc / len(off)).ravel()
 
     def track_share(self, tower: str, p: Point, rng: float = 0.0) -> float:
         """[t8-aircraft] Share of the sampled track length a tower at ``p`` reaches: an aircraft tower's whole pattern
