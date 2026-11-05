@@ -354,6 +354,20 @@ class ReactionConfig:
     #: ``farm.sale_confirm``; False = the rule before)
     sale_confirm: bool = False
     sale_min_lives: float = 40.0
+    #: [react-scan-gate, E10 match 10b: $10,150 of reaction purchases on his eco sends, "react trigger class=Black
+    #: rbe=33" on BlueSpaced1 x5 + BlackSpaced1 ($185) at r7 while the scan said "loses 0 of 150"] a reaction BUYS
+    #: (place / upgrade / sell / power) only while the survival scan's latest forecast (``ReactionPolicy.scan_forecast``,
+    #: his sends on the field and queued) fails (loses more than ``ReactionPolicy.scan_max_loss`` or dies) or a life was
+    #: lost since the arming; otherwise targeting only (the ``eco_only`` path: the purchases go out when it fails later
+    #: in the arming). A forecast older than ``ReactionPolicy.scan_stale_ticks`` or none: unknown, the buy goes out.
+    #: (behaviour key ``react.scan_gated``; False = the rule before)
+    scan_gated: bool = False
+    #: [react-cash-bound, E10 match 10b: 11 upgrades refused insufficient_cash, Chipper 2-3 $4,000 asked with $88; 17
+    #: dropped superseded] a reaction's purchases are cut to the prefix that cash + one payout
+    #: (``ReactionPolicy.income``) covers, a purchase is issued only once the cash covers it, and a purchase equal to
+    #: one posted and not answered yet waits for that answer (a newer decision's copy would supersede it in the
+    #: executor). (behaviour key ``react.cash_bound``; False = the rule before)
+    cash_bound: bool = False
     # ---- power scarcity (DESIGN "Power scarcity"; ``bounds.json`` ``power_policy``, read by :meth:`from_script`;
     # the defaults here are off, so a bare ReactionConfig() keeps the rules before 2026-10-19 branch dec-powers) ----
     #: power reactions fire only on the judged rush: the finder sets ``Trigger.power_price`` / ``power_classes``
@@ -473,6 +487,14 @@ class Reaction:
     #: [dec-farm-2] the eco sells' (tower id, cash spent on the tower), the payback rule's basis
     #: (``ReactionConfig.farm_sell_before_payback``)
     eco_spent: tuple[tuple[int, float], ...] = ()
+    #: [react-cash-bound] the price of each purchase action (UpgradeTower / PlaceTower) in the order ``actions``
+    #: carries them (empty: unknown, the reaction is all-or-nothing on ``cash_need``)
+    prices: tuple[float, ...] = ()
+
+
+def _is_purchase(a: Any) -> bool:
+    """[react-cash-bound] A cash purchase: an upgrade or a placement."""
+    return type(a).__name__ in ("UpgradeTower", "PlaceTower")
 
 
 def _eco_spent(ms: "MatchState", side: int, ids: Iterable[int]) -> tuple[tuple[int, float], ...]:
@@ -579,7 +601,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 sell_values=tuple((int(tid), float(v)) for tid, v in sv),
                                 buy_cost=float(sum(prices)), buy_min=float(prices[0]),
                                 other_cover=_other_cover(ms, gd, side, eco, ups),
-                                eco_spent=_eco_spent(ms, side, (tid for tid, _ in sv))))
+                                eco_spent=_eco_spent(ms, side, (tid for tid, _ in sv)),
+                                prices=tuple(float(p) for p in prices)))
         if cfg.sell_rush_only:
             # [dec-farm] the same upgrades from the cash alone (no sale): the vulnerability finder's joint set takes
             # this one and arms the selling one only when the forks show the cash-only set breaks
@@ -589,7 +612,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                 c0 = float(sum(prices0))
                 out.append(Reaction(key="upgrades", kind="upgrades", actions=tuple(ups0),
                                     price=float(cfg.price_buy) + c0 / float(cfg.price_buy_cost_div), cost=c0,
-                                    note=f"{len(ups0)} upgrades from the cash", cash_need=float(prices0[0])))
+                                    note=f"{len(ups0)} upgrades from the cash", cash_need=float(prices0[0]),
+                                    prices=tuple(float(p) for p in prices0)))
     if cfg.buys:
         for c in candidates:
             cost = float(c.cost)
@@ -992,6 +1016,14 @@ class ReactionPolicy:
         #: cheapest purchase that holds (None: no scan / no holding purchase found), for ``cfg.sale_confirm``
         self.scan_forecast: tuple[float, bool] | None = None
         self.scan_hold_cost: float | None = None
+        #: [react-scan-gate] the tick of ``scan_forecast`` (None: unknown), the lives it may lose and still hold (the
+        #: scan's ``max_loss``), its age limit (``refresh_ticks`` x 2) and the lives at the arming
+        self.scan_tick: int | None = None
+        self.scan_max_loss: float = 10.0
+        self.scan_stale_ticks: int = 600
+        self.armed_lives: int | None = None
+        #: [react-cash-bound] our income per payout (fed by the live player; 0 = unknown)
+        self.income: float = 0.0
         #: [dec-farm-2] bananas collected per eco tower id (fed by the caller when known; missing = 0)
         self.collected: dict[int, float] = {}
 
@@ -1039,6 +1071,30 @@ class ReactionPolicy:
             return False
         fires, why = self._fires()
         return fires and not why.startswith("eco_stream")
+
+    def scan_holds(self, tick: int, lives: int | None = None) -> bool | None:
+        """[react-scan-gate] True: the survival scan's latest forecast holds (loses at most ``scan_max_loss``, does
+        not die) and no life was lost since the arming; False: it fails, or a life was lost since the arming; None:
+        unknown (no forecast, or older than ``scan_stale_ticks``: never block a buy on stale data)."""
+        al = getattr(self, "armed_lives", None)
+        if lives is not None and al is not None and int(lives) < int(al):
+            return False
+        sf = getattr(self, "scan_forecast", None)
+        st = getattr(self, "scan_tick", None)
+        if sf is None or st is None or int(tick) - int(st) > int(getattr(self, "scan_stale_ticks", 600)):
+            return None
+        return (not bool(sf[1])) and float(sf[0]) <= float(getattr(self, "scan_max_loss", 10.0)) + 1e-9
+
+    def _buy_now(self, tick: int, leak: bool, lives: int | None) -> bool:
+        """[react-eco / react-scan-gate] A targeting-only arming may buy now: a leak; under ``cfg.scan_gated`` the
+        scan's verdict when known (fails = buy); otherwise :meth:`_rush_now`."""
+        if self.cfg.on_leak and leak:
+            return True
+        if getattr(self.cfg, "scan_gated", False):
+            sh = self.scan_holds(tick, lives)
+            if sh is not None:
+                return not sh
+        return self._rush_now(leak)
 
     def _fires(self) -> tuple[bool, str]:
         """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition, or the
@@ -1198,6 +1254,7 @@ class ReactionPolicy:
             return
         self.triggered_at = None
         self.eco_only = False
+        self.armed_lives = None  # [react-scan-gate] set at the next decision
         self.fired = False
         self.fired_keys = frozenset()
         self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate}"))
@@ -1276,6 +1333,8 @@ class ReactionPolicy:
         # [dec-farm-2] a fork judges what a reaction set can hold: the live forecast's sale rules are not its own
         p.forecast_loss, p.forecast_lethal, p.collected = None, False, dict(self.collected)
         p.scan_forecast, p.scan_hold_cost = None, None
+        p.scan_tick, p.scan_max_loss, p.scan_stale_ticks = None, self.scan_max_loss, self.scan_stale_ticks
+        p.armed_lives, p.income = self.armed_lives, self.income
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)
@@ -1339,14 +1398,27 @@ class ReactionPolicy:
                         break
         if not self.armed or t < self.armed_from:
             return []
+        if getattr(self, "armed_lives", None) is None:
+            self.armed_lives = int(view.lives)  # [react-scan-gate] the lives at the arming
         if self.triggered_at is None:
             fires, why = self._fires()
             if fires or (cfg.on_leak and leak):
                 self.triggered_at = t
                 # [react-eco] his eco stream (no leak): targeting only, no purchases
                 self.eco_only = bool(fires and why.startswith("eco_stream") and not (cfg.on_leak and leak))
-                self.log.append(PolicyLog(t, f"trigger {why} leak={leak}"
-                                             + (" (eco stream: targeting only)" if self.eco_only else "")))
+                note = " (eco stream: targeting only)" if self.eco_only else ""
+                if getattr(cfg, "scan_gated", False) and not (cfg.on_leak and leak):
+                    # [react-scan-gate] the scan's verdict decides the buys (unknown: the rule above)
+                    sh = self.scan_holds(t, int(view.lives))
+                    if sh is True:
+                        self.eco_only = True
+                        sf = self.scan_forecast or (0.0, False)
+                        note = (f" (scan holds: {float(sf[0]):.0f} lives lost <= {self.scan_max_loss:.0f}, "
+                                f"targeting only)")
+                    elif sh is False:
+                        self.eco_only = False
+                        note = " (scan fails: buy)"
+                self.log.append(PolicyLog(t, f"trigger {why} leak={leak}" + note))
             else:
                 return []
         if t < self.triggered_at + cfg.delay_ticks:
@@ -1362,8 +1434,11 @@ class ReactionPolicy:
             acts, need, why = self.gated(r, avail)
             if why:
                 self.log.append(PolicyLog(t, f"sell gate {r.key}: {why}"))
-            for a in acts:
-                self.queue.append(_Issued(a, cfg.retries, r.key))
+            prices: tuple[float, ...] = ()
+            if getattr(cfg, "cash_bound", False) and r.prices:
+                acts, prices = self._cash_cut(r, acts, avail, t)
+            for j, a in enumerate(acts):
+                self.queue.append(_Issued(a, cfg.retries, r.key, prices[j] if j < len(prices) else 0.0))
             keys.append(r.key)
             if avail is not None:
                 avail -= float(need)
@@ -1379,7 +1454,7 @@ class ReactionPolicy:
                 else:
                     self.log.append(PolicyLog(t, f"cash wait expired {r.key}"))
             self.cash_wait = keep
-        if getattr(self, "eco_only", False) and self._rush_now(leak):
+        if getattr(self, "eco_only", False) and self._buy_now(t, leak, int(view.lives)):
             # [react-eco] the eco stream became a rush (a spaced set, regrow / camo, MOAB class, RBE at the cap) or a
             # leak: the reactions skipped as eco-only fire now (they were never counted as fired)
             self.eco_only = False
@@ -1428,7 +1503,27 @@ class ReactionPolicy:
         gap = self._power_gap()
         go: list[_Issued] = []
         rest: list[_Issued] = []
+        bound = bool(getattr(cfg, "cash_bound", False))
+        left = None if view.cash is None else float(view.cash)  # [react-cash-bound] what the posted purchases leave
+        posted = {action_key(w.action) for w in self.waiting} if bound else set()
         for i in self.queue:
+            if bound and _is_purchase(i.action):
+                if action_key(i.action) in posted:
+                    # [react-cash-bound] the same purchase is posted and not answered: a newer decision's copy would
+                    # supersede it in the executor; it waits for that answer
+                    if i.retries > 0:
+                        rest.append(_Issued(i.action, i.retries - 1, i.key, i.need, i.cash_wait))
+                    else:
+                        self.log.append(PolicyLog(t, f"posted wait expired {type(i.action).__name__} ({i.key})"))
+                    continue
+                if left is not None and not i.cash_wait and float(i.need) > 0.0:
+                    if float(i.need) > left + 1e-6:
+                        # [react-cash-bound] never posted above the cash: it waits for the price
+                        self.log.append(PolicyLog(t, f"cash bound: {type(i.action).__name__} ({i.key}) "
+                                                     f"${float(i.need):.0f} waits, cash {left:.0f}"))
+                        rest.append(_Issued(i.action, i.retries, i.key, i.need, True))
+                        continue
+                    left -= float(i.need)
             if i.cash_wait and avail is not None:  # [dec-react-cash] refused for cash: only once the cash is there
                 if float(i.need) > avail + 1e-6:
                     if i.retries > 0:
@@ -1452,6 +1547,41 @@ class ReactionPolicy:
         self.waiting.extend(go)
         self.log.append(PolicyLog(t, "issue " + ",".join(type(a).__name__ for a in out)))
         return out
+
+    def _cash_cut(self, r: Reaction, acts: Sequence[Any], avail: float | None,
+                  t: int) -> tuple[tuple[Any, ...], tuple[float, ...]]:
+        """[react-cash-bound] ``acts`` (``r``'s actions after the sell gate) cut to the purchase prefix that the cash
+        ``avail`` + one payout (``income``) + the sells ``acts`` keeps cover, and each kept action's price (parallel;
+        0 for a non-purchase). The prices not parallel to the purchases: unchanged. The sell gate only drops sells,
+        so the purchases of ``acts`` are ``r``'s purchases in order."""
+        n_buys = sum(1 for a in r.actions if _is_purchase(a))
+        if n_buys != len(r.prices) or sum(1 for a in acts if _is_purchase(a)) != n_buys:
+            return tuple(acts), ()
+        sold = dict(r.sell_values)
+        budget = None if avail is None else float(avail) + max(0.0, float(getattr(self, "income", 0.0) or 0.0)) + sum(
+            float(sold.get(int(a.tower_id), 0.0)) for a in acts if type(a).__name__ == "SellTower")
+        out: list[Any] = []
+        pout: list[float] = []
+        cut = 0
+        k = 0
+        for a in acts:
+            if not _is_purchase(a):
+                out.append(a)
+                pout.append(0.0)
+                continue
+            p = float(r.prices[k])
+            k += 1
+            if budget is not None and (cut or p > budget + 1e-6):
+                cut += 1
+                continue
+            if budget is not None:
+                budget -= p
+            out.append(a)
+            pout.append(p)
+        if cut:
+            self.log.append(PolicyLog(t, f"cash bound {r.key}: {cut} purchases above cash {float(avail):.0f} + "
+                                         f"payout {float(getattr(self, 'income', 0.0) or 0.0):.0f} dropped"))
+        return tuple(out), tuple(pout)
 
     def _power_gap(self) -> int:
         """Ticks between two power uses the rules allow (``rules.power_global_cooldown``, seconds; 0 in Boosts

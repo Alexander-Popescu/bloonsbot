@@ -35,6 +35,10 @@
   "trigger": "class",
   "eco_lookback_s": 120.0,
   "sell_min_loss": 25,
+  "scan_gated": true,
+  "scan_gated_note": "E10 match 10b fix 3 (2026-11-05): $10,150 of reaction purchases on his eco sends: 'react trigger class=Black rbe=33 leak=False' on BlueSpaced1 x5 + BlackSpaced1 ($185) at r7 while the scan said 'loses 0 of 150' at the same tick; r14 Pink x5 + Black x4, r17 Black x7, r19 Black x9 + Lead, none leaked before r20 (the eco_stream rule only knows the five group sets). A reaction buys (place / upgrade / sell / power) only while the survival scan's latest forecast fails (loses more than scan.max_loss or dies) or a life was lost since the arming; otherwise targeting only, the purchases going out when the forecast fails later in the arming. A forecast older than scan.refresh_ticks x 2 (or none) is unknown: the buy goes out (reactions.ReactionPolicy.scan_holds)",
+  "cash_bound": true,
+  "cash_bound_note": "E10 match 10b fix 9: 11 reaction upgrades refused insufficient_cash (the plan asked $1,600-$4,000 tiers with $14-$141 cash, e.g. Chipper 2-3 $4,000 with $88) and 17 dropped superseded by re-plans. A reaction's purchases are cut to the prefix cash + one payout covers, each purchase is posted only once the cash covers it, and a purchase equal to one posted and not answered yet waits for that answer (the executor's order_key would let a newer decision's copy supersede it) (reactions.ReactionPolicy._cash_cut)",
   "note": "SearchConfig react_* aliases: the arming gates and trigger kind (reactions.Trigger). react_delay_s / react_stamp_ticks are latency modelling, not behaviour. sell_min_loss (dec-farm-2, E10 match 5 t3419: the farm sold against a forecast of 5 lives lost): under react.sell_rush_only a SellTower goes out only when the arming's no-fix forecast loses at least this many lives or is lethal; below it the purchases go as the cash allows and the leak is accepted"
  },
  "leak_tolerance": {
