@@ -120,6 +120,10 @@
  },
  "doc": "Pro defaults candidate (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 8, 2026-10-31): champion 0 (default.json) with spot_rank.book = 'pro' (maps_ai/book_pro.json, 589 pro spots from 285 pro-room matches, no scorer) and spot_rank.targeting = true (the book's targeting mode once the tower stands). The per-map loadout and the pro opening lines (plans/pro, six-purchase openings) come through the player spec 'loadout=map' (decision.loadouts + Planner.line_for), not through this file. Opponent priors are not attached (bounds fit: quantile decision open). Evaluated by the one paired run of section 6.4 against champion 0; registered in champions.json only if it wins. 2026-10-31 (branch dec-eco-above-holds, docs/strategy/results/pro_paired_2026-10-31.md 'Reading'): eco.above_fix_hold = true and eco.in_danger = true (rung 6 eco runs above a fix need's hold and in the no-fix danger pause; a fix being bought still blocks eco). 2026-11-01 (branch dec-eco-floor, docs/strategy/results/pro_eco_floor_2026-10-31.md): eco.floor = true (the line window's eco quota, EcoPolicy.sends_per_round, goes out right after the reactions, before every hold, except while sends are on our field or a kill order is out; the pro opening lines' steps are never urgent).",
  "note": "written by bloonsim.train.behaviours.write_behaviour from default (d67d84f9a3677718)",
+ "line": {
+  "tier4_continuation": true,
+  "note": "2026-11-05 (E10 match 9b: no tier-4 upgrade until round 32, $7,691 unspent at the loss): when the line has no build step left, a continuation step (lines.LineMixin._line_step / tier4_target) upgrades our main defence tower (the dearest non-eco tower) one tier at a time on its best path (the one with more tiers) to tier 4, once our income is at least the tier-4 price / 3 and the cash pays the next tier"
+ },
  "farm": {
   "last_place_round": 13,
   "tier_before_next": 2,

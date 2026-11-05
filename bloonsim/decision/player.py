@@ -1824,10 +1824,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         old = self.threat_reserve
         amt = float(cand.cost)
+        rr = ThreatReserve(amount=amt, plan=str(plans[0]) if plans else "", family="react",
+                           round_=int(obs.round), defence=str(cand.label))
+        self._react_tr = rr  # kept apart: a later T6 think merges it (the max), never clears it while it applies
         if old is not None and float(old.amount) >= amt and int(old.round_) >= int(obs.round):
             return
-        self.threat_reserve = ThreatReserve(amount=amt, plan=str(plans[0]) if plans else "", family="react",
-                                            round_=int(obs.round), defence=str(cand.label))
+        self.threat_reserve = rr
         self.spend_stats["threat_react_reserve"] = self.spend_stats.get("threat_react_reserve", 0) + 1
         self.orders.append(f"t{obs.tick} r{obs.round} threat reserve ${amt:.0f} for "
                            f"{','.join(plans[:3]) or '-'}: {cand.label} bought when his send is seen")
@@ -2738,12 +2740,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         try:
             from bloonsim.decision.reactions import ECO_TOWERS
 
-            lc = self._line_candidate(obs)
+            i = self._next_step(obs)
+            build = list(self.cfg.build)
         except Exception:  # noqa: BLE001 - a player without a line
             return None
-        if lc is None or getattr(lc, "step_kind", "") != "place" or not lc.tower or lc.tower in tuple(ECO_TOWERS):
+        if i is None:
             return None
-        return str(lc.tower)
+        # the line's next NON-eco place step (the pro line's step 0 is the farm: its next defence tower counts)
+        for s in build[int(i):]:
+            if getattr(s, "kind", "") == "place" and s.tower and s.tower not in tuple(ECO_TOWERS):
+                return str(s.tower)
+        return None
 
     def _scan_launch(self, obs: "Observation", cur: Any, cash: float) -> None:
         """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
@@ -4199,6 +4206,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         payload = (rep, fix, event, tol, early_accept, needed_by) + ((True,) if react else ())
         self._due.append(_Due(tick + latency, "vuln", payload))
 
+    def _merge_react_reserve(self, tr: Any, rnd: int) -> Any:
+        """[eco-first] One reserve: the max of the T6 profile reserve ``tr`` and the react reserve
+        (:meth:`_react_reserve`) while that still applies (its round not passed, its need still waiting in the
+        ``react`` state: bought or replaced -> cleared)."""
+        rr = getattr(self, "_react_tr", None)
+        if rr is None:
+            return tr
+        need = getattr(self, "_need", None)
+        if int(rnd) > int(rr.round_) or need is None or need.state != "react" or need.cand.label != rr.defence:
+            self._react_tr = None
+            return tr
+        return rr if tr is None or float(rr.amount) > float(tr.amount) else tr
+
     def _set_threat_reserve(self, tick: int, rnd: int, rp: Any, res: dict[str, Any]) -> None:
         """[T6] The threat reserve from a threat think (behaviour key ``threat.reserve``): the next round's profile
         plan in the lattice and failing -> ``threats.reserve_from_fix`` over its own FIX table (the cheapest holding
@@ -4211,6 +4231,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         tr = None
         if res.get("plan") is not None and res.get("failing") and res.get("table"):
             tr = reserve_from_fix(res["table"], str(res["plan"]), rp)
+        tr = SearchPlayer._merge_react_reserve(self, tr, rnd)  # unbound: a stub player keeps working
         self.threat_reserve = tr
         if tr is not None and (old is None or old.amount != tr.amount or old.plan != tr.plan):
             self.spend_stats["threat_reserve_set"] = self.spend_stats.get("threat_reserve_set", 0) + 1

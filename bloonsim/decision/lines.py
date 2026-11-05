@@ -404,6 +404,9 @@ class LineMixin:
 
         i, open_, urgent = self._line_open(obs)
         if i is None:
+            if self._tier4_on() and self._tier4_next(obs) is not None:  # [eco-first] the tier-4 continuation
+                return LineStepAction(index=-1, step_kind="tier4", tower="", ref="tier4", urgent=False, open=True,
+                                      gate=GateRef("line", "line:tier4", "prior"))
             return None
         s = self.cfg.build[i]  # type: ignore[attr-defined]
         line = self._line
@@ -411,11 +414,40 @@ class LineMixin:
                               gate=GateRef("line", f"line:{line.name}" if line is not None else "line:base",
                                            "prior"))
 
+    def _tier4_on(self) -> bool:
+        b = getattr(self, "behaviour", None)
+        return b is not None and bool(b.get("line.tier4_continuation", False))
+
+    def _tier4_next(self, obs: "Observation") -> Any:
+        """[eco-first] The line continuation (behaviour key ``line.tier4_continuation``): ``(tower_id, path, price)``
+        of the next tier toward tier 4 of our main defence tower (:func:`tier4_target`), once our income is at least
+        the tier-4 price / 3; None otherwise."""
+        from bloonsim.decision.reactions import ECO_TOWERS
+
+        k = getattr(self, "knowledge", None)
+        if k is None:
+            return None
+        tg = tier4_target(obs.my_board.towers or (), k, tuple(ECO_TOWERS))
+        if tg is None:
+            return None
+        tid, path, price, t4 = tg
+        if float(obs.me.income or 0.0) < float(t4) / 3.0:
+            return None
+        return tid, path, price
+
     def _line_step(self, obs: "Observation", budget: Any, out: list) -> int | None:
         """Buy the line's next build step when its triggers allow it (``min_round``, ``timing``, ``min_cash`` before
         its deadline; from its deadline on it is urgent: an unaffordable step reserves its cost in ``budget``).
         Returns the step index considered (None: none open). The actuation of ``decision.actions.LineStepAction``."""
         i, open_, urgent = self._line_open(obs)
+        if i is None and self._tier4_on():  # [eco-first] the line is done: the tier-4 continuation
+            nx = self._tier4_next(obs)
+            if nx is not None and budget.free >= float(nx[2]):
+                from bloonsim.match.actions import UpgradeTower
+
+                out.append(UpgradeTower(int(nx[0]), int(nx[1])))
+                budget.spend(float(nx[2]))
+            return None
         if i is None or not open_:
             return i
         line = self._line
@@ -451,6 +483,35 @@ class LineMixin:
         actuation of ``decision.actions.EcoSendAction``."""
         self._apply_window(obs)
         self._eco_sends(obs, budget, out)  # type: ignore[attr-defined]
+
+
+def tier4_target(towers: Any, knowledge: Any, eco: tuple[str, ...] = ()) -> Any:
+    """[eco-first] Our main defence tower (the dearest non-eco tower: its placement plus its upgrades so far) and the
+    next tier of its best path toward tier 4 (the path with more tiers; a path past tier 2 only when the other is
+    at most 2): ``(tower_id, path, next tier price, tier-4 price)``, None when every path is at 4 or unpriced."""
+    best = None
+    for t in towers:
+        if getattr(t, "kind", "tower") != "tower" or t.type_name in eco:
+            continue
+        p = (int(t.p1), int(t.p2))
+        spent = float(knowledge.place_cost(t.type_name) or 0.0)
+        for path in (0, 1):
+            for tier in range(p[path]):
+                spent += float(knowledge.upgrade_cost(t.type_name, path, tier) or 0.0)
+        if best is None or spent > best[0]:
+            best = (spent, t, p)
+    if best is None:
+        return None
+    _s, t, p = best
+    for path in sorted((0, 1), key=lambda x: -p[x]):
+        if p[path] >= 4 or (p[path] >= 2 and p[1 - path] > 2):
+            continue
+        price = knowledge.upgrade_cost(t.type_name, path, p[path])
+        t4 = knowledge.upgrade_cost(t.type_name, path, 3)
+        if price is None or t4 is None:
+            continue
+        return int(t.id), path, float(price), float(t4)
+    return None
 
 
 class LinePlayer(LineMixin, ScriptedPlayer):
