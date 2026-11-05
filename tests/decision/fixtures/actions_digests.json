@@ -90,8 +90,8 @@
     "spend_trace_sha": "7096f4066371ac07",
     "kill_gate_stats": {
      "due": 58,
-     "ran": 55,
-     "ran_event": 9,
+     "ran": 56,
+     "ran_event": 10,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -117,7 +117,7 @@
      "fix_dropped": 1,
      "fix_expired": 0,
      "curve_thinks": 1,
-     "curve_forks": 4,
+     "curve_forks": 1,
      "kill_holds": 0,
      "kill_held": 0,
      "kill_released": 0,
@@ -141,7 +141,7 @@
   "seed": 1,
   "tick": 10800,
   "until_round": 9,
-  "wall_s": 148.2
+  "wall_s": 152.4
  },
  {
   "digest": "929e5109355ef714f0a8dba47b51802e9ef56735a02b2c62b56d09c95bf14a1e",
@@ -233,8 +233,8 @@
     "spend_trace_sha": "595478dd8ebc97e0",
     "kill_gate_stats": {
      "due": 51,
-     "ran": 48,
-     "ran_event": 8,
+     "ran": 49,
+     "ran_event": 9,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -260,7 +260,7 @@
      "fix_dropped": 0,
      "fix_expired": 0,
      "curve_thinks": 1,
-     "curve_forks": 4,
+     "curve_forks": 1,
      "kill_holds": 0,
      "kill_held": 0,
      "kill_released": 0,
@@ -285,8 +285,8 @@
     "spend_trace_sha": "4f53cda18c2baa0c",
     "kill_gate_stats": {
      "due": 50,
-     "ran": 49,
-     "ran_event": 10,
+     "ran": 50,
+     "ran_event": 11,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -300,7 +300,7 @@
   "seed": 1,
   "tick": 9600,
   "until_round": 8,
-  "wall_s": 139.8
+  "wall_s": 145.1
  },
  {
   "digest": "56f2a9b395286dba9147028c10800e317ccadcd6515b2dca0e23f5f5e5499712",
