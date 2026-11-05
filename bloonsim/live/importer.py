@@ -910,6 +910,18 @@ class Importer:
             c.x, c.y = self.ctx.xy(s, float(a["x"]), float(a["y"]))
             if not _nan(a.get("angle")):
                 c.flags["rotation_deg"] = f32(float(a["angle"]))
+            # [m15-r26] the recorded flight state (mode / path / dist / vel): without it the engine's first
+            # _on_path step jumps the plane to the path start and every scan fork flies the wrong half of the loop
+            # (e10_match15_ceramic: the natural rounds 26-29 forecast "dead" with 0 real lives lost)
+            if all(k in a for k in ("mode", "path_index", "on_path", "dist", "vel_x", "vel_y")):
+                try:
+                    from bloonsim.engine.aircraft import restore_flight
+
+                    restore_flight(c, mode=int(a["mode"]), path_index=int(a["path_index"]),
+                                   on_path=bool(a["on_path"]), dist=float(a["dist"]),
+                                   vel=(float(a["vel_x"]), float(a["vel_y"])))
+                except Exception:  # noqa: BLE001 - a record without a usable flight state keeps the position only
+                    pass
 
     # ---- bloons ---------------------------------------------------------------------------------------------------
     def _bloons(self, s: int, fr: "Frame", T: int) -> None:

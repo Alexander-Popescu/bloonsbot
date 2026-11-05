@@ -55,7 +55,9 @@ def test_m15_round26_holds_with_the_plane_restored_and_the_boost():
     pos = position_at(str(TRACE), T0 - off + 1)
     ms = pos.fork()
     plane = next(t for t in ms.sides[SLOT].towers.values() if t.type_name == "AcePlane")
-    assert plane.flags["air"].dist == 0.0  # the importer's fresh state (the bug this pins)
+    # the importer restores the recorded flight state itself now (importer._aircraft -> restore_flight): the fork's
+    # plane starts at the recorded dist, not the fresh 0 that flew the wrong half of the loop
+    assert abs(plane.flags["air"].dist - float(air["dist"])) < 1e-6
     restore_flight(plane, mode=air["mode"], path_index=air["path_index"], on_path=bool(air["on_path"]),
                    dist=air["dist"], vel=(air["vel_x"], air["vel_y"]))
     pid = plane.id
