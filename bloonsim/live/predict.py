@@ -30,6 +30,9 @@ Row kinds (§3.6 table):
   lives = network event 9) over the fork's window, its end moved by the order's delay (first actual send of the plan's
   first variant minus the plan's first purchase tick, when positive). The opponent's actual reactions in the window
   (placements, upgrades, sells, targeting, powers, abilities, from their field's frames) are listed in the row.
+  [T1] The row also carries the gate fork's plan as logged (``gate_plan``), its ``attacker_cash`` and per-set
+  verdicts (``gate_reactions``): ``tools/kill_truth.py`` re-forks it on the trace position, frozen and with the
+  opponent's recorded inputs replayed.
 * ``threat`` (threat checked): the opponent's actual rushes (their sends grouped by gaps of at most ``pad_s``, at least
   ``min_rush_rbe`` RBE) each matched to the latest periodic threat fork (role ``threat``, not the baseline) that was
   forked at or before the rush and whose plan has the rush's variant counts (bloonset + camo / regrow and count) with
@@ -615,6 +618,12 @@ def _kill_rows(rec: Recorded, decisions: Sequence[Any], forks: Sequence[Any]) ->
                 rows.append(row)
                 continue
             pl = (f.question or {}).get("plan") or {}
+            # [T1] what tools/kill_truth.py needs to re-fork the gate's plan: the plan as logged, the attacker cash
+            # the fork was given and its per-reaction-set verdicts
+            row.detail["gate_plan"] = dict(pl)
+            row.detail["attacker_cash"] = (f.question or {}).get("attacker_cash")
+            row.detail["gate_reactions"] = dict((f.answer or {}).get("reactions") or {})
+            row.detail["gate_robust"] = (f.answer or {}).get("robust")
             pts = list(pl.get("purchase_ticks") or ())
             first = _first_variant(pl)
             t_order = int(start.get("tick", w[0]) if start.get("tick") is not None else w[0])
