@@ -410,3 +410,78 @@ def test_real_e10_first_match_when_present():
     L = MR.read_match(session=sd, sim=False, no_trace=True)
     assert L["logs_only"] and L["classification"]["class"] == C["class"]
     assert "(from logs only)" in MR.markdown(L)
+
+
+# ---------------------------------------------------------------------------------------------- 7. verdicts vs reality
+def _drow(tick: int, orders: list[str], *, ks: dict | None = None, emitted: list[dict] | None = None) -> dict:
+    return {"type": "decision", "ids": {"decision_id": f"t{tick}", "tick": tick}, "orders": orders,
+            "kill_scan": ks or {}, "choices": {"emitted": emitted or []}, "status": {}}
+
+
+def _send(did: int, tick: int, bloonset: str, *, ok: bool = True, t: float = 0.0, reason: str = "",
+          price: float = 60.0) -> dict:
+    return {"kind": "SendBloons", "decision_id": f"t{did}", "tick": tick, "verify_tick": tick + 10 if ok else None,
+            "action": f"SendBloons(bloonset='{bloonset}', camo=False, regrow=False)", "ok": ok, "dropped": not ok,
+            "reason": reason, "t_first_input": t if ok else None, "effect": {"price": price} if ok else None,
+            "gaps": []}
+
+
+def _kill(tick: int, label: str, cost: int, taken: int) -> dict:
+    return _drow(tick, [f"t{tick} r5 kill {label} ${cost} (kill_pending from t{tick}: cash there)"],
+                 ks={"best": label, "lives_taken": taken,
+                     "order": {"label": label, "schedule": [[tick, "send", "x"], [tick + 60, "send", "x"]]}},
+                 emitted=[{"kind": "send_plan", "key": f"send:{label}"}])
+
+
+def test_verdicts_vs_reality_on_a_synthetic_log():
+    dec = [{"type": "header", "compute": {}},
+           _kill(100, "2xBlackSpaced1|human", 120, 20),       # his lives 100 -> 85: 15 >= 50 % of 20 -> true kill
+           _kill(3000, "3xWhiteSpaced1|human", 150, 30),      # one lands, he loses nothing -> false kill
+           _kill(6000, "4xZebraSpaced1|human", 400, 40),      # the executor cancelled the burst -> cancelled
+           _drow(8000, ["t8000 r10 scan: field 3 bloons RBE 3; the board loses 40 of 100 lives [forecast t8000, 600 "
+                        "ticks] -> holds"]),                  # we lose 20 in its window -> true forecast
+           _drow(9000, ["t9000 r11 scan: field 2 bloons RBE 2; the board loses 30 of 80 lives [forecast t9000, 600 "
+                        "ticks] -> holds"]),                  # nothing lost, nothing bought -> false alarm
+           _drow(9100, [], emitted=[{"kind": "eco_send", "key": "eco:PinkGroup1"}])]
+    act = [_send(100, 100, "BlackSpaced1", t=1.0), _send(100, 160, "BlackSpaced1", t=2.5),
+           _send(3000, 3000, "WhiteSpaced1", t=50.0), _send(3000, 3010, "WhiteSpaced1", ok=False,
+                                                            reason="dropped: superseded by decision 9"),
+           _send(6000, 6000, "ZebraSpaced1", ok=False, reason="burst cancelled: slip 7.5 s"),
+           _send(9100, 9100, "PinkGroup1", price=90.0), _send(9100, 9200, "PinkGroup1", price=90.0)]
+    rec = {"kind": "session logs", "tick_offset": 1, "rounds": [{"round": 1, "start": [0, 0]}],
+           "lives": {"0": [[0, 100], [8300, 80]], "1": [[0, 100], [500, 85]]}, "actions": []}
+    R = {"session": {"decision": dec, "actuation": act, "summary": {}}, "record": rec, "slot": 0}
+    V = MR.verdicts(R)
+    assert [o["verdict"] for o in V["kills"]] == ["true kill", "false kill", "cancelled"]
+    k = V["kills"]
+    assert (k[0]["predicted"], k[0]["recorded"], k[0]["landed"], k[0]["first_to_last_s"]) == (20, 15, 2, 1.5)
+    assert k[1]["dropped"] == {"superseded": 1} and k[1]["his_inputs"] is None   # logs only: no trace inputs
+    assert k[2]["dropped"] == {"burst cancelled": 1} and k[2]["landed"] == 0
+    assert [(x["tick"], x["verdict"]) for x in V["forecasts"]] == [(8000, "true forecast"), (9000, "false alarm")]
+    assert [(e["tick"], e["spent"]) for e in V["eco"]] == [(9100, 90.0), (9200, 90.0)]
+    S = V["summary"]
+    assert (S["kill_orders"], S["true_kill"], S["false_kill"], S["unsent"], S["cancelled"]) == (3, 1, 1, 0, 1)
+    assert S["kill_sends_dropped_superseded_stale"] == 1
+    assert (S["forecasts"], S["true_forecast"], S["false_alarm"], S["miss"]) == (2, 1, 1, 0)
+    assert S["eco_in_danger"] == 180.0 and S["ace_coverage"] == "not logged"
+    L: list[str] = []
+    MR._md_verdicts({"verdicts": V}, L)
+    md = "\n".join(L)
+    assert "## 7. Verdicts vs reality" in md and "**false kill**" in md and "| total | | 2 sends | $180 |" in md
+
+
+def test_real_e10_match6_verdicts_when_present():
+    from tests.conftest import game_data_path
+
+    sd = game_data_path("live_sessions/e10_match6")
+    if not (sd / "summary.json").is_file():
+        pytest.skip("game_data/live_sessions/e10_match6 not present")
+    R = MR.read_match(session=sd, sim=False)
+    V = R["verdicts"]
+    r9 = next(o for o in V["kills"] if o["label"] == "20xBlackSpaced1+4xWhiteSpaced1|human|boost:first")
+    assert r9["verdict"] == "false kill" and r9["predicted"] == 111 and r9["recorded"] < 0.5 * 111
+    assert r9["cost"] == 1560 and r9["his_inputs"]
+    f = next(x for x in V["forecasts"] if x["tick"] == 19209)
+    assert f["verdict"] == "true forecast" and f["failing"] and f["recorded"] > 0
+    assert V["summary"]["eco_in_danger"] > 0
+    assert "## 7. Verdicts vs reality" in MR.markdown(R)
