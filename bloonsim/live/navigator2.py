@@ -1133,6 +1133,15 @@ class PickLoadout(Goal):
         return _click(w, f"READY: {why}", content=True)
 
 
+class _GoalCopy:
+    """A nested goal's saved state (:meth:`Navigator2._goal_state`): the goal itself plus a copy of its fields."""
+
+    __slots__ = ("goal", "state")
+
+    def __init__(self, goal: "Goal", state: dict[str, Any]) -> None:
+        self.goal, self.state = goal, state
+
+
 def _same_place(a: tuple, b: tuple) -> bool:
     """Two xywh rects of one widget read twice are the same place when the centres are within 3 units and the sizes
     within 25 % (a pulsing button is not moving)."""
@@ -1379,23 +1388,23 @@ class Navigator2:
                         self._stuck(g, snap, c, f"{c.role} for over {to:g} s")
                 if a.kind == "click" and TRANSITION_CLASS in c.stack:
                     # never into the wipe between screens (bench_ui_2 tick 1368: the menu under a CTransitionScreen)
-                    g.__dict__.update(saved)
+                    self._restore(g, saved)
                     a = self._transition_wait(g, c, a)
                 if a.kind == "click":
                     hold = self._unsettled(snap, a.widget)
                     if hold is not None:  # not sent: the goal's bookkeeping of it is undone
-                        g.__dict__.update(saved)
+                        self._restore(g, saved)
                         a = self._settle_wait(g, snap, c, a, hold)
                     else:
                         self._settle_key = None
                         held = self._click_held(snap, a.widget)
                         if held is not None:  # not sent either: undone, a wait (the repeat rule never counts it)
-                            g.__dict__.update(saved)
+                            self._restore(g, saved)
                             a = self._held_wait(g, snap, c, a, held)
                 if a.kind == "click" and not a.content:
                     gate = self._click_gate(g, snap, c, a)
                     if gate is not None:  # the last click's effect is still due: undone, a wait
-                        g.__dict__.update(saved)
+                        self._restore(g, saved)
                         a = gate
             if a.kind in ("done", "fail"):
                 r = GoalResult(g.name, a.kind == "done", c.role, a.why, steps, detail=a.detail)
@@ -1421,7 +1430,7 @@ class Navigator2:
                     self._actions.pop()
                 steps -= 1
                 if saved is not None:
-                    g.__dict__.update(saved)
+                    self._restore(g, saved)
 
     def state_key(self, snap: Any, c: Classified) -> tuple:
         """The screen state for the repeat rule: the stack, the popup, the lobby stage and what the visible buttons
@@ -1438,7 +1447,24 @@ class Navigator2:
     def _goal_state(g: Goal) -> dict[str, Any]:
         """The goal's own fields (not the navigator), copied: restored when its click is held for the settle rule,
         so a click that was not sent is not counted by the goal (attempts, READY pressed, the walk's step)."""
-        return {k: copy.deepcopy(v) for k, v in g.__dict__.items() if k != "nav"}
+        out: dict[str, Any] = {}
+        for k, v in g.__dict__.items():
+            if k == "nav":
+                continue
+            # a nested goal (wait_match_start's re-pick PickLoadout) holds the navigator and its mmap tree: never
+            # deep-copied (e10_match7b: "cannot pickle 'mmap.mmap' object" ended the run); its own fields are saved
+            out[k] = _GoalCopy(v, Navigator2._goal_state(v)) if isinstance(v, Goal) else copy.deepcopy(v)
+        return out
+
+    @staticmethod
+    def _restore(g: Goal, saved: dict[str, Any]) -> None:
+        """Undo the goal's bookkeeping of a click that was not sent (:meth:`_goal_state`)."""
+        for k, v in saved.items():
+            if isinstance(v, _GoalCopy):
+                Navigator2._restore(v.goal, v.state)
+                g.__dict__[k] = v.goal
+            else:
+                g.__dict__[k] = v
 
     def _unsettled(self, snap: Any, w: Any) -> str | None:
         """Why ``w`` must not be clicked yet (None: click it): not visible / no area, outside the game view, or its

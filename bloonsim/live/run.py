@@ -410,6 +410,9 @@ class UIGame:
         self.results: list[Any] = []
         self._loadout: tuple[str, ...] = ()
 
+    #: how long a navigation step is retried after errors / stuck verdicts while the game is alive (never left)
+    RETRY_S = 900.0
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self.game, name)
 
@@ -419,20 +422,33 @@ class UIGame:
         from bloonsim.live.navigator2 import NavigationStuck
 
         self.nav.check_alive()
-        try:
-            r = fn()
-        except NavigationStuck as e:
-            self._dead_check()
-            raise PR.Abort(f"{step}: {e}", str(getattr(e, "role", "UNKNOWN") or "UNKNOWN")) from e
-        except (PR.Abort, KeyboardInterrupt):
-            raise
-        except Exception as e:  # noqa: BLE001 - any other failure is a stop, as PracticeGame._step's
-            self.game.log.row("error", step=step, error=f"{type(e).__name__}: {e}")
-            self._dead_check()
-            raise PR.Abort(f"{step}: {type(e).__name__}: {e}", "UNKNOWN") from e
-        finally:
-            if self.nav2.match_seen and self.nav.lobby_reached:
-                self.nav.started = True  # a match screen after the lobby: the one match
+        # [owner 2026-11-05: "never ever leave the game unless the round is over, always react to the current state"]
+        # a stuck navigation or a code error while the game is alive is logged and the step run again over the state
+        # as it is now (e10_match7: a map skip; e10_match7b: a deepcopy error), for up to RETRY_S
+        t0 = self.game.world.clock()
+        tries = 0
+        while True:
+            tries += 1
+            try:
+                r = fn()
+                break
+            except NavigationStuck as e:
+                self._dead_check()
+                self.game.log.row("ui_goal_retry", step=step, tries=tries, why=f"stuck: {e}",
+                                  role=str(getattr(e, "role", "UNKNOWN") or "UNKNOWN"))
+                if self.game.world.clock() - t0 > self.RETRY_S:
+                    raise PR.Abort(f"{step}: {e}", str(getattr(e, "role", "UNKNOWN") or "UNKNOWN")) from e
+            except (PR.Abort, KeyboardInterrupt):
+                raise
+            except Exception as e:  # noqa: BLE001 - logged, the step run again while the game is alive
+                self.game.log.row("error", step=step, error=f"{type(e).__name__}: {e}", tries=tries)
+                self._dead_check()
+                if self.game.world.clock() - t0 > self.RETRY_S:
+                    raise PR.Abort(f"{step}: {type(e).__name__}: {e}", "UNKNOWN") from e
+            finally:
+                if self.nav2.match_seen and self.nav.lobby_reached:
+                    self.nav.started = True  # a match screen after the lobby: the one match
+            self.game.world.sleep(1.0)
         self.results.append(r)
         self.game.log.row("ui_goal", step=step, ok=r.ok, role=r.role, why=r.why, via=r.via, steps=r.steps)
         if not r.ok:

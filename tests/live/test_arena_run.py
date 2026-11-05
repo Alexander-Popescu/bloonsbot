@@ -1244,7 +1244,8 @@ def test_ui_routes_on_the_real_main_menu_stop_with_no_input_and_no_capture(monke
     assert "no button-like widget in the tree" in str(e.value) and e.value.state == "menu"
     assert inp.clicks == [] and proc.inputs == [] and not log.kinds("click") and not log.kinds("capture")
     stuck = log.kinds("nav_stuck")
-    assert len(stuck) == 1 and stuck[0]["buttons"] == []
+    # the step is retried while the game is alive (UIGame.RETRY_S; the owner: never leave the game), never with input
+    assert len(stuck) >= 1 and all(s["buttons"] == [] for s in stuck)
     assert not pg.nav.lobby_reached and not pg.nav.started
 
 
