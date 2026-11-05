@@ -2294,7 +2294,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         no triggered think is queued or running, one speculation row in ``orders``."""
         if self.spec is None or not self._deferred:
             return
-        self.spec.refresh(int(obs.tick), self._spec_sig(obs), self._spec_items(obs))
+        try:
+            items = self._spec_items(obs)
+        except Exception as e:  # noqa: BLE001 - a speculation item builder never costs the act its thinks / log
+            items = []
+            self.orders.append(f"t{obs.tick} r{obs.round} speculate items error {type(e).__name__}: {e}")
+        self.spec.refresh(int(obs.tick), self._spec_sig(obs), items)
         if not self.think_runner.busy(set(THINK_KINDS)):
             for tk, inp, run, finish in self.spec.launch(int(obs.tick)):
                 self._launch(obs, tk, inp, run, finish)
@@ -3030,6 +3035,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 cands.append(c)
         if self._scan_powers_on():
             cands = self._power_candidates(obs, belief) + list(cands)  # [dec-powers] the holds that cost no cash
+        if bool(self._scan_param("targeting_candidates", False)):
+            # [scan targeting] a targeting change of our two dearest popping towers: free, forked like a purchase
+            from bloonsim.decision.vulnfinder import targeting_candidates
+
+            try:
+                cands = targeting_candidates(belief, obs.player, self._gd_(),
+                                             exclude=self.cfg.defence.economy_towers) + list(cands)
+            except Exception as e:  # noqa: BLE001 - the scan without targeting rows
+                self._note(f"tick {obs.tick}: scan targeting: {type(e).__name__}: {e}")
         latency = int(self._scan_param("latency_ticks", self.scfg.rush_latency_ticks))
         tk = ticket("scan", int(obs.tick), int(obs.tick) + latency)
         params = dict(me=obs.player, candidates=cands, horizon=int(cur.horizon), max_loss=int(cur.max_loss),

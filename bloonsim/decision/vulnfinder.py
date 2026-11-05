@@ -1769,19 +1769,66 @@ def scan_field(state: "MatchState", me: int, gd: "GameData", *, horizon: int, ma
 
 
 def _is_free(a: Any) -> bool:
-    """[dec-powers] A power use or a tower ability (no cash)."""
-    return type(a).__name__ in ("ActivatePower", "UseAbility")
+    """[dec-powers] A power use, a tower ability or a targeting change (no cash)."""
+    return type(a).__name__ in ("ActivatePower", "UseAbility", "SetTargeting")
 
 
 def _free_kinds(c: Any) -> frozenset[str]:
-    """The powers / "abilities" a scan candidate spends."""
+    """The powers / "abilities" / retargeted towers a scan candidate spends."""
     out = set()
     for a in c.actions:
         if type(a).__name__ == "ActivatePower":
             out.add(str(a.power))
         elif type(a).__name__ == "UseAbility":
             out.add("abilities")
+        elif type(a).__name__ == "SetTargeting":
+            out.add(f"tgt:{int(a.tower_id)}")  # one mode per tower in a combo
     return frozenset(out)
+
+
+#: [scan targeting] the towers (most spent first) whose targeting modes the scan table forks
+SCAN_TARGET_TOWERS = 2
+
+
+def targeting_candidates(state: "MatchState", me: int, gd: "GameData", *, exclude: Iterable[str] = (),
+                         max_towers: int = SCAN_TARGET_TOWERS) -> list[Any]:
+    """[scan targeting] Behaviour key ``scan.targeting_candidates`` (E10 match 10b r21: 59 lives to Green / Blue /
+    Yellow eco groups with our Chippers on "Strong"): zero-cost ``SetTargeting(tower, mode)`` scan candidates for
+    each allowed mode other than the current one (``targeting.tower_options``: the engine's
+    ``allowed_target_modes``) of our ``max_towers`` popping towers with the most spent (base price + bought tiers;
+    ``exclude``: the economy towers). Labelled ``tgt:<type6>#<id>-><mode>``; free, so ranked with the power holds."""
+    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.decision.targeting import NO_TARGET_TYPES, tower_options
+    from bloonsim.match.actions import SetTargeting
+
+    econ = set(exclude) | set(NO_TARGET_TYPES)
+    spent: list[tuple[float, int]] = []
+    for tid, t in state.sides[me].towers.items():
+        if getattr(t, "kind", "tower") != "tower" or t.type_name in econ or t.type_name not in gd.towers:
+            continue
+        tdef = gd.towers[t.type_name]
+        s = float(tdef.base_cost)
+        for path in (0, 1):
+            s += sum(float(p) for p in tdef.upgrade_prices[path][: t.upgrade_seq.count(path)])
+        spent.append((s, int(tid)))
+    out: list[Any] = []
+    n = 0
+    for _s, tid in sorted(spent, key=lambda x: (-x[0], x[1])):
+        if n >= max(0, int(max_towers)):
+            break
+        try:
+            modes, _path = tower_options(state, gd, tid)
+        except Exception:  # noqa: BLE001 - a tower without a targeting say
+            continue
+        t = state.sides[me].towers[tid]
+        alt = [m for m in modes if m != str(getattr(t, "targeting", ""))]
+        if not alt:
+            continue
+        n += 1
+        for m in alt:
+            out.append(DefenceCandidate(actions=(SetTargeting(tid, m),), cost=0.0, kind="extra",
+                                        label=f"tgt:{t.type_name[:6]}#{tid}->{m}"))
+    return out
 
 
 def _scarcity(c: Any) -> int:

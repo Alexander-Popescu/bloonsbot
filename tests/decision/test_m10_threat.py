@@ -47,6 +47,56 @@ def test_m10b_t24442_event_think_buys_the_fewest_lives():
     assert len(lines) == int(picked) and p.spend_stats.get("lethal_fewest", 0) == int(picked)
 
 
+@requires("m10b:t24442")
+def test_m10b_t24442_starved_classes_still_buy(monkeypatch):
+    """The live 'dead -> no fix' conditions (threat@24714 / 24991 logged classes 'hold_by:1 preempt:1 react:3
+    watch:11' where the rebuild classifies 'preempt:3 react:8 watch:6', complete, not time-stopped): the class
+    decision leaves the dying MOAB plan out of the fix targets and the cycle grant leaves the FIX search 0 forks.
+    The absolute lethal rule puts every dead plan back, forks each candidate once and buys the fewest-lives row."""
+    import test_queries as tq
+
+    from bloonsim.decision import thinks, threats
+
+    real = threats.decide
+
+    def starved(rows):  # noqa: ANN001, ANN202 - the live class split: no dead plan among the targets
+        d = real(rows)
+        return dataclasses.replace(d, targets=tuple(r.plan for r in rows if r.action == "react")[:1])
+
+    monkeypatch.setattr(threats, "decide", starved)
+    pos = position("m10b:t24442")
+    p, _m, obs = tq._bound_player(pos.gd, pos.fork(), spec=SPEC, me=pos.player)
+    _tk, inp = p._prep_threat(obs, None, False)
+    inp.extra["fix_forks"] = 0
+    out = thinks.run_threat(inp, None, thinks.ThinkContext(gd=pos.gd, behaviour=p.behaviour, forks=None))
+    dead = [v.plan.key for v in out.answer.failing if v.verdict == "dead"]
+    assert dead, [(v.plan.key, v.verdict) for v in out.answer.failing]
+    assert set(dead) <= {v.plan.key for v in out.extra["fix_rep"].failing}
+    fix = out.extra["fix"]
+    assert fix is not None and fix.choice is not None, (fix and fix.table)
+    p._finish_threat(obs, inp, out, None)
+    assert not any("-> no fix" in o for o in p.orders), p.orders[-4:]
+
+
+def test_lethal_fewest_time_stopped_partial_table():
+    """A time-stopped FIX search returns the rows it forked (here 2 of 4 candidates, no choice): a lethal forecast
+    buys the fewest-lives row of that partial table (alive before dead, a later death first)."""
+    from types import SimpleNamespace
+
+    from bloonsim.decision.search import DEATH_PENALTY, FixReport
+    from bloonsim.decision.thinks import lethal_fewest
+
+    cands = [SimpleNamespace(label=k, cost=c) for k, c in (("a", 400.0), ("b", 900.0), ("c", 1500.0), ("d", 3000.0))]
+    fix = FixReport(choice=None, held_all=False, lives_lost=0, baseline_lost=DEATH_PENALTY + 84,
+                    table=[("a", 400.0, False, DEATH_PENALTY + 84), ("b", 900.0, False, DEATH_PENALTY + 84)])
+    fix.deaths = {"-": 25000, "a": 25000, "b": 25400}
+    got = lethal_fewest(fix, cands)
+    assert got.choice is not None and got.choice.label == "b"
+    fix.deaths = {"-": 25000, "a": 25000}  # b survives (no death): alive before dead
+    fix.table[1] = ("b", 900.0, False, 60)
+    assert lethal_fewest(fix, cands).choice.label == "b"
+
+
 def test_lethal_fewest_event_baseline_is_the_allowance():
     """An event think's FIX baseline is the periodic allowance (here 4): without ``dead`` the knob stays silent
     (the match-10b event-think path), with the failing plan's 'dead' verdict it buys the fewest-lives row."""

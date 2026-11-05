@@ -268,8 +268,16 @@ class Speculator:
     @classmethod
     def from_behaviour(cls, behaviour: Any, *, workers: int = 8) -> "Speculator | None":
         """The ``speculate`` block of the behaviour (pro.json); None when absent or off."""
+        # a Behaviour's params are flattened dotted keys ("speculate.on"): get("speculate") is None there (e10_match10b:
+        # the knob was on in pro.json, from_behaviour returned None, no speculation ran live); read its block()
         get = getattr(behaviour, "get", None)
         blk = get("speculate") if get is not None else None
+        if not isinstance(blk, Mapping) and callable(getattr(behaviour, "block", None)):
+            blk = behaviour.block("speculate") or None
+        if not isinstance(blk, Mapping) and get is not None and get("speculate.on") is not None:
+            pre = "speculate."
+            items = behaviour.items() if callable(getattr(behaviour, "items", None)) else ()
+            blk = {k[len(pre):]: v for k, v in items if isinstance(k, str) and k.startswith(pre)}
         if not isinstance(blk, Mapping) or not blk.get("on", False):
             return None
         ages = {k[:-len("_max_age_ticks")]: int(v) for k, v in blk.items() if k.endswith("_max_age_ticks")}

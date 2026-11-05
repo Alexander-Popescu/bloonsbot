@@ -507,13 +507,23 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
         from bloonsim.decision.threats import classify, decide, restrict
 
         classes = decide(classify(fix_rep.failing, x["classes"], ctx.gd))
-        fix_rep = restrict(fix_rep, classes.targets) if classes.targets else None
+        keys = list(classes.targets)
+        if x.get("lethal_fewest"):
+            # [E10 match 10b r21-23] the absolute lethal rule: a plan the forecast says DIES is always a fix target,
+            # whatever its class (watch / react / hold_by): a dead forecast never ends "no fix" unsearched
+            keys += [v.plan.key for v in fix_rep.failing if v.verdict == "dead" and v.plan.key not in keys]
+        fix_rep = restrict(fix_rep, keys) if keys else None
     cands = x["cands"]
     lethal_pick = None
+    dead_now = bool(fix_rep is not None and any(v.verdict == "dead" for v in fix_rep.failing))
     if fix_rep is not None and fix_rep.failing and cands and not survive:
         fix_forks = x["fix_forks"]
         if fix_forks is None:  # inline: granted after the threat spend, as before (the cycle as it stood at prep)
             fix_forks, _ = _cycle_after(x["cycle"], out.spends).grant(int(x["vuln_fix_forks"]), None)
+        if x.get("lethal_fewest") and dead_now:
+            # [E10 match 10b] a dead forecast's FIX search forks every candidate at least once whatever the cycle has
+            # left (a starved cycle grant left the table empty: "dead -> no fix" with cash in hand)
+            fix_forks = max(int(fix_forks or 0), len(cands))
         # [dec-fork-horizon] threat.fork_past_break_ticks, frozen at prep (absent: the FIX default, the rule before)
         past = {"past_break_ticks": int(x["past_break_ticks"])} if x.get("past_break_ticks") else {}
         fq = run_query(ctx, "FIX", inp.state, dict(me=x["me"], report=fix_rep, policy=x["policy"], candidates=cands,
@@ -523,7 +533,8 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
         fix = fq.answer
         if x.get("lethal_fewest"):
             before = fix.choice if fix is not None else None
-            fix = lethal_fewest(fix, cands, dead=any(v.verdict == "dead" for v in fix_rep.failing))
+            # a time-stopped FIX keeps its partial table (vulnfinder returns the rows forked so far): read as is
+            fix = lethal_fewest(fix, cands, dead=dead_now)
             if fix is not None and before is None and fix.choice is not None:
                 lethal_pick = (str(fix.choice.label), float(fix.choice.cost), int(fix.lives_lost))
         n_worst = min(max(1, int(x["fix_threats"])), sum(1 for v in fix_rep.failing if v.verdict != "error"))
