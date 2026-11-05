@@ -141,6 +141,9 @@ LATENCY_FIELDS: dict[str, str] = {
     "stopped": "why this decision's actions were not submitted at all (null: they were): the match is over, our "
                "lives are 0, the opponent's lives are 0, the enactor is disarmed, or the stop hook "
                "(``LiveLoop.stop_fn``: e.g. the opponent-disconnected dialog) holds",
+    # branch live-urgency
+    "urgent": "how many of this decision's submitted orders carried an urgent mark (a fix need / reaction on the "
+              "pros' reaction timing from its trigger; routine orders keep the pair gaps)",
 }
 
 
@@ -652,7 +655,8 @@ def _urgency_mark(tag: Mapping[str, Any] | None, obs_tick: int, ticks_per_s: flo
     if out["urgency"] == "urgent" and trig is not None:
         out["trigger_age_s"] = round(max(0, int(obs_tick) - int(trig)) / float(ticks_per_s)
                                      + max(0.0, float(frame_age_s)), 6)
-    dl = tag.get("deadline_tick")  # [live-deadline] the fix need's needed_by: s from now (negative: past)
+    # [live-deadline] a fix need's needed_by, a reaction's scan forecast first leak: s from now (negative: past)
+    dl = tag.get("deadline_tick")
     if out["urgency"] == "urgent" and dl is not None:
         out["deadline_in_s"] = round((int(dl) - int(obs_tick)) / float(ticks_per_s) - max(0.0, float(frame_age_s)), 6)
     return out
