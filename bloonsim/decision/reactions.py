@@ -460,6 +460,12 @@ class ReactionConfig:
     #: targeting only and buys nothing: the policy asks for the survival scan's search
     #: (``ReactionPolicy.scan_request``) and that search's fix need buys, if anything. His sends on the field: as above.
     scan_gated: bool = False
+    #: [react-power-scarce, e10_match16 t5342] the survival scan's per-round tolerance (behaviour key
+    #: ``scan.max_loss_by_round``, the ``leak_tolerance`` format; read by :func:`power_policy`): the lives the scan's
+    #: forecast may lose and still hold at the policy's round (:meth:`ReactionPolicy.scan_tolerance`). Empty: the flat
+    #: ``ReactionPolicy.scan_max_loss`` the player feeds (``scan.max_loss``; it judged the scan's "loses 11 -> holds"
+    #: at r4, tolerance 20 by the table, as failing 11 > 10 and the reaction fired Tower Boost + Red Hot Spikes)
+    scan_max_loss_by_round: str = ""
     #: [react-natural-leak] a wave of his first spawned within this many seconds counts as on our field (live:
     #: ``ReactionPolicy.stream``; the window's waves always count)
     send_field_s: float = 30.0
@@ -544,7 +550,10 @@ def power_policy(source: Any = None) -> dict[str, Any]:
         if key in pp and pp[key] is not None:
             out[fld] = typ(pp[key])
     out.update(b.hooks.reaction_config_fields())
-    ratio = (load_bounds().get("presets", {}).get("lenient", {}) or {}).get("eco_send_min_ratio")
+    table = b.get("scan.max_loss_by_round")  # [react-power-scarce] the scan's per-round tolerance
+    if table:
+        out["scan_max_loss_by_round"] = str(table)
+    ratio =(load_bounds().get("presets", {}).get("lenient", {}) or {}).get("eco_send_min_ratio")
     if ratio is not None:
         out["eco_min_ratio"] = float(ratio)
     return out
@@ -1041,6 +1050,8 @@ class ReactionView:
     cash: float | None = None
     #: [react-field-fit] ``(camo, lead)`` bloons on our field or queued to spawn on it (None: not known, no filter)
     field: tuple[bool, bool] | None = None
+    #: [react-power-scarce] the round (the scan's per-round tolerance; None: the last one observed)
+    round: int | None = None
 
 
 def field_props(obs: "Observation") -> tuple[bool, bool] | None:
@@ -1160,6 +1171,11 @@ class ReactionPolicy:
         self.income: float = 0.0
         #: [dec-farm-2] bananas collected per eco tower id (fed by the caller when known; missing = 0)
         self.collected: dict[int, float] = {}
+        #: [react-power-scarce] the round last observed (the scan's per-round tolerance), the tick the last purchase
+        #: of this response went out (a power waits for a scan forecast newer than it), the last refusal line per power
+        self.round: int | None = None
+        self.power_buy_tick = -1
+        self._power_note: dict[str, str] = {}
 
     # ---- trigger helpers ----
     def bloon_of(self, bloonset: str) -> str:
@@ -1217,7 +1233,100 @@ class ReactionPolicy:
         st = getattr(self, "scan_tick", None)
         if sf is None or st is None or int(tick) - int(st) > int(getattr(self, "scan_stale_ticks", 600)):
             return None
-        return (not bool(sf[1])) and float(sf[0]) <= float(getattr(self, "scan_max_loss", 10.0)) + 1e-9
+        return (not bool(sf[1])) and float(sf[0]) <= self.scan_tolerance() + 1e-9
+
+    def scan_tolerance(self) -> float:
+        """[react-power-scarce] The lives the scan's forecast may lose and still hold now: the scan's per-round
+        table (``cfg.scan_max_loss_by_round``, the ``leak_tolerance`` format, at the last observed round) when set
+        and the round known, else ``scan_max_loss`` (the flat ``scan.max_loss`` the player feeds). The player's scan
+        judges its own verdict on the table (``SearchPlayer._scan_max_loss``): e10_match16 t5342 r4 the scan said
+        "loses 11 of 150 -> holds" (table 20) while this policy judged 11 > 10 a failure."""
+        table = str(getattr(self.cfg, "scan_max_loss_by_round", "") or "")
+        rnd = getattr(self, "round", None)
+        if table and rnd is not None:
+            from bloonsim.decision.config import leak_tolerance
+
+            try:
+                return float(max(0, int(leak_tolerance(table, int(rnd)))))
+            except (TypeError, ValueError):
+                pass
+        return float(getattr(self, "scan_max_loss", 10.0))
+
+    def _purchases_pending(self, tick: int) -> int:
+        """[react-power-scarce] Purchases / sells of this policy not answered yet: queued, held for cash, or issued
+        within ``scan_stale_ticks`` of ``tick`` and not answered (an answer lost for longer never blocks a power)."""
+        n = sum(1 for i in self.queue if _is_purchase(i.action) or type(i.action).__name__ == "SellTower")
+        n += len(self.cash_wait)
+        if int(tick) - int(self.power_buy_tick) <= int(getattr(self, "scan_stale_ticks", 600)):
+            n += sum(1 for i in self.waiting if _is_purchase(i.action) or type(i.action).__name__ == "SellTower")
+        return n
+
+    def power_use_ok(self, r: "Reaction", tick: int, lives: int | None, avail: float | None) -> bool:
+        """[react-power-scarce] Whether the armed power reaction ``r`` may go out now. A defensive power use (3 per
+        match) is a scarce resource priced like cash; owner on e10_match16 t5342 ("you wasted a tower boost the first
+        one was completely unnecessary tower boosts shouldnt be thrown around so easily"): the reaction fired Tower
+        Boost + Red Hot Spikes at r4 beside two upgrades while the scan's own forecast of the real field held
+        ("loses 11 of 150 -> holds"); real lives lost r4-r6: 0.
+
+        The pros (``power_use.json``, 285 pro matches, :mod:`.power_use`): Tower Boost, 205 holders, 268 uses = 1.31
+        per holder (of 3); the first use at round p10 7 / p25 8 / p50 13 (all uses p10 8 / p50 16); 4 of its 235
+        in-rush uses in rounds 1-5; every holder still has a use left at round 10 (``use_left_share`` 1.0) and 96 % at
+        round 20; 88 % of uses inside a rush against them, at lives p50 73. The pooled rushes: 37 % answered with a
+        defensive power (YP 34 %). So a power answers a rush the field cannot hold, not an early eco stream.
+
+        Rule (only with the scan fed: ``scan_tick`` set; a fork / a harness without the scan keeps the rule before):
+        a Bloon / Economy power (a kill order's Bloon Boost) is not gated. A Tower / Track power goes out only when
+        (i) the scan's latest forecast fails beyond :meth:`scan_tolerance` (loses more, or dies), or (iii) the lives
+        lost since the arming exceed it, or (stale scan) the arming's forecast is lethal; AND no purchase of this
+        response is pending (purchases first: the power waits for a scan forecast newer than the last purchase) AND
+        the scan's cheapest holding purchase (``scan_hold_cost``) is not affordable with ``avail``. One log line per
+        use naming the alternative it beat, one per refusal (when its reason changes)."""
+        p = str(r.power or "")
+        if not p.startswith(("TowerPower_", "TrackPower_")) or getattr(self, "scan_tick", None) is None:
+            return True
+        t = int(tick)
+        tol = self.scan_tolerance()
+        sf = self.scan_forecast
+        st = int(self.scan_tick)
+        fresh = sf is not None and t - st <= int(getattr(self, "scan_stale_ticks", 600))
+        al = getattr(self, "armed_lives", None)
+        leaked = max(0, int(al) - int(lives)) if al is not None and lives is not None else 0
+        loss = float(sf[0]) if fresh else 0.0
+        need = ""
+        if leaked > tol + 1e-9:
+            need = f"lost {leaked} lives since the arming > tolerance {tol:.0f}"
+        elif fresh and bool(sf[1]):
+            need = f"forecast dies (loses {loss:.0f})"
+        elif fresh and loss > tol + 1e-9:
+            need = f"forecast loses {loss:.0f} > tolerance {tol:.0f}"
+        elif not fresh and bool(self.forecast_lethal):
+            need = "the arming's forecast is lethal (scan forecast unknown)"
+        why = ""
+        if not need:
+            why = (f"forecast loses {loss:.0f} <= {tol:.0f}" if fresh
+                   else f"scan forecast unknown, {leaked} lives lost <= {tol:.0f}")
+        else:
+            pend = self._purchases_pending(t)
+            hold = self.scan_hold_cost
+            if pend:
+                why = f"purchases first ({pend} pending; re-check after them)"
+            elif self.power_buy_tick >= 0 and st <= self.power_buy_tick and leaked <= tol + 1e-9:
+                why = (f"purchases first (forecast t{st} not after the last purchase t{self.power_buy_tick}; "
+                       f"re-check after them)")
+            elif hold is not None and avail is not None and float(avail) >= float(hold) - 1e-6:
+                why = f"purchases first (the scan's holding purchase ${float(hold):.0f} affordable, cash {avail:.0f})"
+        if why:
+            line = f"power {p} kept: {why}"
+            if self._power_note.get(p) != line:
+                self._power_note[p] = line
+                self.log.append(PolicyLog(t, line))
+            return False
+        hold = self.scan_hold_cost
+        alt = ("none found" if hold is None else
+               f"cheapest fix ${float(hold):.0f} unaffordable" + ("" if avail is None else f", cash {avail:.0f}"))
+        self._power_note.pop(p, None)
+        self.log.append(PolicyLog(t, f"power {p}: {need}, no affordable purchase holds ({alt})"))
+        return True
 
     def his_sends_on_field(self, tick: int) -> bool:
         """[react-natural-leak] A send of his is on our field: a wave in the window, or one first spawned within
@@ -1405,6 +1514,7 @@ class ReactionPolicy:
             return
         self.triggered_at = None
         self.eco_only = False
+        self.power_buy_tick, self._power_note = -1, {}  # [react-power-scarce] a new response
         self.armed_lives = None  # [react-scan-gate] set at the next decision
         self.fired = False
         self.fired_keys = frozenset()
@@ -1486,6 +1596,7 @@ class ReactionPolicy:
         p.scan_forecast, p.scan_hold_cost = None, None
         p.scan_tick, p.scan_max_loss, p.scan_stale_ticks = None, self.scan_max_loss, self.scan_stale_ticks
         p.armed_lives, p.income = self.armed_lives, self.income
+        p.round, p.power_buy_tick, p._power_note = self.round, self.power_buy_tick, {}
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)
@@ -1518,6 +1629,8 @@ class ReactionPolicy:
     def decide(self, view: ReactionView) -> list[Any]:
         cfg = self.cfg
         t = int(view.tick)
+        if getattr(view, "round", None) is not None:
+            self.round = int(view.round)
         if self._next_arm is not None and t >= self._next_arm[1]:
             self.arm(self._next_arm[0], t, self._next_arm[2])
         names = view.names
@@ -1573,7 +1686,7 @@ class ReactionPolicy:
                     if sh is True:
                         self.eco_only = True
                         sf = self.scan_forecast or (0.0, False)
-                        note = (f" (scan holds: {float(sf[0]):.0f} lives lost <= {self.scan_max_loss:.0f}, "
+                        note = (f" (scan holds: {float(sf[0]):.0f} lives lost <= {self.scan_tolerance():.0f}, "
                                 f"targeting only)")
                     elif sh is False:
                         self.eco_only = False
@@ -1627,6 +1740,7 @@ class ReactionPolicy:
             # the power gate (Trigger.power_*): powers wait for the judged rush, the other reactions go out now
             gated = self.trigger.powers_gated and not self._power_fires()[0]
             wait = []
+            powers: list[Reaction] = []
             strip: list[tuple] = []
             hold = tuple(getattr(self, "scan_hold_actions", ()) or ())
             if hold and not getattr(self, "eco_only", False):
@@ -1660,6 +1774,9 @@ class ReactionPolicy:
                 if gated and r.kind == "power":
                     wait.append(r)
                     continue
+                if r.kind == "power":
+                    powers.append(r)  # [react-power-scarce] judged after the purchases of this response
+                    continue
                 need = float(self.gated(r, avail)[1]) if avail is not None else 0.0
                 if avail is not None and need > avail + 1e-6:
                     # [dec-react-cash] the cash is not there (spent since the arming): the reaction waits for it
@@ -1667,6 +1784,11 @@ class ReactionPolicy:
                     self.log.append(PolicyLog(t, f"cash wait {r.key} need {need:.0f} have {avail:.0f}"))
                     continue
                 enqueue(r)
+            for r in powers:  # [react-power-scarce] a power use only when nothing cheaper holds (power_use_ok)
+                if self.power_use_ok(r, t, int(view.lives), avail):
+                    enqueue(r)
+                else:
+                    wait.append(r)
             self.power_wait = tuple(wait)
             self.fired_keys = self.fired_keys | {r.key for r in self.armed
                                                  if r not in self.power_wait and r.key not in skipped}
@@ -1675,11 +1797,15 @@ class ReactionPolicy:
         elif self.power_wait:
             ok, why = self._power_fires()
             if ok:
-                for r in self.power_wait:
+                # [react-power-scarce] each waiting power again under the scarcity rule (the re-check after the
+                # purchases); a refused one keeps waiting
+                go_p = [r for r in self.power_wait if self.power_use_ok(r, t, int(view.lives), avail)]
+                for r in go_p:
                     enqueue(r)
-                self.fired_keys = self.fired_keys | {r.key for r in self.power_wait}
-                self.log.append(PolicyLog(t, f"powers {reaction_set_key(self.power_wait)} on {why}"))
-                self.power_wait = ()
+                if go_p:
+                    self.fired_keys = self.fired_keys | {r.key for r in go_p}
+                    self.log.append(PolicyLog(t, f"powers {reaction_set_key(go_p)} on {why}"))
+                self.power_wait = tuple(r for r in self.power_wait if r not in go_p)
         if not self.queue:
             return []
         gap = self._power_gap()
@@ -1726,6 +1852,8 @@ class ReactionPolicy:
         if not go:
             return []
         out = [i.action for i in go]
+        if any(_is_purchase(a) or type(a).__name__ == "SellTower" for a in out):
+            self.power_buy_tick = t  # [react-power-scarce] a power waits for a scan forecast after this tick
         self.waiting.extend(go)
         self.log.append(PolicyLog(t, "issue " + ",".join(type(a).__name__ for a in out)))
         return out
@@ -1854,6 +1982,9 @@ class ReactionPolicy:
         if int(obs.tick) <= self._obs_tick:
             return
         self._obs_tick = t = int(obs.tick)
+        rnd = getattr(obs, "round", None)
+        if rnd is not None:
+            self.round = int(rnd)  # [react-power-scarce] the scan's per-round tolerance
         if self.waiting:  # [dec-react-cash] our results of this observation, kept for the next decision
             for r in obs.action_results:
                 info = getattr(r, "info", None) or {}

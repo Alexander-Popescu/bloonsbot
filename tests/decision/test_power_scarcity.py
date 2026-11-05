@@ -177,3 +177,95 @@ def test_power_policy_from_bounds(gd):
     off = ReactionConfig.from_script(strategy_config("meta"))  # the planner's judge: rules off
     assert not off.power_gate and off.reserve_round == 0 and off.power_scarcity == 0.0 and off.reserves
     assert not ReactionConfig.from_script(strategy_config("meta"), live_policy=True, power_gate=False).power_gate
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [react-power-scarce] e10_match16 t5342 r4: Tower Boost + Red Hot Spikes beside two upgrades ($200 + $250, cash 486)
+# while the scan's own forecast held ("the board loses 11 of 150 lives -> holds"); real lives lost r4-r6: 0
+# ------------------------------------------------------------------------------------------------------------------
+
+def _t5342(gd, forecast, *, tol=12.0, ups=True, **kw):
+    from bloonsim.match.actions import ActivatePower, UpgradeTower
+
+    acts = (UpgradeTower(65, 0), UpgradeTower(65, 1))
+    up = Reaction("upgrades", "upgrades", acts, 20.0, cost=450.0, cash_need=200.0, prices=(200.0, 250.0))
+    boost = Reaction("Boost", "power", (ActivatePower("TowerPower_Boost"),), 45.0, power="TowerPower_Boost")
+    rhs = Reaction("RedHotSpikes", "power", (ActivatePower("TrackPower_RedHotSpikes", x=94.6, y=108.8),), 46.0,
+                   power="TrackPower_RedHotSpikes")
+    pol = ReactionPolicy(gd, ME, ReactionConfig(min_rbe=30.0, delay_ticks=0, on_leak=False, **kw))
+    pol.arm(((up,) if ups else ()) + (boost, rhs), 5300)
+    # the live scan feed (player._farm_scan_feed): (lives lost, dies) at t5342, the round's tolerance, stale after 600
+    pol.scan_forecast, pol.scan_tick, pol.scan_max_loss, pol.scan_stale_ticks = forecast, 5342, tol, 600
+    return pol, acts, boost, rhs
+
+
+def _lines(pol):
+    return [e.what for e in pol.log]
+
+
+def test_t5342_holding_forecast_keeps_the_powers_and_buys_the_upgrades(gd):
+    pol, acts, boost, rhs = _t5342(gd, (11.0, False))
+    out = pol.decide(ReactionView(5342, 150, started=(36,), names=("PinkSpaced1",), cash=486.0))
+    assert out == list(acts), out  # the upgrades go out, no power
+    assert pol.power_wait == (boost, rhs) and "Boost" not in pol.fired_keys
+    assert "power TowerPower_Boost kept: forecast loses 11 <= 12" in _lines(pol), _lines(pol)
+    assert "power TrackPower_RedHotSpikes kept: forecast loses 11 <= 12" in _lines(pol)
+    # the upgrades answered, the next forecast still holds: the powers stay kept, one line each (not repeated)
+    res = tuple((a, True, None) for a in acts)
+    assert pol.decide(ReactionView(5380, 150, started=(10,), names=("PinkSpaced1",), results=res, cash=36.0)) == []
+    assert _lines(pol).count("power TowerPower_Boost kept: forecast loses 11 <= 12") == 1
+
+
+def test_t5342_root_cause_the_scan_tolerance_of_the_round(gd):
+    # the player feeds the flat scan.max_loss (10); the scan judged its forecast on scan.max_loss_by_round (r4: 20)
+    pol, _, _, _ = _t5342(gd, (11.0, False), tol=10.0, scan_gated=True, scan_max_loss_by_round="1:20,5:15,9:10")
+    assert pol.scan_holds(5342, 150) is False  # round unknown: the flat 10
+    out = pol.decide(ReactionView(5342, 150, started=(36,), names=("PinkSpaced1",), cash=486.0, round=4))
+    assert pol.scan_tolerance() == 20.0 and pol.scan_holds(5342, 150) is True
+    assert out == [] and pol.eco_only, _lines(pol)  # scan holds: targeting only, no upgrade, no power
+    assert power_policy("pro").get("scan_max_loss_by_round") == "1:20,5:15,9:10"
+
+
+def test_t5342_failing_forecast_purchases_first_then_the_boost_on_the_recheck(gd):
+    pol, acts, boost, rhs = _t5342(gd, (25.0, False))
+    out = pol.decide(ReactionView(5342, 150, started=(36,), names=("PinkSpaced1",), cash=486.0))
+    assert out == list(acts), out
+    assert any(s.startswith("power TowerPower_Boost kept: purchases first") for s in _lines(pol)), _lines(pol)
+    # the upgrades answered but no forecast after them yet: still waiting for the re-check
+    res = tuple((a, True, None) for a in acts)
+    assert pol.decide(ReactionView(5360, 150, results=res, cash=36.0)) == []
+    assert any("not after the last purchase t5342" in s for s in _lines(pol)), _lines(pol)
+    # the re-check after them still loses 25 > 12, no holding purchase: Tower Boost fires
+    pol.scan_forecast, pol.scan_tick, pol.scan_hold_cost = (25.0, False), 5380, None
+    out = pol.decide(ReactionView(5380, 150, cash=36.0))
+    assert boost.actions[0] in out, (out, _lines(pol))
+    assert ("power TowerPower_Boost: forecast loses 25 > tolerance 12, no affordable purchase holds (none found)"
+            in _lines(pol)), _lines(pol)
+
+
+def test_failing_forecast_with_no_purchase_fires_and_an_affordable_fix_keeps(gd):
+    pol, _, boost, rhs = _t5342(gd, (25.0, False), ups=False)
+    pol.scan_hold_cost = 800.0  # the scan's cheapest holding purchase, unaffordable with $486
+    out = pol.decide(ReactionView(5342, 150, started=(36,), names=("PinkSpaced1",), cash=486.0))
+    assert out and out[0] == boost.actions[0], (out, _lines(pol))
+    assert ("power TowerPower_Boost: forecast loses 25 > tolerance 12, no affordable purchase holds (cheapest fix "
+            "$800 unaffordable, cash 486)") in _lines(pol), _lines(pol)
+    pol, _, boost, rhs = _t5342(gd, (25.0, False), ups=False)
+    pol.scan_hold_cost = 300.0  # affordable: the purchase first, the power kept
+    assert pol.decide(ReactionView(5342, 150, started=(36,), names=("PinkSpaced1",), cash=486.0)) == []
+    assert any("holding purchase $300 affordable" in s for s in _lines(pol)), _lines(pol)
+
+
+def test_kill_order_bloon_boost_and_no_scan_feed_are_not_gated(gd):
+    from bloonsim.match.actions import ActivatePower
+
+    bb = Reaction("BloonBoost", "power", (ActivatePower("BloonPower_Boost"),), 45.0, power="BloonPower_Boost")
+    pol, _, _, _ = _t5342(gd, (11.0, False), ups=False)
+    pol.arm((bb,), 9300)
+    pol.scan_forecast, pol.scan_tick = (0.0, False), 9379
+    assert pol.decide(ReactionView(9379, 150, started=(400,), names=("BlackSpaced1",))) == [bb.actions[0]]
+    # no scan feed (a fork, a harness): the rule before (everything on the trigger)
+    pol, _, boost, _ = _t5342(gd, None, ups=False)
+    pol.scan_tick = None
+    out = pol.decide(ReactionView(5342, 150, started=(36,), names=("PinkSpaced1",)))
+    assert boost.actions[0] in out, (out, _lines(pol))
