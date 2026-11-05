@@ -162,6 +162,18 @@
   "send_locked_s": 30.0,
   "note": "2026-11-04 (branch dec-reactions, enactment overhaul A5; E10 match 3: 18 placements failed, each re-issued at the same spot 4 times while 150 lives drained): the live player's memory of the enactor's results (decision/player.py EnactMemory; the same values are the code's defaults, ENACT_KNOBS). A failed placement's spot and every candidate within spot_px are not tried again for that tower; tower_substitute failures of a tower type: the next placement is another tower popping the same bloons (the line's next place step, else the fix table's); tower_ban failures: unplaceable for ban_decisions decisions; place_streak failed placements in a row: no placement for pause_decisions decisions (sends and powers instead), then one try; send_failures failed sends of a set: the set skipped ban_decisions decisions or until an ok; repeat_failures of any other identical action: skipped ban_decisions; an enactor refusal: refuse_decisions (the loop's hold); a game-rule refusal the State cannot re-check: rule_hold_decisions; an ok placement not in the State unseen_ticks later is a failure. Decisions = the player's spend decisions. Only enactor results feed it: a headless match never has one, so every harness result is unchanged"
  },
+ "speculate": {
+  "on": true,
+  "max_forks_per_s": 4.0,
+  "burst": 8,
+  "max_items": 256,
+  "max_queue": 64,
+  "kill_max_age_ticks": 240,
+  "survive_max_age_ticks": 600,
+  "threat_max_age_ticks": 600,
+  "eco_max_age_ticks": 900,
+  "note": "2026-11-05 (owner: 'you need more parallel simulations going in the background to judge different possibilities as well'; E10 match 9b: the kill verdict was 840 ticks old at send time, he built a Sniper 2-3 in the gap and a $9,000 ZOMG took 0 lives): decision/speculate.py keeps the pool busy between thinks with the most valuable forks (top-K kill plans x his reaction sets against his CURRENT board, the survival table's top purchases incl. tier 4 at depth, his affordable threats, our farm / tier-4 moves) and caches their verdicts by state signature (his board / cash / lives, ours); the consumers read the cache first, the send-time re-check uses the fresh cached verdict. Idle workers only (thinks always win), max_forks_per_s the speculation's share, *_max_age_ticks the freshness per kind; one 'speculate' row per decision in orders"
+ },
  "scan": {
   "on": true,
   "horizon_s": 60.0,
@@ -190,6 +202,8 @@
  },
  "kill": {
   "scan": true,
+  "recheck": true,
+  "recheck_note": "2026-11-05 (E10 match 9b t32252: the gate forked 1xZOMGSpaced1 840 ticks before its send and he built a Sniper 2-3 in the gap; 0 of 78 lives): player._kill_orders forks the order again on the board and cash now (killfinder.recheck_order, every robust set incl. save / up1) before its first send and drops it when it no longer kills",
   "robust_sets": "single",
   "burst": "pro",
   "board_camo": true,
