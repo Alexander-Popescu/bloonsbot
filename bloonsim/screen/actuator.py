@@ -37,7 +37,8 @@ sends pushed every later order 3-11 s back. The rules now:
   (kind + target) submitted while it waited is dropped at the same two points (a decision-paced order, a kill
   burst's input with ``gap_s``, is never superseded). As it goes out, an order whose decision's frame
   (``submit(t_decision=...)``) is older than ``max_frame_age_s`` (default 1 s) is planned again on the newest frame
-  instead of being dropped (``AsyncExecutor.replanned``; a ``replan`` row in its gaps).
+  instead of being dropped (``AsyncExecutor.replanned``; a ``replan`` row in its gaps); a decision-paced order is
+  never re-planned (its burst was planned from one state; its schedule is authoritative).
 * a decision-paced order (``gap_s``: the kill burst's schedule, ``live.actuate.burst_gaps``) lands its *commit* (last
   input) on the gap: its inner gaps are pre-sampled and taken off the first (``InputPacer.fit``).
 * ``idle``: nothing queued or posting, and no open verification other than a send's or an aim's.
@@ -1489,8 +1490,10 @@ class AsyncExecutor:
 
     def _replan_if_old(self, t: ActionTicket, cur: Any, steps: list[Step]) -> list[Step] | None:
         """At go time: the decision's frame older than ``max_frame_age_s`` and a newer frame published than the one
-        planned from: the order is planned again on the newest frame (None: that plan failed, ``t`` finished)."""
-        if self.max_frame_age_s is None or t.t_decision is None:
+        planned from: the order is planned again on the newest frame (None: that plan failed, ``t`` finished). A
+        decision-paced order (``gap_s`` set: a kill burst's input) is never re-planned: the burst was planned from one
+        state and its fitted schedule is authoritative; the frame-age rule is for routine / urgent orders only."""
+        if self.max_frame_age_s is None or t.t_decision is None or t.gap_s is not None:
             return steps
         age = self.clock() - float(t.t_decision)
         new = self._latest
