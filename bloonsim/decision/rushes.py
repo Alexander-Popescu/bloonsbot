@@ -76,6 +76,75 @@ DISPATCH_WINDOW_S = 180.0
 #: the MOAB-class bloon types of :meth:`Lattice.minimal_plans` (one send each, with and without Bloon Boost)
 MINIMAL_BLOONS: tuple[str, ...] = ("MOAB", "BFB", "ZOMG")
 
+#: [T3 lattice width] the families the wide kill lattice always carries (``Lattice(wide=True)``), whatever the Pareto
+#: front's reduction keeps: (name, bloon, camo, regrow). E10 match 6 t17834 ($3,803, round 17): the 8-variant front
+#: held CeramicSpaced1+c+r and LeadSpaced1+c+r only, so no regrow ceramic, regrow rainbow or camo lead plan was ever
+#: forked before a near-kill (``docs/decision/OVERHAUL_PLAN_2026-11-05.md`` §1 (d), T3)
+WIDE_FAMILIES: tuple[tuple[str, str, bool, bool], ...] = (
+    ("regrow_zebra", "Zebra", False, True),
+    ("regrow_rainbow", "Rainbow", False, True),
+    ("regrow_ceramic", "Ceramic", False, True),
+    ("camo_lead", "Lead", True, False),
+)
+#: [T3] the regrow families a MOAB-class send is paired with (``moab_regrow``), dearest bloon first
+WIDE_MOAB_PARTNERS: tuple[str, ...] = ("regrow_ceramic", "regrow_rainbow", "regrow_zebra")
+#: [T3] the wide kill think's fork budget (80 forks / 3 s per decision: the pool was 17 % busy in match 6)
+WIDE_FORKS = 80
+
+
+def plan_families(plan: "RushPlan", by_key: dict[str, SendVariant]) -> frozenset[str]:
+    """[T3] The :data:`WIDE_FAMILIES` names ``plan`` belongs to (one of its variants is that bloon with exactly those
+    modifiers), plus ``moab_regrow`` (a MOAB-class variant and a regrow variant together), ``moab`` (any MOAB-class
+    variant) and ``single`` (one variant)."""
+    vs = [by_key.get(k) for k, _ in plan.composition]
+    out: set[str] = set()
+    for v in vs:
+        if v is None:
+            continue
+        for name, bloon, camo, regrow in WIDE_FAMILIES:
+            if v.bloon == bloon and v.camo == camo and v.regrow == regrow:
+                out.add(name)
+        if v.moab:
+            out.add("moab")
+    if "moab" in out and any(v is not None and v.regrow for v in vs):
+        out.add("moab_regrow")
+    if len(vs) == 1:
+        out.add("single")
+    return frozenset(out)
+
+
+def wide_variants(vs: Sequence[SendVariant]) -> tuple[dict[str, SendVariant], SendVariant | None]:
+    """[T3] The best variant of each :data:`WIDE_FAMILIES` family among ``vs`` (the round's usable catalogue): the
+    most RBE per $, then the densest, then the key; and the cheapest MOAB-class plain variant (on a price tie the
+    shortest queue occupancy), None when no MOAB-class send is unlocked."""
+    fam: dict[str, SendVariant] = {}
+    for name, bloon, camo, regrow in WIDE_FAMILIES:
+        c = [v for v in vs if v.bloon == bloon and v.camo == camo and v.regrow == regrow]
+        if c:
+            fam[name] = max(c, key=lambda v: (v.rbe_per_dollar, v.density, v.key))
+    moabs = [v for v in vs if v.moab and not v.camo and not v.regrow]
+    moab = min(moabs, key=lambda v: (v.cost, v.occupancy_ticks, v.key)) if moabs else None
+    return fam, moab
+
+
+def big_first(plans: Sequence["RushPlan"]) -> list["RushPlan"]:
+    """[T3] The wide kill search's order: first stage, the dearest plan of every composition (its variants, shares,
+    spacing; the most sends the cash pays) in the cheap order (:func:`order_plans`: round-robin over the tag sets);
+    second stage, every other plan in the cheap order. Duplicate keys keep the first."""
+    seen: dict[str, RushPlan] = {}
+    for p in plans:
+        seen.setdefault(p.key, p)
+    uniq = list(seen.values())
+    best: dict[tuple, RushPlan] = {}
+    for p in uniq:
+        fk = (tuple(k for k, _ in p.composition), p.family[1:2], p.spacing)
+        cur = best.get(fk)
+        if cur is None or (p.cost, p.boost != "none", -p.level) > (cur.cost, cur.boost != "none", -cur.level):
+            best[fk] = p
+    head = order_plans(list(best.values()))
+    took = {p.key for p in head}
+    return head + order_plans([p for p in uniq if p.key not in took])
+
 
 # ------------------------------------------------------------------------------------------------------------------
 # options
@@ -565,17 +634,20 @@ ORDERS: tuple[str, ...] = ("lattice", "pro")
 
 
 def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | None, max_pairs: int,
-                 order: str = "lattice"
+                 order: str = "lattice", wide: bool = False
                  ) -> tuple[list[SendVariant], dict[str, SendVariant], list[tuple[tuple[SendVariant, ...],
                                                                                  tuple[float, ...]]]]:
     """(front, by_key, compositions) of :class:`Lattice` for the catalogue ``unlocked`` at round ``rnd``: what the
     lattice builds before it looks at the cash. Cached for a tuple catalogue (the entry holds the tuple, so its id
     cannot be reused while cached); the cached objects themselves are returned (read-only by every reader: the
     lattice, its derived lattices and the cross-decision plan cache, which keys on the compositions' identity).
-    ``order`` (:data:`ORDERS`): the purchase order of the pair compositions."""
+    ``order`` (:data:`ORDERS`): the purchase order of the pair compositions. ``wide`` [T3]: after the front's
+    compositions, one homogeneous composition per :data:`WIDE_FAMILIES` variant the front lacks and the MOAB + regrow
+    pairs (the cheapest MOAB-class send first, then a regrow ceramic / rainbow / zebra, :data:`PAIR_SHARES`)."""
     if order not in ORDERS:
         raise ValueError(f"order {order!r} (one of {ORDERS})")
     key = ((id(unlocked), int(rnd), max_variants, int(max_pairs)) + ((order,) if order != "lattice" else ())
+           + (("wide",) if wide else ())
            if type(unlocked) is tuple and acore.FAST_PATHS else None)
     hit = _STATIC.get(key) if key is not None else None
     if hit is not None and hit[0] is unlocked:
@@ -591,6 +663,22 @@ def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | 
             a, b = b, a  # the MOAB-class send first (its share is the first share)
         for s in PAIR_SHARES:
             comps.append(((a, b), (s, 1.0 - s)))
+    if wide and vs:
+        fam, moab = wide_variants(vs)
+        have = {v.key for v in front}
+        for v in fam.values():
+            if v.key not in have:
+                comps.append(((v,), (1.0,)))
+                have.add(v.key)
+        if moab is not None:
+            if moab.key not in have:
+                comps.append(((moab,), (1.0,)))
+            for name in WIDE_MOAB_PARTNERS:
+                rg = fam.get(name)
+                if rg is None:
+                    continue
+                for s in PAIR_SHARES:
+                    comps.append(((moab, rg), (s, 1.0 - s)))
     if key is not None:
         entry = (unlocked, tuple(front), by_key, tuple(comps))
         _STATIC[key] = entry
@@ -609,17 +697,20 @@ class Lattice:
     #: [dec-powers] the ``lattice_for_state`` options ``board_camo`` / ``boost_variants`` it was built with
     board_camo: bool = False
     boost_variants: bool = False
+    #: [T3] built with the WIDE_FAMILIES compositions
+    wide: bool = False
 
     def __init__(self, round: int, cash: float, eco_state: SenderView, unlocked: Sequence[SendVariant],
                  powers: PowerAvail | None = None,
                  spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS, *, horizon_s: float = 2.0,
                  max_variants: int = 8, max_pairs: int = 8, max_sends: int = 40,
                  boost_modes: Sequence[str] = BOOST_MODES, prior: PlanPrior | None = None,
-                 order: str = "lattice") -> None:
+                 order: str = "lattice", wide: bool = False) -> None:
         from dataclasses import replace as dc_replace
 
         self.view = view = dc_replace(eco_state, cash=float(cash))
         self.order = str(order)  # [dec-powers] the pair compositions' purchase order (:data:`ORDERS`)
+        self.wide = bool(wide)  # [T3] the WIDE_FAMILIES compositions (``_static_part(wide=)``)
         #: the ``plan_prior`` hook (``behaviour.PlanPrior``): what ``RushPlan.prior`` is and so what
         #: :func:`order_plans` sorts by under the coverage floor; None = the formula of main
         self.prior = prior if prior is not None else DEFAULT_PRIOR
@@ -627,7 +718,7 @@ class Lattice:
         self.spacings = parse_spacings(spacing_options)
         self.max_sends = int(max_sends)
         self.front, self.by_key, self.comps = _static_part(unlocked, int(round), max_variants, max_pairs,
-                                                           self.order)
+                                                           self.order, self.wide)
         self.pays = payouts(view)
         self.avail = cash_available(view, horizon_s, self.pays)
         modes = [m for m in boost_modes if m in BOOST_MODES]
@@ -666,13 +757,14 @@ class Lattice:
         if not acore.FAST_PATHS:
             lat = Lattice(rnd, c, self.view, unlocked, self.powers, self.spacings, horizon_s=h,
                           max_variants=max_variants, max_pairs=max_pairs, max_sends=self.max_sends,
-                          boost_modes=boost_modes, prior=self.prior, order=self.order)
+                          boost_modes=boost_modes, prior=self.prior, order=self.order, wide=self.wide)
             lat.excluded = self.excluded
             lat.board_camo, lat.boost_variants = self.board_camo, self.boost_variants
             return lat
         lat = Lattice.__new__(Lattice)
         lat.excluded = self.excluded
         lat.order = self.order
+        lat.wide = self.wide
         lat.board_camo, lat.boost_variants = self.board_camo, self.boost_variants
         lat.view = self.view if c == self.view.cash else dc_replace(self.view, cash=c)
         lat.prior = self.prior  # the plan_prior hook (act-behaviour): the same ordering
@@ -697,6 +789,29 @@ class Lattice:
             if gd_hit is not None and lat._memo_key not in _LATTICES:
                 _remember(lat._memo_key, gd_hit[0], lat)
         return lat
+
+    def widened(self, *, max_sends: int | None = None) -> "Lattice":
+        """[T3] The same lattice (sender view, catalogue as filtered, round, powers, spacings, prior, order, flags)
+        with the :data:`WIDE_FAMILIES` compositions (``wide=True``); ``self`` when it already is one and the send cap
+        is unchanged. Pure: no memo entry."""
+        ms = self.max_sends if max_sends is None else int(max_sends)
+        if self.wide and ms == self.max_sends:
+            return self
+        rnd, unlocked, max_variants, max_pairs, boost_modes = self._args
+        lat = Lattice(rnd, self.view.cash, self.view, unlocked, self.powers, self.spacings, horizon_s=self.horizon_s,
+                      max_variants=max_variants, max_pairs=max_pairs, max_sends=ms, boost_modes=boost_modes,
+                      prior=self.prior, order=self.order, wide=True)
+        lat.excluded = self.excluded
+        lat.board_camo, lat.boost_variants = self.board_camo, self.boost_variants
+        return lat
+
+    def families(self, plans: Sequence[RushPlan]) -> dict[str, int]:
+        """[T3] Plans per :func:`plan_families` name (reporting, the width test)."""
+        out: dict[str, int] = {}
+        for p in plans:
+            for f in plan_families(p, self.by_key):
+                out[f] = out.get(f, 0) + 1
+        return dict(sorted(out.items()))
 
     def _build(self, comp: Sequence[SendVariant], counts: Sequence[int], shares: tuple[float, ...],
                frac: float, level: int, spacings: Sequence[tuple[int, SpacingOption]],

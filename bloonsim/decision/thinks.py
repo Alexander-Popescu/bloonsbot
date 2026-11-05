@@ -511,13 +511,83 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
     return out
 
 
+def wide_kill_spec(behaviour: Any) -> dict[str, Any] | None:
+    """[T3] Behaviour key ``kill.wide`` (absent / false: None, the kill think as before): ``true`` or a mapping with
+    ``forks`` (the kill search's fork budget, default ``rushes.WIDE_FORKS`` = 80), ``max_plans`` (default 256),
+    ``max_sends`` (the send cap of a plan, default the lattice's), ``variant_top`` (default 4)."""
+    from bloonsim.decision.rushes import WIDE_FORKS
+
+    get = getattr(behaviour, "get", None)
+    raw = get("kill.wide", None) if get is not None else None
+    if not raw:
+        return None
+    spec: dict[str, Any] = {"forks": WIDE_FORKS, "max_plans": 256, "max_sends": None, "variant_top": 4}
+    if isinstance(raw, Mapping):
+        spec.update({k: raw[k] for k in spec if k in raw})
+    return spec
+
+
+def widen_kill(inp: ThinkInput, spec: Mapping[str, Any]) -> ThinkInput:
+    """[T3 lattice width] The kill think's input with the wide lattice (``docs/decision/OVERHAUL_PLAN_2026-11-05.md``
+    T3): the lattice prep enumerated (``params["expand"]``'s owner) rebuilt with the regrow zebra / rainbow / ceramic,
+    camo lead and MOAB + regrow families (``rushes.Lattice.widened``), its plans and prep's in the big-first order
+    (``rushes.big_first``: the dearest plan of every composition first), the near-kill step unconditional
+    (``near_frac`` 0: the ``variant_top`` closest plans get their boost / regrow / camo variants whatever they took),
+    and the fork budget raised to ``spec["forks"]`` (the ticks cap scaled with it). An input without a lattice (no
+    ``expand`` owner) is returned unchanged."""
+    from bloonsim.decision.queries import Budget
+    from bloonsim.decision.rushes import Lattice, big_first
+
+    p = dict(inp.params)
+    lat = getattr(p.get("expand"), "__self__", None)
+    if not isinstance(lat, Lattice):
+        return inp
+    wl = lat.widened(max_sends=spec.get("max_sends"))
+    p["plans"] = big_first(list(wl.plans(int(spec.get("max_plans") or 256))) + list(p.get("plans") or ()))
+    p["expand"] = wl.siblings
+    p["variants"] = wl.variant_plans
+    p["variant_top"] = max(int(p.get("variant_top", 0) or 0), int(spec.get("variant_top") or 0))
+    p["near_frac"] = 0.0
+    b = inp.budget if inp.budget is not None else Budget()
+    f0 = int(b.forks or 0)
+    want = max(f0, int(spec.get("forks") or 0))
+    ticks = b.ticks if b.ticks is None or f0 <= 0 else int(round(int(b.ticks) * want / f0))
+    return replace(inp, params=p, budget=Budget(want, ticks))
+
+
+def reaction_log(res: Any) -> list[str]:
+    """[T3] One line per forked plan of a ``KillResult``: ``<key> $<cost> <tags> | none=<verdict> <lives taken>/<lives>
+    | <reaction>=<verdict> ... | -> robust|fragile|held|...`` (reactions in fork order; ``kill*`` = inferred from the
+    combined fork). Pruned plans are left out."""
+    out = []
+    for v in getattr(res, "evaluated", ()) or ():
+        if v.verdict == "pruned":
+            continue
+        rx = " ".join(f"{k}={x}" for k, x in (v.reactions or {}).items())
+        end = ("robust" if v.robust else "fragile") if v.kill and v.robust is not None else v.verdict
+        tags = ",".join(sorted(v.plan.tags)) or "-"
+        out.append(f"{v.plan.key} ${v.plan.cost:.0f} [{tags}] | none={v.verdict} {v.lives_taken}/{v.lives_before}"
+                   + (f" | {rx}" if rx else "") + f" | -> {end}" + (f" ({v.note})" if v.note else ""))
+    return out
+
+
 def run_kill(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
-    """The kill think's run (``kill`` periodic or a rush event's, ``counter``): the KILL query."""
+    """The kill think's run (``kill`` periodic or a rush event's, ``counter``): the KILL query. [T3] Behaviour
+    ``kill.wide`` (:func:`wide_kill_spec`): the input widened first (:func:`widen_kill`) and every forked plan's
+    per-reaction verdicts in the notes (``KILL_REACTIONS``, :func:`reaction_log`) and ``out.extra["reactions"]``."""
     out = ThinkOutput()
+    spec = wide_kill_spec(ctx.behaviour)
+    if spec is not None:
+        inp = widen_kill(inp, spec)
     res = run_query(ctx, "KILL", inp.state, inp.params, inp.budget, tick=inp.tick, applies_at=inp.applies_at,
                     stop=stop, notes=out.notes).answer
     out.spends.append(("kill", int(res.forks), int(res.ticks)))
     out.answer = res
+    if spec is not None:
+        rows = reaction_log(res)
+        out.extra["reactions"] = rows
+        out.notes.append({"tick": int(inp.tick), "kind": "KILL_REACTIONS", "plans": len(inp.params.get("plans") or ()),
+                          "forks": int(res.forks), "verdict": res.verdict, "rows": rows})
     return out
 
 
