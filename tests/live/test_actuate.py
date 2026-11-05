@@ -1467,7 +1467,9 @@ def test_stale_and_superseded_orders_are_dropped_with_their_reason():
         new = fr.submit(SendBloons("RedGroup1"), 3)
         assert fr.wait_rows(3, seconds=5.0)
     act.close()
-    assert _row_of(act, old)["reason"] == "dropped: superseded by decision 3 (SendBloons RedGroup1 False False)"
+    # [live-priority] dropped at the newer order's submit, never waiting in the queue
+    assert _row_of(act, old)["reason"] == \
+        "dropped: superseded by decision 3 at submit (SendBloons RedGroup1 False False)"
     assert _row_of(act, new)["ok"] and len(game.clicks_on(planner.cell("RedGroup1"))) == 1
 
 

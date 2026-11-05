@@ -75,6 +75,13 @@ tick"): every input an executor posts is spaced from the one before it by a gap 
   floor after the previous input). Routine orders (line steps, eco sends, collects, Eco Boost, untagged) keep the
   pair gaps; a decision's gap (``gap_s``: a kill burst's later inputs) keeps its schedule. Every order's ``between``
   row names its ``rule`` (``routine`` / ``urgent`` / ``decision`` / ``legacy``);
+* [live-priority] the queue has lanes (``AsyncExecutor.lane``): 0 collects, 1 urgent orders (fix / react / scan /
+  kill, ``Urgency.urgent``), 2 routine; an order goes in behind the last queued one of its lane or a lower one (one
+  lane keeps its order: a kill burst's inputs stay in sequence). A routine order still waiting its sampled gap
+  before its first input yields to a queued urgent order (it goes back to the front of the routine lane, no input
+  posted: ``InputPacer.settle(interrupt=)``); a routine order whose inputs began finishes first. A routine order
+  superseded by a newer decision's order with the same ``order_key`` is dropped at that submit (never waits in the
+  queue). The caps (``live.actuate``) count at the first input, so they are unchanged;
 * the one floor is :data:`INPUT_FLOOR_S` (one client tick): two inputs never share a tick;
 * every gap of an order is logged on its ticket (``ActionTicket.gaps``: kind, planned s, waited s, source), the
   actuation rows carry them.
@@ -409,6 +416,8 @@ class InputPacer:
         self._vnext: float | None = None
         #: a decision-paced order's inner gaps, pre-sampled in step order (:meth:`fit`)
         self._inner: list[float] = []
+        #: [live-priority] the last settle ended early on its interrupt (no input posted)
+        self.interrupted = False
 
     @property
     def human(self) -> Any:
@@ -568,15 +577,34 @@ class InputPacer:
         h = self.human
         return h.sample(kind) if h is not None else 0.0  # legacy: the wait came after the previous input
 
-    def settle(self, note: str = "") -> float:
+    #: [live-priority] s between the interrupt checks of an interruptible settle
+    INTERRUPT_STEP_S = 0.05
+
+    def settle(self, note: str = "", interrupt: Callable[[], bool] | None = None) -> float:
         """Wait the order's between-actions gap now, before the screen is read for its first input (a gesture that
-        locates its widget at click time); that input then goes without a further wait. Returns the s waited."""
+        locates its widget at click time); that input then goes without a further wait. Returns the s waited.
+        ``interrupt`` ([live-priority]): checked every :attr:`INTERRUPT_STEP_S` of the wait; True ends the wait with
+        no input posted (:attr:`interrupted` set, a ``yielded`` row; the order is put back by the executor)."""
+        self.interrupted = False
         if not self._first or self.not_before is None:
             return 0.0
-        target, self.not_before = self.not_before, None
+        target = self.not_before
         wait = max(0.0, target - self.clock())
-        if wait > 0.0:
+        if wait > 0.0 and interrupt is not None:
+            t0 = self.clock()
+            while True:
+                if interrupt():
+                    self.interrupted = True
+                    self.log.append({"gap": "yielded", "step": note or "settle",
+                                     "waited_s": round(self.clock() - t0, 4), "note": "an urgent order queued"})
+                    return self.clock() - t0
+                rest = target - self.clock()
+                if rest <= 0.0:
+                    break
+                self.sleep(min(rest, self.INTERRUPT_STEP_S))
+        elif wait > 0.0:
             self.sleep(wait)
+        self.not_before = None
         self.log.append({"gap": "first", "step": note or "settle", "planned_s": round(target - (self.last or target), 4),
                          "waited_s": round(wait, 4)})
         self._settled = True
@@ -1273,11 +1301,80 @@ class AsyncExecutor:
         if isinstance(action, CollectAt):  # [live-collect-now] the collect lane: ahead of every queued order
             self._put_collect(t)
             return t
-        try:
-            self._q.put_nowait(t)
-        except queue.Full:
+        self._purge_superseded(t)
+        if self._routine_superseded(t):  # [live-priority] already older than a submitted order of its key
+            self._drop(t, f"superseded by decision {self._newest.get(t.key)} at submit "
+                          f"({' '.join(str(k) for k in t.key)})")
+            return t
+        with self._q.mutex:
+            full = 0 < self._q.maxsize <= len(self._q.queue)
+            if not full:
+                self._insert_locked(t, self.lane(t))
+        if full:
             self._finish(t, ExecResult(action, False, "queue full"))
         return t
+
+    # ---- [live-priority] the queue lanes (module docstring) ----
+    #: a survival order's ``why`` prefixes (the decision side's tags: a fix need, a reaction, a kill order)
+    URGENT_WHY = ("fix", "react", "scan", "kill")
+
+    @classmethod
+    def lane(cls, t: Any) -> int:
+        """0: a collect; 1: an urgent order (``Urgency.urgent`` or a survival ``why``); 2: routine (eco sends, line
+        steps, untagged)."""
+        if isinstance(getattr(t, "action", None), CollectAt):
+            return 0
+        u = getattr(t, "urgency", None)
+        if u is not None and (u.urgent or str(getattr(u, "why", "") or "").startswith(cls.URGENT_WHY)):
+            return 1
+        return 2
+
+    def _insert_locked(self, t: ActionTicket, lane: int, *, front_of_lane: bool = False) -> None:
+        """Put ``t`` behind the last queued order of a lane <= ``lane`` (``front_of_lane``: < ``lane``, i.e. ahead of
+        its own lane: a yielded order back at the head of the routine lane). Caller holds ``self._q.mutex``."""
+        dq = self._q.queue
+        i = len(dq)
+        while i > 0 and dq[i - 1] is not None and (self.lane(dq[i - 1]) > lane
+                                                    or (front_of_lane and self.lane(dq[i - 1]) == lane)):
+            i -= 1
+        dq.insert(i, t)
+        self._q.unfinished_tasks += 1
+        self._q.not_empty.notify()
+
+    def _routine_superseded(self, t: ActionTicket) -> bool:
+        if self.lane(t) != 2 or t.key is None or t.decision is None or t.gap_s is not None:
+            return False
+        with self._vcv:
+            newest = self._newest.get(t.key)
+        return newest is not None and newest > int(t.decision)
+
+    def _purge_superseded(self, t: ActionTicket) -> None:
+        """Drop now the queued routine orders ``t`` supersedes (same ``order_key``, an older decision, not
+        decision-paced): they never wait in the queue for their turn to be dropped."""
+        if t.key is None or t.decision is None:
+            return
+        out: list[ActionTicket] = []
+        with self._q.mutex:
+            dq = self._q.queue
+            for o in list(dq):
+                if o is not None and o is not t and o.key == t.key and o.decision is not None \
+                        and int(o.decision) < int(t.decision) and o.gap_s is None and self.lane(o) == 2:
+                    dq.remove(o)
+                    out.append(o)
+        for o in out:
+            self._drop(o, f"superseded by decision {t.decision} at submit ({' '.join(str(k) for k in o.key)})")
+            self._q.task_done()
+
+    def _urgent_queued(self) -> bool:
+        """An urgent order (lane 1) is waiting in the queue."""
+        with self._q.mutex:
+            return any(o is not None and self.lane(o) == 1 for o in self._q.queue)
+
+    def _requeue(self, t: ActionTicket) -> None:
+        """A yielded routine order back at the head of the routine lane (behind the urgent orders)."""
+        t.yielded = getattr(t, "yielded", 0) + 1
+        with self._q.mutex:
+            self._insert_locked(t, 2, front_of_lane=True)
 
     # ---- [live-collect-now] the collect lane (e10_match10b: "you let bananas despawn") ----
     #: s of a pickup's life a collect needs left at go time (the executor slot + the hover + the client's pull):
@@ -1547,7 +1644,12 @@ class AsyncExecutor:
             self.pacer.fit(steps)
         # the order's paced gap is waited now; then it goes, unless a newer decision superseded it meanwhile, it fell
         # behind its paced time, or its decision's frame is old: re-planned from the newest frame
-        self.pacer.settle("paced")
+        # [live-priority] a routine order's sampled gap yields to an urgent order queued meanwhile (no input posted)
+        yields = self.lane(t) == 2 and t.gap_s is None
+        self.pacer.settle("paced", interrupt=self._urgent_queued if yields else None)
+        if yields and self.pacer.interrupted:
+            self._requeue(t)
+            return
         why = self.drop_reason(t, paced=True)
         if why is not None:
             self._drop(t, why)
