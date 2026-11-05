@@ -104,17 +104,18 @@ def test_the_r9_drip_is_cancelled_before_send_6_and_a_new_order_starts_clean():
         t += gap
         clk.t = t + 0.05
         assert _paced(ex, s, t) is None, i
-    # send 5 from a later decision 5 s on (the set's cooldown: one per 144 ticks): the burst is a drip (the allowance
-    # at input 6 is max(3 s, 0.7 s x 6) = 4.2 s: the live enactor's pace, E10 match 7)
+    # send 5 from a later decision 5 s on (the set's cooldown: one per 144 ticks). [E10 match 9b, fix 7] pin changed:
+    # this drip was cancelled at input 6 (the allowance max(3 s, 0.7 s x 6) = 4.2 s); match 9b's 4xCeramic+c (3.02 s
+    # behind, 1 of 4 out) and 1xBFB (4.55 s) orders were wasted that way, so once the first input went out the burst
+    # is never cancelled: the late sends still go
     clk.t = t + 5.0
     late = _ticket(ex, _black(), 195, urgency=Urgency("urgent", "kill:pending", 93.5))
-    why = _paced(ex, late, clk.t)
-    assert why is not None and "input 6 of kill order 1" in why
+    assert _paced(ex, late, clk.t) is None
     clk.t += 2.0
     nxt = _ticket(ex, _black(), 198, urgency=Urgency("urgent", "kill:pending", 92.0))
-    assert ex.drop_reason(nxt).startswith("burst cancelled")
-    assert g.bursts == 1 and g.cancelled == 1
-    # a new kill verdict (round 14): a new order, not cancelled
+    assert not (ex.drop_reason(nxt) or "").startswith("burst cancelled")
+    assert g.bursts == 1 and g.cancelled == 0
+    # a new kill verdict (round 14): a new order, its first input on time: not cancelled
     clk.t += 60.0
     z = _ticket(ex, SendBloons(bloonset="ZebraSpaced1", camo=True, regrow=True), 279,
                 urgency=Urgency("urgent", "kill:pending", clk.t - 7.0))

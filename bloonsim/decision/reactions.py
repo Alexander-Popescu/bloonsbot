@@ -305,6 +305,12 @@ class ReactionConfig:
 
     delay_ticks: int = 15  # the bot sees the rush, then acts (0.25 s)
     min_rbe: float = 60.0  # RBE started on our field within ``window_s`` that makes a rush
+    #: [react-eco, E10 match 9b] a window whose every wave is one of the round's eco groups (``ECO_GROUP_SETS``) and
+    #: whose RBE is below this cap is his eco stream, not a rush: it arms targeting only, no purchase / sell / power
+    #: (match 9b: $11,200 of reaction upgrades r5-r20 on rbe>=60 against Blue / Green / Yellow / Pink eco groups; he
+    #: never rushed). 0 = off (every window at the RBE gate reacts in full, the rule before). Spaced sets, regrow /
+    #: camo, MOAB class or a window RBE at the cap react as before. A leak still reacts in full.
+    eco_stream_max_rbe: float = 0.0
     window_s: float = 8.0
     on_leak: bool = True  # a life lost also triggers
     retries: int = 30  # re-issues of an action refused as not possible yet (one per decision)
@@ -403,7 +409,8 @@ _POWER_POLICY_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("power_gate", "power_gate", bool), ("power_min_price", "power_min_price", float),
     ("power_price_frac", "power_price_frac", float), ("power_scarcity_price", "power_scarcity", float),
     ("power_reserve_round", "reserve_round", int), ("power_reserve_uses", "reserve_uses", int),
-    ("eco_forks", "eco_forks", bool), ("eco_window_s", "eco_window_s", float))
+    ("eco_forks", "eco_forks", bool), ("eco_window_s", "eco_window_s", float),
+    ("eco_stream_max_rbe", "eco_stream_max_rbe", float))
 
 
 def power_policy(source: Any = None) -> dict[str, Any]:
@@ -684,6 +691,9 @@ def clear_catalogue_cache() -> None:
 
 #: trigger kinds of an arming (:class:`Trigger`)
 TRIGGER_KINDS: tuple[str, ...] = ("rbe", "class", "price")
+#: [react-eco] the plain eco groups (the send panel's grouped sets; no spaced set, regrow / camo, MOAB class): a window
+#: made only of these below ``ReactionConfig.eco_stream_max_rbe`` is the opponent's eco stream (E10 match 9b r4-r20)
+ECO_GROUP_SETS: frozenset[str] = frozenset({"RedGroup1", "BlueGroup1", "GreenGroup1", "YellowGroup1", "PinkGroup1"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1008,12 +1018,25 @@ class ReactionPolicy:
             return replace(gate, rbe=max(floor, float(gate.rbe)))
         return Trigger("rbe", max(floor, float(gate or 0.0)))
 
+    def eco_stream(self) -> bool:
+        """[react-eco] The window is the opponent's eco stream (``ReactionConfig.eco_stream_max_rbe``): every wave a
+        plain eco group (``ECO_GROUP_SETS``: no spaced set, no regrow / camo variant, no MOAB class) and the window's
+        RBE below the cap. Off (cap 0) or an empty window: False."""
+        cap = float(getattr(self.cfg, "eco_stream_max_rbe", 0.0) or 0.0)
+        if cap <= 0.0 or not self.window:
+            return False
+        if any(str(name) not in ECO_GROUP_SETS for _, _, name in self.window):
+            return False
+        return sum(w[1] for w in self.window) < cap
+
     def _fires(self) -> tuple[bool, str]:
         """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition, or the
         power gate's condition)."""
         trig = self.trigger
         rbe = sum(w[1] for w in self.window)
         if rbe >= trig.rbe:
+            if self.eco_stream():
+                return True, f"eco_stream rbe={rbe}"
             return True, f"rbe={rbe}"
         if trig.kind == "class":
             for _, _, name in self.window:
@@ -1163,6 +1186,7 @@ class ReactionPolicy:
                                          f"from {self.triggered_at}, done {','.join(sorted(self.fired_keys)) or '-'})"))
             return
         self.triggered_at = None
+        self.eco_only = False
         self.fired = False
         self.fired_keys = frozenset()
         self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate}"))
@@ -1308,7 +1332,10 @@ class ReactionPolicy:
             fires, why = self._fires()
             if fires or (cfg.on_leak and leak):
                 self.triggered_at = t
-                self.log.append(PolicyLog(t, f"trigger {why} leak={leak}"))
+                # [react-eco] his eco stream (no leak): targeting only, no purchases
+                self.eco_only = bool(fires and why.startswith("eco_stream") and not (cfg.on_leak and leak))
+                self.log.append(PolicyLog(t, f"trigger {why} leak={leak}"
+                                             + (" (eco stream: targeting only)" if self.eco_only else "")))
             else:
                 return []
         if t < self.triggered_at + cfg.delay_ticks:
@@ -1343,12 +1370,18 @@ class ReactionPolicy:
             self.cash_wait = keep
         if not self.fired:
             self.fired = True
+            if getattr(self, "eco_only", False) and not self.eco_stream():
+                self.eco_only = False  # the window became a rush (a spaced set, a dearer class): react in full
             # the power gate (Trigger.power_*): powers wait for the judged rush, the other reactions go out now
             gated = self.trigger.powers_gated and not self._power_fires()[0]
             wait = []
             for r in self.armed:
                 if r.key in self.fired_keys:
                     continue  # already issued in this response (re-armed during it)
+                if getattr(self, "eco_only", False) and not (
+                        r.actions and all(type(a).__name__ == "SetTargeting" for a in r.actions)):
+                    self.log.append(PolicyLog(t, f"eco stream: {r.key} not bought"))
+                    continue
                 if gated and r.kind == "power":
                     wait.append(r)
                     continue

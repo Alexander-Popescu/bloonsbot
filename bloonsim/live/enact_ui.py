@@ -1391,9 +1391,18 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         ability_button)."""
         nm = self.names
         icons = set(self.ability_icons_of(tower_type))
-        btns = self._in_screen(snap, nm.shop_screen, lambda w: str(getattr(w, "cls", "")) == nm.ability_cls
-                               and _named(w, nm.ability))
-        hits = [w for w in btns if _sprite(w) in icons]
+        if not icons:
+            return None
+        # [E10 match 9b] the ability bar wherever the tree shows it (the shop screen's scroller, or a HUD bar outside
+        # it), and the icon read from the button OR a widget under it: all 15 MOAB Assassin uses were refused with
+        # three CAbilityButtons in the tree whose own sprite read "tower_thumbs_box" (the CSpriteButton's box part)
+        btns = self._find(snap, lambda w: str(getattr(w, "cls", "")) == nm.ability_cls and _named(w, nm.ability))
+        hits = [w for w in btns if _sprite(w) in icons or str(_extra(w).get("icon") or "") in icons]
+        if not hits:
+            for w in btns:
+                if any(_sprite(c) in icons for c in self._find(snap, lambda c, w=w: _under(c, w))):
+                    hits.append(w)
+        hits.sort(key=lambda w: (not getattr(w, "visible", False), not getattr(w, "enabled", False)))
         return hits[0] if hits else None
 
     def panel_identity(self, snap: Any, panel: Any) -> dict[str, Any]:
@@ -1532,9 +1541,11 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._note(**ev)
 
     def _clear(self, io: Any, locate: Callable[[Any], Any] | None, point: tuple[float, float] | None,
-               what: str) -> tuple[Any, Any, bool]:
+               what: str, *, page_cover_ok: bool = False) -> tuple[Any, Any, bool]:
         """Close whatever must close before the click on ``locate(snap)`` (or the game ``point``): (snapshot, the
-        located widget, input posted). :class:`UIAbort` after :attr:`guard_rounds` rounds."""
+        located widget, input posted). :class:`UIAbort` after :attr:`guard_rounds` rounds. ``page_cover_ok``: the
+        widget is only located, not clicked (a send cell off the page): a page chevron drawn over it is no blocker
+        (E10 match 9b: 35 PinkGroup1 sends refused "PrevPage drawn over the target" on the page turn)."""
         posted, why = False, ""
         self._settle(what)
         for _ in range(max(1, int(self.guard_rounds))):
@@ -1546,6 +1557,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 self._window_check(snap, sent=posted)
                 return snap, w, posted
             kind, bw, why = b
+            if kind == "cover" and page_cover_ok and _named(bw, self.names.prev_page + self.names.next_page):
+                self._window_check(snap, sent=posted)
+                return snap, w, posted
             if kind == "cover":  # not a popup / panel the guard can close: the click would land on it
                 raise UIAbort(f"{what}: {why}: not clicked", sent=posted)
             close = self._close_widget(snap, bw) if kind == "popup" else None
@@ -1878,7 +1892,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         posted, tried_next_end = False, False
         for _ in range(max(1, int(self.max_page_clicks)) + 1):
             # a tower panel over the send panel (E10 match 2) or a popup over the cell: closed first
-            snap, cell, pp = self._clear(io, lambda s: self.send_cell(s, bloonset), None, f"page to {bloonset}")
+            snap, cell, pp = self._clear(io, lambda s: self.send_cell(s, bloonset), None, f"page to {bloonset}",
+                                         page_cover_ok=True)
             posted = posted or pp
             if cell is None:
                 raise UIAbort(f"send cell {bloonset} gone from the UI tree", sent=posted)

@@ -276,6 +276,11 @@ class KillBurstGuard:
         # over the pros' 0.18 s send gaps: both of match 7's kill bursts were cancelled at input 3-6 (slip 3.0 / 5.1 s)
         # with 4 of 8 and 1 of 15 sends out. The allowance grows with the inputs issued: slip_s or per_input_s x n
         allow = max(self.slip_s, self.per_input_s * float(b["n"]))
+        # [E10 match 9b, analysis fix 7] 2 of 5 kill bursts were cancelled after their first send (4xCeramic+c 3.02 s
+        # behind, 1 of 4 out; 1xBFB 4.55 s): a burst whose first input went out is never cancelled (the later inputs
+        # go at the enactor's measured pace); only the FIRST input more than slip_s late cancels the order
+        if int(b["n"]) > 1:
+            return None
         if slip > allow:
             b["cancelled"] = (f"input {b['n']} of kill order {b['id']} ({b['why']}) {slip:.2f} s behind its schedule "
                               f"(> {allow:g} s): the order is cancelled whole")
