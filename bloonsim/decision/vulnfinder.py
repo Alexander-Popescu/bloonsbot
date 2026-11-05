@@ -1714,6 +1714,18 @@ def _scan_forker(state: "MatchState", me: int, gd: "GameData", horizon: int, act
     return vf
 
 
+def _granted(state: "MatchState", me: int, shortfall: float) -> "MatchState":
+    """[T5] ``state`` itself when the cash on hand pays (``shortfall <= 0``), else a clone with ``shortfall`` added to
+    our cash (the window's income / the eco sale the scan table counts)."""
+    if shortfall <= 1e-9:
+        return state
+    from bloonsim.match.snapshot import clone_state
+
+    st = clone_state(state, drop_events=True)
+    st.players[me].cash = float(st.players[me].cash) + float(shortfall)
+    return st
+
+
 def _scan_key(o: ForkOutcome) -> tuple:
     """Lower is better: alive before dead; alive by lives lost, dead by the later death."""
     if o.verdict == "dead":
@@ -1758,10 +1770,111 @@ def _scarcity(c: Any) -> int:
     return 1 if any(type(a).__name__ == "ActivatePower" for a in c.actions) else 0
 
 
+#: [T5] the scan table's deepest purchase of one tower path (tiers bought in one candidate)
+SCAN_MAX_STEPS = 3
+#: [T5] the tier from which an upgrade counts as the MOAB-class answer of the damage-class ranking
+SCAN_MOAB_TIER = 3
+
+
+def scan_budget(cash: float, income: float, payouts: float, sell_value: float = 0.0) -> float:
+    """[T5] The survival scan table's cap: the cash on hand, plus the income the window's payouts bring
+    (``payouts`` income ticks before the forecast's first leak), plus the eco sell value (our economy towers' sale,
+    only offered with a rush on the field: the caller passes 0 otherwise). E10 match 6 t19209: the table capped at
+    the $770 on hand left out every MOAB-popping buy ($1,900-2,300) while $1,745 was there by the leak."""
+    return max(0.0, float(cash)) + max(0.0, float(income)) * max(0.0, float(payouts)) + max(0.0, float(sell_value))
+
+
+def leaker_class(bloonsets: Iterable[tuple[str, bool]]) -> str:
+    """[T5] The forecast's damage class from the bloons on our field and the waves queued toward us (``(name,
+    camo)`` pairs): "moab" when any is MOAB-class (the leak that kills is the blimp's), else "camo" when any is camo,
+    else "plain"."""
+    from bloonsim.decision.features import bloon_rbe
+
+    cls = "plain"
+    for name, camo in bloonsets:
+        if bloon_rbe(str(name))[1]:
+            return "moab"
+        if camo:
+            cls = "camo"
+    return cls
+
+
+def path_chains(state: "MatchState", me: int, gd: "GameData", *, cap: float, exclude: Iterable[str] = (),
+                max_steps: int = SCAN_MAX_STEPS, blocked: Any = None) -> list[Any]:
+    """[T5] Every 1..``max_steps`` tier purchase of one path of each of our towers (``exclude``: the economy
+    towers) the tower's legal combos allow, priced tier by tier (``analysis.eco.step_cost``), within ``cap``:
+    ``search.DefenceCandidate`` rows labelled ``up:<type6>#<id>.<path>-><p1><p2>`` (one tier: the fix table's own
+    label, so the two tables dedupe by actions). ``blocked(tower_id, path)``: the enactor's refusals (skipped)."""
+    from bloonsim.analysis.eco import step_cost
+    from bloonsim.decision.reactions import upgrades_native
+    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.match.actions import UpgradeTower
+
+    econ = set(exclude)
+    out: list[Any] = []
+    for tid, t in sorted(state.sides[me].towers.items()):
+        if getattr(t, "kind", "tower") != "tower" or t.type_name in econ:
+            continue
+        tdef = gd.towers.get(t.type_name)
+        if tdef is None or not tdef.legal_combos:
+            continue
+        base = [t.upgrade_seq.count(0), t.upgrade_seq.count(1)]
+        for path in (0, 1):
+            if blocked is not None and blocked(int(tid), path):
+                continue
+            tiers = list(base)
+            acts: tuple = ()
+            for _k in range(max(1, int(max_steps))):
+                tiers[path] += 1
+                if tiers[path] > len(tdef.upgrade_prices[path]) or (tiers[0], tiers[1]) not in tdef.legal_combos:
+                    break
+                acts = acts + (UpgradeTower(int(tid), path),)
+                try:
+                    cost = float(step_cost(state, me, acts, gd))
+                except Exception:  # noqa: BLE001
+                    break
+                if cost > float(cap) + 1e-9:
+                    break
+                if not upgrades_native(state, gd, me, acts):
+                    break
+                out.append(DefenceCandidate(actions=acts, cost=cost, kind="extra",
+                                            label=f"up:{t.type_name[:6]}#{tid}.{path}->{tiers[0]}{tiers[1]}"))
+    return out
+
+
+def _max_tier(state: "MatchState", me: int, c: Any) -> int:
+    """The highest tier a candidate's upgrades reach on one path (0 for a placement / a power)."""
+    from bloonsim.match.actions import UpgradeTower
+
+    towers = state.sides[me].towers
+    best = 0
+    cur: dict[int, list[int]] = {}
+    for a in c.actions:
+        if isinstance(a, UpgradeTower) and a.tower_id in towers:
+            t = towers[a.tower_id]
+            tiers = cur.setdefault(a.tower_id, [t.upgrade_seq.count(0), t.upgrade_seq.count(1)])
+            tiers[a.path] += 1
+            best = max(best, tiers[a.path])
+    return best
+
+
+def rank_scan_table(state: "MatchState", me: int, candidates: Sequence[Any], cls: str) -> list[Any]:
+    """[T5] The scan table in fork order, damage-class ranked: free holds (powers / abilities) first; then, against a
+    MOAB-class leaker, the purchases reaching tier >= ``SCAN_MOAB_TIER`` (the blimp answers: Chipper x-3, Dart 4-x,
+    Ace 3-x on glacier) before the rest; each group by cost (a cheaper hold is found first and chosen). Against
+    other classes: cost order (the rule before)."""
+    def key(c: Any) -> tuple:
+        free = 0 if float(c.cost) <= 0.0 else 1
+        cls_rank = 0 if cls != "moab" or _max_tier(state, me, c) >= SCAN_MOAB_TIER else 1
+        return (free, cls_rank, float(c.cost), str(c.label))
+
+    return sorted(candidates, key=key)
+
+
 def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[Any], *, horizon: int,
              max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
-             power_over: float | None = None) -> FieldScan:
+             power_over: float | None = None, budget: float | None = None, cls: str | None = None) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
@@ -1773,11 +1886,20 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     [dec-powers-2] ``power_over`` (the player's power reserve, ``power_use.purchase_threshold``; None = the rule
     before): a power use is chosen over a holding purchase only when every holding purchase costs more than this
     (the pros' cash on hand when they answered a rush with a power, p75 by round); a holding purchase within it
-    is bought and the power kept."""
+    is bought and the power kept.
+
+    [T5] ``budget`` (:func:`scan_budget`; None = ``cash``, the rule before): the table's cap, the cash on hand plus
+    the window's income plus the eco sell value; a candidate dearer than the cash on hand is forked with the
+    shortfall granted to our fork cash at the fork point (bought as soon as the cash is in: an optimistic bound by
+    the shortfall's arrival time, the purchase then waits in the fix rung). ``cls`` (:func:`leaker_class`; None =
+    the order given): the table is damage-class ranked (:func:`rank_scan_table`) before the budget's forks."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.decision.search import DefenceCandidate
 
     tick = int(state.tick)
+    cap = float(cash) if budget is None else max(float(cash), float(budget))
+    if cls is not None:
+        candidates = rank_scan_table(state, me, candidates, cls)
     res = replace(base, table=list(base.table)) if base is not None else scan_field(
         state, me, gd, horizon=horizon, max_loss=max_loss, strip_attacker=strip_attacker, executor=executor)
     res.searched = True
@@ -1793,7 +1915,8 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             if budget[0] <= 0:
                 break
             budget[0] -= 1
-            vf = _scan_forker(state, me, gd, horizon, c.actions, strip_attacker=strip_attacker, executor=executor)
+            vf = _scan_forker(_granted(state, me, float(c.cost) - float(cash)), me, gd, horizon, c.actions,
+                              strip_attacker=strip_attacker, executor=executor)
             job = vf.vuln_job(None, None, set_key="scan|" + str(c.label), end_tick=tick + int(horizon))
             if vf.lookahead:
                 vf.session().prefetch_all([job])
@@ -1818,7 +1941,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     def ok(o: ForkOutcome) -> bool:
         return o.verdict != "dead" and int(o.lives_lost) <= res.max_loss
 
-    singles = [c for c in candidates if float(c.cost) <= float(cash) + 1e-9]
+    singles = [c for c in candidates if float(c.cost) <= cap + 1e-9]
     outs = run_stage(singles)
     if not any(ok(o) for _c, o in outs) and outs and budget[0] > 0 and not (should_stop is not None and should_stop()):
         # step 2: the best partial purchases, each with one more purchase (the same one again: its next tier)
@@ -1839,7 +1962,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
                     cost = float(step_cost(state, me, tuple(x for x in acts if not _is_free(x)), gd))
                 except Exception:  # noqa: BLE001 - e.g. a tier past the path's last
                     continue
-                if cost > float(cash) + 1e-9:
+                if cost > cap + 1e-9:
                     continue
                 combos.append(DefenceCandidate(actions=acts, cost=cost, label=f"{a.label}+{b.label}", kind="extra"))
         combos.sort(key=lambda c: float(c.cost))

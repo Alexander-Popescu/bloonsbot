@@ -1022,6 +1022,22 @@ class EcoOneAction(EcoSendAction):
         return [q.action for q in out[n:]]
 
 
+def scan_freezes_eco(p: Any) -> bool:
+    """[T5] The eco freeze (decision overhaul T5): the field survival scan is on (``scan.on``) and its latest forecast
+    loses more than ``scan.max_loss`` lives or dies (``FieldScan.failing``): no eco send of any rung (the floor, the
+    income target, rung 6), whatever ``eco.in_danger`` / ``eco.above_fix_hold`` / ``eco.floor`` say (E10 match 6:
+    $1,440 of PinkGroup1 went out from t19209 under a forecast of death at t20555). Off with the scan off (champion
+    0 unchanged)."""
+    on = getattr(p, "_scan_on", None)
+    cur = getattr(p, "_scan", None)
+    if cur is None or on is None:
+        return False
+    try:
+        return bool(on()) and bool(cur.failing)
+    except Exception:  # noqa: BLE001 - a stub player without the scan
+        return False
+
+
 class PriorityArbiter:
     """v1 (``act-actions``): today's seven rungs with today's conditions, digest-equal to the ``_spend`` before it
     (``DESIGN.md`` "The spend decision"):
@@ -1095,7 +1111,8 @@ class PriorityArbiter:
         left = p._eco_quota_left(obs)
         if left is None or left <= 0:
             return 0
-        off = "field" if p._field_danger(obs) else "order" if getattr(p, "_kill", None) is not None else ""
+        off = "scan" if scan_freezes_eco(p) else "field" if p._field_danger(obs) else "order" \
+            if getattr(p, "_kill", None) is not None else ""
         if off:
             k = f"eco_floor_off_{off}"
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
@@ -1132,7 +1149,8 @@ class PriorityArbiter:
         left = max(quota_n, deficit)
         if left <= 0:
             return 0
-        off = "field" if p._field_danger(obs) else "order" if getattr(p, "_kill", None) is not None else ""
+        off = "scan" if scan_freezes_eco(p) else "field" if p._field_danger(obs) else "order" \
+            if getattr(p, "_kill", None) is not None else ""
         if off:
             k = f"eco_floor_off_{off}"
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
@@ -1177,8 +1195,11 @@ class PriorityArbiter:
             (why == "fix" and ex.fix == "hold" and bool(b.get("eco.above_fix_hold", False))
              and (in_danger or not ex.danger))
             or (why == "danger" and in_danger))
+        if scan_freezes_eco(p):  # [T5] no eco during a lethal forecast: no in_danger / above_fix_hold exception
+            above, why = False, why or "scan"
         if why and not above:
-            p.spend_stats[f"eco_held_{why}"] += 1
+            k = f"eco_held_{why}"
+            p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
         else:
             if above:  # created on first use: champion 0's spend_stats (the digest fixtures) keep their keys
                 k = f"eco_above_{why}"
@@ -1429,7 +1450,7 @@ class MarginArbiter(PriorityArbiter):
             for h in c.reserves:
                 act.emit(obs, h)
             menu = {m.bloonset: m for m in obs.send_menu}
-            if o.bloonset in menu and c.eco is not None:
+            if o.bloonset in menu and c.eco is not None and not scan_freezes_eco(p):  # [T5] the eco freeze
                 act.emit(obs, EcoOneAction(bloonsets=(o.bloonset,), choice="one", reserve=c.eco.reserve,
                                            max_sends=c.eco.max_sends, open=c.eco.open, gate=c.eco.gate))
         elif o.kind == "build":
@@ -1441,7 +1462,7 @@ class MarginArbiter(PriorityArbiter):
                 act.hold(HoldAction(amount=left, until=st.ends, reason="margin", source=ba.key, gate=ba.gate))
             for h in c.reserves:
                 act.emit(obs, h)
-            if c.eco is not None:
+            if c.eco is not None and not scan_freezes_eco(p):  # [T5] the eco freeze
                 act.emit(obs, c.eco)
         _ = p
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
