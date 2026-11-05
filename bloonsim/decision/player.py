@@ -3617,7 +3617,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             sell_min_loss=float(self._react_key("sell_min_loss", 25.0)),
             farm_sell_before_payback=bool(self._farm_key("sell_before_payback", True)),
             sale_confirm=self._farm_on() and bool(self._farm_key("sale_confirm", True)),
-            sale_min_lives=float(self._farm_key("sale_min_lives", 40.0)))
+            sale_min_lives=float(self._farm_key("sale_min_lives", 40.0)),
+            scan_gated=bool(self._react_key("scan_gated", False)),
+            cash_bound=bool(self._react_key("cash_bound", False)))
         return ReactionPolicy(self._gd_(), me, rc)
 
     # ---- [dec-farm-policy] the farm rules (behaviour block ``farm``; absent = the rules before) ----
@@ -3765,13 +3767,21 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         on a fork error), and the cheapest row of the latest search (at most ``refresh_ticks`` x 2 older than the
         forecast) that loses at most the scan's ``max_loss`` and does not die."""
         pol = self.reactions
-        if pol is None or not pol.cfg.sale_confirm:
+        if pol is None:
+            return
+        pol.income = float(obs.me.income or 0.0)  # [react-cash-bound] one payout
+        if not (pol.cfg.sale_confirm or getattr(pol.cfg, "scan_gated", False)):
             return
         cur = getattr(self, "_scan", None)
         if cur is None or getattr(cur, "error", ""):
             pol.scan_forecast, pol.scan_hold_cost = None, None
+            pol.scan_tick = None
             return
         pol.scan_forecast = (float(cur.lost), bool(cur.dead))
+        # [react-scan-gate] the forecast's tick, the lives it may lose and still hold, its age limit
+        pol.scan_tick = int(cur.tick)
+        pol.scan_max_loss = float(self._scan_param("max_loss", 10))
+        pol.scan_stale_ticks = 2 * int(self._scan_param("refresh_ticks", 300))
         res = getattr(self, "_scan_last", None)
         hold = None
         age = 2 * int(self._scan_param("refresh_ticks", 300))
@@ -4374,6 +4384,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.spend_stats["early_plan_step"] += 1
             self.orders.append(f"t{tick} r{rnd} early-defence prefer {fix.choice.label} "
                                f"${fix.choice.cost:.0f} (a held base-plan step over a catalogue purchase)")
+        if ex.get("lethal_fewest") is not None:  # [E10 match 10b] the knob's one orders line when it acts
+            lab, cost, lost = ex["lethal_fewest"]
+            self.spend_stats["lethal_fewest"] = self.spend_stats.get("lethal_fewest", 0) + 1
+            self.orders.append(f"t{tick} r{rnd} lethal_fewest: {lab} ${cost:,.0f} loses {lost} of "
+                               f"{f['lives']} (no candidate held; base dead)")
         early_accept = early is not None and early["rep"] is None  # every failing plan skipped: no fix, no pause
         classes = ex.get("classes")  # [dec-threat-classes] behaviour key threat.classes (decision/threats.py)
         if classes is not None and ex.get("class_accept"):

@@ -419,7 +419,7 @@ def _cycle_after(snap: tuple[Any, Any, int, int] | None, spends: Sequence[tuple[
 # run stages
 # ------------------------------------------------------------------------------------------------------------------
 
-def lethal_fewest(fix: Any, cands: Sequence[Any]) -> Any:
+def lethal_fewest(fix: Any, cands: Sequence[Any], dead: bool = False) -> Any:
     """[E10 match 9b fix 8] behaviour key ``threat.lethal_fewest``: a lethal forecast (``baseline_lost`` carries the
     death penalty) whose FIX search answered "no fix" (every candidate died too: r33-34, six threat thinks
     ``dead -> no fix`` with $3,801-7,691 in hand, 0 defensive buys, 129 lives lost to one MOAB) buys the candidate
@@ -427,7 +427,14 @@ def lethal_fewest(fix: Any, cands: Sequence[Any]) -> Any:
     on the field when the forecast is wrong). A fix already chosen, or a non-lethal forecast, is returned as is."""
     from bloonsim.decision.search import DEATH_PENALTY, FixReport
 
-    if fix is None or fix.choice is not None or not fix.table or int(fix.baseline_lost) < int(DEATH_PENALTY):
+    # [E10 match 10b] ``dead``: the failing plans' verdict says the board dies (an event / hold think's FIX baseline
+    # is the last periodic allowance, never the death penalty: t24442 'dead -> no fix' with the knob on), or a table
+    # row / the no-purchase column carries a death
+    lethal = (int(fix.baseline_lost) >= int(DEATH_PENALTY) or bool(dead) if fix is not None else False)
+    if fix is not None and not lethal:
+        lethal = "-" in dict(getattr(fix, "deaths", None) or {}) or any(int(r[3]) >= int(DEATH_PENALTY)
+                                                                        for r in (fix.table or ()))
+    if fix is None or fix.choice is not None or not fix.table or not lethal:
         return fix
     by_label = {str(c.label): c for c in cands}
     deaths = dict(getattr(fix, "deaths", None) or {})
@@ -502,6 +509,7 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
         classes = decide(classify(fix_rep.failing, x["classes"], ctx.gd))
         fix_rep = restrict(fix_rep, classes.targets) if classes.targets else None
     cands = x["cands"]
+    lethal_pick = None
     if fix_rep is not None and fix_rep.failing and cands and not survive:
         fix_forks = x["fix_forks"]
         if fix_forks is None:  # inline: granted after the threat spend, as before (the cycle as it stood at prep)
@@ -514,7 +522,10 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
                        Budget(fix_forks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop, notes=notes)
         fix = fq.answer
         if x.get("lethal_fewest"):
-            fix = lethal_fewest(fix, cands)
+            before = fix.choice if fix is not None else None
+            fix = lethal_fewest(fix, cands, dead=any(v.verdict == "dead" for v in fix_rep.failing))
+            if fix is not None and before is None and fix.choice is not None:
+                lethal_pick = (str(fix.choice.label), float(fix.choice.cost), int(fix.lives_lost))
         n_worst = min(max(1, int(x["fix_threats"])), sum(1 for v in fix_rep.failing if v.verdict != "error"))
         spent = len(fix.table) * n_worst
         if past:  # [dec-fork-horizon] + the no-purchase column (``<armed>|-``), forked outside ``max_forks``
@@ -549,6 +560,8 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
     out.answer = rep
     out.extra = {"fix": fix, "early": early, "fix_rep": fix_rep, "switched": switched, "race": race,
                  "race_trace": race_trace}
+    if lethal_pick is not None:
+        out.extra["lethal_fewest"] = lethal_pick
     if reserve is not None:
         out.extra["reserve"] = reserve
     if classes is not None:
