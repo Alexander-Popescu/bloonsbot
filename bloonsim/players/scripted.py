@@ -105,8 +105,9 @@ class BuildStep:
     timing: str = "any"  # "any" | "between_rounds" (e.g. farm buys that should pay out next round)
     max_attempts: int = 4  # rejected/failed attempts before the step is skipped
     #: [pro-line-spots] the map side ("left" | "right") ``position`` was recorded on (a pro line's place step: the
-    #: two sides of a map do not share legal spots). Set: ``position`` is used only by a player on that side and only
-    #: until the engine refuses it (the next attempt chooses automatically); other sides choose automatically. None =
+    #: two sides of a map do not share legal spots). Set: ``position`` is used by a player on that side as-is and, on
+    #: the other side, through the player's ``side_transform`` (the route-relative mirror, ``maps_ai.probook``) when
+    #: the mirrored point is placeable, both until the engine refuses it (the next attempt chooses automatically). None =
     #: ``position`` applies on every side (today's rule). Omitted from the JSON while None (``lines._plain``)
     position_side: str | None = field(default=None, metadata={"omit_none": True})
 
@@ -436,6 +437,25 @@ def footprint_for(gd: "GameData", tower: str) -> Any:
                      on_path=td.can_be_placed_on_path, anywhere=td.can_be_placed_anywhere,
                      can_be_overlapped=td.can_be_overlapped, use_radius=td.use_radius_placement,
                      radius=td.placement_radius, w=td.placement_w, h=td.placement_h)
+
+
+def route_side_transform(gd: "GameData") -> Callable[[str, str, str, Point], Point | None]:
+    """[pro-spots-side] A recorded spot of one map side on the other: the pro book's route-relative mirror
+    (``maps_ai.probook.route_coords`` on the record side's routes, then ``mirror_point``: same route kind, same
+    fraction along it, same offset, its sign flipped when the two routes turn opposite ways). Data (book_pro.json,
+    every map's right-side pro data clusters vs the nearest left-side data cluster of the type, 110 pairs): the
+    route mirror lands at median 28.8 px (37 % within 15 px), the point mirror (W - x, H - y) at 146 px, the point
+    as-is at 91 px: the two sides of a map are neither one frame nor one point reflection. None when the point has
+    no route coordinates or the map no routes."""
+    from bloonsim.maps_ai import probook
+
+    geo = probook.GameGeometry(gd)
+
+    def transform(map_name: str, src: str, dst: str, p: Point) -> Point | None:
+        rc = probook.route_coords(geo.routes(map_name, src), float(p[0]), float(p[1]))
+        return None if rc is None else probook.mirror_point(geo, map_name, src, map_name, dst, rc)
+
+    return transform
 
 
 def _tower_range(gd: "GameData", tower: str) -> float:
@@ -827,6 +847,11 @@ class ScriptedPlayer:
             self.name = f"scripted:{self.cfg.name}"
         self._gd = gd
         self._knowledge_override = knowledge
+        #: [pro-spots-side] ``(map, record_side, my_side, (x, y)) -> (x, y) | None``: a recorded spot of the other map
+        #: side on this side (:meth:`_sided_position`). None at construction = :func:`route_side_transform` of the
+        #: game data at :meth:`reset` (a game-data knowledge only); a synthetic knowledge keeps None (no transform:
+        #: the other side's spot is dropped, the automatic choice, the rule before)
+        self.side_transform: Callable[[str, str, str, Point], Point | None] | None = None
         self._book = book  # None = the packaged opening book (maps_ai/book.json)
         self._book_spots: dict[str, Point] = {}
         self._book_targeting: dict[str, str] = {}
@@ -850,6 +875,10 @@ class ScriptedPlayer:
         self._step_attempts = [0] * len(cfg.build)
         self._step_target_tier = self._upgrade_targets(cfg.build)
         self._blacklist: dict[str, list[Point]] = {}
+        #: [pro-spots-side] (tower, recorded point, record side, my side) -> the transformed point (None = none) and
+        #: the keys already noted (one note per step)
+        self._side_spots: dict[tuple[Any, ...], Point | None] = {}
+        self._side_noted: set[tuple[Any, ...]] = set()
         self._pending: list[_Pending] = []
         self._queue: list[list[int]] = []  # [end_tick] per own send believed queued
         self._send_backoff_until = 0
@@ -904,6 +933,8 @@ class ScriptedPlayer:
                 from bloonsim.data.gamedata import load_game_data
 
                 gd = load_game_data(mode=info.mode, ruleset=info.ruleset)
+            if self.side_transform is None:
+                self.side_transform = route_side_transform(gd)
             self.knowledge = GameKnowledge.from_game_data(gd, info.map_name, info.my_map_side,
                                                           tuple(dict.fromkeys(tuple(towers) + info.my_towers)),
                                                           self.cfg.power_names)
@@ -1474,15 +1505,48 @@ class ScriptedPlayer:
         return p
 
     def _sided_position(self, s: BuildStep, black: Sequence[Point]) -> Point | None:
-        """[pro-line-spots] ``s.position`` of a step with ``position_side``: None when this player is on another map
-        side or the engine already refused the point (``INVALID_PLACEMENT`` blacklists it, :meth:`_on_result`), so
-        the step chooses automatically from then on."""
-        if s.position is None or self.info is None or self.info.my_map_side != s.position_side:
+        """[pro-line-spots] ``s.position`` of a step with ``position_side``: as-is on that side; [pro-spots-side] on
+        the other side the point through :attr:`side_transform` (E10 match 17, cards, left side: the right-side
+        record's Farm / Chipper / Ace spots were all dropped and the coverage maximum used). None (the automatic
+        choice: book spot, then SpotPlanner) when no transform is known or it gives nothing, when the transformed
+        point fails the side's mask (``geometry.allows``), or when the engine already refused the point
+        (``INVALID_PLACEMENT`` blacklists it, :meth:`_on_result`). One note per step."""
+        if s.position is None or self.info is None or s.position_side is None:
             return None
-        p = (float(s.position[0]), float(s.position[1]))
+        rec = (float(s.position[0]), float(s.position[1]))
+        mine = self.info.my_map_side
+        key = (s.tower, rec, s.position_side, mine)
+        head = f"pro spot {s.tower} ({rec[0]:.1f}, {rec[1]:.1f}) from the {s.position_side} record"
+        if mine == s.position_side:
+            p, msg = rec, f"{head}, used as-is"
+        else:
+            if key not in self._side_spots:
+                q = None
+                if self.side_transform is not None:
+                    try:
+                        q = self.side_transform(self.info.map_name, s.position_side, mine, rec)
+                    except Exception as e:  # noqa: BLE001 - a transform failure is the automatic choice, not a crash
+                        self._note(f"{head}: side transform failed ({type(e).__name__}: {e})")
+                self._side_spots[key] = None if q is None else (float(q[0]), float(q[1]))
+            p = self._side_spots[key]
+            if p is None:
+                self._note_side(key, f"{head}: no {mine}-side transform, automatic choice")
+                return None
+            geom = self.knowledge.geometry if self.knowledge is not None else None
+            if geom is not None and not geom.allows(s.tower, p[0], p[1]):
+                self._note_side(key, f"{head}: mirrored ({p[0]:.1f}, {p[1]:.1f}) not placeable on the {mine} side, "
+                                     "automatic choice")
+                return None
+            msg = f"{head}, mirrored to ({p[0]:.1f}, {p[1]:.1f}) on the {mine} side"
         if any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
             return None
+        self._note_side(key, msg)
         return p
+
+    def _note_side(self, key: tuple[Any, ...], msg: str) -> None:
+        if key not in self._side_noted:
+            self._side_noted.add(key)
+            self._note(msg)
 
     def _book_targeting_pending(self, obs: "Observation") -> list[_Pending]:
         """The targeting changes of the book's simulated picks (:attr:`_book_targeting`) whose tower stands and is
