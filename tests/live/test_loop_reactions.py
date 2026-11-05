@@ -183,23 +183,26 @@ def test_match3_replay_never_repeats_the_failed_click(gd):
     if not MATCH3.is_file():
         pytest.skip(f"{MATCH3} not present (live session data is git-ignored)")
     acts, summ, lp, said = _match3_replay(gd, max_ticks=2400)
+    # the farm goes first since bc72fc6 / 3673b21 (farms first: the line's defence steps wait for farm #1), so the
+    # replay's placements are farm, farm retry, Chipper; the rule under test: no failed click is ever repeated, a
+    # retry of the same tower takes another spot. (The original pins "the live first click = Chipper", "attempt 3:
+    # another tower" and "attempt 4+: sends" described the pre-farms-first decision side.)
     places = [(i, a) for i, a in enumerate(acts) if isinstance(a, A.PlaceTower)]
-    assert len(places) >= 3, acts
-    (i1, a1), (i2, a2), (i3, a3) = places[:3]
+    assert len(places) >= 2, acts
     r = float(lp.player.enact.k["spot_px"])
-    assert (a1.tower, a1.x, a1.y) == ("Bloonchipper", 112.0, 214.0), "the live first click"
-    assert a2.tower == a1.tower and math.hypot(a2.x - a1.x, a2.y - a1.y) > r, "attempt 2: another spot"
-    assert a3.tower != a1.tower and a3.tower in ("MonkeyApprentice",), "attempt 3: another tower"
-    # (The original pin "attempt 4+: sends before any further click" never held on main: since the dec-reactions
-    # merge 967854a the threat think holds eco as 'danger' on this round-2 field, so the replay sends nothing. The
-    # rule under test is the one below: no failed click is ever repeated.)
+    first = places[0][1]
+    retry = next((a for _, a in places[1:] if a.tower == first.tower), None)
+    if retry is not None:
+        assert math.hypot(retry.x - first.x, retry.y - first.y) > r, "the retry takes another spot"
     same = collections.Counter((a.tower, round(a.x, 1), round(a.y, 1)) for _, a in places)
     assert max(same.values()) == 1, same
     assert summ["errors"] == 0, summ.get("first_errors")
     assert not any("search_error" in o or "search failed" in o for o in lp.player.orders + lp.player.notes)
     assert summ["thinks"] > 0, "the threat thinks ran (the fork drop of unmodelled towers, no error)"
     rea = summ["reactions"]
-    assert rea["tower_fails"]["Bloonchipper"] >= 2 and rea["pauses"] >= 1
+    # the placements fail in this replay (no enactment): the failures are counted per tower and the pause fires
+    # after three in a row, whichever towers they were (farm, farm, Chipper since farms first)
+    assert sum(int(v) for v in rea["tower_fails"].values()) >= 3 and rea["pauses"] >= 1
     assert any("3 placements failed in a row" in s for s in said), said
 
 
