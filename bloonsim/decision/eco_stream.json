@@ -1,0 +1,33 @@
+{
+ "dataset": "real_matches",
+ "eco_groups": [
+  "BlueGroup1",
+  "GreenGroup1",
+  "PinkGroup1",
+  "RedGroup1",
+  "YellowGroup1"
+ ],
+ "matches": 268,
+ "matches_with_eco_windows": 255,
+ "method": "pro rooms (propos.select_records rooms='pro', sends attributed); per sender, waves keyed by the tick first seen on the receiver's track (head / arrive / tick+1); one sample per distinct tick: the trailing window [t-480, t] (ReactionPolicy window_s 8 s), RBE = sum of reactions.send_rbe; pure eco = every wave in reactions.ECO_GROUP_SETS without camo / regen; nearest-rank quantiles; no sampling (every match)",
+ "other": {
+  "max": 133248,
+  "n": 27881,
+  "p50": 264,
+  "p90": 892,
+  "p95": 3164,
+  "p99": 66624
+ },
+ "player_matches": 536,
+ "pure_eco": {
+  "max": 840,
+  "n": 68043,
+  "p50": 435,
+  "p90": 615,
+  "p95": 615,
+  "p99": 645
+ },
+ "schema": "eco_stream/1",
+ "unknown_sends_skipped": 0,
+ "window_ticks": 480
+}

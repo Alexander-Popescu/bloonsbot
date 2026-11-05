@@ -44,8 +44,8 @@
   "note": "lives a rush may take at a round (\"from_round:lives,...\", SearchConfig.leak_tolerance_lives alias; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline on top. Hard cap outside the learnable domain (scoping 2.4): the tolerance from round 22 must be 0 (load_behaviour refuses otherwise). Was bounds.json leak_tolerance"
  },
  "power_policy": {
-  "eco_stream_max_rbe": 600,
-  "eco_stream_note": "E10 match 9b fix 4 (2026-11-05): $11,200 of reaction upgrades r5-r20 on the rbe>=60 trigger against his Blue / Green / Yellow / Pink eco groups (he never rushed). A react window made only of RedGroup1 / BlueGroup1 / GreenGroup1 / YellowGroup1 / PinkGroup1 with RBE below eco_stream_max_rbe arms targeting only (reactions.ReactionPolicy.eco_stream); a spaced set, regrow / camo, MOAB class, RBE at the cap or a leak fires the full reaction at once. 600 is a GUESS: no eco-stream window RBE stat exists in rush_profile.json / human_timing.json / rush_burst.json; replace with the p95 window RBE of pure eco-group streams in the 285 pro matches",
+  "eco_stream_max_rbe": 620,
+  "eco_stream_note": "E10 match 9b fix 4 (2026-11-05): $11,200 of reaction upgrades r5-r20 on the rbe>=60 trigger against his Blue / Green / Yellow / Pink eco groups (he never rushed). A react window made only of RedGroup1 / BlueGroup1 / GreenGroup1 / YellowGroup1 / PinkGroup1 with RBE below eco_stream_max_rbe arms targeting only (reactions.ReactionPolicy.eco_stream); a spaced set, regrow / camo, MOAB class, RBE at the cap or a leak fires the full reaction at once. 620 = the pure-eco p95 window RBE (615, rounded to 10) of bloonsim/decision/eco_stream.json (tools/eco_stream_stats.py): 268 pro matches with attributed sends, 68,043 trailing 480-tick windows of only eco groups, p50 435 / p90 615 / p95 615 / p99 645 / max 840; other windows p50 264 / p95 3,164 / p99 66,624. Pinned by tests/decision/test_eco_stream_stats.py",
   "power_gate": true,
   "power_min_price": 250,
   "power_price_frac": 0.5,
