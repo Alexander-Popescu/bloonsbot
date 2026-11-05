@@ -50,10 +50,12 @@ def _recheck(monkeypatch: pytest.MonkeyPatch, profile) -> tuple[bool, str, int, 
                          observed_profile=profile)
 
 
-def _obs(tick: int, *, sends: int = 0, cost: float = 0.0, towers=(), powers: int = 0) -> SimpleNamespace:  # noqa: ANN001
-    res = tuple(SimpleNamespace(action=SendBloons("WhiteSpaced1", regrow=True), accepted=True, player=0,
+def _obs(tick: int, *, sends: int = 0, cost: float = 0.0, towers=(), powers: int = 0,  # noqa: ANN001
+         name: str = "WhiteSpaced1", regrow: bool = True) -> SimpleNamespace:
+    res = tuple(SimpleNamespace(action=SendBloons(name, regrow=regrow), accepted=True, player=0,
                                 info={"cost": cost / sends}) for _ in range(sends)) if sends else ()
-    tv = tuple(SimpleNamespace(id=i, p1=p1, p2=p2, kind="tower") for i, p1, p2 in towers)
+    tv = tuple(SimpleNamespace(id=t[0], p1=t[1], p2=t[2], kind="tower", type_name=t[3] if len(t) > 3 else "")
+               for t in towers)
     ev = tuple(SimpleNamespace(kind=SimpleNamespace(value="power_activated"), player=1) for _ in range(powers))
     return SimpleNamespace(tick=tick, action_results=res, send_menu=(), events=ev,
                            opponent_board=SimpleNamespace(towers=tv, incoming_sends=None))
@@ -83,8 +85,63 @@ def test_profile_counts_rush_windows_only() -> None:
     p.update(_obs(900, towers=[(1, 1, 0)]))
     assert p.kw()["windows"] == 0
     q = _profile(3)
-    assert q.kw() == {"windows": 3, "min_windows": 2, "shown": (), "buys_per_window": 0.0}
+    assert q.kw() == {"windows": 3, "min_windows": 2, "shown": (), "buys_per_window": 0.0, "eco_windows": 0}
     assert _profile(3, buy_in=1).kw()["shown"] == ("buy",)
+
+
+def _rbe(name: str) -> float:  # stub RBE per send (the live player uses reactions.send_rbe on the game data)
+    return {"GreenGroup1": 18.0, "RainbowGroup1": 470.0}.get(name, 0.0)
+
+
+def test_pure_eco_window_is_not_a_rush_window() -> None:
+    """E10 match 11: 7 'rush windows' before r16 were our Green / Yellow eco stream ($511-$1,545 per 600 ticks) and
+    his build order counted as responses. By the reaction classifier's rule (every send a plain eco group, RBE under
+    eco_stream_max_rbe 620 within 480 ticks) such a window is no test of him: not counted, the pro prior stays."""
+    p = ResponseProfile.from_knob(0, {"min_windows": 2}, eco_max_rbe=620.0)
+    p.rbe_of = _rbe
+    board = [(1, 0, 0, "Bloonchipper")]
+    p.update(_obs(100, towers=board))
+    for i in range(3):  # three $900 windows of 15 GreenGroup1, a Chipper tier bought in each
+        t0 = 1000 + 1200 * i
+        p.update(_obs(t0, sends=15, cost=900.0, towers=board, name="GreenGroup1", regrow=False))
+        board = [(1, i + 1, 0, "Bloonchipper")]
+        p.update(_obs(t0 + 300, towers=board))
+        p.update(_obs(t0 + 700, towers=board))
+    kw = p.kw()
+    assert kw["windows"] == 0 and kw["eco_windows"] == 3 and kw["shown"] == ()
+    # a regrow Rainbow window (not a plain eco group, RBE over the cap) is a rush window
+    for i in range(2):
+        t0 = 6000 + 1200 * i
+        p.update(_obs(t0, sends=5, cost=2750.0, towers=board, name="RainbowGroup1", regrow=True))
+        p.update(_obs(t0 + 700, towers=board))
+    assert p.kw()["windows"] == 2 and p.kw()["eco_windows"] == 3
+    # eco group names alone but RBE at the cap within 480 ticks: a rush (40 x 18 = 720 >= 620)
+    q = ResponseProfile.from_knob(0, {}, eco_max_rbe=620.0)
+    q.rbe_of = _rbe
+    q.update(_obs(100, sends=40, cost=2400.0, name="GreenGroup1", regrow=False))
+    q.update(_obs(800))
+    assert q.kw()["windows"] == 1 and q.kw()["eco_windows"] == 0
+
+
+def test_farm_buys_are_not_responses() -> None:
+    """A Banana Farm placement or tier inside a rush window is economy, never a response (E10 match 11: Farm 2-0 at
+    t7201 and a new farm at t8137 counted as 'buy'); a defence tier still counts."""
+    p = ResponseProfile(me=0)
+    board = [(1, 0, 0, "BananaFarm"), (2, 0, 0, "Bloonchipper")]
+    p.update(_obs(100, towers=board))
+    for i in range(2):
+        t0 = 1000 + 1200 * i
+        p.update(_obs(t0, sends=5, cost=810.0, towers=board))
+        board = [(1, i + 1, 0, "BananaFarm")] + board[1:] + [(10 + i, 0, 0, "BananaFarm")]  # a tier + a new farm
+        p.update(_obs(t0 + 300, towers=board))
+        p.update(_obs(t0 + 700, towers=board))
+    kw = p.kw()
+    assert kw["windows"] == 2 and kw["shown"] == () and kw["buys_per_window"] == 0.0
+    p.update(_obs(4000, sends=5, cost=810.0, towers=board))
+    board = [board[0], (2, 1, 0, "Bloonchipper")] + board[2:]  # a Chipper tier: a response
+    p.update(_obs(4300, towers=board))
+    p.update(_obs(4700, towers=board))
+    assert p.kw()["windows"] == 3 and p.kw()["shown"] == ("buy",)
 
 
 def test_no_purchases_in_three_windows_skips_income_kill_stays_robust(monkeypatch: pytest.MonkeyPatch) -> None:

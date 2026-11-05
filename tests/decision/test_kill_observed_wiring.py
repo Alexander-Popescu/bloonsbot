@@ -59,6 +59,29 @@ def test_profile_kw_reaches_defender_model_and_rule_lines() -> None:
     assert me.spend_stats["kill.observed_profile"] == 2
 
 
+def test_eco_stream_and_farm_buys_never_reach_min_windows() -> None:
+    """Our pure eco stream (plain GreenGroup1, RBE under the classifier's 620 cap) with his farm tiers bought in it:
+    no rush window, no rule line, the kill finder keeps the pro prior (windows 0)."""
+    me = _player()
+    me._obs_profile = ResponseProfile.from_knob(0, {"min_windows": 2}, eco_max_rbe=620.0)
+    me._obs_profile.rbe_of = lambda name: 18.0
+    for i in range(4):
+        t0 = 100 + 700 * i
+        green = tuple(SimpleNamespace(action=SendBloons("GreenGroup1"), accepted=True, player=0, info={"cost": 60.0})
+                      for _ in range(12))
+        o = _obs(t0, towers=[(1, i, 0)])
+        o.action_results = green
+        o.opponent_board = SimpleNamespace(incoming_sends=None, towers=(
+            SimpleNamespace(id=1, p1=i, p2=0, kind="tower", type_name="BananaFarm"),))
+        SearchPlayer._profile_step(me, o)
+        o2 = _obs(t0 + 300)
+        o2.opponent_board = SimpleNamespace(incoming_sends=None, towers=(
+            SimpleNamespace(id=1, p1=i + 1, p2=0, kind="tower", type_name="BananaFarm"),))
+        SearchPlayer._profile_step(me, o2)
+    kw = SearchPlayer._defender_model(me, FEED[0])["observed_profile"]
+    assert kw["windows"] == 0 and kw["eco_windows"] == 3 and not me.orders
+
+
 def test_knob_off_no_profile_key() -> None:
     me = _player()
     me._obs_profile = None
@@ -81,6 +104,8 @@ def test_pro_player_reset_and_act_keep_a_profile(gd) -> None:  # noqa: ANN001
     prof = p._obs_profile
     assert isinstance(prof, ResponseProfile) and prof.me == 0
     assert (prof.min_windows, prof.window_ticks, prof.min_cost, prof.keep) == (2, 600, 500.0, ("sell_buy",))
+    # the reaction classifier's eco-stream rule: power_policy.eco_stream_max_rbe and the game data's send RBE
+    assert prof.eco_max_rbe == 620.0 and prof.rbe_of("GreenGroup1") > 0
     obs = m.observe(0)
     p.act(obs)
     assert prof._board is not None  # the act fed the Observation (his board seen)

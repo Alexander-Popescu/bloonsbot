@@ -274,6 +274,14 @@ class OpponentModel:
 PROFILE_WINDOW_TICKS = 600
 PROFILE_MIN_COST = 500.0
 PROFILE_MIN_WINDOWS = 2
+#: [kill.observed_profile] the reaction classifier's eco-stream window (``ReactionConfig.window_s`` 8 s; the trailing
+#: 480-tick windows of ``eco_stream.json``): a window of our sends is an eco stream, never a rush window, when every
+#: send in it is a plain eco group (``reactions.ECO_GROUP_SETS``, no camo / regrow) and its RBE is below the cap
+#: (``power_policy.eco_stream_max_rbe``, 620: the pure-eco p95 of eco_stream.json). E10 match 11: every window before
+#: r16 was our Red / Blue / Green / Yellow eco stream
+PROFILE_ECO_WINDOW_TICKS = 480
+#: his purchases never counted as a response to a rush (a farm tier is economy, not defence)
+PROFILE_NOT_RESPONSES: frozenset[str] = frozenset({"BananaFarm"})
 
 
 @dataclass(slots=True)
@@ -282,7 +290,8 @@ class ResponseWindow:
     end: int
     cost: float = 0.0
     sends: int = 0
-    buys: int = 0  # new towers + tiers bought on his board inside the window
+    rush: bool = False  # a send in it made the trailing eco window not an eco stream (or the eco rule is off)
+    buys: int = 0  # new towers + tiers bought on his board inside the window (Banana Farms excluded)
     sells: int = 0  # towers of his that vanished inside the window
     powers: int = 0  # his power activations inside the window
 
@@ -293,8 +302,10 @@ class ResponseProfile:
     rush window all match, the kill finder's ``income`` set dropped a $810 kill at t10095 and held r9-r15 kills as
     fragile). Reads only the Observation (B4a): our sends (own accepted ``SendBloons`` results, else new entries of
     his incoming queue priced from our send menu), his visible board (a new tower or tier = a buy, a vanished tower =
-    a sell) and his power banners. :meth:`kw` is the kill finder's ``observed_profile``
-    (``killfinder.observed_filter``)."""
+    a sell; a Banana Farm placement or tier is never a buy: :data:`PROFILE_NOT_RESPONSES`) and his power banners. A
+    window of our sends that is an eco stream by the reaction classifier's rule (:data:`PROFILE_ECO_WINDOW_TICKS`;
+    ``eco_max_rbe`` > 0) is not a rush window: he was not tested, the pro prior stays. :meth:`kw` is the kill
+    finder's ``observed_profile`` (``killfinder.observed_filter``)."""
 
     me: int
     window_ticks: int = PROFILE_WINDOW_TICKS
@@ -302,24 +313,56 @@ class ResponseProfile:
     min_windows: int = PROFILE_MIN_WINDOWS
     #: reactions never skipped (None: killfinder.OBSERVED_KEEP)
     keep: tuple[str, ...] | None = None
+    #: the classifier's eco-stream cap (``power_policy.eco_stream_max_rbe``); 0: every window counts by cost alone
+    eco_max_rbe: float = 0.0
+    #: RBE of one send of a bloonset (``reactions.send_rbe`` on the game data); None: the eco-group names alone
+    rbe_of: Any = None
     windows: list[ResponseWindow] = field(default_factory=list)  # closed rush windows
     cur: ResponseWindow | None = None
-    _board: dict[int, tuple[int, int]] | None = None
+    eco_windows: int = 0  # closed windows of at least min_cost that were our eco stream (not counted)
+    _board: dict[int, tuple[int, int, str]] | None = None
     _queue: set[tuple[str, bool, bool, int]] = field(default_factory=set)
+    _recent: list[tuple[int, float, bool]] = field(default_factory=list)  # (tick, rbe, plain eco group) of our sends
 
     @classmethod
-    def from_knob(cls, me: int, knob: Any) -> "ResponseProfile":
+    def from_knob(cls, me: int, knob: Any, *, gd: Any = None, eco_max_rbe: float = 0.0) -> "ResponseProfile":
         """From the behaviour knob ``kill.observed_profile`` (True or a dict of window_ticks / min_cost /
-        min_windows)."""
+        min_windows / keep); ``gd`` / ``eco_max_rbe``: the reaction classifier's eco-stream rule (the live player
+        passes its ``power_policy.eco_stream_max_rbe``)."""
         k = dict(knob) if isinstance(knob, dict) else {}
         out = cls(int(me), window_ticks=int(k.get("window_ticks", PROFILE_WINDOW_TICKS)),
                   min_cost=float(k.get("min_cost", PROFILE_MIN_COST)),
-                  min_windows=int(k.get("min_windows", PROFILE_MIN_WINDOWS)))
+                  min_windows=int(k.get("min_windows", PROFILE_MIN_WINDOWS)), eco_max_rbe=float(eco_max_rbe or 0.0))
+        if gd is not None:
+            from bloonsim.decision.reactions import send_rbe
+
+            def rbe_of(name: str) -> float:
+                try:
+                    return float(send_rbe(gd, name))
+                except KeyError:
+                    return 0.0
+
+            out.rbe_of = rbe_of
         if "keep" in k:
             out.keep = tuple(str(r) for r in k.get("keep") or ())
         return out
 
-    def _our_sends(self, obs: "Observation") -> tuple[int, float]:
+    def _eco_mark(self, tick: int, sends: list[tuple[str, bool, bool]]) -> bool:
+        """Add our ``sends`` at ``tick`` to the trailing eco window; True when that window is not an eco stream by
+        the reaction classifier's rule (``ReactionPolicy.eco_stream``: every send a plain eco group, RBE below the
+        cap), i.e. a rush. The rule off (cap 0): True."""
+        if self.eco_max_rbe <= 0.0:
+            return True
+        from bloonsim.decision.reactions import ECO_GROUP_SETS
+
+        for name, camo, regrow in sends:
+            eco = str(name) in ECO_GROUP_SETS and not camo and not regrow
+            rbe = float(self.rbe_of(str(name))) if self.rbe_of is not None else 0.0
+            self._recent.append((int(tick), rbe, eco))
+        self._recent = [r for r in self._recent if int(tick) - r[0] <= PROFILE_ECO_WINDOW_TICKS]
+        return not (all(r[2] for r in self._recent) and sum(r[1] for r in self._recent) < self.eco_max_rbe)
+
+    def _our_sends(self, obs: "Observation") -> tuple[int, float, list[tuple[str, bool, bool]]]:
         from bloonsim.match.actions import SendBloons
 
         menu = {o.bloonset: o for o in (obs.send_menu or ())}
@@ -331,13 +374,14 @@ class ResponseProfile:
             return float(o.cost) + (float(o.camo_cost or 0.0) if camo else 0.0) + (
                 float(o.regrow_cost or 0.0) if regrow else 0.0)
 
-        n_res, c_res = 0, 0.0
+        n_res, c_res, s_res = 0, 0.0, []
         for r in obs.action_results or ():
             a = r.action
             if r.accepted and isinstance(a, SendBloons) and int(r.player) == self.me:
                 n_res += 1
                 c_res += float((r.info or {}).get("cost") or price(a.bloonset, a.camo, a.regrow))
-        n_q, c_q = 0, 0.0
+                s_res.append((str(a.bloonset), bool(a.camo), bool(a.regrow)))
+        n_q, c_q, s_q = 0, 0.0, []
         q = obs.opponent_board.incoming_sends
         if q is not None:
             keys = set()
@@ -347,30 +391,36 @@ class ResponseProfile:
                 if key not in self._queue:
                     n_q += 1
                     c_q += price(s.bloonset, s.camo, s.regrow)
+                    s_q.append(key[:3])
             self._queue = keys
         # both sources see the same sends when both work: the larger count / cost, never their sum
-        return max(n_res, n_q), max(c_res, c_q)
+        return max(n_res, n_q), max(c_res, c_q), (s_res if n_res >= n_q else s_q)
 
     def update(self, obs: "Observation") -> None:
         tick = int(obs.tick)
         if self.cur is not None and tick >= self.cur.end:
             self._close()
-        n, cost = self._our_sends(obs)
+        n, cost, sends = self._our_sends(obs)
         if n and self.cur is None:
             self.cur = ResponseWindow(start=tick, end=tick + int(self.window_ticks))
         towers = obs.opponent_board.towers
-        board = None if towers is None else {int(t.id): (int(t.p1), int(t.p2)) for t in towers if t.kind == "tower"}
+        board = None if towers is None else {int(t.id): (int(t.p1), int(t.p2), str(getattr(t, "type_name", "") or ""))
+                                             for t in towers if t.kind == "tower"}
         w = self.cur
+        if n and self._eco_mark(tick, sends) and w is not None:
+            w.rush = True
         if w is not None:
             w.sends += n
             w.cost += cost
             if board is not None and self._board is not None:
-                for tid, tiers in board.items():
+                for tid, (p1, p2, kind) in board.items():
+                    if kind in PROFILE_NOT_RESPONSES:  # a farm placement / tier is never a response
+                        continue
                     old = self._board.get(tid)
                     if old is None:
                         w.buys += 1
-                    elif tiers != old:
-                        w.buys += max(1, sum(tiers) - sum(old))
+                    elif (p1, p2) != old[:2]:
+                        w.buys += max(1, p1 + p2 - old[0] - old[1])
                 w.sells += sum(1 for tid in self._board if tid not in board)
             opp = 1 - self.me
             w.powers += sum(1 for e in obs.events or () if e.kind.value == "power_activated" and e.player == opp)
@@ -380,7 +430,10 @@ class ResponseProfile:
     def _close(self) -> None:
         w, self.cur = self.cur, None
         if w is not None and w.cost >= self.min_cost:
-            self.windows.append(w)
+            if w.rush:
+                self.windows.append(w)
+            else:  # our eco stream: he was not tested (the pro prior stays)
+                self.eco_windows += 1
 
     def kw(self) -> dict[str, Any]:
         """The kill finder's ``observed_profile``: rush windows closed, the response kinds he has shown in them
@@ -395,7 +448,8 @@ class ResponseProfile:
                 shown.add("power")
         n = len(self.windows)
         out: dict[str, Any] = {"windows": n, "min_windows": int(self.min_windows), "shown": tuple(sorted(shown)),
-                               "buys_per_window": round(sum(w.buys for w in self.windows) / n, 2) if n else None}
+                               "buys_per_window": round(sum(w.buys for w in self.windows) / n, 2) if n else None,
+                               "eco_windows": int(self.eco_windows)}
         if self.keep is not None:
             out["keep"] = tuple(self.keep)
         return out

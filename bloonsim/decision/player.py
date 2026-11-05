@@ -984,7 +984,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         knob = self.behaviour.get("kill.observed_profile", None)  # a scalar knob (True); a dict is flattened
         if knob is None and hasattr(self.behaviour, "block"):
             knob = self.behaviour.block("kill.observed_profile") or None
-        self._obs_profile = ResponseProfile.from_knob(info.player, knob) if knob else None
+        self._obs_profile = None
+        if knob:
+            from bloonsim.decision.reactions import power_policy
+
+            # the reaction classifier's own eco-stream cap: our eco stream is no rush window (he was not tested)
+            cap = float(power_policy(self.behaviour).get("eco_stream_max_rbe", 0.0) or 0.0)
+            self._obs_profile = ResponseProfile.from_knob(info.player, knob, gd=self._gd_(), eco_max_rbe=cap)
         self._obs_profile_shown: tuple[str, ...] | None = None  # the shown kinds of the last rule line
         if self._executor is None:
             self._executor = InlineExecutor()
