@@ -1903,7 +1903,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
              power_over: float | None = None, budget: float | None = None, cls: str | None = None,
              deep: float = 1.0, deep_top: int = 4, prefer: str | None = None, cache: Any = None,
-             sig: tuple | None = None) -> FieldScan:
+             sig: tuple | None = None, sells: Sequence[tuple[int, float, bool]] | None = None) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
@@ -2012,6 +2012,28 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
                 combos.append(DefenceCandidate(actions=acts, cost=cost, label=f"{a.label}+{b.label}", kind="extra"))
         combos.sort(key=lambda c: float(c.cost))
         outs += run_stage(combos)
+    if sells and not any(ok(o) for _c, o in outs) and budget[0] > 0 and not (should_stop is not None
+                                                                            and should_stop()):
+        # [sell to defend] nothing within cash + income holds: "sell X + buy Y" (X farm-last: the dearest non-eco
+        # tower first, an eco tower only when the forecast is lethal); the fork sells X then buys Y at the fork point
+        from bloonsim.match.actions import SellTower
+
+        order = sorted((s for s in sells if not s[2]), key=lambda s: -float(s[1]))
+        if res.dead:
+            order += sorted((s for s in sells if s[2]), key=lambda s: -float(s[1]))
+        sc: list[Any] = []
+        for tid, value, _eco in order[:2]:
+            for c in candidates:
+                if any(getattr(a, "tower_id", None) == tid for a in c.actions) or _is_free(c.actions[0]) \
+                        if c.actions else True:
+                    continue
+                if float(c.cost) <= cap + 1e-9 or float(c.cost) > cap + float(value) + 1e-9:
+                    continue  # within the budget alone it was forked already; past the sale it is unaffordable
+                sc.append(DefenceCandidate(actions=(SellTower(int(tid)),) + tuple(c.actions),
+                                           cost=float(c.cost) - float(value), label=f"sell:{tid}+{c.label}",
+                                           kind="sell"))
+        sc.sort(key=lambda c: float(c.cost))
+        outs += run_stage(sc)
     held = [(c, o) for c, o in outs if ok(o)]
     deep_key: dict[str, tuple] = {}
     if float(deep) > 1.0 and outs and budget[0] > 0 and not (should_stop is not None and should_stop()):

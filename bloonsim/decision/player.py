@@ -1827,7 +1827,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from the income after. E10 match 9b: pre-emptive 'source threat' defences in rounds 2-10 against rushes he
         could afford, the farm at round 11."""
         b = getattr(self, "behaviour", None)
-        if b is None or not bool(b.get("threat.react_reserve", False)):
+        if b is None or not (bool(b.get("threat.react_reserve", False))
+                             or not bool(b.get("threat.buy_preemptive", True))):
             return
         from bloonsim.decision.threats import ThreatReserve
 
@@ -1842,6 +1843,46 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.spend_stats["threat_react_reserve"] = self.spend_stats.get("threat_react_reserve", 0) + 1
         self.orders.append(f"t{obs.tick} r{obs.round} threat reserve ${amt:.0f} for "
                            f"{','.join(plans[:3]) or '-'}: {cand.label} bought when his send is seen")
+
+    def _no_preempt(self, obs: "Observation", rep: Any, cand: Any) -> bool:
+        """[no pre-emptive buy] Behaviour key ``threat.buy_preemptive`` (pro.json false; owner, E10 match 10b: "you
+        are still spending insane money on defence early game instead of farms"): True = a threat think's fix (a
+        defence against a rush he COULD send) waits in the ``react`` state (the cash reserve, ``_react_reserve``;
+        bought by the reaction / the survival scan when his sends are on the field). The one exception (False): a
+        failing plan the sim says is lethal (``dead``) that his cash affords NOW and whose reactive purchase cannot
+        land before its first leak (travel < ``threats.human_react_ticks``); logged "preempt (reactive too late by N
+        ticks)". With the key true (or absent) the rule before: False."""
+        b = getattr(self, "behaviour", None)
+        if b is None or bool(b.get("threat.buy_preemptive", True)):
+            return False
+        from bloonsim.decision.threats import human_react_ticks
+
+        rt = human_react_ticks(float(b.get("threat.react_seen_s", 0.5)), float(b.get("threat.react_human_s", 3.5)),
+                               float(b.get("threat.react_input_s", 0.7)), int(b.get("threat.react_inputs", 3)),
+                               dt=float(self._dt()))
+        m = getattr(self, "model", None)
+        cb = getattr(m, "cash", None)
+        try:
+            opp_cash = float(cb().hi) if callable(cb) else float(getattr(getattr(obs, "opp", None), "cash", 0) or 0)
+        except Exception:  # noqa: BLE001 - no cash bound
+            opp_cash = 0.0
+        for v in rep.failing[: max(1, self.scfg.fix_threats)]:
+            o = v.base
+            if v.verdict != "dead" or o is None or o.leak_tick is None:
+                continue
+            if float(v.plan.cost) > opp_cash + 1e-6:
+                continue
+            first = int(getattr(v.plan, "first_spawn_tick", obs.tick)) + int(getattr(o, "offset", 0) or 0)
+            late = int(rt) - (int(o.leak_tick) - first)
+            if late > 0:
+                self.spend_stats["preempt_exceptions"] = self.spend_stats.get("preempt_exceptions", 0) + 1
+                self.orders.append(f"t{obs.tick} r{obs.round} preempt (reactive too late by {late} ticks): "
+                                   f"{cand.label} ${cand.cost:.0f} vs {v.plan.key} (lethal, affordable now)")
+                return False
+        self.spend_stats["preempt_blocked"] = self.spend_stats.get("preempt_blocked", 0) + 1
+        self.orders.append(f"t{obs.tick} r{obs.round} no pre-emptive buy: {cand.label} ${cand.cost:.0f} is a "
+                           f"reserve until his sends are on the field")
+        return True
 
     def _set_need(self, obs: "Observation", cand: Any, needed_by: int, source: str, plans: Sequence[str],
                   react: bool = False) -> None:
@@ -1861,7 +1902,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if react:
             needed_by = now + span  # not due before a send appears (the rush event moves it to now)
         if cur is not None and cur.cand.label == cand.label:
-            if react and cur.state == "react":
+            if react and (cur.state == "react" or (cur.state in ("new", "hold") and not cur.spent and source == "threat"
+                                                   and not bool(self.behaviour.get("threat.buy_preemptive", True)))):
+                cur.state = "react"  # [no pre-emptive buy] an unbought threat fix goes back to the reserve
                 cur.needed_by = int(needed_by)
                 self._react_reserve(obs, cand, plans)
             elif not react and cur.state == "react":
@@ -2934,6 +2977,28 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 return str(s.tower)
         return None
 
+    def _scan_sells(self, obs: "Observation", belief: Any, cur: Any) -> list[tuple[int, float, bool]]:
+        """[sell to defend] Behaviour key ``scan.sell_to_defend`` (pro.json on; owner, E10 match 10b: "you didnt sell
+        anything to defend"): (tower id, sell value, is eco) of our towers the scan may sell to fund a holding
+        purchase when nothing within cash + income holds (``vulnfinder.scan_fix`` sells). Eco towers only when the
+        forecast is lethal and ``farm.sell_last`` allows (scan_fix tries them after every non-eco tower); the sell
+        gate's "a rush IS on the field" holds by definition (the forecast is the field now). Empty with the key off
+        or a forecast that does not fail."""
+        if not bool(self._scan_param("sell_to_defend", False)) or cur is None or not bool(cur.failing):
+            return []
+        try:
+            from bloonsim.decision.reactions import ECO_TOWERS, sell_values
+
+            eco = set(self.cfg.defence.economy_towers) | set(ECO_TOWERS)
+            types = {t.type_name for t in self._my_towers(obs)}
+            out = [(int(tid), float(v), False) for tid, v in sell_values(belief, self._gd_(), obs.player, types - eco)]
+            if bool(cur.dead):
+                out += [(int(tid), float(v), True) for tid, v in sell_values(belief, self._gd_(), obs.player, eco)]
+            return [s for s in out if s[1] > 0]
+        except Exception as e:  # noqa: BLE001 - no sell values: the scan without sales
+            self._note(f"tick {obs.tick}: scan sells: {type(e).__name__}: {e}")
+            return []
+
     def _scan_launch(self, obs: "Observation", cur: Any, cash: float) -> None:
         """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
         from bloonsim.decision.thinks import ThinkInput, run_scan, ticket
@@ -2949,7 +3014,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         q = obs.my_board.incoming_sends or ()
         cls = leaker_class([(s.bloonset, bool(s.camo)) for s in q]
                            + [(b.type_name, bool(getattr(b, "camo", False))) for b in (obs.my_board.bloons or ())])
-        cands = self._defence_candidates(obs, belief, cap=budget, limit=int(self._scan_param("candidates", 64)))
+        sells = self._scan_sells(obs, belief, cur)
+        sell_top = max((v for _t, v, _e in sells), default=0.0)
+        cands = self._defence_candidates(obs, belief, cap=scan_budget(budget, 0.0, 0.0, sell_top),
+                                         limit=int(self._scan_param("candidates", 64)))
         m = self.enact if self.enact.active else None
         seen = {tuple(repr(a) for a in c.actions) for c in cands}
         for c in path_chains(belief, obs.player, self._gd_(), cap=budget, exclude=self.cfg.defence.economy_towers,
@@ -2969,7 +3037,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                       max_forks=int(self._scan_param("max_forks", 40)), combo_top=int(self._scan_param("combo_top", 3)),
                       base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None,
                       budget=float(budget), cls=cls, deep=float(self._scan_param("deep", 1.0)),
-                      deep_top=int(self._scan_param("deep_top", 4)), prefer=self._scan_prefer(obs))
+                      deep_top=int(self._scan_param("deep_top", 4)), prefer=self._scan_prefer(obs),
+                      **({"sells": sells} if sells else {}))
         if self.spec is not None and self._deferred:  # [speculate] read first; the table re-fed as survive items
             params.update(cache=self.spec, sig=self._spec_sig(obs))
             self._spec_scan = (belief, list(cands), int(cur.horizon), float(cash), float(params["deep"]))
@@ -4561,6 +4630,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._threat_status = "unsafe"
                 if fix is not None and fix.choice is not None:
                     plans = tuple(v.plan.key for v in rep.failing[: max(1, self.scfg.fix_threats)])
+                    if event is None and not react and self._no_preempt(obs, rep, fix.choice):
+                        react = True  # [no pre-emptive buy] a reserve, bought when his send is seen
                     self._set_need(obs, fix.choice, int(needed_by if needed_by is not None else obs.tick),
                                    "event" if event is not None else "threat", plans, react=react)
                 else:

@@ -376,6 +376,13 @@ class FixAction(MacroAction):
                     if o.done < len(c.actions) and type(c.actions[o.done]).__name__ == "UseAbility":
                         continue
                     break
+                if type(a).__name__ == "SellTower":
+                    # [sell to defend] the scan's "sell X + buy Y": the sale first, the purchase from its cash at
+                    # the next decision
+                    if getattr(a, "tower_id", None) in towers:
+                        out.append(_Pending(a, int(obs.tick), "sell"))
+                    o.done += 1
+                    break
                 cost = p._action_cost(obs, a, towers)
                 if cost is None:  # tower gone / unknown: drop this action
                     o.done += 1
@@ -1216,6 +1223,84 @@ def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> 
     return True
 
 
+def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> str:
+    """[farms first] behaviour key ``farm.first`` (pro.json on; owner, E10 match 10b: "you are still spending insane
+    money on defence early game instead of farms"): the farm rung, right after the fix rung and before the line steps
+    of other towers, policy farms, idle cash and every eco rung. In order: the line's own open eco-tower place step
+    (emitted here: returns "line"), else farm #1 placed outside the line (no eco tower stands), else the next tier of
+    a farm below ``farm.first_tier`` (2: the pros' 2-0 by round 5) on its main path, else farm #2+ per
+    :func:`policy_farm`. Only while ``_farm_defended`` holds and the free cash covers the price; one purchase per
+    decision. Returns "line" / "place" / "upgrade" / "policy" / ""."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("farm.first", False)):
+        return ""
+    if any(getattr(q, "kind", "") in ("place", "upgrade") for q in getattr(p, "_pending", ())):
+        return ""
+    eco = _eco_names(p)
+    try:
+        if not p._farm_defended(obs, eco):
+            return ""
+    except Exception:  # noqa: BLE001 - a stub player without the farm rules
+        return ""
+    st = getattr(p, "spend_stats", None)
+
+    def count(k: str) -> None:
+        if isinstance(st, dict):
+            st[k] = st.get(k, 0) + 1
+
+    line = getattr(c, "line", None)
+    k = getattr(p, "knowledge", None)
+    if (line is not None and getattr(line, "open", False) and getattr(line, "step_kind", "") == "place"
+            and getattr(line, "tower", None) in eco):
+        cost = k.place_cost(line.tower) if k is not None else None
+        if cost is None or float(cost) > float(act.budget.free):
+            return ""
+        n = len(act.out)
+        act.emit(obs, line)
+        if len(act.out) > n:
+            count("farm_first_line")
+            return "line"
+        return ""
+    mine = list(p._my_towers(obs))
+    farms = [t for t in mine if t.type_name in eco]
+    if not farms:
+        tower = next((t for t in eco if t == "BananaFarm"), eco[0] if eco else None)
+        loadout = getattr(getattr(p, "info", None), "loadout", None) or getattr(p, "loadout", None)
+        if tower is None or (loadout and tower not in tuple(loadout)):
+            return ""
+        cost = k.place_cost(tower) if k is not None else None
+        if cost is None or float(cost) > float(act.budget.free):
+            return ""
+        try:
+            spot = p._enact_spot(obs, tower)
+        except Exception:  # noqa: BLE001 - a stub player without spots
+            spot = None
+        if spot is None:
+            return ""
+        act.out.append(_Pending(PlaceTower(tower, float(spot[0]), float(spot[1])), int(obs.tick), "place",
+                                cost=float(cost)))
+        act.budget.spend(float(cost))
+        count("farm_first_place")
+        return "place"
+    top = int(b.get("farm.first_tier", 2) or 0)
+    towers = {t.id: t for t in mine}
+    for t in sorted(farms, key=lambda t: (max(t.p1, t.p2), t.id)):
+        if max(t.p1, t.p2) >= top:
+            continue
+        path = 0 if t.p1 >= t.p2 else 1
+        a = UpgradeTower(int(t.id), path)
+        cost = p._action_cost(obs, a, towers)
+        if cost is None or float(cost) > float(act.budget.free):
+            return ""  # the cheapest farm tier waits for the cash: nothing else jumps it
+        act.out.append(_Pending(a, int(obs.tick), "upgrade", cost=float(cost)))
+        act.budget.spend(float(cost))
+        count("farm_first_upgrade")
+        return "upgrade"
+    if policy_farm(p, obs, c, act):
+        return "policy"
+    return ""
+
+
 def _next_tier(t: Any) -> int | None:
     """The tower's main path (the higher tier) when one more tier is legal (one path to 4, the other to 2)."""
     path = 0 if t.p1 >= t.p2 else 1
@@ -1419,7 +1504,9 @@ class PriorityArbiter:
         hold applied, the floor only went before the line step)."""
         p = act.player
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
-        if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None:
+        # [farms first] the farm rung: after the fix rung, before every other line step, idle cash and eco
+        ff = farm_first(p, obs, c, act) if not ex.responding and ex.fix != "buy" else ""
+        if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None and ff != "line":
             act.emit(obs, c.line)
         if not ex.holding and not ex.responding and ex.fix != "buy":
             policy_farm(p, obs, c, act)  # [E10 match 9b fix 2] farms #2 / #3 outside the line
@@ -1681,8 +1768,9 @@ class MarginArbiter(PriorityArbiter):
             return self._margin(obs, c, act, ex)
         p = act.player
         why = f"margin:{o.kind}"
+        ff = farm_first(p, obs, c, act) if not ex.responding and ex.fix != "buy" else ""  # [farms first]
         if o.kind == "line":
-            if c.line is not None:
+            if c.line is not None and ff != "line":
                 act.emit(obs, c.line)
             self._hold_rest(obs, act, o.key, st.ends)
         elif o.kind == "bank":
