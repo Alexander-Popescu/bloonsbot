@@ -29,9 +29,17 @@ sends pushed every later order 3-11 s back. The rules now:
   first input (+ ``Timing.between_actions``: the 6.24 client refuses a placement at the same moment as a send), and an
   order that selects a tower (``conflict_key``: upgrade / sell / targeting / ability / withdraw / aim / a targeted
   power) waits until no detached verification on the same tower is pending (bounded by that verification's window).
-* stale orders are dropped before planning with a ``"dropped: ..."`` reason: a decision older than ``max_age_s``
-  (its frame's source time, ``submit(t_decision=...)``), or one superseded by a newer decision's order with the same
-  ``order_key`` (kind + target) that was submitted while it waited.
+* stale orders are dropped with a ``"dropped: ..."`` reason (branch live-caps-pro: a sampled pro gap, e.g. send ->
+  place p50 5.3 s, is pacing, never age): an order is stale when it is more than ``max_age_s`` behind its *paced*
+  time (``InputPacer.due``: the previous input's paced time + the order's gap, never before its submit; queue,
+  conflict, panel and frame waits and slow posts put it behind, its own gap does not), checked when the worker takes
+  it and again once its gap has elapsed; an order superseded by a newer decision's order with the same ``order_key``
+  (kind + target) submitted while it waited is dropped at the same two points (a decision-paced order, a kill
+  burst's input with ``gap_s``, is never superseded). As it goes out, an order whose decision's frame
+  (``submit(t_decision=...)``) is older than ``max_frame_age_s`` (default 1 s) is planned again on the newest frame
+  instead of being dropped (``AsyncExecutor.replanned``; a ``replan`` row in its gaps).
+* a decision-paced order (``gap_s``: the kill burst's schedule, ``live.actuate.burst_gaps``) lands its *commit* (last
+  input) on the gap: its inner gaps are pre-sampled and taken off the first (``InputPacer.fit``).
 * ``idle``: nothing queued or posting, and no open verification other than a send's or an aim's.
 * ``close`` finishes every ticket: the ones the worker had not taken and the pending verifications get an
   ``"executor closed ..."`` result, so no order's row is lost (E10 match 2: 131 submitted, 130 rows).
@@ -54,8 +62,8 @@ tick"): every input an executor posts is spaced from the one before it by a gap 
   pooled ``distinct``), less the order's own lead sub-step gap (``hud_field`` for a placement, a tower panel order or a
   placed power), which is pre-sampled and then used for that sub-step; a gap the decision passes
   (``submit(gap_s=...)`` or an action's ``gap_s`` attribute, ``dec-powers``) replaces the sampled total;
-* a total that would take the order past ``max_age_s`` is sampled from the table's part under the remaining age
-  (``AGE_HEADROOM_S`` kept), so the stale-drop rule is unchanged;
+* the whole sampled total is kept (branch live-caps-pro: no longer cut under ``max_age_s``: the stale rule measures
+  from the paced time) and waited before the order's first input, after its plan (``InputPacer.settle``);
 * the one floor is :data:`INPUT_FLOOR_S` (one client tick): two inputs never share a tick;
 * every gap of an order is logged on its ticket (``ActionTicket.gaps``: kind, planned s, waited s, source), the
   actuation rows carry them.
@@ -128,8 +136,9 @@ GAP_GRID: tuple[float, ...] = tuple(round(0.05 * i, 2) for i in range(1, 20))
 TICK_S = 1.0 / 60.0
 #: the one floor between two inputs: one client tick: never two in one tick
 INPUT_FLOOR_S = TICK_S
-#: kept under ``max_age_s`` when a between-actions gap is drawn for an order (s)
-AGE_HEADROOM_S = 0.5
+#: [live-caps-pro] an order whose decision's frame is older than this (s) as it goes out is planned again on the newest
+#: frame (``AsyncExecutor.max_frame_age_s``; a pro pair gap such as send -> place, p50 5.3 s, outlives the frame)
+DEFAULT_MAX_FRAME_AGE_S = 1.0
 #: gap kinds without a table of their own -> the table they sample. ``key`` (an Escape after a click): no
 #: measurement of its own, the same-button repeat (the fastest hand gap); ``first``: an order's first input when no
 #: between-actions gap applies (the pooled distinct-kinds table)
@@ -294,6 +303,14 @@ class InputPacer:
         self._settled = False
         self.preset: dict[str, float] = {}
         self.log: list[dict[str, Any]] = []
+        #: [live-caps-pro] the paced timeline: ``vlast`` = when the previous input was due (its planned gaps from the
+        #: order's ready time on, no delay: slow posts, panel / frame / conflict waits); ``due`` = when the current
+        #: order's first input is due on it (``lateness``: how far behind its paced time the order is)
+        self.vlast: float | None = None
+        self.due: float | None = None
+        self._vnext: float | None = None
+        #: a decision-paced order's inner gaps, pre-sampled in step order (:meth:`fit`)
+        self._inner: list[float] = []
 
     @property
     def human(self) -> Any:
@@ -306,50 +323,110 @@ class InputPacer:
         v = {"key": "after_key", "move": 0.04, "down": 0.05}.get(kind or "", "after_click")
         return float(getattr(tm, v, getattr(Timing(), v))) if isinstance(v, str) else float(v)
 
-    def begin(self, action: Any, *, gap_s: float | None = None, budget_s: float | None = None) -> None:
+    def begin(self, action: Any, *, gap_s: float | None = None, t_ready: float | None = None) -> None:
         """A new order: its between-actions gap (commit to commit, less its pre-sampled lead sub-step) is set for its
-        first input; ``gap_s``: the decision's gap (replaces the sampled total); ``budget_s``: the order's remaining
-        age (the total is drawn under it)."""
+        first input; ``gap_s``: the decision's gap (replaces the sampled total). The whole sampled total is kept (a
+        long pair gap is pacing, never cut to an age budget: the stale rule measures from :attr:`due`).
+        ``t_ready``: when the order was handed over (its submit): it is never due before that."""
         self.log = []
         self.preset = {}
+        self._inner = []
         self._first = True
         self._settled = False
         self.not_before = None
+        self._vnext = None
         h = self.human
         prev, self._cur = self.prev, action
+        ready = self.clock() if t_ready is None else float(t_ready)
         if self.last is None or prev is None:
+            self.due = ready
             self.log.append({"gap": "between", "kind": None, "note": "no input before this order"})
             return
         if h is None:
             first = float(getattr(self._timing(), "between_actions", Timing().between_actions))
             self.not_before = self.last + first
+            self._set_due(ready, first)
             self.log.append({"gap": "between", "kind": "legacy", "total_s": round(first, 4), "first_s": round(first, 4)})
             return
         kind = h.between(prev, action)
         src = "decision" if gap_s is not None else "sampled"
-        truncated = False
-        if gap_s is not None:
-            total = max(h.floor_s, float(gap_s))
-        else:
-            hi = None if budget_s is None else max(h.floor_s, float(budget_s))
-            total = h.sample(kind, hi=hi)
-            truncated = hi is not None and h.table(kind).q[-1] > hi
+        total = max(h.floor_s, float(gap_s)) if gap_s is not None else h.sample(kind)
         lead = h.lead(action)
         g_lead = h.sample(lead) if lead else 0.0
         if lead:
             self.preset[lead] = g_lead
         first = max(h.floor_s, total - g_lead)
         self.not_before = self.last + first
+        self._set_due(ready, first)
         row = {"gap": "between", "kind": kind, "table": h.table(kind).kind, "total_s": round(total, 4),
                "first_s": round(first, 4), "src": src}
         if lead:
             row.update(lead=lead, lead_s=round(g_lead, 4))
-        if truncated:
-            row["truncated_to_age_s"] = round(float(budget_s), 4)
         self.log.append(row)
 
+    def _set_due(self, ready: float, first: float) -> None:
+        v = self.vlast if self.vlast is not None else self.last
+        self.due = ready if v is None else max(ready, v + first)
+
+    def lateness(self, now: float | None = None) -> float:
+        """How far (s) the current order is behind its paced time (:attr:`due`); 0 while its gap is still pending."""
+        if self.due is None:
+            return 0.0
+        return max(0.0, (self.clock() if now is None else now) - self.due)
+
+    def drop_lead(self, note: str = "") -> float:
+        """The order's lead sub-step is not posted (a tower panel already open: no select click): its pre-sampled gap
+        goes back into the first input's gap, so the first input (the panel button) waits the whole between-actions
+        total. Returns the s moved."""
+        h = self.human
+        lead = h.lead(self._cur) if h is not None else None
+        if not self._first or lead is None or lead not in self.preset:
+            return 0.0
+        g = self.preset.pop(lead)
+        row = next((r for r in reversed(self.log) if r.get("gap") == "between"), None)
+        shift = 0.0
+        if self.not_before is not None and self.last is not None and row is not None and "total_s" in row:
+            first = max(h.floor_s, float(row["total_s"]))  # the first input is the commit: the whole total
+            shift = (self.last + first) - self.not_before
+            self.not_before += shift
+            if self.due is not None:
+                self.due += shift
+            row["first_s"] = round(first, 4)
+        self.log.append({"gap": "lead_dropped", "lead": lead, "s": round(g, 4), "shift_s": round(shift, 4),
+                         "note": note})
+        return shift
+
+    def fit(self, steps: Sequence[Any]) -> None:
+        """A decision-paced order (``begin(gap_s=...)``): its commit (last input) lands ``gap_s`` after the previous
+        order's: every inner gap of its input ``steps`` (a :class:`Step` list) is pre-sampled now and taken off the
+        first input's gap. Steps the order paces itself (UI gestures) are left as they are."""
+        h = self.human
+        if h is None or not self._first or self.not_before is None or self.last is None:
+            return
+        ins = [s for s in steps if getattr(s, "kind", None) in INPUT_KINDS]
+        if len(ins) < 2 or any(getattr(s, "kind", None) not in INPUT_KINDS | {"verify", "wait"} for s in steps):
+            return
+        row = next((r for r in reversed(self.log) if r.get("gap") == "between"), None)
+        total = float(row["total_s"]) if row is not None and "total_s" in row else self.not_before - self.last
+        # every inner gap drawn from its table's part under an equal share of the total (the first input keeps at
+        # least one tick): the commit never lands after the decision's gap
+        share = max(h.floor_s, (total - h.floor_s) / float(len(ins) - 1))
+        self.preset = {}
+        inner = [h.sample(s.gap or "first", hi=share) for s in ins[1:]]
+        first = max(h.floor_s, total - sum(inner))
+        self._inner = inner
+        shift = (self.last + first) - self.not_before
+        self.not_before = self.last + first
+        if self.due is not None:
+            self.due += shift
+        if row is not None:
+            row.update(first_s=round(first, 4), inner_s=[round(g, 4) for g in inner], fitted=True)
+
     def take(self, kind: str) -> float:
-        """The gap of ``kind``: the order's pre-sampled lead when it is that kind (once), else a fresh sample."""
+        """The gap of ``kind``: a decision-paced order's next pre-sampled inner gap (:meth:`fit`), else the order's
+        pre-sampled lead when it is that kind (once), else a fresh sample."""
+        if self._inner:
+            return self._inner.pop(0)
         if kind in self.preset:
             return self.preset.pop(kind)
         h = self.human
@@ -367,6 +444,7 @@ class InputPacer:
         self.log.append({"gap": "first", "step": note or "settle", "planned_s": round(target - (self.last or target), 4),
                          "waited_s": round(wait, 4)})
         self._settled = True
+        self._vnext = self.due
         return wait
 
     def before(self, kind: str | None = None, note: str = "") -> float:
@@ -374,6 +452,7 @@ class InputPacer:
         now = self.clock()
         if self._first and self._settled:  # the gap was waited before the screen read (settle)
             self._first = self._settled = False
+            self._vnext = self.due
             return 0.0
         if self._first:
             self._first = False
@@ -381,10 +460,13 @@ class InputPacer:
             self.not_before = None
             planned = None if target is None or self.last is None else target - self.last
             row: dict[str, Any] = {"gap": "first", "step": note}
+            self._vnext = self.due
         elif self.last is not None:
             planned = self.take(kind or "first")
             target = self.last + planned
             row = {"gap": kind or "first", "step": note}
+            v = self.vlast if self.vlast is not None else self.last
+            self._vnext = v + planned
         else:
             return 0.0
         wait = 0.0 if target is None else max(0.0, target - now)
@@ -402,6 +484,10 @@ class InputPacer:
         layout era's wait after the input is slept here, as its plans' wait steps did."""
         self.last = self.clock()
         self.prev = self._cur
+        # the paced timeline never runs ahead of the real one (an input posted before its paced time: a gesture
+        # without a recorded gap)
+        self.vlast = self.last if self._vnext is None else min(self.last, self._vnext)
+        self._vnext = None
         if input_kind is not None and self.human is None:
             w = self._legacy(input_kind)
             if w > 0.0:
@@ -938,8 +1024,13 @@ class AsyncExecutor:
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  verify: bool = True, max_queue: int = 64, start: bool = True, publish_slack: float = 1.0,
                  async_verify: bool = False, verify_bounds: dict[str, float] | None = None,
-                 max_age_s: float | None = None, supersede: bool = True) -> None:
+                 max_age_s: float | None = None, supersede: bool = True,
+                 max_frame_age_s: float | None = DEFAULT_MAX_FRAME_AGE_S) -> None:
         self.backend = backend
+        #: re-plan from the newest frame when the decision's frame is older than this as the order goes out
+        self.max_frame_age_s = max_frame_age_s
+        #: orders re-planned from a newer frame at go time (``max_frame_age_s``)
+        self.replanned = 0
         self.publish_slack = publish_slack
         self.planner = planner
         self.retries = retries
@@ -1113,24 +1204,42 @@ class AsyncExecutor:
                 self._run_ticket(t)
                 self.busy_s += time.perf_counter() - c0
             except Exception as exc:  # never kill the worker: report and go on
+                if type(exc).__name__ == "Disarmed":  # live.actuate's input gate refused the input (a cap, Ctrl-C)
+                    if t is not None and t.result is None:
+                        self._finish(t, ExecResult(t.action, False, f"disarmed: {exc}"))
+                    continue
                 log.exception("action %r failed", t.action if t is not None else None)
                 if t is not None and t.result is None:
                     self._finish(t, ExecResult(t.action, False, f"error: {exc!r}"))
             finally:
                 self._q.task_done()
 
-    def drop_reason(self, t: ActionTicket) -> str | None:
-        """Why ``t`` is not worth planning any more (None: it is): its decision is older than ``max_age_s``, or a
-        newer decision submitted an order with the same ``order_key``."""
-        if self.max_age_s is not None and t.t_decision is not None:
-            age = self.clock() - float(t.t_decision)
-            if age > self.max_age_s:
-                return f"stale: decision {t.decision} is {age:.2f} s old (> {self.max_age_s:g} s)"
-        if t.key is not None and t.decision is not None:
+    def drop_reason(self, t: ActionTicket, *, paced: bool = False) -> str | None:
+        """Why ``t`` is not worth posting any more (None: it is): a newer decision submitted an order with the same
+        ``order_key`` (a decision-paced order, ``gap_s`` set: a burst's input, is never superseded), or (``paced``:
+        once :meth:`InputPacer.begin` has put it on the paced timeline) it is more than ``max_age_s`` behind its paced
+        time (module docstring: a gap still pending is pacing, not age)."""
+        if paced and self.max_age_s is not None:
+            late = self.pacer.lateness()
+            if late > self.max_age_s:
+                age = "" if t.t_decision is None else \
+                    f", decision {t.decision} {self.clock() - float(t.t_decision):.2f} s old"
+                return (f"stale: {late:.2f} s behind its paced time (> {self.max_age_s:g} s; queue / conflict / "
+                        f"panel waits, its sampled gap not counted{age})")
+        if t.key is not None and t.decision is not None and t.gap_s is None:
             with self._vcv:
                 newest = self._newest.get(t.key)
             if newest is not None and newest > int(t.decision):
                 return f"superseded by decision {newest} ({' '.join(str(k) for k in t.key)})"
+        return None
+
+    def peek_next(self) -> Any | None:
+        """The action of the next queued order (None: nothing queued); for a planner deciding whether to leave a
+        tower panel open for it."""
+        with self._q.mutex:
+            for t in self._q.queue:
+                if t is not None:
+                    return t.action
         return None
 
     def _drop(self, t: ActionTicket, why: str) -> None:
@@ -1158,12 +1267,6 @@ class AsyncExecutor:
         v = b.get(type(action).__name__, b.get("*"))
         return float(s.timeout if v is None else v)
 
-    def _age_budget(self, t: ActionTicket) -> float | None:
-        """What is left of ``max_age_s`` for ``t``'s first input (less :data:`AGE_HEADROOM_S`); None: no age rule."""
-        if self.max_age_s is None or t.t_decision is None:
-            return None
-        return float(self.max_age_s) - (self.clock() - float(t.t_decision)) - AGE_HEADROOM_S
-
     def _run_ticket(self, t: ActionTicket) -> None:
         self._current = t
         if self.async_verify:
@@ -1172,9 +1275,13 @@ class AsyncExecutor:
         if why is not None:
             self._drop(t, why)
             return
-        # the gap since the previous order's last input: waited at this order's first input (planning, the conflict
-        # wait and the frame wait count toward it)
-        self.pacer.begin(t.action, gap_s=t.gap_s, budget_s=self._age_budget(t))
+        # the gap since the previous order's last input: waited before this order's first input (planning, the
+        # conflict wait and the frame wait count toward it)
+        self.pacer.begin(t.action, gap_s=t.gap_s, t_ready=t.t_submit)
+        why = self.drop_reason(t, paced=True)
+        if why is not None:
+            self._drop(t, why)
+            return
         t.t_start = self.clock()
         cur = self._wait_frame(-math.inf, self.clock() + 2.0)  # plan from the newest estimate
         if cur is None:
@@ -1184,6 +1291,18 @@ class AsyncExecutor:
             steps = self.planner.plan(t.action, cur.estimate)
         except PlanError as exc:
             self._finish(t, ExecResult(t.action, False, f"plan: {exc}"))
+            return
+        if t.gap_s is not None:  # a decision-paced order: its commit lands on the decision's gap
+            self.pacer.fit(steps)
+        # the order's paced gap is waited now; then it goes, unless a newer decision superseded it meanwhile, it fell
+        # behind its paced time, or its decision's frame is old: re-planned from the newest frame
+        self.pacer.settle("paced")
+        why = self.drop_reason(t, paced=True)
+        if why is not None:
+            self._drop(t, why)
+            return
+        steps = self._replan_if_old(t, cur, steps)
+        if steps is None:
             return
         if self.async_verify and self.verify:
             self._run_detached(t, steps)
@@ -1204,6 +1323,25 @@ class AsyncExecutor:
                     self._do(s, t)
         self._last_t = self.clock()
         self._finish(t, ExecResult(t.action, False, reason, tuple(steps), attempt))
+
+    def _replan_if_old(self, t: ActionTicket, cur: Any, steps: list[Step]) -> list[Step] | None:
+        """At go time: the decision's frame older than ``max_frame_age_s`` and a newer frame published than the one
+        planned from: the order is planned again on the newest frame (None: that plan failed, ``t`` finished)."""
+        if self.max_frame_age_s is None or t.t_decision is None:
+            return steps
+        age = self.clock() - float(t.t_decision)
+        new = self._latest
+        if age <= self.max_frame_age_s or new is None or new is cur or getattr(new, "seq", None) == cur.seq:
+            return steps
+        try:
+            steps = self.planner.plan(t.action, new.estimate)
+        except PlanError as exc:
+            self._finish(t, ExecResult(t.action, False, f"plan: {exc} (re-planned: decision frame {age:.2f} s old)"))
+            return None
+        self.replanned += 1
+        self.pacer.note(gap="replan", frame_age_s=round(age, 4), max_frame_age_s=self.max_frame_age_s,
+                        planned_seq=getattr(cur, "seq", None), newest_seq=getattr(new, "seq", None))
+        return steps
 
     def _do(self, s: Step, t: ActionTicket) -> None:
         b = self.backend

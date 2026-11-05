@@ -1549,8 +1549,10 @@ def parse_args(argv: Sequence[str] | None) -> Any:
     p.add_argument("--verify-bound", type=float, default=None,
                    help="s after the last input the detached verification checks frames, every kind (default: the "
                         "executor's, as live.run: placements 3 s, sends 2 s, else 2 s)")
-    p.add_argument("--max-rate", type=float, default=4.0)
-    p.add_argument("--max-actions", type=int, default=400)
+    from bloonsim.live.actuate import cap_arg
+
+    p.add_argument("--max-rate", type=cap_arg, default="pro", help="'pro' (live.actuate.pro_rate_caps) or /s; 0 off")
+    p.add_argument("--max-actions", type=cap_arg, default="pro", help="'pro' or a count; 0 off")
     p.add_argument("--channel", choices=("auto", "ring", "file"), default="auto")
     p.add_argument("--ring-name", default="btdb_live")
     p.add_argument("--wait-s", type=float, default=120.0, help="wait this long for the recorder's match")

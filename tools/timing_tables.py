@@ -41,6 +41,9 @@ replay carries the game's messages, not the device, so a gesture's sub-steps are
   matches fitted with a Gaussian bump (:func:`placement_scatter`); radial offset quantiles of that Gaussian.
 * ``executor``: the tables ``screen.actuator.HumanGaps`` samples, each a ``q`` grid (p5 .. p95 every 5 points, s) with
   the measured table it comes from (``meta.executor_sources``).
+* ``rate_caps`` (branch live-caps-pro): the most inputs (all kinds / sends only) of one player-match in any 1 s and
+  5 s window and the inputs per match, with p99 and max: what ``live.actuate.ScreenActuator``'s caps are set from
+  (``send_bursts.max_in_5s`` gains p99 / max too).
 
     python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/timing_tables.py [--dataset DIR] [--out FILE]
 
@@ -107,6 +110,9 @@ _KEYS = {
                          "correlation of same-map same-tower placements from different matches; radial_p50 / p90 / "
                          "p95 of that Gaussian; pairs counted",
     "executor": "kind -> {q: [p5 .. p95 every 5, s], n, source}: what screen.actuator.HumanGaps samples per gap",
+    "rate_caps": "actions_in_1s / actions_in_5s / sends_in_1s / sends_in_5s: most inputs of one player-match in any "
+                 "window of that length; actions_per_match; each n, mean, p50 / p90 / p95 / p99 / max "
+                 "(live.actuate.ScreenActuator's caps, live.actuate.pro_rate_caps)",
 }
 #: the quantile grid of the version 2 rows (p5 .. p95 every 5 points)
 GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))
@@ -424,23 +430,73 @@ def send_bursts(recs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 runs.append(len(run))
                 if len(run) >= 9:
                     nine.append(_s(int(run[8]["tick"]) - int(run[0]["tick"])))
-    w5 = int(RATE_WINDOW_S * TICKS_PER_S)
-    max5 = []
-    for ts in per_player:
-        best, j = 0, 0
-        for i, t in enumerate(ts):
-            while ts[j] < t - w5:
-                j += 1
-            best = max(best, i - j + 1)
-        max5.append(best)
+    max5 = [_max_in_window(ts, RATE_WINDOW_S) for ts in per_player]
     sw = _split(switch)
+    m5 = _grid(max5)
+    if m5 is not None:  # [live-caps-pro] the tail the rate cap is set from
+        m5.update(_tail(max5))
     return {"same_set": {"all": _grid(v for vs in classes.values() for v in vs),
                          "classes": {k: _grid(v) for k, v in sorted(classes.items())}},
             "same_set_all": _grid(_s(g) for _, g in same), "fast": fit,
             "switch": sw["in_fast"], "switch_all": sw["all"], "switch_fast": sw["fast"],
             "run_length": _grid(runs), "runs": len(runs), "runs_ge_9": len(nine), "nine_sends_s": _grid(nine),
-            "max_in_5s": _grid(max5), "max_in_5s_over_20_share": round(float(np.mean(np.asarray(max5) > 20)), 4)
+            "max_in_5s": m5, "max_in_5s_over_20_share": round(float(np.mean(np.asarray(max5) > 20)), 4)
             if max5 else None}
+
+
+def _max_in_window(ts: Sequence[int], window_s: float) -> int:
+    """The most of the sorted ticks ``ts`` in any window of ``window_s`` (both ends in: ``[t - w, t]``, as the
+    actuator's sliding window)."""
+    w = int(round(window_s * TICKS_PER_S))
+    best, j = 0, 0
+    for i, t in enumerate(ts):
+        while ts[j] < t - w:
+            j += 1
+        best = max(best, i - j + 1)
+    return best
+
+
+def _tail(xs: Sequence[float]) -> dict[str, Any]:
+    """p99 and max of ``xs`` (numpy linear interpolation)."""
+    a = np.asarray(list(xs), dtype=float)
+    return {"p99": round(float(np.quantile(a, 0.99)), 4), "max": round(float(a.max()), 4)} if a.size else {}
+
+
+def _tail_row(xs: Sequence[float]) -> dict[str, Any] | None:
+    """A rate-cap row: n, mean, p50 / p90 / p95 / p99 / max."""
+    a = np.asarray(list(xs), dtype=float)
+    if a.size == 0:
+        return None
+    out = {f"p{int(q * 100)}": round(float(np.quantile(a, q)), 4) for q in (0.5, 0.9, 0.95, 0.99)}
+    out.update(max=round(float(a.max()), 4), mean=round(float(a.mean()), 4), n=int(a.size))
+    return out
+
+
+#: the windows of ``rate_caps`` (s)
+RATE_CAP_WINDOWS_S = (1.0, RATE_WINDOW_S)
+
+
+def rate_caps(recs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """[live-caps-pro] What ``live.actuate.ScreenActuator``'s caps are set from: per player-match, the most inputs of
+    :data:`PAIR_KINDS` (sends included; aims and hovers are not inputs of the replay) in any 1 s / 5 s window, the same
+    for sends only, and the inputs per match (n, p50 / p90 / p95 / p99 / max)."""
+    acts: list[list[int]] = []
+    sends: list[list[int]] = []
+    for rec in recs:
+        for p in (0, 1):
+            ins = _inputs(rec, p)
+            acts.append(sorted(int(a["tick"]) for a in ins))
+            sends.append(sorted(int(a["tick"]) for a in ins if a["type"] == "SendBloons"))
+    out: dict[str, Any] = {}
+    for w in RATE_CAP_WINDOWS_S:
+        tag = f"{w:g}s"
+        out[f"actions_in_{tag}"] = _tail_row([_max_in_window(ts, w) for ts in acts])
+        out[f"sends_in_{tag}"] = _tail_row([_max_in_window(ts, w) for ts in sends])
+    out["actions_per_match"] = _tail_row([len(ts) for ts in acts])
+    out["kinds"] = list(PAIR_KINDS)
+    out["what"] = ("per player-match: most inputs (actions_*: every kind of 'kinds', sends included; sends_*: sends "
+                   "only) in any window of the named length, both ends in; actions_per_match: inputs per match")
+    return out
 
 
 def _inputs(rec: Mapping[str, Any], p: int) -> list[Mapping[str, Any]]:
@@ -699,6 +755,7 @@ def build(recs: Iterable[Mapping[str, Any]],
         "pairs": pair_gaps(sel),
         "reaction": rt["reaction"],
         "powers": rt["powers"],
+        "rate_caps": rate_caps(sel),
     }
     if size_of is not None:
         data["placement_scatter"] = placement_scatter(sel, size_of)
@@ -745,6 +802,7 @@ def summary(data: Mapping[str, Any]) -> dict[str, Any]:
     out["sends.nine_sends_s"] = row(sb["nine_sends_s"])
     out["sends.max_in_5s"] = row(sb["max_in_5s"])
     out["sends.max_in_5s_over_20_share"] = sb["max_in_5s_over_20_share"]
+    out.update({f"rate_caps.{k}": v for k, v in (data.get("rate_caps") or {}).items() if isinstance(v, Mapping)})
     for sec in ("placement", "upgrade"):
         for k, v in data[sec].items():
             if isinstance(v, Mapping) and "all" in v:

@@ -115,6 +115,39 @@ def kind_of(action: Any) -> str:
     return type(action).__name__
 
 
+def burst_gaps(actions: Sequence[Any], burst: Sequence[Sequence[Any]] | None, *,
+               ticks_per_s: float = 60.0) -> list[float | None]:
+    """[live-caps-pro] The decision's gap (``Enactor.submit(gap_s=...)``) of each of ``actions`` from the kill burst's
+    schedule ``burst`` (``SearchPlayer.burst_out``: (intended tick, "power" | "send", name) in issue order; a send's
+    name is the bloonset with ``+c`` / ``+r`` for camo / regrow): the burst's inputs are matched to the actions in
+    order (an ActivatePower of that power, a SendBloons of that set); each matched action after the burst's first one
+    gets the tick difference to the previous one in seconds (0 for the same tick: one input tick apart, the
+    executor's floor), every other action None (its gap sampled from the pro tables). The executor lands each such
+    order's commit on its gap (``screen.actuator.InputPacer.fit``)."""
+    out: list[float | None] = [None] * len(actions)
+    if not burst:
+        return out
+    j = 0
+    prev: int | None = None
+    for entry in burst:
+        tick, kind, name = int(entry[0]), str(entry[1]), str(entry[2])
+        for i in range(j, len(actions)):
+            a = actions[i]
+            if kind == "power":
+                hit = kind_of(a) == "ActivatePower" and str(getattr(a, "power", "")) == name
+            else:
+                base = name.split("+", 1)[0]
+                hit = (kind_of(a) == "SendBloons" and getattr(a, "bloonset", None) == base
+                       and bool(getattr(a, "camo", False)) == ("+c" in name)
+                       and bool(getattr(a, "regrow", False)) == ("+r" in name))
+            if hit:
+                if prev is not None:
+                    out[i] = max(0.0, (tick - prev) / float(ticks_per_s))
+                prev, j = tick, i + 1
+                break
+    return out
+
+
 def unsupported_reason(action: Any) -> str | None:
     """``"unsupported: <kind> (<cause>)"`` for a kind with no live implementation (:data:`UNSUPPORTED`, or not an
     Action class at all), else None."""
@@ -580,7 +613,9 @@ class MemoryEnactor(_Base):
                 "frame_to_input_ms": None, "frame_to_verified_ms": None, "plan_error": False, "rejected": None,
                 "effect": None}
 
-    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False) -> Ticket:
+    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False,
+               gap_s: float | None = None) -> Ticket:
+        """``gap_s``: the decision's gap before this order (the kill burst's schedule; None: sampled)."""
         with self._lock:
             t = self._ticket(action, tick, decision, early)
             why = unsupported_reason(action)
@@ -594,7 +629,11 @@ class MemoryEnactor(_Base):
                 return t
             rows = self.actuator.rows
             n0 = len(rows)
-            et = self.actuator.submit(action, decision=int(decision), tick=int(tick), early=bool(early))
+            if gap_s is None:
+                et = self.actuator.submit(action, decision=int(decision), tick=int(tick), early=bool(early))
+            else:
+                et = self.actuator.submit(action, decision=int(decision), tick=int(tick), early=bool(early),
+                                          gap_s=float(gap_s))
             if et is None:  # refused / dropped at submit: its row was written by this call
                 row = next((r for r in reversed(rows[n0:]) if r.get("seq") is None
                             and r.get("action") == repr(action)), None)

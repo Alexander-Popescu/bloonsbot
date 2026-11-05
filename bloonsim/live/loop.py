@@ -590,6 +590,11 @@ class LivePlayer:
         info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev,
                                 "decision_id": f"t{int(obs.tick)}",
                                 "decision_logged": None if n_log is None else int(log.n_decisions) > n_log}
+        burst = getattr(p, "burst_out", None)  # [live-caps-pro] this act's kill-burst schedule (dec-powers)
+        if burst is None:
+            burst = getattr(getattr(p, "player", None), "burst_out", None)
+        if isinstance(burst, list) and burst:
+            info["burst"] = [tuple(x) for x in burst]
         for t in (thinks[n_th:] if thinks is not None else ()):
             stopped = t.forks >= DEADLINE_MARK
             if stopped:
@@ -622,6 +627,16 @@ class LivePlayer:
         info["thinks_finished"] = fin
         info["pool"] = pool or None
         return out, info
+
+
+def _takes_gap(enactor: Any) -> bool:
+    """Whether ``enactor.submit`` takes the decision's gap (``gap_s``: the kill burst's schedule)."""
+    import inspect
+
+    try:
+        return "gap_s" in inspect.signature(enactor.submit).parameters
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def _spot_margin(lp: Any) -> float:
@@ -1099,10 +1114,13 @@ class LiveLoop:
                 return f"stop hook: {why}"
         return None
 
-    def _issue(self, actions: Sequence[Any], req: DecisionRequest, early: bool) -> None:
+    def _issue(self, actions: Sequence[Any], req: DecisionRequest, early: bool,
+               burst: Sequence[Sequence[Any]] | None = None) -> None:
         """Hand ``actions`` to the enactor (``Enactor.submit`` never blocks), except those held back by a recent
         refusal (counted in the row's ``held``); none at all while :meth:`_stop_reason` gives a reason (the row's
-        ``stopped``; one note per reason)."""
+        ``stopped``; one note per reason). ``burst``: the decision's kill-burst schedule (``SearchPlayer.burst_out``,
+        [live-caps-pro]): its actions go with their scheduled gaps (``live.actuate.burst_gaps``, the enactor's
+        ``gap_s``), every other action's gap is sampled by the executor."""
         tick = int(req.obs.tick)
         if actions:
             why = self._stop_reason(req.obs)
@@ -1115,11 +1133,19 @@ class LiveLoop:
                         self.stop_notes.append(why)
                         self.result_notes.append(f"t{tick} d{req.seq} stopped submitting: {why}")
                 return
-        for a in actions:
+        gaps: list[Any] = [None] * len(actions)
+        if burst:
+            from bloonsim.live.enact import burst_gaps
+
+            gaps = burst_gaps(list(actions), burst, ticks_per_s=TICKS_PER_SECOND * float(self.speed or 1.0))
+        for a, gap in zip(actions, gaps):
             if self._held_back(a, req.seq):
                 req.held += 1
                 continue
-            self.enactor.submit(a, tick=tick, obs=req.obs, decision=req.seq, early=early)
+            if gap is not None and _takes_gap(self.enactor):
+                self.enactor.submit(a, tick=tick, obs=req.obs, decision=req.seq, early=early, gap_s=gap)
+            else:  # no schedule, or an enactor without the decision's gap: sampled
+                self.enactor.submit(a, tick=tick, obs=req.obs, decision=req.seq, early=early)
             req.issued.append(self.clock())
             req.early += 1 if early else 0
 
@@ -1206,7 +1232,7 @@ class LiveLoop:
                 self.forks.disarm()
         t1 = c()
         if acts:
-            self._issue(acts, req, False)
+            self._issue(acts, req, False, burst=info.get("burst") if isinstance(info, dict) else None)
         ms = 1000.0
         row: dict[str, Any] = {
             "seq": req.seq, "decision_id": info.get("decision_id", f"t{int(req.obs.tick)}"),

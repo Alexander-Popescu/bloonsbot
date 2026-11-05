@@ -57,7 +57,9 @@ steps. ``bloonsim.live.run`` is the only module that builds an armed input backe
   disarmed (the stop file, the rate caps, a calibration mismatch, Ctrl-C, ``close``) no event reaches the backend.
   The executor's queue rules (``screen.actuator`` module docstring; E10 match 2: failing send verifications held
   every later order 3-11 s): verification detached from the clicks (``verify_bounds``: sends 2 s, placements 3 s),
-  orders on one tower serialised, stale (``max_order_age_s``) or superseded orders dropped with their reason. A send
+  orders on one tower serialised, stale (more than ``max_order_age_s`` behind their paced time; a sampled pro gap is
+  pacing, not age) or superseded orders dropped with their reason, an order whose decision's frame is older than
+  ``max_frame_age_s`` re-planned on the newest frame as it goes out. A send
   whose verification fails is not retried blindly (:meth:`ScreenActuator.send_refusal`): after a failure of its set
   (bloonset + modifiers) one re-plan is let through within ``send_retry_decisions`` decisions; a second failure in
   the round refuses the set until the round changes (round unknown: for ``send_retry_decisions`` decisions), each
@@ -109,6 +111,68 @@ TOWER_PANEL_CLASSES = r"^CTowerUpgradeScreen|^CManualTargetScreen$"
 #: layout keys the panel must not cover (Escape first) / keys of the panel itself (refused when it is not up)
 GUARD_FREE_PREFIXES = ("send:", "send_page_", "toggle:", "shop:", "power:", "income_boost:")
 GUARD_PANEL_KEYS = ("up:0", "up:1", "sell", "target", "aim", "tower_help")
+#: [live-caps-pro] the rate caps (``ScreenActuator``): a cap is the pro p99 (``decision/human_timing.json`` key
+#: ``rate_caps``, ``tools/timing_tables.py``) times this margin, rounded up
+RATE_CAP_MARGIN = 1.25
+#: the per-second cap is never under the pro burst peak: 9 sends in 1.33 s (``send_bursts.nine_sends_s`` p50) -> 8/s
+PRO_BURST_PER_S = 8
+#: the figures used when the tables have no ``rate_caps`` key (the 2026-11-04 tables, 285 pro matches, 570
+#: player-matches): most inputs in any 1 s window p99 12.31 (max 25), in any 5 s window p99 32 (max 51), inputs per
+#: match p99 2715.78 (max 5123)
+RATE_CAP_FALLBACK: dict[str, dict[str, float]] = {
+    "actions_in_1s": {"p99": 12.31, "max": 25.0, "n": 570}, "actions_in_5s": {"p99": 32.0, "max": 51.0, "n": 570},
+    "actions_per_match": {"p99": 2715.78, "max": 5123.0, "n": 570}}
+
+
+@dataclass(frozen=True)
+class RateCap:
+    """One sliding-window cap: more than ``max_n`` counted orders going out within ``window_s`` disarms; ``why`` is
+    its derivation (logged with every cap hit)."""
+
+    window_s: float
+    max_n: int
+    why: str
+
+
+def pro_rate_caps(path: str | Path | None = None, *, margin: float = RATE_CAP_MARGIN
+                  ) -> tuple[tuple[RateCap, ...], int, str]:
+    """The pro-derived caps: the 1 s and 5 s windows (the pro p99 of the most inputs of one player-match in that
+    window x ``margin``, the 1 s one at least :data:`PRO_BURST_PER_S`) and the inputs per match (the pro p99,
+    ``max_actions``) with its derivation. From ``human_timing.json`` (``rate_caps``), else :data:`RATE_CAP_FALLBACK`."""
+    from bloonsim.screen.actuator import HUMAN_TIMING_FILE
+
+    p = Path(path) if path is not None else HUMAN_TIMING_FILE
+    src = f"{p.name} rate_caps"
+    try:
+        rc = json.loads(p.read_text(encoding="utf-8")).get("rate_caps") or {}
+    except (OSError, ValueError):
+        rc = {}
+    if not all(k in rc and rc[k] for k in RATE_CAP_FALLBACK):
+        rc, src = RATE_CAP_FALLBACK, "the 2026-11-04 pro tables (RATE_CAP_FALLBACK)"
+    caps = []
+    for w, key in ((1.0, "actions_in_1s"), (5.0, "actions_in_5s")):
+        r = rc[key]
+        n = int(math.ceil(float(r["p99"]) * margin - 1e-9))
+        floor = ""
+        if w == 1.0 and n < PRO_BURST_PER_S:
+            n, floor = PRO_BURST_PER_S, f", raised to the pro burst peak {PRO_BURST_PER_S}/s (9 sends in 1.33 s)"
+        caps.append(RateCap(w, n, f"pro p99 {r['p99']:g} of the most inputs of one player-match in any {w:g} s "
+                                  f"window (max {r['max']:g}, n {int(r['n'])}; {src}.{key}) x {margin:g}{floor}"))
+    r = rc["actions_per_match"]
+    m = int(math.ceil(float(r["p99"]) - 1e-9))
+    return tuple(caps), m, (f"pro p99 {r['p99']:g} of the inputs of one player-match (max {r['max']:g}, "
+                            f"n {int(r['n'])}; {src}.actions_per_match)")
+
+
+def cap_arg(s: str) -> float | str:
+    """A ``--max-rate`` / ``--max-actions`` value: ``pro`` (the pro-derived caps, :func:`pro_rate_caps`) or a number
+    (0: off)."""
+    return "pro" if str(s).strip().lower() == "pro" else float(s)
+
+
+from bloonsim.live.enact import burst_gaps  # noqa: E402,F401 - the kill burst's gaps (the contract module's)
+
+
 #: the recorder's note for a live online private match (tools/trace/recorder.cpp ``begin_match``)
 PRIVATE_NOTE = "live online private match"
 #: the setup rule of a private lobby (offline Training / Sandbox lobbies carry it too)
@@ -1246,6 +1310,8 @@ class InputGate:
 
     def _gate(self) -> None:
         why = self.owner.disarm_reason()
+        if why is None:
+            why = self.owner.note_order_input()  # the caps count an order at its first input
         if why is not None:
             raise Disarmed(why)
 
@@ -1325,8 +1391,16 @@ class ScreenActuator:
     :class:`MemoryActionPlanner` (its backend is wrapped in :class:`InputGate` here). ``dry_run``: the backend must
     be a ``DryRunBackend`` (checked) and no result is noted to the feed (the actions did not happen); armed
     (``dry_run=False``) needs ``guard`` = an :class:`OfflineGuard` result that passed (else ``ValueError``).
-    Caps: more than ``max_rate_s`` actions per second on average over ``rate_window_s`` (default 5 s: bursts of 20)
-    or more than ``max_actions`` in all disarm the actuator (0 / None = no cap), as does ``stop_file`` appearing.
+    Caps (branch live-caps-pro; the old 4/s over 5 s, 20 orders, disarmed the bot inside one pro-paced burst: pros
+    send 9 in 1.33 s, 20 % of pro player-matches exceed 20 sends in some 5 s window): an order is counted when its
+    first input goes out (:class:`InputGate`; dropped / refused / pending orders never are, hovers and aims never
+    count), and more than a cap's count within its window, or more than ``max_actions`` orders in all, disarm the
+    actuator; the input that would exceed is refused. ``max_rate_s="pro"`` (default): :func:`pro_rate_caps`, the
+    1 s and 5 s windows at the pro p99 of the most inputs of one player-match in that window x
+    :data:`RATE_CAP_MARGIN` (the 1 s one at least :data:`PRO_BURST_PER_S`); a number: one window ``rate_window_s``
+    of ``max_rate_s`` x ``rate_window_s`` orders (the caller's); 0 / None: none. ``max_actions="pro"`` (default): the
+    pro p99 of the inputs per player-match; a number: that; 0 / None: none. A cap hit's reason names the pro figures
+    it came from. ``stop_file`` appearing disarms too.
     ``synchronous``: plan and run each action on the caller's thread at submit (the lockstep replay; the executor
     is then not started and must have ``verify=False``).
 
@@ -1334,13 +1408,15 @@ class ScreenActuator:
     over ``screen.actuator.DEFAULT_VERIFY_BOUNDS``), ``max_order_age_s`` (None: no age drop), ``send_retry_decisions``
     (the send re-plan window, in decisions)."""
 
-    def __init__(self, feed: Any, executor: Any, *, log_path: str | Path | None = None, max_rate_s: float | None = 4.0,
-                 max_actions: int | None = 400, stop_file: str | Path | None = None, dry_run: bool = True,
+    def __init__(self, feed: Any, executor: Any, *, log_path: str | Path | None = None,
+                 max_rate_s: float | str | None = "pro", max_actions: int | str | None = "pro",
+                 stop_file: str | Path | None = None, dry_run: bool = True,
                  guard: GuardResult | None = None, tracker: ToggleTracker | None = None,
                  clock: Callable[[], float] | None = None, synchronous: bool = False, rate_window_s: float = 5.0,
                  echo: Callable[[str], None] | None = None, screen_hud: Callable[[], Any] | None = None,
                  detach_verify: bool = True, verify_bounds: Mapping[str, float] | None = None,
-                 max_order_age_s: float | None = 3.0, send_retry_decisions: int = 10) -> None:
+                 max_order_age_s: float | None = 3.0, send_retry_decisions: int = 10,
+                 max_frame_age_s: float | None | str = "default") -> None:
         inner = executor.backend
         if dry_run and not isinstance(inner, DryRunBackend):
             raise ValueError("ScreenActuator(dry_run=True) needs a DryRunBackend")
@@ -1377,6 +1453,10 @@ class ScreenActuator:
             executor.verify_bounds = {**DEFAULT_VERIFY_BOUNDS, **dict(verify_bounds or {})}
             # lockstep: an order runs at its submit, nothing waits in a queue to go stale
             executor.max_age_s = None if synchronous else max_order_age_s
+            if max_frame_age_s != "default":
+                executor.max_frame_age_s = None if synchronous else max_frame_age_s
+            elif synchronous:
+                executor.max_frame_age_s = None
         self.send_retry_decisions = int(send_retry_decisions)
         #: send set (bloonset, camo, regrow) -> {"round", "fails", "decisions", "last", "retry"} (send_refusal)
         self._send_strikes: dict[tuple, dict[str, Any]] = {}
@@ -1384,9 +1464,28 @@ class ScreenActuator:
         self.send_refused: dict[str, int] = {}
         #: orders not planned, by kind of reason: "disarmed", "send_strikes", "collect_cap", "dropped" (``refused`` = their sum)
         self.refused_reasons: dict[str, int] = {}
-        self.max_rate_s = max_rate_s
-        self.max_actions = max_actions
         self.rate_window_s = float(rate_window_s)
+        pro_caps: tuple[tuple[RateCap, ...], int, str] | None = None
+        if max_rate_s == "pro" or max_actions == "pro":
+            pro_caps = pro_rate_caps()
+        if max_rate_s == "pro":
+            self.rate_caps: tuple[RateCap, ...] = pro_caps[0]
+        elif max_rate_s:
+            n = int(math.floor(float(max_rate_s) * self.rate_window_s + 1e-9))
+            self.rate_caps = (RateCap(self.rate_window_s, n, f"{float(max_rate_s):g}/s over {self.rate_window_s:g} s "
+                                                             "(set by the caller)"),)
+        else:
+            self.rate_caps = ()
+        self.max_rate_s = max_rate_s
+        if max_actions == "pro":
+            self.max_actions: int | None = pro_caps[1]
+            self.max_actions_why = pro_caps[2]
+        else:
+            self.max_actions = int(max_actions) if max_actions else None
+            self.max_actions_why = "set by the caller"
+        #: the first-input times of the counted orders (the caps' windows) and the seq of the last counted order
+        self._order_inputs: deque[float] = deque()
+        self._counted_seq: int | None = None
         self.stop_file = Path(stop_file) if stop_file else None
         self.synchronous = bool(synchronous)
         self.echo = echo
@@ -1403,13 +1502,12 @@ class ScreenActuator:
         self._meta: dict[int, _Meta] = {}
         self._tickets: list[ActionTicket] = []
         self._written: set[int] = set()  # the ticket seqs whose row is written
-        self._submits: deque[float] = deque()
         self._src: dict[int, float] = {}
         self._last: Any = None
         self._first = True
         self._ev_cursor = 0
         self.submitted = 0
-        self._counted = 0  # the submits the caps count (``_counts``)
+        self._counted = 0  # the orders the caps counted at their first input (``_counts``, ``note_order_input``)
         self.refused = 0
         #: actions refused at submit because the layout has a button they need pending, by kind (not capped)
         self.pending: dict[str, int] = {}
@@ -1438,15 +1536,37 @@ class ScreenActuator:
             self.disarm(f"stop file {self.stop_file}")
         return self.disarmed
 
-    def _rate_ok(self, now: float) -> str | None:
-        self._submits.append(now)
-        while self._submits and now - self._submits[0] > self.rate_window_s:
-            self._submits.popleft()
-        if self.max_rate_s and len(self._submits) > self.max_rate_s * self.rate_window_s:
-            return f"rate cap: {len(self._submits)} actions in {self.rate_window_s:g} s (> {self.max_rate_s:g}/s)"
-        if self.max_actions and self._counted > self.max_actions:
-            return f"action cap: more than {self.max_actions} actions"
-        return None
+    def note_order_input(self) -> str | None:
+        """An input is about to go out (the gate, on the executor's thread): the first input of a counted order
+        (:meth:`_counts`) counts it towards the caps. A cap exceeded disarms (the reason names the cap's pro
+        derivation, also on ``echo``) and is returned: that input is refused. None: go on."""
+        t = getattr(self.executor, "_current", None)
+        if t is None or not self._counts(t.action):
+            return None
+        with self._lock:
+            if self._counted_seq == t.seq:
+                return None
+            self._counted_seq = t.seq
+            self._counted += 1
+            now = self.clock()
+            q = self._order_inputs
+            q.append(now)
+            longest = max((c.window_s for c in self.rate_caps), default=0.0)
+            while q and now - q[0] > longest:
+                q.popleft()
+            why = None
+            for c in self.rate_caps:
+                n = sum(1 for x in q if now - x <= c.window_s)
+                if n > c.max_n:
+                    why = (f"rate cap: {n} orders in {c.window_s:g} s (cap {c.max_n}: {c.why}); order {t.seq} "
+                           f"{type(t.action).__name__} refused")
+                    break
+            if why is None and self.max_actions and self._counted > self.max_actions:
+                why = (f"action cap: order {self._counted} of the match (cap {self.max_actions}: "
+                       f"{self.max_actions_why})")
+        if why is not None:
+            self.disarm(why)
+        return why
 
     @staticmethod
     def _counts(action: Any) -> bool:
@@ -1510,12 +1630,6 @@ class ScreenActuator:
             self._refuse("collect_cap")
             self._write(self._row_refused(action, meta, now, f"refused: {hover}"))
             return None
-        if why is None and self._counts(action):
-            self._counted += 1
-            cap = self._rate_ok(now)
-            if cap is not None:
-                self.disarm(cap)
-                why = self.disarmed
         if why is not None:
             self._refuse("disarmed")
             self._write(self._row_refused(action, meta, now, f"disarmed: {why}"))
@@ -1531,7 +1645,10 @@ class ScreenActuator:
             self._meta[t.seq] = meta
             self._tickets.append(t)
             self._note_retry(action, t)
-            ex._run_ticket(t)
+            try:
+                ex._run_ticket(t)
+            except Disarmed as e:  # a cap hit (or the stop file) at an input of this order: the rest not posted
+                ex._finish(t, ExecResult(action, False, f"disarmed: {e}"))
             if self._last is not None:
                 self._drain(ex.observe(self._last))
             return t
@@ -1859,6 +1976,10 @@ class ScreenActuator:
                       "max_order_age_s": getattr(self.executor, "max_age_s", None),
                       "send_retry_decisions": self.send_retry_decisions,
                       "conflict_wait_s": round(float(getattr(self.executor, "conflict_wait_s", 0.0)), 3)},
+            "caps": {"windows": [{"window_s": c.window_s, "max": c.max_n, "why": c.why} for c in self.rate_caps],
+                     "max_actions": self.max_actions, "max_actions_why": self.max_actions_why,
+                     "counted": self._counted},
+            "replanned": int(getattr(self.executor, "replanned", 0) or 0),
             "pending": dict(self.pending), "plan_errors": dict(self.plan_errors),
             "plan_error_total": sum(self.plan_errors.values()), "plan_error_reasons": dict(self.plan_error_reasons),
             "rejected": dict(self.rejected), "rejected_total": sum(self.rejected.values()),
@@ -1915,5 +2036,6 @@ def read_actuation(path: str | Path) -> list[dict[str, Any]]:
 __all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "AIM_BUTTON", "DEFAULT_ALLOW_MODES", "DEFAULT_MODE_FILE",
            "Disarmed", "EventLog", "GameRefusal", "GuardResult", "InputGate", "MATCHMAKING_MODE", "MemCheck",
            "MemEstimateShim", "MemoryActionPlanner", "ONLINE_CONFIRM", "OfflineGuard", "PRIVATE_NOTE", "PRIVATE_RULE",
-           "PowerReadiness", "REFUSED_PREFIX", "ScreenActuator", "ToggleTracker", "manual_aim", "power_refusal",
+           "PRO_BURST_PER_S", "PowerReadiness", "RATE_CAP_FALLBACK", "RATE_CAP_MARGIN", "REFUSED_PREFIX", "RateCap",
+           "ScreenActuator", "ToggleTracker", "burst_gaps", "manual_aim", "power_refusal", "pro_rate_caps",
            "read_actuation", "read_mode_file"]

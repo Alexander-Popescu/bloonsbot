@@ -866,20 +866,30 @@ def test_stop_file_and_caps_disarm(world, tmp_path):
     assert act.submit(SendBloons("GreenGroup1"), decision=1, tick=1, early=False) is None
     act.close()
     assert not backend.events and act.rows[0]["reason"].startswith("disarmed")
-    # the rate cap: more than 2 actions in 2 s
+    # the rate cap (live-caps-pro: an order counts at its first input): more than 2 orders in 2 s; the third
+    # order's first input is refused, nothing of it reaches the backend
+    def sync(backend, **kw):
+        a = ScreenActuator(WorldFeed(world), _executor(pl, backend, start=False, verify=False), dry_run=False,
+                           guard=OK_GUARD, clock=time.monotonic, synchronous=True, **kw)
+        a.observe(world.stamped(time.monotonic()))
+        return a
+
     backend = FakeBackend()
-    act = ScreenActuator(WorldFeed(world), _executor(pl, backend, start=False), dry_run=False, guard=OK_GUARD,
-                         clock=time.monotonic, max_rate_s=1.0, rate_window_s=2.0, max_actions=100)
+    act = sync(backend, max_rate_s=1.0, rate_window_s=2.0, max_actions=100)
+    n = []
     for k in range(3):
-        act.submit(SendBloons("GreenGroup1"), decision=k, tick=k, early=False)
-    assert act.disarmed and "rate cap" in act.disarmed
+        act.submit(SendBloons("GreenGroup1"), decision=1, tick=k, early=False)
+        n.append(len(backend.events))
+    assert act.disarmed and "rate cap: 3 orders in 2 s (cap 2: 1/s over 2 s (set by the caller))" in act.disarmed
+    assert n[0] > 0 and n[1] > n[0] and n[2] == n[1], n
+    assert "rate cap" in act.rows[-1]["reason"] and not act.rows[-1]["ok"]
     act.close()
     # the action cap
-    act = ScreenActuator(WorldFeed(world), _executor(pl, FakeBackend(), start=False), dry_run=False, guard=OK_GUARD,
-                         clock=time.monotonic, max_rate_s=None, max_actions=2)
+    backend = FakeBackend()
+    act = sync(backend, max_rate_s=None, max_actions=2)
     for k in range(3):
-        act.submit(SendBloons("GreenGroup1"), decision=k, tick=k, early=False)
-    assert act.disarmed and "action cap" in act.disarmed
+        act.submit(SendBloons("GreenGroup1"), decision=1, tick=k, early=False)
+    assert act.disarmed and "action cap: order 3 of the match (cap 2: set by the caller)" in act.disarmed
     act.close()
 
 
@@ -1445,7 +1455,9 @@ def test_stale_and_superseded_orders_are_dropped_with_their_reason():
         assert slow.wait(3.0)
     act.close()
     row = _row_of(act, stale)
-    assert row["dropped"] and row["reason"].startswith("dropped: stale: decision 2 is ")
+    # [live-caps-pro] stale = behind its paced time (the slow placement's clicks), not the decision's age
+    assert row["dropped"] and row["reason"].startswith("dropped: stale: "), row["reason"]
+    assert "behind its paced time (> 0.4 s" in row["reason"], row["reason"]
     assert row["t_first_input"] is None and not game.clicks_on(planner.cell("RedGroup1")), "nothing clicked"
     assert act.summary()["dropped"] == 1 and act.summary()["refused_reasons"] == {"dropped": 1}
     act, game, planner = _queue_actuator(place_wait_s=0.6, max_order_age_s=None)
@@ -1600,14 +1612,23 @@ def test_collects_do_not_count_towards_the_caps(world):
     assert not ScreenActuator._counts(CollectAt(1.0, 1.0))
     # 2 actions in all, 1/s over 2 s: twelve collects (fresh pickups) in a burst leave both caps untouched
     act = _collect_actuator(world, max_rate_s=1.0, rate_window_s=2.0, max_actions=2)
+    ex = act.executor
+
+    def goes_out(t):  # the worker takes ``t`` and posts its first input (the gate counts it there)
+        ex._current = t
+        return act.note_order_input()
+
     for k in range(12):
         _collect_frame(act, (k, 100.0 + k, 100.0))
-        assert act.submit(CollectAt(100.0 + k, 100.0), decision=k, tick=k, early=False) is not None
+        t = act.submit(CollectAt(100.0 + k, 100.0), decision=k, tick=k, early=False)
+        assert t is not None and goes_out(t) is None
     assert act.disarmed is None and act._counted == 0
     for k in range(2):
-        assert act.submit(SendBloons("GreenGroup1"), decision=20 + k, tick=20 + k, early=False) is not None
+        t = act.submit(SendBloons("GreenGroup1"), decision=20 + k, tick=20 + k, early=False)
+        assert t is not None and goes_out(t) is None and goes_out(t) is None, "one order counts once"
     assert act.disarmed is None, "the two sends are the only counted actions"
-    act.submit(SendBloons("GreenGroup1"), decision=30, tick=30, early=False)
+    t = act.submit(SendBloons("GreenGroup1"), decision=30, tick=30, early=False)
+    assert goes_out(t) is not None
     assert act.disarmed and ("rate cap" in act.disarmed or "action cap" in act.disarmed)
     assert act.summary()["collect_attempts"] == 12
     act.close()

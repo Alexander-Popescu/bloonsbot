@@ -1240,6 +1240,7 @@
    "placement": "consecutive: s between consecutive placements of one player (all, fast mode); place_to_upgrade_same: a placement to the next input when that upgrades the tower just placed",
    "placement_scatter": "classes[small|big]: Gaussian sigma (units) of the short-range excess of the pair correlation of same-map same-tower placements from different matches; radial_p50 / p90 / p95 of that Gaussian; pairs counted",
    "powers": "classes[family] / all: s from a rush's first spawn to the defender's first defensive power in the window; power_share = rushes with one; before_first_tower_action = share of those where the power came before the first place / upgrade / sell",
+   "rate_caps": "actions_in_1s / actions_in_5s / sends_in_1s / sends_in_5s: most inputs of one player-match in any window of that length; actions_per_match; each n, mean, p50 / p90 / p95 / p99 / max (live.actuate.ScreenActuator's caps, live.actuate.pro_rate_caps)",
    "reaction": "classes[family] / all: s from a rush's first spawn to the defender's first non-send input (first_input) and first defensive spend (first_spend); answered = share with one",
    "send_bursts": "same_set{all, classes[family]}: s between consecutive same-set sends of one player inside a burst (gap in the fast mode); switch: consecutive different-set sends in the fast mode; *_all: every gap; fast: the fast-mode fit (cutoff_s, share); run_length; nine_sends_s: first to ninth send of a run of >= 9; max_in_5s: most sends of one player-match in any 5 s window",
    "spend_gaps_in_rush": "classes[family] / all: seconds between consecutive spending actions (place, upgrade, sell, ability, defensive power) of the defender inside a rush window; outside_rush: the same for spends outside every rush window against that player (round >= 1)",
@@ -5170,6 +5171,63 @@
    }
   }
  },
+ "rate_caps": {
+  "actions_in_1s": {
+   "max": 25.0,
+   "mean": 6.786,
+   "n": 570,
+   "p50": 7.0,
+   "p90": 10.0,
+   "p95": 10.0,
+   "p99": 12.31
+  },
+  "actions_in_5s": {
+   "max": 51.0,
+   "mean": 16.8684,
+   "n": 570,
+   "p50": 16.0,
+   "p90": 29.0,
+   "p95": 30.0,
+   "p99": 32.0
+  },
+  "actions_per_match": {
+   "max": 5123.0,
+   "mean": 286.486,
+   "n": 570,
+   "p50": 145.0,
+   "p90": 505.3,
+   "p95": 1192.35,
+   "p99": 2715.78
+  },
+  "kinds": [
+   "PlaceTower",
+   "UpgradeTower",
+   "SellTower",
+   "SetTargeting",
+   "SendBloons",
+   "ActivatePower",
+   "UseAbility"
+  ],
+  "sends_in_1s": {
+   "max": 12.0,
+   "mean": 6.4702,
+   "n": 570,
+   "p50": 7.0,
+   "p90": 9.1,
+   "p95": 10.0,
+   "p99": 10.0
+  },
+  "sends_in_5s": {
+   "max": 42.0,
+   "mean": 15.4649,
+   "n": 570,
+   "p50": 15.0,
+   "p90": 29.0,
+   "p95": 30.0,
+   "p99": 31.31
+  },
+  "what": "per player-match: most inputs (actions_*: every kind of 'kinds', sends included; sends_*: sends only) in any window of the named length, both ends in; actions_per_match: inputs per match"
+ },
  "reaction": {
   "first_input": {
    "all": {
@@ -5736,6 +5794,7 @@
    "slow_median_s": 0.3539
   },
   "max_in_5s": {
+   "max": 42.0,
    "mean": 15.5131,
    "n": 536,
    "p10": 6.0,
@@ -5745,6 +5804,7 @@
    "p75": 18.0,
    "p90": 28.5,
    "p95": 30.0,
+   "p99": 31.65,
    "q": [
     4.0,
     6.0,

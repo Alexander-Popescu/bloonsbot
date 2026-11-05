@@ -67,6 +67,12 @@ waited before the tree is read for its first input, :meth:`UIActionPlanner._sett
 steps; a widget click lands at a random point of the inner :data:`CLICK_INNER` of its rect that keeps the
 :data:`CLICK_CLEARANCE` rule (:func:`jitter_click_point`, recorded as the click's ``jitter`` evidence); a placement's
 field point is jittered around the decision's spot by ``MemoryActionPlanner.jitter_point``.
+
+Consecutive orders on one tower (branch live-caps-pro; pros click the next upgrade ~0.15 s later on the open panel):
+an upgrade / targeting whose next queued order (``AsyncExecutor.peek_next``) is an upgrade / targeting on the same
+tower leaves the panel open (no Escape); that order, planned while the tree shows the tower's panel, skips the select
+click and clicks the button as its first input after the between-actions gap (``upgrade_repeat`` for the same path;
+``InputPacer.drop_lead``); a panel gone by then is selected after all.
 """
 
 from __future__ import annotations
@@ -398,6 +404,18 @@ def jitter_click_point(snap: Any, w: Any, gp: tuple[float, float], info: Mapping
             if own < clearance or d(p, hard) < clearance or (need_soft and d(p, soft) < clearance):
                 continue
         rec.update(offset=[round(p[0] - cx, 3), round(p[1] - cy, 3)], tries=i)
+        return p, rec
+    # [live-caps-pro] no draw of the inner share kept the clearance (match 4's real upgrade button over the send
+    # cells: a narrow free band, so two clicks of one button landed on the same point): a point around click_point's
+    # within its spare clearance (the distances move by at most the offset, so the rule still holds)
+    own_gp = min(gp[0] - x, x + ww - gp[0], gp[1] - y, y + h - gp[1])
+    spare = min(float(info.get("clearance") or 0.0), own_gp) - float(clearance)
+    if (hard or soft) and spare > 1e-6:
+        r = spare * math.sqrt(rng.random())
+        a = 2.0 * math.pi * rng.random()
+        p = (gp[0] + r * math.cos(a), gp[1] + r * math.sin(a))
+        rec.update(offset=[round(p[0] - cx, 3), round(p[1] - cy, 3)], tries=int(tries), around="click_point",
+                   spare=round(spare, 3))
         return p, rec
     rec.update(why=f"no draw kept the clearance in {tries}: click_point's point", tries=int(tries))
     return gp, rec
@@ -770,6 +788,8 @@ class UIExecutor(AsyncExecutor):
             bind(ev)
         if hasattr(self.planner, "latest") and self.planner.latest is None:  # a refusal's cash: the newest frame's
             self.planner.latest = lambda: self._latest
+        if hasattr(self.planner, "next_order") and self.planner.next_order is None:  # the panel kept open for it
+            self.planner.next_order = self.peek_next
         try:
             super()._run_ticket(t)
         except UIAbort as e:
@@ -849,6 +869,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     clock: Callable[[], float] = time.monotonic
     #: the executor's newest stamped frame (set by :class:`UIExecutor`): a panel refusal's memory cash
     latest: Callable[[], Any] | None = field(default=None, repr=False)
+    #: the executor's next queued order's action (set by :class:`UIExecutor`, ``AsyncExecutor.peek_next``): an
+    #: upgrade / targeting on the same tower keeps the panel open (no Escape, no select: :meth:`_run_keep_or_deselect`)
+    next_order: Callable[[], Any] | None = field(default=None, repr=False)
     _ev: Any = field(default=None, init=False, repr=False)
 
     # ---- the executor's hooks ---------------------------------------------------------------------------------
@@ -1888,17 +1911,64 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                 UIStep("deselect after placement", lambda io: self._run_deselect(io, self.place_panel_wait_s,
                                                                                   "deselect after placement"))]
 
-    def _tower_steps(self, est: Any, tv: Any, what: str) -> tuple[FieldMap, list[Any]]:
+    def _tower_steps(self, est: Any, tv: Any, what: str, *, reuse: bool = False) -> tuple[FieldMap, list[Any]]:
+        """The select step of a tower order. ``reuse`` (an upgrade / targeting) and the tree shows this tower's panel
+        open (the previous order on it kept it: :meth:`_run_keep_or_deselect`): no select click; the run-time step
+        checks the panel again (closed or another's: the select after all) and the order's lead gap goes back into
+        its between-actions gap (``InputPacer.drop_lead``: the panel button is the first input, ``upgrade_repeat``
+        after an upgrade of the same path)."""
         fm = self._field()
         snap = self._snap_plan()
         gp = fm.to_game(tv.x, tv.y)
         self._clickable_point(snap, gp, f"select tower {tv.id}")
         self._note(plan=what, tower_id=int(tv.id), type=tv.type_name, field=_pt((tv.x, tv.y)), slot=fm.slot,
                    game=_pt(gp), tick=getattr(snap, "tick", None))
-        return fm, [UIStep(f"select tower {tv.id}", lambda io: self._run_select(io, fm, tv, f"select tower {tv.id}"))]
+        sel = f"select tower {tv.id}"
+        if reuse and self._panel_is_ours(snap, tv):
+            if self.pacer is not None:
+                self.pacer.drop_lead(f"tower {tv.id}'s panel open: no select")
+            self._note(plan=sel, did="panel open: no select planned", tick=getattr(snap, "tick", None))
+            return fm, [UIStep(sel, lambda io: self._run_open_panel(io, fm, tv, sel))]
+        return fm, [UIStep(sel, lambda io: self._run_select(io, fm, tv, sel))]
 
-    def _escape_after(self, what: str) -> UIStep:
-        return UIStep(f"deselect after {what}", lambda io: self._run_deselect(io, 0.0, f"deselect after {what}"))
+    def _panel_is_ours(self, snap: Any, tv: Any) -> bool:
+        pans = self._panels(snap) if snap is not None else []
+        return bool(pans) and self.panel_is(self.panel_identity(snap, pans[0]), tv) is True
+
+    def _run_open_panel(self, io: Any, fm: FieldMap, tv: Any, what: str) -> bool:
+        """The planned panel-open path at run time: the tree still shows tower ``tv``'s panel: nothing posted; else
+        the select (:meth:`_run_select`)."""
+        snap = self._snap_run()
+        if self._panel_is_ours(snap, tv):
+            self._note(step=what, did="panel open: no select", tower_id=int(tv.id), tick=getattr(snap, "tick", None))
+            return False
+        self._note(step=what, did="the panel is not tower's any more: select", tick=getattr(snap, "tick", None))
+        return self._run_select(io, fm, tv, what)
+
+    def _escape_after(self, what: str, tower_id: int | None = None) -> UIStep:
+        if tower_id is None:
+            return UIStep(f"deselect after {what}", lambda io: self._run_deselect(io, 0.0, f"deselect after {what}"))
+        return UIStep(f"deselect after {what}", lambda io: self._run_keep_or_deselect(io, what, int(tower_id)))
+
+    #: the orders that reuse a tower panel the previous order on the same tower left open
+    PANEL_REUSE = (UpgradeTower, SetTargeting)
+
+    def _run_keep_or_deselect(self, io: Any, what: str, tower_id: int) -> bool:
+        """After an upgrade / targeting: the next queued order is an upgrade / targeting on the same tower and the
+        panel is up: kept open (pros click the next upgrade 0.15 s later on the open panel); else the Escape."""
+        nxt = None
+        try:
+            nxt = self.next_order() if callable(self.next_order) else None
+        except Exception:  # noqa: BLE001 - no queue view: the Escape
+            nxt = None
+        if isinstance(nxt, self.PANEL_REUSE) and int(nxt.tower_id) == int(tower_id):
+            snap = self._snapshot()
+            if snap is not None and self._panels(snap):
+                self._note(step=f"deselect after {what}",
+                           did=f"panel kept open: the next order is {type(nxt).__name__} on tower {tower_id}",
+                           tick=getattr(snap, "tick", None))
+                return False
+        return self._run_deselect(io, 0.0, f"deselect after {what}")
 
     def _plan_UpgradeTower(self, a: UpgradeTower, est: Any) -> list[Any]:
         obs = est.observation
@@ -1923,14 +1993,14 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         except (AttributeError, KeyError, TypeError, IndexError):
             price = None
         self._check_cash(obs, price, f"tower {tv.id} path {path + 1} tier {tier + 1}")
-        _fm, steps = self._tower_steps(est, tv, f"upgrade {tv.id} path {path + 1}")
+        _fm, steps = self._tower_steps(est, tv, f"upgrade {tv.id} path {path + 1}", reuse=True)
         what = f"upgrade path {path + 1}"
         cash0 = getattr(obs.me, "cash", None)
         tick0 = getattr(obs, "tick", None)
         return steps + [UIStep(what, lambda io: self._run_panel_button(io, self.names.upgrade[path], what,
                                                                         upgrade=True, price=price, cash=cash0,
                                                                         tick=tick0)),
-                        _verify(), self._escape_after(what)]
+                        _verify(), self._escape_after(what, int(tv.id))]
 
     def _plan_SellTower(self, a: SellTower, est: Any) -> list[Any]:
         tv = self._own_tower(est, a.tower_id)
@@ -1949,9 +2019,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             modes = tuple(DEFAULT_CYCLE_MODES)
         if a.mode not in modes:
             raise GameRefusal(RejectReason.INVALID_TARGET_MODE, f"{a.mode} not in {list(modes)} ({tv.type_name})")
-        _fm, steps = self._tower_steps(est, tv, f"targeting {tv.id} -> {a.mode}")
+        _fm, steps = self._tower_steps(est, tv, f"targeting {tv.id} -> {a.mode}", reuse=True)
         return steps + [UIStep(f"targeting {a.mode}", lambda io: self._run_target(io, tv, a.mode, modes)),
-                        _verify(), self._escape_after("targeting")]
+                        _verify(), self._escape_after("targeting", int(tv.id))]
 
     def _plan_UseAbility(self, a: UseAbility, est: Any) -> list[Any]:
         tv = self._own_tower(est, a.tower_id)

@@ -9,7 +9,7 @@ hardcoded placements, so it doesnt repeat identically each game and gets flagged
   quantile grids; sampled gaps lie inside each table's p5 .. p95 and vary; two sessions draw different gaps;
 * a nine-send burst through the pacer lasts what the pros' nine-send runs last (``send_bursts.nine_sends_s`` p50);
 * an order's between-actions gap is the pair's table, less its pre-sampled lead sub-step; a decision's gap replaces
-  the sample; a total that would outlive ``max_age_s`` is drawn under the age left;
+  the sample; a long pair gap is kept whole (live-caps-pro: no age cut, the stale rule measures from the paced time);
 * the blocking executor and the async executor log every gap; the actuation rows carry them;
 * the placement jitter: two sessions place one asked spot differently, every jittered point keeps the footprint's
   room, the radial offsets follow the measured pro scatter, an illegal neighbourhood falls back to the asked point.
@@ -167,7 +167,7 @@ def test_the_first_input_waits_the_pair_gap_less_the_lead_and_the_lead_is_used_o
     assert all("waited_s" in r for r in log[1:])
 
 
-def test_a_decision_gap_replaces_the_sample_and_the_age_budget_bounds_it():
+def test_a_decision_gap_replaces_the_sample_and_a_long_pair_gap_is_kept_whole():
     clock = VClock()
     h = HumanGaps.load()
     p = _pacer(h, clock)
@@ -180,11 +180,16 @@ def test_a_decision_gap_replaces_the_sample_and_the_age_budget_bounds_it():
     p.before("send_switch")
     assert clock() - t0 == pytest.approx(0.7, abs=1e-6)
     p.after()
-    # a slow pair under a tight age budget: drawn under it
+    # [live-caps-pro] a slow pair (send -> place, p50 5.3 s) keeps its whole sample: never cut to an age budget (the
+    # stale rule measures from the paced time, tests/live/test_live_caps_pro.py)
+    t = h.table("pair:SendBloons->PlaceTower")
+    tot = []
     for _ in range(200):
-        p.begin(PlaceTower("DartMonkey", 10, 10), budget_s=0.9)
-        assert p.log[0]["total_s"] <= 0.9 + 1e-6, p.log[0]
         p.prev = SendBloons("RedGroup1")
+        p.begin(PlaceTower("DartMonkey", 10, 10))
+        tot.append(p.log[0]["total_s"])
+    assert all(t.q[0] - 1e-6 <= x <= t.q[-1] + 1e-6 for x in tot)
+    assert max(tot) > 3.0 and statistics.median(tot) == pytest.approx(t.q[9], rel=0.2)
 
 
 class _Planner:

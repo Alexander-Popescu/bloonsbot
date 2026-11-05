@@ -2123,4 +2123,63 @@ def test_jittered_upgrade_clicks_keep_the_clearance_on_match4s_real_dispatch(rig
         ev = next(e for e in evidence_of(res) if e.get("step") == f"upgrade path {path + 1}")
         pts.append(tuple(ev["game"]))
     assert g.sent == [] and g.toggles == {"camo": False, "regrow": False}
-    assert len(set(pts)) == 4
+    # [live-caps-pro] the wide run's flaky failure: path 1's free band is narrow, all draws of the inner share could
+    # miss it and two clicks fell back to click_point's one point; the fallback is now jittered within its spare
+    # clearance, so the four clicks differ
+    assert len(set(pts)) == 4, pts
+
+
+def test_a_click_whose_inner_draws_all_miss_is_still_jittered_within_its_spare_clearance():
+    """[live-caps-pro] A button whose free band lies outside the inner 60 % (an enabled button over x 0 .. 33 of a
+    40 wide one): every inner draw misses, the click goes around click_point's point, never twice the same point,
+    each keeping the clearance rule."""
+    import random
+
+    from bloonsim.live.enact_ui import CLICK_CLEARANCE, _rect_dist, click_point, jitter_click_point
+
+    w = SimpleNamespace(rect=(0.0, 0.0, 40.0, 40.0), visible=True, enabled=True, button=True, path=("S", "w"))
+    o = SimpleNamespace(rect=(0.0, 0.0, 33.0, 40.0), visible=True, enabled=True, button=True, path=("T", "o"))
+    snap = SimpleNamespace(widgets=[w, o])
+    gp, info = click_point(snap, w)
+    assert gp == (36.5, 20.0) and info["clearance"] == pytest.approx(3.5)
+    rng = random.Random(3)
+    out = [jitter_click_point(snap, w, gp, info, rng) for _ in range(50)]
+    pts = [p for p, _rec in out]
+    assert all(rec.get("around") == "click_point" for _p, rec in out)
+    assert len(set(pts)) == 50
+    for x, y in pts:
+        assert _rect_dist((x, y), o.rect) >= CLICK_CLEARANCE - 1e-9
+        assert min(x, 40.0 - x, y, 40.0 - y) >= CLICK_CLEARANCE - 1e-9
+
+
+def test_consecutive_upgrades_on_one_tower_reuse_its_open_panel(rig_factory):
+    """[live-caps-pro] Pros click the next upgrade ~0.15 s later on the open panel: three orders on one tower in one
+    decision (path 1, path 1, path 2): one select click, the panel kept open between them (no Escape), the later
+    upgrades clicked as their order's first input after the between-actions gap (upgrade_repeat for the same path,
+    button_to_button for the other), one Escape after the last."""
+    from bloonsim.screen.actuator import HumanGaps
+
+    h = HumanGaps.load()
+    rig, g, tid = _tower_rig(rig_factory, human=h)
+    _timed(g)
+    res = _run_many(rig, [UpgradeTower(tid, 0), UpgradeTower(tid, 0), UpgradeTower(tid, 1)])
+    assert all(r.status == "ok" for r in res), [(r.status, r.reason, evidence_of(r)) for r in res]
+    assert (g.towers[tid]["p1"], g.towers[tid]["p2"]) == (2, 1)
+    tower_pt = g.window_of(*FieldMap.from_rects(g.rects, g.slot).to_game(60.0, 60.0))
+    assert g.clicks().count(tower_pt) == 1, g.inputs
+    assert [i for i in g.inputs if i[0] == "key"] == [("key", "escape")] and g.inputs[-1] == ("key", "escape")
+    ups = [t for k, t, x, y in g.timed if k == "click" and (round(x, 1), round(y, 1)) != tower_pt]
+    assert len(ups) == 3, g.timed
+    kept = [e for r in res[:2] for e in evidence_of(r) if str(e.get("did", "")).startswith("panel kept open")]
+    assert len(kept) == 2
+    skip = [e for r in res[1:] for e in evidence_of(r) if e.get("did") == "panel open: no select"]
+    assert len(skip) == 2
+    for r, kind, up0, up1 in ((res[1], "upgrade_repeat", ups[0], ups[1]), (res[2], "button_to_button", ups[1], ups[2])):
+        row = next(x for x in r.detail["gaps"] if x.get("gap") == "between")
+        assert row["kind"] == kind, r.detail["gaps"]
+        assert any(x.get("gap") == "lead_dropped" for x in r.detail["gaps"]), "no select: the lead gap goes back"
+        t = h.table(kind)
+        assert t.q[0] - 1e-3 <= row["total_s"] <= t.q[-1] + 1e-3
+        assert up1 - up0 >= row["total_s"] - 0.01, (up1 - up0, row)
+        assert up1 - up0 < row["total_s"] + 0.25, ("no Escape, no select, no card-to-field lead in between",
+                                                   up1 - up0, r.detail["gaps"])

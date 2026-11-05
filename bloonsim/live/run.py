@@ -606,7 +606,8 @@ def planner_for(cal: Any, gd: Any, importer: Any, slot: int, *, verify_timeout_s
 
 def build_actuator(feed: Any, planner: MemoryActionPlanner, backend: Any, *, dry_run: bool,
                    guard: GuardResult | None, log_path: str | None, stop_file: str | Path | None, clock: Callable[[], float],
-                   max_rate_s: float | None = 4.0, max_actions: int | None = 400, synchronous: bool = False,
+                   max_rate_s: float | str | None = "pro", max_actions: int | str | None = "pro",
+                   synchronous: bool = False,
                    verify: bool = True, sleep: Callable[[float], None] = time.sleep, publish_slack: float = 1.0,
                    echo: Callable[[str], None] | None = None, session: str | None = None) -> ScreenActuator:
     """``AsyncExecutor`` (no retry: an unverified action may have happened; the next decision sees the truth) on
@@ -1697,8 +1698,13 @@ def _common(p: Any, *, calib_required: bool = True) -> None:
                    help="the send menu's camo / regrow toggles at match start (assumed off, §7b)")
     p.add_argument("--actuation-log", default=None, help="actuation rows (JSON lines, §4.4)")
     p.add_argument("--latency-log", default=None, help="the loop's latency rows (JSON lines)")
-    p.add_argument("--max-rate", type=float, default=4.0, help="actions per second (5 s average) that disarm; 0 off")
-    p.add_argument("--max-actions", type=int, default=400, help="actions per match that disarm; 0 off")
+    from bloonsim.live.actuate import cap_arg
+
+    p.add_argument("--max-rate", type=cap_arg, default="pro",
+                   help="'pro' (default: the 1 s / 5 s caps from the pro p99, live.actuate.pro_rate_caps) or actions "
+                        "per second over 5 s that disarm; 0 off")
+    p.add_argument("--max-actions", type=cap_arg, default="pro",
+                   help="'pro' (default: the pro p99 of inputs per match) or actions per match that disarm; 0 off")
 
 
 def _session_args(p: Any, *, probe: bool) -> None:
