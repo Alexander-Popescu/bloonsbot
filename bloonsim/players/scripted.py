@@ -372,7 +372,9 @@ class FieldGeometry:
 
     ``routes``: each route is a tuple of polylines (one per path node, teleport gaps excluded); route 0 is the sent
     route. ``allows(tower, x, y)``: the mask placement test. ``overlaps(fp_new, p_new, fp_old, p_old)``: the pairwise
-    tower overlap test. ``on_path(x, y)``: a track-power placement test (Red Hot Spikes)."""
+    tower overlap test. ``on_path(x, y)``: a track-power placement test (Red Hot Spikes). ``aircraft``: [t8-aircraft]
+    per aircraft tower type its plane's pattern and reach (``maps_ai.spots.AircraftReach``): its coverage spot
+    integrates the pattern over the track (:meth:`SpotPlanner.pattern_coverage`)."""
 
     routes: tuple[tuple[np.ndarray, ...], ...]
     allows: Callable[[str, float, float], bool]
@@ -381,6 +383,7 @@ class FieldGeometry:
     on_path: Callable[[float, float], bool]
     width: float = 240.0
     height: float = 320.0
+    aircraft: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_game_data(cls, gd: "GameData", map_name: str, side: str, tower_types: Sequence[str],
@@ -412,8 +415,9 @@ class FieldGeometry:
             xi, yi = int(x), int(y)
             return 0 <= xi < mask.width and 0 <= yi < mask.height and bool(mask.at(xi, yi) & MASK_PATH)
 
+        air = {t: a for t in types if (a := _aircraft_reach(gd, t)) is not None}
         return cls(routes=tuple(routes), allows=allows, footprints=fps, overlaps=footprints_overlap,
-                   on_path=on_path, width=float(mask.width), height=float(mask.height))
+                   on_path=on_path, width=float(mask.width), height=float(mask.height), aircraft=air)
 
 
 def footprint_for(gd: "GameData", tower: str) -> Any:
@@ -435,10 +439,16 @@ def footprint_for(gd: "GameData", tower: str) -> Any:
 
 
 def _tower_range(gd: "GameData", tower: str) -> float:
+    """The tower's base ``TargetRange``; [t8-aircraft] an aircraft tower (Ace, Heli: no weapon of its own, match 6
+    put the Ace in a corner on range 0) has its plane's effective range (``maps_ai.spots.aircraft_reach``: Ace =
+    the pattern radius 120, Heli = its gun's 78.125); the first weapon that hits bloons wins over a spawner
+    (Engineer: nail gun 81.25, not the sentry spawner's 0.625; ``maps_ai.spots.weapons_range``)."""
+    from bloonsim.maps_ai.spots import weapons_range
+
     try:
-        for w in gd.resolved(tower, ()).weapons:
-            if w is not None and "TargetRange" in w.params:
-                return float(w.params["TargetRange"])
+        rng = weapons_range(gd.resolved(tower, ()).weapons)
+        if rng > 0.0:
+            return rng
     except NotImplementedError:
         pass
     td = gd.towers[tower]
@@ -446,7 +456,17 @@ def _tower_range(gd: "GameData", tower: str) -> float:
         w = gd.weapons.get((tower, f)) if f else None
         if w is not None and "TargetRange" in w.params:
             return float(w.params["TargetRange"])
-    return 0.0
+    ar = _aircraft_reach(gd, tower)
+    return ar.effective_range if ar is not None else 0.0
+
+
+def _aircraft_reach(gd: "GameData", tower: str) -> Any:
+    from bloonsim.maps_ai.spots import aircraft_reach
+
+    try:
+        return aircraft_reach(gd, tower, ())
+    except NotImplementedError:
+        return None
 
 
 @dataclass(slots=True)
@@ -542,8 +562,11 @@ class SpotPlanner:
         self.cand = np.stack([gx.ravel(), gy.ravel()], axis=1)
         self.samples, self.frac, self.route_index = _sample_routes(geom.routes, sample_step)
         self.sample_step = sample_step
+        self.grid_step = float(grid_step)
+        self.grid_shape = (len(ys), len(xs))
         self._valid: dict[str, np.ndarray] = {}
         self._cov: dict[tuple[float, str], np.ndarray] = {}
+        self._pcov: dict[tuple[str, str], np.ndarray] = {}
         self._min_dist: np.ndarray | None = None
 
     # ---- cached per-candidate quantities ----
@@ -574,22 +597,77 @@ class SpotPlanner:
                 self._min_dist = np.sqrt(self._chunks(lambda d2: d2.min(axis=1)))
         return self._min_dist
 
+    def _weights(self, weighting: str) -> np.ndarray:
+        if weighting == "early":
+            return 1.5 - self.frac
+        if weighting == "late":
+            return 0.5 + self.frac
+        return np.ones_like(self.frac)
+
     def coverage(self, rng: float, weighting: str = "coverage") -> np.ndarray:
         key = (float(rng), weighting)
         cov = self._cov.get(key)
         if cov is None:
-            if weighting == "early":
-                w = 1.5 - self.frac
-            elif weighting == "late":
-                w = 0.5 + self.frac
-            else:
-                w = np.ones_like(self.frac)
+            w = self._weights(weighting)
             r2 = float(rng) ** 2
             cov = self._chunks(lambda d2: ((d2 <= r2) * w[None, :]).sum(axis=1)) * self.sample_step
             self._cov[key] = cov
         return cov
 
-    def score(self, policy: str, rng: float, anchor: Point | None = None) -> np.ndarray:
+    def pattern_coverage(self, tower: str, weighting: str = "coverage") -> np.ndarray | None:
+        """[t8-aircraft] Per candidate: the time average, over the plane's pattern around that runway
+        (``geom.aircraft[tower].offsets``, rounded to the grid), of the (weighted) track length within the plane's
+        weapon reach; None for a tower without an aircraft. Disc coverage is taken on a grid padded by the pattern
+        (planes fly off the field) and shifted per pattern point."""
+        ar = self.geom.aircraft.get(tower)
+        if ar is None:
+            return None
+        key = (tower, weighting)
+        cov = self._pcov.get(key)
+        if cov is not None:
+            return cov
+        ny, nx = self.grid_shape
+        if len(self.samples) == 0:
+            cov = self._pcov[key] = np.zeros(len(self.cand))
+            return cov
+        step = self.grid_step
+        off = np.rint(np.asarray(ar.offsets, dtype=np.float64) / step).astype(np.int64)  # (k, 2) cells (dx, dy)
+        x0, y0 = max(0, -int(off[:, 0].min())), max(0, -int(off[:, 1].min()))
+        x1, y1 = max(0, int(off[:, 0].max())), max(0, int(off[:, 1].max()))
+        half = step / 2.0
+        ex = half + step * np.arange(-x0, nx + x1)
+        ey = half + step * np.arange(-y0, ny + y1)
+        gx, gy = np.meshgrid(ex, ey)
+        pts = np.stack([gx.ravel(), gy.ravel()], axis=1)
+        w = self._weights(weighting)
+        r2 = float(ar.reach) ** 2
+        ext = np.zeros(len(pts))
+        for i in range(0, len(pts), 512):
+            d2 = ((pts[i:i + 512, None, :] - self.samples[None, :, :]) ** 2).sum(axis=2)
+            ext[i:i + 512] = ((d2 <= r2) * w[None, :]).sum(axis=1)
+        ext = ext.reshape(len(ey), len(ex)) * self.sample_step
+        acc = np.zeros((ny, nx))
+        for dx, dy in off:
+            acc += ext[y0 + dy:y0 + dy + ny, x0 + dx:x0 + dx + nx]
+        cov = self._pcov[key] = (acc / len(off)).ravel()
+        return cov
+
+    def track_share(self, tower: str, p: Point, rng: float = 0.0) -> float:
+        """[t8-aircraft] Share of the sampled track length a tower at ``p`` reaches: an aircraft tower's whole pattern
+        (the union of its discs, ``AircraftReach.covered``), any other tower's ``rng`` disc."""
+        if len(self.samples) == 0:
+            return 0.0
+        ar = self.geom.aircraft.get(tower)
+        if ar is not None:
+            hit = ar.covered((float(p[0]), float(p[1])), self.samples)
+        else:
+            hit = ((self.samples[:, 0] - p[0]) ** 2 + (self.samples[:, 1] - p[1]) ** 2) <= float(rng) ** 2
+        return float(hit.mean())
+
+    def score(self, policy: str, rng: float, anchor: Point | None = None, tower: str | None = None) -> np.ndarray:
+        """Per candidate score of ``policy``. Coverage policies: an aircraft ``tower`` integrates its pattern
+        (:meth:`pattern_coverage`); [t8-aircraft] a range <= 0 never scores every cell 0 (match 6: the Ace on the
+        first legal cell, the field's corner): it ranks by closeness to the track."""
         if policy == "farm":
             s = np.minimum(self.min_dist(), FARM_PATH_CLEARANCE_PX)
             if anchor is not None:
@@ -597,7 +675,14 @@ class SpotPlanner:
             return s
         if policy == "any":
             return np.zeros(len(self.cand))
-        return self.coverage(rng, policy if policy in ("early", "late") else "coverage")
+        weighting = policy if policy in ("early", "late") else "coverage"
+        if tower is not None:
+            pc = self.pattern_coverage(tower, weighting)
+            if pc is not None:
+                return pc
+        if not float(rng) > 0.0:
+            return -self.min_dist()
+        return self.coverage(rng, weighting)
 
     # ---- selection ----
     def is_free(self, tower: str, p: Point, occupied: Sequence[tuple[Any, Point]]) -> bool:
@@ -629,7 +714,7 @@ class SpotPlanner:
         """The best-scoring mask-valid, free, not blacklisted candidate that passes :meth:`margin_ok`; when none
         passes it, the best one without the margin rule (the rule before dec-spot-margin); None when none is free."""
         valid = self.valid(tower)
-        score = self.score(policy, rng, anchor)
+        score = self.score(policy, rng, anchor, tower)
         order = np.argsort(-score, kind="stable")
         fallback: Point | None = None
         for i in order:

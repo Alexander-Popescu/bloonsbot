@@ -259,12 +259,126 @@ def tower_footprint(gd: "GameData", tower: str) -> "Footprint":
 
 def tower_range(gd: "GameData", tower: str, seq: Sequence[int] = ()) -> float:
     """Range of the tower after the purchase sequence ``seq`` (0 = path 1, 1 = path 2): the ``TargetRange`` of the
-    first weapon that has one (``gd.resolved``)."""
+    first weapon that has one (``gd.resolved``). [t8-aircraft] A tower whose weapons fly on an aircraft (Ace, Heli:
+    no weapon of its own) has the aircraft's effective range (:func:`aircraft_reach`), never 0; a first weapon that
+    hits nothing (the Engineer's sentry spawner, 0.625) yields to the first one that does (:func:`weapons_range`)."""
     r = gd.resolved(tower, tuple(seq))
-    for w in r.weapons:
-        if w is not None and "TargetRange" in w.params:
+    rng = weapons_range(r.weapons)
+    if rng > 0.0:
+        return rng
+    ar = aircraft_reach(gd, tower, seq)
+    return ar.effective_range if ar is not None else 0.0
+
+
+#: task types that make a weapon act on bloons (``weapon_reach_profile`` uses the same set)
+HIT_TASKS = ("Damage", "StatusEffect", "AreaOfEffect", "ChainTasks")
+
+
+def weapons_range(weapons: Sequence) -> float:
+    """``TargetRange`` of the first weapon that has one and hits bloons (a task in :data:`HIT_TASKS`); none hits
+    (Banana Farm, Village): the first ``TargetRange``; no weapon: 0. [t8-aircraft] The hit rule changes only the
+    Engineer (0.625 / 20.9 spawner -> nail gun 81.25 / 101.6) and Village 4-x (75 -> 93.75) over all 462 combos."""
+    first = None
+    for w in weapons:
+        if w is None or "TargetRange" not in w.params:
+            continue
+        if first is None:
+            first = float(w.params["TargetRange"])
+        if any(t.type in HIT_TASKS for t in w.walk()):
             return float(w.params["TargetRange"])
-    return 0.0
+    return first if first is not None else 0.0
+
+
+# =====================================================================================================
+# Aircraft (Ace, Heli): the plane's pattern around the runway and its weapon reach  [t8-aircraft]
+# =====================================================================================================
+
+#: FollowPath pattern resampling step (px along the flight path): the plane flies at constant speed, so samples
+#: uniform in path length are uniform in time
+AIRCRAFT_PATTERN_STEP = 6.0
+
+
+@dataclass(frozen=True, slots=True)
+class AircraftReach:
+    """Where a tower's aircraft flies and how far its aimed weapon reaches.
+
+    ``offsets``: plane positions relative to the tower centre, uniform in time (the engine's
+    ``CAircraftManager::GeneratePathPoints`` unit path ``DefaultFlightPath`` scaled by ``AircraftRadius`` around the
+    runway, ``engine.aircraft``; a plane that does not fly a path (Heli: FollowPlayer) hovers at its movement
+    target, the tower + (0, -15)). ``reach``: ``TargetRange`` of the plane's first aimed damage weapon (the Ace's
+    strafe 87.5, the Heli's gun 78.125; the Ace's radial darts fire without a target and are skipped).
+    ``effective_range``: the scalar range a disc model uses, max(pattern radius, reach) (Ace 120, Heli 78.125)."""
+
+    offsets: np.ndarray
+    reach: float
+    pattern_radius: float
+    mode: str
+
+    @property
+    def effective_range(self) -> float:
+        return float(max(self.pattern_radius, self.reach))
+
+    def covered(self, centre: tuple[float, float], points: np.ndarray) -> np.ndarray:
+        """Per point: within ``reach`` of the plane at some time of its pattern (the union of the pattern's discs)."""
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+        planes = self.offsets + np.asarray(centre, dtype=np.float64)[None, :]
+        out = np.zeros(len(pts), dtype=bool)
+        r2 = self.reach * self.reach
+        for i in range(0, len(planes), 64):
+            d2 = ((pts[:, None, :] - planes[None, i:i + 64, :]) ** 2).sum(axis=2)
+            out |= (d2 <= r2).any(axis=1)
+        return out
+
+
+def _aircraft_weapon_reach(weapons: Sequence) -> float:
+    aimed, any_r = [], []
+    for w in weapons:
+        if w is None or "TargetRange" not in w.params or w.params.get("ManuallyFired"):
+            continue
+        if not any(t.type in ("Damage", "AreaOfEffect", "StatusEffect") for t in w.walk()):
+            continue
+        rng = float(w.params["TargetRange"])
+        any_r.append(rng)
+        if not w.params.get("CanFireWithNoTargetsAndRoundInProgress"):
+            aimed.append(rng)
+    if aimed:
+        return aimed[0]
+    return min(any_r) if any_r else 0.0
+
+
+def aircraft_reach(gd: "GameData", tower: str, seq: Sequence[int] = ()) -> "AircraftReach | None":
+    """The aircraft geometry of ``tower`` after ``seq`` (None: the tower has no ``AircraftList`` plane)."""
+    td = gd.towers.get(tower)
+    if td is None or not getattr(td, "aircraft_list", ()):
+        return None
+    try:
+        a = gd.resolved(tower, tuple(seq)).aircraft
+    except Exception:  # noqa: BLE001 - an unresolvable combo
+        return None
+    if a is None:
+        return None
+    from bloonsim.engine import aircraft as air
+
+    f = a.tower_fields if isinstance(a.tower_fields, Mapping) else {}
+    reach = _aircraft_weapon_reach(a.weapons)
+    radius = float(f.get("AircraftRadius", 0.0) or 0.0)
+    mode = str(f.get("InitialFlightMode", "FollowPath") or "FollowPath")
+    paths = air.unit_paths()
+    idx = int(f.get("DefaultFlightPath", 0) or 0)
+    if mode == "FollowPath" and radius > 0 and 0 <= idx < len(paths):
+        p = paths[idx]
+        pts = np.asarray(p.pts, dtype=np.float64) * radius
+        cum = np.asarray(p.cum, dtype=np.float64) * radius
+        n = max(8, int(math.ceil(cum[-1] / AIRCRAFT_PATTERN_STEP)))
+        d = (np.arange(n) + 0.5) * (cum[-1] / n)
+        offsets = np.stack([np.interp(d, cum, pts[:, 0]), np.interp(d, cum, pts[:, 1])], axis=1)
+        pattern_radius = float(np.hypot(pts[:, 0], pts[:, 1]).max())
+    else:
+        offsets = np.array([[0.0, float(air.MOVE_TARGET_OFFSET_Y)]])
+        pattern_radius = 0.0
+    if reach <= 0 and pattern_radius <= 0:
+        return None
+    return AircraftReach(offsets=offsets, reach=float(reach), pattern_radius=pattern_radius, mode=mode)
 
 
 #: collision radii used for weapon reach: a ceramic for ordinary bloons, the MOAB for MOAB-class; projectile
