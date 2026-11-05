@@ -104,7 +104,8 @@ class ForkPoolError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ForkJob:
-    """One fork of a think. ``kind``: "kill" (``KillFinder.run``) or "vuln" (``VulnForker.run_vuln``)."""
+    """One fork of a think. ``kind``: "kill" (``KillFinder.run``), "vuln" (``VulnForker.run_vuln``) or "econ"
+    (``VulnForker.run_econ``)."""
 
     kind: str
     plan: "RushPlan | None"
@@ -122,6 +123,8 @@ class ForkJob:
     #: within the reference, and re-runs on both fields when the shadow is refused or marked (the record is always
     #: the two-field record); not in ``key``
     shadow_ref: Any = None
+    #: econ: our purchases (absolute tick, action) of the economy planner's fork (``VulnForker.run_econ``)
+    buys: tuple = ()
 
     @property
     def key(self) -> tuple:
@@ -129,8 +132,9 @@ class ForkJob:
         ``shadow_ref`` change how a record is computed, never its fields, so they are not part of it)."""
         p = self.plan
         pk = None if p is None else (p.key, p.purchase_ticks, p.boost_tick)
-        return (self.kind, pk, self.reactions, self.leak_hint, self.set_key, self.end_tick, self.allowance,
-                self.escalation)
+        k = (self.kind, pk, self.reactions, self.leak_hint, self.set_key, self.end_tick, self.allowance,
+             self.escalation)
+        return k + (tuple((t, repr(a)) for t, a in self.buys),) if self.buys else k
 
 
 #: jobs per batched worker message (``ForkBatch``; the batch forker's default, ``match/forks.py``)
@@ -173,6 +177,8 @@ def run_job(forker: Any, job: ForkJob) -> Any:
         # the fork mutates its policy: run a copy, so the job (e.g. its escalated re-run) stays as built
         pol = job.policy.fork_copy() if job.policy is not None else None
         return forker.run_vuln(job.plan, pol, set_key=job.set_key, end_tick=job.end_tick, **sh)
+    if job.kind == "econ":
+        return forker.run_econ(job.buys, int(job.end_tick), set_key=job.set_key)
     raise ValueError(f"unknown fork job kind {job.kind!r}")
 
 

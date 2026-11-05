@@ -163,6 +163,46 @@ class ForkOutcome:
 
 
 @dataclass(slots=True)
+class EconOutcome:
+    """One economy fork of our field (:meth:`VulnForker.run_econ`; the economy planner, ``decision.econ``,
+    docs/decision/ECONOMY_PLANNER_2026-11-05.md §1.1): the no-rush fork with our purchase schedule ``buys``, read back
+    at ``end_tick``. The fork does not collect (``collected`` 0 unless the engine auto-collects): our bananas are
+    ``uncollected`` (alive at the end: value x MoneyMultiplier) plus ``expired`` (COLLECTABLE_EXPIRED values of ours),
+    the money the real collector picks up (``econ.collect_rate``). ``cash_at_payouts``: our cash right after each
+    income payout (``payouts``: the paying ticks), the trajectory the ``wait`` moves read."""
+
+    set_key: str
+    verdict: str = "econ"  # "econ" | "dead" | "error"
+    cash: float = 0.0
+    income: float = 0.0
+    uncollected: float = 0.0
+    expired: float = 0.0
+    collected: float = 0.0
+    bank: float = 0.0
+    lives_before: int = 0
+    lives_lost: int = 0
+    dead: bool = False
+    death_tick: int | None = None
+    payouts: tuple[int, ...] = ()
+    cash_at_payouts: tuple[float, ...] = ()
+    round_starts: tuple[int, ...] = ()
+    bought: int = 0
+    rejected: tuple[str, ...] = ()
+    end_tick: int = 0
+    ticks: int = 0
+    forks: int = 1
+    note: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"set": self.set_key, "verdict": self.verdict, "cash": round(self.cash, 2),
+                "income": round(self.income, 2), "uncollected": round(self.uncollected, 2),
+                "expired": round(self.expired, 2), "collected": round(self.collected, 2), "bank": round(self.bank, 2),
+                "lives_lost": self.lives_lost, "dead": self.dead, "death_tick": self.death_tick,
+                "round_starts": list(self.round_starts), "bought": self.bought, "rejected": list(self.rejected),
+                "end_tick": self.end_tick, "ticks": self.ticks, "note": self.note}
+
+
+@dataclass(slots=True)
 class RushVuln:
     """One opponent plan: its no-reaction fork, the cheapest reaction set that held it, and the final verdict under
     the armed set (``outcome``; ``inferred`` says how a verdict without its own fork was obtained)."""
@@ -726,6 +766,98 @@ class VulnForker(KillFinder):
             except NativeRequired:
                 out.shadow_ref = None
         return out
+
+    def econ_job(self, buys: Sequence[tuple[int, Any]], end_tick: int, set_key: str = "econ") -> Any:
+        """The :class:`~.forkpool.ForkJob` of :meth:`run_econ` (the economy planner's fork: no rush, our purchases
+        ``buys`` = (absolute tick, action) applied at their ticks, read back at ``end_tick``)."""
+        from bloonsim.decision.forkpool import ForkJob
+
+        return ForkJob(kind="econ", plan=None, set_key=str(set_key), end_tick=int(end_tick),
+                       buys=tuple((int(t), a) for t, a in buys))
+
+    def run_econ(self, buys: Sequence[tuple[int, Any]], end_tick: int, *, set_key: str = "econ") -> EconOutcome:
+        """Fork the base state with no rush of his, stamp our ``buys`` (absolute tick, action; a tick in the past is
+        the fork point) and run to ``end_tick`` (or our death), reading our cash right after every income payout
+        (``analysis.eco.payout_ticks`` of the base's income timer: purchases never move it) and the round starts on
+        the way; at the end one export reads our bananas (alive / expired since the fork point), the banks and the
+        income (:class:`EconOutcome`)."""
+        from bloonsim.analysis.eco import payout_ticks
+        from bloonsim.engine.collectables import collectables_of
+        from bloonsim.fast import NativeRequired
+        from bloonsim.fast.rollout import StopWhen
+        from bloonsim.match.events import EventKind
+
+        d = self.side
+        r = self.base.clone()
+        start = int(r.tick)
+        end = max(start, int(end_tick))
+        lives0 = int(r.lives(d))
+        pl0 = self._ms.players[d]
+        pays = payout_ticks(float(pl0.income_timer), start, end, period=float(self.gd.rules.give_cash_timer))
+        seqs: dict[int, Any] = {}
+        bought = 0
+        rejected: list[str] = []
+        cash_at: list[float] = []
+        rounds: list[int] = []
+        verdict, note, death = "econ", "", None
+        try:
+            for t, act in sorted(buys, key=lambda x: int(x[0])):
+                sa = r.submit(d, act, at_tick=max(start, int(t)))
+                seqs[int(sa.seq)] = act
+            reads = [p + 1 for p in pays if p + 1 <= end]  # cash after the payout of tick p: read at tick p + 1
+            ri = 0
+            rnd = int(r.round)
+            stop = StopWhen(round_reached=rnd + 1)
+            while r.tick < end and not r.over:
+                while ri < len(reads) and reads[ri] <= r.tick:
+                    cash_at.append(float(r.cash(d)))
+                    ri += 1
+                nxt = min(reads[ri] if ri < len(reads) else end, end)
+                r.step(max(1, nxt - r.tick), stop=stop)
+                if r.stopped == "round":
+                    rounds.append(int(r.tick))
+                    rnd = int(r.round)
+                    stop = StopWhen(round_reached=rnd + 1)
+                if r.game_over(d):
+                    death = int(r.tick) - 1
+                    verdict = "dead"
+                    break
+            while ri < len(reads) and reads[ri] <= r.tick:
+                cash_at.append(float(r.cash(d)))
+                ri += 1
+            for seq, ok, why in r.poll_results():
+                act = seqs.pop(int(seq), None)
+                if act is None:
+                    continue
+                if ok:
+                    bought += 1
+                else:
+                    rejected.append(f"{type(act).__name__}:{why}")
+            ms = r.state
+            side = ms.sides[d]
+            unc = sum(float(c.value) * float(c.money_multiplier) for c in collectables_of(side, d)
+                      if not c.gives_lives)
+            exp = col = 0.0
+            for e in ms.events.events:
+                if e.tick < start or e.player != d:
+                    continue
+                if e.kind is EventKind.COLLECTABLE_EXPIRED:
+                    exp += float(e.data.get("value", 0.0))
+                elif e.kind is EventKind.COLLECTED:
+                    col += float(e.data.get("amount", 0.0))
+            bank = sum(float(t.bank.balance) for t in side.towers.values() if getattr(t, "bank", None) is not None)
+            cash, income = float(r.cash(d)), float(r.income(d))
+        except NativeRequired as e:
+            return EconOutcome(set_key=set_key, verdict="error", note=f"NativeRequired: {e}", lives_before=lives0,
+                               end_tick=int(r.tick), ticks=int(r.tick) - start)
+        self.forks += 1
+        self.ticks += int(r.tick) - start
+        return EconOutcome(set_key=set_key, verdict=verdict, cash=cash, income=income, uncollected=unc, expired=exp,
+                           collected=col, bank=bank, lives_before=lives0,
+                           lives_lost=max(0, lives0 - int(r.lives(d))), dead=verdict == "dead", death_tick=death,
+                           payouts=tuple(p for p in pays if p < r.tick), cash_at_payouts=tuple(cash_at),
+                           round_starts=tuple(rounds), bought=bought, rejected=tuple(rejected),
+                           end_tick=int(r.tick), ticks=int(r.tick) - start, note=note)
 
 
 # ------------------------------------------------------------------------------------------------------------------
