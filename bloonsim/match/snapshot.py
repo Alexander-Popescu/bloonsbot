@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import enum
 import hashlib
@@ -36,13 +37,15 @@ def clone_state(state: "MatchState", *, drop_events: bool = False) -> "MatchStat
 
     ``drop_events=True`` (lighter what-if forks): the clone starts with an empty event log (same ``keep_all``). The
     history never changes the future, so stepping it gives the same states, digest-identical except the log
-    (``state_digest(..., events=False)``)."""
+    (``state_digest(..., events=False)``).
+
+    Never mutates ``state``: the placeholders go on a shallow copy, which is what gets pickled, so a thread reading
+    the original meanwhile (``fast.bridge.state_pack`` on a shared belief state, e10_match11) always sees its real
+    ``config`` / ``events`` / ``action_results``."""
     events, results, config = state.events, state.action_results, state.config
-    state.events, state.action_results, state.config = _EMPTY_LOG, _EMPTY_LIST, _CONFIG_PLACEHOLDER
-    try:
-        c = pickle.loads(pickle.dumps(state, pickle.HIGHEST_PROTOCOL))
-    finally:
-        state.events, state.action_results, state.config = events, results, config
+    shell = copy.copy(state)
+    shell.events, shell.action_results, shell.config = _EMPTY_LOG, _EMPTY_LIST, _CONFIG_PLACEHOLDER
+    c = pickle.loads(pickle.dumps(shell, pickle.HIGHEST_PROTOCOL))
     c.events = type(events)(events=[] if drop_events else list(events.events), keep_all=events.keep_all)
     c.action_results = list(results)
     c.config = config

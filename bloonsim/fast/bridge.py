@@ -1233,7 +1233,9 @@ def _config_of(ms: "MatchState") -> Any:
     """``ms.config``, never None: ``snapshot.clone_state`` parks the config of the state it pickles (None) for the
     pickle's duration, and a think thread cloning a shared belief state (the deferred thinks, the speculation forks)
     let another thread pack that state in the gap (e10_match11: 5 'speculate items error ... max_round' and 5
-    search_error AttributeError). Wait for the clone to put it back (bounded), then fail as before."""
+    search_error AttributeError). Wait for the clone to put it back (bounded), then fail as before. The race is
+    closed at the source now (``clone_state`` pickles a shallow copy and never touches the original); this guard
+    stays as a harmless backstop."""
     cfg = ms.config
     if cfg is not None:
         return cfg

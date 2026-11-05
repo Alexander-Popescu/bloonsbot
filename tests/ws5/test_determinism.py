@@ -80,6 +80,57 @@ def test_clone_and_bytes_round_trip(new_match):
         from_bytes(pickle.dumps(ms))
 
 
+def test_clone_never_mutates_the_original_under_a_concurrent_reader(new_match):
+    """e10_match11: clone_state used to park config = None / empty logs on the ORIGINAL for the pickle's duration,
+    and a thread packing the same shared belief state read None ('max_round'). A reader of the original must never
+    see a placeholder while another thread clones it in a loop."""
+    import threading
+    import time
+
+    from bloonsim.match.snapshot import clone_state_pickle
+
+    m = _run(new_match, 700, every=0)
+    ms = m.state
+    cfg, ev, res = ms.config, ms.events, ms.action_results
+    assert ev.events  # a non-empty log: the empty-log placeholder is distinguishable
+    before = state_digest(ms)
+    ref = state_digest(clone_state_pickle(ms))
+    stop = threading.Event()
+    bad: list[str] = []
+    clones: list = []
+
+    def cloner() -> None:
+        while not stop.is_set():
+            clones.append(clone_state(ms, drop_events=len(clones) % 2 == 1))
+
+    def reader() -> None:
+        while not stop.is_set():
+            if ms.config is not cfg:
+                bad.append(f"config {ms.config!r:.40}")
+            if ms.events is not ev:
+                bad.append("events swapped")
+            if ms.action_results is not res:
+                bad.append("action_results swapped")
+            if bad:
+                return
+
+    ts = [threading.Thread(target=cloner), threading.Thread(target=reader)]
+    for t in ts:
+        t.start()
+    time.sleep(0.5)
+    stop.set()
+    for t in ts:
+        t.join()
+    assert not bad, bad[:3]
+    assert len(clones) >= 2
+    assert state_digest(ms) == before == ref
+    full, light = clones[0], clones[1]
+    assert state_digest(full) == ref and full.config is cfg and full.events is not ev
+    assert full.events.events == ev.events and full.action_results == res and full.action_results is not res
+    assert light.events.events == [] and light.events.keep_all == ev.keep_all
+    assert state_digest(light, events=False) == state_digest(ms, events=False)
+
+
 def test_digest_canonical_types(new_match):
     m = new_match()
     d0 = m.digest()
