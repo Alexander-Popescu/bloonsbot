@@ -1391,7 +1391,12 @@ class AsyncExecutor:
             v = g.drop_reason(self, t, paced=paced)
             if v is not NotImplemented:
                 return v
-        if paced and self.max_age_s is not None:
+        u = getattr(t, "urgency", None)
+        why = str(getattr(u, "why", "") or "")
+        # [E10 match 8] a survival purchase (the scan's / a threat's fix, a reaction) is never stale: the second Sub
+        # the scan chose at round 3 was dropped 3.39 s behind its paced time and the board died two rounds later
+        survival = why.startswith(("fix", "react", "scan"))
+        if paced and self.max_age_s is not None and not survival:
             late = self.pacer.lateness()
             if late > self.max_age_s:
                 age = "" if t.t_decision is None else \

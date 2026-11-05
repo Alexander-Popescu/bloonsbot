@@ -1696,6 +1696,7 @@ class FieldScan:
     forks: int = 0
     ticks: int = 0
     searched: bool = False
+    deep: int = 0  # [E10 match 8] purchases forked again at depth (scan_fix ``deep``)
     error: str = ""  # the no-purchase fork could not run (``ForkOutcome.note`` of an "error" verdict)
 
     @property
@@ -1881,7 +1882,8 @@ def rank_scan_table(state: "MatchState", me: int, candidates: Sequence[Any], cls
 def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[Any], *, horizon: int,
              max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
-             power_over: float | None = None, budget: float | None = None, cls: str | None = None) -> FieldScan:
+             power_over: float | None = None, budget: float | None = None, cls: str | None = None,
+             deep: float = 1.0, deep_top: int = 4) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
@@ -1899,7 +1901,13 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     the window's income plus the eco sell value; a candidate dearer than the cash on hand is forked with the
     shortfall granted to our fork cash at the fork point (bought as soon as the cash is in: an optimistic bound by
     the shortfall's arrival time, the purchase then waits in the fix rung). ``cls`` (:func:`leaker_class`; None =
-    the order given): the table is damage-class ranked (:func:`rank_scan_table`) before the budget's forks."""
+    the order given): the table is damage-class ranked (:func:`rank_scan_table`) before the budget's forks.
+
+    [E10 match 8, owner: "you didn't look to enough depth and chose a terrible upgrade ... don't just do the cheapest
+    upgrade"] ``deep`` > 1: a depth stage. Every holding purchase (else the ``deep_top`` best of the table) is forked
+    again, all at once, over ``deep`` x ``horizon`` (the round's remaining spawns and the next round's), and the choice
+    is the fewest lives lost there (alive before dead), then the cost: never the cheapest holder of the short window
+    alone, and a stall (a power that pushes the leak past the window) never beats a purchase that pops the field."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.decision.search import DefenceCandidate
 
@@ -1916,15 +1924,17 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         else (0, int(res.lost))
     budget = [max(0, int(max_forks))]
 
-    def run_stage(cands: Sequence[Any]) -> list[tuple[Any, ForkOutcome]]:
+    def run_stage(cands: Sequence[Any], h: int | None = None) -> list[tuple[Any, ForkOutcome]]:
+        hz = int(horizon if h is None else h)
         grid = []
         for c in cands:
             if budget[0] <= 0:
                 break
             budget[0] -= 1
-            vf = _scan_forker(_granted(state, me, float(c.cost) - float(cash)), me, gd, horizon, c.actions,
+            vf = _scan_forker(_granted(state, me, float(c.cost) - float(cash)), me, gd, hz, c.actions,
                               strip_attacker=strip_attacker, executor=executor)
-            job = vf.vuln_job(None, None, set_key="scan|" + str(c.label), end_tick=tick + int(horizon))
+            job = vf.vuln_job(None, None, set_key="scan|" + str(c.label) + ("|deep" if h is not None else ""),
+                              end_tick=tick + hz)
             if vf.lookahead:
                 vf.session().prefetch_all([job])
             grid.append((c, vf, job))
@@ -1975,16 +1985,35 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         combos.sort(key=lambda c: float(c.cost))
         outs += run_stage(combos)
     held = [(c, o) for c, o in outs if ok(o)]
+    deep_key: dict[str, tuple] = {}
+    if float(deep) > 1.0 and outs and budget[0] > 0 and not (should_stop is not None and should_stop()):
+        # the depth stage (docstring): the holders, else the best few, forked again over deep x horizon at once
+        pool = held if held else sorted(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))[: max(1, int(deep_top))]
+        if len(pool) > 1:
+            for c, o in run_stage([c for c, _o in pool], int(round(horizon * float(deep)))):
+                deep_key[str(c.label)] = _scan_key(o)
+            res.deep = len(deep_key)
+
+    def dk(c: Any) -> tuple:  # the depth verdict (unforked at depth: judged as the short window's worst case)
+        return deep_key.get(str(c.label), (1, 0))
+
     if held:
-        # the cheapest hold; on a cash tie (the free holds) an ability before a power use before a purchase
+        # the hold that loses least at depth, then the cheapest; on a cash tie (the free holds) an ability before a
+        # power use before a purchase
         pick = held
         if power_over is not None:
             cheap = [x for x in held if not _scarcity(x[0]) and float(x[0].cost) <= float(power_over) + 1e-9]
             if cheap:  # [dec-powers-2] a purchase within the pros' threshold holds: the power use is kept
                 pick = cheap
-        c, o = min(pick, key=lambda x: (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
+        if deep_key:
+            c, o = min(pick, key=lambda x: (dk(x[0]), float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
+        else:
+            c, o = min(pick, key=lambda x: (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
     elif outs:
-        c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
+        if deep_key:
+            c, o = min(outs, key=lambda x: (dk(x[0]), _scan_key(x[1]), float(x[0].cost)))
+        else:
+            c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
         if _scan_key(o) >= base_key:
             return res
     else:

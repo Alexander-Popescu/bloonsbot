@@ -313,7 +313,12 @@ class AutoTargeting:
             if tv.kind != "tower" or tv.type_name in NO_TARGET_TYPES:
                 continue
             sig = (tv.type_name, int(tv.p1), int(tv.p2))
-            if self.seen.get(tv.id) == sig or self.last_round.get(tv.id) == rnd:
+            # once per round per tower, except right after an upgrade (a new sig): [E10 match 8] the Sub's Submerge
+            # upgrade set it to Submerged (no darts) in the same round the mode had been chosen, and nothing switched
+            # it back
+            if self.seen.get(tv.id) == sig or (self.last_round.get(tv.id) == rnd and tv.id in self.seen
+                                               and self.seen[tv.id][0] == sig[0]
+                                               and self.seen[tv.id][1:] == sig[1:]):
                 continue
             due.append((tv, sig))
         if not due:

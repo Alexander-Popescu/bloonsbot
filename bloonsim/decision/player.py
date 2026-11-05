@@ -2722,7 +2722,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                       cash=float(cash), strip_attacker=self.scfg.strip_other,
                       max_forks=int(self._scan_param("max_forks", 40)), combo_top=int(self._scan_param("combo_top", 3)),
                       base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None,
-                      budget=float(budget), cls=cls)
+                      budget=float(budget), cls=cls, deep=float(self._scan_param("deep", 1.0)),
+                      deep_top=int(self._scan_param("deep_top", 4)))
         inp = ThinkInput(kind="scan", tick=int(obs.tick), round=int(obs.round), state=belief, qkind="SCAN",
                          params=params, budget=None, applies_at=int(obs.tick) + latency,
                          fin=dict(t0=time.perf_counter(), cash=float(budget), n=len(cands)))
@@ -5063,6 +5064,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if "burst cancelled" in str(r.reason or "")[:40]:
                     self._kill_burst_cancelled(obs, r)
                 self._enact_release(r.action)
+                # [E10 match 8] the scan's own purchase dropped / failed: not waited for any more (the scan searched
+                # again at once; match 8 waited 800 ticks for a dropped Sub placement)
+                self._scan_acts.discard(repr(r.action))
         for a in m.check_state(obs):
             self._enact_release(a)
         if m.upgrade_checks:
