@@ -366,30 +366,38 @@ def bank_round(balance: float, dep: float, mult: float, cap: float) -> float:
     return min(_interest(bal, float(mult), "trunc"), float(cap))
 
 
-def bank_growth(balance: float, dep: float, mult: float, cap: float, rounds: float) -> float:
+def bank_growth(balance: float, dep: float, mult: float, cap: float, rounds: float, withdraw: bool = False) -> float:
     """What a bank holding ``balance`` gains over ``rounds`` full rounds (:func:`bank_round` compounded; a
-    fractional last round counts its share of that round's gain)."""
+    fractional last round counts its share of that round's gain). ``withdraw`` ([e10_match16] ``econ.withdraw``:
+    actions.bank_rung withdraws a bank at its cap, enact_ui enacts WithdrawBank since 992a0f5): a balance that
+    reaches the cap is cashed out and the bank deposits again from 0 (without it the cap stops the deposits: a 2-3
+    from $0 reaches 5,000 in its 5th round and earned nothing more, under-counting every round past it)."""
     n = max(0.0, float(rounds))
     bal = start = max(0.0, float(balance))
+    out = 0.0
     for _ in range(int(n)):
         nxt = bank_round(bal, dep, mult, cap)
+        if withdraw and nxt >= float(cap) - 1e-6:
+            out, bal = out + nxt, 0.0
+            continue
         if nxt == bal:  # at the cap: no further deposits or interest
             break
         bal = nxt
     frac = n - int(n)
     if frac > 1e-9:
         bal += frac * (bank_round(bal, dep, mult, cap) - bal)
-    return bal - start
+    return out + bal - start
 
 
-def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_rem: float, held: float = 0.0
-               ) -> tuple[float, float]:
+def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_rem: float, held: float = 0.0,
+               withdraw: bool = False) -> tuple[float, float]:
     """(the banana rate of the non-bank farms, the banks' value past H): per bank its balance compounded over
     ``r_rem`` rounds in the engine's order (:func:`bank_round`: deposits, then interest, capped at MaxMoney) from
     what it already holds at H (``held``: the fork's bank balances at H, filled bank by bank; a full bank stops
     depositing until it is withdrawn: engine.collectables.deposit_to_bank caps the balance at MaxMoney), less that
     held balance (V counts it as bank_H), plus the compounding of its IncomeChange (+ic at every round end after H:
-    ic x P_rem x (R_rem - 1) / 2 on top of V's income_H x P_rem)."""
+    ic x P_rem x (R_rem - 1) / 2 on top of V's income_H x P_rem). ``withdraw``: a bank at its cap is cashed out and
+    deposits again (:func:`bank_growth`)."""
     rate = bank = 0.0
     left = max(0.0, float(held))
     for t, a, b in farms:
@@ -400,7 +408,7 @@ def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_r
         take = min(cap, left)
         left -= take
         mult = bank_interest(gd, str(t), int(a), int(b))
-        bank += (bank_growth(take, dep, mult, cap, float(r_rem))
+        bank += (bank_growth(take, dep, mult, cap, float(r_rem), withdraw=withdraw)
                  + ic * float(p_rem) * max(0.0, float(r_rem) - 1.0) / 2.0)
     return rate, bank
 
@@ -836,20 +844,46 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         return eco_value(n, cost=inp.eco[1], income_change=inp.eco[2] * inp.income_mult, payouts=eco_n_pays,
                          p_rem=p_rem)
 
-    def survive(o: Any) -> tuple[bool, str]:
+    farm_ids = {int(f[0]) for f in inp.farms}
+    farm_types = {str(f[1]) for f in inp.farms} | {"BananaFarm"}
+
+    def eco_only(m: EconMove) -> bool:
+        """Every purchase of ``m`` is an eco tower's: a farm placement, a farm's tier / sale / withdrawal."""
+        acts = ((m.action,) if m.action is not None else ()) + tuple(m.then)
+        for a in acts:
+            tid = getattr(a, "tower_id", None)
+            if tid is not None:
+                if int(tid) not in farm_ids:
+                    return False
+            elif str(getattr(a, "tower", getattr(a, "tower_type", ""))) not in farm_types:
+                return False
+        return bool(acts)
+
+    def survive(o: Any, m: EconMove | None = None) -> tuple[bool, str]:
         if o.verdict == "error":
             return False, o.note or "error"
+        hold = outs["hold"]
+        if (o.dead or int(o.lives_lost) > max(int(inp.max_loss), int(hold.lives_lost))) and m is not None \
+                and eco_only(m) and hold.verdict != "error" and not hold.dead \
+                and int(hold.lives_lost) <= int(inp.max_loss):
+            # [e10_match16 t21301] a farm changes no defence (§1 (c): the fork's verdict equals the no-purchase
+            # board's): the hold fork at the same H survives within max_loss, so the move's own death / loss is a
+            # divergence of the fork (wait:farm:bank:1539 V 46,583 'dies t25003' with hold 43,214 alive), not the
+            # move's; the move is valued, the divergence noted
+            notes.append(f"{m.key}: fork {'dies t' + str(o.death_tick) if o.dead else f'loses {o.lives_lost}'} "
+                         f"while hold loses {hold.lives_lost} <= {inp.max_loss}: a farm changes no defence")
+            return True, ""
         if o.dead:
             return False, f"dies t{o.death_tick}"
-        hold_lost = int(outs["hold"].lives_lost)
-        if int(o.lives_lost) > max(int(inp.max_loss), hold_lost):
+        if int(o.lives_lost) > max(int(inp.max_loss), int(hold.lives_lost)):
             return False, f"loses {o.lives_lost} lives"
         return True, ""
 
     hold_o = outs["hold"]
     sv = bool(k.get("sell_value", True))
+    wd = bool(k.get("withdraw", False))
     # [e10_match15] a bank's value past H (its deposits under the cap, the compounding IncomeChange): bank_split
-    rate0, bank0 = bank_split(gd, farms0, r_rem, p_rem, held=float(getattr(hold_o, "bank", 0.0) or 0.0))
+    rate0, bank0 = bank_split(gd, farms0, r_rem, p_rem, held=float(getattr(hold_o, "bank", 0.0) or 0.0), withdraw=wd)
     v_hold = terminal_value(hold_o, rate=rate0, r_rem=r_rem, p_rem=p_rem, collect_rate=cr,
                             income_mult=inp.income_mult, sell=sv) + bank0
     vals.append(MoveValue(EconMove("hold", "hold"), v_hold, hold_o, cached="hold" in inp.cached))
@@ -865,10 +899,10 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         n_left = 0 if m.kind == "wait" else eco_chain(inp.free - m.cost, inp.reserves, eco_cost, inp.eco_quota)
         e = e_of(n_left) if "eco" in k["moves"] else 0.0
         rate_m, bank_m = bank_split(gd, farms_after(farms0, m), r_rem, p_rem,
-                                    held=float(getattr(o, "bank", 0.0) or 0.0))
+                                    held=float(getattr(o, "bank", 0.0) or 0.0), withdraw=wd)
         v = terminal_value(o, rate=rate_m, r_rem=r_rem, p_rem=p_rem,
                            collect_rate=cr, income_mult=inp.income_mult, sell=sv) + bank_m + e
-        ok, why = survive(o)
+        ok, why = survive(o, m)
         if ok and o.rejected:
             ok, why = False, "rejected " + ",".join(o.rejected)
         mv = EconMove(m.kind, m.key, m.cost, m.action, m.label, m.before, m.after, n_left, m.afford_tick, m.then, m.sold)

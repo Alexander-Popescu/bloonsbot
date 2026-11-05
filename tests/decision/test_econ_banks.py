@@ -210,3 +210,96 @@ def test_finish_econ_counts_the_age_from_the_finish_on_an_unchanged_position():
     p = player((launch[0], ((5, "DartMonkey", 0, 0),), 13398.0))  # his board changed
     SearchPlayer._finish_econ(p, NS(tick=41040), ti, NS(answer=v), None)
     assert p._econ.fresh_tick == 40067
+
+
+# ---------------------------------------------------------------------------------------------- e10_match16 item 5
+
+def test_bank_growth_with_withdraw_continues_past_the_cap():
+    """[e10_match16] econ.withdraw (pro.json on; bank_rung withdraws a full bank, enact_ui enacts it): a 2-3 from $0
+    (945 / x1.1 / cap 5,000) 1039, 2182, 3439, 4822, then 5,000 cashed out and 1039 again: 6 rounds 6,039 (5,000
+    without the withdrawal, the cap stopping the deposits)."""
+    from bloonsim.decision import econ as E
+
+    seq = [E.bank_growth(0.0, 945.0, 1.1, 5000.0, n, withdraw=True) for n in range(1, 9)]
+    assert seq == [1039.0, 2182.0, 3439.0, 4822.0, 5000.0, 6039.0, 7182.0, 8439.0]
+    assert E.bank_growth(0.0, 945.0, 1.1, 5000.0, 6) == 5000.0
+
+
+def test_t19409_values_past_h():
+    """[e10_match16 t19409 r17] four 2-0 farms, H at the r19 start (farm_curve p50: 4 rounds left, 17.2 payouts),
+    the bank holding 2,182 at H: the part of V past H (bananas x R_rem x 0.98 + bank_split). The cap under-counted
+    the sell-fund 2-3 by 1,039 (5,239.4 -> 6,278.4 with the withdrawal); the 3-0 (+480/round for $3,200) still
+    beats selling two 2-0s (-840/round) for a 2-3 on these terms, the direct chain (no sale) beats the 3-0."""
+    from bloonsim.decision import econ as E
+
+    gd = _gd()
+    F = "BananaFarm"
+    r_rem = E.rem_rounds(19, 19, 3, E.curve_rem_rounds(19))
+    p_rem = E.rem_payouts(gd, 19, r_rem)
+    assert r_rem == 4 and round(p_rem, 1) == 17.2
+
+    def past_h(farms, held, wd):
+        rate, bank = E.bank_split(gd, farms, r_rem, p_rem, held=held, withdraw=wd)
+        return round(rate * r_rem * 0.98 + bank, 1)
+
+    three = [(F, 3, 0)] + [(F, 2, 0)] * 3
+    sellfund = [(F, 2, 3), (F, 2, 0)]
+    chain = [(F, 2, 3)] + [(F, 2, 0)] * 3
+    assert past_h([(F, 2, 0)] * 4, 0.0, True) == 6585.6
+    assert past_h(three, 0.0, True) == 8467.2
+    assert past_h(sellfund, 2182.0, False) == 5239.4 and past_h(sellfund, 2182.0, True) == 6278.4
+    assert past_h(chain, 2182.0, False) == 8532.2 and past_h(chain, 2182.0, True) == 9571.2
+
+
+def _fake_forker(outs):
+    class VF:
+        def econ_job(self, buys, end, key):
+            return key
+
+        def prefetch(self, jobs):
+            return None
+
+        def fork(self, key):
+            return outs[key]
+
+        def close(self):
+            return None
+
+    return VF()
+
+
+def _out(**kw):
+    base = dict(verdict="econ", dead=False, death_tick=None, lives_lost=0, cash=1000.0, uncollected=0.0, expired=0.0,
+                bank=0.0, income=400.0, sell=0.0, rejected=(), end_tick=26101, ticks=100, note="",
+                round_starts=(20000, 26101), payouts=(19500, 19860), cash_at_payouts=(5400.0, 5800.0))
+    base.update(kw)
+    return NS(**base)
+
+
+def test_a_farm_fork_dying_while_hold_survives_is_not_excluded(monkeypatch):
+    """[e10_match16 t21301] 'wait:farm:bank:1539 46583 x dies t25003' with hold 43214 alive at the same H: a farm
+    changes no defence (§1 (c)), the move is valued (a note says the fork diverged); with hold failing too, or a
+    defence tower's tier dying, the move stays excluded."""
+    from bloonsim.decision import econ as E
+    from bloonsim.decision import vulnfinder as V
+    from bloonsim.match.actions import UpgradeTower
+
+    gd = _gd()
+    farm = E.EconMove("farm", "farm:up:1539:0", 3200.0, UpgradeTower(1539, 0), "BananaFarm#1539 3-0",
+                      before=("BananaFarm", 2, 0), after=("BananaFarm", 3, 0))
+    ace = E.EconMove("farm", "farm:up:65:0", 1800.0, UpgradeTower(65, 0), "Ace", before=None, after=None)
+    inp = E.EconInput(tick=21301, round=19, me=0, cash=5456.0, free=5456.0, reserves=0.0, income=415.0,
+                      income_mult=1.0, farms=((758, "BananaFarm", 3, 0), (1539, "BananaFarm", 2, 0)),
+                      moves=(farm, ace), max_loss=12, knobs={"moves": ("hold", "farm")})
+
+    def run(hold, moved):
+        outs = {"econ:probe": _out(), "econ:hold": hold, "econ:farm:up:1539:0": moved, "econ:farm:up:65:0": moved}
+        monkeypatch.setattr(V, "_scan_forker", lambda *a, **k: _fake_forker(outs))
+        return E.plan(None, gd, inp)
+
+    v = run(_out(cash=5456.0, lives_lost=3), _out(cash=2256.0, dead=True, death_tick=25003))
+    by = {x.move.key: x for x in v.values}
+    assert by["farm:up:1539:0"].ok and not by["farm:up:65:0"].ok and by["farm:up:65:0"].why == "dies t25003"
+    assert any("farm:up:1539:0: fork dies t25003 while hold loses 3 <= 12" in n for n in v.notes)
+    v = run(_out(cash=5456.0, lives_lost=40), _out(cash=2256.0, dead=True, death_tick=25003))  # hold fails too
+    assert not {x.move.key: x for x in v.values}["farm:up:1539:0"].ok
