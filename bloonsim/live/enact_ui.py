@@ -86,7 +86,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.live.actuate import (TOWER_PANEL_CLASSES, GameRefusal, MemCheck, MemoryActionPlanner, ScreenActuator,
-                                   ToggleTracker)
+                                   ToggleTracker, _Meta)
 from bloonsim.live.enact import UNSUPPORTED, MemoryEnactor, Ticket, _r, is_bloon_boost, kind_of
 from bloonsim.match.actions import (ActivatePower, PlaceTower, RejectReason, SellTower, SendBloons, SetTargeting,
                                     UpgradeTower, UseAbility)
@@ -785,9 +785,24 @@ class UIExecutor(AsyncExecutor):
     (``evidence[seq]``, filled by the planner while it plans and runs the order). A :class:`UIAbort` ends the order:
     ``plan: <why>`` when nothing of it was posted (refused), ``ui: <why>`` after input (failed)."""
 
-    def __init__(self, *a: Any, **kw: Any) -> None:
+    #: [enact-housekeep] the worker's idle call (``AsyncExecutor._idle``) at most every ``idle_poll_s`` s
+    idle_poll_s: float | None = 1.0
+
+    def __init__(self, *a: Any, idle_poll_s: float | None = 1.0, **kw: Any) -> None:
+        self.idle_poll_s = idle_poll_s  # before the worker starts (super().__init__)
+        #: [enact-housekeep] the idle step (set by :class:`UIEnactor`: :meth:`UIEnactor.housekeep`)
+        self.on_idle: Callable[[], Any] | None = None
         super().__init__(*a, **kw)
         self.evidence: dict[int, list[dict[str, Any]]] = {}
+
+    def busy(self) -> bool:
+        """An order queued or being enacted (its ticket taken off the queue and not finished yet)."""
+        return bool(self._q.unfinished_tasks) or getattr(self.planner, "cur_ticket", None) is not None
+
+    def _idle(self) -> None:
+        fn = self.on_idle
+        if fn is not None and not self.busy():
+            fn()
 
     def _do(self, s: Any, t: Any) -> None:
         if getattr(s, "kind", None) == UI_STEP:
@@ -844,6 +859,17 @@ class UIScreenActuator(ScreenActuator):
         store = getattr(self.executor, "evidence", None)
         row["evidence"] = (store.pop(int(t.seq), None) if isinstance(store, dict) else None) or []
         return row
+
+    def housekeep_row(self, reason: str, evidence: list[dict[str, Any]], *, ok: bool) -> None:
+        """[enact-housekeep] A ``Housekeep`` row in act.jsonl (the idle enactor closed the rules popup), as
+        ``guard_row`` writes a ``PanelGuard`` one; ``tick`` = the newest frame's; the line on ``echo`` too."""
+        obs = getattr(self._last, "observation", None)
+        tick = int(getattr(obs, "tick", -1)) if obs is not None else -1
+        row = self._row_refused(None, _Meta(-1, tick, False, None), self.clock(), reason)
+        row.update({"kind": "Housekeep", "action": "Housekeep()", "ok": bool(ok), "evidence": list(evidence)})
+        self._write(row)
+        if self.echo is not None:
+            self.echo(reason)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -920,6 +946,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     cur_ticket: Any = field(default=None, repr=False)
     #: how long a Bloon Boost waits for the burst's first send to be queued (submitted right after it)
     burst_peek_s: float = 0.05
+    #: [enact-housekeep] clicks on one rules popup's Continue before :meth:`housekeep` leaves it to the orders' guard
+    housekeep_tries: int = 3
+    _hk_tries: int = field(default=0, init=False, repr=False)
     _held_burst: Any = field(default=None, init=False, repr=False)
     _ev: Any = field(default=None, init=False, repr=False)
 
@@ -1575,6 +1604,40 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             self._wait(lambda s: not any(_path(x) == path and getattr(x, "visible", False)
                                          for x in s.find(cls=cls)), self.ui_wait_s)
         raise UIAbort(f"{what}: {why} still up after {self.guard_rounds} tries", sent=posted)
+
+    def housekeep(self, io: Any) -> dict[str, Any] | None:
+        """[enact-housekeep] The idle executor's step (:meth:`UIExecutor._idle`; e10_match11: CRuleSetPopup stayed up
+        until the first order at tick 1825, the end of round 1). One tree read: a visible :attr:`UINames.rules_popup`
+        over the match HUD (no end screen) has its derived close widget (``Continue``) clicked once, gap
+        ``hud_field``, and its vanishing waited for, as :meth:`_clear` does. Never Escape, never another widget; at
+        most :attr:`housekeep_tries` clicks per popup (a dry run's popup never goes). Returns what was done (one
+        evidence dict) or None (nothing to do)."""
+        snap = self._snapshot()
+        if snap is None or not self._roots(snap, self.names.hud_screen):
+            return None
+        if any(self._roots(snap, c) for c in self.names.end_screens):
+            return None
+        pop = next((p for p in self._popups(snap) if str(getattr(p, "cls", "")) == self.names.rules_popup), None)
+        if pop is None:
+            self._hk_tries = 0
+            return None
+        if self._hk_tries >= int(self.housekeep_tries):
+            return None
+        close = self._close_widget(snap, pop)
+        if close is None or not getattr(close, "enabled", False):
+            return None  # not clickable yet: the next idle call reads again
+        self._hk_tries += 1
+        p = self.pacer
+        if p is not None and getattr(p, "_first", False):  # a dropped order's pending first gap is not ours to wait
+            p._first = p._settled = False
+            p.not_before = None
+        what = f"close {pop.cls} at match start"
+        self._click(io, snap, close, what, gap="hud_field")
+        path, cls = _path(pop), str(getattr(pop, "cls", ""))
+        gone = self._wait(lambda s: not any(_path(x) == path and getattr(x, "visible", False)
+                                            for x in s.find(cls=cls)), self.ui_wait_s)
+        return {"step": what, "popup": cls, "closed": gone is not None, "try": self._hk_tries,
+                "tick": getattr(snap, "tick", None)}
 
     def _run_click(self, io: Any, locate: Callable[[Any], Any], what: str, *, sent_before: bool = False,
                    gap: str | None = "button_to_button") -> bool:
@@ -2405,9 +2468,42 @@ class UIEnactor(MemoryEnactor):
         super().__init__(actuator)
         self.planner = planner
         self.executor = executor
+        executor.on_idle = self.housekeep
 
     def capabilities(self) -> frozenset[str]:
         return UI_KINDS
+
+    def housekeep(self) -> dict[str, Any] | None:
+        """[enact-housekeep] e10_match11: the arena match started under CRuleSetPopup and the first order (tick 1825,
+        the end of round 1) had to close it. Called by the executor's worker when no order came for its
+        ``idle_poll_s`` (about once a second; meant for that thread): nothing while an order is queued or enacted, or
+        the actuator is disarmed; else :meth:`UIActionPlanner.housekeep` (the rules popup's Continue, through the
+        input gate: a dry run's click goes to its ``DryRunBackend``). What it did is one ``Housekeep`` row in
+        act.jsonl and one echo line; returns it (None: nothing to do)."""
+        ex, act = self.executor, self.actuator
+        if ex.busy() or act.disarm_reason() is not None:
+            return None
+        ev: list[dict[str, Any]] = []
+        self.planner.bind_evidence(ev)
+        try:
+            did = self.planner.housekeep(ex.backend)
+        except UIAbort as e:  # nothing clicked (no free point, the window unknown) or the wait after it
+            did = {"step": "close the rules popup at match start", "abort": str(e), "sent": bool(e.sent)}
+        finally:
+            self.planner.bind_evidence(None)
+        if did is None:
+            return None
+        ok = "abort" not in did and bool(did.get("closed"))
+        if "abort" in did:
+            msg = f"enact: rules popup at match start not closed: {did['abort']}"
+        else:
+            msg = (f"enact: closed {did['popup']} at match start (tick {did.get('tick')}, try {did.get('try')})"
+                   if did.get("closed") else
+                   f"enact: clicked {did['popup']} Continue at match start (tick {did.get('tick')}, try "
+                   f"{did.get('try')}): still up after {self.planner.ui_wait_s:g} s")
+        act.housekeep_row(msg, ev, ok=ok)
+        did["reason"] = msg
+        return did
 
     def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False,
                gap_s: float | None = None) -> Ticket:

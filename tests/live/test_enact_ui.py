@@ -2418,3 +2418,107 @@ def test_a_page_chevron_over_an_off_page_send_cell_is_no_blocker_when_locating_i
     snap.cover = _sw("CSpriteButton", "Sell", ("CGameScreen", "x"))
     with pytest.raises(UIAbort, match="drawn over the target"):
         p._clear(None, lambda s: cell, None, "page to PinkGroup1", page_cover_ok=True)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [enact-housekeep] e10_match11: CRuleSetPopup up until the first order at tick 1825 (the end of round 1)
+# ------------------------------------------------------------------------------------------------------------------
+def _hk_rig(rig_factory, **kw):
+    """A rig whose worker never housekeeps on its own (the tests call ``housekeep`` themselves)."""
+    rig = rig_factory(**kw)
+    rig.enactor.executor.on_idle = None
+    return rig
+
+
+def _hk_rows(rig):
+    return [r for r in rig.enactor.actuator.rows if r.get("kind") == "Housekeep"]
+
+
+def test_housekeep_closes_a_visible_rules_popup_once_while_idle(rig_factory):
+    rig = _hk_rig(rig_factory)
+    g = rig.game
+    g.rules_popup = True
+    close = g.widget("Continue")
+    did = rig.enactor.housekeep()
+    assert did is not None and did["closed"] and did["popup"] == "CRuleSetPopup", did
+    assert g.inputs == [("click",) + g.window_of(*_centre(close))], g.inputs
+    assert not g.rules_popup
+    rows = _hk_rows(rig)
+    assert len(rows) == 1 and rows[0]["ok"] and "closed CRuleSetPopup at match start" in rows[0]["reason"]
+    assert any(e.get("step") == "close CRuleSetPopup at match start" for e in rows[0]["evidence"])
+    for _ in range(3):  # no popup any more: nothing clicked, nothing logged
+        assert rig.enactor.housekeep() is None
+    assert len(g.inputs) == 1 and len(_hk_rows(rig)) == 1
+
+
+def test_housekeep_never_presses_escape_and_stops_after_its_tries(rig_factory):
+    """A popup that does not go (a dry run's): its Continue at most ``housekeep_tries`` times, never Escape, never
+    DontShowCheck."""
+    rig = _hk_rig(rig_factory)
+    g = rig.game
+    g.rules_popup = True
+    rig.enactor.planner.ui_wait_s = 0.02
+    keep = g.click
+    g.click = lambda x, y, button="left": g.inputs.append(("click", round(x, 1), round(y, 1)))  # the popup stays
+    try:
+        for _ in range(5):
+            rig.enactor.housekeep()
+    finally:
+        g.click = keep
+    close = g.widget("Continue")
+    assert g.inputs == [("click",) + g.window_of(*_centre(close))] * 3, g.inputs
+    assert all(not r["ok"] and "still up" in r["reason"] for r in _hk_rows(rig))
+
+
+def test_housekeep_does_nothing_while_an_order_is_in_flight(rig_factory):
+    rig = _hk_rig(rig_factory)
+    g = rig.game
+    g.rules_popup = True
+    rig.enactor.planner.cur_ticket = object()  # an order being enacted: its own guard closes the popup
+    try:
+        assert rig.enactor.executor.busy()
+        assert rig.enactor.housekeep() is None
+    finally:
+        rig.enactor.planner.cur_ticket = None
+    assert g.inputs == [] and g.rules_popup and not _hk_rows(rig)
+    r = rig.run(PlaceTower("BananaFarm", 60.0, 100.0))  # as before: the order closes it first
+    assert r.status == "ok", r.reason
+    assert any(str(e.get("step", "")).startswith("close CRuleSetPopup before") for e in evidence_of(r))
+    assert not _hk_rows(rig)
+
+
+def test_housekeep_does_nothing_on_the_end_screen_or_without_the_match_hud(rig_factory):
+    rig = _hk_rig(rig_factory)
+    g = rig.game
+    g.rules_popup, g.end_screen = True, True
+    assert rig.enactor.housekeep() is None
+    g.end_screen = False
+
+    def strip(node):
+        if isinstance(node, dict):
+            for k in ("children", "screens"):
+                if isinstance(node.get(k), list):
+                    node[k] = [strip(c) for c in node[k]
+                               if not (isinstance(c, dict) and c.get("cls") == "CGameHudScreen_Tablet")]
+        return node
+
+    rig.enactor.planner.ui = SimpleNamespace(snapshot=lambda: snapshot_from_json(strip(g.tree()), source="no hud"))
+    assert rig.enactor.housekeep() is None
+    assert g.inputs == [] and g.rules_popup and not _hk_rows(rig)
+
+
+def test_the_idle_worker_closes_the_rules_popup_on_its_own(rig_factory):
+    """The executor's worker calls the housekeeping after ``idle_poll_s`` without an order: the popup goes with no
+    action submitted."""
+    rig = rig_factory()
+    g = rig.game
+    rig.enactor.executor.idle_poll_s = 0.05
+    g.rules_popup = True
+    close = g.widget("Continue")
+    t_end = time.monotonic() + 3.0
+    while g.rules_popup and time.monotonic() < t_end:
+        time.sleep(0.01)
+    assert not g.rules_popup
+    time.sleep(0.2)
+    assert g.inputs == [("click",) + g.window_of(*_centre(close))]
+    assert len(_hk_rows(rig)) == 1

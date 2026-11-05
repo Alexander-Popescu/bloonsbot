@@ -38,7 +38,10 @@ sends pushed every later order 3-11 s back. The rules now:
   burst's input with ``gap_s``, is never superseded). As it goes out, an order whose decision's frame
   (``submit(t_decision=...)``) is older than ``max_frame_age_s`` (default 1 s) is planned again on the newest frame
   instead of being dropped (``AsyncExecutor.replanned``; a ``replan`` row in its gaps); a decision-paced order is
-  never re-planned (its burst was planned from one state; its schedule is authoritative).
+  never re-planned (its burst was planned from one state; its schedule is authoritative). [e10_match11] A purchase
+  (:data:`PURCHASE_KINDS`: place / upgrade / power / targeting / sell) is never stale: it is dropped only when
+  superseded, or refused by the plan (re-planned on the newest frame) at click time (farms 3.98 / 5.69 s and Eco
+  Boost 5.92 / 8.25 s stale behind the routine send chain).
 * a decision-paced order (``gap_s``: the kill burst's schedule, ``live.actuate.burst_gaps``) lands its *commit* (last
   input) on the gap: its inner gaps are pre-sampled and taken off the first (``InputPacer.fit``).
 * ``idle``: nothing queued or posting, and no open verification other than a send's or an aim's.
@@ -81,7 +84,10 @@ tick"): every input an executor posts is spaced from the one before it by a gap 
   before its first input yields to a queued urgent order (it goes back to the front of the routine lane, no input
   posted: ``InputPacer.settle(interrupt=)``); a routine order whose inputs began finishes first. A routine order
   superseded by a newer decision's order with the same ``order_key`` is dropped at that submit (never waits in the
-  queue). The caps (``live.actuate``) count at the first input, so they are unchanged;
+  queue). The caps (``live.actuate``) count at the first input, so they are unchanged. [e10_match11] Inside the
+  routine lane a purchase (and a decision-paced order, so a power's sequence stays whole) goes in ahead of the
+  queued routine sends (not decision-paced; a ``jumped`` row in its gaps names how many), and a routine send still waiting its gap yields to a queued purchase the same way (back
+  behind the queued purchases); a send whose input began finishes its click first;
 * the one floor is :data:`INPUT_FLOOR_S` (one client tick): two inputs never share a tick;
 * every gap of an order is logged on its ticket (``ActionTicket.gaps``: kind, planned s, waited s, source), the
   actuation rows carry them.
@@ -619,7 +625,8 @@ class InputPacer:
                 if interrupt():
                     self.interrupted = True
                     self.log.append({"gap": "yielded", "step": note or "settle",
-                                     "waited_s": round(self.clock() - t0, 4), "note": "an urgent order queued"})
+                                     "waited_s": round(self.clock() - t0, 4),
+                                     "note": "an order ahead of it queued (urgent / purchase)"})
                     return self.clock() - t0
                 rest = target - self.clock()
                 if rest <= 0.0:
@@ -1109,6 +1116,12 @@ DROPPED_PREFIX = "dropped: "
 COLLECT_REACH = 40.0
 #: the reason prefix of an order finished by ``AsyncExecutor.close``
 CLOSED_PREFIX = "executor closed"
+#: [e10_match11] the purchases: never stale (only superseded / refused at click time), ahead of routine sends
+PURCHASE_KINDS: tuple[type, ...] = (PlaceTower, UpgradeTower, ActivatePower, SetTargeting, SellTower)
+
+
+def is_purchase(action: Any) -> bool:
+    return isinstance(action, PURCHASE_KINDS)
 
 
 def order_key(action: Any) -> tuple | None:
@@ -1170,6 +1183,8 @@ class ActionTicket:
     urgency: Urgency | None = None
     #: [live-collect-now] a CollectAt's soonest pickup expiry (s left) at submit (the collect lane's order)
     collect_expiry: float = math.inf
+    #: [e10_match11] a purchase: the queued routine sends it went in ahead of at submit (a ``jumped`` gaps row)
+    jumped: int = 0
 
     @property
     def ok(self) -> bool:
@@ -1332,9 +1347,12 @@ class AsyncExecutor:
         with self._q.mutex:
             full = 0 < self._q.maxsize <= len(self._q.queue)
             if not full:
-                self._insert_locked(t, self.lane(t))
+                t.jumped = self._insert_locked(t, self.lane(t))
         if full:
             self._finish(t, ExecResult(action, False, "queue full"))
+        elif t.jumped:
+            log.info("order seq %d %s (decision %s) queued ahead of %d routine sends", t.seq,
+                     type(action).__name__, decision, t.jumped)
         return t
 
     # ---- [live-priority] the queue lanes (module docstring) ----
@@ -1352,17 +1370,46 @@ class AsyncExecutor:
             return 1
         return 2
 
-    def _insert_locked(self, t: ActionTicket, lane: int, *, front_of_lane: bool = False) -> None:
+    @classmethod
+    def _routine_send(cls, t: Any) -> bool:
+        """[e10_match11] A routine send a purchase goes ahead of: a SendBloons in the routine lane, not decision-paced
+        (a decision-paced send keeps its place in its sequence)."""
+        return (t is not None and isinstance(getattr(t, "action", None), SendBloons)
+                and getattr(t, "gap_s", None) is None and cls.lane(t) == 2)
+
+    @classmethod
+    def _jumper(cls, t: Any) -> bool:
+        """[e10_match11] A routine order that goes in ahead of the queued routine sends: a purchase
+        (:data:`PURCHASE_KINDS`), or a decision-paced order (``gap_s``: the rest of a sequence a purchase may start,
+        e.g. a power then its sends, kept together)."""
+        return (t is not None and cls.lane(t) == 2
+                and (is_purchase(getattr(t, "action", None)) or getattr(t, "gap_s", None) is not None))
+
+    def _insert_locked(self, t: ActionTicket, lane: int, *, front_of_lane: bool = False) -> int:
         """Put ``t`` behind the last queued order of a lane <= ``lane`` (``front_of_lane``: < ``lane``, i.e. ahead of
-        its own lane: a yielded order back at the head of the routine lane). Caller holds ``self._q.mutex``."""
+        its own lane: a yielded order back at the head of the routine lane; a yielded routine send stays behind the
+        queued purchases). [e10_match11] A routine purchase (:meth:`_jumper`) also goes in ahead of the routine sends
+        queued at the lane's tail (:meth:`_routine_send`). Returns the routine sends it went ahead of. Caller holds
+        ``self._q.mutex``."""
         dq = self._q.queue
         i = len(dq)
-        while i > 0 and dq[i - 1] is not None and (self.lane(dq[i - 1]) > lane
-                                                    or (front_of_lane and self.lane(dq[i - 1]) == lane)):
+        jump = lane == 2 and self._jumper(t)
+        send = self._routine_send(t)
+        jumped = 0
+        while i > 0 and dq[i - 1] is not None:
+            o = dq[i - 1]
+            lo = self.lane(o)
+            if lo > lane or (front_of_lane and lo == lane and not (send and self._jumper(o))):
+                pass
+            elif jump and self._routine_send(o):
+                jumped += 1
+            else:
+                break
             i -= 1
         dq.insert(i, t)
         self._q.unfinished_tasks += 1
         self._q.not_empty.notify()
+        return jumped if jump and not front_of_lane else 0
 
     def _routine_superseded(self, t: ActionTicket) -> bool:
         if self.lane(t) != 2 or t.key is None or t.decision is None or t.gap_s is not None:
@@ -1392,6 +1439,14 @@ class AsyncExecutor:
         """An urgent order (lane 1) is waiting in the queue."""
         with self._q.mutex:
             return any(o is not None and self.lane(o) == 1 for o in self._q.queue)
+
+    def _ahead_queued(self, t: ActionTicket) -> bool:
+        """What a routine order still waiting its gap yields to: a queued urgent order, or (``t`` a routine send,
+        [e10_match11]) a queued routine purchase (:meth:`_jumper`)."""
+        send = self._routine_send(t)
+        with self._q.mutex:
+            return any(o is not None and (self.lane(o) == 1 or (send and self._jumper(o)))
+                       for o in self._q.queue)
 
     def _requeue(self, t: ActionTicket) -> None:
         """A yielded routine order back at the head of the routine lane (behind the urgent orders)."""
@@ -1450,6 +1505,54 @@ class AsyncExecutor:
         if e < float(self.COLLECT_MARGIN_S):
             return (f"skipped: pickup expires in {e:.2f} s (< margin {self.COLLECT_MARGIN_S:g} s), "
                     f"{self.clock() - float(t.t_submit):.2f} s after submit")
+        return None
+
+    def collect_cover(self, action: Any, est: Any = None) -> ActionTicket | None:
+        """[e10_match11] The in-flight CollectAt that already covers ``action`` (None: none; then it is queued).
+        e10_match11: the decision re-issued a collect for the same pickup every decision while the first waited in
+        the queue (up to 8.9 s) or verified: 43 of 144 collects failed, most of them "skipped: ... (collected since)"
+        duplicates. The own pickups in reach of ``action`` (newest frame, ``est`` default) are covered by
+        * a queued collect or the running one not yet verifying (it plans its hovers from the newest frame at go
+          time): its point within :data:`COLLECT_REACH` of ``action``'s and every such pickup within reach of its
+          point;
+        * a verifying collect (its hovers done): every such pickup one it hovered (its ``hover pickup <id>`` steps).
+        No pickup in reach: covered by any in-flight collect within reach (it would only be skipped)."""
+        if est is None:
+            est = getattr(self._latest, "estimate", None)
+        board = getattr(getattr(est, "observation", None), "my_board", None)
+        ax, ay = float(action.x), float(action.y)
+        mine = [c for c in (getattr(board, "collectables", None) or ())
+                if math.hypot(float(c.x) - ax, float(c.y) - ay) <= COLLECT_REACH]
+        with self._q.mutex:
+            waiting = [o for o in self._q.queue if o is not None and isinstance(o.action, CollectAt)]
+        verifying = [p for p in list(self._verifying) if isinstance(p.ticket.action, CollectAt)
+                     and not p.ticket.done.is_set()]
+        hovered_t = {id(p.ticket) for p in verifying}
+        cur = self._current
+        if cur is not None and isinstance(cur.action, CollectAt) and not cur.done.is_set() \
+                and id(cur) not in hovered_t and all(o is not cur for o in waiting):
+            waiting.append(cur)
+        for o in waiting:
+            bx, by = float(o.action.x), float(o.action.y)
+            if math.hypot(bx - ax, by - ay) <= COLLECT_REACH and \
+                    all(math.hypot(float(c.x) - bx, float(c.y) - by) <= COLLECT_REACH for c in mine):
+                return o
+        for p in verifying:
+            bx, by = float(p.ticket.action.x), float(p.ticket.action.y)
+            if not mine:
+                if math.hypot(bx - ax, by - ay) <= COLLECT_REACH:
+                    return p.ticket
+                continue
+            ids = set()
+            for s in p.steps:
+                note = str(getattr(s, "note", "") or "")
+                if note.startswith("hover pickup "):
+                    try:
+                        ids.add(int(note.split()[2]))
+                    except (IndexError, ValueError):
+                        pass
+            if all(int(c.id) in ids for c in mine):
+                return p.ticket
         return None
 
     def observe(self, s: Any) -> list[ActionTicket]:
@@ -1545,9 +1648,24 @@ class AsyncExecutor:
                 self._cv.wait(min(rest, 0.05))
         return None
 
+    #: [enact-housekeep] s without an order after which the worker calls :meth:`_idle` (None: it blocks on the queue)
+    idle_poll_s: float | None = None
+
+    def _idle(self) -> None:
+        """Called on the worker thread after ``idle_poll_s`` without an order (``live.enact_ui.UIExecutor``: the
+        enactor's housekeeping, the rules popup closed at match start)."""
+
     def _worker(self) -> None:
         while True:
-            t = self._q.get()
+            try:
+                t = self._q.get(timeout=self.idle_poll_s) if self.idle_poll_s else self._q.get()
+            except queue.Empty:
+                if not self._stop:
+                    try:
+                        self._idle()
+                    except Exception:  # noqa: BLE001 - never kill the worker
+                        log.exception("idle hook failed")
+                continue
             try:
                 if t is None or self._stop:
                     if t is not None:
@@ -1585,7 +1703,10 @@ class AsyncExecutor:
         # [E10 match 8] a survival purchase (the scan's / a threat's fix, a reaction) is never stale: the second Sub
         # the scan chose at round 3 was dropped 3.39 s behind its paced time and the board died two rounds later
         survival = why.startswith(("fix", "react", "scan"))
-        if paced and self.max_age_s is not None and not survival:
+        # [e10_match11] a purchase is never stale either: superseded (below) or refused by its plan on the newest
+        # frame at click time (``_replan_if_old``), never by age alone (farms 3.98 / 5.69 s, Eco Boost 5.92 / 8.25 s
+        # stale behind the routine send chain; the stale rule stays for sends: an old eco send is pointless)
+        if paced and self.max_age_s is not None and not survival and not is_purchase(t.action):
             late = self.pacer.lateness()
             if late > self.max_age_s:
                 age = "" if t.t_decision is None else \
@@ -1644,6 +1765,8 @@ class AsyncExecutor:
         # the gap since the previous order's last input: waited before this order's first input (planning, the
         # conflict wait and the frame wait count toward it)
         self.pacer.begin(t.action, gap_s=t.gap_s, t_ready=t.t_submit, urgency=t.urgency)
+        if t.jumped:  # [e10_match11] the act.jsonl row shows the purchase went in ahead of the queued sends
+            self.pacer.note(gap="jumped", sends=int(t.jumped), note=f"queued ahead of {t.jumped} routine sends")
         why = self.drop_reason(t, paced=True)
         if why is not None:
             self._drop(t, why)
@@ -1667,9 +1790,10 @@ class AsyncExecutor:
             self.pacer.fit(steps)
         # the order's paced gap is waited now; then it goes, unless a newer decision superseded it meanwhile, it fell
         # behind its paced time, or its decision's frame is old: re-planned from the newest frame
-        # [live-priority] a routine order's sampled gap yields to an urgent order queued meanwhile (no input posted)
+        # [live-priority] a routine order's sampled gap yields to an urgent order queued meanwhile (no input posted);
+        # [e10_match11] a routine send's also to a queued purchase
         yields = self.lane(t) == 2 and t.gap_s is None
-        self.pacer.settle("paced", interrupt=self._urgent_queued if yields else None)
+        self.pacer.settle("paced", interrupt=(lambda: self._ahead_queued(t)) if yields else None)
         if yields and self.pacer.interrupted:
             self._requeue(t)
             return
