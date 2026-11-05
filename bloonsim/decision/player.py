@@ -990,10 +990,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             try:
                 belief = self._belief("kill")  # the scrubbed belief state (B4a: never the match's own state)
                 warm_caches(belief, gd)
-                lattice_for_state(belief, obs.player, gd, cash=float(obs.me.cash or 0.0),
-                                  income=float(obs.me.income or 0.0), spacing_options=self.scfg.kill_finder_spacings,
-                                  horizon_s=self.scfg.kill_horizon_s, max_pairs=self.scfg.kill_finder_pairs,
-                                  prior=self.behaviour.plan_prior).plans(self.scfg.kill_finder_plans)
+                lattice_for_state(belief, obs.player, gd, **self._own_lattice_kw(dict(
+                    cash=float(obs.me.cash or 0.0), income=float(obs.me.income or 0.0),
+                    spacing_options=self.scfg.kill_finder_spacings, horizon_s=self.scfg.kill_horizon_s,
+                    max_pairs=self.scfg.kill_finder_pairs, prior=self.behaviour.plan_prior))
+                ).plans(self.scfg.kill_finder_plans)
                 if self.scfg.defence and self.scfg.vuln_finder:
                     from bloonsim.decision.bounds import boost_mode
                     from bloonsim.decision.reactions import reaction_catalogue_cached
@@ -1010,7 +1011,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                         opponent=True, me=me, cash=cp.cash, income=cp.income_hi, belief=self.model,
                         spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans, max_variants=cfg.vuln_variants,
                         max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
-                        minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4))),
+                        minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4)),
+                        **self._boost_variants_kw()),
                         tick=obs.tick)
                     refs, dead, notes = dict(self._refs), dict(self._dead_refs), list(self.notes)
                     try:
@@ -1066,6 +1068,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             raise RuntimeError("SearchPlayer.act called before reset")
         self._ingest(obs)
         self._enact_apply(obs)  # [dec-reactions] the enactor's results since the last act (live only)
+        self._power_step(obs)  # [dec-powers] both sides' powers: the global lock, the change lines
         if self._heads is None:
             from bloonsim.decision.reactions import IntervalHeads
 
@@ -1225,6 +1228,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     row["reactions"] = dict(v.reactions)
         k = self._kill
         row["order"] = None if k is None else {"label": k.label, "issued": k.issued, "left": len(k.sends)}
+        if self.behaviour.get("powers.log", False):  # [dec-powers] both sides' powers, every decision
+            row["powers"] = self.power_row(obs)
+            if k is not None:
+                row["order"]["boost"] = (k.power if k.boost else None) if not k.boosted else f"{k.power} fired"
+                row["order"]["schedule"] = [list(x) for x in k.schedule[:24]]
+                if k.waiting:
+                    row["order"]["waiting"] = k.waiting
+            if getattr(self, "burst_out", None):
+                row["burst"] = [list(x) for x in self.burst_out]
         row["sends_out"] = sum(1 for p in out if p.kind == "send")
         row["busy"] = bool(self._kill_busy)
         locked = self._locked_sets()
@@ -1963,10 +1975,117 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         """A LATTICE query (``rushes.lattice_for_state(state, sender, gd, **kw)``): the ``Lattice``. [dec-rush] Our
         own lattice (the kill gate, the kill think, the kill curve) leaves out the sets the game refused as locked
         (:meth:`_locked_sets`): no rush is planned from a send the game will not take."""
-        locked = self._locked_sets() if self._me is not None and int(sender) == int(self._me) else frozenset()
+        own = self._me is not None and int(sender) == int(self._me)
+        locked = self._locked_sets() if own else frozenset()
         if locked:
             kw = {**kw, "exclude": locked}
+        if own:
+            kw = self._own_lattice_kw(kw)
         return self._query("LATTICE", state, {"sender": int(sender), **kw}, tick=tick).answer.lattice
+
+    # ------------------------------------------------------------------ [dec-powers] powers in the kill and the scan
+    def _boost_variants_kw(self) -> dict[str, Any]:
+        """Behaviour key ``powers.boost_variants`` (pro.json): a Bloon Boost variant of a loadout
+        (BloonPower_ImprovedBoost: E10 match 4's) is that player's Bloon Boost in the lattices and the forks; absent =
+        BloonPower_Boost only (the rule before)."""
+        return {"boost_variants": True} if self.behaviour.get("powers.boost_variants", False) else {}
+
+    def _boost_name(self, obs: Any = None) -> str:
+        """Our Bloon Boost power's name: with ``powers.boost_variants`` the loadout's (``rushes.BOOST_POWERS``, from
+        the Observation's power trackers), else ``power_names.bloon_boost`` (BloonPower_Boost)."""
+        name = self.cfg.power_names.bloon_boost
+        if not self._boost_variants_kw():
+            return name
+        from bloonsim.decision.rushes import boost_power_of_names
+
+        powers = getattr(getattr(obs, "me", None), "powers", None) or ()
+        return boost_power_of_names([p.power for p in powers], self._gd_()) or name
+
+    def _power_step(self, obs: "Observation") -> None:
+        """[dec-powers] Both sides' powers at this decision (the Observation's trackers: type, uses left, cooldown
+        left): the row :meth:`power_row` (in the kill scan's row every decision), a ``powers:`` order line whenever a
+        power's uses or readiness changed, and the tick of our last power use (a use left fewer: the rules' global
+        power lock, ``PowerGlobalCooldown`` 4 s in Arena, follows it; the Observation has no lock field)."""
+        #: this decision's burst inputs with their intended ticks ((tick, kind, name); ``SendPlanAction._emit_burst``):
+        #: the data the live executor paces the kill order's inputs by
+        self.burst_out: list[tuple[int, str, str]] = []
+        cur = {}
+        for side, pv in (("me", obs.me.powers), ("them", obs.opponent.powers)):
+            cur[side] = tuple((str(p.power), int(p.uses_left), round(float(p.ready_in), 1)) for p in (pv or ()))
+        prev = getattr(self, "_power_prev", None)
+        if prev is not None:
+            was = {n: u for n, u, _ in prev.get("me", ())}
+            if any(n in was and u < was[n] for n, u, _ in cur["me"]):
+                self._power_used_tick = int(obs.tick)
+        ready = {s: tuple((n, u, r <= 0.0) for n, u, r in cur[s]) for s in cur}
+        if self.behaviour.get("powers.log", False) and (prev is None or ready != getattr(self, "_power_ready", None)):
+            def txt(rows: Sequence[tuple[str, int, float]]) -> str:
+                return ", ".join(f"{n.split('_', 1)[-1]} {u} left " + ("ready" if r <= 0 else f"in {r:.1f}s")
+                                 for n, u, r in rows) or "none"
+
+            lock = self._power_lock_left(obs)
+            self.orders.append(f"t{obs.tick} r{obs.round} powers: ours {txt(cur['me'])}"
+                               + (f" (global lock {lock:.1f}s)" if lock > 0 else "") + f"; his {txt(cur['them'])}")
+        self._power_prev, self._power_ready = cur, ready
+
+    def _power_lock_left(self, obs: "Observation") -> float:
+        """Seconds of the rules' global power lock left after our last power use (0 when none is known)."""
+        t = getattr(self, "_power_used_tick", None)
+        if t is None:
+            return 0.0
+        gcd = float(getattr(self._gd_().rules, "power_global_cooldown", 0.0) or 0.0)
+        return max(0.0, gcd - (int(obs.tick) - int(t)) * float(self._dt()))
+
+    def power_row(self, obs: "Observation") -> dict[str, Any]:
+        """Both sides' powers (name, uses left, seconds to ready) and our global lock left: the kill scan row's."""
+        prev = getattr(self, "_power_prev", None) or {}
+        return {"me": [list(r) for r in prev.get("me", ())], "them": [list(r) for r in prev.get("them", ())],
+                "lock": round(self._power_lock_left(obs), 2), "boost": self._boost_name(obs)}
+
+    def _kill_reactions(self) -> tuple[str, ...]:
+        """The opponent's reactions the kill forks model (``SearchConfig.kill_finder_reactions``) and, with behaviour
+        ``kill.his_powers``, ``powers``: every other defensive power of his (E10 match 4: Exploding Mega Pineapples,
+        15 uses; the reaction set ignored it) at the reaction delay or when ready (``killfinder`` "powers")."""
+        out = tuple(r.strip() for r in self.scfg.kill_finder_reactions.split(",") if r.strip())
+        if self.behaviour.get("kill.his_powers", False) and "powers" not in out:
+            out = out + ("powers",)
+        return out
+
+    def _kill_variant_kw(self, lat: Any) -> dict[str, Any]:
+        """The kill think's power / modifier steps (``killfinder.find_kill``): behaviour ``kill.variants`` (N > 0:
+        the N closest plans again with our boost and the camo / regrow modifiers, ``Lattice.variant_plans``) and
+        ``kill.boost_twin`` (a boosted kill is replaced by its unboosted twin when that kills no later). None: {}."""
+        out: dict[str, Any] = {}
+        n = int(self.behaviour.get("kill.variants", 0) or 0)
+        if n > 0 and lat is not None and hasattr(lat, "variant_plans"):
+            out.update(variants=lat.variant_plans, variant_top=n)
+        if self.behaviour.get("kill.boost_twin", False):
+            out["boost_twin"] = True
+        return out
+
+    def _burst_mode(self) -> str:
+        """Behaviour key ``kill.burst`` (pro.json "pro"): our kill lattice's pair compositions in the pros' order (the
+        MOAB-class send first), its all-out spacing replaced by the pros' gaps (``human``: ``decision.burst``), the
+        kill order issued as one burst (the boost just before the sends, never alone; the schedule as data for the
+        executor). Absent = the rule before."""
+        return str(self.behaviour.get("kill.burst", "") or "")
+
+    def _own_lattice_kw(self, kw: dict[str, Any]) -> dict[str, Any]:
+        """Our kill lattice's options under the pro keys (none: ``kw`` unchanged): ``kill.burst`` "pro" (pair order,
+        ``allout`` -> ``human``), ``kill.board_camo`` (no camo variant against a board whose every popping tower sees
+        camo), ``powers.boost_variants``."""
+        out = dict(kw)
+        if self._burst_mode() == "pro":
+            out["order"] = "pro"
+            sp = out.get("spacing_options")
+            if isinstance(sp, str):
+                items = [s.strip() for s in sp.split(",") if s.strip()]
+                out["spacing_options"] = ",".join(dict.fromkeys("human" if s in ("allout", "burst") else s
+                                                                for s in items))
+        if self.behaviour.get("kill.board_camo", False):
+            out["board_camo"] = True
+        out.update(self._boost_variants_kw())
+        return out
 
     def _locked_sets(self) -> frozenset[str]:
         """[dec-rush] The bloonsets the live game refused as locked (``send_locked`` from the UI tree) and that are
@@ -2058,6 +2177,51 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         and the player bound to a match (the belief the fork starts from)."""
         return bool(self.behaviour.get("scan.on", False)) and bool(self.scfg.defence) and self._match is not None
 
+    def _scan_powers_on(self) -> bool:
+        """Behaviour key ``scan.powers`` (pro.json): the survival scan's purchase search also tries our ready defensive
+        powers and tower abilities (:meth:`_power_candidates`); absent = purchases only (the rule before)."""
+        return bool(self.behaviour.get("scan.powers", False))
+
+    def _power_candidates(self, obs: "Observation", belief: Any) -> list[Any]:
+        """[dec-powers] The survival scan's free holds (cost 0 cash, a power use or an ability): each defensive power
+        of ours (Tower / Track category, self-targeted, run natively by the forks) with a use left, off cooldown now
+        (the Observation's ``ready_in``; a power cooling down is never offered) and no global power lock left, placed
+        track powers at ``reactions.track_point`` (the policy's spot near the exit of our sent route); and every ready
+        ability of our towers together (``abilities``). Labels ``power:<name>`` / ``abilities``; ``kind`` "power" /
+        "ability" (the scan prefers an ability, then a power, then a purchase: ``vulnfinder.scan_fix``)."""
+        from bloonsim.decision.reactions import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
+        from bloonsim.decision.search import DefenceCandidate
+        from bloonsim.fast.powers import native_power
+        from bloonsim.match.actions import ActivatePower, UseAbility
+
+        gd = self._gd_()
+        me = obs.player
+        out: list[Any] = []
+        if self._power_lock_left(obs) <= 0.0 and not self._pending_kind("power"):
+            sd = belief.sides[me]
+            for pv in obs.me.powers or ():
+                pd = gd.powers.get(pv.power)
+                if pd is None or pd.category not in DEFENSIVE_CATEGORIES or pd.targeting_side not in ("Self", ""):
+                    continue
+                if int(pv.uses_left) <= 0 or float(pv.ready_in) > 0.0 or not native_power(gd, pv.power):
+                    continue
+                if pd.placement_mode == "Tower":
+                    pt = track_point(gd, sd.map_name, sd.map_side, pv.power, float(ReactionConfig().track_fraction))
+                    if pt is None:
+                        continue
+                    act: Any = ActivatePower(pv.power, x=pt[0], y=pt[1])
+                elif pd.placement_mode in ("InstantUse", ""):
+                    act = ActivatePower(pv.power)
+                else:
+                    continue
+                out.append(DefenceCandidate(actions=(act,), cost=0.0, label=f"power:{pv.power.split('_', 1)[-1]}",
+                                            kind="power"))
+        abil = tuple(UseAbility(int(t.id), int(s)) for t in self._my_towers(obs) if t.kind == "tower"
+                     for s, left in (t.ability_ready or ()) if float(left) <= 0.0)
+        if abil:
+            out.insert(0, DefenceCandidate(actions=abil, cost=0.0, label="abilities", kind="ability"))
+        return out
+
     def _scan_param(self, key: str, default: Any) -> Any:
         v = self.behaviour.get(f"scan.{key}")
         return default if v is None else v
@@ -2068,9 +2232,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         towers = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2))
                               for t in (obs.my_board.towers or ()) if t.kind == "tower"))
         q = obs.my_board.incoming_sends
+        kinds = ("place", "upgrade", "sell")
+        extra: tuple = ()
+        if self._scan_powers_on():
+            # [dec-powers] a power use / an ability changes the forecast too; the scan's own pending ones are waited for
+            kinds = kinds + ("power", "react")
+            extra = (tuple((p.power, int(p.uses_left), float(p.ready_in) <= 0.0) for p in (obs.me.powers or ())),
+                     tuple(sorted((int(t.id), int(s), float(left) <= 0.0) for t in (obs.my_board.towers or ())
+                                  if t.kind == "tower" for s, left in (t.ability_ready or ()))))
         return (int(obs.round), towers, int(obs.me.lives or 0), len(self.field_sends or ()),
-                len(q) if q is not None else -1,
-                tuple(sorted(repr(p.action) for p in self._pending if p.kind in ("place", "upgrade", "sell"))))
+                len(q) if q is not None else -1) + extra + (
+                tuple(sorted(repr(p.action) for p in self._pending if p.kind in kinds)),)
 
     def _scan_field_text(self, obs: "Observation") -> str:
         from bloonsim.decision.features import bloon_rbe
@@ -2197,6 +2369,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         belief = self._belief()
         cands = self._defence_candidates(obs, belief, cap=cash, limit=int(self._scan_param("candidates", 24)))
+        if self._scan_powers_on():
+            cands = self._power_candidates(obs, belief) + list(cands)  # [dec-powers] the holds that cost no cash
         latency = int(self._scan_param("latency_ticks", self.scfg.rush_latency_ticks))
         tk = ticket("scan", int(obs.tick), int(obs.tick) + latency)
         params = dict(me=obs.player, candidates=cands, horizon=int(cur.horizon), max_loss=int(cur.max_loss),
@@ -2364,10 +2538,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         params = dict(
             side=1 - me, plans=plans, refine_forks=0, robust=cfg.kill_finder_robust,
             prune_margin=cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None,
-            sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
-            reactions=tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip()),
+            sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin, reactions=self._kill_reactions(),
             assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other, escalate=cfg.fork_escalate,
-            **self._defender_model(obs), attacker_cash=cash + n_max * income, **self._shadow_arg())
+            **self._defender_model(obs), attacker_cash=cash + n_max * income, **self._shadow_arg(),
+            **({"boost_twin": True} if self.behaviour.get("kill.boost_twin", False) else {}))
         fin = dict(rec=rec, levels=levels, level_of=level_of, plans=plans, pays=tuple(first.pays), cash=cash,
                    income=income, hold_sig=self._kill_pending_sig(obs),
                    regime=live_regime(self.model, cfg) if self.model is not None else "", base=self._base_hash(),
@@ -2442,7 +2616,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         # the fields the kill gate's signature never read are optional (tests plant partial observations)
         powers = getattr(obs.me, "powers", None) or ()
         tb = next((p for p in powers if p.power == names.tower_boost), None)
-        bb = next((p for p in powers if p.power == names.bloon_boost), None)
+        bbn = self._boost_name(obs)
+        bb = next((p for p in powers if p.power == bbn), None)
         lives = obs.opponent.lives
         if lives is None and m is not None:
             lives = m.lives
@@ -2678,7 +2853,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._optype_grant = {"tick": int(obs.tick), "type": ctype, "want_forks": int(want_f),
                                   "forks": int(forks), "ticks": ticks}
         self._reserve("kill", forks, ticks)
-        reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
+        reactions = self._kill_reactions()
         ev = self._event_rec is not None and self._event_rec.get("tick") == obs.tick
         params = dict(
             side=1 - me, plans=plans, refine_forks=cfg.kill_finder_refine, robust=cfg.kill_finder_robust,
@@ -2686,7 +2861,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin, reactions=reactions,
             assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other, expand=lat.siblings,
             escalate=cfg.fork_escalate, **self._defender_model(obs),
-            attacker_cash=gate.attacker_cash if gate is not None else None, **self._shadow_arg())
+            attacker_cash=gate.attacker_cash if gate is not None else None, **self._shadow_arg(),
+            **self._kill_variant_kw(lat))
         fin = dict(rec=rec if opp_cash_kill is not None else None, opp_cash_kill=opp_cash_kill, gate=gate, cash=cash,
                    regime=live_regime(self.model, cfg),  # the defender's cash in the forks (reports only)
                    event=event, sig=sig, event_rec=self._event_rec, base=self._base_hash(), t0=time.perf_counter())
@@ -3231,7 +3407,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             opponent=True, me=me, cash=opp_cash, income=cp.income_hi, belief=self.model,
             spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans, max_variants=cfg.vuln_variants,
             max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
-            minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4)), **typed),
+            minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4)), **typed,
+            **self._boost_variants_kw()),
             tick=obs.tick).answer.plans  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
         cands = self._defence_candidates(obs, belief)
         tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
@@ -3611,7 +3788,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         # the policy state, the armed set's cash need, our cash and the last baseline's allowance move within a
         # decision (a think applies, the policy fires): read per call, as before
         return {KILL: kill_signature(obs, opp_lives=k["opp_lives"], opp_activations=acts, opp_cash=ocash,
-                                     own_cash=cash, bloon_boost=self.cfg.power_names.bloon_boost, buckets=b,
+                                     own_cash=cash, bloon_boost=self._boost_name(obs), buckets=b,
                                      opp_ready=k["opp_ready"], regime=regime, keys=k["obs_keys"]),
                 THREAT: threat_signature(obs, opp_activations=acts, opp_cash=ocash, opp_income=oinc, own_cash=cash,
                                          waves_seen=self.verdicts.waves_seen,
@@ -3635,7 +3812,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         return ForkParams(
             me=int(obs.player),
             kill=dict(sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
-                      reactions=tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip()),
+                      reactions=self._kill_reactions(),
                       assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other,
                       escalate=cfg.fork_escalate, **self._defender_model(obs)),
             vuln=dict(sim_s=cfg.threat_sim_s, attacker_cash=live_cash(self.model, cfg) if self.model else None,
@@ -3655,10 +3832,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.verdicts import log_bucket, powers_key
 
         cfg = self.scfg
-        lat = lattice_for_state(belief, obs.player, self._gd_(), cash=cash, income=float(obs.me.income or 0.0),
-                                spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
-                                max_pairs=cfg.kill_finder_pairs, prior=self.behaviour.plan_prior)
-        bb = self.cfg.power_names.bloon_boost
+        lat = lattice_for_state(belief, obs.player, self._gd_(), **self._own_lattice_kw(dict(
+            cash=cash, income=float(obs.me.income or 0.0), spacing_options=cfg.kill_finder_spacings,
+            horizon_s=cfg.kill_horizon_s, max_pairs=cfg.kill_finder_pairs, prior=self.behaviour.plan_prior)))
+        bb = self._boost_name(obs)
         key = (int(obs.round), log_bucket(cash, 1.05), log_bucket(float(obs.me.income or 0.0), 1.05),
                powers_key(obs.me.powers, self.scfg.verdict_ready_slack_s, only_ready=(bb,)))
         cur = self._vc_lists.get("kill")
@@ -3680,11 +3857,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         me = obs.player
         ocash = live_cash(self.model, cfg)
         oinc = self.model.income_hi(belief)
-        pw = power_avail_from_belief(self.model, int(belief.tick), boost_mode(cfg))
+        bv = self._boost_variants_kw()
+        pw = power_avail_from_belief(self.model, int(belief.tick), boost_mode(cfg), variants=bool(bv))
         lat = lattice_for_state(belief, 1 - me, gd, cash=ocash, income=oinc, powers=pw,
                                 spacing_options=cfg.vuln_spacings, max_variants=cfg.vuln_variants,
                                 max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s,
-                                prior=self.behaviour.plan_prior)
+                                prior=self.behaviour.plan_prior, **bv)
         ready = None if pw is None or pw.bloon_boost_ready_in is None else pw.bloon_boost_ready_in <= 0.0
         key = (int(obs.round), log_bucket(ocash, 1.05), log_bucket(oinc, 1.05), ready)
         cur = self._vc_lists.get("threat")
@@ -3982,7 +4160,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         plan = res.best.plan
         cost = float(res.best.cost)
         if plan.boost_index() is not None:
-            pv = self._power_views(obs).get(self.cfg.power_names.bloon_boost)
+            pv = self._power_views(obs).get(self._boost_name(obs))
             if pv is None or pv.uses_left <= 0:
                 return "its Bloon Boost is no longer available"
         f = res.funding or {}
@@ -4067,7 +4245,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         (:meth:`.actions.SendPlanAction.from_plan`); ``gate`` is the verdict that licenses it. Opens the option
         (its start row; ``obs`` for the round, else the tick alone)."""
         a = SendPlanAction.from_plan(plan, tick, int(round(self.scfg.kill_order_s / self._dt())), gate=gate,
-                                     source=source, sells=sells)
+                                     source=source, sells=sells, burst=self._burst_mode(),
+                                     power=self._boost_name(obs))
         k = a.order
         self._option_row(obs if obs is not None else _TickView(int(tick), 0), "start", "send_plan", a.key, gate,
                          f"{len(k.sends)} sends" + (f", {len(k.sells)} sells first" if k.sells else "")

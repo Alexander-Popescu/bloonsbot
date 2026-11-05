@@ -511,7 +511,9 @@ class VulnForker(KillFinder):
             for i, (so, t) in enumerate(zip(plan.sends, plan.purchase_ticks)):
                 ev.append((t, i, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow), ("send", i)))
             if plan.boost_tick is not None:
-                ev.append((plan.boost_tick, len(plan.sends), ActivatePower(BLOON_BOOST), ("boost", 0)))
+                # [dec-powers] the attacker's own boost power (KillFinder.boost_power: a variant in its loadout)
+                ev.append((plan.boost_tick, len(plan.sends), ActivatePower(getattr(self, "boost_power", BLOON_BOOST)),
+                           ("boost", 0)))
         eco_rows = getattr(self, "_eco", ())
         if eco_rows:  # the opponent's eco stream (set_eco_stream): until the plan's last purchase
             cut = end if plan is None else (plan.purchase_ticks[-1] if plan.purchase_ticks else start - 1)
@@ -1548,27 +1550,30 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
 # candidates from the belief, and the checkpoint judge (B9: checkpoints consume the finder's verdict)
 # ------------------------------------------------------------------------------------------------------------------
 
-def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest") -> Any:
+def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest", *, variants: bool = False) -> Any:
     """The opponent's Bloon Boost for the rush lattice from the interval belief (``OpponentBelief.powers``: uses
     left, ready time: ``mode`` "earliest" = the earliest possible (worst case), "certain" = the latest, i.e. only
     once it is surely off cooldown: ``bounds.OpponentCashModel.powers``); None when the belief has no power view
-    (the state's trackers are used)."""
-    from bloonsim.analysis._core import BLOON_BOOST
-    from bloonsim.decision.rushes import PowerAvail
+    (the state's trackers are used). ``variants`` [dec-powers]: a boost variant of his loadout counts too
+    (``rushes.BOOST_POWERS``: BloonPower_ImprovedBoost); False = BloonPower_Boost only (the rule before)."""
+    from bloonsim.decision.rushes import BOOST_POWERS, PowerAvail
 
     if belief is None or not hasattr(belief, "powers") or not callable(belief.powers):
         return None
-    for pb in belief.powers(int(tick)):
-        if pb.power == BLOON_BOOST:
-            ready = pb.ready_in_hi if mode == "certain" else pb.ready_in_lo
-            return PowerAvail(float(ready) if pb.uses_left > 0 else None)
+    views = list(belief.powers(int(tick)))
+    for name in (BOOST_POWERS if variants else BOOST_POWERS[:1]):  # [dec-powers] Bloon Boost or a variant
+        for pb in views:
+            if pb.power == name:
+                ready = pb.ready_in_hi if mode == "certain" else pb.ready_in_lo
+                return PowerAvail(float(ready) if pb.uses_left > 0 else None, name)
     return PowerAvail(None)
 
 
 def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
                    belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
                    max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest",
-                   minimal: bool = False, cheap: int | None = None, prior: Any = None) -> list[RushPlan]:
+                   minimal: bool = False, cheap: int | None = None, prior: Any = None,
+                   boost_variants: bool = False) -> list[RushPlan]:
     """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with ``cash`` (the
     cash model's estimate, :mod:`.bounds`; the belief's upper bound with ``SearchConfig.cash_bound="worst_case"``)
     and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`).
@@ -1580,12 +1585,15 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
     for the planner's checkpoint judge (its stored lines were searched without them). With ``minimal`` also the
     ``cheap`` cheapest single-class plans (``rushes.Lattice.cheap_plans``; None = ``bounds.json``
     ``lattice_policy.cheap_kills``, 4): the $125 1xZebraSpaced1 / $250 2xZebraSpaced1 kills a lattice scaled to a
-    large cash drops. ``prior``: a behaviour's ``PlanPrior`` (the ``plan_prior`` hook; None = the default order)."""
+    large cash drops. ``prior``: a behaviour's ``PlanPrior`` (the ``plan_prior`` hook; None = the default order).
+    ``boost_variants`` [dec-powers]: his Bloon Boost variant counts as his boost (:func:`power_avail_from_belief`)."""
     from bloonsim.decision.rushes import lattice_for_state
 
-    extra_kw = {"prior": prior} if prior is not None else {}
+    extra_kw: dict[str, Any] = {"prior": prior} if prior is not None else {}
+    if boost_variants:
+        extra_kw["boost_variants"] = True
     lat = lattice_for_state(state, 1 - me, gd, cash=cash, income=income,
-                            powers=power_avail_from_belief(belief, int(state.tick), boost),
+                            powers=power_avail_from_belief(belief, int(state.tick), boost, variants=boost_variants),
                             spacing_options=spacing_options, max_variants=max_variants, max_pairs=max_pairs,
                             horizon_s=horizon_s, **extra_kw)
     plans = lat.plans(max_plans)
@@ -1729,6 +1737,27 @@ def scan_field(state: "MatchState", me: int, gd: "GameData", *, horizon: int, ma
                      error=str(o.note) if o.verdict == "error" else "")
 
 
+def _is_free(a: Any) -> bool:
+    """[dec-powers] A power use or a tower ability (no cash)."""
+    return type(a).__name__ in ("ActivatePower", "UseAbility")
+
+
+def _free_kinds(c: Any) -> frozenset[str]:
+    """The powers / "abilities" a scan candidate spends."""
+    out = set()
+    for a in c.actions:
+        if type(a).__name__ == "ActivatePower":
+            out.add(str(a.power))
+        elif type(a).__name__ == "UseAbility":
+            out.add("abilities")
+    return frozenset(out)
+
+
+def _scarcity(c: Any) -> int:
+    """Tie-break of equal-cost holds: 0 = purchases / abilities only, 1 = a power use (a scarce use)."""
+    return 1 if any(type(a).__name__ == "ActivatePower" for a in c.actions) else 0
+
+
 def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[Any], *, horizon: int,
              max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None) -> FieldScan:
@@ -1797,8 +1826,11 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
                 if key in seen:
                     continue
                 seen.add(key)
+                if _free_kinds(a) & _free_kinds(b):
+                    continue  # [dec-powers] the same power twice (or the abilities again): the global lock / cooldown
                 try:
-                    cost = float(step_cost(state, me, acts, gd))
+                    # [dec-powers] a power use / an ability costs no cash: the purchases alone are priced
+                    cost = float(step_cost(state, me, tuple(x for x in acts if not _is_free(x)), gd))
                 except Exception:  # noqa: BLE001 - e.g. a tier past the path's last
                     continue
                 if cost > float(cash) + 1e-9:
@@ -1808,7 +1840,8 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         outs += run_stage(combos)
     held = [(c, o) for c, o in outs if ok(o)]
     if held:
-        c, o = min(held, key=lambda x: (float(x[0].cost), int(x[1].lives_lost)))
+        # the cheapest hold; on a cash tie (the free holds) an ability before a power use before a purchase
+        c, o = min(held, key=lambda x: (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
     elif outs:
         c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
         if _scan_key(o) >= base_key:

@@ -205,6 +205,23 @@ class KillOrder:
     source: str = "kill"
     #: the frozen action over this order (built once: the option keeps its identity across decisions)
     action: "SendPlanAction | None" = None
+    #: [dec-powers] "pro" (behaviour ``kill.burst``): the order goes out as one burst (:meth:`SendPlanAction.emit`):
+    #: the boost just before the send it is fired with and never without it, nothing while the next send cannot go
+    #: out; "" = the rule before
+    burst: str = ""
+    #: our Bloon Boost power (its name in the loadout: BloonPower_ImprovedBoost in E10 match 4); "" = the config's
+    power: str = ""
+    #: the boost's not-before offset after ``created`` (the plan's ``boost_tick``; the lead before its send)
+    boost_offset: int = 0
+    #: the plan's schedule as data for the executor (``RushPlan.burst``, absolute ticks): (tick, kind, name)
+    schedule: list[tuple[int, str, str]] = field(default_factory=list)
+    #: the burst inputs issued so far: (intended tick, kind, name), in issue order (the executor paces by these)
+    issued_at: list[tuple[int, str, str]] = field(default_factory=list)
+    #: why the burst's next input waits ("" = nothing waiting), set at every emission
+    waiting: str = ""
+    #: ticks the burst started late (its first input held past its planned tick: the whole schedule moves with it,
+    #: its gaps kept); -1 = not started
+    delay: int = -1
 
     @property
     def total_sends(self) -> int:
@@ -326,7 +343,9 @@ class FixAction(MacroAction):
         out = act.out
         budget = act.budget
         n_out = len(out)
-        if any(q.kind in ("place", "upgrade") for q in p._pending):
+        nxt = c.actions[o.done] if c.kind != "plan" and o.done < len(c.actions) else None
+        free_next = type(nxt).__name__ in ("ActivatePower", "UseAbility")  # [dec-powers] no purchase to wait for
+        if not free_next and any(q.kind in ("place", "upgrade") for q in p._pending):
             return []  # wait for the previous purchase's result
         if c.kind == "plan":
             while o.done < len(c.steps):
@@ -347,6 +366,15 @@ class FixAction(MacroAction):
             towers = {t.id: t for t in p._my_towers(obs)}
             while o.done < len(c.actions):
                 a = c.actions[o.done]
+                if type(a).__name__ in ("ActivatePower", "UseAbility"):
+                    # [dec-powers] the scan's free hold (a power use, the ready abilities): no cash, issued at once
+                    # (an ability set goes out together)
+                    out.append(_Pending(a, int(obs.tick), "power" if type(a).__name__ == "ActivatePower"
+                                        else "react"))
+                    o.done += 1
+                    if o.done < len(c.actions) and type(c.actions[o.done]).__name__ == "UseAbility":
+                        continue
+                    break
                 cost = p._action_cost(obs, a, towers)
                 if cost is None:  # tower gone / unknown: drop this action
                     o.done += 1
@@ -434,11 +462,13 @@ class SendPlanAction(MacroAction):
                     out.append(_Pending(SellTower(tid), int(obs.tick), "sell"))
             k.sells = []
             return [q.action for q in out[n_out:]]
+        if k.burst == "pro":
+            return self._emit_burst(obs, act)
 
         def boost() -> None:
             from bloonsim.match.actions import ActivatePower
 
-            name = p.cfg.power_names.bloon_boost
+            name = k.power or p.cfg.power_names.bloon_boost
             pv = p._power_views(obs).get(name)
             if pv is not None and pv.uses_left > 0 and pv.ready_in <= 0 and not p._pending_kind("power"):
                 out.append(_Pending(ActivatePower(name), int(obs.tick), "power"))
@@ -482,6 +512,111 @@ class SendPlanAction(MacroAction):
             act.hold(HoldAction(amount=rest, until=k.expires, reason="order", source=self.label, gate=self.gate))
         return [q.action for q in out[n_out:]]
 
+    def _emit_burst(self, obs: "Observation", act: Actuation) -> list["Action"]:
+        """[dec-powers] The kill order as one burst (``KillOrder.burst`` "pro"; owner 2026-11-04: "the boost goes out
+        only if the sends can go out"). This decision's batch: the next sends in order whose not-before tick falls
+        before the next decision (``created`` + offset <= now + the decision period), each one the State shows
+        unlocked, not refused as locked by the game (``EnactMemory``), affordable from the free cash and with room in
+        the queue; the first send that cannot go out ends the batch (the rest waits: never a later send ahead of an
+        earlier one). When the boost goes with a send of the batch it is issued just before it, only if it is ready
+        (a use left, off cooldown, no power pending): a boost not ready holds that send and the ones after it; a
+        boost with no use left is dropped (the order goes on unboosted, logged). An empty batch issues nothing (no
+        boost either). Each input's intended tick is recorded (``KillOrder.issued_at``, the player's
+        ``burst_out``): the executor paces the inputs by them."""
+        from bloonsim.match.actions import ActivatePower
+
+        p = act.player
+        k = self.order
+        out = act.out
+        budget = act.budget
+        n_out = len(out)
+        now = int(obs.tick)
+        horizon = now + max(1, int(getattr(p, "_dec_period", 1) or 1))
+        menu = {o.bloonset: o for o in obs.send_menu}
+        locked = p._locked_sets() if hasattr(p, "_locked_sets") else frozenset()
+        cap = p._queue_capacity(obs)
+        free = float(budget.free)
+        batch: list[tuple[int, Any, bool, bool, float]] = []
+        why = ""
+        # a burst not started yet starts now at the earliest: its schedule moves by the delay, the gaps kept
+        shift = k.delay
+        if shift < 0:
+            first = k.created + (int(k.boost_offset) if k.boost and not k.boosted else
+                                 (int(k.offsets[0]) if k.offsets else 0))
+            shift = max(0, now - first)
+        for j, (name, camo, regrow) in enumerate(k.sends):
+            nb = k.created + int(k.offsets[j]) + shift if j < len(k.offsets) else now
+            boosted_send = k.boost and not k.boosted and k.issued + j == int(k.boost_at)
+            # the boost's own send goes with the boost (its lead may reach past the next decision)
+            if nb > horizon and not (boosted_send and not batch):
+                why = "not yet"
+                break
+            opt = menu.get(name)
+            if opt is None or not opt.unlocked or name in locked:
+                why = f"{name} cannot go out"
+                break
+            cost, c2, r2 = p._send_cost(opt, camo, regrow)
+            if cost is None or cost > free + 1e-9:
+                why = f"{name} unaffordable"
+                break
+            if len(batch) >= cap:
+                why = "queue"
+                break
+            batch.append((max(now, nb), opt, c2, r2, float(cost)))
+            free -= float(cost)
+        boost_j = int(k.boost_at) - int(k.issued)  # index in the batch of the send the boost goes with
+        fire_boost = False
+        if k.boost and not k.boosted and 0 <= boost_j < len(batch):
+            name = k.power or p.cfg.power_names.bloon_boost
+            pv = p._power_views(obs).get(name)
+            if pv is None or pv.uses_left <= 0:
+                k.boost = False
+                p.orders.append(f"t{now} r{obs.round} kill {k.label}: boost {name} has no use left; sent unboosted")
+            elif (pv.ready_in > 0 or p._pending_kind("power")
+                  or (hasattr(p, "_power_lock_left") and p._power_lock_left(obs) > 0.0)):
+                batch = batch[:boost_j]  # the boosted send and the rest wait for the boost
+                why = f"boost {name} not ready"
+            else:
+                fire_boost = True
+        k.waiting = why
+        if not batch and not fire_boost:
+            self._hold_rest(obs, act, menu)
+            return []
+        k.delay = shift
+        for j, (tick, opt, c2, r2, cost) in enumerate(batch):
+            if fire_boost and j == boost_j:
+                name = k.power or p.cfg.power_names.bloon_boost
+                # the plan's boost tick (moved with the burst), before its send
+                bt = max(now, min(tick, k.created + int(k.boost_offset) + shift))
+                out.append(_Pending(ActivatePower(name), now, "power"))
+                k.issued_at.append((bt, "power", name))
+                k.boosted = True
+            p._issue_send(obs, opt, c2, r2, cost, out)
+            budget.spend(cost)
+            k.sends.pop(0)
+            if k.offsets:
+                k.offsets.pop(0)
+            k.issued += 1
+            k.issued_at.append((tick, "send", opt.bloonset + ("+c" if c2 else "") + ("+r" if r2 else "")))
+        sink = getattr(p, "burst_out", None)
+        if isinstance(sink, list):
+            sink.extend(x for x in k.issued_at[len(k.issued_at) - (len(batch) + int(fire_boost)):])
+        self._hold_rest(obs, act, menu)
+        return [q.action for q in out[n_out:]]
+
+    def _hold_rest(self, obs: "Observation", act: Actuation, menu: dict) -> None:
+        """The rest of the rush held from the later rungs (reason ``order``)."""
+        p = act.player
+        k = self.order
+        rest = 0.0
+        for name, camo, regrow in k.sends:
+            opt = menu.get(name)
+            if opt is not None:
+                c, _, _ = p._send_cost(opt, camo, regrow)
+                rest += c or 0.0
+        if rest > 0.0:
+            act.hold(HoldAction(amount=rest, until=k.expires, reason="order", source=self.label, gate=self.gate))
+
     @classmethod
     def of(cls, order: KillOrder) -> "SendPlanAction":
         """The frozen action over a kill order (built once per order)."""
@@ -494,20 +629,30 @@ class SendPlanAction(MacroAction):
 
     @classmethod
     def from_plan(cls, plan: Any, tick: int, order_ticks: int, *, gate: GateRef | None = None,
-                  source: str = "kill", sells: Sequence[int] = ()) -> "SendPlanAction":
+                  source: str = "kill", sells: Sequence[int] = (), burst: str = "",
+                  power: str = "") -> "SendPlanAction":
         """The order for a kill finder plan applied at ``tick``: its sends in order, its spacing as not-before
         offsets (none for all-out plans: the queue and the cash pace them), its boost with the planned send; it
-        expires ``order_ticks`` after its last scheduled send."""
+        expires ``order_ticks`` after its last scheduled send. ``burst`` / ``power`` [dec-powers]: the burst mode
+        and our boost power's name (:class:`KillOrder`); the plan's schedule is kept as data either way."""
         offs = list(plan.offsets()) if plan.spacing != "allout" else []
         if offs and plan.purchase_ticks:  # a delayed start keeps its delay from the decision tick
             lead = max(0, plan.purchase_ticks[0] - plan.tick0)
             offs = [o + lead for o in offs]
         bi = plan.boost_index()
         span = offs[-1] if offs else (plan.purchase_ticks[-1] - plan.purchase_ticks[0] if plan.purchase_ticks else 0)
+        sched: list[tuple[int, str, str]] = []
+        burst_rows = plan.burst(power) if power and hasattr(plan, "burst") else (
+            plan.burst() if hasattr(plan, "burst") else ())
+        if burst_rows:
+            e0 = min([plan.purchase_ticks[0]] + ([plan.boost_tick] if plan.boost_tick is not None else [])) - plan.tick0
+            sched = [(int(tick) + int(e0) + int(off), kind, name) for off, kind, name in burst_rows]
         order = KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in plan.sends], boost=bi is not None,
                           created=int(tick), expires=int(tick) + span + int(order_ticks), label=plan.key,
                           cost=float(plan.cost), offsets=offs, boost_at=bi or 0, sells=list(sells), gate=gate,
-                          source=source)
+                          source=source, burst=str(burst), power=str(power),
+                          boost_offset=max(0, int(plan.boost_tick) - int(plan.tick0))
+                          if plan.boost_tick is not None else 0, schedule=sched)
         return cls.of(order)
 
 

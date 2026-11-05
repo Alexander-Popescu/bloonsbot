@@ -22,6 +22,15 @@ vulnerability finder's candidate set).
   purchase) or ``mid`` (with the middle purchase, so the 12 s window covers the second half of a long rush), only
   when the power has a use left and is off cooldown by then (:class:`PowerAvail`).
 
+[dec-powers] Options of :func:`lattice_for_state` (the pro behaviour's, ``SearchPlayer._own_lattice_kw``; absent =
+the rules above): ``boost_variants`` (the sender's Bloon Boost whatever its name, :func:`bloon_boost_power`: E10
+match 4's BloonPower_ImprovedBoost, invisible before, so no boosted plan was ever built; its readiness includes the
+rules' global power lock), ``order="pro"`` (a pair with a MOAB-class variant buys it first: the pros' order), the
+``human`` spacing (each gap drawn from the pros' send-to-send gaps, ``decision.burst``; the boost a drawn lead before
+the first send), ``board_camo`` (no camo variant against a board whose every popping tower sees camo:
+:func:`board_camo_detection`). :meth:`Lattice.variant_plans` gives a plan's boost / regrow / camo variants on the same
+cash (the kill finder's near-kill step); :meth:`RushPlan.burst` the plan's schedule as data.
+
 Ordering (the cheap prior, :func:`order_plans`): level (coarse before fine: full-cash plans first); within a level
 round-robin over threat tag sets, then over compositions; then the prior score (RBE per $ x speed x sqrt(RBE),
 boosted plans first; the ``plan_prior`` hook of :mod:`bloonsim.decision.behaviour`: ``Lattice(prior=)`` /
@@ -80,13 +89,18 @@ class SpacingOption:
     name: str
     start_delay_s: float = 0.0
     gap_s: float = 0.0
+    #: [dec-powers] ``human``: each gap drawn from the pros' send-to-send gaps (``decision.burst``: the same set
+    #: again / a set change), the Bloon Boost ``lead`` ticks before the first send; a seeded draw per composition
+    human: bool = False
 
     @classmethod
     def parse(cls, spec: str) -> "SpacingOption":
-        """``allout`` | ``spaced:G`` | ``delay:D``."""
+        """``allout`` | ``spaced:G`` | ``delay:D`` | ``human``."""
         s = spec.strip()
         if s in ("allout", "burst", ""):
             return cls("allout")
+        if s == "human":
+            return cls("human", human=True)
         kind, _, val = s.partition(":")
         x = float(val)
         if kind == "spaced":
@@ -105,22 +119,80 @@ def parse_spacings(spec: str | Iterable[str | SpacingOption]) -> tuple[SpacingOp
 DEFAULT_SPACINGS: tuple[SpacingOption, ...] = (SpacingOption("allout"), SpacingOption("spaced:2", gap_s=2.0))
 
 
+#: [dec-powers] the speed-boost Bloon powers a sender fires with a rush, in preference order (Boosts Only's
+#: BloonPower_Boost first; E10 match 4's loadout had BloonPower_ImprovedBoost, x1.4 for 12 s, and the lattice, the
+#: kill fork and the kill order all named BloonPower_Boost: no boosted plan was ever built, no boost ever fired)
+BOOST_POWERS: tuple[str, ...] = (BLOON_BOOST, "BloonPower_ImprovedBoost")
+
+
+def _is_boost_power(gd: "GameData", name: str) -> bool:
+    """A Bloon power fired on the opponent whose weapon speeds the sent bloons (``ApplyBloonSpawnModifier`` with a
+    ``SpeedMultiplier`` above 1): Bloon Boost and its variants."""
+    if name in BOOST_POWERS:
+        return True
+    pd = gd.powers.get(name)
+    if pd is None or pd.category != "Bloon" or pd.targeting_side != "Opponent":
+        return False
+    from bloonsim.match.powers import power_weapon
+
+    w = power_weapon(gd, pd)
+    return any(t.type == "ApplyBloonSpawnModifier" and float(t.params.get("SpeedMultiplier", 1.0) or 1.0) > 1.0
+               for t in (w.tasks if w is not None else ()))
+
+
+def bloon_boost_power(state: "MatchState", player: int, gd: "GameData") -> str | None:
+    """[dec-powers] The Bloon Boost power of ``player``'s loadout (its trackers): the first of :data:`BOOST_POWERS`,
+    else any boost-like Bloon power (:func:`_is_boost_power`); None when the loadout has none."""
+    names = [t.power for t in state.players[player].powers]
+    for n in BOOST_POWERS:
+        if n in names:
+            return n
+    for n in names:
+        if _is_boost_power(gd, n):
+            return n
+    return None
+
+
+def boost_power_of_names(names: Iterable[str], gd: "GameData | None" = None) -> str | None:
+    """:func:`bloon_boost_power` over power names (an Observation's ``PowerView`` list)."""
+    names = list(names)
+    for n in BOOST_POWERS:
+        if n in names:
+            return n
+    if gd is not None:
+        for n in names:
+            if _is_boost_power(gd, n):
+                return n
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class PowerAvail:
-    """The sender's offensive powers: seconds until Bloon Boost is ready (0 = now), None = no use left / not in
-    the loadout."""
+    """The sender's offensive powers: seconds until its Bloon Boost (``power``: BloonPower_Boost or a variant,
+    :func:`bloon_boost_power`) is ready (0 = now), None = no use left / not in the loadout."""
 
     bloon_boost_ready_in: float | None = None
+    power: str = BLOON_BOOST
 
     @classmethod
-    def from_state(cls, state: "MatchState", player: int, gd: "GameData") -> "PowerAvail":
+    def from_state(cls, state: "MatchState", player: int, gd: "GameData", *, variants: bool = False
+                   ) -> "PowerAvail":
+        """From the trackers: the cooldown left. ``variants`` [dec-powers]: the loadout's boost power whatever its
+        name (:func:`bloon_boost_power`: BloonPower_ImprovedBoost ...) and the rules' global power lock too (Arena:
+        4 s after any power use, ``PlayerState.global_power_lock``; 0 in Boosts Only); False = BloonPower_Boost and its
+        cooldown only (the rule before: a loadout with a variant has no boosted plan)."""
         from bloonsim.match import powers as mp
 
-        t = mp.tracker(state, player, BLOON_BOOST)
-        if t is None or t.uses >= t.max_uses:
+        name = bloon_boost_power(state, player, gd) if variants else (
+            BLOON_BOOST if mp.tracker(state, player, BLOON_BOOST) is not None else None)
+        if name is None:
             return cls(None)
-        cd = float(mp.cooldown_of(state, gd, player, BLOON_BOOST))
-        return cls(max(0.0, cd - float(t.elapsed)))
+        t = mp.tracker(state, player, name)
+        if t is None or t.uses >= t.max_uses:
+            return cls(None, name)
+        cd = float(mp.cooldown_of(state, gd, player, name))
+        lock = max(0.0, float(getattr(state.players[player], "global_power_lock", 0.0) or 0.0)) if variants else 0.0
+        return cls(max(0.0, cd - float(t.elapsed), lock), name)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -181,6 +253,21 @@ class RushPlan:
         t0 = self.purchase_ticks[0]
         return tuple(t - t0 for t in self.purchase_ticks)
 
+    def burst(self, power: str = BLOON_BOOST) -> tuple[tuple[int, str, str], ...]:
+        """[dec-powers] The plan's burst as data, in issue order: ``(offset ticks from the burst's first input, kind,
+        name)``, kind ``power`` (the Bloon Boost ``power``, before the send it is fired with) or ``send`` (the
+        bloonset with its modifiers: the catalogue key, e.g. ``ZebraSpaced1+c``). The offsets are the ticks the kill
+        fork used (``purchase_ticks`` / ``boost_tick``): what the live executor paces the inputs by."""
+        ev = [(int(t), 1, "send", so.bloonset + ("+c" if so.camo else "") + ("+r" if so.regrow else ""))
+              for so, t in zip(self.sends, self.purchase_ticks)]
+        if self.boost_tick is not None:
+            ev.append((int(self.boost_tick), 0, "power", str(power)))
+        ev.sort(key=lambda e: (e[0], e[1]))
+        if not ev:
+            return ()
+        t0 = ev[0][0]
+        return tuple((t - t0, kind, name) for t, _o, kind, name in ev)
+
     def boost_index(self) -> int | None:
         """Index of the purchase the boost is fired with (None = no boost)."""
         if self.boost_tick is None:
@@ -219,18 +306,19 @@ def payouts(view: SenderView, window_s: float = DISPATCH_WINDOW_S) -> tuple[int,
 
 
 def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int | None = None, gap_ticks: int = 0,
-             pays: Sequence[int] | None = None) -> Dispatch:
+             pays: Sequence[int] | None = None, gaps: Sequence[int] | None = None) -> Dispatch:
     """Purchase ticks of ``sends`` in order: each at the first tick ``>= start_tick`` (and ``>= previous purchase
     + gap_ticks``) where the receiver's queue (the sender's mirror: waves still spawning on the purchase's arrival
     tick) has a free slot and the cash covers it. ``analysis.sends.plan_dispatch`` plus the gap; payouts at tick p
-    are spendable from p + 1; each purchase applies its eco at once (clamped income).
+    are spendable from p + 1; each purchase applies its eco at once (clamped income). ``gaps`` [dec-powers]: the
+    minimum gap before each send after the first (one per send, the ``human`` spacing), instead of ``gap_ticks``.
 
     [perf] The pop ticks are non-decreasing (``sender_view`` builds the queue in order, each purchase pops after the
     previous one), so the waves still spawning on an arrival tick are a suffix found by bisection; a view whose pops
     are not sorted takes the linear count (:func:`_dispatch_linear`, the reference)."""
     pops0 = view.queue_pops
     if not acore.FAST_PATHS or any(pops0[k] > pops0[k + 1] for k in range(len(pops0) - 1)):
-        return _dispatch_linear(view, sends, start_tick=start_tick, gap_ticks=gap_ticks, pays=pays)
+        return _dispatch_linear(view, sends, start_tick=start_tick, gap_ticks=gap_ticks, pays=pays, gaps=gaps)
     pays = payouts(view) if pays is None else pays
     end = pays[-1] + 1 if pays else view.tick + secs_to_ticks(DISPATCH_WINDOW_S)
     t = view.tick if start_tick is None else max(view.tick, int(start_tick))
@@ -244,6 +332,10 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
     lat = view.latency_ticks
     mn, mx = view.min_income, view.max_income
     i, n = 0, len(sends)
+
+    def gap(j: int) -> int:  # the minimum gap before send j (j >= 1)
+        return int(gaps[j - 1]) if gaps is not None else gap_ticks
+
     while i < n and t <= end:
         while pi < npays and pays[pi] < t:
             cash += income * mult
@@ -252,7 +344,7 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
         first = bisect_left(pops, arrive)  # pops[first:] are still spawning on the arrival tick
         room = SEND_QUEUE_SIZE - (len(pops) - first)
         while (i < n and room > 0 and sends[i].cost <= cash
-               and (not bought or gap_ticks <= 0 or t >= bought[-1] + gap_ticks)):
+               and (not bought or gap(i) <= 0 or t >= bought[-1] + gap(i))):
             v = sends[i]
             cash -= v.cost
             income = max(income + v.eco, mn)  # SenderView.clamp, inlined
@@ -271,8 +363,8 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
         nxt = [t + 1]
         if room <= 0:
             nxt.append(pops[bisect_left(pops, arrive)] + 1 - lat)
-        if gap_ticks > 0 and bought and t < bought[-1] + gap_ticks:
-            nxt.append(bought[-1] + gap_ticks)
+        if bought and gap(i) > 0 and t < bought[-1] + gap(i):
+            nxt.append(bought[-1] + gap(i))
         if sends[i].cost > cash:
             if pi >= npays:
                 break
@@ -283,8 +375,13 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
 
 
 def _dispatch_linear(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int | None = None,
-                     gap_ticks: int = 0, pays: Sequence[int] | None = None) -> Dispatch:
+                     gap_ticks: int = 0, pays: Sequence[int] | None = None,
+                     gaps: Sequence[int] | None = None) -> Dispatch:
     """:func:`dispatch` with a linear count of the waves still spawning (any order of the view's pops)."""
+
+    def gap(j: int) -> int:
+        return int(gaps[j - 1]) if gaps is not None else gap_ticks
+
     pays = payouts(view) if pays is None else pays
     end = pays[-1] + 1 if pays else view.tick + secs_to_ticks(DISPATCH_WINDOW_S)
     t = view.tick if start_tick is None else max(view.tick, int(start_tick))
@@ -303,7 +400,7 @@ def _dispatch_linear(view: SenderView, sends: Sequence[SendVariant], *, start_ti
         arrive = t + lat
         room = SEND_QUEUE_SIZE - sum(1 for p in pops if p >= arrive)
         while (i < n and room > 0 and sends[i].cost <= cash
-               and (not bought or gap_ticks <= 0 or t >= bought[-1] + gap_ticks)):
+               and (not bought or gap(i) <= 0 or t >= bought[-1] + gap(i))):
             v = sends[i]
             cash -= v.cost
             income = view.clamp(income + v.eco)
@@ -320,8 +417,8 @@ def _dispatch_linear(view: SenderView, sends: Sequence[SendVariant], *, start_ti
         nxt = [t + 1]
         if room <= 0:
             nxt.append(min(p for p in pops if p >= arrive) + 1 - lat)
-        if gap_ticks > 0 and bought and t < bought[-1] + gap_ticks:
-            nxt.append(bought[-1] + gap_ticks)
+        if bought and gap(i) > 0 and t < bought[-1] + gap(i):
+            nxt.append(bought[-1] + gap(i))
         if sends[i].cost > cash:
             if pi >= len(pays):
                 break
@@ -461,14 +558,24 @@ _STATIC: "OrderedDict[tuple, tuple]" = OrderedDict()
 _STATIC_SIZE = 64
 
 
-def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | None, max_pairs: int
+#: [dec-powers] the purchase order of a two-variant composition: "lattice" (the better RBE per $ first: the rule
+#: before) or "pro" (a MOAB-class variant first: the pros' order of a mixed rush, ``decision.burst``: 83 of 92 mixed
+#: pro rushes start with the MOAB-class send; E10 match 4's kill order sent its 8 Zebras before the MOAB)
+ORDERS: tuple[str, ...] = ("lattice", "pro")
+
+
+def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | None, max_pairs: int,
+                 order: str = "lattice"
                  ) -> tuple[list[SendVariant], dict[str, SendVariant], list[tuple[tuple[SendVariant, ...],
                                                                                  tuple[float, ...]]]]:
     """(front, by_key, compositions) of :class:`Lattice` for the catalogue ``unlocked`` at round ``rnd``: what the
     lattice builds before it looks at the cash. Cached for a tuple catalogue (the entry holds the tuple, so its id
     cannot be reused while cached); the cached objects themselves are returned (read-only by every reader: the
-    lattice, its derived lattices and the cross-decision plan cache, which keys on the compositions' identity)."""
-    key = ((id(unlocked), int(rnd), max_variants, int(max_pairs))
+    lattice, its derived lattices and the cross-decision plan cache, which keys on the compositions' identity).
+    ``order`` (:data:`ORDERS`): the purchase order of the pair compositions."""
+    if order not in ORDERS:
+        raise ValueError(f"order {order!r} (one of {ORDERS})")
+    key = ((id(unlocked), int(rnd), max_variants, int(max_pairs)) + ((order,) if order != "lattice" else ())
            if type(unlocked) is tuple and acore.FAST_PATHS else None)
     hit = _STATIC.get(key) if key is not None else None
     if hit is not None and hit[0] is unlocked:
@@ -480,6 +587,8 @@ def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | 
     by_key = {v.key: v for v in vs}
     comps: list[tuple[tuple[SendVariant, ...], tuple[float, ...]]] = [((v,), (1.0,)) for v in front]
     for a, b in _pairs(front, max_pairs):
+        if order == "pro" and b.moab and not a.moab:
+            a, b = b, a  # the MOAB-class send first (its share is the first share)
         for s in PAIR_SHARES:
             comps.append(((a, b), (s, 1.0 - s)))
     if key is not None:
@@ -497,22 +606,28 @@ class Lattice:
 
     #: [dec-rush] the bloonsets left out of the catalogue (``lattice_for_state(exclude=)``; a derived lattice keeps them)
     excluded: frozenset = frozenset()
+    #: [dec-powers] the ``lattice_for_state`` options ``board_camo`` / ``boost_variants`` it was built with
+    board_camo: bool = False
+    boost_variants: bool = False
 
     def __init__(self, round: int, cash: float, eco_state: SenderView, unlocked: Sequence[SendVariant],
                  powers: PowerAvail | None = None,
                  spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS, *, horizon_s: float = 2.0,
                  max_variants: int = 8, max_pairs: int = 8, max_sends: int = 40,
-                 boost_modes: Sequence[str] = BOOST_MODES, prior: PlanPrior | None = None) -> None:
+                 boost_modes: Sequence[str] = BOOST_MODES, prior: PlanPrior | None = None,
+                 order: str = "lattice") -> None:
         from dataclasses import replace as dc_replace
 
         self.view = view = dc_replace(eco_state, cash=float(cash))
+        self.order = str(order)  # [dec-powers] the pair compositions' purchase order (:data:`ORDERS`)
         #: the ``plan_prior`` hook (``behaviour.PlanPrior``): what ``RushPlan.prior`` is and so what
         #: :func:`order_plans` sorts by under the coverage floor; None = the formula of main
         self.prior = prior if prior is not None else DEFAULT_PRIOR
         self.powers = powers or PowerAvail()
         self.spacings = parse_spacings(spacing_options)
         self.max_sends = int(max_sends)
-        self.front, self.by_key, self.comps = _static_part(unlocked, int(round), max_variants, max_pairs)
+        self.front, self.by_key, self.comps = _static_part(unlocked, int(round), max_variants, max_pairs,
+                                                           self.order)
         self.pays = payouts(view)
         self.avail = cash_available(view, horizon_s, self.pays)
         modes = [m for m in boost_modes if m in BOOST_MODES]
@@ -551,11 +666,14 @@ class Lattice:
         if not acore.FAST_PATHS:
             lat = Lattice(rnd, c, self.view, unlocked, self.powers, self.spacings, horizon_s=h,
                           max_variants=max_variants, max_pairs=max_pairs, max_sends=self.max_sends,
-                          boost_modes=boost_modes, prior=self.prior)
+                          boost_modes=boost_modes, prior=self.prior, order=self.order)
             lat.excluded = self.excluded
+            lat.board_camo, lat.boost_variants = self.board_camo, self.boost_variants
             return lat
         lat = Lattice.__new__(Lattice)
         lat.excluded = self.excluded
+        lat.order = self.order
+        lat.board_camo, lat.boost_variants = self.board_camo, self.boost_variants
         lat.view = self.view if c == self.view.cash else dc_replace(self.view, cash=c)
         lat.prior = self.prior  # the plan_prior hook (act-behaviour): the same ordering
         lat.powers, lat.spacings, lat.max_sends = self.powers, self.spacings, self.max_sends
@@ -587,6 +705,16 @@ class Lattice:
         ``skip``: keys already taken (:meth:`plans` keeps the first plan of a key): those plans are not built, and a
         spacing whose every plan is taken is not dispatched. [perf] The fields that do not depend on the spacing or
         the boost mode are computed once (the same expressions, so the same values)."""
+        if any(sp.human for _, sp in spacings):
+            # [dec-powers] the pros' gaps (``human``): its own build; the other spacings as before
+            out = []
+            rest = [(i, sp) for i, sp in spacings if not sp.human]
+            for i, sp in spacings:
+                if sp.human:
+                    out.extend(self._build_human(comp, counts, shares, frac, level, i, sp, modes, skip))
+            if rest:
+                out.extend(self._build(comp, counts, shares, frac, level, rest, modes, skip))
+            return out
         if not acore.FAST_PATHS:
             return self._build_ref(comp, counts, shares, frac, level, spacings, modes)
         nb = _native_build() if NATIVE_LATTICE else None
@@ -687,6 +815,122 @@ class Lattice:
                     family=(tuple(v.key for v in comp), shares, sp.name, mode),
                     tags=frozenset().union(*(v.tags for v in comp))))
         return out
+
+    def _build_human(self, comp: Sequence[SendVariant], counts: Sequence[int], shares: tuple[float, ...],
+                     frac: float, level: int, sp_i: int, sp: SpacingOption, modes: Sequence[str],
+                     skip: "dict[str, RushPlan] | None" = None) -> list[RushPlan]:
+        """[dec-powers] The plans of one composition on the ``human`` spacing: each send at least the pros' drawn
+        gap after the previous one (``burst.gaps_for``: the same set again / a set change; one seeded draw per
+        composition), as soon as the queue and the cash allow. ``first`` boost: the Bloon Boost ``lead`` ticks
+        before the first send (the first send waits that long); ``mid``: with the middle send."""
+        from bloonsim.decision import burst
+
+        view, powers = self.view, self.powers
+        seq = [v for v, c in zip(comp, counts) for _ in range(c)]
+        pairs = list(zip(comp, counts))
+        comp_key = "+".join(f"{n}x{k}" for k, n in ((v.key, c) for v, c in pairs))
+        total = sum(v.cost * c for v, c in pairs)
+        if total > self._max_cost:
+            self._max_cost = total
+        gaps, lead = burst.gaps_for([v.key for v in seq], comp_key)
+        out: list[RushPlan] = []
+        disp: dict[int, Dispatch] = {}
+
+        def run(start: int) -> Dispatch | None:
+            d = disp.get(start)
+            if d is None:
+                d = disp[start] = dispatch(view, seq, start_tick=start, gaps=gaps, pays=self.pays)
+            if not d.complete:
+                self._incomplete = True
+                return None
+            return d
+
+        common: dict | None = None
+        for mode in modes:
+            key = f"{comp_key}|{sp.name}" + (f"|boost:{mode}" if mode != "none" else "")
+            if skip is not None and key in skip:
+                continue
+            start = view.tick + secs_to_ticks(sp.start_delay_s) + (lead if mode == "first" else 0)
+            d = run(start)
+            if d is None:
+                continue
+            bt = None
+            if mode == "first":
+                bt = d.purchase_ticks[0] - lead
+            elif mode == "mid":
+                bt = d.purchase_ticks[len(seq) // 2]
+                if bt == d.purchase_ticks[0]:
+                    continue  # the same plan as "first"
+            if bt is not None and powers.bloon_boost_ready_in is not None:
+                rel = ticks_to_secs(bt - view.tick)
+                if rel + 1e-9 < powers.bloon_boost_ready_in:
+                    if rel > self._boost_excl:
+                        self._boost_excl = rel
+                    continue
+                if rel < self._boost_incl:
+                    self._boost_incl = rel
+            if common is None:
+                common = dict(sends=tuple(v.order for v in seq), composition=tuple((v.key, c) for v, c in pairs),
+                              cost=total, eco=sum(v.eco * c for v, c in pairs), rbe=sum(v.rbe * c for v, c in pairs),
+                              tags=frozenset().union(*(v.tags for v in comp)), comp_keys=tuple(v.key for v in comp))
+            c = common
+            first = d.wave_starts[0] + first_spawn_ticks(seq[0]) if d.wave_starts else view.tick
+            out.append(RushPlan(
+                sends=c["sends"], purchase_ticks=d.purchase_ticks, wave_starts=d.wave_starts, wave_pops=d.wave_pops,
+                first_spawn_tick=first, boost_tick=bt, composition=c["composition"], spacing=sp.name, boost=mode,
+                fraction=float(frac), level=level + sp_i, cost=c["cost"], eco=c["eco"], rbe=c["rbe"],
+                prior=self.prior.score(pairs, mode), tick0=view.tick,
+                family=(c["comp_keys"], shares, sp.name, mode), tags=c["tags"]))
+        return out
+
+    def variant_plans(self, plan: RushPlan) -> list[RushPlan]:
+        """[dec-powers] The modifier and power variants of ``plan`` that could turn its near-kill into a kill: with
+        the Bloon Boost (``first``, when the plan has none and the lattice's boost modes allow it: a use left, ready
+        by then), every send regrow, every send camo (the catalogue's ``+r`` / ``+c`` variant of each set, a set
+        without one kept as is; a lattice whose catalogue left camo out against a camo-detecting board has none),
+        and both modifiers with the boost. Same counts, spacing and order; a variant the cash available within the
+        horizon does not pay is left out. Cheapest first."""
+        keys, shares, sp_name, mode = plan.family
+        try:
+            comp = [self.by_key[k] for k in keys]
+            sp_i, sp = next((i, s) for i, s in enumerate(self.spacings) if s.name == sp_name)
+        except (KeyError, StopIteration):
+            return []
+        counts = [c for _, c in plan.composition]
+
+        def modded(camo: bool, regrow: bool) -> list[SendVariant] | None:
+            out = []
+            for v in comp:  # every set with exactly these modifiers (a set without such a variant kept as is)
+                want = v.bloonset + ("+c" if camo else "") + ("+r" if regrow else "")
+                out.append(self.by_key.get(want, v))
+            return out if [v.key for v in out] != [v.key for v in comp] else None
+
+        variants: list[tuple[list[SendVariant], str]] = []
+        boost_ok = plan.boost == "none" and "first" in self.modes
+        if boost_ok:
+            variants.append((list(comp), "first"))
+        for camo, regrow in ((False, True), (True, False), (True, True), (False, False)):
+            m = modded(camo, regrow)
+            if m is None:
+                continue
+            variants.append((m, mode))
+            if boost_ok:
+                variants.append((m, "first"))
+        budget = min(self.avail, max(float(plan.cost), self.avail * float(plan.fraction)))
+        seen: dict[str, RushPlan] = {}
+        for vs, md in variants:
+            # the same cash as the plan: every count scaled to the variant's price (at least one send of each set)
+            cost = sum(v.cost * c for v, c in zip(vs, counts))
+            k = budget / cost if cost > 0 else 1.0
+            cs = [max(1, int(math.floor(c * k + 1e-9))) for c in counts]
+            if sum(cs) > self.max_sends:
+                cs = [max(1, int(c * self.max_sends / sum(cs))) for c in cs]
+            if sum(v.cost * c for v, c in zip(vs, cs)) > self.avail + 1e-9:
+                continue
+            for p in self._build(vs, cs, shares, plan.fraction, plan.level, [(sp_i, sp)], [md]):
+                if p.key != plan.key:
+                    seen.setdefault(p.key, p)
+        return sorted(seen.values(), key=lambda p: (p.cost, p.key))
 
     def plans(self, max_plans: int = 256, fractions: Sequence[float] = FRACTIONS) -> list[RushPlan]:
         """The lattice, ordered by the cheap prior (level, prior score, RBE, cost, key), truncated. [train-prior] A
@@ -970,15 +1214,23 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
     # [dec-rush] ``exclude``: bloonsets the game refused as locked for this sender (the live enactor's ``send_locked``
     # from the UI tree, ``SearchPlayer._locked_sets``): left out of the catalogue, so no plan uses them
     exclude = frozenset(kw.pop("exclude", None) or ())
+    # [dec-powers] ``board_camo``: against a board whose every popping tower sees camo the camo variants cannot help
+    # (the flag changes no target; they only cost more): left out, so the lattice spends its plans elsewhere
+    board_camo = bool(kw.pop("board_camo", False))
+    no_camo = board_camo and board_camo_detection(state, 1 - int(sender), gd) == "all"
+    variants = bool(kw.pop("boost_variants", False))  # [dec-powers] PowerAvail.from_state(variants=)
     view = sender_view(state, sender, gd, cash=cash, income=income)
     rnd = int(state.sides[sender].round.round)  # the sender's own round counter (match.sends.quote)
-    pw = powers if powers is not None else PowerAvail.from_state(state, sender, gd)
+    pw = powers if powers is not None else PowerAvail.from_state(state, sender, gd, variants=variants)
     if not acore.FAST_PATHS:
         cat0 = catalogue(state, sender, gd)
         if exclude:
             cat0 = [v for v in cat0 if v.bloonset not in exclude]
+        if no_camo:
+            cat0 = [v for v in cat0 if not v.camo]
         lat = Lattice(rnd, view.cash, view, cat0, pw, spacing_options, **kw)  # type: ignore[arg-type]
         lat.excluded = exclude
+        lat.board_camo, lat.boost_variants = board_camo, variants
         return lat
     ck = catalogue_key(state, sender, gd)
     cat = catalogue_cached(state, sender, gd, key=ck)
@@ -986,10 +1238,16 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
         cat = _excluded_catalogue(cat, exclude)
         if ck is not None:
             ck = ck + (tuple(sorted(exclude)),)
+    if no_camo:
+        cat = _excluded_catalogue(cat, frozenset({_NO_CAMO}))
+        if ck is not None:
+            ck = ck + (_NO_CAMO,)
     key = None
     if ck is not None:
         try:
-            opts = tuple(sorted((k, tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in kw.items()))
+            flags = {k: True for k, on in (("board_camo", board_camo), ("boost_variants", variants)) if on}
+            opts = tuple(sorted((k, tuple(v) if isinstance(v, (list, tuple)) else v)
+                                for k, v in {**kw, **flags}.items()))
             key = (ck, view, rnd, pw, parse_spacings(spacing_options), opts)
             _LATTICES.get(key)  # an unhashable option: TypeError, no memo
         except TypeError:
@@ -1003,6 +1261,7 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
     LATTICE_STATS["misses"] += 1
     lat = Lattice(rnd, view.cash, view, cat, pw, spacing_options, **kw)  # type: ignore[arg-type]
     lat.excluded = exclude
+    lat.board_camo, lat.boost_variants = board_camo, variants
     if key is not None:
         lat._memo_key = key
         _remember(key, gd, lat)
@@ -1014,12 +1273,48 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
 _EXCLUDED: "OrderedDict[tuple, tuple]" = OrderedDict()
 
 
+#: the pseudo-set of :func:`_excluded_catalogue` that leaves out every camo variant (``board_camo``)
+_NO_CAMO = "<camo>"
+#: (id(gd), tower type, p1, p2) -> ``player.tower_damage`` (a pure function of the game data)
+_DAMAGE: dict[tuple, object] = {}
+
+
+def board_camo_detection(state: "MatchState", side: int, gd: "GameData") -> str:
+    """[dec-powers] Camo detection of ``side``'s board: ``all`` (every tower that pops something sees camo itself:
+    a camo flag changes none of its targets), ``some``, ``none`` (no popping tower sees camo; a village's radar is not
+    counted), ``empty`` (no popping tower). From the towers' resolved weapons (``player.tower_damage``)."""
+    from bloonsim.decision.player import tower_damage
+
+    sees = []
+    for t in state.sides[int(side)].towers.values():
+        if t.kind != "tower":
+            continue
+        seq = tuple(t.upgrade_seq)
+        k = (id(gd), str(t.type_name), seq.count(0), seq.count(1))
+        if k not in _DAMAGE:
+            if len(_DAMAGE) > 4096:
+                _DAMAGE.clear()
+            _DAMAGE[k] = tower_damage(gd, t.type_name, seq.count(0), seq.count(1))
+        d = _DAMAGE[k]
+        if d is None:
+            sees.append(False)  # unresolvable: not known to see camo (never prunes)
+            continue
+        if d[0]:
+            sees.append(bool(d[1]))
+    if not sees:
+        return "empty"
+    return "all" if all(sees) else "none" if not any(sees) else "some"
+
+
 def _excluded_catalogue(cat: tuple, exclude: frozenset) -> tuple:
     key = (id(cat), exclude)
     hit = _EXCLUDED.get(key)
     if hit is not None and hit[0] is cat:
         return hit[1]
-    out = tuple(v for v in cat if v.bloonset not in exclude)
+    if exclude == frozenset({_NO_CAMO}):
+        out = tuple(v for v in cat if not v.camo)
+    else:
+        out = tuple(v for v in cat if v.bloonset not in exclude)
     _EXCLUDED[key] = (cat, out)
     while len(_EXCLUDED) > _CATALOGUES_SIZE:
         _EXCLUDED.popitem(last=False)

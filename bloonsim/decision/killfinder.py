@@ -220,6 +220,8 @@ class KillResult:
     #: first leak tick of the no-rush fork over the longest plan horizon (the frozen defender cap; None = no
     #: natural leak, or no baseline)
     natural_leak: int | None = None
+    #: [dec-powers] plans forked by the near-kill step (boost / camo / regrow variants of the closest plans)
+    variants: int = 0
 
     @property
     def kill(self) -> bool:
@@ -456,6 +458,12 @@ class KillFinder:
                 if tid in sd.towers:
                     etowers.remove_tower(sd, ctx, tid)
         self.lives0 = int(pl.lives)
+        # [dec-powers] the attacker's Bloon Boost power (its loadout's: BloonPower_Boost or a variant such as
+        # BloonPower_ImprovedBoost; ActivatePower(BloonPower_Boost) was refused NOT_IN_LOADOUT in every boosted fork
+        # of a loadout without it)
+        from bloonsim.decision.rushes import bloon_boost_power
+
+        self.boost_power = bloon_boost_power(ms, a, gd) or BLOON_BOOST
         self._ms = ms  # read-only template: the base Rollout adopts it but is never stepped (only cloned)
         self.base = Rollout(ms, gd, copy=False, require_native=require_native)
         self._requested = reactions
@@ -679,7 +687,7 @@ class KillFinder:
                 ev.append((t, k, a, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow), ("send", i)))
                 k += 1
             if plan.boost_tick is not None:
-                ev.append((plan.boost_tick, k, a, ActivatePower(BLOON_BOOST), ("boost", 0)))
+                ev.append((plan.boost_tick, k, a, ActivatePower(self.boost_power), ("boost", 0)))
                 k += 1
             first = max(plan.first_spawn_tick, start) + delay  # the defender's first possible reaction
             for name in reactions:
@@ -1146,7 +1154,9 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               defender_towers: Sequence[str] | None = None, defender_fixes: Sequence[tuple[str, Any]] = (),
               should_stop: Callable[[], bool] | None = None, shadow: bool = False,
               delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False,
-              robust_mode: str = "joint") -> KillResult:
+              robust_mode: str = "joint",
+              variants: Callable[[RushPlan], Sequence[RushPlan]] | None = None, variant_top: int = 2,
+              near_frac: float = 0.5, boost_twin: bool = False) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -1156,7 +1166,12 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
     docstring "Defender model"); a direct call reacts at the first spawn (delay 0, stricter than the player's p10).
     ``should_stop``: checked at every fork boundary of the budget test (a live deadline): once it returns True the
     search ends with the verdicts it has (``exhausted``; true fork counts). ``shadow`` [C10-1b]: the forks after the
-    no-rush baseline run with the attacker's field shadowed while valid (``KillFinder.shadow``; the same records)."""
+    no-rush baseline run with the attacker's field shadowed while valid (``KillFinder.shadow``; the same records).
+    ``variants`` [dec-powers]: the near-kill step (``rushes.Lattice.variant_plans``): when the plans gave no robust
+    kill, the ``variant_top`` plans that came closest (a fragile kill first, then the most lives taken, at least
+    ``near_frac`` of the defender's lives) are forked again with the Bloon Boost and the regrow / camo modifiers,
+    cheapest first, while the budget lasts. ``boost_twin`` [dec-powers]: a boosted best kill is replaced by its
+    unboosted twin when that is a robust kill no later (the scarce boost use kept for when it is needed)."""
     from bloonsim.analysis._core import get_gd
 
     t_start = time.perf_counter()
@@ -1339,10 +1354,12 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             return finish("already")
         natural[0] = res.natural_leak = b.leak_tick
 
+    # [dec-powers] the near-kill step's forks are kept from the plan loop (two per variant plan it may try)
+    reserve = min(int(bud.max_forks) // 4, 4 * int(variant_top)) if variants is not None and variant_top > 0 else 0
     for i, p in enumerate(plans):
         if p.key in done:
             continue
-        if not left():
+        if not left(reserve):
             res.exhausted = True
             break
         why = pruned(p)
@@ -1359,6 +1376,39 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             refine(v)
             if bud.stop_at_first_robust:
                 break
+    if res.best is None and variants is not None and int(variant_top) > 0:
+        # [dec-powers] the near-kill step: the closest plans again with our boost and the camo / regrow modifiers
+        near = [v for v in res.evaluated if v.verdict not in ("pruned", "error")
+                and (v.kill or v.lives_taken >= float(near_frac) * kf.lives0)]
+        near.sort(key=lambda v: (not v.kill, -v.lives_taken, v.plan.cost, v.plan.key))
+        for v in near[: int(variant_top)]:
+            for q in variants(v.plan):
+                if res.best is not None or not left():
+                    break
+                if q.key in done:
+                    continue
+                w = evaluate(q)
+                w.note = (w.note + "; " if w.note else "") + f"variant of {v.plan.key}"
+                res.variants += 1
+            if res.best is not None or not left():
+                break
+    if boost_twin and res.best is not None and res.best.plan.boost != "none":
+        # [dec-powers] a boost use is kept only when it is needed for the kill or kills sooner: the same plan without
+        # it (its unboosted twin of the lattice) is forked; a robust kill no later than the boosted one replaces it
+        b = res.best
+        twin_key = b.plan.key.split("|boost:")[0]
+        twin = next((q for q in plans if q.key == twin_key), None)
+        if twin is not None:
+            w = next((x for x in res.evaluated if x.plan.key == twin_key and x.verdict != "pruned"), None)
+            if w is None and left():
+                w = evaluate(twin)
+            if (w is not None and w.kill and w.robust is not False and b.death_tick is not None
+                    and w.death_tick is not None and w.death_tick <= b.death_tick):
+                res.best = w
+                w.note = (w.note + "; " if w.note else "") + f"no boost needed (boosted twin dies t{b.death_tick})"
+            elif w is not None:
+                b.note = (b.note + "; " if b.note else "") + (
+                    f"boost kept: unboosted {w.verdict}" + (f" t{w.death_tick}" if w.death_tick is not None else ""))
     if res.best is not None:
         return finish("kill")
     if res.fragile is not None:
