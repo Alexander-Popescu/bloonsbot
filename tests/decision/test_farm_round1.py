@@ -113,6 +113,112 @@ def test_no_forecast_yet_defended_through_round_2_only(gd):
     assert i != 0 and p.cfg.build[i].tower != "BananaFarm"
 
 
+def _ace_first_player(gd, ms, farm_step):
+    """Match 13's shape: line step 0 = place MonkeyAce from round 1 (no min_cash), farm #1 a later line step
+    (``farm_step``) or outside the line (the farm rung)."""
+    import json
+
+    from bloonsim.decision.config import preset
+    from bloonsim.decision.lines import line_from_dict
+    from bloonsim.decision.player import SearchPlayer
+    from bloonsim.match.match import match_info
+
+    d = json.loads(LINE.read_text(encoding="utf-8"))
+    farm, ace = dict(d["build"][0]), dict(d["build"][2])
+    ace.update(min_round=1, min_cash=0.0)
+    farm.update(ref="t9", min_round=1, min_cash=0.0)
+    d["build"] = [ace, farm] if farm_step else [ace]
+    p = SearchPlayer(preset("default,behaviour=pro"), gd=gd)
+    p.set_line(line_from_dict(d))
+    p.reset(match_info(ms, gd, 0))
+    p.model = None
+    return p
+
+
+def _held(p, obs, cash):
+    from types import SimpleNamespace as NS
+
+    from bloonsim.decision import actions
+    from bloonsim.players.scripted import _Budget
+
+    act = actions.Actuation(p, _Budget(cash), [])
+    with actions.eco_spend_held(obs, act, NS(line=p._line_candidate(obs))):
+        pass
+    return [h.text for h in act.holds]
+
+
+@pytest.mark.needs_game_data
+def test_m13_line_ace_waits_for_farm_1_outside_the_line(gd):
+    """e10_match13_ceramic round 1: cash 900, the farm $1,100, line step 0 MonkeyAce $850 bought at t445, the farm at
+    t3603 (round 3). Now, the scan holding: the Ace waits (nothing bought, the farm price held from eco, one
+    ``farm.first: line waits`` line); with the farm's price in cash the farm rung buys the farm first."""
+    ms = _state(gd, 900.0, 1)
+    p = _ace_first_player(gd, ms, farm_step=False)
+    farm = float(p.knowledge.place_cost("BananaFarm"))
+    ace = float(p.knowledge.place_cost("MonkeyAce"))
+    cash = farm - 200.0
+    assert ace <= cash
+    ms = _state(gd, cash, 1)
+    p = _ace_first_player(gd, ms, farm_step=False)
+    obs = _obs(gd, ms)
+    p._scan = _scan(int(obs.tick), 10)
+    i, open_, _ = p._line_open(obs)
+    assert p.cfg.build[i].tower == "MonkeyAce" and open_ is False
+    got, act = _farm_first(p, obs, cash)
+    assert got == "" and act.out == []
+    line = p._line_candidate(obs)
+    act.emit(obs, line)
+    assert act.out == []  # the Ace waits
+    assert f"farm reserve ${farm:.0f}" in _held(p, obs, cash)
+    notes = [o for o in p.orders if "farm.first: line waits" in o]
+    assert notes == [f"t{int(obs.tick)} r1 farm.first: line waits for BananaFarm #1 ${farm:.0f} "
+                     f"(cash {cash:.0f}, scan holds)"]
+    p._line_open(obs)
+    assert len([o for o in p.orders if "farm.first: line waits" in o]) == 1  # once per round
+    # the next decision with the farm's price: the farm first, the Ace from what is left
+    ms = _state(gd, farm + 50.0, 1)
+    p = _ace_first_player(gd, ms, farm_step=False)
+    obs = _obs(gd, ms)
+    p._scan = _scan(int(obs.tick), 10)
+    got, act = _farm_first(p, obs, farm + 50.0)
+    assert got == "place" and act.out[0].action.tower == "BananaFarm"
+    act.emit(obs, p._line_candidate(obs))
+    assert [type(q.action).__name__ for q in act.out] == ["PlaceTower"]  # $50 left: the Ace next
+
+
+@pytest.mark.needs_game_data
+def test_m13_line_farm_step_after_the_ace_goes_first(gd):
+    """The farm as a later line step: it becomes the open line step (its price reserved), the Ace waits."""
+    ms = _state(gd, 900.0, 1)
+    p = _ace_first_player(gd, ms, farm_step=True)
+    farm = float(p.knowledge.place_cost("BananaFarm"))
+    obs = _obs(gd, ms)
+    p._scan = _scan(int(obs.tick), 10)
+    i, open_, _ = p._line_open(obs)
+    assert (i, open_) == (1, True) and p.cfg.build[1].tower == "BananaFarm"
+    got, act = _farm_first(p, obs, farm - 200.0)
+    assert got == "" and act.out == []
+    assert f"farm reserve ${farm:.0f}" in _held(p, obs, farm - 200.0)
+    got, act = _farm_first(p, obs, farm + 50.0)
+    assert got == "line" and act.out[0].action.tower == "BananaFarm"
+
+
+@pytest.mark.needs_game_data
+def test_m13_failing_scan_buys_the_defence_first(gd):
+    """The same round-1 position with the scan failing: no farm wait, the Ace step is open as before."""
+    ms = _state(gd, 900.0, 1)
+    p = _ace_first_player(gd, ms, farm_step=False)
+    obs = _obs(gd, ms)
+    p._scan = _scan(int(obs.tick), 26)
+    i, open_, _ = p._line_open(obs)
+    assert p.cfg.build[i].tower == "MonkeyAce" and open_ is True
+    assert not [o for o in p.orders if "line waits" in o]
+    got, act = _farm_first(p, obs, 900.0)
+    assert got == "" and act.out == []
+    act.emit(obs, p._line_candidate(obs))
+    assert [q.action.tower for q in act.out] == ["MonkeyAce"]
+
+
 @pytest.mark.needs_game_data
 def test_first_defence_knob_is_the_strict_mode(gd):
     """``farm.first_defence`` > 0: a holding scan alone does not defend farm #1 (a standing non-eco tower worth that

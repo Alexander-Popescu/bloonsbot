@@ -74,7 +74,8 @@ def test_running_kill_think_holds_eco_and_idle_cash():
     idle = NS(player=p, budget=_Budget(4962.0), holds=[], out=[])
     assert actions.idle_cash(p, NS(tick=16081, round=14), idle) is False and idle.out == []
     notes = [o for o in p.orders if "eco.kill_due_reserve" in o]
-    assert len(notes) == 2 and "eco send held" in notes[0] and "idle purchase held" in notes[1]
+    assert len(notes) == 2 and "eco send: kill reserve $4752 (think running): $210 free" in notes[0]
+    assert "idle purchase: kill reserve $4752 (think running): $-150 free" in notes[1]
     assert "kill@16020" in notes[0]
     _eco(p, obs, 4962.0)  # one line per think and kind
     assert len([o for o in p.orders if "eco.kill_due_reserve" in o]) == 2
@@ -105,6 +106,11 @@ def test_kill_pending_blocks_idle_cash():
     p._kill_pending = {"plan": NS(key="5xRainbowGroup1+r"), "cost": 4950.0}
     idle = NS(player=p, budget=_Budget(4962.0), holds=[], out=[])
     assert actions.idle_cash(p, NS(tick=18056, round=16), idle) is False and idle.out == []
+    # a pending kill / an order out keeps its own cost, nothing beyond it
+    p = _player()
+    p._kill = NS(cost=4950.0)
+    idle = NS(player=p, budget=_Budget(8000.0), holds=[], out=[])
+    assert actions.idle_cash(p, NS(tick=18056, round=16), idle) is True and idle.out[0].cost == 400.0
 
 
 def _plans(*costs):
@@ -137,7 +143,34 @@ def test_m11_previous_verdict_held_from_eco_and_idle():
     p = _player(running_hold=hold[0])
     assert _eco(p, obs, 4962.0).out == []  # 4,962 - 4,752 - 360 < $90
     idle = NS(player=p, budget=_Budget(4962.0), holds=[], out=[])
-    assert actions.idle_cash(p, NS(tick=16081, round=14), idle) is False and idle.out == []
+    assert actions.idle_cash(p, NS(tick=16081, round=14), idle) is False and idle.out == []  # free $210 < any price
+    # the hold is a reserve, not a freeze: the same hold with $8,000 leaves $3,248 for the $3,200 farm tier
+    p = _farms_player(hold[0], tier_cost=3200.0)
+    idle = NS(player=p, budget=_Budget(8000.0), holds=[], out=[])
+    assert actions.idle_cash(p, NS(tick=16081, round=14), idle) is True
+    assert [(q.kind, q.cost) for q in idle.out] == [("upgrade", 3200.0)]
+
+
+def _farms_player(hold, tier_cost):
+    p = _player(running_hold=hold)
+    p.threat_reserve = None
+    farms = [NS(id=i, type_name="BananaFarm", p1=2, p2=0) for i in (101, 102, 103)]
+    p._my_towers = lambda obs: farms
+    p._action_cost = lambda obs, a, tw: tier_cost
+    return p
+
+
+def test_m13_kill_think_reserve_leaves_the_farm_tier():
+    # e10_match13_ceramic r12-r19: "idle purchase held: kill reserve $1680 (think running)" every decision while the
+    # cash climbed $3.4k -> $9.9k with three farms at 2-0 (3-0 $3,200): $5,015 - $1,680 = $3,335 free buys the 3-0
+    p = _farms_player(1680.0, tier_cost=3200.0)
+    idle = NS(player=p, budget=_Budget(5015.0), holds=[], out=[])
+    assert actions.idle_cash(p, NS(tick=14000, round=14), idle) is True
+    assert [(q.kind, q.cost) for q in idle.out] == [("upgrade", 3200.0)]
+    assert idle.budget.cash == 5015.0 - 3200.0
+    notes = [o for o in p.orders if "eco.kill_due_reserve" in o]
+    assert notes and "idle purchase: kill reserve $1680 (think running): $3335 free" in notes[0]
+    assert any("eco.idle_cash: upgrade BananaFarm#101 path 0 $3200" in o for o in p.orders)
 
 
 def _drop_stub(think_tick):

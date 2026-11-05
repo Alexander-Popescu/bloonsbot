@@ -3798,6 +3798,16 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if i is None:
                 return i, open_, urgent
             s = self.cfg.build[i]
+            if s.kind in ("place", "upgrade") and s.tower not in eco:
+                w = self._farm1_wait(obs, eco, i)
+                if w is not None:  # [E10 match 13] farm #1 first: the line's defence steps wait for it
+                    j, waits = w
+                    if j is not None:
+                        js = self.cfg.build[j]
+                        return j, True, obs.round >= js.deadline()
+                    if waits:
+                        return i, False, False
+                return i, open_, urgent
             if s.kind != "place" or s.tower not in eco:
                 return i, open_, urgent
             if self._farm_on() and not self._farm_defended(obs, eco):
@@ -3910,6 +3920,69 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._farm_why = f"farm #1 undefended: no forecast yet, round {int(obs.round)} <= 2"
             return True
         return n > 0
+
+    def _farm1_wait(self, obs: "Observation", eco: tuple[str, ...], i: int) -> tuple[int | None, bool] | None:
+        """[E10 match 13] Farm #1 goes first (behaviour key ``farm.first``, the farm policy on): while no eco tower
+        stands or is in flight and farm #1 may go down (``_farm_defended``: the scan's forecast holds; failing, the
+        defence goes first as before), the line's non-eco place / upgrade step ``i`` does not take the cash. Match 13
+        round 1: cash 900, the farm $1,100, line step 0 MonkeyAce $850 bought at t445 (and its 1-0); the farm came at
+        t3603 (round 3); match 12 the same; the pros place the farm in round 1-2 and the defence after.
+        Returns None (no farm wait), ``(j, True)``: the line's own open eco place step ``j`` after ``i`` becomes the
+        open step (its price reserved by ``actions.farm_step_reserve``), ``(None, True)``: farm #1 outside the line
+        (``actions.farm_first``) is unaffordable: step ``i`` waits and ``_farm1_hold`` = ``(tick, tower, price)``
+        holds its price from eco (``actions.farm_step_reserve``), ``(None, False)``: affordable, the farm rung buys
+        it first on this decision."""
+        self._farm1_hold = None
+        b = getattr(self, "behaviour", None)
+        if not self._farm_on() or b is None or not bool(b.get("farm.first", False)):
+            return None
+        mine = self._my_towers(obs)
+        if any(t.type_name in eco for t in mine):
+            return None
+        if any(getattr(q, "kind", "") == "place" and getattr(getattr(q, "action", None), "tower", None) in eco
+               for q in self._pending):
+            return None
+        if not self._farm_defended(obs, eco):
+            return None
+        build = self.cfg.build
+        j = next((k for k in range(i + 1, len(build))
+                  if build[k].kind == "place" and build[k].tower in eco and not self._step_skipped[k]
+                  and not self._step_is_done(k, obs)), None)
+        if j is not None and (obs.round < build[j].min_round or any(q.step == j for q in self._pending)):
+            j = None  # not open yet: farm #1 outside the line (the farm rung)
+        tower = build[j].tower if j is not None else next((t for t in eco if t == "BananaFarm"), None)
+        if tower is None:
+            return None
+        if j is None:
+            info = getattr(self, "info", None)
+            loadout = getattr(info, "my_towers", None) or ()
+            if tower not in tuple(loadout):
+                return None
+            try:
+                if self._enact_spot(obs, tower) is None:
+                    return None
+            except Exception:  # noqa: BLE001 - no spot finder: no place for the farm
+                return None
+        k = self.knowledge
+        cost = k.place_cost(tower) if k is not None else None
+        if cost is None:
+            return None
+        cash = float(obs.me.cash)
+        if j is None and cash >= float(cost):
+            return None, False
+        cur = getattr(self, "_scan", None)
+        why = "scan holds" if cur is not None and not getattr(cur, "error", "") else "no forecast yet"
+        if cash < float(cost):
+            if j is None:
+                self._farm1_hold = (int(obs.tick), tower, float(cost))
+            rnd = int(obs.round)
+            if getattr(self, "_farm1_noted", None) != rnd:
+                self._farm1_noted = rnd
+                from bloonsim.decision.actions import rule_note
+
+                rule_note(self, obs, "farm.first", f"line waits for {tower} #1 ${float(cost):.0f} "
+                                                   f"(cash {cash:.0f}, {why})")
+        return j, True
 
     def _farm_defence_step(self, obs: "Observation", i: int, eco: tuple[str, ...]) -> int | None:
         """[t7-farm] The line's next open non-eco place step after the waiting farm step ``i`` (the defence the farm
