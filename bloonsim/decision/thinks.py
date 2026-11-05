@@ -430,10 +430,16 @@ def lethal_fewest(fix: Any, cands: Sequence[Any]) -> Any:
     if fix is None or fix.choice is not None or not fix.table or int(fix.baseline_lost) < int(DEATH_PENALTY):
         return fix
     by_label = {str(c.label): c for c in cands}
-    rows = [r for r in fix.table if str(r[0]) in by_label and int(r[3]) <= int(fix.baseline_lost)]
+    deaths = dict(getattr(fix, "deaths", None) or {})
+
+    def key(label: str, lost: int) -> tuple:  # alive before dead, a later death before an earlier, fewer lives
+        return (1, -int(deaths[label]), 0) if label in deaths else (0, int(lost), 0)
+
+    base = key("-", int(fix.baseline_lost)) if "-" in deaths else (1, float("inf"), 0)  # lethal: dead at worst
+    rows = [r for r in fix.table if str(r[0]) in by_label and key(str(r[0]), int(r[3])) <= base]
     if not rows:
         return fix
-    label, cost, held, lost = min(rows, key=lambda r: (int(r[3]), -float(r[1])))
+    label, cost, held, lost = min(rows, key=lambda r: (key(str(r[0]), int(r[3])), int(r[3]), -float(r[1])))
     return FixReport(choice=by_label[str(label)], held_all=bool(held), lives_lost=int(lost),
                      baseline_lost=fix.baseline_lost, table=list(fix.table))
 

@@ -45,6 +45,7 @@
  },
  "power_policy": {
   "eco_stream_max_rbe": 600,
+  "eco_stream_note": "E10 match 9b fix 4 (2026-11-05): $11,200 of reaction upgrades r5-r20 on the rbe>=60 trigger against his Blue / Green / Yellow / Pink eco groups (he never rushed). A react window made only of RedGroup1 / BlueGroup1 / GreenGroup1 / YellowGroup1 / PinkGroup1 with RBE below eco_stream_max_rbe arms targeting only (reactions.ReactionPolicy.eco_stream); a spaced set, regrow / camo, MOAB class, RBE at the cap or a leak fires the full reaction at once. 600 is a GUESS: no eco-stream window RBE stat exists in rush_profile.json / human_timing.json / rush_burst.json; replace with the p95 window RBE of pure eco-group streams in the 285 pro matches",
   "power_gate": true,
   "power_min_price": 250,
   "power_price_frac": 0.5,
@@ -131,6 +132,10 @@
   "before_eco": true,
   "reserve_eco": true,
   "reserve_eco_note": "E10 match 9b fix 1 (2026-11-05): line step 0 (farm $1,100) open from t780 (r1) while rung-6 eco spent the cash above eco_reserve every decision (Red x9 r2, x16 r3, Blue x19 r4/r5, Green x25 r7, Yellow x13/x16 r8-9); farm #1 at r11 (t11821), pros r1. With reserve_eco every eco rung (floor, rung 6, margin eco / build) spends only cash above the open eco-tower place step's price while it may go down (actions.farm_step_reserve)",
+  "policy_farms": true,
+  "policy_third_round": 9,
+  "policy_max": 3,
+  "policy_farms_note": "E10 match 9b fix 2: farms outside the line (actions.policy_farm): #2 once #1 is at tier 2 and the free cash covers its price, #3 from round 9, at most 3, while the line has no eco placement step and a defence stands. Match 9b: one farm all match, his income passed ours at r15 (704 vs 620), 2,689 vs 1,768 at r34; pros #1 r1, 2-0 by r5, #2 r6, #3 r8.5",
   "min_farms": 2,
   "min_farms_note": "E10 match 9b fix 2: one farm all match (farm #2, line step 5, skipped past last_place_round 13; the farm reached 2-0 at r16); pros #2 r6, #3 r8.5. last_place_round is not a skip while fewer than min_farms eco towers stand",
   "before_eco_note": "E10 match 7 (2026-11-05): the eco floor spent every round's cash from round 2 and the line's first step, the farm, came at round 11; with before_eco the eco floor stands down while the line's next step is an eco tower placement that may go down (farm defended) and the cash is short of its price (actions.farm_step_waits)",
@@ -139,6 +144,10 @@
   "note": "sell_before_payback false (dec-farm-2): an eco tower is never sold before bananas collected + its sell value reach the cash spent on it, unless the no-fix forecast is lethal. 2026-11-04 (branch dec-farm-policy; owner after E10 match 5: 'why sell before profit is made? why place two late game and not upgrade? if farming is the eco method do so early and confidently'). From the 285 pro matches (400 player-matches holding the farm): farm #1 placed round 1 (p50; p75 2), at 2-0 by round 5 (p50); farm #2 round 6, #3 round 8.5; the previous farm is at tier 2+ when the next goes down in 1,811 of 1,915 placements; the last farm placement p50 round 13 (game length p50 19, p25 13; a 2-0 farm pays back $3,000 / $420 = 7.1 rounds). last_place_round: a line step placing an eco tower after this round is skipped. tier_before_next: a line step placing an eco tower waits while one of ours stands below this tier on its best path (the line's own farm upgrade steps come first). sell_last: under react.sell_rush_only, no eco sale while one non-economy tower the reaction does not buy for is worth the cash its purchases lack"
  },
  "eco": {
+  "idle_cash": true,
+  "idle_cash_min": 1000,
+  "idle_rounds": 1,
+  "idle_cash_note": "E10 match 9b fix 9: $4k -> $17k idle r21-r30 with no purchase but a reaction's Ace 3-x x3, first tier 4 at r31. The idle-cash rung (actions.idle_cash, after the kill rung, before eco): free cash above the threat reserve and a due kill's cost, >= idle_cash_min for more than idle_rounds rounds, buys one tier toward tier 4 of the main defence tower, else the next farm tier",
   "kill_due_reserve": true,
   "kill_due_reserve_note": "E10 match 9b fix 5: r21 kill orders 1xMOABGroup1+3xZebra+r (t23904) and +1xZebra (t24340) dropped '$1,350 / $810 spent since the think' at his 78 lives: eco spent the order's funding in the think's latency. A due robust kill's cost is held from every eco rung (actions.kill_due_reserve)",
   "above_fix_hold": true,

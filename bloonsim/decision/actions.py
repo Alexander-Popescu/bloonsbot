@@ -1164,6 +1164,113 @@ def eco_spend_held(obs: "Observation", act: Actuation, c: "Candidates") -> Itera
         act.budget.reserve -= add
 
 
+def _eco_names(p: Any) -> tuple[str, ...]:
+    try:
+        return tuple(p.cfg.defence.economy_towers)
+    except Exception:  # noqa: BLE001 - a stub player
+        from bloonsim.decision.reactions import ECO_TOWERS
+
+        return tuple(ECO_TOWERS)
+
+
+def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> bool:
+    """[E10 match 9b fix 2] behaviour key ``farm.policy_farms``: farms outside the line (one farm all match 9b;
+    pros #2 round 6, #3 round 8.5): farm #2 once farm #1 is at tier 2 and the free cash covers its price, farm #3
+    from round ``farm.policy_third_round`` (9), at most ``farm.policy_max`` (3); only while the line has no open eco
+    placement step of its own and a defence stands (``_farm_defended``). Returns whether a farm was placed."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("farm.policy_farms", False)):
+        return False
+    eco = _eco_names(p)
+    line = getattr(c, "line", None)
+    if line is not None and getattr(line, "step_kind", "") == "place" and getattr(line, "tower", None) in eco:
+        return False
+    if any(getattr(q, "kind", "") == "place" for q in getattr(p, "_pending", ())):
+        return False
+    farms = [t for t in p._my_towers(obs) if t.type_name in eco]
+    n = len(farms)
+    if n == 0 or n >= int(b.get("farm.policy_max", 3) or 3):
+        return False
+    if n == 1 and max(farms[0].p1, farms[0].p2) < 2:
+        return False
+    if n >= 2 and int(obs.round) < int(b.get("farm.policy_third_round", 9) or 9):
+        return False
+    tower = farms[0].type_name
+    try:
+        if not p._farm_defended(obs, eco):
+            return False
+        cost = p.knowledge.place_cost(tower)
+        if cost is None or float(cost) > float(act.budget.free):
+            return False
+        spot = p._enact_spot(obs, tower)
+    except Exception:  # noqa: BLE001 - a stub player without the farm rules
+        return False
+    if spot is None:
+        return False
+    act.out.append(_Pending(PlaceTower(tower, float(spot[0]), float(spot[1])), int(obs.tick), "place",
+                            cost=float(cost)))
+    act.budget.spend(float(cost))
+    st = getattr(p, "spend_stats", None)
+    if isinstance(st, dict):
+        st["policy_farms"] = st.get("policy_farms", 0) + 1
+    return True
+
+
+def _next_tier(t: Any) -> int | None:
+    """The tower's main path (the higher tier) when one more tier is legal (one path to 4, the other to 2)."""
+    path = 0 if t.p1 >= t.p2 else 1
+    tier, other = (t.p1, t.p2) if path == 0 else (t.p2, t.p1)
+    if tier >= 4 or (tier + 1 > 2 and other > 2):
+        return None
+    return path
+
+
+def idle_cash(p: Any, obs: "Observation", act: Actuation) -> bool:
+    """[E10 match 9b fix 9] behaviour key ``eco.idle_cash``: the idle-cash rung (after the kill rung, before eco).
+    Free cash above the threat reserve and a due kill's cost (:func:`kill_due_reserve`) of at least
+    ``eco.idle_cash_min`` that has stood for more than ``eco.idle_rounds`` rounds buys one tier toward tier 4 of the
+    main defence tower (the non-eco tower with the most tiers, on its main path), else the next farm tier (match 9b:
+    $4k -> $17k idle r21-r30, first tier 4 at r31). One purchase per decision."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("eco.idle_cash", False)):
+        return False
+    tr = getattr(p, "threat_reserve", None)
+    held = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
+    free = float(act.budget.free) - held - kill_due_reserve(p)
+    rnd = int(obs.round)
+    if free < float(b.get("eco.idle_cash_min", 1000.0) or 0.0):
+        p._idle_since = None
+        return False
+    since = getattr(p, "_idle_since", None)
+    if since is None:
+        p._idle_since = rnd
+        return False
+    if rnd - int(since) <= int(b.get("eco.idle_rounds", 1) or 0):
+        return False
+    if any(getattr(q, "kind", "") in ("place", "upgrade") for q in getattr(p, "_pending", ())):
+        return False
+    eco = _eco_names(p)
+    mine = list(p._my_towers(obs))
+    towers = {t.id: t for t in mine}
+    order = sorted((t for t in mine if t.type_name not in eco), key=lambda t: -(t.p1 + t.p2))
+    order += sorted((t for t in mine if t.type_name in eco), key=lambda t: t.p1 + t.p2)
+    for t in order:
+        path = _next_tier(t)
+        if path is None:
+            continue
+        a = UpgradeTower(int(t.id), path)
+        cost = p._action_cost(obs, a, towers)
+        if cost is None or float(cost) > free:
+            continue
+        act.out.append(_Pending(a, int(obs.tick), "upgrade", cost=float(cost)))
+        act.budget.spend(float(cost))
+        st = getattr(p, "spend_stats", None)
+        if isinstance(st, dict):
+            st["idle_cash_buys"] = st.get("idle_cash_buys", 0) + 1
+        return True
+    return False
+
+
 class PriorityArbiter:
     """v1 (``act-actions``): today's seven rungs with today's conditions, digest-equal to the ``_spend`` before it
     (``DESIGN.md`` "The spend decision"):
@@ -1314,6 +1421,9 @@ class PriorityArbiter:
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
         if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None:
             act.emit(obs, c.line)
+        if not ex.holding and not ex.responding and ex.fix != "buy":
+            policy_farm(p, obs, c, act)  # [E10 match 9b fix 2] farms #2 / #3 outside the line
+            idle_cash(p, obs, act)  # [E10 match 9b fix 9] the idle-cash rung, before eco
         why = ("order" if ex.holding else "response" if ex.responding else "fix" if ex.fix else "kill"
                if save is not None else "danger" if ex.danger else "")
         if ex.floor:  # created on first use (champion 0 never has the key)

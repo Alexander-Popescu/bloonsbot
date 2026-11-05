@@ -1530,20 +1530,31 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
         base_lost = sum(loss_at(o, k) for k, o in enumerate(none_outs))
     # the deadline came before the no-purchase column: no base past the break, no choice (the table is kept)
     no_base = none_col and none_outs is None and bool(outs) and not any(all(o.held for o in os_) for os_ in outs)
+    deaths: dict[str, int] = {}  # [E10 match 9b fix 8] each candidate's earliest death tick (thinks.lethal_fewest)
+    base_dead = [int(o.end_tick) for o in (none_outs or [v.outcome or v.base for v in worst])
+                 if o is not None and o.verdict == "dead"]
+    if base_dead:
+        deaths[NO_FIX_LABEL] = min(base_dead)
     for i, (c, os_) in enumerate(zip(candidates, outs)):
         held = all(o.held for o in os_)
         lost = sum(loss_at(o, k) for k, o in enumerate(os_))
         table.append((c.label, c.cost, held, lost))
+        dt = [int(o.end_tick) for o in os_ if o.verdict == "dead"]
+        if dt:
+            deaths[str(c.label)] = min(dt)
         rank_cost = c.cost * (float(plan_discount) if getattr(c, "kind", "") == "plan" else 1.0)
         key = (0 if held else 1, rank_cost if held else lost, rank_cost if not held else 0.0, i)
         if best is None or key < best[0]:
             best = (key, c, held, lost)
     if best is None:
-        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
+        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table,
+                         deaths=deaths)
     _, choice, held, lost = best
     if not held and (no_base or lost >= base_lost):
-        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
-    return FixReport(choice=choice, held_all=held, lives_lost=lost, baseline_lost=base_lost, table=table)
+        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table,
+                         deaths=deaths)
+    return FixReport(choice=choice, held_all=held, lives_lost=lost, baseline_lost=base_lost, table=table,
+                     deaths=deaths)
 
 
 # ------------------------------------------------------------------------------------------------------------------

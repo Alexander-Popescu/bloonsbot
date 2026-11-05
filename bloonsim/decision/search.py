@@ -31,6 +31,8 @@ class FixReport:
     lives_lost: int  # of the choice, summed over the tested threats
     baseline_lost: int
     table: list[tuple[str, float, bool, int]] = field(default_factory=list)  # (label, cost, held_all, lost)
+    #: [E10 match 9b fix 8] label -> the earliest death tick of its forks (absent: none died); "-" = no purchase
+    deaths: dict[str, int] = field(default_factory=dict)
 
 
 #: score of an unresolved fork in the fix search (between any real leak and a death)
