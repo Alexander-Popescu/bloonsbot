@@ -1145,7 +1145,11 @@ def scan_freezes_eco(p: Any) -> bool:
     if cur is None or on is None:
         return False
     try:
-        return bool(on()) and bool(cur.failing)
+        if not (bool(on()) and bool(cur.failing)):
+            return False
+        # [scan.distrust_dead] e10_match15_ceramic r26-r29: a dead forecast reality contradicts freezes nothing
+        dist = getattr(p, "_scan_distrusted", None)
+        return not (callable(dist) and bool(dist()))
     except Exception:  # noqa: BLE001 - a stub player without the scan
         return False
 
@@ -1433,6 +1437,37 @@ def _econ_error(p: Any, obs: "Observation", where: str, e: Exception) -> None:
     rule_note(p, obs, "econ_error", f"econ: {where} failed: {type(e).__name__}: {e}: farm rules", per_round=True)
 
 
+def econ_fresh_tick(v: Any) -> int:
+    """[e10_match15 t41055] The tick a verdict's age counts from: ``fresh_tick`` (its finish tick on an unchanged
+    position: player._finish_econ) else its position tick."""
+    f = getattr(v, "fresh_tick", None)
+    return int(f) if f is not None else int(v.tick)
+
+
+def econ_yield_reason(p: Any, cur: Any) -> str:
+    """[e10_match15 fix 7] Why the planner yields to a failing scan, "" = it does not: the fix rung has a purchase
+    (the scan's choice holds within ``max_loss``, or a pending fix step), or the forecast is a trusted lethal one
+    (dead, not marked distrusted by ``scan.distrust_dead``, and one of our bloons leaks within
+    ``econ.yield_leak_ticks`` 600 of the forecast: analysis fix 1 (b)) and the fix search has not finished yet. A dead
+    forecast whose search found nothing holding never holds the farm cash (match 15: 304 of 380 decisions 'dead' in
+    r26-r30 with 0 lives lost; farm:up 4-0 #1022 best 'now' at t41055 never bought)."""
+    if cur is None:
+        return ""
+    ch = getattr(cur, "choice", None)
+    lost = getattr(cur, "choice_lost", None)
+    if ch is not None and not getattr(cur, "choice_dead", False) and lost is not None \
+            and int(lost) <= int(getattr(cur, "max_loss", 0) or 0):
+        return f"fix {getattr(ch, 'label', ch)} holds"
+    if any(str(getattr(q, "ref", "") or "").startswith("fix") for q in getattr(p, "_pending", ()) or ()):
+        return "fix purchase in flight"
+    if not getattr(cur, "dead", False) or getattr(cur, "distrusted", False):
+        return ""
+    leak, t0 = getattr(cur, "leak_tick", None), getattr(cur, "tick", None)
+    if leak is None or t0 is None or int(leak) - int(t0) > int(_econ_knob(p, "yield_leak_ticks")):
+        return ""
+    return f"lethal, leak t{int(leak)}"
+
+
 def econ_live(p: Any, obs: "Observation", ex: Any = None) -> bool:
     try:
         return _econ_live(p, obs, ex)
@@ -1456,11 +1491,17 @@ def _econ_live(p: Any, obs: "Observation", ex: Any = None) -> bool:
     now = int(getattr(obs, "tick", 0) or 0)
     if scan_freezes_eco(p):
         cur = getattr(p, "_scan", None)
-        rule_note(p, obs, "econ_yield_fix", f"econ: yields to the fix (scan loses {getattr(cur, 'lost', '?')} of "
-                                            f"{getattr(cur, 'lives', '?')})", per_round=True)
-        return False
-    if now - int(v.tick) > int(_econ_knob(p, "max_age_ticks")):
-        rule_note(p, obs, "econ_stale", f"econ: stale verdict t{int(v.tick)} (age {now - int(v.tick):,}): farm rules",
+        why = econ_yield_reason(p, cur)
+        if why:
+            rule_note(p, obs, "econ_yield_fix", f"econ: yields to the fix (scan loses {getattr(cur, 'lost', '?')} of "
+                                                f"{getattr(cur, 'lives', '?')}: {why})", per_round=True)
+            return False
+        rule_note(p, obs, "econ_no_yield", f"econ: the scan fails (loses {getattr(cur, 'lost', '?')}) with no fix "
+                                           f"purchase and no trusted lethal leak: the planner keeps the cash",
+                  per_round=True)
+    fresh = econ_fresh_tick(v)
+    if now - fresh > int(_econ_knob(p, "max_age_ticks")):
+        rule_note(p, obs, "econ_stale", f"econ: stale verdict t{int(v.tick)} (age {now - fresh:,}): farm rules",
                   per_round=True)
         return False
     sig = getattr(v, "sig", None)
@@ -1515,7 +1556,7 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
         if isinstance(st, dict):
             st[k] = st.get(k, 0) + 1
 
-    until = int(v.tick) + int(_econ_knob(p, "max_age_ticks"))
+    until = econ_fresh_tick(v) + int(_econ_knob(p, "max_age_ticks"))
     eco_v = v.value_of("eco")
     best_v = v.value_of(m.key)
     vs = f"{best_v:+,.0f}" if best_v is not None else "?"
@@ -1557,11 +1598,20 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
                 act.budget.spend(cost)
                 kind = "place"
         else:
+            from bloonsim.match.actions import SellTower
+
             towers = {t.id: t for t in p._my_towers(obs)}
-            t = towers.get(int(getattr(m.action, "tower_id", -1)))
+            seq = (m.action,) + tuple(getattr(m, "then", ()) or ())
+            ups = [a for a in seq if not isinstance(a, SellTower)]
+            t = towers.get(int(getattr(ups[0], "tower_id", -1))) if ups else None
             if t is None or (m.before is not None and (int(t.p1), int(t.p2)) != (int(m.before[1]), int(m.before[2]))):
                 return ""  # the farm changed since the think
-            act.out.append(_Pending(m.action, int(obs.tick), "upgrade", cost=cost))
+            if any(isinstance(a, SellTower) and int(a.tower_id) not in towers for a in seq):
+                return ""  # a farm to sell is gone
+            # [bank chain] the further path tiers, in order (priced above); [sell to fund] the sales first
+            for a in seq:
+                kind_a = "sell" if isinstance(a, SellTower) else "upgrade"
+                act.out.append(_Pending(a, int(obs.tick), kind_a, cost=cost if a is ups[0] else 0.0))
             act.budget.spend(cost)
             kind = "upgrade"
         p._econ_bought = int(obs.tick)

@@ -3680,14 +3680,16 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 return None
             return float(c) if c is not None else None
 
-        def sell_of(tid: int) -> float | None:
-            from bloonsim.engine.towers import sell_value
+        try:
+            from bloonsim.decision.reactions import sell_values
 
-            try:
-                t = belief.sides[me].towers.get(int(tid))
-                return float(sell_value(t, gd, rnd)) if t is not None else None
-            except Exception:  # noqa: BLE001 - no sell price: no sell-to-fund move
-                return None
+            sells = dict(sell_values(belief, gd, me))  # engine.towers.sell_value of our eco towers
+        except Exception as e:  # noqa: BLE001 - no sell prices: no sell-to-fund move
+            self._note(f"tick {tick}: econ sell values: {type(e).__name__}: {e}")
+            sells = {}
+
+        def sell_of(tid: int) -> float | None:
+            return sells.get(int(tid))
 
         moves = E.candidates(farms, cost_of=cost_of, place=place, max_farms=n_max, max_moves=int(k["max_moves"]),
                              bank=bool(k["bank"]), tier_cost=tier_cost if k.get("bank_chain", True) else None,
