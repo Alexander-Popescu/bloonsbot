@@ -179,6 +179,33 @@ def test_loop_mark_carries_the_deadline():
     assert "deadline_in_s" not in _urgency_mark({"urgency": "routine", "deadline_tick": 5}, 0, 60.0, 0.0)
 
 
+def _react_begin(tag):
+    """A react order's tag (player._urgency_tag + the scan's first leak) through the loop's mark into the pacer."""
+    from bloonsim.live.loop import _urgency_mark
+    from bloonsim.screen.actuator import Urgency
+
+    p, clock = _pacer()
+    m = _urgency_mark(tag, obs_tick=14703, ticks_per_s=60.0, frame_age_s=0.0)
+    p.begin(UpgradeTower(tower_id=4066, path=0), t_ready=clock[0], urgency=Urgency.coerce(m, clock[0]))
+    return p, clock, m
+
+
+def test_react_order_with_a_3s_deadline_first_input_within_2_3s():
+    # e10_match11 seq 334 / 340: react upgrades on 14.4-14.6 s samples, capped only at the p75 7.53 s
+    p, clock, m = _react_begin({"urgency": "urgent", "why": "react", "trigger_tick": 14703,
+                                "deadline_tick": 14703 + 180})
+    assert abs(m["deadline_in_s"] - 3.0) < 1e-6
+    assert p.not_before - clock[0] <= 2.3 + 1e-9
+    assert p.log[0]["capped"].startswith("deadline 3.00") and p.log[0]["sample_s"] == 17.0
+
+
+def test_react_order_without_a_deadline_keeps_the_p75_cap():
+    p, clock, m = _react_begin({"urgency": "urgent", "why": "react", "trigger_tick": 14703})
+    assert "deadline_in_s" not in m
+    assert abs(p.not_before - (clock[0] + 8.0)) < 1e-9  # trigger now + p75 8.0
+    assert p.log[0]["capped"] == "p75"
+
+
 ECO = {"urgency": "routine", "why": "eco"}
 
 

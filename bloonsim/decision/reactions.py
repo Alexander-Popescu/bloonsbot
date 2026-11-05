@@ -361,7 +361,15 @@ class ReactionConfig:
     #: lost since the arming; otherwise targeting only (the ``eco_only`` path: the purchases go out when it fails later
     #: in the arming). A forecast older than ``ReactionPolicy.scan_stale_ticks`` or none: unknown, the buy goes out.
     #: (behaviour key ``react.scan_gated``; False = the rule before)
+    #: [react-natural-leak, e10_match11 t14703: $1,650 of upgrades on "trigger rbe=0 leak=True", 3 lives to the
+    #: natural round 13, he had sent nothing; the scan's own search found a $0 targeting change that held] under
+    #: ``scan_gated`` a leak with no send of his on our field (:meth:`ReactionPolicy.his_sends_on_field`) arms
+    #: targeting only and buys nothing: the policy asks for the survival scan's search
+    #: (``ReactionPolicy.scan_request``) and that search's fix need buys, if anything. His sends on the field: as above.
     scan_gated: bool = False
+    #: [react-natural-leak] a wave of his first spawned within this many seconds counts as on our field (live:
+    #: ``ReactionPolicy.stream``; the window's waves always count)
+    send_field_s: float = 30.0
     #: [react-cash-bound, E10 match 10b: 11 upgrades refused insufficient_cash, Chipper 2-3 $4,000 asked with $88; 17
     #: dropped superseded] a reaction's purchases are cut to the prefix that cash + one payout
     #: (``ReactionPolicy.income``) covers, a purchase is issued only once the cash covers it, and a purchase equal to
@@ -1022,6 +1030,9 @@ class ReactionPolicy:
         self.scan_max_loss: float = 10.0
         self.scan_stale_ticks: int = 600
         self.armed_lives: int | None = None
+        #: [react-natural-leak] (tick, lives lost) of the latest decision whose leak had no send of his on the field
+        #: (``cfg.scan_gated``): the reaction bought nothing and asks the live player for the scan's search
+        self.scan_request: tuple[int, int] | None = None
         #: [react-cash-bound] our income per payout (fed by the live player; 0 = unknown)
         self.income: float = 0.0
         #: [dec-farm-2] bananas collected per eco tower id (fed by the caller when known; missing = 0)
@@ -1085,9 +1096,26 @@ class ReactionPolicy:
             return None
         return (not bool(sf[1])) and float(sf[0]) <= float(getattr(self, "scan_max_loss", 10.0)) + 1e-9
 
+    def his_sends_on_field(self, tick: int) -> bool:
+        """[react-natural-leak] A send of his is on our field: a wave in the window, or one first spawned within
+        ``cfg.send_field_s`` (the live ``stream``)."""
+        if self.window:
+            return True
+        span = int(round(float(getattr(self.cfg, "send_field_s", 0.0) or 0.0) * 60.0))
+        return span > 0 and any(0 <= int(tick) - int(t0) <= span for t0, _ in getattr(self, "stream", ()))
+
+    def natural_leak(self, tick: int, leak: bool) -> bool:
+        """[react-natural-leak] Under ``cfg.scan_gated``: a life lost with no send of his on our field (the natural
+        round's bloons): the reaction buys nothing, the survival scan's search decides."""
+        return bool(getattr(self.cfg, "scan_gated", False) and self.cfg.on_leak and leak
+                    and not self.his_sends_on_field(tick))
+
     def _buy_now(self, tick: int, leak: bool, lives: int | None) -> bool:
         """[react-eco / react-scan-gate] A targeting-only arming may buy now: a leak; under ``cfg.scan_gated`` the
-        scan's verdict when known (fails = buy); otherwise :meth:`_rush_now`."""
+        scan's verdict when known (fails = buy); otherwise :meth:`_rush_now`. [react-natural-leak] Under
+        ``cfg.scan_gated`` never with no send of his on the field (the scan's search buys, if anything)."""
+        if getattr(self.cfg, "scan_gated", False) and not self.his_sends_on_field(tick):
+            return False
         if self.cfg.on_leak and leak:
             return True
         if getattr(self.cfg, "scan_gated", False):
@@ -1376,6 +1404,7 @@ class ReactionPolicy:
         if self.window and t - self.window[0][0] > span:
             self.window = [w for w in self.window if t - w[0] <= span]
         leak = self.last_lives is not None and view.lives < self.last_lives
+        lost = int(self.last_lives) - int(view.lives) if leak and self.last_lives is not None else 0
         self.last_lives = int(view.lives)
         self.issued_keys = ()
         #: [dec-react-cash] the cash this decision may still spend (None: not known, no cash gate)
@@ -1400,6 +1429,9 @@ class ReactionPolicy:
             return []
         if getattr(self, "armed_lives", None) is None:
             self.armed_lives = int(view.lives)  # [react-scan-gate] the lives at the arming
+        natural = self.natural_leak(t, leak)
+        if natural:  # [react-natural-leak] the live player launches the scan's search on it (not already searching)
+            self.scan_request = (t, lost)
         if self.triggered_at is None:
             fires, why = self._fires()
             if fires or (cfg.on_leak and leak):
@@ -1407,7 +1439,10 @@ class ReactionPolicy:
                 # [react-eco] his eco stream (no leak): targeting only, no purchases
                 self.eco_only = bool(fires and why.startswith("eco_stream") and not (cfg.on_leak and leak))
                 note = " (eco stream: targeting only)" if self.eco_only else ""
-                if getattr(cfg, "scan_gated", False) and not (cfg.on_leak and leak):
+                if natural:
+                    self.eco_only = True
+                    note = f" (natural leak {lost} lives, no send of his: targeting only, the scan decides)"
+                elif getattr(cfg, "scan_gated", False) and not (cfg.on_leak and leak):
                     # [react-scan-gate] the scan's verdict decides the buys (unknown: the rule above)
                     sh = self.scan_holds(t, int(view.lives))
                     if sh is True:

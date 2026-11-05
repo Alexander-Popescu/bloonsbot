@@ -33,6 +33,7 @@ defence *is* the base script (the best-response rusher, the planner's line under
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from collections import Counter
@@ -795,6 +796,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._next_threat = 0
         self._next_kill = 0
         self._kill_last: Any = None  # [dec-rush] the latest applied kill think result (the kill scan's row)
+        #: [E10 match 11] a kill dropped for "$N spent since the think": relaunched at once (_drop_kill, _kill_step)
+        self._kill_relaunch: dict[str, Any] | None = None
+        self._think_tick: int | None = None  # the tick of the last _think (its cycle budget is this decision's)
         self._kill_scan_row: dict[str, Any] | None = None
         self._threat_busy = False
         self._kill_busy = False
@@ -1326,6 +1330,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._react_spend = sum(react_costs)
                 if react:  # [live-urgency] a reaction to the waves on our field: urgent from the rush's first spawn
                     rt = self._urgency_tag(obs, "react")
+                    dl = self._react_deadline_tick(obs)  # [live-deadline] the scan's first leak caps the sample
+                    if dl is not None:
+                        rt["deadline_tick"] = dl
                     self._urgency_out.extend((a, rt) for a in react)
                 if react and self.early_submit is not None:
                     # a live runner takes the reaction now, before the thinks spend their wall time (in the
@@ -2281,14 +2288,28 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     # ------------------------------------------------------------------ [speculate] background speculation
     def _spec_sig(self, obs: "Observation") -> tuple:
-        """The state signature a speculation verdict is valid for: (round, his board, his cash / 250, his lives,
-        our board, our cash / 250) from the Observation."""
+        """The position of a decision, raw (speculate.signature's shape): (round, his board, his cash, his lives, our
+        board, our cash). A cached verdict serves when ``speculate.same_position`` of its kind holds (e10_match11:
+        the cash // 250 buckets moved with every eco send / banana and the kill pending waited for a payout, so the
+        send-time re-check never matched: 101 reads, 0 hits)."""
         from bloonsim.decision.speculate import board_hash
 
         opp = obs.opponent
         return (int(obs.round), board_hash(getattr(getattr(obs, "opponent_board", None), "towers", None)),
-                int(float(getattr(opp, "cash", 0) or 0) // 250), int(getattr(opp, "lives", 0) or 0),
-                board_hash(getattr(obs.my_board, "towers", None)), int(float(obs.me.cash or 0) // 250))
+                round(float(getattr(opp, "cash", 0) or 0), 2), int(getattr(opp, "lives", 0) or 0),
+                board_hash(getattr(obs.my_board, "towers", None)), round(float(obs.me.cash or 0), 2))
+
+    def _spec_read_kw(self, obs: "Observation") -> dict[str, Any]:
+        """The kill think's read-first keywords (``find_kill(cache=, sig=, now=)``: its robust stage serves a plan x
+        set from a fresh speculation verdict of the same position); {} without speculation (deferred only)."""
+        if self.spec is None or not self._deferred:
+            return {}
+        return {"cache": self.spec, "sig": self._spec_sig(obs), "now": int(obs.tick)}
+
+    def _spec_wants(self, kind: str) -> bool:
+        """``speculate.kinds`` lets ``kind`` be queued (no list: every kind)."""
+        ks = getattr(self.spec, "kinds", None)
+        return ks is None or kind in ks
 
     def _spec_held(self, obs: "Observation", label: Any) -> str | None:
         """The first reaction set whose fresh cached verdict for kill plan ``label`` is "held" ("" = no reaction);
@@ -2343,7 +2364,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                             lambda ctx, stop, p=v.plan, r=rs, lt=v.leak_tick: kf.fork(kf.kill_job(p, r, leak_hint=lt))),
                             closeness=close, note=f"{v.plan.key} vs {'+'.join(rs) or 'none'}"))
         scan = getattr(self, "_spec_scan", None)
-        if scan is not None:
+        if scan is not None and self._spec_wants("survive"):
             from bloonsim.decision.vulnfinder import _granted, _scan_forker
 
             belief, cands, horizon, scash, deep = scan
@@ -2362,8 +2383,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 cost = float(c.cost)
                 items.append(SpecItem("survive", survive_key(c.label, hz), (), job,
                                       closeness=1.0 if cost <= cash else max(0.1, cash / max(1.0, cost)),
-                                      note=str(c.label)))
-        items.extend(self._spec_threat_eco(obs, cash))
+                                      note=str(c.label), cost=cost))
+        if self._spec_wants("threat") or self._spec_wants("eco"):
+            items.extend(self._spec_threat_eco(obs, cash))
         return items
 
     def _spec_threat_eco(self, obs: "Observation", cash: float) -> list[Any]:
@@ -2633,6 +2655,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         cfg = self.scfg
         self._cycle = CycleBudget(max_forks=cfg.fork_cycle_forks or None, max_ticks=cfg.fork_cycle_ticks or None)
+        self._think_tick = int(obs.tick)  # a kill dropped after this (_drop_kill) relaunches its think at once
         at_risk = (not self._threat_safe or obs.tick <= self._danger_until
                    or (self.reactions is not None and self.reactions.responding_at(obs.tick)))
         if event is not None:  # the event thinks supersede pending results of the same finder
@@ -3174,6 +3197,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._kill_done(obs, res, tick=int(obs.tick), rnd=int(obs.round), event=event, sig=sig, t0=t0,
                                     rec=self._event_rec, wall=None)
                 self._kill_busy = True
+                rl, self._kill_relaunch = self._kill_relaunch, None
+                if rl is not None:
+                    st["relaunched_spent"] = st.get("relaunched_spent", 0) + 1
+                    self.orders.append(f"t{obs.tick} r{obs.round} kill think relaunched: ${rl['spent']:.0f} spent "
+                                       f"since the think at t{rl['think']}"
+                                       + (f" (dropped at t{rl['tick']})" if rl["tick"] != obs.tick else ""))
             elif not ev and gate is not None:
                 # nothing we afford now is a kill not already known to fail: the kill curve (save for a kill)
                 self._kill_curve_step(obs, belief, cash)
@@ -3521,9 +3550,28 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         ev = event is not None
         inp = self._prep_kill_query(obs, belief, cash, gate, event=event, sig=sig)
+        # [E10 match 11] the launch hold: eco and idle cash keep it while the think runs (actions.kill_think_hold)
+        inp.fin["hold"], inp.fin["hold_src"] = self._kill_launch_hold(inp, cash)  # type: ignore[index]
         kind = ("counter" if cfg.counter_rush else "kill") if ev else "kill"
         ready = int(obs.tick) + int(cfg.rush_latency_ticks if ev else cfg.latency_ticks)
         return ticket(kind, int(obs.tick), ready, event=ev), inp  # the kill scan: priority 1 (thinks.PRIORITY)
+
+    def _kill_launch_hold(self, inp: ThinkInput, cash: float) -> tuple[float, str]:
+        """[E10 match 11] What a launched kill think holds from eco and ``eco.idle_cash`` until its finish
+        (``actions.kill_think_hold``; t16020-t16140: 12xZebraGroup1+r $4,752 dropped "$360 spent since the think" by
+        the Pink sends issued during the think): bounded, never the whole cash (the kill scan runs one think after
+        another): the launched table's cheapest plan our cash affords now, only while the previous kill verdict was
+        a kill or fragile (a kill within reach; ``_kill_hot``); 0 with no table, no plan affordable now, or a
+        previous verdict without a kill in sight (the continuous scan never blocks eco then)."""
+        if not self._kill_hot:
+            return 0.0, "no kill in sight"
+        cash = max(0.0, float(cash))
+        plans = list((inp.params or {}).get("plans") or ())
+        afford = {str(p.key): float(p.cost) for p in plans if float(p.cost) <= cash + 1e-9}
+        if not afford:
+            return 0.0, "no plan affordable now"
+        key = min(afford, key=lambda k: afford[k])
+        return afford[key], f"cheapest {key}"
 
     def _prep_kill_query(self, obs: "Observation", belief: Any, cash: float, gate: Any = None, *, event: Any = None,
                          sig: tuple | None = None) -> ThinkInput:
@@ -3566,7 +3614,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other, expand=lat.siblings,
             escalate=cfg.fork_escalate, **self._defender_model(obs),
             attacker_cash=gate.attacker_cash if gate is not None else None, **self._shadow_arg(),
-            **self._kill_variant_kw(lat))
+            **self._kill_variant_kw(lat), **self._spec_read_kw(obs))
         fin = dict(rec=rec if opp_cash_kill is not None else None, opp_cash_kill=opp_cash_kill, gate=gate, cash=cash,
                    regime=live_regime(self.model, cfg),  # the defender's cash in the forks (reports only)
                    event=event, sig=sig, event_rec=self._event_rec, base=self._base_hash(), t0=time.perf_counter())
@@ -3888,6 +3936,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                         else "react.cash_bound" if entry.what.startswith("cash bound") else "")
                 if knob:
                     self.spend_stats[knob] = self.spend_stats.get(knob, 0) + 1
+        req = getattr(self.reactions, "scan_request", None)
+        if req is not None and int(req[0]) == int(obs.tick):
+            self._react_natural_leak(obs, int(req[1]))
         if acts:
             span = int(round(self.scfg.react_window_s / self._dt()))
             for rec in self.rush_events[-4:]:
@@ -3895,6 +3946,47 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     rec["reaction_tick"] = obs.tick
                     rec["reaction"] = ",".join(type(a).__name__ for a in acts)
         return acts
+
+    def _react_deadline_tick(self, obs: "Observation") -> int | None:
+        """[live-deadline] A reaction's deadline: the survival scan's latest forecast's first lost life (else its
+        death), the tick the executor caps the reaction's human sample by (``live.loop._urgency_mark``; e10_match11
+        seq 334 / 340: react upgrades capped only at the p75 7.53 s on 14.4-14.6 s samples). None: no forecast, a
+        fork error, a forecast older than ``scan.refresh_ticks`` x 2, or one that loses no life (the p75 cap)."""
+        cur = getattr(self, "_scan", None)
+        if cur is None or getattr(cur, "error", ""):
+            return None
+        if int(obs.tick) - int(cur.tick) > 2 * int(self._scan_param("refresh_ticks", 300)):
+            return None
+        lt = cur.leak_tick if cur.leak_tick is not None else cur.death_tick
+        return None if lt is None else int(lt)
+
+    def _react_natural_leak(self, obs: "Observation", lost: int) -> None:
+        """[react-natural-leak] The reaction policy bought nothing for a leak with no send of his on our field
+        (``ReactionConfig.scan_gated``, e10_match11 t14703): the survival scan's search decides. Launched here when the
+        forecast fails and no search runs or already ran for this field (``_scan_step`` launches it first when it
+        can); its fix need buys, if anything. One ``react.scan_gated`` rule line."""
+        from bloonsim.decision.actions import rule_note
+
+        cur = getattr(self, "_scan", None)
+        if not self._scan_on() or cur is None or getattr(cur, "error", ""):
+            tail = "no scan forecast"
+        elif self._scan_busy:
+            tail = "scan search running"
+        elif not cur.failing:
+            tail = f"scan holds ({int(cur.lost)} of {int(cur.lives)} lives), no search"
+        elif self._need is not None and self._need.source == "scan":
+            tail = f"scan fix {self._need.cand.label} under way"
+        elif self._scan_sig is not None and self._scan_waiting(self._scan_sig):
+            tail = "scan purchase waiting for its result"
+        else:
+            cash = self._own_cash(obs)
+            ssig = (self._scan_sig, int(cash // max(1.0, float(self._scan_param("cash_step", 250.0)))))
+            if ssig != self._scan_search_sig:
+                self._scan_search_sig = ssig
+                self._scan_launch(obs, cur, cash)
+            tail = "scan search launched" if self._scan_busy else f"scan search: {self._scan_verdict_text()}"
+        rule_note(self, obs, "react.scan_gated",
+                  f"react: natural leak {int(lost)} lives, no send of his: targeting only, {tail}")
 
     # ------------------------------------------------------------------ rush events (DESIGN.md "Rush events ...")
     def _opp_cash_hi(self) -> float:
@@ -5174,6 +5266,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.orders.append(f"t{obs.tick} r{obs.round} kill dropped {key}: {why}; re-think")
         self._kill_sig = None
         self._next_kill = obs.tick
+        m = re.search(r"\$(\d+) spent since the think at t(\d+)", why)
+        if m is not None:
+            # [E10 match 11] only our own purchases since the think took its funding: the kill think is relaunched on
+            # this decision's state (the _think after the due kills, or at once when this decision's _think ran)
+            self._kill_relaunch = {"tick": int(obs.tick), "spent": float(m.group(1)), "think": int(m.group(2))}
+            if getattr(self, "_think_tick", None) == obs.tick and self._cycle is not None:
+                self._kill_step(obs)
 
     def _kill_pending_sig(self, obs: "Observation") -> tuple:
         """What releases a pending kill: the opponent's board, lives and powers used (not their cash bound, which
