@@ -1493,8 +1493,11 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
     cost = float(m.cost)
     reserves = _econ_reserves_now(p, obs)
     free = float(act.budget.free)
-    if m.kind == "farm" and free - cost >= reserves - 1e-9:
-        if m.key == "farm:place":
+    # [e10_match14 t762] a ``wait`` move whose afford tick has come IS the decision to buy: the verdict (refreshed
+    # every ``cadence_ticks``) said "wait for the cash"; with the cash there now the farm goes, not another hold (the
+    # line's Ace took the $1,150 at t762 while the stale "wait place BananaFarm #1" verdict only held eco)
+    if m.kind in ("farm", "wait") and m.action is not None and free - cost >= reserves - 1e-9:
+        if m.key.endswith("farm:place"):
             line = getattr(c, "line", None)
             if (line is not None and getattr(line, "open", False) and getattr(line, "step_kind", "") == "place"
                     and getattr(line, "tower", None) in _eco_names(p)):
@@ -1528,6 +1531,30 @@ def econ_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> st
         rule_note(p, obs, "econ", f"{'wait ' if src == 'wait' else ''}{m.label} ${cost:,.0f}{at}: V {vs}{tail}; "
                                   f"eco held ${cost:,.0f} (free {free:,.0f}, reserves {reserves:,.0f})", per_round=True)
     return ""
+
+
+def econ_line_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
+    """[e10_match14 t762] The line's non-eco step waits while the planner's best move is a farm move (``farm`` /
+    ``wait``) that this decision did not buy: the farm goes first, the defence step after (the farm-first doctrine;
+    match 14: the line's Ace $850 took the $1,150 the moment the farm became affordable because the planner's
+    "wait" verdict only held eco, and the farm came at t2899). A line step that IS the farm placement never waits."""
+    v = getattr(p, "_econ", None)
+    if v is None or not econ_live(p, obs):
+        return False
+    m = v.best
+    if m.kind not in ("farm", "wait") or getattr(p, "_econ_bought", None) == int(obs.tick):
+        return False
+    line = getattr(c, "line", None)
+    if line is None or not getattr(line, "open", False):
+        return False
+    if getattr(line, "step_kind", "") == "place" and getattr(line, "tower", None) in _eco_names(p):
+        return False
+    rule_note(p, obs, "econ", f"line step {getattr(line, 'key', '?')} waits for {m.label} ${float(m.cost):,.0f}",
+              per_round=True)
+    st = getattr(p, "spend_stats", None)
+    if isinstance(st, dict):
+        st["econ_line_waits"] = st.get("econ_line_waits", 0) + 1
+    return True
 
 
 def farm_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation, ex: Any) -> str:
@@ -1972,7 +1999,8 @@ class PriorityArbiter:
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
         # [farms first] the farm rung: after the fix rung, before every other line step, idle cash and eco
         ff = farm_rung(p, obs, c, act, ex)
-        if not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None and ff != "line":
+        if (not ex.holding and not ex.responding and ex.fix != "buy" and c.line is not None and ff != "line"
+                and not econ_line_waits(p, obs, c)):
             act.emit(obs, c.line)
         if not ex.holding and not ex.responding and ex.fix != "buy":
             policy_farm(p, obs, c, act)  # [E10 match 9b fix 2] farms #2 / #3 outside the line
@@ -2236,7 +2264,7 @@ class MarginArbiter(PriorityArbiter):
         why = f"margin:{o.kind}"
         ff = farm_rung(p, obs, c, act, ex)  # [farms first] / [econ]
         if o.kind == "line":
-            if c.line is not None and ff != "line":
+            if c.line is not None and ff != "line" and not econ_line_waits(p, obs, c):
                 act.emit(obs, c.line)
             self._hold_rest(obs, act, o.key, st.ends)
         elif o.kind == "bank":

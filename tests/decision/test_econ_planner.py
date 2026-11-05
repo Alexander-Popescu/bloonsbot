@@ -309,6 +309,20 @@ def test_econ_rung_buys_the_farm_above_the_reserves_and_holds_below():
     act = _act(p, 2000.0)
     assert A.farm_rung(p, obs, NS(line=None), act, ex) == "" and act.holds[0].source == "wait"
     assert p.spend_stats["econ_waits"] == 1 and any("wait BananaFarm#7" in o for o in p.orders)
+    # [e10_match14 t762] a wait move whose cash has come is bought, not held again (the stale "wait" verdict only
+    # held eco while the line's Ace took the cash)
+    p = _econ_player(_verdict("wait", "wait:farm:up:7:0", 3200, afford=1400), [farm])
+    act = _act(p, 4000.0)
+    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "upgrade" and act.out[0].action.tower_id == 7
+    # the line's non-eco step waits while the planner's farm move is not bought this decision
+    p = _econ_player(_verdict("wait", "wait:farm:up:7:0", 3200, afford=1400), [farm])
+    line = NS(open=True, step_kind="place", tower="MonkeyAce", key="line:0:place:MonkeyAce")
+    assert A.econ_line_waits(p, obs, NS(line=line)) and p.spend_stats["econ_line_waits"] == 1
+    assert any("econ: line step line:0:place:MonkeyAce waits for BananaFarm#7 3-0 $3,200" in o for o in p.orders)
+    farm_line = NS(open=True, step_kind="place", tower="BananaFarm", key="line:2:place:BananaFarm")
+    assert not A.econ_line_waits(p, obs, NS(line=farm_line))  # the farm placement step itself never waits
+    p._econ_bought = 1100
+    assert not A.econ_line_waits(p, obs, NS(line=line))  # bought this decision: the line goes on
     p = _econ_player(_verdict("eco", "eco", 0), [farm])
     p._econ.best = p._econ.values[1].move
     act = _act(p, 2000.0)
