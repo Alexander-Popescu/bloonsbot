@@ -80,7 +80,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, RejectReason, SellTower,
                                     SendBloons, SetAimPoint, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.actuator import (CLOSED_PREFIX, DEFAULT_VERIFY_BOUNDS, DROPPED_PREFIX, ActionPlanner, ActionTicket,
-                                      DryRunBackend, ExecResult, HumanGaps, PlanError, Step)
+                                      DryRunBackend, ExecResult, HumanGaps, PlanError, Step, order_key)
 
 #: the guard's defaults (§3.9)
 DEFAULT_ALLOW_MODES: tuple[str, ...] = ("Training",)
@@ -171,6 +171,117 @@ def cap_arg(s: str) -> float | str:
 
 
 from bloonsim.live.enact import burst_gaps  # noqa: E402,F401 - the kill burst's gaps (the contract module's)
+
+
+def is_kill_order(t: Any) -> bool:
+    """[t4-burst-exec] A ticket of a kill order: the decision side tagged it ``kill...`` (``SearchPlayer.urgency_of``:
+    a kill order's sends and its Bloon Boost, from every decision that issues them)."""
+    u = getattr(t, "urgency", None)
+    return u is not None and str(getattr(u, "why", "") or "").startswith("kill")
+
+
+class KillBurstGuard:
+    """[t4-burst-exec] The executor's queue rules for a kill order (overhaul plan 2026-11-05 §3 "send execution = the
+    plan"; E10 match 6: the r9 order lost 7 Black + 2 White sends as ``superseded``, the r14 order 4 of 6 zebras as
+    ``stale``). Installed by :class:`ScreenActuator` as ``AsyncExecutor.burst_guard``; its :meth:`drop_reason`
+    replaces the executor's for kill tickets (:func:`is_kill_order`); every other order keeps the stale and
+    superseded rules (eco sends, line steps, fixes: only those are superseded).
+
+    * A kill order is never superseded and never dropped as stale on its own.
+    * Its tickets form one *burst*: the same ``why`` and the same trigger (``Urgency.t_trigger`` within
+      ``trigger_tol_s``: the kill think's verdict tick, whose executor-clock time wanders with the game's pace; with
+      no trigger, the previous kill ticket at most ``quiet_s`` before). A cancelled burst stays cancelled for every
+      later ticket of the same order (the decision side re-issuing its sends one decision at a time). The
+      burst's schedule: its first input at its paced time (``InputPacer.due``), each later input the previous one's
+      scheduled time + the decision's gap (``gap_s``: the fitted burst) or, for a send a later decision added (no
+      ``gap_s``), the pros' median in-rush gap (``decision.burst.human_gap_s``, same set / another set).
+    * Slip = (the input's projected time: now, or its paced time when later) - its scheduled time. A slip over
+      ``slip_s`` (``decision.burst.SLIP_CANCEL_S``, 3 s) cancels the order whole: that ticket and every later
+      ticket of the burst are dropped ``"dropped: burst cancelled: ..."`` with no input (a cooldown drip, a jammed
+      queue). The sends already out stay out."""
+
+    def __init__(self, slip_s: float | None = None, *, trigger_tol_s: float = 10.0, quiet_s: float = 10.0,
+                 ticks_per_s: float = 60.0) -> None:
+        from bloonsim.decision import burst as B
+
+        self.slip_s = float(B.SLIP_CANCEL_S if slip_s is None else slip_s)
+        self.trigger_tol_s = float(trigger_tol_s)
+        self.quiet_s = float(quiet_s)
+        self.ticks_per_s = float(ticks_per_s)
+        self._gap = B.human_gap_s
+        self.cur: dict[str, Any] | None = None
+        #: ticket seq -> (its burst, its scheduled input time)
+        self._of: dict[int, dict[str, Any]] = {}
+        self._sched: dict[int, float] = {}
+        self.bursts = 0
+        #: bursts cancelled, kill tickets dropped by a cancellation, the cancellations' notes
+        self.cancelled = 0
+        self.cancelled_orders = 0
+        self.notes: list[str] = []
+        self.max_slip_s = 0.0
+
+    def _burst_of(self, t: Any, now: float) -> dict[str, Any]:
+        b = self._of.get(t.seq)
+        if b is not None:
+            return b
+        u = t.urgency
+        c = self.cur
+        trig = getattr(u, "t_trigger", None)
+        if c is None or c["why"] != u.why:
+            same = False
+        elif trig is None or c["t_trigger"] is None:
+            same = now - c["last"] <= self.quiet_s
+        else:  # one kill verdict: its tick on the executor's clock wanders with the game's pace (E10 m6: 7 s)
+            same = abs(float(trig) - c["t_trigger"]) <= self.trigger_tol_s
+        if not same:
+            self.bursts += 1
+            c = self.cur = {"id": self.bursts, "why": u.why, "t_trigger": None if trig is None else float(trig),
+                            "last": now, "sched": None, "prev_key": None, "n": 0, "cancelled": None}
+        elif c["t_trigger"] is None and trig is not None:
+            c["t_trigger"] = float(trig)
+        c["last"] = now
+        self._of[t.seq] = c
+        return c
+
+    def drop_reason(self, ex: Any, t: Any, *, paced: bool = False) -> Any:
+        """``ex.drop_reason``'s verdict for ``t`` (None: post it; a reason: drop it); ``NotImplemented`` for an order
+        that is not a kill order (the executor's own rules apply)."""
+        if not is_kill_order(t):
+            return NotImplemented
+        now = float(ex.clock())
+        b = self._burst_of(t, now)
+        if b["cancelled"] is not None:
+            self.cancelled_orders += 1
+            return f"burst cancelled: {b['cancelled']}"
+        if not paced:
+            return None
+        due = getattr(ex.pacer, "due", None)
+        at = now if due is None else max(now, float(due))
+        if t.seq not in self._sched:
+            key = order_key(t.action)
+            if b["sched"] is None:
+                s = at if due is None else float(due)  # the burst's first input: its paced time
+            elif t.gap_s is not None:
+                s = b["sched"] + float(t.gap_s)
+            else:
+                s = b["sched"] + self._gap(key is not None and key == b["prev_key"], self.ticks_per_s)
+            self._sched[t.seq] = s
+            b["sched"], b["prev_key"] = s, key
+            b["n"] += 1
+        slip = at - self._sched[t.seq]
+        self.max_slip_s = max(self.max_slip_s, slip)
+        if slip > self.slip_s:
+            b["cancelled"] = (f"input {b['n']} of kill order {b['id']} ({b['why']}) {slip:.2f} s behind its schedule "
+                              f"(> {self.slip_s:g} s): the order is cancelled whole")
+            self.cancelled += 1
+            self.cancelled_orders += 1
+            self.notes.append(b["cancelled"])
+            return f"burst cancelled: {b['cancelled']}"
+        return None
+
+    def summary(self) -> dict[str, Any]:
+        return {"bursts": self.bursts, "cancelled": self.cancelled, "cancelled_orders": self.cancelled_orders,
+                "slip_s": self.slip_s, "max_slip_s": round(self.max_slip_s, 3), "notes": list(self.notes[-5:])}
 
 
 #: the recorder's note for a live online private match (tools/trace/recorder.cpp ``begin_match``)
@@ -1416,7 +1527,7 @@ class ScreenActuator:
                  echo: Callable[[str], None] | None = None, screen_hud: Callable[[], Any] | None = None,
                  detach_verify: bool = True, verify_bounds: Mapping[str, float] | None = None,
                  max_order_age_s: float | None = 3.0, send_retry_decisions: int = 10,
-                 max_frame_age_s: float | None | str = "default") -> None:
+                 max_frame_age_s: float | None | str = "default", kill_burst: bool = True) -> None:
         inner = executor.backend
         if dry_run and not isinstance(inner, DryRunBackend):
             raise ValueError("ScreenActuator(dry_run=True) needs a DryRunBackend")
@@ -1457,6 +1568,8 @@ class ScreenActuator:
                 executor.max_frame_age_s = None if synchronous else max_frame_age_s
             elif synchronous:
                 executor.max_frame_age_s = None
+            # [t4-burst-exec] a kill order is never superseded / stale-dropped; a slip over 3 s cancels it whole
+            executor.burst_guard = KillBurstGuard() if kill_burst and not synchronous else None
         self.send_retry_decisions = int(send_retry_decisions)
         #: send set (bloonset, camo, regrow) -> {"round", "fails", "decisions", "last", "retry"} (send_refusal)
         self._send_strikes: dict[tuple, dict[str, Any]] = {}
@@ -1980,6 +2093,8 @@ class ScreenActuator:
                      "max_actions": self.max_actions, "max_actions_why": self.max_actions_why,
                      "counted": self._counted},
             "replanned": int(getattr(self.executor, "replanned", 0) or 0),
+            "kill_burst": (None if getattr(self.executor, "burst_guard", None) is None
+                           else self.executor.burst_guard.summary()),
             "pending": dict(self.pending), "plan_errors": dict(self.plan_errors),
             "plan_error_total": sum(self.plan_errors.values()), "plan_error_reasons": dict(self.plan_error_reasons),
             "rejected": dict(self.rejected), "rejected_total": sum(self.rejected.values()),
