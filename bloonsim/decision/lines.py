@@ -331,6 +331,7 @@ class LineMixin:
     def reset(self, info: "MatchInfo") -> None:
         super().reset(info)  # type: ignore[misc]
         self._line_window = -1
+        self._target_fired: set[int] = set()
         line = self._line
         if line is None or not any(s.book_slot is not None for s in line.build):
             return
@@ -379,6 +380,40 @@ class LineMixin:
                         and not self._alerted(obs)):  # type: ignore[attr-defined]
                     return
         super()._build(obs, budget, out)  # type: ignore[misc]
+
+    # ---- target steps fire once (E10 match 11: the pro line's three target steps 5 / 6 / 7 on t3, Strong ->
+    # Close -> Strong, the pro cycling the button, cost three SetTargeting inputs at t10903 / t10983 / t11286) ----
+    def _target_superseded(self, i: int) -> bool:
+        """A target step directly followed by another target step on the same ref (a run of target steps on one
+        tower is the button cycled through: only the last mode of the run is set)."""
+        build = self.cfg.build  # type: ignore[attr-defined]
+        s = build[i]
+        if s.kind != "target" or i + 1 >= len(build):
+            return False
+        n = build[i + 1]
+        return n.kind == "target" and n.ref == s.ref
+
+    def _step_is_done(self, i: int, obs: "Observation") -> bool:
+        """``ScriptedPlayer._step_is_done`` with target steps that fire once: a target step is done (for good) when
+        the tower's mode matches it, when a later target step of the same run supersedes it, or once its one
+        SetTargeting has been issued and is no longer pending (landed or not); later targeting changes are the scan's
+        (``scan.targeting_candidates``, ``targeting.auto``), never the line's again."""
+        if super()._step_is_done(i, obs):  # type: ignore[misc]
+            if self.cfg.build[i].kind == "target":  # type: ignore[attr-defined]
+                self._step_done[i] = True  # type: ignore[attr-defined]
+            return True
+        if self.cfg.build[i].kind != "target":  # type: ignore[attr-defined]
+            return False
+        fired = getattr(self, "_target_fired", None)
+        if fired is None:
+            fired = self._target_fired = set()
+        if any(p.step == i and p.kind == "target" for p in self._pending):  # type: ignore[attr-defined]
+            fired.add(i)  # issued (past the enactor guard): it fires once
+            return False
+        if self._target_superseded(i) or i in fired:
+            self._step_done[i] = True  # type: ignore[attr-defined]
+            return True
+        return False
 
     # ---- actuation for a decision layer (decision.player.SearchPlayer's spend decision): the line's own triggers,
     # no scripted reflex (no reactive-defence alert, no scheduled rush, no power reflex) ----
@@ -455,7 +490,13 @@ class LineMixin:
             ls = line.build[i]
             if ls.min_cash > 0 and not urgent and budget.free < ls.min_cash:
                 return i
+        n = len(out)
         self._buy_step(obs, i, urgent, budget, out)  # type: ignore[attr-defined]
+        if any(getattr(p, "kind", "") == "target" and getattr(p, "step", None) == i for p in out[n:]):
+            fired = getattr(self, "_target_fired", None)
+            if fired is None:
+                fired = self._target_fired = set()
+            fired.add(i)  # its one SetTargeting is out: the step fires once (_step_is_done)
         return i
 
     def _eco_candidate(self, obs: "Observation") -> Any:

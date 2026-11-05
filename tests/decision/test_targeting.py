@@ -116,6 +116,19 @@ def test_m6_ace_at_the_new_spot_picks_a_path(name):
 
 @requires(*FIELD_POSITIONS)
 @pytest.mark.parametrize("name", FIELD_POSITIONS)
+def test_live_ranks_no_flight_path(name):
+    """E10 match 11 (t3487 / t14911 / t15436): the Ace's path change won 3 times live and had no input; live
+    (``paths=False``) no path is forked, so no path change can win and no TowerCommand is emitted."""
+    pos = position(name)
+    ms, ace, prefer, p, sp = _with_ace_at_the_new_spot(pos)
+    ch = TG.best_mode(ms, ace, gd=pos.gd, prefer_path=prefer, paths=False)
+    assert ch.forks == 0 and ch.path == ch.cur_path == 0 and ch.reason == "no choice"
+    assert not ch.changed and ch.actions(paths=True) == [] and ch.actions(paths=False) == []
+    assert "->" not in ch.line().split("[")[0]  # no path change in the logged choice
+
+
+@requires(*FIELD_POSITIONS)
+@pytest.mark.parametrize("name", FIELD_POSITIONS)
 def test_m6_chipper_best_mode_against_the_lines_strong(name):
     """The Chipper the line set to Strong (id 1246 at (135.6, 228.3)): the engine's best mode on the real round-18
     field, with the reason (equal to Strong or not)."""

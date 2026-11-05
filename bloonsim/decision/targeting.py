@@ -22,7 +22,8 @@ scored on its default figure-8 (``DefaultFlightPath`` 0) only.
   after a placement or an upgrade shows in the State (a new tower id, new tiers), :func:`best_mode` on the belief;
   a different best -> one ``SetTargeting`` (the live enactor clicks the targeting box until it reads the mode; the
   cycle direction and count are logged) and / or one ``TowerCommand flight_path`` (simulator only: the live
-  enactor has no input for it, ``live.enact.UNSUPPORTED``). At most once per round per tower; one log line each.
+  enactor has no input for it, ``live.enact.UNSUPPORTED``; live, :func:`best_mode` ranks no paths at all, so a path
+  change never wins a live choice). At most once per round per tower; one log line each.
 """
 
 from __future__ import annotations
@@ -196,9 +197,11 @@ def tower_options(state: "MatchState", gd: "GameData", tower_id: int) -> tuple[t
 
 
 def best_mode(state: "MatchState", tower_id: int, horizon_s: float = HORIZON_S, *, gd: "GameData | None" = None,
-              max_forks: int = MAX_FORKS, prefer_path: int | None = None) -> ModeChoice:
+              max_forks: int = MAX_FORKS, prefer_path: int | None = None, paths: bool = True) -> ModeChoice:
     """The best targeting mode / flight path of ``tower_id`` on ``state`` (see the module doc). ``gd`` defaults to
-    the shipped game data. Forks run in-process on the native engine (a Python fallback is slower, not wrong)."""
+    the shipped game data. Forks run in-process on the native engine (a Python fallback is slower, not wrong).
+    ``paths`` False: the flight paths are not ranked (the live bot: no enactable flight path input), only the
+    modes on the current path."""
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import SetTargeting, TowerCommand
 
@@ -213,7 +216,7 @@ def best_mode(state: "MatchState", tower_id: int, horizon_s: float = HORIZON_S, 
     cur_mode = str(t.targeting) if t.targeting is not None else None
     ch = ModeChoice(tower_id=int(tower_id), type_name=str(t.type_name), cur_mode=cur_mode, cur_path=cur_path,
                     mode=cur_mode, path=cur_path, modes=modes)
-    if not modes and cur_path is None:
+    if not modes and (cur_path is None or not paths):
         ch.reason = "no choice"
         ch.wall_ms = (time.perf_counter() - t0) * 1000.0
         return ch
@@ -249,7 +252,7 @@ def best_mode(state: "MatchState", tower_id: int, horizon_s: float = HORIZON_S, 
         return ch
     best_path_act: list[Any] = []
     reasons: list[str] = []
-    if cur_path is not None:
+    if cur_path is not None and paths:
         tied: list[int] = []
         for p in range(n_paths()):
             if p == cur_path or ch.forks >= max_forks:
@@ -303,6 +306,8 @@ class AutoTargeting:
     forks: int = 0
     wall_ms: float = 0.0
     per_decision: int = 2
+    #: the one 'flight paths not ranked live' line is out
+    path_noted: bool = False
 
     def step(self, player: Any, obs: Any) -> list[Any]:
         """Actions for the towers whose placement / upgrade the State now shows (see the module doc)."""
@@ -339,13 +344,20 @@ class AutoTargeting:
                 prefer = planner.best_path(tv.type_name, (float(tv.x), float(tv.y)))
             ch = best_mode(belief, tv.id, float(player.behaviour.get("targeting.horizon_s", HORIZON_S) or HORIZON_S),
                            gd=gd, max_forks=int(player.behaviour.get("targeting.max_forks", MAX_FORKS) or MAX_FORKS),
-                           prefer_path=prefer)
+                           prefer_path=prefer, paths=not live)
             self.forks += ch.forks
             self.wall_ms += ch.wall_ms
             acts = ch.actions(paths=not live)
             line = f"t{obs.tick} r{rnd} {ch.line()}"
-            if live and ch.path != ch.cur_path:
-                line += " (path not set live: no TowerCommand input)"
+            if live and ch.cur_path is not None and not self.path_noted:
+                # E10 match 11 (t3487 / t14911 / t15436): the Ace's path change won 3 times and could not be enacted
+                # (no verified flight path input: the panel's NextFlightMode is a never_click row and the live
+                # reader has no path field to verify it); the live bot ranks the modes on the current path only
+                self.path_noted = True
+                note = (f"t{obs.tick} r{rnd} targeting: flight paths not ranked live (sim-only: no verified "
+                        f"flight path input)")
+                self.log.append((int(obs.tick), note))
+                player.orders.append(note)
             self.log.append((int(obs.tick), line))
             player.orders.append(line)
             out.extend(acts)
