@@ -631,7 +631,10 @@ class InputPacer:
                 rest = target - self.clock()
                 if rest <= 0.0:
                     break
+                before = self.clock()
                 self.sleep(min(rest, self.INTERRUPT_STEP_S))
+                if self.clock() <= before:  # a clock the sleep does not advance (replay): the wait ends here
+                    break
         elif wait > 0.0:
             self.sleep(wait)
         self.not_before = None
@@ -1792,7 +1795,10 @@ class AsyncExecutor:
         # behind its paced time, or its decision's frame is old: re-planned from the newest frame
         # [live-priority] a routine order's sampled gap yields to an urgent order queued meanwhile (no input posted);
         # [e10_match11] a routine send's also to a queued purchase
-        yields = self.lane(t) == 2 and t.gap_s is None
+        # an inline run (synchronous replay: the caller's thread while the worker runs) never yields: no worker
+        # takes the queued order meanwhile, so the interrupt would spin on a clock the caller itself advances
+        inline = self._thread.is_alive() and threading.current_thread() is not self._thread
+        yields = self.lane(t) == 2 and t.gap_s is None and not inline
         self.pacer.settle("paced", interrupt=(lambda: self._ahead_queued(t)) if yields else None)
         if yields and self.pacer.interrupted:
             self._requeue(t)
