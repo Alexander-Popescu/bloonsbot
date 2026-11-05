@@ -1256,6 +1256,14 @@ def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> 
     return True
 
 
+def _farm_why(p: Any) -> str:
+    """[E10 match 11] Farm #1 goes down with no non-eco tower standing, on the survival scan's verdict (or before the
+    first forecast in rounds <= 2): ``"; "`` + ``_farm_defended``'s reason (``p._farm_why``) for the ``farm.first``
+    line, else ""."""
+    why = getattr(p, "_farm_why", "")
+    return f"; {why}" if isinstance(why, str) and why else ""
+
+
 def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> str:
     """[farms first] behaviour key ``farm.first`` (pro.json on; owner, E10 match 10b: "you are still spending insane
     money on defence early game instead of farms"): the farm rung, right after the fix rung and before the line steps
@@ -1292,7 +1300,7 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
         act.emit(obs, line)
         if len(act.out) > n:
             count("farm_first_line")
-            rule_note(p, obs, "farm.first", f"line step {line.tower} ${float(cost):.0f}")
+            rule_note(p, obs, "farm.first", f"line step {line.tower} ${float(cost):.0f}{_farm_why(p)}")
             return "line"
         return ""
     mine = list(p._my_towers(obs))
@@ -1315,7 +1323,7 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
                                 cost=float(cost)))
         act.budget.spend(float(cost))
         count("farm_first_place")
-        rule_note(p, obs, "farm.first", f"place {tower} #1 ${float(cost):.0f}")
+        rule_note(p, obs, "farm.first", f"place {tower} #1 ${float(cost):.0f}{_farm_why(p)}")
         return "place"
     top = int(b.get("farm.first_tier", 2) or 0)
     towers = {t.id: t for t in mine}

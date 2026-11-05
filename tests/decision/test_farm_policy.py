@@ -223,12 +223,17 @@ def test_farm_step_waits_for_the_standing_farm_to_reach_tier_2(gd):
 
 @pytest.mark.needs_game_data
 def test_line_early_farm_step_still_goes(gd):
-    """Round 1: on an empty board the first farm waits behind a defence ([t7-farm]: the line's next non-eco place
-    step goes first); with one attack tower standing, step 0 (the first farm) is open."""
+    """Round 1: on an empty board the first farm waits behind a defence only when the survival scan fails ([E10
+    match 11]: no forecast yet in rounds <= 2, or a holding one, opens step 0; tests/decision/test_farm_round1.py);
+    with one attack tower standing, step 0 (the first farm) is open."""
+    from bloonsim.decision.vulnfinder import FieldScan
     from bloonsim.match.scenario import TowerSpec
 
     ms = _state(gd, 1150.0, round_=1, towers=())
     p = _line_player(gd, ms)
+    assert p._line_open(_obs(gd, ms))[:2] == (0, True)
+    p._scan = FieldScan(tick=0, lives=150, lost=30, dead=False, death_tick=None, leak_tick=None, horizon=1200,
+                        max_loss=20)
     i, open_, _ = p._line_open(_obs(gd, ms))
     assert i != 0 and p.cfg.build[i].kind == "place" and p.cfg.build[i].tower != "BananaFarm"
     ms = _state(gd, 1150.0, round_=1, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))

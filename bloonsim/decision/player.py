@@ -3765,9 +3765,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._skip(i, f"tower {ref!r} is gone")
 
     def _farm_defended(self, obs: "Observation", eco: tuple[str, ...]) -> bool:
-        """[t7-farm] Farm #1 goes down only behind a defence (the pros place it round 1 behind their r2-3 defence):
-        once one of our eco towers stands, always; before, at least one non-eco tower worth ``farm.first_defence``
-        dollars in all (default 0: any one) stands and the survival scan does not forecast a loss."""
+        """[t7-farm] Farm #1 may go down (the pros place it round 1 and their first defence in rounds 2-3): once one
+        of our eco towers stands, always; before, when the survival scan's latest forecast (``_scan``) does not fail
+        (the field's loss within the round's tolerance), whether or not a non-eco tower stands. E10 match 11
+        (2026-11-05): the rule before demanded a standing non-eco tower, so t191..t1703 (rounds 0-1, empty board,
+        cash 650 -> 1,650) offered only ``line:2:place:MonkeyAce`` (not open before round 2) while the scan held
+        (t1219 1 of 150 lives, t1522 10 of 150, tolerance 20); the farm came only after the t1825 scan fix, at t2346.
+        No forecast yet (match start, the scan off or its fork in error): defended in rounds <= 2 (the pros' farm
+        round), else only behind a standing non-eco tower. ``farm.first_defence`` > 0 (default 0: off) is the
+        stricter mode: non-eco towers worth that many dollars in all must stand AND the forecast must not fail.
+        ``_farm_why``: the reason when farm #1 is defended by the forecast alone ("" otherwise; the farm rung logs it)."""
+        self._farm_why = ""
         mine = self._my_towers(obs)
         if any(t.type_name in eco for t in mine):
             return True
@@ -3780,10 +3788,23 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             n += 1
             c = k.place_cost(t.type_name) if k is not None else None
             value += float(c or 0.0)
-        if n == 0 or value < float(self._farm_key("first_defence", 0.0) or 0.0):
-            return False
         cur = getattr(self, "_scan", None)
-        return not (cur is not None and bool(getattr(cur, "failing", False)))
+        if cur is not None and getattr(cur, "error", ""):
+            cur = None
+        failing = cur is not None and bool(getattr(cur, "failing", False))
+        strict = float(self._farm_key("first_defence", 0.0) or 0.0)
+        if strict > 0:
+            return n > 0 and value >= strict and not failing
+        if cur is not None:
+            if not failing and n == 0:
+                self._farm_why = (f"farm #1 undefended: scan holds ({int(cur.lost)} lives lost <= tolerance "
+                                  f"{int(cur.max_loss)}, forecast t{int(cur.tick)})")
+            return not failing
+        if int(obs.round) <= 2:
+            if n == 0:
+                self._farm_why = f"farm #1 undefended: no forecast yet, round {int(obs.round)} <= 2"
+            return True
+        return n > 0
 
     def _farm_defence_step(self, obs: "Observation", i: int, eco: tuple[str, ...]) -> int | None:
         """[t7-farm] The line's next open non-eco place step after the waiting farm step ``i`` (the defence the farm
