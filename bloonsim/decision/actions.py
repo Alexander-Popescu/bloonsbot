@@ -993,11 +993,14 @@ class Exact:
     save: HoldAction | None
     danger: bool
     floor: int = 0
+    #: [E10 match 16] the scan's latest forecast holds (:func:`scan_holds_field`): ``responding`` is already "the
+    #: policy responds AND the scan does not hold"; :meth:`PriorityArbiter._margin` lifts the danger pause's eco hold
+    scan_holds: bool = False
 
     @property
     def at_margin(self) -> bool:
         """No exact rung holds or spends this decision's free cash (the ``why == ""`` path, or a save offered)."""
-        return not self.holding and not self.responding and not self.fix and not self.danger
+        return not self.holding and not self.responding and not self.fix and not (self.danger and not self.scan_holds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1171,6 +1174,33 @@ def scan_freezes_eco(p: Any) -> bool:
         return not (callable(dist) and bool(dist()))
     except Exception:  # noqa: BLE001 - a stub player without the scan
         return False
+
+
+def scan_holds_field(p: Any, obs: "Observation") -> tuple[int, int] | None:
+    """[E10 match 16] The field survival scan's latest forecast HOLDS within the round's tolerance: the scan is on,
+    the forecast has no error, is not older than ``scan.refresh_ticks`` x 2, does not die and loses at most
+    ``max_loss`` lives (``FieldScan.failing`` False), and no life was lost since it (our lives not below the
+    forecast's start). Returns ``(lost, max_loss)``, else None (no scan, stale, failing, unknown: the reaction window
+    / danger pause freeze as before). e10_match16_ceramic: r2 / r4 / r6 eco held 'response' at 8-9 decisions a round
+    and r14-r19 'danger' while the scan said 'loses 1..11 -> holds' (tolerance 12); his income ran 250 -> 1,240 by r20
+    on three 2-4 Banks while ours went 250 -> 430."""
+    on = getattr(p, "_scan_on", None)
+    cur = getattr(p, "_scan", None)
+    if cur is None or not callable(on):
+        return None
+    try:
+        if not bool(on()) or getattr(cur, "error", "") or bool(cur.failing):
+            return None
+        par = getattr(p, "_scan_param", None)
+        stale = 2 * int(par("refresh_ticks", 300)) if callable(par) else 600
+        if int(obs.tick) - int(cur.tick) > stale:
+            return None
+        lives = getattr(getattr(obs, "me", None), "lives", None)
+        if lives is not None and int(lives) < int(cur.lives):
+            return None
+        return int(cur.lost), int(cur.max_loss)
+    except Exception:  # noqa: BLE001 - a stub player without the scan
+        return None
 
 
 @contextmanager
@@ -1500,7 +1530,10 @@ def _econ_live(p: Any, obs: "Observation", ex: Any = None) -> bool:
     ``econ.on``, a verdict (``p._econ``) not older than ``econ.max_age_ticks``, our board as the verdict saw it (a
     purchase since: a new think), the field survival scan not failing (the fix rung owns the cash: one line
     "econ: yields to the fix"), no kill order out, and with the arbiter's ``ex`` no rush response, no fix being
-    bought, no kill order in progress. Off / no verdict / stale: today's farm rules, unchanged."""
+    bought, no kill order in progress. Off / no verdict / stale: today's farm rules, unchanged. [E10 match 16] A
+    reaction window or a danger pause while the scan holds (``Exact.responding`` is False then,
+    :func:`scan_holds_field`; the danger pause never gated the planner) keeps it live: only a fix being bought and
+    our own kill order gate."""
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("econ.on", False)):
         return False
@@ -2118,14 +2151,23 @@ class PriorityArbiter:
             # pickups are hovered first, only the rush reaction goes before them
             act.emit(obs, c.collect)
         floor = self._eco_floor(obs, c, act)
-        responding = bool(p._responding(now))
+        responds = bool(p._responding(now))
+        danger = now <= p._danger_until
+        # [E10 match 16] a reaction window / danger pause while the scan of the real field holds freezes nothing:
+        # every rung (the farm rung, the line step, the eco rung, the planner) sees responding False
+        held = scan_holds_field(p, obs) if (responds or danger) else None
+        responding = responds and held is None
+        if held is not None:
+            rule_note(p, obs, "eco_scan_holds", f"eco: {'reaction window' if responds else 'danger pause'}, scan "
+                                                f"holds (loses {held[0]} <= {held[1]}): eco / farms / line stay on",
+                      per_round=True)
         bank_rung(p, obs, act)  # [econ.withdraw] a full bank, or the fix / kill need's shortfall, before rungs 2-3
         fix = p._fix_step(obs, act)
         holding = p._kill_orders(obs, act)
         # a fix need drops it (no survival verdict)
         save = None if holding else p._save_for_kill(obs, act, apply=False)
-        return Exact(responding=responding, fix=fix, holding=holding, save=save, danger=now <= p._danger_until,
-                     floor=floor)
+        return Exact(responding=responding, fix=fix, holding=holding, save=save, danger=danger, floor=floor,
+                     scan_holds=held is not None)
 
     @staticmethod
     def _eco_floor(obs: "Observation", c: Candidates, act: Actuation) -> int:
@@ -2225,7 +2267,15 @@ class PriorityArbiter:
         danger pause no longer blocks it (a fix hold during a danger pause needs both keys). ``eco_held`` stays the
         reason that would have held eco; ``spend_stats["eco_above_<why>"]`` counts these decisions. A decision whose
         eco floor sent (``ex.floor``, :meth:`_eco_floor`) counts ``spend_stats["eco_floor_<why>"]`` (``none``: no
-        hold applied, the floor only went before the line step)."""
+        hold applied, the floor only went before the line step).
+
+        [E10 match 16] A reaction window (``ex.responding`` already lifted) or a danger pause while the scan of the
+        real field holds (``ex.scan_holds``, :func:`scan_holds_field`) holds no eco: the rung sends above the
+        reserves at the window's rate, no new sizing rule (``eco.target`` stays unset). The pro data it keeps pace
+        with: income_curve.json p50 income at the round start (320 matches, 639 slots) r2 250, r4 262, r6 287.9,
+        r8 335.25, r10 394.35, r12 436.25, r14 487.95, r16 574.21, r18 688.6, r20 823.9 (modal eco send Red r1-3,
+        Blue r4-5, Green r6, Yellow r8, Pink r10+); eco_stream.json pure-eco RBE per 8 s window p50 435 / p90 615
+        (268 pro matches). Match 16: ours 250 -> 430 by r20 (below the p50 from r12) while his ran to 1,240."""
         p = act.player
         save = p._hold_for_kill(obs, act) if ex.save is not None else None
         # [farms first] the farm rung: after the fix rung, before every other line step, idle cash and eco
@@ -2236,8 +2286,10 @@ class PriorityArbiter:
         if not ex.holding and not ex.responding and ex.fix != "buy":
             policy_farm(p, obs, c, act)  # [E10 match 9b fix 2] farms #2 / #3 outside the line
             idle_cash(p, obs, act)  # [E10 match 9b fix 9] the idle-cash rung, before eco
+        # [E10 match 16] ``ex.responding`` is already False while the scan holds; the danger pause likewise holds no
+        # eco then (the eco rung sends above the reserves at the pro rate: the window's quota, eco_stream.json)
         why = ("order" if ex.holding else "response" if ex.responding else "fix" if ex.fix else "kill"
-               if save is not None else "danger" if ex.danger else "")
+               if save is not None else "danger" if ex.danger and not ex.scan_holds else "")
         if ex.floor:  # created on first use (champion 0 never has the key)
             k = f"eco_floor_{why or 'none'}"
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
