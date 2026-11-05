@@ -125,6 +125,34 @@ def test_stop_reason_lives_and_match_over():
     assert loop._stop_reason(obs()) == "the enactor is disarmed: rate cap"
 
 
+def test_a_collect_refusal_blocks_neither_the_kind_nor_the_spot():
+    """[e10_match11] a CollectAt refused "not taken after 3 hovers" put ("CollectAt", None) in the loop's hold (every
+    collect of the match held back ~11 decisions, 9 times) and the decision side blocked the spot ~15 decisions;
+    two failures in a row at a spot (t13618) blocked it 20. The cap is per pickup id in the actuator: a new pickup at
+    the same spot is collectable at once. Other kinds keep the hold."""
+    from bloonsim.decision.player import EnactMemory, enact_key
+    from bloonsim.live.loop import LiveLoop
+
+    loop = LiveLoop(SimpleNamespace(clock=lambda: 0.0), SimpleNamespace(), E.FakeEnactor(threaded=False),
+                    realtime=False, warm_up=False, screen_probe=False)
+    col = A.CollectAt(x=31.236175537109375, y=144.01351928710938)
+    place = A.PlaceTower("BananaFarm", 70.0, 98.0)
+    refused = E.ActionResult(E.Ticket(1, col, 17305, 0.0, 404), col, "refused",
+                             "refused: collect: pickup 4294967566 not taken after 3 hovers", 0.0)
+    loop.on_results([refused, E.ActionResult(E.Ticket(2, place, 17305, 0.0, 404), place, "refused",
+                                             "pending: shop card", 0.0)])
+    assert not loop._held_back(A.CollectAt(x=31.2, y=144.0), loop._seq + 1)
+    assert not loop._held_back(col, loop._seq + 1)
+    assert loop._held_back(place, loop._seq + 1), "other kinds keep the hold"
+    m = EnactMemory()
+    m.record(refused, 17305)
+    failed = E.ActionResult(E.Ticket(3, col, 17400, 0.0, 405), col, "failed",
+                            "skipped: no own pickup within 40 of 31.2,144.0 (collected since)", 0.0)
+    m.record(failed, 17400)
+    m.record(failed, 17460)
+    assert not m.is_blocked(enact_key(col)) and not m.log, m.log
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # E10 match 3
 # ------------------------------------------------------------------------------------------------------------------

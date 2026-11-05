@@ -798,6 +798,9 @@ class MemoryActionPlanner(ActionPlanner):
     events: EventLog | None = None
     screen_estimator: Any = None
     panel_wait_s: float = 0.15
+    #: [e10_match11] hovers per own pickup id, counted as the CollectAt's hover steps are planned (go time);
+    #: shared with :class:`ScreenActuator` (its ``_hovers``), None: created at the first collect
+    collect_hovers: dict[int, int] | None = None
     verify_timeout_s: float = 1.0
     place_tol: float = 2.0
     #: UseAbility: the ability timer must rise by this many seconds over its value at plan time
@@ -1163,6 +1166,14 @@ class MemoryActionPlanner(ActionPlanner):
                           (est.observation.my_board.collectables or ())
                           if math.hypot(c.x - ax, c.y - ay) <= 2.0 * HOVER_CLAIM_RANGE)
             steps = []
+            # [e10_match11] the hovers are counted here, as they go out (ScreenActuator.collect_refusal's cap): the
+            # count at submit took every re-issued collect of a pickup still queued as a hover, 9 "not taken after
+            # 3 hovers" refusals of pickups the first collect then took
+            hv = self.collect_hovers
+            if hv is None:
+                hv = self.collect_hovers = {}
+            for _d, _i, c in near[:4]:
+                hv[int(c.id)] = hv.get(int(c.id), 0) + 1
             for _d, _i, c in near[:4]:  # the 0.1 s rest is the client's: its cursor pull claims the pickup
                 steps += [Step("move", self.field_pt(c.x, c.y), note=f"hover pickup {c.id} at {c.x:.1f},{c.y:.1f}",
                                gap="hover"),
@@ -1362,8 +1373,12 @@ class MemoryActionPlanner(ActionPlanner):
         if isinstance(action, CollectAt):
             # [live-collect] the hovered pickups (plan: own pickups within 40 of the point): one of them leaves the
             # Observation before its expiry (its last expires_in above 0.25 s; a pickup that never expires shows 0
-            # from the start) in a frame whose cash is above the cash of the frame before (no input of ours spends
-            # while the check runs: the executor is serial)
+            # from the start): collected (only our cursor pull takes an own pickup before it expires).
+            # [e10_match11] the cash is evidence, not the verdict: the verification is detached, so the next
+            # orders (eco sends, purchases) spend in the same frames, and the payout can land a frame apart from
+            # the pickup leaving the list; 5 collects whose pickup was gone before expiry failed on "cash up" and
+            # two in a row blocked the spot. ``info``: ``paid`` = the cash rose in the frame it left or the frame
+            # before, with the cash before / after
             from bloonsim.engine.collectables import HOVER_CLAIM_RANGE
 
             ax, ay = float(action.x), float(action.y)
@@ -1376,28 +1391,33 @@ class MemoryActionPlanner(ActionPlanner):
                                 f"{2.0 * HOVER_CLAIM_RANGE:g} of {ax:.1f},{ay:.1f} (collected or expired since)")
                 return chk
             seen = dict(want)
-            last = {"cash": obs.me.cash}
-            chk = MemCheck("collect", f"pickup {'/'.join(str(i) for i in want)} gone before expiry, cash up", t0)
+            cash = [obs.me.cash]  # the cash of the frames seen (the plan frame first), newest last
+            chk = MemCheck("collect", f"pickup {'/'.join(str(i) for i in want)} gone before expiry", t0)
+
+            def _up(a: Any, b: Any) -> bool:
+                return a is not None and b is not None and float(b) > float(a)
 
             def s_collect(o: Any) -> bool:
                 if int(o.tick) <= t0:
                     return False
                 now = {c.id: c for c in (o.my_board.collectables or ())}
                 gone = [i for i in seen if i not in now]
-                c0, c1 = last["cash"], o.me.cash
                 for i in seen:
                     if i in now:
                         seen[i] = now[i]
-                last["cash"] = c1
+                cash.append(o.me.cash)
+                del cash[:-3]
                 got = [i for i in gone if float(seen[i].expires_in) > 0.25 or float(want[i].expires_in) <= 0.0]
-                if not got or c0 is None or c1 is None or float(c1) <= float(c0):
-                    for i in gone:
+                if not got:
+                    for i in gone:  # expired: not ours to take any more
                         del seen[i]
                     return False
                 p = seen[got[0]]
+                c0, c1 = cash[-2] if len(cash) > 1 else None, cash[-1]
+                paid = any(_up(a, b) for a, b in zip(cash, cash[1:]))
                 chk.info = {"pickup_id": int(got[0]), "x": round(float(p.x), 2), "y": round(float(p.y), 2),
                             "expires_in": round(float(p.expires_in), 3), "cash_before": c0, "cash_after": c1,
-                            "collected": len(got), "pickups": len(want)}
+                            "paid": bool(paid), "collected": len(got), "pickups": len(want)}
                 return True
 
             chk._state = s_collect
@@ -1654,6 +1674,13 @@ class ScreenActuator:
         #: hovers per own pickup id; a CollectAt whose every pickup in reach is at the cap is refused
         self.max_collect_hovers = 3
         self._hovers: dict[int, int] = {}
+        if hasattr(self.planner, "collect_hovers"):  # [e10_match11] counted by the planner as the hovers go out
+            if self.planner.collect_hovers is None:
+                self.planner.collect_hovers = {}
+            self._hovers = self.planner.collect_hovers
+        #: [e10_match11] CollectAt orders not queued because an in-flight collect covers their pickups
+        #: (``AsyncExecutor.collect_cover``): no row, no result but "dropped"
+        self.collect_deduped = 0
 
     # ---- arming ----
     def disarm(self, reason: str) -> None:
@@ -1712,10 +1739,12 @@ class ScreenActuator:
         return not isinstance(action, (SetAimPoint, CollectAt))
 
     def collect_refusal(self, action: CollectAt) -> str | None:
-        """Why a CollectAt is refused (None: let through, its pickups' hovers counted). The pickups in reach are the
-        own pickups the plan hovers (within 40 of the point, nearest four) in the newest frame; a pickup id gone
-        from that frame's ``my_board.collectables`` forgets its hovers. Refused when every pickup in reach has had
-        ``max_collect_hovers`` hovers already."""
+        """Why a CollectAt is refused (None: let through). The pickups in reach are the own pickups the plan hovers
+        (within 40 of the point, nearest four) in the newest frame; a pickup id gone from that frame's
+        ``my_board.collectables`` forgets its hovers. Refused when every pickup in reach has had
+        ``max_collect_hovers`` hovers already: per pickup id, so a new pickup at the same spot (a new id) is let
+        through at once. [e10_match11] The hovers are counted by the planner as they go out
+        (``MemoryActionPlanner.collect_hovers``), not here at submit: a collect still queued is not a hover."""
         from bloonsim.engine.collectables import HOVER_CLAIM_RANGE
 
         obs = getattr(self._last, "observation", None)
@@ -1723,16 +1752,17 @@ class ScreenActuator:
         pickups = list(getattr(board, "collectables", None) or ()) if board is not None else []
         if obs is not None:
             alive = {int(c.id) for c in pickups}
-            for pid in [p for p in self._hovers if p not in alive]:
-                del self._hovers[pid]
+            for pid in [p for p in list(self._hovers) if p not in alive]:
+                self._hovers.pop(pid, None)
         ax, ay = float(action.x), float(action.y)
         near = sorted((math.hypot(c.x - ax, c.y - ay), int(c.id)) for c in pickups
                       if math.hypot(c.x - ax, c.y - ay) <= 2.0 * HOVER_CLAIM_RANGE)[:4]
         cap = int(self.max_collect_hovers)
         if near and cap > 0 and all(self._hovers.get(pid, 0) >= cap for _d, pid in near):
             return f"collect: pickup {near[0][1]} not taken after {cap} hovers"
-        for _d, pid in near:
-            self._hovers[pid] = self._hovers.get(pid, 0) + 1
+        if not hasattr(self.planner, "collect_hovers"):  # a planner that does not count its hovers
+            for _d, pid in near:
+                self._hovers[pid] = self._hovers.get(pid, 0) + 1
         self.collect_attempts += 1
         return None
 
@@ -1757,6 +1787,12 @@ class ScreenActuator:
             self._refuse("send_strikes")
             self.send_refused[action.bloonset] = self.send_refused.get(action.bloonset, 0) + 1
             self._write(self._row_refused(action, meta, now, f"refused: {strike}"))
+            return None
+        cover = getattr(self.executor, "collect_cover", None)
+        if why is None and isinstance(action, CollectAt) and not self.synchronous and callable(cover) \
+                and cover(action, self._last) is not None:
+            # [e10_match11] an in-flight collect takes these pickups: a no-op (counted, nothing queued, no row)
+            self.collect_deduped += 1
             return None
         hover = self.collect_refusal(action) if why is None and isinstance(action, CollectAt) else None
         if hover is not None:  # a hover that does not take: nothing moved, not counted to the caps
@@ -2101,7 +2137,7 @@ class ScreenActuator:
             "ok": sum(1 for r in rows if r["ok"]), "failed": sum(1 for r in rows if not r["ok"]),
             "refused": self.refused, "refused_reasons": dict(self.refused_reasons),
             "send_refused": dict(self.send_refused),
-            "collect_attempts": self.collect_attempts,
+            "collect_attempts": self.collect_attempts, "collect_deduped": self.collect_deduped,
             "dropped": sum(1 for r in rows if r.get("dropped")),
             "dropped_by": dict(getattr(self.executor, "dropped", {}) or {}),
             "queue": {"detached_verify": bool(getattr(self.executor, "async_verify", False)),

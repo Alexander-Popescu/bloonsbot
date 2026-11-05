@@ -86,3 +86,37 @@ def test_pacer_collect_waits_only_the_floor():
     p.begin(CollectAt(x=1.0, y=2.0), t_ready=10.0)
     assert p.log[0]["rule"] == "collect"
     assert math.isclose(p.not_before, 9.9 + 0.017)
+
+
+def test_collect_cover_queued_running_and_verifying():
+    """[e10_match11] ``collect_cover``: the in-flight collect that already takes a new CollectAt's pickups (the
+    decision re-issued one every decision while the first waited up to 8.9 s: 43 of 144 collects failed)."""
+    from bloonsim.screen.actuator import Step, _PendingVerify
+
+    ex, _ = _exe(_est([(1, 100.0, 100.0, 10.0), (2, 130.0, 100.0, 10.0), (3, 300.0, 100.0, 10.0)]))
+    assert ex.collect_cover(CollectAt(x=100.0, y=100.0)) is None, "nothing in flight"
+    q = ex.submit(CollectAt(x=100.0, y=100.0), decision=1)
+    assert ex.collect_cover(CollectAt(x=100.2, y=99.9)) is q, "same pickup, queued"
+    assert ex.collect_cover(CollectAt(x=125.0, y=100.0)) is q, "pickups 1 and 2 both within reach of the queued"
+    assert ex.collect_cover(CollectAt(x=300.0, y=100.0)) is None, "far: its own order"
+    # within 40 of the queued point but a pickup in reach of the new point is not in reach of the queued one
+    ex2, _ = _exe(_est([(1, 100.0, 100.0, 10.0), (4, 165.0, 100.0, 10.0)]))
+    q2 = ex2.submit(CollectAt(x=100.0, y=100.0), decision=1)
+    assert ex2.collect_cover(CollectAt(x=135.0, y=100.0)) is None
+    # the running one (taken off the queue, not verifying yet) covers as a queued one
+    with ex2._q.mutex:
+        ex2._q.queue.remove(q2)
+    ex2._current = q2
+    assert ex2.collect_cover(CollectAt(x=101.0, y=100.0)) is q2
+    q2.done.set()
+    assert ex2.collect_cover(CollectAt(x=101.0, y=100.0)) is None, "done: not in flight"
+    # verifying (hovers done): covers only the pickups it hovered
+    ex3, _ = _exe(_est([(1, 100.0, 100.0, 10.0), (5, 110.0, 100.0, 10.0)]))
+    v = ex3.new_ticket(CollectAt(x=100.0, y=100.0), decision=1)
+    steps = (Step("move", (0.0, 0.0), note="hover pickup 1 at 100.0,100.0", gap="hover"), Step("wait", seconds=0.1))
+    ex3._verifying.append(_PendingVerify(v, Step("verify"), steps, 0.0, 1e9))
+    assert ex3.collect_cover(CollectAt(x=100.0, y=100.0)) is None, "pickup 5 appeared after its hovers"
+    ex3._latest.estimate.observation.my_board.collectables.pop()  # pickup 5 taken by the parked pointer
+    assert ex3.collect_cover(CollectAt(x=100.0, y=100.0)) is v
+    ex3._latest.estimate.observation.my_board.collectables.clear()
+    assert ex3.collect_cover(CollectAt(x=100.0, y=100.0)) is v, "nothing in reach: the verifying one covers"

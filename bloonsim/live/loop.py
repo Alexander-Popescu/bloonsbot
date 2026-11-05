@@ -1220,7 +1220,10 @@ class LiveLoop:
                     continue
                 self.result_notes.append(f"t{r.ticket.tick} d{r.ticket.decision} {r.status} {r.action!r}: "
                                          f"{r.reason}")
-                if r.status == "refused" and not r.detail.get("rejected") and self.refuse_decisions:
+                # [e10_match11] a CollectAt refusal is per pickup (the actuator's hover cap): its key ("CollectAt",
+                # None) held back every collect of the match for refuse_decisions (9 refusals, ~11 s each)
+                if r.status == "refused" and not r.detail.get("rejected") and self.refuse_decisions \
+                        and type(r.action).__name__ != "CollectAt":
                     self._refused[action_key(r.action)] = self._seq + self.refuse_decisions
                 if r.status == "dropped" and str(r.reason).startswith("disarmed") and self._disarmed is None:
                     self._disarmed = f"the enactor is disarmed: {r.reason}"

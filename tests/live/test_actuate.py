@@ -1365,6 +1365,7 @@ def test_a_failing_send_does_not_delay_the_next_placement():
     act, game, planner = _queue_actuator(broken={"BlueGroup1"})
     with _Frames(act, game) as fr:
         ts = fr.submit(SendBloons("BlueGroup1"), 1)
+        _until(lambda: ts.t_last_input is not None)  # [e10_match11] a queued purchase would go ahead of the send
         tp = fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 2)
         assert tp.wait(1.5), "the placement is verified long before the send's window ends"
         assert not ts.done.is_set(), "the send is still being verified"
@@ -1381,12 +1382,20 @@ def test_a_failing_send_does_not_delay_the_next_placement():
     # the old rule (verification blocks the queue): the same placement waits the send's whole verification
     act, game, planner = _queue_actuator(broken={"BlueGroup1"}, detach=False)
     with _Frames(act, game) as fr:
-        fr.submit(SendBloons("BlueGroup1"), 1)
+        ts = fr.submit(SendBloons("BlueGroup1"), 1)
+        _until(lambda: ts.t_last_input is not None)
         tp = fr.submit(PlaceTower("BananaFarm", 40.0, 50.0), 2)
         assert fr.wait_rows(2)
     act.close()
     rp = _row_of(act, tp)
     assert rp["t_first_input"] - rp["t_submit"] > 0.9
+
+
+def _until(cond, timeout: float = 2.0) -> None:
+    t_end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < t_end:
+        time.sleep(0.002)
+    assert cond()
 
 
 def test_a_broken_cell_is_replanned_once_then_refused_until_the_next_round():
@@ -1539,12 +1548,12 @@ def test_match2_shape_twenty_failing_sends_then_a_placement():
     assert sum(1 for r in sends if r["reason"].startswith("refused: ")) >= 12
 
 
-def test_collect_is_a_hover_verified_by_the_pickup_gone_and_the_cash_up():
+def test_collect_is_a_hover_verified_by_the_pickup_gone_before_expiry():
     """[live-collect] CollectAt: the pointer rests on each own pickup within 40 of the point (nearest first, at its
     plan-time position, the window point of ``field_pt``), no click; the check passes once a hovered pickup left the
-    Observation before its expiry in a frame whose cash rose, and not on the plan's own frame, an untouched pickup, an
-    expiry, a pickup gone with no cash rise, or a pickup that is not hovered. No pickup near: no input, the row says
-    so (a mismatch: not ok)."""
+    Observation before its expiry (the cash rise is recorded as ``paid``, not required: e10_match11), and not on the
+    plan's own frame, an untouched pickup, an expiry, or a pickup that is not hovered. No pickup near: no input, the
+    row says so (a mismatch: not ok)."""
     from bloonsim.match.actions import CollectAt
     from bloonsim.match.observation import CollectableView as CV
 
@@ -1568,7 +1577,9 @@ def test_collect_is_a_hover_verified_by_the_pickup_gone_and_the_cash_up():
     assert not chk(est(102, (a, b), 500.0)), "the far pickup is not hovered"
     assert chk(est(103, (b,), 560.0)) and chk.frame_tick == 103
     assert chk.effect() == {"pickup_id": 11, "x": 60.0, "y": 90.0, "expires_in": 12.0, "cash_before": 500.0,
-                            "cash_after": 560.0, "collected": 1, "pickups": 2}
+                            "cash_after": 560.0, "paid": True, "collected": 1, "pickups": 2}
+    # [e10_match11] the hovers are counted as they are planned (go time), per pickup id
+    assert planner.collect_hovers == {11: 1, 12: 1}
     # an untouched pair never verifies (the actuator's timeout then fails it: no retry)
     chk = _check_of(planner.plan(CollectAt(62.0, 91.0), est(100, (a, b), 500.0)))
     assert not any(chk(est(t, (a, b), 500.0 + t)) for t in range(101, 160))
@@ -1580,10 +1591,16 @@ def test_collect_is_a_hover_verified_by_the_pickup_gone_and_the_cash_up():
     ever = CV(14, 60.0, 90.0, 60.0, 0.0)
     chk = _check_of(planner.plan(CollectAt(60.0, 90.0), est(100, (ever,), 500.0)))
     assert chk(est(101, (), 560.0)) and chk.effect()["pickup_id"] == 14
-    # gone with no cash rise: not this pickup's collection; the next one gone with the cash up is
+    # [e10_match11] gone before expiry with no cash rise in that frame (a detached check: the next order's send
+    # spent in the same frame, or the payout landed a frame apart) is still collected: the cash is evidence only
     chk = _check_of(planner.plan(CollectAt(62.0, 91.0), est(100, (a, b), 500.0)))
-    assert not chk(est(101, (b,), 500.0))
-    assert chk(est(102, (), 560.0)) and chk.effect()["pickup_id"] == 12
+    assert chk(est(101, (b,), 475.0))
+    e = chk.effect()
+    assert e["pickup_id"] == 11 and e["paid"] is False and e["cash_before"] == 500.0 and e["cash_after"] == 475.0
+    # the payout a frame before the pickup left the list: paid
+    chk = _check_of(planner.plan(CollectAt(62.0, 91.0), est(100, (a, b), 500.0)))
+    assert not chk(est(101, (a, b), 560.0))
+    assert chk(est(102, (b,), 560.0)) and chk.effect()["paid"] is True
     # nothing within 40 at plan time (collected or expired since the decision): no input, not ok
     steps = planner.plan(CollectAt(10.0, 10.0), est(100, (a, far), 500.0))
     assert [s.kind for s in steps] == ["verify"]
@@ -1600,7 +1617,9 @@ def _collect_frame(act, *pickups):
     from bloonsim.match.observation import CollectableView as CV
 
     cols = tuple(CV(i, x, y, 20.0, 10.0) for i, x, y in pickups)
-    act._last = SimpleNamespace(observation=SimpleNamespace(my_board=SimpleNamespace(collectables=cols)))
+    act._last = SimpleNamespace(observation=SimpleNamespace(
+        tick=100, player=0, me=SimpleNamespace(cash=500.0),
+        my_board=SimpleNamespace(collectables=cols, towers=(), map_side="left")))
 
 
 def _collect_actuator(world, **kw):
@@ -1620,9 +1639,9 @@ def test_collects_do_not_count_towards_the_caps(world):
         ex._current = t
         return act.note_order_input()
 
-    for k in range(12):
-        _collect_frame(act, (k, 100.0 + k, 100.0))
-        t = act.submit(CollectAt(100.0 + k, 100.0), decision=k, tick=k, early=False)
+    for k in range(12):  # 50 apart: no collect covers another (``collect_cover``)
+        _collect_frame(act, (k, 100.0 + 50.0 * k, 100.0))
+        t = act.submit(CollectAt(100.0 + 50.0 * k, 100.0), decision=k, tick=k, early=False)
         assert t is not None and goes_out(t) is None
     assert act.disarmed is None and act._counted == 0
     for k in range(2):
@@ -1640,9 +1659,13 @@ def test_a_fourth_hover_on_the_same_pickup_is_refused_and_a_new_pickup_starts_fr
     from bloonsim.match.actions import CollectAt
 
     act = _collect_actuator(world, max_rate_s=None, max_actions=None)
+    assert act.planner.collect_hovers is act._hovers, "the planner counts the hovers as they go out"
     _collect_frame(act, (7, 100.0, 100.0))
     for k in range(3):
-        assert act.submit(CollectAt(101.0, 100.0), decision=k, tick=k, early=False) is not None
+        t = act.submit(CollectAt(101.0, 100.0), decision=k, tick=k, early=False)
+        assert t is not None
+        _hover_out(act, t)
+        assert act._hovers[7] == k + 1
     assert act.submit(CollectAt(100.0, 101.0), decision=3, tick=3, early=False) is None
     row = act.rows[-1]
     assert row["reason"] == "refused: collect: pickup 7 not taken after 3 hovers", row
@@ -1650,14 +1673,57 @@ def test_a_fourth_hover_on_the_same_pickup_is_refused_and_a_new_pickup_starts_fr
     # still listed: still refused; a new pickup next to it starts fresh (its hover is let through)
     assert act.submit(CollectAt(100.0, 100.0), decision=4, tick=4, early=False) is None
     _collect_frame(act, (7, 100.0, 100.0), (8, 110.0, 100.0))
-    assert act.submit(CollectAt(105.0, 100.0), decision=5, tick=5, early=False) is not None
+    t = act.submit(CollectAt(105.0, 100.0), decision=5, tick=5, early=False)
+    assert t is not None
+    _hover_out(act, t)
     # pickup 7 gone from the frame: its hovers are forgotten at the next collect; pickup 8 has one of its three
     _collect_frame(act, (8, 110.0, 100.0))
     for k in range(2):
-        assert act.submit(CollectAt(110.0, 100.0), decision=6 + k, tick=6 + k, early=False) is not None
+        t = act.submit(CollectAt(110.0, 100.0), decision=6 + k, tick=6 + k, early=False)
+        assert t is not None
+        _hover_out(act, t)
     assert 7 not in act._hovers and act._hovers[8] == 3
     assert act.submit(CollectAt(110.0, 100.0), decision=8, tick=8, early=False) is None
     assert act.rows[-1]["reason"].endswith("pickup 8 not taken after 3 hovers")
     s = act.summary()
     assert s["collect_attempts"] == 6 and s["refused_reasons"] == {"collect_cap": 3} and s["refused"] == 3
+    act.close()
+
+
+def _hover_out(act, t):
+    """The worker takes collect ``t`` out of the queue and plans its hovers (go time), then it is done."""
+    ex = act.executor
+    with ex._q.mutex:
+        ex._q.queue.remove(t)
+        ex._q.unfinished_tasks -= 1
+    act.planner.plan(t.action, act._last)
+    t.done.set()
+
+
+def test_collects_queued_for_the_same_pickup_are_not_hovers(world):
+    """[e10_match11] t11190-t11286: collects for pickup 355 at decisions 265 / 266 / 267 counted three hovers at
+    submit while the first waited in the queue; decision 268 was refused "not taken after 3 hovers" and the spot
+    blocked, though 355 was then taken. Now: a re-issued collect while one is queued is a no-op (no row, counted),
+    and only planned hovers count towards the cap."""
+    from bloonsim.match.actions import CollectAt
+
+    act = _collect_actuator(world, max_rate_s=None, max_actions=None)
+    _collect_frame(act, (355, 73.5, 305.8))
+    first = act.submit(CollectAt(73.5, 305.8), decision=265, tick=11190, early=False)
+    assert first is not None
+    n_rows = len(act.rows)
+    for k in range(5):
+        assert act.submit(CollectAt(73.58, 305.84), decision=266 + k, tick=11217 + k, early=False) is None
+    assert act.collect_deduped == 5 and len(act.rows) == n_rows, "no-ops: no rows, no refusal"
+    assert act.refused == 0 and act._hovers.get(355, 0) == 0
+    queued = [o for o in list(act.executor._q.queue) if o is not None]
+    assert queued == [first]
+    # a pickup far from the queued collect is its own order
+    _collect_frame(act, (355, 73.5, 305.8), (356, 160.0, 200.0))
+    assert act.submit(CollectAt(160.0, 200.0), decision=271, tick=11300, early=False) is not None
+    # the first goes out (one hover); a later collect for 355 is a real second attempt
+    _hover_out(act, first)
+    assert act._hovers[355] == 1
+    assert act.submit(CollectAt(73.5, 305.8), decision=272, tick=11320, early=False) is not None
+    assert act.summary()["collect_deduped"] == 5
     act.close()

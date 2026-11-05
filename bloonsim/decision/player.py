@@ -481,6 +481,10 @@ class EnactMemory:
             if kind == "PlaceTower" and str(rejected) == "invalid_placement":
                 self._place_fail(a, reason, tick)
             return
+        if kind == "CollectAt":
+            # [e10_match11] never blocked here: the actuator bounds the hovers per pickup id (a new pickup at the
+            # same spot goes at once); the block on the spot's repr held 9 spots for ~15 decisions each
+            return
         f = self.fails.setdefault(key, EnactFail())
         f.n += 1
         f.streak += 1
