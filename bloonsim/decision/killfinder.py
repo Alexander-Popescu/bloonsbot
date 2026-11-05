@@ -423,7 +423,10 @@ class KillFinder:
         # Resolved once here and shipped resolved in the recipe (the workers never read the table)
         from bloonsim.decision import humanreact as HR
 
-        table = HR.load_responses() if "auto" in (pro_responses, burst_window) else None
+        # "auto" is the building defender's (``income`` requested: the player's SearchConfig.kill_finder_reactions);
+        # a finder with the legacy catalogue alone keeps the rule before
+        auto = "income" in reactions
+        table = HR.load_responses() if auto and "auto" in (pro_responses, burst_window) else None
         if isinstance(pro_responses, str) and pro_responses == "auto":
             towers = tuple(defender_towers if defender_towers is not None
                            else state.players[int(side)].loadout.towers)
@@ -1319,7 +1322,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False,
               robust_mode: str = "joint",
               variants: Callable[[RushPlan], Sequence[RushPlan]] | None = None, variant_top: int = 2,
-              near_frac: float = 0.5, boost_twin: bool = False) -> KillResult:
+              near_frac: float = 0.5, boost_twin: bool = False, pro_responses: Any = "auto",
+              burst_window: Any = "auto") -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -1347,7 +1351,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                               escalate=escalate, reaction_delay=reaction_delay, places=places,
                               defender_forks=defender_forks, defender_towers=defender_towers,
                               defender_fixes=defender_fixes, delay_by_class=delay_by_class, focus=focus,
-                              robust_mode=robust_mode)
+                              robust_mode=robust_mode, pro_responses=pro_responses, burst_window=burst_window)
     if shadow:
         kf.shadow = True
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
