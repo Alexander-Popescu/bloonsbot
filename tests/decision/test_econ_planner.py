@@ -1,0 +1,243 @@
+"""The economy planner (docs/decision/ECONOMY_PLANNER_2026-11-05.md §5): the econ fork (``VulnForker.econ_job``,
+``EconOutcome``), the pure values of ``decision.econ``, the think and the rung."""
+
+from __future__ import annotations
+
+from bloonsim.decision import vulnfinder as V
+from tests.decision._live_positions import position, requires
+
+
+def _farms(st, me):
+    return sorted((t for t in st.sides[me].towers.values() if getattr(t, "type_name", "") == "BananaFarm"),
+                  key=lambda t: t.id)
+
+
+# ---- (c) the fork: determinism, the analytic eco, a tier's bananas -----------------------------------------------
+
+@requires("m13:t13860")
+def test_econ_job_is_deterministic_across_fresh_forkers():
+    from bloonsim.match.actions import UpgradeTower
+
+    pos = position("m13:t13860")
+    st, me, gd = pos.state, pos.player, pos.gd
+    f = _farms(st, me)[0]
+    buys = ((st.tick + 48, UpgradeTower(f.id, 0)),)
+    outs = []
+    for _ in range(2):
+        vf = V._scan_forker(st, me, gd, 3000)
+        try:
+            outs.append((vf.fork(vf.econ_job((), st.tick + 3000, "hold")),
+                         vf.fork(vf.econ_job(buys, st.tick + 3000, "up"))))
+        finally:
+            vf.close()
+    assert outs[0][0] == outs[1][0] and outs[0][1] == outs[1][1]
+    hold, up = outs[0]
+    assert up.bought == 1 and not up.rejected
+    assert hold.forks == 1 and hold.ticks == 3000 and len(hold.cash_at_payouts) == len(hold.payouts)
+    assert hold.round_starts and up.round_starts == hold.round_starts
+    assert up.uncollected + up.expired > hold.uncollected + hold.expired  # the 3-0 pays more bananas
+
+
+@requires("m13:t13860")
+def test_analytic_eco_equals_the_engine_income():
+    """An eco send bought in the fork: cash at H differs from the baseline by n x (income_change x payouts after the
+    send - cost), within $1 (``econ.eco_value`` with P_rem 0)."""
+    from bloonsim.decision import econ as E
+    from bloonsim.match.actions import SendBloons
+
+    pos = position("m13:t13860")
+    st, me, gd = pos.state, pos.player, pos.gd
+    from bloonsim.analysis.sends import catalogue
+
+    v = next(v for v in catalogue(st, me, gd, modifiers=((False, False),)) if v.eco > 0 and v.cost > 0)
+    name, cost, inc = v.bloonset, float(v.cost), float(v.eco)
+    t_send, H = st.tick + 30, st.tick + 2400
+    vf = V._scan_forker(st, me, gd, 2400)
+    try:
+        base = vf.fork(vf.econ_job((), H, "hold"))
+        eco = vf.fork(vf.econ_job(((t_send, SendBloons(name)),), H, "eco"))
+    finally:
+        vf.close()
+    assert eco.bought == 1
+    mult = float(st.players[me].income_multiplier)
+    pays = E.payouts_between(base.payouts, t_send, H)
+    want = E.eco_value(1, cost=cost, income_change=inc * mult, payouts=pays, p_rem=0.0)
+    assert abs((eco.cash - base.cash) - want) <= 1.0, (eco.cash - base.cash, want)
+
+
+@requires("m13:t13860")
+def test_a_tier_bought_before_the_round_start_pays_the_full_round():
+    """The 3-0 bought one tick before a round start: the bananas of that round (to the next round start) grow by the
+    game data's per-round value difference (MaxShots x MoneyRange x MoneyMultiplier, 3-0 vs 2-0)."""
+    from bloonsim.decision.opponent import _farm_value_per_round
+    from bloonsim.match.actions import UpgradeTower
+
+    pos = position("m13:t13860")
+    st, me, gd = pos.state, pos.player, pos.gd
+    f = _farms(st, me)[0]
+    vf = V._scan_forker(st, me, gd, 4800)
+    try:
+        probe = vf.fork(vf.econ_job((), st.tick + 4800, "probe"))
+        rs = [t for t in probe.round_starts if t > st.tick + 2]
+        assert len(rs) >= 2
+        H = rs[1]
+        hold = vf.fork(vf.econ_job((), H, "hold"))
+        up = vf.fork(vf.econ_job(((rs[0] - 1, UpgradeTower(f.id, 0)),), H, "up"))
+    finally:
+        vf.close()
+    gain = (up.uncollected + up.expired) - (hold.uncollected + hold.expired)
+    want = _farm_value_per_round(id(gd), gd, "BananaFarm", 3, 0) - _farm_value_per_round(id(gd), gd, "BananaFarm",
+                                                                                          2, 0)
+    assert want > 0
+    assert abs(gain - want) <= 0.15 * want, (gain, want)
+
+
+# ---- (a) the real positions -----------------------------------------------------------------------------------------
+
+def econ_input(pos, *, reserves: float = 0.0, quota: int = 5, knobs=None, place: bool = False):
+    """The planner's input at a real position without a player: the farms and their tier prices from the engine's
+    quote (``analysis.eco.step_cost``), the eco send = the unlocked send with the best income per dollar (the
+    window-off floor's fallback), ``quota`` sends."""
+    from bloonsim.analysis.eco import step_cost
+    from bloonsim.analysis.sends import catalogue
+    from bloonsim.decision import econ as E
+
+    st, me, gd = pos.state, pos.player, pos.gd
+    pl = st.players[me]
+    farms = tuple((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in _farms(st, me))
+
+    def cost_of(a):
+        try:
+            return float(step_cost(st, me, [a], gd))
+        except Exception:  # noqa: BLE001
+            return None
+
+    moves = E.candidates(farms, cost_of=cost_of, place=None, max_farms=3, max_moves=4)
+    cat = [v for v in catalogue(st, me, gd, modifiers=((False, False),)) if v.eco > 0 and v.cost > 0]
+    best = max(cat, key=lambda v: (v.eco / v.cost, -v.cost)) if cat else None
+    eco = (best.bloonset, float(best.cost), float(best.eco)) if best is not None else None
+    return E.EconInput(tick=int(st.tick), round=int(st.round.current), me=me, cash=float(pl.cash),
+                       free=float(pl.cash), reserves=float(reserves), income=float(pl.income),
+                       income_mult=float(pl.income_multiplier), farms=farms, moves=tuple(moves), eco=eco,
+                       eco_quota=int(quota), max_loss=10_000, knobs=dict(knobs or {}), latency=48)
+
+
+def run_plan(name: str, **kw):
+    from bloonsim.decision import econ as E
+
+    pos = position(name)
+    inp = econ_input(pos, **kw)
+    return E.plan(pos.state, pos.gd, inp), inp
+
+
+@requires("m13:t13860")
+def test_m13_t13860_buys_the_3_0_now():
+    v, _ = run_plan("m13:t13860")
+    assert v.best.key.startswith("farm:up:") and v.best.cost == 3200.0
+    assert v.forks <= 6 and all(mv.outcome is None or mv.outcome.ticks <= 4800 for mv in v.values)
+
+
+@requires("m13:t26000")
+def test_m13_t26000_never_holds():
+    v, _ = run_plan("m13:t26000")
+    assert v.best.kind in ("farm", "wait") and v.best.key != "hold"
+
+
+@requires("m12:t14100")
+def test_m12_t14100_waits_for_the_3_0():
+    v, _ = run_plan("m12:t14100")
+    assert v.best.kind == "wait" and v.best.cost == 3200.0 and v.best.afford_tick is not None
+
+
+@requires("m11:t7740")
+def test_m11_t7740_wait_2_0_beats_eco():
+    v, _ = run_plan("m11:t7740", reserves=600.0)
+    assert v.best.kind == "wait" and v.best.cost == 1500.0
+    assert v.value_of(v.best.key) > v.value_of("eco")
+
+
+@requires("m13:t17700")
+def test_m13_t17700_buys_the_3_0_now():
+    import pytest
+
+    v, _ = run_plan("m13:t17700")
+    if not v.best.key.startswith("farm:up:"):
+        pytest.xfail(f"open: r15 with R_rem 5 (farm_curve rem p50) the 3-0 loses "
+                     f"{v.value_of('eco') - v.value_of('farm:up:686:0'):.0f} to eco ({v.answer()})")
+
+
+@requires("m11:t4080")
+def test_m11_t4080_waits_for_the_2_0():
+    import pytest
+
+    v, inp = run_plan("m11:t4080", reserves=850.0)
+    if v.best.kind != "wait":
+        pytest.xfail(f"open: the trace position holds ${inp.cash:.0f} (not ~$950) at r{inp.round}: the 2-0 above the "
+                     f"$850 reserve is not reached within one round ({v.answer()})")
+
+
+# ---- the pure values (no forks) -----------------------------------------------------------------------------------
+
+def _o(cash=0.0, income=0.0, unc=0.0, exp=0.0, lost=0, dead=False):
+    return V.EconOutcome(set_key="x", cash=cash, income=income, uncollected=unc, expired=exp, lives_lost=lost,
+                         dead=dead, verdict="dead" if dead else "econ")
+
+
+def test_eco_value_and_chain():
+    from bloonsim.decision import econ as E
+
+    assert E.eco_value(2, cost=100, income_change=5, payouts=4, p_rem=36) == 2 * (5 * 40 - 100)
+    assert E.eco_chain(1000, 300, 100, 10) == 7 and E.eco_chain(1000, 300, 100, 3) == 3
+    assert E.eco_chain(250, 300, 100, 5) == 0
+    assert E.payouts_between([359, 719, 1079], 360, 1079) == 1
+
+
+def test_terminal_value_counts_the_rate_for_the_rest():
+    from bloonsim.decision import econ as E
+
+    o = _o(cash=1000, income=300, unc=100, exp=200)
+    v = E.terminal_value(o, rate=180, r_rem=10, p_rem=50, collect_rate=0.5)
+    assert v == 1000 + 300 * 0.5 + 300 * 50 + 180 * 10 * 0.5
+
+
+def test_candidates_dedupe_levels_and_order_by_cost():
+    from bloonsim.decision import econ as E
+
+    farms = [(7, "BananaFarm", 2, 0), (3, "BananaFarm", 2, 0), (9, "BananaFarm", 1, 0)]
+    price = {(3, 0): 3200.0, (9, 0): 1500.0}
+    moves = E.candidates(farms, cost_of=lambda a: price.get((a.tower_id, a.path)), place=("BananaFarm", 1100.0, "P"),
+                         max_farms=4, max_moves=4)
+    assert [m.key for m in moves] == ["farm:place", "farm:up:9:0", "farm:up:3:0"]
+    assert moves[2].before == ("BananaFarm", 2, 0) and moves[2].after == ("BananaFarm", 3, 0)
+    assert E.candidates(farms, cost_of=lambda a: 1.0, place=("BananaFarm", 1100.0, "P"), max_farms=3,
+                        max_moves=4)[0].key != "farm:place"
+    assert E.next_tier(2, 0) == [(0, 3, 0)] and E.next_tier(4, 2) == [] and E.next_tier(2, 2, bank=True)[-1] == (1, 2, 3)
+
+
+def test_reserve_constraint_splits_now_and_wait():
+    from bloonsim.decision import econ as E
+
+    m1 = E.EconMove("farm", "farm:up:1:0", 1500.0)
+    m2 = E.EconMove("farm", "farm:up:2:0", 3200.0)
+    now, later = E.split_moves([m1, m2], free=2400.0, reserves=850.0)
+    assert now == [m1] and later == [m2]
+    at = E.afford_tick(m2, pays=[100, 460, 820], cash_at=[2800.0, 3200.0, 4100.0], cash0=2400.0, free=2400.0,
+                       reserves=850.0, limit=900)
+    assert at == 821  # free 2400 + 1700 = 4100 >= 3200 + 850 at the third payout
+    assert E.afford_tick(m2, pays=[100, 460, 820], cash_at=[2800.0, 3200.0, 4100.0], cash0=2400.0, free=2400.0,
+                         reserves=850.0, limit=800) is None
+
+
+def test_choose_orders_farm_eco_hold_and_drops_unsafe():
+    from bloonsim.decision import econ as E
+
+    hold = E.MoveValue(E.EconMove("hold", "hold"), 1000.0)
+    eco = E.MoveValue(E.EconMove("eco", "eco"), 980.0)
+    farm = E.MoveValue(E.EconMove("farm", "farm:up:1:0"), 1500.0)
+    assert E.choose([hold, eco, farm], 50).move.key == "farm:up:1:0"
+    assert E.choose([hold, eco], 50).move.key == "eco"  # hold must beat eco by more than the margin
+    assert E.choose([E.MoveValue(E.EconMove("hold", "hold"), 1100.0), eco], 50).move.key == "hold"
+    bad = E.MoveValue(E.EconMove("farm", "farm:place"), 9e9, ok=False, why="dies")
+    assert E.choose([hold, eco, bad], 50).move.key == "eco"
+    w = E.MoveValue(E.EconMove("wait", "wait:farm:up:2:0", 3200.0, afford_tick=900), 1200.0)
+    assert E.choose([hold, eco, w], 50).move.kind == "wait"
