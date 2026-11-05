@@ -601,7 +601,7 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
             r = _task_reason(gd, t)
             if r:
                 return r
-    r = config_reason(ms.config, gd)
+    r = config_reason(_config_of(ms), gd)
     if r:
         return r
     for side in ms.sides:
@@ -1229,9 +1229,28 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     return (sa, sa.tick, sa.player, sa.seq, 0, None, False, False, None, None)
 
 
+def _config_of(ms: "MatchState") -> Any:
+    """``ms.config``, never None: ``snapshot.clone_state`` parks the config of the state it pickles (None) for the
+    pickle's duration, and a think thread cloning a shared belief state (the deferred thinks, the speculation forks)
+    let another thread pack that state in the gap (e10_match11: 5 'speculate items error ... max_round' and 5
+    search_error AttributeError). Wait for the clone to put it back (bounded), then fail as before."""
+    cfg = ms.config
+    if cfg is not None:
+        return cfg
+    import time as _time
+
+    deadline = _time.perf_counter() + 0.5
+    while cfg is None and _time.perf_counter() < deadline:
+        _time.sleep(0.0005)
+        cfg = ms.config
+    if cfg is None:
+        raise AttributeError("state_pack: MatchState.config is None (not restored by a concurrent clone)")
+    return cfg
+
+
 def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
     rs = ms.round
-    cfg = ms.config
+    cfg = _config_of(ms)
     return (ms.tick, ms.ids.next_id, ms.action_seq, ms.net_seq, ms.rng.seed,
             [(k, s.state) for k, s in ms.rng.streams.items()],
             (rs.current, [(t.threshold, t.elapsed, t.round, t.reason) for t in rs.timers], int(rs.round_seed),
@@ -1255,7 +1274,7 @@ def to_sim(ms: "MatchState", gd: "GameData", *, check: bool = True) -> Any:
     lib = lib_or_raise()
     data = data_for(gd)
     for side in ms.sides:
-        ensure_map(gd, data, side.map_name, side.map_side, ms.config.unknowns)
+        ensure_map(gd, data, side.map_name, side.map_side, _config_of(ms).unknowns)
     from bloonsim.fast.static import SpecUnsupported
 
     try:

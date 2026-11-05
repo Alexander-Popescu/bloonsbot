@@ -35,6 +35,8 @@ class _Stub:
     _spec_items = SearchPlayer._spec_items
     _spec_threat_eco = SearchPlayer._spec_threat_eco
     _spec_hz = SearchPlayer._spec_hz
+    _spec_wants = SearchPlayer._spec_wants
+    _spec_read_kw = SearchPlayer._spec_read_kw
 
     def __init__(self, busy: bool = False) -> None:
         self.spec = Speculator(workers=8)
@@ -111,6 +113,27 @@ def test_items_of_all_four_kinds(monkeypatch) -> None:
     assert kinds.count("survive") == 2
     assert kinds.count("threat") == 2
     assert kinds.count("eco") == 2  # the tier-4 step + the farm's next tier
+    # speculate.kinds ["kill"] (pro.json since e10_match11): the kinds without a reader are not even built
+    k = _Stub()
+    k.spec = Speculator(workers=8, kinds=("kill",))
+    _planted(k)
+    assert {i.kind for i in k._spec_items(_obs())} == {"kill"}
+    assert k._spec_read_kw(_obs())["sig"] == k._spec_sig(_obs())
+
+
+def test_kill_verdict_served_after_an_eco_send_and_a_payout() -> None:
+    """e10_match11: cash // 250 in the signature, 101 reads and 0 hits. A held verdict of decision N serves the
+    send-time drop at N+2 when our cash fell by one eco send and his rose by one payout."""
+    p = _Stub()
+    o = _obs()
+    p._spec_sets = ((), ("save",))
+    p.spec.cache.put(Verdict(key=kill_key("2xZOMG", ("save",)), sig=p._spec_sig(o), record=NS(verdict="held"),
+                             tick=1000, kind="kill"))
+    later = _obs(tick=1120)
+    later.me = NS(cash=2960.0)
+    later.opponent = NS(cash=1750.0, lives=78)
+    assert p._spec_held(later, "2xZOMG") == "save"
+    assert p.spec.cache.take_stats()[0] == 1
 
 
 def test_nothing_launches_while_a_triggered_think_is_busy(monkeypatch) -> None:

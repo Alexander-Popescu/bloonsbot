@@ -1233,7 +1233,58 @@ def kill_due_reserve(p: Any) -> float:
         best = getattr(res, "best", None)
         if getattr(res, "kill", False) and best is not None:
             amt = max(amt, float(best.cost))
-    return amt
+    return max(amt, kill_think_hold(p)[0])
+
+
+def kill_think_hold(p: Any) -> tuple[float, str]:
+    """[E10 match 11] the running kill think's launch hold (behaviour key ``eco.kill_due_reserve``): from the launch
+    of a kill / counter think until its finish / stop / cancel, the hold its prep put in ``inp.fin["hold"]`` (the
+    launched table's cheapest plan our cash affords, only with a kill in sight; never the whole cash:
+    ``SearchPlayer._kill_launch_hold``) is kept from every eco rung and from ``eco.idle_cash`` (t16140 12xZebraGroup1+r $4,752 dropped "$360 spent since
+    the think" by Pink sends issued during the think; t17020 / t17129 "$1,120" / "$4,540" by idle_cash Chipper 2-0 /
+    3-0). Returns (amount, the think's query id); (0, "") when no kill think is in flight."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("eco.kill_due_reserve", False)):
+        return 0.0, ""
+    amt, qid = 0.0, ""
+    for tk, inp, _f in (getattr(p, "_think_pending", None) or {}).values():
+        if getattr(tk, "kind", "") not in ("kill", "counter"):
+            continue
+        h = (getattr(inp, "fin", None) or {}).get("hold")
+        if h is not None and float(h) > amt:
+            amt, qid = float(h), str(getattr(tk, "query_id", ""))
+    return amt, qid
+
+
+def _kill_in_flight(p: Any) -> bool:
+    """A kill / counter think in flight with a launch hold (``_think_pending``, ``fin["hold"] > 0``: a kill within
+    reach, not the continuous scan), a ``kill_pending`` or a kill order out (``_kill``)."""
+    if getattr(p, "_kill_pending", None) is not None or getattr(p, "_kill", None) is not None:
+        return True
+    return any(getattr(tk, "kind", "") in ("kill", "counter")
+               and float((getattr(i, "fin", None) or {}).get("hold") or 0.0) > 0.0
+               for tk, i, _f in (getattr(p, "_think_pending", None) or {}).values())
+
+
+def note_kill_think_hold(p: Any, obs: Any, what: str) -> bool:
+    """One ``eco.kill_due_reserve`` rule line per running kill think that blocks an eco send or an idle purchase.
+    False when no kill think with a launch hold is in flight."""
+    amt, qid = kill_think_hold(p)
+    if amt <= 0:
+        return False
+    seen = getattr(p, "_kill_hold_noted", None)
+    if not isinstance(seen, set):
+        seen = set()
+        try:
+            p._kill_hold_noted = seen
+        except Exception:  # noqa: BLE001 - a slotted stub
+            return True
+    if (qid, what) not in seen:
+        if len(seen) > 256:
+            seen.clear()
+        seen.add((qid, what))
+        rule_note(p, obs, "eco.kill_due_reserve", f"{what} held: kill reserve ${amt:.0f} (think running, {qid})")
+    return True
 
 
 @contextmanager
@@ -1246,12 +1297,17 @@ def eco_spend_held(obs: "Observation", act: Actuation, c: "Candidates") -> Itera
     for reason, amt in (("farm", farm_step_reserve(p, obs, c)), ("kill_due", kill_due_reserve(p))):
         if amt > 0:
             extra.append(amt)
-            rule_note(p, obs, "farm.reserve_eco" if reason == "farm" else "eco.kill_due_reserve",
-                      f"eco held ${amt:.0f} ({reason} reserve{_farm_tier_what(p, obs, c, amt) if reason == 'farm' else ''})",
-                      per_round=True)
+            running = reason == "kill_due" and kill_think_hold(p)[0] >= amt  # the running kill think's launch hold
+            if running:
+                note_kill_think_hold(p, obs, "eco send")
+            else:
+                rule_note(p, obs, "farm.reserve_eco" if reason == "farm" else "eco.kill_due_reserve",
+                          f"eco held ${amt:.0f} ({reason} reserve{_farm_tier_what(p, obs, c, amt) if reason == 'farm' else ''})",
+                          per_round=True)
             if not any(h.reason == reason for h in act.holds):
                 act.holds.append(HoldAction(amount=amt, until=None, reason=reason, source=reason,
-                                            text=f"{reason} reserve ${amt:.0f}"))
+                                            text=f"kill reserve ${amt:.0f} (think running)" if running
+                                            else f"{reason} reserve ${amt:.0f}"))
                 st = getattr(p, "spend_stats", None)
                 if isinstance(st, dict):
                     st[f"eco_{reason}_reserve"] = st.get(f"eco_{reason}_reserve", 0) + 1
@@ -1426,6 +1482,12 @@ def idle_cash(p: Any, obs: "Observation", act: Actuation) -> bool:
     farm step goes first (:func:`_idle_farm_step`), then the farm tiers toward 4, then the defence tiers."""
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("eco.idle_cash", False)):
+        return False
+    if _kill_in_flight(p):  # [E10 match 11] never while a kill think runs or a kill is pending / out
+        if (float(act.budget.free) >= float(b.get("eco.idle_cash_min", 1000.0) or 0.0)
+                and not note_kill_think_hold(p, obs, "idle purchase")):
+            rule_note(p, obs, "eco.kill_due_reserve", "idle purchase held: a kill think / order in flight",
+                      per_round=True)
         return False
     tr = getattr(p, "threat_reserve", None)
     held = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0

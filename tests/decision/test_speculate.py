@@ -119,12 +119,55 @@ def test_refresh_skips_fresh_cached_and_inflight_and_kill_fresh_read() -> None:
     assert sp.refresh(2, sig, _items(kf)) == 0
     p = Plan(("ceram",), 800.0)
     assert sp.kill_fresh(p, ("income",), 2) == "held"
-    # his board changed: the signature differs, every item queues again, kill items first; the old verdict is
-    # discarded on read
+    # his board changed: the kill and eco items queue again (kill first), the survive / threat verdicts (our board
+    # against the field / his plan) still hold; the old kill verdict is discarded on read
     sig2 = signature(FakeObs(3, opp_board_hash=2))
-    assert sp.refresh(3, sig2, _items(kf)) == 5
-    assert sp._queue[0].kind == "kill"
+    assert sp.refresh(3, sig2, _items(kf)) == 3
+    assert sp._queue[0].kind == "kill" and {i.kind for i in sp._queue} == {"kill", "eco"}
     assert sp.kill_fresh(p, ("income",), 3) is None
+    # our board changed: the survive / threat / eco items queue again
+    sig3 = signature(FakeObs(4, board_hash=8))
+    assert {i.kind for i in sp._queue} <= {"kill", "eco"}
+    sp.refresh(4, sig3, _items(kf))
+    assert {"survive", "threat", "eco"} <= {i.kind for i in sp._queue}
+
+
+def test_hit_two_decisions_apart_after_an_eco_send() -> None:
+    """e10_match11 (453 rows, 101 reads, 0 hits): the cash // 250 buckets moved with every eco send / banana. A kill
+    verdict forked at decision N serves the read at N+2 after one eco send ($40 less of ours) and his payout (+$250,
+    within the band); his board, lives or a cash jump past the band do not."""
+    kf = FakeKF("held")
+    sp = Speculator(workers=8, max_forks_per_s=8.0, kinds=("kill",))
+    p = Plan(("ceram",), 800.0)
+    sp.refresh(100, signature(FakeObs(100, cash=1010.0, opp_cash=2010.0)), _items(kf))
+    assert {i.kind for i in sp._queue} == {"kill"}  # speculate.kinds: no reader, no fork
+    for tk, inp, run, finish in sp.launch(100):
+        finish(FakeObs(160), inp, run(inp, None, None), None)
+    later = signature(FakeObs(220, cash=970.0, opp_cash=2260.0))  # one eco send of ours, one payout of his
+    v = sp.get(kill_key(p, ("income",)), 220, sig=later)
+    assert v is not None and v.verdict == "held" and v.age(220) == 120  # aged from the position it was forked for
+    assert sp.cache.take_stats()[0] == 1  # a served read is a hit
+    # the recheck's own read: the same position through speculate.cached
+    from bloonsim.decision.speculate import cached
+
+    assert cached(sp, ("kill", ("ceram",), ("income",)), later, 230).verdict == "held"
+    assert sp.get(kill_key(p, ("income",)), 230, sig=signature(FakeObs(230, opp_lives=140))) is None
+    sp.refresh(240, later, _items(kf))
+    for tk, inp, run, finish in sp.launch(240):
+        finish(FakeObs(250), inp, run(inp, None, None), None)
+    assert sp.get(kill_key(p, ("income",)), 250, sig=signature(FakeObs(250, opp_cash=4000.0))) is None
+
+
+def test_same_position_affordability_band() -> None:
+    from bloonsim.decision.speculate import same_position
+
+    a = signature(FakeObs(0, cash=1000.0))
+    # a survive purchase of $1,200: unaffordable at $1,000 and at $1,150, affordable at $1,250
+    assert same_position("survive", a, signature(FakeObs(0, cash=1150.0)), 1200.0)
+    assert not same_position("survive", a, signature(FakeObs(0, cash=1250.0)), 1200.0)
+    assert not same_position("survive", a, signature(FakeObs(0, cash=1150.0, board_hash=9)), 1200.0)
+    assert not same_position("kill", a, signature(FakeObs(0, round_=11)))
+    assert same_position("x", (1,), (1,)) and not same_position("x", (1,), (2,))
 
 
 def test_from_behaviour_off_and_on() -> None:

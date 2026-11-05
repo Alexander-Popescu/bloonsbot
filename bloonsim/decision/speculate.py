@@ -128,12 +128,50 @@ def board_hash(towers: Any) -> int:
 
 
 def signature(obs: Any) -> tuple:
-    """The state signature of a decision: what makes a cached verdict stale. (his board, his cash bucket, his lives,
-    our board, our cash bucket, the round). Duck-typed on the Observation: ``round``, ``cash`` / ``lives``, and
-    ``board_hash`` / ``opp_board_hash`` / ``opp_cash`` / ``opp_lives`` when present (else 0)."""
+    """The position of a decision, raw: (round, his board, his cash, his lives, our board, our cash). Duck-typed on
+    the Observation: ``round``, ``cash`` / ``lives``, and ``board_hash`` / ``opp_board_hash`` / ``opp_cash`` /
+    ``opp_lives`` when present (else 0). Whether a cached verdict still holds is :func:`same_position` per kind (the
+    cash is never bucketed: e10_match11 keyed cash // 250 and every eco send / banana moved the bucket, 0 hits)."""
     g = lambda n, d=0: getattr(obs, n, d)  # noqa: E731
-    return (int(g("round")), g("opp_board_hash"), int(float(g("opp_cash") or 0) // 250), int(g("opp_lives")),
-            g("board_hash"), int(float(g("cash") or 0) // 250))
+    return (int(g("round")), g("opp_board_hash"), float(g("opp_cash") or 0), int(g("opp_lives")),
+            g("board_hash"), float(g("cash") or 0))
+
+
+#: his cash moves a kill verdict only through his reactions' purchases: within max(OPP_CASH_ABS, OPP_CASH_REL x his
+#: cash) of the cash it was forked with, the same position (one payout of his; a kill verdict lives 240 ticks)
+OPP_CASH_ABS = 400.0
+OPP_CASH_REL = 0.25
+
+
+def same_position(kind: str, a: tuple | None, b: tuple | None, cost: float | None = None, *,
+                  opp_abs: float = OPP_CASH_ABS, opp_rel: float = OPP_CASH_REL) -> bool:
+    """Is position ``b`` the same as ``a`` (a verdict's) for the purpose of a ``kind`` verdict? The round always;
+    kill: his board, his lives and his cash within the band above (our cash only decides affordability, which the
+    consumer checks itself); threat: our board and his plan affordable (``cost`` <= his cash) in both; survive: our
+    board and the purchase affordable (``cost`` <= our cash) in both; eco: that and his board. A signature of another
+    shape (tests, the pre-raw format) must be equal."""
+    if a is None or b is None:
+        return a is b
+    a, b = tuple(a), tuple(b)
+    if a == b:
+        return True
+    if len(a) != 6 or len(b) != 6:
+        return False
+    r1, hb1, hc1, hl1, mb1, mc1 = a
+    r2, hb2, hc2, hl2, mb2, mc2 = b
+    if r1 != r2:
+        return False
+    try:
+        hc1, hc2, mc1, mc2 = float(hc1), float(hc2), float(mc1), float(mc2)
+    except (TypeError, ValueError):
+        return False
+    if kind == "kill":
+        return hb1 == hb2 and hl1 == hl2 and abs(hc1 - hc2) <= max(float(opp_abs), float(opp_rel) * max(hc1, hc2))
+    if kind == "threat":
+        return mb1 == mb2 and (cost is None or (float(cost) <= hc1) == (float(cost) <= hc2))
+    if mb1 != mb2 or (kind == "eco" and hb1 != hb2):
+        return False
+    return cost is None or (float(cost) <= mc1) == (float(cost) <= mc2)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -152,13 +190,15 @@ class SpecItem:
     closeness: float = 1.0
     forks: int = 1
     note: str = ""
+    #: the purchase's / plan's price (:func:`same_position`'s affordability band); None: not part of the position
+    cost: float | None = None
 
     def value(self, cache: "SpecCache", now: int) -> float:
         """Kind weight x closeness x staleness (2 when nothing is cached or the cached verdict is stale, 1 + age
         fraction otherwise)."""
         w = KIND_WEIGHT.get(self.kind, 1.0) * max(0.05, min(1.0, float(self.closeness)))
         v = cache.peek(self.key)
-        if v is None or v.sig != self.sig:
+        if v is None or not cache.same(v, self.sig):
             return w * 2.0
         age = max(0, int(now) - v.tick)
         return w * (1.0 + min(1.0, age / max(1, cache.max_age(self.kind))))
@@ -172,6 +212,7 @@ class Verdict:
     tick: int
     forks: int = 1
     kind: str = ""
+    cost: float | None = None
 
     def age(self, now: int) -> int:
         return max(0, int(now) - self.tick)
@@ -199,6 +240,10 @@ class SpecCache:
     def max_age(self, kind: str) -> int:
         return int(self._age.get(kind, 600))
 
+    def same(self, v: Verdict, sig: tuple | None) -> bool:
+        """``sig`` is the position ``v`` was forked for (:func:`same_position` of its kind and price)."""
+        return same_position(v.kind or str(v.key[0]), v.sig, sig, v.cost)
+
     def __len__(self) -> int:
         return len(self._d)
 
@@ -216,13 +261,13 @@ class SpecCache:
         v = self._d.get(key)
         if v is not None:
             lim = int(max_age) if max_age is not None else self.max_age(v.kind or str(key[0]))
-            if (allow_stale or v.sig == sig) and v.age(now) <= lim:
+            if (allow_stale or self.same(v, sig)) and v.age(now) <= lim:
                 self._d.move_to_end(key)
                 self.hits += 1
                 self.hit_ages.append(v.age(now))
                 return v
-            if v.sig != sig and not allow_stale:
-                del self._d[key]  # the board moved: discarded
+            if not allow_stale and not self.same(v, sig):
+                del self._d[key]  # another position (same_position of its kind): discarded
         self.misses += 1
         return None
 
@@ -244,8 +289,10 @@ class Speculator:
 
     def __init__(self, *, on: bool = True, max_forks_per_s: float = 4.0, burst: int | None = None, workers: int = 8,
                  max_items: int = 256, max_queue: int = 64, max_age: Mapping[str, int] | None = None,
-                 ticks_per_s: int = TICKS_PER_S) -> None:
+                 ticks_per_s: int = TICKS_PER_S, kinds: Iterable[str] | None = None) -> None:
         self.on = bool(on)
+        #: the item kinds queued (None: all); pro.json ``speculate.kinds``: only kinds a consumer reads first
+        self.kinds = frozenset(str(k) for k in kinds) if kinds is not None else None
         self.rate = float(max_forks_per_s)
         self.workers = max(1, int(workers))
         self.burst = int(burst) if burst is not None else self.workers
@@ -281,9 +328,11 @@ class Speculator:
         if not isinstance(blk, Mapping) or not blk.get("on", False):
             return None
         ages = {k[:-len("_max_age_ticks")]: int(v) for k, v in blk.items() if k.endswith("_max_age_ticks")}
+        kinds = blk.get("kinds")
         return cls(on=True, max_forks_per_s=float(blk.get("max_forks_per_s", 4.0)), burst=blk.get("burst"),
                    workers=int(blk.get("workers", workers) or workers), max_items=int(blk.get("max_items", 256)),
-                   max_queue=int(blk.get("max_queue", 64)), max_age=ages)
+                   max_queue=int(blk.get("max_queue", 64)), max_age=ages,
+                   kinds=tuple(kinds) if isinstance(kinds, (list, tuple)) else None)
 
     signature = staticmethod(signature)
 
@@ -303,8 +352,10 @@ class Speculator:
                 continue
             seen.add(it.key)
             it.sig = self.sig
+            if self.kinds is not None and it.kind not in self.kinds:
+                continue  # a kind no consumer reads (speculate.kinds): never worth a fork
             v = self.cache.peek(it.key)
-            if v is not None and v.sig == self.sig and v.age(now) <= self.cache.max_age(it.kind) // 2:
+            if v is not None and self.cache.same(v, self.sig) and v.age(now) <= self.cache.max_age(it.kind) // 2:
                 continue  # fresh enough: not worth a worker yet
             keep.append(it)
         keep.sort(key=lambda i: -i.value(self.cache, now))
@@ -348,7 +399,7 @@ class Speculator:
                          launch_tick=int(now), ready_tick=int(now), priority=SPEC_PRIORITY)
         inp = ThinkInput(kind=SPEC_KIND, tick=int(now), round=0, state=None, qkind="SPEC", params={}, budget=None,
                          applies_at=None, extra={"item": it})
-        job, key, kind, sig, forks = it.job, it.key, it.kind, it.sig, int(it.forks)
+        job, key, kind, sig, forks, cost = it.job, it.key, it.kind, it.sig, int(it.forks), it.cost
 
         def run(inp_: Any, stop: Any, ctx: Any) -> Any:
             rec = job(ctx, stop)
@@ -356,18 +407,21 @@ class Speculator:
                                extra={"key": key, "kind": kind, "sig": sig})
 
         def finish(obs: Any, inp_: Any, out: Any, tm: Any) -> None:
-            self.done(key, kind, sig, getattr(out, "answer", out), tick=int(getattr(obs, "tick", now)), forks=forks)
+            # the verdict's age runs from the position it was forked for (the launch), not from its collection
+            self.done(key, kind, sig, getattr(out, "answer", out), tick=int(now), forks=forks, cost=cost)
 
         return tk, inp, run, finish
 
-    def done(self, key: tuple, kind: str, sig: tuple, record: Any, *, tick: int, forks: int = 1) -> None:
-        """A finished job: cached with the signature it was built for (stale ones too: ``get`` decides)."""
+    def done(self, key: tuple, kind: str, sig: tuple, record: Any, *, tick: int, forks: int = 1,
+             cost: float | None = None) -> None:
+        """A finished job: cached with the position it was built for (another position's too: ``get`` decides)."""
         self._inflight.pop(key, None)
         self.n_done += 1
         self.total_forks += int(forks)
         if record is None or getattr(record, "verdict", None) == "error":
             return
-        self.cache.put(Verdict(key=key, sig=tuple(sig), record=record, tick=int(tick), forks=int(forks), kind=kind))
+        self.cache.put(Verdict(key=key, sig=tuple(sig), record=record, tick=int(tick), forks=int(forks), kind=kind,
+                               cost=None if cost is None else float(cost)))
 
     def fail(self, key: tuple) -> None:
         self._inflight.pop(key, None)
@@ -425,7 +479,7 @@ def survive_item(fork_fn: Callable[[], Any], label: Any, *, cost: float, cash: f
     (the depth stage's 2 x horizon reaches the next round's naturals). ``fork_fn``: the scan's forker call."""
     close = 1.0 if float(cost) <= float(cash) else max(0.1, float(cash) / max(1.0, float(cost)))
     return SpecItem("survive", survive_key(label, horizon), (), lambda ctx, stop: fork_fn(), closeness=close,
-                    note=str(label))
+                    note=str(label), cost=float(cost))
 
 
 def threat_item(fork_fn: Callable[[], Any], plan: Any, *, his_cash: float, reserve: Any = None) -> SpecItem:
@@ -433,11 +487,12 @@ def threat_item(fork_fn: Callable[[], Any], plan: Any, *, his_cash: float, reser
     cost = float(getattr(plan, "cost", 0.0) or 0.0)
     close = 1.0 if cost <= float(his_cash) else max(0.1, float(his_cash) / cost)
     return SpecItem("threat", threat_key(plan, reserve), (), lambda ctx, stop: fork_fn(), closeness=close,
-                    note=f"{getattr(plan, 'label', plan)}")
+                    note=f"{getattr(plan, 'label', plan)}", cost=cost)
 
 
 def eco_item(fork_fn: Callable[[], Any], move: Any, *, cost: float, cash: float) -> SpecItem:
     """(4) an economy move (farm #n, tier 4 of the main defence) judged "still survives his best affordable rush
     next round" (``fork_fn`` buys it at the fork point and runs his best plan)."""
     close = 1.0 if float(cost) <= float(cash) else max(0.1, float(cash) / max(1.0, float(cost)))
-    return SpecItem("eco", eco_key(move), (), lambda ctx, stop: fork_fn(), closeness=close, note=str(move))
+    return SpecItem("eco", eco_key(move), (), lambda ctx, stop: fork_fn(), closeness=close, note=str(move),
+                    cost=float(cost))
