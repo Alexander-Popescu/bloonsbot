@@ -339,13 +339,14 @@ class RushPlan:
         return tuple((t - t0, kind, name) for t, _o, kind, name in ev)
 
     def boost_index(self) -> int | None:
-        """Index of the purchase the boost is fired with (None = no boost)."""
+        """Index of the purchase the boost is fired with, just before it (None = no boost); the number of purchases
+        for a boost after the last one ([boost-exit]: the sends first, then the boost at its own tick)."""
         if self.boost_tick is None:
             return None
         for i, t in enumerate(self.purchase_ticks):
             if t >= self.boost_tick:
                 return i
-        return len(self.purchase_ticks) - 1
+        return len(self.purchase_ticks)
 
     def counts_le(self, other: "RushPlan") -> bool:
         """Same variants in the same order and every count <= the other's."""

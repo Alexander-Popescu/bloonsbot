@@ -157,7 +157,18 @@ def test_match4_round18_pro_kill_moab_first_boost_and_human_gaps():
     assert v.death_tick is not None and r0.best.death_tick is not None and v.death_tick < r0.best.death_tick
 
 
-def test_match4_round18_boost_sits_right_before_the_moab_send():
+@pytest.fixture
+def lead_timing():
+    """The lead boost timing (``powers.boost_timing`` "first"): pro.json's "exit" times every human boost after its
+    anchor send ([boost-exit], a boost after the last send included), so the lead-timing tests force it."""
+    from bloonsim.decision import burst
+
+    burst.set_boost_timing("first")
+    yield
+    burst.set_boost_timing(None)
+
+
+def test_match4_round18_boost_sits_right_before_the_moab_send(lead_timing):
     """[dec-boost-timing] t18383, the human spacing, boost ``first``: the boost is ``burst.boost_lead`` ticks before
     the plan's first MOAB-class send (the pros' p10 under the cover cap), after every send before it (the lattice
     order: Zebras first), and right before the first send of a no-blimp plan."""
@@ -406,7 +417,7 @@ def _boosted_mixed_plan(m, gd):
     return min(plans, key=lambda p: (len(p.sends), p.key))
 
 
-def test_kill_order_burst_is_boost_then_sends_in_plan_order(gd):
+def test_kill_order_burst_is_boost_then_sends_in_plan_order(gd, lead_timing):
     """``kill.burst`` "pro": the order's first decision issues [ActivatePower(boost), SendBloons(MOAB...), the next
     sends...] in that order, the MOAB first; each input carries its intended tick (``burst_out``: the boost at or
     before its send, the sends at the plan's drawn gaps, not all on one tick)."""
@@ -442,7 +453,7 @@ def test_kill_order_burst_is_boost_then_sends_in_plan_order(gd):
         d.close()
 
 
-def test_a_late_burst_keeps_its_gaps(gd):
+def test_a_late_burst_keeps_its_gaps(gd, lead_timing):
     """A burst whose first input is held past its planned tick (the queue, the cash) starts when it can: the whole
     schedule moves by that delay, the boost's lead and the drawn gaps kept (not every input on the release tick)."""
     from bloonsim.decision.actions import Actuation, SendPlanAction
@@ -471,7 +482,7 @@ def test_a_late_burst_keeps_its_gaps(gd):
         d.close()
 
 
-def test_kill_order_burst_holds_whole_when_its_first_send_cannot_go_out(gd):
+def test_kill_order_burst_holds_whole_when_its_first_send_cannot_go_out(gd, lead_timing):
     """The order's emission (``SendPlanAction.emit``) when its first send cannot go out: refused by the game as
     locked (``EnactMemory``), or unaffordable: nothing of the order goes out, the boost neither (the rule before
     fired the boost first and skipped a send the menu showed locked); with the cash it goes out boost first."""

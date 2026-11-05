@@ -276,14 +276,15 @@ def exit_boost_tick(purchase_ticks: Sequence[int], anchor: int, spawn_tick: int,
                     margin_ticks: int | None = None) -> int | None:
     """[boost-exit] The Bloon Boost tick of an ``exit`` plan: ``spawn_tick`` (the anchor bloon's exit from the send
     queue) - ``margin_ticks``, never before the anchor's send + 1 (the send goes first). None when it cannot help:
-    the clamped tick is not before the spawn (no queue delay: the ``first`` timing is the one right before the exit),
-    or no send follows it (today's executor, ``actions.SendPlanAction.emit``, fires a boost just before the send
-    ``boost_index`` names; a boost after the last send has no send to go with)."""
+    the clamped tick is not before the spawn (no queue delay: the ``first`` timing is the one right before the exit).
+    A tick after the last send is kept (a single MOAB / BFB / ZOMG send, then the boost when the blimp leaves his
+    queue): ``actions.SendPlanAction`` emits it as its own step after the sends (``RushPlan.boost_index`` = the
+    number of sends)."""
     if not purchase_ticks or not 0 <= anchor < len(purchase_ticks):
         return None
     m = boost_cfg()[1] if margin_ticks is None else max(0, int(margin_ticks))
     bt = max(int(spawn_tick) - m, int(purchase_ticks[anchor]) + 1)
-    if bt >= int(spawn_tick) or bt > int(purchase_ticks[-1]):
+    if bt >= int(spawn_tick):
         return None
     return bt
 

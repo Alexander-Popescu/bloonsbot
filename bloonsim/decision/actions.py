@@ -214,6 +214,9 @@ class KillOrder:
     power: str = ""
     #: the boost's not-before offset after ``created`` (the plan's ``boost_tick``; the lead before its send)
     boost_offset: int = 0
+    #: [boost-exit] the anchor bloon's planned spawn after ``created`` (an exit-timed boost never lands at or after
+    #: it: a late burst fires the boost with its first send instead); 0 = not an exit boost
+    boost_spawn: int = 0
     #: the plan's schedule as data for the executor (``RushPlan.burst``, absolute ticks): (tick, kind, name)
     schedule: list[tuple[int, str, str]] = field(default_factory=list)
     #: the burst inputs issued so far: (intended tick, kind, name), in issue order (the executor paces by these)
@@ -509,6 +512,8 @@ class SendPlanAction(MacroAction):
                 k.offsets.pop(0)
             k.issued += 1
             cap -= 1
+        if k.boost and not k.boosted and not k.sends and k.issued >= k.boost_at:
+            boost()  # [boost-exit] a boost after the last send: its own step, after the sends
         # the rest of the rush is held from the later rungs
         rest = 0.0
         for name, camo, regrow in k.sends:
@@ -528,8 +533,11 @@ class SendPlanAction(MacroAction):
         the queue; the first send that cannot go out ends the batch (the rest waits: never a later send ahead of an
         earlier one). When the boost goes with a send of the batch it is issued just before it, only if it is ready
         (a use left, off cooldown, no power pending): a boost not ready holds that send and the ones after it; a
-        boost with no use left is dropped (the order goes on unboosted, logged). An empty batch issues nothing (no
-        boost either). Each input's intended tick is recorded (``KillOrder.issued_at``, the player's
+        boost with no use left is dropped (the order goes on unboosted, logged). [boost-exit] A boost after the last
+        send (``boost_at`` = the number of sends) is the batch's last input at its own tick, with the batch that holds
+        the last send (not ready: that send waits); a late burst's delay is measured from the first send when the
+        boost follows it, and an exit boost that would land at or after the anchor's spawn (``boost_spawn``) is fired
+        with the first send instead (one line). An empty batch issues nothing (no boost either). Each input's intended tick is recorded (``KillOrder.issued_at``, the player's
         ``burst_out``): the executor paces the inputs by them."""
         from bloonsim.match.actions import ActivatePower
 
@@ -546,10 +554,14 @@ class SendPlanAction(MacroAction):
         free = float(budget.free)
         batch: list[tuple[int, Any, bool, bool, float]] = []
         why = ""
-        # a burst not started yet starts now at the earliest: its schedule moves by the delay, the gaps kept
+        # a burst not started yet starts now at the earliest: its schedule moves by the delay, the gaps kept. The delay
+        # is measured from the burst's first input: the boost when it leads the sends, else the first send ([boost-exit]:
+        # an exit boost keeps its offset after the first send, not shifted onto the anchor's spawn)
+        pending = k.boost and not k.boosted
         shift = k.delay
         if shift < 0:
-            first = k.created + (int(k.boost_offset) if k.boost and not k.boosted else
+            s0 = int(k.offsets[0]) if k.offsets else (0 if k.boost_spawn else int(k.boost_offset))
+            first = k.created + (min(int(k.boost_offset), s0) if pending else
                                  (int(k.offsets[0]) if k.offsets else 0))
             shift = max(0, now - first)
         for j, (name, camo, regrow) in enumerate(k.sends):
@@ -572,9 +584,25 @@ class SendPlanAction(MacroAction):
                 break
             batch.append((max(now, nb), opt, c2, r2, float(cost)))
             free -= float(cost)
-        boost_j = int(k.boost_at) - int(k.issued)  # index in the batch of the send the boost goes with
+        # the boost goes just before batch[boost_j]; boost_j == the sends left: after the last send, its own step at
+        # its own tick ([boost-exit]: a single MOAB send, then the boost when the blimp leaves his queue)
+        boost_j = int(k.boost_at) - int(k.issued)
+        target = k.created + int(k.boost_offset) + shift  # the plan's boost tick, moved with the burst
+        late = ""
+        due = False
+        if pending and k.boost_spawn and target >= k.created + int(k.boost_spawn):
+            # a burst started so late that the boost would land at or after the anchor's spawn: with the first send
+            spawn = k.created + int(k.boost_spawn)
+            target = k.created + (int(self.offsets[0]) if self.offsets else 0) + shift
+            late = (f"t{now} r{obs.round} kill {k.label}: boost at t{k.created + int(k.boost_offset) + shift} would "
+                    f"land at or after the anchor's spawn t{spawn} (burst {shift} ticks late); fired with the first "
+                    f"send at t{target}")
+            boost_j = 1 if k.issued == 0 else 0
+            due = boost_j <= len(batch) and (boost_j > 0 or k.issued > 0)
+        elif pending:
+            due = 0 <= boost_j < len(batch) or 0 < boost_j == len(batch) == len(k.sends)
         fire_boost = False
-        if k.boost and not k.boosted and 0 <= boost_j < len(batch):
+        if due:
             name = k.power or p.cfg.power_names.bloon_boost
             pv = p._power_views(obs).get(name)
             if pv is None or pv.uses_left <= 0:
@@ -582,7 +610,8 @@ class SendPlanAction(MacroAction):
                 p.orders.append(f"t{now} r{obs.round} kill {k.label}: boost {name} has no use left; sent unboosted")
             elif (pv.ready_in > 0 or p._pending_kind("power")
                   or (hasattr(p, "_power_lock_left") and p._power_lock_left(obs) > 0.0)):
-                batch = batch[:boost_j]  # the boosted send and the rest wait for the boost
+                # the boosted send and the rest wait for the boost (a boost after the last send: that send waits)
+                batch = batch[:boost_j - 1 if boost_j >= len(k.sends) else boost_j]
                 why = f"boost {name} not ready"
             else:
                 fire_boost = True
@@ -591,14 +620,21 @@ class SendPlanAction(MacroAction):
             self._hold_rest(obs, act, menu)
             return []
         k.delay = shift
+        prev = now
+
+        def power(nxt: int | None) -> None:
+            name = k.power or p.cfg.power_names.bloon_boost
+            bt = max(prev, target if nxt is None else min(nxt, target))
+            if late:
+                p.orders.append(late)
+            out.append(_Pending(ActivatePower(name), now, "power"))
+            k.issued_at.append((bt, "power", name))
+            k.boosted = True
+
         for j, (tick, opt, c2, r2, cost) in enumerate(batch):
             if fire_boost and j == boost_j:
-                name = k.power or p.cfg.power_names.bloon_boost
-                # the plan's boost tick (moved with the burst), before its send
-                bt = max(now, min(tick, k.created + int(k.boost_offset) + shift))
-                out.append(_Pending(ActivatePower(name), now, "power"))
-                k.issued_at.append((bt, "power", name))
-                k.boosted = True
+                power(tick)  # before its send
+            prev = max(prev, tick)
             p._issue_send(obs, opt, c2, r2, cost, out)
             budget.spend(cost)
             k.sends.pop(0)
@@ -606,6 +642,8 @@ class SendPlanAction(MacroAction):
                 k.offsets.pop(0)
             k.issued += 1
             k.issued_at.append((tick, "send", opt.bloonset + ("+c" if c2 else "") + ("+r" if r2 else "")))
+        if fire_boost and boost_j >= len(batch):
+            power(None)  # after the batch's last send, at its own tick
         sink = getattr(p, "burst_out", None)
         if isinstance(sink, list):
             sink.extend(x for x in k.issued_at[len(k.issued_at) - (len(batch) + int(fire_boost)):])
@@ -655,12 +693,20 @@ class SendPlanAction(MacroAction):
         if burst_rows:
             e0 = min([plan.purchase_ticks[0]] + ([plan.boost_tick] if plan.boost_tick is not None else [])) - plan.tick0
             sched = [(int(tick) + int(e0) + int(off), kind, name) for off, kind, name in burst_rows]
+        spawn = 0
+        if plan.boost_tick is not None and getattr(plan, "boost", "") == "exit":
+            from bloonsim.decision import burst as B
+
+            bt = int(plan.boost_tick)
+            # spawn - margin, or clamped to the anchor send + 1 (then the spawn is only known to be after the boost)
+            clamped = any(bt == int(t) + 1 for t in plan.purchase_ticks)
+            spawn = max(1, bt + (1 if clamped else int(B.boost_cfg()[1])) - int(plan.tick0))
         order = KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in plan.sends], boost=bi is not None,
                           created=int(tick), expires=int(tick) + span + int(order_ticks), label=plan.key,
                           cost=float(plan.cost), offsets=offs, boost_at=bi or 0, sells=list(sells), gate=gate,
                           source=source, burst=str(burst), power=str(power),
                           boost_offset=max(0, int(plan.boost_tick) - int(plan.tick0))
-                          if plan.boost_tick is not None else 0, schedule=sched)
+                          if plan.boost_tick is not None else 0, boost_spawn=spawn, schedule=sched)
         return cls.of(order)
 
 
