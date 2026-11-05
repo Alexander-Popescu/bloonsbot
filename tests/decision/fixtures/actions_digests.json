@@ -161,8 +161,8 @@
     "spend_trace_sha": "2efc254bbba5ab71",
     "kill_gate_stats": {
      "due": 34,
-     "ran": 31,
-     "ran_event": 5,
+     "ran": 32,
+     "ran_event": 6,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -212,7 +212,7 @@
   "seed": 1,
   "tick": 6600,
   "until_round": 6,
-  "wall_s": 6.1
+  "wall_s": 6.3
  },
  {
   "digest": "49f86eda5b2b6cd0404c569c4f1f47efe1513005aec606ebb76ea6ebbe20f179",
