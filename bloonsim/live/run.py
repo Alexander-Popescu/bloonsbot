@@ -478,8 +478,14 @@ class UIGame:
                 self.nav.enter_match()
                 r = self._goal("wait match start", self.nav2.wait_match_start)
             except PR.Abort as e:
+                if self.nav2.match_seen or (self.nav2.last is not None
+                                            and getattr(self.nav2.last, "role", "") in ("game", "popup_rules")):
+                    # [owner 2026-11-05: "stop closing the game when something goes wrong"] the match is on: whatever
+                    # the lobby step reported, the session plays it
+                    self.game.log.row("ui_into_match_anyway", step=step, why=str(e)[:200])
+                    break
                 closed = "the lobby closed" in str(e) or "opponent left" in str(e) or "declined" in str(e)
-                if not closed or self.nav.started or self.nav2.match_seen or tries >= self.LOBBY_RETRIES:
+                if not closed or self.nav.started or tries >= self.LOBBY_RETRIES:
                     raise
                 self.game.log.row("ui_lobby_closed_retry", step=step, tries=tries, why=str(e)[:200])
                 self.nav.exit_match("the lobby closed before the match: entering the arena again")
@@ -1706,13 +1712,17 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         old_term = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGTERM, on_term)
     overlay = None
+    keep_open = False
     try:
         overlay = start_overlay(a, game, session_dir=sdir, stop_file=stop_file, nav_dir=nav_dir, out=out)
         try:
             game.enter_arena(a.loadout, shots_dir=Path(a.shots_dir))
         except PR.Abort as e:
             block["stop"] = f"before the match: {e} (screen {e.state})"
-            out(f"arena: stopped before the match: {e} (screen {e.state})")
+            # [owner 2026-11-05: "stop closing the game when something goes wrong"] the game stays open for the
+            # owner; only a game that already exited is reported as such
+            keep_open = e.state != "EXITED"
+            out(f"arena: stopped before the match: {e} (screen {e.state}); the game is left open")
             return EXIT_NAV
         finally:
             block["lobby_reached"] = bool(game.nav.lobby_reached)
@@ -1751,7 +1761,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         if old_term is not None:
             signal.signal(signal.SIGTERM, old_term)
         block["shots"] = list(game.nav.taken)
-        block["quit"] = game.quit()
+        block["quit"] = "left open (stopped before the match)" if keep_open else game.quit()
         block["overlay"] = stop_overlay(overlay, game.log)
         game.log.row("arena_end", rc=rc, **{k: block[k] for k in ("lobby_reached", "entered", "result", "left", "quit",
                                                                    "stop")})

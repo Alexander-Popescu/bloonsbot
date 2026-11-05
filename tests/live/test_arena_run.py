@@ -1311,7 +1311,10 @@ def test_arena_ui_stopped_before_the_match_counts_no_match(monkeypatch, tmp_path
                 confirm=no_stdin, arena_game=ui_factory_for(store))
     assert rc == R.EXIT_NAV
     block = json.loads((tmp_path / "sum.json").read_text())["arena"]
-    assert block["stop"].startswith("before the match") and not block["entered"] and block["quit"] == "term"
+    # [owner 2026-11-05: "stop closing the game when something goes wrong"] a run stopped before the match leaves
+    # the game open
+    assert block["stop"].startswith("before the match") and not block["entered"] \
+        and block["quit"] == "left open (stopped before the match)"
     once = json.loads((tmp_path / "nav" / "arena_once.json").read_text())
     assert not once.get("started") and once["attempts"] == 1
     assert store["inp"].clicks == [] and store["proc"].inputs == []
@@ -1850,7 +1853,8 @@ def _assert_overlay_window(overlays, log, sdir, how="terminated"):
     kinds = _kinds(log)
     stop = log.kinds("overlay_stop")
     assert len(stop) == 1 and stop[0]["pid"] == 9100 and stop[0]["how"] == how
-    assert kinds.index("quit") < kinds.index("overlay_stop")  # the game quits first, then the overlay goes
+    if "quit" in kinds:  # a run stopped before the match leaves the game open (no quit row)
+        assert kinds.index("quit") < kinds.index("overlay_stop")  # the game quits first, then the overlay goes
     assert "terminate" in p.calls and p.rc is not None
     return p
 

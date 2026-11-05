@@ -993,6 +993,10 @@ class PickLoadout(Goal):
     def _finish(self, why: str) -> Act:
         d = self.detail()
         ok = self._ok()
+        if why.startswith("the match is starting"):
+            # [e10_match10] the match is on whatever was picked (the lobby clock ran out before READY was found):
+            # the goal is done, the picks / READY state go in the detail; the game is never left for it
+            return _done(why + ("" if ok else f" (picked {d.get('picked')}, readied {self.readied})"), **d)
         a = _done(why, **d) if ok else _fail(why if self.readied else f"{why} before READY", **d)
         return a
 
