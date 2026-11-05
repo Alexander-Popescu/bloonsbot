@@ -13,8 +13,8 @@ is not a gate and not a yardstick.
 
 | # | Milestone | Done when | Status |
 |---|-----------|-----------|--------|
-| 1 | Every action kind lands in a real match | placements, upgrades and sends verified in memory; actuation ok rate above 90 % | open. Match 1: 0 of 23 ok. Merged 2026-11-03: lobby picks wait for the picker, popups closed before input, rematch exit, send panel, line follows the loadout, empty-board buy, fork ranking past the break, live spot margin, game-over feed end, per-session folder with automatic reading. Next: match 2 (needs the go) |
-| 2 | First win at Yellow Stadium | one real win | open |
+| 1 | Every action kind lands in a real match | placements, upgrades and sends verified in memory; actuation ok rate above 90 % | done 2026-11-04 (match 4: a full match through the memory UI path) |
+| 2 | First win at Yellow Stadium | one real win | done 2026-11-04 (match 5, ying_yang, round 21); second win match 7 (park, round 19) |
 | 3 | Positive record at Yellow Stadium | more than 5 wins in 10 consecutive matches | open |
 | 4 | Climb | the same record in the next arena, repeated to the top | open |
 
@@ -23,8 +23,17 @@ is not a gate and not a yardstick.
 | # | Date | Arena | Result | Class | Fix |
 |---|------|-------|--------|-------|-----|
 | 1 | 2026-11-02 | Yellow Stadium | loss, round 3 | actuation: rules popup never closed, lobby picks during the intro animation, send panel unmeasured | picks wait for the picker; popups closed; send panel layout |
+| 2 | 2026-11-03 | Yellow Stadium | loss, round 16 | actuation: selected tower ate clicks, serial executor, no banana collection | deselect after placement, detached verification, collection |
+| 3 | 2026-11-03 | Yellow Stadium | loss, round 4 | actuation: right-side field mapping, wrong lobby card | enactment rebuilt on the game's UI tree read from memory |
+| 4 | 2026-11-04 | Yellow Stadium | loss, round 25 | decision: farm sold early, sends refused as locked, natural round unevaluated | sell gate, send-page turning, always-on survival scan |
+| 5 | 2026-11-04 | Yellow Stadium | WIN, round 21 | overlay off, ghost read at the shop card, early boost, farm policy | overlay on, ghost at the spot, boost before the MOAB, pro farm policy |
+| 6 | 2026-11-05 | Yellow Stadium | loss, round 18 | decision: false kills vs his easy defence, no answer to his MOAB, Ace in a corner | decision overhaul T0-T11 (positions, kill truth, pro-response defender, lattice width, burst execution, scan table, threat reserve, farm policy, aircraft coverage, powers, targeting, reading verdicts) |
+| 7 | 2026-11-05 | Yellow Stadium | WIN, round 19 | kill bursts cancelled by the slip rule, farm at round 11 | slip allowance per input, eco floor stands down for the farm step, overlay strip beside the game |
+| 8 | 2026-11-05 | Yellow Stadium | loss, round 5 | scan fix dropped as stale, Sub left Submerged, cheapest-upgrade choice | survival orders never stale, scan depth stage, targeting re-evaluated after an upgrade |
+| 9 | 2026-11-05 | Yellow Stadium | loss, round 34 | strategy: $19k of defence vs an opponent who never rushed, farm at round 11, $27k of ZOMG orders that took 0 lives, death to a MOAB with $7.7k | economy first (leak tolerance by round, farm reserve, tier 4s), threat reserves instead of buys, eco-stream reactions, send-time kill re-check, speculation layer |
+| 10 | 2026-11-05 | Yellow Stadium | loss, round 23 | strategy: $26k of defence vs a 4-tower opponent, farms never upgraded, 39 % of bananas lost, no sale, death to a MOAB with $4.2k | no pre-emptive buys, farms-first rung, sell to defend, scan-gated reactions, immediate collection, executor lanes, lethal thinks always buy |
 
-Per-match detail: `game_data/live_sessions/<id>/reading.md` (the reading tool's output), never here.
+Per-match detail and analyses: `game_data/live_sessions/<id>/reading.md` and `analysis.md`, never here.
 
 ## Parked
 
