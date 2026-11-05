@@ -451,6 +451,72 @@ def session_truth(session: str | Path, *, trace: str | Path | None = None, plan:
     return out
 
 
+def best_plan_at(log: dict[str, Any], tick: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """[--best] (kill_scan row, plan dict) of the kill scan's best candidate at decision ``tick`` (the last decision
+    at or before it): the plan as its think forked it (the ``kill@<think>`` fork record of that key), its ticks moved
+    from the think's tick onto the decision's (sent at the decision, as an order of that decision would be)."""
+    best_d = None
+    for d in log["decisions"]:
+        t = int(str((d.ids or {}).get("decision_id", "t-1"))[1:])
+        if t <= int(tick) and (getattr(d, "kill_scan", None) or {}).get("best"):
+            if best_d is None or t > best_d[0]:
+                best_d = (t, d)
+    if best_d is None:
+        raise ValueError(f"no kill_scan best at or before t{tick}")
+    dt, d = best_d
+    ks = dict(d.kill_scan)
+    key, think = str(ks["best"]), ks.get("think")
+    q = f"kill@{think}" if think is not None else None
+    plan = None
+    for f in log["forks"]:
+        p = (f.question or {}).get("plan") or {}
+        if p.get("key") == key and (q is None or f.ids.get("query_id") == q):
+            plan = dict(p)
+            break
+    if plan is None:
+        raise ValueError(f"t{dt}: no fork record of {key} in think {think}")
+    delta = dt - int(plan.get("tick0") or dt)
+    plan["purchase_ticks"] = [int(t) + delta for t in plan.get("purchase_ticks") or ()]
+    for k in ("boost_tick", "first_spawn_tick", "tick0"):
+        if plan.get(k) is not None:
+            plan[k] = int(plan[k]) + delta
+    ks["decision_tick"] = dt
+    return ks, plan
+
+
+def best_truth(session: str | Path, ticks: Sequence[int], *, trace: str | Path | None = None,
+               top_up: bool = True) -> list[TruthRow]:
+    """[--best] The kill scan's best candidate at each decision tick (sent or not: the r8-r13 "fragile" kills of
+    e10_match11 were never sent, so ``session_truth`` had nothing to replay), re-forked on the real position at that
+    tick: (a) frozen and (b) with his recorded inputs at their recorded ticks (the plan starts at the decision)."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision.declog import read_log, typed
+    from bloonsim.live.predict import Recorded
+    from bloonsim.trace.position import positions_at
+
+    session = Path(session)
+    if trace is None:
+        found = sorted((session / "traces" / "validation").glob("*.btrace"))
+        if not found:
+            raise FileNotFoundError(f"{session}: no traces/validation/*.btrace")
+        trace = found[0]
+    log = typed(read_log(session / "dec.jsonl.gz"))
+    side = ((log["header"] or {}).get("match") or {}).get("side")
+    rec = Recorded(trace, load_game_data(), me=None if side is None else int(side))
+    picks = [best_plan_at(log, int(t)) for t in ticks]
+    poss = positions_at(trace, [int(p["tick0"]) for _, p in picks])
+    out = []
+    for ks, plan in picks:
+        pos = poss[int(plan["tick0"])]
+        out.append(kill_truth(pos, plan, shift=0, powers=_powers_of(rec, pos.opponent),
+                              logged={"verdict": ks.get("verdict"), "plan_verdict": ks.get("plan_verdict"),
+                                      "lives_taken": ks.get("lives_taken"), "reactions": ks.get("reactions"),
+                                      "cash": ks.get("cash"), "opp_cash": ks.get("opp_cash"),
+                                      "think": ks.get("think"), "decision_tick": ks.get("decision_tick")},
+                              top_up=top_up))
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="kill_truth", description=__doc__.split("\n")[0])
     ap.add_argument("session", help="live session folder (dec.jsonl.gz, traces/validation/*.btrace)")
@@ -458,13 +524,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--plan", help="only this plan key")
     ap.add_argument("--align", choices=("order", "absolute"), default="order")
     ap.add_argument("--no-top-up", action="store_true", help="refuse his purchases the fork's cash cannot pay")
+    ap.add_argument("--best", type=int, nargs="+", metavar="TICK",
+                    help="replay the kill scan's best candidate (sent or not) at these decision ticks instead")
     ap.add_argument("--out", help="JSON report")
     a = ap.parse_args(argv)
-    rows = session_truth(a.session, trace=a.trace, plan=a.plan, align=a.align, top_up=not a.no_top_up)
+    if a.best:
+        rows = best_truth(a.session, a.best, trace=a.trace, top_up=not a.no_top_up)
+    else:
+        rows = session_truth(a.session, trace=a.trace, plan=a.plan, align=a.align, top_up=not a.no_top_up)
     if not rows:
         print("no issued kill order with a gate fork in this session")
     for r in rows:
-        print(r.line())
+        print(r.line() + (f"; scan {r.logged.get('verdict')} reactions {r.logged.get('reactions')}"
+                          if a.best else ""))
     if a.out:
         Path(a.out).write_text(json.dumps([r.to_dict() for r in rows], indent=1, default=repr) + "\n",
                                encoding="utf-8")

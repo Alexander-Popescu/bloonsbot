@@ -125,6 +125,53 @@ DEFENDER_DELAY_Q = 0.1
 #: available reaction alone, i.e. the opponent's best single affordable reaction (E10 match 4: the joint set held
 #: kills that every single reaction lost to)
 ROBUST_MODES: tuple[str, ...] = ("joint", "single")
+#: [kill.observed_profile] the response kind each purchase reaction needs the opponent to have shown in our rush
+#: windows (``opponent.ResponseProfile``): the ``income`` model, the ``save`` / ``up1`` tiers and the recorded pro
+#: responses buy; ``sell_buy`` sells and buys (kept when he has shown either). Powers / abilities are never skipped.
+OBSERVED_KINDS: dict[str, tuple[str, ...]] = {"income": ("buy",), "save": ("buy",), "up1": ("buy",),
+                                              "pro": ("buy",), "sell_buy": ("buy", "sell")}
+#: reactions kept whatever the profile (``kill.observed_profile.keep``; default: sell_buy, the analysis's
+#: "frozen + sell_buy verdict only" for a defender who never bought during a rush)
+OBSERVED_KEEP: tuple[str, ...] = ("sell_buy",)
+
+
+def observed_filter(sets: Sequence[tuple[str, ...]], profile: Mapping[str, Any] | None
+                    ) -> tuple[tuple[tuple[str, ...], ...], list[str]]:
+    """[kill.observed_profile] The robust sets the observed opponent can answer with (e10_match11: 0 purchases in
+    any rush window all match; the ``income`` set dropped a $810 kill at t10095, r9-r15 kills held as fragile).
+    ``profile`` (``ResponseProfile.kw``): ``windows`` closed rush windows, ``min_windows`` (default 2), ``shown`` the
+    response kinds he used in them, ``keep`` reactions never skipped (default :data:`OBSERVED_KEEP`). Fewer than
+    ``min_windows`` windows (or no profile): ``sets`` unchanged (the pro-dataset prior). Else a reaction whose kind
+    (:data:`OBSERVED_KINDS`) he has never shown is skipped: a ``save`` / ``up1`` / ``pro:<i>`` set is dropped whole,
+    any other set loses that reaction (powers kept), an emptied or repeated set is dropped. Returns (sets, one note
+    per skipped set)."""
+    if not profile or int(profile.get("windows", 0) or 0) < int(profile.get("min_windows", 2) or 2):
+        return tuple(tuple(s) for s in sets), []
+    shown = set(profile.get("shown") or ())
+    keep = set(profile.get("keep", OBSERVED_KEEP) or ())
+
+    def unshown(r: str) -> bool:
+        base = "pro" if r.startswith("pro:") else r
+        kinds = OBSERVED_KINDS.get(base)
+        return kinds is not None and base not in keep and not (shown & set(kinds))
+
+    out: list[tuple[str, ...]] = []
+    notes: list[str] = []
+    why = (f"{int(profile['windows'])} rush windows, shown {','.join(sorted(shown)) or 'nothing'}"
+           + (f", {profile['buys_per_window']} buys/window" if profile.get("buys_per_window") is not None else ""))
+    for s in sets:
+        s = tuple(s)
+        head = s[0] if s else ""
+        if head in ("save", "up1") or head.startswith("pro:"):
+            if unshown(head):
+                notes.append(f"set {'+'.join(s)} skipped for the observed profile ({why})")
+                continue
+        kept = tuple(r for r in s if not unshown(r))
+        if kept != s:
+            notes.append(f"set {'+'.join(s)} -> {'+'.join(kept) or 'none'} for the observed profile ({why})")
+        if kept and kept not in out:
+            out.append(kept)
+    return tuple(out), notes
 
 
 def defender_delay(priors: Any = None, q: float = DEFENDER_DELAY_Q) -> tuple[int, str]:
@@ -226,6 +273,8 @@ class KillResult:
     natural_leak: int | None = None
     #: [dec-powers] plans forked by the near-kill step (boost / camo / regrow variants of the closest plans)
     variants: int = 0
+    #: [kill.observed_profile] the robust sets the opponent's observed rush responses skipped (one note per set)
+    profile_notes: list[str] = field(default_factory=list)
 
     @property
     def kill(self) -> bool:
@@ -233,6 +282,7 @@ class KillResult:
 
     def as_dict(self) -> dict[str, Any]:
         return {"tick": self.tick, "side": self.side, "verdict": self.verdict, "lives": self.lives,
+                "profile_notes": list(self.profile_notes),
                 "best": self.best.plan.key if self.best else None,
                 "best_cost": round(self.best.plan.cost, 2) if self.best else None,
                 "fragile": self.fragile.plan.key if self.fragile else None, "forks": self.forks, "ticks": self.ticks,
@@ -380,12 +430,13 @@ class KillFinder:
                  defender_fixes: Sequence[tuple[str, Any]] = (),
                  delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False,
                  robust_mode: str = "joint", pro_responses: Any = "auto",
-                 burst_window: int | None | str = "auto") -> None:
+                 burst_window: int | None | str = "auto", observed_profile: Mapping[str, Any] | None = None) -> None:
         from bloonsim.decision.forkpool import Recipe, root_of, seal_recipe
         from bloonsim.fast.rollout import Rollout
 
         if robust_mode not in ROBUST_MODES:
             raise ValueError(f"robust_mode {robust_mode!r} (one of {ROBUST_MODES})")
+        self.set_profile(observed_profile)
         #: [dec-rush] which reaction sets a kill must survive (:meth:`robust_sets`): parent-side only (the jobs carry
         #: their reactions), so no recipe entry
         self.robust_mode = str(robust_mode)
@@ -573,12 +624,27 @@ class KillFinder:
             # [dec-rush] the defender's best single reaction it can afford (each available reaction alone: a power
             # with a use left, sell-and-upgrade with its real cash, the income model building from cash and income
             # at the reaction delay); the joint set of every reaction at once is not a move one human makes in time
-            return tuple((r,) for r in self.reactions) + self.save_sets() + self.pro_sets()
+            return self._observed(tuple((r,) for r in self.reactions) + self.save_sets() + self.pro_sets())
         out = [self.reactions]
         # (the defender model off -- no placements, no lookahead -- keeps the joint set alone: the rule before)
         if "income" in self.reactions and "sell_buy" in self.reactions and (self.places or self.defender_forks):
             out.append(tuple(r for r in self.reactions if r != "sell_buy"))
-        return tuple(out) + self.save_sets() + self.pro_sets()
+        return self._observed(tuple(out) + self.save_sets() + self.pro_sets())
+
+    def set_profile(self, profile: Mapping[str, Any] | None) -> None:
+        """[kill.observed_profile] The opponent's observed rush response profile (``opponent.ResponseProfile.kw``;
+        None: the pro-dataset prior). Parent-side only (the jobs carry their reactions): no recipe entry."""
+        self.observed_profile: dict[str, Any] | None = dict(profile) if profile else None
+        #: the notes of the sets the profile skipped (``observed_filter``), filled by :meth:`robust_sets`
+        self.profile_notes: list[str] = []
+
+    def _observed(self, sets: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+        prof = getattr(self, "observed_profile", None)
+        if not prof:
+            return sets
+        kept, notes = observed_filter(sets, prof)
+        self.profile_notes = notes
+        return kept
 
     def save_sets(self) -> tuple[tuple[str, ...], ...]:
         """[m9] ``("save",)`` when the defender has the income model: he keeps his cash (income included) for the
@@ -1310,7 +1376,10 @@ def recheck_order(state: "MatchState", side: int, gd: "GameData", sends: Sequenc
             g = run(tuple(rs), f.leak_tick)
             if g.verdict != "kill":
                 return False, "+".join(rs), int(g.lives_taken), int(g.lives_before)
-        return True, "", int(f.lives_taken), int(f.lives_before)
+        # [kill.observed_profile] the ok line names the sets the observed profile skipped (one rule note per order)
+        notes = kf.__dict__.get("profile_notes") or []
+        why = f"(kill.observed_profile: {'; '.join(notes)})" if notes else ""
+        return True, why, int(f.lives_taken), int(f.lives_before)
     finally:
         kf.close()
 
@@ -1476,7 +1545,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               robust_mode: str = "joint",
               variants: Callable[[RushPlan], Sequence[RushPlan]] | None = None, variant_top: int = 2,
               near_frac: float = 0.5, boost_twin: bool = False, pro_responses: Any = "auto",
-              burst_window: Any = "auto", cache: Any = None, sig: tuple | None = None, now: int = 0) -> KillResult:
+              burst_window: Any = "auto", cache: Any = None, sig: tuple | None = None, now: int = 0,
+              observed_profile: Mapping[str, Any] | None = None) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -1505,7 +1575,10 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                               escalate=escalate, reaction_delay=reaction_delay, places=places,
                               defender_forks=defender_forks, defender_towers=defender_towers,
                               defender_fixes=defender_fixes, delay_by_class=delay_by_class, focus=focus,
-                              robust_mode=robust_mode, pro_responses=pro_responses, burst_window=burst_window)
+                              robust_mode=robust_mode, pro_responses=pro_responses, burst_window=burst_window,
+                              observed_profile=observed_profile)
+    if observed_profile is not None and finder is not None:
+        kf.set_profile(observed_profile)
     if shadow:
         kf.shadow = True
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
@@ -1599,7 +1672,15 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         # KillFinder.robust_sets); the first that does not decides "fragile". Not gated by the budget (a think may
         # overshoot by these forks, as by the one robust re-check before)
         single = kf.robust_mode == "single"
-        for i, rs in enumerate(kf.robust_sets()):
+        sets = kf.robust_sets()
+        for n in kf.__dict__.get("profile_notes") or ():
+            if n not in res.profile_notes:
+                res.profile_notes.append(n)
+        if not sets:  # [kill.observed_profile] every set skipped: the frozen kill stands
+            v.robust = True
+            v.note = (v.note + "; " if v.note else "") + "observed profile: no reaction set left"
+            return True
+        for i, rs in enumerate(sets):
             # [speculate] read first: a fresh background verdict of this plan x set costs no fork
             hit = _spec_cached(cache, ("kill", v.plan.key, tuple(rs)), sig, now) if cache is not None else None
             f = capped(hit.record) if hit is not None else capped(kf.fork(kf.kill_job(v.plan, rs,

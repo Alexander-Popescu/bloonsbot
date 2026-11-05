@@ -264,3 +264,138 @@ class OpponentModel:
                 "cash_under_frac": round(sum(1 for x in dc if x < 0) / len(dc), 3),
                 "income_mean_err": round(sum(di) / len(di), 2),
                 "income_mean_abs_err": round(sum(abs(x) for x in di) / len(di), 2)}
+
+
+# ---------------------------------------------------------------------- observed rush response profile
+#: [kill.observed_profile] defaults: a response window opens at our first send while none is open and lasts
+#: ``window_ticks`` (10 s; not extended by later sends, so a send stream gives successive windows); it counts as a rush
+#: window when our sends in it cost at least ``min_cost`` (plain price); ``min_windows`` rush windows before the
+#: observed profile replaces the pro-dataset prior
+PROFILE_WINDOW_TICKS = 600
+PROFILE_MIN_COST = 500.0
+PROFILE_MIN_WINDOWS = 2
+
+
+@dataclass(slots=True)
+class ResponseWindow:
+    start: int
+    end: int
+    cost: float = 0.0
+    sends: int = 0
+    buys: int = 0  # new towers + tiers bought on his board inside the window
+    sells: int = 0  # towers of his that vanished inside the window
+    powers: int = 0  # his power activations inside the window
+
+
+@dataclass(slots=True)
+class ResponseProfile:
+    """[kill.observed_profile] How the opponent has answered our rushes this match (e10_match11: 0 purchases in any
+    rush window all match, the kill finder's ``income`` set dropped a $810 kill at t10095 and held r9-r15 kills as
+    fragile). Reads only the Observation (B4a): our sends (own accepted ``SendBloons`` results, else new entries of
+    his incoming queue priced from our send menu), his visible board (a new tower or tier = a buy, a vanished tower =
+    a sell) and his power banners. :meth:`kw` is the kill finder's ``observed_profile``
+    (``killfinder.observed_filter``)."""
+
+    me: int
+    window_ticks: int = PROFILE_WINDOW_TICKS
+    min_cost: float = PROFILE_MIN_COST
+    min_windows: int = PROFILE_MIN_WINDOWS
+    #: reactions never skipped (None: killfinder.OBSERVED_KEEP)
+    keep: tuple[str, ...] | None = None
+    windows: list[ResponseWindow] = field(default_factory=list)  # closed rush windows
+    cur: ResponseWindow | None = None
+    _board: dict[int, tuple[int, int]] | None = None
+    _queue: set[tuple[str, bool, bool, int]] = field(default_factory=set)
+
+    @classmethod
+    def from_knob(cls, me: int, knob: Any) -> "ResponseProfile":
+        """From the behaviour knob ``kill.observed_profile`` (True or a dict of window_ticks / min_cost /
+        min_windows)."""
+        k = dict(knob) if isinstance(knob, dict) else {}
+        out = cls(int(me), window_ticks=int(k.get("window_ticks", PROFILE_WINDOW_TICKS)),
+                  min_cost=float(k.get("min_cost", PROFILE_MIN_COST)),
+                  min_windows=int(k.get("min_windows", PROFILE_MIN_WINDOWS)))
+        if "keep" in k:
+            out.keep = tuple(str(r) for r in k.get("keep") or ())
+        return out
+
+    def _our_sends(self, obs: "Observation") -> tuple[int, float]:
+        from bloonsim.match.actions import SendBloons
+
+        menu = {o.bloonset: o for o in (obs.send_menu or ())}
+
+        def price(name: str, camo: bool, regrow: bool) -> float:
+            o = menu.get(name)
+            if o is None:
+                return 0.0
+            return float(o.cost) + (float(o.camo_cost or 0.0) if camo else 0.0) + (
+                float(o.regrow_cost or 0.0) if regrow else 0.0)
+
+        n_res, c_res = 0, 0.0
+        for r in obs.action_results or ():
+            a = r.action
+            if r.accepted and isinstance(a, SendBloons) and int(r.player) == self.me:
+                n_res += 1
+                c_res += float((r.info or {}).get("cost") or price(a.bloonset, a.camo, a.regrow))
+        n_q, c_q = 0, 0.0
+        q = obs.opponent_board.incoming_sends
+        if q is not None:
+            keys = set()
+            for s in q:
+                key = (str(s.bloonset), bool(s.camo), bool(s.regrow), int(s.queued_tick))
+                keys.add(key)
+                if key not in self._queue:
+                    n_q += 1
+                    c_q += price(s.bloonset, s.camo, s.regrow)
+            self._queue = keys
+        # both sources see the same sends when both work: the larger count / cost, never their sum
+        return max(n_res, n_q), max(c_res, c_q)
+
+    def update(self, obs: "Observation") -> None:
+        tick = int(obs.tick)
+        if self.cur is not None and tick >= self.cur.end:
+            self._close()
+        n, cost = self._our_sends(obs)
+        if n and self.cur is None:
+            self.cur = ResponseWindow(start=tick, end=tick + int(self.window_ticks))
+        towers = obs.opponent_board.towers
+        board = None if towers is None else {int(t.id): (int(t.p1), int(t.p2)) for t in towers if t.kind == "tower"}
+        w = self.cur
+        if w is not None:
+            w.sends += n
+            w.cost += cost
+            if board is not None and self._board is not None:
+                for tid, tiers in board.items():
+                    old = self._board.get(tid)
+                    if old is None:
+                        w.buys += 1
+                    elif tiers != old:
+                        w.buys += max(1, sum(tiers) - sum(old))
+                w.sells += sum(1 for tid in self._board if tid not in board)
+            opp = 1 - self.me
+            w.powers += sum(1 for e in obs.events or () if e.kind.value == "power_activated" and e.player == opp)
+        if board is not None:
+            self._board = board
+
+    def _close(self) -> None:
+        w, self.cur = self.cur, None
+        if w is not None and w.cost >= self.min_cost:
+            self.windows.append(w)
+
+    def kw(self) -> dict[str, Any]:
+        """The kill finder's ``observed_profile``: rush windows closed, the response kinds he has shown in them
+        ("buy" / "sell" / "power") and his purchases per window."""
+        shown = set()
+        for w in self.windows:
+            if w.buys:
+                shown.add("buy")
+            if w.sells:
+                shown.add("sell")
+            if w.powers:
+                shown.add("power")
+        n = len(self.windows)
+        out: dict[str, Any] = {"windows": n, "min_windows": int(self.min_windows), "shown": tuple(sorted(shown)),
+                               "buys_per_window": round(sum(w.buys for w in self.windows) / n, 2) if n else None}
+        if self.keep is not None:
+            out["keep"] = tuple(self.keep)
+        return out
