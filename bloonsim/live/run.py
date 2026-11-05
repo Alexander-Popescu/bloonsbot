@@ -500,10 +500,11 @@ class UIGame:
         """The read-only observe walk (no match, nothing armed): the real ui tree records into ``record_dir``."""
         return self._goal("observe", self.nav2.observe)
 
-    def enter_arena(self, loadout: Sequence[str] | None = None, *, shots_dir: Path | None = None) -> Any:
+    def enter_arena(self, loadout: Sequence[str] | None = None, *, shots_dir: Path | None = None,
+                    room: str | None = None) -> Any:
         from bloonsim.live import practice as PR
 
-        return self._into_match(loadout, lambda: self.nav2.enter_arena(PR.ARENA_ROOM), "enter arena")
+        return self._into_match(loadout, lambda: self.nav2.enter_arena(room or PR.ARENA_ROOM), "enter arena")
 
     def enter_practice(self, loadout: Sequence[str] | None = None) -> Any:
         return self._into_match(loadout, self.nav2.enter_practice, "enter practice")
@@ -1681,10 +1682,11 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         out(f"loadout: {','.join(a.loadout)} (the bot's loadout table, no manual-aim tower)")
     attempt = int(once.get("attempts") or 0) + 1
     sdir.mkdir(parents=True, exist_ok=True)
-    once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=PR.ARENA_ROOM,
+    room = str(getattr(a, "arena_room", None) or PR.ARENA_ROOM)  # --arena-room (owner 2026-11-05: Ceramic Crucible)
+    once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=room,
                 session_dir=str(sdir))
     _write_json(str(once_path), once)
-    block: dict[str, Any] = {"arena": PR.ARENA_ROOM, "attempt": attempt, "session_dir": str(sdir),
+    block: dict[str, Any] = {"arena": room, "attempt": attempt, "session_dir": str(sdir),
                              "once_file": str(once_path),
                              "nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
                              "shots_dir": str(a.shots_dir), "loadout": list(a.loadout), "loadout_seen": None,
@@ -1716,7 +1718,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
     try:
         overlay = start_overlay(a, game, session_dir=sdir, stop_file=stop_file, nav_dir=nav_dir, out=out)
         try:
-            game.enter_arena(a.loadout, shots_dir=Path(a.shots_dir))
+            game.enter_arena(a.loadout, shots_dir=Path(a.shots_dir), room=room)
         except PR.Abort as e:
             block["stop"] = f"before the match: {e} (screen {e.state})"
             # [owner 2026-11-05: "stop closing the game when something goes wrong"] the game stays open for the
@@ -1985,6 +1987,9 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     ar.add_argument("--once-file", default=None, help="the attempt record that refuses a second match (default "
                                                       "<nav dir>/arena_once.json)")
     ar.add_argument("--queue-s", type=float, default=120.0, help="matchmaking: wait this long for an opponent")
+    ar.add_argument("--arena-room", default=None,
+                    help="the arena room to enter (an ARENA_ROOMS data name or the owner's name: 'Ceramic' / "
+                         "'Yellow Stadium'; default practice.ARENA_ROOM, Yellow Stadium)")
     ar.add_argument("--accept-ban-risk", default=None, metavar="LINE",
                     help="the typed line 'I accept the ban risk' given non-interactively, for both locks (the "
                          "matchmaking launch and --online); only on the owner's go (2026-11-02: one Yellow Stadium "

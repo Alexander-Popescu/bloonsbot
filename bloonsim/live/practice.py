@@ -1628,10 +1628,13 @@ class PracticeGame:
         return r
 
     def enter_arena(self, loadout: Sequence[str] | None = DEFAULT_LOADOUT, *,
-                    shots_dir: Path | None = None) -> ScreenRead:
-        """Main menu -> the Yellow Stadium arena match with ``loadout`` (:meth:`Navigator.enter_arena`);
+                    shots_dir: Path | None = None, room: str | None = None) -> ScreenRead:
+        """Main menu -> the Yellow Stadium arena match with ``loadout`` (:meth:`Navigator.enter_arena`); ``room``:
+        only :data:`ARENA_ROOM` on this fixed-point path (another room needs ``--ui``: ``run.UIGame.enter_arena``);
         ``shots_dir``: the read-only reference set (the carousel's :data:`ARENA_REF`); the run's own shots go to the
         nav folder. ``nav.lobby_reached`` / ``nav.started`` say how far it got."""
+        if room is not None and str(room) != ARENA_ROOM:
+            raise ValueError(f"arena room {room!r}: the fixed-point path enters {ARENA_ROOM} only (use --ui)")
         if loadout:
             loadout_picks(loadout)
         self.nav.shots_dir = Path(shots_dir) if shots_dir is not None else None
