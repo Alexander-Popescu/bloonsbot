@@ -58,6 +58,17 @@ class ThreatInputs:
     pct: float = 10.0
     min_rushes: int = 20
     profile_path: str | None = None
+    #: [eco-first] the reactive path's own time (ticks) from his send to our fix landing (:func:`human_react_ticks`);
+    #: None = ``latency_ticks + margin_ticks`` (the rule before)
+    react_ticks: int | None = None
+
+
+def human_react_ticks(seen_s: float = 0.5, human_s: float = 3.5, input_s: float = 0.7, inputs: int = 3,
+                      dt: float = 1.0 / 60.0) -> int:
+    """[eco-first] Ticks from his send to our reactive purchase landing: the send seen on our field (``seen_s``),
+    the human reaction (``human_s``: decision/human_timing.json p50 3.5 s) and the enactor's ``input_s`` per input
+    x ``inputs`` (a placement: select, place, confirm)."""
+    return int(math.ceil((float(seen_s) + float(human_s) + float(input_s) * max(0, int(inputs))) / float(dt)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +121,9 @@ def react_window(v: Any, inp: ThreatInputs) -> tuple[int | None, int | None]:
     p = v.plan
     first = int(p.first_spawn_tick) + int(getattr(o, "offset", 0) or 0)
     travel = int(o.leak_tick) - first
+    rt = getattr(inp, "react_ticks", None)
+    if rt is not None:  # [eco-first] the reactive path's measured time: seen + human reaction + enactor inputs
+        return travel - int(rt), travel
     return travel - int(inp.latency_ticks) - int(inp.margin_ticks), travel
 
 

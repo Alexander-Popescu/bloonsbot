@@ -1850,6 +1850,14 @@ def path_chains(state: "MatchState", me: int, gd: "GameData", *, cap: float, exc
     return out
 
 
+def prefers_tower(c: Any, tower: str) -> bool:
+    """[eco-first] A scan candidate whose purchases are all placements of ``tower`` (the line's next place step)."""
+    from bloonsim.match.actions import PlaceTower
+
+    acts = tuple(getattr(c, "actions", ()) or ())
+    return bool(acts) and all(isinstance(a, PlaceTower) and a.tower == tower for a in acts)
+
+
 def _max_tier(state: "MatchState", me: int, c: Any) -> int:
     """The highest tier a candidate's upgrades reach on one path (0 for a placement / a power)."""
     from bloonsim.match.actions import UpgradeTower
@@ -1883,7 +1891,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
              max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
              power_over: float | None = None, budget: float | None = None, cls: str | None = None,
-             deep: float = 1.0, deep_top: int = 4) -> FieldScan:
+             deep: float = 1.0, deep_top: int = 4, prefer: str | None = None) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
@@ -2001,6 +2009,12 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         # the hold that loses least at depth, then the cheapest; on a cash tie (the free holds) an ability before a
         # power use before a purchase
         pick = held
+        if prefer:
+            # [eco-first] the line's own next tower holds: it is the defence (E10 match 9b: the bonus-slot Bomb
+            # was bought at round 1 over the line's own towers)
+            own = [x for x in held if prefers_tower(x[0], prefer)]
+            if own:
+                pick = own
         if power_over is not None:
             cheap = [x for x in held if not _scarcity(x[0]) and float(x[0].cost) <= float(power_over) + 1e-9]
             if cheap:  # [dec-powers-2] a purchase within the pros' threshold holds: the power use is kept

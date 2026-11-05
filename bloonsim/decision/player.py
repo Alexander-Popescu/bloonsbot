@@ -1810,6 +1810,28 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._buy_need(obs, act)
         return "buy"
 
+    def _react_reserve(self, obs: "Observation", cand: Any, plans: Sequence[str]) -> None:
+        """[eco-first] Behaviour key ``threat.react_reserve`` (pro.json on): a threat fix whose reactive purchase is
+        in time (the ``react`` state: bought when his send is seen) is held as a cash reserve above eco
+        (``threat_reserve``, the T6 rung ``actions.threat_reserve_held``) instead of bought now. The reserve holds
+        eco sends only: the line's steps (the farm) are bought from the cash as before and the reserve is rebuilt
+        from the income after. E10 match 9b: pre-emptive 'source threat' defences in rounds 2-10 against rushes he
+        could afford, the farm at round 11."""
+        b = getattr(self, "behaviour", None)
+        if b is None or not bool(b.get("threat.react_reserve", False)):
+            return
+        from bloonsim.decision.threats import ThreatReserve
+
+        old = self.threat_reserve
+        amt = float(cand.cost)
+        if old is not None and float(old.amount) >= amt and int(old.round_) >= int(obs.round):
+            return
+        self.threat_reserve = ThreatReserve(amount=amt, plan=str(plans[0]) if plans else "", family="react",
+                                            round_=int(obs.round), defence=str(cand.label))
+        self.spend_stats["threat_react_reserve"] = self.spend_stats.get("threat_react_reserve", 0) + 1
+        self.orders.append(f"t{obs.tick} r{obs.round} threat reserve ${amt:.0f} for "
+                           f"{','.join(plans[:3]) or '-'}: {cand.label} bought when his send is seen")
+
     def _set_need(self, obs: "Observation", cand: Any, needed_by: int, source: str, plans: Sequence[str],
                   react: bool = False) -> None:
         """A report's fix becomes the need (the same fix keeps its progress and the earlier deadline). ``react``
@@ -1830,6 +1852,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if cur is not None and cur.cand.label == cand.label:
             if react and cur.state == "react":
                 cur.needed_by = int(needed_by)
+                self._react_reserve(obs, cand, plans)
             elif not react and cur.state == "react":
                 cur.state, cur.needed_by = "new", int(needed_by)
             else:
@@ -1844,6 +1867,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if react:
             self._need.state = "react"
             self.spend_stats["fix_react"] = self.spend_stats.get("fix_react", 0) + 1  # created on first use
+            self._react_reserve(obs, cand, plans)
         self.spend_stats["fix_needs"] += 1
         self.orders.append(f"t{now} r{obs.round} fix need {cand.label} ${cand.cost:.0f} by t{needed_by} ({source}: "
                            f"{','.join(plans[:3]) or '-'})")
@@ -2540,6 +2564,23 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         v = self.behaviour.get(f"scan.{key}")
         return default if v is None else v
 
+    def _scan_max_loss(self, rnd: int) -> int:
+        """[eco-first] The lives the field survival scan accepts at round ``rnd``: ``scan.max_loss_by_round``
+        (``"from_round:lives,..."``, the ``leak_tolerance`` format, the last entry with from_round <= round) when set,
+        else ``scan.max_loss``. E10 match 9b: a round-1 forecast of 16 of 150 lives bought a $550 Bomb before the
+        line's farm (the pros leak a few lives in rounds 1-6 while they farm). A death is always defended
+        (``vulnfinder.scan_field`` clamps the tolerance to lives - 1 and ``FieldScan.failing`` counts a death)."""
+        table = self._scan_param("max_loss_by_round", "")
+        base = int(self._scan_param("max_loss", 10))
+        if not table:
+            return base
+        from bloonsim.decision.config import leak_tolerance
+
+        try:
+            return max(0, int(leak_tolerance(str(table), int(rnd))))
+        except (TypeError, ValueError):
+            return base
+
     def _scan_sig_of(self, obs: "Observation") -> tuple:
         """What the scan's forecast depends on besides the clock: the round, our towers and their tiers, our lives,
         the waves seen on our field and queued toward us, the purchases not acknowledged yet."""
@@ -2601,7 +2642,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             horizon = self._scan_horizon(belief, obs.player)
             t0 = time.perf_counter()
             cur = scan_field(belief, obs.player, self._gd_(), horizon=horizon,
-                             max_loss=int(self._scan_param("max_loss", 10)), strip_attacker=self.scfg.strip_other)
+                             max_loss=self._scan_max_loss(int(obs.round)), strip_attacker=self.scfg.strip_other)
             self.spend_stats["scan_forecasts"] = self.spend_stats.get("scan_forecasts", 0) + 1
             self.spend_stats["scan_wall_ms"] = round(self.spend_stats.get("scan_wall_ms", 0.0)
                                                      + (time.perf_counter() - t0) * 1000.0, 2)
@@ -2689,6 +2730,21 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return f"no defence found (search t{last.tick}: {len(last.table)} purchases forked)"
         return f"chose {last.choice.label} at t{last.tick}"
 
+    def _scan_prefer(self, obs: "Observation") -> str | None:
+        """[eco-first] Behaviour key ``scan.prefer_line`` (pro.json on): the tower of the line's next place step
+        (not an eco tower): a holding placement of it is the scan's choice over the rest of the table."""
+        if not bool(self._scan_param("prefer_line", False)):
+            return None
+        try:
+            from bloonsim.decision.reactions import ECO_TOWERS
+
+            lc = self._line_candidate(obs)
+        except Exception:  # noqa: BLE001 - a player without a line
+            return None
+        if lc is None or getattr(lc, "step_kind", "") != "place" or not lc.tower or lc.tower in tuple(ECO_TOWERS):
+            return None
+        return str(lc.tower)
+
     def _scan_launch(self, obs: "Observation", cur: Any, cash: float) -> None:
         """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
         from bloonsim.decision.thinks import ThinkInput, run_scan, ticket
@@ -2708,6 +2764,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         m = self.enact if self.enact.active else None
         seen = {tuple(repr(a) for a in c.actions) for c in cands}
         for c in path_chains(belief, obs.player, self._gd_(), cap=budget, exclude=self.cfg.defence.economy_towers,
+                             max_steps=int(self._scan_param("chain_steps", 3)),  # [eco-first] 4: tier-4 chains
                              blocked=(lambda tid, path: m.is_blocked(("UpgradeTower", (tid, path))))
                              if m is not None else None):
             k = tuple(repr(a) for a in c.actions)
@@ -2723,7 +2780,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                       max_forks=int(self._scan_param("max_forks", 40)), combo_top=int(self._scan_param("combo_top", 3)),
                       base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None,
                       budget=float(budget), cls=cls, deep=float(self._scan_param("deep", 1.0)),
-                      deep_top=int(self._scan_param("deep_top", 4)))
+                      deep_top=int(self._scan_param("deep_top", 4)), prefer=self._scan_prefer(obs))
         inp = ThinkInput(kind="scan", tick=int(obs.tick), round=int(obs.round), state=belief, qkind="SCAN",
                          params=params, budget=None, applies_at=int(obs.tick) + latency,
                          fin=dict(t0=time.perf_counter(), cash=float(budget), n=len(cands)))
@@ -3725,7 +3782,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         _, inc = self._opp_estimate(opp_cash)
         pays = (tuple(int(t) for t in (getattr(m, "payouts", ()) or ()))
                 if getattr(m, "_payouts_between", None) is not None else None)
-        return ThreatInputs(round_=int(obs.round), now=int(obs.tick), opp_cash=cash_now, opp_income=float(inc),
+        rt = None
+        if bool(b.get("threat.react_human", False)):  # [eco-first] reactive in time = seen + human + enactor inputs
+            from bloonsim.decision.threats import human_react_ticks
+
+            rt = human_react_ticks(float(b.get("threat.react_seen_s", 0.5)), float(b.get("threat.react_human_s", 3.5)),
+                                   float(b.get("threat.react_input_s", 0.7)), int(b.get("threat.react_inputs", 3)),
+                                   dt=float(self._dt()))
+        return ThreatInputs(react_ticks=rt,round_=int(obs.round), now=int(obs.tick), opp_cash=cash_now, opp_income=float(inc),
                             payouts=pays, latency_ticks=int(self.scfg.latency_ticks),
                             margin_ticks=int(b.get("threat.react_margin_ticks", 60)),
                             react=bool(b.get("threat.react", False)), pct=float(b.get("threat.profile_pct", 10.0)),
