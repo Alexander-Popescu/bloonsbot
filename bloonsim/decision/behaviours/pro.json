@@ -44,6 +44,7 @@
   "note": "lives a rush may take at a round (\"from_round:lives,...\", SearchConfig.leak_tolerance_lives alias; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline on top. Hard cap outside the learnable domain (scoping 2.4): the tolerance from round 22 must be 0 (load_behaviour refuses otherwise). Was bounds.json leak_tolerance"
  },
  "power_policy": {
+  "eco_stream_max_rbe": 600,
   "power_gate": true,
   "power_min_price": 250,
   "power_price_frac": 0.5,
@@ -128,12 +129,18 @@
   "last_place_round": 13,
   "tier_before_next": 2,
   "before_eco": true,
+  "reserve_eco": true,
+  "reserve_eco_note": "E10 match 9b fix 1 (2026-11-05): line step 0 (farm $1,100) open from t780 (r1) while rung-6 eco spent the cash above eco_reserve every decision (Red x9 r2, x16 r3, Blue x19 r4/r5, Green x25 r7, Yellow x13/x16 r8-9); farm #1 at r11 (t11821), pros r1. With reserve_eco every eco rung (floor, rung 6, margin eco / build) spends only cash above the open eco-tower place step's price while it may go down (actions.farm_step_reserve)",
+  "min_farms": 2,
+  "min_farms_note": "E10 match 9b fix 2: one farm all match (farm #2, line step 5, skipped past last_place_round 13; the farm reached 2-0 at r16); pros #2 r6, #3 r8.5. last_place_round is not a skip while fewer than min_farms eco towers stand",
   "before_eco_note": "E10 match 7 (2026-11-05): the eco floor spent every round's cash from round 2 and the line's first step, the farm, came at round 11; with before_eco the eco floor stands down while the line's next step is an eco tower placement that may go down (farm defended) and the cash is short of its price (actions.farm_step_waits)",
   "sell_last": true,
   "sell_before_payback": false,
   "note": "sell_before_payback false (dec-farm-2): an eco tower is never sold before bananas collected + its sell value reach the cash spent on it, unless the no-fix forecast is lethal. 2026-11-04 (branch dec-farm-policy; owner after E10 match 5: 'why sell before profit is made? why place two late game and not upgrade? if farming is the eco method do so early and confidently'). From the 285 pro matches (400 player-matches holding the farm): farm #1 placed round 1 (p50; p75 2), at 2-0 by round 5 (p50); farm #2 round 6, #3 round 8.5; the previous farm is at tier 2+ when the next goes down in 1,811 of 1,915 placements; the last farm placement p50 round 13 (game length p50 19, p25 13; a 2-0 farm pays back $3,000 / $420 = 7.1 rounds). last_place_round: a line step placing an eco tower after this round is skipped. tier_before_next: a line step placing an eco tower waits while one of ours stands below this tier on its best path (the line's own farm upgrade steps come first). sell_last: under react.sell_rush_only, no eco sale while one non-economy tower the reaction does not buy for is worth the cash its purchases lack"
  },
  "eco": {
+  "kill_due_reserve": true,
+  "kill_due_reserve_note": "E10 match 9b fix 5: r21 kill orders 1xMOABGroup1+3xZebra+r (t23904) and +1xZebra (t24340) dropped '$1,350 / $810 spent since the think' at his 78 lives: eco spent the order's funding in the think's latency. A due robust kill's cost is held from every eco rung (actions.kill_due_reserve)",
   "above_fix_hold": true,
   "floor": true,
   "in_danger": true,
@@ -204,6 +211,8 @@
   "note": "2026-11-04 (branch dec-rush): up to burst sends per decision (eco sends and a kill order's sends grouped, as the pros send: eco gaps p50 0.20 s, 89 % of eco sends in bursts, decision/human_timing.json eco_sends), bounded by the receiver's queue (queue_limit 4 less what is queued and in flight); without it the line's sends_per_decision (meta: 1 per decision, about 0.8 s apart live)"
  },
  "threat": {
+  "lethal_fewest": true,
+  "lethal_fewest_note": "E10 match 9b fix 8: r33-34 six threat thinks (t46247-t47226) said 'dead -> no fix' and bought nothing with $3,801-7,691 in hand; 129 lives lost to one MOAB. A lethal forecast's 'no fix' buys the table candidate losing the fewest lives, never worse than no purchase, a death tie to the dearer (thinks.lethal_fewest)",
   "classes": true,
   "react": true,
   "react_margin_ticks": 60,

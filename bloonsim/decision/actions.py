@@ -1096,6 +1096,74 @@ def threat_reserve_held(obs: "Observation", act: Actuation) -> Iterator[float]:
         act.budget.reserve -= amt
 
 
+def farm_step_reserve(p: Any, obs: "Observation", c: "Candidates") -> float:
+    """[E10 match 9b fix 1] behaviour key ``farm.reserve_eco``: the line's open eco-tower place step that may go down
+    (``_farm_defended``) keeps its price from every eco rung (the floor, rung 6, the margin arbiter's eco / build
+    paths), not only the floor (``farm_step_waits``). Match 9b: line step 0 (farm $1,100) open from t780 (r1) while
+    rung 6 sent Red x9 / x16, Blue x19 x2, Green x25, Yellow x13 / x16: the farm came at r11 (t11821), pros r1."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("farm.reserve_eco", False)):
+        return 0.0
+    line = getattr(c, "line", None)
+    if line is None or not getattr(line, "open", False) or getattr(line, "step_kind", "") != "place":
+        return 0.0
+    try:
+        from bloonsim.decision.reactions import ECO_TOWERS
+
+        eco = tuple(ECO_TOWERS)
+        if line.tower not in eco or not p._farm_defended(obs, eco):
+            return 0.0
+        k = getattr(p, "knowledge", None)
+        cost = k.place_cost(line.tower) if k is not None else None
+        return float(cost) if cost is not None else 0.0
+    except Exception:  # noqa: BLE001 - a stub player without the farm rules
+        return 0.0
+
+
+def kill_due_reserve(p: Any) -> float:
+    """[E10 match 9b fix 5] behaviour key ``eco.kill_due_reserve``: a kill think's robust kill waiting in its latency
+    (``_due`` kind ``kill`` / ``counter``) keeps its cost from every eco rung from the think on, so the order is not
+    dropped as "spent since the think" (r21: 1xMOABGroup1+3xZebra+r dropped "$1,350 spent since the think", +1xZebra
+    "$810", at his 78 lives after our Pink x64 took 72)."""
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("eco.kill_due_reserve", False)):
+        return 0.0
+    amt = 0.0
+    for d in getattr(p, "_due", None) or ():
+        if getattr(d, "kind", "") not in ("kill", "counter"):
+            continue
+        res = d.payload[0] if isinstance(d.payload, tuple) else d.payload
+        best = getattr(res, "best", None)
+        if getattr(res, "kill", False) and best is not None:
+            amt = max(amt, float(best.cost))
+    return amt
+
+
+@contextmanager
+def eco_spend_held(obs: "Observation", act: Actuation, c: "Candidates") -> Iterator[float]:
+    """Every eco emission's reserves: the farm step's price (:func:`farm_step_reserve`), a due kill's cost
+    (:func:`kill_due_reserve`) and the threat reserve (:func:`threat_reserve_held`); recorded as holds ``farm`` /
+    ``kill_due`` the first time per decision. Yields the total held."""
+    p = act.player
+    extra = []
+    for reason, amt in (("farm", farm_step_reserve(p, obs, c)), ("kill_due", kill_due_reserve(p))):
+        if amt > 0:
+            extra.append(amt)
+            if not any(h.reason == reason for h in act.holds):
+                act.holds.append(HoldAction(amount=amt, until=None, reason=reason, source=reason,
+                                            text=f"{reason} reserve ${amt:.0f}"))
+                st = getattr(p, "spend_stats", None)
+                if isinstance(st, dict):
+                    st[f"eco_{reason}_reserve"] = st.get(f"eco_{reason}_reserve", 0) + 1
+    add = sum(extra)
+    act.budget.reserve += add
+    try:
+        with threat_reserve_held(obs, act) as t:
+            yield add + t
+    finally:
+        act.budget.reserve -= add
+
+
 class PriorityArbiter:
     """v1 (``act-actions``): today's seven rungs with today's conditions, digest-equal to the ``_spend`` before it
     (``DESIGN.md`` "The spend decision"):
@@ -1176,7 +1244,7 @@ class PriorityArbiter:
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
             return 0
         n = len(act.out)
-        with threat_reserve_held(obs, act):
+        with eco_spend_held(obs, act, c):
             act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
         return sum(1 for q in act.out[n:] if q.kind == "send")
 
@@ -1216,14 +1284,14 @@ class PriorityArbiter:
             return 0
         n = len(act.out)
         if quota_n > 0:
-            with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+            with eco_spend_held(obs, act, c):  # [T6] eco above the threat reserve
                 act.emit(obs, replace(c.eco, gate=GATE_FLOOR))
         sent = sum(1 for q in act.out[n:] if q.kind == "send")
         limit = eco_sends_limit(p.cfg.eco, getattr(p, "behaviour", None))
         rest = min(left, limit) - sent
         if rest > 0 and opt is not None:
             n_t = len(act.out)
-            with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+            with eco_spend_held(obs, act, c):  # [T6] eco above the threat reserve
                 act.emit(obs, EcoOneAction(bloonsets=(opt.bloonset,), choice="target",
                                            reserve=float(p.cfg.eco_reserve), max_sends=rest, open=True,
                                            gate=GATE_TARGET, licence=rest))
@@ -1269,7 +1337,7 @@ class PriorityArbiter:
             for h in c.reserves:  # R(t): eco only above it (B2); a kill waiting for one payout (capped)
                 act.emit(obs, h)
             if c.eco is not None:
-                with threat_reserve_held(obs, act):
+                with eco_spend_held(obs, act, c):
                     act.emit(obs, c.eco)
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,
                            responding=ex.responding)
@@ -1514,7 +1582,7 @@ class MarginArbiter(PriorityArbiter):
                 act.emit(obs, h)
             menu = {m.bloonset: m for m in obs.send_menu}
             if o.bloonset in menu and c.eco is not None and not scan_freezes_eco(p):  # [T5] the eco freeze
-                with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+                with eco_spend_held(obs, act, c):  # [T6] eco above the threat reserve
                     act.emit(obs, EcoOneAction(bloonsets=(o.bloonset,), choice="one", reserve=c.eco.reserve,
                                                max_sends=c.eco.max_sends, open=c.eco.open, gate=c.eco.gate))
         elif o.kind == "build":
@@ -1527,7 +1595,7 @@ class MarginArbiter(PriorityArbiter):
             for h in c.reserves:
                 act.emit(obs, h)
             if c.eco is not None and not scan_freezes_eco(p):  # [T5] the eco freeze
-                with threat_reserve_held(obs, act):  # [T6] eco above the threat reserve
+                with eco_spend_held(obs, act, c):  # [T6] eco above the threat reserve
                     act.emit(obs, c.eco)
         _ = p
         return Arbitration(choices=act.choices, holds=act.holds, eco_held=why, fix=ex.fix, holding=ex.holding,

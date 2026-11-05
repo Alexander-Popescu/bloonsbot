@@ -419,6 +419,25 @@ def _cycle_after(snap: tuple[Any, Any, int, int] | None, spends: Sequence[tuple[
 # run stages
 # ------------------------------------------------------------------------------------------------------------------
 
+def lethal_fewest(fix: Any, cands: Sequence[Any]) -> Any:
+    """[E10 match 9b fix 8] behaviour key ``threat.lethal_fewest``: a lethal forecast (``baseline_lost`` carries the
+    death penalty) whose FIX search answered "no fix" (every candidate died too: r33-34, six threat thinks
+    ``dead -> no fix`` with $3,801-7,691 in hand, 0 defensive buys, 129 lives lost to one MOAB) buys the candidate
+    that loses the fewest lives, never worse than no purchase; on a tie of deaths the dearer purchase (more defence
+    on the field when the forecast is wrong). A fix already chosen, or a non-lethal forecast, is returned as is."""
+    from bloonsim.decision.search import DEATH_PENALTY, FixReport
+
+    if fix is None or fix.choice is not None or not fix.table or int(fix.baseline_lost) < int(DEATH_PENALTY):
+        return fix
+    by_label = {str(c.label): c for c in cands}
+    rows = [r for r in fix.table if str(r[0]) in by_label and int(r[3]) <= int(fix.baseline_lost)]
+    if not rows:
+        return fix
+    label, cost, held, lost = min(rows, key=lambda r: (int(r[3]), -float(r[1])))
+    return FixReport(choice=by_label[str(label)], held_all=bool(held), lives_lost=int(lost),
+                     baseline_lost=fix.baseline_lost, table=list(fix.table))
+
+
 def no_purchase_forks(q: Any) -> int:
     """[dec-fork-horizon] The forks a FIX query spent on the no-purchase column (``vulnfinder.fix_with_reactions``
     with ``past_break_ticks``: set key ``<armed>|-``, outside ``max_forks``, forked only when no candidate held): its
@@ -488,6 +507,8 @@ def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
                                                   **x["common"], **past),
                        Budget(fix_forks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop, notes=notes)
         fix = fq.answer
+        if x.get("lethal_fewest"):
+            fix = lethal_fewest(fix, cands)
         n_worst = min(max(1, int(x["fix_threats"])), sum(1 for v in fix_rep.failing if v.verdict != "error"))
         spent = len(fix.table) * n_worst
         if past:  # [dec-fork-horizon] + the no-purchase column (``<armed>|-``), forked outside ``max_forks``

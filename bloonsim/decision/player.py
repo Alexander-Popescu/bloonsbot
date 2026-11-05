@@ -3412,7 +3412,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     return j, j_open, obs.round >= js.deadline()
                 # no defence step left in the line: the farm goes on (the scan / fix rungs defend it)
             last = self._farm_key("last_place_round")
-            if last is not None and int(obs.round) > int(last):
+            # [E10 match 9b fix 2] farm.min_farms: no skip while fewer eco towers stand (one farm all match 9b,
+            # farm #2 skipped past last_place_round 13; pros: #2 r6, #3 r8.5)
+            standing = sum(1 for t in self._my_towers(obs) if t.type_name in eco)
+            if last is not None and int(obs.round) > int(last) and standing >= int(self._farm_key("min_farms") or 0):
                 self._skip(i, f"farm rule: round {int(obs.round)} is past farm.last_place_round {int(last)}")
                 continue
             tier = self._farm_key("tier_before_next")
@@ -4063,6 +4066,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             extra["classes"] = self._threat_class_inputs(obs, opp_cash)  # [dec-threat-classes] decision/threats.py
         # [dec-fork-horizon] the fix grid's forks run past the break (vulnfinder.fix_with_reactions), frozen at prep
         extra["past_break_ticks"] = max(0, int(self.behaviour.get("threat.fork_past_break_ticks", 0) or 0))
+        # [E10 match 9b fix 8] a lethal "no fix" buys the fewest-lives candidate (thinks.lethal_fewest)
+        extra["lethal_fewest"] = bool(self.behaviour.get("threat.lethal_fewest", False))
         if not survive and event is None and bool(self.behaviour.get("threat.reserve", False)):
             # [T6] the profile's p50 plan of the next round (share >= threat.profile_pct): its own FIX search
             from bloonsim.decision.threats import reserve_plan
