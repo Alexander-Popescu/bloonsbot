@@ -832,14 +832,21 @@ class Lattice:
         total = sum(v.cost * c for v, c in pairs)
         if total > self._max_cost:
             self._max_cost = total
-        gaps, lead = burst.gaps_for([v.key for v in seq], comp_key)
+        gaps, _ = burst.gaps_for([v.key for v in seq], comp_key)
+        # [dec-boost-timing] the boost's anchor: the first MOAB-class send (else the first send), the boost ``lead``
+        # ticks before it (the pros' boost -> MOAB gap, p10 .. p50, capped so the window covers the bloon); the gap
+        # before an anchor that is not the first send is at least lead + 1, so the boost goes after the sends before it
+        blimp = [i for i, v in enumerate(seq) if v.moab]
+        anchor = blimp[0] if blimp else 0
+        lead = burst.boost_lead(comp_key, bool(blimp))
+        gaps_b = tuple(max(g, lead + 1) if i == anchor - 1 else g for i, g in enumerate(gaps))
         out: list[RushPlan] = []
-        disp: dict[int, Dispatch] = {}
+        disp: dict[tuple, Dispatch] = {}
 
-        def run(start: int) -> Dispatch | None:
-            d = disp.get(start)
+        def run(start: int, gs: tuple = gaps) -> Dispatch | None:
+            d = disp.get((start, gs))
             if d is None:
-                d = disp[start] = dispatch(view, seq, start_tick=start, gaps=gaps, pays=self.pays)
+                d = disp[(start, gs)] = dispatch(view, seq, start_tick=start, gaps=gs, pays=self.pays)
             if not d.complete:
                 self._incomplete = True
                 return None
@@ -850,13 +857,13 @@ class Lattice:
             key = f"{comp_key}|{sp.name}" + (f"|boost:{mode}" if mode != "none" else "")
             if skip is not None and key in skip:
                 continue
-            start = view.tick + secs_to_ticks(sp.start_delay_s) + (lead if mode == "first" else 0)
-            d = run(start)
+            start = view.tick + secs_to_ticks(sp.start_delay_s) + (lead if mode == "first" and anchor == 0 else 0)
+            d = run(start, gaps_b if mode == "first" else gaps)
             if d is None:
                 continue
             bt = None
             if mode == "first":
-                bt = d.purchase_ticks[0] - lead
+                bt = d.purchase_ticks[anchor] - lead
             elif mode == "mid":
                 bt = d.purchase_ticks[len(seq) // 2]
                 if bt == d.purchase_ticks[0]:

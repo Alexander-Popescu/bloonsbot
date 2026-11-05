@@ -152,6 +152,30 @@ def test_match4_round18_pro_kill_moab_first_boost_and_human_gaps():
     assert v.death_tick is not None and r0.best.death_tick is not None and v.death_tick < r0.best.death_tick
 
 
+def test_match4_round18_boost_sits_right_before_the_moab_send():
+    """[dec-boost-timing] t18383, the human spacing, boost ``first``: the boost is ``burst.boost_lead`` ticks before
+    the plan's first MOAB-class send (the pros' p10 under the cover cap), after every send before it (the lattice
+    order: Zebras first), and right before the first send of a no-blimp plan."""
+    _need_trace()
+    from bloonsim.decision import burst
+    from bloonsim.decision.rushes import lattice_for_state
+
+    ms, gd = _state(T_KILL)
+    seen = {"moab_first": 0, "moab_later": 0, "no_blimp": 0}
+    for order in ("pro", "lattice"):
+        lat = lattice_for_state(ms, 0, gd, cash=float(ms.players[0].cash), **dict(PRO_LATTICE, order=order))
+        for p in lat.plans(256):
+            if p.boost != "first" or p.spacing != "human":
+                continue
+            moab = [i for i, s in enumerate(p.sends) if s.bloonset.startswith(("MOAB", "BFB", "ZOMG", "DDT"))]
+            a = moab[0] if moab else 0
+            lead = p.purchase_ticks[a] - p.boost_tick
+            assert lead == max(1, round(burst.MOAB_LEAD_Q[0][1] if moab else burst.FIRST_LEAD_Q[0][1])), p.key
+            assert all(t < p.boost_tick for t in p.purchase_ticks[:a]), p.key
+            seen["no_blimp" if not moab else "moab_later" if a else "moab_first"] += 1
+    assert all(seen.values()), seen
+
+
 def test_burst_gaps_are_drawn_from_the_pro_distribution():
     """``decision.burst``: a 9-send burst of one set has 8 gaps, each within the pros' same-set distribution
     (``rush_burst.json``: p0 .. p100), not all equal, at least one tick; a set change draws from the set-change
@@ -167,6 +191,13 @@ def test_burst_gaps_are_drawn_from_the_pro_distribution():
     assert all(max(1, same["grid"][0]) <= g <= same["grid"][-1] for g in gaps), gaps
     assert sorted(gaps)[len(gaps) // 2] <= same["p90"]
     assert 1 <= lead <= t["boost"]["lead"]["p50"]
+    # [dec-boost-timing] the boost lead before the anchor send: within the pros' p10 .. p50, at the p10 under the
+    # cover cap (a MOAB-class crossing exceeds the 12 s window)
+    for key in ("1xBFBSpaced1", "1xMOABSpaced1+8xZebraSpaced1", "9xZebraSpaced1"):
+        for blimp, q in ((True, burst.MOAB_LEAD_Q), (False, burst.FIRST_LEAD_Q)):
+            free = burst.boost_lead(key, blimp, cover_cap_ticks=None)
+            assert round(q[0][1]) <= free <= round(q[-1][1]) + 1, (key, free)
+            assert burst.boost_lead(key, blimp) == max(1, round(q[0][1]))
     assert burst.gaps_for(["ZebraSpaced1"] * 9, "9xZebraSpaced1") == (gaps, lead)
     g2, _ = burst.gaps_for(["MOABSpaced1", "ZebraSpaced1"], "1xMOABSpaced1+1xZebraSpaced1")
     assert change["grid"][0] <= g2[0] <= change["grid"][-1]
