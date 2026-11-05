@@ -184,6 +184,9 @@ class Urgency:
     why: str = ""
     t_trigger: float | None = None
     rush_class: str | None = None
+    #: [live-deadline] when the order must have gone out (the fix need's ``needed_by`` on the executor's clock;
+    #: None: none given, the reaction sample is capped at the table's p75)
+    t_deadline: float | None = None
 
     @property
     def urgent(self) -> bool:
@@ -206,7 +209,12 @@ class Urgency:
         if t is None and age is not None:
             t = float(now) - max(0.0, float(age))
         rc = tag.get("rush_class")
-        return cls(level, str(tag.get("why") or ""), None if t is None else float(t), None if not rc else str(rc))
+        d = tag.get("t_deadline")
+        din = tag.get("deadline_in_s")  # [live-deadline] s from now (negative: already past)
+        if d is None and din is not None:
+            d = float(now) + float(din)
+        return cls(level, str(tag.get("why") or ""), None if t is None else float(t), None if not rc else str(rc),
+                   None if d is None else float(d))
 
 
 def session_rng() -> random.Random:
@@ -495,6 +503,17 @@ class InputPacer:
         table, r = h.reaction(u.rush_class)
         now = self.clock()
         age = now - float(u.t_trigger)
+        # [live-deadline] a survival order's reaction sample is capped: by its deadline less the enactor's own input
+        # latency (the decision gave one), else by the table's p75 (e10_match10b: 17-18 s samples on fix:threat)
+        sample, capped = r, None
+        if u.t_deadline is not None:
+            cap = max(0.0, float(u.t_deadline) - self.URGENT_INPUT_LATENCY_S - float(u.t_trigger))
+            if r > cap:
+                r, capped = cap, f"deadline {float(u.t_deadline) - now:.2f} s"
+        else:
+            cap = float(table.quantile(0.75))
+            if r > cap:
+                r, capped = cap, "p75"
         target = float(u.t_trigger) + r
         floor_t = -math.inf if self.last is None else self.last + h.floor_s
         nb = max(target, floor_t)
@@ -505,6 +524,8 @@ class InputPacer:
                                "kind": h.between(prev, action) if prev is not None else None, "table": table.kind,
                                "rush_class": u.rush_class, "reaction_s": round(r, 4), "trigger_age_s": round(age, 4),
                                "lead_s": round(max(0.0, r - age), 4), "late": bool(age >= r)}
+        if capped is not None:
+            row.update(capped=capped, sample_s=round(sample, 4), cap_s=round(r, 4))
         if self.last is not None:
             row["first_s"] = round(nb - self.last, 4)
         self.log.append(row)
@@ -579,6 +600,8 @@ class InputPacer:
 
     #: [live-priority] s between the interrupt checks of an interruptible settle
     INTERRUPT_STEP_S = 0.05
+    #: [live-deadline] the enactor's own latency from an order's first input to its commit (s), taken off a deadline
+    URGENT_INPUT_LATENCY_S = 0.7
 
     def settle(self, note: str = "", interrupt: Callable[[], bool] | None = None) -> float:
         """Wait the order's between-actions gap now, before the screen is read for its first input (a gesture that

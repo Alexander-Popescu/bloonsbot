@@ -1227,7 +1227,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             trig = int(need.needed_by) - int(self.scfg.fix_lead_ticks)
             if rush is not None:
                 trig = min(trig, rush[0])
-        return self._urgent(f"fix:{src}", min(now, int(trig)), rush[1] if rush is not None else None)
+        tag = self._urgent(f"fix:{src}", min(now, int(trig)), rush[1] if rush is not None else None)
+        tag["deadline_tick"] = int(need.needed_by)  # [live-deadline] caps the executor's reaction sample
+        return tag
 
     def _kill_urgency(self, obs: "Observation", k: KillOrder) -> dict[str, Any]:
         """A kill order's tag: urgent from the kill think's robust verdict (the gate's ``kill@t<tick>``), else the

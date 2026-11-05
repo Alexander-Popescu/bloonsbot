@@ -652,6 +652,9 @@ def _urgency_mark(tag: Mapping[str, Any] | None, obs_tick: int, ticks_per_s: flo
     if out["urgency"] == "urgent" and trig is not None:
         out["trigger_age_s"] = round(max(0, int(obs_tick) - int(trig)) / float(ticks_per_s)
                                      + max(0.0, float(frame_age_s)), 6)
+    dl = tag.get("deadline_tick")  # [live-deadline] the fix need's needed_by: s from now (negative: past)
+    if out["urgency"] == "urgent" and dl is not None:
+        out["deadline_in_s"] = round((int(dl) - int(obs_tick)) / float(ticks_per_s) - max(0.0, float(frame_age_s)), 6)
     return out
 
 

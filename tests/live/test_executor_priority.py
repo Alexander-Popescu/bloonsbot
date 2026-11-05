@@ -103,6 +103,82 @@ def test_superseded_eco_send_never_enters_the_queue():
     assert ex._q.unfinished_tasks == 1
 
 
+class _Table:
+    kind = "reaction:all"
+
+    def quantile(self, u):
+        return 2.0 + 8.0 * u  # p75 = 8.0
+
+
+class _Human:
+    floor_s = 0.0167
+
+    def reaction(self, rush_class=None):
+        return _Table(), 17.0
+
+    def between(self, prev, action):
+        return "distinct"
+
+    def sample(self, kind, hi=None):
+        return 1.5
+
+    def table(self, kind):
+        return SimpleNamespace(kind=kind)
+
+    def lead(self, action):
+        return None
+
+
+def _pacer():
+    from bloonsim.screen.actuator import InputPacer
+
+    clock = [100.0]
+    p = InputPacer(lambda: _Human(), lambda: Timing(), lambda: clock[0], lambda s: None)
+    p.last, p.prev = 99.0, SendBloons(bloonset="RedGroup1")
+    return p, clock
+
+
+def test_urgent_17s_sample_with_4s_deadline_goes_within_3_3s():
+    from bloonsim.screen.actuator import Urgency
+
+    p, clock = _pacer()
+    u = Urgency.coerce({"urgency": "urgent", "why": "fix:threat", "trigger_age_s": 0.0, "deadline_in_s": 4.0},
+                       clock[0])
+    p.begin(UpgradeTower(tower_id=1, path=0), t_ready=clock[0], urgency=u)
+    assert p.not_before - clock[0] <= 3.3 + 1e-9
+    row = p.log[0]
+    assert row["capped"].startswith("deadline 4.00") and row["sample_s"] == 17.0 and row["cap_s"] == 3.3
+
+
+def test_urgent_without_deadline_capped_at_p75():
+    from bloonsim.screen.actuator import Urgency
+
+    p, clock = _pacer()
+    u = Urgency.coerce({"urgency": "urgent", "why": "react", "trigger_age_s": 1.0}, clock[0])
+    p.begin(UpgradeTower(tower_id=1, path=0), t_ready=clock[0], urgency=u)
+    assert abs(p.not_before - (99.0 + 8.0)) < 1e-9  # trigger 99.0 + p75 8.0
+    assert p.log[0]["capped"] == "p75" and p.log[0]["sample_s"] == 17.0
+
+
+def test_routine_order_pacing_unchanged_by_the_caps():
+    p, clock = _pacer()
+    p.begin(UpgradeTower(tower_id=1, path=0), t_ready=clock[0],
+            urgency=AsyncExecutor and __import__("bloonsim.screen.actuator", fromlist=["Urgency"]).Urgency(
+                "routine", "upgrade", None, None, 200.0))
+    row = p.log[0]
+    assert row["rule"] == "routine" and "capped" not in row
+    assert abs(p.not_before - (99.0 + 1.5)) < 1e-9
+
+
+def test_loop_mark_carries_the_deadline():
+    from bloonsim.live.loop import _urgency_mark
+
+    m = _urgency_mark({"urgency": "urgent", "why": "fix:threat", "trigger_tick": 100, "deadline_tick": 340},
+                      obs_tick=200, ticks_per_s=60.0, frame_age_s=0.1)
+    assert abs(m["deadline_in_s"] - (140 / 60.0 - 0.1)) < 1e-6
+    assert "deadline_in_s" not in _urgency_mark({"urgency": "routine", "deadline_tick": 5}, 0, 60.0, 0.0)
+
+
 def test_collects_still_go_first():
     ex, _ = _exe()
     send = SendBloons(bloonset="GreenGroup1")
