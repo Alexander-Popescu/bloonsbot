@@ -3290,6 +3290,25 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             cands = self._scan_lethal_table(obs, belief, cands, float(cash), budget + sell_top,
                                             (lambda tid, path: m.is_blocked(("UpgradeTower", (tid, path))))
                                             if m is not None else None)
+        if bool(self._scan_param("cycle", False)):
+            # [scan.cycle] owner 2026-11-05: sell + rebuy an ability tower nearby, tier it, fire the ability again
+            from bloonsim.decision.vulnfinder import cycle_candidates
+
+            try:
+                cyc = cycle_candidates(belief, obs.player, self._gd_(), cap=budget + sell_top,
+                                       loadout=tuple(self._new_tower_types()),
+                                       min_shift=float(self._scan_param("cycle_min_shift", 12.0)),
+                                       max_shift=float(self._scan_param("cycle_max_shift", 40.0)),
+                                       max_n=int(self._scan_param("cycle_max", 3)))
+            except Exception as e:  # noqa: BLE001 - the scan without cycle rows
+                self._note(f"tick {obs.tick}: scan cycle: {type(e).__name__}: {e}")
+                cyc = []
+            if self.enact.active and not bool(self._scan_param("cycle_live", False)):
+                cyc = []  # sim-only until the enactor's ability button is verified for the rebuilt tower
+            for c in cyc:
+                self.orders.append(f"t{obs.tick} r{obs.round} scan.cycle: forked {c.label} ${c.cost:.0f} "
+                                   f"({len(c.actions)} inputs)")
+            cands = list(cands) + cyc
         if self._scan_powers_on():
             cands = self._power_candidates(obs, belief) + list(cands)  # [dec-powers] the holds that cost no cash
         if bool(self._scan_param("targeting_candidates", False)):

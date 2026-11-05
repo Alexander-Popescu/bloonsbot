@@ -354,6 +354,31 @@ class HumanGaps:
             raise KeyError(f"no gap table {kind!r}")
         return t
 
+    def cycle_plan(self, actions: Any, *, sold_xy: tuple[float, float] | None = None, min_shift: float = 12.0,
+                   max_shift: float = 40.0, valid: Any = None, tries: int = 12) -> tuple[list[Any], list[float]]:
+        """[scan.cycle] (owner 2026-11-05: "slight position changes and timing randomness on each sell / rebuy") The
+        live inputs of a sell -> rebuy -> tiers -> ability cycle: the rebuy's spot redrawn at ``min_shift`` ..
+        ``max_shift`` units from ``sold_xy`` (random angle / radius, ``valid(x, y)`` the client's can_place; the
+        planned spot when no draw is valid) and the gap before each input sampled from the pro tables
+        (:meth:`between`), never fixed. Returns (actions, gaps_s)."""
+        import math
+
+        from bloonsim.match.actions import PlaceTower
+
+        out: list[Any] = []
+        for a in actions:
+            if isinstance(a, PlaceTower) and sold_xy is not None:
+                for _k in range(max(1, int(tries))):
+                    r = self.rng.uniform(float(min_shift), float(max_shift))
+                    ang = self.rng.uniform(0.0, 2.0 * math.pi)
+                    x, y = float(sold_xy[0]) + r * math.cos(ang), float(sold_xy[1]) + r * math.sin(ang)
+                    if valid is None or valid(x, y):
+                        a = PlaceTower(a.tower, x, y)
+                        break
+            out.append(a)
+        gaps = [self.sample(self.between(p, a)) for p, a in zip([None] + out[:-1], out)]
+        return out, gaps
+
     def sample(self, kind: str, *, hi: float | None = None) -> float:
         if kind == "hover":  # the move -> click of a placement: the client needs the cursor there for one frame
             return self.floor_s

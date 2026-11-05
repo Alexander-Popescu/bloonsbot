@@ -2048,6 +2048,161 @@ def path_chains(state: "MatchState", me: int, gd: "GameData", *, cap: float, exc
     return out
 
 
+#: [scan.cycle] (owner 2026-11-05: "quickly selling and rebuying the tower to refresh ability. mainly for big things
+#: like ace bomb") an ability slot qualifies when a Damage / DamageSpread under it hits at least this much (game data,
+#: ``engine.abilities.ability_slots`` / the aircraft's ManuallyFired weapons): Ace 0-4 Ground Zero (aircraft slot 5,
+#: AoE 400 + MultiLayerDamage), Buccaneer 0-4 harpoon (slot 3, 20000 + Kill), Sub 0-4 First Strike (slot 3, 6000),
+#: Super 0-4 (slot 6, 1000), Bomb 0-4 (slot 1, 1000); plus the Apprentice 0-4 Phoenix (slot 5, LaunchAircraft
+#: PhoenixPlane). Glue / Ice / Mortar / Tack / Spike / Chipper / buff abilities do not qualify.
+CYCLE_MIN_DAMAGE = 400.0
+CYCLE_AIRCRAFT = ("PhoenixPlane",)
+CYCLE_MAX = 3
+CYCLE_MIN_SHIFT = 12.0
+CYCLE_MAX_SHIFT = 40.0
+
+
+def _slot_damage(w: Any) -> float:
+    best = 0.0
+    stack = list(getattr(w, "tasks", ()) or ())
+    while stack:
+        t = stack.pop()
+        if t.type in ("Damage", "DamageSpread"):
+            best = max(best, float((t.params or {}).get("Amount", 0) or 0))
+        if t.type == "LaunchAircraft" and str((t.params or {}).get("Aircraft", "")).split(".")[0] in CYCLE_AIRCRAFT:
+            best = max(best, float("inf"))
+        stack.extend(getattr(t, "tasks", None) or getattr(t, "children", None) or ())
+    return best
+
+
+def cycle_ability(gd: "GameData", tower_type: str, min_damage: float = CYCLE_MIN_DAMAGE) -> tuple[int, int, int] | None:
+    """[scan.cycle] ``(path, tier, slot)`` of the tower's blimp-relevant ability (module note above), else None."""
+    td = gd.towers.get(tower_type)
+    if td is None or not td.legal_combos:
+        return None
+    for path in (1, 0):
+        for tier in (4, 3):
+            p = [0, 0]
+            p[path] = tier
+            if tuple(p) not in td.legal_combos:
+                continue
+            spec = gd.resolved(tower_type, (0,) * p[0] + (1,) * p[1])
+            for ws in (spec.weapons, getattr(getattr(spec, "aircraft", None), "weapons", ()) or ()):
+                for i, w in enumerate(ws):
+                    if w is not None and bool(w.params.get("ManuallyFired", False)) and _slot_damage(w) >= min_damage:
+                        return path, tier, i
+    return None
+
+
+def _probe_cycle(state: "MatchState", me: int, gd: "GameData", pre: tuple, typ: str, path: int, tier: int,
+                 slot: int) -> tuple | None:
+    """The cycle's full action tuple with the rebuilt tower's id (a two-tick probe on a clone: the place lands, the
+    tiers and the ability are accepted), else None (an invalid spot / an unaffordable tier)."""
+    from bloonsim.fast.rollout import Rollout
+    from bloonsim.match.actions import UpgradeTower, UseAbility
+
+    try:
+        r = Rollout(state, gd)
+        old = set(r.state.sides[me].towers)
+        for a in pre:
+            r.submit(me, a)
+        r.step(1)
+        new = [int(t.id) for t in r.state.sides[me].towers.values()
+               if t.kind == "tower" and t.type_name == typ and t.id not in old]
+        if not new:
+            return None
+        nid = new[0]
+        t = r.state.sides[me].towers[nid]
+        acts = tuple(pre) + tuple(UpgradeTower(nid, path) for _ in range(tier - t.upgrade_seq.count(path)))
+        acts += (UseAbility(nid, slot),)
+        r2 = Rollout(state, gd)
+        for a in acts:
+            r2.submit(me, a)
+        r2.step(2)
+        t2 = r2.state.sides[me].towers.get(nid)
+        if t2 is None or t2.upgrade_seq.count(path) < tier:
+            return None
+        return acts
+    except Exception:  # noqa: BLE001 - no cycle from this state
+        return None
+
+
+def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float, loadout: Iterable[str] = (),
+                     rng: Any = None, min_shift: float = CYCLE_MIN_SHIFT, max_shift: float = CYCLE_MAX_SHIFT,
+                     max_n: int = CYCLE_MAX, min_damage: float = CYCLE_MIN_DAMAGE) -> list[Any]:
+    """[scan.cycle] (owner 2026-11-05: "have that as a defence option, quickly selling and rebuying the tower to
+    refresh ability ... slight position changes and timing randomness on each sell / rebuy") ``cycle:<type>#<id>``
+    rows: a standing tower at its ability tier (:func:`cycle_ability`) whose ability is not ready is sold, placed
+    again at a valid spot ``min_shift``..``max_shift`` units from the sold spot (random among valid draws), tiered to
+    the ability and fired; ``cycle:<type>`` rows: a loadout ability tower not standing, placed at its best spot
+    (``reactions.placement_candidates``), tiered, fired. Cost = the place + tiers - the sale (``reactions.sell_values``).
+    At most ``max_n`` rows (``scan.cycle_max``). The forks apply them at the fork point like any candidate."""
+    import math
+    import random
+
+    from bloonsim.decision.reactions import placement_candidates, sell_values
+    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.engine.abilities import ability_ready
+    from bloonsim.match.actions import PlaceTower, SellTower
+
+    rng = rng if rng is not None else random.Random(int(state.tick))
+    pm = float(gd.rules.price_modifier)
+    out: list[Any] = []
+    towers = state.sides[me].towers
+    sells = dict(sell_values(state, gd, me, {t.type_name for t in towers.values()}))
+
+    def price(typ: str, path: int, have: int, tier: int) -> float:
+        td = gd.towers[typ]
+        return pm * (float(td.base_cost) + sum(float(p) for p in td.upgrade_prices[path][:tier]))
+
+    standing = set()
+    for tid, t in sorted(towers.items()):
+        if len(out) >= max_n:
+            break
+        if getattr(t, "kind", "tower") != "tower":
+            continue
+        ab = cycle_ability(gd, t.type_name, min_damage)
+        if ab is None:
+            continue
+        path, tier, slot = ab
+        if t.upgrade_seq.count(path) < tier:
+            continue
+        standing.add(t.type_name)
+        tw = t.weapons[slot] if slot < len(t.weapons) else None
+        if tw is not None and ability_ready(t, slot):
+            continue  # ready: the ``abilities`` candidate fires it without a sale
+        cost = price(t.type_name, path, 0, tier) - float(sells.get(int(tid), 0.0))
+        if cost > float(cap) + 1e-9:
+            continue
+        x0, y0 = float(t.x), float(t.y)
+        for _try in range(32):
+            # the sold footprint still blocks its own tick: draws within the bound first, then wider rings
+            r = rng.uniform(float(min_shift), float(max_shift) * (1 + _try // 8))
+            a = rng.uniform(0.0, 2.0 * math.pi)
+            pre = (SellTower(int(tid)), PlaceTower(t.type_name, x0 + r * math.cos(a), y0 + r * math.sin(a)))
+            acts = _probe_cycle(state, me, gd, pre, t.type_name, path, tier, slot)
+            if acts is not None:
+                out.append(DefenceCandidate(actions=acts, cost=max(0.0, cost), kind="extra",
+                                            label=f"cycle:{t.type_name.replace('Monkey', '')[:6]}#{tid}"))
+                break
+    for typ in loadout:
+        if len(out) >= max_n or typ in standing:
+            continue
+        ab = cycle_ability(gd, typ, min_damage)
+        if ab is None:
+            continue
+        path, tier, slot = ab
+        cost = price(typ, path, 0, tier)
+        if cost > float(cap) + 1e-9:
+            continue
+        pc = placement_candidates(state, gd, me, (typ,))
+        if not pc:
+            continue
+        acts = _probe_cycle(state, me, gd, (pc[0][1],), typ, path, tier, slot)
+        if acts is not None:
+            out.append(DefenceCandidate(actions=acts, cost=cost, kind="extra", label=f"cycle:{typ.replace('Monkey', '')[:6]}"))
+    return out
+
+
 def prefers_tower(c: Any, tower: str) -> bool:
     """[eco-first] A scan candidate whose purchases are all placements of ``tower`` (the line's next place step)."""
     from bloonsim.match.actions import PlaceTower
