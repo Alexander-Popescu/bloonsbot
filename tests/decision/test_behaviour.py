@@ -240,15 +240,25 @@ def test_alt_plan_order_changes_fork_order_not_the_kill_verdict(gd):
                   reactions=("tower_boost", "red_hot_spikes", "sell_buy", "income"), reaction_delay=72, places=True,
                   defender_forks=3, refine_forks=0)
         q = Query.run(ms, QuerySpec("KILL", kw, Budget(24, 60000), query_id=f"KILL@{ms.tick}"), gd=gd, behaviour=b)
-        out[name] = ([p.key for p in plans], q)
+        out[name] = ([p.key for p in plans], q, plans)
         assert all(r.versions["behaviour_hash"] == b.hash for r in q.fork_records)
     assert out["default"][0] != out["alt"][0] and set(out["default"][0]) != set()
     assert out["default"][1].answer.verdict == out["alt"][1].answer.verdict
     # the fork order follows the plan order: the first forked plan (the baseline fork has none) is the first of
-    # each list
+    # each list that is not pruned as a drip (T2: sends spanning longer than the pros' burst window are never
+    # forked; the alt order puts 40xPinkSpaced1 first, a drip)
+    from bloonsim.decision.humanreact import load_responses
+
+    window = int((load_responses() or {}).get("burst_window_ticks") or 0)
+
+    def rush(p):
+        return window <= 0 or len(p.purchase_ticks) < 2 or \
+            int(p.purchase_ticks[-1]) - int(p.purchase_ticks[0]) <= window
+
     first = {k: next(r.question["plan"]["key"] for r in v[1].fork_records if r.question.get("plan"))
              for k, v in out.items()}
-    assert first["default"] == out["default"][0][0] and first["alt"] == out["alt"][0][0]
+    expected = {k: next(p.key for p in v[2] if rush(p)) for k, v in out.items()}
+    assert first == expected
 
 
 @pytest.mark.needs_game_data
