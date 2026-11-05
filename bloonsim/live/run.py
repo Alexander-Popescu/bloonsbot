@@ -460,13 +460,32 @@ class UIGame:
         """The game gone: the hard ``EXITED`` :class:`practice.Abort` (raised by the old navigator's check)."""
         self.nav.check_alive()
 
+    #: lobbies that closed before the match (the opponent left / a disconnect alert: e10_match9) re-entered at most
+    #: this many times; the game is never left for it (the owner's rule), only when no match came after all of them
+    LOBBY_RETRIES = 5
+
     def _into_match(self, loadout: Sequence[str] | None, first: Callable[[], Any], step: str) -> Any:
+        from bloonsim.live import practice as PR
+
         self._loadout = tuple(loadout or ())
-        r = self._goal(step, first)
-        self.nav.lobby_reached = True
-        self._goal("pick loadout", lambda: self.nav2.pick_loadout(list(self._loadout)))
-        self.nav.enter_match()
-        r = self._goal("wait match start", self.nav2.wait_match_start)
+        tries = 0
+        while True:
+            tries += 1
+            r = self._goal(step, first)
+            self.nav.lobby_reached = True
+            try:
+                self._goal("pick loadout", lambda: self.nav2.pick_loadout(list(self._loadout)))
+                self.nav.enter_match()
+                r = self._goal("wait match start", self.nav2.wait_match_start)
+            except PR.Abort as e:
+                closed = "the lobby closed" in str(e) or "opponent left" in str(e) or "declined" in str(e)
+                if not closed or self.nav.started or self.nav2.match_seen or tries >= self.LOBBY_RETRIES:
+                    raise
+                self.game.log.row("ui_lobby_closed_retry", step=step, tries=tries, why=str(e)[:200])
+                self.nav.exit_match("the lobby closed before the match: entering the arena again")
+                self.nav.lobby_reached = False
+                continue
+            break
         self.nav.started = True
         self.game.check_loadout(self._loadout)
         return r
