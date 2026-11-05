@@ -104,6 +104,38 @@ MODES = ("map",)
 #: everything with a parked hover aim). The live loadout choice skips rows holding one (``choice(exclude=)``, the
 #: ``live.run`` practice / arena default) and the live line never places one (``live.loop.LivePlayer.follow_loadout``)
 MANUAL_AIM_TOWERS = ("DartlingGun", "MortarTower")
+#: [t9-powers-loadout] the live power triple (``docs/decision/OVERHAUL_PLAN_2026-11-05.md`` T9; E10 match 6 lost
+#: r18 with Monkey Glue / Eco Boost / Improved Boost: no power that pops a MOAB). One per category (MaximumPowers 3,
+#: one per category): Tower = Tower Boost (the MOAB answer; pro data ``power_use.json``: 205 holders, 268 uses);
+#: Track = Red Hot Spikes (the most used defensive power: 206 holders, 440 uses; Lightning Bolts 177 / 422 is the
+#: same category, so one of them only); Bloon = Improved Bloon Boost (kept for the rush bursts, ``live.enact``
+#: ``is_bloon_boost``). Eco Boost goes (the Economy category has no slot left). The arena lobby does not change
+#: powers (profile-level: the POWERS & TOWERS menu's powers loadout); the lobby reads them back against this
+LIVE_POWERS = ("TowerPower_Boost", "TrackPower_RedHotSpikes", "BloonPower_ImprovedBoost")
+#: the most powers a loadout holds (``MaximumPowers``, Default.mode)
+MAX_POWERS = 3
+
+
+def power_category(power: str) -> str:
+    """``"TowerPower_Boost"`` -> ``"TowerPower"`` (the type name's category prefix)."""
+    p = str(power)
+    if "_" not in p or not p.split("_", 1)[0].endswith("Power"):
+        raise ValueError(f"power {p!r}: not a <Category>Power_<Name> type name")
+    return p.split("_", 1)[0]
+
+
+def check_powers(powers: Iterable[str]) -> tuple[str, ...]:
+    """The power loadout as given, refused when it holds more than :data:`MAX_POWERS`, a power twice or two of one
+    category (the game's one-per-category rule)."""
+    ps = tuple(str(p) for p in powers if str(p).strip())
+    if len(ps) > MAX_POWERS:
+        raise ValueError(f"powers {list(ps)}: at most {MAX_POWERS}")
+    cats = [power_category(p) for p in ps]
+    if len(set(ps)) != len(ps):
+        raise ValueError(f"powers {list(ps)}: a power named twice")
+    if len(set(cats)) != len(cats):
+        raise ValueError(f"powers {list(ps)}: two powers of one category ({cats})")
+    return ps
 
 
 # ----------------------------------------------------------------------------------------------------------------

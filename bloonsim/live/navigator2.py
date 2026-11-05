@@ -885,11 +885,21 @@ class Slot:
         self.tower = tower
 
 
+#: a power type name inside a widget's name / text (``TowerPower_Boost``)
+_POWER_NAME = re.compile(r"\b[A-Z][A-Za-z]*Power_[A-Za-z0-9]+\b")
+
+
 class PickLoadout(Goal):
     name = "pick_loadout"
     ends_on_disconnect = True
 
-    def __init__(self, nav: "Navigator2", towers: Sequence[str]) -> None:
+    def __init__(self, nav: "Navigator2", towers: Sequence[str], powers: Sequence[str] = ()) -> None:
+        from bloonsim.decision.loadouts import check_powers
+
+        #: [t9-powers-loadout] the powers wanted (read back only: the arena lobby builds no power picker, the
+        #: powers loadout is the profile's, set in POWERS & TOWERS; :meth:`_read_powers`)
+        self.powers_wanted = check_powers(powers)
+        self.powers_seen: list[str] | None = None
         wanted = [check_tower(t) for t in towers if str(t).strip()]
         if len(wanted) > nav.cfg.loadout_size:
             raise ValueError(f"loadout {wanted}: at most {nav.cfg.loadout_size} towers")
@@ -922,7 +932,45 @@ class PickLoadout(Goal):
     def detail(self) -> dict[str, Any]:
         return {"wanted": list(self.wanted), "picked": list(self.picked), "attempts": dict(self.attempts),
                 "gave_up": list(self.gave_up), "readied": self.readied, "ready_clicks": self.ready_clicks,
-                "unpicks": self.unpicks, "forced": self.forced, "history": list(self.history)}
+                "unpicks": self.unpicks, "forced": self.forced, "history": list(self.history),
+                **self.powers_detail()}
+
+    def powers_detail(self) -> dict[str, Any]:
+        """The power read-back: wanted, what the lobby's power slots show (None: no power slot widget read), the
+        wanted ones they lack, and the note for the owner (a mismatch never blocks READY: the lobby cannot change
+        powers, the profile's powers loadout can)."""
+        seen = self.powers_seen
+        missing = [p for p in self.powers_wanted if seen is None or p not in seen]
+        if not self.powers_wanted:
+            note = ""
+        elif seen is None:
+            note = "no power slot read in the lobby: the powers are the profile's loadout (POWERS & TOWERS)"
+        elif missing:
+            note = (f"the profile's powers {seen} lack {missing}: set them in POWERS & TOWERS (the lobby has no "
+                    f"power picker)")
+        else:
+            note = "the lobby's power slots show every wanted power"
+        return {"powers_wanted": list(self.powers_wanted), "powers_seen": None if seen is None else list(seen),
+                "powers_missing": missing, "powers_note": note}
+
+    def _read_powers(self, ws: Sequence[Any]) -> list[str] | None:
+        """The powers the lobby's power slots show (``power_slot`` widgets left to right: the power type name in
+        ``extra.power`` or as a ``<Category>Power_<Name>`` word of the name / text); None: no slot shows one."""
+        locs = self.nav.cat.locs("power_slot")
+        out: list[tuple[float, str]] = []
+        for w in ws:
+            if not getattr(w, "visible", True) or not any(l.matches(w) for l in locs):
+                continue
+            ex = getattr(w, "extra", None) or {}
+            p = ex.get("power") if isinstance(ex, dict) else None
+            if not p:
+                m = _POWER_NAME.search(f"{getattr(w, 'name', '') or ''} {getattr(w, 'text', '') or ''}")
+                p = m.group(0) if m else None
+            if p and all(p != q for _x, q in out):
+                out.append((rect_xywh(w.rect)[0], str(p)))
+        if not out:
+            return None
+        return [p for _x, p in sorted(out)]
 
     def _ok(self) -> bool:
         return self.readied and set(self.wanted) <= {t for t in self.picked if t}
@@ -960,6 +1008,9 @@ class PickLoadout(Goal):
         ws = nav.scope(snap, c)
         slots = nav._slots(ws)
         self.picked = [s.tower for s in slots]
+        seen = self._read_powers(ws)
+        if seen is not None:
+            self.powers_seen = seen
         if self.readied:
             w = nav._find_any(ws, nav.cat.locs("ready"))
             if w is not None and clickable(w) and now - (self.ready_t or now) > cfg.ready_verify_s \
@@ -1205,8 +1256,14 @@ class Navigator2:
     def enter_arena(self, room_name: str) -> GoalResult:
         return self._goal(EnterArena(self, room_name))
 
-    def pick_loadout(self, towers: Sequence[str]) -> GoalResult:
-        return self._goal(PickLoadout(self, towers))
+    def pick_loadout(self, towers: Sequence[str], powers: Sequence[str] | None = None) -> GoalResult:
+        """Pick ``towers`` by name with read-back, then READY; ``powers`` (default ``loadouts.LIVE_POWERS``) are read
+        back from the lobby's power slots into the result's detail (``powers_*``), never clicked."""
+        if powers is None:
+            from bloonsim.decision.loadouts import LIVE_POWERS
+
+            powers = LIVE_POWERS
+        return self._goal(PickLoadout(self, towers, powers))
 
     def enter_practice(self) -> GoalResult:
         return self._goal(EnterPractice(self))
