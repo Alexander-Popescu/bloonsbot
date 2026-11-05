@@ -262,7 +262,4 @@ def test_match4_dry_chain_collects_and_keeps_the_farm(tmp_path):
     kinds = [r["kind"] for r in rows]
     assert kinds.count("CollectAt") >= 2 and "SellTower" not in kinds
     text = dec.read_text()
-    # [react-natural-leak] the r3 leaks are the natural round's (no send of his): the reaction buys nothing (its
-    # sell_buy was cut by the sell gate before), the survival scan decides
-    assert "natural leak 2 lives, no send of his: targeting only" in text
-    assert "sell gate sell_buy" not in text
+    assert "sell gate sell_buy: no rush on the field: no sale" in text

@@ -1507,6 +1507,10 @@ class ReactionPolicy:
                     continue  # already issued in this response (re-armed during it)
                 if getattr(self, "eco_only", False) and not (
                         r.actions and all(type(a).__name__ == "SetTargeting" for a in r.actions)):
+                    if natural:  # [react-natural-leak] the sell gate's own note stays (nothing is bought)
+                        g_why = self.gated(r, avail)[2]
+                        if g_why:
+                            self.log.append(PolicyLog(t, f"sell gate {r.key}: {g_why}"))
                     self.log.append(PolicyLog(t, f"eco stream: {r.key} not bought"))
                     skipped.add(r.key)
                     continue
