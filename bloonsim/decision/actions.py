@@ -248,6 +248,16 @@ class FixNeed:
     done: int = 0  # actions (or plan steps) issued so far
     spent: float = 0.0  # cash committed to it so far
     state: str = "new"  # "new" | "hold" | "buy"
+    #: [scan.cycle / new-tower chains] a placement's follow-ups name the tower the candidate's own PlaceTower makes
+    #: (its fork's probe id): probe id -> the index of that PlaceTower (None: not computed yet), probe id -> (the
+    #: issued PlaceTower, issue tick, own tower ids standing then), probe id -> the real id once the Observation shows
+    #: it (``SearchPlayer._fix_ref_action``)
+    ref_of: dict[int, int] | None = None
+    ref_place: dict[int, tuple[Any, int, frozenset]] = field(default_factory=dict)
+    refs: dict[int, int] = field(default_factory=dict)
+    #: [scan.cycle live] the sampled gap (ticks) before each part (``HumanGaps.cycle_plan``); the last part's tick
+    gaps: tuple[int, ...] = ()
+    last_tick: int = -1
 
     @property
     def gate(self) -> GateRef:
@@ -368,8 +378,15 @@ class FixAction(MacroAction):
                 break
         else:
             towers = {t.id: t for t in p._my_towers(obs)}
+            ref = getattr(p, "_fix_ref_action", None)
             while o.done < len(c.actions):
                 a = c.actions[o.done]
+                if ref is not None:
+                    # [scan.cycle] a follow-up of the candidate's own placement gets the placed tower's real id
+                    # (None: not on the field yet, or the sampled gap not over: wait)
+                    a = ref(obs, o, a)
+                    if a is None:
+                        break
                 if type(a).__name__ in ("ActivatePower", "UseAbility"):
                     # [dec-powers] the scan's free hold (a power use, the ready abilities): no cash, issued at once
                     # (an ability set goes out together)
@@ -400,6 +417,8 @@ class FixAction(MacroAction):
                 o.done += 1
                 break
         o.spent += sum(q.cost for q in out[n_out:])
+        if len(out) > n_out:
+            o.last_tick = int(obs.tick)  # [scan.cycle live] the next part's sampled gap counts from here
         return [q.action for q in out[n_out:]]
 
     @classmethod

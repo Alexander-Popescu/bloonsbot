@@ -2093,14 +2093,62 @@ def cycle_ability(gd: "GameData", tower_type: str, min_damage: float = CYCLE_MIN
     return None
 
 
+def _ability_ready_any(side: Any, gd: "GameData", t: Any, slot: int, ready: Any) -> bool:
+    """The tower's ability ``slot`` is ready: its own weapon, else (Ace Ground Zero, Heli) its aircraft's
+    (``engine.abilities.aircraft_user``: the first ready aircraft of the slot)."""
+    from bloonsim.engine.abilities import _ability_slots_of, aircraft_user
+    from bloonsim.engine.towers import spec as _spec
+
+    try:
+        own = _ability_slots_of(_spec(gd, t).weapons)
+    except Exception:  # noqa: BLE001 - the tower's weapons as they stand
+        own = (slot,) if slot < len(t.weapons) and t.weapons[slot] is not None else ()
+    if own:  # the use_ability route: the tower's own ability slots first
+        return slot in own and bool(ready(t, slot))
+    try:
+        u = aircraft_user(side, gd, t, slot)
+    except Exception:  # noqa: BLE001 - no aircraft route: not ready
+        return False
+    return u is not None and bool(ready(u[0], u[1])) and bool(getattr(u[0], "enabled", True))
+
+
+_ABILITY_ICONS: dict[int, dict[str, tuple[str, ...]]] = {}
+
+
+def cycle_live_refusal(gd: "GameData", tower_type: str) -> str:
+    """[scan.cycle live] Why the UI enactor cannot fire ``tower_type``'s ability (its UseAbility path clicks the HUD
+    CAbilityButton whose sprite is one of the type's AbilityIcons.json icons: ``enact_ui.ability_button``); "" = it
+    can (the button's extra["ability_ready"] is read at click time)."""
+    table = _ABILITY_ICONS.get(id(gd))
+    if table is None:
+        table = {}
+        try:
+            from bloonsim.ui.catalog import make_catalog
+
+            items = (make_catalog(gd).raw("ScreenDefinitions/AbilitySelectionScreen/AbilityIcons.json")
+                     or {}).get("Items") or {}
+            for k, rows in items.items():
+                table[str(k)] = tuple(str(r[f]) for r in rows for f in ("Icon", "AltIcon") if r.get(f))
+        except Exception:  # noqa: BLE001 - no data file: no button to find
+            table = {}
+        _ABILITY_ICONS[id(gd)] = table
+    if not table.get(tower_type):
+        return f"no HUD ability icon for {tower_type} (AbilityIcons.json): the enactor cannot find its button"
+    return ""
+
+
 def _probe_cycle(state: "MatchState", me: int, gd: "GameData", pre: tuple, typ: str, path: int, tier: int,
-                 slot: int) -> tuple | None:
+                 slot: int | None, grant: float = 0.0) -> tuple | None:
     """The cycle's full action tuple with the rebuilt tower's id (a two-tick probe on a clone: the place lands, the
-    tiers and the ability are accepted), else None (an invalid spot / an unaffordable tier)."""
+    tiers and the ability are accepted), else None (an invalid spot / an unaffordable tier). ``slot`` None: no
+    ability (a new-tower chain: :func:`new_tower_chains`). The follow-ups carry the clone's id of the placed tower;
+    the fix rung binds it to the real one once the placement shows (``SearchPlayer._fix_ref_action``)."""
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import UpgradeTower, UseAbility
 
     try:
+        if grant > 0.0:  # the table's budget counts income / sales the cash on hand does not hold yet
+            state = _granted(state, me, max(0.0, float(grant) - float(state.players[me].cash)))
         r = Rollout(state, gd)
         old = set(r.state.sides[me].towers)
         for a in pre:
@@ -2113,7 +2161,8 @@ def _probe_cycle(state: "MatchState", me: int, gd: "GameData", pre: tuple, typ: 
         nid = new[0]
         t = r.state.sides[me].towers[nid]
         acts = tuple(pre) + tuple(UpgradeTower(nid, path) for _ in range(tier - t.upgrade_seq.count(path)))
-        acts += (UseAbility(nid, slot),)
+        if slot is not None:
+            acts += (UseAbility(nid, slot),)
         r2 = Rollout(state, gd)
         for a in acts:
             r2.submit(me, a)
@@ -2142,6 +2191,7 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
     from bloonsim.decision.reactions import placement_candidates, sell_values
     from bloonsim.decision.search import DefenceCandidate
     from bloonsim.engine.abilities import ability_ready
+    from bloonsim.engine.placement import can_place
     from bloonsim.match.actions import PlaceTower, SellTower
 
     rng = rng if rng is not None else random.Random(int(state.tick))
@@ -2167,19 +2217,29 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
         if t.upgrade_seq.count(path) < tier:
             continue
         standing.add(t.type_name)
-        tw = t.weapons[slot] if slot < len(t.weapons) else None
-        if tw is not None and ability_ready(t, slot):
+        if _ability_ready_any(state.sides[me], gd, t, slot, ability_ready):
             continue  # ready: the ``abilities`` candidate fires it without a sale
         cost = price(t.type_name, path, 0, tier) - float(sells.get(int(tid), 0.0))
         if cost > float(cap) + 1e-9:
             continue
         x0, y0 = float(t.x), float(t.y)
-        for _try in range(32):
-            # the sold footprint still blocks its own tick: draws within the bound first, then wider rings
-            r = rng.uniform(float(min_shift), float(max_shift) * (1 + _try // 8))
+        probes = 0
+        for _try in range(96):
+            # the sold footprint still blocks its own tick: draws within the bound first, then wider rings; the
+            # map's mask / overlap check (engine.placement.can_place) filters a draw before the clone probe
+            r = rng.uniform(float(min_shift), float(max_shift) * (1 + _try // 24))
             a = rng.uniform(0.0, 2.0 * math.pi)
-            pre = (SellTower(int(tid)), PlaceTower(t.type_name, x0 + r * math.cos(a), y0 + r * math.sin(a)))
-            acts = _probe_cycle(state, me, gd, pre, t.type_name, path, tier, slot)
+            x1, y1 = x0 + r * math.cos(a), y0 + r * math.sin(a)
+            try:
+                if not can_place(state.sides[me], gd, state.config.map_name, t.type_name, x1, y1).ok:
+                    continue
+            except Exception:  # noqa: BLE001 - no cheap check: the probe decides
+                pass
+            probes += 1
+            if probes > 8:
+                break
+            pre = (SellTower(int(tid)), PlaceTower(t.type_name, x1, y1))
+            acts = _probe_cycle(state, me, gd, pre, t.type_name, path, tier, slot, grant=max(0.0, cost) + 1.0)
             if acts is not None:
                 out.append(DefenceCandidate(actions=acts, cost=max(0.0, cost), kind="extra",
                                             label=f"cycle:{t.type_name.replace('Monkey', '')[:6]}#{tid}"))
@@ -2197,10 +2257,53 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
         pc = placement_candidates(state, gd, me, (typ,))
         if not pc:
             continue
-        acts = _probe_cycle(state, me, gd, (pc[0][1],), typ, path, tier, slot)
+        acts = _probe_cycle(state, me, gd, (pc[0][1],), typ, path, tier, slot, grant=cost + 1.0)
         if acts is not None:
             out.append(DefenceCandidate(actions=acts, cost=cost, kind="extra", label=f"cycle:{typ.replace('Monkey', '')[:6]}"))
     return out
+
+
+def new_tower_chains(state: "MatchState", me: int, gd: "GameData", *, cap: float, loadout: Iterable[str] = (),
+                     exclude: Iterable[str] = (), max_tier: int = 4, max_n: int = 8) -> list[Any]:
+    """[scan.lethal_table] New-tower tier chains (the open item of e10_match15 fix 5): each loadout tower type not in
+    ``exclude`` placed at its best spot (``reactions.placement_candidates``) and tiered on one path to its deepest
+    legal tier <= ``max_tier`` within ``cap`` (place + tiers at the game's prices), probed on a clone
+    (:func:`_probe_cycle`, no ability); ``new:<type>-><p1><p2>`` rows, deepest first, at most ``max_n``. The tiers
+    name the placed tower by the clone's id; the fix rung binds it to the real tower once it shows."""
+    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.decision.search import DefenceCandidate
+
+    pm = float(gd.rules.price_modifier)
+    ex = set(exclude)
+    rows: list[tuple[int, float, Any]] = []
+    for typ in loadout:
+        td = gd.towers.get(typ)
+        if typ in ex or td is None or not td.legal_combos:
+            continue
+        pc = None
+        for path in (0, 1):
+            for tier in range(int(max_tier), 2, -1):
+                combo = [0, 0]
+                combo[path] = tier
+                if tuple(combo) not in td.legal_combos:
+                    continue
+                cost = pm * (float(td.base_cost) + sum(float(p) for p in td.upgrade_prices[path][:tier]))
+                if cost > float(cap) + 1e-9:
+                    continue
+                if pc is None:
+                    pc = placement_candidates(state, gd, me, (typ,)) or []
+                if not pc:
+                    break
+                acts = _probe_cycle(state, me, gd, (pc[0][1],), typ, path, tier, None, grant=cost + 1.0)
+                if acts is not None:
+                    rows.append((tier, cost, DefenceCandidate(
+                        actions=acts, cost=cost, kind="extra",
+                        label=f"new:{typ.replace('Monkey', '')[:6]}->{combo[0]}{combo[1]}")))
+                    break
+            if pc == []:
+                break
+    rows.sort(key=lambda r: (-r[0], -r[1]))
+    return [c for _t, _c, c in rows[: max(0, int(max_n))]]
 
 
 def prefers_tower(c: Any, tower: str) -> bool:

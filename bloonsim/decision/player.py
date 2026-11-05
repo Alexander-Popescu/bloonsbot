@@ -3189,8 +3189,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         dearest table candidate: every tower's tier-1..4 chain of both paths within ``cap`` (``vulnfinder.path_chains``
         max_steps 4) and the pairs of two towers' deepest chains reaching tier >= ``SCAN_MOAB_TIER`` within ``cap``,
         deepest pair first, at most ``scan.lethal_table_cap`` new rows (the sells stay last: ``scan_fix``'s sell
-        stage). One ``scan.lethal_table`` rule line with the count and the cut. New-tower chains are not built (a
-        placement's tower id is unknown before the fork). Off with ``scan.lethal_table`` off (absent)."""
+        stage). One ``scan.lethal_table`` rule line with the count and the cut. ``scan.lethal_new_chains``: new-tower
+        tier chains first (``vulnfinder.new_tower_chains``; the fix rung binds the placed tower: :meth:`_fix_ref_action`). Off with ``scan.lethal_table`` off (absent)."""
         if not bool(self._scan_param("lethal_table", False)):
             return cands
         dear = max((float(c.cost) for c in cands if float(c.cost) > 0.0), default=0.0)
@@ -3208,6 +3208,20 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         except Exception as e:  # noqa: BLE001 - the table as before
             self._note(f"tick {obs.tick}: scan lethal table: {type(e).__name__}: {e}")
             return cands
+        n_new_towers = 0
+        if bool(self._scan_param("lethal_new_chains", False)):
+            # new-tower tier chains: place + tiers naming the placed tower (bound by the fix rung: _fix_ref_action)
+            from bloonsim.decision.vulnfinder import new_tower_chains
+
+            try:
+                nt = new_tower_chains(belief, me, gd, cap=float(cap), loadout=tuple(self._new_tower_types()),
+                                      exclude=self.cfg.defence.economy_towers,
+                                      max_n=int(self._scan_param("lethal_new_chains_max", 4)))
+            except Exception as e:  # noqa: BLE001 - the table without them
+                self._note(f"tick {obs.tick}: scan new-tower chains: {type(e).__name__}: {e}")
+                nt = []
+            n_new_towers = len(nt)
+            chains = list(nt) + list(chains)
         seen = {tuple(sorted(repr(a) for a in c.actions)) for c in cands}
         new: list[Any] = []
         for c in chains:
@@ -3218,6 +3232,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         deepest: dict[tuple[int, int], Any] = {}  # (tower id, path) -> its longest chain
         for c in chains:
             a0 = c.actions[0]
+            if isinstance(a0, PlaceTower):
+                continue  # a new-tower chain: no pair (its tiers name the clone's id)
             key = (int(getattr(a0, "tower_id", -1)), int(getattr(a0, "path", -1)))
             if key not in deepest or len(c.actions) > len(deepest[key].actions):
                 deepest[key] = c
@@ -3249,9 +3265,31 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         rows = new + [c for _t, _c, c in pairs]
         kept, cut = rows[:room], max(0, len(rows) - room)
         rule_note(self, obs, "scan.lethal_table", f"lethal table: {len(cands) + len(kept)} candidates "
-                                                  f"({len(new)} chains, {len(pairs)} pairs added, cash ${cash:.0f} > "
+                                                  f"({len(new)} chains ({n_new_towers} new-tower), {len(pairs)} pairs "
+                                                  f"added, cash ${cash:.0f} > "
                                                   f"2 x ${dear:.0f}), cut {cut} by cap {room}")
         return list(cands) + kept
+
+    def _cycle_live_rows(self, obs: "Observation", rows: list[Any]) -> list[Any]:
+        """[scan.cycle live] The cycle rows the live loop may fork: none without ``scan.cycle_live``; a row whose
+        ability the UI enactor cannot fire (UseAbility refused as unsupported this match, or no HUD ability icon for
+        the tower type: ``vulnfinder.cycle_live_refusal``) is refused with one ``scan.cycle`` line per type."""
+        from bloonsim.decision.actions import rule_note
+        from bloonsim.decision.vulnfinder import cycle_live_refusal
+
+        if not bool(self._scan_param("cycle_live", False)):
+            return []
+        keep: list[Any] = []
+        for c in rows:
+            place = next((a for a in c.actions if isinstance(a, PlaceTower)), None)
+            typ = place.tower if place is not None else ""
+            why = ("UseAbility refused as unsupported this match" if "UseAbility" in self.enact.unsupported
+                   else cycle_live_refusal(self._gd_(), typ))
+            if why:
+                rule_note(self, obs, "scan.cycle", f"{c.label} refused live: {why}", per_round=True)
+                continue
+            keep.append(c)
+        return keep
 
     def _scan_launch(self, obs: "Observation", cur: Any, cash: float) -> None:
         """The scan's purchase search (a ``scan`` think, :func:`.thinks.run_scan`)."""
@@ -3303,8 +3341,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             except Exception as e:  # noqa: BLE001 - the scan without cycle rows
                 self._note(f"tick {obs.tick}: scan cycle: {type(e).__name__}: {e}")
                 cyc = []
-            if self.enact.active and not bool(self._scan_param("cycle_live", False)):
-                cyc = []  # sim-only until the enactor's ability button is verified for the rebuilt tower
+            if getattr(self.enact, "live", False):
+                cyc = self._cycle_live_rows(obs, cyc)
             for c in cyc:
                 self.orders.append(f"t{obs.tick} r{obs.round} scan.cycle: forked {c.label} ${c.cost:.0f} "
                                    f"({len(c.actions)} inputs)")
@@ -6349,6 +6387,99 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.spend_stats["fix_bought"] += 1
             self._option_row(obs, "end", "fix", fa.key, fa.gate, "bought", o.spent)
         return True
+
+    def _fix_ref_action(self, obs: "Observation", o: Any, a: "Action") -> "Action | None":
+        """[scan.cycle / new-tower chains] The fix need's next part with the real tower id (``FixAction.emit``): a
+        candidate's follow-ups (UpgradeTower / UseAbility / ...) after its own PlaceTower carry the fork's probe id of
+        the tower that placement makes. A follow-up waits (None) until the Observation shows the placed tower: an own
+        tower of the placement's type, first seen (``_tower_seen``) at or after the issue tick, not standing at the
+        issue, no ref naming it, within ``spot_px`` of the issued spot (nearest, ties by id); bound, it is kept in the
+        need and in ``_refs`` (``fix#<probe>``: the scripted ref machinery marks it dead when it goes). A placement that
+        never shows within twice the pending timeout ends the need's rest (one line). [scan.cycle live] a cycle need
+        (``cycle:`` label) on the live loop waits each part's sampled gap (:meth:`_cycle_gaps`) too."""
+        import dataclasses
+
+        from bloonsim.match.actions import SellTower
+        from bloonsim.players.scripted import PENDING_TIMEOUT_TICKS
+
+        c = o.cand
+        now = int(obs.tick)
+        towers = tuple(self._my_towers(obs))
+        if o.ref_of is None:
+            # a standing tower of another type under the probe id: the id was taken since the fork, still the ref
+            standing = {int(t.id): t.type_name for t in towers}
+            sold = {int(getattr(x, "tower_id", -1)) for x in c.actions if isinstance(x, SellTower)}
+            o.ref_of = {}
+            last_place = None
+            for i, x in enumerate(c.actions):
+                if isinstance(x, PlaceTower):
+                    last_place = i
+                    continue
+                tid = getattr(x, "tower_id", None)
+                if last_place is None or not isinstance(tid, int) or tid in sold:
+                    continue
+                if standing.get(tid, c.actions[last_place].tower) == c.actions[last_place].tower and tid in standing:
+                    continue
+                o.ref_of.setdefault(int(tid), last_place)
+            if str(c.label).startswith("cycle:") and getattr(self.enact, "live", False) and not o.gaps:
+                o.gaps = self._cycle_gaps(obs, c)
+        if o.gaps and o.done < len(o.gaps) and o.last_tick >= 0 and now - o.last_tick < int(o.gaps[o.done]):
+            return None  # [scan.cycle live] the sampled gap before this part is not over
+        if isinstance(a, PlaceTower):
+            for probe, i in o.ref_of.items():
+                if i == o.done:  # re-registered until it goes out: the last one is the emission
+                    o.ref_place[probe] = (a, now, frozenset(int(t.id) for t in towers))
+            return a
+        tid = getattr(a, "tower_id", None)
+        if not isinstance(tid, int) or tid not in o.ref_of:
+            return a
+        if type(a).__name__ == "UseAbility" and any(q.kind in ("place", "upgrade") for q in self._pending):
+            return None  # the placed tower's ability after its last tier's result
+        real = o.refs.get(tid)
+        if real is None:
+            reg = o.ref_place.get(tid)
+            if reg is None:
+                return None
+            pa, tick, before = reg
+            r = float(self.enact.k.get("spot_px", 12.0)) if hasattr(self.enact, "k") else 12.0
+            taken = set(self._refs.values()) | set(o.refs.values())
+            seen = getattr(self, "_tower_seen", {}) or {}
+            cands = [t for t in towers if t.type_name == pa.tower and int(t.id) not in before
+                     and int(t.id) not in taken and seen.get(int(t.id), now) >= tick
+                     and math.hypot(t.x - pa.x, t.y - pa.y) <= r]
+            if not cands:
+                if now - tick > 2 * PENDING_TIMEOUT_TICKS and not any(q.kind == "place" for q in self._pending):
+                    self.orders.append(f"t{now} r{obs.round} fix {c.label}: the placed {pa.tower} never showed at "
+                                       f"({pa.x:.0f}, {pa.y:.0f}); its {len(c.actions) - o.done} follow-ups dropped")
+                    o.done = len(c.actions)
+                return None
+            t = min(cands, key=lambda q: (math.hypot(q.x - pa.x, q.y - pa.y), q.id))
+            real = int(t.id)
+            o.refs[tid] = real
+            self._refs[f"fix#{c.label}#{tid}"] = real
+            self._note(f"tick {now}: fix {c.label} bound its placed {pa.tower} to tower {real} "
+                       f"({math.hypot(t.x - pa.x, t.y - pa.y):.1f} px from the issued spot)")
+        return dataclasses.replace(a, tower_id=real) if real != tid else a
+
+    def _cycle_gaps(self, obs: "Observation", cand: Any) -> tuple[int, ...]:
+        """[scan.cycle live] (owner 2026-11-05: "slight position changes and timing randomness on each sell /
+        rebuy") The cycle's per-part gaps in ticks from the pro gap tables (``HumanGaps.cycle_plan``, this match's
+        RNG), the first part's 0. The rebuy spot stays the fork's (already drawn at random 12-40 units from the sold
+        spot and probed valid: ``vulnfinder.cycle_candidates``). () on any error (the parts go one per decision)."""
+        try:
+            hg = getattr(self, "_cycle_human", None)
+            if hg is None:
+                import random
+
+                from bloonsim.screen.actuator import HumanGaps
+
+                hg = self._cycle_human = HumanGaps.load(rng=random.Random(int(obs.tick) * 7919 + int(obs.player)))
+            _acts, gaps = hg.cycle_plan(cand.actions)
+            dt = float(self._dt())
+            return (0,) + tuple(max(1, int(round(float(g) / dt))) for g in gaps[1:])
+        except Exception as e:  # noqa: BLE001 - no gaps: the parts as the decisions come
+            self._note(f"tick {obs.tick}: cycle gaps: {type(e).__name__}: {e}")
+            return ()
 
     def _action_cost(self, obs: "Observation", a: "Action", towers: dict) -> float | None:
         k = self.knowledge
