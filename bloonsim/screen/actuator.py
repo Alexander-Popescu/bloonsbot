@@ -36,6 +36,33 @@ sends pushed every later order 3-11 s back. The rules now:
 * ``close`` finishes every ticket: the ones the worker had not taken and the pending verifications get an
   ``"executor closed ..."`` result, so no order's row is lost (E10 match 2: 131 submitted, 130 rows).
 
+Human input timing (branch live-human-timing; owner 2026-11-04: "every input needs this treatment, bruh half a second
+between each send is not human at all ... you literally have real data"; earlier "dont send everything on the same
+tick"): every input an executor posts is spaced from the one before it by a gap sampled from the pro tables
+(``decision/human_timing.json`` key ``executor``, built by ``tools/timing_tables.py`` from the 285 pro replay matches;
+:class:`HumanGaps`), never a fixed constant:
+
+* each input ``Step`` names the gap before it (``Step.gap``: ``hud_field`` card -> field / select -> panel button /
+  power button -> field, ``send_repeat`` the same cell again, ``send_switch`` toggle / chevron / another cell,
+  ``target_repeat``, ``key`` an Escape after a click, ``hover`` the move -> click of a placement); the UI planner's
+  located gestures pace their inputs the same way (``live.enact_ui``). :class:`InputPacer` sleeps until the previous
+  input + the sampled gap (time spent planning or waiting for a panel counts toward it: a gap is a floor, the client's
+  own wait conditions stay as they are);
+* the first input of an order waits the *between-actions* gap: commit to commit, sampled from the pair of the previous
+  order and this one (``send_repeat`` for the same send set, ``send_switch`` another set, ``upgrade_repeat`` /
+  ``button_to_button`` / ``other_tower`` for upgrades, ``placement``, ``target_repeat``, else ``pair:A->B`` or the
+  pooled ``distinct``), less the order's own lead sub-step gap (``hud_field`` for a placement, a tower panel order or a
+  placed power), which is pre-sampled and then used for that sub-step; a gap the decision passes
+  (``submit(gap_s=...)`` or an action's ``gap_s`` attribute, ``dec-powers``) replaces the sampled total;
+* a total that would take the order past ``max_age_s`` is sampled from the table's part under the remaining age
+  (``AGE_HEADROOM_S`` kept), so the stale-drop rule is unchanged;
+* the one floor is :data:`INPUT_FLOOR_S` (one client tick): two inputs never share a tick;
+* every gap of an order is logged on its ticket (``ActionTicket.gaps``: kind, planned s, waited s, source), the
+  actuation rows carry them.
+
+``human=None`` (an ``ActionPlanner``'s default; ``live.actuate.MemoryActionPlanner`` and ``live.enact_ui`` default to
+the tables) keeps the layout era's ``Timing`` constants (offline / turn-based use and tests).
+
 Client behaviour that is not known for the real game (layout ``options``): ``use_hotkeys`` (Steam hotkeys
 1-4 towers, 5-7 powers, "," / "." upgrades, Backspace sell, Tab targeting; research/strategy/mechanics_tips.md),
 ``place_mode`` ("click": click shop then field; "drag": press on the shop button, release on the field),
@@ -45,13 +72,17 @@ moment as a send, so the executor serialises actions with a gap (``Timing.betwee
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import os
 import queue
+import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol, Sequence
+from pathlib import Path
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 import numpy as np
 
@@ -72,15 +103,316 @@ class Step:
     note: str = ""
     check: Callable[[Any], bool] | None = None  # verify: predicate on a fresh Estimate
     timeout: float = 0.0
+    gap: str | None = None  # an input step: the kind of the gap before it (HumanGaps); None: the order's first input
 
 
 @dataclass(frozen=True, slots=True)
 class Timing:
+    """The layout era's constants: used only where no :class:`HumanGaps` is given (``ActionPlanner.human`` None)."""
+
     after_click: float = 0.08
     after_key: float = 0.06
     between_actions: float = 0.12
     verify_timeout: float = 0.8
     verify_poll: float = 0.05
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# human input timing (module docstring)
+# ---------------------------------------------------------------------------------------------------------------
+#: the pro timing tables (``tools/timing_tables.py``; key ``executor``)
+HUMAN_TIMING_FILE = Path(__file__).resolve().parents[1] / "decision" / "human_timing.json"
+#: the quantile grid of an executor table (p5 .. p95 every 5 points)
+GAP_GRID: tuple[float, ...] = tuple(round(0.05 * i, 2) for i in range(1, 20))
+#: one client tick (the replay's net tick, 60 per second)
+TICK_S = 1.0 / 60.0
+#: the one floor between two inputs: one client tick: never two in one tick
+INPUT_FLOOR_S = TICK_S
+#: kept under ``max_age_s`` when a between-actions gap is drawn for an order (s)
+AGE_HEADROOM_S = 0.5
+#: gap kinds without a table of their own -> the table they sample. ``key`` (an Escape after a click): no
+#: measurement of its own, the same-button repeat (the fastest hand gap); ``first``: an order's first input when no
+#: between-actions gap applies (the pooled distinct-kinds table)
+GAP_ALIASES: dict[str, str] = {"key": "send_repeat", "first": "distinct"}
+#: an order's lead sub-step (its first gap inside the order), by action kind
+LEAD_GAP: dict[str, str] = {"PlaceTower": "hud_field", "UpgradeTower": "hud_field", "SellTower": "hud_field",
+                            "SetTargeting": "hud_field", "UseAbility": "hud_field", "WithdrawBank": "hud_field"}
+#: the step kinds that post an input
+INPUT_KINDS = frozenset({"move", "click", "down", "up", "key"})
+
+
+def session_rng() -> random.Random:
+    """A fresh RNG for one session, seeded from the wall clock and the process id (never a fixed seed: two sessions
+    never draw the same gaps or offsets)."""
+    return random.Random(time.time_ns() ^ (os.getpid() << 20))
+
+
+@dataclass(frozen=True)
+class GapTable:
+    """One measured gap distribution: ``q`` = its quantiles on :data:`GAP_GRID` (s). :meth:`sample` draws by inverse
+    CDF (linear between the grid points) with u uniform on [0.05, 0.95]: every sample lies in the table's p5 .. p95."""
+
+    kind: str
+    q: tuple[float, ...]
+    n: int = 0
+    source: str = ""
+
+    def quantile(self, u: float) -> float:
+        return float(np.interp(float(u), GAP_GRID, self.q))
+
+    def cdf(self, x: float) -> float:
+        return float(np.interp(float(x), self.q, GAP_GRID))
+
+    def sample(self, rng: random.Random, hi: float | None = None) -> float:
+        """A gap; ``hi``: drawn from the part of the table at or under ``hi`` (``hi`` itself when it is under p5).
+        The measured gaps are whole ticks (message arrival ticks), so the grid has flat runs: each draw is spread over
+        its tick (+- half a tick, :data:`TICK_S`), kept inside p5 .. p95 (and ``hi``)."""
+        top = GAP_GRID[-1]
+        if hi is not None:
+            if hi <= self.q[0]:
+                return float(hi)
+            top = min(top, self.cdf(hi))
+        x = self.quantile(rng.uniform(GAP_GRID[0], max(GAP_GRID[0], top))) + (rng.random() - 0.5) * TICK_S
+        return min(max(x, self.q[0]), self.q[-1] if hi is None else min(self.q[-1], float(hi)))
+
+
+_TABLES_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def load_executor_tables(path: str | Path | None = None) -> dict[str, Any]:
+    """The ``executor`` key of the timing tables file (cached per path)."""
+    p = str(Path(path) if path is not None else HUMAN_TIMING_FILE)
+    if p not in _TABLES_CACHE:
+        data = json.loads(Path(p).read_text(encoding="utf-8"))
+        ex = data.get("executor")
+        if not ex:
+            raise ValueError(f"{p}: no 'executor' tables (regenerate with tools/timing_tables.py)")
+        _TABLES_CACHE[p] = ex
+    return _TABLES_CACHE[p]
+
+
+class HumanGaps:
+    """The pro gap tables of one session (module docstring) and its RNG (:func:`session_rng` unless given).
+
+    ``sample(kind)`` -> s; ``between(prev, action)`` -> the table kind of the commit-to-commit gap from order ``prev``
+    to order ``action``; ``jitter`` -> the measured placement scatter (``place_jitter``: sigma per size class)."""
+
+    def __init__(self, tables: Mapping[str, Any], *, rng: random.Random | None = None,
+                 floor_s: float = INPUT_FLOOR_S, source: str = "") -> None:
+        self.rng = rng if rng is not None else session_rng()
+        self.floor_s = float(floor_s)
+        self.source = source
+        self.tables: dict[str, GapTable] = {}
+        self.jitter: dict[str, Any] = {}
+        for k, v in tables.items():
+            if k == "place_jitter":
+                self.jitter = dict(v)
+            elif isinstance(v, Mapping) and v.get("q"):
+                self.tables[k] = GapTable(k, tuple(float(x) for x in v["q"]), int(v.get("n", 0)),
+                                          str(v.get("source", "")))
+        if "distinct" not in self.tables:
+            raise ValueError("HumanGaps: no 'distinct' table (the pooled fallback)")
+
+    @classmethod
+    def load(cls, path: str | Path | None = None, *, rng: random.Random | None = None) -> "HumanGaps":
+        return cls(load_executor_tables(path), rng=rng, source=str(path or HUMAN_TIMING_FILE))
+
+    def table(self, kind: str) -> GapTable:
+        k = GAP_ALIASES.get(kind, kind)
+        t = self.tables.get(k)
+        if t is None and k.startswith("pair:"):
+            t = self.tables["distinct"]
+        if t is None:
+            raise KeyError(f"no gap table {kind!r}")
+        return t
+
+    def sample(self, kind: str, *, hi: float | None = None) -> float:
+        if kind == "hover":  # the move -> click of a placement: the client needs the cursor there for one frame
+            return self.floor_s
+        return max(self.floor_s, self.table(kind).sample(self.rng, hi))
+
+    @staticmethod
+    def between(prev: Any, action: Any) -> str:
+        """The table kind of the gap from order ``prev``'s commit to order ``action``'s (``pair:A->B`` falls back to
+        ``distinct`` in :meth:`table`)."""
+        a, b = type(prev).__name__, type(action).__name__
+        if a == b == "SendBloons":
+            same = (prev.bloonset, bool(prev.camo), bool(prev.regrow)) == \
+                   (action.bloonset, bool(action.camo), bool(action.regrow))
+            return "send_repeat" if same else "send_switch"
+        if a == b == "UpgradeTower":
+            if int(prev.tower_id) != int(action.tower_id):
+                return "other_tower"
+            return "upgrade_repeat" if int(prev.path) == int(action.path) else "button_to_button"
+        if a == b == "PlaceTower":
+            return "placement"
+        if a == b == "SetTargeting" and int(prev.tower_id) == int(action.tower_id):
+            return "target_repeat"
+        if a == b:
+            return "distinct"
+        return f"pair:{a}->{b}"
+
+    def lead(self, action: Any) -> str | None:
+        """The order's lead sub-step gap kind (:data:`LEAD_GAP`; a power with a field point or a target tower:
+        ``hud_field``)."""
+        k = type(action).__name__
+        if k == "ActivatePower":
+            placed = getattr(action, "x", None) is not None or getattr(action, "target_tower_id", None) is not None
+            return "hud_field" if placed else None
+        return LEAD_GAP.get(k)
+
+    def place_sigma(self, big: bool) -> float | None:
+        row = self.jitter.get("big" if big else "small") or {}
+        s = row.get("sigma")
+        return None if s is None else float(s)
+
+    def place_bound(self, big: bool) -> float | None:
+        """The jitter's radial bound: the measured scatter's p95 (a sample beyond it is drawn again)."""
+        row = self.jitter.get("big" if big else "small") or {}
+        s = row.get("radial_p95")
+        return None if s is None else float(s)
+
+
+class InputPacer:
+    """Spaces the inputs of an executor's orders (module docstring). One per executor; used on its worker thread.
+
+    ``begin(prev, action, ...)`` at an order's start; ``before(kind)`` right before each input (the first input of an
+    order waits the between-actions gap, every later one the gap of ``kind`` after the previous input); ``after()``
+    right after it. ``log``: the current order's gaps. ``human`` None: the ``Timing`` constants (legacy)."""
+
+    def __init__(self, human: Callable[[], Any], timing: Callable[[], Timing], clock: Callable[[], float],
+                 sleep: Callable[[float], None]) -> None:
+        self._human = human
+        self._timing = timing
+        self.clock = clock
+        self.sleep = sleep
+        self.last: float | None = None
+        self.prev: Any = None
+        self._cur: Any = None
+        self.not_before: float | None = None
+        self._first = False
+        self._settled = False
+        self.preset: dict[str, float] = {}
+        self.log: list[dict[str, Any]] = []
+
+    @property
+    def human(self) -> Any:
+        return self._human()
+
+    def _legacy(self, kind: str | None) -> float:
+        """The layout era's wait after an input of step kind ``kind`` (``Timing``; a timing object without the
+        attribute: ``Timing``'s default)."""
+        tm = self._timing()
+        v = {"key": "after_key", "move": 0.04, "down": 0.05}.get(kind or "", "after_click")
+        return float(getattr(tm, v, getattr(Timing(), v))) if isinstance(v, str) else float(v)
+
+    def begin(self, action: Any, *, gap_s: float | None = None, budget_s: float | None = None) -> None:
+        """A new order: its between-actions gap (commit to commit, less its pre-sampled lead sub-step) is set for its
+        first input; ``gap_s``: the decision's gap (replaces the sampled total); ``budget_s``: the order's remaining
+        age (the total is drawn under it)."""
+        self.log = []
+        self.preset = {}
+        self._first = True
+        self._settled = False
+        self.not_before = None
+        h = self.human
+        prev, self._cur = self.prev, action
+        if self.last is None or prev is None:
+            self.log.append({"gap": "between", "kind": None, "note": "no input before this order"})
+            return
+        if h is None:
+            first = float(getattr(self._timing(), "between_actions", Timing().between_actions))
+            self.not_before = self.last + first
+            self.log.append({"gap": "between", "kind": "legacy", "total_s": round(first, 4), "first_s": round(first, 4)})
+            return
+        kind = h.between(prev, action)
+        src = "decision" if gap_s is not None else "sampled"
+        truncated = False
+        if gap_s is not None:
+            total = max(h.floor_s, float(gap_s))
+        else:
+            hi = None if budget_s is None else max(h.floor_s, float(budget_s))
+            total = h.sample(kind, hi=hi)
+            truncated = hi is not None and h.table(kind).q[-1] > hi
+        lead = h.lead(action)
+        g_lead = h.sample(lead) if lead else 0.0
+        if lead:
+            self.preset[lead] = g_lead
+        first = max(h.floor_s, total - g_lead)
+        self.not_before = self.last + first
+        row = {"gap": "between", "kind": kind, "table": h.table(kind).kind, "total_s": round(total, 4),
+               "first_s": round(first, 4), "src": src}
+        if lead:
+            row.update(lead=lead, lead_s=round(g_lead, 4))
+        if truncated:
+            row["truncated_to_age_s"] = round(float(budget_s), 4)
+        self.log.append(row)
+
+    def take(self, kind: str) -> float:
+        """The gap of ``kind``: the order's pre-sampled lead when it is that kind (once), else a fresh sample."""
+        if kind in self.preset:
+            return self.preset.pop(kind)
+        h = self.human
+        return h.sample(kind) if h is not None else 0.0  # legacy: the wait came after the previous input
+
+    def settle(self, note: str = "") -> float:
+        """Wait the order's between-actions gap now, before the screen is read for its first input (a gesture that
+        locates its widget at click time); that input then goes without a further wait. Returns the s waited."""
+        if not self._first or self.not_before is None:
+            return 0.0
+        target, self.not_before = self.not_before, None
+        wait = max(0.0, target - self.clock())
+        if wait > 0.0:
+            self.sleep(wait)
+        self.log.append({"gap": "first", "step": note or "settle", "planned_s": round(target - (self.last or target), 4),
+                         "waited_s": round(wait, 4)})
+        self._settled = True
+        return wait
+
+    def before(self, kind: str | None = None, note: str = "") -> float:
+        """Wait before an input (returns the s waited)."""
+        now = self.clock()
+        if self._first and self._settled:  # the gap was waited before the screen read (settle)
+            self._first = self._settled = False
+            return 0.0
+        if self._first:
+            self._first = False
+            target = self.not_before
+            self.not_before = None
+            planned = None if target is None or self.last is None else target - self.last
+            row: dict[str, Any] = {"gap": "first", "step": note}
+        elif self.last is not None:
+            planned = self.take(kind or "first")
+            target = self.last + planned
+            row = {"gap": kind or "first", "step": note}
+        else:
+            return 0.0
+        wait = 0.0 if target is None else max(0.0, target - now)
+        if wait > 0.0:
+            self.sleep(wait)
+        if planned is not None:
+            row["planned_s"] = round(planned, 4)
+        row["waited_s"] = round(wait, 4)
+        self.log.append(row)
+        return wait
+
+    def after(self, input_kind: str | None = None) -> None:
+        """An input (step kind ``input_kind``) was posted: the next gap counts from now; the order is the ``prev``
+        of the next one (an order that posted nothing, dropped or refused, is not). Without tables (legacy) the
+        layout era's wait after the input is slept here, as its plans' wait steps did."""
+        self.last = self.clock()
+        self.prev = self._cur
+        if input_kind is not None and self.human is None:
+            w = self._legacy(input_kind)
+            if w > 0.0:
+                self.sleep(w)
+
+    def note(self, **kw: Any) -> None:
+        self.log.append(kw)
+
+    def take_log(self) -> list[dict[str, Any]]:
+        out, self.log = self.log, []
+        return out
 
 
 class InputBackend(Protocol):
@@ -138,6 +470,10 @@ class ActionPlanner:
     loadout: Sequence[str]
     powers: Sequence[str]
     timing: Timing = field(default_factory=Timing)
+    #: the pro gap tables (:class:`HumanGaps`); None: the ``timing`` constants (offline / turn-based use)
+    human: Any = None
+    #: the executor's :class:`InputPacer` (set by the executor): the UI planner's gestures pace their inputs on it
+    pacer: Any = field(default=None, repr=False, compare=False)
 
     @property
     def opt(self) -> dict:
@@ -157,20 +493,21 @@ class ActionPlanner:
             raise PlanError(f"layout {self.calib.layout.name!r} has no button {key!r}")
         return self.calib.geometry.canon_to_screen(*c)
 
-    def _press(self, key: str, hotkey: str | None, note: str) -> list[Step]:
+    def _press(self, key: str, hotkey: str | None, note: str, gap: str | None = None) -> list[Step]:
+        """One button press (its hotkey when the layout uses them); ``gap``: the gap kind before it."""
         if self.opt.get("use_hotkeys") and hotkey:
-            return [Step("key", key=hotkey, note=note), Step("wait", seconds=self.timing.after_key)]
-        return [Step("click", self.button_pt(key), note=note), Step("wait", seconds=self.timing.after_click)]
+            return [Step("key", key=hotkey, note=note, gap=gap)]
+        return [Step("click", self.button_pt(key), note=note, gap=gap)]
 
     def _deselect(self) -> list[Step]:
         mode = self.opt.get("deselect", "escape")
         if mode == "escape":
-            return [Step("key", key="escape", note="deselect"), Step("wait", seconds=self.timing.after_key)]
+            return [Step("key", key="escape", note="deselect", gap="key")]
         if mode == "click_empty":
             pt = self.opt.get("empty_point")
             if pt:
                 return [Step("click", self.calib.geometry.canon_to_screen(*self.calib.resolved.to_canon(
-                    (pt[0], pt[1], 0, 0))[:2]), note="deselect"), Step("wait", seconds=self.timing.after_click)]
+                    (pt[0], pt[1], 0, 0))[:2]), note="deselect", gap="hud_field")]
         return []
 
     def place_selects(self) -> bool:
@@ -186,8 +523,7 @@ class ActionPlanner:
 
     def _select(self, est: Any, tower_id: int) -> list[Step]:
         tv = self._tower(est, tower_id)
-        steps = [Step("click", self.field_pt(tv.x, tv.y), note=f"select tower {tower_id}"),
-                 Step("wait", seconds=self.timing.after_click)]
+        steps = [Step("click", self.field_pt(tv.x, tv.y), note=f"select tower {tower_id}", gap="hud_field")]
         if self.calib.layout.upgrade_closed_probe[0]:
             steps.append(Step("verify", note="upgrade panel open", timeout=self.timing.verify_timeout,
                               check=lambda e: e.hud is not None and e.hud.upgrade is not None and e.hud.upgrade.open))
@@ -223,13 +559,12 @@ class ActionPlanner:
             field_pt = self.field_pt(action.x, action.y)
             if self.opt.get("place_mode") == "drag" and not self.opt.get("use_hotkeys"):
                 src = self.button_pt(f"shop:{i}")
-                steps = [Step("down", src, note=f"pick {action.tower}"), Step("wait", seconds=0.05),
-                         Step("move", field_pt), Step("wait", seconds=0.05), Step("up", field_pt, note="drop")]
+                steps = [Step("down", src, note=f"pick {action.tower}"),
+                         Step("move", field_pt, gap="hud_field"), Step("up", field_pt, note="drop", gap="hover")]
             else:
                 steps = self._press(f"shop:{i}", HOTKEYS["shop"][i] if i < 4 else None, f"shop {action.tower}")
-                steps += [Step("move", field_pt), Step("wait", seconds=0.04),
-                          Step("click", field_pt, note=f"place at {action.x:.1f},{action.y:.1f}"),
-                          Step("wait", seconds=self.timing.after_click)]
+                steps += [Step("move", field_pt, gap="hud_field"),
+                          Step("click", field_pt, note=f"place at {action.x:.1f},{action.y:.1f}", gap="hover")]
             if self.place_selects():  # the placed tower's panel would cover the send panel / shop (layout option)
                 steps += self._deselect()
             steps.append(Step("verify", note=f"cash -{cost:.0f}", timeout=self.timing.verify_timeout,
@@ -245,7 +580,8 @@ class ActionPlanner:
             cost = float(td.upgrade_prices[action.path][tier]) * float(self.gd.rules.price_modifier)
             want = (tv.p1 + (action.path == 0), tv.p2 + (action.path == 1))
             steps = self._select(est, action.tower_id)
-            steps += self._press(f"up:{action.path}", HOTKEYS[f"up:{action.path}"], f"upgrade path {action.path + 1}")
+            steps += self._press(f"up:{action.path}", HOTKEYS[f"up:{action.path}"], f"upgrade path {action.path + 1}",
+                                 gap="hud_field")
             steps.append(Step("verify", note=f"tiers {want}", timeout=self.timing.verify_timeout,
                               check=lambda e, w=want, c0=cash0, c=cost: _tiers_are(e, w) or (
                                   e.observation.me.cash is not None
@@ -253,7 +589,7 @@ class ActionPlanner:
             return steps + self._deselect()
         if isinstance(action, SellTower):
             steps = self._select(est, action.tower_id)
-            steps += self._press("sell", HOTKEYS["sell"], "sell")
+            steps += self._press("sell", HOTKEYS["sell"], "sell", gap="hud_field")
             sv = self._tower(est, action.tower_id).sell_value or 0
             steps.append(Step("verify", note=f"cash +{sv}", timeout=self.timing.verify_timeout,
                               check=lambda e, c0=cash0, s=sv: e.observation.me.cash is not None
@@ -267,8 +603,9 @@ class ActionPlanner:
             cur = tv.targeting if tv.targeting in modes else modes[0]
             n = (modes.index(action.mode) - modes.index(cur)) % len(modes)
             steps = self._select(est, action.tower_id)
-            for _ in range(n):
-                steps += self._press("target", HOTKEYS["target"], "cycle targeting")
+            for k in range(n):
+                steps += self._press("target", HOTKEYS["target"], "cycle targeting",
+                                     gap="hud_field" if k == 0 else "target_repeat")
             if self.calib.layout.texts.get("targeting") is not None and n:
                 steps.append(Step("verify", note=f"targeting {action.mode}", timeout=self.timing.verify_timeout,
                                   check=lambda e, m=action.mode: e.hud is not None and e.hud.upgrade is not None
@@ -277,8 +614,7 @@ class ActionPlanner:
         if isinstance(action, SendBloons):
             steps: list[Step] = []
             if not self.opt.get("send_panel_always_open"):
-                steps += [Step("click", self.button_pt("send_panel"), note="open send menu"),
-                          Step("wait", seconds=self.timing.after_click)]
+                steps += [Step("click", self.button_pt("send_panel"), note="open send menu", gap="send_switch")]
             toggles = est.hud.toggles if est.hud is not None else {}
             locked = self.locked_toggles(obs)
             for key, want in (("camo", action.camo), ("regrow", action.regrow)):
@@ -293,8 +629,8 @@ class ActionPlanner:
                 if have is None and not want:
                     continue
                 if have is None or have != want:
-                    steps += [Step("click", self.button_pt(f"toggle:{key}"), note=f"{key} {'on' if want else 'off'}"),
-                              Step("wait", seconds=self.timing.after_click)]
+                    steps += [Step("click", self.button_pt(f"toggle:{key}"), note=f"{key} {'on' if want else 'off'}",
+                                   gap="send_switch")]
             opt = next((o for o in obs.send_menu if o.bloonset == action.bloonset), None)
             cost = float(opt.cost) if opt is not None else 0.0
             if opt is not None and action.camo and opt.camo_cost:
@@ -304,14 +640,14 @@ class ActionPlanner:
             # a paged send menu (layout option ``send_pages``: bloonset -> right-chevron clicks from page 0): page
             # there, click the cell, page back before the verification (a failed check still leaves page 0)
             page = int((self.opt.get("send_pages") or {}).get(action.bloonset, 0))
-            for _ in range(page):
-                steps += [Step("click", self.button_pt("send_page_right"), note="send menu next page"),
-                          Step("wait", seconds=self.timing.after_click)]
-            steps += [Step("click", self.button_pt(f"send:{action.bloonset}"), note=f"send {action.bloonset}"),
-                      Step("wait", seconds=self.timing.after_click)]
-            for _ in range(page):
-                steps += [Step("click", self.button_pt("send_page_left"), note="send menu previous page"),
-                          Step("wait", seconds=self.timing.after_click)]
+            for k in range(page):
+                steps += [Step("click", self.button_pt("send_page_right"), note="send menu next page",
+                               gap="send_switch" if k == 0 else "send_repeat")]
+            steps += [Step("click", self.button_pt(f"send:{action.bloonset}"), note=f"send {action.bloonset}",
+                           gap="send_switch")]
+            for k in range(page):
+                steps += [Step("click", self.button_pt("send_page_left"), note="send menu previous page",
+                               gap="send_switch" if k == 0 else "send_repeat")]
             if cost > 0:
                 steps.append(Step("verify", note=f"cash -{cost:.0f}", timeout=self.timing.verify_timeout,
                                   check=lambda e, c0=cash0, c=cost: e.observation.me.cash is not None
@@ -329,14 +665,12 @@ class ActionPlanner:
             if pd.placement_mode == "Tower":
                 if action.x is None or action.y is None:
                     raise PlanError("power needs a position")
-                steps += [Step("click", self.field_pt(action.x, action.y), note="place power"),
-                          Step("wait", seconds=self.timing.after_click)]
+                steps += [Step("click", self.field_pt(action.x, action.y), note="place power", gap="hud_field")]
             elif pd.placement_mode == "TargetTower":
                 if action.target_tower_id is None:
                     raise PlanError("power needs a target tower")
                 tv = self._tower(est, action.target_tower_id)
-                steps += [Step("click", self.field_pt(tv.x, tv.y), note="power target"),
-                          Step("wait", seconds=self.timing.after_click)]
+                steps += [Step("click", self.field_pt(tv.x, tv.y), note="power target", gap="hud_field")]
             if pr is not None and pr.cooldown_frac is not None:  # the button shows the fresh cooldown
                 steps.append(Step("verify", note="power on cooldown", timeout=self.timing.verify_timeout,
                                   check=lambda e, k=i: any(p.index == k and ((p.cooldown_frac or 0.0) > 0.5)
@@ -344,11 +678,13 @@ class ActionPlanner:
             return steps
         if isinstance(action, CollectAt):
             pt = self.field_pt(action.x, action.y)
-            return [Step("move", pt), Step("click", pt, note="collect"), Step("wait", seconds=self.timing.after_click)]
+            return [Step("move", pt), Step("click", pt, note="collect", gap="hover")]
         if isinstance(action, UseAbility):
-            return self._select(est, action.tower_id) + self._press("ability", None, "ability") + self._deselect()
+            return (self._select(est, action.tower_id) + self._press("ability", None, "ability", gap="hud_field")
+                    + self._deselect())
         if isinstance(action, WithdrawBank):
-            return self._select(est, action.tower_id) + self._press("withdraw", None, "withdraw") + self._deselect()
+            return (self._select(est, action.tower_id) + self._press("withdraw", None, "withdraw", gap="hud_field")
+                    + self._deselect())
         if isinstance(action, (SetAimPoint, TowerCommand)):
             raise PlanError(f"{type(action).__name__}: the client's input for it is UNKNOWN (not planned)")
         raise PlanError(f"unsupported action {action!r}")
@@ -395,16 +731,26 @@ class Executor:
     dry_run: bool = False
     history: list[ExecResult] = field(default_factory=list)
     _last_t: float = -1e9
+    #: the input pacer (:class:`InputPacer` on the planner's ``human`` tables; sleeps through the backend)
+    pacer: InputPacer = field(init=False, repr=False)
+    #: per action (``history`` order): the gaps its inputs waited
+    gaps: list[list[dict[str, Any]]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.pacer = InputPacer(lambda: getattr(self.planner, "human", None),
+                                lambda: getattr(self.planner, "timing", None) or Timing(),
+                                lambda: self.clock(), lambda s: self.backend.sleep(s))
+        if hasattr(self.planner, "pacer"):
+            self.planner.pacer = self.pacer
 
     def execute(self, action: Any, est: Any) -> ExecResult:
-        gap = self.planner.timing.between_actions - (self.clock() - self._last_t)
-        if gap > 0:
-            self.backend.sleep(gap)
+        self.pacer.begin(action, gap_s=getattr(action, "gap_s", None))
         try:
             steps = self.planner.plan(action, est)
         except PlanError as exc:
             res = ExecResult(action, False, f"plan: {exc}")
             self.history.append(res)
+            self.gaps.append(self.pacer.take_log())
             return res
         attempt = 0
         reason = ""
@@ -417,6 +763,7 @@ class Executor:
                     tid = self.estimator.note_action(action, self.clock())
                 res = ExecResult(action, True, "", tuple(steps), attempt, tid)
                 self.history.append(res)
+                self.gaps.append(self.pacer.take_log())
                 self._last_t = self.clock()
                 return res
             if not reason.startswith("verify") or self.dry_run:
@@ -427,11 +774,18 @@ class Executor:
                     self._do(s)
         res = ExecResult(action, False, reason, tuple(steps), attempt)
         self.history.append(res)
+        self.gaps.append(self.pacer.take_log())
         self._last_t = self.clock()
         return res
 
     def _do(self, s: Step) -> None:
         b = self.backend
+        if s.kind == "wait":
+            b.sleep(s.seconds)
+            return
+        if s.kind not in INPUT_KINDS:
+            return
+        self.pacer.before(s.gap, s.note)
         if s.kind == "move":
             b.move(*s.pt)
         elif s.kind == "click":
@@ -442,8 +796,7 @@ class Executor:
             b.up(*s.pt)
         elif s.kind == "key":
             b.key(s.key)
-        elif s.kind == "wait":
-            b.sleep(s.seconds)
+        self.pacer.after(s.kind)
 
     def _run(self, steps: Sequence[Step], est: Any) -> tuple[bool, str, Any]:
         cur = est
@@ -531,6 +884,10 @@ class ActionTicket:
     #: when the worker released the queue (its input steps done) and when the result was known
     t_inputs_done: float | None = None
     t_done: float | None = None
+    #: the decision's gap before this order (commit to commit, s; None: sampled from the tables)
+    gap_s: float | None = None
+    #: the gaps its inputs waited (``InputPacer.log``: kind, planned s, waited s, source); None until its inputs ran
+    gaps: list[dict[str, Any]] | None = None
 
     @property
     def ok(self) -> bool:
@@ -612,17 +969,29 @@ class AsyncExecutor:
         self.dropped: dict[str, int] = {}
         #: s the worker waited on a same-tower verification (conflict_key)
         self.conflict_wait_s = 0.0
+        #: the input pacer (module docstring): every input of every order waits its sampled gap on it
+        self.pacer = InputPacer(lambda: getattr(self.planner, "human", None),
+                                lambda: getattr(self.planner, "timing", None) or Timing(),
+                                self.clock, lambda s: self.sleep(s))
+        if hasattr(planner, "pacer"):
+            planner.pacer = self.pacer
+        self._current: ActionTicket | None = None
         self._thread = threading.Thread(target=self._worker, name="AsyncExecutor", daemon=True)
         if start:
             self._thread.start()
 
     # ---- estimator-loop side (non-blocking) ----
-    def new_ticket(self, action: Any, *, decision: int | None = None, t_decision: float | None = None) -> ActionTicket:
+    def new_ticket(self, action: Any, *, decision: int | None = None, t_decision: float | None = None,
+                   gap_s: float | None = None) -> ActionTicket:
         """A numbered ticket for ``action`` (the newest decision of its ``order_key`` noted; ``submit`` queues it,
-        ``ScreenActuator``'s lockstep replay runs it at once)."""
+        ``ScreenActuator``'s lockstep replay runs it at once). ``gap_s``: the decision's gap before it (else the
+        action's ``gap_s`` attribute, else sampled)."""
         self._seq += 1
+        if gap_s is None:
+            gap_s = getattr(action, "gap_s", None)
         t = ActionTicket(action, self._seq, self.clock(), decision=decision, t_decision=t_decision,
-                         key=order_key(action) if self.supersede else None)
+                         key=order_key(action) if self.supersede else None,
+                         gap_s=None if gap_s is None else float(gap_s))
         if decision is not None and t.key is not None:
             with self._vcv:
                 prev = self._newest.get(t.key)
@@ -630,8 +999,9 @@ class AsyncExecutor:
                     self._newest[t.key] = int(decision)
         return t
 
-    def submit(self, action: Any, *, decision: int | None = None, t_decision: float | None = None) -> ActionTicket:
-        t = self.new_ticket(action, decision=decision, t_decision=t_decision)
+    def submit(self, action: Any, *, decision: int | None = None, t_decision: float | None = None,
+               gap_s: float | None = None) -> ActionTicket:
+        t = self.new_ticket(action, decision=decision, t_decision=t_decision, gap_s=gap_s)
         try:
             self._q.put_nowait(t)
         except queue.Full:
@@ -709,6 +1079,8 @@ class AsyncExecutor:
     def _finish(self, t: ActionTicket, res: ExecResult) -> None:
         if t.done.is_set():
             return
+        if t.gaps is None and t is self._current:
+            t.gaps = self.pacer.take_log()
         t.result = res
         t.t_done = self.clock()
         with self._fin_lock:
@@ -786,16 +1158,23 @@ class AsyncExecutor:
         v = b.get(type(action).__name__, b.get("*"))
         return float(s.timeout if v is None else v)
 
+    def _age_budget(self, t: ActionTicket) -> float | None:
+        """What is left of ``max_age_s`` for ``t``'s first input (less :data:`AGE_HEADROOM_S`); None: no age rule."""
+        if self.max_age_s is None or t.t_decision is None:
+            return None
+        return float(self.max_age_s) - (self.clock() - float(t.t_decision)) - AGE_HEADROOM_S
+
     def _run_ticket(self, t: ActionTicket) -> None:
-        gap = self.planner.timing.between_actions - (self.clock() - self._last_t)
-        if gap > 0:
-            self.sleep(gap)
+        self._current = t
         if self.async_verify:
             self._wait_conflict(t)
         why = self.drop_reason(t)
         if why is not None:
             self._drop(t, why)
             return
+        # the gap since the previous order's last input: waited at this order's first input (planning, the conflict
+        # wait and the frame wait count toward it)
+        self.pacer.begin(t.action, gap_s=t.gap_s, budget_s=self._age_budget(t))
         t.t_start = self.clock()
         cur = self._wait_frame(-math.inf, self.clock() + 2.0)  # plan from the newest estimate
         if cur is None:
@@ -831,6 +1210,16 @@ class AsyncExecutor:
         if s.kind == "wait":
             self.sleep(s.seconds)
             return
+        if s.kind not in INPUT_KINDS:
+            return
+        self.pacer.before(getattr(s, "gap", None), s.note)
+        self._post(s, b)  # a refused event (Disarmed) raises: nothing posted, nothing stamped
+        if s.kind != "move":
+            t.t_last_input = self.clock()
+        self.pacer.after(s.kind)
+
+    @staticmethod
+    def _post(s: Step, b: Any) -> None:
         if s.kind == "move":
             b.move(*s.pt)
         elif s.kind == "click":
@@ -841,10 +1230,6 @@ class AsyncExecutor:
             b.up(*s.pt)
         elif s.kind == "key":
             b.key(s.key)
-        else:
-            return
-        if s.kind != "move":
-            t.t_last_input = self.clock()
 
     def _run(self, steps: Sequence[Step], t: ActionTicket) -> tuple[bool, str]:
         for s in steps:
@@ -911,6 +1296,8 @@ class AsyncExecutor:
 
     def _inputs_done(self, t: ActionTicket) -> None:
         t.t_inputs_done = self._last_t = self.clock()
+        if t.gaps is None and t is self._current:
+            t.gaps = self.pacer.take_log()
 
     def _check_pending(self, p: "_PendingVerify", s: Any) -> bool:
         """Check ``p`` on the published frame ``s`` (under ``_vcv``); True when ``p`` is finished."""

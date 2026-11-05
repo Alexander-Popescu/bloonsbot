@@ -105,8 +105,13 @@ def test_committed_file_schema():
     data = json.loads(TT.OUT_FILE.read_text(encoding="utf-8"))
     meta = data["meta"]
     assert meta["schema"] == TT.SCHEMA and meta["version"] == TT.VERSION and meta["matches"] > 200
-    sections = ("spend_gaps_in_rush", "place_to_first_upgrade", "eco_sends", "aim")
+    sections = ("spend_gaps_in_rush", "place_to_first_upgrade", "eco_sends", "aim",
+                # version 2 (live-human-timing): the executor's per-input gaps and the placement scatter
+                "send_bursts", "placement", "upgrade", "pairs", "reaction", "powers", "placement_scatter", "executor")
     assert set(meta["keys"]) == set(sections) and set(data) == {"meta", *sections}
+    for k, src in meta["executor_sources"].items():  # every executor table names the measured row it is
+        assert k in data["executor"] and data["executor"][k]["source"] == src["source"]
+        assert len(data["executor"][k]["q"]) == len(TT.GRID)
     rows = [data["spend_gaps_in_rush"]["all"], data["spend_gaps_in_rush"]["outside_rush"],
             *data["spend_gaps_in_rush"]["classes"].values(), data["place_to_first_upgrade"]["all"],
             data["eco_sends"]["gap_same_set"], data["eco_sends"]["gap_different_set"]]
@@ -117,3 +122,52 @@ def test_committed_file_schema():
     assert 0.0 < data["eco_sends"]["burst_share"] <= 1.0
     if data["aim"]["available"]:
         assert set(data["aim"]["towers"]) == set(TT.AIM_TOWERS)
+
+
+# ---- version 2 (live-human-timing) ----
+def test_fast_mode_splits_a_click_run_from_the_waits():
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    fast = np.round(np.exp(rng.normal(np.log(11.0), 0.2, 3000)))  # ~0.18 s clicks
+    slow = np.round(np.exp(rng.normal(np.log(300.0), 0.8, 1000)))  # ~5 s waits
+    fit = TT.fast_mode(list(fast) + list(slow))
+    assert 20 <= fit["cutoff_ticks"] <= 80 and 0.7 <= fit["share"] <= 0.8
+    assert fit["fast_median_s"] == pytest.approx(11.0 / 60.0, rel=0.05)
+    assert TT.fast_mode([10.0] * 5) is None
+
+
+def test_burst_upgrade_and_reaction_tables_on_a_planted_record():
+    rec = _rec()
+    # a nine-send burst of one set, 11 ticks apart, then a different set
+    rec["sends"] += [_send(5000 + 11 * i, "PinkGroup1", "Pink", 30.0, 1.5) for i in range(9)]
+    rec["sends"] += [_send(5200, "BlackGroup1", "Black", 60.0, 2.5)]
+    rec["sends"].sort(key=lambda s: s["tick"])
+    sb = TT.send_bursts([rec])
+    assert sb["runs_ge_9"] == 1 and sb["nine_sends_s"]["p50"] == pytest.approx(88 / 60.0, abs=1e-3)
+    up = TT.upgrade_gaps([rec])
+    assert up["same_path"]["all"]["n"] == 1 and up["same_path"]["all"]["p50"] == pytest.approx(1.0)  # 1091 -> 1151
+    rt = TT.reaction_times([rec])
+    r = rt["reaction"]["first_input"]["classes"]["Blimp"]
+    assert r["n"] == 1 and r["p50"] == pytest.approx((1061 - 1001) / 60.0)  # first spawn = send tick + 1
+    assert rt["powers"]["all"]["power_share"] == 0.0  # the eco power is not defensive
+    pairs = TT.pair_gaps([rec])
+    assert pairs["PlaceTower->UpgradeTower"]["all"]["n"] >= 2
+
+
+def test_placement_scatter_recovers_a_planted_spread():
+    import numpy as np
+
+    rng = np.random.default_rng(5)
+    recs = []
+    for m in range(160):
+        acts = []
+        for cx, cy in ((40.0, 60.0), (120.0, 200.0), (200.0, 100.0)):  # three spots, sigma 1.5
+            x, y = rng.normal(cx, 1.5), rng.normal(cy, 1.5)
+            acts.append({"p": 0, "tick": 100, "type": "PlaceTower", "tower_type": "DartMonkey", "x": x, "y": y})
+        acts.append({"p": 0, "tick": 100, "type": "PlaceTower", "tower_type": "DartMonkey",
+                     "x": rng.uniform(0, 240), "y": rng.uniform(0, 320)})  # background
+        recs.append({"match_id": f"M{m}", "map": "park", "actions": acts, "players": [{"name": f"P{m}"}, {}]})
+    sc = TT.placement_scatter(recs, lambda t: 16.0)
+    assert sc["small"]["sigma"] == pytest.approx(1.5, rel=0.15)
+    assert sc["small"]["radial_p50"] == pytest.approx(1.1774 * sc["small"]["sigma"], rel=1e-3)

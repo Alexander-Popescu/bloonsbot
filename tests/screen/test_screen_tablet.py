@@ -148,7 +148,8 @@ def test_planner_plans_tower_actions_on_the_tablet_layout(gd):
                              ()).place_selects()  # the sim's UI: unchanged
     steps = planner.plan(UpgradeTower(2, 1), est)
     assert [p for p, _ in _clicks(steps)] == [g.side_to_screen("left", 120.0, 250.0), pt("up:1")]
-    assert steps[-2].kind == "key" and steps[-2].key == "escape"
+    # the input steps carry their gaps (live-human-timing): no wait step after the Escape
+    assert steps[-1].kind == "key" and steps[-1].key == "escape" and steps[-1].gap == "key"
     steps = planner.plan(SellTower(1), est)
     assert [p for p, _ in _clicks(steps)] == [g.side_to_screen("left", 60.0, 120.0), pt("sell")]
     steps = planner.plan(SetTargeting(1, "Strong"), est)

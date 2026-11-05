@@ -78,7 +78,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from bloonsim.match.actions import (ActionResult, ActivatePower, CollectAt, PlaceTower, RejectReason, SellTower,
                                     SendBloons, SetAimPoint, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.actuator import (CLOSED_PREFIX, DEFAULT_VERIFY_BOUNDS, DROPPED_PREFIX, ActionPlanner, ActionTicket,
-                                      DryRunBackend, ExecResult, PlanError, Step)
+                                      DryRunBackend, ExecResult, HumanGaps, PlanError, Step)
 
 #: the guard's defaults (§3.9)
 DEFAULT_ALLOW_MODES: tuple[str, ...] = ("Training",)
@@ -97,6 +97,10 @@ PLACE_BIG_FOOTPRINT = 30.0
 #: of this radius): the measured click errors are at most ~0.35 units (bench_1 +0.09 / +0.35, bench_3 -0.06 / +0.15,
 #: +0.02 / +0.23), and the sim's mask is pixel-quantised (1 unit), so 2 units cover both
 PLACE_MARGIN_BIG = 2.0
+#: PlaceTower jitter (owner 2026-11-04: "placements should have minor spacing randomness compared to the hardcoded
+#: placements, so it doesnt repeat identically each game and gets flagged serverside"): draws of the offset around the
+#: decision's spot before the unjittered point is taken (``MemoryActionPlanner.place_point``)
+PLACE_JITTER_TRIES = 8
 #: the tower-panel guard (``MemoryActionPlanner.before_click``): the screen classes of a selected tower's panel (the
 #: in-match tree is CGameScreen + CGameHudScreen_Tablet + CTowerSelectionScreen_Tablet (the shop, always there) +
 #: CBloonSpawningScreen_Tablet (arena); a selected tower adds CTowerUpgradeScreen_Tablet: e10_match2 nav.jsonl, the
@@ -144,6 +148,9 @@ ACTUATION_EXTRA: dict[str, str] = {
                "superseded ...'); nothing clicked",
     "t_inputs_done": "loop clock s: the order's input steps were done (the executor took the next order)",
     "t_done": "loop clock s: the order's result was known (verified, failed, dropped, closed)",
+    "gaps": "the gaps its inputs waited (screen.actuator.InputPacer: 'between' = commit to commit from the previous "
+            "order, kind / table / total_s / first_s / lead / src; then per input: gap kind, planned_s, waited_s, "
+            "step) and a placement's place_jitter record (base, offset, r, tries, point)",
 }
 
 
@@ -631,6 +638,16 @@ class MemoryActionPlanner(ActionPlanner):
     place_margin_big: float = PLACE_MARGIN_BIG
     place_step: float = 0.5
     place_move_max: float = 6.0
+    #: the pro gap tables and this session's RNG (``screen.actuator.HumanGaps``; every input gap is drawn from them,
+    #: and the placement jitter); None: the ``timing`` constants and no jitter
+    human: Any = field(default_factory=HumanGaps.load)
+    #: PlaceTower jitter (:meth:`place_point`): a Gaussian offset of the measured pro spot scatter (``human.jitter``,
+    #: per footprint size class), drawn again beyond its p95 or where the footprint loses its room, at most
+    #: ``place_jitter_tries`` times (then the unjittered point)
+    place_jitter: bool = True
+    place_jitter_tries: int = PLACE_JITTER_TRIES
+    #: the newest placement's jitter record (also noted on the executor's pacer: the actuation row's ``gaps``)
+    last_jitter: Any = field(default=None, init=False, repr=False)
     _roles: Any = field(default=None, init=False, repr=False)
     _mem: Any = field(default=None, init=False, repr=False)
     _mem_retry: float = field(default=0.0, init=False, repr=False)
@@ -783,12 +800,21 @@ class MemoryActionPlanner(ActionPlanner):
         0.05 units to the top rect edge and sits on the mask's 45-degree edge of the top-left corner; no point with
         the 1-unit room lay within the then 3 units (the nearest, (25, 21), is 3.16 away), so the point went as
         asked, the click landed at (21.94, 20.15), across the mask edge, and the client placed nothing (a pro's farm
-        at (23.94, 20.96) and the BombTower at (21.94, 20.15) landed)."""
+        at (23.94, 20.96) and the BombTower at (21.94, 20.15) landed).
+
+        Then the jitter (:meth:`jitter_point`): the click goes to a random point around that one, never the same point
+        twice."""
+        x, y, legal, ring = self._place_base(action, est)
+        return self.jitter_point(action, (x, y), legal, ring)
+
+    def _place_base(self, action: PlaceTower, est: Any
+                    ) -> tuple[float, float, Callable[[float, float], bool] | None, list | None]:
+        """(x, y, the cached can_place, the room test the point passed (None: none did / no importer))."""
         x0, y0 = float(action.x), float(action.y)
         ok = self._placeable(action.tower, est)
         rings = self.place_rings(action.tower) if ok is not None else []
         if not rings:
-            return x0, y0
+            return x0, y0, None, None
         seen: dict[tuple[float, float], bool] = {}
 
         def legal(x: float, y: float) -> bool:
@@ -807,10 +833,66 @@ class MemoryActionPlanner(ActionPlanner):
                 for dx, dy in offs:
                     x, y = x0 + dx, y0 + dy
                     if legal(x, y) and all(legal(x + rx, y + ry) for rx, ry in ring):
-                        return x, y
+                        return x, y, legal, ring
         except Exception:  # noqa: BLE001 - the importer's state changed under the check: the point as asked
-            return x0, y0
-        return x0, y0
+            return x0, y0, None, None
+        return x0, y0, legal, None
+
+    def jitter_point(self, action: PlaceTower, base: tuple[float, float],
+                     legal: Callable[[float, float], bool] | None, ring: list | None) -> tuple[float, float]:
+        """``base`` plus a random offset: each coordinate Gaussian with the measured pro spot scatter of the tower's
+        size class (``human.jitter``: ``tools/timing_tables.py`` ``placement_scatter``, sigma 1.68 units small /
+        1.46 big), drawn again when it lies beyond the scatter's radial p95 or when the footprint is not legal there
+        with the room ``base`` kept (``ring``; the loosest test when ``base`` passed none), at most
+        ``place_jitter_tries`` draws, then ``base``. No ``human`` / no can_place (no importer): ``base`` (the client's
+        ghost and the memory predicate stay the checks). The record goes to :attr:`last_jitter` and the pacer's log."""
+        h = self.human
+        bx, by = float(base[0]), float(base[1])
+        rec: dict[str, Any] = {"tower": action.tower, "base": [round(bx, 3), round(by, 3)]}
+        out = (bx, by)
+        if h is None or not self.place_jitter:
+            rec["why"] = "no jitter (no tables / off)"
+        elif legal is None:
+            rec["why"] = "no can_place (no importer side state): not jittered"
+        else:
+            big = self._big_footprint(action.tower)
+            sigma, bound = h.place_sigma(big), h.place_bound(big)
+            room = ring if ring is not None else (self.place_rings(action.tower) or [[]])[-1]
+            # the room test twice as dense (the ring and itself turned by 22.5 degrees): a jittered point must not
+            # keep less room than the edge move gave between the ring's own points
+            c, s = math.cos(math.pi / 8.0), math.sin(math.pi / 8.0)
+            room = list(room) + [(rx * c - ry * s, rx * s + ry * c) for rx, ry in room]
+            rec.update(size="big" if big else "small", sigma=sigma, bound=bound)
+            if not sigma or not bound:
+                rec["why"] = "no measured scatter"
+            else:
+                tries = 0
+                for tries in range(1, max(1, int(self.place_jitter_tries)) + 1):
+                    dx, dy = h.rng.gauss(0.0, sigma), h.rng.gauss(0.0, sigma)
+                    if math.hypot(dx, dy) > bound:
+                        continue
+                    # the draw, then its mirror (a spot moved off an edge has room on one side only)
+                    for sx, sy in ((dx, dy), (-dx, -dy)):
+                        x, y = bx + sx, by + sy
+                        try:
+                            good = legal(x, y) and all(legal(x + rx, y + ry) for rx, ry in room)
+                        except Exception:  # noqa: BLE001 - the importer's state changed under the check: base
+                            good = False
+                        if good:
+                            out = (x, y)
+                            rec.update(offset=[round(sx, 3), round(sy, 3)], r=round(math.hypot(sx, sy), 3))
+                            break
+                    if out != (bx, by):
+                        break
+                rec["tries"] = tries
+                if out == (bx, by):
+                    rec["why"] = f"no legal draw in {tries}: the unjittered point"
+        rec["point"] = [round(out[0], 3), round(out[1], 3)]
+        self.last_jitter = rec
+        p = getattr(self, "pacer", None)
+        if p is not None:
+            p.note(place_jitter=rec)
+        return out
 
     def can_aim_mortar(self) -> bool:
         """Whether the layout places the Mortar's target button (``aim``, not in ``pending_buttons``)."""
@@ -853,10 +935,8 @@ class MemoryActionPlanner(ActionPlanner):
                 raise PlanError(f"Mortar aim: layout {self.calib.layout.name!r} has no '{AIM_BUTTON}' button (the "
                                 f"tower panel's target button: needs the owner's screenshot, LIVE_CALIBRATION §7b)")
             return (self._select(est, action.tower_id)
-                    + [Step("click", self.button_pt(AIM_BUTTON), note="target button"),
-                       Step("wait", seconds=self.timing.after_click),
-                       Step("click", pt, note=f"target {x:.1f},{y:.1f}"),
-                       Step("wait", seconds=self.timing.after_click), mark]
+                    + [Step("click", self.button_pt(AIM_BUTTON), note="target button", gap="hud_field"),
+                       Step("click", pt, note=f"target {x:.1f},{y:.1f}", gap="hud_field"), mark]
                     + self._deselect())
         raise PlanError(f"SetAimPoint on tower {action.tower_id} in mode {tv.targeting!r} (not a manual mode)")
 
@@ -897,8 +977,9 @@ class MemoryActionPlanner(ActionPlanner):
                           (est.observation.my_board.collectables or ())
                           if math.hypot(c.x - ax, c.y - ay) <= 2.0 * HOVER_CLAIM_RANGE)
             steps = []
-            for _d, _i, c in near[:4]:
-                steps += [Step("move", self.field_pt(c.x, c.y), note=f"hover pickup {c.id} at {c.x:.1f},{c.y:.1f}"),
+            for _d, _i, c in near[:4]:  # the 0.1 s rest is the client's: its cursor pull claims the pickup
+                steps += [Step("move", self.field_pt(c.x, c.y), note=f"hover pickup {c.id} at {c.x:.1f},{c.y:.1f}",
+                               gap="hover"),
                           Step("wait", seconds=0.1)]
         else:
             steps = list(super().plan(action, est))
@@ -1271,6 +1352,9 @@ class ScreenActuator:
         self.feed = feed
         self.executor = executor
         self.planner = executor.planner
+        if synchronous and getattr(self.planner, "human", None) is not None:
+            # the lockstep replay runs on the trace's clock and must replay identically: no sampled gaps, no jitter
+            self.planner.human = None
         self.dry_run = bool(dry_run)
         self.guard = guard
         self.clock = clock or executor.clock
@@ -1400,7 +1484,10 @@ class ScreenActuator:
         return None
 
     # ---- loop.Actuator ----
-    def submit(self, action: Any, *, decision: int, tick: int, early: bool) -> ActionTicket | None:
+    def submit(self, action: Any, *, decision: int, tick: int, early: bool,
+               gap_s: float | None = None) -> ActionTicket | None:
+        """``gap_s``: the decision's gap before this order (commit to commit; ``screen.actuator`` module docstring),
+        else the action's ``gap_s`` attribute, else sampled from the pro tables."""
         now = self.clock()
         meta = _Meta(int(decision), int(tick), bool(early), self._src.get(int(tick)))
         self.submitted += 1
@@ -1440,7 +1527,7 @@ class ScreenActuator:
                 self._refuse("no_observation")
                 self._write(self._row_refused(action, meta, now, "no observation to plan from"))
                 return None
-            t = self._new_ticket(action, meta, t_dec)
+            t = self._new_ticket(action, meta, t_dec, gap_s)
             self._meta[t.seq] = meta
             self._tickets.append(t)
             self._note_retry(action, t)
@@ -1449,8 +1536,8 @@ class ScreenActuator:
                 self._drain(ex.observe(self._last))
             return t
         try:
-            t = ex.submit(action, decision=meta.decision, t_decision=t_dec)
-        except TypeError:  # an executor without the queue rules
+            t = ex.submit(action, decision=meta.decision, t_decision=t_dec, gap_s=gap_s)
+        except TypeError:  # an executor without the queue rules / the decision's gap
             t = ex.submit(action)
         with self._lock:
             self._meta[t.seq] = meta
@@ -1458,10 +1545,13 @@ class ScreenActuator:
         self._note_retry(action, t)
         return t
 
-    def _new_ticket(self, action: Any, meta: _Meta, t_dec: float) -> ActionTicket:
+    def _new_ticket(self, action: Any, meta: _Meta, t_dec: float, gap_s: float | None = None) -> ActionTicket:
         ex = self.executor
         if hasattr(ex, "new_ticket"):
-            return ex.new_ticket(action, decision=meta.decision, t_decision=t_dec)
+            try:
+                return ex.new_ticket(action, decision=meta.decision, t_decision=t_dec, gap_s=gap_s)
+            except TypeError:  # an executor without the decision's gap
+                return ex.new_ticket(action, decision=meta.decision, t_decision=t_dec)
         ex._seq += 1
         return ActionTicket(action, ex._seq, self.clock())
 
@@ -1710,6 +1800,7 @@ class ScreenActuator:
             "effect": chk.effect() if (chk is not None and verified) else None,
             "dropped": dropped, "t_inputs_done": _r(getattr(t, "t_inputs_done", None)),
             "t_done": _r(getattr(t, "t_done", None)),
+            "gaps": list(getattr(t, "gaps", None) or []),
         }
         if self.echo is not None:
             self.echo(f"action {row['seq']} d{row['decision']} t{row['tick']} {row['action']}: "
@@ -1723,7 +1814,7 @@ class ScreenActuator:
                 "verify_source_t": None, "ok": False, "reason": reason, "attempts": 0, "dry_run": self.dry_run,
                 "t_frame_source": _r(meta.t_frame_source), "frame_to_input_ms": None, "frame_to_verified_ms": None,
                 "plan_error": False, "rejected": None, "effect": None, "dropped": False, "t_inputs_done": None,
-                "t_done": _r(now)}
+                "t_done": _r(now), "gaps": []}
 
     def guard_row(self, reason: str, *, ok: bool) -> None:
         """A ``PanelGuard`` row (the tower-panel guard fired: Escape pressed before a HUD click, or a click
