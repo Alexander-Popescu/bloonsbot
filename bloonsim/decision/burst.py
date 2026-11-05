@@ -187,6 +187,42 @@ def gaps_for(keys: Sequence[str], seed_key: str) -> tuple[tuple[int, ...], int]:
     return tuple(out), lead
 
 
+#: [dec-boost-timing] the pros' Bloon Boost -> MOAB-class send gap in ticks, in one rush (285 pro matches, the
+#: speed boosts BloonPower_Boost / ImprovedBoost, the last boost at or before the rush's first MOAB-class send, from
+#: 600 ticks before the rush's first send): n 22, p10 13.5, p25 42.2, p50 174.5, p75 396, p90 553. A no-blimp rush,
+#: boost -> first send: n 139, p10 15, p25 20, p50 63, p75 245.5, p90 386.6. (u, ticks) points of the lower half.
+MOAB_LEAD_Q: tuple[tuple[float, float], ...] = ((0.10, 13.5), (0.25, 42.2), (0.50, 174.5))
+FIRST_LEAD_Q: tuple[tuple[float, float], ...] = ((0.10, 15.0), (0.25, 20.0), (0.50, 63.0))
+#: the Bloon Boost window (s): a sent bloon spawned t s after the cast is boosted for 12 - t s only
+#: (``engine.tasks.powers_bloon`` step 6). The lead is capped at (window - the anchor bloon's crossing) so the boost
+#: covers it; a MOAB-class crossing (unboosted 15.3 s on the_rift, 21.8-22.5 s on ying_yang / concrete_alley / park /
+#: swamp; at x1.4 still above 12 s on all but the_rift) exceeds the window, so the cap is at most 0 and the lead is
+#: the pros' p10: the boost immediately before the MOAB (owner, 2026-11-04: "the bloon boost is too early it should
+#: be timed right before the moab comes out")
+BOOST_WINDOW_S = 12.0
+DEFAULT_COVER_CAP_TICKS = 0
+
+
+def _interp(q: Sequence[tuple[float, float]], u: float) -> float:
+    for (u0, x0), (u1, x1) in zip(q, q[1:]):
+        if u <= u1:
+            return x0 + (x1 - x0) * (u - u0) / (u1 - u0)
+    return q[-1][1]
+
+
+def boost_lead(seed_key: str, blimp: bool, cover_cap_ticks: int | None = DEFAULT_COVER_CAP_TICKS) -> int:
+    """[dec-boost-timing] The Bloon Boost's lead in ticks before its anchor send (the plan's first MOAB-class send,
+    ``blimp``; else its first send): drawn from the pros' gap between their p10 and p50 (:data:`MOAB_LEAD_Q` /
+    :data:`FIRST_LEAD_Q`, a seeded draw per plan), then capped at ``max(p10, cover_cap_ticks)`` (the window minus
+    the anchor's crossing; None = no cap)."""
+    q = MOAB_LEAD_Q if blimp else FIRST_LEAD_Q
+    rng = random.Random(plan_seed(seed_key + "|boost"))
+    lead = _interp(q, q[0][0] + (q[-1][0] - q[0][0]) * rng.random())
+    if cover_cap_ticks is not None:
+        lead = min(lead, max(q[0][1], float(cover_cap_ticks)))
+    return max(1, int(round(lead)))
+
+
 def moab_first() -> bool:
     """The pros' order of a mixed rush: the MOAB-class send first (``order.moab_first_share`` >= 0.5)."""
     share = table().get("order", {}).get("moab_first_share")
