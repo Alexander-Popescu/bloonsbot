@@ -588,6 +588,25 @@ def _pt(p: Sequence[float]) -> list[float]:
     return [round(float(p[0]), 2), round(float(p[1]), 2)]
 
 
+def _rnd(v: float | None, nd: int = 2) -> float | None:
+    return None if v is None else round(float(v), nd)
+
+
+def _placement_of(s: Any) -> Any:
+    """The snapshot's placement-ghost screen widget (``Snapshot.placement()``), None when none is up."""
+    f = getattr(s, "placement", None) if s is not None else None
+    return f() if callable(f) else None
+
+
+def _ghost_pos(ex: Mapping[str, Any]) -> list[float] | None:
+    """The ghost's position (``ghost_pos``, game units) from the placement screen's extra, None when unpublished."""
+    p = ex.get("ghost_pos")
+    try:
+        return _pt(p) if p is not None and len(p) >= 2 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def bloon_of_set(bloonset: str) -> str | None:
     """A send set's bloon type: ``RedGroup1`` -> Red, ``MOABSpaced1`` -> MOAB (None: not a set name)."""
     m = re.match(r"^([A-Za-z]+?)(Group|Spaced)\d*$", str(bloonset or ""))
@@ -852,6 +871,12 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     place_panel_wait_s: float = 0.25
     #: after the placement hover: how long to wait for the next frame before reading the ghost's verdict
     ghost_wait_s: float = 0.1
+    #: the ghost's verdict counts only once its ``ghost_pos`` is within ``ghost_at_tol`` game units of the target
+    #: (E10 match 5: all 13 red refusals were read with the ghost still at the shop card); wait ``ghost_arrive_s``
+    #: re-reading every ``ghost_poll_s``, re-send the move once, wait again, then click anyway (memory verifies)
+    ghost_at_tol: float = 10.0
+    ghost_arrive_s: float = 0.6
+    ghost_poll_s: float = 0.05
     guard_rounds: int = 3
     max_page_clicks: int = 8
     #: :data:`CLICK_CLEARANCE` (a click point's distance from the other screens' buttons over its widget)
@@ -1561,13 +1586,29 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             self._posted("move")
         if ghost:
             t0 = getattr(snap, "tick", None)
+            t_w = self.clock()
             s = self._wait(lambda s: getattr(s, "tick", None) != t0, self.ghost_wait_s) or self._snapshot()
+            at, dist, resent = True, None, False
+            if s is not None and _placement_of(s) is not None:  # a ghost is up: its verdict counts only at the spot
+                s, dist = self._ghost_arrival(s, gp)
+                if dist is None or dist > self.ghost_at_tol:
+                    self._note(step="ghost resend", target=_pt(gp), dist=_rnd(dist))
+                    io.move(*wp)  # the hover was not followed (yet): once more, then wait again
+                    self._posted("move")
+                    resent = True
+                    s, dist = self._ghost_arrival(s, gp)
+                at = dist is not None and dist <= self.ghost_at_tol
             pv = getattr(s, "placement_valid", None) if s is not None else None
-            gw = s.placement() if s is not None and callable(getattr(s, "placement", None)) else None
-            self._note(step="placement ghost", valid=pv, ghost={k: v for k, v in _extra(gw).items()
+            gw = _placement_of(s)
+            gex = _extra(gw)
+            self._note(step="placement ghost", valid=pv, ghost={k: v for k, v in gex.items()
                                                                if k.startswith(("ghost_", "placement_"))},
-                       tick=getattr(s, "tick", None))
-            if pv is False:
+                       ghost_pos=_ghost_pos(gex), target=_pt(gp), dist=_rnd(dist), at_spot=at, resent=resent,
+                       wait_s=round(self.clock() - t_w, 3), tick=getattr(s, "tick", None))
+            if not at:  # the verdict is the card's, not the spot's: click anyway, the memory verify decides
+                self._note(step="ghost not at spot", target=_pt(gp), ghost_pos=_ghost_pos(gex), dist=_rnd(dist),
+                           valid=pv)
+            elif pv is False:
                 self._escape(io, f"{what}: the placement ghost is red (the client refuses the spot)", s)
                 raise UIAbort(f"{what}: the client's placement ghost is red at game {gp[0]:.1f},{gp[1]:.1f} "
                               f"(track / mask / another tower / cash): not clicked, Escape pressed", sent=True)
@@ -1577,6 +1618,23 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         self._note(step=what, field=_pt((x, y)), slot=fm.slot, rect=list(fm.rect), game=_pt(gp), window=_pt(wp),
                    tick=getattr(snap, "tick", None))
         return True
+
+    def _ghost_arrival(self, s: Any, gp: Sequence[float]) -> tuple[Any, float | None]:
+        """Re-read the tree every ``ghost_poll_s`` for up to ``ghost_arrive_s`` until the placement ghost stands within
+        ``ghost_at_tol`` game units of ``gp``: (the last snapshot read, the ghost's distance; None = no position)."""
+        def dist_of(x: Any) -> float | None:
+            p = _ghost_pos(_extra(_placement_of(x)))
+            return None if p is None else math.hypot(p[0] - float(gp[0]), p[1] - float(gp[1]))
+
+        t_end = self.clock() + float(self.ghost_arrive_s)
+        while True:
+            d = dist_of(s) if s is not None else None
+            if d is not None and d <= self.ghost_at_tol:
+                return s, d
+            if self.clock() >= t_end:
+                return s, d
+            self.sleep(self.ghost_poll_s)
+            s = self._snapshot() or s
 
     def _run_select(self, io: Any, fm: FieldMap, tv: Any, what: str) -> bool:
         """Click tower ``tv`` at its memory position, wait for its panel, check the panel is that tower's."""

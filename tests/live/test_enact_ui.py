@@ -484,6 +484,10 @@ class FakeClient:
         self.inputs: list[tuple] = []
         self._new: list[tuple] = []
         self.ghost: bool | None = None
+        self.ghost_at: tuple[float, float] | None = None  # the ghost's ghost_pos (game units)
+        #: the ghost ignores the first this many held moves (E10 match 5: it stayed at the card); 1e9 = never moves
+        self.ghost_follows_after: float = 0
+        self.moves_held = 0
         self.extra_over: dict[str, dict] = {}
         self.cover_over: str | None = None
         self.win_state: int = 0
@@ -643,7 +647,10 @@ class FakeClient:
         if panel:
             game["children"].append(self._panel())
         if self.ghost is not None and self.held is not None:
-            game["children"].append({"cls": "CTowerPlacementScreen", "extra": {"placement_valid": self.ghost},
+            gx = {"placement_valid": self.ghost}
+            if self.ghost_at is not None:
+                gx.update(ghost_pos=self.ghost_at, ghost_tower_id=1, ghost_tower_flag=TOWER_FLAG.get(self.held, 1))
+            game["children"].append({"cls": "CTowerPlacementScreen", "extra": gx,
                                      "widgets": [_w("placement_trash", GEOM["trash"], sprite="bin")]})
         if self.cover_over is not None:  # the canned chat's choices drawn last, over that widget (a derived widget)
             r = next(w["rect"] for s in _walk_screens(screens) for w in _walk(s.get("widgets") or ())
@@ -700,6 +707,9 @@ class FakeClient:
         with self.lock:
             self.inputs.append(("move", round(x, 1), round(y, 1)))
             gx, gy = self.win.to_game(x, y)
+            self.moves_held += self.held is not None
+            if self.held is not None and self.ghost_follows_after < self.moves_held:
+                self.ghost_at = (round(gx, 2), round(gy, 2))  # the ghost follows the pointer
             a, b, c, d = self.rects[self.slot]
             lx, ly = gx - a, gy - c
             for p in list(self.collectables):
@@ -793,6 +803,8 @@ class FakeClient:
                      and _inside(gp, c.rect)]
             if cards and cards[0].extra.get("availability") == 0 and cards[0].enabled:
                 self.held = cards[0].extra["tower"]
+                self.ghost_at = (round(gp[0], 2), round(gp[1], 2))  # the ghost starts at the card (E10 match 5)
+                self.moves_held = 0
             return
         if not w.enabled:
             return
@@ -1172,6 +1184,51 @@ def test_a_red_placement_ghost_is_not_clicked_and_escaped(rig_factory):
     r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
     assert r.status == "ok", r.reason
     assert next(e for e in evidence_of(r) if e.get("step") == "placement ghost")["valid"] is True
+
+
+def test_a_red_ghost_still_at_the_card_is_not_a_refusal(rig_factory):
+    """E10 match 5: the red verdict was read with the ghost at the shop card. The ghost never reaches the spot: no
+    refusal, the move is re-sent once, the click goes after the wait, "ghost not at spot" is logged."""
+    rig = rig_factory()
+    g = rig.game
+    g.ghost = False
+    g.ghost_follows_after = 1e9  # stays at the card
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    assert "ghost is red" not in (r.reason or ""), r.reason
+    field = g.window_of(*FieldMap.from_rects(g.rects, g.slot).to_game(112.0, 214.0))
+    assert g.inputs.count(("move",) + field) == 2 and ("click",) + field in g.inputs
+    assert g.inputs.index(("click",) + field) > max(i for i, e in enumerate(g.inputs) if e == ("move",) + field)
+    ev = evidence_of(r)
+    pg = next(e for e in ev if e.get("step") == "placement ghost")
+    assert pg["at_spot"] is False and pg["resent"] is True and pg["dist"] > 10.0
+    assert pg["ghost_pos"] is not None and pg["target"] is not None and pg["wait_s"] >= 1.1
+    assert any(e.get("step") == "ghost not at spot" for e in ev)
+
+
+def test_a_late_ghost_after_the_resend_counts_and_red_at_the_spot_is_refused(rig_factory):
+    """The ghost follows only the re-sent move: its red verdict AT the spot refuses (Escape, no click)."""
+    rig = rig_factory()
+    g = rig.game
+    g.ghost = False
+    g.ghost_follows_after = 1  # the first hover is dropped, the re-send lands
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    assert r.status == "failed" and "ghost is red" in r.reason, r.reason
+    field = g.window_of(*FieldMap.from_rects(g.rects, g.slot).to_game(112.0, 214.0))
+    assert ("click",) + field not in g.inputs and g.inputs.count(("move",) + field) == 2
+    pg = next(e for e in evidence_of(r) if e.get("step") == "placement ghost")
+    assert pg["at_spot"] is True and pg["resent"] is True and pg["dist"] <= 10.0
+
+
+def test_a_red_ghost_at_the_spot_is_refused_without_a_resend(rig_factory):
+    rig = rig_factory()
+    g = rig.game
+    g.ghost = False
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0))
+    assert r.status == "failed" and "ghost is red" in r.reason, r.reason
+    field = g.window_of(*FieldMap.from_rects(g.rects, g.slot).to_game(112.0, 214.0))
+    assert g.inputs.count(("move",) + field) == 1
+    pg = next(e for e in evidence_of(r) if e.get("step") == "placement ghost")
+    assert pg["at_spot"] is True and pg["resent"] is False and pg["dist"] <= 0.1
 
 
 def test_a_shop_card_the_client_greys_is_refused_before_any_input(rig_factory):
