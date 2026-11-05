@@ -3812,7 +3812,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         inp.fin["hold"], inp.fin["hold_src"] = self._kill_launch_hold(inp, cash)  # type: ignore[index]
         kind = ("counter" if cfg.counter_rush else "kill") if ev else "kill"
         ready = int(obs.tick) + int(cfg.rush_latency_ticks if ev else cfg.latency_ticks)
-        return ticket(kind, int(obs.tick), ready, event=ev), inp  # the kill scan: priority 1 (thinks.PRIORITY)
+        # the periodic kill scan: priority 2 with the survive / threat thinks; a rush event's: EVENT_KILL_PRIORITY 1
+        return ticket(kind, int(obs.tick), ready, event=ev), inp
 
     def _kill_launch_hold(self, inp: ThinkInput, cash: float) -> tuple[float, str]:
         """[E10 match 11] What a launched kill think holds from eco and ``eco.idle_cash`` until its finish

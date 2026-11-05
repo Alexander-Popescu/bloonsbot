@@ -46,8 +46,13 @@ ROLE = {"threat": "threat", "event": "event", "survive": "survive", "kill": "kil
 #: behind a threat think and was late-stopped with 0 forks): 0 the field survival scan (the bloons on our track
 #: now), 1 the kill scan (kill / counter: the rush that wins now), 2 threat / event / survive / curve (his possible
 #: rushes), 3 the anytime loop, 4 speculation (``speculate.SPEC_PRIORITY``)
-PRIORITY = {"scan": 0, "kill": 1, "counter": 1, "event": 2, "survive": 2, "threat": 2, "curve": 2, "loop": 3,
+PRIORITY = {"scan": 0, "kill": 2, "counter": 2, "event": 2, "survive": 2, "threat": 2, "curve": 2, "loop": 3,
             "econ": 2}  # econ: the economy planner (docs/decision/ECONOMY_PLANNER_2026-11-05.md §1.1)
+#: [e10_match12 t16789-t20878] a rush EVENT's kill / counter ticket (``ticket(event=True)``): 1, above the survive
+#: check; the PERIODIC kill scan is 2 like the survive / threat thinks (submit order): at priority 1 the always-on
+#: kill scan made every survive check yield ("[yielded for kill]", "16 of 17 plans unjudged"), so the counter-rush
+#: race stayed unresolved 32+ times and no kill went out with the opponent at 3 lives
+EVENT_KILL_PRIORITY = 1
 #: a running think of a lower priority yields (its stop fires, partial verdict) to a waiting ticket of priority
 #: <= YIELD_PRIORITY (the scan and the kill scan); ``ThinkTiming.yielded_for`` names the waiting kind
 YIELD_PRIORITY = 1
@@ -74,9 +79,10 @@ class ThinkTicket:
 
 def ticket(kind: str, launch_tick: int, ready_tick: int, *, priority: int | None = None,
            event: bool = False) -> ThinkTicket:
+    if priority is None:
+        priority = EVENT_KILL_PRIORITY if (event and kind in ("kill", "counter")) else PRIORITY[kind]
     return ThinkTicket(query_id=f"{ROLE[kind]}@{int(launch_tick)}", kind=kind, launch_tick=int(launch_tick),
-                       ready_tick=int(ready_tick), priority=PRIORITY[kind] if priority is None else int(priority),
-                       event=bool(event))
+                       ready_tick=int(ready_tick), priority=int(priority), event=bool(event))
 
 
 @dataclass(slots=True)

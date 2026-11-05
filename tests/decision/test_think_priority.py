@@ -21,9 +21,15 @@ def _wait(cond, timeout=5.0):
 
 
 def test_priority_order():
-    assert PRIORITY["scan"] < PRIORITY["kill"] == PRIORITY["counter"] < PRIORITY["threat"] == PRIORITY["event"]
-    assert PRIORITY["threat"] < PRIORITY["loop"] < SPEC_PRIORITY
-    assert ticket("kill", 10, 20, event=True).priority == PRIORITY["kill"]
+    from bloonsim.decision.thinks import EVENT_KILL_PRIORITY
+
+    # [e10_match12] the periodic kill scan is level with the survive / threat thinks (submit order): at priority 1 it
+    # starved every survive check; a rush EVENT's kill / counter ticket is above them
+    assert PRIORITY["scan"] < EVENT_KILL_PRIORITY < PRIORITY["kill"] == PRIORITY["counter"] == PRIORITY["threat"]
+    assert PRIORITY["threat"] == PRIORITY["event"] == PRIORITY["survive"] < PRIORITY["loop"] < SPEC_PRIORITY
+    assert ticket("kill", 10, 20, event=True).priority == EVENT_KILL_PRIORITY
+    assert ticket("counter", 10, 20, event=True).priority == EVENT_KILL_PRIORITY
+    assert ticket("kill", 10, 20).priority == PRIORITY["kill"]
 
 
 def test_priority_over_fifo():
@@ -33,7 +39,8 @@ def test_priority_over_fifo():
         r.submit(ticket("loop", 0, 0), lambda stop: gate.wait(5.0))  # holds the thread, ignores its stop
         _wait(lambda: r.ran == 1)
         spec = ThinkTicket(query_id="spec@0#1", kind="spec", launch_tick=0, ready_tick=0, priority=SPEC_PRIORITY)
-        for tk in (spec, ticket("threat", 0, 0), ticket("kill", 0, 0), ticket("scan", 0, 0)):
+        # a rush event's kill (EVENT_KILL_PRIORITY) goes before the threat; the periodic kill scan would be FIFO with it
+        for tk in (spec, ticket("threat", 0, 0), ticket("kill", 0, 0, event=True), ticket("scan", 0, 0)):
             r.submit(tk, lambda stop, k=tk.kind: order.append(k))
         gate.set()
         _wait(lambda: len(order) == 4)
