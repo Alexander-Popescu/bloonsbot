@@ -104,8 +104,9 @@ def test_the_r9_drip_is_cancelled_before_send_6_and_a_new_order_starts_clean():
         t += gap
         clk.t = t + 0.05
         assert _paced(ex, s, t) is None, i
-    # send 5 from a later decision 3.3 s on (the set's cooldown: one per 144 ticks): the burst is a drip
-    clk.t = t + 3.3
+    # send 5 from a later decision 5 s on (the set's cooldown: one per 144 ticks): the burst is a drip (the allowance
+    # at input 6 is max(3 s, 0.7 s x 6) = 4.2 s: the live enactor's pace, E10 match 7)
+    clk.t = t + 5.0
     late = _ticket(ex, _black(), 195, urgency=Urgency("urgent", "kill:pending", 93.5))
     why = _paced(ex, late, clk.t)
     assert why is not None and "input 6 of kill order 1" in why

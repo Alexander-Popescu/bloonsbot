@@ -1023,6 +1023,30 @@ class EcoOneAction(EcoSendAction):
         return [q.action for q in out[n:]]
 
 
+def farm_step_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
+    """[E10 match 7] The line's next step is an eco tower placement (the pro openings put the farm first) that may go
+    down (``_farm_defended``: a defence stands, the scan holds) but the cash is short of its price: the eco floor
+    stands down so the cash reaches it (match 7: the eco quota spent every round's cash from round 2 and the farm came
+    at round 11; the pros' farm #1 is round 1-2). Off without the knob ``farm.before_eco`` (pro.json: on)."""
+    line = getattr(c, "line", None)
+    if line is None or not getattr(line, "open", False) or getattr(line, "step_kind", "") != "place":
+        return False
+    b = getattr(p, "behaviour", None)
+    if b is None or not bool(b.get("farm.before_eco", False)):
+        return False
+    try:
+        from bloonsim.decision.reactions import ECO_TOWERS
+
+        eco = tuple(ECO_TOWERS)
+        if line.tower not in eco or not p._farm_defended(obs, eco):
+            return False
+        k = getattr(p, "knowledge", None)
+        cost = k.place_cost(line.tower) if k is not None else None
+        return cost is not None and float(obs.me.cash) < float(cost)
+    except Exception:  # noqa: BLE001 - a stub player without the farm rules
+        return False
+
+
 def scan_freezes_eco(p: Any) -> bool:
     """[T5] The eco freeze (decision overhaul T5): the field survival scan is on (``scan.on``) and its latest forecast
     loses more than ``scan.max_loss`` lives or dies (``FieldScan.failing``): no eco send of any rung (the floor, the
@@ -1146,7 +1170,7 @@ class PriorityArbiter:
         if left is None or left <= 0:
             return 0
         off = "scan" if scan_freezes_eco(p) else "field" if p._field_danger(obs) else "order" \
-            if getattr(p, "_kill", None) is not None else ""
+            if getattr(p, "_kill", None) is not None else "farm" if farm_step_waits(p, obs, c) else ""
         if off:
             k = f"eco_floor_off_{off}"
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1
@@ -1185,7 +1209,7 @@ class PriorityArbiter:
         if left <= 0:
             return 0
         off = "scan" if scan_freezes_eco(p) else "field" if p._field_danger(obs) else "order" \
-            if getattr(p, "_kill", None) is not None else ""
+            if getattr(p, "_kill", None) is not None else "farm" if farm_step_waits(p, obs, c) else ""
         if off:
             k = f"eco_floor_off_{off}"
             p.spend_stats[k] = p.spend_stats.get(k, 0) + 1

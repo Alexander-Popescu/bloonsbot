@@ -316,12 +316,18 @@ def test_short_action():
 def test_layout_over_the_window_is_window_points():
     win = O.WindowGeom(200.0, 100.0, 1089.0, 770.0, 2.0)
     lay = O.layout(win)
-    assert lay.rect == (200.0, 100.0, 1089.0, 770.0) and lay.to_overlay(312.5, 400.0) == (312.5, 400.0)
+    # the overlay spans the window plus the text strip right of it (owner 2026-11-05: no text over the game)
+    assert lay.rect == (200.0, 100.0, 1089.0 + O.BESIDE_GAP + O.BESIDE_W, 770.0) \
+        and lay.to_overlay(312.5, 400.0) == (312.5, 400.0) and lay.strip[0] >= 1089.0
     x0, y0, x1, y1 = lay.strip
-    assert x0 > 1089 / 2 and x1 < 1089 * 0.93 and y0 > 770 * 0.08 and y1 < 770 * 0.84  # the opponent's field
+    assert x0 > 1089 and x1 <= lay.rect[2] and 0 < y0 < y1 < 770  # the strip is outside the game window
     moved = O.layout(O.WindowGeom(350.0, 40.0, 1089.0, 770.0, 2.0))  # the window moved: the overlay follows
     assert moved.rect[:2] == (350.0, 40.0) and moved.strip == lay.strip
-    assert O.appkit_frame(lay.rect, 1117.0) == (200.0, 1117.0 - 100.0 - 770.0, 1089.0, 770.0)
+    assert O.appkit_frame(lay.rect, 1117.0) == (200.0, 1117.0 - 100.0 - 770.0, lay.rect[2], 770.0)
+    # no room on the right: the strip goes left of the window and the game view shifts right of it
+    left = O.layout(O.WindowGeom(1300.0, 50.0, 1089.0, 770.0, 2.0), screen=(0.0, 0.0, 2400.0, 1117.0))
+    assert left.rect[0] == 1300.0 - O.BESIDE_GAP - O.BESIDE_W and left.view[0] == O.BESIDE_W + O.BESIDE_GAP \
+        and left.strip[2] < left.view[0]
 
 
 def test_layout_beside_the_window_with_a_mini_view():
@@ -371,7 +377,7 @@ def test_render_draws_the_strip_cursor_and_rings_on_a_transparent_frame():
     m = _full_model()
     lay = O.layout(m.window)
     img = O.render(m.frame(lay, 10.0), scale=2.0)
-    assert img.size == (2178, 1540) and img.mode == "RGBA"
+    assert img.size == (3070, 1540) and img.mode == "RGBA"
     x0, y0, x1, y1 = (int(v * 2) for v in lay.strip)
     assert img.getpixel((x0 + 20, y1 - 30))[3] > 150  # the strip's panel
     assert img.getpixel((50, 1500))[3] == 0  # our field stays clear
@@ -401,9 +407,9 @@ def test_render_cli_writes_a_png_from_a_session(tmp_path):
                  "--render", str(out), "--background", str(bg)], out=printed.append)
     assert rc == 0 and out.is_file()
     info = json.loads(printed[-1])
-    assert info["size"] == [2178, 1540] and info["panels"]["decision"] >= 5 and info["timeline"] >= 1
+    assert info["size"] == [3070, 1540] and info["panels"]["decision"] >= 5 and info["timeline"] >= 1
     with Image.open(out) as im:
-        assert im.size == (2178, 1540) and im.getpixel((20, 1500))[:3] == (40, 120, 40)
+        assert im.size == (3070, 1540) and im.getpixel((20, 1500))[:3] == (40, 120, 40)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -508,7 +514,7 @@ def test_line_pick_and_threat_verdict_in_the_decision_panel():
     assert v.startswith("verdict threat@2652: EMPTY-BOARD BUY new:TackShooter $280 (no tower pops Blue (no tower)) | "
                         "break:9xBlue") and lvl == "alert"
     assert len(v) <= 2 * n and 55 <= n <= 75  # two strip lines at most
-    assert O.render(m.frame(lay, 50.0, live=False)).size == (2178, 1540)
+    assert O.render(m.frame(lay, 50.0, live=False)).size == (3070, 1540)
     assert any(e.text == "empty-board buy (threat@2652)" and e.level == "alert" for e in m.timeline)
     m.on_decision_record(_decision(2900, thinks=[_think(2896, "armed buy:new:BombTowe; safe", role="event")]))
     assert ("verdict event@2896: safe; armed buy:new:BombTowe", "ok") in m.decision_panel(50.0).lines
@@ -573,7 +579,7 @@ def test_render_the_e10_match1_session_folder(tmp_path):
     assert info["decisions"] > 0 and info["actions"] > 0 and info["verdict"]
     assert info["reading"] == "actuation"
     with Image.open(out) as im:
-        assert im.size == (2178, 1540)
+        assert im.size == (3070, 1540)
 
 
 def test_overlay_poll_feeds_the_model_from_all_sources(tmp_path):

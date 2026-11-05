@@ -205,6 +205,8 @@ class KillBurstGuard:
         from bloonsim.decision import burst as B
 
         self.slip_s = float(B.SLIP_CANCEL_S if slip_s is None else slip_s)
+        #: the slip allowed per input issued (the live enactor's pace, E10 match 7: frame to input ~0.67 s)
+        self.per_input_s = 0.7
         self.trigger_tol_s = float(trigger_tol_s)
         self.quiet_s = float(quiet_s)
         self.ticks_per_s = float(ticks_per_s)
@@ -270,9 +272,13 @@ class KillBurstGuard:
             b["n"] += 1
         slip = at - self._sched[t.seq]
         self.max_slip_s = max(self.max_slip_s, slip)
-        if slip > self.slip_s:
+        # [E10 match 7] the live enactor needs about 0.7 s per input (page turn, click clearance, verification), far
+        # over the pros' 0.18 s send gaps: both of match 7's kill bursts were cancelled at input 3-6 (slip 3.0 / 5.1 s)
+        # with 4 of 8 and 1 of 15 sends out. The allowance grows with the inputs issued: slip_s or per_input_s x n
+        allow = max(self.slip_s, self.per_input_s * float(b["n"]))
+        if slip > allow:
             b["cancelled"] = (f"input {b['n']} of kill order {b['id']} ({b['why']}) {slip:.2f} s behind its schedule "
-                              f"(> {self.slip_s:g} s): the order is cancelled whole")
+                              f"(> {allow:g} s): the order is cancelled whole")
             self.cancelled += 1
             self.cancelled_orders += 1
             self.notes.append(b["cancelled"])

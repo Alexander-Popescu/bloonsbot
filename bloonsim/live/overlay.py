@@ -170,9 +170,18 @@ def layout(win: WindowGeom, *, beside: bool = False, screen: tuple[float, float,
     point = overlay point) and the strip covers the opponent's half. ``beside``: a strip ``strip_w`` wide right of the
     window (left of it when ``screen`` (x, y, w, h) has no room on the right), with a mini view of the window."""
     if not beside:
-        x0, y0, x1, y1 = STRIP_FRAC
-        return Layout((win.x, win.y, win.w, win.h), (x0 * win.w, y0 * win.h, x1 * win.w, y1 * win.h), (0.0, 0.0, 1.0),
-                      (win.w, win.h), BANNER_Y * win.h, False)
+        # [owner 2026-11-05: "move the text part of the overlay off the game, I just want to see the clicks"] the
+        # overlay spans the window plus a strip right of it (left when the screen has no room): the cursor, the click
+        # rings and the banners over the game, every text panel in the strip outside it
+        pad = 8.0
+        sx = win.w + BESIDE_GAP  # the strip's x in overlay points (right of the window)
+        vx = 0.0
+        rx = win.x
+        if screen is not None and win.x + win.w + BESIDE_GAP + strip_w > screen[0] + screen[2] \
+                and win.x - BESIDE_GAP - strip_w >= screen[0]:
+            sx, vx, rx = 0.0, strip_w + BESIDE_GAP, win.x - BESIDE_GAP - strip_w
+        return Layout((rx, win.y, win.w + BESIDE_GAP + strip_w, win.h), (sx + pad, pad, sx + strip_w - pad, win.h - pad),
+                      (vx, 0.0, 1.0), (win.w, win.h), BANNER_Y * win.h, False)
     x = win.x + win.w + BESIDE_GAP
     if screen is not None and x + strip_w > screen[0] + screen[2] and win.x - BESIDE_GAP - strip_w >= screen[0]:
         x = win.x - BESIDE_GAP - strip_w
@@ -1345,7 +1354,7 @@ def render(fr: Frame, *, scale: float = 2.0, text_pt: float = 10.5, background: 
     for text, lvl in fr.banners:
         col = LEVELS[lvl]
         bw = fb.getlength(text) + 2 * pad
-        bx = (W - bw) / 2 if not lay.beside else pad
+        bx = (lay.view[0] * s + (lay.view_size[0] * s - bw) / 2) if not lay.beside else pad  # centred over the game
         d.rounded_rectangle([bx, by, bx + bw, by + lh * 1.35], radius=int(6 * s),
                             fill=(150, 20, 20, 225) if lvl == "alert" else (120, 80, 0, 215))
         d.text((bx + pad, by + lh * 0.12), text, font=fb, fill=(255, 255, 255, 255) if lvl == "alert" else col + (255,))
