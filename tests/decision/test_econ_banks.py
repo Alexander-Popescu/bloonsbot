@@ -29,6 +29,37 @@ def test_bank_params_from_the_tier_data():
     assert bank == min(675.0 * 10, 5000.0) + 30.0 * 50 * 9 / 2
 
 
+def test_bank_compounding_matches_the_engine_order():
+    """The ledger and bank_split compound in the engine's order (tests/ws4/test_ws4_farm_bank: deposit, then
+    interest trunc(f32(balance) x f32(1.1)), cap): a 0-3 from $0: 742, 1558, 2456, 3444, 4530, 5000 (cap); a 0-4
+    the same with its 1,500 / 20,000 and its own InterestMultiplier; the engine's own functions agree."""
+    from bloonsim.decision import econ as E
+    from bloonsim.engine import collectables as col
+
+    gd = _gd()
+    for p2, seq0 in ((3, [742.0, 1558.0, 2456.0, 3444.0, 4530.0, 5000.0, 5000.0]), (4, None)):
+        dep, cap, ic = E.bank_params(gd, "BananaFarm", 0, p2)
+        mult = E.bank_interest(gd, "BananaFarm", 0, p2)
+        eng, seq = 0.0, []
+        for _ in range(7):  # the engine's two steps, deposit_then_interest
+            eng = min(col._interest(min(eng + dep, cap), mult, "trunc"), cap)
+            seq.append(eng)
+        if seq0 is not None:
+            assert seq == seq0
+        led = E.BankLedger()
+        farms = [(64, "BananaFarm", 0, p2)]
+        led.update(gd, farms, 8)
+        led.update(gd, farms, 9)  # r8 partial: nothing
+        for k in range(7):
+            led.update(gd, farms, 10 + k)
+            assert led.balances[64] == seq[k], (p2, k)
+            _rate, bank = E.bank_split(gd, [("BananaFarm", 0, p2)], r_rem=k + 1, p_rem=0.0)
+            assert bank == seq[k], (p2, k)
+        _rate, bank = E.bank_split(gd, [("BananaFarm", 0, p2)], r_rem=3, p_rem=0.0, held=seq[0])
+        assert bank == seq[3] - seq[0]
+    assert E.bank_params(gd, "BananaFarm", 0, 4)[:2] == (1500.0, 20000.0)
+
+
 def test_r8_bank_0_3_beats_wait_place():
     """A planted r8 position, $3,000, one 0-2 farm (his #1484 line: 0-3 at r8): the 0-3 Bank ($2,800, affordable)
     is a candidate and, valued by V (the fork's cash / income at H, the bank's deposits under its cap and the

@@ -356,13 +356,40 @@ def bank_params(gd: Any, typ: str, p1: int, p2: int) -> tuple[float, float, floa
     return dep, cap, ic
 
 
+def bank_round(balance: float, dep: float, mult: float, cap: float) -> float:
+    """One full round of a bank in the engine's order ([RE-ECO] CONFIRMED ``deposit_then_interest``,
+    engine.collectables.deposit_to_bank / apply_bank_interest): the round's deposits capped at MaxMoney, then at the
+    next round start the interest ``trunc(f32(balance) x f32(InterestMultiplier))`` capped at MaxMoney."""
+    from bloonsim.engine.collectables import _interest
+
+    bal = min(float(balance) + float(dep), float(cap))
+    return min(_interest(bal, float(mult), "trunc"), float(cap))
+
+
+def bank_growth(balance: float, dep: float, mult: float, cap: float, rounds: float) -> float:
+    """What a bank holding ``balance`` gains over ``rounds`` full rounds (:func:`bank_round` compounded; a
+    fractional last round counts its share of that round's gain)."""
+    n = max(0.0, float(rounds))
+    bal = start = max(0.0, float(balance))
+    for _ in range(int(n)):
+        nxt = bank_round(bal, dep, mult, cap)
+        if nxt == bal:  # at the cap: no further deposits or interest
+            break
+        bal = nxt
+    frac = n - int(n)
+    if frac > 1e-9:
+        bal += frac * (bank_round(bal, dep, mult, cap) - bal)
+    return bal - start
+
+
 def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_rem: float, held: float = 0.0
                ) -> tuple[float, float]:
-    """(the banana rate of the non-bank farms, the banks' value past H): per bank its deposits over ``r_rem`` rounds
-    capped at its MaxMoney less what it already holds at H (``held``: the fork's bank balances at H, filled bank by
-    bank; a full bank stops depositing until it is withdrawn: engine.collectables.deposit_to_bank caps the balance
-    at MaxMoney), plus the compounding of its IncomeChange (+ic at every round end after H: ic x P_rem x
-    (R_rem - 1) / 2 on top of V's income_H x P_rem)."""
+    """(the banana rate of the non-bank farms, the banks' value past H): per bank its balance compounded over
+    ``r_rem`` rounds in the engine's order (:func:`bank_round`: deposits, then interest, capped at MaxMoney) from
+    what it already holds at H (``held``: the fork's bank balances at H, filled bank by bank; a full bank stops
+    depositing until it is withdrawn: engine.collectables.deposit_to_bank caps the balance at MaxMoney), less that
+    held balance (V counts it as bank_H), plus the compounding of its IncomeChange (+ic at every round end after H:
+    ic x P_rem x (R_rem - 1) / 2 on top of V's income_H x P_rem)."""
     rate = bank = 0.0
     left = max(0.0, float(held))
     for t, a, b in farms:
@@ -372,7 +399,9 @@ def bank_split(gd: Any, farms: Iterable[tuple[str, int, int]], r_rem: float, p_r
             continue
         take = min(cap, left)
         left -= take
-        bank += min(dep * float(r_rem), cap - take) + ic * float(p_rem) * max(0.0, float(r_rem) - 1.0) / 2.0
+        mult = bank_interest(gd, str(t), int(a), int(b))
+        bank += (bank_growth(take, dep, mult, cap, float(r_rem))
+                 + ic * float(p_rem) * max(0.0, float(r_rem) - 1.0) / 2.0)
     return rate, bank
 
 
@@ -391,10 +420,10 @@ def bank_interest(gd: Any, typ: str, p1: int, p2: int) -> float:
 @dataclass(slots=True)
 class BankLedger:
     """Our own banks' balances, a LOWER bound (the Observation carries no balance: ``TowerView`` has none; live,
-    ``enact_ui`` has no memory postcondition for it). Per round change r -> r+1 (engine.collectables: the interest
-    at every round start, ``trunc(balance x InterestMultiplier)`` capped at MaxMoney; the deposits capped at
-    MaxMoney): the interest on the balance before the round's deposits (under either ``bank_interest_order``), then
-    the round's deposits (:func:`bank_params`) only for a round the tower was a bank from its start. A withdrawal
+    ``enact_ui`` has no memory postcondition for it). Per round change r -> r+1 in the engine's order
+    (:func:`bank_round`, [RE-ECO] ``deposit_then_interest``): the round's deposits (:func:`bank_params`, only for a
+    round the tower was a bank from its start) capped at MaxMoney, then the round start's interest
+    ``trunc(balance x InterestMultiplier)`` capped at MaxMoney. A withdrawal
     (``WithdrawBank``: the whole balance, ``engine.collectables.withdraw_bank`` / the game's ``CollectBalance``
     button, ``CWeapon::GivePlayerBankedMoney``) empties it. ``since``: the round a tower was first seen as a bank."""
 
@@ -422,10 +451,7 @@ class BankLedger:
                     s = self.since.get(tid)
                     if s is None:
                         continue
-                    bal = min(float(math.trunc(self.balances.get(tid, 0.0) * mult)), cap)
-                    if s < r:
-                        bal = min(bal + dep, cap)
-                    self.balances[tid] = bal
+                    self.balances[tid] = bank_round(self.balances.get(tid, 0.0), dep if s < r else 0.0, mult, cap)
         for tid, (_dep, cap, _mult) in banks.items():
             self.caps[tid] = cap
             self.since.setdefault(tid, rnd)

@@ -40,10 +40,10 @@ def test_ledger_counts_full_rounds_interest_first_and_stops_at_the_cap():
     assert led.balances == {64: 0.0} and led.caps == {64: cap}
     led.update(gd, farms, 9)
     assert led.balances[64] == 0.0
-    led.update(gd, farms, 10)  # r9 was a full round: interest on 0, then 675
-    assert led.balances[64] == dep
+    led.update(gd, farms, 10)  # r9 was a full round: 675 deposited, then the r10 start's interest (engine order)
+    assert led.balances[64] == math.trunc(dep * mult) == 742.0
     led.update(gd, farms, 11)
-    assert led.balances[64] == min(math.trunc(dep * mult), cap) + dep
+    assert led.balances[64] == 1558.0  # trunc(f32(742 + 675) x 1.1f)
     led.update(gd, farms, 30)
     assert led.balances[64] == cap and led.at_cap() == [(64, cap)]
     led.withdrawn(64)
