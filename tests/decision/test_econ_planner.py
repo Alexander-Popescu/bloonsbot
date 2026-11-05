@@ -158,12 +158,12 @@ def test_m11_t7740_wait_2_0_beats_eco():
 
 @requires("m13:t17700")
 def test_m13_t17700_buys_the_3_0_now():
-    import pytest
-
+    """With the sell-back in V (``econ.sell_value``) the 3-0's downside is the sell loss: 3-0 (or wait 3-0), not
+    eco; without it (the step-2 value) eco won by $378 at R_rem 5."""
     v, _ = run_plan("m13:t17700")
-    if not v.best.key.startswith("farm:up:"):
-        pytest.xfail(f"open: r15 with R_rem 5 (farm_curve rem p50) the 3-0 loses "
-                     f"{v.value_of('eco') - v.value_of('farm:up:686:0'):.0f} to eco ({v.answer()})")
+    assert v.best.kind in ("farm", "wait") and v.best.cost == 3200.0, v.answer()
+    hold = next(mv for mv in v.values if mv.move.key == "hold")
+    assert hold.outcome.sell > 0  # three 2-0 farms: trunc(spent x SellPriceModifier) each
 
 
 @requires("m11:t4080")
@@ -198,6 +198,9 @@ def test_terminal_value_counts_the_rate_for_the_rest():
     o = _o(cash=1000, income=300, unc=100, exp=200)
     v = E.terminal_value(o, rate=180, r_rem=10, p_rem=50, collect_rate=0.5)
     assert v == 1000 + 300 * 0.5 + 300 * 50 + 180 * 10 * 0.5
+    o.sell = 2240.0
+    assert E.terminal_value(o, rate=180, r_rem=10, p_rem=50, collect_rate=0.5, sell=True) == v + 2240.0
+    assert E.terminal_value(o, rate=180, r_rem=10, p_rem=50, collect_rate=0.5) == v
 
 
 def test_candidates_dedupe_levels_and_order_by_cost():

@@ -5,7 +5,12 @@ methods for banana farms". Among the economy moves affordable now or within one 
 money at a horizon, given that the board survives the field and the reserves stand? For each candidate move m:
 
     V(m) = cash_H + (uncollected_H + expired_H) x collect_rate + bank_H + income_H x P_rem
-           + farm_rate_H x R_rem x collect_rate
+           + farm_rate_H x R_rem x collect_rate + sell_H
+
+``sell_H`` (``econ.sell_value``, owner 2026-11-05): the eco towers' sell-back at H, the engine's rule
+(``engine.towers.sell_value``: trunc(total spent x SellPriceModifier), CGameRules::CalculateTowerSellPrice; the kill
+finder's sells and ``scan.sell_to_defend`` use the same): a farm tier is an asset the bot can sell, so its downside is
+the sell loss, not its price.
 
 read at the horizon tick H (the second round start after the purchase, capped at ``econ.horizon_max_ticks``) from a
 fork of the real engine on the decision's belief (``VulnForker.run_econ``) with the move's purchase applied at
@@ -37,7 +42,7 @@ DEFAULTS: dict[str, Any] = {
     "on": False, "moves": ("hold", "eco", "farm", "wait"), "max_moves": 4, "max_farms": 3, "bank": False,
     "wait_rounds": 1, "horizon_max_ticks": 4800, "period_ticks": 600, "max_age_ticks": 900, "margin": 50.0,
     "enact_ticks": 48, "collect_ticks": 48, "collect_rate": 0.98, "expired_warn": 0.1, "game_len_round": 19,
-    "min_rem_rounds": 3, "rem_from_curve": True,
+    "min_rem_rounds": 3, "rem_from_curve": True, "sell_value": True,
 }
 
 
@@ -90,6 +95,7 @@ class MoveValue:
                 "uncollected": round(o.uncollected, 2) if o is not None else None,
                 "expired": round(o.expired, 2) if o is not None else None,
                 "bank": round(o.bank, 2) if o is not None else None,
+                "sell": round(float(getattr(o, "sell", 0.0)), 2) if o is not None else None,
                 "lives_lost": o.lives_lost if o is not None else None,
                 "afford_tick": self.move.afford_tick, "cached": self.cached}
 
@@ -207,11 +213,12 @@ def farm_rate(gd: Any, farms: Iterable[tuple[str, int, int]]) -> float:
 
 
 def terminal_value(o: Any, *, rate: float, r_rem: float, p_rem: float, collect_rate: float,
-                   income_mult: float = 1.0) -> float:
+                   income_mult: float = 1.0, sell: bool = False) -> float:
     """V's fork part: ``cash_H + (uncollected + expired) x collect_rate + bank_H + income_H x P_rem + farm_rate x
-    R_rem x collect_rate``."""
-    return (float(o.cash) + (float(o.uncollected) + float(o.expired)) * float(collect_rate) + float(o.bank)
-            + float(o.income) * float(income_mult) * float(p_rem) + float(rate) * float(r_rem) * float(collect_rate))
+    R_rem x collect_rate`` (+ ``sell_H``, the farms' sell-back at H, with ``sell``: ``econ.sell_value``)."""
+    v = (float(o.cash) + (float(o.uncollected) + float(o.expired)) * float(collect_rate) + float(o.bank)
+         + float(o.income) * float(income_mult) * float(p_rem) + float(rate) * float(r_rem) * float(collect_rate))
+    return v + (float(getattr(o, "sell", 0.0) or 0.0) if sell else 0.0)
 
 
 def farms_after(farms: Sequence[tuple[str, int, int]], move: EconMove) -> list[tuple[str, int, int]]:
@@ -411,8 +418,9 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         return True, ""
 
     hold_o = outs["hold"]
+    sv = bool(k.get("sell_value", True))
     v_hold = terminal_value(hold_o, rate=farm_rate(gd, farms0), r_rem=r_rem, p_rem=p_rem, collect_rate=cr,
-                            income_mult=inp.income_mult)
+                            income_mult=inp.income_mult, sell=sv)
     vals.append(MoveValue(EconMove("hold", "hold"), v_hold, hold_o, cached="hold" in inp.cached))
     eco_cost = inp.eco[1] if inp.eco is not None else 0.0
     if "eco" in k["moves"] and inp.eco is not None:
@@ -426,7 +434,7 @@ def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_att
         n_left = 0 if m.kind == "wait" else eco_chain(inp.free - m.cost, inp.reserves, eco_cost, inp.eco_quota)
         e = e_of(n_left) if "eco" in k["moves"] else 0.0
         v = terminal_value(o, rate=farm_rate(gd, farms_after(farms0, m)), r_rem=r_rem, p_rem=p_rem,
-                           collect_rate=cr, income_mult=inp.income_mult) + e
+                           collect_rate=cr, income_mult=inp.income_mult, sell=sv) + e
         ok, why = survive(o)
         if ok and o.rejected:
             ok, why = False, "rejected " + ",".join(o.rejected)

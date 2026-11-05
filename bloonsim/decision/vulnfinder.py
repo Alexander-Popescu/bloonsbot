@@ -179,6 +179,7 @@ class EconOutcome:
     expired: float = 0.0
     collected: float = 0.0
     bank: float = 0.0
+    sell: float = 0.0  # our eco towers' sell value at the end (engine.towers.sell_value: trunc(spent x modifier))
     lives_before: int = 0
     lives_lost: int = 0
     dead: bool = False
@@ -197,6 +198,7 @@ class EconOutcome:
         return {"set": self.set_key, "verdict": self.verdict, "cash": round(self.cash, 2),
                 "income": round(self.income, 2), "uncollected": round(self.uncollected, 2),
                 "expired": round(self.expired, 2), "collected": round(self.collected, 2), "bank": round(self.bank, 2),
+                "sell": round(self.sell, 2),
                 "lives_lost": self.lives_lost, "dead": self.dead, "death_tick": self.death_tick,
                 "round_starts": list(self.round_starts), "bought": self.bought, "rejected": list(self.rejected),
                 "end_tick": self.end_tick, "ticks": self.ticks, "note": self.note}
@@ -846,6 +848,10 @@ class VulnForker(KillFinder):
                 elif e.kind is EventKind.COLLECTED:
                     col += float(e.data.get("amount", 0.0))
             bank = sum(float(t.bank.balance) for t in side.towers.values() if getattr(t, "bank", None) is not None)
+            from bloonsim.decision.reactions import sell_values
+
+            # the eco towers' sell-back (the kill finder's / sell_to_defend's rule: engine.towers.sell_value)
+            sell = sum(v for _, v in sell_values(ms, self.gd, d))
             cash, income = float(r.cash(d)), float(r.income(d))
         except NativeRequired as e:
             return EconOutcome(set_key=set_key, verdict="error", note=f"NativeRequired: {e}", lives_before=lives0,
@@ -853,7 +859,7 @@ class VulnForker(KillFinder):
         self.forks += 1
         self.ticks += int(r.tick) - start
         return EconOutcome(set_key=set_key, verdict=verdict, cash=cash, income=income, uncollected=unc, expired=exp,
-                           collected=col, bank=bank, lives_before=lives0,
+                           collected=col, bank=bank, sell=sell, lives_before=lives0,
                            lives_lost=max(0, lives0 - int(r.lives(d))), dead=verdict == "dead", death_tick=death,
                            payouts=tuple(p for p in pays if p < r.tick), cash_at_payouts=tuple(cash_at),
                            round_starts=tuple(rounds), bought=bought, rejected=tuple(rejected),
