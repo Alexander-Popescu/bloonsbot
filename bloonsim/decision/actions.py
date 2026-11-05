@@ -1817,6 +1817,66 @@ def bank_rung(p: Any, obs: "Observation", act: Actuation) -> int:
         return 0
 
 
+def farm_tier_reserve_move(p: Any, obs: "Observation") -> Any:
+    """[E10 match 17] The planner's LAST verdict's farm move (``p._econ.best`` of kind ``farm`` / ``wait``) whatever
+    :func:`econ_live` says, when it is still to buy: not bought on this decision (``_econ_bought`` /
+    ``_farm_tier_bought``), no place / upgrade in flight, the verdict not older than 2 x ``econ.max_age_ticks``, and
+    for a tier the farm still at the verdict's levels (``before``). Else None."""
+    b = getattr(p, "behaviour", None)
+    v = getattr(p, "_econ", None)
+    if b is None or v is None or not bool(b.get("econ.on", False)):
+        return None
+    try:
+        m = v.best
+        now = int(getattr(obs, "tick", 0) or 0)
+        if m.kind not in ("farm", "wait") or m.action is None:
+            return None
+        if now in (getattr(p, "_econ_bought", None), getattr(p, "_farm_tier_bought", None)):
+            return None
+        if any(getattr(q, "kind", "") in ("place", "upgrade") for q in getattr(p, "_pending", ()) or ()):
+            return None
+        if now - econ_fresh_tick(v) > 2 * int(_econ_knob(p, "max_age_ticks")):
+            return None
+        from bloonsim.match.actions import PlaceTower as _Place, SellTower, WithdrawBank
+
+        seq = (m.action,) + tuple(getattr(m, "then", ()) or ())
+        ups = [a for a in seq if not isinstance(a, (SellTower, WithdrawBank, _Place))]
+        if not ups:
+            return m if isinstance(m.action, _Place) else None
+        towers = {int(t.id): t for t in p._my_towers(obs)}
+        t = towers.get(int(getattr(ups[0], "tower_id", -1)))
+        if t is None or (m.before is not None and (int(t.p1), int(t.p2)) != (int(m.before[1]), int(m.before[2]))):
+            return None  # the farm changed since the think (the tier bought) or is gone
+        return m
+    except Exception as e:  # noqa: BLE001 - the planner never stops a decision
+        _econ_error(p, obs, "farm_tier_reserve_move", e)
+        return None
+
+
+def farm_tier_line_waits(p: Any, obs: "Observation", c: "Candidates", line: Any) -> bool:
+    """[E10 match 17] The farm-tier doctrine ("farm r1 + tiers before defence") while the planner is NOT live (a
+    threat state, a reaction window, a stale verdict): the line's non-eco step waits while a farm reserve stands
+    (:func:`farm_step_reserve` > 0: eco keeps the price, :func:`farm_first` buys the tier once the cash covers it) for
+    the planner's last farm / wait move (:func:`farm_tier_reserve_move`) and the survival scan of the real field holds
+    within the round's tolerance (:func:`scan_holds_field`). A failing / unknown scan opens the line (the defence goes
+    first: the two scans). e10_match17_ceramic: 2-0 #64 $1,500 best 'wait' from t1721, the line's Bloonchipper $600
+    (t4070, scan 'loses 9 of 141 -> holds') and Ace $850 (t5942, 'loses 10 -> holds') took the cash under 'farm reserve
+    $1500'; the 2-0 came at t11558 (r10), pro farm tier sum p50 2 at r5."""
+    m = farm_tier_reserve_move(p, obs)
+    if m is None or farm_step_reserve(p, obs, c) <= 0:
+        return False
+    held = scan_holds_field(p, obs)
+    if held is None:
+        return False
+    rule_note(p, obs, "farm.tier_line", f"line step {getattr(line, 'key', '?')} waits for {m.label} "
+                                        f"${float(m.cost):,.0f} (scan holds, loses {held[0]} <= {held[1]})",
+              per_round=True)
+    st = getattr(p, "spend_stats", None)
+    if isinstance(st, dict):
+        st["farm_tier_line_waits"] = st.get("farm_tier_line_waits", 0) + 1
+    return True
+
+
 def econ_line_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
     """[e10_match14 t762] The line's non-eco step waits while the planner's best move is a farm move (``farm`` /
     ``wait``) that this decision did not buy: the farm goes first, the defence step after (the farm-first doctrine;
@@ -1837,8 +1897,12 @@ def econ_line_waits(p: Any, obs: "Observation", c: "Candidates") -> bool:
                 st["farm1_line_waits"] = st.get("farm1_line_waits", 0) + 1
             return True
     v = getattr(p, "_econ", None)
-    if v is None or not econ_live(p, obs):
+    if v is None:
         return False
+    if not econ_live(p, obs):  # [E10 match 17] the farm reserve's tier before the line while the scan holds
+        return line is not None and getattr(line, "open", False) and not (
+            getattr(line, "step_kind", "") == "place" and getattr(line, "tower", None) in _eco_names(p)) \
+            and farm_tier_line_waits(p, obs, c, line)
     m = v.best
     if m.kind not in ("farm", "wait") or getattr(p, "_econ_bought", None) == int(obs.tick):
         return False
@@ -1890,6 +1954,8 @@ def farm_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation, ex: A
     got = farm_first(p, obs, c, act)
     if got and _farm1_placed(p, act, n_out):
         p._farm1_bought = int(obs.tick)
+    if got:
+        p._farm_tier_bought = int(obs.tick)  # [E10 match 17] a farm purchase: the line goes on (farm_tier_line_waits)
     return got
 
 
