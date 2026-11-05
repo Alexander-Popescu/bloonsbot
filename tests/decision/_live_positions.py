@@ -23,6 +23,7 @@ SESSIONS = game_data_path("live_sessions")
 SESSION_FILES: dict[str, tuple[str, str]] = {
     "m6": ("e10_match6", "btdb_20261104_224338_glacier_Arena_m1.btrace"),
     "m5": ("e10_match5", "btdb_20261104_220549_ying_yang_Arena_m1.btrace"),
+    "m10b": ("e10_match10b", "btdb_20261105_015603_yellow_brick_Arena_m1.btrace"),
 }
 
 
@@ -66,6 +67,9 @@ POSITIONS: dict[str, NamedPosition] = dict([
     _p("m6", 19838, "r18 our cash $1,745 before his MOAB leaks (finding e)"),
     _p("m5", 3419, "r4 farm sold by the same sell_buy gate (finding a, match 5)"),
     _p("m5", 22690, "late match 5 position (win r21)"),
+    _p("m10b", 1704, "r2 threat plan 9xRedGroup1, his cash $950: the fix must be a reserve (no pre-empt)"),
+    _p("m10b", 3216, "r3 threat plan 40xRedGroup1, his cash $250-750: the fix must be a reserve (no pre-empt)"),
+    _p("m10b", 24442, "r21 rush-event think 'dead -> no fix' with lethal_fewest on (analysis verdict 4 / fix 7)"),
 ])
 
 
