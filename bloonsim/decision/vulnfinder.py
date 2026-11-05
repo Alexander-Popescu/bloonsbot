@@ -1902,7 +1902,8 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
              max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
              power_over: float | None = None, budget: float | None = None, cls: str | None = None,
-             deep: float = 1.0, deep_top: int = 4, prefer: str | None = None) -> FieldScan:
+             deep: float = 1.0, deep_top: int = 4, prefer: str | None = None, cache: Any = None,
+             sig: tuple | None = None) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
@@ -1929,6 +1930,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     alone, and a stall (a power that pushes the leak past the window) never beats a purchase that pops the field."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.decision.speculate import cached as _spec_cached
 
     tick = int(state.tick)
     cap = float(cash) if budget is None else max(float(cash), float(budget))
@@ -1946,7 +1948,15 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     def run_stage(cands: Sequence[Any], h: int | None = None) -> list[tuple[Any, ForkOutcome]]:
         hz = int(horizon if h is None else h)
         grid = []
+        out = []
         for c in cands:
+            # [speculate] read first: a fresh background verdict of this purchase at this depth costs no fork
+            hit = _spec_cached(cache, ("survive", str(c.label), hz), sig, tick) if cache is not None else None
+            if hit is not None and getattr(hit.record, "verdict", "error") != "error":
+                out.append((c, hit.record))
+                res.table.append((str(c.label), round(float(c.cost), 2), int(hit.record.lives_lost),
+                                  hit.record.verdict == "dead"))
+                continue
             if budget[0] <= 0:
                 break
             budget[0] -= 1
@@ -1957,7 +1967,6 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             if vf.lookahead:
                 vf.session().prefetch_all([job])
             grid.append((c, vf, job))
-        out = []
         try:
             for c, vf, job in grid:
                 if should_stop is not None and should_stop():

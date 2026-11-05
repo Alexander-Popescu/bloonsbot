@@ -103,6 +103,30 @@ def eco_key(move: Any) -> tuple:
     return ("eco", getattr(move, "label", move))
 
 
+def cached(cache: Any, key: tuple, sig: tuple | None, now: int) -> "Verdict | None":
+    """The consumers' read-first on a :class:`Speculator` (its current signature when ``sig`` is None) or a
+    :class:`SpecCache` (``sig`` required); None for no cache / a miss."""
+    if cache is None:
+        return None
+    if isinstance(cache, Speculator):
+        return cache.get(key, int(now), sig=sig)
+    if sig is None:
+        return None
+    return cache.get(key, tuple(sig), int(now))
+
+
+def board_hash(towers: Any) -> int:
+    """A hash of a board (type, tiers / path, position per tower; order-free); 0 for none."""
+    if not towers:
+        return 0
+    try:
+        rows = sorted((str(getattr(t, "type_name", getattr(t, "type", ""))), str(getattr(t, "tiers", getattr(
+            t, "path", ""))), int(getattr(t, "x", 0) or 0), int(getattr(t, "y", 0) or 0)) for t in towers)
+    except TypeError:
+        return 0
+    return hash(tuple(rows))
+
+
 def signature(obs: Any) -> tuple:
     """The state signature of a decision: what makes a cached verdict stale. (his board, his cash bucket, his lives,
     our board, our cash bucket, the round). Duck-typed on the Observation: ``round``, ``cash`` / ``lives``, and

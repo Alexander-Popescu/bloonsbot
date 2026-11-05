@@ -1272,8 +1272,8 @@ SAVE_PAY_TICKS = 360
 
 
 def recheck_order(state: "MatchState", side: int, gd: "GameData", sends: Sequence[tuple[str, bool, bool]],
-                  offsets: Sequence[int], boost_offset: int | None, tick: int,
-                  **kw: Any) -> tuple[bool, str, int, int]:
+                  offsets: Sequence[int], boost_offset: int | None, tick: int, *, cache: Any = None,
+                  sig: tuple | None = None, plan_key: Any = None, **kw: Any) -> tuple[bool, str, int, int]:
     """[m9] The send-time re-check of a kill order (e10_match9b t32252: the gate forked 840 ticks before the send and
     he built a Sniper 2-3 in the gap): ``sends`` (bloonset, camo, regrow) at ``tick`` + ``offsets`` (none: all at
     ``tick``), the boost at ``tick + boost_offset``, forked on ``state`` (the board and cash now) with no reaction and
@@ -1292,13 +1292,22 @@ def recheck_order(state: "MatchState", side: int, gd: "GameData", sends: Sequenc
                     boost_tick=None if boost_offset is None else t0 + int(boost_offset),
                     composition=tuple(comp.items()), spacing="recheck", boost="first" if boost_offset is not None
                     else "none", fraction=1.0, level=0, cost=0.0, eco=0.0, rbe=0, prior=0.0, tick0=t0)
+    from bloonsim.decision.speculate import cached as _spec_cached
+
     kf = KillFinder(state, side, gd, **kw)
+
+    def run(rs: tuple, leak_hint: int | None = None) -> Any:
+        # [speculate] read first: a fresh background verdict of the order's plan x set costs no fork
+        hit = (_spec_cached(cache, ("kill", plan_key, tuple(rs)), sig, t0)
+               if cache is not None and plan_key is not None else None)
+        return hit.record if hit is not None else kf.run(plan, rs, leak_hint=leak_hint)
+
     try:
-        f = kf.run(plan, ())
+        f = run(())
         if f.verdict != "kill":
             return False, "frozen", int(f.lives_taken), int(f.lives_before)
         for rs in kf.robust_sets():
-            g = kf.run(plan, rs, leak_hint=f.leak_tick)
+            g = run(tuple(rs), f.leak_tick)
             if g.verdict != "kill":
                 return False, "+".join(rs), int(g.lives_taken), int(g.lives_before)
         return True, "", int(f.lives_taken), int(f.lives_before)
@@ -1467,7 +1476,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               robust_mode: str = "joint",
               variants: Callable[[RushPlan], Sequence[RushPlan]] | None = None, variant_top: int = 2,
               near_frac: float = 0.5, boost_twin: bool = False, pro_responses: Any = "auto",
-              burst_window: Any = "auto") -> KillResult:
+              burst_window: Any = "auto", cache: Any = None, sig: tuple | None = None, now: int = 0) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
@@ -1484,6 +1493,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
     cheapest first, while the budget lasts. ``boost_twin`` [dec-powers]: a boosted best kill is replaced by its
     unboosted twin when that is a robust kill no later (the scarce boost use kept for when it is needed)."""
     from bloonsim.analysis._core import get_gd
+    from bloonsim.decision.speculate import cached as _spec_cached
 
     t_start = time.perf_counter()
     gd = get_gd(gd)
@@ -1590,7 +1600,10 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         # overshoot by these forks, as by the one robust re-check before)
         single = kf.robust_mode == "single"
         for i, rs in enumerate(kf.robust_sets()):
-            f = capped(kf.fork(kf.kill_job(v.plan, rs, leak_hint=v.leak_tick)))
+            # [speculate] read first: a fresh background verdict of this plan x set costs no fork
+            hit = _spec_cached(cache, ("kill", v.plan.key, tuple(rs)), sig, now) if cache is not None else None
+            f = capped(hit.record) if hit is not None else capped(kf.fork(kf.kill_job(v.plan, rs,
+                                                                                         leak_hint=v.leak_tick)))
             name = "+".join(rs) if single or i > 0 else "all"
             v.reactions[name] = f.verdict
             v.reaction_delay = int(getattr(f, "delay", 0))

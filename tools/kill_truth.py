@@ -243,6 +243,20 @@ def replay(kf: Any, plan: Any, inputs: Sequence[DefenderInput], *, end: int, gid
                 if kind[0] == "input":
                     inp = act
                     act = action_of(inp)
+                    if act is None and any(it[4] is not None and it[4].kind == "place"
+                                           and int(it[4].gid) == int(inp.gid) for it in pending.values()):
+                        # [kill-truth-order] his tower's place is submitted but its result not polled yet (the
+                        # shift folds recorded inputs onto one tick: e10_match9b place t38536 + sell t38624 both
+                        # at 38485): wait a tick for its engine id instead of refusing it. Before, the sell was
+                        # refused, the Sniper stayed, and his next two Snipers at that spot were invalid_placement
+                        ev.insert(st.ei, (now + 1, order, p, inp, kind))
+                        break
+                    if inp.kind == "place" and any(it[4] is not None and it[4].kind == "sell"
+                                                   for it in pending.values()):
+                        # a place waits for his pending sell (he sold the Sniper and placed the next one on its
+                        # spot: t38624 sell, t38777 place, both folded onto the gate tick)
+                        ev.insert(st.ei, (now + 1, order, p, inp, kind))
+                        break
                     if act is None:
                         res.refused.append(f"{now} {inp.label}: tower not in the fork")
                         continue

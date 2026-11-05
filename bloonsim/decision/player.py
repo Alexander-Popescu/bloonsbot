@@ -43,6 +43,7 @@ from bloonsim.decision.actions import (Actuation, Arbitration, Candidates, Colle
                                        HoldAction, KillOrder, ReactionAction, SendPlanAction)
 from bloonsim.decision.config import SearchConfig
 from bloonsim.decision.lines import LineMixin
+from bloonsim.decision.speculate import SPEC_KIND, THINK_KINDS, Speculator
 from bloonsim.decision.thinks import (KINDS, THINK_MODES, InlineRunner, ThinkContext, ThinkInput, ThinkTiming,
                                       early_defence, pool_delta, pool_snapshot, prefer_plan_step, race_kill_tick,
                                       run_curve, run_kill, run_loop, run_query, run_threat, soft_native_error, ticket)
@@ -656,6 +657,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: in every decision / fork record
         self.behaviour = behaviour if isinstance(behaviour, Behaviour) else behaviour_for(scfg)
         self.scfg = apply_behaviour(scfg, self.behaviour)  # the alias fields read the behaviour's values
+        #: [speculate] the background speculation layer (decision/speculate.py; None when ``speculate.on`` is off)
+        self.spec = Speculator.from_behaviour(self.behaviour, workers=int(self.scfg.fork_workers or 0) or 8)
         base = replace(strategy_config(self.scfg.base), rushes=(), rush_schedule=())  # no scripted rushes
         suffix = f"@{self.scfg.behaviour}" if self.scfg.behaviour != "default" else ""
         super().__init__(base, gd=gd, name=name or f"search:{self.scfg.name}{suffix}", book=self.behaviour.book())
@@ -959,7 +962,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.think_runner is None or isinstance(self.think_runner, InlineRunner):
             self.think_runner = InlineRunner(deferred=self._deferred)
         else:  # a live runner kept across matches: nothing of the last match is applied
-            self.think_runner.cancel(set(KINDS))
+            self.think_runner.cancel(set(KINDS) | {SPEC_KIND})
+        if self.spec is not None:  # [speculate] nothing of the last match is cached or in flight
+            self.spec = Speculator.from_behaviour(self.behaviour, workers=self.spec.workers)
+        self._spec_scan = None
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
@@ -1347,6 +1353,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self.cycle_log.append((obs.tick, tuple(self._cycle.spent)))
                 self._counter_step(obs)
                 self._kill_pending_step(obs)
+                self._spec_step(obs)  # [speculate] after every triggered think's launch: idle workers only
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
                 from bloonsim.decision.forkpool import ForkPoolError
 
@@ -2065,6 +2072,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if not self._deferred:
             finish(obs, inp, run(inp, self.should_stop, ctx), None)
             return
+        if tk.kind != SPEC_KIND and self.spec is not None and self.spec.inflight:
+            # [speculate] a triggered think always wins: the queued / running speculation forks are dropped
+            self._cancel_thinks({SPEC_KIND})
         self._think_pending[tk.query_id] = (tk, inp, finish)
         self.act_launched.append(tk)
         sstop = self.should_stop
@@ -2108,7 +2118,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                         hard = hard or out
                     else:  # [dec-native-guard] a refused spec / UpgradeTower: the think is lost, not the act
                         self._think_soft_error(obs, t.kind, why)
-                self._think_error(obs, t, out)
+                self._think_error(obs, t, out, inp)
                 self.act_finished.append((t, tm, {"forks": None, "ticks": None, "pool": None}))
                 continue
             n0 = len(self.thinks)
@@ -2120,7 +2130,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if hard is not None:
             raise hard  # a fork needed the Python engine, a worker died, a stale build: as inline
 
-    def _think_error(self, obs: "Observation", tk: Any, exc: Any) -> None:
+    def _think_error(self, obs: "Observation", tk: Any, exc: Any, inp: Any = None) -> None:
+        if tk.kind == SPEC_KIND:  # [speculate] a lost speculation fork: its key may be queued again
+            if self.spec is not None and inp is not None:
+                self.spec.fail(inp.extra["item"].key)
+            return
         if tk.kind in ("threat", "event"):
             self._threat_busy = False
         elif tk.kind == "scan":
@@ -2207,14 +2221,114 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.think_soft_errors[kind] = self.think_soft_errors.get(kind, 0) + 1
         self._native_log(obs, "think lost to a refused native spec (soft error)", why)
 
+    # ------------------------------------------------------------------ [speculate] background speculation
+    def _spec_sig(self, obs: "Observation") -> tuple:
+        """The state signature a speculation verdict is valid for: (round, his board, his cash / 250, his lives,
+        our board, our cash / 250) from the Observation."""
+        from bloonsim.decision.speculate import board_hash
+
+        opp = obs.opponent
+        return (int(obs.round), board_hash(getattr(getattr(obs, "opp_board", None), "towers", None)
+                                           or getattr(opp, "towers", None)),
+                int(float(getattr(opp, "cash", 0) or 0) // 250), int(getattr(opp, "lives", 0) or 0),
+                board_hash(getattr(obs.my_board, "towers", None)), int(float(obs.me.cash or 0) // 250))
+
+    def _spec_held(self, obs: "Observation", label: Any) -> str | None:
+        """The first reaction set whose fresh cached verdict for kill plan ``label`` is "held" ("" = no reaction);
+        None when none is."""
+        from bloonsim.decision.speculate import kill_key
+
+        sig = self._spec_sig(obs)
+        for rs in getattr(self, "_spec_sets", None) or ((),):
+            v = self.spec.get(kill_key(label, rs), int(obs.tick), sig=sig)
+            if v is not None and v.verdict == "held":
+                return "+".join(rs)
+        return None
+
+    def _spec_step(self, obs: "Observation") -> None:
+        """At the end of the act (deferred only, ``speculate.on``): the queue re-fed, the idle workers filled while
+        no triggered think is queued or running, one speculation row in ``orders``."""
+        if self.spec is None or not self._deferred:
+            return
+        self.spec.refresh(int(obs.tick), self._spec_sig(obs), self._spec_items(obs))
+        if not self.think_runner.busy(set(THINK_KINDS)):
+            for tk, inp, run, finish in self.spec.launch(int(obs.tick)):
+                self._launch(obs, tk, inp, run, finish)
+        self.orders.append(self.spec.log_line(obs))
+
+    def _spec_items(self, obs: "Observation") -> list[Any]:
+        """The questions of this decision: kill = the last kill think's top-K plans (kill first, most lives) x no
+        reaction and every robust set of a KillFinder on the belief now; survive = the scan table's first purchases
+        (path chains and tier 4 included) at the depth stage's horizon. Threat / eco items: not built yet."""
+        from bloonsim.decision.speculate import SpecItem, kill_key, survive_key
+
+        items: list[Any] = []
+        sig = self._spec_sig(obs)
+        cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        res = getattr(self, "_kill_last", None)
+        if res is not None and self.scfg.kill_finder:
+            ev = sorted((v for v in res.evaluated if v.verdict not in ("pruned", "error")),
+                        key=lambda v: (v.verdict != "kill", -int(v.lives_taken), float(v.plan.cost)))
+            ev = ev[:int(self.behaviour.get("speculate.kill_top", 6))]
+            if ev:
+                kf = self._spec_finder(obs, sig)
+                self._spec_sets = ((),) + tuple(tuple(s) for s in kf.robust_sets())
+                for v in ev:
+                    cost = float(v.plan.cost)
+                    close = 1.0 if cost <= cash else max(0.1, cash / max(1.0, cost))
+                    for rs in self._spec_sets:
+                        items.append(SpecItem("kill", kill_key(v.plan, rs), (), (
+                            lambda ctx, stop, p=v.plan, r=rs, lt=v.leak_tick: kf.fork(kf.kill_job(p, r, leak_hint=lt))),
+                            closeness=close, note=f"{v.plan.key} vs {'+'.join(rs) or 'none'}"))
+        scan = getattr(self, "_spec_scan", None)
+        if scan is not None:
+            from bloonsim.decision.vulnfinder import _granted, _scan_forker
+
+            belief, cands, horizon, scash, deep = scan
+            hz = int(round(horizon * (deep if deep > 1.0 else 2.0)))
+            me, gd, strip = obs.player, self._gd_(), self.scfg.strip_other
+            t0 = int(belief.tick)
+            for c in cands[:int(self.behaviour.get("speculate.survive_top", 8))]:
+                def job(ctx: Any, stop: Any, c=c) -> Any:
+                    vf = _scan_forker(_granted(belief, me, float(c.cost) - scash), me, gd, hz, c.actions,
+                                      strip_attacker=strip, executor=ctx.forks)
+                    try:
+                        return vf.fork(vf.vuln_job(None, None, set_key="scan|" + str(c.label) + "|deep",
+                                                   end_tick=t0 + hz))
+                    finally:
+                        vf.close()
+                cost = float(c.cost)
+                items.append(SpecItem("survive", survive_key(c.label, hz), (), job,
+                                      closeness=1.0 if cost <= cash else max(0.1, cash / max(1.0, cost)),
+                                      note=str(c.label)))
+        return items
+
+    def _spec_finder(self, obs: "Observation", sig: tuple) -> Any:
+        """The speculation's KillFinder on the belief now (the send-time re-check's keywords), one per signature."""
+        memo = getattr(self, "_spec_kf", None)
+        if memo is not None and memo[0] == sig:
+            return memo[1]
+        from bloonsim.decision.killfinder import KillFinder
+
+        cfg = self.scfg
+        kw = dict(sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin, reactions=self._kill_reactions(),
+                  assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other,
+                  **self._defender_model(obs))
+        kf = KillFinder(self._belief("kill"), 1 - obs.player, self._gd_(), executor=self._think_ctx().forks, **kw)
+        self._spec_kf = (sig, kf)
+        return kf
+
     def _cancel_thinks(self, kinds: set[str]) -> None:
         """Deferred: drop the queued / running / finished-not-applied thinks of ``kinds`` (a rush event supersedes
         them); a cancelled think applies nothing."""
         if not self._deferred:
             return
         for t in self.think_runner.cancel(set(kinds)):
-            if self._think_pending.pop(t.query_id, None) is None:
+            entry = self._think_pending.pop(t.query_id, None)
+            if entry is None:
                 continue
+            if t.kind == SPEC_KIND and self.spec is not None:
+                self.spec.fail(entry[1].extra["item"].key)
             self._think_first_due.pop(t.query_id, None)
             self.act_finished.append((t, ThinkTiming(cancelled=True), {"forks": None, "ticks": None, "pool": None}))
             self.think_cancelled.append(t)
@@ -2788,6 +2902,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                       base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None,
                       budget=float(budget), cls=cls, deep=float(self._scan_param("deep", 1.0)),
                       deep_top=int(self._scan_param("deep_top", 4)), prefer=self._scan_prefer(obs))
+        if self.spec is not None and self._deferred:  # [speculate] read first; the table re-fed as survive items
+            params.update(cache=self.spec, sig=self._spec_sig(obs))
+            self._spec_scan = (belief, list(cands), int(cur.horizon), float(cash), float(params["deep"]))
         inp = ThinkInput(kind="scan", tick=int(obs.tick), round=int(obs.round), state=belief, qkind="SCAN",
                          params=params, budget=None, applies_at=int(obs.tick) + latency,
                          fin=dict(t0=time.perf_counter(), cash=float(budget), n=len(cands)))
@@ -4963,6 +5080,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return False
         done = self.__dict__.setdefault("_kill_rechecked", set())
         rk = (str(k.label), int(k.created))
+        if k.issued == 0 and self.spec is not None:
+            # [speculate] before the first send: a fresh background verdict "held" for this plan x any set drops it
+            held = self._spec_held(obs, k.label)
+            if held is not None:
+                self.kill_gate_stats["spec_held"] = self.kill_gate_stats.get("spec_held", 0) + 1
+                self.orders.append(f"t{obs.tick} r{obs.round} kill dropped {k.label}: speculation held "
+                                   f"vs {held or 'none'} (fresh)")
+                self._option_row(obs, "end", "send_plan", a.key, k.gate, "dropped: speculation held", k.cost)
+                self._kill = None
+                self._kill_sig = None
+                self._next_kill = obs.tick
+                return False
         if k.issued == 0 and self.behaviour.get("kill.recheck", False) and rk not in done:
             # [m9] the send-time re-check (e10_match9b t32252: the gate forked 840 ticks before the 1xZOMG went out
             # and he built a Sniper 2-3 in the gap; 0 of 78 lives): the plan is forked again on the board and cash
@@ -4977,7 +5106,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             try:
                 ok, why, taken, lives = recheck_order(
                     self._belief("kill"), 1 - obs.player, self._gd_(), list(k.sends), list(k.offsets),
-                    int(k.boost_offset) if k.boost else None, int(obs.tick), **kw)
+                    int(k.boost_offset) if k.boost else None, int(obs.tick), cache=self.spec,
+                    sig=self._spec_sig(obs) if self.spec is not None else None, plan_key=k.label, **kw)
             except Exception as e:  # noqa: BLE001 -- a failed re-check never blocks the order it cannot judge
                 ok, why, taken, lives = True, f"error {type(e).__name__}", 0, 0
                 self.orders.append(f"t{obs.tick} r{obs.round} kill re-check error {k.label}: {e}")
