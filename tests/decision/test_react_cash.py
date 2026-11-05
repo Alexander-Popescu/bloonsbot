@@ -245,6 +245,15 @@ class _Player:
         self.dropped.append(why)
         self._need = None
 
+    def _farm_scan_feed(self, obs) -> None:  # the scan feed to the sell gate (bdfb92d): nothing here
+        return None
+
+    def _react_natural_leak(self, obs) -> None:  # the natural-leak scan launch (1da8e24): nothing here
+        return None
+
+    def _react_deadline_tick(self, obs):
+        return None
+
 
 def test_the_player_drops_the_fix_need_its_reaction_bought() -> None:
     from bloonsim.decision.player import SearchPlayer
