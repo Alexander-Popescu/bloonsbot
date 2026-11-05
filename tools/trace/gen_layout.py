@@ -436,6 +436,13 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("ui.boost_boost", 0x100349401, r"lea\s+rdi, \[rbx \+ 0x270\]", "CIncomeBoostButton ctor: +0x270 CCryptVar<uint> = the boost argument"),
     ("ui.power_type", 0x1004639C2, r"mov\s+qword ptr \[rbx \+ 0x370\], rsi", "CPowerButton ctor: +0x370 u64 = the power type (the rcx argument)"),
     ("ui.power_type_use", 0x100466673, r"mov\s+rsi, qword ptr \[rdi \+ 0x370\]", "CPowerButton::GetPowerCategory: CPowerFactory::GetPowerInfo(+0x370)"),
+    # ability-icon: CAbilityButton (a CSpriteButton whose own sprite is the box frame tower_thumbs_box)
+    ("ui.ability_icon", 0x10033BC3C, r"mov\s+qword ptr \[rbx \+ 0x258\], r13", "CAbilityButton ctor (CTextureManager*): +0x258 = new CSprite(GetSpriteInfoPtr(texture, the icon-name argument r9))"),
+    ("ui.ability_icon2", 0x10033BEE5, r"mov\s+qword ptr \[rbx \+ 0x258\], r13", "CAbilityButton ctor (SSpriteInfo*): +0x258 = new CSprite(the third SSpriteInfo argument)"),
+    ("ui.ability_cool_icon", 0x10033BCBF, r"mov\s+qword ptr \[rbx \+ 0x260\], r15", "CAbilityButton ctor: +0x260 = CAbilityCooldownIcon (child of the +0x258 icon, hidden)"),
+    ("ui.ability_count", 0x10033C378, r"mov\s+dword ptr \[rbx \+ 0x270\], r14d", "CAbilityButton::Process: +0x270 u32 = CalculateAvailableWeapons() (weapons in the +0x278 set whose +0x60 state == 2)"),
+    ("ui.ability_cool_shown", 0x10033C3B1, r"sete\s+cl", "CAbilityButton::Process: cooldown icon (+0x260)->shown = (+0x270 == 0)"),
+    ("ui.ability_press", 0x100576E6D, r"cmp\s+dword ptr \[\w+ \+ 0x270\], 0x0", "CTowerSelectionScreen::ButtonPressed: an Ability press fires only when +0x270 != 0"),
     ("ui.panel_tower", 0x1006C8684, r"mov\s+qword ptr \[rbx \+ 0x4f8\], rax", "CTowerUpgradeScreen_Tablet::Init: +0x4f8 = the selected CBaseTower* (IScreenData+0x8)"),
     ("ui.panel_tower_sel", 0x1006CA3D3, r"mov\s+qword ptr \[r14 \+ 0x4f8\], r15", "CTowerUpgradeScreen_Tablet::Input: another tower picked -> +0x4f8, then CBaseTower::SetSelected"),
     ("ui.panel_tower_removed", 0x1006CD940, r"cmp\s+rax, qword ptr \[rdi \+ 0x4f8\]", "CTowerUpgradeScreen_Tablet::HandleEvent(CTowerRemovedEvent): closes when the removed tower is +0x4f8"),
@@ -988,6 +995,7 @@ DATA_SYMBOLS: dict[str, int] = {
     "typeinfo for CToggleButton": 0x100C2EEE8,
     "typeinfo for CIncomeBoostButton": 0x100C17908,
     "typeinfo for CPowerButton": 0x100C28080,
+    "typeinfo for CAbilityButton": 0x100C16158,
     "typeinfo for CTowerUpgradeScreen_Tablet": 0x100C48C68,
     # ui-tree-2
     "typeinfo for CSprite": 0x100C5A058,
@@ -1329,6 +1337,9 @@ LAYOUT: dict[str, dict[str, int]] = {
            # CPowerButton +0x370 power type (relative to the object start = its CBaseButton); the tower panel screen's
            # selected tower (relative to the CTowerUpgradeScreen_Tablet object), read through TOWER_ID / TOWER_TYPE
            "PWR_TYPE": 0x370, "PANEL_TOWER": 0x4F8,
+           # ability-icon: CAbilityButton (relative to the object start): +0x258 the icon CSprite*, +0x260 the
+           # CAbilityCooldownIcon* (shown = cooling), +0x270 u32 the ready weapons count (0 = none ready)
+           "ABL_ICON": 0x258, "ABL_COOL": 0x260, "ABL_COUNT": 0x270,
            # ui-tree-2: CSprite (relative to its CSprite subobject), SSpriteInfo, greyed states, the placement ghost
            # (CTowerPlacementScreen +0x238, CBaseTower +0x164 CRGBA: r low byte), the lobby module (CLobbyScreen +0x2b0)
            "SPR_NVERTS": 0xCC, "SPR_VERTS": 0xD0, "SPR_VSTRIDE": 0x14, "SPR_VCOLOUR": 0x8, "SPR_INFO": 0xF8,

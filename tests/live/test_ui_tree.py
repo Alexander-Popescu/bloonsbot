@@ -312,6 +312,28 @@ def test_cut_counts_and_the_folded_text_in_the_segment():
     assert old.cut == {} and "cut" not in U.record_json(old)["raw"]
 
 
+def test_ability_button_icon_and_ready():
+    """ability-icon: a CAbilityButton record (xkind X_ABILITY) carries the +0x258 icon CSprite's name in extra2, the
+    ready flag (+0x270 != 0) in xstate and count | cooldown-icon shown << 32 in xval; its own sprite stays the box."""
+    h = (ROOT / "tools" / "trace" / "ui_walk.h").read_text()
+    assert int(re.search(r"constexpr uint8_t kXAbility = (\d+);", h).group(1)) == U.X_ABILITY
+    classes = CLASSES + ["14CAbilityButton"]
+    ab = len(CLASSES)
+    w = SegWriter(classes)
+    bf = U.F_VISIBLE | U.F_SHOWN | U.F_ENABLED | U.F_BUTTON | U.F_TOUCH
+    w.publish([pack_screen(C["CGameScreen"], flags=U.S_DRAWN | U.S_TOP, n=2)],
+              [pack_rec(ab, (170, 358, 25, 24), name="Ability", flags=bf, xkind=U.X_ABILITY, xstate=1, xval=2,
+                        extra2="moab_assassin_icon", vflags=U.V_SPRITE, sprite="tower_thumbs_box", obj=0x3000),
+               pack_rec(ab, (200, 358, 25, 24), name="Ability", flags=bf, xkind=U.X_ABILITY, xstate=0,
+                        xval=1 << 32, extra2="ace_icon", vflags=U.V_SPRITE, sprite="tower_thumbs_box", obj=0x3100)])
+    s = U.UITree.from_buffer(w.buf).snapshot()
+    a, b = s.find(name="^Ability$")
+    assert a.extra["icon"] == "moab_assassin_icon" and a.extra["sprite"] == "tower_thumbs_box"
+    assert a.extra["ability_ready"] is True and a.extra["ability_count"] == 2 and a.extra["ability_cooling"] is False
+    assert b.extra["icon"] == "ace_icon" and b.extra["ability_ready"] is False and b.extra["ability_count"] == 0
+    assert b.extra["ability_cooling"] is True
+
+
 # ======================================================================================================================
 # the window mapping
 # ======================================================================================================================

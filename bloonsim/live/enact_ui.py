@@ -1402,7 +1402,10 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             for w in btns:
                 if any(_sprite(c) in icons for c in self._find(snap, lambda c, w=w: _under(c, w))):
                     hits.append(w)
-        hits.sort(key=lambda w: (not getattr(w, "visible", False), not getattr(w, "enabled", False)))
+        # ability-icon: the walker reads the icon (+0x258 CSprite) into extra["icon"] and the ready count (+0x270) into
+        # extra["ability_ready"]; a button known to be cooling sorts after a ready one (absent = unknown, not last)
+        hits.sort(key=lambda w: (not getattr(w, "visible", False), not getattr(w, "enabled", False),
+                                 _extra(w).get("ability_ready") is False))
         return hits[0] if hits else None
 
     def panel_identity(self, snap: Any, panel: Any) -> dict[str, Any]:

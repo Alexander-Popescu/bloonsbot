@@ -81,6 +81,7 @@
   "STUFF_TO_REFACTOR::s_HttpRequestMgr": 4309070472,
   "_OBJC_IVAR_$_NSGLView.m_pAppClass": 4307951080,
   "_g_bSkipGameConnection": 4309064968,
+  "typeinfo for CAbilityButton": 4307640664,
   "typeinfo for CAircraft": 4307602664,
   "typeinfo for CBaseButton": 4307865440,
   "typeinfo for CBasePositionableObject": 4307868744,
@@ -2249,6 +2250,42 @@
    "meaning": "CPowerButton::GetPowerCategory: CPowerFactory::GetPowerInfo(+0x370)",
    "name": "ui.power_type_use",
    "pattern": "mov\\s+rsi, qword ptr \\[rdi \\+ 0x370\\]"
+  },
+  {
+   "address": "0x10033bc3c",
+   "meaning": "CAbilityButton ctor (CTextureManager*): +0x258 = new CSprite(GetSpriteInfoPtr(texture, the icon-name argument r9))",
+   "name": "ui.ability_icon",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x258\\], r13"
+  },
+  {
+   "address": "0x10033bee5",
+   "meaning": "CAbilityButton ctor (SSpriteInfo*): +0x258 = new CSprite(the third SSpriteInfo argument)",
+   "name": "ui.ability_icon2",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x258\\], r13"
+  },
+  {
+   "address": "0x10033bcbf",
+   "meaning": "CAbilityButton ctor: +0x260 = CAbilityCooldownIcon (child of the +0x258 icon, hidden)",
+   "name": "ui.ability_cool_icon",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x260\\], r15"
+  },
+  {
+   "address": "0x10033c378",
+   "meaning": "CAbilityButton::Process: +0x270 u32 = CalculateAvailableWeapons() (weapons in the +0x278 set whose +0x60 state == 2)",
+   "name": "ui.ability_count",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x270\\], r14d"
+  },
+  {
+   "address": "0x10033c3b1",
+   "meaning": "CAbilityButton::Process: cooldown icon (+0x260)->shown = (+0x270 == 0)",
+   "name": "ui.ability_cool_shown",
+   "pattern": "sete\\s+cl"
+  },
+  {
+   "address": "0x100576e6d",
+   "meaning": "CTowerSelectionScreen::ButtonPressed: an Ability press fires only when +0x270 != 0",
+   "name": "ui.ability_press",
+   "pattern": "cmp\\s+dword ptr \\[\\w+ \\+ 0x270\\], 0x0"
   },
   {
    "address": "0x1006c8684",
@@ -4694,6 +4731,9 @@
    "USES": 112
   },
   "UI": {
+   "ABL_COOL": 608,
+   "ABL_COUNT": 624,
+   "ABL_ICON": 600,
    "BLB_LOCK": 592,
    "BLB_SET": 576,
    "BSET_TYPE": 16,

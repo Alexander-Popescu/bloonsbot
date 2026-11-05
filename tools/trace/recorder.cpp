@@ -1577,7 +1577,7 @@ struct Ui {
     CFRunLoopTimerRef geo_timer = nullptr;
     uintptr_t ti_pos = 0, ti_btn = 0, ti_txt = 0, ti_input = 0, ti_tower = 0, ti_bloon = 0, ti_shop = 0,
               ti_toggle = 0, ti_boost = 0, ti_power = 0, ti_panel = 0, ti_sprite = 0, ti_popup = 0, ti_place = 0,
-              ti_lobby = 0, ti_exploded = 0;
+              ti_lobby = 0, ti_exploded = 0, ti_ability = 0;
     // ui-tree-2: the Steam overlay callback hook (UiGeom.overlay; written on the thread that runs Steam callbacks)
     bool overlay_hooked = false;
     uint32_t overlay = btdb_ui::kOverlayNone;
@@ -1883,6 +1883,7 @@ void ui_open() {
     g_ui.ti_toggle = slid(D_typeinfo_for_CToggleButton);
     g_ui.ti_boost = slid(D_typeinfo_for_CIncomeBoostButton);
     g_ui.ti_power = slid(D_typeinfo_for_CPowerButton);
+    g_ui.ti_ability = slid(D_typeinfo_for_CAbilityButton);  // ability-icon: icon sprite + ready count
     g_ui.ti_panel = slid(D_typeinfo_for_CTowerUpgradeScreen_Tablet);
     g_ui.ti_sprite = slid(D_typeinfo_for_CSprite);
     g_ui.ti_popup = slid(D_typeinfo_for_CPopupScreenBase);
@@ -1891,7 +1892,7 @@ void ui_open() {
     g_ui.ti_exploded = slid(D_typeinfo_for_CExplodedTextObject);  // ui-walk-text: per-glyph text, folded
     for (uintptr_t ti : {g_ui.ti_pos, g_ui.ti_btn, g_ui.ti_txt, g_ui.ti_input, g_ui.ti_tower, g_ui.ti_bloon,
                          g_ui.ti_shop, g_ui.ti_toggle, g_ui.ti_boost, g_ui.ti_power, g_ui.ti_panel, g_ui.ti_sprite,
-                         g_ui.ti_popup, g_ui.ti_place, g_ui.ti_lobby, g_ui.ti_exploded}) {
+                         g_ui.ti_popup, g_ui.ti_place, g_ui.ti_lobby, g_ui.ti_exploded, g_ui.ti_ability}) {
         uintptr_t tv = rd<uintptr_t>(ti, 0);
         if (tv != g_ui.abi_vt[0] && tv != g_ui.abi_vt[1] && tv != g_ui.abi_vt[2]) {
             logf("ui: typeinfo at %#lx has vtable %#lx (not libc++abi's): ui segment off", (unsigned long)unslid(ti),
@@ -1915,7 +1916,8 @@ void ui_open() {
     T.exploded = g_ui.ti_exploded;
     const std::pair<uintptr_t, uint8_t> wk[] = {{g_ui.ti_shop, btdb_ui::kXShopCard},   {g_ui.ti_tower, btdb_ui::kXTowerButton},
                                                 {g_ui.ti_bloon, btdb_ui::kXBloonButton}, {g_ui.ti_toggle, btdb_ui::kXToggle},
-                                                {g_ui.ti_boost, btdb_ui::kXIncomeBoost}, {g_ui.ti_power, btdb_ui::kXPower}};
+                                                {g_ui.ti_boost, btdb_ui::kXIncomeBoost}, {g_ui.ti_power, btdb_ui::kXPower},
+                                                {g_ui.ti_ability, btdb_ui::kXAbility}};
     for (const auto& k : wk) {
         T.wkind_ti[T.n_wkind] = k.first;
         T.wkind[T.n_wkind++] = k.second;

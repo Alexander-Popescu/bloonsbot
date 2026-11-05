@@ -172,7 +172,7 @@ HDR_DORMANT = 1 << 1
 HDR_CLASSES_FULL = 1 << 2
 # class-specific kinds (UiRec.xkind / UiScreen.xkind)
 (X_NONE, X_TOWER_BUTTON, X_BLOON_BUTTON, X_SHOP_CARD, X_TOGGLE, X_INCOME_BOOST, X_POWER, X_TOWER_PANEL, X_PLACEMENT,
- X_LOBBY, X_EXPLODED_TEXT) = range(11)
+ X_LOBBY, X_EXPLODED_TEXT, X_ABILITY) = range(12)
 PLACE_UNKNOWN, PLACE_OK, PLACE_BAD = 0, 1, 2
 #: the ghost's CBaseTower +0x164 range indicator CRGBA (r in the low byte): update_tower_can_place / the ctor
 RGBA_PLACE_OK, RGBA_PLACE_BAD, RGBA_NEVER_MOVED = 0x40000000, 0x400000FF, 0x80FFFFFF
@@ -961,6 +961,12 @@ def _rec_extra(xkind: int, extra: str, extra2: str, xval: int, obj: int, names: 
         ex["exploded"] = True
         ex["folded"] = xval & 0xFFFFFFFF
         ex["glyphs"] = xval >> 32
+    elif xkind == X_ABILITY:  # CAbilityButton: the +0x258 icon CSprite's name; +0x270 ready weapons count
+        if extra2:
+            ex["icon"] = extra2
+        ex["ability_ready"] = bool(xstate)
+        ex["ability_count"] = xval & 0xFFFFFFFF
+        ex["ability_cooling"] = bool(xval >> 32)  # the CAbilityCooldownIcon (+0x260) is shown
     if (flags & F_BUTTON) and not (flags & F_ENABLED):
         grey = True
     if sprite and grey_sprite(sprite) and ((flags & (F_BUTTON | F_TOUCH)) or xkind):

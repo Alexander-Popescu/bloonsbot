@@ -172,6 +172,14 @@ constexpr uint32_t TGL_LOCK = btdb::UI_TGL_LOCK;        // +0x248 the lock sprit
 constexpr uint32_t IBB_COST = btdb::UI_IBB_COST;        // CIncomeBoostButton +0x260 CCryptVar<uint> cost
 constexpr uint32_t IBB_BOOST = btdb::UI_IBB_BOOST;      // +0x270 CCryptVar<uint> income boost
 constexpr uint32_t PWR_TYPE = btdb::UI_PWR_TYPE;        // CPowerButton +0x370 u64 power type (ui.power_type)
+// ability-icon (EVIDENCE ui.ability_*): CAbilityButton's own sprite is the box frame (tower_thumbs_box); the ability's
+// icon is a separate CSprite at +0x258 (ctor 0x10033bc3c / 0x10033bee5), its CAbilityCooldownIcon* at +0x260
+// (0x10033bcbf); Process stores CalculateAvailableWeapons() (weapons of the +0x278 set whose +0x60 state == 2) at
+// +0x270 (0x10033c378) and shows the cooldown icon when it is 0 (0x10033c3b1); ButtonPressed fires only when
+// +0x270 != 0 (0x100576e6d)
+constexpr uint32_t ABL_ICON = btdb::UI_ABL_ICON;        // CAbilityButton +0x258 the icon CSprite*
+constexpr uint32_t ABL_COOL = btdb::UI_ABL_COOL;        // +0x260 CAbilityCooldownIcon* (shown = cooling)
+constexpr uint32_t ABL_COUNT = btdb::UI_ABL_COUNT;      // +0x270 u32 ready weapons (0 = none ready)
 constexpr uint32_t PANEL_TOWER = btdb::UI_PANEL_TOWER;  // CTowerUpgradeScreen_Tablet +0x4f8 CBaseTower* (ui.panel_tower)
 constexpr uint32_t TWR_ID = btdb::TOWER_ID;             // CBaseTower +0x110 u32 id
 constexpr uint32_t TWR_TYPE = btdb::TOWER_TYPE;         // +0x118 u64 type flag
@@ -328,6 +336,9 @@ constexpr uint8_t kXLobby = 9;         // (screens) CLobbyScreen: the current mo
                                        // 0 none; xid its eLobbyState; xstate its phase; xaux the next state)
 constexpr uint8_t kXExplodedText = 10; // CExplodedTextObject (kFFolded): xval = its descendants not walked (low 32) |
                                        // the glyph CTextObjects among them << 32; text = the whole string
+constexpr uint8_t kXAbility = 11;      // CAbilityButton: extra2 = the icon sprite name (+0x258 CSprite -> SSpriteInfo
+                                       // +0xb8), xstate = 1 ready (+0x270 != 0), xval = the ready count (low 32) |
+                                       // the cooldown icon's shown byte (+0x260 -> +0x18) << 32
 constexpr uint8_t kPlaceUnknown = 0;   // no ghost / its colour is neither of the two (not moved yet)
 constexpr uint8_t kPlaceOk = 1;
 constexpr uint8_t kPlaceBad = 2;
@@ -1350,6 +1361,20 @@ class Walker {
             case kXPower:
                 r.xval = rd<uint64_t>(xo, PWR_TYPE);
                 break;
+            case kXAbility: {  // the icon CSprite's SSpriteInfo name, the ready count, the cooldown icon's shown byte
+                uintptr_t ic = rd<uintptr_t>(xo, ABL_ICON);
+                if (ic && in_range(ic) && !(ic & 7)) {
+                    uintptr_t si = rd<uintptr_t>(ic, SPR_INFO);
+                    if (si && in_range(si) && !(si & 7)) copy_string(si + SINFO_NAME, r.extra2, sizeof r.extra2, &bad);
+                }
+                uint32_t n = rd<uint32_t>(xo, ABL_COUNT);
+                r.xstate = n ? 1 : 0;
+                uint64_t cool = 0;
+                uintptr_t cd = rd<uintptr_t>(xo, ABL_COOL);
+                if (cd && in_range(cd) && !(cd & 7)) cool = rd<uint8_t>(cd, PO_VISIBLE) ? 1 : 0;
+                r.xval = n | (cool << 32);
+                break;
+            }
             default:
                 break;
         }
