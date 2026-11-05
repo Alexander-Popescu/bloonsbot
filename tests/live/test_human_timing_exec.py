@@ -192,6 +192,61 @@ def test_a_decision_gap_replaces_the_sample_and_a_long_pair_gap_is_kept_whole():
     assert max(tot) > 3.0 and statistics.median(tot) == pytest.approx(t.q[9], rel=0.2)
 
 
+def test_an_urgent_order_waits_the_reaction_time_from_its_trigger_not_the_pair_gap():
+    """[live-urgency] Urgent: the first input is due at trigger + the reaction draw (the rush class's table, else the
+    pooled one); a trigger older than the draw goes at once (one floor after the previous input); a decision gap
+    (a burst's later input) keeps its schedule; routine keeps the pair gap."""
+    from bloonsim.screen.actuator import Urgency
+
+    class Pinned(HumanGaps):
+        def reaction(self, rush_class=None):
+            t = self.reaction_table(rush_class)
+            return t, t.quantile(0.5)
+
+    clock = VClock()
+    h = Pinned.load()
+    p = _pacer(h, clock)
+    p.begin(SendBloons("RedGroup1"))
+    p.before(None)
+    p.after()
+    p50 = h.reaction_table().q[9]
+    # a trigger 4 s old: past the pooled p50 (3.52 s): at once
+    t0 = clock()
+    p.begin(PlaceTower("DartMonkey", 1, 1), urgency=Urgency("urgent", "fix:scan", t0 - 4.0))
+    row = p.log[0]
+    assert row["rule"] == "urgent" and row["late"] and row["table"] == "reaction:all"
+    p.before("hud_field", "card")
+    assert clock() - t0 == pytest.approx(INPUT_FLOOR_S, abs=1e-6)
+    p.after()
+    # a trigger 1 s old: waits the rest of the draw; the rush class picks its table
+    t1 = clock()
+    p.begin(PlaceTower("DartMonkey", 2, 2), urgency=Urgency("urgent", "react", t1 - 1.0, "Blimp"))
+    row = p.log[0]
+    assert row["table"] == "reaction:Blimp" and not row["late"]
+    p.before("hud_field", "card")
+    assert clock() - t1 == pytest.approx(h.reaction_table("Blimp").q[9] - 1.0, abs=1e-6)
+    p.after()
+    assert h.reaction_table("NoSuchClass").kind == "reaction:all" and p50 > 3.0
+    # a decision gap keeps its schedule even when urgent
+    t2 = clock()
+    p.begin(SendBloons("RedGroup1"), gap_s=0.4, urgency=Urgency("urgent", "kill:kill", t2 - 10.0))
+    assert p.log[0]["rule"] == "decision"
+    p.before("send_switch")
+    assert clock() - t2 == pytest.approx(0.4, abs=1e-6)
+    p.after()
+    # routine: the pair gap
+    p.begin(PlaceTower("DartMonkey", 3, 3), urgency=Urgency("routine", "place"))
+    assert p.log[0]["rule"] == "routine" and p.log[0]["kind"] == "pair:SendBloons->PlaceTower"
+    # the async executor: a mark reaches the ticket
+    b = DryRunBackend()
+    ex = AsyncExecutor(b, _Planner(h, [Step("click", (1.0, 1.0), note="x")]), verify=False, start=False)
+    a = SendBloons("RedGroup1")
+    ex.mark(a, {"urgency": "urgent", "why": "react", "trigger_age_s": 2.0, "rush_class": "BWZ"})
+    t = ex.new_ticket(a)
+    assert t.urgency.urgent and t.urgency.rush_class == "BWZ" and t.urgency.t_trigger <= ex.clock() - 2.0 + 1e-6
+    assert ex.new_ticket(a).urgency is None  # a mark is used once
+
+
 class _Planner:
     """The smallest planner an executor runs: fixed steps, the tables."""
 

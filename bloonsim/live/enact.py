@@ -466,6 +466,23 @@ def _r(v: Any) -> float | None:
     return None if v is None else round(float(v), 6)
 
 
+def _submit_inner(inner: Any, action: Any, *, tick: int, obs: Any, decision: int, early: bool,
+                  gap_s: float | None) -> Ticket:
+    """A wrapper's submit to its inner enactor, the decision's gap passed on when there is one and the inner takes it
+    ([live-urgency]: the live loop wraps its enactor in :class:`ScreenProbeEnactor`, whose submit had no ``gap_s``:
+    a kill burst's schedule never reached the executor live; ``LiveLoop._issue`` checks the outer signature)."""
+    if gap_s is not None:
+        import inspect
+
+        try:
+            takes = "gap_s" in inspect.signature(inner.submit).parameters
+        except (TypeError, ValueError, AttributeError):
+            takes = False
+        if takes:
+            return inner.submit(action, tick=tick, obs=obs, decision=decision, early=early, gap_s=float(gap_s))
+    return inner.submit(action, tick=tick, obs=obs, decision=decision, early=early)
+
+
 class RecordingEnactor:
     """Any enactor plus an act.jsonl log (:func:`act_row` per result, written as :meth:`poll` returns it; ``close``
     flushes the rest). For an enactor that keeps no log of its own (:class:`MemoryEnactor` has the actuator's)."""
@@ -480,8 +497,9 @@ class RecordingEnactor:
         self.rows: list[dict[str, Any]] = []
         self._held: list[ActionResult] = []  # written at close, returned by the next poll
 
-    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False) -> Ticket:
-        return self.inner.submit(action, tick=tick, obs=obs, decision=decision, early=early)
+    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False,
+               gap_s: float | None = None) -> Ticket:
+        return _submit_inner(self.inner, action, tick=tick, obs=obs, decision=decision, early=early, gap_s=gap_s)
 
     def observe(self, frame: Any) -> None:
         self.inner.observe(frame)
@@ -612,6 +630,17 @@ class MemoryEnactor(_Base):
                 "dry_run": bool(getattr(self.actuator, "dry_run", True)), "t_frame_source": None,
                 "frame_to_input_ms": None, "frame_to_verified_ms": None, "plan_error": False, "rejected": None,
                 "effect": None}
+
+    def tag(self, action: Any, urgency: Any) -> bool:
+        """[live-urgency] The decision side's urgency tag of ``action``'s next submit (``screen.actuator.Urgency`` or
+        the loop's mapping: ``urgency``, ``why``, ``trigger_age_s``, ``rush_class``), handed to the executor
+        (``AsyncExecutor.mark``) so that the order's ticket carries it whatever ``submit`` signature the enactor has
+        (``live.enact_ui.UIEnactor`` included). False: the executor takes no tags (the pair gaps apply)."""
+        mark = getattr(getattr(self.actuator, "executor", None), "mark", None)
+        if not callable(mark):
+            return False
+        mark(action, urgency)
+        return True
 
     def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False,
                gap_s: float | None = None) -> Ticket:
@@ -752,8 +781,9 @@ class ScreenProbeEnactor:
         self.probe = probe
         self.record: dict[str, Any] | None = None
 
-    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False) -> Ticket:
-        t = self.inner.submit(action, tick=tick, obs=obs, decision=decision, early=early)
+    def submit(self, action: Any, *, tick: int, obs: Any = None, decision: int = 0, early: bool = False,
+               gap_s: float | None = None) -> Ticket:
+        t = _submit_inner(self.inner, action, tick=tick, obs=obs, decision=decision, early=early, gap_s=gap_s)
         if self.record is None and kind_of(action) == "PlaceTower":
             try:
                 rec = dict(self.probe())

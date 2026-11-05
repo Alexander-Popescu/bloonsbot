@@ -64,6 +64,16 @@ tick"): every input an executor posts is spaced from the one before it by a gap 
   (``submit(gap_s=...)`` or an action's ``gap_s`` attribute, ``dec-powers``) replaces the sampled total;
 * the whole sampled total is kept (branch live-caps-pro: no longer cut under ``max_age_s``: the stale rule measures
   from the paced time) and waited before the order's first input, after its plan (``InputPacer.settle``);
+* [live-urgency] an *urgent* order (:class:`Urgency`: the decision side's tag, ``SearchPlayer.urgency_of``: a fix
+  need, a reaction to a rush, a kill order / the start of a kill burst, an empty-board buy) does not wait the pair
+  gap from the previous order: it goes on the pros' *reaction* timing measured from its trigger (the rush's first
+  spawn on our field, the scan's first failing forecast, the kill think's robust verdict): its first input is due
+  ``sample(reaction table) - time since the trigger`` from now (``max(0, ...)``; the table: ``human_timing.json``
+  ``reaction.first_input`` of the rush class, else the pooled ``all``: p10 0.37 s, p50 3.5 s, p90 13.4 s, n 3103),
+  so a trigger already older than the sample sends the order at once, with only its sub-step gaps (and the one-tick
+  floor after the previous input). Routine orders (line steps, eco sends, collects, Eco Boost, untagged) keep the
+  pair gaps; a decision's gap (``gap_s``: a kill burst's later inputs) keeps its schedule. Every order's ``between``
+  row names its ``rule`` (``routine`` / ``urgent`` / ``decision`` / ``legacy``);
 * the one floor is :data:`INPUT_FLOOR_S` (one client tick): two inputs never share a tick;
 * every gap of an order is logged on its ticket (``ActionTicket.gaps``: kind, planned s, waited s, source), the
   actuation rows carry them.
@@ -148,6 +158,47 @@ LEAD_GAP: dict[str, str] = {"PlaceTower": "hud_field", "UpgradeTower": "hud_fiel
                             "SetTargeting": "hud_field", "UseAbility": "hud_field", "WithdrawBank": "hud_field"}
 #: the step kinds that post an input
 INPUT_KINDS = frozenset({"move", "click", "down", "up", "key"})
+#: [live-urgency] the urgency levels of an order (:class:`Urgency`)
+URGENCY_LEVELS = ("routine", "urgent")
+#: [live-urgency] a rush class's reaction table is used from this many measured rushes on (else the pooled ``all``)
+REACTION_MIN_N = 20
+
+
+@dataclass(frozen=True, slots=True)
+class Urgency:
+    """[live-urgency] The decision side's urgency tag of one order (module docstring). ``level``: "routine" | "urgent";
+    ``why``: what marked it (``react``, ``fix:scan``, ``fix:event``, ``fix:threat``, ``kill``, ``line``, ``eco`` ...);
+    ``t_trigger``: when its trigger appeared, on the executor's clock (None: no trigger, the pair gap applies);
+    ``rush_class``: the rush family of the reaction table (``BWZ``, ``Blimp``, ``Ceramic``, ``Lead``, ``RBG``,
+    ``Rainbow``, ``YP``; None: the pooled table)."""
+
+    level: str = "routine"
+    why: str = ""
+    t_trigger: float | None = None
+    rush_class: str | None = None
+
+    @property
+    def urgent(self) -> bool:
+        return self.level == "urgent"
+
+    @classmethod
+    def coerce(cls, tag: Any, now: float) -> "Urgency | None":
+        """An :class:`Urgency` from a tag: an :class:`Urgency` as it is, or a mapping (the loop's tag:
+        ``urgency``, ``why``, ``trigger_age_s`` = the trigger's age at ``now`` in s, or ``t_trigger``, ``rush_class``).
+        None for None; an unknown level is routine."""
+        if tag is None or isinstance(tag, Urgency):
+            return tag
+        if not isinstance(tag, Mapping):
+            return None
+        level = str(tag.get("urgency") or tag.get("level") or "routine")
+        if level not in URGENCY_LEVELS:
+            level = "routine"
+        t = tag.get("t_trigger")
+        age = tag.get("trigger_age_s")
+        if t is None and age is not None:
+            t = float(now) - max(0.0, float(age))
+        rc = tag.get("rush_class")
+        return cls(level, str(tag.get("why") or ""), None if t is None else float(t), None if not rc else str(rc))
 
 
 def session_rng() -> random.Random:
@@ -200,6 +251,22 @@ def load_executor_tables(path: str | Path | None = None) -> dict[str, Any]:
     return _TABLES_CACHE[p]
 
 
+_REACTION_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def load_reaction_tables(path: str | Path | None = None) -> dict[str, Any]:
+    """[live-urgency] The ``reaction.first_input`` key of the timing tables file (``{all, classes{family}}``: s from a
+    rush's first spawn to the defender's first non-send input, quantiles on :data:`GAP_GRID`; cached per path)."""
+    p = str(Path(path) if path is not None else HUMAN_TIMING_FILE)
+    if p not in _REACTION_CACHE:
+        data = json.loads(Path(p).read_text(encoding="utf-8"))
+        r = (data.get("reaction") or {}).get("first_input")
+        if not r or not (r.get("all") or {}).get("q"):
+            raise ValueError(f"{p}: no 'reaction.first_input' tables (regenerate with tools/timing_tables.py)")
+        _REACTION_CACHE[p] = r
+    return _REACTION_CACHE[p]
+
+
 class HumanGaps:
     """The pro gap tables of one session (module docstring) and its RNG (:func:`session_rng` unless given).
 
@@ -207,12 +274,16 @@ class HumanGaps:
     to order ``action``; ``jitter`` -> the measured placement scatter (``place_jitter``: sigma per size class)."""
 
     def __init__(self, tables: Mapping[str, Any], *, rng: random.Random | None = None,
-                 floor_s: float = INPUT_FLOOR_S, source: str = "") -> None:
+                 floor_s: float = INPUT_FLOOR_S, source: str = "", reaction: Mapping[str, Any] | None = None) -> None:
         self.rng = rng if rng is not None else session_rng()
         self.floor_s = float(floor_s)
         self.source = source
         self.tables: dict[str, GapTable] = {}
         self.jitter: dict[str, Any] = {}
+        #: [live-urgency] the reaction tables (``reaction.first_input``: ``all`` and per rush class), read from the
+        #: default file on first use when not given
+        self._reaction_src: Mapping[str, Any] | None = reaction
+        self._reaction: dict[str, GapTable] | None = None
         for k, v in tables.items():
             if k == "place_jitter":
                 self.jitter = dict(v)
@@ -224,7 +295,33 @@ class HumanGaps:
 
     @classmethod
     def load(cls, path: str | Path | None = None, *, rng: random.Random | None = None) -> "HumanGaps":
-        return cls(load_executor_tables(path), rng=rng, source=str(path or HUMAN_TIMING_FILE))
+        return cls(load_executor_tables(path), rng=rng, source=str(path or HUMAN_TIMING_FILE),
+                   reaction=load_reaction_tables(path))
+
+    def _reaction_tables(self) -> dict[str, GapTable]:
+        if self._reaction is None:
+            src = self._reaction_src if self._reaction_src is not None else load_reaction_tables()
+            out: dict[str, GapTable] = {}
+            rows = [("all", src.get("all") or {})] + sorted((src.get("classes") or {}).items())
+            for k, v in rows:
+                if isinstance(v, Mapping) and v.get("q") and (k == "all" or int(v.get("n", 0)) >= REACTION_MIN_N):
+                    out[k] = GapTable(f"reaction:{k}", tuple(float(x) for x in v["q"]), int(v.get("n", 0)),
+                                      "reaction.first_input")
+            if "all" not in out:
+                raise ValueError("HumanGaps: no pooled reaction table (reaction.first_input.all)")
+            self._reaction = out
+        return self._reaction
+
+    def reaction_table(self, rush_class: str | None = None) -> GapTable:
+        """[live-urgency] The reaction table of ``rush_class`` (measured on at least :data:`REACTION_MIN_N` rushes),
+        else the pooled one."""
+        t = self._reaction_tables()
+        return t.get(str(rush_class), t["all"]) if rush_class else t["all"]
+
+    def reaction(self, rush_class: str | None = None) -> tuple[GapTable, float]:
+        """[live-urgency] An urgent order's reaction time: (its table, a sample in the table's p5 .. p95, s)."""
+        t = self.reaction_table(rush_class)
+        return t, max(0.0, t.sample(self.rng))
 
     def table(self, kind: str) -> GapTable:
         k = GAP_ALIASES.get(kind, kind)
@@ -323,11 +420,14 @@ class InputPacer:
         v = {"key": "after_key", "move": 0.04, "down": 0.05}.get(kind or "", "after_click")
         return float(getattr(tm, v, getattr(Timing(), v))) if isinstance(v, str) else float(v)
 
-    def begin(self, action: Any, *, gap_s: float | None = None, t_ready: float | None = None) -> None:
+    def begin(self, action: Any, *, gap_s: float | None = None, t_ready: float | None = None,
+              urgency: Urgency | None = None) -> None:
         """A new order: its between-actions gap (commit to commit, less its pre-sampled lead sub-step) is set for its
         first input; ``gap_s``: the decision's gap (replaces the sampled total). The whole sampled total is kept (a
         long pair gap is pacing, never cut to an age budget: the stale rule measures from :attr:`due`).
-        ``t_ready``: when the order was handed over (its submit): it is never due before that."""
+        ``t_ready``: when the order was handed over (its submit): it is never due before that. ``urgency``
+        ([live-urgency]): an urgent order with a trigger (and no decision gap) goes on the reaction rule instead
+        (:meth:`_begin_urgent`)."""
         self.log = []
         self.preset = {}
         self._inner = []
@@ -338,15 +438,22 @@ class InputPacer:
         h = self.human
         prev, self._cur = self.prev, action
         ready = self.clock() if t_ready is None else float(t_ready)
+        u = urgency if urgency is not None and urgency.urgent and urgency.t_trigger is not None else None
+        if u is not None and gap_s is None and h is not None:
+            self._begin_urgent(action, prev, u, ready)
+            return
+        tag = {} if urgency is None else {"urgency": urgency.level, "why": urgency.why}
         if self.last is None or prev is None:
             self.due = ready
-            self.log.append({"gap": "between", "kind": None, "note": "no input before this order"})
+            self.log.append({"gap": "between", "rule": "decision" if gap_s is not None else "routine", "kind": None,
+                             "note": "no input before this order", **tag})
             return
         if h is None:
             first = float(getattr(self._timing(), "between_actions", Timing().between_actions))
             self.not_before = self.last + first
             self._set_due(ready, first)
-            self.log.append({"gap": "between", "kind": "legacy", "total_s": round(first, 4), "first_s": round(first, 4)})
+            self.log.append({"gap": "between", "rule": "legacy", "kind": "legacy", "total_s": round(first, 4),
+                             "first_s": round(first, 4), **tag})
             return
         kind = h.between(prev, action)
         src = "decision" if gap_s is not None else "sampled"
@@ -358,10 +465,32 @@ class InputPacer:
         first = max(h.floor_s, total - g_lead)
         self.not_before = self.last + first
         self._set_due(ready, first)
-        row = {"gap": "between", "kind": kind, "table": h.table(kind).kind, "total_s": round(total, 4),
-               "first_s": round(first, 4), "src": src}
+        row = {"gap": "between", "rule": "decision" if gap_s is not None else "routine", "kind": kind,
+               "table": h.table(kind).kind, "total_s": round(total, 4), "first_s": round(first, 4), "src": src, **tag}
         if lead:
             row.update(lead=lead, lead_s=round(g_lead, 4))
+        self.log.append(row)
+
+    def _begin_urgent(self, action: Any, prev: Any, u: Urgency, ready: float) -> None:
+        """[live-urgency] An urgent order's first input (module docstring): due at ``trigger + sample(reaction table)``
+        (the pros' first-spawn -> first-input time), never before one floor after the previous input; no pair gap,
+        no pre-sampled lead (its sub-steps sample their own gaps). A trigger older than the sample: at once."""
+        h = self.human
+        table, r = h.reaction(u.rush_class)
+        now = self.clock()
+        age = now - float(u.t_trigger)
+        target = float(u.t_trigger) + r
+        floor_t = -math.inf if self.last is None else self.last + h.floor_s
+        nb = max(target, floor_t)
+        self.not_before = nb
+        v = self.vlast if self.vlast is not None else self.last
+        self.due = max(ready, target, -math.inf if v is None else v + h.floor_s)
+        row: dict[str, Any] = {"gap": "between", "rule": "urgent", "urgency": u.level, "why": u.why,
+                               "kind": h.between(prev, action) if prev is not None else None, "table": table.kind,
+                               "rush_class": u.rush_class, "reaction_s": round(r, 4), "trigger_age_s": round(age, 4),
+                               "lead_s": round(max(0.0, r - age), 4), "late": bool(age >= r)}
+        if self.last is not None:
+            row["first_s"] = round(nb - self.last, 4)
         self.log.append(row)
 
     def _set_due(self, ready: float, first: float) -> None:
@@ -829,8 +958,10 @@ class Executor:
         if hasattr(self.planner, "pacer"):
             self.planner.pacer = self.pacer
 
-    def execute(self, action: Any, est: Any) -> ExecResult:
-        self.pacer.begin(action, gap_s=getattr(action, "gap_s", None))
+    def execute(self, action: Any, est: Any, *, urgency: Any = None) -> ExecResult:
+        """``urgency`` ([live-urgency]): the order's :class:`Urgency` (or the loop's tag mapping)."""
+        self.pacer.begin(action, gap_s=getattr(action, "gap_s", None),
+                         urgency=Urgency.coerce(urgency, self.clock()))
         try:
             steps = self.planner.plan(action, est)
         except PlanError as exc:
@@ -974,6 +1105,8 @@ class ActionTicket:
     gap_s: float | None = None
     #: the gaps its inputs waited (``InputPacer.log``: kind, planned s, waited s, source); None until its inputs ran
     gaps: list[dict[str, Any]] | None = None
+    #: [live-urgency] the decision side's urgency tag (None: untagged, routine)
+    urgency: Urgency | None = None
 
     @property
     def ok(self) -> bool:
@@ -1067,22 +1200,52 @@ class AsyncExecutor:
         if hasattr(planner, "pacer"):
             planner.pacer = self.pacer
         self._current: ActionTicket | None = None
+        #: [live-urgency] urgency tags marked for an action before its submit (:meth:`mark`): id -> (action, tag)
+        self._marks: dict[int, tuple[Any, Urgency]] = {}
+        self._mark_lock = threading.Lock()
         self._thread = threading.Thread(target=self._worker, name="AsyncExecutor", daemon=True)
         if start:
             self._thread.start()
 
     # ---- estimator-loop side (non-blocking) ----
+    #: [live-urgency] marks kept at most (a mark whose submit took no ticket is dropped oldest first)
+    MAX_MARKS = 256
+
+    def mark(self, action: Any, urgency: Any) -> None:
+        """[live-urgency] The urgency tag (an :class:`Urgency` or the loop's mapping, ``trigger_age_s`` at now) of the
+        next ticket made for this very ``action`` object (identity): the side channel the enactors' ``submit`` need
+        not carry (``live.enact.MemoryEnactor.tag``). A newer mark of the same object replaces the older."""
+        u = Urgency.coerce(urgency, self.clock())
+        with self._mark_lock:
+            self._marks.pop(id(action), None)
+            if u is not None:
+                self._marks[id(action)] = (action, u)
+                while len(self._marks) > self.MAX_MARKS:
+                    self._marks.pop(next(iter(self._marks)))
+
+    def _take_mark(self, action: Any) -> Urgency | None:
+        with self._mark_lock:
+            m = self._marks.get(id(action))
+            if m is None or m[0] is not action:
+                return None
+            del self._marks[id(action)]
+            return m[1]
+
     def new_ticket(self, action: Any, *, decision: int | None = None, t_decision: float | None = None,
-                   gap_s: float | None = None) -> ActionTicket:
+                   gap_s: float | None = None, urgency: Any = None) -> ActionTicket:
         """A numbered ticket for ``action`` (the newest decision of its ``order_key`` noted; ``submit`` queues it,
         ``ScreenActuator``'s lockstep replay runs it at once). ``gap_s``: the decision's gap before it (else the
-        action's ``gap_s`` attribute, else sampled)."""
+        action's ``gap_s`` attribute, else sampled). ``urgency`` ([live-urgency]): its tag, else the one
+        :meth:`mark` left for the action, else none (routine)."""
         self._seq += 1
         if gap_s is None:
             gap_s = getattr(action, "gap_s", None)
+        u = self._take_mark(action)
+        if urgency is not None:
+            u = Urgency.coerce(urgency, self.clock())
         t = ActionTicket(action, self._seq, self.clock(), decision=decision, t_decision=t_decision,
                          key=order_key(action) if self.supersede else None,
-                         gap_s=None if gap_s is None else float(gap_s))
+                         gap_s=None if gap_s is None else float(gap_s), urgency=u)
         if decision is not None and t.key is not None:
             with self._vcv:
                 prev = self._newest.get(t.key)
@@ -1091,8 +1254,8 @@ class AsyncExecutor:
         return t
 
     def submit(self, action: Any, *, decision: int | None = None, t_decision: float | None = None,
-               gap_s: float | None = None) -> ActionTicket:
-        t = self.new_ticket(action, decision=decision, t_decision=t_decision, gap_s=gap_s)
+               gap_s: float | None = None, urgency: Any = None) -> ActionTicket:
+        t = self.new_ticket(action, decision=decision, t_decision=t_decision, gap_s=gap_s, urgency=urgency)
         try:
             self._q.put_nowait(t)
         except queue.Full:
@@ -1277,7 +1440,7 @@ class AsyncExecutor:
             return
         # the gap since the previous order's last input: waited before this order's first input (planning, the
         # conflict wait and the frame wait count toward it)
-        self.pacer.begin(t.action, gap_s=t.gap_s, t_ready=t.t_submit)
+        self.pacer.begin(t.action, gap_s=t.gap_s, t_ready=t.t_submit, urgency=t.urgency)
         why = self.drop_reason(t, paced=True)
         if why is not None:
             self._drop(t, why)

@@ -920,10 +920,13 @@ class Rig:
                 self.enactor.observe(self.game.frame())
             time.sleep(0.005)
 
-    def run(self, action, timeout=6.0):
+    def run(self, action, timeout=6.0, tag=None):
+        """``tag`` ([live-urgency]): the decision side's urgency tag, handed to the enactor before the submit."""
         with self.lock:
             st = self.game.frame()
             self.enactor.observe(st)
+            if tag is not None:
+                self.enactor.tag(action, tag)
             t = self.enactor.submit(action, tick=int(st.observation.tick), decision=1)
         t_end = time.monotonic() + timeout
         got = []
@@ -2085,6 +2088,9 @@ def test_a_nine_send_burst_is_paced_like_the_pros_and_logged(rig_factory):
 
 
 def test_a_ui_placement_samples_its_card_to_field_gap(rig_factory):
+    """Two routine placements: each samples its card -> field gap, and the second waits the consecutive-placement
+    pair gap from the first's last input ([live-urgency]: the routine rule; the pair table's p95 is 12.0 s, so the
+    rig waits past it: on main this test timed out at 6 s on a long draw)."""
     from bloonsim.screen.actuator import HumanGaps
 
     h = HumanGaps.load()
@@ -2092,9 +2098,10 @@ def test_a_ui_placement_samples_its_card_to_field_gap(rig_factory):
     g = rig.game
     _timed(g)
     seen = []
+    last_prev = None
     for x in (60.0, 112.0):
         g.timed.clear()
-        r = rig.run(PlaceTower("Bloonchipper", x, 214.0))
+        r = rig.run(PlaceTower("Bloonchipper", x, 214.0), timeout=h.table("placement").q[-1] + 8.0)
         assert r.status == "ok", (r.reason, evidence_of(r))
         row = next(e for e in r.detail["gaps"] if e.get("gap") == "hud_field")
         t = h.table("hud_field")
@@ -2102,7 +2109,48 @@ def test_a_ui_placement_samples_its_card_to_field_gap(rig_factory):
         (k0, t0, *_), (k1, t1, *_) = g.timed[0], g.timed[1]
         assert (k0, k1) == ("click", "move") and t1 - t0 >= row["planned_s"] - 0.01, (g.timed, row)
         seen.append(row["planned_s"])
+        between = next(e for e in r.detail["gaps"] if e.get("gap") == "between")
+        assert between["rule"] == "routine"
+        if last_prev is not None:  # the second placement: the pair gap (less its lead) from the first's last input
+            assert between["kind"] == "placement" and between["table"] == "placement"
+            p = h.table("placement")
+            assert p.q[0] - 1e-3 <= between["total_s"] <= p.q[-1] + 1e-3
+            assert t0 - last_prev >= between["first_s"] - 0.02, (t0 - last_prev, between)
+        last_prev = g.timed[-1][1]
     assert seen[0] != seen[1]
+
+
+def test_an_urgent_placement_goes_on_the_reaction_rule_from_its_trigger(rig_factory):
+    """[live-urgency] A placement tagged urgent with a trigger 4 s old (the reaction draw pinned at the pooled p50,
+    3.52 s: already past) goes out with only its sub-step gaps: its first input within a tick or so of the order's
+    start, the whole placement within one card -> field gap; the row names the urgent rule."""
+    from bloonsim.screen.actuator import HumanGaps
+
+    class Pinned(HumanGaps):
+        def reaction(self, rush_class=None):
+            t = self.reaction_table(rush_class)
+            return t, t.quantile(0.5)
+
+    h = Pinned.load()
+    rig = rig_factory(human=h)
+    g = rig.game
+    _timed(g)
+    r0 = rig.run(PlaceTower("Bloonchipper", 60.0, 214.0), timeout=h.table("placement").q[-1] + 8.0)
+    assert r0.status == "ok", (r0.reason, evidence_of(r0))
+    last_prev = g.timed[-1][1]
+    g.timed.clear()
+    tag = {"urgency": "urgent", "why": "fix:scan", "trigger_age_s": 4.0}
+    t_sub = time.monotonic()
+    r = rig.run(PlaceTower("Bloonchipper", 112.0, 214.0), tag=tag)
+    assert r.status == "ok", (r.reason, evidence_of(r))
+    row = next(e for e in r.detail["gaps"] if e.get("gap") == "between")
+    assert row["rule"] == "urgent" and row["why"] == "fix:scan" and row["table"] == "reaction:all"
+    assert row["late"] and row["lead_s"] == 0.0 and row["trigger_age_s"] >= 4.0 - 1e-3
+    assert row["reaction_s"] == pytest.approx(h.reaction_table().q[9], abs=1e-6)
+    hud = next(e for e in r.detail["gaps"] if e.get("gap") == "hud_field")
+    first_t = g.timed[0][1]
+    assert first_t - max(t_sub, last_prev) <= 0.25, (first_t - t_sub, first_t - last_prev)
+    assert g.timed[-1][1] - first_t <= hud["planned_s"] + 0.35, (g.timed, hud)
 
 
 def test_jittered_upgrade_clicks_keep_the_clearance_on_match4s_real_dispatch(rig_factory):

@@ -645,6 +645,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: a decision cycle; True ends the search with the verdicts it has (true fork counts; an incomplete
         #: vulnerability report is never safe, B1). None in the simulator (decisions never depend on wall time)
         self.should_stop: Any = None
+        #: [live-urgency] the urgency tag of each action of the current act (:meth:`urgency_of`): (action, tag) in
+        #: emission order (the early reactions first), and the tags the urgent rungs set on their pendings
+        self._urgency_out: list[tuple[Any, dict[str, Any]]] = []
+        self._urgency_tags: dict[int, tuple[Any, dict[str, Any]]] = {}
+        #: [live-urgency] the forecast tick of the first failing forecast of the scan's current failing run
+        self._scan_fail_since: int | None = None
         self._act_t0 = 0.0
         #: the replay dataset's opponent priors (``trace.dataset_tables.OpponentPriors``) or None: the anytime loop
         #: orders the opponent's plans by ``p_rush`` when set (decision/verdicts.py)
@@ -1045,6 +1051,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._next_think = min(int(self._next_think), int(obs.tick))
         t0 = self._act_t0 = time.perf_counter()
         self._act_out = ()
+        self._urgency_out = []  # [live-urgency] this act's tags (urgency_of)
+        self._urgency_tags = {}
         self._belief_memo = {}  # one belief per consumer for this decision (``_belief``; act-fast)
         self._native_memo = {}  # the native check per belief of this decision (``_native_refusal``)
         self._checked_belief = None
@@ -1068,6 +1076,118 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             # harness and the live path: decision/decider.py)
             self.log.decision(self, obs, self._act_out or out, dt)
         return out
+
+    # ------------------------------------------------------------------ [live-urgency] the urgency tag
+    def urgency_of(self, action: Any) -> dict[str, Any] | None:
+        """[live-urgency] The urgency tag of ``action`` (this very object) as the latest act emitted it (the early
+        reactions included), None for an action it did not emit. ``urgency``: "routine" | "urgent"; ``why``: what
+        emitted it (``react``, ``fix:<source>``, ``kill``, else the pending's kind: ``place``, ``upgrade``, ``send``,
+        ``power``, ``collect`` ...). An urgent tag has ``trigger_tick`` (the rush's first spawn on our field; the
+        scan's first failing forecast; the kill think's robust verdict; a threat need's due tick) and ``rush_class``
+        (the family of the pros' reaction table, ``screen.actuator.HumanGaps.reaction``; None: the pooled table).
+
+        Routine: line steps, eco sends, collects, Eco Boost, the line's scheduled rushes, a checkpoint need's reserve
+        purchase. Urgent: a fix need (threat, event, scan; the empty-board buy is one), a reaction, a kill order (a
+        kill burst's later inputs keep their scheduled gaps, ``live.enact.burst_gaps``; its first goes on this tag).
+        The executor paces an urgent order from its trigger, not from the previous order (``screen.actuator``
+        module docstring)."""
+        for a, tag in reversed(self._urgency_out):
+            if a is action:
+                return dict(tag)
+        return None
+
+    @staticmethod
+    def _urgent(why: str, trigger_tick: int, rush_class: str | None) -> dict[str, Any]:
+        return {"urgency": "urgent", "why": why, "trigger_tick": int(trigger_tick), "rush_class": rush_class}
+
+    def _urgency_rush(self, obs: "Observation", *, fired: bool = False) -> tuple[int, str | None] | None:
+        """The opponent's wave cluster on our field (the rush detector's current cluster, its last wave spawning
+        within ``react_window_s`` of now): (its first spawn tick, its rush family: ``dataset_tables.family_of`` of the
+        bloon that cost most, as the pro tables class a rush). ``fired``: only a cluster that made a rush event."""
+        det = self.rush
+        c = list(getattr(det, "cluster", None) or ()) if det is not None else []
+        if not c or (fired and not float(getattr(det, "fired_cost", 0.0) or 0.0) > 0.0):
+            return None
+        now = int(obs.tick)
+        span = int(round(float(self.scfg.react_window_s) / self._dt()))
+        if now > int(c[-1][1]) + span:
+            return None
+        by: dict[str, float] = {}
+        for entry in c:
+            name = str(entry[2])
+            if self.reactions is not None:
+                b = self.reactions.bloon_of(name)
+            else:
+                try:
+                    b = str(self._gd_().send(name).bloon)
+                except KeyError:
+                    b = ""
+            if b:
+                by[b] = by.get(b, 0.0) + max(float(entry[3] or 0.0), 1e-6)
+        cls = None
+        if by:
+            from bloonsim.trace.dataset_tables import family_of
+
+            cls = family_of(max(by, key=lambda k: by[k]))
+        return int(c[0][0]), cls
+
+    def _urgency_tag(self, obs: "Observation", why: str) -> dict[str, Any]:
+        """A reaction's tag (``why`` "react"): urgent from the first spawn of the waves on our field (now when the
+        detector holds none)."""
+        rush = self._urgency_rush(obs)
+        now = int(obs.tick)
+        return self._urgent(why, min(now, rush[0]) if rush is not None else now, rush[1] if rush else None)
+
+    def _need_urgency(self, obs: "Observation", need: FixNeed) -> dict[str, Any]:
+        """A fix need's tag: a checkpoint's purchase is routine (a reserve bought at its deadline); a scan need is
+        urgent from the scan's first failing forecast; a threat / event need (the empty-board buy included) from its
+        due tick (``needed_by - fix_lead_ticks``: the latest safe moment), or the first spawn of the rush on our
+        field when one made a rush event."""
+        src = str(need.source)
+        if src == "checkpoint":
+            return {"urgency": "routine", "why": "fix:checkpoint"}
+        now = int(obs.tick)
+        rush = self._urgency_rush(obs, fired=True)
+        if src == "scan":
+            trig = self._scan_fail_since if self._scan_fail_since is not None else int(need.created)
+        else:
+            trig = int(need.needed_by) - int(self.scfg.fix_lead_ticks)
+            if rush is not None:
+                trig = min(trig, rush[0])
+        return self._urgent(f"fix:{src}", min(now, int(trig)), rush[1] if rush is not None else None)
+
+    def _kill_urgency(self, obs: "Observation", k: KillOrder) -> dict[str, Any]:
+        """A kill order's tag: urgent from the kill think's robust verdict (the gate's ``kill@t<tick>``), else the
+        order's creation."""
+        trig = int(k.created)
+        qid = str(getattr(k.gate, "query_id", "") or "")
+        if "@t" in qid:
+            try:
+                trig = int(qid.rsplit("@t", 1)[1])
+            except ValueError:
+                pass
+        return self._urgent(f"kill:{k.source}", min(int(obs.tick), trig), None)
+
+    def _urgency_mark(self, out: Sequence[_Pending], n0: int, tag: dict[str, Any]) -> None:
+        """Tag the pendings ``out[n0:]`` (an urgent rung's emission; the first tag of a pending stays)."""
+        for q in out[n0:]:
+            self._urgency_tags.setdefault(id(q), (q, tag))
+
+    def _urgency_emit(self, obs: "Observation", out: Sequence[_Pending]) -> None:
+        """This act's tags of ``out`` (after the guard): the urgent rungs' tags, a reaction's (kind ``react``), else
+        routine (the pending's kind)."""
+        react: dict[str, Any] | None = None
+        for p in out:
+            m = self._urgency_tags.get(id(p))
+            if m is not None and m[0] is p:
+                tag = m[1]
+            elif p.kind == "react":
+                if react is None:
+                    react = self._urgency_tag(obs, "react")
+                tag = react
+            else:
+                tag = {"urgency": "routine", "why": str(p.kind)}
+            self._urgency_out.append((p.action, tag))
 
     def _act(self, obs: "Observation") -> Sequence["Action"]:
         if self.info is None:
@@ -1124,6 +1244,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     towers = {t.id: t for t in self._my_towers(obs)}
                     react_costs = [float(self._action_cost(obs, a, towers) or 0.0) for a in react]
                     self._react_spend = sum(react_costs)
+                if react:  # [live-urgency] a reaction to the waves on our field: urgent from the rush's first spawn
+                    rt = self._urgency_tag(obs, "react")
+                    self._urgency_out.extend((a, rt) for a in react)
                 if react and self.early_submit is not None:
                     # a live runner takes the reaction now, before the thinks spend their wall time (in the
                     # simulator the match waits for act, so the actions apply at this tick either way)
@@ -1191,6 +1314,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         for p in out:
             self.stats["by_kind"][p.kind] = self.stats["by_kind"].get(p.kind, 0) + 1
         self._act_out = tuple(p.action for p in out)
+        self._urgency_emit(obs, out)
         self._kill_scan_record(obs, out)
         if early:  # already handed to the runner (early_submit)
             return tuple(p.action for p in out if p.kind != "react")
@@ -2395,6 +2519,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.spend_stats["scan_wall_ms"] = round(self.spend_stats.get("scan_wall_ms", 0.0)
                                                      + (time.perf_counter() - t0) * 1000.0, 2)
             self._scan, self._scan_sig, fresh = cur, sig, True
+        if not cur.failing:  # [live-urgency] the scan need's trigger: the first failing forecast of this run
+            self._scan_fail_since = None
+        elif self._scan_fail_since is None:
+            self._scan_fail_since = int(cur.tick)
         need = self._need
         mine = need is not None and need.source == "scan"
         if not cur.failing:
@@ -4393,7 +4521,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._kill_sig = None
             self._next_kill = obs.tick
             return False
+        n0 = len(act.out)
         act.emit(obs, a)
+        self._urgency_mark(act.out, n0, self._kill_urgency(obs, k))  # [live-urgency]
         if not k.sends and not k.sells:
             self.kill_gate_stats["issued_all"] = self.kill_gate_stats.get("issued_all", 0) + 1
             self.orders.append(f"t{obs.tick} r{obs.round} kill issued {k.label}: all {k.issued} sends")
@@ -4413,7 +4543,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._drop_need(obs, "expired")
             return False
         fa = FixAction.of(o, int(self.scfg.fix_lead_ticks))
+        n0 = len(act.out)
         act.emit(obs, fa)
+        self._urgency_mark(act.out, n0, self._need_urgency(obs, o))  # [live-urgency]
         if o.done >= o.n_parts:
             self._need = None
             self.spend_stats["fix_bought"] += 1

@@ -75,7 +75,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from bloonsim.live.enact import (ActionResult, DryRunEnactor, Enactor, IssuedAction, ScreenProbeEnactor,  # noqa: F401
                                  action_key, as_enactor, default_screen_probe)
@@ -326,6 +326,7 @@ class DecisionRequest:
     held: int = 0  # actions not submitted: their (kind, target) refused lately
     stopped: str | None = None  # [dec-reactions] actions not submitted at all: why (LiveLoop._stop_reason)
     stopped_n: int = 0
+    urgent_n: int = 0  # [live-urgency] urgent actions submitted (their reaction timing from the trigger)
 
     @property
     def state(self) -> GameState:
@@ -626,7 +627,32 @@ class LivePlayer:
                 pool[k] = round(pool.get(k, 0) + v, 4) if isinstance(v, float) else pool.get(k, 0) + v
         info["thinks_finished"] = fin
         info["pool"] = pool or None
+        # [live-urgency] the decision side's urgency tag of each action (``SearchPlayer.urgency_of``; None: untagged)
+        info["urgency"] = [self.urgency_of(a) for a in out]
         return out, info
+
+    def urgency_of(self, action: Any) -> dict[str, Any] | None:
+        """[live-urgency] The player's urgency tag of ``action`` (``SearchPlayer.urgency_of``: ``urgency`` routine /
+        urgent, ``why``, ``trigger_tick``, ``rush_class``), None for a player without tags."""
+        f = getattr(self.player, "urgency_of", None)
+        return f(action) if callable(f) else None
+
+
+def _urgency_mark(tag: Mapping[str, Any] | None, obs_tick: int, ticks_per_s: float, frame_age_s: float
+                  ) -> dict[str, Any] | None:
+    """[live-urgency] The executor's mark of one action from the decision side's tag (``trigger_tick`` in game
+    ticks): its trigger's age now, in s (the ticks from the trigger to the decision's frame at the game's speed, plus
+    the frame's age on the loop clock; ``screen.actuator.Urgency.coerce``). None: no tag."""
+    if not tag:
+        return None
+    out = {"urgency": str(tag.get("urgency") or "routine"), "why": str(tag.get("why") or "")}
+    if tag.get("rush_class"):
+        out["rush_class"] = str(tag["rush_class"])
+    trig = tag.get("trigger_tick")
+    if out["urgency"] == "urgent" and trig is not None:
+        out["trigger_age_s"] = round(max(0, int(obs_tick) - int(trig)) / float(ticks_per_s)
+                                     + max(0.0, float(frame_age_s)), 6)
+    return out
 
 
 def _takes_gap(enactor: Any) -> bool:
@@ -1115,12 +1141,19 @@ class LiveLoop:
         return None
 
     def _issue(self, actions: Sequence[Any], req: DecisionRequest, early: bool,
-               burst: Sequence[Sequence[Any]] | None = None) -> None:
+               burst: Sequence[Sequence[Any]] | None = None,
+               tags: Sequence[Mapping[str, Any] | None] | None = None) -> None:
         """Hand ``actions`` to the enactor (``Enactor.submit`` never blocks), except those held back by a recent
         refusal (counted in the row's ``held``); none at all while :meth:`_stop_reason` gives a reason (the row's
         ``stopped``; one note per reason). ``burst``: the decision's kill-burst schedule (``SearchPlayer.burst_out``,
         [live-caps-pro]): its actions go with their scheduled gaps (``live.actuate.burst_gaps``, the enactor's
-        ``gap_s``), every other action's gap is sampled by the executor."""
+        ``gap_s``), every other action's gap is sampled by the executor.
+
+        ``tags`` ([live-urgency]): the decision side's urgency tag per action (``info["urgency"]``; None: asked of the
+        player, ``LivePlayer.urgency_of``). Before its submit each action's tag goes to the enactor's ``tag`` (the
+        executor's mark: ``screen.actuator.Urgency``), its trigger tick turned into the trigger's age now: an urgent
+        order goes on the pros' reaction timing from its trigger, a routine one on the pair gaps (a burst's later
+        inputs keep their scheduled ``gap_s``). ``urgent_n``: the urgent actions submitted (the row's ``urgent``)."""
         tick = int(req.obs.tick)
         if actions:
             why = self._stop_reason(req.obs)
@@ -1138,10 +1171,24 @@ class LiveLoop:
             from bloonsim.live.enact import burst_gaps
 
             gaps = burst_gaps(list(actions), burst, ticks_per_s=TICKS_PER_SECOND * float(self.speed or 1.0))
-        for a, gap in zip(actions, gaps):
+        tag_fn = getattr(self.enactor, "tag", None)
+        if not callable(tag_fn):
+            tag_fn = None
+        if tags is None or len(tags) != len(actions):
+            src = getattr(getattr(self, "player", None), "urgency_of", None)
+            tags = [src(a) for a in actions] if callable(src) else [None] * len(actions)
+        tps = TICKS_PER_SECOND * float(getattr(self, "speed", 1.0) or 1.0)
+        t_src = getattr(req, "t_frame_source", None)
+        frame_age = 0.0 if t_src is None else max(0.0, self.clock() - float(t_src))
+        for a, gap, tag in zip(actions, gaps, tags):
             if self._held_back(a, req.seq):
                 req.held += 1
                 continue
+            mark = _urgency_mark(tag, int(req.obs.tick), tps, frame_age)
+            if tag_fn is not None and mark is not None:
+                tag_fn(a, mark)
+            if mark is not None and mark["urgency"] == "urgent":
+                req.urgent_n = int(getattr(req, "urgent_n", 0) or 0) + 1
             if gap is not None and _takes_gap(self.enactor):
                 self.enactor.submit(a, tick=tick, obs=req.obs, decision=req.seq, early=early, gap_s=gap)
             else:  # no schedule, or an enactor without the decision's gap: sampled
@@ -1232,7 +1279,8 @@ class LiveLoop:
                 self.forks.disarm()
         t1 = c()
         if acts:
-            self._issue(acts, req, False, burst=info.get("burst") if isinstance(info, dict) else None)
+            self._issue(acts, req, False, burst=info.get("burst") if isinstance(info, dict) else None,
+                        tags=info.get("urgency") if isinstance(info, dict) else None)
         ms = 1000.0
         row: dict[str, Any] = {
             "seq": req.seq, "decision_id": info.get("decision_id", f"t{int(req.obs.tick)}"),
@@ -1252,7 +1300,7 @@ class LiveLoop:
             "think_mode": self.think_mode, "round": int(getattr(req.obs, "round", 0) or 0),
             "thinks_launched": info.get("thinks_launched", []), "thinks_finished": info.get("thinks_finished", []),
             "pool": info.get("pool"), "enact": self._take_result_rows(), "held": req.held,
-            "stopped": req.stopped,
+            "stopped": req.stopped, "urgent": req.urgent_n,
         }
         if req.preempted:
             row["overrun_ms"] = None  # the deadline was moved to the send: no budget to overrun
