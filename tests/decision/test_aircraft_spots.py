@@ -109,7 +109,9 @@ def test_pattern_coverage_is_the_time_average_of_the_discs(gd):
         planes = c[None, :] + off
         d2 = ((planes[:, None, :] - sp.samples[None, :, :]) ** 2).sum(axis=2)
         want = (d2 <= ar.reach ** 2).sum(axis=1).mean() * sp.sample_step
-        assert pc[i] == pytest.approx(want)
+        # [T11] the score is the best of the three flight paths; the default path's own score is the average
+        assert sp._offsets_coverage(ar.offsets, float(ar.reach), "coverage")[i] == pytest.approx(want)
+        assert pc[i] >= want - 1e-9
     assert sp.pattern_coverage("DartMonkey") is None
 
 
