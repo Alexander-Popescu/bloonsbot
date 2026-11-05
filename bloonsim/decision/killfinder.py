@@ -584,7 +584,10 @@ class KillFinder:
         """[m9] ``("save",)`` when the defender has the income model: he keeps his cash (income included) for the
         dearest next tier it reaches by the horizon, then buys it (``_drive``), instead of the income model's
         cheap tiers every second (e10_match9b: two ZOMG orders judged kills, both held by Super 2-3 / Sniper 4-2)."""
-        return (("save",),) if "income" in self.reactions else ()
+        if "income" not in self.reactions:
+            return ()
+        pw = tuple(r for r in self.reactions if r in ("tower_boost", "powers", "abilities"))
+        return (("save",) + pw, ("up1",) + pw)
 
     def pro_sets(self) -> tuple[tuple[str, ...], ...]:
         """[T2] One reaction set per recorded pro response (``pro:<i>``: the i-th response of the plan's threat class,
@@ -825,6 +828,13 @@ class KillFinder:
                     for pw, act in self._power_actions(self._ms):
                         ev.append((max(first, self._ready_tick(pw)), k, d, act, ("react", _POWER_RETRIES)))
                         k += 1
+                elif name == "up1":  # [m9] +1 tier on each attack tower, his cash + the plan's eco payback
+                    ms = r.state
+                    ms.players[d].cash = float(ms.players[d].cash) + max(0.0, float(plan.eco or 0.0))
+                    r.invalidate()
+                    for u in _one_tier_each(self._ms, self.gd, d):
+                        ev.append((first, k, d, u, ("react", 0)))
+                        k += 1
                 elif name.startswith("pro:"):  # [T2] a recorded pro response, at the pro's own ticks after the spawn
                     seq = self.pro_sequence(plan, int(name[4:]))
                     t0 = max(plan.first_spawn_tick, start)
@@ -973,12 +983,21 @@ class KillFinder:
                 st.inc_next = now + INCOME_TICKS
                 cash = r.cash(d)
                 inc = float(getattr(r.state.players[d], "income", 0.0) or 0.0)
-                tgt = _save_target(r.state, self.gd, d, cash + inc * max(0, end - now) / SAVE_PAY_TICKS)
+                sold = any(c.startswith("save-sell") for _, c in st.choices)
+                sell = None if sold else _save_sell(r.state, self.gd, d)
+                sv = sell[0] if sell is not None else 0.0
+                tgt = _save_target(r.state, self.gd, d, cash + sv + inc * max(0, end - now) / SAVE_PAY_TICKS,
+                                   avoid=None if sell is None else sell[1].tower_id)
                 if tgt is None:
                     st.inc_next = None
-                elif cash >= tgt[0]:
-                    sa = r.submit(d, tgt[1])
-                    st.out_seq[sa.seq] = (-1, d, tgt[1], ("react", 0))
+                elif cash >= tgt[0] or (sell is not None and cash + sv >= tgt[0]):
+                    acts = [tgt[1]]
+                    if cash < tgt[0]:  # he sold one attack tower for the dear tier (the Dartling for Super 2-3)
+                        acts.insert(0, sell[1])
+                        st.choices.append((now, f"save-sell:{sell[1].tower_id}"))
+                    for u in acts:
+                        sa = r.submit(d, u)
+                        st.out_seq[sa.seq] = (-1, d, u, ("react", 0))
                     st.choices.append((now, f"save:{tgt[1].tower_id}.{tgt[1].path}"))
             if not st.save and st.inc_next is not None and now >= st.inc_next:
                 st.inc_next = now + INCOME_TICKS
@@ -1252,9 +1271,42 @@ def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: f
 SAVE_PAY_TICKS = 360
 
 
-def _save_target(ms: "MatchState", gd: "GameData", side: int, reach: float) -> tuple[float, Any] | None:
+#: [m9] the share of a tower's spend the ``save`` reaction assumes a sale returns
+SAVE_SELL_SHARE = 0.7
+
+
+def _save_sell(ms: "MatchState", gd: "GameData", side: int) -> tuple[float, Any] | None:
+    """[m9] (assumed sale value, SellTower) of ``side``'s cheapest attack tower (least spent; never a Village or an
+    eco tower), the one a pro sells to reach a dear tier (None: fewer than two attack towers)."""
+    from bloonsim.match.actions import SellTower
+
+    towers = [t for t in ms.sides[side].towers.values()
+              if t.kind == "tower" and t.type_name in gd.towers and t.type_name not in ECO_TOWERS
+              and t.type_name != "MonkeyVillage"]
+    if len(towers) < 2:
+        return None
+    t = min(towers, key=lambda x: (float(x.total_spent), int(x.id)))
+    return SAVE_SELL_SHARE * float(t.total_spent), SellTower(int(t.id))
+
+
+def _one_tier_each(ms: "MatchState", gd: "GameData", side: int) -> list[Any]:
+    """[m9] One UpgradeTower per attack tower of ``side`` (its dearest legal next tier), dearest first."""
+    out = []
+    for t in ms.sides[side].towers.values():
+        if t.kind != "tower" or t.type_name not in gd.towers or t.type_name in ECO_TOWERS:
+            continue
+        others = [int(o.id) for o in ms.sides[side].towers.values() if int(o.id) != int(t.id)]
+        best = _save_target(ms, gd, side, math.inf, avoid_all=others)
+        if best is not None:
+            out.append(best)
+    out.sort(key=lambda e: -e[0])
+    return [u for _, u in out]
+
+
+def _save_target(ms: "MatchState", gd: "GameData", side: int, reach: float,
+                 avoid: int | None = None, avoid_all: Sequence[int] = ()) -> tuple[float, Any] | None:
     """[m9] (price, UpgradeTower) of the dearest legal next tier on ``side``'s attack towers priced at most
-    ``reach`` (None: none)."""
+    ``reach`` (None: none); ``avoid`` = a tower id left out (the one he would sell)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
     from bloonsim.fast.bridge import upgrade_native
     from bloonsim.match.actions import UpgradeTower
@@ -1263,6 +1315,8 @@ def _save_target(ms: "MatchState", gd: "GameData", side: int, reach: float) -> t
     best = None
     for t in ms.sides[side].towers.values():
         if t.kind != "tower" or t.type_name not in gd.towers or t.type_name in ECO_TOWERS:
+            continue
+        if (avoid is not None and int(t.id) == int(avoid)) or int(t.id) in avoid_all:
             continue
         td = gd.towers[t.type_name]
         p = list(tiers_of(tuple(t.upgrade_seq)))
