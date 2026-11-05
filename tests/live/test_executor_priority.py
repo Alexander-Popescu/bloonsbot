@@ -179,6 +179,109 @@ def test_loop_mark_carries_the_deadline():
     assert "deadline_in_s" not in _urgency_mark({"urgency": "routine", "deadline_tick": 5}, 0, 60.0, 0.0)
 
 
+ECO = {"urgency": "routine", "why": "eco"}
+
+
+def test_place_tower_runs_before_twelve_queued_routine_sends():
+    """e10_match11 actions 217 / 228: a farm queued behind the eco send chain waited past the stale cap."""
+    from bloonsim.match.actions import PlaceTower
+
+    ex, _ = _exe()
+    sends = [SendBloons(bloonset=f"GreenGroup{i}") for i in range(1, 13)]
+    for i, s in enumerate(sends):
+        ex.submit(s, decision=i + 1, t_decision=99.0, urgency=ECO)
+    farm = PlaceTower(tower="BananaFarm", x=132.0, y=250.0)
+    tf = ex.submit(farm, decision=13, t_decision=99.5, urgency={"urgency": "routine", "why": "farm"})
+    assert _queued(ex) == [farm] + sends and tf.jumped == 12
+    up = UpgradeTower(tower_id=3, path=0)  # a second purchase keeps its order behind the first one
+    assert ex.submit(up, decision=14).jumped == 12
+    assert _queued(ex) == [farm, up] + sends
+    t = ex._q.get()
+    ex._run_ticket(t)
+    assert t is tf and t.ok
+    assert {"gap": "jumped", "sends": 12} == {k: t.gaps[1][k] for k in ("gap", "sends")}
+    assert t.gaps[0]["gap"] == "between"  # the between row stays first (tools/match_reading.py)
+
+
+def test_routine_send_waiting_its_gap_yields_to_a_purchase():
+    from bloonsim.match.actions import PlaceTower
+
+    box = {}
+
+    def on_sleep():
+        if "farm" not in box:
+            box["farm"] = PlaceTower(tower="BananaFarm", x=70.0, y=98.0)
+            ex.submit(box["farm"], decision=9)
+
+    ex, _ = _exe(on_sleep)
+    ex.pacer.last, ex.pacer.prev = 100.0, SendBloons(bloonset="RedGroup1")
+    send, send2 = SendBloons(bloonset="GreenGroup1"), SendBloons(bloonset="GreenGroup2")
+    ex.submit(send, decision=1)
+    ex.submit(send2, decision=2)
+    t = ex._q.get()
+    ex._run_ticket(t)
+    assert t.result is None and t.yielded == 1
+    assert _queued(ex) == [box["farm"], send, send2]  # the yielded send back behind the purchase, ahead of send2
+
+
+def test_old_purchase_is_not_stale_but_an_old_send_is():
+    from bloonsim.match.actions import ActivatePower, PlaceTower
+
+    ex, clock = _exe()
+    ex.max_age_s = 3.0
+    farm = PlaceTower(tower="BananaFarm", x=154.0, y=98.0)
+    tf = ex.submit(farm, decision=1, t_decision=clock[0])
+    boost = ActivatePower(power="EcoBoost")
+    tb = ex.submit(boost, decision=1, t_decision=clock[0])
+    ts = ex.submit(SendBloons(bloonset="GreenGroup1"), decision=1, t_decision=clock[0])
+    clock[0] += 6.0  # all three 6 s behind their paced time (submit), none superseded
+    for _ in range(3):
+        ex._run_ticket(ex._q.get())
+    assert tf.ok and tb.ok
+    assert not ts.ok and ts.result.reason.startswith("dropped: stale: 6.00 s")
+    assert ex.dropped == {"stale": 1}
+    # a superseded purchase is still dropped
+    old = ex.submit(PlaceTower(tower="DartMonkey", x=1.0, y=1.0), decision=2)
+    ex.submit(PlaceTower(tower="DartMonkey", x=2.0, y=2.0), decision=3)
+    assert old.result is not None and "superseded" in old.result.reason
+
+
+def test_kill_burst_sends_stay_ahead_of_a_routine_purchase():
+    from bloonsim.live.actuate import KillBurstGuard
+    from bloonsim.match.actions import PlaceTower
+
+    ex, _ = _exe()
+    ex.burst_guard = KillBurstGuard()
+    kill = {"urgency": "urgent", "why": "kill:r9", "trigger_age_s": 0.0}
+    early = PlaceTower(tower="BananaFarm", x=10.0, y=10.0)
+    ex.submit(early, decision=1)
+    burst = [SendBloons(bloonset=f"BlackGroup{i}") for i in range(1, 4)]
+    for i, s in enumerate(burst):
+        ex.submit(s, decision=2, gap_s=None if i == 0 else 0.4, urgency=kill)
+    eco = SendBloons(bloonset="GreenGroup1")
+    ex.submit(eco, decision=2, urgency=ECO)
+    late = PlaceTower(tower="DartMonkey", x=20.0, y=20.0)
+    tl = ex.submit(late, decision=3)
+    assert _queued(ex) == burst + [early, late, eco]
+    assert tl.jumped == 1
+
+
+def test_urgent_fix_still_goes_ahead_of_a_purchase():
+    from bloonsim.match.actions import PlaceTower
+
+    ex, _ = _exe()
+    sends = [SendBloons(bloonset=f"GreenGroup{i}") for i in range(1, 4)]
+    for i, s in enumerate(sends):
+        ex.submit(s, decision=i + 1, urgency=ECO)
+    farm = PlaceTower(tower="BananaFarm", x=132.0, y=250.0)
+    ex.submit(farm, decision=4)
+    fix = UpgradeTower(tower_id=7, path=0)
+    ex.submit(fix, decision=5, urgency=URGENT)
+    col = CollectAt(x=100.0, y=100.0)
+    ex.submit(col, decision=6)
+    assert _queued(ex) == [col, fix, farm] + sends
+
+
 def test_collects_still_go_first():
     ex, _ = _exe()
     send = SendBloons(bloonset="GreenGroup1")

@@ -187,8 +187,10 @@ def test_a_long_sampled_gap_is_pacing_not_age_and_the_old_frame_is_replanned():
     try:
         t0 = clock()
         ts = ex.submit(SendBloons("RedGroup1"), decision=1, t_decision=t0)
+        # [e10_match11] a purchase goes in ahead of a queued routine send: the send is out first (no clock advance)
+        assert ts.wait(5.0)
         tp = ex.submit(PlaceTower("DartMonkey", 3.0, 3.0), decision=1, t_decision=t0)
-        assert ts.wait(5.0) and tp.wait(5.0)
+        assert tp.wait(5.0)
     finally:
         ex.close()
     assert ts.ok and tp.ok, (ts.result, tp.result)
