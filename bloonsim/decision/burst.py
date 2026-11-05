@@ -223,6 +223,20 @@ def boost_lead(seed_key: str, blimp: bool, cover_cap_ticks: int | None = DEFAULT
     return max(1, int(round(lead)))
 
 
+#: [t4-burst-exec] a kill order whose inputs fall more than this many s behind its schedule is cancelled whole
+#: (``live.enact.KillBurstGuard``; overhaul plan 2026-11-05 §3 "send execution = the plan")
+SLIP_CANCEL_S = 3.0
+
+
+def human_gap_s(same: bool, ticks_per_s: float = 60.0) -> float:
+    """[t4-burst-exec] The pros' median gap (s) between two consecutive sends of one rush (``same``: the same set and
+    modifiers again, else another set; the ``gaps`` grids' p50): the schedule a kill send outside the decision's
+    fitted burst (a later decision's send of the same order) is held to. A cooldown drip (one send per 144 ticks)
+    falls behind it by more than :data:`SLIP_CANCEL_S` within a few sends."""
+    g = _grid("same" if same else "change")
+    return max(1.0, sample(g, 0.5)) / float(ticks_per_s)
+
+
 def moab_first() -> bool:
     """The pros' order of a mixed rush: the MOAB-class send first (``order.moab_first_share`` >= 0.5)."""
     share = table().get("order", {}).get("moab_first_share")

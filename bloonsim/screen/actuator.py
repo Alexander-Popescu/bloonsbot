@@ -1175,6 +1175,8 @@ class AsyncExecutor:
         self.verify_bounds: dict[str, float] = dict(DEFAULT_VERIFY_BOUNDS if verify_bounds is None else verify_bounds)
         self.max_age_s = max_age_s
         self.supersede = bool(supersede)
+        #: [t4-burst-exec] the kill-order queue rules (``live.actuate.KillBurstGuard``; None: the plain rules)
+        self.burst_guard: Any = None
         self._q: queue.Queue = queue.Queue(maxsize=max_queue)
         self._cv = threading.Condition()
         self._latest: Any | None = None
@@ -1382,7 +1384,13 @@ class AsyncExecutor:
         """Why ``t`` is not worth posting any more (None: it is): a newer decision submitted an order with the same
         ``order_key`` (a decision-paced order, ``gap_s`` set: a burst's input, is never superseded), or (``paced``:
         once :meth:`InputPacer.begin` has put it on the paced timeline) it is more than ``max_age_s`` behind its paced
-        time (module docstring: a gap still pending is pacing, not age)."""
+        time (module docstring: a gap still pending is pacing, not age). [t4-burst-exec] ``burst_guard`` (set by
+        ``live.actuate.ScreenActuator``: ``KillBurstGuard``) decides a kill order's verdict instead."""
+        g = getattr(self, "burst_guard", None)
+        if g is not None:
+            v = g.drop_reason(self, t, paced=paced)
+            if v is not NotImplemented:
+                return v
         if paced and self.max_age_s is not None:
             late = self.pacer.lateness()
             if late > self.max_age_s:
