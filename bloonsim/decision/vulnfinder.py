@@ -1760,14 +1760,20 @@ def _scarcity(c: Any) -> int:
 
 def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[Any], *, horizon: int,
              max_loss: int, cash: float, strip_attacker: bool = False, executor: Any = None, max_forks: int = 32,
-             combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None) -> FieldScan:
+             combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
+             power_over: float | None = None) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
     the horizon; when none keeps the loss within ``max_loss``, the ``combo_top`` best of them are each combined with
     every candidate (the same one again = its next tier) the cash still pays (step 2), within ``max_forks``. The
     choice: the cheapest purchase within ``max_loss``, else the best (:func:`_scan_key`, then the cost) when it
-    beats no purchase."""
+    beats no purchase.
+
+    [dec-powers-2] ``power_over`` (the player's power reserve, ``power_use.purchase_threshold``; None = the rule
+    before): a power use is chosen over a holding purchase only when every holding purchase costs more than this
+    (the pros' cash on hand when they answered a rush with a power, p75 by round); a holding purchase within it
+    is bought and the power kept."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.decision.search import DefenceCandidate
 
@@ -1841,7 +1847,12 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     held = [(c, o) for c, o in outs if ok(o)]
     if held:
         # the cheapest hold; on a cash tie (the free holds) an ability before a power use before a purchase
-        c, o = min(held, key=lambda x: (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
+        pick = held
+        if power_over is not None:
+            cheap = [x for x in held if not _scarcity(x[0]) and float(x[0].cost) <= float(power_over) + 1e-9]
+            if cheap:  # [dec-powers-2] a purchase within the pros' threshold holds: the power use is kept
+                pick = cheap
+        c, o = min(pick, key=lambda x: (float(x[0].cost), _scarcity(x[0]), int(x[1].lives_lost)))
     elif outs:
         c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
         if _scan_key(o) >= base_key:
