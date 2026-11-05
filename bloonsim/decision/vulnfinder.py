@@ -2202,8 +2202,11 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
                 combos.append(DefenceCandidate(actions=acts, cost=cost, label=f"{a.label}+{b.label}", kind="extra"))
         combos.sort(key=lambda c: float(c.cost))
         outs += run_stage(combos)
-    if sells and not any(ok(o) for _c, o in outs) and budget[0] > 0 and not (should_stop is not None
-                                                                            and should_stop()):
+    # [E10 match 14 t33129] a lethal forecast with nothing holding: the sell stage always runs (forced, before any
+    # "still dies" buy; the farms included, the two dearest sales together)
+    lethal_sell = bool(sells) and bool(res.dead) and not any(ok(o) for _c, o in outs)
+    if sells and not any(ok(o) for _c, o in outs) and (lethal_sell or (budget[0] > 0 and not (
+            should_stop is not None and should_stop()))):
         # [sell to defend] nothing within cash + income holds: "sell X + buy Y" (X farm-last: the dearest non-eco
         # tower first, an eco tower only when the forecast is lethal); the fork sells X then buys Y at the fork point
         from bloonsim.match.actions import SellTower
@@ -2219,6 +2222,10 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             top3 = order[:n_sell]
             sale_sets += [((int(a[0]), int(b[0])), float(a[1]) + float(b[1]))
                           for i, a in enumerate(top3) for b in top3[i + 1:]]
+            dear = sorted(sells, key=lambda s: -float(s[1]))[:2]  # the two dearest sales, farms included
+            if len(dear) == 2 and tuple(sorted((int(dear[0][0]), int(dear[1][0])))) not in {
+                    tuple(sorted(t)) for t, _v in sale_sets}:
+                sale_sets.append(((int(dear[0][0]), int(dear[1][0])), float(dear[0][1]) + float(dear[1][1])))
         buys: list[Any] = [c for c in candidates if c.actions and not _is_free(c.actions[0])]
         top_sale = max((v for _s, v in sale_sets), default=0.0)
         seen_b = {tuple(sorted(repr(x) for x in c.actions)) for c in buys}
@@ -2252,7 +2259,15 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         # one-tower sales of single buys first (the rule before), then the two-step buys, then the two-tower sales
         sc.sort(key=lambda c: (sum(1 for a in c.actions if isinstance(a, SellTower)), "+" in c.label.split("+", 2)[-1]
                                if c.label.count("+") > 1 else False, float(c.cost)))
-        outs += run_stage(sc)
+        if lethal_sell:
+            # the blimp answers (tier >= 3) first, then the dearest buy: the most a sale can fund
+            sc.sort(key=lambda c: (0 if _max_tier(state, me, c) >= SCAN_MOAB_TIER else 1, -float(c.cost)))
+            sc = sc[: max(8, int(max_forks) // 2)]
+        sold = run_stage(sc, force=lethal_sell)
+        for c, o in sold:  # [rule logging] every sell fork's verdict
+            res.notes = list(res.notes) + [f"scan.sell_to_defend: forked {c.label} -> {int(o.lives_lost)} lives"
+                                           + (" (dead)" if o.verdict == "dead" else "")]
+        outs += sold
     held = [(c, o) for c, o in outs if ok(o)]
     deep_key: dict[str, tuple] = {}
     if float(deep) > 1.0 and outs and budget[0] > 0 and not (should_stop is not None and should_stop()):
@@ -2289,7 +2304,12 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             c, o = min(outs, key=lambda x: (dk(x[0]), _scan_key(x[1]), float(x[0].cost)))
         else:
             c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
-        if _scan_key(o) >= base_key:
+        if _scan_key(o) >= base_key or (res.dead and o.verdict == "dead"):
+            # [E10 match 14 r25] a lethal forecast that nothing holds: no "still dies" buy, the cash is held
+            if res.dead:
+                res.notes = list(res.notes) + [
+                    f"scan.sell_to_defend: lethal, nothing holds: cash held ({len(outs)} forks, best "
+                    f"{getattr(c, 'label', '')} loses {int(o.lives_lost)})"]
             return res
     else:
         return res

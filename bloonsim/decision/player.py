@@ -2969,7 +2969,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if why is not None:
                 self._think_unsupported(obs, "scan", why)
                 return
-            horizon = self._scan_horizon(belief, obs.player)
+            horizon = self._scan_horizon(belief, obs.player, obs)
             t0 = time.perf_counter()
             cur = scan_field(belief, obs.player, self._gd_(), horizon=horizon,
                              max_loss=self._scan_max_loss(int(obs.round)), strip_attacker=self.scfg.strip_other)
@@ -3005,11 +3005,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 verdict = self._scan_verdict_text()
         dead = f" (dead at t{cur.death_tick})" if cur.dead else f" (fork error: {cur.error[:80]})" if cur.error else ""
         line = (f"t{now} r{obs.round} scan: {self._scan_field_text(obs)}; the board loses {cur.lost} of "
-                f"{cur.lives} lives{dead} [forecast t{cur.tick}, {cur.horizon} ticks] -> {verdict}")
+                f"{cur.lives} lives{dead} [forecast t{cur.tick}, {cur.horizon} ticks, window: "
+                f"{getattr(self, '_scan_window_why', 'round end + tail')}] -> {verdict}")
         self.scan_log.append((now, line))
         self.orders.append(line)
 
-    def _scan_horizon(self, belief: Any, me: int) -> int:
+    def _scan_horizon(self, belief: Any, me: int, obs: Any = None) -> int:
         """The forecast's ticks: what the current round still spawns on our field (its spawn window, ``CRound::
         GetDuration``, less the time since the round started) plus ``scan.tail_s`` for its last bloons to cross,
         within ``scan.min_s`` .. ``scan.horizon_s`` (E10 match 4: round 25 spawned for 36.9 s from t31236; the board
@@ -3017,6 +3018,20 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         dt = self._dt()
         hi = float(self._scan_param("horizon_s", 60.0))
         lo = min(hi, float(self._scan_param("min_s", 10.0)))
+        self._scan_window_why = "round end + tail"
+        try:
+            # [E10 match 14 t31475] a MOAB-class bloon on our field or queued toward us: the forecast runs to the
+            # field's end (``horizon_s``; a BFB needs ~3,200 ticks to cross, the round window ended 1,250 ticks out)
+            from bloonsim.decision.vulnfinder import leaker_class
+
+            board = getattr(obs, "my_board", None) if obs is not None else None
+            names = [(str(s.bloonset), False) for s in (getattr(board, "incoming_sends", None) or ())]
+            names += [(str(b.type_name), False) for b in (getattr(board, "bloons", None) or ())]
+            if names and leaker_class(names) == "moab":
+                self._scan_window_why = "field end (MOAB-class on the field / queued)"
+                return max(1, int(round(hi / dt)))
+        except Exception:  # noqa: BLE001 - the round window
+            pass
         try:
             left = float(belief.sides[me].round.spawn_window) - (float(belief.time)
                                                                   - float(belief.round.round_started_at))
@@ -3119,11 +3134,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                            + [(b.type_name, bool(getattr(b, "camo", False))) for b in (obs.my_board.bloons or ())])
         sells = self._scan_sells(obs, belief, cur)
         sell_top = max((v for _t, v, _e in sells), default=0.0)
+        if bool(cur.dead):  # [E10 match 14 t33129] lethal: the table reaches cash + the two dearest sales
+            sell_top = sum(sorted((float(v) for _t, v, _e in sells), reverse=True)[:2])
         cands = self._defence_candidates(obs, belief, cap=scan_budget(budget, 0.0, 0.0, sell_top),
                                          limit=int(self._scan_param("candidates", 64)))
         m = self.enact if self.enact.active else None
         seen = {tuple(repr(a) for a in c.actions) for c in cands}
-        for c in path_chains(belief, obs.player, self._gd_(), cap=budget, exclude=self.cfg.defence.economy_towers,
+        for c in path_chains(belief, obs.player, self._gd_(), cap=budget + (sell_top if bool(cur.dead) else 0.0),
+                             exclude=self.cfg.defence.economy_towers,
                              # [eco-first] 4: tier-4 chains; a lethal forecast always reaches tier 4 (E10 m10b r23)
                              max_steps=max(int(self._scan_param("chain_steps", 3)), 4 if bool(cur.dead) else 0),
                              blocked=(lambda tid, path: m.is_blocked(("UpgradeTower", (tid, path))))
@@ -5633,11 +5651,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         avail_now = f.get("avail_now")
         if avail_now is not None:
             avail_now = float(avail_now) - spent
+        eff = self._kill_effective(obs, plan, cost, avail_now)
+        if eff is None:
+            return
         gate = GateRef("kill", f"kill@t{res.tick}", "robust")
         if avail_now is None or cost <= float(avail_now) + 1e-9:
             self._kill = self._order_from_plan(plan, obs.tick, gate=gate, obs=obs)
             st["sent"] += 1
-            self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f}")
+            self._moab_sent(obs, plan)
+            self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f}{eff}")
             return
         short = cost - float(avail_now)
         if (self.scfg.kill_pending_reserve and f.get("payout_tick") is not None
@@ -5662,8 +5684,57 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                            obs=obs)
         st["sent"] += 1
         st["sent_sell"] += 1 if ids else 0
-        self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f} selling {len(ids)} eco towers "
-                           f"(${sold:.0f}, short ${short:.0f})")
+        self._moab_sent(obs, plan)
+        self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f}{eff} selling {len(ids)} eco "
+                           f"towers (${sold:.0f}, short ${short:.0f})")
+
+    def _kill_effective(self, obs: "Observation", plan: Any, cost: float, avail: float | None) -> str | None:
+        """[kill.effective_cost] (e10_match14_ceramic r20-r22: four BFB orders $2,500 each, 67 s apart, 0 lives, our
+        income 542 -> 150) A rush's effective cost = its price + its income loss x the payouts of the remaining
+        rounds (:func:`.econ.send_penalty`). Declined with one ``kill.gate`` line (None) when the effective cost is
+        over the free cash, or when it is MOAB-class and a MOAB-class order of the last ``kill.moab_retry_rounds``
+        rounds took 0 lives; else the order line's suffix ("" with no penalty)."""
+        b = self.behaviour
+        if not bool(b.get("kill.effective_cost", False)):
+            return ""
+        from bloonsim.decision.actions import rule_note
+        from bloonsim.decision.econ import moab_class, send_penalty
+
+        try:
+            gd = self._gd_()
+        except Exception:  # noqa: BLE001 - no game data: the penalty's payouts fall back to 0
+            gd = None
+        rnd = int(obs.round)
+        loss, r_rem, pen = send_penalty(float(getattr(plan, "eco", 0.0) or 0.0), rnd, b, gd)
+        eff = float(cost) + pen
+        txt = f" + eco -{loss:.0f}/payout x {r_rem} rounds = ${eff:.0f} effective" if pen > 0 else ""
+        free = float(avail) if avail is not None else float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        lives = getattr(obs.opponent, "lives", None)
+        why = ""
+        if moab_class(getattr(plan, "composition", ())) and lives is not None:
+            n = int(b.get("kill.moab_retry_rounds", 0) or 0)
+            for m in reversed(self.__dict__.get("_moab_orders", [])):
+                if rnd - int(m["round"]) <= n and int(m["tick"]) < int(obs.tick) and int(lives) >= int(m["lives"]):
+                    why = (f"MOAB-class order {m['key']} at t{m['tick']} r{m['round']} took 0 lives "
+                           f"(his {lives}); no re-send within {n} rounds")
+                    break
+        if not why and pen > 0 and eff > free + 1e-9 and bool(b.get("kill.effective_gate", False)):
+            why = f"effective cost ${eff:.0f} over free cash ${free:.0f}"
+        if not why:
+            return txt
+        self.kill_gate_stats["effective_declined"] = self.kill_gate_stats.get("effective_declined", 0) + 1
+        rule_note(self, obs, "kill.gate", f"declined {plan.key} ${float(cost):.0f}{txt}: {why}")
+        self._kill_sig = None
+        return None
+
+    def _moab_sent(self, obs: "Observation", plan: Any) -> None:
+        """[kill.moab_retry_rounds] Remember a MOAB-class kill order and his lives when it went out."""
+        from bloonsim.decision.econ import moab_class
+
+        lives = getattr(obs.opponent, "lives", None)
+        if lives is not None and moab_class(getattr(plan, "composition", ())):
+            self.__dict__.setdefault("_moab_orders", []).append(
+                {"key": str(plan.key), "tick": int(obs.tick), "round": int(obs.round), "lives": int(lives)})
 
     def _spent_since(self, tick: int) -> float:
         """Cash committed to purchases issued after a think at ``tick`` (its own decision's reaction purchases are
