@@ -87,7 +87,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.live.actuate import (TOWER_PANEL_CLASSES, GameRefusal, MemCheck, MemoryActionPlanner, ScreenActuator,
                                    ToggleTracker)
-from bloonsim.live.enact import UNSUPPORTED, MemoryEnactor, Ticket, _r, kind_of
+from bloonsim.live.enact import UNSUPPORTED, MemoryEnactor, Ticket, _r, is_bloon_boost, kind_of
 from bloonsim.match.actions import (ActivatePower, PlaceTower, RejectReason, SellTower, SendBloons, SetTargeting,
                                     UpgradeTower, UseAbility)
 from bloonsim.screen.actuator import ActionPlanner, AsyncExecutor, ExecResult, PlanError, Step, Timing
@@ -809,6 +809,10 @@ class UIExecutor(AsyncExecutor):
             self.planner.latest = lambda: self._latest
         if hasattr(self.planner, "next_order") and self.planner.next_order is None:  # the panel kept open for it
             self.planner.next_order = self.peek_next
+        if hasattr(self.planner, "next_ticket") and self.planner.next_ticket is None:  # a burst's first send
+            self.planner.next_ticket = self.peek_next_ticket
+        if hasattr(self.planner, "cur_ticket"):
+            self.planner.cur_ticket = t
         try:
             super()._run_ticket(t)
         except UIAbort as e:
@@ -819,6 +823,17 @@ class UIExecutor(AsyncExecutor):
         finally:
             if callable(bind):
                 bind(None)
+            if hasattr(self.planner, "cur_ticket"):
+                self.planner.cur_ticket = None
+
+    def peek_next_ticket(self) -> Any | None:
+        """The next queued ticket (None: nothing queued): a Bloon Boost's planner reads whether a kill burst's send
+        follows it (its ``gap_s``, ``decision``)."""
+        with self._q.mutex:
+            for t in self._q.queue:
+                if t is not None:
+                    return t
+        return None
 
 
 class UIScreenActuator(ScreenActuator):
@@ -897,6 +912,15 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     #: the executor's next queued order's action (set by :class:`UIExecutor`, ``AsyncExecutor.peek_next``): an
     #: upgrade / targeting on the same tower keeps the panel open (no Escape, no select: :meth:`_run_keep_or_deselect`)
     next_order: Callable[[], Any] | None = field(default=None, repr=False)
+    #: [enact-burst-prepage] the executor's next queued ticket and the ticket being run (set by :class:`UIExecutor`):
+    #: a Bloon Boost whose next order is a decision-paced send (a kill burst) turns that send's page BEFORE the boost
+    #: click (E10 match 5: 1.56 s lost to two NextPage clicks after the boost), and a burst held at the boost
+    #: (``_held_burst``: its decision) refuses that decision's paced sends
+    next_ticket: Callable[[], Any] | None = field(default=None, repr=False)
+    cur_ticket: Any = field(default=None, repr=False)
+    #: how long a Bloon Boost waits for the burst's first send to be queued (submitted right after it)
+    burst_peek_s: float = 0.05
+    _held_burst: Any = field(default=None, init=False, repr=False)
     _ev: Any = field(default=None, init=False, repr=False)
 
     # ---- the executor's hooks ---------------------------------------------------------------------------------
@@ -2108,9 +2132,80 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return [UIStep(what, lambda io: self._run_click(io, lambda s: self.ability_button(s, tv.type_name), what)),
                 _verify()]
 
+    # ---- [enact-burst-prepage] a kill burst: the first send's page before the boost -------------------------------
+    def _burst_send(self) -> Any:
+        """The next queued ticket when it is a kill burst's send (a :class:`SendBloons` with the decision's ``gap_s``,
+        of the running ticket's decision), else None; waits up to :attr:`burst_peek_s` for it to be queued."""
+        peek = self.next_ticket
+        if not callable(peek):
+            return None
+        t_end = self.clock() + max(0.0, float(self.burst_peek_s))
+        nt = peek()
+        while nt is None and self.clock() < t_end:
+            self.sleep(max(0.001, float(self.ui_poll_s)))
+            nt = peek()
+        if nt is None or not isinstance(getattr(nt, "action", None), SendBloons) or getattr(nt, "gap_s", None) is None:
+            return None
+        cur = self.cur_ticket
+        dec = getattr(cur, "decision", None) if cur is not None else None
+        if dec is not None and getattr(nt, "decision", None) != dec:
+            return None
+        return nt
+
+    def _burst_hold(self, nt: Any, why: str, *, refusal: bool = True, tick: Any = None) -> None:
+        bs = nt.action.bloonset
+        dec = getattr(nt, "decision", None)
+        if dec is not None:
+            self._held_burst = dec
+        self._note(plan="burst held", send=bs, decision=dec, why=why, tick=tick)
+        msg = f"burst held (no boost): its first send {bs}: {why}"
+        if refusal:
+            raise GameRefusal(RejectReason.SEND_LOCKED, msg)
+        raise PlanError(msg)
+
+    def _burst_prepage(self, nt: Any, obs: Any, snap: Any) -> list[Any]:
+        """The leading steps of a Bloon Boost followed by a kill burst's send ``nt``: every page turn its cell needs,
+        before the boost click (each chevron with its own sampled gap); the send's own page step then posts nothing
+        and its cell goes on the decision's lead. The first send locked / its cell missing / its page unreachable:
+        the whole burst is held (refused, no input; :meth:`_plan_SendBloons` refuses the decision's paced sends)."""
+        bs = nt.action.bloonset
+        tick = getattr(snap, "tick", None)
+        opt = next((o for o in (getattr(obs, "send_menu", None) or ()) if o.bloonset == bs), None)
+        if opt is not None and not getattr(opt, "unlocked", True):
+            self._burst_hold(nt, f"locked at round {getattr(obs, 'round', None)}", tick=tick)
+        cell = self.send_cell(snap, bs)
+        if cell is None:
+            self._burst_hold(nt, "no send cell in the UI tree", refusal=False, tick=tick)
+        state = self.cell_state(snap, cell, bs, obs)
+        if state["refusal"] is not None:
+            self._burst_hold(nt, state["refusal"], tick=tick)
+        if not state["shown"] and (self.chevron(snap, "prev") is None or self.chevron(snap, "next") is None):
+            self._burst_hold(nt, f"cell {state['where']} not shown and a page chevron is missing: the page cannot "
+                                 f"be reached", refusal=False, tick=tick)
+        self._note(plan="burst prepage", send=bs, where=state["where"], shown=state["shown"],
+                   decision=getattr(nt, "decision", None), lead_s=getattr(nt, "gap_s", None), tick=tick)
+        if state["shown"]:
+            return []
+        dec = getattr(nt, "decision", None)
+
+        def run(io: Any) -> bool:
+            try:
+                return self._run_page(io, bs)
+            except UIAbort as e:
+                if dec is not None:
+                    self._held_burst = dec
+                raise UIAbort(f"burst held (no boost): its first send's page: {e}", sent=e.sent) from e
+
+        return [UIStep(f"burst page to {bs}", run)]
+
     def _plan_SendBloons(self, a: SendBloons, est: Any) -> list[Any]:
         obs = est.observation
         bs = a.bloonset
+        cur = self.cur_ticket
+        if (self._held_burst is not None and cur is not None and getattr(cur, "gap_s", None) is not None
+                and getattr(cur, "decision", None) == self._held_burst):
+            raise PlanError(f"send {bs}: burst held: decision {self._held_burst}'s boost was held (its first send "
+                            f"locked or its page unreachable), its paced sends go with it")
         menu = tuple(getattr(obs, "send_menu", None) or ())
         if not menu:
             raise PlanError(f"send {bs}: the Observation has no send menu (not an arena match)")
@@ -2187,10 +2282,17 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             raise GameRefusal(RejectReason.POWER_NOT_READY, f"the UI tree shows the {a.power} button disabled "
                                                             f"({wjson(btn)['path']})")
         self._usable(snap, btn, f"power {a.power}")
+        # a kill burst's Bloon Boost: the first send's page turns go first, the boost after them (the send's cell then
+        # lands on the decision's lead from the boost click)
+        pre: list[Any] = []
+        if is_bloon_boost(a.power):
+            nt = self._burst_send()
+            if nt is not None:
+                pre = self._burst_prepage(nt, obs, snap)
         self._note(plan="ActivatePower", button=wjson(btn), mode=mode, tick=getattr(snap, "tick", None))
         what = f"power {a.power}"
-        steps: list[Any] = [UIStep(what, lambda io: self._run_click(
-            io, lambda s: self.power_button(s, a.power, index), what))]
+        steps: list[Any] = pre + [UIStep(what, lambda io: self._run_click(
+            io, lambda s: self.power_button(s, a.power, index), what, sent_before=bool(pre)))]
         if mode == "Tower":
             steps += [UIStep(f"{a.power} at {a.x:.1f},{a.y:.1f}", lambda io: self._run_field(
                 io, fm, float(a.x), float(a.y), f"{a.power} at {a.x:.1f},{a.y:.1f}", escape_on_abort=True))]

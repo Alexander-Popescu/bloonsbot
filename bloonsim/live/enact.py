@@ -115,6 +115,13 @@ def kind_of(action: Any) -> str:
     return type(action).__name__
 
 
+def is_bloon_boost(power: Any) -> bool:
+    """[enact-burst-prepage] A Bloon Boost power (``BloonPower_Boost`` / ``BloonPower_ImprovedBoost``: the speed boost a
+    kill burst fires ``boost_lead`` ticks before its first MOAB-class send, ``decision.burst``); not the Eco Boost."""
+    p = str(power or "")
+    return p.startswith("BloonPower_") and p.endswith("Boost")
+
+
 def burst_gaps(actions: Sequence[Any], burst: Sequence[Sequence[Any]] | None, *,
                ticks_per_s: float = 60.0) -> list[float | None]:
     """[live-caps-pro] The decision's gap (``Enactor.submit(gap_s=...)``) of each of ``actions`` from the kill burst's
