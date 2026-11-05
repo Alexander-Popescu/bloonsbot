@@ -977,6 +977,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._spec_scan = None
         self._spec_threat = None
         self._spec_kf = None
+        #: [kill.observed_profile] his answers to our rushes this match (opponent.ResponseProfile, fed every
+        #: Observation in _act); its kw goes to the kill finder through _defender_model. None: knob off
+        from bloonsim.decision.opponent import ResponseProfile
+
+        knob = self.behaviour.get("kill.observed_profile", None)  # a scalar knob (True); a dict is flattened
+        if knob is None and hasattr(self.behaviour, "block"):
+            knob = self.behaviour.block("kill.observed_profile") or None
+        self._obs_profile = ResponseProfile.from_knob(info.player, knob) if knob else None
+        self._obs_profile_shown: tuple[str, ...] | None = None  # the shown kinds of the last rule line
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
@@ -1300,6 +1309,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.rush.observe(obs, self._opp_income())
         if self.verdicts is not None:
             self.verdicts.observe(obs)  # every observation: the opponent waves seen on our track (threat signature)
+        self._profile_step(obs)  # [kill.observed_profile] every observation, before the kill think and re-check
         if obs.match_over or obs.tick < self._next_think:
             return ()
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
@@ -3501,7 +3511,37 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 fixes = self._counter_table().top_fixes(board_family(theirs, self._gd_()), round_bucket(obs.round), 3)
                 if fixes:
                     out["defender_fixes"] = fixes
+        prof = getattr(self, "_obs_profile", None)
+        if prof is not None:  # [kill.observed_profile] the kill scan (queries _KILL_KW) and recheck_order read it
+            out["observed_profile"] = prof.kw()
         return out
+
+    def _profile_step(self, obs: "Observation") -> None:
+        """[kill.observed_profile] Feed the Observation to the response profile; one rule line the first time it
+        reaches ``min_windows`` closed rush windows and whenever its set of shown response kinds changes after."""
+        prof = getattr(self, "_obs_profile", None)
+        if prof is None:
+            return
+        try:
+            prof.update(obs)
+        except Exception as e:  # noqa: BLE001 -- the profile never stops a decision; the pro-dataset sets stay
+            self.orders.append(f"t{obs.tick} r{obs.round} kill.observed_profile error: {type(e).__name__}: {e}")
+            self._obs_profile = None
+            return
+        kw = prof.kw()
+        if int(kw["windows"]) < int(kw["min_windows"]):
+            return
+        shown = tuple(kw["shown"])
+        if shown == self._obs_profile_shown:
+            return
+        from bloonsim.decision.actions import rule_note
+
+        what = (f"{kw['windows']} rush windows, shown {','.join(shown) or 'nothing'}, "
+                f"{kw['buys_per_window']} buys/window: ")
+        what += ("the kill finder's robust sets follow his shown kinds" if self._obs_profile_shown is None
+                 else f"shown kinds changed from {','.join(self._obs_profile_shown) or 'nothing'}")
+        self._obs_profile_shown = shown
+        rule_note(self, obs, "kill.observed_profile", what)
 
     def _counter_table(self) -> Any:
         """[train-counter] The behaviour's counter table (``counter.table``, default ``v1``;

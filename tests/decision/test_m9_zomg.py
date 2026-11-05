@@ -38,7 +38,7 @@ def test_m9_recheck_failed_order_is_not_sent(monkeypatch: pytest.MonkeyPatch) ->
         scfg=SimpleNamespace(kill_sim_s=60.0, kill_finder_margin=0.0, kill_finder_assume_ready=False, strip_other=False),
         _locked_sets=lambda: set(), _kill_reactions=lambda: ("income",), _defender_model=lambda obs: {},
         _belief=lambda c="vuln": None, _gd_=lambda: None, _option_row=lambda *a: rows.append(a),
-        _kill_sig=None, _next_kill=0)
+        _kill_sig=None, _next_kill=0, spec=None)  # [speculate] no speculator: the re-check path reads self.spec
     obs = SimpleNamespace(tick=150, round=25, player=0)
     assert SearchPlayer._kill_orders(me, obs, Act()) is False
     assert me._kill is None and me.spend_stats["kill_recheck_dropped"] == 1
