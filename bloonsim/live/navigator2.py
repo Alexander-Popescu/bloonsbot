@@ -1045,8 +1045,11 @@ class PickLoadout(Goal):
             self.forced = f"picking took over {cfg.lobby_pick_budget_s:g} s"
             return self._ready(ws, f"{self.forced}: READY with what we have")
         picked = [t for t in self.picked if t]
-        while self.i < len(self.wanted) and (self.wanted[self.i] in picked or self.wanted[self.i] in self.gave_up):
-            self.i += 1
+        # the next wanted tower from the slots read now, never a monotonic index: a lobby restart (MapRandomise phase 2
+        # mid-pick, e10_match10) clears the slots, and a tower picked before it must be picked again (READY is built
+        # only once every slot is filled)
+        self.i = next((k for k, tw in enumerate(self.wanted) if tw not in picked and tw not in self.gave_up),
+                      len(self.wanted))
         if self.i >= len(self.wanted):
             return self._ready(ws, "every tower picked" if not self.gave_up else f"gave up on {self.gave_up}")
         free = [s for s in slots if s.tower is None]
