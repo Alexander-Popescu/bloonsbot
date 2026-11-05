@@ -271,7 +271,8 @@ class FieldScan:
         self._last[s] = (rnd, fr.towers)
         if fr.tick in self.want and fr.player is not None:
             self.truth[(s, int(fr.tick))] = {"lives": int(fr.player["lives"]), "cash": float(fr.player["cash"]),
-                                             "towers": sum(1 for t in fr.towers if not t["removed"]), "round": rnd}
+                                             "towers": sum(1 for t in fr.towers if not t["removed"]), "round": rnd,
+                                             "aircraft": len(fr.aircraft or ())}
 
     def finish(self) -> None:
         for s in (0, 1):
@@ -521,8 +522,10 @@ def perception_check(dec: list[dict[str, Any]], scan: FieldScan, slot: int, offs
         checks = (("lives", me.get("lives"), lambda a, b: int(a) == int(b)),
                   ("cash", me.get("cash"), lambda a, b: abs(float(a) - float(b)) <= max(CASH_TOL_ABS,
                                                                                         CASH_TOL_FRAC * abs(float(b)))),
+                  # the logged board is the Observation's my_board, which lists the aircraft (AcePlane) as towers;
+                  # the trace lists them apart (frame.aircraft): e10_match9b 11 logged = 8 towers + 3 planes
                   ("towers", len(me["board"]) if isinstance(me.get("board"), list) else None,
-                   lambda a, b: int(a) == int(b)),
+                   lambda a, b: int(a) in (int(b), int(b) + int(truths[-1].get("aircraft", 0)))),
                   ("round", st.get("round"), lambda a, b: int(a) == int(b)))
         for name, v, same in checks:
             if v is None:

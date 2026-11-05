@@ -16,6 +16,7 @@ pass over its frames.
 
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,7 +106,17 @@ def _make(trace: str, tick: int, imp: "Importer", player: int, t0: float) -> Pos
         raise ValueError(f"{trace}: no snapshot at or before engine tick {tick}")
     obs = {p: build_observation(imp.ms, imp.gd, p, memory_visibility(), int(imp.tick)) for p in (0, 1)}
     base = fork_base(imp)
-    return Position(trace=str(trace), tick=int(tick), player=player, importer=imp, state=base,
+    # [kill-truth-gid] the positions of one pass share the importer, which goes on to the last tick: each position
+    # keeps its own view of the importer's per-tick bookkeeping (game -> engine tower ids, the last frame per slot,
+    # removed ids, sub-tower lifetimes, tick) frozen at its tick. Before, tools/kill_truth read ``importer.prev`` /
+    # ``tower_ids`` of the LAST requested tick for every position (e10_match9b t38485: his towers diffed against
+    # a later frame, his Sniper 0-0 sell "tower not in the fork", both Sniper placements invalid_placement).
+    view = copy.copy(imp)
+    view.tower_ids = [dict(d) for d in imp.tower_ids]
+    view.removed_ids = [dict(d) for d in imp.removed_ids]
+    view.sub_life = [dict(d) for d in imp.sub_life]
+    view.prev = dict(imp.prev)
+    return Position(trace=str(trace), tick=int(tick), player=player, importer=view, state=base,
                     imported_tick=int(imp.tick), build_s=time.perf_counter() - t0, obs_cache=obs)
 
 
