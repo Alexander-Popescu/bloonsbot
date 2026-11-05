@@ -120,6 +120,26 @@ def test_launch_hold_bounded():
     assert SearchPlayer._kill_launch_hold(NS(_kill_hot=False), inp, 4251.0)[0] == 0.0  # no kill in sight
 
 
+def test_m11_previous_verdict_held_from_eco_and_idle():
+    # t16020-t16140: the finder already tracked 12xZebraGroup1+r $4,752 among cheaper candidates; cash $4,962
+    zebra = NS(key="12xZebraGroup1+r|human|boost:mid", cost=4752.0)
+    table = {"plans": [NS(key="4xWhiteSpaced1+r", cost=648.0), NS(key="4xRainbowGroup1+r", cost=3960.0), zebra,
+                       NS(key="11xRainbowGroup1", cost=6050.0)]}
+    me = NS(_kill_hot=True, _kill_last=NS(verdict="kill", best=NS(plan=zebra), fragile=None))
+    hold = SearchPlayer._kill_launch_hold(me, NS(params=table), 4962.0)
+    assert hold == (4752.0, "previous verdict 12xZebraGroup1+r|human|boost:mid")
+    frag = NS(_kill_hot=True, _kill_last=NS(verdict="fragile", best=None, fragile=NS(plan=zebra)))
+    assert SearchPlayer._kill_launch_hold(frag, NS(params=table), 4962.0)[0] == 4752.0
+    assert SearchPlayer._kill_launch_hold(me, NS(params=table), 4500.0) == (648.0, "cheapest 4xWhiteSpaced1+r")
+    none = NS(_kill_hot=False, _kill_last=NS(verdict="none", best=None, fragile=None))
+    assert SearchPlayer._kill_launch_hold(none, NS(params=table), 4962.0)[0] == 0.0
+    obs = NS(tick=16081, round=14, send_menu=[PINK])
+    p = _player(running_hold=hold[0])
+    assert _eco(p, obs, 4962.0).out == []  # 4,962 - 4,752 - 360 < $90
+    idle = NS(player=p, budget=_Budget(4962.0), holds=[], out=[])
+    assert actions.idle_cash(p, NS(tick=16081, round=14), idle) is False and idle.out == []
+
+
 def _drop_stub(think_tick):
     p = NS(kill_gate_stats={}, orders=[], _kill_sig=("s",), _next_kill=99999, _think_tick=think_tick,
            _cycle=NS(exhausted=False), _kill_relaunch=None, launched=[])

@@ -1239,7 +1239,8 @@ def kill_due_reserve(p: Any) -> float:
 def kill_think_hold(p: Any) -> tuple[float, str]:
     """[E10 match 11] the running kill think's launch hold (behaviour key ``eco.kill_due_reserve``): from the launch
     of a kill / counter think until its finish / stop / cancel, the hold its prep put in ``inp.fin["hold"]`` (the
-    launched table's cheapest plan our cash affords, only with a kill in sight; never the whole cash:
+    previous kill / fragile verdict's plan when still in the launched table and affordable now, else the table's
+    cheapest plan our cash affords, only with a kill in sight; never the whole cash:
     ``SearchPlayer._kill_launch_hold``) is kept from every eco rung and from ``eco.idle_cash`` (t16140 12xZebraGroup1+r $4,752 dropped "$360 spent since
     the think" by Pink sends issued during the think; t17020 / t17129 "$1,120" / "$4,540" by idle_cash Chipper 2-0 /
     3-0). Returns (amount, the think's query id); (0, "") when no kill think is in flight."""

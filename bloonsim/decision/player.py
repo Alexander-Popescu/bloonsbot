@@ -3560,9 +3560,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         """[E10 match 11] What a launched kill think holds from eco and ``eco.idle_cash`` until its finish
         (``actions.kill_think_hold``; t16020-t16140: 12xZebraGroup1+r $4,752 dropped "$360 spent since the think" by
         the Pink sends issued during the think): bounded, never the whole cash (the kill scan runs one think after
-        another): the launched table's cheapest plan our cash affords now, only while the previous kill verdict was
-        a kill or fragile (a kill within reach; ``_kill_hot``); 0 with no table, no plan affordable now, or a
-        previous verdict without a kill in sight (the continuous scan never blocks eco then)."""
+        another), only while the previous kill verdict was a kill or fragile (a kill within reach; ``_kill_hot``):
+        the previous verdict's plan (best, else fragile) when it is in the launched table and our cash affords it
+        now (m11 t16020: the finder's tracked kill), else the table's cheapest plan our cash affords now; 0 with no
+        table, no plan affordable now, or a previous verdict without a kill in sight (the continuous scan never
+        blocks eco then)."""
         if not self._kill_hot:
             return 0.0, "no kill in sight"
         cash = max(0.0, float(cash))
@@ -3570,6 +3572,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         afford = {str(p.key): float(p.cost) for p in plans if float(p.cost) <= cash + 1e-9}
         if not afford:
             return 0.0, "no plan affordable now"
+        last = getattr(self, "_kill_last", None)
+        v = (getattr(last, "best", None) or getattr(last, "fragile", None)) if last is not None else None
+        key = str(v.plan.key) if v is not None else None
+        if key in afford:
+            return afford[key], f"previous verdict {key}"
         key = min(afford, key=lambda k: afford[k])
         return afford[key], f"cheapest {key}"
 
