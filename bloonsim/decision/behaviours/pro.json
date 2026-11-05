@@ -122,7 +122,9 @@
  "eco": {
   "above_fix_hold": true,
   "floor": true,
-  "in_danger": true
+  "in_danger": true,
+  "boost": true,
+  "boost_note": "2026-11-04 (branch dec-powers-2; E10 match 4 never fired its Eco Boost): the eco policy fires our Eco Boost family power (ActivatePower, player._eco_boost) when it has a use left, is off cooldown, no global power lock or other power is pending, the round is at least the pros' p50 round of that use (decision/power_use.json eco_boost: 457 pro uses, rounds 4 / 7 / 10 for the 1st / 2nd / 3rd) and we are not in danger (no failing survival scan, no fix need, no reaction this decision, lives >= scan.power_lives_floor). It adds k x round to the income for good (k 4 / 5 / 6 / 3: Eco / Improved / Super / Dual) at no cash cost"
  },
  "enact": {
   "spot_px": 12.0,
@@ -151,6 +153,10 @@
   "combo_top": 3,
   "cash_step": 250.0,
   "powers": true,
+  "power_reserve": true,
+  "power_lives_floor": 60,
+  "power_over_q": "p75",
+  "power_reserve_note": "2026-11-04 (branch dec-powers-2; the E10 match-4 replay spent all three Monkey Glue uses in rounds 1-3): the scan's power uses follow the pro table (decision/power_use.json, 285 pro matches, 1,524 defensive power uses; a power with fewer than 20 pro uses speaks through its category's pool: Monkey Glue, held by no pro, through the Track powers): the n-th use not before the pros' p10 round of their n-th use (Track: rounds 1 / 3 / 4; Tower: 8 / 12 / 16), the last use kept until the pros' median use round (Track 8, Tower 16, Red Hot Spikes 7, Lightning Bolts 9), and a power chosen over a holding purchase only when every holding purchase costs more than the pros' cash on hand at a rush-answering power use in that round bucket at quantile power_over_q (p75: r1-5 $689, r6-10 $901, r11-15 $1,597, r16-20 $2,189, r21+ $14,219; p50 would be $467 / $522 / $977 / $1,149 / $4,753). Lives below power_lives_floor (the pros' lives at a power use: p25 61.75): every ready power, a free hold first (the dec-powers rule). A defence that costs no cash holds no line step or eco send",
   "powers_note": "2026-11-04 (branch dec-powers): the purchase search also tries our ready defensive powers (Tower / Track category with a use left, off cooldown, no global power lock: Monkey Glue, Red Hot Spikes, Tower Boost ...; track powers near the exit of our sent route) and every ready tower ability together, at cost 0; the cheapest hold wins, on a tie an ability before a power use before a purchase (a power that holds is chosen over a $3,300 upgrade that also holds)",
   "note": "2026-11-04 (branch dec-defence; owner rule: 'always be scanning ... what defences would be needed to survive the current bloons on the field asap'; E10 match 4: round 25's natural bloons took 112 lives at t32704-32716 with $9,700 in the bank): the field survival scan (player._scan_step, vulnfinder.scan_field / scan_fix). Every decision: one in-process native fork of our field from the belief (the opponent sending nothing more; the waves queued, the round's bloons on the field and still to spawn), to death or the end of what the current round still spawns plus tail_s (within min_s .. horizon_s), never stopped at a break; re-run when the round, our towers, lives, the waves seen / queued or our unacknowledged purchases change, else every refresh_ticks. Losing more than max_loss lives (or dying): the purchase search as a priority-0 'scan' think: the fix table's candidates the cash pays now (candidates of them), then the combo_top best each with one more purchase, at most max_forks forks; the cheapest within max_loss, else the fewest lives lost / latest death if it beats none; a fix need due now (source 'scan') bought before the eco floor, the line and eco, never replaced or dropped by a threat think's verdict; searched again when the forecast or the cash (cash_step buckets) changes. One 'scan:' line per decision in the decision log's orders"
  },

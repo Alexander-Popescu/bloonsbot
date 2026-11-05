@@ -256,6 +256,12 @@ _RULE_POWER = frozenset({"power_not_ready", "power_locked", "power_no_uses"})
 _RULE_TOWER = frozenset({"no_such_tower", "not_owner"})
 
 
+def _all_free(reprs: Any) -> bool:
+    """[dec-powers-2] Every action (by repr) is a power use or a tower ability (no cash); False for none."""
+    xs = list(reprs)
+    return bool(xs) and all(x.startswith(("ActivatePower(", "UseAbility(")) for x in xs)
+
+
 def enact_key(action: Any) -> tuple[str, Any]:
     """The memory's key of an action: the tower type of a placement, (tower id, path) of an upgrade, the bloon set of a
     send, the action itself (its repr) for every other kind (an identical action)."""
@@ -1283,6 +1289,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         act = Actuation(self, budget, out)
         cands = self._candidates(obs, react, react_costs)
         res = self.arbiter.run(obs, cands, act)
+        eb = self._eco_boost(obs, out, react)
+        if eb is not None:  # [dec-powers-2] the eco policy's Eco Boost (no cash: after every purchase of this decision)
+            from bloonsim.match.actions import ActivatePower
+
+            out.append(_Pending(ActivatePower(eb), int(obs.tick), "power"))
         self.last_candidates, self.last_arbitration = cands, res
         self._trace_spend(obs, cash0, out, res.held_text, res.eco_held)
         self._record_decision(obs, cash0, cands, res)
@@ -2028,6 +2039,45 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                + (f" (global lock {lock:.1f}s)" if lock > 0 else "") + f"; his {txt(cur['them'])}")
         self._power_prev, self._power_ready = cur, ready
 
+    def _eco_boost(self, obs: "Observation", out: Sequence[Any] = (), react: Sequence[Any] = ()) -> str | None:
+        """[dec-powers-2] The eco policy's Eco Boost (behaviour ``eco.boost``): the power to fire now, or None.
+
+        Pro data (``power_use.json`` ``eco_boost``, 285 pro matches: 457 uses by 166 holders, Super Eco Boost 303,
+        Dual 139): the n-th use comes at round p50 4 / 7 / 10 (p25 3 / 5 / 7), with $459 / $620 / $760 cash on hand
+        and $262 / $302 / $380 income (p50), 49 s apart (p50), 40% of them inside a rush window against the user. The
+        family adds k x the round number to the income for the rest of the match (k = 4 / 5 / 6 / 3, Eco / Improved /
+        Super / Dual; ``engine.tasks.powers_economy``) and costs no cash, so the gain over its duration
+        (k x round per payout, every payout left) is always above its cost; what it can cost is the 4 s global power
+        lock against a defensive power. The rule: our Eco Boost family power with a use left, off cooldown, no global
+        lock and no power pending or issued this decision; the round at least the pros' p50 round of this use; not
+        in danger (no failing survival scan, no fix need, no reaction this decision, lives at the scan's floor or
+        above). One ``eco boost:`` order line per use."""
+        if not self.behaviour.get("eco.boost", False):
+            return None
+        from bloonsim.decision import power_use as PU
+
+        pv = next((p for p in (obs.me.powers or ()) if p.power in PU.ECO_BOOSTS), None)
+        if pv is None or int(pv.uses_left) <= 0 or float(pv.ready_in) > 0.0:
+            return None
+        if self._power_lock_left(obs) > 0.0 or self._pending_kind("power") or any(
+                getattr(p, "kind", "") == "power" for p in out):
+            return None
+        pd = self._gd_().powers.get(pv.power)
+        count = int(pd.count) if pd is not None and pd.count else 3
+        ordinal = max(0, count - int(pv.uses_left)) + 1
+        rnd = int(obs.round)
+        at = PU.eco_boost_round(ordinal)
+        if at is None or rnd < at:
+            return None
+        cur = self._scan
+        if (cur is not None and cur.failing) or self._need is not None or react \
+                or int(obs.me.lives or 0) < self._power_lives_floor():
+            return None
+        k = PU.ECO_BOOST_PER_ROUND.get(pv.power, 0.0)
+        self.orders.append(f"t{obs.tick} r{rnd} eco boost: {pv.power.split('_', 1)[-1]} use {ordinal} of {count} "
+                           f"(the pros' p50 round {at}): income +${k * rnd:.0f} a payout for the rest of the match")
+        return pv.power
+
     def _power_lock_left(self, obs: "Observation") -> float:
         """Seconds of the rules' global power lock left after our last power use (0 when none is known)."""
         t = getattr(self, "_power_used_tick", None)
@@ -2205,6 +2255,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     continue
                 if int(pv.uses_left) <= 0 or float(pv.ready_in) > 0.0 or not native_power(gd, pv.power):
                     continue
+                why = self._power_reserved(obs, pv, pd)
+                if why:  # [dec-powers-2] kept for later (the pros' use schedule / the last use)
+                    key = (pv.power, why)
+                    said = getattr(self, "_reserve_said", None)
+                    if said is None:
+                        said = self._reserve_said = set()
+                    if key not in said:
+                        said.add(key)
+                        self.orders.append(f"t{obs.tick} r{obs.round} power reserve: {pv.power.split('_', 1)[-1]} "
+                                           f"kept ({why})")
+                    continue
                 if pd.placement_mode == "Tower":
                     pt = track_point(gd, sd.map_name, sd.map_side, pv.power, float(ReactionConfig().track_fraction))
                     if pt is None:
@@ -2221,6 +2282,48 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if abil:
             out.insert(0, DefenceCandidate(actions=abil, cost=0.0, label="abilities", kind="ability"))
         return out
+
+    def _power_reserve_on(self) -> bool:
+        """Behaviour key ``scan.power_reserve`` (pro.json): the scan's power uses follow the pros' schedule and keep
+        the last use (:meth:`_power_reserved`), and a holding purchase within the pros' threshold is bought instead
+        of a power (:meth:`_power_over`); absent = every ready power offered, a free hold first (dec-powers)."""
+        return bool(self.behaviour.get("scan.power_reserve", False))
+
+    def _power_lives_floor(self) -> int:
+        """Behaviour key ``scan.power_lives_floor`` (default 60; the pros' lives at a defensive power use: p25
+        61.75): below it the reserve and the threshold are off (every ready power, a free hold first)."""
+        return int(self._scan_param("power_lives_floor", 60))
+
+    def _power_reserved(self, obs: "Observation", pv: Any, pd: Any) -> str:
+        """[dec-powers-2] Why the scan keeps this ready defensive power for later ("" = offered), from the pro table
+        (``decision/power_use.json``; a power with fewer than 20 pro uses speaks through its category's pool: Monkey
+        Glue, which no pro holds, through the Track powers): its ``n``-th use before the round by which the pros
+        make their ``n``-th use (p10), or its last use before the pros' median use round; never at lives below the
+        floor (:meth:`_power_lives_floor`), never with the reserve off."""
+        if not self._power_reserve_on() or int(obs.me.lives or 0) < self._power_lives_floor():
+            return ""
+        from bloonsim.decision import power_use as PU
+
+        rnd = int(obs.round)
+        ordinal = max(0, int(pd.count) - int(pv.uses_left)) + 1
+        s = PU.schedule_round(pv.power, pd.category, ordinal)
+        if s is not None and rnd < s:
+            return f"use {ordinal} of {int(pd.count)} before round {s}, the pros' p10 for it"
+        if int(pv.uses_left) <= 1:
+            r = PU.reserve_round(pv.power, pd.category)
+            if r is not None and rnd < r:
+                return f"last use kept until round {r}, the pros' median use round"
+        return ""
+
+    def _power_over(self, obs: "Observation") -> float | None:
+        """[dec-powers-2] The scan's purchase threshold (``vulnfinder.scan_fix(power_over=)``): the pros' cash on hand
+        when they answered a rush with a power, in this round's bucket, at quantile ``scan.power_over_q`` (default
+        p75); None with the reserve off or lives below the floor (a free hold first)."""
+        if not self._power_reserve_on() or int(obs.me.lives or 0) < self._power_lives_floor():
+            return None
+        from bloonsim.decision.power_use import purchase_threshold
+
+        return purchase_threshold(int(obs.round), str(self._scan_param("power_over_q", "p75")))
 
     def _scan_param(self, key: str, default: Any) -> Any:
         v = self.behaviour.get(f"scan.{key}")
@@ -2338,17 +2441,25 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _scan_hold_reason(self) -> str:
         """Why the spend decision makes no line step and no eco send now: the latest forecast fails and its
-        defence is being searched, bought, or waiting for its result ("" otherwise, the scan off included)."""
+        defence is being searched, bought, or waiting for its result ("" otherwise, the scan off included).
+
+        [dec-powers-2] A defence that costs no cash (a power use / tower abilities, the scan's free holds) holds
+        nothing: the hold keeps cash for the purchase, and a power use waiting for its acknowledgement (up to the
+        pending timeout, 600 ticks) held every send and line step behind it (planted match-3 replay: three Glue
+        needs in rounds 1-2 kept the sends back for 1,800 ticks, ``test_match3_replay_never_repeats_the_failed_click``).
+        """
         cur = self._scan
         if cur is None or not cur.failing or not self._scan_on():
             return ""
         need = self._need
         if need is not None and need.source == "scan":
-            return "buy"
+            return "" if _all_free(repr(a) for a in need.cand.actions) else "buy"
         if self._scan_busy:
             return "search"
-        if self._scan_sig is not None and self._scan_waiting(self._scan_sig):
-            return "wait"
+        if self._scan_sig is not None:
+            waiting = self._scan_waiting(self._scan_sig)
+            if waiting and not _all_free(waiting):
+                return "wait"
         return ""
 
     def _scan_waiting(self, sig: tuple) -> list[str]:
@@ -2376,7 +2487,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         params = dict(me=obs.player, candidates=cands, horizon=int(cur.horizon), max_loss=int(cur.max_loss),
                       cash=float(cash), strip_attacker=self.scfg.strip_other,
                       max_forks=int(self._scan_param("max_forks", 40)), combo_top=int(self._scan_param("combo_top", 3)),
-                      base=cur)
+                      base=cur, power_over=self._power_over(obs) if self._scan_powers_on() else None)
         inp = ThinkInput(kind="scan", tick=int(obs.tick), round=int(obs.round), state=belief, qkind="SCAN",
                          params=params, budget=None, applies_at=int(obs.tick) + latency,
                          fin=dict(t0=time.perf_counter(), cash=float(cash), n=len(cands)))
