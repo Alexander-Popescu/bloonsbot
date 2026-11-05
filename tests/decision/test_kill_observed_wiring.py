@@ -109,7 +109,9 @@ def test_pro_player_reset_and_act_keep_a_profile(gd) -> None:  # noqa: ANN001
     obs = m.observe(0)
     p.act(obs)
     assert prof._board is not None  # the act fed the Observation (his board seen)
-    assert p._defender_model(obs)["observed_profile"] == prof.kw()
+    got = dict(p._defender_model(obs)["observed_profile"])
+    assert got.pop("cash", None) is not None  # 18e9ce9: his unspent cash seeds the profile's affordability
+    assert got == prof.kw()
 
 
 def test_kill_scan_keywords_carry_the_profile() -> None:
