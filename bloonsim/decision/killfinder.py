@@ -327,12 +327,21 @@ class _Fork:
     sub_ticks: int = 0  # their simulated ticks
     delay: int = 0  # the defender's reaction delay in this fork (ticks after the first rush spawn)
     choices: tuple[tuple[int, str], ...] = ()  # the defender's placements and lookahead choices (tick, what)
+    #: [kill.observed_profile cash] the defender's purchases in a reaction fork (cash put into towers since the fork
+    #: point) and the sell value of the towers he sold there (:meth:`KillFinder.unaffordable`)
+    spent: float = 0.0
+    sold: float = 0.0
     #: [C10-1b] how the record was computed, never part of it (no ``declog`` field reads these; not compared): the
     #: baseline's recorded ``ShadowRef`` (``ForkJob.reference``), the shadow status ("" not asked, "on" valid shadow
     #: run, "refused:<R>" / "fallback:<R>" / "skip:HORIZON": run on both fields) and the ticks run shadowed
     shadow_ref: Any = field(default=None, compare=False, metadata={"record": False})
     shadow: str = field(default="", compare=False, metadata={"record": False})
     shadow_ticks: int = field(default=0, compare=False, metadata={"record": False})
+
+
+#: [kill.observed_profile cash] stands for a reaction set dropped as unaffordable in the robust loop (not a hold)
+_AFFORD_SKIP = _Fork(verdict="kill", lives_before=0, lives_taken=0, leak_tick=None, death_tick=None, end_tick=0,
+                     ticks=0, bought=0, rejected=())
 
 
 class _ShadowStop(Exception):
@@ -939,10 +948,16 @@ class KillFinder:
         lives_end = st.r.lives(d)
         self.forks += 1
         self.ticks += st.r.tick - start
+        spent, sold = 0.0, 0.0
+        if plan is not None and reactions:
+            try:
+                spent, sold = self._defender_spend(st.r.state)
+            except Exception:  # noqa: BLE001 -- reporting only: no spend read leaves the verdict as before
+                spent, sold = 0.0, 0.0
         f = _Fork(verdict=st.verdict, lives_before=lives0, lives_taken=max(0, lives0 - lives_end),
                   leak_tick=st.leak, death_tick=st.death, end_tick=st.r.tick, ticks=st.r.tick - start,
                   bought=st.bought, rejected=tuple(st.rejected), note=st.note, subforks=st.subforks,
-                  sub_ticks=st.sub_ticks, delay=delay, choices=tuple(st.choices))
+                  sub_ticks=st.sub_ticks, delay=delay, choices=tuple(st.choices), spent=spent, sold=sold)
         if sh:
             f.shadow = sh
             if sh == "on":
@@ -957,6 +972,54 @@ class KillFinder:
         base = self._ms.sides[self.side].towers
         return [int(t.id) for t in ms.sides[self.side].towers.values()
                 if t.kind == "tower" and t.id not in base and t.type_name not in ECO_TOWERS]
+
+    def _defender_spend(self, ms: "MatchState") -> tuple[float, float]:
+        """[kill.observed_profile cash] (purchases, sales) of the defender in a fork ending on ``ms``: the cash put
+        into his towers since the fork point (the end towers' spend less the fork base's) and the sell value of the
+        base towers gone at the end (sold in the fork)."""
+        from bloonsim.engine.towers import sell_value
+
+        d = self.side
+        base = self._ms.sides[d].towers
+        end = ms.sides[d].towers
+        spent = 0.0
+        for t in end.values():
+            if t.kind != "tower":
+                continue
+            b = base.get(t.id)
+            spent += max(0.0, float(t.total_spent) - (float(b.total_spent) if b is not None else 0.0))
+        rnd = int(self._ms.sides[d].round.round)
+        sold = sum(float(sell_value(t, self.gd, rnd, unknowns=self._ms.config.unknowns)) for tid, t in base.items()
+                   if t.kind == "tower" and tid not in end)
+        return round(spent, 2), round(sold, 2)
+
+    def unaffordable(self, f: Any, plan: RushPlan | None) -> str:
+        """[kill.observed_profile cash] Why a reaction set's fork ``f`` that held the rush is not his to make, or "":
+        its purchases cost more than his unspent cash at the think (the observed profile's ``cash``: the cash
+        model's estimate, not the fork's bound) plus his income payouts inside the rush's duration (fork point to
+        the plan's horizon) plus what he sold in the fork. No ``cash`` in the profile (the knob off): "" (the rule
+        before). Independent of ``min_windows``: an unaffordable answer is no answer whatever he has shown."""
+        prof = getattr(self, "observed_profile", None) or {}
+        cash = prof.get("cash")
+        spent = float(getattr(f, "spent", 0.0) or 0.0)
+        if cash is None or plan is None or spent <= 0.0:
+            return ""
+        from bloonsim.analysis.eco import payout_ticks
+
+        d = self.side
+        pl = self._ms.players[d]
+        start = int(self.tick0)
+        end = int(self.horizon_end(plan))
+        inc = float(getattr(pl, "income", 0.0) or 0.0)
+        n = len(payout_ticks(float(getattr(pl, "income_timer", 0.0) or 0.0), start, end,
+                             period=float(self.gd.rules.give_cash_timer)))
+        sold = float(getattr(f, "sold", 0.0) or 0.0)
+        avail = float(cash) + n * inc + sold
+        if spent <= avail + 1e-6:
+            return ""
+        return (f"his purchases ${spent:.0f} > his cash ${float(cash):.0f} + {n} payouts x ${inc:.0f} + sells "
+                f"${sold:.0f} = ${avail:.0f} inside the rush (t{start}-t{end}; killfinder defender cash "
+                f"${float(pl.cash):.0f})")
 
     def delay_of(self, plan: RushPlan | None) -> int:
         """The defender's reaction delay against ``plan``: its threat class's delay (``delay_by_class``,
@@ -1372,12 +1435,17 @@ def recheck_order(state: "MatchState", side: int, gd: "GameData", sends: Sequenc
         f = run(())
         if f.verdict != "kill":
             return False, "frozen", int(f.lives_taken), int(f.lives_before)
+        notes = []
         for rs in kf.robust_sets():
             g = run(tuple(rs), f.leak_tick)
             if g.verdict != "kill":
+                why = kf.unaffordable(g, plan)  # [kill.observed_profile cash] an answer he cannot pay for
+                if why:
+                    notes.append(f"set {'+'.join(rs)} dropped as unaffordable: {why}")
+                    continue
                 return False, "+".join(rs), int(g.lives_taken), int(g.lives_before)
         # [kill.observed_profile] the ok line names the sets the observed profile skipped (one rule note per order)
-        notes = kf.__dict__.get("profile_notes") or []
+        notes = list(kf.__dict__.get("profile_notes") or []) + notes
         why = f"(kill.observed_profile: {'; '.join(notes)})" if notes else ""
         return True, why, int(f.lives_taken), int(f.lives_before)
     finally:
@@ -1692,6 +1760,15 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             if f.escalated:
                 v.note = (v.note + "; " if v.note else "") + f"reactions fork {name} {f.escalated}"
             if f.verdict != "kill":
+                why = kf.unaffordable(f, v.plan)
+                if why:  # [kill.observed_profile cash] an answer he cannot pay for is not in the requirement
+                    v.reactions[name] = f"{f.verdict}:unaffordable"
+                    n = f"set {'+'.join(rs)} dropped as unaffordable: {why}"
+                    if n not in res.profile_notes:
+                        res.profile_notes.append(n)
+                    v.note = (v.note + "; " if v.note else "") + n
+                    f = _AFFORD_SKIP
+                    continue
                 break
         if f.verdict == "kill":
             for r in kf.reactions:

@@ -1508,6 +1508,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         locked = self._locked_sets()
         if locked:
             row["locked"] = sorted(locked)
+        if k is None and not row["sends_out"]:
+            try:  # [kill.gate] why the rung declines an affordable robust kill (logging only)
+                self._kill_gate_note(obs)
+            except Exception as e:  # noqa: BLE001 -- a log line never stops a decision
+                self.orders.append(f"t{obs.tick} r{obs.round} kill.gate error: {type(e).__name__}: {e}")
         self._kill_scan_row = row
 
     # ------------------------------------------------------------------ the spend decision (one purchase path)
@@ -3691,7 +3696,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     out["defender_fixes"] = fixes
         prof = getattr(self, "_obs_profile", None)
         if prof is not None:  # [kill.observed_profile] the kill scan (queries _KILL_KW) and recheck_order read it
-            out["observed_profile"] = prof.kw()
+            kw = prof.kw()
+            # [kill.observed_profile cash] his unspent cash at the think (the cash model's estimate: exact when his
+            # cash is measured, never the fork's upper bound): a reaction set whose fork purchases exceed it plus
+            # his payouts inside the rush is dropped from the robust requirement (KillFinder.unaffordable)
+            oc = getattr(obs.opponent, "cash", None)
+            try:
+                his = self._opp_estimate(float(oc or 0.0))[0]
+            except Exception:  # noqa: BLE001 -- no estimate: the observed cash, else no affordability seed
+                his = oc
+            if his is not None:
+                kw = dict(kw, cash=round(float(his), 2))
+            out["observed_profile"] = kw
         return out
 
     def _profile_step(self, obs: "Observation") -> None:
@@ -4353,9 +4369,93 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.orders.append(f"t{obs.tick} r{obs.round} accept-leak {worst[0]} -{worst[1]} lives within tolerance "
                                f"{tol}+{rep.baseline_lost}: no defence bought for it")
 
+    def _finisher(self, obs: "Observation", res: Any) -> Any:
+        """[kill.finisher] The doctrine rule (e10_match12: his 3 lives r15-r18, robust affordable kills $648-$4,125 at
+        25+ decisions held by the counter-rush race, the match ended at r19): the cheapest robust kill of ``res``
+        (the scan's own numbers: verdict kill, robust, its fork took all his lives) that our free cash pays now
+        and whose RBE is at least his lives now: it ends the match, so it goes out whatever the response / danger /
+        counter-rush state. None when the knob ``kill.finisher`` is off or no plan qualifies."""
+        if res is None or not bool(self.behaviour.get("kill.finisher", False)):
+            return None
+        lives = int(getattr(obs.opponent, "lives", 0) or 0)
+        if lives <= 0:
+            return None
+        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        best = None
+        for v in res.evaluated:
+            if v.verdict != "kill" or v.robust is not True or int(v.lives_taken) < lives:
+                continue
+            if float(v.plan.rbe or 0) < lives or float(v.plan.cost) > free + 1e-9:
+                continue
+            if v.plan.boost_index() is not None:
+                pv = self._power_views(obs).get(self._boost_name(obs))
+                if pv is None or pv.uses_left <= 0:
+                    continue
+            if best is None or float(v.plan.cost) < float(best.plan.cost):
+                best = v
+        return best
+
+    def _finish_now(self, obs: "Observation", res: Any, v: Any, held_by: str) -> None:
+        """[kill.finisher] Issue the finisher ``v`` of ``res`` now (the counter-rush wait, the race and the response
+        state set aside: ``held_by`` names what would have held it); one ``kill.finisher`` rule line."""
+        from bloonsim.decision.actions import rule_note
+
+        self._counter = None
+        self._kill = self._order_from_plan(v.plan, obs.tick, gate=GateRef("kill", f"kill@t{res.tick}", "finisher"),
+                                           obs=obs)
+        self.kill_gate_stats["sent"] += 1
+        self.kill_gate_stats["finisher"] = self.kill_gate_stats.get("finisher", 0) + 1
+        lives = int(getattr(obs.opponent, "lives", 0) or 0)
+        self.orders.append(f"t{obs.tick} r{obs.round} kill {v.plan.key} ${float(v.plan.cost):.0f} finisher")
+        rule_note(self, obs, "kill.finisher",
+                  f"his {lives} lives <= RBE {v.plan.rbe} of {v.plan.key} ${float(v.plan.cost):.0f} (robust, "
+                  f"{v.lives_taken}/{lives} in the think at t{res.tick}): sent regardless of {held_by or 'no hold'}")
+
+    def _kill_gate_note(self, obs: "Observation") -> None:
+        """[kill.gate] One rule line per decision whose kill scan holds an affordable robust kill (the latest kill
+        think's best) and no kill order goes out: the reason the kill rung declines it (e10_match12 t16789-t20878:
+        25+ decisions with no line). Knob ``kill.gate``."""
+        if not bool(self.behaviour.get("kill.gate", False)):
+            return
+        res = self._kill_last
+        if res is None or not res.kill or res.best is None or self._kill is not None:
+            return
+        v = res.best
+        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        if float(v.plan.cost) > free + 1e-9:
+            return
+        from bloonsim.decision.actions import rule_note
+
+        c = self._counter
+        if c is not None:
+            race = c.get("race")
+            why = (f"counter-rush wait for a survive verdict on the rush event t{c['event'].tick}"
+                   + (f" (race {c.get('race_logged')})" if c.get("race_logged") else "")
+                   + (f" (race {race['why']})" if race is not None and not race.get("resolved", True) else "")
+                   + f", expires t{c['expires']}")
+        elif self._kill_pending is not None:
+            why = f"kill_pending {self._kill_pending['plan'].key} until t{self._kill_pending['payout_tick']}"
+        elif self._kill_busy:
+            why = "a kill think in flight (its verdict replaces this one)"
+        elif self._responding(int(obs.tick)):
+            why = "the reaction policy responds to a rush"
+        elif int(obs.tick) <= self._danger_until:
+            why = f"danger pause until t{self._danger_until}"
+        elif self._need is not None:
+            why = f"fix need {self._need.cand.label}"
+        else:
+            why = f"no order made from the think at t{res.tick} (dropped or superseded)"
+        rule_note(self, obs, "kill.gate", f"declined {v.plan.key} ${float(v.plan.cost):.0f} (robust, cash "
+                                          f"${free:.0f}, his {getattr(obs.opponent, 'lives', None)} lives): {why}")
+
     def _hold_kill(self, obs: "Observation", res: Any, event: Any) -> None:
         """A kill found while (or right after) the opponent rushed us: a counter-rush, sent once the defence
-        verdict on the field for ``event`` says held (:meth:`_counter_step`)."""
+        verdict on the field for ``event`` says held (:meth:`_counter_step`). [kill.finisher] A kill that ends the
+        match (:meth:`_finisher`) goes out now instead."""
+        fin = self._finisher(obs, res)
+        if fin is not None and self._kill is None:
+            self._finish_now(obs, res, fin, f"the counter-rush wait (rush event t{event.tick})")
+            return
         fv = self._field_verdict
         held = fv is not None and fv[0] == event.tick and fv[1]
         self._counter = {"res": res, "event": event, "rec": self._record_of(event),
@@ -4391,6 +4491,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                    f"that we survive within {self.scfg.counter_rush_wait_s:.1f} s")
             self._counter = None
             return
+        if not c["verified"]:  # [kill.finisher] a counter-rush that ends the match is not held for the verdict
+            fin = self._finisher(obs, res)
+            if fin is not None:
+                self._finish_now(obs, res, fin, f"the counter-rush wait (rush event t{event.tick}, "
+                                                f"race {c.get('race_logged') or 'pending'})")
+                return
         race = c.get("race") if c.get("mode") == "race" else None
         if race is not None and c["verified"]:
             k_now = self._race_kill_tick(race, obs.tick)
