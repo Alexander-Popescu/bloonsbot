@@ -3,7 +3,10 @@
 
 :class:`ThreadRunner` implements ``decision.thinks.ThinkRunner`` for ``SearchConfig.think_mode="deferred"``: one daemon
 thread named ``LiveLoop-think`` runs the submitted thinks' run stages (``fn(stop)``) one at a time from a priority
-queue (priority, submit order: event / survive / counter thinks first, then the periodic ones, the anytime loop last).
+queue (``thinks.PRIORITY``, then submit order: the field survival scan, the kill scan, threat / event thinks, the
+anytime loop, speculation last). One thread (the fork executor has one user); a running think of a lower priority
+yields cooperatively to a waiting scan / kill ticket: its stop fires, it returns its partial verdict
+(``timing.yielded_for``), so a scan starts within one fork of its submit. A scan think is never late-stopped.
 The decider thread only preps a think (``SearchPlayer._prep_X``) and submits it; ``act`` never forks and never waits
 for a fork, except in the lockstep replay below.
 
@@ -30,7 +33,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from bloonsim.decision.thinks import EVENT_KINDS, KINDS, ThinkTicket, ThinkTiming
+from bloonsim.decision.thinks import (EVENT_KINDS, KINDS, NO_LATE_STOP_KINDS, YIELD_PRIORITY, ThinkTicket,
+                                      ThinkTiming)
 
 __all__ = ["ThreadRunner"]
 
@@ -69,6 +73,7 @@ class ThreadRunner:
         self._closed = False
         self.ran = 0  # run stages started (reporting)
         self.stopped = 0  # of which their stop fired
+        self.yielded = 0  # of which they yielded to a waiting scan / kill ticket
 
     # ---- the protocol ----
     def submit(self, ticket: ThinkTicket, fn: Callable[[Any], Any]) -> None:
@@ -122,19 +127,44 @@ class ThreadRunner:
         self._thread = None
 
     # ---- the think thread ----
+    def _waiting_over(self, it: _Item) -> _Item | None:
+        """The queued ticket ``it`` yields to: priority <= ``YIELD_PRIORITY`` and above ``it``'s (the scan, then
+        the kill scan); None when there is none."""
+        p = int(it.ticket.priority)
+        with self._cv:
+            best = None
+            for q, _s, other in self._heap:
+                if other.cancelled or other.state != "queued" or q > YIELD_PRIORITY or q >= p:
+                    continue
+                if best is None or (q, other.seq) < (int(best.ticket.priority), best.seq):
+                    best = other
+            return best
+
     def _stop_for(self, it: _Item) -> Callable[[], bool]:
-        late = self.late_stop_event_ticks if it.ticket.kind in EVENT_KINDS or it.ticket.priority == 0 \
+        """``stop()``: cancelled; or (real time) a higher-priority scan / kill ticket waits (cooperative yield, the
+        partial verdict; ``timing.yielded_for``); or the late stop, never for ``NO_LATE_STOP_KINDS`` (the field
+        survival scan runs only on a failing forecast and always delivers). Lockstep: cancel only."""
+        late = self.late_stop_event_ticks if it.ticket.kind in EVENT_KINDS or getattr(it.ticket, "event", False) \
             else self.late_stop_ticks
         limit = int(it.ticket.ready_tick) + int(late)
+        no_late = it.ticket.kind in NO_LATE_STOP_KINDS
 
         def stop() -> bool:
-            if it.cancelled:
+            if it.cancelled or it.timing.yielded_for is not None:
                 fired = True
             elif self.lockstep:
                 fired = False  # the replay waits for every think due: no wall time enters a verdict
             else:
-                tt = self.tick_time
-                fired = tt is not None and self.clock() >= tt(limit)
+                other = self._waiting_over(it)
+                if other is not None:
+                    it.timing.yielded_for = other.ticket.kind
+                    self.yielded += 1
+                    fired = True
+                elif no_late:
+                    fired = False
+                else:
+                    tt = self.tick_time
+                    fired = tt is not None and self.clock() >= tt(limit)
             if fired:
                 it.timing.stopped = True
             return fired

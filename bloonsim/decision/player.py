@@ -86,6 +86,7 @@ class ThinkRecord:
     late_ticks: int | None = None
     run_ms: float | None = None
     wait_ms: float | None = None
+    yielded_for: str | None = None  # the waiting scan / kill kind it stopped early for (thinks.ThinkTiming)
 
 
 class _ForkGuard:
@@ -2173,6 +2174,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             for rec in self.thinks[n0:]:
                 rec.query_id, rec.launch_tick, rec.ready_tick = t.query_id, t.launch_tick, t.ready_tick
                 rec.finish_tick, rec.late_ticks, rec.run_ms, rec.wait_ms = now, tm.late_ticks, tm.run_ms, tm.wait_ms
+                rec.yielded_for = getattr(tm, "yielded_for", None)
+                if rec.yielded_for is not None:  # the queue's cost in the record (declog "answer")
+                    rec.outcome = f"{rec.outcome} [yielded for {rec.yielded_for}]"
+            if t.kind == "scan" and (tm.stopped or (not getattr(out.answer, "table", None)
+                                                    and int((inp.fin or {}).get("n", 0)) > 0)):
+                self._scan_search_sig = None  # a scan that forked nothing is relaunched on the next decision
             self.act_finished.append((t, tm, {"forks": out.forks, "ticks": out.ticks, "pool": out.pool}))
         if hard is not None:
             raise hard  # a fork needed the Python engine, a worker died, a stale build: as inline
@@ -3512,7 +3519,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         inp = self._prep_kill_query(obs, belief, cash, gate, event=event, sig=sig)
         kind = ("counter" if cfg.counter_rush else "kill") if ev else "kill"
         ready = int(obs.tick) + int(cfg.rush_latency_ticks if ev else cfg.latency_ticks)
-        return ticket(kind, int(obs.tick), ready, priority=0 if ev else None), inp
+        return ticket(kind, int(obs.tick), ready, event=ev), inp  # the kill scan: priority 1 (thinks.PRIORITY)
 
     def _prep_kill_query(self, obs: "Observation", belief: Any, cash: float, gate: Any = None, *, event: Any = None,
                          sig: tuple | None = None) -> ThinkInput:

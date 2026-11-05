@@ -30,7 +30,8 @@ import bisect
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-__all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "PERIODIC_KINDS", "PRIORITY", "ROLE", "SOFT_NATIVE_PREFIXES",
+__all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "NO_LATE_STOP_KINDS", "PERIODIC_KINDS", "PRIORITY", "ROLE",
+           "YIELD_PRIORITY", "SOFT_NATIVE_PREFIXES",
            "THINK_MODES", "ThinkContext", "ThinkInput", "ThinkOutput", "ThinkRunner", "ThinkTicket", "ThinkTiming",
            "early_defence", "pool_delta", "pool_snapshot", "prefer_plan_step", "race_deaths", "race_kill_tick",
            "run_curve", "run_kill", "run_loop", "run_query", "run_scan", "run_threat", "soft_native_error", "ticket"]
@@ -41,9 +42,16 @@ KINDS = ("threat", "event", "survive", "kill", "counter", "curve", "loop", "scan
 #: the declog role of a kind (``ThinkTicket.query_id`` = "<role>@<launch tick>", the decision log's query id)
 ROLE = {"threat": "threat", "event": "event", "survive": "survive", "kill": "kill", "counter": "kill",
         "curve": "curve", "loop": "loop", "scan": "scan"}
-#: 0 event / survive / counter (and a rush event's kill think) / the field survival scan's search, 1 periodic threat /
-#: kill / curve, 2 loop
-PRIORITY = {"event": 0, "survive": 0, "counter": 0, "scan": 0, "threat": 1, "kill": 1, "curve": 1, "loop": 2}
+#: the runner's order (lowest first, then submit order; E10 match 10b r23: the field survival scan waited 1,491 ms
+#: behind a threat think and was late-stopped with 0 forks): 0 the field survival scan (the bloons on our track
+#: now), 1 the kill scan (kill / counter: the rush that wins now), 2 threat / event / survive / curve (his possible
+#: rushes), 3 the anytime loop, 4 speculation (``speculate.SPEC_PRIORITY``)
+PRIORITY = {"scan": 0, "kill": 1, "counter": 1, "event": 2, "survive": 2, "threat": 2, "curve": 2, "loop": 3}
+#: a running think of a lower priority yields (its stop fires, partial verdict) to a waiting ticket of priority
+#: <= YIELD_PRIORITY (the scan and the kill scan); ``ThinkTiming.yielded_for`` names the waiting kind
+YIELD_PRIORITY = 1
+#: kinds never stopped by the late stop (a scan think runs only on a failing forecast: it always delivers)
+NO_LATE_STOP_KINDS = frozenset({"scan"})
 #: the kinds a rush event supersedes (``SearchPlayer._think``: queued, running or finished-not-applied tickets)
 PERIODIC_KINDS = frozenset({"threat", "kill", "curve", "loop"})
 EVENT_KINDS = frozenset({"event", "survive", "counter"})
@@ -59,12 +67,15 @@ class ThinkTicket:
     kind: str  # threat | event | survive | kill | counter | curve | loop
     launch_tick: int
     ready_tick: int  # launch + latency_ticks | rush_latency_ticks | tick_latency_ticks
-    priority: int  # 0 event / survive / counter, 1 periodic threat / kill / curve, 2 loop
+    priority: int  # PRIORITY: 0 scan, 1 kill / counter, 2 threat / event / survive / curve, 3 loop, 4 spec
+    event: bool = False  # a rush event's think (the event late stop, ThreadRunner.late_stop_event_ticks)
 
 
-def ticket(kind: str, launch_tick: int, ready_tick: int, *, priority: int | None = None) -> ThinkTicket:
+def ticket(kind: str, launch_tick: int, ready_tick: int, *, priority: int | None = None,
+           event: bool = False) -> ThinkTicket:
     return ThinkTicket(query_id=f"{ROLE[kind]}@{int(launch_tick)}", kind=kind, launch_tick=int(launch_tick),
-                       ready_tick=int(ready_tick), priority=PRIORITY[kind] if priority is None else int(priority))
+                       ready_tick=int(ready_tick), priority=PRIORITY[kind] if priority is None else int(priority),
+                       event=bool(event))
 
 
 @dataclass(slots=True)
@@ -76,6 +87,7 @@ class ThinkTiming:  # volatile (declog.VOLATILE) except the tick fields
     run_ms: float | None = None  # wall time on the think thread
     wait_ms: float | None = None  # submit -> start
     error: str | None = None
+    yielded_for: str | None = None  # the waiting kind (scan / kill / counter) it stopped early for
 
 
 class ThinkRunner(Protocol):

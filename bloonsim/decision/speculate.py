@@ -21,7 +21,7 @@ Design (15 lines)
    are skipped; a changed signature (his board / cash / lives, our board / cash) re-queues the kill items first.
 5. Budget: items launch only when the think runner has no triggered think queued or running (``busy``) and a token
    bucket (``max_forks_per_s``, CycleBudget-style) has tokens; thinks always win, speculation uses idle workers only.
-6. Launch: each item becomes a ``ThinkTicket(kind="spec", priority=3)`` + ``ThinkInput`` + ``run`` + ``finish``
+6. Launch: each item becomes a ``ThinkTicket(kind="spec", priority=4)`` + ``ThinkInput`` + ``run`` + ``finish``
    for ``SearchPlayer._launch``: no new plumbing, the runner's existing priority order and ``_collect`` apply.
 7. ``finish`` stores the Verdict in the cache with the signature the item was built for; results from a stale
    signature are kept only as ``stale`` (readable with ``allow_stale`` for the send-time re-check's trend).
@@ -72,7 +72,7 @@ from typing import Any, Callable, Hashable, Iterable, Mapping, Sequence
 #: the triggered think kinds speculation yields to (``ThinkRunner.busy(THINK_KINDS)``)
 THINK_KINDS = frozenset({"threat", "event", "survive", "kill", "counter", "curve", "loop", "scan"})
 SPEC_KIND = "spec"
-SPEC_PRIORITY = 3  # below loop (2)
+SPEC_PRIORITY = 4  # below loop (3): last (thinks.PRIORITY)
 TICKS_PER_S = 60
 
 #: kind weights of the value ranking (owner's order: the kill verdict fresh at send time first)

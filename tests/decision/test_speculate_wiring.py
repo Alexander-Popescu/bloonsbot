@@ -128,7 +128,7 @@ def test_nothing_launches_while_a_triggered_think_is_busy(monkeypatch) -> None:
     idle = _Stub(busy=False)
     _planted(idle)
     idle._spec_step(_obs())
-    assert idle.launched and all(t.kind == "spec" and t.priority == 3 for t in idle.launched)
+    assert idle.launched and all(t.kind == "spec" and t.priority == 4 for t in idle.launched)
     assert "launched" in idle.orders[-1]
 
 
