@@ -1,0 +1,148 @@
+"""[dec-farm-policy] The farm rules on E10 match 5 (``game_data/live_sessions/e10_match5``, ying_yang, a win at
+round 21). The owner: "terrible confusing banana farm behavior the whole time. Why sell before profit is made? why
+place two late game and not upgrade? like bruh if farming is the eco method do so early and confidently."
+
+Match 5's farms: line step 0 placed farm #86 at t1440 (round 2, $1,100), step 1 took it to 1-0 at t2291 ($400);
+the reaction policy sold it at t3419 (round 4, $1,200 back, $225 of bananas collected: net -$75) to fund three Sub
+upgrades ($1,250): "rush on the field, cash 433 short of 1250: sell 1". Step 5 (t1 to 2-0) died with it; step 6
+(the second farm) waited behind the failing targeting step 4 until round 20, then went down twice (t21624 and
+t22282, the second because the step stayed open after the first stood), neither ever upgraded.
+
+The rules (behaviour block ``farm``, pro.json): ``last_place_round`` 13 (the pros' p50 round of their last farm
+placement), ``tier_before_next`` 2 (the pros' previous farm is at tier 2+ when the next goes down in 1,811 of 1,915
+placements), ``sell_last`` (no eco sale while a non-economy tower the reaction does not buy for covers the cash the
+purchases lack)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from bloonsim.match.config import Loadout, MatchConfig
+
+LINE = (Path(__file__).resolve().parents[2] / "bloonsim" / "decision" / "plans" / "pro" / "ying_yang"
+        / "BananaFarm+Bloonchipper+MonkeyAce.json")
+US = ("BananaFarm", "Bloonchipper", "MonkeyAce", "MonkeySub")
+THEM = ("Bloonchipper", "MonkeyApprentice", "SuperMonkey", "NinjaMonkey")
+#: match 5's decision rows: the Sub at 168.0,78.5, farm #86 at 162.1,188.8, the round-20 farm at 89.4,199.9
+SUB = (168.0, 78.5)
+FARM = (162.1, 188.8)
+
+
+def _state(gd, cash, *, round_=4, lives=150, towers=()):
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
+
+    cfg = MatchConfig(map_name="ying_yang", loadouts=(Loadout(US), Loadout(THEM)), seed=1, sandbox=True)
+    sc = Scenario(config=cfg, round=round_, time_into_round=0.0,
+                  players=(PlayerSpec(cash=cash, income=262.0, lives=lives, towers=tuple(towers)),
+                           PlayerSpec(cash=900.0, income=250.0, lives=150)),
+                  natural_waves="none", trust_positions=True)
+    return build_state(sc, gd)
+
+
+def _sells(acts):
+    return [a for a in acts if type(a).__name__ == "SellTower"]
+
+
+def _armed(gd, ms, cash, **cfg_kw):
+    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, ReactionView, Trigger, reaction_catalogue
+
+    cfg = ReactionConfig(delay_ticks=0, sell_rush_only=True, farm_sell_last=True, **cfg_kw)
+    r = next(x for x in reaction_catalogue(ms, gd, 0, cfg) if x.kind == "sell_buy")
+    pol = ReactionPolicy(gd, 0, cfg)
+    t0 = int(ms.tick)
+    pol.arm((r,), t0, Trigger("rbe", 60.0))
+    assert pol.decide(ReactionView(tick=t0, lives=150, cash=cash)) == []
+    return pol, r, t0
+
+
+@pytest.mark.needs_game_data
+def test_match5_t3419_sale_is_the_last_resort_under_the_rule(gd):
+    """t3419 (round 4, $433, RedGroup1 waves on our track): the only non-economy tower is the Sub the sale upgrades,
+    so no other sale covers the $817 the upgrades lack: under the rule (rush on the field + cash short + no
+    non-economy sale covers it) the farm sale still goes. The rule does not stop this one; it is recorded."""
+    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.match.scenario import TowerSpec
+
+    ms = _state(gd, 433.0, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=(0,)),
+                                   TowerSpec("BananaFarm", *FARM, upgrade_seq=(0,))))
+    pol, r, t0 = _armed(gd, ms, 433.0)
+    assert r.other_cover == 0.0  # the Sub is the purchase, not a sale
+    acts = pol.decide(ReactionView(tick=t0 + 6, lives=150, started=[120], names=["RedGroup1"], cash=433.0))
+    assert len(_sells(acts)) == 1
+
+
+@pytest.mark.needs_game_data
+def test_a_non_economy_sale_that_covers_the_shortfall_keeps_the_farm(gd):
+    """The same rush and cash with a gate reaction whose shortfall one untouched attack tower covers: no farm sale,
+    the purchases go out as the cash allows."""
+    from dataclasses import replace
+
+    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.match.scenario import TowerSpec
+
+    ms = _state(gd, 433.0, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=(0,)),
+                                   TowerSpec("BananaFarm", *FARM, upgrade_seq=(0,))))
+    pol, r, t0 = _armed(gd, ms, 433.0)
+    r2 = replace(r, other_cover=float(r.buy_cost))
+    pol.arm((r2,), t0, pol.trigger)
+    acts = pol.decide(ReactionView(tick=t0 + 6, lives=150, started=[120], names=["RedGroup1"], cash=433.0))
+    assert _sells(acts) == []
+    assert any(type(a).__name__ == "UpgradeTower" for a in acts)
+    assert any("non-economy sale" in str(x) for x in pol.log)
+
+
+def _line_player(gd, ms, behaviour="pro"):
+    from bloonsim.decision.config import preset
+    from bloonsim.decision.lines import load_line
+    from bloonsim.decision.player import SearchPlayer
+    from bloonsim.match.match import match_info
+
+    p = SearchPlayer(preset(f"default,behaviour={behaviour}"), gd=gd)
+    p.set_line(load_line(LINE))
+    p.reset(match_info(ms, gd, 0))
+    p.model = None
+    return p
+
+
+def _obs(gd, ms):
+    from bloonsim.match.match import Match
+
+    return Match.from_state(ms, gd).observe(0)
+
+
+@pytest.mark.needs_game_data
+def test_match5_round20_farm_step_is_skipped(gd):
+    """Round 20 with step 6 (the second farm) next: past farm.last_place_round 13 it is skipped, no farm placed
+    (match 5 placed two at t21624 / t22282 and never upgraded them)."""
+    ms = _state(gd, 2022.0, round_=20, lives=30, towers=())
+    p = _line_player(gd, ms)
+    for i in range(6):
+        p._step_done[i] = True
+    i, open_, _ = p._line_open(_obs(gd, ms))
+    assert i is None and p._step_skipped[6]
+
+
+@pytest.mark.needs_game_data
+def test_farm_step_waits_for_the_standing_farm_to_reach_tier_2(gd):
+    """Round 6, step 6 next, farm #1 still 1-0 (its line step 5 lost): the second farm waits; at 2-0 it goes."""
+    from bloonsim.match.scenario import TowerSpec
+
+    for seq, want in (((0,), False), ((0, 0), True)):
+        ms = _state(gd, 1500.0, round_=6, towers=(TowerSpec("BananaFarm", *FARM, upgrade_seq=seq),))
+        p = _line_player(gd, ms)
+        for i in range(6):
+            p._step_done[i] = True
+        i, open_, _ = p._line_open(_obs(gd, ms))
+        assert i == 6 and open_ is want and not p._step_skipped[6]
+
+
+@pytest.mark.needs_game_data
+def test_line_early_farm_step_still_goes(gd):
+    """Round 1, empty board: the line's step 0 (the first farm) is open under the farm rules."""
+    ms = _state(gd, 1150.0, round_=1, towers=())
+    p = _line_player(gd, ms)
+    i, open_, _ = p._line_open(_obs(gd, ms))
+    assert (i, open_) == (0, True)
+    assert p.reactions is not None and p.reactions.cfg.farm_sell_last

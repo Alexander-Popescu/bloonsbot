@@ -325,6 +325,10 @@ class ReactionConfig:
     #: the reaction's purchases (cheapest eco tower first); otherwise the purchases go out alone (what the cash
     #: covers). False = the rule before (every armed sell goes out at the trigger, the leak trigger included)
     sell_rush_only: bool = False
+    #: [dec-farm-policy, owner after E10 match 5: "why sell before profit is made?"] under the sell gate, the eco
+    #: tower is the last thing sold: no eco sale while one non-economy tower the reaction does not buy for
+    #: (``Reaction.other_cover``) is worth the cash the purchases lack (behaviour key ``farm.sell_last``)
+    farm_sell_last: bool = False
     # ---- power scarcity (DESIGN "Power scarcity"; ``bounds.json`` ``power_policy``, read by :meth:`from_script`;
     # the defaults here are off, so a bare ReactionConfig() keeps the rules before 2026-10-19 branch dec-powers) ----
     #: power reactions fire only on the judged rush: the finder sets ``Trigger.power_price`` / ``power_classes``
@@ -437,6 +441,18 @@ class Reaction:
     sell_values: tuple[tuple[int, float], ...] = ()
     buy_cost: float = 0.0
     buy_min: float = 0.0
+    #: [dec-farm-policy] the largest sell value of one non-economy tower the reaction's actions do not touch (the
+    #: sale that would cover the shortfall instead of the farm: ``ReactionConfig.farm_sell_last``)
+    other_cover: float = 0.0
+
+
+def _other_cover(ms: "MatchState", gd: "GameData", side: int, eco: Iterable[str], actions: Iterable[Any]) -> float:
+    """[dec-farm-policy] The largest sell value of one of ``side``'s non-economy towers no action of ``actions``
+    names (an upgraded / retargeted tower is the purchase, not a sale)."""
+    eco = set(eco)
+    touched = {int(getattr(a, "tower_id")) for a in actions if getattr(a, "tower_id", None) is not None}
+    types = {t.type_name for t in _towers(ms, gd, side) if t.type_name not in eco}
+    return max((v for tid, v in sell_values(ms, gd, side, types) if int(tid) not in touched), default=0.0)
 
 
 def reaction_set_key(rs: Sequence[Reaction]) -> str:
@@ -526,7 +542,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 # the later ones go as the cash allows (refused ones wait for their price)
                                 cash_need=max(0.0, float(prices[0]) - sum(v for _, v in sv)),
                                 sell_values=tuple((int(tid), float(v)) for tid, v in sv),
-                                buy_cost=float(sum(prices)), buy_min=float(prices[0])))
+                                buy_cost=float(sum(prices)), buy_min=float(prices[0]),
+                                other_cover=_other_cover(ms, gd, side, eco, ups)))
         if cfg.sell_rush_only:
             # [dec-farm] the same upgrades from the cash alone (no sale): the vulnerability finder's joint set takes
             # this one and arms the selling one only when the forks show the cash-only set breaks
@@ -559,7 +576,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 price=float(cfg.price_buy) + cost / float(cfg.price_buy_cost_div)
                                 + float(cfg.price_buy_per_sell) * len(sells_needed), cost=cost,
                                 note=f"{len(sells_needed)} eco sells", cash_need=max(0.0, cost - freed),
-                                sell_values=tuple(sold), buy_cost=cost, buy_min=cost))
+                                sell_values=tuple(sold), buy_cost=cost, buy_min=cost,
+                                other_cover=_other_cover(ms, gd, side, eco, c.actions)))
     out.sort(key=lambda r: (r.price, r.key))
     return out
 
@@ -1014,6 +1032,11 @@ class ReactionPolicy:
             return tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min), "no rush on the field: no sale"
         if avail is None:
             return r.actions, float(r.cash_need), ""
+        short = float(r.buy_cost) - float(avail)
+        if self.cfg.farm_sell_last and short > 1e-6 and float(r.other_cover) >= short:
+            return (tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min),
+                    f"cash {avail:.0f} short of {r.buy_cost:.0f}, a non-economy sale ({r.other_cover:.0f}) covers "
+                    f"it: no eco sale")
         keep: set[int] = set()
         have, freed = float(avail), 0.0
         for tid, v in sorted(r.sell_values, key=lambda x: (x[1], x[0])):
