@@ -301,6 +301,9 @@ def test_names_are_the_derived_tables():
     for n in nm.never_click:
         assert any(r["never_click"] and (r["name"] == n or (r["name"] is None and re.search(r["name_pattern"], n)))
                    for r in rows), n
+    # row collect_balance: WithdrawBank's button (never_click lifted 2026-11-05, verified by the cash rise)
+    assert has("CSpriteButton", nm.collect[0], nm.panel_screen) and nm.collect[0] not in nm.never_click
+    assert not derived_row("collect_balance")["never_click"] and "cash rise" in derived_row("collect_balance")["note"]
     assert set(nm.end_screens) == set(derived_hud()["rules"]["end_screens"])
     assert derived_row("target_box")["sprites"] == [nm.target_box_sprite]
     assert nm.upgrade_holder_cls in derived_row("upgrade_button")["member"]
@@ -1639,8 +1642,7 @@ def test_collect_hovers_the_pickup_at_its_memory_position(rig_factory):
 # ------------------------------------------------------------------------------------------------------------------
 # 8. kinds not enacted, evidence rows
 # ------------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("action", [SetAimPoint(1, 10.0, 10.0), WithdrawBank(1), TowerCommand(1, "x"),
-                                    SandboxSpawn("Red")])
+@pytest.mark.parametrize("action", [SetAimPoint(1, 10.0, 10.0), TowerCommand(1, "x"), SandboxSpawn("Red")])
 def test_unsupported_kinds_are_refused_at_submit(rig_factory, action):
     rig = rig_factory()
     r = rig.run(action)
@@ -1651,8 +1653,9 @@ def test_unsupported_kinds_are_refused_at_submit(rig_factory, action):
 
 def test_capabilities_and_rows():
     assert UI_KINDS == {"PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "SendBloons", "ActivatePower",
-                        "UseAbility", "CollectAt", "IncomeBoost"}
+                        "UseAbility", "CollectAt", "IncomeBoost", "WithdrawBank"}
     assert ui_unsupported_reason(SetAimPoint(1, 0.0, 0.0)).startswith("unsupported: SetAimPoint (owner rule")
+    assert ui_unsupported_reason(WithdrawBank(1)) is None
 
 
 def test_every_row_carries_its_evidence(rig_factory):
@@ -2017,6 +2020,63 @@ def test_real_upgrade_click_refuses_when_the_hit_test_says_a_send_cell_is_on_top
     with pytest.raises(UIAbort, match=r"hit test at game .* is .*BloonSet.*not .*FirstUpgrade.*Escape pressed"):
         p._run_panel_button(io, ("FirstUpgrade",), "upgrade path 1", upgrade=True)
     assert io.clicks == [] and io.keys == ["escape"]
+
+
+def test_withdraw_on_the_real_ace_panel_names_the_missing_button_and_latches_unsupported():
+    """[WithdrawBank] The real panel record (match 4, a MonkeyAce: no CollectBalance in it): Escape, no click, the
+    abort names the missing button; every later WithdrawBank is refused at plan as an unsupported action."""
+    from bloonsim.screen.actuator import PlanError
+
+    (snap,) = _real("real_hud_tower_panel.json")
+    pn = snap.screen_widget("CTowerUpgradeScreen_Tablet")
+    assert not any(w.name == "CollectBalance" for w in snap.widgets)
+    tree = RecordTree([snap])
+    p = _real_planner(tree)
+    ident = p.panel_identity(snap, pn)
+    tv = SimpleNamespace(id=1, type_name=ident.get("tower_type", "MonkeyAce"), p1=0, p2=3)
+    io = _IO(tree)
+    with pytest.raises(UIAbort, match=r"^WithdrawBank: no CollectBalance in the bank's panel: .*Escape pressed"):
+        p._run_withdraw(io, tv)
+    assert io.clicks == [] and io.keys == ["escape"]
+    assert p.withdraw_missing.startswith("no CollectBalance in the bank's panel (tower 1")
+    with pytest.raises(PlanError, match="unsupported action WithdrawBank: no CollectBalance"):
+        p._plan_WithdrawBank(WithdrawBank(1), None)
+
+
+def _bank_panel():
+    """The real panel record turned into a bank's: its Sell button renamed CollectBalance, the panel a BananaFarm's."""
+    (snap,) = _real("real_hud_tower_panel.json")
+    pn = snap.screen_widget("CTowerUpgradeScreen_Tablet")
+    pn.extra = {**pn.extra, "tower_type": "BananaFarm"}
+    btn = next(w for w in snap.widgets if w.name == "Sell" and w.under(pn))
+    btn.name = "CollectBalance"
+    return snap, btn
+
+
+def test_withdraw_clicks_collect_balance_once_in_a_bank_panel_and_verifies_by_the_cash_rise():
+    snap, btn = _bank_panel()
+    tree = RecordTree([snap])
+    p = _real_planner(tree)
+    io = _IO(tree)
+    bank = SimpleNamespace(id=4, type_name="BananaFarm", p1=0, p2=3)
+    assert p._run_withdraw(io, bank) is True
+    assert io.clicks == [pytest.approx(btn.centre)] and io.keys == []
+    assert p.withdraw_missing is None
+    ev = next(e for e in p._evidence() if e.get("step") == "withdraw button")
+    assert ev["widget"]["name"] == "CollectBalance" and ev["identity"]["tower_type"] == "BananaFarm"
+    # another tower's panel: Escape, nothing clicked
+    io2 = _IO(tree)
+    with pytest.raises(UIAbort, match="not tower 9's.*not acted on"):
+        p._run_withdraw(io2, SimpleNamespace(id=9, type_name="DartMonkey", p1=0, p2=0))
+    assert io2.clicks == [] and io2.keys == ["escape"]
+    # the memory predicate: our cash up by at least 1 from the plan's
+    obs = SimpleNamespace(tick=500, me=SimpleNamespace(cash=1200.0))
+    chk = p.memory_check(WithdrawBank(4), SimpleNamespace(observation=obs, hud=None))
+    assert chk.kind == "cash"
+    assert not chk(SimpleNamespace(observation=SimpleNamespace(tick=510, me=SimpleNamespace(cash=1200.5))))
+    assert not chk(SimpleNamespace(observation=SimpleNamespace(tick=515, me=SimpleNamespace(cash=None))))
+    assert chk(SimpleNamespace(observation=SimpleNamespace(tick=520, me=SimpleNamespace(cash=6200.0))))
+    assert chk.frame_tick == 520 and chk.info["withdrawn_at_least"] == 5000.0
 
 
 def test_real_toggle_state_round_trips():

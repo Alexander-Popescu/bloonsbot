@@ -57,9 +57,13 @@ page (the scroller disables every column off the page shown); ``PrevPage`` / ``N
 them and enabled),
 ActivatePower (the ``CPowerButton`` "Power_<flag>" of the power, then the field point / target tower),
 :class:`IncomeBoost` (the ``CIncomeBoostButton`` "Income" of ``extra.index``, verified by the income rising),
-CollectAt (``MemoryActionPlanner``'s hover at the pickups' memory positions).
-Refused ``unsupported: <kind>``: SetAimPoint (owner rule: no manual-aim towers), WithdrawBank (no memory postcondition)
-and every kind of ``enact.UNSUPPORTED``.
+CollectAt (``MemoryActionPlanner``'s hover at the pickups' memory positions),
+WithdrawBank (2026-11-05; a BananaFarm with path 2 at tier 3+: the tower's panel, checked to be the bank's ->
+``CollectBalance`` (derived row collect_balance, SetupBankButton 0x1006cdde8, not yet seen in a real tree) located in
+the panel at click time -> one click -> Escape; verified by our cash rising by at least 1; no CollectBalance in the
+bank's panel: Escape, failed, and every later WithdrawBank refused ``unsupported: WithdrawBank (...)`` for the match).
+Refused ``unsupported: <kind>``: SetAimPoint (owner rule: no manual-aim towers) and every other kind of
+``enact.UNSUPPORTED``.
 
 Human input (branch live-human-timing; ``screen.actuator`` module docstring): every input of a gesture waits a gap
 drawn from the pro tables on the executor's pacer (:meth:`UIActionPlanner._pace`; the order's between-actions gap is
@@ -89,7 +93,7 @@ from bloonsim.live.actuate import (TOWER_PANEL_CLASSES, GameRefusal, MemCheck, M
                                    ToggleTracker, _Meta)
 from bloonsim.live.enact import UNSUPPORTED, MemoryEnactor, Ticket, _r, is_bloon_boost, kind_of
 from bloonsim.match.actions import (ActivatePower, PlaceTower, RejectReason, SellTower, SendBloons, SetTargeting,
-                                    UpgradeTower, UseAbility)
+                                    UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.actuator import ActionPlanner, AsyncExecutor, ExecResult, PlanError, Step, Timing
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -106,14 +110,11 @@ class IncomeBoost:
 
 #: the kinds :class:`UIEnactor` enacts
 UI_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "SendBloons",
-                                      "ActivatePower", "UseAbility", "CollectAt", "IncomeBoost"})
-#: kinds refused at submit, with the cause (``enact.UNSUPPORTED`` plus the two below)
+                                      "ActivatePower", "UseAbility", "CollectAt", "IncomeBoost", "WithdrawBank"})
+#: kinds refused at submit, with the cause (``enact.UNSUPPORTED`` plus the one below)
 UI_UNSUPPORTED: dict[str, str] = {
-    **UNSUPPORTED,
+    **{k: v for k, v in UNSUPPORTED.items() if k != "WithdrawBank"},
     "SetAimPoint": "owner rule: no manual-aim towers",
-    "WithdrawBank": ("no confirmed locator: screens_spec.json derived_hud 'collect_balance' (CTowerUpgradeScreen_Tablet "
-                     "CSpriteButton 'CollectBalance', SetupBankButton 0x1006cdde8) is never_click and not confirmed "
-                     "in a real tree; no memory postcondition (the bank balance is not in the Observation)"),
 }
 #: the IncomeBoostButtons.json rows (cost, income boost), used when the data file is not found
 DEFAULT_BOOSTS: tuple[tuple[float, float], ...] = ((50.0, 2.0), (300.0, 15.0), (1000.0, 70.0), (7500.0, 700.0))
@@ -489,9 +490,11 @@ class UINames:
     cell_name: str = "BloonSet"
     cell_cls: str = "CBloonButton"
     cell_item_cls: str = "CBloonButtonScrollerItem"
+    #: row collect_balance: the bank's withdraw button in its tower panel (WithdrawBank)
+    collect: tuple[str, ...] = ("CollectBalance",)
     #: names of the never_click rows: refused by every click step
     never_click: tuple[str, ...] = ("Quit", "ConfirmYes", "Rules", "Info", "SwitchHand", "SetManualTarget",
-                                    "CollectBalance", "NextFlightMode", "PrevFlightMode", "Trash", "DontShowCheck",
+                                    "NextFlightMode", "PrevFlightMode", "Trash", "DontShowCheck",
                                     "Upgrades", "Everyplay", "Report", "CannedChat_Selection", "Set_Prev", "Set_Next")
     #: the end screens (rows end_home / win_home / gameover_home): every action refused while one is up
     end_screens: tuple[str, ...] = ("CEndGameScreen", "CWinScreen", "CGameOverScreen")
@@ -952,6 +955,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     housekeep_tries: int = 3
     _hk_tries: int = field(default=0, init=False, repr=False)
     _held_burst: Any = field(default=None, init=False, repr=False)
+    #: [WithdrawBank] why the bank's panel had no CollectBalance (set once, at the first such panel): every later
+    #: WithdrawBank is refused ``unsupported`` (the decision side's ``withdraw_on`` then stops the withdrawals)
+    withdraw_missing: str | None = field(default=None, init=False, repr=False)
     _ev: Any = field(default=None, init=False, repr=False)
 
     # ---- the executor's hooks ---------------------------------------------------------------------------------
@@ -2188,6 +2194,58 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return steps + [UIStep(f"targeting {a.mode}", lambda io: self._run_target(io, tv, a.mode, modes)),
                         _verify(), self._escape_after("targeting", int(tv.id))]
 
+    #: a bank: a BananaFarm with path 2 at this tier or more (decision.counters / optype: ``p2 >= 3``)
+    BANK_TIER = 3
+
+    def _plan_WithdrawBank(self, a: WithdrawBank, est: Any) -> list[Any]:
+        """Row collect_balance: the bank's panel -> ``CollectBalance`` -> Escape; the memory predicate is our cash
+        rising (:meth:`memory_check`)."""
+        if self.withdraw_missing is not None:
+            raise PlanError(f"unsupported action WithdrawBank: {self.withdraw_missing}")
+        tv = self._own_tower(est, a.tower_id)
+        if str(tv.type_name) != "BananaFarm" or int(getattr(tv, "p2", 0) or 0) < self.BANK_TIER:
+            raise GameRefusal(RejectReason.INVALID_ARGUMENT, f"tower {tv.id} ({tv.type_name} {tv.p1}-{tv.p2}) is not a "
+                                                             f"bank (BananaFarm x-{self.BANK_TIER}+)")
+        _fm, steps = self._tower_steps(est, tv, f"withdraw {tv.id}")
+        what = "withdraw"
+        return steps + [UIStep(what, lambda io: self._run_withdraw(io, tv, what)), _verify(),
+                        self._escape_after(what)]
+
+    def _run_withdraw(self, io: Any, tv: Any, what: str = "withdraw") -> bool:
+        """Click the bank's ``CollectBalance`` in its open panel (located at click time). The panel not the bank's:
+        Escape, abort. No such button in it (the derived row is wrong for this build): Escape, abort, and
+        :attr:`withdraw_missing` set (every later WithdrawBank refused ``unsupported``). Hidden / disabled: Escape,
+        abort (an empty bank)."""
+        snap, pn = self._panel_now(io, what)
+        ident = self.panel_identity(snap, pn)
+        if self.panel_is(ident, tv) is False:
+            msg = f"WithdrawBank: the panel is not tower {tv.id}'s ({ident}): not acted on"
+            self._escape(io, msg, snap)
+            raise UIAbort(f"{msg}; Escape pressed", sent=True)
+        w = self.in_panel(snap, pn, self.names.collect)
+        if w is None:
+            why = "no CollectBalance in the bank's panel"
+            detail = self.missing(snap, self.names.panel_screen, "no widget named " + "/".join(self.names.collect))
+            self.withdraw_missing = f"{why} (tower {tv.id}, tree tick {getattr(snap, 'tick', None)})"
+            self._note(step=f"{what} refused", reason=why, detail=detail, tower_id=int(tv.id), identity=ident,
+                       tick=getattr(snap, "tick", None))
+            self._escape(io, f"WithdrawBank: {why}", snap)
+            raise UIAbort(f"WithdrawBank: {why}: {detail}; Escape pressed", sent=True)
+        if not getattr(w, "visible", False) or not getattr(w, "enabled", False) or greyed(w):
+            state = ("not visible" if not getattr(w, "visible", False) else
+                     "disabled" if not getattr(w, "enabled", False) else str(greyed(w)))
+            msg = f"WithdrawBank: widget {wjson(w)['path']} {state}"
+            self._escape(io, msg, snap)
+            raise UIAbort(f"{msg} in the panel; Escape pressed", sent=True)
+        self._note(step=f"{what} button", widget=wjson(w), tower_id=int(tv.id), identity=ident,
+                   tick=getattr(snap, "tick", None))
+        try:
+            self._click(io, snap, w, what, require_top=True, gap="hud_field")
+        except UIAbort as e:
+            self._escape(io, f"{what}: not clicked", snap)
+            raise UIAbort(f"{e}; Escape pressed", sent=True) from e
+        return True
+
     def _plan_UseAbility(self, a: UseAbility, est: Any) -> list[Any]:
         tv = self._own_tower(est, a.tower_id)
         rows = getattr(tv, "ability_ready", None)
@@ -2441,6 +2499,25 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
 
             chk._state = s_income
             return chk
+        if isinstance(action, WithdrawBank):
+            # the bank balance is not in the Observation: the withdrawal is seen as our cash rising by at least 1
+            # (any income in the same window passes it too)
+            obs = est.observation
+            cash0 = float(getattr(obs.me, "cash", 0.0) or 0.0)
+            need = cash0 + 1.0
+            wchk = MemCheck("cash", f"withdraw bank {action.tower_id}: cash {cash0:g} -> at least {need:g}",
+                            int(obs.tick))
+
+            def s_cash(o: Any) -> bool:
+                c = getattr(o.me, "cash", None)
+                if c is None or float(c) < need:
+                    return False
+                wchk.info = {"tower_id": int(action.tower_id), "cash_before": cash0, "cash_after": float(c),
+                             "withdrawn_at_least": round(float(c) - cash0, 2)}
+                return True
+
+            wchk._state = s_cash
+            return wchk
         return super().memory_check(action, est, asked=asked)
 
 
@@ -2473,6 +2550,8 @@ class UIEnactor(MemoryEnactor):
         executor.on_idle = self.housekeep
 
     def capabilities(self) -> frozenset[str]:
+        if self.planner.withdraw_missing is not None:  # the bank's panel had no CollectBalance
+            return UI_KINDS - {"WithdrawBank"}
         return UI_KINDS
 
     def housekeep(self) -> dict[str, Any] | None:
@@ -2514,6 +2593,8 @@ class UIEnactor(MemoryEnactor):
         with self._lock:
             t = self._ticket(action, tick, decision, early)
             why = ui_unsupported_reason(action)
+            if why is None and isinstance(action, WithdrawBank) and self.planner.withdraw_missing is not None:
+                why = f"unsupported: WithdrawBank ({self.planner.withdraw_missing})"
             if why is not None:
                 k = kind_of(action)
                 self.unsupported[k] = self.unsupported.get(k, 0) + 1

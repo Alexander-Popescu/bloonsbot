@@ -16221,8 +16221,9 @@
     "button": true,
     "touch": true,
     "action": "CollectBalance (bank)",
-    "enactor": "never clicked (WithdrawBank unsupported)",
-    "never_click": true,
+    "enactor": "WithdrawBank: located by name in the bank's open panel at click time, one click",
+    "never_click": false,
+    "note": "2026-11-05: WithdrawBank, verified by the cash rise (memory: our cash up by at least 1 within the verify bound); not in the panel -> WithdrawBank refused as unsupported for the match",
     "evidence": [
      "0x1006cdde8 SetupBankButton",
      "0x1006cae9b ButtonPressed: \"CollectBalance\""
@@ -16586,7 +16587,7 @@
      "0x1006add0d"
     ]
    },
-   "never_click": "rows with never_click: the enactor refuses a click on a widget of such a row (Quit, ConfirmYes, Rules, Info, SwitchHand, SetManualTarget, CollectBalance, flight modes, Trash, DontShowCheck, the end screens' Upgrades / Everyplay / Report, canned chat)",
+   "never_click": "rows with never_click: the enactor refuses a click on a widget of such a row (Quit, ConfirmYes, Rules, Info, SwitchHand, SetManualTarget, flight modes, Trash, DontShowCheck, the end screens' Upgrades / Everyplay / Report, canned chat)",
    "popup_close": {
     "CRuleSetPopup": "Continue",
     "CConfirmationScreen": "ConfirmNo"
