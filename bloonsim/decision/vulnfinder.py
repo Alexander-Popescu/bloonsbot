@@ -2076,7 +2076,7 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         # [E10 match 10b t26390] a lethal forecast: up to three towers for sale, each alone and two together, and
         # the buys include the two-step ones (the best partial purchases + one more, priced past the cash cap)
         n_sell = 3 if res.dead else 2
-        sale_sets: list[tuple[tuple[int, ...], float]] = [((int(t),), float(v)) for t, v, _e in order[:n_sell]]
+        sale_sets: list[tuple[tuple[int, ...], float]] = [((int(t),), float(v)) for t, v, _e in order[:2]]
         if res.dead:
             top3 = order[:n_sell]
             sale_sets += [((int(a[0]), int(b[0])), float(a[1]) + float(b[1]))
@@ -2111,7 +2111,9 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
                                            cost=float(c.cost) - float(value),
                                            label="sell:" + "+".join(str(t) for t in tids) + f"+{c.label}",
                                            kind="sell"))
-        sc.sort(key=lambda c: float(c.cost))
+        # one-tower sales of single buys first (the rule before), then the two-step buys, then the two-tower sales
+        sc.sort(key=lambda c: (sum(1 for a in c.actions if isinstance(a, SellTower)), "+" in c.label.split("+", 2)[-1]
+                               if c.label.count("+") > 1 else False, float(c.cost)))
         outs += run_stage(sc)
     held = [(c, o) for c, o in outs if ok(o)]
     deep_key: dict[str, tuple] = {}

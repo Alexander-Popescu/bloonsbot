@@ -71,7 +71,9 @@ POSITIONS: dict[str, NamedPosition] = dict([
     _p("m10b", 3216, "r3 threat plan 40xRedGroup1, his cash $250-750: the fix must be a reserve (no pre-empt)"),
     _p("m10b", 24442, "r21 rush-event think 'dead -> no fix' with lethal_fewest on (analysis verdict 4 / fix 7)"),
     _p("m10b", 21021, "r20 cash $883, scan wanted Ace 3-x $1,800; 70 + 59 lives leaked after (sell to defend)"),
-    _p("m10b", 26390, "r23 cash $487, scan wanted Chipper up + new:Cobra $4,425; ~$18,000 non-farm sale (fix 4)"),
+    _p("m10b", 24714, "r21 threat think 'break:1xMOABGroup1|allout:dead -> no fix' (lethal candidate cap)"),
+    _p("m10b", 25160, "r22 $4,527, the survival scan forked '0 purchases' of 13 candidates (scan forks)"),
+    _p("m10b", 26390,"r23 cash $487, scan wanted Chipper up + new:Cobra $4,425; ~$18,000 non-farm sale (fix 4)"),
 ])
 
 
