@@ -2123,3 +2123,89 @@ def test_the_rematch_lobby_never_presses_rematch():
     with pytest.raises(N.NavigationStuck) as e:
         nav.leave_match()
     assert "refused" in e.value.why and "Rematch" in e.value.why and inp.clicks == []
+
+
+# ======================================================================================================================
+# [t9-powers-loadout] the lobby walk with the power read-back (fake walk: each click shows the next lobby frame)
+# ======================================================================================================================
+_LOBBY_SKIP = ("CLobbyModule_TowerSelect.TowerLoadout", "CLobbyModule_TowerSelect.Tower")
+
+
+def _lobby_frame(filled: list[str], cards: list[str], powers: list[str] | None, *, ready: bool = True,
+                 tick: int = 1) -> U.Snapshot:
+    """The arena lobby: three loadout slots (``filled`` then empty), the picker ``cards``, the power slots showing
+    ``powers`` (None: no power slot widget) and READY (``ready``)."""
+    ws: list[dict] = []
+    for i in range(3):
+        ex = {"tower": filled[i]} if i < len(filled) else {"empty": True}
+        ws.append({"cls": "CTowerButton", "name": "TowerLoadout", "button": True, "rect": [300 + 40 * i, 200, 36, 36],
+                   "extra": ex})
+    for i, t in enumerate(cards):
+        ws.append({"cls": "CTowerButton", "name": "Tower", "button": True, "rect": [40 + 40 * i, 250, 36, 36],
+                   "extra": {"tower": t}})
+    for i, p in enumerate(powers or ()):
+        ws.append({"cls": "CPowerButton", "name": f"Power_{i + 7}", "button": True,
+                   "rect": [300 + 40 * i, 300, 30, 30], "extra": {"power": p}})
+    skip = _LOBBY_SKIP + (() if ready else ("CLobbyModule_Loadout.Ready",))
+    return derived_snapshot(S.default_catalogue(), "CLobbyScreen", under="CMainMenuScreen", extra_widgets=ws,
+                            tick=tick, skip=skip)
+
+
+def _lobby_walk(powers_shown: list[str] | None) -> tuple[N.GoalResult, list]:
+    from bloonsim.decision.loadouts import LIVE_POWERS
+
+    towers = ["BananaFarm", "Bloonchipper", "MonkeyAce"]
+    cards = towers + ["DartMonkey"]
+    frames = [_lobby_frame(towers[:k], cards, powers_shown, tick=10 + k) for k in range(4)]
+    frames.append(_lobby_frame(towers, cards, powers_shown, ready=False, tick=20))
+    nav, tree, inp, clock = derived_nav(frames)
+    r = nav.pick_loadout(towers)
+    assert r.detail["powers_wanted"] == list(LIVE_POWERS)
+    return r, inp.clicks
+
+
+def test_live_powers_are_tower_boost_red_hot_spikes_and_the_bloon_boost():
+    from bloonsim.decision.loadouts import LIVE_POWERS, check_powers
+
+    assert LIVE_POWERS == ("TowerPower_Boost", "TrackPower_RedHotSpikes", "BloonPower_ImprovedBoost")
+    assert check_powers(LIVE_POWERS) == LIVE_POWERS
+
+
+def test_the_lobby_walk_picks_the_towers_and_reads_back_the_three_configured_powers():
+    """The dry run of T9: the lobby's power slots show Tower Boost / Red Hot Spikes / Improved Bloon Boost; the walk
+    picks the three towers, presses READY and reads the three powers back (no click on a power slot)."""
+    from bloonsim.decision.loadouts import LIVE_POWERS
+
+    r, clicks = _lobby_walk(list(LIVE_POWERS))
+    assert r.ok, r.why
+    assert r.detail["picked"] == ["BananaFarm", "Bloonchipper", "MonkeyAce"] and r.detail["readied"]
+    assert r.detail["powers_seen"] == list(LIVE_POWERS) and r.detail["powers_missing"] == []
+    assert "every wanted power" in r.detail["powers_note"]
+    assert len(clicks) == 4  # three cards and READY: no power slot click
+
+
+def test_the_profiles_old_powers_are_reported_missing_and_never_block_ready():
+    """Match 6's powers (Glue / Eco Boost / Improved Boost): Tower Boost and Red Hot Spikes are reported missing
+    with the owner's fix (the profile's POWERS & TOWERS loadout); READY is still pressed."""
+    r, clicks = _lobby_walk(["TrackPower_MonkeyGlue", "EconomyPower_EcoBoost", "BloonPower_ImprovedBoost"])
+    assert r.ok, r.why
+    assert r.detail["powers_missing"] == ["TowerPower_Boost", "TrackPower_RedHotSpikes"]
+    assert "POWERS & TOWERS" in r.detail["powers_note"] and len(clicks) == 4
+
+
+def test_a_lobby_without_power_slot_widgets_notes_the_profile_level_loadout():
+    r, clicks = _lobby_walk(None)
+    assert r.ok, r.why
+    assert r.detail["powers_seen"] is None and "profile" in r.detail["powers_note"] and len(clicks) == 4
+
+
+def test_a_power_loadout_with_two_of_one_category_is_refused():
+    from bloonsim.decision.loadouts import check_powers
+
+    with pytest.raises(ValueError, match="category"):
+        check_powers(["TrackPower_RedHotSpikes", "TrackPower_LightningBolts"])
+    with pytest.raises(ValueError, match="at most"):
+        check_powers(["TowerPower_Boost", "TrackPower_RedHotSpikes", "BloonPower_Boost", "EconomyPower_EcoBoost"])
+    nav, *_ = derived_nav([_lobby_frame([], [], None)])
+    with pytest.raises(ValueError):
+        nav.pick_loadout(["BananaFarm"], ["TowerPower_Boost", "TowerPower_LongBoost"])
