@@ -7,7 +7,7 @@
    :data:`LETHAL_BUDGET_X` x the decision budget (forks and wall), the best so far chosen when it is cut
    (``Decision.flags`` ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``);
 2. an attack candidate with ``p3_ok`` (drain-and-kill: his lives <= 0 at H under every belief branch, the p_inf
-   worst case included; calibrated P(kill) >= 0.6; EV > 0) is sent now, the best EV such, with its boost schedule
+   worst case included; calibrated P(kill) >= ``P3_MIN`` (0.5, the rush-level table); EV > 0) is sent now, the best EV such, with its boost schedule
    (``how="p3"``);
 3. otherwise the best ``score`` among the P1-passing candidates; attack candidates (pressure sends) enter with score
    = the hold's + their EV, only when EV > ``PRESSURE_MIN_EV`` (0.02), and never when they sell farms (``inv.pressure_sell``); candidates

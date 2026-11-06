@@ -110,9 +110,10 @@ def _rush(cid: str = "attack:rush:Rainbow:planted", actions=(), **kw) -> Candida
     return _c(cid, "attack", "rush:Rainbow", actions, 800.0, plan=plan, **kw)
 
 
-@pytest.mark.parametrize("pk,want", [(0.5, False), (0.7, True)])
-def test_p3_drain_and_kill_needs_the_calibrated_06(gd, pk, want):
-    """PLAN §2 P3 (2026-11-08): every branch kills (a) but the calibrated P(kill) must reach 0.6 (b), EV > 0 (c)."""
+@pytest.mark.parametrize("pk,want", [(0.4, False), (0.6, True)])
+def test_p3_drain_and_kill_needs_the_calibrated_p3_min(gd, pk, want):
+    """PLAN §2 P3: every branch kills (a) but the calibrated P(kill) must reach P3_MIN (0.5 since 2026-11-09) (b),
+    EV > 0 (c)."""
     atk = _rush()
 
     def fn(c, b):

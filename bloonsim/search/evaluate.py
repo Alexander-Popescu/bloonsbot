@@ -49,8 +49,9 @@ from bloonsim.search.candidates import KINDS, Candidate, Priors, SearchContext, 
 from bloonsim.search.value import ZERO, VComponents, expected
 
 #: P3 drain-and-kill (PLAN §2 P3, 2026-11-08): the calibrated P(kill) a sent kill needs (with every branch killing and
-#: EV > 0); no fork signal on the pro replays reaches 0.9
-P3_MIN = 0.6
+#: EV > 0); no fork signal on the pro replays reaches 0.9. 2026-11-09: 0.5 on the rush-level table (``kill_all``:
+#: P(kill | every branch kills), whose best cell is 0.57; 0.6 never fired)
+P3_MIN = 0.5
 #: a kill on V's scale (V is P(win))
 WIN_VALUE = 1.0
 #: his forced farm sales count at this share of their proceeds in the EV (the resale he gets back is not lost)
