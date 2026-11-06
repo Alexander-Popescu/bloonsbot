@@ -191,8 +191,12 @@ def test_m18_t7801_no_eco_under_failing_hold() -> None:
     row = _row("m18", 7801)
     ch = _chosen(row)
     assert not _sends(ch.candidate) and ch.candidate.kind != "economy", _msg(row, "an eco / economy move was chosen")
-    assert ch.candidate.kind == "hold" or _holds(ch), \
-        _msg(row, f"the chosen does not hold the worst branch within 10 (lost {ch.lives_lost_worst})")
+    # spec 6: "the Engineer tier (or the cheapest holder of the worst branch)": with $268 nothing on this board
+    # holds within 10, so the chosen keeps at least the hold branch's worst lives (orchestrator 2026-11-05)
+    hold = row["decision"].hold
+    assert ch.candidate.kind == "hold" or (hold is not None and int(ch.lives_worst) >= int(hold.lives_worst)), \
+        _msg(row, f"the chosen's worst branch ({ch.lives_worst}) is below the hold's "
+                  f"({None if hold is None else hold.lives_worst})")
     _assert_clean(row)
 
 
