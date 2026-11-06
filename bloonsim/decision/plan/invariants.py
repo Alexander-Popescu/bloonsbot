@@ -7,8 +7,14 @@
 (b) no churn: no re-placement of a type within 2 x ``vulnfinder.CYCLE_MAX_SHIFT`` px of a spot where that type was
     sold within N = ``plan_timing.json churn_ticks`` ticks (``ctx.recent_sales`` and the candidate's own sales), no
     tier on a tower the same candidate sells; the ability cycle is exempt.
-(c) a MOAB-class send's effective cost (price + ``econ.send_penalty``) within the free cash minus the hold branch's
-    survival need (the cheapest candidate that keeps the worst branch within the tolerance; 0 when hold holds).
+(c) a MOAB-class send's price within the free cash minus the hold branch's survival need (the cheapest candidate
+    that keeps the worst branch within the tolerance; 0 when hold holds). The send penalty (``econ.send_penalty``)
+    is shown as information only: V already prices it (income_H x P_rem); counting it again refused the robust
+    ZOMG at m15 r26 ($9,000 + $14,539 penalty vs $14,264 free).
+(g) sell only when a rush IS on the field (the owner's standing doctrine): a candidate with a SellTower is refused
+    unless a rush of his is on / queued toward our field now (``opponent_branches.his_rush_on_our_field``) or the
+    hold branch dies in a trusted forecast; the ability cycle and an economy move that sells only farms (sell_fund /
+    withdraw: a farm sold for a farm tier) are exempt.
 (d) powers: V(power) > the best power-free V, and no holding purchase costs <= ``power_use.purchase_threshold(r,
     "p75")``.
 (e) upgrades before new towers: no new non-farm tower when an upgrade-only candidate holds, never past the pro
@@ -220,6 +226,27 @@ def _rule_f(ctx: PlanContext, cand: Candidate) -> Refusal | None:
                    f"inv.f: refused {cand.label}: line source {src} is not pro:<map> / pro:_pool / none")
 
 
+def _rule_g(ctx: PlanContext, cand: Candidate, hold: Evaluation | None) -> Refusal | None:
+    sold = sorted(_sold_ids(cand))
+    if not sold or cand.is_cycle or cand.kind == "cycle":
+        return None
+    if cand.kind == "economy":
+        eco = _eco_types()
+        towers = _towers(ctx)
+        if all(str(getattr(towers.get(i), "type_name", "")) in eco for i in sold):
+            return None  # sell_fund / withdraw: a farm sold for a farm tier
+    if hold is not None and hold.dead_branches and bool(getattr(ctx, "scan_trusted", True)):
+        return None
+    from bloonsim.decision.plan.opponent_branches import his_rush_on_our_field
+
+    if his_rush_on_our_field(ctx):
+        return None
+    lost = "?" if hold is None else ("dead" if hold.dead_branches else str(int(hold.lives_lost_worst)))
+    ids = "+".join(str(i) for i in sold)
+    return Refusal("inv.g", cand.label, f"inv.g: refused {cand.label}: sells {ids} with no rush on our field "
+                                        f"(hold loses {lost})")
+
+
 def _rule_a(ctx: PlanContext, cand: Candidate, hold: Evaluation | None, tol: int) -> Refusal | None:
     if not _new_types(cand):
         return None
@@ -305,7 +332,7 @@ def _rule_c(ctx: PlanContext, cand: Candidate, evals: Mapping[str, Evaluation], 
         return None
     need = survival_need(ctx, evals, hold, tol)
     free = float(ctx.free) - need
-    if float(cand.cost) + float(cand.penalty) <= free:
+    if float(cand.cost) <= free:  # the price alone: V already prices the penalty
         return None
     tail = f" (hold needs {_money(need)})" if need > 0 else ""
     return Refusal("inv.c", cand.label,
@@ -373,12 +400,12 @@ def _rule_e(ctx: PlanContext, cand: Candidate, evals: Mapping[str, Evaluation], 
 
 def check(ctx: PlanContext, cand: Candidate, evals: Mapping[str, Evaluation], hold: Evaluation | None
           ) -> Refusal | None:
-    """The first rule (f, a, b, c, d, e) that refuses ``cand``, else None. ``evals``: label -> Evaluation of the
+    """The first rule (f, g, a, b, c, d, e) that refuses ``cand``, else None. ``evals``: label -> Evaluation of the
     decision's forked candidates; ``hold``: the hold candidate's evaluation. The hold candidate is never refused."""
     if cand.kind == "hold":
         return None
     tol = tolerance(ctx)
-    return (_rule_f(ctx, cand) or _rule_a(ctx, cand, hold, tol) or _rule_b(ctx, cand)
+    return (_rule_f(ctx, cand) or _rule_g(ctx, cand, hold) or _rule_a(ctx, cand, hold, tol) or _rule_b(ctx, cand)
             or _rule_c(ctx, cand, evals, hold, tol) or _rule_d(ctx, cand, evals, tol) or _rule_e(ctx, cand, evals, tol))
 
 

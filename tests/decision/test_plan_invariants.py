@@ -22,8 +22,10 @@ def tower(tid, typ, x=100.0, y=100.0, seq=()):
 
 
 def ctx(towers=(), *, rnd=9, free=5000.0, line_source="pro:patch", recent_sales=(), scan_trusted=True,
-        behaviour=None):
+        behaviour=None, rush=False):
     side = SimpleNamespace(towers={t.id: t for t in towers})
+    if rush:  # a wave of his queued toward our field (opponent_branches.his_rush_on_our_field)
+        side.spawner = SimpleNamespace(send_queue=[SimpleNamespace(remaining_count=6, sender=1)], natural_waves=[])
     state = SimpleNamespace(sides=[side, SimpleNamespace(towers={})])
     return PlanContext(state=state, obs=None, me=0, gd=None, tick=TICK, round=rnd, cash=free, free=free,
                        income=500.0, behaviour=behaviour, line_source=line_source,
@@ -84,7 +86,7 @@ def test_a_counts_the_candidates_own_farm_first():
     assert inv.check(ctx(farms), new, evals(hold), hold) is None
     sell_farm = cand("sell:2+new:SniperMonkey", "compound", [SellTower(2), PlaceTower("SniperMonkey", 50.0, 50.0)],
                      cost=350.0)
-    r = inv.check(ctx(farms), sell_farm, evals(hold), hold)
+    r = inv.check(ctx(farms, rush=True), sell_farm, evals(hold), hold)
     assert r is not None and r.line.startswith("inv.a: refused sell:2+new:SniperMonkey $350: farms 1/3")
 
 
@@ -114,7 +116,7 @@ def test_b_exempts_the_ability_cycle():
 
 
 def test_b_refuses_a_tier_on_a_tower_the_same_candidate_sells():
-    c = ctx([tower(7, "BombTower")], rnd=1)
+    c = ctx([tower(7, "BombTower")], rnd=1, rush=True)
     bad = cand("sell:7+up:7", "compound", [SellTower(7), UpgradeTower(7, 0)], cost=200.0)
     hold = ev(HOLD)
     r = inv.check(c, bad, evals(hold), hold)
@@ -127,13 +129,56 @@ def test_c_moab_send_within_free_minus_the_survival_need():
     send = cand("send:1xMOABSpaced1|spaced", "attack", [SendBloons("MOABSpaced1")], cost=1000.0, penalty=200.0)
     hold = ev(HOLD)
     assert inv.check(ctx(rnd=1, free=1500.0), send, evals(hold), hold) is None
-    r = inv.check(ctx(rnd=1, free=1100.0), send, evals(hold), hold)
-    assert r is not None and r.line == "inv.c: refused send:1xMOABSpaced1|spaced $1000+200 eco > free $1100"
+    # the price alone counts (V prices the penalty): $1,000 + $200 penalty within $1,100 free goes
+    assert inv.check(ctx(rnd=1, free=1100.0), send, evals(hold), hold) is None
+    r = inv.check(ctx(rnd=1, free=900.0), send, evals(hold), hold)
+    assert r is not None and r.line == "inv.c: refused send:1xMOABSpaced1|spaced $1000+200 eco > free $900"
     # the hold fails: the cheapest holder ($500) is reserved first
     bad_hold = ev(HOLD, lost=30)
     up = cand("up:#3.0->1", "tier", [UpgradeTower(3, 0)], cost=500.0)
-    r = inv.check(ctx(rnd=1, free=1500.0), send, evals(bad_hold, ev(up, lost=2)), bad_hold)
-    assert r is not None and r.line.startswith("inv.c: refused send:1xMOABSpaced1|spaced $1000+200 eco > free $1000")
+    assert inv.check(ctx(rnd=1, free=1500.0), send, evals(bad_hold, ev(up, lost=2)), bad_hold) is None
+    r = inv.check(ctx(rnd=1, free=1400.0), send, evals(bad_hold, ev(up, lost=2)), bad_hold)
+    assert r is not None and r.line.startswith("inv.c: refused send:1xMOABSpaced1|spaced $1000+200 eco > free $900")
+
+
+def test_c_m15_r26_robust_zomg_goes():
+    """m15 r26: the robust ZOMG $9,000 with a $14,539 send penalty against $14,264 free was refused when (c)
+    counted the penalty; the price alone fits."""
+    send = cand("send:1xZOMGSpaced1|spaced", "attack", [SendBloons("ZOMGSpaced1")], cost=9000.0, penalty=14539.0)
+    hold = ev(HOLD)
+    assert inv.check(ctx(rnd=26, free=14264.0), send, evals(hold), hold) is None
+
+
+# ---- (g) sell only when a rush is on the field ---------------------------------------------------------------------
+
+def test_g_refuses_a_sale_with_no_rush_on_our_field():
+    c = ctx([tower(4, "SpikeFactory"), tower(3, "BombTower", x=20.0)], rnd=1)
+    sell = cand("sell:4+up:#3.0->1", "compound", [SellTower(4), UpgradeTower(3, 0)], cost=250.0)
+    hold = ev(HOLD, lost=12)
+    r = inv.check(c, sell, evals(hold), hold)
+    assert r is not None and r.rule == "inv.g"
+    assert r.line == "inv.g: refused sell:4+up:#3.0->1: sells 4 with no rush on our field (hold loses 12)"
+    # a rush of his queued toward us: the sale may go
+    c_rush = ctx([tower(4, "SpikeFactory"), tower(3, "BombTower", x=20.0)], rnd=1, rush=True)
+    assert inv.check(c_rush, sell, evals(hold), hold) is None
+
+
+def test_g_exemptions_dead_hold_cycle_and_farm_sell_fund():
+    towers = [tower(4, "SpikeFactory"), tower(5, "BananaFarm", x=30.0), tower(6, "BananaFarm", x=60.0, seq=(1,))]
+    sell = cand("sell:4+up:#3.0->1", "compound", [SellTower(4), UpgradeTower(3, 0)], cost=250.0)
+    dead = ev(HOLD, lost=LIVES, dead=True)
+    assert inv.check(ctx(towers, rnd=1), sell, evals(dead), dead) is None
+    r = inv.check(ctx(towers, rnd=1, scan_trusted=False), sell, evals(dead), dead)
+    assert r is not None and r.line.endswith("(hold loses dead)")
+    hold = ev(HOLD)
+    cyc = cand("cycle:Spike", "cycle", [SellTower(4), PlaceTower("SpikeFactory", 60.0, 100.0)], is_cycle=True)
+    assert inv.check(ctx(towers, rnd=1), cyc, evals(hold), hold) is None
+    fund = cand("farm:up:6:0", "economy", [SellTower(5), UpgradeTower(6, 0)], cost=300.0)
+    assert inv.check(ctx(towers, rnd=1), fund, evals(hold), hold) is None
+    # an economy move selling a non-farm is not a sell_fund move
+    bad = cand("farm:up:6:0", "economy", [SellTower(4), UpgradeTower(6, 0)], cost=300.0)
+    r = inv.check(ctx(towers, rnd=1), bad, evals(hold), hold)
+    assert r is not None and r.rule == "inv.g"
     # an eco send is not MOAB-class
     eco = cand("send:5xRedGroup1", "eco_send", [SendBloons("RedGroup1")], cost=5000.0)
     assert inv.check(ctx(rnd=1, free=100.0), eco, evals(hold), hold) is None
@@ -196,7 +241,9 @@ def test_e_refused_past_the_pro_count():
     # a compound that sells one of them swaps within the count
     swap = cand("sell:4+new:SniperMonkey", "compound", [SellTower(4), PlaceTower("SniperMonkey", 50.0, 50.0)],
                 cost=350.0)
-    assert inv.check(c, swap, evals(hold, ev(swap)), hold) is None
+    c_rush = ctx([tower(3, "BombTower"), tower(4, "SpikeFactory", x=20.0), tower(5, "BananaFarm", x=30.0)], rnd=1,
+                 rush=True)
+    assert inv.check(c_rush, swap, evals(hold, ev(swap)), hold) is None
 
 
 # ---- (f) line source ---------------------------------------------------------------------------------------------
