@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace as NS
 
-from tests.decision.test_econ_planner import _act, _econ_player
 
 
 def _gd():
@@ -149,67 +148,6 @@ def _v_4_0(tick, fresh=None):
     vals = [E.MoveValue(E.EconMove("hold", "hold"), 1000.0), E.MoveValue(m, 22547.0)]
     return E.EconVerdict(tick=tick, round=28, best=m, values=vals, horizon_tick=tick + 2400, sig=(13, ()),
                          rate_ours=884.0, rate_his=4600.0, fresh_tick=fresh)
-
-
-def test_m15_t41055_buys_the_4_0_on_arrival_under_a_dead_forecast():
-    """t41055: 'farm:up 4-0 #1022' best now (V +21,547) arrived 988 ticks after its position (the scan's forks
-    starved the think) under a 'dead' forecast with nothing holding: the age counts from the finish tick and the
-    planner does not yield: the 4-0 is bought."""
-    from bloonsim.decision import actions as A
-
-    farm = NS(id=1022, type_name="BananaFarm", p1=3, p2=0)
-    obs = NS(tick=41055, round=28)
-    ex = NS(responding=False, fix="", holding=False)
-    dead = NS(failing=True, dead=True, lost=148, lives=148, tick=41000, leak_tick=43694, choice=None,
-              choice_lost=None, max_loss=10, searched=True)
-    p = _econ_player(_v_4_0(40067), [farm], scan_failing=True)
-    p._scan = dead
-    assert not A.econ_live(p, obs, ex) and p.spend_stats["econ_stale"] == 1  # old rule: stale (age 988)
-    p = _econ_player(_v_4_0(40067, fresh=41040), [farm], scan_failing=True)
-    p._scan = dead
-    p.threat_reserve = None
-    assert A.econ_live(p, obs, ex) and p.spend_stats.get("econ_yield_fix", 0) == 0
-    assert p.spend_stats["econ_no_yield"] == 1
-    act = _act(p, 13398.0)
-    assert A.farm_rung(p, obs, NS(line=None), act, ex) == "upgrade" and act.out[0].action.tower_id == 1022
-    assert any("econ: BananaFarm#1022 4-0 $12,500 now" in o for o in p.orders)
-
-
-def test_yield_only_to_a_fix_purchase_or_a_trusted_lethal():
-    from bloonsim.decision import actions as A
-
-    base = dict(failing=True, dead=True, lost=148, lives=148, tick=41000, max_loss=10, choice=None,
-                choice_lost=None, searched=True)
-    p = NS(behaviour={}, _pending=[])
-    assert A.econ_yield_reason(p, NS(**{**base, "leak_tick": 43694})) == ""  # dead, leak 2,694 ticks out: no
-    assert A.econ_yield_reason(p, NS(**{**base, "leak_tick": 41300})).startswith("lethal")  # trusted
-    assert A.econ_yield_reason(p, NS(**{**base, "leak_tick": 41300, "distrusted": True})) == ""
-    hold = {**base, "dead": False, "leak_tick": None, "choice": NS(label="Ace 3-0"), "choice_lost": 0}
-    assert A.econ_yield_reason(p, NS(**hold)) == "fix Ace 3-0 holds"
-    assert A.econ_yield_reason(p, NS(**{**hold, "choice_lost": 40})) == ""  # the choice does not hold
-    assert A.econ_yield_reason(NS(behaviour={}, _pending=[NS(ref="fix:Ace")]), NS(**{**hold, "choice": None})) \
-        == "fix purchase in flight"
-
-
-def test_finish_econ_counts_the_age_from_the_finish_on_an_unchanged_position():
-    from bloonsim.decision.player import SearchPlayer
-
-    def player(pos):
-        p = NS(spend_stats={}, thinks=[], orders=[], _note=lambda s: None)
-        p._econ_position = lambda obs: ("key",)
-        p._econ_launch_pos = lambda obs: pos
-        return p
-
-    launch = (((1022, "BananaFarm", 3, 0),), (), 13000.0)
-    ti = NS(fin=dict(t0=0.0, key=("key",), parts=({"total": 1.0}, {"total": 2.0}), n_max=3, launch=launch))
-    v = _v_4_0(40067)
-    p = player((launch[0], launch[1], 13398.0))  # cash moved $398 < the 4-0's $12,500
-    SearchPlayer._finish_econ(p, NS(tick=41040), ti, NS(answer=v), None)
-    assert p._econ.fresh_tick == 41040
-    v = _v_4_0(40067)
-    p = player((launch[0], ((5, "DartMonkey", 0, 0),), 13398.0))  # his board changed
-    SearchPlayer._finish_econ(p, NS(tick=41040), ti, NS(answer=v), None)
-    assert p._econ.fresh_tick == 40067
 
 
 # ---------------------------------------------------------------------------------------------- e10_match16 item 5

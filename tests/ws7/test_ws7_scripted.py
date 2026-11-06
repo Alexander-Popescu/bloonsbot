@@ -501,24 +501,6 @@ def test_eco_quota_without_a_rate_is_the_per_decision_limit():
     assert p._eco_quota_left(h.obs(round_=2)) is None
 
 
-def test_eco_quota_binds_the_margin_eco_option():
-    """``actions.EcoOneAction`` (the margin arbiter's eco option) obeys the same quota and counter."""
-    from bloonsim.decision.actions import Actuation, EcoOneAction
-    from bloonsim.players.scripted import _Budget
-
-    p = _quota_line_player()
-
-    def emit(tick, rnd):
-        act = Actuation(player=p, budget=_Budget(5000.0), out=[])
-        a = EcoOneAction(bloonsets=("RedGroup1",), choice="one", reserve=0.0, max_sends=5, open=True)
-        return len(a.emit(h.obs(tick=tick, round_=rnd, phase="in_round", cash=5000), act))
-
-    assert emit(0, 2) == 1 and emit(1000, 2) == 0 and emit(2000, 3) == 2 and emit(3000, 3) == 0
-    c = p._eco_candidate(h.obs(tick=3000, round_=3, phase="in_round", cash=5000))
-    assert c.max_sends == 0 and not c.open  # the candidate shows the used-up quota
-    assert emit(4000, 4) == 1
-
-
 def test_queue_full_rejection_backs_off():
     p = _eco_only()
     sends = p.act(h.obs(tick=0, round_=2, phase="in_round", cash=100))

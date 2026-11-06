@@ -169,20 +169,6 @@ class Line:
         return f"{self.name} [{self.map_name or 'any'}] eco: {eco}; first steps: {steps}"
 
 
-def line_diff(a: Line, b: Line) -> list[str]:
-    """What ``b`` changes against ``a`` (same build order): eco windows and every step whose triggers or slot
-    differ, e.g. ``"step 12 upgrade chip1.0: r8-9 -> r7-8"``."""
-    out: list[str] = []
-    if a.eco != b.eco:
-        out.append("eco: " + ", ".join(f"r{w.from_round}+{'' if w.policy.enabled else ' off'}"
-                                       f"{f' start r{w.policy.start_round}' if w.policy.start_round else ''}"
-                                       f"{f' keep ${w.reserve:.0f}' if w.reserve else ''}" for w in b.eco))
-    for i, (x, y) in enumerate(zip(a.build, b.build)):
-        if x != y:
-            out.append(f"step {i} {_step_label(x)} -> {_step_label(y).split('@', 1)[1]}")
-    return out
-
-
 def _step_label(s: LineStep) -> str:
     what = f"{s.kind} {s.tower or s.ref}" + (f".{s.path}" if s.kind == "upgrade" else "")
     when = f"r{s.min_round}" + (f"-{s.by_round}" if s.by_round is not None and s.by_round != s.min_round else "")
@@ -448,40 +434,6 @@ class LineMixin:
             return True
         return False
 
-    # ---- actuation for a decision layer (decision.player.SearchPlayer's spend decision): the line's own triggers,
-    # no scripted reflex (no reactive-defence alert, no scheduled rush, no power reflex) ----
-    def _line_open(self, obs: "Observation") -> tuple[int | None, bool, bool]:
-        """The line's next build step and its budget-free triggers: ``(index, open, urgent)``. ``open``: the step
-        may be bought on this decision as far as ``min_round``, ``timing`` and no pending purchase of it say
-        (``min_cash`` and the price are checked against the live budget in :meth:`_line_step`); ``urgent``: from its
-        deadline on (an unaffordable step then reserves its cost)."""
-        i = self._next_step(obs)  # type: ignore[attr-defined]
-        if i is None:
-            return None, False, False
-        s = self.cfg.build[i]  # type: ignore[attr-defined]
-        urgent = obs.round >= s.deadline()
-        if obs.round < s.min_round or any(p.step == i for p in self._pending):  # type: ignore[attr-defined]
-            return i, False, urgent
-        if s.timing == "between_rounds" and not self._between_rounds(obs):  # type: ignore[attr-defined]
-            return i, False, urgent
-        return i, True, urgent
-
-    def _line_candidate(self, obs: "Observation") -> Any:
-        """The line's next build step as a ``decision.actions.LineStepAction`` (None: no step open)."""
-        from bloonsim.decision.actions import GateRef, LineStepAction
-
-        i, open_, urgent = self._line_open(obs)
-        if i is None:
-            if self._tier4_on() and self._tier4_next(obs) is not None:  # [eco-first] the tier-4 continuation
-                return LineStepAction(index=-1, step_kind="tier4", tower="", ref="tier4", urgent=False, open=True,
-                                      gate=GateRef("line", "line:tier4", "prior"))
-            return None
-        s = self.cfg.build[i]  # type: ignore[attr-defined]
-        line = self._line
-        return LineStepAction(index=i, step_kind=s.kind, tower=s.tower, ref=s.ref, urgent=urgent, open=open_,
-                              gate=GateRef("line", f"line:{line.name}" if line is not None else "line:base",
-                                           "prior"))
-
     def _tier4_on(self) -> bool:
         b = getattr(self, "behaviour", None)
         return b is not None and bool(b.get("line.tier4_continuation", False))
@@ -502,61 +454,6 @@ class LineMixin:
         if float(obs.me.income or 0.0) < float(t4) / 3.0:
             return None
         return tid, path, price
-
-    def _line_step(self, obs: "Observation", budget: Any, out: list) -> int | None:
-        """Buy the line's next build step when its triggers allow it (``min_round``, ``timing``, ``min_cash`` before
-        its deadline; from its deadline on it is urgent: an unaffordable step reserves its cost in ``budget``).
-        Returns the step index considered (None: none open). The actuation of ``decision.actions.LineStepAction``."""
-        i, open_, urgent = self._line_open(obs)
-        if i is None and self._tier4_on():  # [eco-first] the line is done: the tier-4 continuation
-            nx = self._tier4_next(obs)
-            if nx is not None and budget.free >= float(nx[2]):
-                from bloonsim.match.actions import UpgradeTower
-
-                out.append(UpgradeTower(int(nx[0]), int(nx[1])))
-                budget.spend(float(nx[2]))
-            return None
-        if i is None or not open_:
-            return i
-        line = self._line
-        if line is not None and i < len(line.build):
-            ls = line.build[i]
-            if ls.min_cash > 0 and not urgent and budget.free < ls.min_cash:
-                return i
-        n = len(out)
-        self._buy_step(obs, i, urgent, budget, out)  # type: ignore[attr-defined]
-        if any(getattr(p, "kind", "") == "target" and getattr(p, "step", None) == i for p in out[n:]):
-            fired = getattr(self, "_target_fired", None)
-            if fired is None:
-                fired = self._target_fired = set()
-            fired.add(i)  # its one SetTargeting is out: the step fires once (_step_is_done)
-        return i
-
-    def _eco_candidate(self, obs: "Observation") -> Any:
-        """The eco window's sends at this round as a ``decision.actions.EcoSendAction`` (the window applied, as
-        :meth:`_line_eco` applies it; the ranked options of the policy as ``_eco_sends`` ranks them)."""
-        from bloonsim.decision.actions import EcoSendAction, GateRef, eco_options
-        from bloonsim.decision.behaviour import eco_sends_limit
-
-        self._apply_window(obs)
-        cfg = self.cfg  # type: ignore[attr-defined]
-        pol = cfg.eco
-        b = getattr(self, "behaviour", None)  # the decision player's behaviour (eco_choice hook); None = the policy
-        open_, options = eco_options(obs, pol, self.knowledge, behaviour=b)  # type: ignore[attr-defined]
-        limit = eco_sends_limit(pol, b)
-        left = self._eco_quota_left(obs)  # type: ignore[attr-defined]  # [pro-eco-rate] the window's quota
-        if left is not None:
-            limit = min(limit, left)
-            open_ = open_ and left > 0
-        return EcoSendAction(bloonsets=options, choice=pol.choice, reserve=float(cfg.eco_reserve),
-                             max_sends=limit, open=open_,
-                             gate=GateRef("eco", f"window:{self._line_window}", "no_hold"))
-
-    def _line_eco(self, obs: "Observation", budget: Any, out: list) -> None:
-        """The eco window of the line at this round (its policy and reserve), then the eco sends it allows. The
-        actuation of ``decision.actions.EcoSendAction``."""
-        self._apply_window(obs)
-        self._eco_sends(obs, budget, out)  # type: ignore[attr-defined]
 
 
 def tier4_target(towers: Any, knowledge: Any, eco: tuple[str, ...] = ()) -> Any:

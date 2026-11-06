@@ -120,10 +120,7 @@ def run_board(gd: Any, name: str, ms: Any, workers: int, reps: int, preset_name:
         p._vuln_think(obs, event)
         p._cycle = CycleBudget()
         p._vuln_think(obs, event, survive=True)
-        # the checkpoint schedule and one tick of the anytime loop
-        p._cycle = CycleBudget()
-        p._next_cp = 0
-        p._checkpoint_think(obs)
+        # one tick of the anytime loop
         p._cycle = CycleBudget()
         p._verdict_step(obs)
         for q in p.queries[start:]:

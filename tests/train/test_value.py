@@ -228,15 +228,6 @@ def test_behaviour_with_bundle_gives_netpolicy(tmp_path):
     assert isinstance(pol, NetPolicy) and pol.model_hash == b.fns["hold_value"].model_hash
     assert b.hooks.margin_policy() is pol
     assert b.get("arbiter.kind") == "margin" and b.get("arbiter.margin_mode") == "act"
-    # the arbiter resolves it through the hook
-    from types import SimpleNamespace
-
-    from bloonsim.decision.actions import MarginArbiter
-
-    arb = MarginArbiter()
-    assert arb.get_policy(SimpleNamespace(behaviour=b)) is pol
-    assert isinstance(MarginArbiter().get_policy(SimpleNamespace(behaviour=load_behaviour("s3_base"))),
-                      PriorityPolicy)
     # a second process loads the same hash
     code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from bloonsim.decision.behaviour import load_behaviour; "
             f"b = load_behaviour({str(p)!r}); print(b.hash, b.hooks.margin_policy().model_hash)")

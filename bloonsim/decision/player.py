@@ -41,15 +41,14 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
-from bloonsim.decision.actions import (Actuation, Arbitration, Candidates, Choice, CollectAction, FixAction, FixNeed,
-                                       GateRef, HoldAction, KillOrder, ReactionAction, SendPlanAction)
+from bloonsim.decision.actions import (Actuation, Choice, CollectAction, FixAction, FixNeed, GateRef, KillOrder,
+                                       ReactionAction, SendPlanAction)
 from bloonsim.decision.config import SearchConfig
 from bloonsim.decision.lines import LineMixin
 from bloonsim.decision.speculate import SPEC_KIND, THINK_KINDS, Speculator
 from bloonsim.decision.thinks import (KINDS, THINK_MODES, InlineRunner, ThinkContext, ThinkInput, ThinkTiming,
-                                      early_defence, pool_delta, pool_snapshot, prefer_plan_step, race_kill_tick,
-                                      run_curve, run_econ, run_kill, run_loop, run_query, run_threat, soft_native_error,
-                                      ticket)
+                                      pool_delta, pool_snapshot, race_kill_tick, run_curve, run_kill, run_loop,
+                                      run_query, run_threat, soft_native_error, ticket)
 from bloonsim.match.actions import PlaceTower, UpgradeTower
 from bloonsim.players.scripted import ScriptedPlayer, _Budget, _Pending
 
@@ -281,12 +280,6 @@ _RULE_CASH = frozenset({"insufficient_cash"})
 _RULE_SEND = frozenset({"send_locked", "modifier_locked", "unknown_send"})
 _RULE_POWER = frozenset({"power_not_ready", "power_locked", "power_no_uses"})
 _RULE_TOWER = frozenset({"no_such_tower", "not_owner"})
-
-
-def _all_free(reprs: Any) -> bool:
-    """[dec-powers-2] Every action (by repr) is a power use or a tower ability (no cash); False for none."""
-    xs = list(reprs)
-    return bool(xs) and all(x.startswith(("ActivatePower(", "UseAbility(")) for x in xs)
 
 
 def enact_key(action: Any) -> tuple[str, Any]:
@@ -762,11 +755,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self.line_planner = Planner(plans_dir=str(pdir), fallback=self.scfg.base)
             else:
                 self.line_planner = Planner(fallback=self.scfg.base)
-        #: the spend decision's arbiter over the candidate list (decision/actions.py; the behaviour's
-        #: ``arbiter.kind``; v1 ``priority``: today's seven rungs)
-        self.arbiter: Any = self.behaviour.arbiter()
-        #: [train-macro] the margin arbiter's trajectory sink (``train.traj.TrajectoryWriter``; self-play): None = none
-        self.margin_sink: Any = None
         self._init_search_state()
 
     # ------------------------------------------------------------------ lifecycle
@@ -803,10 +791,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.spend_trace: list[dict[str, Any]] = []
         #: the spend decision as candidates / choices / holds (decision/actions.py; ``DecisionRecord.candidates`` /
         #: ``choices`` rows of the decision log, scoping §2.5): one record per decision that bought or held, capped
-        #: at ``spend_trace_max``; :attr:`last_arbitration` is the latest decision's full objects
+        #: at ``spend_trace_max``
         self.spend_records: list[dict[str, Any]] = []
-        self.last_arbitration: Arbitration | None = None
-        self.last_candidates: Candidates | None = None
         #: options (ALPHAGO §2b): one row per option start and end (a kill order, a fix need, a pending kill, a
         #: save-for-kill hold) with the gating verdict and the outcome at termination; capped at ``spend_trace_max``
         self.option_log: list[dict[str, Any]] = []
@@ -931,7 +917,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: verdicts of its report period (option key, report tick, our board), the calendar round of the last
         #: ``threat_schedule="checkpoints"`` think
         self._last_vuln_report: Any = None
-        self._gate_cache: dict[tuple, Any] = {}
         self._threat_cp_round: int | None = None
         #: [train-optype-hooks] the opponent-type posterior (behaviour ``optype.enabled``: ``optype.TypePosterior``,
         #: updated once per threat think), its per-match ``TypeTracker`` (every observation) and the kill grant of
@@ -1016,8 +1001,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._farm1_bought = None
         self._fix_lethal: dict[str, bool] = {}
         self._farm1_reserve_noted: set[tuple[str, int]] = set()
-        if hasattr(self.arbiter, "reset"):  # [train-macro] the margin arbiter's running option
-            self.arbiter.reset()
         if self.think_runner is None or isinstance(self.think_runner, InlineRunner):
             self.think_runner = InlineRunner(deferred=self._deferred)
         else:  # a live runner kept across matches: nothing of the last match is applied
@@ -1407,8 +1390,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 # [dec-defence] the field survival scan: every decision, before the reactions and every think (its
                 # search is a priority-0 think; its need outranks the threat thinks' and is due now)
                 self._scan_step(obs)
-                if not self._plan_v2:
-                    self._econ_step(obs)  # [econ] the economy planner's think (priority 2, after the scan)
                 # order on a rush event (DESIGN.md "Rush events and reaction cadence"): 1. the armed reactions fire
                 # on this decision (the policy saw the wave: no think is waited for); 2. the vulnerability re-check
                 # against the wave on the field; 3. the kill think on the opponent's lowered cash
@@ -1451,9 +1432,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._verdict_step(obs, event)  # invalidation, the anytime loop, the cached verdicts' orders
                 if self._cycle is not None and self._cycle.spent:
                     self.cycle_log.append((obs.tick, tuple(self._cycle.spent)))
-                if not self._plan_v2:  # [overhaul v2] no kill authority outside the planner
-                    self._counter_step(obs)
-                    self._kill_pending_step(obs)
                 self._spec_step(obs)  # [speculate] after every triggered think's launch: idle workers only
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
                 from bloonsim.decision.forkpool import ForkPoolError
@@ -1468,11 +1446,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 else:
                     self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
                     self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
-        if self.scfg.checkpoint_reserve and self._match is not None and not self._plan_v2:
-            try:
-                self._checkpoint_think(obs)
-            except Exception as e:  # noqa: BLE001 - robustness: no reserve rather than no player
-                self._note(f"tick {obs.tick}: checkpoints failed: {type(e).__name__}: {e}")
         out = self._spend(obs, react, react_costs)  # the one purchase path
         out.extend(self._book_targeting_pending(obs))  # the book picks' targeting modes (behaviour switch; no cash)
         out.extend(self._targeting_pending(obs))  # [T11] the engine's best mode / flight path after a buy shows
@@ -1893,133 +1866,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         need = self._need
         return need is not None and need.source in ("event", "scan")  # [dec-defence] the scan's need: field bloons
 
-    # ---- [dec-eco-target] the eco floor's income target (behaviour key ``eco.target``) ----
-    def _eco_target(self) -> str | None:
-        """The behaviour key ``eco.target`` (``"p25"`` / ``"p50"`` / ``"p75"``; None when absent or empty)."""
-        b = getattr(self, "behaviour", None)
-        v = b.get("eco.target") if b is not None else None
-        return str(v) if v else None
-
-    def _target_income(self, r: int) -> float | None:
-        """``target_income(r)``: the pro income curve (``decision/income_curve.json``) at the start of round ``r``
-        for the key's quantile, flat from the file's ``flat_from_round`` on; None when the key is off."""
-        q = self._eco_target()
-        if q is None:
-            return None
-        from bloonsim.decision.income_curve import load_income_curve, target_income
-
-        return target_income(load_income_curve(), q, int(r))
-
-    def _eco_target_deficit(self, obs: "Observation", gain: float | None, extra: Sequence[Any] = ()) -> int | None:
-        """The eco sends needed to bring our income up to ``target_income(round + 1)``: ``ceil((target - income) /
-        gain)``, 0 when the income is at or above it; None when the key is off, the income is unknown or ``gain`` (the
-        ``income_change`` of the send the floor would make) is not positive. ``income`` counts the sends issued but
-        not yet acknowledged (``_pending`` and ``extra``, this decision's out list): their income is not in the
-        Observation yet, and the deficit must not be paid twice."""
-        target = self._target_income(int(obs.round) + 1)
-        if target is None or obs.me.income is None:
-            return None
-        menu = {o.bloonset: o for o in obs.send_menu}
-        income = float(obs.me.income)
-        for q in (*self._pending, *extra):
-            if q.kind == "send":
-                o = menu.get(getattr(q.action, "bloonset", ""))
-                if o is not None:
-                    income += float(o.income_change)
-        if income >= target:
-            return 0
-        if gain is None or gain <= 0:
-            return None
-        return int(math.ceil((target - income) / float(gain) - 1e-9))
-
-    def _eco_target_send(self, obs: "Observation") -> Any:
-        """The window-off floor's send (design §3.2): the pros' modal send of the round (``eco_send`` of the curve
-        file) when it is unlocked and passes ``min_eco_per_dollar`` (the behaviour's ``eco_choice`` value, else the
-        window policy's); otherwise the unlocked option with the highest ``income_change / cost`` passing it (menu
-        order on ties). None: no option passes."""
-        from bloonsim.decision.income_curve import eco_send, load_income_curve
-
-        b = getattr(self, "behaviour", None)
-        v = b.get("eco_choice.min_eco_per_dollar") if b is not None else None
-        ratio = float(v) if v is not None else float(self.cfg.eco.min_eco_per_dollar)
-        ok = [o for o in obs.send_menu if o.unlocked and o.cost > 0 and o.income_change > 0
-              and o.income_change / o.cost >= ratio]
-        if not ok:
-            return None
-        modal = eco_send(load_income_curve(), int(obs.round))
-        hit = next((o for o in ok if o.bloonset == modal), None)
-        if hit is not None:
-            return hit
-        best = max(o.income_change / o.cost for o in ok)
-        return next(o for o in ok if o.income_change / o.cost == best)
-
-    def _candidates(self, obs: "Observation", react: Sequence[Any], react_costs: Sequence[float]) -> Candidates:
-        """The macro actions this decision can choose from (scoping §2.1): the reaction policy's actions, the fix
-        need, the kill order, the save-for-kill hold, the line's next step, the eco reserves (R(t), a pending kill)
-        and the eco window's sends, the banana collection. Listing changes no state except the eco window's
-        application (``_apply_window``: idempotent, the eco rung applies it again)."""
-        cfg = self.scfg
-        c = Candidates()
-        c.reaction = ReactionAction.of(react, react_costs)
-        if self._need is not None:
-            c.fix = FixAction.of(self._need, int(cfg.fix_lead_ticks))
-        if self._kill is not None:
-            c.send = SendPlanAction.of(self._kill)
-        h = self._kill_hold
-        if h is not None:
-            c.kill_hold = self._kill_hold_action(h)
-        c.line = self._line_candidate(obs)
-        reserves: list[HoldAction] = []  # the eco rung's reserves (a zero reserve changes nothing: not listed)
-        if cfg.checkpoint_reserve:
-            r = float(self._checkpoint_reserve(obs))
-            if r > 0.0:
-                reserves.append(HoldAction(amount=r, until=None, reason="reserve", source="R(t)",
-                                           gate=GateRef("fix", "checkpoints", "schedule")))
-        kp = self._kill_pending
-        if kp is not None:
-            r = float(self._kill_pending_reserve(obs))
-            if r > 0.0:
-                reserves.append(HoldAction(amount=r, until=int(kp["expires"]), reason="pending",
-                                           source=str(kp["plan"].key), gate=kp.get("gate")))
-        if self.behaviour.get("counter.reserve", False):  # [train-counter] the counter table's reserve
-            h = self._counter_reserve(obs)
-            if h is not None:
-                reserves.append(h)
-        c.reserves = tuple(reserves)
-        c.eco = self._eco_candidate(obs)
-        if c.line is not None or c.eco is not None:
-            why = self._scan_hold_reason()
-            if why:  # [dec-defence] the board dies to the field: no line step, no eco before the defence is in
-                c.line = c.eco = None
-                self.spend_stats["scan_held"] = self.spend_stats.get("scan_held", 0) + 1
-        if self.cfg.collect_bananas:
-            c.collect = CollectAction(n=len(obs.my_board.collectables or ()))
-        return c
-
-    def _kill_hold_action(self, h: dict[str, Any]) -> HoldAction:
-        level = int(h["level"])
-        return HoldAction(amount=float(h["cost"]), until=int(h["expires"]), reason="kill", source=str(h["key"]),
-                          gate=h.get("gate") or GateRef("curve", f"curve@t{h['created']}", "robust"),
-                          text=f"kill {h['key']} ${h['cost']:.0f} ({level} payout{'s' if level != 1 else ''})")
-
-    def _record_decision(self, obs: "Observation", cash: float, cands: Candidates, res: Arbitration) -> None:
-        """One :attr:`spend_records` row (``DecisionRecord.candidates`` / ``choices`` / ``holds``) for a decision
-        that bought something or held cash (the ``spend_trace`` rule: one record per trace record). With a decision
-        log the row of every decision is also kept in ``_arb_rec`` (uncapped; the log reads it for the decision of
-        this tick)."""
-        bought = [c for c in res.choices if c.action.kind != "collect"]
-        keep = bool(bought or res.held_text or res.eco_held) and len(self.spend_records) < self.scfg.spend_trace_max
-        if not keep and self.log is None:
-            return
-        row = {"tick": int(obs.tick), "round": int(obs.round), "cash": round(float(cash), 2),
-               "candidates": cands.rows(obs, self.knowledge), "arbiter": getattr(self.arbiter, "name", "?")}
-        row.update(res.rows())
-        if self.optype is not None:  # [train-optype-hooks] the decision record's optype group (declog)
-            row["optype"] = self._optype_record()
-        self._arb_rec = row
-        if keep:
-            self.spend_records.append(row)
-
     def _option_row(self, obs: "Observation", event: str, kind: str, key: str, gate: GateRef | None,
                     outcome: str = "", cost: float | None = None, params: dict[str, Any] | None = None) -> None:
         """One :attr:`option_log` row (ALPHAGO §2b): an option's start (with its gating verdict and ``params``, the
@@ -2100,59 +1946,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             # can afford it) is due on this decision (the latest safe moment has come)
             need.needed_by = min(int(need.needed_by), int(obs.tick) + int(self.scfg.fix_lead_ticks))
             self.orders.append(f"t{obs.tick} r{obs.round} fix due {need.cand.label}: rush event")
-
-    def _fix_step(self, obs: "Observation", act: Actuation) -> str:
-        """The fix need's part of the spend decision (rung 2): "" (none), "hold" (not due yet: a :class:`HoldAction`
-        of its cost less our income until the due tick) or "buy" (due: bought as cash allows, :meth:`_buy_need`).
-        [dec-reactions] First the need's next part is checked against the enactor's results
-        (:meth:`_enact_patch_need`: another spot, another tower, or the need dropped)."""
-        if self._need is not None and self.enact.active:
-            self._enact_patch_need(obs)
-        need = self._need
-        if need is None:
-            return ""
-        now = int(obs.tick)
-        if now > need.expires:
-            self._drop_need(obs, "expired")
-            return ""
-        if need.state == "react":  # [dec-threat-classes] armed for the send: no hold, no buy until a rush event
-            return ""
-        if self._farm1_keeps_reserve(obs, need):  # [E10 match 16] farm #1 first while the real field holds
-            return ""
-        if self._need_kept_hold(obs, need, act):  # [scan.need_keep_rush] a reserve while the scan holds
-            self.spend_stats["need_kept_held"] = self.spend_stats.get("need_kept_held", 0) + 1
-            return "hold"
-        fa = FixAction.of(need, int(self.scfg.fix_lead_ticks))
-        due = fa.due
-        if now < due:  # [E10 match 19] a held need is due now when the real field's scan fails and the cash covers it
-            from bloonsim.decision.actions import scan_holds_field
-
-            cur = getattr(self, "_scan", None)
-            left = float(need.cand.cost) - float(need.spent)
-            if (cur is not None and not getattr(cur, "error", "") and (bool(cur.failing) or bool(cur.dead))
-                    and now - int(cur.tick) <= 2 * int(self._scan_param("refresh_ticks", 300))
-                    and scan_holds_field(self, obs) is None and float(act.budget.free) + 1e-9 >= left):
-                if need.state != "buy":
-                    need.state = "buy"
-                    self.spend_stats["fix_due_early"] = self.spend_stats.get("fix_due_early", 0) + 1
-                    self.orders.append(f"t{now} r{obs.round} fix due early {need.cand.label} ${need.cand.cost:.0f}: "
-                                       f"the scan fails (loses {cur.lost} of {cur.lives}) and the cash covers it "
-                                       f"(needed by t{need.needed_by})")
-                due = now
-        if now < due:
-            act.hold(fa.hold(obs, self._payouts_until(now, due)))
-            if need.state != "hold":
-                need.state = "hold"
-                self.orders.append(f"t{now} r{obs.round} fix hold {need.cand.label} ${need.cand.cost:.0f} until "
-                                   f"t{due} (needed by t{need.needed_by})")
-            self.spend_stats["fix_held"] += 1
-            return "hold"
-        if need.state != "buy":
-            need.state = "buy"
-            self.orders.append(f"t{now} r{obs.round} defend {need.cand.label} ${need.cand.cost:.0f} "
-                               f"({need.source}, needed by t{need.needed_by})")
-        self._buy_need(obs, act)
-        return "buy"
 
     def _react_reserve(self, obs: "Observation", cand: Any, plans: Sequence[str]) -> None:
         """[eco-first] Behaviour key ``threat.react_reserve`` (pro.json on): a threat fix whose reactive purchase is
@@ -2315,19 +2108,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._need_kept = key
         return True
 
-    def _need_kept_hold(self, obs: "Observation", need: Any, act: Actuation) -> bool:
-        """[scan.need_keep_rush] The kept scan need while the scan still holds: its cost left is held (reason
-        ``need``: no eco / line step from that cash), nothing bought. False: not kept, or the scan fails again."""
-        if getattr(self, "_need_kept", None) != (str(need.cand.label), int(need.created)):
-            return False
-        cur = getattr(self, "_scan", None)
-        if cur is None or bool(getattr(cur, "failing", True)):
-            self._need_kept = None
-            return False
-        left = max(0.0, float(need.cand.cost) - float(need.spent))
-        act.hold(HoldAction(amount=left, until=None, reason="need", source=str(need.cand.label), gate=need.gate))
-        return True
-
     def _needed_by(self, obs: "Observation", failing: Sequence[Any]) -> int:
         """The tick a fix for ``failing`` (vulnerability-report plans) is needed by: the earliest first purchase of
         those plans at their failing start offset (the opponent can commit the rush from then on; a rush already
@@ -2341,80 +2121,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             else:
                 ticks.append(int(p.purchase_ticks[0]) + int(o.offset if o is not None else 0))
         return min(ticks) if ticks else int(obs.tick)
-
-    # ------------------------------------------------------------------ save for a kill (the kill curve's hold)
-    def _survives_hold(self, obs: "Observation") -> bool:
-        """The vulnerability side allows holding cash for a kill: no fix need, no no-fix danger, no rush response,
-        and the latest report held (``safe``, or every failing plan accepted by the early rule); with the defence
-        off there is no report to wait for."""
-        if (self._need is not None and self._need.state != "react") or obs.tick <= self._danger_until:
-            return False
-        if self.reactions is not None and self.reactions.responding_at(obs.tick):
-            return False
-        if not self.scfg.defence:
-            return True
-        return self._threat_status in ("safe", "accept")
-
-    def _save_for_kill(self, obs: "Observation", act: Actuation, apply: bool = True) -> HoldAction | None:
-        """The save-for-kill hold (rung 4): None (none, or dropped now) or the :class:`HoldAction` applied. While
-        held its cost is reserved (no eco, no line step from that cash); once our free cash pays it the kill think
-        runs at once with the held plan first (:meth:`_kill_gate_check`), and the hold ends with that think's
-        result.
-
-        [train-macro] ``apply=False``: the conditions only (the option's start row, the drops); the hold is offered
-        (returned, not applied) and :meth:`_hold_for_kill` applies it (the release, the statistics, the budget
-        hold). ``apply=True`` is both back to back: the call before the split."""
-        h = self._kill_hold
-        if h is None:
-            return None
-        now = int(obs.tick)
-        if not h.get("opt"):  # the option's start row (the hold is created by the kill curve think)
-            h["opt"] = True
-            h.setdefault("gate", GateRef("curve", f"curve@t{h['created']}", "robust"))
-            self._option_row(obs, "start", "hold", f"hold:kill:{h['key']}", h["gate"],
-                             f"robust kill in {h['level']} payouts, ready t{h['ready']}", h["cost"])
-        why = ""
-        if self._kill is not None or self._counter is not None or self._kill_pending is not None:
-            why = "another kill is out"
-        elif self._kill_pending_sig(obs) != h["sig"]:
-            why = "opponent board changed"
-        elif now > h["expires"]:
-            why = "cash not there in time"
-        elif not self._survives_hold(obs):
-            why = "the vulnerability report does not clear the hold"
-        if why:
-            self._drop_kill_hold(obs, why)
-            return None
-        if not apply:
-            return self._kill_hold_action(h)
-        return self._hold_for_kill(obs, act)
-
-    def _hold_for_kill(self, obs: "Observation", act: Actuation) -> HoldAction | None:
-        """Apply the offered save-for-kill hold (:meth:`_save_for_kill` checked it on this decision): the release
-        once our free cash pays it, the statistics, the :class:`HoldAction` on the budget."""
-        h = self._kill_hold
-        if h is None:
-            return None
-        now = int(obs.tick)
-        free = act.budget.free
-        if not h.get("released") and free >= float(h["cost"]) - 1e-9:
-            h["released"] = now
-            self._next_kill = now  # the kill think on the next decision, the held plan first
-            self._kill_sig = None
-            self.spend_stats["kill_released"] += 1
-            self.orders.append(f"t{now} r{obs.round} save-for-kill release {h['key']} ${h['cost']:.0f}: cash there "
-                               f"(held from t{h['created']})")
-        self.spend_stats["kill_held"] += 1
-        return act.hold(self._kill_hold_action(h))
-
-    def _drop_kill_hold(self, obs: "Observation", why: str) -> None:
-        h, self._kill_hold = self._kill_hold, None
-        if h is not None:
-            self.spend_stats["kill_hold_dropped"] += 1
-            self.orders.append(f"t{obs.tick} r{obs.round} save-for-kill dropped {h['key']}: {why}")
-            if h.get("opt"):
-                self._option_row(obs, "end", "hold", f"hold:kill:{h['key']}", h.get("gate"), f"dropped: {why}",
-                                 h["cost"])
 
     # ------------------------------------------------------------------ thinks
     def _belief(self, consumer: str = "vuln") -> Any:
@@ -2916,45 +2622,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                + (f" (global lock {lock:.1f}s)" if lock > 0 else "") + f"; his {txt(cur['them'])}")
         self._power_prev, self._power_ready = cur, ready
 
-    def _eco_boost(self, obs: "Observation", out: Sequence[Any] = (), react: Sequence[Any] = ()) -> str | None:
-        """[dec-powers-2] The eco policy's Eco Boost (behaviour ``eco.boost``): the power to fire now, or None.
-
-        Pro data (``power_use.json`` ``eco_boost``, 285 pro matches: 457 uses by 166 holders, Super Eco Boost 303,
-        Dual 139): the n-th use comes at round p50 4 / 7 / 10 (p25 3 / 5 / 7), with $459 / $620 / $760 cash on hand
-        and $262 / $302 / $380 income (p50), 49 s apart (p50), 40% of them inside a rush window against the user. The
-        family adds k x the round number to the income for the rest of the match (k = 4 / 5 / 6 / 3, Eco / Improved /
-        Super / Dual; ``engine.tasks.powers_economy``) and costs no cash, so the gain over its duration
-        (k x round per payout, every payout left) is always above its cost; what it can cost is the 4 s global power
-        lock against a defensive power. The rule: our Eco Boost family power with a use left, off cooldown, no global
-        lock and no power pending or issued this decision; the round at least the pros' p50 round of this use; not
-        in danger (no failing survival scan, no fix need, no reaction this decision, lives at the scan's floor or
-        above). One ``eco boost:`` order line per use."""
-        if not self.behaviour.get("eco.boost", False):
-            return None
-        from bloonsim.decision import power_use as PU
-
-        pv = next((p for p in (obs.me.powers or ()) if p.power in PU.ECO_BOOSTS), None)
-        if pv is None or int(pv.uses_left) <= 0 or float(pv.ready_in) > 0.0:
-            return None
-        if self._power_lock_left(obs) > 0.0 or self._pending_kind("power") or any(
-                getattr(p, "kind", "") == "power" for p in out):
-            return None
-        pd = self._gd_().powers.get(pv.power)
-        count = int(pd.count) if pd is not None and pd.count else 3
-        ordinal = max(0, count - int(pv.uses_left)) + 1
-        rnd = int(obs.round)
-        at = PU.eco_boost_round(ordinal)
-        if at is None or rnd < at:
-            return None
-        cur = self._scan
-        if (cur is not None and cur.failing) or self._need is not None or react \
-                or int(obs.me.lives or 0) < self._power_lives_floor():
-            return None
-        k = PU.ECO_BOOST_PER_ROUND.get(pv.power, 0.0)
-        self.orders.append(f"t{obs.tick} r{rnd} eco boost: {pv.power.split('_', 1)[-1]} use {ordinal} of {count} "
-                           f"(the pros' p50 round {at}): income +${k * rnd:.0f} a payout for the rest of the match")
-        return pv.power
-
     def _power_lock_left(self, obs: "Observation") -> float:
         """Seconds of the rules' global power lock left after our last power use (0 when none is known)."""
         t = getattr(self, "_power_used_tick", None)
@@ -3365,31 +3032,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             left = hi
         s = min(hi, max(lo, max(0.0, left) + float(self._scan_param("tail_s", 20.0))))
         return max(1, int(round(s / dt)))
-
-    def _scan_hold_reason(self) -> str:
-        """Why the spend decision makes no line step and no eco send now: the latest forecast fails and its
-        defence is being searched, bought, or waiting for its result ("" otherwise, the scan off included).
-
-        [dec-powers-2] A defence that costs no cash (a power use / tower abilities, the scan's free holds) holds
-        nothing: the hold keeps cash for the purchase, and a power use waiting for its acknowledgement (up to the
-        pending timeout, 600 ticks) held every send and line step behind it (planted match-3 replay: three Glue
-        needs in rounds 1-2 kept the sends back for 1,800 ticks, ``test_match3_replay_never_repeats_the_failed_click``).
-        """
-        cur = self._scan
-        if cur is None or not cur.failing or not self._scan_on():
-            return ""
-        need = self._need
-        if need is not None and need.source == "scan":
-            return "" if _all_free(repr(a) for a in need.cand.actions) else "buy"
-        if self._scan_distrusted():  # [scan.distrust_dead] an uncertain dead forecast holds no cash for its search
-            return ""
-        if self._scan_busy:
-            return "search"
-        if self._scan_sig is not None:
-            waiting = self._scan_waiting(self._scan_sig)
-            if waiting and not _all_free(waiting):
-                return "wait"
-        return ""
 
     def _scan_track(self, obs: "Observation", cur: Any) -> None:
         """[scan.distrust_dead] (e10_match15_ceramic: "loses 52 of 52 (dead)" on the natural rounds 26-29, 304 of 380
@@ -3967,231 +3609,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if len(self.kill_curve) < cfg.kill_trace_max:
             self.kill_curve.append(rec)
 
-    # ------------------------------------------------------------------ the economy planner (decision/econ.py)
-    def _econ_knobs(self) -> dict[str, Any]:
-        from bloonsim.decision.econ import DEFAULTS, knob
-
-        return {name: knob(self.behaviour, name) for name in DEFAULTS}
-
-    def _econ_on(self) -> bool:
-        b = getattr(self, "behaviour", None)
-        return bool(b is not None and b.get("econ.on", False)) and bool(self.searching) and self._forks is not None
-
-    def _econ_busy(self) -> bool:
-        return any(t.kind == "econ" for t, _i, _f in self._think_pending.values())
-
-    def _econ_position(self, obs: "Observation") -> tuple:
-        """The planner's position key (§1.1 cadence): the round, our board (id, type, tiers), our income, the
-        pending purchases, the scan's signature. A verdict is reused while it holds (0 forks)."""
-        towers = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in self._my_towers(obs)))
-        pend = tuple(sorted(repr(p.action) for p in self._pending if p.kind in ("place", "upgrade", "sell")))
-        return (int(obs.round), towers, round(float(obs.me.income or 0.0), 1), pend, self._scan_sig)
-
-    def _econ_step(self, obs: "Observation") -> None:
-        """The economy planner's think (``econ``, priority 2, periodic; ECONOMY_PLANNER §1.1): at most every
-        ``econ.period_ticks`` and only when the position changed (:meth:`_econ_position`) or the verdict reached
-        ``econ.max_age_ticks``; never while the scan fails (the fix rung owns the cash) or one is in flight."""
-        if not self._econ_on() or int(obs.round) < 1 or obs.match_over or self._econ_busy():
-            return
-        k = self._econ_knobs()
-        now = int(obs.tick)
-        last = self._econ_launched
-        if last is not None and now - int(last) < int(k["period_ticks"]):
-            return
-        key = self._econ_position(obs)
-        v = self._econ
-        from bloonsim.decision.actions import econ_fresh_tick, econ_yield_reason, scan_freezes_eco
-
-        if v is not None and key == self._econ_key and now - econ_fresh_tick(v) < int(k["max_age_ticks"]):
-            self.spend_stats["econ_cache_hits"] = self.spend_stats.get("econ_cache_hits", 0) + 1
-            return
-        # [e10_match15 fix 7] a failing scan stops the think only when the planner would yield to it (a fix
-        # purchase or a trusted lethal forecast): a dead forecast with nothing holding keeps the planner thinking
-        if scan_freezes_eco(self) and econ_yield_reason(self, getattr(self, "_scan", None)):
-            return
-        belief = self._belief()
-        if self._native_refusal(belief) is not None:
-            return
-        got = self._prep_econ(obs, belief, k)
-        if got is None:
-            return
-        self._econ_key, self._econ_launched = key, now
-        self._launch(obs, got[0], got[1], run_econ, self._finish_econ)
-
-    def _prep_econ(self, obs: "Observation", belief: Any, k: dict[str, Any]) -> tuple[Any, ThinkInput] | None:
-        """The planner's frozen input (``econ.EconInput``): our farms and their next tiers priced by the engine's
-        quote, farm #k+1 at the enactor's spot (``econ.max_farms``, lifted to his farm count while his economy rate
-        is ahead: ``econ.match_his_farms``), the free cash (cash less pending), the reserves (threat reserve + kill
-        due / order), the eco rung's real send and quota (the window's first option and its quota, else the
-        income target's send and deficit: design §6 (e)), the scan's max loss, both economy rates."""
-        from bloonsim.decision import econ as E
-        from bloonsim.decision.actions import _kill_order_cost, kill_due_reserve
-        from bloonsim.decision.behaviour import eco_sends_limit
-
-        gd = self._gd_()
-        me, rnd, tick = int(obs.player), int(obs.round), int(obs.tick)
-        eco_types = set(self.cfg.defence.economy_towers)
-        mine = list(self._my_towers(obs))
-        towers = {t.id: t for t in mine}
-        farms = tuple((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in sorted(mine, key=lambda t: t.id)
-                      if t.type_name in eco_types and getattr(t, "kind", "tower") == "tower")
-        cash = float(obs.me.cash or 0.0)
-        free = cash - sum(float(p.cost) for p in self._pending)
-        tr = self.threat_reserve
-        thr = float(getattr(tr, "amount", 0.0) or 0.0) if tr is not None else 0.0
-        if tr is not None and getattr(tr, "round_", None) is not None and rnd > int(tr.round_):
-            thr = 0.0
-        reserves = thr + max(kill_due_reserve(self), _kill_order_cost(self))
-        ours = E.economy_parts(mine, obs.me.income, gd, rnd)
-        his = E.economy_parts(obs.opponent_board.towers, obs.opponent.income, gd, rnd)
-        his_farms = int(his["farm_count"])
-        seen = getattr(self, "_econ_round_farms", None)
-        if seen is None or int(seen[0]) != rnd:
-            seen = self._econ_round_farms = (rnd, len(farms))
-        n_max = E.max_farms_for(k, ours["total"], his["total"], his_farms, rnd=rnd, own=len(farms),
-                                placed_this_round=len(farms) > int(seen[1]))
-        place = None
-        tower = "BananaFarm" if "BananaFarm" in eco_types else (sorted(eco_types)[0] if eco_types else None)
-        loadout = tuple(getattr(self.info, "my_towers", None) or ())
-        if tower is not None and tower in loadout and len(farms) < n_max:
-            cost = self.knowledge.place_cost(tower)
-            spot = self._enact_spot(obs, tower) if cost is not None else None
-            if spot is not None:
-                place = (tower, float(cost), PlaceTower(tower, float(spot[0]), float(spot[1])))
-
-        def cost_of(a: Any) -> float | None:
-            try:
-                c = self._action_cost(obs, a, towers)
-            except Exception:  # noqa: BLE001 - an unpriced tier: not a candidate
-                return None
-            return float(c) if c is not None else None
-
-        def tier_cost(typ: str, path: int, tier: int) -> float | None:
-            try:
-                c = self.knowledge.upgrade_cost(typ, int(path), int(tier))
-            except Exception:  # noqa: BLE001 - an unpriced tier: no bank chain
-                return None
-            return float(c) if c is not None else None
-
-        try:
-            from bloonsim.decision.reactions import sell_values
-
-            sells = dict(sell_values(belief, gd, me))  # engine.towers.sell_value of our eco towers
-        except Exception as e:  # noqa: BLE001 - no sell prices: no sell-to-fund move
-            self._note(f"tick {tick}: econ sell values: {type(e).__name__}: {e}")
-            sells = {}
-
-        def sell_of(tid: int) -> float | None:
-            return sells.get(int(tid))
-
-        moves = E.candidates(farms, cost_of=cost_of, place=place, max_farms=n_max, max_moves=int(k["max_moves"]),
-                             bank=bool(k["bank"]), tier_cost=tier_cost if k.get("bank_chain", True) else None,
-                             sell_of=sell_of if k.get("sell_fund", True) else None, free=free, reserves=reserves)
-        eco, quota = None, 0
-        try:
-            menu = {o.bloonset: o for o in obs.send_menu}
-            c = self._eco_candidate(obs)
-            opt = None
-            if c is not None and c.bloonsets and c.open:
-                opt, quota = menu.get(c.bloonsets[0]), int(c.max_sends)
-            if self._eco_target() is not None:
-                t_opt = opt if opt is not None else self._eco_target_send(obs)
-                gain = float(t_opt.income_change) if t_opt is not None else None
-                deficit = int(self._eco_target_deficit(obs, gain) or 0)
-                quota = min(max(quota, deficit), int(eco_sends_limit(self.cfg.eco, self.behaviour)))
-                opt = t_opt
-            if opt is not None and float(opt.cost) > 0 and quota > 0:
-                eco = (str(opt.bloonset), float(opt.cost), float(opt.income_change))
-        except Exception as e:  # noqa: BLE001 - the planner without an eco candidate
-            self._note(f"tick {tick}: econ eco candidate: {type(e).__name__}: {e}")
-        pl = belief.players[me]
-        lat = int(self.scfg.latency_ticks)
-        inp = E.EconInput(tick=tick, round=rnd, me=me, cash=cash, free=free, reserves=reserves,
-                          income=float(obs.me.income or 0.0), income_mult=float(getattr(pl, "income_multiplier", 1.0)),
-                          farms=farms, moves=tuple(moves), eco=eco, eco_quota=int(quota),
-                          max_loss=int(self._scan_max_loss(rnd)), knobs=dict(k), latency=lat + int(k["enact_ticks"]),
-                          rate_ours=round(ours["total"], 1), rate_his=round(his["total"], 1),
-                          banks=self._econ_banks(obs, k))
-        tk = ticket("econ", tick, tick + lat)
-        ti = ThinkInput(kind="econ", tick=tick, round=rnd, state=belief, qkind="ECON",
-                        params={"inp": inp, "strip_attacker": bool(self.scfg.strip_other)}, budget=None,
-                        applies_at=tick + lat,
-                        fin=dict(t0=time.perf_counter(), key=self._econ_position(obs), parts=(ours, his), n_max=n_max,
-                                 launch=self._econ_launch_pos(obs)))
-        return tk, ti
-
-    def _econ_banks(self, obs: "Observation", k: dict[str, Any]) -> tuple[tuple[int, float], ...]:
-        """[econ.withdraw] Our banks' balances for the planner (the ledger's lower bound); () with the knob off."""
-        from bloonsim.decision.actions import bank_ledger, withdraw_on
-
-        if not k.get("withdraw") or not withdraw_on(self):
-            return ()
-
-        try:
-            return tuple(sorted(bank_ledger(self, obs).balances.items()))
-        except Exception as e:  # noqa: BLE001 - no balances: no withdraw candidate
-            self._note(f"tick {obs.tick}: econ banks: {type(e).__name__}: {e}")
-            return ()
-
-    def _econ_launch_pos(self, obs: "Observation") -> tuple:
-        """[e10_match15 t41055] The position a verdict's freshness compares: our board, his board, our cash."""
-        mine = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2)) for t in self._my_towers(obs)))
-        try:
-            his = tuple(sorted((int(t.id), str(t.type_name), int(t.p1), int(t.p2))
-                               for t in (obs.opponent_board.towers or ())))
-        except Exception:  # noqa: BLE001 - a hidden / partial board
-            his = None
-        return mine, his, float(obs.me.cash or 0.0)
-
-    def _finish_econ(self, obs: "Observation", inp: ThinkInput, out: Any, tm: Any) -> None:
-        """The planner's verdict: ``self._econ`` (with its position key), the statistics, the ``ThinkRecord`` with the
-        declog fields (§4), one order line with both economy rates."""
-        v = out.answer
-        f = inp.fin
-        v.sig = self._econ_position(obs) if f.get("key") is None else f["key"]
-        # [e10_match15 t41055] a think that ran past max_age_ticks (the scan's forks starve it) was stale on arrival
-        # ("stale (age 988)": farm:up 4-0 #1022 best "now", never bought): on an unchanged position (our board, his
-        # board, our cash within the best move's price) its age counts from this finish tick
-        launch = f.get("launch")
-        v.fresh_tick = int(v.tick)
-        if launch is not None:
-            try:
-                now = self._econ_launch_pos(obs)
-                if (now[0] == launch[0] and now[1] == launch[1]
-                        and abs(float(now[2]) - float(launch[2])) <= max(float(v.best.cost), 1.0)):
-                    v.fresh_tick = max(int(v.tick), int(obs.tick))
-            except Exception as e:  # noqa: BLE001 - the position tick then
-                self._note(f"tick {obs.tick}: econ fresh: {type(e).__name__}: {e}")
-        self._econ = v
-        st = self.spend_stats
-        st["econ_thinks"] = st.get("econ_thinks", 0) + 1
-        st["econ_forks"] = st.get("econ_forks", 0) + int(v.forks)
-        best = v.value_of(v.best.key)
-        eco_v, hold_v = v.value_of("eco"), v.value_of("hold")
-        ours, his = f["parts"]
-        outcome = (f"econ best {v.best.key} ${v.best.cost:.0f} {best if best is None else round(best)} "
-                   f"({v.forks} forks)")
-        row = {"tick": int(v.tick), "round": int(v.round), "forks": int(v.forks), "answer": v.answer(),
-               "verdict": "best:" + v.best.key, "cash": round(v.cash, 2), "income": round(v.income, 2),
-               "free": round(v.free, 2), "reserves": round(v.reserves, 2), "horizon_tick": int(v.horizon_tick),
-               "eco_send": v.eco_send, "eco_quota": int(v.eco_quota), "max_farms": int(f["n_max"]),
-               "economy_us": round(ours["total"], 1), "economy_them": round(his["total"], 1),
-               "economy_us_parts": {a: round(b, 1) for a, b in ours.items()},
-               "economy_them_parts": {a: round(b, 1) for a, b in his.items()},
-               "margin_eco": None if best is None or eco_v is None else round(best - eco_v, 1),
-               "margin_hold": None if best is None or hold_v is None else round(best - hold_v, 1),
-               "moves": [mv.as_dict() for mv in v.values]}
-        wall = (tm.run_ms / 1000.0) if tm is not None and tm.run_ms is not None else float(v.wall_s)
-        self.thinks.append(ThinkRecord(kind="econ", tick=int(v.tick), round=int(v.round), forks=int(v.forks),
-                                       ticks=int(v.ticks),
-                                       max_fork_ticks=max((int(mv.outcome.ticks) for mv in v.values
-                                                           if mv.outcome is not None), default=0),
-                                       wall_s=wall, outcome=outcome, econ=row))
-        alt = " | ".join(f"{mv.move.key} {mv.value:.0f}{'' if mv.ok else ' x ' + mv.why}" for mv in v.values)
-        self.orders.append(f"t{int(v.tick)} r{int(v.round)} econ think: best {v.best.key} ${v.best.cost:.0f} "
-                           f"({alt}; H t{v.horizon_tick}, {v.forks} forks); ours {ours['total']:,.0f}/round vs "
-                           f"his {his['total']:,.0f}/round")
-
     def _obs_keys(self, obs: "Observation") -> dict[str, Any]:
         """The parts of this decision's signatures that are functions of the Observation and the belief model alone,
         computed once per decision and shared by :meth:`_kill_gate_sig`, :meth:`_skip_threat`,
@@ -4414,29 +3831,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
         return CounterTable.load(str(self.behaviour.get("counter.table", "v1")))
 
-    def _counter_reserve(self, obs: "Observation") -> HoldAction | None:
-        """[train-counter] ``counter.reserve``: from ``counter.reserve_window_s`` (default 20) before the start of
-        the next round when that round is a calendar round R until it starts, a hold of the cheapest table fix
-        covering the plan families that break our board family at R (the table's rows of (our family, R); no
-        fork). It ends when R starts, and when the fix is bought (our family changes, so other rows apply, or an
-        upgrade's source tower is gone). Eco then stays above it (the reserve rung)."""
-        from bloonsim.decision.counters import (board_family, cover_fix, fix_applicable, next_calendar_round,
-                                                towers_of_obs)
-
-        R = next_calendar_round(int(obs.round))
-        if R is None or R != int(obs.round) + 1 or obs.next_round_in is None:
-            return None
-        if float(obs.next_round_in) > float(self.behaviour.get("counter.reserve_window_s", 20.0)):
-            return None
-        towers = towers_of_obs(obs)
-        table = self._counter_table()
-        fix = cover_fix(table.rows_for(board_family(towers or (), self._gd_()), R))
-        if fix is None or fix[1] <= 0.0 or not fix_applicable(fix[0], towers):
-            return None
-        until = int(obs.tick) + int(round(float(obs.next_round_in) / float(self._dt())))
-        return HoldAction(amount=float(fix[1]), until=until, reason="reserve", source=f"counter:{fix[0]}",
-                          gate=GateRef("fix", f"counter@{table.name or 'table'}:r{R}", "table"))
-
     def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float, gate: Any = None) -> Any:
         """The kill check on the rush lattice and the exact kill finder (``SearchConfig.kill_finder``): every
         affordable plan at our round against the opponent's board in the belief, their reactions modelled from
@@ -4648,100 +4042,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                      for b in bases)
         return float(max(b.lives_lost for b in bases)), lethal
 
-    def _line_open(self, obs: "Observation") -> tuple[int | None, bool, bool]:
-        """``LineMixin._line_open`` with the farm rules (owner after E10 match 5: "if farming is the eco method do
-        so early and confidently"): a line step placing an eco tower after round ``farm.last_place_round`` (the pros'
-        p50 round of their last farm placement) is skipped, the line goes on; up to that round it waits while one
-        of our eco towers stands below tier ``farm.tier_before_next`` on its best path (the pros' previous farm is
-        at tier 2+ when the next goes down in 1,811 of 1,915 placements)."""
-        eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
-        if self._farm_on():
-            self._farm_refs(obs, eco)
-        while True:
-            i, open_, urgent = super()._line_open(obs)
-            if i is None:
-                return i, open_, urgent
-            s = self.cfg.build[i]
-            if s.kind in ("place", "upgrade") and s.tower not in eco:
-                w = self._farm1_wait(obs, eco, i)
-                if w is not None:  # [E10 match 13] farm #1 first: the line's defence steps wait for it
-                    j, waits = w
-                    if j is not None:
-                        js = self.cfg.build[j]
-                        return j, True, obs.round >= js.deadline()
-                    if waits:
-                        return i, False, False
-                return i, open_, urgent
-            if s.kind != "place" or s.tower not in eco:
-                return i, open_, urgent
-            if self._farm_on() and not self._farm_defended(obs, eco):
-                j = self._farm_defence_step(obs, i, eco)
-                if j is not None:
-                    js = self.cfg.build[j]
-                    j_open = obs.round >= js.min_round and not any(p.step == j for p in self._pending)
-                    return j, j_open, obs.round >= js.deadline()
-                # no defence step left in the line: the farm goes on (the scan / fix rungs defend it)
-            last = self._farm_key("last_place_round")
-            # [E10 match 9b fix 2] farm.min_farms: no skip while fewer eco towers stand (one farm all match 9b,
-            # farm #2 skipped past last_place_round 13; pros: #2 r6, #3 r8.5)
-            standing = sum(1 for t in self._my_towers(obs) if t.type_name in eco)
-            if last is not None and int(obs.round) > int(last) and standing >= int(self._farm_key("min_farms") or 0):
-                self._skip(i, f"farm rule: round {int(obs.round)} is past farm.last_place_round {int(last)}")
-                continue
-            tier = self._farm_key("tier_before_next")
-            if tier is not None:
-                low = [t for t in self._my_towers(obs) if t.type_name in eco and max(t.p1, t.p2) < int(tier)]
-                if low:
-                    return i, False, False
-            return i, open_, urgent
-
     def _farm_on(self) -> bool:
         """[t7-farm] The farm policy is on (the behaviour's ``farm`` block sets ``tier_before_next``; the pro
         behaviour): the T7 rules below apply; absent, the rules before."""
         return self._farm_key("tier_before_next") is not None
-
-    def _farm_refs(self, obs: "Observation", eco: tuple[str, ...]) -> None:
-        """[t7-farm] Line steps bound to a tower that is gone (E10 match 6: the farm t0 sold at t1583, its upgrade
-        steps 1 and 3 stayed the open line step for 11,000 ticks and the second farm step never became current):
-        the ref re-binds to an own tower of the same type no ref names; else an eco tower's place step re-opens
-        while ``round <= farm.replace_round`` (default ``farm.last_place_round``: the pros' farm window) unless a
-        line ``sell`` step sold it on purpose; else every open step on the ref is dropped."""
-        build = self.cfg.build
-        dead = [ref for ref, d in self._dead_refs.items() if d]
-        if not dead:
-            return
-        last = self._farm_key("replace_round", self._farm_key("last_place_round"))
-        for ref in dead:
-            steps = [i for i, s in enumerate(build) if s.ref == ref and not self._step_skipped[i]]
-            if not steps:
-                continue
-            open_ = [i for i in steps if build[i].kind != "place" and not self._step_done[i]]
-            places = [i for i in steps if build[i].kind == "place"]
-            if not open_ and not places:
-                continue
-            tower = self._ref_tower_type(ref)
-            named = set(self._refs.values())
-            spare = [t for t in self._my_towers(obs) if t.type_name == tower and t.id not in named]
-            if spare and open_:
-                t = min(spare, key=lambda c: c.id)
-                self._refs[ref] = int(t.id)
-                self._dead_refs.pop(ref, None)
-                self._note(f"tick {obs.tick}: ref {ref} re-bound to tower {t.id} ({tower}): its line steps go on")
-                continue
-            sold_on_purpose = any(build[i].kind == "sell" for i in steps)
-            if (tower in eco and places and not sold_on_purpose and last is not None
-                    and int(obs.round) <= int(last)
-                    and not any(p.kind == "place" and p.ref == ref for p in self._pending)):
-                self._dead_refs.pop(ref, None)
-                self._refs.pop(ref, None)
-                self._ref_pos.pop(ref, None)
-                for i in places:
-                    self._step_done[i] = False
-                self._note(f"tick {obs.tick}: eco tower {ref} is gone in round {int(obs.round)} <= {int(last)}: "
-                           f"its place step re-opens")
-                continue
-            for i in open_:
-                self._skip(i, f"tower {ref!r} is gone")
 
     def _farm_defended(self, obs: "Observation", eco: tuple[str, ...]) -> bool:
         """[t7-farm] Farm #1 may go down (the pros place it round 1 and their first defence in rounds 2-3): once one
@@ -4784,52 +4088,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._farm_why = f"farm #1 undefended: no forecast yet, round {int(obs.round)} <= 2"
             return True
         return n > 0
-
-    def _farm1_wait(self, obs: "Observation", eco: tuple[str, ...], i: int) -> tuple[int | None, bool] | None:
-        """[E10 match 13] Farm #1 goes first (behaviour key ``farm.first``, the farm policy on): while no eco tower
-        stands or is in flight and farm #1 may go down (``_farm_defended``: the scan's forecast holds; failing, the
-        defence goes first as before), the line's non-eco place / upgrade step ``i`` does not take the cash. Match 13
-        round 1: cash 900, the farm $1,100, line step 0 MonkeyAce $850 bought at t445 (and its 1-0); the farm came at
-        t3603 (round 3); match 12 the same; the pros place the farm in round 1-2 and the defence after.
-        Returns None (no farm wait), ``(j, True)``: the line's own open eco place step ``j`` after ``i`` becomes the
-        open step (its price reserved by ``actions.farm_step_reserve``), ``(None, True)``: farm #1 outside the line
-        (``actions.farm_first``): step ``i`` waits and ``_farm1_hold`` = ``(tick, tower, price)`` holds its price from
-        eco (``actions.farm_step_reserve``); affordable, the farm rung buys it on this decision (``actions.farm_rung``,
-        whatever the planner's verdict: [E10 match 16] t743 the step opened on 'affordable' and bought the Ace while
-        the rung's stale 'hold' verdict bought nothing). The test is :meth:`_farm1_wanted`."""
-        self._farm1_hold = None
-        want = self._farm1_wanted(obs)
-        if want is None:
-            return None
-        build = self.cfg.build
-        j = next((k for k in range(i + 1, len(build))
-                  if build[k].kind == "place" and build[k].tower in eco and not self._step_skipped[k]
-                  and not self._step_is_done(k, obs)), None)
-        if j is not None and (obs.round < build[j].min_round or any(q.step == j for q in self._pending)):
-            j = None  # not open yet: farm #1 outside the line (the farm rung)
-        if j is not None:
-            tower = build[j].tower
-            k = self.knowledge
-            cost = k.place_cost(tower) if k is not None else None
-            if cost is None:
-                return None
-        else:
-            tower, cost = want
-        cash = float(obs.me.cash)
-        if j is None:
-            # [E10 match 16] affordable or not, the line waits and the farm rung buys farm #1 (t743: cash 1,150 >=
-            # 1,100, the rung on a stale planner 'hold' bought nothing and the opened line step bought the Ace)
-            self._farm1_hold = (int(obs.tick), tower, float(cost))
-        cur = getattr(self, "_scan", None)
-        why = "scan holds" if cur is not None and not getattr(cur, "error", "") else "no forecast yet"
-        rnd = int(obs.round)
-        if getattr(self, "_farm1_noted", None) != rnd:
-            self._farm1_noted = rnd
-            from bloonsim.decision.actions import rule_note
-
-            rule_note(self, obs, "farm.first", f"line waits for {tower} #1 ${float(cost):.0f} "
-                                               f"(cash {cash:.0f}, {why})")
-        return j, True
 
     def _farm1_wanted(self, obs: "Observation") -> tuple[str, float] | None:
         """[E10 match 16] Farm #1 still goes first, as ``(tower, price)``, else None: behaviour key ``farm.first``
@@ -4922,17 +4180,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.orders.append(f"t{int(obs.tick)} r{rnd} farm.first: threat buy {label} stays a reserve "
                                f"(scan holds, farm #1 wanted)")
         return True
-
-    def _farm_defence_step(self, obs: "Observation", i: int, eco: tuple[str, ...]) -> int | None:
-        """[t7-farm] The line's next open non-eco place step after the waiting farm step ``i`` (the defence the farm
-        waits behind), None when the line has none left."""
-        build = self.cfg.build
-        for j in range(i + 1, len(build)):
-            s = build[j]
-            if s.kind != "place" or s.tower in eco or self._step_skipped[j] or self._step_is_done(j, obs):
-                continue
-            return j
-        return None
 
     def _farm_scan_feed(self, obs: "Observation") -> None:
         """[t7-farm] The survival scan's forecast and its cheapest holding purchase to the reaction policy's sell
@@ -5249,66 +4496,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return None
         return next((e for e in reversed(self.rush.events) if e.tick == fv[0]), None) if self.rush else None
 
-    def _counter_step(self, obs: "Observation") -> None:
-        """Send a pending counter-rush once our defence against the wave on the field is verified held (the event
-        re-check's verdict applied at an earlier decision); drop it after ``counter_rush_wait_s``."""
-        c = self._counter
-        if c is None:
-            return
-        res, event = c["res"], c["event"]
-        if self._kill is not None or obs.tick > c["expires"]:
-            if self._kill is None:
-                self.orders.append(f"t{obs.tick} r{obs.round} counter-rush dropped {res.best.plan.key}: no verdict "
-                                   f"that we survive within {self.scfg.counter_rush_wait_s:.1f} s")
-            self._counter = None
-            return
-        if not c["verified"]:  # [kill.finisher] a counter-rush that ends the match is not held for the verdict
-            fin = self._finisher(obs, res)
-            if fin is not None:
-                self._finish_now(obs, res, fin, f"the counter-rush wait (rush event t{event.tick}, "
-                                                f"race {c.get('race_logged') or 'pending'})")
-                return
-        race = c.get("race") if c.get("mode") == "race" else None
-        if race is not None and c["verified"]:
-            k_now = self._race_kill_tick(race, obs.tick)
-            margin = self._spend_policy("counter_rush_race_margin_ticks")
-            if race["D"] is not None and k_now >= race["D"] - margin:  # the send slipped: the race is lost now
-                c.update(verified=False, verified_at=None, mode=None)
-                self.orders.append(f"t{obs.tick} r{obs.round} counter-rush race lost {res.best.plan.key}: they die "
-                                   f"at {k_now}, we die at {race['D']} (margin {margin}): not sent")
-                return
-        if c["verified"] and c["verified_at"] is not None and c["verified_at"] < obs.tick:
-            why = self._kill_unaffordable(obs, res)
-            if why:  # I3: the event's fix / reaction purchases since the kill think took its cash
-                self._counter = None
-                self._drop_kill(obs, res.best.plan.key, f"counter-rush unaffordable ({why})")
-                return
-            self._kill = self._order_from_plan(res.best.plan, obs.tick, source="counter", obs=obs,
-                                               gate=GateRef("counter", f"kill@t{res.tick}", str(c.get("mode") or "held")))
-            self.kill_gate_stats["sent"] += 1
-            if race is not None:
-                self.spend_stats["race_sent"] += 1
-                d = race["D"]
-                margin = (f"counter-rush race: they die at {self._race_kill_tick(race, obs.tick)}, we die at "
-                          + ("never (every failing plan leaves us alive)" if d is None else
-                             f"{d}" + ("" if race["exact"] else " at the earliest"))
-                          + f", margin {self._spend_policy('counter_rush_race_margin_ticks')}")
-            else:
-                margin = (f"defence {c.get('mode') or 'held'}, worst case {c.get('lives_left')} lives left, margin "
-                          f"{self.scfg.counter_rush_min_lives}")
-            self.orders.append(f"t{obs.tick} r{obs.round} kill {res.best.plan.key} ${res.best.cost:.0f} counter-rush "
-                               f"after opponent send at tick {event.first_tick} ({margin})")
-            if c["rec"] is not None:
-                c["rec"]["counter_mode"] = c.get("mode")
-                c["rec"]["counter_lives_left"] = c.get("lives_left")
-                if race is not None:
-                    c["rec"]["counter_race"] = {"K": self._race_kill_tick(race, obs.tick), "D": race["D"],
-                                                "exact": race["exact"]}
-            if c["rec"] is not None:
-                c["rec"]["counter_tick"] = obs.tick
-                c["rec"]["counter"] = res.best.plan.key
-            self._counter = None
-
     # ------------------------------------------------------------------ spending rules (DIAG_BR fixes 5 / 6)
     def _spend_policy(self, key: str) -> int:
         """A spending-policy value: the ``SearchConfig`` field (an alias of the behaviour's ``spend.<key>``, filled
@@ -5330,17 +4517,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if e is None:
             return float(opp_cash), self._opp_income()
         return float(e.cash), float(e.income)
-
-    def _early_defence(self, obs: "Observation", rep: Any, opp_cash: float) -> dict[str, Any] | None:
-        """The early defence rule (DIAG_BR fix 5; DESIGN.md "Early defence rule"). None when it does not apply (from
-        round ``early_defence_round``, or the rule off); else ``{"rep": the report restricted to the failing plans a
-        fix may be bought for (None: none), "skipped": [(plan key, reason)]}``. A failing plan qualifies when it is
-        beyond the leak tolerance (``dead`` / ``broken``: an ``unresolved`` / ``error`` fork shows no loss beyond it)
-        and the opponent's cash estimate affords it now plus at most one payout (its purchases up to the next payout
-        when the last one comes before it). The rush on the field (an event re-check's ``seen`` plan) is real and
-        always qualifies. (The rule itself is ``thinks.early_defence``, which the threat think's run calls on the
-        inputs :meth:`_early_inputs` freezes at prep.)"""
-        return early_defence(rep, **self._early_inputs(obs, opp_cash))
 
     def _early_inputs(self, obs: "Observation", opp_cash: float) -> dict[str, Any]:
         """The early defence rule's inputs (prep): the spend policy's round, the opponent cash model's estimate and
@@ -5416,38 +4592,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._early_logged.add((int(obs.round), key))
             self.orders.append(f"t{obs.tick} r{obs.round} early-defence skip {key}: {why}: no fix bought for it")
 
-    @staticmethod
-    def _prefer_plan_step(fix: Any, cands: Sequence[Any]) -> tuple[Any, bool]:
-        """The early rule's preference: the cheapest base-plan prefix that held every tested plan instead of a
-        catalogue purchase (``fix_with_reactions`` only discounts plan steps). Returns (fix, switched)
-        (``thinks.prefer_plan_step``)."""
-        return prefer_plan_step(fix, cands)
-
     def _race_kill_tick(self, race: dict[str, Any], send_tick: int) -> int:
         """The opponent's death tick in the kill's fork, shifted by the delay from the kill think to ``send_tick``."""
         return race_kill_tick(race, send_tick)
-
-    def _race_deaths(self, obs: "Observation", belief: Any, me: int, rep: Any, *, sim_s: float, opp_cash: float,
-                     period: int) -> dict[str, Any]:
-        """The counter-rush race's two ticks (DIAG_BR fix 6) after a failing survive re-check: K = the pending
-        kill's fork death tick of the opponent (shifted to the earliest send), D = the earliest death tick of ours
-        among the failing plans. Only "D >= K + margin or not" matters (once they die the match is over), so a plan
-        that broke (fewer than ``counter_rush_min_lives`` left: the fork stopped before any death) is decided by its
-        break tick when that already clears K + margin (a lower bound of its death), else it is re-forked with the
-        live policy, no tolerance and its horizon cut at K + margin, earliest break first: a death there is D (the
-        race is lost, the search stops), no death means D >= K + margin. ``resolved`` False (an incomplete report,
-        an unresolved or error survive fork, no kill death tick, more re-forks than ``counter_rush_race_forks``, an
-        error re-fork) keeps the no-send rule. ``D`` None = no failing plan kills us; ``exact`` False = D is a
-        lower bound. (The race is ``thinks.race_deaths``: the survive think's run calls it on the inputs
-        :meth:`_race_inputs` freezes at prep; this wrapper runs it now, its re-forks' trace rows appended.)"""
-        from bloonsim.decision.thinks import race_deaths
-
-        out, trace = race_deaths(self._think_ctx(), rep, notes=self.queries,
-                                 **self._race_inputs(obs, belief, me, sim_s=sim_s, opp_cash=opp_cash, period=period,
-                                                     policy=self._think_policy()))
-        for rec, plan in trace:
-            self._trace_append("vuln", rec, plan)
-        return out
 
     def _race_inputs(self, obs: "Observation", belief: Any, me: int, *, sim_s: float, opp_cash: float, period: int,
                      policy: Any) -> dict[str, Any]:
@@ -5976,8 +5123,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._threat_busy = False
                 rep, fix, early_accept, needed_by, event = (*d.payload, False, None, None)[:5]
                 react = bool(d.payload[5]) if len(d.payload) > 5 else False
-                self._last_vuln_report = rep  # [train-macro] the GATE query's report (read only by the gate)
-                self._gate_cache = {}
+                self._last_vuln_report = rep
                 if rep.safe or early_accept:
                     # early_accept: before early_defence_round every failing plan is unaffordable to the opponent's
                     # estimate within a payout or not shown beyond the leak tolerance: no fix, no eco pause. A fix
@@ -6695,28 +5841,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._option_row(obs, "end", "pending", f"pending:{kp['plan'].key}", kp.get("gate"), f"dropped: {why}",
                              kp["cost"])
 
-    def _kill_pending_step(self, obs: "Observation") -> None:
-        """Send a pending kill once the cash is there; drop it when the opponent board changed, a kill order is
-        already out, or after its payout + ``kill_order_s``."""
-        kp = self._kill_pending
-        if kp is None:
-            return
-        if self._kill is not None:
-            self._drop_kill_pending(obs, "another kill order is out")
-        elif self._kill_pending_sig(obs) != kp["sig"]:
-            self._drop_kill_pending(obs, "opponent board changed")
-        elif obs.tick > kp["expires"]:
-            self._drop_kill_pending(obs, "cash not there in time")
-        elif float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending) >= kp["cost"] - 1e-9:
-            self._kill_pending = None
-            self._kill = self._order_from_plan(kp["plan"], obs.tick, gate=kp.get("gate"), source="pending", obs=obs)
-            self.kill_gate_stats["pending_sent"] += 1
-            self.kill_gate_stats["sent"] += 1
-            self.orders.append(f"t{obs.tick} r{obs.round} kill {kp['plan'].key} ${kp['cost']:.0f} (kill_pending "
-                               f"from t{kp['created']}: cash there)")
-            self._option_row(obs, "end", "pending", f"pending:{kp['plan'].key}", kp.get("gate"),
-                             "sent: cash there", kp["cost"])
-
     def _kill_pending_reserve(self, obs: "Observation") -> float:
         """Cash eco keeps for a pending kill: the checkpoint reserve rule (``checkpoints.reserve_at``: the kill's
         cost minus our income until its payout) with the cash model's cap (``bounds.json`` ``reserve_cap_*``)."""
@@ -7102,128 +6226,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return k.upgrade_cost(t.type_name, a.path, t.p1 if a.path == 0 else t.p2)
         return None
 
-    # ------------------------------------------------------------------ the margin's build options (train-macro)
-    def _margin_builds(self, obs: "Observation") -> list[Any]:
-        """The margin arbiter's ``build:<label>`` options (G4 plan §3.7): the counter table's rows for the next
-        calendar round (a behaviour with ``counter.table`` and ``counter.seed_fixes`` / ``counter.reserve``), then
-        the affordable action-kind ``_defence_candidates`` (the line's own prefixes are the ``line`` option), at most
-        ``options.BUILD_OPTIONS``. Empty when the search is not bound or the defence is off."""
-        from bloonsim.decision.options import BUILD_OPTIONS, Option
-
-        cfg = self.scfg
-        if not (self.searching and cfg.defence and cfg.vuln_finder) or self.model is None:
-            return []
-        try:
-            belief = self._belief()
-        except Exception as e:  # noqa: BLE001 - no belief, no build option (the margin keeps its other options)
-            self._note(f"tick {obs.tick}: margin builds: {type(e).__name__}: {e}")
-            return []
-        cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
-        towers = {t.id: t for t in self._my_towers(obs)}
-        out: list[Any] = []
-        seen: set[str] = set()
-
-        def add(label: str, actions: tuple[Any, ...], cost: float, counter: bool, margin: float = 0.0) -> None:
-            if not actions or label in seen or cost > cash + 1e-9 or len(out) >= BUILD_OPTIONS:
-                return
-            seen.add(label)
-            up = all(isinstance(a, UpgradeTower) for a in actions)
-            tier = 0
-            if up:
-                a = actions[-1]
-                t = towers.get(a.tower_id)
-                if t is not None:
-                    n = sum(1 for x in actions if x.tower_id == a.tower_id and x.path == a.path)
-                    tier = (t.p1 if a.path == 0 else t.p2) + n
-            out.append(Option(kind="build", key=f"build:{label}", cost=float(cost), actions=tuple(actions),
-                              label=label, counter=counter, is_upgrade=up, tier_after=int(tier),
-                              lives_margin=float(margin)))
-
-        b = self.behaviour
-        if b.get("counter.table") and (b.get("counter.seed_fixes", False) or b.get("counter.reserve", False)):
-            try:
-                from bloonsim.decision.counters import (board_family, fix_price, next_calendar_round, resolve_fix,
-                                                        towers_of_obs)
-
-                gd = self._gd_()
-                no_sell = self._sell_rush_only()
-                rnd = next_calendar_round(int(obs.round))
-                if rnd is not None:
-                    fam = board_family(towers_of_obs(obs) or (), gd)
-                    for row in sorted(self._counter_table().rows_for(fam, rnd), key=lambda r: (r.cost, r.label)):
-                        acts = resolve_fix(row.label, belief, obs.player, gd, cash=cash)
-                        if acts and no_sell and any(type(a).__name__ == "SellTower" for a in acts):
-                            continue  # [dec-farm] a pre-emptive eco sale (sell_up) is no build option
-                        if acts:
-                            add(f"counter:{row.label}", tuple(acts), float(fix_price(belief, obs.player, acts, gd)),
-                                True, float(getattr(row, "lives_lost_max", 0) or 0))
-            except Exception as e:  # noqa: BLE001 - no table, no counter options
-                self._note(f"tick {obs.tick}: margin counter builds: {type(e).__name__}: {e}")
-        for c in self._defence_candidates(obs, belief):
-            if c.kind != "plan":
-                add(str(c.label), tuple(c.actions), float(c.cost), False)
-        return out
-
-    def _gate_check(self, obs: "Observation", opt: Any) -> Any:
-        """[train-macro] The ``GATE`` verdict of a margin option (G4 plan §3.7): a ``VulnForker`` on the belief state
-        with ``opt.actions`` bought at the fork point (no cash bonus), the last applied report's failing plans plus
-        its ``gate_plans`` tightest held plans (most lives lost, earliest leak), each at its outcome's start offset,
-        the report's armed set, ``gate_forks`` forks. ``ok`` iff the report is complete and every plan holds.
-        Inline thinks only (a deferred player refuses: no fork on the decider thread). Cached per (option, report,
-        our board) for the report's period; every verdict is an order line (``gate``)."""
-        from bloonsim.decision.options import GateVerdict
-        from bloonsim.decision.queries import Budget
-        from bloonsim.decision.vulnfinder import shift_plan
-
-        cfg = self.scfg
-        rep = self._last_vuln_report
-
-        def done(gv: GateVerdict) -> GateVerdict:
-            self.orders.append(f"t{obs.tick} r{obs.round} gate {opt.key} {'ok' if gv.ok else 'refused'}: {gv.reason}"
-                               + (f" ({gv.query_id}, {gv.forks} forks)" if gv.query_id else ""))
-            return gv
-
-        if self._deferred:
-            return done(GateVerdict(False, "deferred think mode: the gate forks run inline only"))
-        if self.reactions is None or not self.searching or not (cfg.defence and cfg.vuln_finder):
-            return done(GateVerdict(False, "no vulnerability finder"))
-        if rep is None:
-            return done(GateVerdict(False, "no report yet"))
-        if not rep.complete:
-            return done(GateVerdict(False, f"the report at t{rep.tick} is incomplete"))
-        key = (str(opt.key), int(rep.tick), self._obs_keys(obs)["my_towers"])
-        hit = self._gate_cache.get(key)
-        if hit is not None:
-            return done(replace(hit, cached=True))
-        belief = self._belief()
-        why = self._native_refusal(belief)
-        if why is not None:
-            return done(GateVerdict(False, "the belief is refused natively"))
-
-        def at_offset(v: Any) -> Any:
-            o = v.outcome or v.base
-            return shift_plan(v.plan, int(o.offset)) if o is not None and int(o.offset) else v.plan
-
-        failing = [v for v in rep.failing if v.verdict != "error"]
-        held = [v for v in rep.vulns if v.verdict == "held" and (v.outcome or v.base) is not None
-                and v.plan.spacing != "seen"]
-        held.sort(key=lambda v: (-int((v.outcome or v.base).lives_lost),
-                                 (v.outcome or v.base).leak_tick if (v.outcome or v.base).leak_tick is not None
-                                 else 1 << 60, -float(v.plan.cost), v.plan.key))
-        plans = [at_offset(v) for v in failing + held[: max(0, int(cfg.gate_plans))]]
-        period = max(1, int(self._dec_period))
-        q = self._query("GATE", belief, dict(
-            me=obs.player, report=rep, policy=self._think_policy(), actions=tuple(opt.actions), plans=plans,
-            opp_cash=float(rep.opp_cash), sim_s=cfg.threat_sim_s, next_decision=int(obs.tick) + period, period=period,
-            stamp_delay=int(cfg.react_stamp_ticks), strip_attacker=bool(cfg.strip_other), armed_from=int(obs.tick)),
-            Budget(max(1, int(cfg.gate_forks)), None), tick=int(obs.tick), applies_at=int(obs.tick))
-        ans = q.answer
-        gv = GateVerdict(ok=bool(ans.ok and q.complete), reason=str(ans.reason),
-                         query_id=q.query_id or f"gate@t{obs.tick}", forks=int(q.forks),
-                         plans=tuple(str(p.key) for p in plans))
-        self._gate_cache[key] = gv
-        return done(gv)
-
     # ------------------------------------------------------------------ [dec-reactions] the enactor's results
     def enact_results(self, results: Sequence[Any]) -> None:
         """The live loop's hand-over (``live.loop.LivePlayer.decide``, before every act): the enactor's results
@@ -7445,74 +6447,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             opt = next((o for o in obs.send_menu if o.bloonset == a.bloonset), None)
             return None if opt is None else self._send_cost(opt, bool(a.camo), bool(a.regrow))[0]
         return None
-
-    def _enact_patch_need(self, obs: "Observation") -> None:
-        """The fix need's next part against the enactor's results: a placement of an unplaceable tower (or one to
-        substitute) becomes the fix table's next tower that pops the most of the same bloons, a placement at a failed
-        spot moves to the next-best spot, an upgrade that is blocked (or a placement nothing can replace) drops the
-        need (the eco is not held for a purchase that cannot happen; the next threat think re-plans)."""
-        need = self._need
-        m = self.enact
-        c = need.cand
-        tick = int(obs.tick)
-        if c.kind == "plan":
-            for k in range(need.done, len(c.steps)):
-                i = c.steps[k]
-                if self._step_skipped[i] or self._step_is_done(i, obs):
-                    continue
-                s = self.cfg.build[i]
-                if s.kind == "place" and m.place_blocked(s.tower):
-                    self._enact_drop_need(obs, f"its step {i} places {s.tower} (unplaceable or placements paused)")
-                elif s.kind == "upgrade":
-                    tid = self._refs.get(s.ref)
-                    if tid is not None and m.is_blocked(("UpgradeTower", (int(tid), int(s.path)))):
-                        self._enact_drop_need(obs, f"its step {i} upgrades #{tid} path {s.path} (blocked)")
-                return
-            return
-        acts = list(c.actions)
-        cost = float(c.cost)
-        changed: list[str] = []
-        k_ = self.knowledge
-        for k in range(need.done, len(acts)):
-            a = acts[k]
-            if isinstance(a, PlaceTower):
-                t = a.tower
-                if m.place_blocked(t) or self._enact_deferred(t):
-                    new = None
-                    if not m.paused():
-                        for sub in self._substitutes(t):
-                            spot = self._enact_spot(obs, sub)
-                            if spot is not None:
-                                new = PlaceTower(sub, spot[0], spot[1])
-                                break
-                    if new is None and m.place_blocked(t):
-                        self._enact_drop_need(obs, f"{t} unplaceable or placements paused, no other tower for it")
-                        return
-                    if new is not None:
-                        if k_ is not None:
-                            cost += float(k_.place_cost(new.tower) or 0.0) - float(k_.place_cost(t) or 0.0)
-                        acts[k] = new
-                        changed.append(f"{t} -> {new.tower} at ({new.x:.0f},{new.y:.0f})")
-                        continue
-                if m.near_failed(t, (a.x, a.y)):
-                    spot = self._enact_spot(obs, t)
-                    if spot is None:
-                        self._enact_drop_need(obs, f"no other spot for {t}")
-                        return
-                    acts[k] = PlaceTower(t, spot[0], spot[1])
-                    changed.append(f"{t} moved to ({spot[0]:.0f},{spot[1]:.0f})")
-            elif isinstance(a, UpgradeTower) and m.is_blocked(enact_key(a)):
-                self._enact_drop_need(obs, f"its upgrade #{a.tower_id} path {a.path} is blocked")
-                return
-        if changed:
-            need.cand = replace(c, actions=tuple(acts), cost=max(0.0, cost))
-            m.note(tick, f"fix {c.label}: {'; '.join(changed)}")
-
-    def _enact_drop_need(self, obs: "Observation", why: str) -> None:
-        label = self._need.cand.label if self._need is not None else "?"
-        self.enact.stats["fix_dropped"] += 1
-        self.enact.note_once(("fix", label, why), int(obs.tick), f"fix {label} dropped: {why}")
-        self._drop_need(obs, f"enact: {why}")
 
     def _enact_deferred(self, tower: str) -> bool:
         """``tower`` failed ``tower_substitute`` times and another loadout tower can take its next placement."""
@@ -7962,97 +6896,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         return keep[: max(1, cfg.fix_candidates if limit is None else int(limit))]
 
     # ------------------------------------------------------------------ checkpoints (B2, flag checkpoint_reserve)
-    def _checkpoint_plan(self, obs: "Observation", belief: Any) -> Any:
-        """The base plan's next defence steps (one action each, in plan order) for the checkpoint evaluation."""
-        from bloonsim.analysis.eco import step_cost
-        from bloonsim.decision.checkpoints import BotPlan, PlanStep
-
-        gd = self._gd_()
-        econ = set(self.cfg.defence.economy_towers)
-        out: list[Any] = []
-        acts: list[Any] = []
-        placed: set[str] = set()
-        prev = 0.0
-        for i, s in enumerate(self.cfg.build):
-            if len(out) >= self.scfg.checkpoint_plan_steps:
-                break
-            if self._step_skipped[i] or self._step_done[i] or self._step_is_done(i, obs):
-                continue
-            if s.kind == "place" and s.tower not in econ:
-                spot = self._choose_spot(obs, s)
-                if spot is None:
-                    break
-                a: Any = PlaceTower(s.tower, spot[0], spot[1])
-                placed.add(s.ref)
-            elif s.kind == "upgrade" and self._ref_tower_type(s.ref) not in econ:
-                tv = None if s.ref in placed else self._tower_view(obs, s.ref)
-                if tv is None:
-                    break  # upgrades of a tower placed in this plan have no id in the fork
-                a = UpgradeTower(tv.id, s.path)
-            else:
-                continue
-            acts.append(a)
-            try:
-                cost = step_cost(belief, obs.player, tuple(acts), gd)
-            except Exception:  # noqa: BLE001
-                break
-            out.append(PlanStep(label=f"plan:{i}", cost=cost - prev, actions=(a,), steps=(i,)))
-            prev = cost
-        return BotPlan(cash=float(obs.me.cash or 0.0), income=float(obs.me.income or 0.0), steps=tuple(out),
-                       lives=int(obs.me.lives or 0))
-
-    def _checkpoint_think(self, obs: "Observation") -> None:
-        """Every ``checkpoint_period_s``: the checkpoint schedule on the belief state (forks). A checkpoint our
-        board does not hold turns its plan steps into a fix need with the checkpoint's deadline (R(t) keeps that
-        cash from eco until then)."""
-        from bloonsim.decision.search import DefenceCandidate
-
-        cfg = self.scfg
-        if obs.tick >= self._next_cp and obs.round >= cfg.threat_from_round:
-            self._next_cp = obs.tick + int(round(cfg.checkpoint_period_s / self._dt()))
-            belief = self._belief()
-            self._cp_plan = self._checkpoint_plan(obs, belief)
-            judge = None
-            if cfg.vuln_finder and self.reactions is not None and self.searching:
-                # B9: the finder's verdict with the full reaction set (only when the policy reacts live):
-                # ``vulnfinder.checkpoint_judge`` built inside the CHECKPOINT query on the finders' executor
-                from bloonsim.decision.bounds import boost_mode, vuln_tolerance
-
-                judge = dict(belief=self.model,
-                             max_forks=max(1, int(round(cfg.checkpoint_vuln_forks * self._offset_budget()))),
-                             tolerance_frac=cfg.vuln_tolerance_frac,
-                             sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
-                             spacing_options=cfg.vuln_spacings,
-                             default_armed=tuple(k for k in cfg.react_default.split(",") if k),
-                             tolerance_fn=lambda rnd, lives: vuln_tolerance(cfg, rnd, lives),
-                             boost=boost_mode(cfg), start_offsets=cfg.threat_start_offsets)
-            self._checkpoints = self._query("CHECKPOINT", belief, dict(
-                me=obs.player, policy=self.reactions, model=self.model, plan=self._cp_plan, judge=judge,
-                cp_executor=self._executor, horizon_rounds=cfg.checkpoint_horizon_rounds,
-                next_round_in=obs.next_round_in, evaluate=True, max_checkpoints=cfg.checkpoint_max,
-                tolerance_frac=cfg.threat_tolerance_frac, sim_s=cfg.threat_sim_s, cash_model=self._cash_model()),
-                tick=obs.tick, applies_at=obs.tick).answer
-            for cp in self._checkpoints:
-                if cp.held is False:
-                    self.orders.append(f"t{obs.tick} r{obs.round} checkpoint r{cp.round} "
-                                       f"{cp.rush.key if cp.rush else '-'} opp${cp.opp_cash_hi:.0f} needs {cp.needs} "
-                                       f"reserve ${cp.reserve:.0f}")
-        if self._need is not None or self._cp_plan is None:
-            return
-        for k, cp in enumerate(self._checkpoints):
-            if cp.held is not False or not cp.needs or cp.reserve <= 0:
-                continue
-            steps = tuple(j for s in self._cp_plan.steps[:cp.needs] for j in s.steps)
-            if not steps:
-                continue
-            cand = DefenceCandidate(actions=(), cost=cp.reserve, label=f"checkpoint:r{cp.round}", kind="plan",
-                                    steps=steps)
-            # the latest safe moment: the checkpoint's deadline (the scripted base buys it at once, the rule before)
-            by = int(obs.tick) if self.need_at_once or cp.buy_by_tick is None else int(cp.buy_by_tick)
-            self._set_need(obs, cand, by, "checkpoint", (cp.rush.key,) if cp.rush else ())
-            self._checkpoints[k] = replace(cp, reserve=0.0)  # the need reserves its own cost
-            break
-
     def _checkpoint_reserve(self, obs: "Observation") -> float:
         from bloonsim.decision.checkpoints import reserve_at
 

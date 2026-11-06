@@ -60,7 +60,7 @@ def test_default_hash_pinned_and_shape():
     assert isinstance(b.hooks, CheapPrior) and b.plan_prior == PlanPrior(0.25, 1.15)
     for hook in HOOKS:
         assert hasattr(b.hooks, hook), hook
-    assert b.arbiter().name == "priority" and b.book() is None
+    assert b.book() is None
     # the policy blocks in their old shape
     blocks = b.policy_blocks()
     assert set(blocks) == set(POLICY_BLOCKS)
@@ -295,7 +295,6 @@ def test_alt_threat_order_keeps_every_threat_verdict(gd):
 
 @pytest.mark.needs_game_data
 def test_alt_changes_reaction_prices_eco_choice_fix_order_and_spots_but_not_the_spend_gates(gd):
-    from bloonsim.decision.actions import eco_options
     from bloonsim.decision.arena import strategy_config
     from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue
     from bloonsim.decision.search import DefenceCandidate
@@ -318,11 +317,6 @@ def test_alt_changes_reaction_prices_eco_choice_fix_order_and_spots_but_not_the_
     assert {r.key: r.price for r in c0} != {r.key: r.price for r in c1}
     assert all(r.price == d.hooks.reaction_price(r.kind, power=r.power) for r in c0 if r.kind == "power")
     assert all(r.price == alt.hooks.reaction_price(r.kind, power=r.power) for r in c1 if r.kind == "power")
-    # eco choice: the alt ranks cheapest first with its own ratio
-    o0 = eco_options(obs0, p0.cfg.eco, p0.knowledge, behaviour=d)
-    o1 = eco_options(obs1, p1.cfg.eco, p1.knowledge, behaviour=alt)
-    assert o0[0] and o1[0] and o0[1] and o0[1] != o1[1] and set(o1[1]) >= set(o0[1])
-    assert o0 == eco_options(obs0, p0.cfg.eco, p0.knowledge)  # the default = the policy's own ranking
     # fix candidate order: plan prefixes first under the alt, (cost, label) under the default
     cands = [DefenceCandidate(actions=(PlaceTower("Bloonchipper", 1.0, 1.0),), cost=300.0, label="new:a"),
              DefenceCandidate(actions=(PlaceTower("Bloonchipper", 2.0, 2.0),), cost=900.0, label="plan:1",

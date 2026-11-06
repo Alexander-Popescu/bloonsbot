@@ -36,9 +36,6 @@ rule exactly, so the default behaviour changes no decision):
 | ``line_proposal`` | offline: ``planner.search_lines(behaviour=)`` (``planner.mutate``'s ops; empty = the ``ops`` argument) | ``OPS_SMALL`` |
 | ``optype`` | ``SearchPlayer`` (train-optype-hooks: the type posterior, ``optype.*`` params; ``optype_hooks``) | off (``optype.enabled`` absent) |
 
-plus ``arbitrate``: :meth:`Behaviour.arbiter` builds the arbiter of ``arbiter.kind`` (``actions.ARBITERS``; v1
-``priority``).
-
 **Plain keys** (read with ``behaviour.get(key, default)``; absent from ``default.json``, so champion 0 is unchanged):
 
 | key | read by | default |
@@ -361,15 +358,6 @@ class Behaviour:
             _set_nested(data, k, _coerce(v, self.params.get(k)))
         nm = name or self.name + "+" + ",".join(f"{k}={data_get(data, k)}" for k in sorted(overrides))
         return _build(nm, data, dict(self.fns), self.weights, self.lines)
-
-    def arbiter(self) -> Any:
-        """The arbiter instance of ``arbiter.kind`` (``decision.actions.ARBITERS``)."""
-        from bloonsim.decision.actions import ARBITERS
-
-        kind = str(self.get("arbiter.kind", "priority"))
-        if kind not in ARBITERS:
-            raise KeyError(f"behaviour {self.name!r}: unknown arbiter {kind!r} (one of {sorted(ARBITERS)})")
-        return ARBITERS[kind]()
 
     def book(self) -> Mapping[str, Any] | None:
         """The opening book the placements come from: None = the packaged ``book.json`` (the player's default),

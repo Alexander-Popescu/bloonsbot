@@ -11,12 +11,10 @@ from types import MethodType, SimpleNamespace
 import bloonsim.analysis.eco as eco
 import bloonsim.decision.reactions as reactions
 from bloonsim.decision import vulnfinder as V
-from bloonsim.decision.actions import econ_live, scan_freezes_eco
 from bloonsim.decision.player import SearchPlayer
 from bloonsim.decision.search import DefenceCandidate
 
-_BOUND = ("_scan_param", "_scan_track", "_scan_distrusted", "_scan_hold_reason", "_scan_lethal_table",
-          "_finish_scan")
+_BOUND = ("_scan_param", "_scan_track", "_scan_distrusted", "_scan_lethal_table", "_finish_scan")
 
 
 def _player(**beh):
@@ -49,21 +47,17 @@ def _step(p, tick, rnd, lives=52):
 
 def test_two_dead_rounds_without_a_real_loss_are_distrusted():
     p = _player()
-    obs = _step(p, 36856, 26)
-    # inside the grace: trusted, the rule before (eco frozen, the planner yields, the search holds the cash)
+    _step(p, 36856, 26)
+    # inside the grace: trusted
     assert not p._scan_distrusted()
-    assert scan_freezes_eco(p) and not econ_live(p, obs)
-    assert p._scan_hold_reason() == "search"
     for t in (37100, 37300):
         _step(p, t, 26)
     assert not p._scan_distrusted()  # 444 ticks: still inside the grace
-    obs = _step(p, 37500, 26)  # 644 ticks after the first dead forecast, past its leak tick, 0 real lives lost
+    _step(p, 37500, 26)  # 644 ticks after the first dead forecast, past its leak tick, 0 real lives lost
     assert p._scan_distrusted()
-    assert not scan_freezes_eco(p) and econ_live(p, obs)
-    assert p._scan_hold_reason() == ""
     # round 27: the previous round's dead forecast lost 0 real lives: distrusted from its first decision
-    obs = _step(p, 37900, 27)
-    assert p._scan_distrusted() and econ_live(p, obs) and not scan_freezes_eco(p)
+    _step(p, 37900, 27)
+    assert p._scan_distrusted()
     lines = [o for o in p.orders if "scan.distrust_dead" in o]
     assert lines[0] == ("t37500 r26 scan.distrust_dead: scan: dead forecast distrusted (round 26: forecast 52 lost, "
                         "real 0; no leak in 600 ticks)")
@@ -83,9 +77,8 @@ def test_two_dead_rounds_without_a_real_loss_are_distrusted():
 def test_a_dead_forecast_whose_round_really_leaks_stays_trusted():
     p = _player()
     _step(p, 36856, 26)
-    obs = _step(p, 37500, 26, lives=30)  # 22 real lives lost (> the tolerance 10): the forecast is right
+    _step(p, 37500, 26, lives=30)  # 22 real lives lost (> the tolerance 10): the forecast is right
     assert not p._scan_distrusted()
-    assert scan_freezes_eco(p) and not econ_live(p, obs)
     # the next round: the previous round's real loss was past the tolerance, so no carry-over
     _step(p, 37900, 27, lives=30)
     assert not p._scan_distrusted()
@@ -95,8 +88,8 @@ def test_a_dead_forecast_whose_round_really_leaks_stays_trusted():
 def test_distrust_off_without_the_knob():
     p = _player(**{"scan.distrust_dead": False})
     _step(p, 36856, 26)
-    obs = _step(p, 37500, 26)
-    assert not p._scan_distrusted() and scan_freezes_eco(p) and not econ_live(p, obs)
+    _step(p, 37500, 26)
+    assert not p._scan_distrusted()
 
 
 # ------------------------------------------------------------------------------- the lethal candidate table

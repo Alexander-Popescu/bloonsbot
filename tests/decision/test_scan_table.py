@@ -3,12 +3,9 @@ damage-class ranked) and the eco freeze during a lethal forecast (``docs/decisio
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from bloonsim.decision import vulnfinder as V
-from bloonsim.decision.actions import PriorityArbiter, scan_freezes_eco
 from tests.decision._live_positions import position, requires
 
 
@@ -25,31 +22,6 @@ def test_leaker_class_moab_before_camo():
     assert V.leaker_class([("LeadGroup1", True), ("Red", False)]) == "camo"
     assert V.leaker_class([("LeadGroup1", True), ("MOABSpaced1", True)]) == "moab"
 
-
-class _Scan:
-    def __init__(self, failing: bool) -> None:
-        self.failing = failing
-
-
-def _stub_player(*, scan_on: bool, failing: bool) -> SimpleNamespace:
-    return SimpleNamespace(behaviour={"eco.floor": True, "eco.in_danger": True}, _scan_on=lambda: scan_on,
-                           _scan=_Scan(failing), spend_stats={}, _eco_quota_left=lambda obs: 5,
-                           _field_danger=lambda obs: False, _kill=None)
-
-
-def test_eco_freeze_follows_the_lethal_forecast_only_with_the_scan_on():
-    assert scan_freezes_eco(_stub_player(scan_on=True, failing=True))
-    assert not scan_freezes_eco(_stub_player(scan_on=True, failing=False))
-    assert not scan_freezes_eco(_stub_player(scan_on=False, failing=True))
-    assert not scan_freezes_eco(SimpleNamespace())  # champion 0 / a player without the scan
-
-
-def test_eco_floor_stands_down_under_a_lethal_forecast_despite_in_danger():
-    p = _stub_player(scan_on=True, failing=True)
-    c = SimpleNamespace(eco=SimpleNamespace(open=True, bloonsets=("PinkGroup1",)))
-    act = SimpleNamespace(player=p, out=[])
-    assert PriorityArbiter._eco_floor(SimpleNamespace(), c, act) == 0
-    assert p.spend_stats == {"eco_floor_off_scan": 1}
 
 
 # ------------------------------------------------------------------------------------- real positions (match 6)
