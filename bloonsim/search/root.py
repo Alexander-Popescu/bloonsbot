@@ -2,8 +2,8 @@
 
 1. drop every candidate that fails P1 (or was not read: ``budget`` / ``wall`` / ``unread``); when none passes,
    regenerate with ``lethal=True`` (sells of every farm tier, deeper chains, compounds; the deadline = the hold's
-   earliest P1 leak tick minus ``enact_ticks``) and choose the fewest calibrated expected lives lost
-   (``how="lethal"``); the regeneration forks only the unseen candidates within what is left of
+   earliest P1 leak tick minus ``enact_ticks``) and choose the lowest P1 death probability (``Verdict.p_death`` =
+   sum_i p_i x P(death_i), then the fewest calibrated expected lives lost; ``how="lethal"``); the regeneration forks only the unseen candidates within what is left of
    :data:`LETHAL_BUDGET_X` x the decision budget (forks and wall), the best so far chosen when it is cut
    (``Decision.flags`` ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``);
 2. an attack candidate with ``p3_ok`` (a kill under every belief branch, the p_inf worst case included) is sent now,
@@ -250,7 +250,8 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
             elif (ch := _churn(c, ctx, st)) is not None:
                 r = ("inv.churn", ch)
             elif c.power and c.choice.startswith("power:") and any(
-                    t.verdict.leak_p90 <= e.verdict.leak_p90 + 1e-9 for t in tgts):
+                    t.verdict.p_death <= e.verdict.p_death + 1e-9 and t.verdict.leak_p90 <= e.verdict.leak_p90 + 1e-9
+                    for t in tgts):
                 r = ("inv.power", f"{c.power} while a free targeting change passes P1 with no worse leak")
             elif c.power and c.choice.startswith("power:") and not lethal and no_power_ok:
                 # a power use is scarce (V does not price it): the last resort, only when nothing else passes P1
@@ -332,7 +333,8 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
     if not any(c.kind == "hold" for c in cands):
         cands.insert(0, hold_candidate())
-    evals = evaluate(cands, ctx, belief, pool, budget, **ekw)
+    # the wall counts from the decision's start (the generation included: C)
+    evals = evaluate(cands, ctx, belief, pool, budget, started=w0, **ekw)
     hold = next((e for e in evals if e.candidate.kind == "hold"), None)
     if hold is None or "unread" in hold.flags or "wall" in hold.flags:
         for k in [k for k in ctx.cache if isinstance(k, tuple) and k[:1] == ("eval",)]:
@@ -378,8 +380,9 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
         pool_ = [e for e in all_evals if _usable(e) and e.verdict is not NO_VERDICT]
         kept, refusals = invariants(pool_, ctx, st, passing=[e for e in pool_ if e.p1_ok], lethal=True)
         if kept:
-            chosen = min(kept, key=lambda e: (float(e.verdict.leak_p50), float(e.verdict.leak_p90), -float(e.score),
-                                              e.candidate.id))
+            # proof_fixes2 B: the response minimising P1's death probability sum_i p_i x P(death_i)
+            chosen = min(kept, key=lambda e: (float(e.verdict.p_death), float(e.verdict.leak_p50),
+                                              float(e.verdict.leak_p90), -float(e.score), e.candidate.id))
         else:
             chosen = hold
         how = "lethal"
@@ -402,6 +405,8 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
                 else:
                     chosen, how = best, "p2"
                     st.last_mix = {}
+    if any("wall" in e.flags for e in all_evals):  # C: the best so far at the wall
+        flags.append("wall")
     d = _finish(ctx, belief, st, w0, chosen, tuple(all_evals), tuple(refusals), how, lethal, chosen,
                 flags=tuple(flags))
     if chosen is not None:

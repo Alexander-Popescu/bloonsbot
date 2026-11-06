@@ -108,6 +108,8 @@ def affordable_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash_hi: float
 
 #: a family a human sends from his position with at least this probability this round enters P1's worst case
 P_PLAUSIBLE = 0.05
+#: a MOAB-class family enters at this probability (it decides games; proof_fixes2 B: never unconditionally)
+P_PLAUSIBLE_MOAB = 0.02
 #: the pro p90 cash / income multiple at a rush's first send (pro_priors.json rush_size.cash_over_income p90 9.75,
 #: the bounds fit's ``--quantile p90``): a plausible rush costs at most this many of his payouts
 RUSH_INCOME_P90 = 9.75
@@ -157,8 +159,9 @@ def plausible_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash: float, ca
     """P1's rush set (PLAN §2 P1, the plausible worst case): the :func:`affordable_rushes` a human would send from
     his position: the family has probability >= :data:`P_PLAUSIBLE` at his (round, income, cash) and our lives
     (:func:`family_probs`) and the plan costs at most ``min(cash_hi, RUSH_INCOME_P90 x income)``; a MOAB-class plan
-    he can afford outright (cost <= ``cash_hi``) always enters (they decide games). RBE descending (the first is
-    the worst case), at most ``max_plans``; with (cell key, family probabilities, cap, dropped counts)."""
+    enters at probability >= :data:`P_PLAUSIBLE_MOAB` when he can afford it outright (cost <= ``cash_hi``). RBE
+    descending (the first is the worst case), at most ``max_plans``; with (cell key, family probabilities, cap,
+    dropped counts)."""
     from bloonsim.decision.econ import moab_class
 
     rnd = int(getattr(obs, "round", 0) or state.sides[int(him)].round.round)
@@ -170,16 +173,40 @@ def plausible_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash: float, ca
     out: list[RushPlan] = []
     drop = {"family": 0, "cap": 0}
     for p in rows:
-        if moab_class(p.composition) and float(p.cost) <= float(cash_hi) + 1e-6:
-            out.append(p)
-            continue
-        if probs.get(str(_plan_family(p, gd)), 0.0) < P_PLAUSIBLE:
+        moab = bool(moab_class(p.composition))
+        # proof_fixes2 B: a MOAB-class plan enters with its send-model probability only (>= P_PLAUSIBLE_MOAB, he
+        # affords it outright), never unconditionally
+        if probs.get(str(_plan_family(p, gd)), 0.0) < (P_PLAUSIBLE_MOAB if moab else P_PLAUSIBLE):
             drop["family"] += 1
             continue
-        if float(p.cost) > cap + 1e-6:
+        if float(p.cost) > (float(cash_hi) if moab else cap) + 1e-6:
             drop["cap"] += 1
             continue
         out.append(p)
     info = {"cell": key, "probs": {f: round(v, 4) for f, v in sorted(probs.items())}, "cap": round(cap, 1),
             "affordable": len(rows), "dropped": drop}
     return out[:max(0, int(max_plans))], info
+
+
+def rush_distribution(obs: Any, state: Any, gd: Any, *, him: int, cash: float, cash_hi: float, income: float,
+                      boost_ready: bool, our_lives: float | None, horizon_s: float = 6.0, max_rushes: int = 3,
+                      send_model: Mapping[str, Any] | None = None) -> tuple[list[tuple[RushPlan, float]],
+                                                                          dict[str, Any]]:
+    """P1's rush distribution (proof_fixes2 B): per family of :func:`plausible_rushes` its worst plan (the highest
+    RBE) with the family's probability p_i (:func:`family_probs`), the most probable :data:`max_rushes` families;
+    ``info`` adds ``p_none`` (no rush: 1 - the plausible families' mass) and ``p_drop`` (the plausible families
+    beyond ``max_rushes``: the caller charges them the worst death probability it read)."""
+    plans, info = plausible_rushes(obs, state, gd, him=him, cash=cash, cash_hi=cash_hi, income=income,
+                                   boost_ready=boost_ready, our_lives=our_lives, horizon_s=horizon_s,
+                                   max_plans=10 ** 6, send_model=send_model)
+    probs = info["probs"]
+    worst: dict[str, RushPlan] = {}
+    for p in plans:  # RBE descending: the first plan of a family is its worst
+        worst.setdefault(str(_plan_family(p, gd)), p)
+    rows = sorted(((p, float(probs.get(f, 0.0))) for f, p in worst.items()), key=lambda x: (-x[1], -int(x[0].rbe)))
+    keep = rows[:max(0, int(max_rushes))]
+    p_drop = sum(p for _pl, p in rows[len(keep):])
+    p_none = max(0.0, 1.0 - sum(p for _pl, p in rows))
+    info = {**info, "p_none": round(p_none, 4), "p_drop": round(p_drop, 4),
+            "rushes": [[pl.key, str(_plan_family(pl, gd)), round(p, 4)] for pl, p in keep]}
+    return keep, info

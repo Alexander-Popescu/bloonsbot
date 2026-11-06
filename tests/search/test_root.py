@@ -59,8 +59,10 @@ TIER = _c("defence:tier:3:0", "defence", "tier:3:0", [], 400.0, upgraded_ids=(3,
 
 
 def test_root_picks_hold_when_only_hold_passes_p1(gd):
-    def fn(c, b):  # every candidate but the hold leaks 12 lives (r20 tolerance 0)
-        return (_side(150 if c.kind == "hold" else 138), _side())
+    # proof_fixes2 B: P1 = "does not die" (lives below the floor max(25, 0.2 x 150) = 30), no per-round tolerance:
+    # the old planted 12-life leak passes now, so every candidate but the hold leaks to 20 lives
+    def fn(c, b):
+        return (_side(150 if c.kind == "hold" else 20), _side())
 
     d = _decide(gd, [hold_candidate(), ECO, TIER], fn)
     assert d.how == "p2" and not d.lethal
@@ -93,8 +95,10 @@ def test_root_p3_sends_now_on_a_sure_kill(gd):
 def test_root_lethal_when_nothing_passes(gd):
     sell = _c("defence:compound:x", "defence", "compound", [(0, SellTower(9))], 0.0, sold_ids=(9,))
 
-    def fn(c, b):  # every candidate leaks; the compound leaks least
-        return _side(146 if c.id == sell.id else 120), _side()
+    # proof_fixes2 B: every candidate falls below the 30-life floor (was 146 / 120, which pass the new P1); the
+    # compound leaks least
+    def fn(c, b):
+        return _side(25 if c.id == sell.id else 10), _side()
 
     towers = {9: NS(type_name="Bloonchipper", x=10.0, y=10.0, kind="tower", upgrade_seq=())}
     ctx = _ctx(gd, towers=towers)
@@ -134,6 +138,27 @@ def test_invariants_refuse_the_planted_violations(gd):
     assert d.chosen.candidate.id not in rules
     assert all(r.line.startswith(f"search: {r.rule} refused ") for r in d.refusals)
     assert {r["rule"] for r in d.record["refusals"]} >= {"inv.moab_cash", "inv.churn", "inv.power"}
+
+
+def test_p1_death_probability_weights_the_rushes(gd):
+    """P1 (proof_fixes2 B): sum_i p_i x P(death_i) + p_none x P(death | no rush) <= 0.02, death = lives below
+    max(25, 0.2 x lives); identity calibration."""
+    from bloonsim.search.evaluate import Branch, death_prob, lives_floor
+
+    assert lives_floor(150) == 30 and lives_floor(60) == 25 and lives_floor(40) == 20 and lives_floor(1) == 1
+    ctx = _ctx(gd)
+    cal = Calibration(None)
+    nat = Outcome(Branch("none", "belief", 1.0, None, 0, None, None), _side(150), _side(), 2000, 1000, None)
+
+    def rush(i: int, p: float, lives: int) -> Outcome:
+        return Outcome(Branch(f"p1:{i}", "p1", p, "self", 0, None, NS(family="Lead", rbe=100)), _side(lives),
+                       _side(), 2000, 1000, None)
+
+    ctx.cache["p1_dist"] = {"p_none": 0.9, "p_drop": 0.0, "keys": {"p1:0": 0.08, "p1:1": 0.02}}
+    p, rows = death_prob([nat, rush(0, 0.08, 140), rush(1, 0.02, 10)], ctx, cal)
+    assert abs(p - 0.02) < 1e-9 and rows[0] == ("p1:0", 0.08, 0.0) and rows[1] == ("p1:1", 0.02, 1.0)
+    p2, _ = death_prob([nat, rush(0, 0.08, 10)], ctx, cal)  # p1:1 has no reading: counted as a death
+    assert abs(p2 - 0.10) < 1e-9
 
 
 def test_regret_mix_is_seeded():

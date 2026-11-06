@@ -18,18 +18,22 @@ forks per decision (hold first, then the candidates in ``KINDS`` order; the rest
 ``wall_s`` the remaining candidates are flagged ``wall``. Flagged candidates carry the hold's reading and are never
 chosen by the root (except the hold).
 
-Verdicts: our leak F = lives at the decision - lives at the fork's end; P1 holds when, on every P1 branch and every
-belief branch, the calibrated p90 of the real leak (``calibration.interval("survive", ...)``) is within the round's
-tolerance (``rush_profile.json rounds[r].lives_lost.p75``, 0 from r18) and our side is alive. P3 holds when every
-belief branch kills with calibrated P(his real leak >= his lives) >= ``P3_MIN`` (identity calibration: the fork
-kills). ``score = (1 - p_inf) x E_belief[V] + p_inf x V_worst``, p_inf 0.3 for a candidate that sells or sends
->= 50 % of free cash, else 0.1.
+Verdicts (proof_fixes2): our leak F = lives at the decision - lives at the fork's end. P1 = "does not die": P(death)
+= sum_i p_i x P(death_i) + p_none x P(death | no rush) (+ the dropped families at the worst read), P(death) of a fork
+= P(real lives < :func:`lives_floor` | F) of the calibrated survive table; P1 passes at <= :data:`P1_MAX_DEATH`
+(:func:`death_prob`; the pro p75 per-round tolerance is a diagnostic only, ``p_over_tol``). The attack forks run
+with his lives unbounded (``run_plan(unbounded=True)``): P3 holds when the belief-weighted mean over every belief
+branch of P(his real death | the fork's excess bin) (``Calibration.p_kill``) is >= ``P3_MIN``; an attack's V per
+branch = p_kill + (1 - p_kill) x V. ``score = (1 - p_inf) x E_belief[V] + p_inf x V_worst``, p_inf 0.3 for a
+candidate that sells or sends >= 50 % of free cash, else 0.1. Every fork carries a tick cap from the remaining wall
+(:func:`tick_cap_for`); a capped fork is ``truncated`` and priced by :func:`death_prob`.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Sequence
@@ -40,6 +44,10 @@ from bloonsim.search.candidates import KINDS, Candidate, Priors, SearchContext, 
 from bloonsim.search.value import ZERO, VComponents, expected
 
 P3_MIN = 0.9
+#: P1 passes when the death probability is at most this (proof_fixes2 B)
+P1_MAX_DEATH = 0.02
+#: P1 forks at most this many plausible rushes (the most probable families; the rest priced at the worst read)
+P1_MAX_RUSHES = 3
 P_INF_LOW = 0.1
 P_INF_HIGH = 0.3
 DRAWS = ((0.1, 0.25), (0.5, 0.5), ("u", 0.25))
@@ -67,6 +75,21 @@ class Outcome:
     ticks: int
     leak_tick: int | None
     error: str = ""
+    #: an attack fork (his lives unbounded): his leak - his lives at the fork start, the death fraction
+    excess: int | None = None
+    death_frac: float | None = None
+    #: the wall's tick cap cut the fork (C); the RBE still on / toward the forked field then
+    truncated: bool = False
+    rem_rbe: float = 0.0
+    last_leak_tick: int | None = None
+
+
+def excess_of(o: Outcome, his0: int) -> int:
+    """The attack fork's excess (his leak - his lives at the fork start); a record without one (a test double, a
+    bounded fork): his leak read off his lives (his death = excess 0)."""
+    if o.excess is not None:
+        return int(o.excess)
+    return max(0, int(his0) - int(o.his.lives)) - int(his0)
 
 
 @dataclass(frozen=True)
@@ -76,6 +99,9 @@ class Verdict:
     leak_p90: float
     p_kill_ev: float
     p_kill_min: float
+    #: P1 (proof_fixes2 B): sum_i p_i x P(death_i) (+ no rush), and the rushes' (key, p_i, P(death_i))
+    p_death: float = 0.0
+    p1_rows: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -101,7 +127,7 @@ class Budget:
     per_candidate: int = 12
 
 
-NO_VERDICT = Verdict(1.0, 0.0, 0.0, 0.0, 0.0)
+NO_VERDICT = Verdict(1.0, 0.0, 0.0, 0.0, 0.0, p_death=1.0)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -170,6 +196,29 @@ def p1_rush(ctx: SearchContext) -> Any:
         return None
     ctx.cache["p1_info"] = info
     return rows[0] if rows else None
+
+
+def p1_rushes(ctx: SearchContext, max_rushes: int = P1_MAX_RUSHES) -> tuple[list[tuple[Any, float]], dict]:
+    """P1's rush distribution (proof_fixes2 B): ``opponent.sends.rush_distribution`` at his belief cash (+ one
+    payout), our lives: [(the family's worst plausible plan, p_i)] of the most probable families, with ``p_none`` /
+    ``p_drop`` / the cell in the info (also ``ctx.cache["p1_info"]``)."""
+    from bloonsim.analysis._core import BLOON_BOOST
+
+    him = 1 - int(ctx.me)
+    cash, inc = his_cash_hi(ctx)
+    now = float(getattr(ctx.obs.opponent, "cash", 0.0) or 0.0)
+    ready = any(str(p.power) == BLOON_BOOST and int(p.uses_left) > 0 and float(p.ready_in) <= 0
+                for p in (getattr(ctx.obs.opponent, "powers", None) or ()))
+    try:
+        rows, info = opponent_api.rush_distribution(ctx.obs, ctx.state, ctx.gd, him=him, cash=now, cash_hi=cash,
+                                                    income=inc, boost_ready=ready,
+                                                    our_lives=float(ctx.state.players[int(ctx.me)].lives),
+                                                    max_rushes=int(max_rushes))
+    except Exception as e:  # noqa: BLE001 - no P1 rush this decision (logged): the no-rush branch alone
+        ctx.notes.append(f"p1 rushes: {type(e).__name__}: {e}")
+        return [], {"p_none": 1.0, "p_drop": 0.0, "error": f"{type(e).__name__}: {e}"[:120]}
+    ctx.cache["p1_info"] = info
+    return rows, info
 
 
 def _types_by_name(types: Sequence[Any]) -> dict[str, Any]:
@@ -259,10 +308,15 @@ def self_policy(ctx: SearchContext, types: Sequence[Any], rush: Any, priors: Any
     return hit
 
 
-def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[Any], *, p1_rush: Any, seed: int,
-                 priors: Any = None, per_candidate: int = 12) -> list[Branch]:
+def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[Any], *, p1_rush: Any = None,
+                 seed: int, priors: Any = None, per_candidate: int = 12,
+                 p1_rushes: Sequence[tuple[Any, float]] | None = None) -> list[Branch]:
+    """The candidate's branches (module docstring): the belief branches, then one ``p1:<i>`` branch per P1 rush
+    (``p1_rushes`` = [(plan, p_i)], weight p_i; ``p1_rush`` alone = one rush at p 1); an economy schedule's rushes
+    each at its first checkpoints (3 // the rush count, at least 1: ``p1:<i>@<k>``)."""
     from bloonsim.search.forker import plan_at_offset
 
+    rushes = list(p1_rushes) if p1_rushes is not None else ([(p1_rush, 1.0)] if p1_rush is not None else [])
     out: list[Branch] = []
     if c.plan is not None:
         by = _types_by_name(types)
@@ -289,7 +343,7 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
                 rows.append((rank, Branch(key, "belief", float(w) * float(dw), str(name), lat, pol, None,
                                           note=f"q {u_lat:.2f} spend {u_sp:.2f}")))
         out = [b for _r, b in rows]
-        n_p1 = 0 if p1_rush is None else 1
+        n_p1 = len(rushes)
         for rank in (2, 1):
             while len(out) + n_p1 > int(per_candidate) and any(r == rank for r, b in rows if b in out):
                 drop = next(b for r, b in reversed(rows) if r == rank and b in out)
@@ -298,14 +352,17 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
         out = [replace(b, weight=b.weight / tot) for b in out]
     else:
         out = [Branch("none", "belief", 1.0, None, 0, None, None, note="no send of ours: no type reacts")]
-    if p1_rush is not None:
-        pol, how = self_policy(ctx, types, p1_rush, priors)
+    n_cp = max(1, 3 // max(1, len(rushes)))
+    for i, (rush, p) in enumerate(rushes):
+        pol, how = self_policy(ctx, types, rush, priors)
         if c.checkpoints:
-            for k, off in enumerate(c.checkpoints[:3]):
-                out.append(Branch(f"p1@{k}", "p1", 0.0, "self", 0, pol, plan_at_offset(p1_rush, ctx.tick, int(off)),
-                                  note=f"{p1_rush.key} at +{int(off)} ({how})"))
+            for k, off in enumerate(c.checkpoints[:n_cp]):
+                out.append(Branch(f"p1:{i}@{k}", "p1", float(p), "self", 0, pol,
+                                  plan_at_offset(rush, ctx.tick, int(off)),
+                                  note=f"{rush.key} p {float(p):.3f} at +{int(off)} ({how})"))
         else:
-            out.append(Branch("p1", "p1", 0.0, "self", 0, pol, p1_rush, note=f"{p1_rush.key} ({how})"))
+            out.append(Branch(f"p1:{i}", "p1", float(p), "self", 0, pol, rush,
+                              note=f"{rush.key} p {float(p):.3f} ({how})"))
     return out[: max(1, int(per_candidate))]
 
 
@@ -345,20 +402,25 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
                                              his_loadout=ctx.his_loadout, me=me)
         return fk
 
+    t_start = time.perf_counter()
+    workers = max(1, int(getattr(pool, "workers", 0) or 1))
+    cap = tick_cap_for(ctx, len(jobs), workers, deadline, t_start)
     built: list[tuple[Candidate, Branch, Any, Any]] = []
     for c, b in jobs:
         key = f"{c.id}|{b.key}"
         if c.plan is not None and b.kind == "belief":
             fk = forker(him)
             ours = [(tick + int(o), a) for o, a in c.actions if not (_is_send(a) or _is_bloon_boost(a))]
-            job = fk.plan_job(ours, c.plan, (), int(H), key, 0, me=me, policy=b.policy)
+            # his lives unbounded: the fork reads how far past (or short of) his lives the rush leaks (the excess)
+            job = fk.plan_job(ours, c.plan, (), int(H), key, 0, me=me, policy=b.policy, unbounded=True,
+                              tick_cap=cap)
         else:
             fk = forker(me)
             ours = [(tick + int(o), a) for o, a in c.actions]
             if c.plan is not None and not any(_is_send(a) for _, a in ours):
                 ours += [(tick + o, a) for o, a in plan_actions(c.plan, ctx.state, me, gd, tick)]
             job = fk.plan_job(ours, b.his_plan, (), int(H), key, 0, me=me,
-                              policy=b.policy if b.his_plan is not None else None)
+                              policy=b.policy if b.his_plan is not None else None, tick_cap=cap)
         built.append((c, b, fk, job))
     for fk in forkers.values():
         s = fk.session()
@@ -382,11 +444,59 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
                 out[k] = Outcome(b, None, None, tick, 0, None, error=err or "fork error")
                 continue
             out[k] = Outcome(b, rec.ours, rec.his, int(rec.end_tick), int(rec.ticks) + int(rec.sub_ticks),
-                             rec.leak_tick)
+                             rec.leak_tick, excess=getattr(rec, "excess", None),
+                             death_frac=getattr(rec, "death_frac", None),
+                             truncated=bool(getattr(rec, "truncated", False)),
+                             rem_rbe=float(getattr(rec, "rem_rbe", 0.0) or 0.0),
+                             last_leak_tick=getattr(rec, "last_leak_tick", None))
     finally:
         for fk in forkers.values():
             fk.close()
+    ok = [o for o in out.values() if not o.error and o.ticks > 0]
+    el_ms = (time.perf_counter() - t_start) * 1000.0
+    if ok and el_ms > 0:  # each fork's share of the batch's core time (the pool runs min(workers, n) at once)
+        per = el_ms * min(workers, len(built)) / max(1, len(built))
+        for o in ok:
+            _RATE.append((int(o.ticks), per))
     return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the wall's tick cap (proof_fixes2 C)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: the last RATE_N forks' (ticks, core ms): the measured ticks per core-ms
+RATE_N = 20
+_RATE: deque = deque(maxlen=RATE_N)
+#: a fork's tick cap never below this (a cap that cuts every fork at once reads nothing)
+MIN_CAP_TICKS = 120
+
+
+def ticks_per_ms(rnd: int) -> float:
+    """The forks' ticks per core-ms: the last :data:`RATE_N` forks' measured rate (from 5 forks), else the
+    PERFORMANCE start values (r20 ~150, r30 ~50, linear between, 150 below r20)."""
+    if len(_RATE) >= 5:
+        t = sum(a for a, _ in _RATE)
+        ms = sum(b for _, b in _RATE)
+        if ms > 0:
+            return max(0.5, t / ms)
+    r = int(rnd)
+    return 150.0 if r <= 20 else (50.0 if r >= 30 else 150.0 - (r - 20) * 10.0)
+
+
+def tick_cap_for(ctx: SearchContext, n: int, workers: int, deadline: float | None, now: float) -> int | None:
+    """A fork's tick cap from the remaining wall (C): remaining ms x :func:`ticks_per_ms` x the pool's share
+    (``workers / max(n, workers)``: n forks over the workers); None when it cannot bind (no deadline, or more than
+    the longest fork, ``horizon_max_ticks``), at least :data:`MIN_CAP_TICKS`."""
+    if deadline is None:
+        return None
+    from bloonsim.search.horizon import timing_knobs
+
+    rem_ms = max(0.0, (float(deadline) - float(now)) * 1000.0)
+    cap = int(rem_ms * ticks_per_ms(int(ctx.round)) * float(workers) / float(max(int(n), int(workers), 1)))
+    if cap >= int(timing_knobs()["horizon_max_ticks"]):
+        return None
+    return max(MIN_CAP_TICKS, cap)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -396,6 +506,18 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
 def _lives_now(ctx: SearchContext) -> tuple[int, int]:
     me = int(ctx.me)
     return int(ctx.state.players[me].lives), int(ctx.state.players[1 - me].lives)
+
+
+def kill_probs(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) \
+        -> list[tuple[float, float]]:
+    """(branch weight, P(his real death | the branch fork's excess bin): ``calib.p_kill``) of an attack candidate's
+    valid belief outcomes; [] for any other candidate."""
+    if c.plan is None:
+        return []
+    his0 = _lives_now(ctx)[1]
+    fam = getattr(c.plan, "family", None)
+    return [(float(o.branch.weight), calib.p_kill(int(ctx.round), excess_of(o, his0), his_lives=his0, family=fam))
+            for o in outs if not o.error and o.branch.kind == "belief" and o.his is not None]
 
 
 def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) -> tuple[Verdict, bool,
@@ -408,35 +530,82 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
     if not valid:
         return NO_VERDICT, False, -float(ours0), False
     p90s, p50s, povers = [], [], []
-    alive = True
     for o in valid:
         fam = getattr(o.branch.his_plan, "family", None) if o.branch.kind == "p1" else "natural"
         f = max(0, ours0 - int(o.ours.lives))
         p90s.append(calib.interval("survive", rnd, fam, f)[1])
         p50s.append(calib.p50("survive", rnd, fam, f))
         povers.append(calib.p_real_ge("survive", rnd, fam, f, tol + 1))
-        alive = alive and not bool(o.ours.dead)
-    leak90 = float(max(p90s))
-    p1_ok = alive and leak90 <= tol + 1e-9
-    kills: list[tuple[float, float]] = []
-    if c.plan is not None:
-        fam = getattr(c.plan, "family", None)
-        for o in valid:
-            if o.branch.kind != "belief":
-                continue
-            f = max(0, his0 - int(o.his.lives))
-            kills.append((float(o.branch.weight), 1.0 if (calib.identity and o.his.dead) else
-                          calib.p_real_ge("kill", rnd, fam, f, his0)))
+    leak90 = float(max(p90s))  # the pro p75 tolerance stays a diagnostic (p_over_tol): leaks are priced in V
+    kills = kill_probs(c, valid, ctx, calib)
     if kills:
         tw = sum(w for w, _ in kills) or 1.0
         p_ev = sum(w * p for w, p in kills) / tw
         p_min = min(p for _, p in kills)
     else:
         p_ev = p_min = 0.0
-    p3_ok = bool(kills) and p_min >= P3_MIN
+    # P3 (proof_fixes2 A): the belief-weighted mean over every belief branch (the p_inf q 0.1 draws included) of
+    # P(his real death | the fork's excess bin)
+    p3_ok = bool(kills) and p_ev >= P3_MIN
+    p_death, rows = death_prob(valid, ctx, calib)
+    p1_ok = p_death <= P1_MAX_DEATH + 1e-12
     v = Verdict(p_over_tol=float(max(povers)), leak_p50=float(max(p50s)), leak_p90=leak90, p_kill_ev=p_ev,
-                p_kill_min=p_min)
-    return v, p1_ok, float(tol) - leak90, p3_ok
+                p_kill_min=p_min, p_death=p_death, p1_rows=rows)
+    return v, p1_ok, P1_MAX_DEATH - p_death, p3_ok
+
+
+def lives_floor(lives: int) -> int:
+    """LIVES_FLOOR = max(25, 0.2 x lives) (proof_fixes2 B); at 50 lives or fewer half the lives (a floor at or above
+    the lives would make every leak a death), at least 1."""
+    L = int(lives)
+    f = max(25.0, 0.2 * L)
+    if f >= 0.5 * L:
+        f = 0.5 * L
+    return max(1, int(f))
+
+
+def death_prob(valid: Sequence[Outcome], ctx: SearchContext, calib: Calibration) \
+        -> tuple[float, tuple[tuple[str, float, float], ...]]:
+    """P1's death probability (proof_fixes2 B): ``sum_i p_i x P(death_i) + p_none x P(death | no rush) + p_drop x
+    max_i P(death_i)``; P(death) of a fork = P(real lives at H < :func:`lives_floor` | the fork's leak bin) (the
+    calibrated survive table of the rush's family, ``natural`` for the no-rush branches = the belief branches); a
+    rush read at several checkpoints takes its worst; a rush whose fork failed counts 1; a fork the wall's tick cap cut
+    (``truncated``) adds 0.5 x the RBE still on our field / the rush's RBE (natural: / our lives then), capped at 1.
+    ``ctx.cache["p1_dist"]`` holds p_none / p_drop / the rushes (``evaluate``); without it p_none = 1 - sum p_i.
+    Returns (p, the rushes' (key, p_i, P(death_i)) by p_i)."""
+    ours0 = int(ctx.state.players[int(ctx.me)].lives)
+    rnd = int(ctx.round)
+    need = max(1, ours0 - lives_floor(ours0) + 1)  # a real leak of at least this leaves fewer than the floor
+
+    def pd(o: Outcome, fam: str | None) -> float:
+        f = max(0, ours0 - int(o.ours.lives))
+        p = float(calib.p_real_ge("survive", rnd, fam, f, need))
+        if o.truncated:
+            ref = float(getattr(o.branch.his_plan, "rbe", 0) or 0) or max(1.0, float(o.ours.lives))
+            p = min(1.0, p + 0.5 * min(1.0, float(o.rem_rbe) / max(1.0, ref)))
+        return p
+
+    dist = ctx.cache.get("p1_dist") or {}
+    by: dict[str, list[float]] = {}
+    pi: dict[str, float] = {}
+    for o in valid:
+        if o.branch.kind != "p1":
+            continue
+        k = o.branch.key.split("@")[0]
+        by.setdefault(k, []).append(pd(o, getattr(o.branch.his_plan, "family", None)))
+        pi[k] = float(o.branch.weight)
+    for k, p in (dist.get("keys") or {}).items():  # a rush whose every fork failed: counted as a death
+        if k not in by:
+            by[k], pi[k] = [1.0], float(p)
+    rows = tuple(sorted(((k, pi[k], max(v)) for k, v in by.items()), key=lambda r: (-r[1], r[0])))
+    nat = [(max(0.0, float(o.branch.weight)), pd(o, "natural")) for o in valid if o.branch.kind == "belief"]
+    tw = sum(w for w, _ in nat)
+    p_nat = (sum(w * p for w, p in nat) / tw) if tw > 0 else (max(p for _, p in nat) if nat else 0.0)
+    p_none = float(dist["p_none"]) if "p_none" in dist else max(0.0, 1.0 - sum(p for _k, p, _d in rows))
+    p_drop = float(dist.get("p_drop", 0.0) or 0.0)
+    worst = max([d for _k, _p, d in rows] + [p_nat])
+    tot = sum(p * d for _k, p, d in rows) + p_none * p_nat + p_drop * worst
+    return min(1.0, float(tot)), rows
 
 
 def p_inf_of(c: Candidate, ctx: SearchContext, low: float = P_INF_LOW) -> float:
@@ -465,13 +634,28 @@ def _defence_sold(c: Candidate, ctx: SearchContext) -> float:
 
 
 def score_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, round_h: int, *,
-             p_inf: float) -> tuple[float, float, VComponents]:
+             p_inf: float, calib: Calibration | None = None) -> tuple[float, float, VComponents]:
     """(V = E_belief[V], score, components) over the belief branches."""
     bel = [o for o in outs if not o.error and o.branch.kind == "belief"]
     if not bel:
         return 0.0, 0.0, ZERO
     worst = [o.branch.key for o in bel if o.branch.key.endswith("@q0.1")] or None
-    ev, vw, comp = expected(bel, round_h, ctx.gd, sold_defence=_defence_sold(c, ctx), worst_keys=worst)
+    sold = _defence_sold(c, ctx)
+    ev, vw, comp = expected(bel, round_h, ctx.gd, sold_defence=sold, worst_keys=worst)
+    if c.plan is not None and calib is not None:
+        # a pressure send's EV reads the same kill table (A): per branch p_kill x 1 (a kill wins) + (1 - p_kill) x V
+        from bloonsim.search.value import value
+        his0 = _lives_now(ctx)[1]
+        rows = []
+        for o in bel:
+            pk = calib.p_kill(int(ctx.round), excess_of(o, his0), his_lives=his0,
+                              family=getattr(c.plan, "family", None))
+            v = 0.0 if getattr(o.ours, "dead", False) else value(o.ours, o.his, round_h, ctx.gd, sold_defence=sold)[0]
+            rows.append((max(0.0, float(o.branch.weight)), pk + (1.0 - pk) * v, o.branch.key))
+        tw = sum(w for w, _v, _k in rows) or 1.0
+        ev = sum(w * v for w, v, _k in rows) / tw
+        pool = [v for _w, v, k in rows if worst is None or k in set(worst)] or [v for _w, v, _k in rows]
+        vw = min(pool)
     p = p_inf_of(c, ctx, p_inf)
     return ev, (1.0 - p) * ev + p * vw, comp
 
@@ -482,13 +666,22 @@ def score_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, round_h:
 
 def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any, budget: Budget, *, types: Any,
              calib: Calibration, priors: Priors | None, p_inf: float = P_INF_LOW, p1: Any = "auto",
-             horizon_tick: int | None = None) -> list[Evaluation]:
-    """Every candidate's :class:`Evaluation`, in the order of ``cands`` (module docstring). ``p1`` = his P1 rush
-    ("auto": :func:`p1_rush`; None: no P1 branch); ``horizon_tick`` overrides :func:`horizon`."""
-    w0 = time.perf_counter()
+             horizon_tick: int | None = None, started: float | None = None) -> list[Evaluation]:
+    """Every candidate's :class:`Evaluation`, in the order of ``cands`` (module docstring). ``p1`` = his P1 rushes
+    ("auto": :func:`p1_rushes`, the plausible families with their probabilities and the no-rush rest; a plan: that
+    rush at p 1; None: no rush, p_none 1); ``horizon_tick`` overrides :func:`horizon`; ``started`` (perf_counter):
+    the wall counts from there (the decision's start), else from this call."""
+    w0 = time.perf_counter() if started is None else float(started)
     H = int(horizon_tick) if horizon_tick is not None else horizon(ctx.state, ctx.me, ctx.gd, ctx.tick)
-    rush = p1_rush(ctx) if isinstance(p1, str) and p1 == "auto" else p1
-    ctx.cache["p1_rush"] = rush
+    if isinstance(p1, str) and p1 == "auto":
+        rushes, info = p1_rushes(ctx)
+    elif p1 is None:
+        rushes, info = [], {"p_none": 1.0, "p_drop": 0.0}
+    else:
+        rushes, info = [(p1, 1.0)], {"p_none": 0.0, "p_drop": 0.0}
+    ctx.cache["p1_rush"] = rushes[0][0] if rushes else None
+    ctx.cache["p1_dist"] = {"p_none": float(info.get("p_none", 0.0)), "p_drop": float(info.get("p_drop", 0.0)),
+                            "keys": {f"p1:{i}": float(p) for i, (_r, p) in enumerate(rushes)}}
     ctx.cache["horizon"] = H
     try:
         sig = signature(ctx)
@@ -507,7 +700,7 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         if hit is not None and int(ctx.tick) - int(hit[0]) <= period * 10:
             cached[i] = replace(hit[1], cached=True)
             continue
-        bs = branches_for(c, ctx, belief, types, p1_rush=rush, seed=int(ctx.seed), priors=priors,
+        bs = branches_for(c, ctx, belief, types, p1_rushes=rushes, seed=int(ctx.seed), priors=priors,
                           per_candidate=int(budget.per_candidate))
         if used + len(bs) > int(budget.forks) and c.kind != "hold":
             flags[i] = ("budget",)
@@ -547,7 +740,7 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         if calib.identity:
             fl.append("calib:identity")
         v, p1_ok, margin, p3_ok = verdict_of(c, outs, ctx, calib)
-        V, score, comp = score_of(c, outs, ctx, round_h, p_inf=p_inf)
+        V, score, comp = score_of(c, outs, ctx, round_h, p_inf=p_inf, calib=calib)
         e = Evaluation(candidate=c, outcomes=outs, p1_ok=p1_ok, p1_margin=margin, p3_ok=p3_ok, verdict=v, V=V,
                        score=score, components=comp, forks=sum(1 for o in outs if o.error != "wall"),
                        flags=tuple(fl))
@@ -568,5 +761,6 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     return [out[i] for i in range(len(cands)) if i in out]
 
 
-__all__ = ["Branch", "Budget", "Evaluation", "Outcome", "P3_MIN", "Verdict", "branches_for", "evaluate",
-           "fork_batch", "horizon", "p1_rush", "tolerance", "verdict_of"]
+__all__ = ["Branch", "Budget", "Evaluation", "Outcome", "P1_MAX_DEATH", "P3_MIN", "Verdict", "branches_for",
+           "death_prob", "evaluate", "fork_batch", "horizon", "lives_floor", "p1_rush", "p1_rushes",
+           "tick_cap_for", "ticks_per_ms", "tolerance", "verdict_of"]

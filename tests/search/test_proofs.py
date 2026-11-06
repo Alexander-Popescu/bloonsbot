@@ -63,10 +63,13 @@ def _hold(ctx: Any) -> Any:
 
 
 def _why(e: Any, ctx: Any) -> str:
-    """The evaluation's branches for an assertion message: key, our / his lives at the fork end, leak tick, error."""
-    rows = [(o.branch.key, getattr(o.ours, "lives", None), getattr(o.his, "lives", None), o.leak_tick, o.error[:60])
+    """The evaluation's branches for an assertion message: key, our / his lives at the fork end, leak tick, error, end
+    tick, last leak tick, the RBE left on the field."""
+    rows = [(o.branch.key, getattr(o.ours, "lives", None), getattr(o.his, "lives", None), o.leak_tick, o.error[:60],
+             o.end_tick, o.last_leak_tick, round(o.rem_rbe, 1))
             for o in e.outcomes]
-    return (f"{e.candidate.id}: p1_ok {e.p1_ok} leak_p90 {e.verdict.leak_p90} margin {e.p1_margin}, lives now "
+    return (f"{e.candidate.id}: p1_ok {e.p1_ok} p_death {e.verdict.p_death:.4f} {e.verdict.p1_rows} leak_p90 "
+            f"{e.verdict.leak_p90} margin {e.p1_margin}, lives now "
             f"{int(ctx.state.players[int(ctx.me)].lives)}, H t{ctx.cache.get('horizon')}, p1 rush "
             f"{getattr(ctx.cache.get('p1_rush'), 'key', None)}, branches {rows}")
 
@@ -131,15 +134,16 @@ def test_m15_t36856_natural_round_answered_by_the_boost() -> None:
     ctx = _ctx(position("m15:t36856"))
     assert ctx.cash >= 7000.0, f"cash {ctx.cash} (the pinned position holds $7k+)"
     d = _decide(ctx)
-    assert d.how != "lethal", f"lethal: {[(e.candidate.id, e.p1_ok) for e in d.evaluations]}"
     boost = [e for e in d.evaluations if e.candidate.choice == "power:TowerPower_Boost"]
+    assert d.how != "lethal", f"lethal: {[(e.candidate.id, e.p1_ok) for e in d.evaluations]}; " + \
+        f"{[(e.verdict.p_death, e.verdict.p1_rows, _why(e, ctx)) for e in boost + list(d.evaluations[:1])]}"
     assert boost and boost[0].p1_ok, f"no P1-passing Boost: {[(e.candidate.id, e.p1_ok) for e in d.evaluations]}"
 
 
 def test_m15_t41110_natural_round_holds_and_p1_is_the_plausible_set() -> None:
     """m15 r28 $14k, 0 lost in truth: the hold's natural-round branch keeps every life (the board is not 'dead' on
-    the naturals), and P1's rush comes from the plausible set (``plausible_rushes``: a MOAB-class plan he affords
-    outright is always in it, so the 3xBFB worst case fails P1 here: no response of ours survives it in the fork)."""
+    the naturals), and P1's rushes come from the plausible set of his send-model cell (``rush_distribution``;
+    proof_fixes2 B: a MOAB-class plan enters with its send-model probability only, never unconditionally)."""
     ctx = _ctx(position("m15:t41110"))
     assert ctx.cash >= 7000.0, f"cash {ctx.cash} (the pinned position holds $7k+)"
     hold = _hold(ctx)
@@ -193,9 +197,11 @@ def test_v2_1_r1_tower_bought_when_hold_leaks() -> None:
     ctx = _ctx(_v2_1(776))
     d = _decide(ctx)
     hold = next(e for e in d.evaluations if e.candidate.kind == "hold")
-    assert not hold.p1_ok, f"hold passed P1 with an open round 1: {_why(hold, ctx)}"
+    # proof_fixes2 B: P1 = "does not die" (no per-round leak tolerance): the hold's 20 lives lost by H (130 of 150
+    # left) is no death at H, so "the hold fails P1" is no longer asserted; the leak is priced in V ($50 / life) and
+    # the decision must still buy a non-farm tower
     c = d.chosen.candidate
     new = [t for t in c.new_types if t not in ECO_TOWERS] + [str(a.tower) for _o, a in c.actions
                                                              if type(a).__name__ == "PlaceTower"
                                                              and str(a.tower) not in ECO_TOWERS]
-    assert new, f"chosen {c.id} ({d.how}) buys no non-farm tower"
+    assert new, f"chosen {c.id} ({d.how}) buys no non-farm tower; hold {_why(hold, ctx)}"
