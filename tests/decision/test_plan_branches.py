@@ -137,33 +137,39 @@ def test_a_non_sending_candidate_without_his_rush_gets_none_plus_rush_when_affor
     assert "his rush on our field" in rows[1].note
 
 
-def test_bank_exclusion_lowers_his_cash_with_an_x4_farm(gd):
+def test_bank_exclusion_applies_to_the_estimate_only(gd):
     farm = _tower(7, "BananaFarm", (1, 1, 1, 1), bank=NS(balance=3000.0))  # 0-4: a bank
     plain = _tower(8, "BananaFarm", (0, 0), bank=None)  # 2-0: no bank
+    # measured cash (the memory feed) already excludes his bank balances: unchanged with an x-4 farm
     ctx = _ctx(gd, cash=5000.0, towers=(farm, plain))
     parts = OB.his_cash_parts(ctx)
-    assert parts["source"] == "observed" and parts["bank"] == pytest.approx(3000.0)
-    assert OB.his_cash(ctx) == pytest.approx(2000.0)
-    assert OB.his_cash(ctx, exclude_banks=False) == pytest.approx(5000.0)
-    assert OB.his_cash(_ctx(gd, cash=5000.0, towers=(plain,))) == pytest.approx(5000.0)
+    assert parts["source"] == "observed" and parts["bank"] == pytest.approx(3000.0) and not parts["excluded"]
+    assert OB.his_cash(ctx) == pytest.approx(5000.0)
+    assert OB.his_cash(ctx, exclude_banks=True) == pytest.approx(2000.0)  # the override
+    # estimated cash (hidden: the fork base / belief, which credits deposits as cash): reduced
+    est = _ctx(gd, cash=5000.0, obs_cash=None, towers=(farm, plain))
+    p2 = OB.his_cash_parts(est)
+    assert p2["source"] == "base" and p2["excluded"]
+    assert OB.his_cash(est) == pytest.approx(2000.0)
+    assert OB.his_cash(est, exclude_banks=False) == pytest.approx(5000.0)
+    assert OB.his_cash(_ctx(gd, cash=5000.0, obs_cash=None, towers=(plain,))) == pytest.approx(5000.0)
     # never below 0
-    assert OB.his_cash(_ctx(gd, cash=1000.0, towers=(farm,))) == 0.0
-    # hidden cash: the fork base's estimate is the source
-    assert OB.his_cash_parts(_ctx(gd, cash=4000.0, obs_cash=None, towers=(farm,)))["source"] == "base"
-    # the ledger alone (no balance in the base): it carries his deposits across rounds in ctx.cache
+    assert OB.his_cash(_ctx(gd, cash=1000.0, obs_cash=None, towers=(farm,))) == 0.0
+    # the ledger alone (no balance in the base): it carries his deposits across rounds in ctx.cache, also while
+    # his cash is measured, so the first hidden read already knows them
     from bloonsim.decision.econ import bank_params
 
     dep = bank_params(gd, "BananaFarm", 0, 4)[0]
     bare = _tower(9, "BananaFarm", (1, 1, 1, 1), bank=None)
     cache: dict = {}
     assert OB.his_cash(_ctx(gd, cash=5000.0, towers=(bare,), rnd=10, cache=cache)) == pytest.approx(5000.0)
-    OB.his_cash(_ctx(gd, cash=5000.0, towers=(bare,), rnd=11, cache=cache))
-    low = OB.his_cash(_ctx(gd, cash=5000.0, towers=(bare,), rnd=12, cache=cache))
+    assert OB.his_cash(_ctx(gd, cash=5000.0, towers=(bare,), rnd=11, cache=cache)) == pytest.approx(5000.0)
+    low = OB.his_cash(_ctx(gd, cash=5000.0, obs_cash=None, towers=(bare,), rnd=12, cache=cache))
     assert low < 5000.0 and 5000.0 - low >= dep - 1e-6
     # a withdrawal of his empties that bank
     wd = NS(kind=NS(value="bank_withdrawn"), player=1, data={"tower": 9})
-    assert OB.his_cash(_ctx(gd, cash=5000.0, towers=(bare,), rnd=12, cache=cache, events=(wd,))) == \
-        pytest.approx(5000.0)
+    assert OB.his_cash(_ctx(gd, cash=5000.0, obs_cash=None, towers=(bare,), rnd=12, cache=cache,
+                            events=(wd,))) == pytest.approx(5000.0)
 
 
 def test_the_observed_branch_needs_two_rush_windows(gd, rush_at):

@@ -117,12 +117,18 @@ def _ledger(ctx: PlanContext) -> Any:
     return led
 
 
-def his_cash_parts(ctx: PlanContext, *, exclude_banks: bool = True) -> dict[str, Any]:
+def his_cash_parts(ctx: PlanContext, *, exclude_banks: bool | None = None) -> dict[str, Any]:
     """His cash and where it came from: ``observed`` (``ctx.obs.opponent.cash``; None when hidden), ``base`` (the fork
     base's ``players[him].cash``: the belief's estimate, used when the Observation hides it), ``bank`` (his bank
     balances: the :class:`econ.BankLedger` over his x-3 / x-4 farms carried in ``ctx.cache`` -- per bank the larger of
     the ledger's lower bound and the fork base's ``TowerState.bank.balance`` when it carries one; a ``bank_withdrawn``
-    event of his in the Observation empties that bank), ``cash`` = max(0, source - bank)."""
+    event of his in the Observation empties that bank; the ledger is updated on every call so it keeps his history).
+
+    ``excluded``: whether ``bank`` is subtracted. Default (``exclude_banks`` None): only from the ESTIMATE (source
+    ``base``: the cash model credits bank deposits as cash, ``OpponentModel`` step 4); a measured cash (the memory
+    feed / the engine's ``PlayerState.cash``) already excludes the balances (``engine.collectables.withdraw_bank`` moves
+    them into cash) and is used as is (orchestrator decision 2026-11-05). True / False force it. ``cash`` =
+    max(0, raw - bank) when excluded, else raw."""
     him = _him(ctx)
     obs = ctx.obs
     oc = getattr(getattr(obs, "opponent", None), "cash", None) if obs is not None else None
@@ -132,41 +138,40 @@ def his_cash_parts(ctx: PlanContext, *, exclude_banks: bool = True) -> dict[str,
     except (AttributeError, IndexError, TypeError, ValueError):
         base = None
     src, raw = ("observed", float(oc)) if oc is not None else ("base", float(base or 0.0))
-    bank = 0.0
-    banks: dict[int, float] = {}
-    if exclude_banks:
-        from bloonsim.decision.reactions import ECO_TOWERS
+    excluded = (src == "base") if exclude_banks is None else bool(exclude_banks)
+    # the ledger follows his board on every call (its history is needed the first time his cash is hidden)
+    from bloonsim.decision.reactions import ECO_TOWERS
 
-        led = _ledger(ctx)
-        farms = [f for f in _his_board(ctx) if f[1] in ECO_TOWERS]
-        try:
-            led.update(ctx.gd, farms, int(ctx.round))
-        except Exception:  # noqa: BLE001 -- no tier data for a type: its bank is not counted
-            pass
-        for e in (getattr(obs, "events", None) or ()) if obs is not None else ():
-            kind = getattr(getattr(e, "kind", None), "value", getattr(e, "kind", None))
-            if kind == "bank_withdrawn" and getattr(e, "player", None) == him:
-                tid = (getattr(e, "data", None) or {}).get("tower")
-                if tid is not None:
-                    led.withdrawn(int(tid))
-        banks = {int(t): float(b) for t, b in led.balances.items()}
-        try:
-            side = ctx.state.sides[him]
-            for tid in list(banks):
-                t = side.towers.get(tid)
-                st = getattr(t, "bank", None) if t is not None else None
-                if st is not None:
-                    banks[tid] = max(banks[tid], float(getattr(st, "balance", 0.0) or 0.0))
-        except (AttributeError, IndexError, TypeError):
-            pass
-        bank = sum(max(0.0, b) for b in banks.values())
+    led = _ledger(ctx)
+    farms = [f for f in _his_board(ctx) if f[1] in ECO_TOWERS]
+    try:
+        led.update(ctx.gd, farms, int(ctx.round))
+    except Exception:  # noqa: BLE001 -- no tier data for a type: its bank is not counted
+        pass
+    for e in (getattr(obs, "events", None) or ()) if obs is not None else ():
+        kind = getattr(getattr(e, "kind", None), "value", getattr(e, "kind", None))
+        if kind == "bank_withdrawn" and getattr(e, "player", None) == him:
+            tid = (getattr(e, "data", None) or {}).get("tower")
+            if tid is not None:
+                led.withdrawn(int(tid))
+    banks: dict[int, float] = {int(t): float(b) for t, b in led.balances.items()}
+    try:
+        side = ctx.state.sides[him]
+        for tid in list(banks):
+            t = side.towers.get(tid)
+            st = getattr(t, "bank", None) if t is not None else None
+            if st is not None:
+                banks[tid] = max(banks[tid], float(getattr(st, "balance", 0.0) or 0.0))
+    except (AttributeError, IndexError, TypeError):
+        pass
+    bank = sum(max(0.0, b) for b in banks.values())
     return {"source": src, "observed": oc, "base": base, "raw": raw, "bank": bank, "banks": banks,
-            "cash": max(0.0, raw - bank)}
+            "excluded": excluded, "cash": max(0.0, raw - bank) if excluded else max(0.0, raw)}
 
 
-def his_cash(ctx: PlanContext, *, exclude_banks: bool = True) -> float:
-    """His cash for the branches: the observed cash (the fork base's estimate when hidden) minus his bank balances
-    (:func:`his_cash_parts`), never below 0."""
+def his_cash(ctx: PlanContext, *, exclude_banks: bool | None = None) -> float:
+    """His cash for the branches: the observed cash as is, or the fork base's estimate minus his bank balances when
+    the Observation hides it (:func:`his_cash_parts`), never below 0."""
     return float(his_cash_parts(ctx, exclude_banks=exclude_banks)["cash"])
 
 
