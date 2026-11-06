@@ -2016,6 +2016,52 @@ def _pick_hold(pick: Sequence[tuple[Any, "ForkOutcome"]], deep_key: dict[str, tu
     return c, o, note
 
 
+def _kind_rank(c: Any) -> int:
+    """[E10 match 19, owner: "you use too many towers, focus on upgrades more"] The fix pick's kind order: 0 = no
+    placement and no sale (upgrades, targeting, abilities, powers), 1 = a new tower (a PlaceTower), 2 = a sale."""
+    if getattr(c, "kind", "") == "sell" or str(getattr(c, "label", "")).startswith("sell:") \
+            or any(type(a).__name__ == "SellTower" for a in c.actions):
+        return 2
+    return 1 if any(type(a).__name__ == "PlaceTower" for a in c.actions) else 0
+
+
+def _prefer_kind(rows: Sequence[tuple[Any, "ForkOutcome"]], best: tuple[Any, "ForkOutcome"],
+                 deep_key: dict[str, tuple], margin: int) -> tuple[Any, "ForkOutcome", str | None]:
+    """[E10 match 19] ``best`` (the pick by the depth verdict, the lives, the cost) yields to a lower
+    :func:`_kind_rank` row of ``rows`` whose lives are within ``margin`` of it (over the short window and at depth;
+    alive at both, no scarcer power): t8704 r7 sell:492+plan:2 $170 -24 chosen over up:Bloonc#534.0->10 $250 -24
+    on the net cost. Returns ``(candidate, outcome, note)``, the note ``scan.prefer_upgrade: ...`` (else None)."""
+    c0, o0 = best
+    k0 = _kind_rank(c0)
+    if k0 == 0 or int(margin) < 0 or o0.verdict == "dead":
+        return c0, o0, None
+
+    def dk(c: Any) -> tuple:
+        return deep_key.get(str(c.label), (1, 0))
+
+    if deep_key and dk(c0)[0] != 0:
+        return c0, o0, None
+    lim, dlim = int(o0.lives_lost) + int(margin), int(dk(c0)[1]) + int(margin)
+    alts = [x for x in rows if _kind_rank(x[0]) < k0 and x[1].verdict != "dead" and int(x[1].lives_lost) <= lim
+            and _scarcity(x[0]) <= _scarcity(c0) and (not deep_key or (dk(x[0])[0] == 0 and int(dk(x[0])[1]) <= dlim))]
+    if not alts:
+        return c0, o0, None
+    c, o = min(alts, key=lambda x: (_kind_rank(x[0]), dk(x[0]) if deep_key else (), _scan_key(x[1]),
+                                    float(x[0].cost)))
+    a, b = (int(dk(c)[1]), int(dk(c0)[1])) if deep_key else (int(o.lives_lost), int(o0.lives_lost))
+    note = (f"scan.prefer_upgrade: {getattr(c, 'label', '')} over {getattr(c0, 'label', '')} (lives {a} vs {b} "
+            f"within {int(margin)}{' at depth' if deep_key else ''})")
+    return c, o, note
+
+
+def _sell_rebuys_same_type(tids: Iterable[int], buy: Any, towers: Any) -> bool:
+    """[E10 match 19 t2686 / t2970] A sell-to-defend combination that sells a tower and places a new one of the same
+    type (the Ace sold and rebought: a sale loss and a 0-0 reset for fork noise). ``towers``: id -> tower."""
+    sold = {str(getattr(towers.get(int(t)), "type_name", "")) for t in tids if towers.get(int(t)) is not None}
+    sold.discard("")
+    return bool(sold) and any(type(a).__name__ == "PlaceTower" and str(a.tower) in sold for a in buy.actions)
+
+
 #: [T5] the scan table's deepest purchase of one tower path (tiers bought in one candidate)
 SCAN_MAX_STEPS = 3
 #: [T5] the tier from which an upgrade counts as the MOAB-class answer of the damage-class ranking
@@ -2388,7 +2434,8 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
              combo_top: int = 3, should_stop: Any = None, base: FieldScan | None = None,
              power_over: float | None = None, budget: float | None = None, cls: str | None = None,
              deep: float = 1.0, deep_top: int = 4, prefer: str | None = None, cache: Any = None,
-             sig: tuple | None = None, sells: Sequence[tuple[int, float, bool]] | None = None) -> FieldScan:
+             sig: tuple | None = None, sells: Sequence[tuple[int, float, bool]] | None = None,
+             kind_tie: int = 1) -> FieldScan:
     """The scan with its purchase search (the think thread's run; ``executor``: the pool, every fork of a stage at
     once). ``base``: the no-purchase fork already run (else forked here). Each ``candidates`` purchase (a
     ``search.DefenceCandidate``; ``cost <= cash`` only) is bought at the fork point and our field forked to death or
@@ -2412,7 +2459,11 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
     upgrade"] ``deep`` > 1: a depth stage. Every holding purchase (else the ``deep_top`` best of the table) is forked
     again, all at once, over ``deep`` x ``horizon`` (the round's remaining spawns and the next round's), and the choice
     is the fewest lives lost there (alive before dead), then the cost: never the cheapest holder of the short window
-    alone, and a stall (a power that pushes the leak past the window) never beats a purchase that pops the field."""
+    alone, and a stall (a power that pushes the leak past the window) never beats a purchase that pops the field.
+
+    [E10 match 19] ``kind_tie`` (``scan.kind_tie_lives``; < 0 = off): a pick within this many lives of an upgrade /
+    targeting / ability row yields to it (:func:`_prefer_kind`: an upgrade before a new tower before a sale), and no
+    sale is paired with a new tower of the sold tower's type (:func:`_sell_rebuys_same_type`)."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.decision.search import DefenceCandidate
     from bloonsim.decision.speculate import cached as _spec_cached
@@ -2548,6 +2599,8 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
             for c in buys:
                 if any(getattr(a, "tower_id", None) in tids for a in c.actions):
                     continue
+                if _sell_rebuys_same_type(tids, c, state.sides[me].towers):
+                    continue  # [E10 match 19 t2686] the same type sold and rebought: a sale loss and a 0-0 reset
                 if float(c.cost) <= cap + 1e-9 or float(c.cost) > cap + float(value) + 1e-9:
                     continue  # within the budget alone it was forked already; past the sale it is unaffordable
                 sc.append(DefenceCandidate(actions=tuple(SellTower(t) for t in tids) + tuple(c.actions),
@@ -2596,11 +2649,17 @@ def scan_fix(state: "MatchState", me: int, gd: "GameData", candidates: Sequence[
         c, o, kept = _pick_hold(pick, deep_key, int(res.max_loss))
         if kept:
             res.notes = list(res.notes) + [kept]
+        c, o, kind = _prefer_kind(pick, (c, o), deep_key, int(kind_tie))
+        if kind:
+            res.notes = list(res.notes) + [kind]
     elif outs:
         if deep_key:
             c, o = min(outs, key=lambda x: (dk(x[0]), _scan_key(x[1]), float(x[0].cost)))
         else:
             c, o = min(outs, key=lambda x: (_scan_key(x[1]), float(x[0].cost)))
+        c, o, kind = _prefer_kind([x for x in outs if _scan_key(x[1]) < base_key], (c, o), deep_key, int(kind_tie))
+        if kind:
+            res.notes = list(res.notes) + [kind]
         if _scan_key(o) >= base_key or (res.dead and o.verdict == "dead"):
             # [E10 match 14 r25] a lethal forecast that nothing holds: no "still dies" buy, the cash is held
             if res.dead:

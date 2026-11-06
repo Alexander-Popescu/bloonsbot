@@ -1894,6 +1894,21 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return "hold"
         fa = FixAction.of(need, int(self.scfg.fix_lead_ticks))
         due = fa.due
+        if now < due:  # [E10 match 19] a held need is due now when the real field's scan fails and the cash covers it
+            from bloonsim.decision.actions import scan_holds_field
+
+            cur = getattr(self, "_scan", None)
+            left = float(need.cand.cost) - float(need.spent)
+            if (cur is not None and not getattr(cur, "error", "") and (bool(cur.failing) or bool(cur.dead))
+                    and now - int(cur.tick) <= 2 * int(self._scan_param("refresh_ticks", 300))
+                    and scan_holds_field(self, obs) is None and float(act.budget.free) + 1e-9 >= left):
+                if need.state != "buy":
+                    need.state = "buy"
+                    self.spend_stats["fix_due_early"] = self.spend_stats.get("fix_due_early", 0) + 1
+                    self.orders.append(f"t{now} r{obs.round} fix due early {need.cand.label} ${need.cand.cost:.0f}: "
+                                       f"the scan fails (loses {cur.lost} of {cur.lives}) and the cash covers it "
+                                       f"(needed by t{need.needed_by})")
+                due = now
         if now < due:
             act.hold(fa.hold(obs, self._payouts_until(now, due)))
             if need.state != "hold":
@@ -7417,18 +7432,24 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _enact_spot(self, obs: "Observation", tower: str, occupied: Any = None) -> Any:
         """The best coverage spot of a new ``tower`` (``_defence_candidates`` step 3, the substitutes): the
-        SpotPlanner's choice, away from the failed placements of the tower ([dec-reactions])."""
+        SpotPlanner's choice, away from the failed placements of the tower ([dec-reactions]). [E10 match 19] An eco
+        tower takes the "farm" policy anchored on our last placed one of its type (the farms kept together)."""
         planner = self.planner
         if planner is None or self.knowledge is None:
             return None
         occ = self._occupied(obs) if occupied is None else occupied
         rng = self.knowledge.tower_range.get(tower, 0.0)
+        pol, anchor = "coverage", None
+        if tower in set(getattr(getattr(getattr(self, "cfg", None), "defence", None), "economy_towers", ()) or ()):
+            same = [t for t in self._my_towers(obs) if t.type_name == tower]
+            last = max(same, key=lambda t: int(t.id)) if same else None
+            pol, anchor = "farm", (None if last is None else (float(last.x), float(last.y)))
         m = self.enact
         if not m.spots.get(tower):
-            return planner.choose(tower, "coverage", rng, occ, self._blacklist.get(tower, []))
+            return planner.choose(tower, pol, rng, occ, self._blacklist.get(tower, []), anchor=anchor)
         black = self._blacklist.setdefault(tower, [])
         for _ in range(48):
-            p = planner.choose(tower, "coverage", rng, occ, black)
+            p = planner.choose(tower, pol, rng, occ, black, anchor=anchor)
             if p is None or not m.near_failed(tower, p):
                 return p
             black.append((float(p[0]), float(p[1])))
