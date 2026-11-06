@@ -1889,6 +1889,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return ""
         if self._farm1_keeps_reserve(obs, need):  # [E10 match 16] farm #1 first while the real field holds
             return ""
+        if self._need_kept_hold(obs, need, act):  # [scan.need_keep_rush] a reserve while the scan holds
+            self.spend_stats["need_kept_held"] = self.spend_stats.get("need_kept_held", 0) + 1
+            return "hold"
         fa = FixAction.of(need, int(self.scfg.fix_lead_ticks))
         due = fa.due
         if now < due:
@@ -2020,12 +2023,65 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _drop_need(self, obs: "Observation", why: str) -> None:
         need, self._need = self._need, None
+        self._need_kept = None  # [scan.need_keep_rush]
         if need is None:
             return
         self.spend_stats["fix_expired" if why == "expired" else "fix_dropped"] += 1
         self.orders.append(f"t{obs.tick} r{obs.round} fix dropped {need.cand.label}: {why}"
                            + (f" (${need.spent:.0f} of ${need.cand.cost:.0f} bought)" if need.spent else ""))
         self._option_row(obs, "end", "fix", f"fix:{need.cand.label}", need.gate, f"dropped: {why}", need.spent)
+
+    # ---- [scan.need_keep_rush] e10_match18_ceramic r7: the scan's $450 Engineer (t7801, 'scan: field') dropped on one
+    # holding forecast at t7861 (loses 5 of 136) inside his GreenGroup1 rush (event t7703, first spawn t6212, again
+    # t8040); the eco spent $325 of it, t7954 loses 31, 58 lives lost in r7 and 54 in r8
+    def _need_keep_rush_on(self) -> bool:
+        """Behaviour key ``scan.need_keep_rush``; absent, on wherever ``scan.on`` is (pro.json)."""
+        b = getattr(self, "behaviour", None) or {}
+        v = b.get("scan.need_keep_rush")
+        return bool(b.get("scan.on", False)) if v is None else bool(v)
+
+    def _rush_open_since(self, obs: "Observation") -> int | None:
+        """The open rush event's first spawn tick: the rush detector's current cluster made an event (its cost
+        reached the threshold) and his last wave of it ended at most the detector's ``gap_ticks`` ago (a next wave
+        within that gap joins the cluster: his sends still arriving). None: no open event."""
+        rd = getattr(self, "rush", None)
+        c = getattr(rd, "cluster", None)
+        if not c or float(getattr(rd, "fired_cost", 0.0) or 0.0) <= 0.0:
+            return None
+        if int(obs.tick) - int(c[-1][1]) > int(getattr(rd, "gap_ticks", 180)):
+            return None
+        return int(c[0][0])
+
+    def _scan_need_keep(self, obs: "Observation", cur: Any, need: Any) -> bool:
+        """[scan.need_keep_rush] A scan need on a holding forecast while a rush event is open: kept as a reserve
+        (``_need_kept``: :meth:`_fix_step` holds its cost, buys nothing while the scan holds; a failing forecast buys
+        it on the defend path), one 'need kept' line per need. False: dropped as before."""
+        if need.source != "scan" or not self._need_keep_rush_on():
+            return False
+        t0 = self._rush_open_since(obs)
+        if t0 is None:
+            return False
+        key = (str(need.cand.label), int(need.created))
+        if getattr(self, "_need_kept_logged", None) != key:
+            self._need_kept_logged = key
+            self.spend_stats["need_kept_rush"] = self.spend_stats.get("need_kept_rush", 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} need kept: {need.cand.label} ${need.cand.cost:.0f} (scan "
+                               f"held at t{cur.tick} but a rush event is open since t{t0}: his sends still arriving)")
+        self._need_kept = key
+        return True
+
+    def _need_kept_hold(self, obs: "Observation", need: Any, act: Actuation) -> bool:
+        """[scan.need_keep_rush] The kept scan need while the scan still holds: its cost left is held (reason
+        ``need``: no eco / line step from that cash), nothing bought. False: not kept, or the scan fails again."""
+        if getattr(self, "_need_kept", None) != (str(need.cand.label), int(need.created)):
+            return False
+        cur = getattr(self, "_scan", None)
+        if cur is None or bool(getattr(cur, "failing", True)):
+            self._need_kept = None
+            return False
+        left = max(0.0, float(need.cand.cost) - float(need.spent))
+        act.hold(HoldAction(amount=left, until=None, reason="need", source=str(need.cand.label), gate=need.gate))
+        return True
 
     def _needed_by(self, obs: "Observation", failing: Sequence[Any]) -> int:
         """The tick a fix for ``failing`` (vulnerability-report plans) is needed by: the earliest first purchase of
@@ -3005,9 +3061,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         mine = need is not None and need.source == "scan"
         if not cur.failing:
             verdict = "holds"
-            if mine and need.done == 0:
+            if mine and need.done == 0 and not self._scan_need_keep(obs, cur, need):
                 self._drop_need(obs, f"the scan at t{cur.tick} holds without it")
         elif mine:
+            self._need_kept = None  # [scan.need_keep_rush] failing again: the defend path buys it
             verdict = f"defend {need.cand.label} ${need.cand.cost:.0f} ({need.done}/{need.n_parts} bought)"
         elif self._scan_busy:
             verdict = "searching"
