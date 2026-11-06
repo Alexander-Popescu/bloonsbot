@@ -15,7 +15,10 @@ A simple, deterministic, data-driven opponent (docs/strategy/02_base_behavior.md
   stopper or insurance, keeping the last use of each until a configured round;
 * **collects its own bananas** with ``CollectAt`` once they have settled.
 
-Strategies are JSON files in ``bloonsim/players/strategies/`` (:func:`load_strategy`). The player sees only its
+Strategies are OPPONENT scripts: JSON files in ``bloonsim/eval/opponents/`` (:func:`opponent_script`,
+:func:`load_strategy`; moved there from ``players/strategies`` on 2026-11-05: the decision player never loads one,
+``docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md`` §5 (f); its own base is ``decision/bot_base.json``,
+``decision.lines.bot_config``). The player sees only its
 ``MatchInfo`` and ``Observation``s and never a ``MatchState`` (it imports neither ``match.state`` nor
 ``match.match``). Static game knowledge (prices, ranges, map geometry) comes from ``GameData`` through
 :class:`GameKnowledge`, exactly what a human player knows from the game's menus. It uses no randomness: equal
@@ -46,7 +49,15 @@ if TYPE_CHECKING:
     from bloonsim.match.observation import Observation, PowerView, SendOption, TowerView
     from bloonsim.players.base import MatchInfo
 
-STRATEGY_DIR = Path(__file__).with_name("strategies")
+#: the hand-built OPPONENT scripts (meta, easy, bank_farmer, checkpoint_banker): the headless evaluation's scripted
+#: opponents only (owner 2026-11-05: "only the newest strategy should ever work"; the bot never reads this directory)
+OPPONENT_DIR = Path(__file__).resolve().parents[1] / "eval" / "opponents"
+
+
+def opponent_script(name: str) -> Path:
+    """The JSON file of the opponent script ``name`` (``bloonsim/eval/opponents/<name>.json``)."""
+    return OPPONENT_DIR / f"{name}.json"
+
 
 # ---- AI heuristics (tuning, not game behaviour) ----
 #: Pending actions without a result after this many ticks are forgotten (results normally arrive next observation).
@@ -344,14 +355,15 @@ def validate_config(cfg: ScriptConfig) -> ScriptConfig:
 
 
 def available_strategies() -> tuple[str, ...]:
-    return tuple(sorted(p.stem for p in STRATEGY_DIR.glob("*.json")))
+    return tuple(sorted(p.stem for p in OPPONENT_DIR.glob("*.json")))
 
 
 def load_strategy(name_or_path: str | Path) -> ScriptConfig:
-    """Load ``strategies/<name>.json`` (e.g. ``"easy"``, ``"meta"``) or a JSON file path."""
+    """Load the opponent script ``name`` (:func:`opponent_script`, e.g. ``"easy"``, ``"meta"``) or a JSON file
+    path."""
     p = Path(name_or_path)
     if not p.suffix:
-        p = STRATEGY_DIR / f"{name_or_path}.json"
+        p = opponent_script(str(name_or_path))
     with open(p, encoding="utf-8") as fh:
         data = json.load(fh)
     cfg = config_from_dict(data)

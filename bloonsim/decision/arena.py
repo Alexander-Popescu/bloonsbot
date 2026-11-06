@@ -2,7 +2,8 @@
 
 Player specs (strings, so jobs pickle and results are self-describing):
 
-* ``"meta"``, ``"easy"``: a packaged ``ScriptedPlayer`` strategy (``bloonsim/players/strategies``);
+* ``"meta"``, ``"easy"``: a ``ScriptedPlayer`` opponent script (``bloonsim/eval/opponents``); ``"none"``
+  (``lines.BOT_BASE``): the decision player's own base config (``decision/bot_base.json``, no build, no rush);
 * ``"pool:<name>"``: a strategy of the regression pool ``tests/ws7/strategies/<name>.json``;
 * ``"search"`` or ``"search:<preset>"``: :class:`bloonsim.decision.player.SearchPlayer` with a preset of
   :mod:`bloonsim.decision.config` (its analyses run inline in the match process: the decisions depend only on the
@@ -48,8 +49,13 @@ class MatchJob:
 
 
 def strategy_config(spec: str) -> Any:
+    """The ``ScriptConfig`` of ``spec``: ``"none"`` = the decision player's own base (``lines.bot_config``: never a
+    hand-built strategy), ``"pool:<name>"`` a regression-pool script, else an opponent script or a JSON path."""
+    from bloonsim.decision.lines import BOT_BASE, bot_config
     from bloonsim.players.scripted import load_strategy
 
+    if spec == BOT_BASE:
+        return bot_config()
     if spec.startswith("pool:"):
         return load_strategy(POOL_DIR / f"{spec[5:]}.json")
     return load_strategy(spec)

@@ -31,9 +31,9 @@ Readings). A built line is now an **opening**:
   ``--no-opening-min-cash`` builds the 0 rule; ``meta.pro.params.min_cash_cap``); ``min_round`` = the members' p25
   and ``by_round`` = :data:`NEVER_ROUND` as below;
 * **no eco windows**: ``eco`` = one window from round 0 holding the base line's default eco policy (a placeholder:
-  a line needs one) and ``meta.pro.eco`` = ``lines.OPENING_ECO``; the ``Planner`` plays an opening with its
-  fallback strategy line's eco (``lines.with_default_eco``), the player's own default eco policy, never the
-  members' quota. :func:`eco_windows` stays for the full recorded lines.
+  a line needs one; the base line is ``lines.bot_line``, never a hand-built strategy, B1 2026-11-05) and
+  ``meta.pro.eco`` = ``lines.OPENING_ECO``; the ``Planner`` plays an opening with ``lines.bot_line``'s eco
+  (``lines.with_default_eco``), the player's own default eco policy, never the members' quota. :func:`eco_windows` stays for the full recorded lines.
 
 Everything after the opening (eco, farms, tower value, defence) is the player's own (section 3b's per-round profiles
 when they land). The bullet list below is the clustering as implemented; its gate and eco paragraphs are history
@@ -122,7 +122,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.decision.lines import OPENING_ECO, PLANS_DIR, EcoWindow, Line, LineStep, line_from_dict, line_to_dict, \
-    save_line, strategy_line
+    bot_line, save_line
 from bloonsim.trace.dataset_tables import BOSS_ROOM_WORDS
 
 #: purchases in the purchase key, the prefix that must agree, the edit distance allowed inside a cluster
@@ -591,7 +591,8 @@ def build_line(c: Cluster, *, price: PriceFn | None = None, base: Line | None = 
     (the :func:`gate_rows` counts) are recorded in ``meta.pro.filter``. ``opening_min_cash`` (default True): the
     steps keep the medoid's capped recorded cash as ``min_cash`` (``meta.pro.params.min_cash_cap``); False: 0 on
     every step (``meta.pro.params.min_cash`` = 0)."""
-    ref = base if base is not None else strategy_line("meta", rushes=False)
+    # [B1 2026-11-05] the template (eco placeholder, base config) is the bot's own base, never a hand-built strategy
+    ref = base if base is not None else bot_line()
     med = medoid(c)
     towers = c.towers
     full = build_steps(med, c.members, towers, price, spots=bool(c.map))
@@ -1097,7 +1098,8 @@ def full_line(rec: Mapping[str, Any], slot: int, *, price: PriceFn | None = None
     towers = tuple(cand["towers"])
     windows = _rush_windows(events, slot)
     build, counts = full_steps(row["steps"], seq.side, towers, price, windows)
-    ref = base if base is not None else strategy_line("meta", rushes=False)
+    # [B1 2026-11-05] the template (eco policy, base config, decision cadence) is the bot's own base, never meta
+    ref = base if base is not None else bot_line()
     rushes = full_rushes(rec, events, slot, eco_waves=eco_rushes and not eco_schedule)
     if eco_schedule:
         sched = full_eco_schedule(rec, slot, run_ticks=max(1, int(ref.base.think_every_ticks)))

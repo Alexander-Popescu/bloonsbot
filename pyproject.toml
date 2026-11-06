@@ -25,8 +25,8 @@ bloonsim-ui = "bloonsim.ui.app:main"
 include = ["bloonsim*"]
 
 [tool.setuptools.package-data]
-"bloonsim.players" = ["strategies/*.json"]
-"bloonsim.decision" = ["plans/*.json", "bounds.json", "counters/*.json.gz"]
+"bloonsim.eval" = ["opponents/*.json"]
+"bloonsim.decision" = ["plans/*.json", "bounds.json", "bot_base.json", "counters/*.json.gz"]
 "bloonsim.live" = ["budgets.json"]
 
 [tool.pytest.ini_options]

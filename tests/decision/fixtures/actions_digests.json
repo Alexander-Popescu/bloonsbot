@@ -144,25 +144,24 @@
   "wall_s": 152.4
  },
  {
-  "digest": "929e5109355ef714f0a8dba47b51802e9ef56735a02b2c62b56d09c95bf14a1e",
+  "note": "re-pinned 2026-11-05 (B1): the bot's base is 'none' (decision/bot_base.json, no build order) instead of the meta script; with defence=0 no rung buys a tower and it loses at r3 t3558 (lives 0 / 150) until the v2 planner is swapped in",
+  "digest": "387833a2316e7cf5b66ceb06f8792fc00133c8f3428e6f0f1cca927864a30eaf",
   "p0": "search:default,defence=0",
   "p1": "meta",
   "players": [
    {
     "by_kind": {
-     "place": 3,
-     "upgrade": 5,
-     "send": 84
+     "send": 41
     },
-    "n_orders": 7,
-    "n_spend_trace": 87,
-    "orders_sha": "dbabea49a5780da6",
+    "n_orders": 3,
+    "n_spend_trace": 41,
+    "orders_sha": "2ed84c8edc6d219c",
     "player": "search:default",
-    "spend_trace_sha": "2efc254bbba5ab71",
+    "spend_trace_sha": "73f0648e97178e5c",
     "kill_gate_stats": {
-     "due": 34,
-     "ran": 32,
-     "ran_event": 6,
+     "due": 14,
+     "ran": 13,
+     "ran_event": 2,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -187,8 +186,8 @@
      "fix_bought": 0,
      "fix_dropped": 0,
      "fix_expired": 0,
-     "curve_thinks": 1,
-     "curve_forks": 4,
+     "curve_thinks": 0,
+     "curve_forks": 0,
      "kill_holds": 0,
      "kill_held": 0,
      "kill_released": 0,
@@ -202,15 +201,15 @@
    },
    {
     "by_kind": {
-     "place": 3,
-     "upgrade": 5,
-     "send": 84
+     "place": 2,
+     "upgrade": 3,
+     "send": 39
     },
     "player": "scripted:meta"
    }
   ],
   "seed": 1,
-  "tick": 6600,
+  "tick": 3559,
   "until_round": 6,
   "wall_s": 6.3
  },

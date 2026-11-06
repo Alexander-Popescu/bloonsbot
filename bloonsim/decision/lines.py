@@ -17,8 +17,10 @@ A :class:`Line` is what a scripted strategy encodes, made explicit and searchabl
 * everything else a ``ScriptConfig`` carries (reactive defence, bananas, queue limits, scheduled rushes) in
   :attr:`Line.base`. The planner's lines carry no scheduled rushes: kills are the kill finder's job.
 
-Every scripted strategy is a line (:func:`line_from_config`), so ``meta`` is the planner's initial point, not the
-policy: ``line_from_config(load_strategy("meta")).to_config() == load_strategy("meta")``.
+Every scripted strategy is a line (:func:`line_from_config`): ``line_from_config(load_strategy("meta")).to_config()
+== load_strategy("meta")``. The hand-built scripts are OPPONENT scripts (``bloonsim/eval/opponents``,
+:func:`strategy_line`); the decision player never plays one (owner 2026-11-05, spec §5 (f)): its base is
+:func:`bot_config` (no build, no rush) and a map / loadout without a pro line plays :func:`bot_line` (no line prior).
 
 A line is executed by :class:`LinePlayer` (a ``ScriptedPlayer`` whose eco policy follows the windows, whose steps
 honour ``min_cash`` and ``book_slot``). :class:`LineMixin` adds the same to any ``ScriptedPlayer`` subclass
@@ -43,6 +45,9 @@ if TYPE_CHECKING:
     from bloonsim.players.base import MatchInfo
 
 PLANS_DIR = Path(__file__).with_name("plans")
+#: [B1 2026-11-05] the decision player's base (``SearchConfig.base``): its own mechanics, never a hand-built strategy
+BOT_BASE = "none"
+BOT_BASE_PATH = Path(__file__).with_name("bot_base.json")
 
 
 # =====================================================================================================
@@ -198,7 +203,9 @@ def line_from_config(cfg: ScriptConfig, *, name: str | None = None, map_name: st
 
 
 def strategy_line(name: str = "meta", *, rushes: bool = True) -> Line:
-    """``line_from_config(load_strategy(name))``; ``rushes=False`` drops the scheduled rushes."""
+    """``line_from_config(load_strategy(name))``; ``rushes=False`` drops the scheduled rushes. An OPPONENT script's
+    line (``bloonsim/eval/opponents``: the headless opponents, the exploiters' screen, the offline tests); the
+    decision player never reads one (:func:`bot_line`)."""
     line = line_from_config(load_strategy(name))
     return line if rushes else line.without_rushes()
 
@@ -207,6 +214,24 @@ def eco_greedy_line() -> Line:
     """The eco-greedy reference opponent: the meta line without its scheduled rushes (it never saves for a push,
     so its eco runs from round 2 to the end), its defence and reactions unchanged."""
     return replace(strategy_line("meta", rushes=False), name="eco_greedy")
+
+
+def bot_config() -> ScriptConfig:
+    """The decision player's own base config (:data:`BOT_BASE_PATH`, ``SearchConfig.base`` = :data:`BOT_BASE`):
+    its mechanics (decision cadence, queue limit, default eco send choice, power reflexes, the alert, bananas) and
+    the headless default loadout, with no build order and no scheduled rush. Never a hand-built strategy."""
+    cfg = config_from_dict(json.loads(BOT_BASE_PATH.read_text(encoding="utf-8")))
+    if cfg.build or cfg.all_rushes():
+        raise ValueError(f"{BOT_BASE_PATH}: the bot's base carries no build order and no rush")
+    return cfg
+
+
+def bot_line(towers: Sequence[str] | None = None) -> Line:
+    """No line prior (:func:`no_line` of :func:`bot_config`): the line of a map / loadout without a pro line, the
+    template of a built pro line (``prolines.build_line`` / ``full_line``: its eco policy and base config) and the
+    eco an opening plays (:func:`with_default_eco`). ``towers`` None: the base's default loadout."""
+    own = line_from_config(bot_config())
+    return no_line(own, own.towers if towers is None else towers)
 
 
 # ---- JSON ----
@@ -268,7 +293,7 @@ def load_line(path: str | Path) -> Line:
 
 #: [pro-openings] ``meta.pro.eco`` of a pro opening (``decision.prolines build``, 2026-11-01): the line carries no
 #: eco of its own; its one window is a placeholder (the builder's base line's), and the player plays its own default
-#: eco policy, the eco of its fallback strategy's line (``planner.Planner._loadout_line``: :func:`with_default_eco`)
+#: eco policy, the eco of :func:`bot_line` (``planner.Planner._loadout_line``: :func:`with_default_eco`)
 OPENING_ECO = "default"
 
 
@@ -278,8 +303,8 @@ def is_opening(line: Line) -> bool:
 
 
 def with_default_eco(line: Line, default: Line) -> Line:
-    """``line`` with the eco windows of ``default`` (the player's fallback strategy line: one window from round 0,
-    its eco policy and ``eco_reserve``)."""
+    """``line`` with the eco windows of ``default`` (the player's own config as a line, :func:`bot_line`: one window
+    from round 0, its eco policy and ``eco_reserve``)."""
     return replace(line, eco=tuple(default.eco))
 
 

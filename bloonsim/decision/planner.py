@@ -55,8 +55,8 @@ from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 from numpy.random import PCG64, Generator
 
-from bloonsim.decision.lines import (EcoWindow, Line, LinePlayer, eco_greedy_line, plan_path, save_line,
-                                     stored_line, strategy_line)
+from bloonsim.decision.lines import (BOT_BASE, EcoWindow, Line, LinePlayer, bot_line, eco_greedy_line, plan_path,
+                                     save_line, stored_line)
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -929,8 +929,9 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
                  ops: Sequence[str] = OPS_SMALL, seed: int = 1, workers: int | None = 8,
                  gd: "GameData | None" = None, log: Any = print, behaviour: Any = None,
                  opponent: Any = None) -> dict[str, SearchLog]:
-    """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes; a dict gives a start
-    per map). One pool batch per generation covers all maps. Deterministic for a seed (``SearchRng(seed)``;
+    """(1+``pop``) local search per map from ``start`` (a dict gives a start per map). [B1 2026-11-05] No default
+    start: the hand-built meta line was it and is an opponent script now (owner: "only the newest strategy should
+    ever work"); a map without a start line raises ValueError (``lines.bot_line`` has no step to mutate). One pool batch per generation covers all maps. Deterministic for a seed (``SearchRng(seed)``;
     no ``hash()``). ``behaviour`` (a ``Behaviour``, name or path; train-value): the mutation ops are its
     ``hooks.line_proposal()`` (``line_proposal.ops``; empty = ``ops``); ``default.json``'s list is ``OPS_SMALL``
     element by element, so a default search is byte-equal (tested). ``opponent`` ([train-league]): the
@@ -939,8 +940,11 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
     ops = line_ops(behaviour, ops)
     ev_kw: dict[str, Any] = {} if opponent is None else {"opponent": opponent}
     ecfg = ecfg or EvalConfig()
-    meta_line = strategy_line("meta", rushes=False)
-    starts = {m: (start.get(m, meta_line) if isinstance(start, dict) else start or meta_line) for m in maps}
+    starts = {m: (start.get(m) if isinstance(start, dict) else start) for m in maps}
+    missing = [m for m, ln in starts.items() if ln is None or not ln.build]
+    if missing:
+        raise ValueError(f"search_lines: no start line with build steps for {missing} (no default start since "
+                         f"2026-11-05: the bot never plays a hand-built strategy's line; pass start=)")
     if gd is None:
         from bloonsim.data.gamedata import load_game_data
 
@@ -1089,26 +1093,27 @@ class Planner:
     fixes the vulnerability finder needs itself (``player.FixNeed``; the in-match line edits of ``on_unsafe`` were
     removed with it on 2026-10-19).
 
-    ``line_for(map)``: the stored searched line of the map, else the ``fallback`` strategy's line. ``changes``: the
-    decision trace of plan changes. ``reserve_fn(obs)``: optional extra eco reserve (the checkpoint reserve
+    ``line_for(map)``: the stored searched line of the map, else no line prior (``lines.bot_line``: no build step,
+    source ``none``). [B1 2026-11-05, owner: "only the newest strategy should ever work"] never a hand-built
+    strategy's line: ``fallback`` (the player's ``SearchConfig.base``) is recorded, it selects no line. ``changes``:
+    the decision trace of plan changes. ``reserve_fn(obs)``: optional extra eco reserve (the checkpoint reserve
     schedule), applied to every eco window.
 
     ``line_for(map, towers)`` (branch ``pro-loadout``, ``decision/loadouts.py``): the line of that ``(map,
     loadout)``: ``<pro_dir>/<map>/<key>.json``, then ``<pro_dir>/_pool/<key>.json`` (``key`` =
     ``loadouts.loadout_key``: the sorted tower names joined by ``+``; ``pro_dir`` default ``decision/plans/pro``),
-    then the line of ``line_for(map)`` (its stored line only when that line brings the same loadout, else the
-    ``fallback`` strategy's) with ``base.towers`` replaced (``loadouts.retarget_line``) when its loadout differs.
-    ``towers`` (set by ``loadouts.follow`` for a ``loadout=map`` player) is what :meth:`attach` passes; None = the
-    line's own loadout (today's Planner exactly). A pro file that is an opening (``lines.is_opening``, ``prolines
-    build`` since 2026-11-01: six purchases, no ``min_cash``, no eco of its own) is played with the ``fallback``
-    strategy line's eco windows (``lines.with_default_eco``): the player's own default eco policy.
+    then the map's stored line when it brings the same loadout, else no line prior (``lines.bot_line(towers)``,
+    source ``none``). ``towers`` (set by ``loadouts.follow`` for a ``loadout=map`` player) is what :meth:`attach`
+    passes; None = the line's own loadout. A pro file that is an opening (``lines.is_opening``, ``prolines build``
+    since 2026-11-01: six purchases, no ``min_cash``, no eco of its own) is played with ``lines.bot_line``'s eco
+    window (``lines.with_default_eco``): the player's own default eco policy.
 
     ``fixed`` (the ``line=`` player param, :func:`install_line`; the reacting pro opponent's full recorded line,
     ``decision.prolines.full_line``): ``line_for`` returns that line on every map (retargeted when ``towers`` names
     another loadout), and with ``rushes`` the line keeps its scheduled rushes, which :meth:`attach` then plays
     (``player.line_rushes``). None (the default): as above."""
 
-    def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", reserve_fn: Any = None,
+    def __init__(self, *, plans_dir: str | None = None, fallback: str = BOT_BASE, reserve_fn: Any = None,
                  pro_dir: str | None = None) -> None:
         self.plans_dir = plans_dir
         self.fallback = fallback
@@ -1136,9 +1141,9 @@ class Planner:
             line = stored_line(map_name, self.plans_dir)
             if line is not None:
                 self.source = f"plan:{map_name}"
-            else:
-                line = strategy_line(self.fallback)
-                self.source = f"strategy:{self.fallback}"
+            else:  # [B1] no line prior, never a strategy's line
+                line = bot_line()
+                self.source = "none"
         if not rushes:
             line = line.without_rushes()
         return line
@@ -1147,7 +1152,7 @@ class Planner:
         from pathlib import Path
 
         from bloonsim.decision.lines import PLANS_DIR, is_opening, load_line, with_default_eco
-        from bloonsim.decision.loadouts import loadout_key, retarget_line
+        from bloonsim.decision.loadouts import loadout_key
 
         key = loadout_key(towers)
         root = Path(self.pro_dir) if self.pro_dir is not None else PLANS_DIR / "pro"
@@ -1159,18 +1164,15 @@ class Planner:
                     raise ValueError(f"{p}: the line brings {loadout_key(line.towers)}, not {key}")
                 self.source = f"pro:{where}/{key}"
                 if is_opening(line):  # [pro-openings] the player's own default eco, not the stored placeholder
-                    line = with_default_eco(line, strategy_line(self.fallback))
+                    line = with_default_eco(line, bot_line(towers))
                 return line
         line = stored_line(map_name, self.plans_dir)
         if line is not None and loadout_key(line.towers) == key:
             self.source = f"plan:{map_name}"
             return line
-        line = strategy_line(self.fallback)
-        self.source = f"strategy:{self.fallback}"
-        if loadout_key(line.towers) != key:
-            line = retarget_line(line, towers)
-            self.source += f"+loadout:{key}"
-        return line
+        # [B1 2026-11-05] no pro line for the loadout: no line prior (no build step), never a strategy's line
+        self.source = "none"
+        return bot_line(towers)
 
     def attach(self, player: Any, map_name: str, *, rushes: bool = False) -> Line:
         rushes = bool(rushes or self.rushes)
@@ -1186,7 +1188,7 @@ class Planner:
 
 def install_line(player: Any, line: Line, *, source: str = "", rushes: bool = True) -> Any:
     """Make the decision ``player`` play ``line`` (the ``line=`` player param; call before its ``reset``): its
-    ``Planner`` (built from its base strategy when it has none) returns ``line`` at every ``reset``, with its
+    ``Planner`` (built when it has none) returns ``line`` at every ``reset``, with its
     scheduled rushes when ``rushes``, and the player's config is the line's now (``cfg.towers`` = the line's towers:
     the harness's loadout of the player, ``eval.players.loadout``). Returns the Planner."""
     if not hasattr(player, "set_line"):
@@ -1195,7 +1197,7 @@ def install_line(player: Any, line: Line, *, source: str = "", rushes: bool = Tr
     lp = getattr(player, "line_planner", None)
     if lp is None:
         scfg = getattr(player, "scfg", None)
-        lp = Planner(fallback=str(getattr(scfg, "base", "meta")))
+        lp = Planner(fallback=str(getattr(scfg, "base", BOT_BASE)))
         player.line_planner = lp
     lp.fixed = line
     lp.fixed_source = source
@@ -1292,7 +1294,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         return 0
     if a.cmd == "eval":
         ecfg = eval_cfg()
-        items = [(strategy_line("meta", rushes=False), m) for m in maps]
+        items = [(bot_line(), m) for m in maps]
         items += [(ln, m) for m in maps if (ln := stored_line(m, a.plans_dir)) is not None]
         for (ln, m), ev in zip(items, evaluate_lines(items, ecfg, workers=a.workers)):
             print(ln.name, json.dumps(ev.summary()))

@@ -373,3 +373,37 @@ def test_no_builtin_hash_or_id_ordering():
                 if any(_calls_name(a, ("id", "hash")) for a in parts):
                     bad.append(f"{p.relative_to(PKG)}:{node.lineno}: {fname}() ordered by id/hash")
     assert bad == []
+
+
+#: the loaders of the hand-built OPPONENT scripts (``bloonsim/eval/opponents``)
+OPPONENT_SCRIPT_LOADERS = ("strategy_line", "load_strategy", "opponent_script", "eco_greedy_line",
+                           "available_strategies")
+#: the bot-side modules allowed to call one, and why (owner 2026-11-05, spec §5 (f); B1)
+OPPONENT_SCRIPT_READERS = {
+    "decision/lines.py": "defines strategy_line / eco_greedy_line; line_player_factory builds an opponent LinePlayer",
+    "decision/arena.py": "strategy_config: the ScriptedPlayer opponent specs ('none' = the bot's own base)",
+    "decision/planner.py": "_opponent: the offline line evaluation's scripted adversary (EvalConfig.opponent)",
+}
+
+
+def test_the_bot_never_reads_a_hand_built_strategy():
+    """[B1 2026-11-05] "only the newest strategy should ever work": no decision / live / trace module calls an
+    opponent-script loader except the listed opponent-side readers; the scripts live in ``eval/opponents``; the
+    decision player's base is ``none`` (``decision/bot_base.json``: no build, no rush)."""
+    from bloonsim.decision.config import SearchConfig
+    from bloonsim.decision.lines import BOT_BASE, bot_config
+
+    bad = []
+    for p in _py_files():
+        rel = p.relative_to(PKG).as_posix()
+        if not rel.startswith(("decision/", "live/", "trace/")) or rel in OPPONENT_SCRIPT_READERS:
+            continue
+        for node in ast.walk(ast.parse(p.read_text())):
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                if name in OPPONENT_SCRIPT_LOADERS:
+                    bad.append(f"{rel}:{node.lineno}: {name}()")
+    assert bad == []
+    assert not (PKG / "players" / "strategies").exists() and (PKG / "eval" / "opponents" / "meta.json").is_file()
+    assert SearchConfig().base == BOT_BASE and not bot_config().build and not bot_config().all_rushes()

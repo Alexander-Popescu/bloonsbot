@@ -202,10 +202,12 @@ def test_no_pro_line_plays_no_line_never_meta(gd, monkeypatch):
 
 
 def META_STRATEGY_TOWERS(sp):
-    """The player's own strategy's towers (the meta line's), as a player built without any loadout has them."""
-    from bloonsim.decision.lines import strategy_line
+    """The player's own base towers (``decision/bot_base.json``: the meta script's loadout, no build), as a player
+    built without any loadout has them; [B1] the base is never a strategy."""
+    from bloonsim.decision.lines import BOT_BASE, bot_config
 
-    return tuple(strategy_line(sp.scfg.base).towers)
+    assert sp.scfg.base == BOT_BASE
+    return tuple(bot_config().towers)
 
 
 @pytest.mark.needs_game_data
@@ -496,14 +498,14 @@ def test_follow_loadout_without_a_map_drops_the_manual_aim_pick():
 
     said: list[str] = []
     pl = SimpleNamespace(line_planner=None, cfg=SimpleNamespace(towers=META), set_line=lambda line: None,
-                         scfg=SimpleNamespace(base="meta"), reset=lambda info: None)
+                         scfg=SimpleNamespace(base="none"), reset=lambda info: None)
     lp = LivePlayer(pl, 0)
     lp.echo = said.append
     assert lp.follow_loadout(DARTLING) is True and lp.loadout == DARTLING
     assert pl.line_planner.towers == ("BananaFarm", "GlueGunner") and said == [NOT_PLACED]
     # a strategy that brings the Dartling picks itself is not left alone
     pl2 = SimpleNamespace(line_planner=None, cfg=SimpleNamespace(towers=DARTLING), set_line=lambda line: None,
-                          scfg=SimpleNamespace(base="meta"), reset=lambda info: None)
+                          scfg=SimpleNamespace(base="none"), reset=lambda info: None)
     lp2 = LivePlayer(pl2, 0)
     assert lp2.follow_loadout(DARTLING) is True and pl2.line_planner.towers == ("BananaFarm", "GlueGunner")
 
@@ -516,7 +518,7 @@ def test_line_file_names_the_source_file(tmp_path):
     pl = SimpleNamespace(pro_dir=str(tmp_path), plans_dir=str(tmp_path))
     assert _line_file(pl, f"pro:patch/{POOL_KEY}", "patch") == str(tmp_path / "patch" / f"{POOL_KEY}.json")
     assert _line_file(pl, "plan:park", "park") == str(tmp_path / "park.json")
-    assert _line_file(pl, "strategy:meta+loadout:X", "park") is None
+    assert _line_file(pl, "none", "park") is None  # [B1] no line prior: no file (never a strategy's line)
     assert _line_file(pl, "line:proline", "park") is None
     assert _line_file(pl, f"line:nearest:_pool/{POOL_KEY}+loadout:A+B", "park") == \
         str(tmp_path / "_pool" / f"{POOL_KEY}.json")

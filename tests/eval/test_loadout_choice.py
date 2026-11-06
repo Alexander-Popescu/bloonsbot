@@ -154,19 +154,22 @@ def test_the_decision_player_plays_the_match_loadout(gd):
     rec.reset(_info(gd, GLUE))
     assert rec.inner.cfg.towers == GLUE
     assert {s.tower for s in rec.inner.cfg.build if s.kind == "place"} <= set(GLUE)
-    # the planner resolves plans/pro/park/<key>.json, then plans/pro/_pool/<key>.json, then the retargeted strategy
-    # line; since the 2026-10-31 build the park line of this loadout exists on main
+    # the planner resolves plans/pro/park/<key>.json, then plans/pro/_pool/<key>.json, then [B1] no line prior
+    # ("none", never a strategy's line); since the 2026-10-31 build the park line of this loadout exists on main
     from bloonsim.decision.lines import PLANS_DIR
 
-    key = L.loadout_key(GLUE)
-    expected = (f"pro:park/{key}" if (PLANS_DIR / "pro" / "park" / f"{key}.json").is_file()
+    def expected(towers):
+        key = L.loadout_key(towers)
+        return (f"pro:park/{key}" if (PLANS_DIR / "pro" / "park" / f"{key}.json").is_file()
                 else f"pro:_pool/{key}" if (PLANS_DIR / "pro" / "_pool" / f"{key}.json").is_file()
-                else f"strategy:meta+loadout:{key}")
-    assert rec.inner.line_planner.source == expected
-    # the strategy's own loadout: the player is left as it is (no Planner)
+                else "none")
+
+    assert rec.inner.line_planner.source == expected(GLUE)
+    # [B1 2026-11-05] the base's own loadout follows too: the base carries no build, the pro line does
     rec2 = player(spec, gd)
     rec2.reset(_info(gd, META))
-    assert rec2.inner.line_planner is None and rec2.inner.cfg.towers == META
+    assert rec2.inner.line_planner is not None and sorted(rec2.inner.cfg.towers) == sorted(META)
+    assert rec2.inner.line_planner.source == expected(META) and "meta" not in rec2.inner.line_planner.source
     # without the param nothing follows
     plain = player(PlayerSpec(factory=FACTORY, params=(("kind", "search"), ("preset", "default"))), gd)
     assert not plain.follow_loadout

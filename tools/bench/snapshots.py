@@ -37,10 +37,10 @@ _PLAYER_EXCLUDE = frozenset({"knowledge", "planner", "_fine_planner", "_gd", "_k
 
 def strategy_hash(strategy: str = STRATEGY) -> str:
     from bloonsim.maps_ai.book import BOOK_PATH
-    from bloonsim.players.scripted import STRATEGY_DIR
+    from bloonsim.players.scripted import opponent_script
 
     h = hashlib.sha256()
-    for p in (Path(STRATEGY_DIR) / f"{strategy}.json", Path(BOOK_PATH)):
+    for p in (opponent_script(strategy), Path(BOOK_PATH)):
         h.update(p.read_bytes() if p.is_file() else b"-")
     return h.hexdigest()
 

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from bloonsim.decision import loadouts as L
-from bloonsim.decision.lines import save_line, strategy_line
+from bloonsim.decision.lines import bot_line, save_line, strategy_line
 from bloonsim.decision.planner import Planner
 
 NINJA = ["NinjaMonkey", "BananaFarm", "BoomerangThrower"]
@@ -344,14 +344,19 @@ def test_planner_line_for_resolves_map_then_pool_then_fallback(tmp_path):
     assert p.line_for("park", towers).name == "pro_park" and p.source == f"pro:park/{key}"
     # 2. the pooled loadout line on a map without its own
     assert p.line_for("the_rift", towers).name == "pro_pool" and p.source == f"pro:_pool/{key}"
-    # 3. no pro line for the loadout: the fallback strategy's line with base.towers replaced
+    # 3. no pro line for the loadout: [B1] no line prior (no build step), never a strategy's line
     other = ("DartMonkey", "BananaFarm", "TackTower")
     line = p.line_for("park", other)
-    assert p.source == f"strategy:meta+loadout:{L.loadout_key(other)}" and line.towers == other
-    assert {s.tower for s in line.build if s.kind == "place"} <= set(other)
+    assert p.source == "none" and line.towers == other and line.build == () and line.meta == {"no_line": True}
+    assert line.eco == bot_line().eco
     # the stored searched line stays the line of its own loadout
     assert p.line_for("park", META).name == "searched_park" and p.source == "plan:park"
-    assert p.line_for("the_rift", META).name == meta.name and p.source == "strategy:meta"
+    none = p.line_for("the_rift", META)
+    assert none.name == "no_line" and none.build == () and p.source == "none"
+    for fallback in ("meta", "easy"):  # the player's base name selects no line
+        q = Planner(plans_dir=str(plans), pro_dir=str(plans / "pro"), fallback=fallback)
+        assert q.line_for("the_rift", META) == none and q.source == "none"
+        assert q.line_for("offside").name == "no_line" and q.source == "none"
     # no towers: today's Planner exactly
     assert p.line_for("park").name == "searched_park" and p.source == "plan:park"
     # a pro file whose line brings another loadout is refused
@@ -375,17 +380,19 @@ def test_planner_attach_follows_the_towers_it_was_given(tmp_path):
     assert p.attach(pl, "park").towers == META and p.towers is None  # no towers: the line's own loadout
     towers = ("NinjaMonkey", "BananaFarm", "GlueGunner")
     p.towers = towers
-    assert p.attach(pl, "park").towers == towers and pl.cfg.towers == towers
-    assert p.changes == [f"line meta (strategy:meta+loadout:{L.loadout_key(towers)})"]
+    assert p.attach(pl, "park").towers == towers and pl.cfg.towers == towers and not pl.cfg.build
+    assert p.changes == ["line no_line (none)"]
 
 
-def test_follow_leaves_a_player_alone_when_its_loadout_is_the_choice():
+def test_follow_gives_a_decision_player_a_planner_even_when_its_base_brings_the_loadout():
+    """[B1 2026-11-05] A decision player always follows (its base config carries no build; the pro line does), as
+    the live loop since da12aa7; a player without a line whose config brings the loadout is left alone."""
     plain = SimpleNamespace(line_planner=None, cfg=SimpleNamespace(towers=META), set_line=lambda line: None,
-                            scfg=SimpleNamespace(base="meta"))
-    assert L.follow(plain, ("MonkeyApprentice", "Bloonchipper", "BananaFarm")) is False
-    assert plain.line_planner is None
+                            scfg=SimpleNamespace(base="none"))
+    assert L.follow(plain, ("MonkeyApprentice", "Bloonchipper", "BananaFarm")) is True
+    assert isinstance(plain.line_planner, Planner) and plain.line_planner.fallback == "none"
     assert L.follow(plain, ("NinjaMonkey", "BananaFarm", "GlueGunner")) is True
-    assert isinstance(plain.line_planner, Planner) and plain.line_planner.fallback == "meta"
     assert plain.line_planner.towers == ("NinjaMonkey", "BananaFarm", "GlueGunner")
+    assert L.follow(SimpleNamespace(cfg=SimpleNamespace(towers=META)), tuple(reversed(META))) is False
     with pytest.raises(ValueError, match="plays no line"):
         L.follow(SimpleNamespace(cfg=SimpleNamespace(towers=META)), ("NinjaMonkey", "BananaFarm", "GlueGunner"))

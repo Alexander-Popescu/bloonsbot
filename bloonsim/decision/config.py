@@ -29,9 +29,12 @@ from dataclasses import dataclass, replace
 @dataclass(frozen=True, slots=True)
 class SearchConfig:
     name: str = "default"
-    #: the strategy whose build order and eco policy are the line (the prior of the spend decision; its scheduled
-    #: rushes are never played: kills are the kill finder's)
-    base: str = "meta"
+    #: the player's base config: "none" (``lines.BOT_BASE``) = the decision player's own mechanics
+    #: (``decision/bot_base.json``: no build order, no scheduled rush; owner 2026-11-05 "only the newest strategy
+    #: should ever work", spec §5 (f)). An opponent built on this class (the best-response rusher, the exploiters)
+    #: names its opponent script here (``"meta"``: ``bloonsim/eval/opponents/meta.json``); scheduled rushes are
+    #: never played (kills are the kill finder's)
+    base: str = "none"
     #: the behaviour file (``decision/behaviours/<name>.json``, or a path; :mod:`bloonsim.decision.behaviour`): the
     #: versioned parameter vector of the behaviour-class fields below and of the hooks (plan prior, reaction prices,
     #: eco choice, placement ...). "default" = today's decisions exactly
@@ -307,8 +310,8 @@ class SearchConfig:
     verdict_wave_min_rbe: float = 0.0
 
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
-    #: the line is the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
-    #: ``planner.Planner``; False = the base strategy's build order and eco policy
+    #: the line is the map's searched line (decision/plans/<map>.json; else no line prior, ``lines.bot_line``)
+    #: through ``planner.Planner``; False = the base config's build order (none for ``base`` "none") and eco policy
     planner: bool = False
 
     # ---- the margin and thinks-off self-play (branch train-macro; docs/training/MACRO.md, G4 plan §3.7) ----

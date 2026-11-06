@@ -117,7 +117,7 @@ def test_eco_schedule_off_is_the_line_before_the_branch():
     from bloonsim.trace import dataset_tables as DT
 
     row = DT.sequences([eco_record()], {"ECO1": (0,)})[0]
-    assert line.eco == PL.eco_windows([PL.seq_row(row)], PL.strategy_line("meta").eco[0].policy)
+    assert line.eco == PL.eco_windows([PL.seq_row(row)], PL.bot_line().eco[0].policy)  # [B1] never meta's
     assert [r.name for r in line.base.rushes] == ["pro@3100"] and not _eco(line.base.rushes)
     pro = line.meta["pro"]
     assert pro["params"]["eco_schedule"] is False and "eco_send_max_wait_s" not in pro["params"]

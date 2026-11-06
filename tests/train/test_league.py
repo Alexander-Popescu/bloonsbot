@@ -598,12 +598,17 @@ def test_search_lines_opponent_keyword_reaches_evaluate_lines(monkeypatch):
         return [Ev() for _ in items]
 
     monkeypatch.setattr(planner, "evaluate_lines", fake)
-    planner.search_lines(["park"], generations=1, pop=2, seed=1, workers=0, gd=object(), log=lambda *_: None)
+    # [B1 2026-11-05] no default start: the opponent script's line as the offline start, explicitly
+    from bloonsim.decision.lines import strategy_line
+
+    start = strategy_line("meta", rushes=False)
+    planner.search_lines(["park"], start=start, generations=1, pop=2, seed=1, workers=0, gd=object(),
+                         log=lambda *_: None)
     assert seen == [["gd", "workers"]] * 2  # no keyword by default
     seen.clear()
     f = L.ExploiterFactory(label="x@rung0", spec="meta")
-    logs = planner.search_lines(["park"], generations=1, pop=2, seed=1, workers=0, gd=object(), log=lambda *_: None,
-                                opponent=f)
+    logs = planner.search_lines(["park"], start=start, generations=1, pop=2, seed=1, workers=0, gd=object(),
+                                log=lambda *_: None, opponent=f)
     assert seen == [["gd", "opponent", "workers"]] * 2
     assert logs["park"].best_line.meta["search"]["opponent"] == "x@rung0"
 
@@ -615,11 +620,14 @@ def test_search_lines_default_byte_equal_with_and_without_the_keyword(gd):
     builds the adversary)."""
     from bloonsim.decision import planner
 
+    from bloonsim.decision.lines import strategy_line
+
     ecfg = planner.EvalConfig(kinds=("eco",), max_round=8, checkpoints=())
+    start = strategy_line("meta", rushes=False)  # [B1] explicit offline start (no default since 2026-11-05)
 
     def run(**kw):
-        logs = planner.search_lines(["park"], ecfg=ecfg, generations=2, pop=1, seed=1, workers=0, gd=gd,
-                                    log=lambda *_: None, **kw)
+        logs = planner.search_lines(["park"], start=start, ecfg=ecfg, generations=2, pop=1, seed=1, workers=0,
+                                    gd=gd, log=lambda *_: None, **kw)
         lg = logs["park"]
         meta = {k: v for k, v in lg.best_line.meta["search"].items() if k not in ("wall_s", "opponent")}
         return (lg.best.key(), lg.start.key(), lg.generations, lg.evaluated, repr(replace(lg.best_line, meta={})),

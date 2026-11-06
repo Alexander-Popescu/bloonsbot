@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -126,8 +127,9 @@ def test_opening_shape_gates_and_describe():
         (4, N, 300.0)]
     assert all(s.deadline() == N for s in b)
     assert b[0].book_slot == 0 and b[1].book_slot == 0
-    meta_eco = PL.strategy_line("meta", rushes=False).eco
-    assert line.eco == meta_eco and len(line.eco) == 1 and line.eco[0].from_round == 0
+    own_eco = PL.bot_line().eco  # [B1] the bot's own base, never a hand-built strategy's
+    assert line.eco == own_eco and len(line.eco) == 1 and line.eco[0].from_round == 0
+    assert line.base.name == line.name and not line.base.rushes and line.base.description == PL.bot_line().base.description
     assert line.eco[0].policy.sends_per_round is None  # never the members' quota
     pro = line.meta["pro"]
     assert pro["eco"] == OPENING_ECO and is_opening(line)
@@ -454,20 +456,43 @@ def test_planner_resolves_the_written_line(tmp_path):
 
 
 def test_planner_plays_an_opening_with_the_players_own_eco(tmp_path):
-    """[pro-openings] The Planner replaces an opening's placeholder eco window by its fallback strategy line's eco
-    (the player's own default eco policy); the build order is the opening's. A line that is not an opening keeps
-    its own eco (``test_loadouts.test_planner_line_for_resolves_map_then_pool_then_fallback``)."""
-    from bloonsim.decision.lines import strategy_line
+    """[pro-openings] The Planner replaces an opening's placeholder eco window by the player's own default eco
+    (``lines.bot_line``); the build order is the opening's. A line that is not an opening keeps its own eco
+    (``test_loadouts.test_planner_line_for_resolves_map_then_pool_then_fallback``). [B1 2026-11-05] Whatever base
+    the player names, the eco is never a hand-built strategy's (``easy``'s differs from the bot's)."""
+    from bloonsim.decision.lines import bot_line, strategy_line
     from bloonsim.decision.planner import Planner
 
     PL.write_lines(PL.build_all([player_a(), player_b()], price=price), tmp_path)
     stored = load_line(tmp_path / "park" / f"{KEY}.json")
-    for fallback in ("meta", "easy"):
+    for fallback in ("none", "meta", "easy"):
         p = Planner(pro_dir=str(tmp_path), fallback=fallback)
         line = p.line_for("park", LOADOUT)
-        assert line.eco == strategy_line(fallback).eco and line.build == stored.build, fallback
-        assert line.to_config().eco == strategy_line(fallback).eco[0].policy
-    assert strategy_line("easy").eco != strategy_line("meta").eco  # the two fallbacks differ
+        assert line.eco == bot_line().eco and line.build == stored.build, fallback
+        assert line.to_config().eco == bot_line().eco[0].policy
+    assert strategy_line("easy").eco != bot_line().eco
+    # no pro line for the loadout: no line prior, never the strategy's build
+    other = ("DartMonkey", "TackTower", "BombTower")
+    p = Planner(pro_dir=str(tmp_path), plans_dir=str(tmp_path / "none"), fallback="meta")
+    line = p.line_for("park", other)
+    assert p.source == "none" and line.build == () and line.towers == other
+
+
+def test_opponent_scripts_live_in_eval_opponents():
+    """[B1 2026-11-05] The hand-built scripts are the headless OPPONENT scripts in ``bloonsim/eval/opponents``
+    (``players/strategies`` is gone); the bot's base (``decision/bot_base.json``) has no build and no rush."""
+    from bloonsim.decision.config import SearchConfig
+    from bloonsim.decision.lines import BOT_BASE, bot_config
+    from bloonsim.players import scripted as S
+
+    assert S.OPPONENT_DIR.parts[-2:] == ("eval", "opponents")
+    assert S.available_strategies() == ("bank_farmer", "checkpoint_banker", "easy", "meta")
+    assert S.opponent_script("meta") == S.OPPONENT_DIR / "meta.json" and S.opponent_script("meta").is_file()
+    assert not (Path(S.__file__).with_name("strategies")).exists()
+    assert S.load_strategy("meta").build  # the opponent keeps its script
+    assert SearchConfig().base == BOT_BASE == "none"
+    cfg = bot_config()
+    assert cfg.build == () and cfg.all_rushes() == () and cfg.name == "none"
 
 
 def test_cluster_window_is_settable(monkeypatch):
@@ -796,7 +821,7 @@ def test_full_line_keeps_the_recorded_plan_and_drops_the_reactions():
     from bloonsim.trace import dataset_tables as DT
 
     row = DT.sequences([full_record()], {"FULL1": (0,)})[0]
-    assert line.eco == PL.eco_windows([PL.seq_row(row)], PL.strategy_line("meta").eco[0].policy)
+    assert line.eco == PL.eco_windows([PL.seq_row(row)], PL.bot_line().eco[0].policy)  # [B1] never meta's
     assert [(w.from_round, w.policy.enabled, w.policy.sends_per_round) for w in line.eco] == [
         (0, False, None), (2, True, 1.0), (4, True, 0.33)]
 

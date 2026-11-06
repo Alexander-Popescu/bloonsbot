@@ -353,7 +353,7 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-#: the scripted opponent plays this strategy (bloonsim/players/strategies/<name>.json)
+#: the scripted opponent plays this opponent script (bloonsim/eval/opponents/<name>.json)
 OPPONENT_STRATEGY = "meta"
 
 

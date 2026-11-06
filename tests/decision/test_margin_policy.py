@@ -176,8 +176,11 @@ def _fake_search(monkeypatch, **kw):
         return out
 
     monkeypatch.setattr(planner, "evaluate_lines", fake)
-    logs = planner.search_lines(["park", "the_rift"], generations=2, pop=4, seed=1, workers=0, gd=object(),
-                                log=lambda *_: None, **kw)
+    from bloonsim.decision.lines import strategy_line
+
+    # [B1 2026-11-05] no default start: the opponent script's line as the offline start, explicitly
+    logs = planner.search_lines(["park", "the_rift"], start=strategy_line("meta", rushes=False), generations=2,
+                                pop=4, seed=1, workers=0, gd=object(), log=lambda *_: None, **kw)
     return seen, {m: (lg.best.key(), lg.generations, lg.best_line.meta["search"]["ops"]) for m, lg in logs.items()}
 
 
@@ -201,11 +204,14 @@ def test_line_proposal_planted_search_byte_equal(gd):
     10 s per search; the fake-evaluation test above checks the full sequence of a 2 x 4 search)."""
     from bloonsim.decision import planner
 
+    from bloonsim.decision.lines import strategy_line
+
     ecfg = planner.EvalConfig(kinds=("eco",), max_round=8, checkpoints=())
+    start = strategy_line("meta", rushes=False)  # [B1] explicit offline start (no default since 2026-11-05)
 
     def run(**kw):
-        logs = planner.search_lines(["park"], ecfg=ecfg, generations=2, pop=1, seed=1, workers=0, gd=gd,
-                                    log=lambda *_: None, **kw)
+        logs = planner.search_lines(["park"], start=start, ecfg=ecfg, generations=2, pop=1, seed=1, workers=0,
+                                    gd=gd, log=lambda *_: None, **kw)
         lg = logs["park"]
         meta = {k: v for k, v in lg.best_line.meta["search"].items() if k != "wall_s"}
         return (lg.best.key(), lg.start.key(), lg.generations, lg.evaluated, repr(replace(lg.best_line, meta={})),

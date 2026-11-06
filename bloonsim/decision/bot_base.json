@@ -1,0 +1,32 @@
+{
+  "_note": [
+    "The decision player's own base config (SearchConfig.base 'none', decision.lines.bot_config), 2026-11-05.",
+    "Owner: 'abandon whatever that fallback method is, only the newest strategy should ever work'; spec",
+    "docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md section 5 (f): the bot never loads a hand-built strategy",
+    "(bloonsim/eval/opponents/*.json are the headless OPPONENT scripts only).",
+    "No build order, no scheduled rush, no rush schedule: every purchase is the decision layer's (the pro line's",
+    "steps when a pro line exists for the map / loadout, else none). What remains is player mechanics, carried",
+    "over unchanged from the fields the bot ran with up to 028f13e (the retired base's non-schedule fields) so this",
+    "change moves no mechanic: decision cadence 6 ticks (= eval.harness DECISION_PERIOD), queue limit 4 (game limit",
+    "5, one slot of slack), one send per decision (QUEUE_FULL bursts), the default eco send choice, the Tower Boost /",
+    "Red Hot Spikes reflexes, the reactive-defence alert, banana clicks, the opening book's spots.",
+    "towers: the headless default loadout (the live loop and loadout=map replace it with the lobby's / the pro",
+    "table's loadout)."
+  ],
+  "name": "none",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
+  "towers": ["Bloonchipper", "BananaFarm", "MonkeyApprentice"],
+  "opening_book": true,
+  "think_every_ticks": 6,
+  "queue_limit": 4,
+  "sends_per_decision": 1,
+  "eco_reserve": 0,
+  "eco": {"start_round": 2, "stop_round": 60, "choice": "throughput", "min_eco_per_dollar": 0.035, "max_sends_per_decision": 5},
+  "build": [],
+  "rushes": [],
+  "tower_boost": {"danger_fraction": 0.55, "min_rbe": 25, "on_leak": true, "leak_memory_s": 2.0, "keep_one_until_round": 14, "emergency_lives": 40, "min_towers": 1},
+  "red_hot_spikes": {"danger_fraction": 0.8, "min_rbe": 23, "on_leak": true, "leak_memory_s": 2.0, "keep_one_until_round": 12, "emergency_lives": 30, "path_fraction": 0.85, "insurance_rounds": [13]},
+  "defence": {"enabled": true, "leak_lives": 1, "leak_window_s": 6, "alert_s": 10, "pull_rounds": 4, "danger_fraction": 0.45, "danger_rbe": 30},
+  "collect_bananas": true,
+  "bananas": {"settle_px": 3.0, "click_radius": 40.0, "expiry_margin_s": 1.5, "reclick_ticks": 30}
+}
