@@ -1,7 +1,7 @@
 """The harness's ``proline`` opponent (the reacting pro, ``docs/decision/PRO_OPPONENT_REACTING_2026-10-31.md`` section
 4): the spec parser, the ``line=`` player param of a ``search`` spec, the draw (``harness.pro_game``, as for ``pro``),
-the player the spec resolves to (a decision player on the stored full line, with its rushes and its towers), and one
-short in-process game on a planted dataset (records, summary, the line's scheduled rush sent)."""
+the player the spec resolves to ([W10] the root player on the record's loadout; ``line=`` names the record), and one
+short in-process game on a planted dataset (records, summary, no refused action)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,7 @@ from pathlib import Path
 import pytest
 
 from bloonsim.decision import prolines as PL
-from bloonsim.eval.harness import (FACTORY, EvalConfig, build_jobs, evaluate, game_data_for, parse_spec, split_line,
-                                   to_markdown, variant_spec)
-from bloonsim.match import actions as A
+from bloonsim.eval.harness import EvalConfig, build_jobs, evaluate, parse_spec, split_line, to_markdown, variant_spec
 
 TOWERS = ["BananaFarm", "BoomerangThrower", "NinjaMonkey"]
 POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
@@ -136,8 +134,6 @@ def test_the_draw_is_the_pro_draw_and_the_opponent_a_line_player(cgd, dataset: P
 
 @pytest.mark.needs_game_data
 def test_one_short_harness_game_against_the_proline(cgd, dataset: Path) -> None:
-    from bloonsim.match.pool import play_match
-
     cfg = EvalConfig(bot="meta", opponent="proline", maps=("park",), seed=3, rounds=3, max_games=2, batch=2,
                      workers=0, sprt_stop=False, dataset=str(dataset))
     s = evaluate(cfg, cgd)
@@ -147,19 +143,10 @@ def test_one_short_harness_game_against_the_proline(cgd, dataset: Path) -> None:
         assert r["pro_line"] == f"pro_full:{r['pro_match_id']}/{r['pro_slot']}"
         assert r["pro_name"] == f"{r['pro_match_id']}-{r['pro_side']}"
         assert (r["mode"], r["ruleset"], r["pro_mode"], r["pro_ruleset"]) == ("Arena", "Default", "Arena", "Default")
-        # no refused action (branch dec-react-cash, docs/strategy/results/react_cash_2026-10-31.md: before it, nine
-        # insufficient_cash + one invalid_placement in one game, one power_locked in the other)
+        # no refused action ([W10] the root seat holds a scheduled row the match would refuse: cash, a full queue)
         assert r["rejected"] == 0
         assert r["end_round"] >= 3
     assert s["pro"]["games"] == 2 and s["pro"]["lines"] == 2 and s["pro"]["totals"]["actions"] == 0
     assert "Pro opponent (proline: " in to_markdown(s)
-    # the same game played directly: the proline seat buys the farm and sends the line's rush in round 2
-    jobs, metas = build_jobs(dataclasses.replace(cfg, record_actions=True), cgd, 0, 1)
-    out = play_match(jobs[0], game_data_for(cgd, jobs[0].config.mode, jobs[0].config.ruleset))
-    opp = 1 - metas[0].bot_side
-    mine = [(t, a) for t, p, a in out.action_log if p == opp]
-    assert any(isinstance(a, A.PlaceTower) and a.tower == "BananaFarm" for _, a in mine)
-    sends = [a for _, a in mine if isinstance(a, A.SendBloons)]
-    assert [a.bloonset for a in sends] == ["RedGroup1", "RedGroup1"]  # no eco window: only the scheduled rush
-    first = min(t for t, a in mine if isinstance(a, A.SendBloons))
-    assert first > min(t for t, a in mine if isinstance(a, A.PlaceTower))  # round 2, after the r1 farm
+    # [W10] the seat is the root player (kind=search) on the record's loadout: the line player that replayed the
+    # slot's scheduled rushes was deleted, so the seat's own actions are not pinned here

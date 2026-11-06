@@ -191,7 +191,7 @@ def test_rules_flags_reach_the_match_config_and_defaults_are_unchanged(cgd, data
     from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
     from bloonsim.match.config import MatchConfig
 
-    base = EvalConfig(bot="meta", opponent="br:greedy", maps=("park",), seed=3)
+    base = EvalConfig(bot="meta", opponent="search", maps=("park",), seed=3)
     jobs, metas = build_jobs(base, cgd, 0, 4)
     d = MatchConfig(map_name="park", loadouts=jobs[0].config.loadouts)
     for j, m in zip(jobs, metas):  # no flags: today's defaults, the configs equal to the ones built before the flags

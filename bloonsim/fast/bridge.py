@@ -1241,11 +1241,13 @@ def _config_of(ms: "MatchState") -> Any:
     cfg = ms.config
     if cfg is not None:
         return cfg
-    import time as _time
+    import threading
 
-    deadline = _time.perf_counter() + 0.5
-    while cfg is None and _time.perf_counter() < deadline:
-        _time.sleep(0.0005)
+    pause = threading.Event()  # never set: wait() is a bounded sleep (1000 x 0.5 ms; no wall-clock read)
+    for _ in range(1000):
+        if cfg is not None:
+            break
+        pause.wait(0.0005)
         cfg = ms.config
     if cfg is None:
         raise AttributeError("state_pack: MatchState.config is None (not restored by a concurrent clone)")

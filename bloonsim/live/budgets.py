@@ -206,6 +206,17 @@ class Logs:
     has_actuation: bool = False
 
 
+def search_record(row: dict[str, Any]) -> Any:
+    """A ``search/1`` row (``search.record``, the root player's decision log) as a ``DecisionRecord`` the windows
+    join by ``decision_id`` (``t<tick>``, the latency row's id): tick and round only (the row carries no emitted
+    choices, so its cash is not judged by the ``records`` windows)."""
+    from bloonsim.decision.declog import DecisionRecord
+
+    tick = int(row.get("tick") or 0)
+    return DecisionRecord(ids={"decision_id": f"t{tick}", "tick": tick, "schema": row.get("schema")},
+                          state={"tick": tick, "round": row.get("round")})
+
+
 def read_logs(latency_path: str | Path, decisions_path: str | Path | None = None,
               actuation_path: str | Path | None = None) -> Logs:
     """Read the logs (JSON lines, ``.gz`` allowed; the decision log through ``declog.read_log`` / ``typed``)."""
@@ -215,8 +226,9 @@ def read_logs(latency_path: str | Path, decisions_path: str | Path | None = None
     if decisions_path is not None:
         from bloonsim.decision.declog import read_log, typed
 
-        t = typed(read_log(decisions_path))
-        decs, header = t["decisions"], t["header"]
+        raw = read_log(decisions_path)
+        t = typed(raw)
+        decs, header = t["decisions"] + [search_record(r) for r in raw if r.get("type") == "search"], t["header"]
     act: list[dict[str, Any]] = []
     if actuation_path is not None:
         act = [r for r in _iter_jsonl(actuation_path) if isinstance(r, dict)]

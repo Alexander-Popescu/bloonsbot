@@ -303,7 +303,15 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "match/pool.py",
                       # the batch forker (act-batch) reports forks/s and per-unit wall times; its records are the
                       # finders' verdicts, equal inline and on the pool (tests/decision/test_batch_forks.py)
-                      "match/forks.py"}
+                      "match/forks.py",
+                      # reporting only: the econ think's and the targeting choice's wall_s / wall_ms, the position
+                      # builders' build seconds (trace/position.py, trace/positions.py); no result reads them
+                      "decision/econ.py", "decision/targeting.py", "trace/position.py", "trace/positions.py",
+                      # [W10] the root (SPEC 2.9): wall_s reported per decision; the evaluator's wall budget
+                      # (Budget.wall_s, 1.5 s live) flags the candidates past it "wall" -- the live loop's one
+                      # clock-bound rule; harness / test runs pass budgets the forks never reach (tests/search use a
+                      # pool double); search/player.py: the live wrapper's default DeadlineForks clock
+                      "search/root.py", "search/evaluate.py", "search/player.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
 # and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
 # the evaluation harness (bloonsim/eval) is outside the simulation too: it stamps reports with the date and commit,

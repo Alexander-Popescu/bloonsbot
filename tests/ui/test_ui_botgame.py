@@ -45,14 +45,15 @@ def test_search_bot_against_scripted_inline(gd):
     try:
         assert isinstance(d.players[1], RootPlayer)
         assert d.human_index == 1 and d.observation().player == 1
-        for _ in range(30):
+        for _ in range(60):
             d.advance(20)
         assert d.error is None, d.error
-        assert d.tick == 600 and d.observation().tick == 600
+        assert d.tick == 1200 and d.observation().tick == 1200
         assert d.slots[0].decision_period_ticks == 6 and d.slots[0].reaction_delay_ticks == 0
         mine = [a for t, p, a in d.actions if p == 1]
-        assert mine, "the bot placed or sent something in the first 10 s"
-        assert all(t <= 600 for t, _p, _a in d.actions)
+        # the root's first schedule step (a farm) lands when it is affordable (~t720)
+        assert mine, "the bot placed or sent something in the first 20 s"
+        assert all(t <= 1200 for t, _p, _a in d.actions)
         assert d.map_side(1) == d.info(1).my_map_side
     finally:
         d.close()

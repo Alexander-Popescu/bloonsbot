@@ -245,8 +245,11 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
     lo = p.pop("loadout", None)  # ``loadout=map``: decision/loadouts.py (the Recorder makes the player follow it)
     if lo is not None and (lo != "map" or p.get("kind") != "search"):
         raise ValueError(f"player param loadout={lo!r}: only 'map', on a decision-player (search) spec")
-    if p.pop("line", None) is not None:
-        raise ValueError("player param line=: the scripted line player was deleted with the decision player (W10)")
+    ln = p.pop("line", None)
+    if ln is not None and p.get("kind") != "search":
+        raise ValueError(f"player param line={ln!r}: only on a decision-player (search) spec")
+    # [W10] ``line=`` (a ``proline`` seat's recorded line reference) names the record the seat was drawn from; the
+    # root player plays its own decisions on that record's loadout, sides and rules (the line player was deleted)
     if len(p) != len(spec.params):
         spec = dataclasses.replace(spec, params=tuple(sorted(p.items())))
     inner = build_inner(spec, gd)

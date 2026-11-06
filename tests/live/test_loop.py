@@ -128,13 +128,13 @@ def _decisions(rows):
 def test_fast_replay_is_deterministic(gd, export, fast_run):
     seq_a, rows_a, summary_a, lp_a, _log = fast_run
     assert summary_a["errors"] == 0, summary_a.get("first_errors")
-    assert summary_a["event"] >= 2 and summary_a["thinks"] >= 2, summary_a
+    assert summary_a["event"] >= 2, summary_a  # [W10] the root decides in the act: no deferred thinks
     assert seq_a, "the dry run issued no action"
-    assert all(t[1] < 1000 for r in rows_a for t in r["thinks"])  # no deadline in the fast mode
     seq_b, rows_b, summary_b, lp_b = _fast_run(gd, export, 2)  # the forks on a 2-worker pool this time
     assert seq_b == seq_a
     assert _decisions(rows_b) == _decisions(rows_a)
-    assert lp_b.player.orders == lp_a.player.orders
+    assert lp_b.player.decisions == lp_a.player.decisions
+    assert lp_b.player.lines[-1] == lp_a.player.lines[-1]  # the last choice line ("search: chose <id> (<how>)")
 
 
 def test_latency_log_fields(fast_run):

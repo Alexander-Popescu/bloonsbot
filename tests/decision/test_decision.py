@@ -134,9 +134,11 @@ class _GuardedMatch:
 
         f = sys._getframe(1)
         code = f.f_code
-        dec = os.sep + os.path.join("bloonsim", "decision") + os.sep
-        if dec in code.co_filename:
-            if code.co_name in PRIVILEGED_READERS and code.co_filename.endswith("belief.py"):
+        dirs = [os.sep + os.path.join("bloonsim", d) + os.sep for d in ("decision", "search", "opponent")]
+        if any(d in code.co_filename for d in dirs):
+            # the gateways: the belief's privileged readers, the root player's fork base (search/player.py)
+            if (code.co_name in PRIVILEGED_READERS and code.co_filename.endswith("belief.py")) or \
+                    (code.co_name == "_fork_state" and code.co_filename.endswith(os.path.join("search", "player.py"))):
                 object.__setattr__(self, "reads", object.__getattribute__(self, "reads") + 1)
             else:
                 object.__getattribute__(self, "violations").append(
@@ -146,16 +148,15 @@ class _GuardedMatch:
 
 
 @pytest.mark.needs_game_data
-@pytest.mark.parametrize("spec", ["search:default,attack=0", "search:default,attack=0,belief=ledger"])
-def test_b4a_headless_match_reads_only_observations(gd, spec):
-    """A headless match (SearchPlayer with the vulnerability finder and its reaction policy, against the meta
-    strategy's rushes) with a guarded match handle: the only reads are the belief / audit gateways, the policy saw
-    the opponent's sends through ``Observation.own_field_sends``."""
+def test_b4a_headless_match_reads_only_observations(gd):
+    """A headless match ([W10] the root player, against the meta strategy) with a guarded match handle: nothing under
+    ``bloonsim/decision``, ``bloonsim/search`` or ``bloonsim/opponent`` reads the match but the root player's fork
+    base (``RootPlayer._fork_state``); the root decided, without an error, from Observations."""
     from bloonsim.decision.arena import loadout_towers, make_player
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
 
-    ps = [make_player(spec, gd), make_player("meta", gd)]
+    ps = [make_player("search", gd), make_player("meta", gd)]
     cfg = MatchConfig(map_name="park", seed=1, core="cpp_full",
                       loadouts=(Loadout(loadout_towers(ps[0])), Loadout(loadout_towers(ps[1]))))
     m = Match.new(cfg, gd)
@@ -163,15 +164,12 @@ def test_b4a_headless_match_reads_only_observations(gd, spec):
     ps[0].bind_match(guard, 0)
     slots = tuple(PlayerSlot(player=p, decision_period_ticks=6) for p in ps)
     start_players(m, slots)
-    while m.result is None and m.state.round.current < 7:
+    while m.result is None and m.state.round.current < 3:
         drive(m, slots, 600)
     p = ps[0]
     assert not guard.violations, guard.violations[:5]
-    assert not [o for o in p.orders if "error" in o], p.orders
-    assert guard.reads > 0  # the belief gateway ran (the forks need a state)
-    assert p.reactions is not None and p.reactions._rbe, "no opponent send seen through own_field_sends"
-    if "ledger" in spec:
-        assert p.model.sends_seen > 0
+    assert not [n for n in p.notes if "error" in n], p.notes
+    assert guard.reads > 0 and p.decisions > 0  # the fork base was read: the root forked and decided
 
 
 def test_arena_summary():

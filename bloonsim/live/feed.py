@@ -417,7 +417,7 @@ class _FeedBase:
 
     def step(self, timeout: float = 5.0) -> StampedObservation:
         from bloonsim.live.memobs import ages, import_snapshot, memory_visibility
-        from bloonsim.match.observation import build_observation
+        from bloonsim.match.observation import build_observation, with_flight_paths
 
         deadline = self.clock() + timeout
         snaps = self._poll()
@@ -434,7 +434,7 @@ class _FeedBase:
         t_p = self.clock()
         ms = self.importer.ms
         since = self.since_tick if self.since_tick is not None else max(0, ms.tick - 1)
-        obs = build_observation(ms, self.importer.gd, self.player, memory_visibility(), since)
+        obs = with_flight_paths(build_observation(ms, self.importer.gd, self.player, memory_visibility(), since), ms)
         self.since_tick = obs.tick
         t_b = self.clock()
         t_src = self._t_source(newest)

@@ -76,7 +76,10 @@ def test_memory_and_sim_states_conform_on_e10(e10_states):
     a, b = mem.obs, sim.obs
     assert type(a) is type(b) and S.field_paths(a) == S.field_paths(b), "the same field set"
     assert S.field_presence(a) == S.field_presence(b), "the same fields known (None on neither / both)"
-    for p in ("tick", "round", "me.cash", "me.income", "me.lives", "opponent.lives", "opponent.cash",
+    # [W2 fix 3] opponent.cash differs by design: the memory reading is the importer's cash estimate (the net tick's
+    # value corrected by what he bought / sent / sold since), the sim's the plain net-synced value
+    assert a.opponent.cash is not None and b.opponent.cash is not None
+    for p in ("tick", "round", "me.cash", "me.income", "me.lives", "opponent.lives",
               "opponent.income", "me.loadout_towers", "opponent.loadout_towers", "me.powers", "opponent.powers",
               "my_board.map_side", "opponent_board.map_side", "my_board.incoming_sends", "own_field_sends"):
         assert S.get_path(a, p) == S.get_path(b, p), (p, S.get_path(a, p), S.get_path(b, p))

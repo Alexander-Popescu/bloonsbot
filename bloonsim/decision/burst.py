@@ -26,11 +26,17 @@ executor paces the inputs from it (branch live-human-timing), the decision layer
 from __future__ import annotations
 
 import json
-import random
 import zlib
 from bisect import bisect_left
 from pathlib import Path
 from typing import Any, Sequence
+
+from bloonsim.rng import Stream, splitmix64
+
+
+def _stream(seed: int) -> Stream:
+    """The plan's seeded draw (``bloonsim.rng.Stream``: the project's deterministic non-game generator)."""
+    return Stream(state=splitmix64(int(seed)))
 
 #: the data file (git-tracked; rebuilt by :func:`main`)
 DATA_FILE = Path(__file__).with_name("rush_burst.json")
@@ -178,7 +184,7 @@ def gaps_for(keys: Sequence[str], seed_key: str) -> tuple[tuple[int, ...], int]:
     """(the minimum gap in ticks before each send after the first, the Bloon Boost's lead in ticks) of a burst whose
     sends are the catalogue variants ``keys`` in order: one draw per pair from the ``same`` / ``change`` grid, at
     least one tick (one send per tick: the game's input rate)."""
-    rng = random.Random(plan_seed(seed_key))
+    rng = _stream(plan_seed(seed_key))
     same, change = _grid("same"), _grid("change")
     out = []
     for a, b in zip(keys, keys[1:]):
@@ -218,7 +224,7 @@ def boost_lead(seed_key: str, blimp: bool, cover_cap_ticks: int | None = DEFAULT
     :data:`FIRST_LEAD_Q`, a seeded draw per plan), then capped at ``max(p10, cover_cap_ticks)`` (the window minus
     the anchor's crossing; None = no cap)."""
     q = MOAB_LEAD_Q if blimp else FIRST_LEAD_Q
-    rng = random.Random(plan_seed(seed_key + "|boost"))
+    rng = _stream(plan_seed(seed_key + "|boost"))
     lead = _interp(q, q[0][0] + (q[-1][0] - q[0][0]) * rng.random())
     if cover_cap_ticks is not None:
         lead = min(lead, max(q[0][1], float(cover_cap_ticks)))

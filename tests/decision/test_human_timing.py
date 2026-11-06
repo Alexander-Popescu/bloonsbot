@@ -107,7 +107,8 @@ def test_committed_file_schema():
     assert meta["schema"] == TT.SCHEMA and meta["version"] == TT.VERSION and meta["matches"] > 200
     sections = ("spend_gaps_in_rush", "place_to_first_upgrade", "eco_sends", "aim",
                 # version 2 (live-human-timing): the executor's per-input gaps and the placement scatter
-                "send_bursts", "placement", "upgrade", "pairs", "reaction", "powers", "placement_scatter", "executor")
+                "send_bursts", "placement", "upgrade", "pairs", "reaction", "powers", "placement_scatter", "executor",
+                "rate_caps")  # [live-caps-pro] the pro rate caps (an addition)
     assert set(meta["keys"]) == set(sections) and set(data) == {"meta", *sections}
     for k, src in meta["executor_sources"].items():  # every executor table names the measured row it is
         assert k in data["executor"] and data["executor"][k]["source"] == src["source"]

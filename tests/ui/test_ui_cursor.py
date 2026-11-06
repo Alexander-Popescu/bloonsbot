@@ -119,7 +119,7 @@ def test_overlay_on_a_bot_game(pg, gd):
     app = SimpleNamespace(driver=d, hud=Hud(), ui=UiState())
     ov = CursorOverlay((0, 1))
     try:
-        for _ in range(40):
+        for _ in range(80):  # 20 s: the root's first farm lands when its schedule affords it (~t720)
             d.advance(15)
             ov.draw(surf, app)
         assert d.error is None

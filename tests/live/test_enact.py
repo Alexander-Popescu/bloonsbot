@@ -272,6 +272,7 @@ def _loop(gd, export, player, enactor, *, fast, **kw):
     feed, clock = _feed(gd, export, fast=fast, speed=2.0)
     if isinstance(enactor, E.FakeEnactor):
         enactor.clock = clock
+    kw.setdefault("period_ticks", 6)  # the scripted side's cadence (the loop's default is the root's 60)
     return LiveLoop(feed, player, enactor, clock, realtime=not fast, warm_up=False, screen_probe=False, **kw)
 
 

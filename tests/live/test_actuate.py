@@ -987,13 +987,17 @@ def test_dry_run_chain_plans_every_action(gd, export, tmp_path):
         lp.forks.close()
     assert summary["errors"] == 0, summary.get("first_errors")
     rows = [json.loads(x) for x in (tmp_path / "act.jsonl").read_text().splitlines()]
-    assert submitted and len(rows) == len(submitted) == summary["actions"]
+    # [W8 / W10] the steps go out through the transaction Runner (one transaction per started decision, a later one
+    # held while it runs): every submitted step has its row; the decisions' returned action count is not the count
+    assert submitted and len(rows) == len(submitted)
     assert act.summary()["plan_error_total"] == 0, act.summary()["plan_error_reasons"]
     for r in rows:
         assert set(ACTUATION_FIELDS) <= set(r), set(ACTUATION_FIELDS) - set(r)
         assert r["ok"] and r["dry_run"] and r["t_first_input"] is not None and r["t_verified"] is None
     lat = {r["seq"]: r for r in map(json.loads, (tmp_path / "lat.jsonl").read_text().splitlines())}
-    assert all(r["decision"] in lat and lat[r["decision"]]["decision_id"] == r["decision_id"] for r in rows)
+    # every row joins the latency row of the decision that started its transaction; a paced later step carries the
+    # frame tick it went out on (``t<tick>``, at or after the decision's)
+    assert all(r["decision"] in lat and int(r["decision_id"][1:]) >= lat[r["decision"]]["tick"] for r in rows)
     assert backend.log, "the clicks were planned and 'posted' to the dry-run backend"
 
 

@@ -121,10 +121,13 @@ def test_a_stamped_burst_keeps_its_gaps_and_an_unstamped_send_is_dropped():
     stray = A.SendBloons("RedGroup1")  # unstamped: refused, the burst's gaps unchanged
     gap = _GapEnactor()
     loop, fake, req, row = _run(_Player(burst + [stray], info={"burst": schedule}), enactor=gap)
-    assert [t.action for t in fake.submitted] == burst
-    assert [g for _a, g in gap.gaps] == pytest.approx([None, 0.2, 0.55])
+    # [W8] the burst is ONE transaction on the Runner, which holds the cadence: the boost goes now, each send at its
+    # offset from the transaction's start (12 / 45 ticks: 0.2 s / 0.75 s), the clock here never moves past t0
+    tx = loop.tx_runner.active()
+    assert [s.action for s in tx.steps] == burst and [s.offset_ticks for s in tx.steps] == [0, 12, 45]
+    assert [t.action for t in fake.submitted] == burst[:1]
     assert row["guard_refused"] == 1
-    assert loop.result_notes == ["t6000 d1 guard: refused SendBloons(RedGroup1) (no plan token)"]
+    assert loop.result_notes[0] == "t6000 d1 guard: refused SendBloons(RedGroup1) (no plan token)"
 
 
 def test_the_early_path_goes_through_the_guard():

@@ -938,7 +938,14 @@ def board_hash(towers: Any) -> int:
                       if getattr(t, "kind", "tower") != "aircraft")
     except TypeError:
         return 0
-    return hash(tuple(rows))
+    return _stable_hash(tuple(rows))
+
+
+def _stable_hash(x: Any) -> int:
+    """FNV-1a of ``repr(x)`` (equal in every process, unlike the salted builtin ``hash``)."""
+    from bloonsim.rng import fnv1a64
+
+    return fnv1a64(repr(x))
 
 
 def signature(obs: Any) -> tuple:
@@ -958,7 +965,8 @@ def signature(obs: Any) -> tuple:
     own = tuple((int(s[0]), str(s[1]), str(s[2]), int(s[4])) for s in (getattr(o, "own_field_sends", None) or ()))
     base = (int(o.round), board_hash(o.opponent_board.towers), float(him.cash or 0), int(him.lives or 0),
             board_hash(o.my_board.towers), float(me.cash or 0))
-    return base + (int(me.lives or 0), hash((waves(o.my_board), waves(o.opponent_board), own)), left(me), left(him))
+    return base + (int(me.lives or 0), _stable_hash((waves(o.my_board), waves(o.opponent_board), own)), left(me),
+                   left(him))
 
 
 __all__ = ["Draft", "Env", "SaleRow", "Unit", "abilities", "affordable", "best_spot", "board_hash", "can_place",

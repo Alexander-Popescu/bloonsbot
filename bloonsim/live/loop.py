@@ -150,6 +150,9 @@ LATENCY_FIELDS: dict[str, str] = {
                   "(farms first: exempt)",
     "guard": "the guard's notes of this decision ('t<tick> d<seq> guard: refused <Action>(<target>) (no plan "
              "token)', one per action kind); empty when none",
+    # [W8] the transactional enactor (live.transaction)
+    "tx": "the transaction this decision started on the Runner (its id; null: none)",
+    "tx_held": "the transaction this decision built but did not start (one was running: never superseded)",
 }
 
 
@@ -1134,7 +1137,7 @@ class LiveLoop:
                     tag_fn(st.action, mark)
                 if mark is not None and mark["urgency"] == "urgent":
                     req.urgent_n = int(getattr(req, "urgent_n", 0) or 0) + 1
-            self.tx_runner.start(tx, req.obs)
+            self.tx_runner.start(tx, req.obs, decision=req.seq)  # the actuation rows join this latency row
             self.tx_started += 1
         req.tx = tx.id
         req.issued.append(self.clock())

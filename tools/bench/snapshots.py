@@ -32,7 +32,7 @@ DECISION_PERIOD = 6
 STRATEGY = "meta"
 #: ScriptedPlayer members rebuilt by reset() from the GameData (closures, the GameData itself) or the constructor
 _PLAYER_EXCLUDE = frozenset({"knowledge", "planner", "_fine_planner", "_gd", "_knowledge_override", "_book", "cfg",
-                             "info"})
+                             "info", "side_transform"})
 
 
 def strategy_hash(strategy: str = STRATEGY) -> str:

@@ -2125,6 +2125,18 @@ def _probe_cycle(state: "MatchState", me: int, gd: "GameData", pre: tuple, typ: 
         return None
 
 
+class _UniformStream:
+    """``uniform(a, b)`` over a seeded ``bloonsim.rng.Stream`` (the default draw of :func:`cycle_candidates`)."""
+
+    def __init__(self, seed: int) -> None:
+        from bloonsim.rng import Stream, splitmix64
+
+        self.s = Stream(state=splitmix64(int(seed)))
+
+    def uniform(self, a: float, b: float) -> float:
+        return float(a) + (float(b) - float(a)) * self.s.random()
+
+
 def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float, loadout: Iterable[str] = (),
                      rng: Any = None, min_shift: float = CYCLE_MIN_SHIFT, max_shift: float = CYCLE_MAX_SHIFT,
                      max_n: int = CYCLE_MAX, min_damage: float = CYCLE_MIN_DAMAGE) -> list[Any]:
@@ -2136,7 +2148,6 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
     (``reactions.placement_candidates``), tiered, fired. Cost = the place + tiers - the sale (``reactions.sell_values``).
     At most ``max_n`` rows (``scan.cycle_max``). The forks apply them at the fork point like any candidate."""
     import math
-    import random
 
     from bloonsim.decision.reactions import placement_candidates, sell_values
     from bloonsim.decision.search import DefenceCandidate
@@ -2144,7 +2155,7 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
     from bloonsim.engine.placement import can_place
     from bloonsim.match.actions import PlaceTower, SellTower
 
-    rng = rng if rng is not None else random.Random(int(state.tick))
+    rng = rng if rng is not None else _UniformStream(int(state.tick))
     pm = float(gd.rules.price_modifier)
     out: list[Any] = []
     towers = state.sides[me].towers

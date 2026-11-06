@@ -55,6 +55,11 @@ PASS_COVER = 0.75
 # keys
 # ------------------------------------------------------------------------------------------------------------------
 
+def band_key(rnd: int) -> str:
+    """The round band key ``"<lo>-<hi>"`` of ``rnd`` (the name the search's value tables read)."""
+    return band_of(rnd)
+
+
 def band_of(rnd: int) -> str:
     for lo, hi in BANDS:
         if lo <= int(rnd) <= hi:
@@ -271,7 +276,10 @@ class Calibration:
         """The real leak's centre given the fork leak (the cell's q50; identity: the fork leak)."""
         if self.identity:
             return float(fork_leak)
-        return float(self.cell(side, round, family)["q50"][bin_of(fork_leak)])
+        c = self.cell(side, round, family)
+        if c.get("q50"):
+            return float(c["q50"][bin_of(fork_leak)])
+        return max(0.0, float(fork_leak) - float(c.get("bias") or 0.0))  # a cell without q50: the fork less its bias
 
     def cell(self, side: str, round: int, family: str | None) -> dict[str, Any]:  # noqa: A002
         """The cell of (side, round band, family), or the side's pooled row (rushes, or natural rounds) when the
@@ -292,7 +300,7 @@ class Calibration:
             return 1.0 if float(fork_leak) >= float(L) - 1e-9 else 0.0
         c = self.cell(side, round, family)
         i = bin_of(fork_leak)
-        grid = self.l_grid
+        grid = tuple(sorted(int(k) for k in c["p_ge"])) or self.l_grid  # a hand-made cell may hold a sparser grid
         if L <= grid[0]:
             return float(c["p_ge"][str(grid[0])][i])
         if L >= grid[-1]:

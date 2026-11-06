@@ -94,7 +94,7 @@ def test_jobs_without_the_param_are_unchanged(gd, table):
     from bloonsim.match.pool import PlayerSpec
 
     table({"version": 1, "params": {"min_n": 5}, "maps": {}})
-    for bot, opp in (("search", "br"), ("search:default,behaviour=default", "exploiters"), ("meta", "easy")):
+    for bot, opp in (("search", "meta"), ("search:default,behaviour=default", "easy"), ("meta", "easy")):
         cfg = EvalConfig(bot=bot, opponent=opp, maps=("park", "the_rift"), seed=3)
         cache: dict = {}
         a, ma = build_jobs(cfg, gd, 0, 8, _loadouts=cache)
@@ -149,27 +149,16 @@ def test_the_decision_player_plays_the_match_loadout(gd):
     from bloonsim.match.pool import PlayerSpec
 
     spec = PlayerSpec(factory=FACTORY, params=(("kind", "search"), ("loadout", "map"), ("preset", "default")))
+    from bloonsim.search.player import RootPlayer
+
     rec = player(spec, gd)
-    assert rec.follow_loadout and rec.inner.line_planner is None
+    assert rec.follow_loadout and isinstance(rec.inner, RootPlayer)  # [W10] the root player (kind=search)
     rec.reset(_info(gd, GLUE))
     assert rec.inner.cfg.towers == GLUE
-    assert {s.tower for s in rec.inner.cfg.build if s.kind == "place"} <= set(GLUE)
-    # the planner resolves plans/pro/park/<key>.json, then plans/pro/_pool/<key>.json, then [B1] no line prior
-    # ("none", never a strategy's line); since the 2026-10-31 build the park line of this loadout exists on main
-    from bloonsim.decision.lines import PLANS_DIR
-
-    def expected(towers):
-        key = L.loadout_key(towers)
-        return (f"pro:park/{key}" if (PLANS_DIR / "pro" / "park" / f"{key}.json").is_file()
-                else f"pro:_pool/{key}" if (PLANS_DIR / "pro" / "_pool" / f"{key}.json").is_file()
-                else "none")
-
-    assert rec.inner.line_planner.source == expected(GLUE)
-    # [B1 2026-11-05] the base's own loadout follows too: the base carries no build, the pro line does
+    # the base's own loadout follows too
     rec2 = player(spec, gd)
     rec2.reset(_info(gd, META))
-    assert rec2.inner.line_planner is not None and sorted(rec2.inner.cfg.towers) == sorted(META)
-    assert rec2.inner.line_planner.source == expected(META) and "meta" not in rec2.inner.line_planner.source
+    assert sorted(rec2.inner.cfg.towers) == sorted(META)
     # without the param nothing follows
     plain = player(PlayerSpec(factory=FACTORY, params=(("kind", "search"), ("preset", "default"))), gd)
     assert not plain.follow_loadout

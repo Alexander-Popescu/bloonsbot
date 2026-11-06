@@ -417,7 +417,9 @@ class UIGame:
         return getattr(self.game, name)
 
     # ---- the goals ----
-    def _goal(self, step: str, fn: Callable[[], Any]) -> Any:
+    def _goal(self, step: str, fn: Callable[[], Any], *, retry: bool = True) -> Any:
+        """``fn`` run to its result; a stuck verdict / an error is retried over the current state for up to
+        :attr:`RETRY_S` (``retry`` False: the first one stops the step, as :class:`practice.Abort`)."""
         from bloonsim.live import practice as PR
         from bloonsim.live.navigator2 import NavigationStuck
 
@@ -436,14 +438,14 @@ class UIGame:
                 self._dead_check()
                 self.game.log.row("ui_goal_retry", step=step, tries=tries, why=f"stuck: {e}",
                                   role=str(getattr(e, "role", "UNKNOWN") or "UNKNOWN"))
-                if self.game.world.clock() - t0 > self.RETRY_S:
+                if not retry or self.game.world.clock() - t0 > self.RETRY_S:
                     raise PR.Abort(f"{step}: {e}", str(getattr(e, "role", "UNKNOWN") or "UNKNOWN")) from e
             except (PR.Abort, KeyboardInterrupt):
                 raise
             except Exception as e:  # noqa: BLE001 - logged, the step run again while the game is alive
                 self.game.log.row("error", step=step, error=f"{type(e).__name__}: {e}", tries=tries)
                 self._dead_check()
-                if self.game.world.clock() - t0 > self.RETRY_S:
+                if not retry or self.game.world.clock() - t0 > self.RETRY_S:
                     raise PR.Abort(f"{step}: {type(e).__name__}: {e}", "UNKNOWN") from e
             finally:
                 if self.nav2.match_seen and self.nav.lobby_reached:
@@ -497,8 +499,10 @@ class UIGame:
         return r
 
     def observe(self) -> Any:
-        """The read-only observe walk (no match, nothing armed): the real ui tree records into ``record_dir``."""
-        return self._goal("observe", self.nav2.observe)
+        """The read-only observe walk (no match, nothing armed): the real ui tree records into ``record_dir``. One
+        walk, not retried: a stop (a screen with no button to walk on) ends the observation, it is no match to
+        keep alive."""
+        return self._goal("observe", self.nav2.observe, retry=False)
 
     def enter_arena(self, loadout: Sequence[str] | None = None, *, shots_dir: Path | None = None,
                     room: str | None = None) -> Any:

@@ -279,6 +279,8 @@ class _Live:
     results: dict[int, StepResult] = field(default_factory=dict)
     cancelled: str | None = None
     t0: float | None = None  # the clock when it became active (the steps' offsets count from it)
+    #: the loop decision (latency row ``seq``) that started it: the actuation rows' ``decision`` join key
+    decision: int | None = None
 
 
 class Runner:
@@ -316,11 +318,12 @@ class Runner:
     def history(self) -> dict[str, list[StepResult]]:
         return {k: list(v) for k, v in self._history.items()}
 
-    def start(self, tx: Transaction, obs: Any) -> None:
+    def start(self, tx: Transaction, obs: Any, *, decision: int | None = None) -> None:
         """Queue ``tx`` (it starts at once when nothing is active); ``obs``: the decision's Observation (the first
-        steps' ``before``)."""
+        steps' ``before``); ``decision``: the loop's decision seq that started it (each step's ``decision``; None: the
+        ``d<seq>`` of the transaction id)."""
         self._seq += 1
-        live = _Live(tx=tx, seq=self._seq)
+        live = _Live(tx=tx, seq=self._seq, decision=None if decision is None else int(decision))
         self._history.setdefault(tx.id, [])
         if obs is not None:
             self._see(obs)
@@ -482,7 +485,10 @@ class Runner:
             live.next += 1
             t0 = now
             gap = 0.0
-            dec = int(live.tx.id.split("d")[-1]) if "d" in live.tx.id else live.seq
+            if live.decision is not None:
+                dec = live.decision
+            else:
+                dec = int(live.tx.id.split("d")[-1]) if "d" in live.tx.id else live.seq
             try:
                 if self._gap:
                     ticket = self.enactor.submit(st.action, tick=int(tk if tk is not None else live.tx.decision_tick),

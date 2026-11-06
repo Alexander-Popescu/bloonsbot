@@ -173,6 +173,6 @@ def test_match2_replay_window_decides_without_errors(tmp_path):
     loop = json.loads(summ.read_text())["loop"]
     assert loop["warm_up_error"] is None, loop["warm_up_error"]
     assert loop["errors"] == 0, loop.get("first_errors")
-    assert loop["decisions"] > 50 and loop["thinks"] > 0
+    assert loop["decisions"] >= 10  # [W10] the root decides every 60 ticks (and on events): ~10 in 600 ticks
     rows = [json.loads(x) for x in lat.read_text().splitlines()]
     assert rows and not any(r.get("error") for r in rows)

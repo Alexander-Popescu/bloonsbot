@@ -429,9 +429,20 @@ def _tower_views(ms: "MatchState", gd: "GameData", side_idx: int, *, own: bool,
                     ready = ()
         out.append(TowerView(id=t.id, type_name=t.type_name, x=t.x, y=t.y, p1=t.p1, p2=t.p2, kind=t.kind,
                              targeting=t.targeting if show_targeting else None, ability_ready=ready,
-                             sell_value=sell, angle=float(t.flags.get("rotation_deg", 0.0) or 0.0) % 360.0,
-                             flight_path=flight_path_of(ms.sides[side_idx], t) if own else None))
+                             sell_value=sell, angle=float(t.flags.get("rotation_deg", 0.0) or 0.0) % 360.0))
     return tuple(out)
+
+
+def with_flight_paths(obs: Observation, ms: "MatchState") -> Observation:
+    """``obs`` with ``my_board.towers[].flight_path`` read from ``ms`` (:func:`flight_path_of`). The builders leave the
+    field None, as the native observation does (``cpp/full/fs_obs.cpp``: a Python-side read); the live path (the
+    importer's state, its restored ``AirState``) applies this after building, where the enactor reads the path."""
+    import dataclasses
+
+    side = ms.sides[int(obs.player)]
+    towers = tuple(dataclasses.replace(tv, flight_path=flight_path_of(side, side.towers[tv.id]))
+                   if tv.id in side.towers else tv for tv in obs.my_board.towers)
+    return dataclasses.replace(obs, my_board=dataclasses.replace(obs.my_board, towers=towers))
 
 
 def _route_lengths(ms: "MatchState", gd: "GameData", side_idx: int) -> dict[int, float]:

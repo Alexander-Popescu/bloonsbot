@@ -14,6 +14,10 @@ power readiness, the decision and why (holds and the gate of every emitted actio
 need. Each row carries the tick it came from (the think's tick for the three heads, else the decision's) and shows
 its age against the sim clock; a row older than :data:`STALE_S` is dimmed. Colour by urgency (:data:`LEVELS`).
 
+The root player (``bloonsim/search/player.py``) logs ``search/1`` rows instead: those fold into
+:data:`SEARCH_ROW_KEYS` (:func:`build_search_rows`: the choice and how, the best rush's kill probability, P1, cash,
+lives, the opponent-type belief, the refusals, the search's size).
+
 Sources: :class:`UiLogSink` (a live bot: the player's ``log_sink``; thread-safe, keeps the decision records only,
 optionally writes them to a ``.decisions.jsonl`` file) and :class:`TimelineSource` (a saved decision log replayed
 against a replay's clock: the records up to the current tick).
@@ -108,6 +112,8 @@ def heads_update(rec: dict[str, Any], last: dict[str, dict[str, Any]]) -> None:
 
 
 def record_tick(rec: dict[str, Any]) -> int:
+    if rec.get("type") == "search":
+        return int(rec.get("tick") or 0)
     return int((rec.get("ids") or {}).get("tick", (rec.get("state") or {}).get("tick", 0)) or 0)
 
 
@@ -192,6 +198,66 @@ def build_rows(rec: dict[str, Any], last: dict[str, dict[str, Any]], compute: di
     return rows
 
 
+#: the rows of a ``search/1`` record (the root player's decision log, ``bloonsim/search/record.py``)
+SEARCH_ROW_KEYS: tuple[tuple[str, str], ...] = (
+    ("decision", "decision"), ("attack", "best rush"), ("survive", "P1"), ("cash", "cash"), ("lives", "lives"),
+    ("belief", "opp type"), ("refused", "refused"), ("search", "search"))
+
+
+def _money(v: Any) -> str:
+    try:
+        return f"${float(v):,.0f}"
+    except (TypeError, ValueError):
+        return "$?"
+
+
+def build_search_rows(rec: dict[str, Any]) -> list[TableRow]:
+    """The table rows of one ``search/1`` record: the choice and how the root made it, the best rush's kill
+    probability, the P1 survival filter, our cash, the lives, the opponent-type belief, the invariant refusals and the
+    search's size."""
+    now = record_tick(rec)
+    cands = list(rec.get("candidates") or [])
+    by = {str(c.get("id")): c for c in cands}
+    chosen = rec.get("chosen")
+    how = str(rec.get("how") or "")
+    lethal = bool(rec.get("lethal"))
+    rows: list[TableRow] = []
+    ch = by.get(str(chosen)) or {}
+    text = f"{chosen or 'none'} ({how})" + (f" {_money(ch.get('cost'))}" if ch.get("cost") else "")
+    lvl = "alert" if lethal else ("go" if how == "p3" else ("idle" if ch.get("kind") in (None, "hold") else "info"))
+    rows.append(TableRow("decision", "decision", text, now, lvl))
+    atk = [c for c in cands if c.get("kind") == "attack"]
+    if atk:
+        best = max(atk, key=lambda c: (float(c.get("p_kill_min") or 0.0), float(c.get("score") or 0.0)))
+        rows.append(TableRow("attack", "best rush", f"{best.get('id')} {_money(best.get('cost'))} p_kill "
+                             f"{float(best.get('p_kill_min') or 0.0):.2f}", now,
+                             "go" if best.get("p3_ok") else "info"))
+    else:
+        rows.append(TableRow("attack", "best rush", "-", now, "idle"))
+    ok = [c for c in cands if c.get("p1_ok")]
+    margin = ch.get("p1_margin")
+    rows.append(TableRow("survive", "P1", f"{len(ok)} / {len(cands)} pass" + (
+        f"; chosen margin {float(margin):+.0f}" if margin is not None else "") + ("; LETHAL" if lethal else ""),
+        now, "alert" if lethal or not ok else "ok"))
+    rows.append(TableRow("cash", "cash", f"{_money(rec.get('cash'))} free {_money(rec.get('free'))} income "
+                         f"{_money(rec.get('income'))}", now, "info"))
+    lives = list(rec.get("lives") or [None, None]) + [None, None]
+    rows.append(TableRow("lives", "lives", f"{lives[0]} vs {lives[1]}", now, "info"))
+    p = (rec.get("belief") or {}).get("p") or {}
+    top = sorted(p.items(), key=lambda kv: (-float(kv[1]), str(kv[0])))[:3]
+    rows.append(TableRow("belief", "opp type", ", ".join(f"{n} {float(v):.2f}" for n, v in top) or "-", now,
+                         "info" if top else "idle"))
+    refs = list(rec.get("refusals") or [])
+    rows.append(TableRow("refused", "refused", "; ".join(f"{r.get('rule')} {r.get('id')}" for r in refs) or "-", now,
+                         "warn" if refs else "idle"))
+    wall = rec.get("wall_s")
+    rows.append(TableRow("search", "search", f"{len(cands)} candidates, {int(rec.get('forks') or 0)} forks"
+                         + (f", {float(wall) * 1000:.0f} ms" if wall is not None else "")
+                         + (f", horizon t{int(rec['horizon'])}" if rec.get("horizon") is not None else ""), now,
+                         "idle"))
+    return rows
+
+
 def _reserve_row(rec: dict[str, Any], now: int, compute: dict[str, Any]) -> TableRow:
     holds = [h for h in (rec.get("choices") or {}).get("holds") or []
              if "checkpoint" in str(h.get("reason") or "") or "reserve" in str(h.get("reason") or "")
@@ -236,6 +302,11 @@ class TableModel:
         kind = rec.get("type")
         if kind == "header":
             self.header = rec
+            return
+        if kind == "search":
+            self.rows = build_search_rows(rec)
+            self.decision_tick = record_tick(rec)
+            self.decisions += 1
             return
         if kind != "decision":
             return
@@ -338,7 +409,7 @@ class TimelineSource:
 
     def __init__(self, records: Sequence[dict[str, Any]]) -> None:
         self.header = next((r for r in records if r.get("type") == "header"), None)
-        self.records = sorted((r for r in records if r.get("type") == "decision"), key=record_tick)
+        self.records = sorted((r for r in records if r.get("type") in ("decision", "search")), key=record_tick)
         self._i = 0
         self._tick = -1
 

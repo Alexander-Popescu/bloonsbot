@@ -155,9 +155,10 @@ def memory_observation(importer: Any, player: int, since_tick: int) -> "Observat
     * ``opponent.cash`` = :meth:`Importer.cash_estimate` (the last net tick's value corrected by his purchases,
       sends and sells seen since and the mirror's payouts, fix 3) instead of the raw net-tick value;
     * ``opponent_board.towers[*].ability_ready`` from his towers' weapon state (fix 5; the builder lists None)."""
-    from bloonsim.match.observation import build_observation
+    from bloonsim.match.observation import build_observation, with_flight_paths
 
-    obs = build_observation(importer.ms, importer.gd, int(player), _memory_vis(), int(since_tick))
+    obs = with_flight_paths(build_observation(importer.ms, importer.gd, int(player), _memory_vis(), int(since_tick)),
+                            importer.ms)
     opp = 1 - int(player)
     est = getattr(importer, "cash_estimate", None)
     changes: dict[str, Any] = {}
@@ -184,11 +185,11 @@ def state_from_sim(ms: "MatchState", gd: "GameData", player: int, since_tick: in
     """The simulator state: the same builder on a simulator ``MatchState`` (``visibility`` default
     ``VisibilityConfig.memory()``, the harness's own default since 2026-10-19) and, with ``base``, a clone of it with
     the plain-match config (the harness binds the match itself; a clone is what a decision may fork from)."""
-    from bloonsim.match.observation import build_observation
+    from bloonsim.match.observation import build_observation, with_flight_paths
     from bloonsim.match.snapshot import clone_state
 
     vis = visibility if visibility is not None else _memory_vis()
-    obs = build_observation(ms, gd, int(player), vis, int(since_tick))
+    obs = with_flight_paths(build_observation(ms, gd, int(player), vis, int(since_tick)), ms)
     return GameState(obs, _plain(clone_state(ms, drop_events=True), fork_config) if base else None)
 
 

@@ -35,6 +35,8 @@ SETTLE_PX = 1.5
 EXPIRY_MARGIN_S = 2.0
 RECLICK_TICKS = 30
 CLICK_RADIUS = 12.0
+#: a scheduled row the match would refuse (cash, a full send queue) waits at most this long past its tick (10 s)
+STALL_TICKS = 600
 _HIS_ACTS = ("tower_placed", "tower_upgraded", "tower_sold", "power_activated", "ability_used")
 
 _SHARED: dict[str, Any] = {}
@@ -58,8 +60,17 @@ class _SinkLog:
     def __init__(self, sink: Any) -> None:
         self.sink = sink
         self.n_decisions = 0
+        self._closed = False
 
     def close(self) -> None:
+        """The log's ``summary`` row (the decision count), then the sink is closed. Idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.sink.write({"type": "summary", "decisions": int(self.n_decisions)})
+        except Exception:  # noqa: BLE001 - a closed / failing sink: nothing more to write
+            pass
         close = getattr(self.sink, "close", None)
         if callable(close):
             close()
@@ -109,6 +120,8 @@ class RootPlayer:
         self.notes: list[str] = []
         self._queue: list[tuple[int, Any]] = []  # (absolute tick, action) of the running candidate (own_schedule)
         self._running: Any = None  # the Evaluation whose steps are queued
+        #: (cost, is a send) of the actions this player returned that the match has not applied yet (own_schedule)
+        self._inflight: list[tuple[float, bool]] = []
         self._next = 0
         self._rush_tick: int | None = None
         self._seen_field: set[tuple] = set()
@@ -142,6 +155,15 @@ class RootPlayer:
         self.info = info
         self._reset_match()
         self.log = _SinkLog(self.log_sink) if self.log_sink is not None else None
+        if self.log_sink is not None:  # the log's header: the match ids its readers key on (``live.budgets``: map)
+            from bloonsim.search.record import SCHEMA
+
+            try:
+                self.log_sink.write({"type": "header", "schema": SCHEMA, "player": self.name,
+                                     "match": {"match_id": self.log_match_id, "side": getattr(info, "player", None),
+                                               "map": getattr(info, "map_name", None), "seed": self.seed}})
+            except Exception as e:  # noqa: BLE001 - a log failure never stops the match
+                self._note(f"log header: {type(e).__name__}: {e}")
         if self.gd is None:
             from bloonsim.data.gamedata import load_game_data
 
@@ -221,9 +243,54 @@ class RootPlayer:
         self._clicked = {cid: t for cid, t in self._clicked.items() if cid in seen}
         return [CollectAt(x, y) for x, y in clicks]
 
-    def _due(self, tick: int) -> list[Any]:
-        out = [a for t, a in self._queue if t <= tick]
-        self._queue = [(t, a) for t, a in self._queue if t > tick]
+    def _step_cost(self, a: Any) -> float:
+        """The cash ``a`` takes now (a place / upgrade at the board's price, a send at its list price), 0 when it
+        cannot be priced."""
+        name = type(a).__name__
+        try:
+            if name in ("PlaceTower", "UpgradeTower"):
+                from bloonsim.analysis.eco import step_cost
+
+                st = self._fork_state()
+                return 0.0 if st is None else float(step_cost(st, int(self.index or 0), (a,), self.gd))
+            if name == "SendBloons":
+                return float(self.gd.send(a.bloonset).cost) * float(self.gd.rules.price_modifier)
+        except Exception:  # noqa: BLE001 - an id gone from the board: the match decides
+            return 0.0
+        return 0.0
+
+    def _due(self, obs: Any) -> list[Any]:
+        """The running candidate's rows due at ``obs.tick``, in order; a row the match would refuse now (a send into
+        a full queue, a purchase above our cash) holds it and every later row until it fits, at most
+        :data:`STALL_TICKS` past its tick (then the rest is dropped and the next decision is free)."""
+        from bloonsim.constants import SEND_QUEUE_SIZE
+
+        tick = int(obs.tick)
+        # rows submitted but not yet applied (the harness's reaction delay): one result per applied action, in order
+        for _r in getattr(obs, "action_results", None) or ():
+            if self._inflight:
+                self._inflight.pop(0)
+        queued = len(getattr(getattr(obs, "opponent_board", None), "incoming_sends", None) or ()) \
+            + sum(1 for _c, s in self._inflight if s)
+        cash = float(getattr(obs.me, "cash", 0.0) or 0.0) - sum(c for c, _s in self._inflight)
+        out: list[Any] = []
+        rest = list(self._queue)
+        while rest and rest[0][0] <= tick:
+            t, a = rest[0]
+            send = type(a).__name__ == "SendBloons"
+            cost = self._step_cost(a)
+            if (send and queued >= SEND_QUEUE_SIZE) or cost > cash + 1e-6:
+                if tick - t > STALL_TICKS:
+                    self._note(f"t{tick} tx: dropped {len(rest)} rows of "
+                               f"{getattr(getattr(self._running, 'candidate', None), 'id', '?')} "
+                               f"({type(a).__name__} unaffordable or the send queue full for {tick - t} ticks)")
+                    rest = []
+                break
+            rest.pop(0)
+            out.append(a)
+            cash -= cost
+            queued += int(send)
+        self._queue = rest
         if not self._queue:
             self._running = None
         return out
@@ -261,7 +328,10 @@ class RootPlayer:
         if tick >= self._next or event:
             out += self._decide(obs, busy=busy)
         if self.own_schedule:
-            out += self._due(tick)
+            due = self._due(obs)
+            self._inflight += [(0.0, False)] * len(out) + [(self._step_cost(a), type(a).__name__ == "SendBloons")
+                                                          for a in due]
+            out += due
         return out
 
     def _decide(self, obs: Any, *, busy: bool) -> list[Any]:

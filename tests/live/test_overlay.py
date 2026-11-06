@@ -222,7 +222,7 @@ def test_decision_records_fill_the_decision_and_rush_panels():
         "label": "zebra x6", "cost": 900.0, "issued": 2, "remaining": 4, "expires": 6400, "boosted": False}},
         options=[{"event": "start", "kind": "fix", "key": "fix:Dart 2-0", "tick": 6000, "outcome": ""}]))
     lines = [t for t, _l in m.decision_panel(50.0).lines]
-    assert lines[0].startswith("d7 event t6000: act 140 ms (p95 140 / 100 budget); frame age 20 ms; think event")
+    assert lines[0].startswith("d7 event t6000: act 140 ms (p95 140 / 1500 budget); frame age 20 ms; think event")
     assert "late 6 t (budget 6)" in lines[0]
     assert any(t.startswith("decision: bought place:Dart") for t in lines)
     assert any(t.startswith("threat: unsafe") for t in lines)

@@ -1149,6 +1149,13 @@ class _GoalCopy:
         self.goal, self.state = goal, state
 
 
+def _stable_hash(x: Any) -> int:
+    """FNV-1a of ``repr(x)`` (equal in every process, unlike the salted builtin ``hash``)."""
+    from bloonsim.rng import fnv1a64
+
+    return fnv1a64(repr(x))
+
+
 def _same_place(a: tuple, b: tuple) -> bool:
     """Two xywh rects of one widget read twice are the same place when the centres are within 3 units and the sizes
     within 25 % (a pulsing button is not moving)."""
@@ -1448,7 +1455,7 @@ class Navigator2:
                              and (button_like(w) or str(getattr(w, "text", "") or ""))}))
         stage_fn = getattr(snap, "lobby_stage", None)
         stage = stage_fn() if callable(stage_fn) else None
-        return (c.stack, c.popup_cls, stage, hash(seen))
+        return (c.stack, c.popup_cls, stage, _stable_hash(seen))
 
     @staticmethod
     def _goal_state(g: Goal) -> dict[str, Any]:
@@ -1634,8 +1641,8 @@ class Navigator2:
             e = getattr(w, "extra", None) or {}
             return tuple(str(e.get(x, "")) for x in ("tower", "icon", "empty", "sprite"))  # a slot / card's tower
 
-        return hash((top, tuple((wkey(w), str(getattr(w, "text", "")), bool(getattr(w, "visible", True)),
-                                 bool(getattr(w, "enabled", True)), ex(w)) for w in ws)))
+        return _stable_hash((top, tuple((wkey(w), str(getattr(w, "text", "")), bool(getattr(w, "visible", True)),
+                                         bool(getattr(w, "enabled", True)), ex(w)) for w in ws)))
 
     # ---- real ui tree records ----
     @staticmethod

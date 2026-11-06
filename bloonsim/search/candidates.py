@@ -686,22 +686,23 @@ def boss(model: EcoModel, start: SchedState, *, keep: int = 1) -> tuple[list[tup
                     continue
                 mine.append(r)
             kept.extend(mine)
-        lb = {id(s): nothing_score(model, s, j + 1) for s in kept}
-        ub = {id(s): upper_bound(model, s, j + 1) for s in kept}
-        by_lb = sorted(kept, key=lambda s: (-lb[id(s)], len(s.steps), repr(s.steps)))
+        # the bounds by position in ``kept`` (never an identity key inside an ordering)
+        lb = [nothing_score(model, s, j + 1) for s in kept]
+        ub = [upper_bound(model, s, j + 1) for s in kept]
+        by_lb = sorted(range(len(kept)), key=lambda i: (-lb[i], len(kept[i].steps), repr(kept[i].steps)))
         k = max(1, int(keep))
         # prune against the k-th best do-nothing continuation (the k incumbents themselves always stay)
-        bar = lb[id(by_lb[k - 1])] if len(by_lb) >= k else float("-inf")
-        incs = by_lb[:k]
-        inc_ids = {id(s) for s in incs}
+        bar = lb[by_lb[k - 1]] if len(by_lb) >= k else float("-inf")
+        inc = set(by_lb[:k])
         before = len(kept)
-        kept = [s for s in kept if id(s) in inc_ids or ub[id(s)] >= bar - 1e-6]
-        stats["pruned"] += before - len(kept)
-        if len(kept) > int(model.beam):
+        keep_i = [i for i in range(len(kept)) if i in inc or ub[i] >= bar - 1e-6]
+        stats["pruned"] += before - len(keep_i)
+        if len(keep_i) > int(model.beam):
             # the incumbents survive the beam, so the bar stays reachable by kept lineages; the rest by bound
-            rest = sorted((s for s in kept if id(s) not in inc_ids), key=lambda s: (-ub[id(s)], repr(s.steps)))
-            stats["beam_cut"] += len(kept) - int(model.beam)
-            kept = incs + rest[: max(0, int(model.beam) - len(incs))]
+            rest = sorted((i for i in keep_i if i not in inc), key=lambda i: (-ub[i], repr(kept[i].steps)))
+            stats["beam_cut"] += len(keep_i) - int(model.beam)
+            keep_i = by_lb[:k] + rest[: max(0, int(model.beam) - len(inc))]
+        kept = [kept[i] for i in keep_i]
         frontier = kept
     finals = sorted(((sched_score(model, s), s) for s in frontier), key=lambda x: (-x[0], len(x[1].steps),
                                                                                   repr(x[1].steps)))
@@ -1153,8 +1154,8 @@ def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = CAP, lethal:
         for k in KINDS:
             if queues[k] and len(chosen) < int(cap):
                 chosen.append(queues[k].pop(0))
-    order = {id(c): i for i, c in enumerate(uniq)}
-    return sorted(chosen, key=lambda c: (KINDS.index(c.kind), order[id(c)]))
+    order = {c.id: i for i, c in enumerate(uniq)}  # candidate ids are unique here (deduplicated above)
+    return sorted(chosen, key=lambda c: (KINDS.index(c.kind), order[c.id]))
 
 
 def signature(ctx: SearchContext) -> tuple:

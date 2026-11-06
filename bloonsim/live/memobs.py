@@ -55,12 +55,12 @@ def build_observation_from_snapshot(snapshot: "LiveSnapshot", player: int, since
     """The engine Observation of ``player`` for the client state in ``snapshot`` (``VisibilityConfig.memory()``
     unless ``visibility`` is given). Snapshots must be fed in tick order (the importer keeps the history that events
     and ``own_field_sends`` need)."""
-    from bloonsim.match.observation import build_observation
+    from bloonsim.match.observation import build_observation, with_flight_paths
 
     imp = _importer_of(snapshot, importer)
     import_snapshot(snapshot, imp)
     vis = visibility if visibility is not None else memory_visibility()
-    return build_observation(imp.ms, imp.gd, int(player), vis, int(since_tick))
+    return with_flight_paths(build_observation(imp.ms, imp.gd, int(player), vis, int(since_tick)), imp.ms)
 
 
 @dataclass(frozen=True, slots=True)

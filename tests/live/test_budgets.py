@@ -2,9 +2,8 @@
 docs/live/G3_PLAN_2026-10-21.md §3.5, row contracts §4.3 / §4.4, ``budgets.json`` §4.5).
 
 The planted logs are built here from the exact field names of the latency log (``loop.LATENCY_FIELDS`` plus the
-§4.3 additions), the actuation rows (§4.4) and real ``DecisionRecord`` dicts from ``tests/decision/fixtures``
-(``decisions_b3_farms``: the round-10 sell-and-upgrade reaction at t11858; ``decisions_spend_fixhold``: the fix
-bought at t200). The base log passes every window; each planted overrun fails exactly its window. The last test runs
+§4.3 additions), the actuation rows (§4.4) and ``DecisionRecord`` dicts built here (the round-10 sell-and-upgrade
+reaction, a fix bought on a rush event, a held fix). The base log passes every window; each planted overrun fails exactly its window. The last test runs
 the loop in lockstep over the synthetic trace of ``test_loop.py`` (rebuilt here) and checks its logs end to end
 (the report is produced; lockstep act times are not judged).
 """
@@ -17,10 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from bloonsim.decision.declog import DecisionRecord, read_log, typed
+from bloonsim.decision.declog import DecisionRecord
 from bloonsim.live import budgets as B
 
-FIXTURES = Path(__file__).resolve().parents[1] / "decision" / "fixtures"
 #: §4.3: the latency row fields ``live-async`` adds
 ROW_ADDITIONS = ("think_mode", "round", "send_t_source", "thinks_launched", "thinks_finished", "pool")
 #: §4.4: the actuation row
@@ -34,23 +32,31 @@ WINDOWS = ("root_wall", "tx_submit_to_input", "tx_burst_10", "frame_age_ring", "
 # ------------------------------------------------------------------------------------------------------------------
 # fixtures: real decision records
 # ------------------------------------------------------------------------------------------------------------------
-def _records(name: str) -> list[dict]:
-    return [r for r in read_log(FIXTURES / name) if r.get("type") == "decision"]
+def _record(tick: int, rnd: int, *, cash: float, pending: float, emitted=(), holds=()) -> dict:
+    """A ``DecisionRecord`` dict with the fields the windows read (ids, state.me cash / pending_cost, choices)."""
+    return DecisionRecord(ids={"decision_id": f"t{tick}", "tick": tick},
+                          state={"tick": tick, "round": rnd, "me": {"cash": cash, "pending_cost": pending}},
+                          choices={"emitted": [dict(c) for c in emitted], "holds": [dict(h) for h in holds]}).to_dict()
 
 
-def _rec(name: str, decision_id: str) -> dict:
-    for r in _records(name):
-        if r["ids"]["decision_id"] == decision_id:
-            return copy.deepcopy(r)
-    raise KeyError(decision_id)
+#: the round-10 sell-and-upgrade reaction (4 sells, 6 upgrades) of the retired B3 farms fixture (t11864): it sells
+#: first, so its cash is unchecked
+_FARMS = dict(cash=420.0, pending=0.0, emitted=[{"kind": "reaction", "key": "reaction:sell_upgrade", "cost": 900.0,
+                                                 "actions": ["SellTower"] * 4 + ["UpgradeTower"] * 6, "gate": {}}])
+#: a fix (new Bloonchipper, 600 $) bought with 650 $ (pending_cost after the act includes it)
+_FIX = dict(cash=650.0, pending=600.0, emitted=[{"kind": "fix", "key": "fix:new:Bloonchi", "cost": 600.0,
+                                                "actions": ["PlaceTower"], "gate": {}}])
+#: the same fix held (bought later on purpose)
+_HELD = dict(cash=300.0, pending=0.0, holds=[{"amount": 600.0, "until": 3300, "reason": "fix", "source": "new:Bloonchi",
+                                              "gate": {}}])
+#: an emitted UpgradeTower reaction
+_REACT = dict(cash=800.0, pending=200.0, emitted=[{"kind": "reaction", "key": "reaction:upgrade", "cost": 200.0,
+                                                   "actions": ["UpgradeTower"], "gate": {}}])
+_KINDS = {"farms": _FARMS, "fix": _FIX, "held": _HELD, "react": _REACT}
 
 
-def _retick(rec: dict, tick: int, rnd: int) -> dict:
-    rec["ids"]["decision_id"] = f"t{tick}"
-    rec["ids"]["tick"] = tick
-    rec["state"]["tick"] = tick
-    rec["state"]["round"] = rnd
-    return rec
+def _rec(name: str, tick: int = 0, rnd: int = 0) -> dict:
+    return copy.deepcopy(_record(tick, rnd, **_KINDS[name]))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -82,7 +88,7 @@ class Planted:
                    "'TowerPower_Boost', x=None, y=None, target_tower_id=None)", True, 0.25),
                                                                 ("ActivatePower", RHS, True, 0.30)])
         # round 10: the fixture's sell-and-upgrade reaction (4 sells, 6 upgrades), first effect 0.3 s, last 1.2 s
-        farms = _retick(_rec("decisions_b3_farms.jsonl.gz", "t11864"), 2000, 10)
+        farms = _rec("farms", 2000, 10)
         self.records.append(farms)
         kinds = ["SellTower"] * 4 + ["UpgradeTower"] * 6
         self.event(2000, 10, send_t=300.0, issue_ms=50.0,
@@ -92,7 +98,7 @@ class Planted:
         # round 18: an event at t3100 whose think finds a fix, bought at the think's apply tick (t3112, periodic),
         # verified 2.0 s after the send frame
         self.event(3100, 18, send_t=410.0, issue_ms=None, actions=[])
-        fix = _retick(_rec("decisions_spend_fixhold.jsonl", "t200"), 3112, 18)
+        fix = _rec("fix", 3112, 18)
         assert [c["kind"] for c in fix["choices"]["emitted"]] == ["fix"]
         fix["choices"]["emitted"][0]["gate"]["query_id"] = "event@t3100"
         fix["choices"]["holds"] = []
@@ -101,7 +107,7 @@ class Planted:
                  actions=[("PlaceTower", "PlaceTower(tower='Bloonchipper', x=1.0, y=2.0)", False, 2.0)],
                  send_origin=410.0)
         # round 22: a 600 $ purchase with 650 $ (the fixture's own cash: no violation)
-        cash = _retick(_rec("decisions_spend_fixhold.jsonl", "t200"), 4000, 22)
+        cash = _rec("fix", 4000, 22)
         self.records.append(cash)
         self.row(4000, 22, 500.0, think_ms=10.0, frame_age_ms=20.0)
 
@@ -303,7 +309,19 @@ def _overrun_cash(p: Planted) -> None:
     p.records[-1]["state"]["me"]["cash"] = 500.0  # a 600 $ purchase with 500 $ in round 22
 
 
-OVERRUNS = {"root_wall": _overrun_root_wall, "frame_age_ring": _overrun_frame_age_ring,
+def _overrun_tx_submit(p: Planted) -> None:
+    for k in range(25):  # 25 slow inputs of 39 actuation rows (> 5 %): submit -> first input 1.5 s
+        a = p.act(1, 1000, "UpgradeTower", f"UpgradeTower(tower_id={k})", False, 100.0 + 0.01 * k, 101.0 + 0.01 * k)
+        a["t_first_input"] = a["t_submit"] + 1.5
+
+
+def _overrun_tx_burst(p: Planted) -> None:
+    for k in range(10):  # a 10-send burst: first submit -> last verified 3.0 s
+        p.act(2, 1006, "SendBloons", "SendBloons(bloonset='PinkGroup1')", False, 100.6 + 0.01 * k, 103.5)
+
+
+OVERRUNS = {"root_wall": _overrun_root_wall, "tx_submit_to_input": _overrun_tx_submit,
+            "tx_burst_10": _overrun_tx_burst, "frame_age_ring": _overrun_frame_age_ring,
             "think_late": _overrun_think_late, "event_think_late": _overrun_event_think_late,
             "r4_reaction": _overrun_r4, "r8_13_reaction": _overrun_r8_13, "r8_13_sell_upgrade": _overrun_sell_upgrade,
             "r18_fix": _overrun_fix, "r18_rhs": _overrun_rhs, "r20_24_cash": _overrun_cash}
@@ -334,9 +352,9 @@ def test_every_window_has_a_planted_overrun():
 
 def test_worst_decision_ids(planted):
     _overrun_root_wall(planted)
-    planted.rows[2]["think_ms"] = 400.0
+    planted.rows[2]["think_ms"] = 4000.0
     w = planted.report().window("root_wall")
-    assert w.worst[0] == ("t1012", 400.0) and len(w.worst) == 5
+    assert w.worst[0] == ("t1012", 4000.0) and len(w.worst) == 5
     assert {d for d, _ in w.worst[:4]} == {"t1000", "t1006", "t1012", "t1018"}
     _overrun_cash(planted)
     c = planted.report().window("r20_24_cash")
@@ -375,7 +393,7 @@ def test_missing_actuation_log_gives_modelled(planted):
 
 def test_record_power_without_actuation(planted):
     # record chosen after the latency re-record of the B3 fixtures (2026-10-22; was base t11808, farms t12128)
-    rec = _retick(_rec("decisions_b3_base.jsonl.gz", "t11856"), 3000, 18)  # an emitted UpgradeTower reaction
+    rec = _rec("react", 3000, 18)  # an emitted UpgradeTower reaction
     rec["choices"]["emitted"][0]["actions"] = ["ActivatePower"]
     rec["status"]["armed"] = "TrackPower_RedHotSpikes"
     planted.records.append(rec)
@@ -422,7 +440,7 @@ def test_unverified_armed_action_fails(planted):
 
 
 def test_held_fix_is_not_an_event_fix(planted):
-    held = _retick(_rec("decisions_spend_fixhold.jsonl", "t0"), 3106, 18)  # holds new:Bloonchi $600
+    held = _rec("held", 3106, 18)  # holds new:Bloonchi $600
     assert any(h["reason"] == "fix" and h["source"] == "new:Bloonchi" for h in held["choices"]["holds"])
     planted.records.insert(1, held)
     planted.row(3106, 18, 410.1, think_ms=10.0, frame_age_ms=20.0)
@@ -438,27 +456,20 @@ def test_held_fix_is_not_an_event_fix(planted):
 
 
 def test_cash_violations_on_the_fixture_records():
-    """Every decision of the five decision fixtures spends within its cash (the pending cost after the act includes
-    the decision's own purchases: the reading of ``state.me.pending_cost`` the check relies on)."""
-    n = 0
-    for f in sorted(FIXTURES.glob("decisions_*.jsonl*")):
-        for d in typed(read_log(f))["decisions"]:
-            v, _unchecked = B._cash_violations(d)
-            assert v == 0, (f.name, d.ids, d.state["me"], d.choices["emitted"])
-            n += bool(B._emitted(d))
-    assert n >= 8
+    """The pending cost after the act includes the decision's own purchases: the reading of
+    ``state.me.pending_cost`` the check relies on (the retired decision player's fixture logs are not judged: their
+    ``wait:`` choices were never purchases)."""
     # the farms reaction sells first: its choices are unchecked, not violations
-    d = DecisionRecord.from_dict(_rec("decisions_b3_farms.jsonl.gz", "t11864"))
+    d = DecisionRecord.from_dict(_rec("farms"))
     assert B._cash_violations(d) == (0, 1)
     # the literal reading (cost > cash - pending_cost) would flag a purchase that fits
-    # record chosen after the train-belief-start re-record of the B3 fixtures (was base t11550)
-    d = DecisionRecord.from_dict(_rec("decisions_b3_base.jsonl.gz", "t11856"))
+    d = DecisionRecord.from_dict(_rec("fix"))
     me, em = d.state["me"], d.choices["emitted"]
     assert em[0]["cost"] > me["cash"] - me["pending_cost"] and B._cash_violations(d) == (0, 0)
 
 
 def test_records_without_a_latency_row_are_judged(planted):
-    extra = _retick(_rec("decisions_spend_fixhold.jsonl", "t200"), 4100, 23)
+    extra = _rec("fix", 4100, 23)
     extra["state"]["me"]["cash"] = 100.0
     planted.records.append(extra)
     ms = B.metrics(planted.logs())
