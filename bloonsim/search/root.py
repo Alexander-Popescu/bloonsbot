@@ -330,7 +330,11 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     ekw = dict(types=types, calib=calib, priors=pri, p1=p1, horizon_tick=horizon_tick)
     st = state
     st.seq += 1
+    from bloonsim.search.evaluate import _stamp
+
+    ctx.cache["wall_split"] = {}
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
+    _stamp(ctx, "generate", w0)
     if not any(c.kind == "hold" for c in cands):
         cands.insert(0, hold_candidate())
     # the wall counts from the decision's start (the generation included: C)
@@ -438,6 +442,13 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
     if c is not None:
         d = replace(d, transaction=_transaction(c, d, ctx, token))
     row = R.record(d, ctx, belief, mix=st.last_mix if how == "p2:mixed" else {}, seq=st.seq)
+    # Part 3: the decision's wall per stage (generate / p1_rushes / branches / batch_submit / batch_wait / verdict;
+    # root = the rest: invariants, the lethal regeneration's generation, the record) and the future death term
+    ws = dict(ctx.cache.get("wall_split") or {})
+    ws["root"] = round(max(0.0, float(d.wall_s) - sum(float(v) for v in ws.values())), 4)
+    ctx.cache["wall_split"] = ws
+    row = {**row, "wall_split": ws, "p1_future": ctx.cache.get("p1_future"),
+           "p_death_future": None if chosen is None else round(float(chosen.verdict.p_death_future), 4)}
     if flags:
         row = {**row, "flags": list(flags)}
     d = replace(d, record=row)

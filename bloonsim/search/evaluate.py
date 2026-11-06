@@ -64,6 +64,8 @@ class Branch:
     policy: Any
     his_plan: Any
     note: str = ""
+    #: the fork's own end (a future-payout rush runs past H); None: the decision's H
+    end_tick: int | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,8 @@ class Verdict:
     #: P1 (proof_fixes2 B): sum_i p_i x P(death_i) (+ no rush), and the rushes' (key, p_i, P(death_i))
     p_death: float = 0.0
     p1_rows: tuple = ()
+    #: Part 3: the death probability at the next two payouts (:func:`future_death`), the score pays DEATH_COST x it
+    p_death_future: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -310,7 +314,8 @@ def self_policy(ctx: SearchContext, types: Sequence[Any], rush: Any, priors: Any
 
 def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[Any], *, p1_rush: Any = None,
                  seed: int, priors: Any = None, per_candidate: int = 12,
-                 p1_rushes: Sequence[tuple[Any, float]] | None = None) -> list[Branch]:
+                 p1_rushes: Sequence[tuple[Any, float]] | None = None,
+                 future: Sequence[tuple[str, Any, float, int]] = ()) -> list[Branch]:
     """The candidate's branches (module docstring): the belief branches, then one ``p1:<i>`` branch per P1 rush
     (``p1_rushes`` = [(plan, p_i)], weight p_i; ``p1_rush`` alone = one rush at p 1); an economy schedule's rushes
     each at its first checkpoints (3 // the rush count, at least 1: ``p1:<i>@<k>``)."""
@@ -343,7 +348,7 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
                 rows.append((rank, Branch(key, "belief", float(w) * float(dw), str(name), lat, pol, None,
                                           note=f"q {u_lat:.2f} spend {u_sp:.2f}")))
         out = [b for _r, b in rows]
-        n_p1 = len(rushes)
+        n_p1 = len(rushes) + len(future)
         for rank in (2, 1):
             while len(out) + n_p1 > int(per_candidate) and any(r == rank for r, b in rows if b in out):
                 drop = next(b for r, b in reversed(rows) if r == rank and b in out)
@@ -363,7 +368,83 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
         else:
             out.append(Branch(f"p1:{i}", "p1", float(p), "self", 0, pol, rush,
                               note=f"{rush.key} p {float(p):.3f} ({how})"))
+    # Part 3: the rush he can send after one / two more payouts (his cash grown by his income), on the board this
+    # candidate leaves; the death probability of these forks is the score's DEATH_COST term, not P1
+    out += future_branches(ctx, types, priors, future)
     return out[: max(1, int(per_candidate))]
+
+
+def future_branches(ctx: SearchContext, types: Sequence[Any], priors: Any,
+                    future: Sequence[tuple[str, Any, float, int]]) -> list[Branch]:
+    """The ``p1f:<k>`` branches of :func:`future_rushes` (our ``self`` answer, the fork's own end)."""
+    out = []
+    for key, rush, mass, end in future:
+        pol, how = self_policy(ctx, types, rush, priors)
+        out.append(Branch(key, "p1f", float(mass), "self", 0, pol, rush, note=f"{rush.key} mass {mass:.3f} ({how})",
+                          end_tick=int(end)))
+    return out
+
+
+#: Part 3: the score's cost of a death at the next payouts, on V's 0-1 scale
+DEATH_COST = 1.0
+#: the payouts after the decision's P1 rush whose rush is forked (his cash + k x income, first send at k payouts)
+FUTURE_PAYOUTS = (1, 2)
+#: the candidate kinds that fork the future-payout rushes (the spend that leaves the board as it is: a hold keeps
+#: its cash for the answer, a defence buys it; forking every kind shrank the wall's tick cap past the P1 reads)
+FUTURE_KINDS = ("economy",)
+
+
+def future_rushes(ctx: SearchContext, H: int) -> list[tuple[str, Any, float, int]]:
+    """[(key ``p1f:<k>``, the most probable family's worst plan at his cash + k payouts shifted to its first send
+    at tick + k x payout, the rush mass 1 - p_none there, the fork's end H + k x payout)] for k in
+    :data:`FUTURE_PAYOUTS`; cached per decision tick."""
+    ck = ("future_rushes", int(ctx.tick), int(H))
+    if ck in ctx.cache:
+        return ctx.cache[ck]
+    from bloonsim.analysis._core import BLOON_BOOST
+    from bloonsim.search.forker import plan_at_offset
+    from bloonsim.search.horizon import timing_knobs
+
+    out: list[tuple[str, Any, float, int]] = []
+    try:
+        him = 1 - int(ctx.me)
+        cash, inc = his_cash_hi(ctx)
+        now = float(getattr(ctx.obs.opponent, "cash", 0.0) or 0.0)
+        pay = int(timing_knobs()["payout_ticks"])
+        ready = any(str(p.power) == BLOON_BOOST and int(p.uses_left) > 0 and float(p.ready_in) <= 0
+                    for p in (getattr(ctx.obs.opponent, "powers", None) or ()))
+        for k in FUTURE_PAYOUTS:
+            rows, info = opponent_api.rush_distribution(
+                ctx.obs, ctx.state, ctx.gd, him=him, cash=now + k * inc, cash_hi=cash + k * inc, income=inc,
+                boost_ready=ready, our_lives=float(ctx.state.players[int(ctx.me)].lives), max_rushes=1)
+            if not rows:
+                continue
+            mass = max(0.0, 1.0 - float(info.get("p_none", 0.0)))
+            if mass <= 0.0:
+                continue
+            out.append((f"p1f:{k}", plan_at_offset(rows[0][0], int(ctx.tick), k * pay), mass, int(H) + k * pay))
+    except Exception as e:  # noqa: BLE001 - no future term this decision (logged)
+        ctx.notes.append(f"future rushes: {type(e).__name__}: {e}")
+        out = []
+    ctx.cache[ck] = out
+    return out
+
+
+def future_death(outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) -> float:
+    """Part 3: 1 - prod_k (1 - mass_k x P(death | the ``p1f:<k>`` fork)) (the survive table, as P1's death)."""
+    ours0 = int(ctx.state.players[int(ctx.me)].lives)
+    need = max(1, ours0 - lives_floor(ours0) + 1)
+    surv = 1.0
+    for o in outs:
+        if o.branch.kind != "p1f" or o.error or o.ours is None:
+            continue
+        f = max(0, ours0 - int(o.ours.lives))
+        p = float(calib.p_real_ge("survive", int(ctx.round), getattr(o.branch.his_plan, "family", None), f, need))
+        if o.truncated:
+            ref = float(getattr(o.branch.his_plan, "rbe", 0) or 0) or max(1.0, float(o.ours.lives))
+            p = min(1.0, p + 0.5 * min(1.0, float(o.rem_rbe) / max(1.0, ref)))
+        surv *= 1.0 - min(1.0, max(0.0, float(o.branch.weight))) * p
+    return 1.0 - surv
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -419,7 +500,7 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
             ours = [(tick + int(o), a) for o, a in c.actions]
             if c.plan is not None and not any(_is_send(a) for _, a in ours):
                 ours += [(tick + o, a) for o, a in plan_actions(c.plan, ctx.state, me, gd, tick)]
-            job = fk.plan_job(ours, b.his_plan, (), int(H), key, 0, me=me,
+            job = fk.plan_job(ours, b.his_plan, (), int(b.end_tick or H), key, 0, me=me,
                               policy=b.policy if b.his_plan is not None else None, tick_cap=cap)
         built.append((c, b, fk, job))
     # C: the batches are spread over the workers (the pool's default 48-job batch put a whole decision's forks of
@@ -430,6 +511,9 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
         s = fk.session()
         if getattr(pool, "workers", 0) and hasattr(s, "prefetch_batches"):
             s.prefetch_batches([j for _c, _b, f, j in built if f is fk], batch=per)
+    _stamp(ctx, "batch_submit", t_start)
+    t_wait = time.perf_counter()
+    f_sum = [0.0, 0]  # the forks' own run ms and their count (the batch's overhead = its wall - f_sum / workers)
     out: dict[tuple[str, str], Outcome] = {}
     try:
         for c, b, fk, job in built:
@@ -449,6 +533,8 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
                 f_ms = float(fs) * 1000.0 if fs is not None else (None if getattr(pool, "workers", 0) else dt_ms)
                 if not err and f_ms is not None and f_ms > 0:
                     _rate_q(ctx.round).append((int(rec.ticks) + int(rec.sub_ticks), f_ms))
+                    f_sum[0] += f_ms
+                    f_sum[1] += 1
             except ForkPoolError as e:
                 rec, err = None, f"{e.kind}: {e.message}"
             except Exception as e:  # noqa: BLE001 - one failed fork marks its branch, not the decision
@@ -465,7 +551,23 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
     finally:
         for fk in forkers.values():
             fk.close()
+        _stamp(ctx, "batch_wait", t_wait)
+        if getattr(pool, "workers", 0) and f_sum[1]:
+            # Part 3 (the r33+ overrun): the batch's wall beyond its forks' own run time (the state's transfer to
+            # the workers, their setup, the queueing): the next decision's tick cap leaves it out of the wall
+            wall_ms = (time.perf_counter() - t_start) * 1000.0
+            _over_q(ctx.round).append(max(0.0, wall_ms - f_sum[0] / float(workers)))
     return out
+
+
+def _stamp(ctx: Any, stage: str, since: float) -> None:
+    """Add the wall since ``since`` (perf_counter) to ``ctx.cache["wall_split"][stage]`` (the decision record's
+    per-stage split: generate / p1_rushes / branches / batch_submit / batch_wait / verdict / root)."""
+    try:
+        ws = ctx.cache.setdefault("wall_split", {})
+        ws[stage] = round(float(ws.get(stage, 0.0)) + (time.perf_counter() - float(since)), 4)
+    except Exception:  # noqa: BLE001 - a stand-in context
+        pass
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -480,6 +582,20 @@ _RATES: dict[int, deque] = {}
 
 def _rate_q(rnd: int) -> deque:
     return _RATES.setdefault(max(0, int(rnd)) // 5, deque(maxlen=RATE_N))
+
+
+#: per 5-round band, the last batches' overhead ms (wall - the forks' own run ms / workers)
+_OVER: dict[int, deque] = {}
+
+
+def _over_q(rnd: int) -> deque:
+    return _OVER.setdefault(max(0, int(rnd)) // 5, deque(maxlen=RATE_N))
+
+
+def overhead_ms(rnd: int) -> float:
+    """The p50 of the band's last batch overheads (0 before any): a fork batch's fixed wall beyond its forks."""
+    q = sorted(_over_q(rnd))
+    return float(q[len(q) // 2]) if q else 0.0
 #: a fork's tick cap never below this (a cap that cuts every fork at once reads nothing)
 MIN_CAP_TICKS = 120
 
@@ -505,7 +621,7 @@ def tick_cap_for(ctx: SearchContext, n: int, workers: int, deadline: float | Non
         return None
     from bloonsim.search.horizon import timing_knobs
 
-    rem_ms = max(0.0, (float(deadline) - float(now)) * 1000.0)
+    rem_ms = max(0.0, (float(deadline) - float(now)) * 1000.0 - overhead_ms(int(ctx.round)))
     cap = int(rem_ms * ticks_per_ms(int(ctx.round)) * float(workers) / float(max(int(n), int(workers), 1)))
     if cap >= int(timing_knobs()["horizon_max_ticks"]):
         return None
@@ -521,15 +637,45 @@ def _lives_now(ctx: SearchContext) -> tuple[int, int]:
     return int(ctx.state.players[me].lives), int(ctx.state.players[1 - me].lives)
 
 
+def defender_family(ctx: SearchContext) -> str | None:
+    """[overkill ENGINE] His strongest non-eco tower's type (the most invested: base + the bought tiers), the key of
+    the calibration's per-defender-family kill row; cached per decision tick."""
+    k = ("defender_family", int(ctx.tick))
+    if k in ctx.cache:
+        return ctx.cache[k]
+    best, fam = -1.0, None
+    try:
+        from bloonsim.data.upgrades import tiers_of
+        from bloonsim.decision.reactions import ECO_TOWERS
+
+        gd = ctx.gd
+        for t in ctx.state.sides[1 - int(ctx.me)].towers.values():
+            td = gd.towers.get(t.type_name)
+            if getattr(t, "kind", "tower") != "tower" or td is None or t.type_name in ECO_TOWERS:
+                continue
+            p = tiers_of(tuple(t.upgrade_seq))
+            v = float(td.base_cost) + sum(sum(float(x) for x in (td.upgrade_prices[q] if q < len(td.upgrade_prices)
+                                                                 else ())[: p[q]]) for q in (0, 1))
+            if v > best:
+                best, fam = v, str(t.type_name)
+    except Exception:  # noqa: BLE001 - a stand-in state: no family row
+        fam = None
+    ctx.cache[k] = fam
+    return fam
+
+
 def kill_probs(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) \
         -> list[tuple[float, float]]:
-    """(branch weight, P(his real death | the branch fork's excess bin): ``calib.p_kill``) of an attack candidate's
-    valid belief outcomes; [] for any other candidate."""
+    """(branch weight, P(his real death | the branch fork's excess bin): ``calib.p_kill``, his strongest tower's
+    family row when the table holds one) of an attack candidate's valid belief outcomes; [] for any other
+    candidate."""
     if c.plan is None:
         return []
     his0 = _lives_now(ctx)[1]
     fam = getattr(c.plan, "family", None)
-    return [(float(o.branch.weight), calib.p_kill(int(ctx.round), excess_of(o, his0), his_lives=his0, family=fam))
+    dfam = defender_family(ctx)
+    return [(float(o.branch.weight), calib.p_kill(int(ctx.round), excess_of(o, his0), his_lives=his0, family=fam,
+                                                  defender_family=dfam))
             for o in outs if not o.error and o.branch.kind == "belief" and o.his is not None]
 
 
@@ -563,7 +709,7 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
     p_death, rows = death_prob(valid, ctx, calib)
     p1_ok = p_death <= P1_MAX_DEATH + 1e-12
     v = Verdict(p_over_tol=float(max(povers)), leak_p50=float(max(p50s)), leak_p90=leak90, p_kill_ev=p_ev,
-                p_kill_min=p_min, p_death=p_death, p1_rows=rows)
+                p_kill_min=p_min, p_death=p_death, p1_rows=rows, p_death_future=future_death(valid, ctx, calib))
     return v, p1_ok, P1_MAX_DEATH - p_death, p3_ok
 
 
@@ -662,7 +808,7 @@ def score_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, round_h:
         rows = []
         for o in bel:
             pk = calib.p_kill(int(ctx.round), excess_of(o, his0), his_lives=his0,
-                              family=getattr(c.plan, "family", None))
+                              family=getattr(c.plan, "family", None), defender_family=defender_family(ctx))
             v = 0.0 if getattr(o.ours, "dead", False) else value(o.ours, o.his, round_h, ctx.gd, sold_defence=sold)[0]
             rows.append((max(0.0, float(o.branch.weight)), pk + (1.0 - pk) * v, o.branch.key))
         tw = sum(w for w, _v, _k in rows) or 1.0
@@ -670,7 +816,9 @@ def score_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, round_h:
         pool = [v for _w, v, k in rows if worst is None or k in set(worst)] or [v for _w, v, _k in rows]
         vw = min(pool)
     p = p_inf_of(c, ctx, p_inf)
-    return ev, (1.0 - p) * ev + p * vw, comp
+    # Part 3: a candidate that leaves us one rush from death at the next payouts pays for it
+    pdf = future_death(outs, ctx, calib) if calib is not None else 0.0
+    return ev, (1.0 - p) * ev + p * vw - DEATH_COST * pdf, comp
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -686,8 +834,11 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     the wall counts from there (the decision's start), else from this call."""
     w0 = time.perf_counter() if started is None else float(started)
     H = int(horizon_tick) if horizon_tick is not None else horizon(ctx.state, ctx.me, ctx.gd, ctx.tick)
+    t_p1 = time.perf_counter()
+    future: list = []
     if isinstance(p1, str) and p1 == "auto":
         rushes, info = p1_rushes(ctx)
+        future = future_rushes(ctx, H)
     elif p1 is None:
         rushes, info = [], {"p_none": 1.0, "p_drop": 0.0}
     else:
@@ -696,6 +847,9 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     ctx.cache["p1_dist"] = {"p_none": float(info.get("p_none", 0.0)), "p_drop": float(info.get("p_drop", 0.0)),
                             "keys": {f"p1:{i}": float(p) for i, (_r, p) in enumerate(rushes)}}
     ctx.cache["horizon"] = H
+    ctx.cache["p1_future"] = [[k, getattr(r, "key", None), round(m, 4)] for k, r, m, _e in future]
+    _stamp(ctx, "p1_rushes", t_p1)
+    t_br = time.perf_counter()
     try:
         sig = signature(ctx)
     except Exception:  # noqa: BLE001 - a stand-in observation
@@ -720,7 +874,16 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
             continue
         plan[i] = bs
         used += len(bs)
+    # Part 3: the future-payout rushes fork on the forks left after every candidate's own (never at a candidate's
+    # cost), the economy candidates in order
+    if future:
+        fb = future_branches(ctx, types, priors, future)
+        for i in order:
+            if i in plan and cands[i].kind in FUTURE_KINDS and used + len(fb) <= int(budget.forks):
+                plan[i] = list(plan[i]) + fb
+                used += len(fb)
     jobs = [(cands[i], b) for i in order if i in plan for b in plan[i]]
+    _stamp(ctx, "branches", t_br)
     res = fork_batch(ctx, jobs, H, pool, deadline=w0 + float(budget.wall_s)) if jobs else {}
     if horizon_tick is None and jobs:
         # never shorter than the hold fork's first leak + LEAK_TAIL_TICKS (a leak at the window's edge is read whole)
@@ -737,6 +900,7 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
                 ctx.cache["horizon"] = H
                 res = res2
     round_h = int(ctx.round)
+    t_v = time.perf_counter()
     out: dict[int, Evaluation] = {}
     for i in order:
         c = cands[i]
@@ -770,6 +934,7 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     for i, e in list(out.items()):
         if "wall" in e.flags and hold is not None and e.candidate.kind != "hold":
             out[i] = replace(hold, candidate=e.candidate, forks=e.forks, flags=e.flags)
+    _stamp(ctx, "verdict", t_v)
     ctx.cache["eval_wall_s"] = time.perf_counter() - w0
     return [out[i] for i in range(len(cands)) if i in out]
 
