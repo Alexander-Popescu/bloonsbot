@@ -28,6 +28,8 @@ from bloonsim.decision import econ
 from bloonsim.decision.plan.types import BranchOutcome, Candidate, Evaluation, SideRead
 
 FIT_PATH = Path(__file__).resolve().parents[1] / "value_fit.json"
+#: owner 2026-11-06: the forward-economy dollars one life is worth in V (death is an absolute bound regardless)
+LIFE_VALUE_DOLLARS = 50.0
 SCHEMA = "value_fit/1"
 #: ties within this of V fall to the cheaper outlay, the fewer actions, then hold (spec §1.2)
 TIE_EPS = 1e-4
@@ -166,6 +168,10 @@ def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: i
     economy."""
     f = fit if fit is not None else load_fit()
     bL, bE, bP, bD = (float(f[k]) for k in ("beta_L", "beta_E", "beta_P", "beta_D"))
+    # owner 2026-11-06 ("just price a life at like 50 unless you die"): a life is worth LIFE_VALUE_DOLLARS of forward
+    # economy; the fit's $1,063 per life (a weak round-start logistic, AUC 0.58) made any forecast leak beat any
+    # farm (the v2 planner sold its only farm against an eco stream). Death keeps its absolute bound (V = 0 below).
+    bL = bE * float(LIFE_VALUE_DOLLARS)
     valid = [o for o in outcomes if not o.error]
     forks = int(sum(int(o.forks) for o in outcomes))
     if not valid:

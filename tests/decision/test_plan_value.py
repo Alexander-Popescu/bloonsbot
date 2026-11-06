@@ -74,7 +74,10 @@ def test_rush_branch_in_lives_expectation_not_in_bound(gd):
     assert a.lives_worst == 150 and a.lives_lost_worst == 0
     # in the lives expectation: (0.6 x 150 + 0.25 x 100) / 0.85 against his 150
     ev_l = (0.6 * 150 + 0.25 * 100) / 0.85
-    assert math.isclose(a.logit - calm.logit, f["beta_L"] * (ev_l - 150), rel_tol=1e-9)
+    from bloonsim.decision.plan.value import LIFE_VALUE_DOLLARS
+
+    beta_l = f["beta_E"] * LIFE_VALUE_DOLLARS  # owner 2026-11-06: a life = $50 of forward economy (death: V 0)
+    assert math.isclose(a.logit - calm.logit, beta_l * (ev_l - 150), rel_tol=1e-9)
     # not in the economy expectation
     assert math.isclose(a.logit, b.logit) and math.isclose(a.econ_ours_ev, b.econ_ours_ev)
     # a rush death (not plausible) lowers V but is no survival bound
@@ -92,7 +95,10 @@ def test_pressure_raises_value(gd):
                       [out(NONE, ours, pressed), out(JOINT, ours, pressed)], 14, gd)
     f = V.load_fit()
     assert send.V > plain.V
-    assert math.isclose(send.logit - plain.logit, f["beta_L"] * 50 + f["beta_E"] * 3000.0, rel_tol=1e-9)
+    from bloonsim.decision.plan.value import LIFE_VALUE_DOLLARS
+
+    beta_l = f["beta_E"] * LIFE_VALUE_DOLLARS  # owner 2026-11-06: a life = $50 of forward economy
+    assert math.isclose(send.logit - plain.logit, beta_l * 50 + f["beta_E"] * 3000.0, rel_tol=1e-9)
 
 
 def test_power_use_costs_beta_p(gd):
