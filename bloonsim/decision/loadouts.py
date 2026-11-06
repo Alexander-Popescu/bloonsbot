@@ -366,6 +366,40 @@ def choice(map_name: str, side: str | None = None, *, table: Mapping[str, Any] |
     return None
 
 
+#: [loadout-by-map] a loadout decides on a map with at least this many pro player-matches there (owner cap 2026-11-05)
+BEST_MIN_N = 3
+PLANS_PRO = Path(__file__).with_name("plans") / "pro"
+
+
+def _has_line(map_name: str, key: str, plans: Path) -> bool:
+    return (plans / map_name / f"{key}.json").is_file() or (plans / "_pool" / f"{key}.json").is_file()
+
+
+def best_for_map(map_name: str, *, banned: Iterable[str] = MANUAL_AIM_TOWERS, table: Mapping[str, Any] | None = None,
+                 min_n: int = BEST_MIN_N, plans: Path | None = None) -> dict[str, Any] | None:
+    """[loadout-by-map] The highest pro win-rate loadout (wins / (wins + losses)) with ``n >= min_n`` player-matches on
+    ``map_name``, no ``banned`` tower and a line (``plans/pro/<map>/<key>.json`` or ``_pool``); else the same rule over
+    the pooled ``"*"`` rows; ties by n. ``{"towers", "key", "source", "n", "wins", "losses", "win_rate"}`` or None."""
+    ex = frozenset(banned)
+    t = load_table() if table is None else table
+    pd = PLANS_PRO if plans is None else Path(plans)
+    maps = t.get("maps") or {}
+    for src, name in ((f"map:{map_name}", map_name), ("pool", POOL)):
+        cands = []
+        for r in (maps.get(name) or {}).get("any", ()):
+            known = int(r.get("wins", 0)) + int(r.get("losses", 0))
+            if int(r.get("n", 0)) < min_n or not known or ex.intersection(r.get("towers") or ()):
+                continue
+            if not _has_line(map_name, r["key"], pd):
+                continue
+            cands.append((int(r["wins"]) / known, int(r["n"]), r))
+        if cands:
+            wr, n, r = max(cands, key=lambda c: (c[0], c[1]))
+            return {"towers": tuple(r["towers"]), "key": r["key"], "source": src, "n": n, "wins": int(r["wins"]),
+                    "losses": int(r["losses"]), "win_rate": round(wr, 3)}
+    return None
+
+
 def choose(map_name: str, side: str | None = None, *, fallback: Sequence[str] = (),
            table: Mapping[str, Any] | None = None) -> tuple[str, ...]:
     """The bot's loadout for ``map_name`` / ``side``: the table's choice, else ``fallback`` (the strategy's fixed
