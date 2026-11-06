@@ -388,6 +388,9 @@ class DecisionRecord:
     #: opponent's board, cash and lives now, its best candidate, the lives it takes, affordable now, what was done);
     #: None (and absent from the dict) without the behaviour key ``kill.scan``
     kill_scan: dict[str, Any] | None = None
+    #: [overhaul v2] the planner's decision (``SearchPlayer._record_plan``: chosen, V, V_hold, horizon, forks,
+    #: wall_ms (volatile), cache_hits, refusals); None (and absent from the dict) on a decision that did not plan
+    plan: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {"type": "decision", "ids": self.ids, "versions": self.versions, "state": self.state,
@@ -402,6 +405,8 @@ class DecisionRecord:
             d["optype"] = self.optype
         if self.kill_scan is not None:
             d["kill_scan"] = self.kill_scan
+        if self.plan is not None:
+            d["plan"] = self.plan
         return d
 
     @classmethod
@@ -861,8 +866,9 @@ class DecisionLogger:
         scan = getattr(p, "_kill_scan_row", None)
         if scan is not None and scan.get("tick") != now:
             scan = None
+        plan = arb.get("plan") if arb is not None else None  # [overhaul v2] a planning decision
         worth = bool(thinks or spend or events or options or launched or cancelled or margin is not None
-                     or scan is not None or (decided and any(getattr(x, "kind", "") != "collect" for x in out)))
+                     or scan is not None or plan is not None or (decided and any(getattr(x, "kind", "") != "collect" for x in out)))
         if not decided or (not worth and not (self.sample_every and self.n_acts % self.sample_every == 0)):
             return
         if pending:
@@ -878,7 +884,8 @@ class DecisionLogger:
                              spend=dict(spend) if spend is not None else None, events=events, orders=orders,
                              thinks_launched=[t.query_id for t in launched] if launched else None,
                              margin=margin, optype=arb.get("optype") if arb is not None else None,
-                             kill_scan=dict(scan) if scan is not None else None)
+                             kill_scan=dict(scan) if scan is not None else None,
+                             plan=dict(plan) if plan is not None else None)
         self.n_decisions += 1
         self.sink.write(rec.to_dict())
 

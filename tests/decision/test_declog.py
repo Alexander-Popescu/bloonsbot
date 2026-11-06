@@ -198,58 +198,37 @@ def test_every_legacy_trace_key_is_in_the_records(b3_run):
                               "kill_pending", "counter", "kill_order"}
     assert records[0]["type"] == "header" and records[-1]["type"] == "summary"
     assert records[0]["position"]["kind"] == "b3" and records[-1]["spend_stats"] == p.spend_stats
-    # option rows (ALPHAGO §2b): a fix starts with the verdict that gated it (the FixNeed's GateRef: the report's
-    # think, "held") and the failing plans, and ends with its outcome; the rows are the player's own
+    # option rows (ALPHAGO §2b): the player's own (since the overhaul v2 swap no fix need exists: no fix rows)
     rows = [o for d in decs for o in d.options]
-    starts = [o for o in rows if o["event"] == "start" and o["kind"] == "fix"]
-    ends = [o for o in rows if o["event"] == "end" and o["kind"] == "fix"]
-    assert starts and ends
-    assert all(o["gate"]["query_id"].startswith(("threat@t", "event@t")) and o["gate"]["verdict"] == "held"
-               and o["gate"]["plans"] and o["key"].startswith("fix:") and o["params"]["needed_by"] for o in starts)
-    assert all(o["outcome"] == "bought" or o["outcome"].startswith(("dropped: ", "replaced by ")) for o in ends)
+    assert not [o for o in rows if o["kind"] == "fix"]
     assert [(o["tick"], o["event"], o["key"]) for o in rows] == \
         [(o["tick"], o["event"], o["key"]) for o in p.option_log]
 
 
 @pytest.mark.needs_game_data
-def test_candidates_choices_and_holds_come_from_the_arbiter(b3_run, gd):
-    """Branch ``act-candidates``: every decision record of a planted match with purchases lists the arbiter's
-    candidates (kind, key, cost, source, gate, score, rank), every emitted action carries its gate and every hold
-    its reason and source; the rows equal the player's capped ``spend_records`` where those exist."""
+def test_candidates_and_choices_come_from_the_planner(b3_run, gd):
+    """[overhaul v2] Every planning decision record of the planted match lists the planner's evaluations (kind, key,
+    cost, V, worst lives), its ``plan`` summary (chosen, V, V_hold, horizon, forks, wall_ms, cache hits,
+    refusals), no hold; the rows equal the player's capped ``spend_records`` where those exist."""
     p, records, _ = b3_run
     decs = typed(records)["decisions"]
-    assert decs and any(d.choices["emitted"] for d in decs), "the position buys something"
-    kinds_seen: set[str] = set()
-    for d in decs:
+    planned = [d for d in decs if d.plan is not None]
+    assert planned, "the position plans"
+    for d in planned:
         assert d.candidates, d.ids
-        for i, c in enumerate(d.candidates):
-            assert {"kind", "key", "cost", "source", "gate", "score", "rank", "open"} <= set(c) and c["rank"] == i
-            if c["kind"] in ("fix", "send_plan", "reaction", "line_step", "eco_send"):
-                assert set(c["gate"]) == {"kind", "query_id", "verdict"}, c
+        assert {"chosen", "V", "V_hold", "horizon", "forks", "wall_ms", "cache_hits", "refusals"} <= set(d.plan)
+        assert d.plan["chosen"] in {c["key"] for c in d.candidates}
+        for c in d.candidates:
+            assert {"kind", "key", "cost", "V", "worst_lives"} <= set(c)
+    for d in decs:
+        assert d.choices["holds"] == []
         for e in d.choices["emitted"]:
-            assert e["kind"] != "collect" and e["actions"] and e["gate"] and set(e["gate"]) == {"kind", "query_id", "verdict"}
-            kinds_seen.add(e["kind"])
-        for h in d.choices["holds"]:
-            assert h["reason"] in ("fix", "kill", "reserve", "pending", "order", "step", "need") and h["source"]
-            assert {"amount", "until", "reason", "source", "gate"} <= set(h)
-    assert kinds_seen & {"fix", "line_step", "eco_send", "reaction", "send_plan"}, kinds_seen
+            assert e["kind"] != "collect" and e["actions"]
     by_tick = {d.ids["tick"]: d for d in decs}
     for row in p.spend_records:
         d = by_tick[row["tick"]]
         assert d.candidates == clean(row["candidates"])
         assert d.choices["emitted"] == clean([c for c in row["choices"] if c["kind"] != "collect"])
-        assert d.choices["holds"] == clean(row["holds"]) and d.choices["eco_held"] == row["eco_held"]
-    # the spend board: the fix candidate, its hold (reason fix, source = the fix label, gated by the report), then
-    # the purchase through the FixAction with the same gate
-    decs = typed(rd.record("spend:fixhold", gd))["decisions"]
-    fix = decs[0].candidates[0]
-    assert fix["kind"] == "fix" and fix["key"] == "fix:new:Bloonchi" and fix["open"] is False
-    assert fix["gate"]["kind"] == "fix" and fix["gate"]["verdict"] == "held" and fix["gate"]["query_id"].startswith("threat@t")
-    hold = decs[0].choices["holds"][0]
-    assert hold["reason"] == "fix" and hold["source"] == "new:Bloonchi" and hold["gate"] == fix["gate"]
-    bought = decs[-1].choices["emitted"][0]
-    assert bought["kind"] == "fix" and bought["gate"] == fix["gate"] and bought["actions"] == ["PlaceTower"]
-    assert [c["kind"] for c in decs[-1].candidates][:1] == ["fix"] and decs[-1].candidates[0]["open"] is False
 
 
 @pytest.mark.needs_game_data
@@ -257,7 +236,7 @@ def test_fixtures_replay_byte_equal(gd, b3_run):
     """Every fixture replays to the same lines (volatile fields nulled, per-record versions dropped)."""
     _, base_records, _ = b3_run
     files = sorted(FIXTURES.glob("decisions_*.jsonl*"))
-    assert len(files) >= 5, files
+    assert len(files) >= 3, files
     for path in files:
         orig = read_log(path)
         pos = PositionRecord.from_dict(orig[0]["position"])
@@ -314,25 +293,6 @@ def test_logging_changes_no_decision_and_costs_under_two_percent(gd, b3_run):
     assert plain.kill_trace == p_logged.kill_trace and plain.vuln_trace == p_logged.vuln_trace
     assert plain.spend_trace == p_logged.spend_trace and plain.spend_stats == p_logged.spend_stats
     assert [t.outcome for t in plain.thinks] == [t.outcome for t in p_logged.thinks]
-
-
-@pytest.mark.needs_game_data
-def test_spend_positions_log_holds_and_option_outcomes(gd):
-    recs = rd.record("spend:fixhold", gd)
-    decs = typed(recs)["decisions"]
-    # eco is held for the fix on every decision: held money twice, then the purchase (eco still held while buying)
-    assert [d.spend["eco_held"] for d in decs] == ["fix", "fix", "fix"]
-    assert [bool(d.spend["held"]) for d in decs] == [True, True, False]
-    assert decs[0].choices["holds"][0]["reason"] == "fix" and decs[0].choices["holds"][0]["amount"] == 600.0
-    assert decs[-1].choices["emitted"][0]["actions"] == ["PlaceTower"] and decs[-1].choices["holds"] == []
-    rows = [o for d in decs for o in d.options]
-    assert [(o["event"], o["kind"], o["key"]) for o in rows] == [("start", "fix", "fix:new:Bloonchi"),
-                                                                 ("end", "fix", "fix:new:Bloonchi")]
-    assert rows[0]["gate"]["plans"] == ["1xBFBGroup1|allout|boost:first"] and rows[1]["outcome"] == "bought"
-    assert rows[0]["gate"]["verdict"] == "held" and rows[0]["params"]["needed_by"] == 212 and rows[1]["cost"] == 600.0
-    recs = rd.record("spend:dropped", gd)
-    rows = [o for d in typed(recs)["decisions"] for o in d.options]
-    assert rows[-1]["event"] == "end" and rows[-1]["outcome"].startswith("dropped: the report at t")
 
 
 @pytest.mark.needs_game_data

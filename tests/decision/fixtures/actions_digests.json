@@ -1,239 +1,26 @@
 [
  {
-  "digest": "ac88a8b36f6f57349c7c57134c487e8b64549c7964d8aca71bb851370eb9c01e",
-  "p0": "search:default,attack=0",
-  "p1": "meta",
-  "players": [
-   {
-    "by_kind": {
-     "place": 4,
-     "upgrade": 6,
-     "send": 94,
-     "react": 2
-    },
-    "n_orders": 29,
-    "n_spend_trace": 116,
-    "orders_sha": "12cdf91c73061428",
-    "player": "search:default",
-    "spend_trace_sha": "d96810af6e848ee1",
-    "kill_gate_stats": {
-     "due": 0,
-     "ran": 0,
-     "ran_event": 0,
-     "ran_sell": 0,
-     "found": 0,
-     "sent": 0,
-     "sent_sell": 0,
-     "pending": 0,
-     "pending_sent": 0,
-     "pending_dropped": 0
-    },
-    "spend_stats": {
-     "early_thinks": 2,
-     "early_skipped_plans": 0,
-     "early_no_fix": 0,
-     "early_plan_step": 0,
-     "race_checks": 0,
-     "race_won": 0,
-     "race_lost": 0,
-     "race_unresolved": 0,
-     "race_sent": 0,
-     "race_forks": 0,
-     "fix_needs": 2,
-     "fix_held": 0,
-     "fix_bought": 2,
-     "fix_dropped": 0,
-     "fix_expired": 0,
-     "curve_thinks": 0,
-     "curve_forks": 0,
-     "kill_holds": 0,
-     "kill_held": 0,
-     "kill_released": 0,
-     "kill_hold_dropped": 0,
-     "eco_held_fix": 9,
-     "eco_held_kill": 0,
-     "eco_held_danger": 0,
-     "eco_held_response": 10,
-     "eco_held_order": 0
-    }
-   },
-   {
-    "by_kind": {
-     "place": 4,
-     "upgrade": 6,
-     "send": 95
-    },
-    "player": "scripted:meta"
-   }
-  ],
-  "seed": 1,
-  "tick": 7800,
-  "until_round": 7,
-  "wall_s": 93.0
- },
- {
-  "digest": "8c8fe2aa0c38e9e6e629c166fd39663fd806be650aca41d682c5f91b2eab5b8b",
-  "p0": "search:default",
-  "p1": "meta",
-  "players": [
-   {
-    "by_kind": {
-     "place": 5,
-     "upgrade": 8,
-     "send": 132,
-     "react": 6
-    },
-    "n_orders": 52,
-    "n_spend_trace": 253,
-    "orders_sha": "6b9f2a82a65d9d08",
-    "player": "search:default",
-    "spend_trace_sha": "7096f4066371ac07",
-    "kill_gate_stats": {
-     "due": 58,
-     "ran": 56,
-     "ran_event": 10,
-     "ran_sell": 0,
-     "found": 0,
-     "sent": 0,
-     "sent_sell": 0,
-     "pending": 0,
-     "pending_sent": 0,
-     "pending_dropped": 0
-    },
-    "spend_stats": {
-     "early_thinks": 6,
-     "early_skipped_plans": 0,
-     "early_no_fix": 0,
-     "early_plan_step": 0,
-     "race_checks": 0,
-     "race_won": 0,
-     "race_lost": 0,
-     "race_unresolved": 0,
-     "race_sent": 0,
-     "race_forks": 0,
-     "fix_needs": 5,
-     "fix_held": 0,
-     "fix_bought": 3,
-     "fix_dropped": 1,
-     "fix_expired": 0,
-     "curve_thinks": 1,
-     "curve_forks": 1,
-     "kill_holds": 0,
-     "kill_held": 0,
-     "kill_released": 0,
-     "kill_hold_dropped": 0,
-     "eco_held_fix": 98,
-     "eco_held_kill": 0,
-     "eco_held_danger": 0,
-     "eco_held_response": 20,
-     "eco_held_order": 0
-    }
-   },
-   {
-    "by_kind": {
-     "place": 5,
-     "upgrade": 9,
-     "send": 131
-    },
-    "player": "scripted:meta"
-   }
-  ],
-  "seed": 1,
-  "tick": 10800,
-  "until_round": 9,
-  "wall_s": 152.4
- },
- {
-  "note": "re-pinned 2026-11-05 (B1): the bot's base is 'none' (decision/bot_base.json, no build order) instead of the meta script; with defence=0 no rung buys a tower and it loses at r3 t3558 (lives 0 / 150) until the v2 planner is swapped in",
-  "digest": "387833a2316e7cf5b66ceb06f8792fc00133c8f3428e6f0f1cca927864a30eaf",
+  "note": "re-pinned 2026-11-05 (B2, overhaul v2 swap): SearchPlayer._spend is the v2 planner (decision/plan/planner.py, plan.budget_forks 320); the farm at t720 r1, an Apprentice at t1440, both sides at 150 lives at r6 t6600 (was B1's 387833a2..., lost at r3 t3558 with no rung buying a tower). The four slow rows of the rung arbiter were deleted with it.",
+  "digest": "ef065764de78c08873ee4a1859f48baeca44e3b08db8fa170ce8a3bdcd3696ef",
   "p0": "search:default,defence=0",
   "p1": "meta",
   "players": [
    {
     "by_kind": {
-     "send": 41
-    },
-    "n_orders": 3,
-    "n_spend_trace": 41,
-    "orders_sha": "2ed84c8edc6d219c",
-    "player": "search:default",
-    "spend_trace_sha": "73f0648e97178e5c",
-    "kill_gate_stats": {
-     "due": 14,
-     "ran": 13,
-     "ran_event": 2,
-     "ran_sell": 0,
-     "found": 0,
-     "sent": 0,
-     "sent_sell": 0,
-     "pending": 0,
-     "pending_sent": 0,
-     "pending_dropped": 0
-    },
-    "spend_stats": {
-     "early_thinks": 0,
-     "early_skipped_plans": 0,
-     "early_no_fix": 0,
-     "early_plan_step": 0,
-     "race_checks": 0,
-     "race_won": 0,
-     "race_lost": 0,
-     "race_unresolved": 0,
-     "race_sent": 0,
-     "race_forks": 0,
-     "fix_needs": 0,
-     "fix_held": 0,
-     "fix_bought": 0,
-     "fix_dropped": 0,
-     "fix_expired": 0,
-     "curve_thinks": 0,
-     "curve_forks": 0,
-     "kill_holds": 0,
-     "kill_held": 0,
-     "kill_released": 0,
-     "kill_hold_dropped": 0,
-     "eco_held_fix": 0,
-     "eco_held_kill": 0,
-     "eco_held_danger": 0,
-     "eco_held_response": 0,
-     "eco_held_order": 0
-    }
-   },
-   {
-    "by_kind": {
      "place": 2,
-     "upgrade": 3,
-     "send": 39
-    },
-    "player": "scripted:meta"
-   }
-  ],
-  "seed": 1,
-  "tick": 3559,
-  "until_round": 6,
-  "wall_s": 6.3
- },
- {
-  "digest": "49f86eda5b2b6cd0404c569c4f1f47efe1513005aec606ebb76ea6ebbe20f179",
-  "p0": "search:default",
-  "p1": "br",
-  "players": [
-   {
-    "by_kind": {
-     "place": 4,
+     "collect": 14,
      "upgrade": 8,
-     "send": 121,
-     "react": 2
+     "send": 17
     },
-    "n_orders": 37,
-    "n_spend_trace": 143,
-    "orders_sha": "871d3e49d94c5202",
+    "n_orders": 1439,
+    "n_spend_trace": 18,
+    "orders_sha": "488e8466b1c3765b",
     "player": "search:default",
-    "spend_trace_sha": "595478dd8ebc97e0",
+    "spend_trace_sha": "8b2efc37bdf976e8",
     "kill_gate_stats": {
-     "due": 51,
-     "ran": 49,
-     "ran_event": 9,
+     "due": 31,
+     "ran": 30,
+     "ran_event": 6,
      "ran_sell": 0,
      "found": 0,
      "sent": 0,
@@ -241,135 +28,20 @@
      "pending": 0,
      "pending_sent": 0,
      "pending_dropped": 0
-    },
-    "spend_stats": {
-     "early_thinks": 2,
-     "early_skipped_plans": 0,
-     "early_no_fix": 0,
-     "early_plan_step": 0,
-     "race_checks": 0,
-     "race_won": 0,
-     "race_lost": 0,
-     "race_unresolved": 0,
-     "race_sent": 0,
-     "race_forks": 0,
-     "fix_needs": 2,
-     "fix_held": 0,
-     "fix_bought": 2,
-     "fix_dropped": 0,
-     "fix_expired": 0,
-     "curve_thinks": 1,
-     "curve_forks": 1,
-     "kill_holds": 0,
-     "kill_held": 0,
-     "kill_released": 0,
-     "kill_hold_dropped": 0,
-     "eco_held_fix": 9,
-     "eco_held_kill": 0,
-     "eco_held_danger": 0,
-     "eco_held_response": 10,
-     "eco_held_order": 0
     }
    },
    {
     "by_kind": {
      "place": 4,
-     "upgrade": 8,
-     "send": 122
-    },
-    "n_orders": 11,
-    "n_spend_trace": 0,
-    "orders_sha": "1cce80b53541f2ba",
-    "player": "br:killfinder",
-    "spend_trace_sha": "4f53cda18c2baa0c",
-    "kill_gate_stats": {
-     "due": 50,
-     "ran": 50,
-     "ran_event": 11,
-     "ran_sell": 0,
-     "found": 0,
-     "sent": 0,
-     "sent_sell": 0,
-     "pending": 0,
-     "pending_sent": 0,
-     "pending_dropped": 0
-    }
-   }
-  ],
-  "seed": 1,
-  "tick": 9600,
-  "until_round": 8,
-  "wall_s": 145.1
- },
- {
-  "digest": "56f2a9b395286dba9147028c10800e317ccadcd6515b2dca0e23f5f5e5499712",
-  "p0": "search:planner",
-  "p1": "meta",
-  "players": [
-   {
-    "by_kind": {
-     "place": 4,
-     "upgrade": 6,
-     "send": 80
-    },
-    "n_orders": 43,
-    "n_spend_trace": 134,
-    "orders_sha": "748e20201cc131a3",
-    "player": "search:planner",
-    "spend_trace_sha": "fcc2a01a049af3a4",
-    "kill_gate_stats": {
-     "due": 37,
-     "ran": 34,
-     "ran_event": 8,
-     "ran_sell": 0,
-     "found": 0,
-     "sent": 0,
-     "sent_sell": 0,
-     "pending": 0,
-     "pending_sent": 0,
-     "pending_dropped": 0
-    },
-    "spend_stats": {
-     "early_thinks": 2,
-     "early_skipped_plans": 0,
-     "early_no_fix": 0,
-     "early_plan_step": 0,
-     "race_checks": 0,
-     "race_won": 0,
-     "race_lost": 0,
-     "race_unresolved": 0,
-     "race_sent": 0,
-     "race_forks": 0,
-     "fix_needs": 1,
-     "fix_held": 0,
-     "fix_bought": 1,
-     "fix_dropped": 0,
-     "fix_expired": 0,
-     "curve_thinks": 2,
-     "curve_forks": 8,
-     "kill_holds": 0,
-     "kill_held": 0,
-     "kill_released": 0,
-     "kill_hold_dropped": 0,
-     "eco_held_fix": 0,
-     "eco_held_kill": 0,
-     "eco_held_danger": 41,
-     "eco_held_response": 10,
-     "eco_held_order": 0
-    }
-   },
-   {
-    "by_kind": {
-     "place": 4,
-     "upgrade": 6,
-     "send": 80
+     "upgrade": 5,
+     "send": 79
     },
     "player": "scripted:meta"
    }
   ],
   "seed": 1,
-  "tick": 7200,
-  "until_round": 7,
-  "wall_s": 170.4
+  "tick": 6600,
+  "until_round": 6,
+  "wall_s": 12.2
  }
 ]

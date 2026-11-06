@@ -2,6 +2,13 @@
  "version": 1,
  "name": "default",
  "doc": "The decision player's behaviour as of main b032ee7 (docs/ACTION_SPACE_SCOPING_2026-10-19.md section 2.1, branch act-behaviour): every parameter that decides what to do given the verdicts. Loaded by decision/behaviour.py into Behaviour.params (nested blocks flattened to dotted keys: 'plan_prior.speed_w'); the SearchConfig fields of the same names are pass-through aliases (behaviour.ALIASES). A weights file default.npz next to this one would hold numpy score functions per hook (none here: the cheap priors). Keys named doc / note are not part of the hash.",
+ "plan": {
+  "budget_forks": 320,
+  "horizon_ticks": 593,
+  "enact_ticks": 48,
+  "decision_period_ticks": 60,
+  "note": "the v2 planner (decision/plan/planner.py; docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §2 / §3): budget_forks = the spec §3 fork budget per decision (64 candidates x up to 5 branches); horizon_ticks = plan_timing.json horizon_ticks (the pro p50 gap between decision episodes, 285 pro replay matches); enact_ticks = the spec §3 first-step window (later steps at k x enact_ticks); decision_period_ticks = plan_timing.json decision_period_ticks (the re-plan period)"
+ },
  "arbiter": {
   "kind": "priority",
   "note": "decision/actions.py ARBITERS: 'priority' = today's seven rungs (DESIGN 'The spend decision')"

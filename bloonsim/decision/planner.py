@@ -1194,6 +1194,12 @@ def install_line(player: Any, line: Line, *, source: str = "", rushes: bool = Tr
     if not hasattr(player, "set_line"):
         raise ValueError(f"line=: player {getattr(player, 'name', player)!r} plays no line (a decision player spec "
                          f"is needed)")
+    if rushes and getattr(player, "rung_spend", True) is False and getattr(getattr(player, "scfg", None),
+                                                                           "planner_v2", False):
+        # [overhaul v2] a line played as a SCRIPT (its steps and scheduled rushes) is an opponent model: the decision
+        # player never plays a line step (the planner buys); the ``line=`` param builds a ScriptedBasePlayer
+        raise ValueError(f"install_line: {getattr(player, 'name', player)!r} is a planner_v2 decision player: a "
+                         f"scripted line is played by a ScriptedBasePlayer (eval.players line=)")
     lp = getattr(player, "line_planner", None)
     if lp is None:
         scfg = getattr(player, "scfg", None)

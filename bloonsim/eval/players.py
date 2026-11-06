@@ -475,7 +475,16 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
         raise ValueError(f"player param line={line_ref!r}: only on a decision-player (search) spec, without loadout=")
     if len(p) != len(spec.params):
         spec = dataclasses.replace(spec, params=tuple(sorted(p.items())))
-    inner = build_inner(spec, gd)
+    if line_ref is not None:
+        # [overhaul v2] a line played as a script (the proline opponent) is the scripted-base player with the preset:
+        # the decision player never plays a line step
+        from bloonsim.decision.config import preset
+        from bloonsim.decision.player import ScriptedBasePlayer
+
+        pre = str(p.get("preset", "default"))
+        inner = ScriptedBasePlayer(preset(pre), gd=gd, name=f"search:{pre.split(',', 1)[0] or 'default'}")
+    else:
+        inner = build_inner(spec, gd)
     if line_ref is not None:
         # the player plays that line with its scheduled rushes and brings its towers (``cfg.towers``: the
         # harness's loadout of this player, :func:`loadout`); a ``pro_full:`` line missing on disk is built first

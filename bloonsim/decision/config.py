@@ -313,6 +313,11 @@ class SearchConfig:
     #: the line is the map's searched line (decision/plans/<map>.json; else no line prior, ``lines.bot_line``)
     #: through ``planner.Planner``; False = the base config's build order (none for ``base`` "none") and eco policy
     planner: bool = False
+    #: [overhaul v2] the spend decision is the v2 planner (``decision.plan.planner.Planner``;
+    #: docs/decision/OVERHAUL_V2_2026-11-05.md): candidates forked on the engine under his branches, valued, the
+    #: invariants, one choice per decision. The rung arbiter was deleted: False raises at the first spend (the flag
+    #: is the log header's record only)
+    planner_v2: bool = True
 
     # ---- the margin and thinks-off self-play (branch train-macro; docs/training/MACRO.md, G4 plan §3.7) ----
     #: when periodic threat thinks run: "periodic" (``threat_period_s``, the skip rule: today's), "checkpoints"
