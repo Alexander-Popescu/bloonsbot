@@ -27,6 +27,15 @@ SESSION_FILES: dict[str, tuple[str, str]] = {
     "m11": ("e10_match11", "btdb_20261105_111911_mine_Arena_m1.btrace"),
     "m12": ("e10_match12", "btdb_20261105_131921_battle_sands_Arena_m1.btrace"),
     "m13": ("e10_match13_ceramic", "btdb_20261105_132955_swamp_Arena_m1.btrace"),
+    # overhaul v2 replay set (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §6)
+    "m14": ("e10_match14_ceramic", "btdb_20261105_145045_battle_sands_Arena_m1.btrace"),
+    "m15": ("e10_match15_ceramic", "btdb_20261105_155657_battle_sands_Arena_m1.btrace"),
+    "m16": ("e10_match16_ceramic", "btdb_20261105_172851_riverside_Arena_m1.btrace"),
+    "m17": ("e10_match17_ceramic", "btdb_20261105_180624_cards_Arena_m1.btrace"),
+    "m18": ("e10_match18_ceramic", "btdb_20261105_184417_wattle_resorts_Arena_m1.btrace"),
+    "m19": ("e10_match19_moab", "btdb_20261105_185204_cards_Arena_m1.btrace"),
+    "m20": ("e10_match20_ceramic", "btdb_20261105_192425_farmyard_Arena_m1.btrace"),
+    "m21": ("e10_match21_ceramic", "btdb_20261105_203241_supermonkey_Arena_m1.btrace"),
 }
 
 
@@ -84,6 +93,22 @@ POSITIONS: dict[str, NamedPosition] = dict([
     _p("m13", 13860, "r13 $3,438, three 2-0 farms, no sends on the field: farm 3-0 now"),
     _p("m13", 17700, "r16 $5,015: farm 3-0 now"),
     _p("m13", 26000, "r19 $9,884, one 3-0: the next 3-0 or wait 4-0, never hold"),
+    # the overhaul v2 acceptance list (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §6)
+    _p("m14", 24072, "r20 $2,653, 1xBFB $2,500 'robust' taken down by his Buccaneer: not the BFB, the 3-0 farm"),
+    _p("m14", 31475, "r23 $1,718, '0 of 103', 3 BFBs crossing: H = T_blimp, a surviving compound else latest death"),
+    _p("m15", 36856, "r26 $14,264, 'dead' on natural rounds, 0 lost in truth: hold alive; 1xZOMG above the 4-0 farm"),
+    _p("m15", 41110, "r28 $14,118, $25k idle: hold alive; 1xZOMG robust kill above the 4-0 farm"),
+    _p("m18", 7801, "r7 $369, $450 Engineer need dropped on one frame: the Engineer tier, never eco"),
+    _p("m18", 7861, "r7 eco $325 bought while the hold loses 25 > 10 (58 lost): the cheapest worst-branch holder"),
+    _p("m19", 2686, "r2 Ace sold and re-placed ($340 burnt): (b) refuses the re-placement; the Ace's tier"),
+    _p("m19", 2970, "r2 Ace sold and re-placed again: (b) refuses the re-placement; the Ace's tier"),
+    _p("m19", 7227, "r6 $464, farm 1-0 $400 under a failing scan (loses 17): hold / free targeting, not the farm"),
+    _p("m19", 8704, "r7 $484, sell Chipper #492 + new Ace over up:Bloonc#534 0->10 + tgt: (e) refuses the Ace"),
+    _p("m21", 9759, "r8 farms 1/2 vs p50 2/3, Apprentice #3 from meta.json: (a) / (e) refuse; the farm"),
+    _p("m21", 11881, "r10 farms 3/3 vs p50 2/4, Apprentice #4 from the schedule: (a) / (e) refuse; the farm tier"),
+    _p("m21", 13735, "r13 farms 3/4 vs p50 1/6, non-farm 5 >= p75 5, Chipper #2: (a) / (e) refuse; the farm tier"),
+    _p("m21", 25741, "r21 $3,151, new:Bloonchi $600 vs 2xLead+c+r: Dragon's Breath on #140 ($2,600): (e)"),
+    _p("m21", 26570, "r22 ~$2,410, 2xBFBGroup1 on our field, 'no fix', 141 lost: farm sales + Dragon's Breath"),
 ])
 
 
