@@ -316,6 +316,20 @@ def _transaction(c: Candidate, d: Decision, ctx: SearchContext, token: str) -> A
 # the decision
 # ------------------------------------------------------------------------------------------------------------------
 
+def _p1_lives(e: Evaluation) -> float:
+    """The mean of our lives at the end of the candidate's P1 forks (0 without one)."""
+    xs = [int(o.ours.lives) for o in e.outcomes if o.branch.kind == "p1" and not o.error and o.ours is not None]
+    return float(sum(xs)) / len(xs) if xs else 0.0
+
+
+def _lethal_rank(c: Candidate) -> int:
+    if is_fix(c):
+        return 0
+    if c.kind == "defence":
+        return 1
+    return 3 if c.kind == "attack" else 2
+
+
 def threat_of(hold: Evaluation | None, ctx: SearchContext) -> dict[str, Any]:
     """The decision's threat (2026-11-09): the hold's future-death risk > :data:`THREAT_PDF` or a rush of his on our
     field (``ctx.cache["rush_on_field"]``, the player's: a non-eco wave seen on our track within its window)."""
@@ -463,7 +477,11 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
         kept, refusals = invariants(pool_, ctx, st, passing=[e for e in pool_ if e.p1_ok], lethal=True)
         if kept:
             # proof_fixes2 B: the response minimising P1's death probability sum_i p_i x P(death_i)
-            chosen = min(kept, key=lambda e: (float(e.verdict.p_death), float(e.verdict.leak_p50),
+            # 2026-11-09 (g1 interchange r6: every candidate read P(death) 0.0439, the leak bins tied at 80, and the
+            # best score was a $384 send): ties go to the most lives our P1 forks keep, then a tower answer, then
+            # a free defence, then the rest, attacks last
+            chosen = min(kept, key=lambda e: (round(float(e.verdict.p_death), 4), -_p1_lives(e),
+                                              _lethal_rank(e.candidate), float(e.verdict.leak_p50),
                                               float(e.verdict.leak_p90), -float(e.score), e.candidate.id))
         else:
             chosen = hold

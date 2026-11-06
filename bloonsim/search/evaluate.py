@@ -853,7 +853,7 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
     # band row with the defender-family discount) >= P3_MIN, (c) EV > 0
     atk = attack_ev(c, outs, ctx, calib, p_ev) if kills else {}
     p3_ok = bool(kills) and bool(atk.get("all_kill")) and p_ev >= P3_MIN and float(atk.get("ev", 0.0)) > 0.0
-    p_death, rows = death_prob(valid, ctx, calib)
+    p_death, rows = death_prob(valid, ctx, calib, attack=c.plan is not None)
     p1_ok = p_death <= P1_MAX_DEATH + 1e-12
     v = Verdict(p_over_tol=float(max(povers)), leak_p50=float(max(p50s)), leak_p90=leak90, p_kill_ev=p_ev,
                 p_kill_min=p_min, p_death=p_death, p1_rows=rows, p_death_future=future_death(valid, ctx, calib),
@@ -953,7 +953,27 @@ def lives_floor(lives: int) -> int:
     return max(1, int(f))
 
 
-def death_prob(valid: Sequence[Outcome], ctx: SearchContext, calib: Calibration) \
+def natural_death(valid: Sequence[Outcome], ctx: SearchContext, calib: Calibration) -> float | None:
+    """P(death | no rush) of a candidate's belief forks on OUR field (the natural rounds, the ``natural`` survive
+    table); None without one."""
+    ours0 = int(ctx.state.players[int(ctx.me)].lives)
+    need = max(1, ours0 - lives_floor(ours0) + 1)
+    nat = []
+    for o in valid:
+        if o.branch.kind != "belief" or o.error or o.ours is None:
+            continue
+        f = max(0, ours0 - int(o.ours.lives))
+        p = float(calib.p_real_ge("survive", int(ctx.round), "natural", f, need))
+        if o.truncated:
+            p = min(1.0, p + 0.5 * min(1.0, float(o.rem_rbe) / max(1.0, float(o.ours.lives))))
+        nat.append((max(0.0, float(o.branch.weight)), p))
+    if not nat:
+        return None
+    tw = sum(w for w, _ in nat)
+    return (sum(w * p for w, p in nat) / tw) if tw > 0 else max(p for _, p in nat)
+
+
+def death_prob(valid: Sequence[Outcome], ctx: SearchContext, calib: Calibration, *, attack: bool = False) \
         -> tuple[float, tuple[tuple[str, float, float], ...]]:
     """P1's death probability (proof_fixes2 B): ``sum_i p_i x P(death_i) + p_none x P(death | no rush) + p_drop x
     max_i P(death_i)``; P(death) of a fork = P(real lives at H < :func:`lives_floor` | the fork's leak bin) (the
@@ -990,6 +1010,11 @@ def death_prob(valid: Sequence[Outcome], ctx: SearchContext, calib: Calibration)
     nat = [(max(0.0, float(o.branch.weight)), pd(o, "natural")) for o in valid if o.branch.kind == "belief"]
     tw = sum(w for w, _ in nat)
     p_nat = (sum(w * p for w, p in nat) / tw) if tw > 0 else (max(p for _, p in nat) if nat else 0.0)
+    if attack:
+        # 2026-11-09 (g9 park r13): an attack's belief forks run on HIS field, where our lives never move, so its
+        # no-rush death read 0 and the lethal pick sent rushes while the natural rounds killed us (P(death) 0.06 vs
+        # the hold's 0.37 on the same board): the no-rush mass reads the hold's natural rounds
+        p_nat = float(ctx.cache.get(("hold_p_nat", int(ctx.tick)), p_nat) or 0.0)
     p_none = float(dist["p_none"]) if "p_none" in dist else max(0.0, 1.0 - sum(p for _k, p, _d in rows))
     p_drop = float(dist.get("p_drop", 0.0) or 0.0)
     worst = max([d for _k, _p, d in rows] + [p_nat])
@@ -1157,6 +1182,9 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
                 res.get((cands[i].id, b.key)) or Outcome(b, None, None, int(ctx.tick), 0, None, error="missing")
                 for b in plan.get(i, ()))
             ctx.cache[("hold_his_spend", int(ctx.tick))] = hold_his_spend(h_outs, ctx)
+            pn = natural_death([o for o in h_outs if o is not None and not o.error], ctx, calib)
+            if pn is not None:
+                ctx.cache[("hold_p_nat", int(ctx.tick))] = float(pn)
             break
     out: dict[int, Evaluation] = {}
     for i in order:

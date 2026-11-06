@@ -300,6 +300,23 @@ def test_threat_reserve_keeps_the_cheapest_fix(gd, monkeypatch):
     assert d.chosen.candidate.id != ECO.id
 
 
+def test_attack_reads_the_holds_natural_death(gd):
+    """2026-11-09 (g9 park r13): an attack's belief forks run on his field (our lives never move there); its no-rush
+    death reads the hold's natural rounds, so a send never looks safer than the hold on a board the rounds kill."""
+    atk = _rush()
+
+    def fn(c, b):
+        if c.kind == "attack":
+            return _side(), _side(lives=120)
+        return _side(10), _side()  # the natural rounds take our board to 10 lives
+
+    d = _decide(gd, [hold_candidate(), atk], fn)
+    by = {e.candidate.id: e for e in d.evaluations}
+    assert by["hold"].verdict.p_death > 0.5
+    assert by[atk.id].verdict.p_death == pytest.approx(by["hold"].verdict.p_death)
+    assert d.how == "lethal" and d.chosen.candidate.kind != "attack", d.lines
+
+
 def test_eco_chain_burst_is_the_pro_run_length():
     from bloonsim.search.candidates import pro_burst_size
 
