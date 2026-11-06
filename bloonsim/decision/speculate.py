@@ -119,9 +119,10 @@ def board_hash(towers: Any) -> int:
     """A hash of a board (type, tiers / path, position per tower; order-free); 0 for none."""
     if not towers:
         return 0
-    try:
+    try:  # [W2 belief fix 2] aircraft are not towers (a flying plane's position changed the hash every tick)
         rows = sorted((str(getattr(t, "type_name", "")), int(getattr(t, "p1", 0) or 0), int(getattr(t, "p2", 0) or 0),
-                       int(getattr(t, "x", 0) or 0), int(getattr(t, "y", 0) or 0)) for t in towers)
+                       int(getattr(t, "x", 0) or 0), int(getattr(t, "y", 0) or 0)) for t in towers
+                      if getattr(t, "kind", "tower") != "aircraft")
     except TypeError:
         return 0
     return hash(tuple(rows))

@@ -1420,7 +1420,8 @@ class AsyncExecutor:
         if isinstance(action, CollectAt):  # [live-collect-now] the collect lane: ahead of every queued order
             self._put_collect(t)
             return t
-        hi = self._live_higher(t)
+        # [W8] a decision-paced order (``gap_s``: a transaction's step) is never superseded, whatever is queued
+        hi = self._live_higher(t) if t.gap_s is None else None
         if hi is not None:  # [react-scan-first] the fix's copy of this target is queued / running: it stays
             self._drop(t, f"superseded by {getattr(hi.urgency, 'why', '')} order seq {hi.seq} at submit "
                           f"({' '.join(str(k) for k in t.key)})")
@@ -1802,7 +1803,9 @@ class AsyncExecutor:
         # [e10_match11] a purchase is never stale either: superseded (below) or refused by its plan on the newest
         # frame at click time (``_replan_if_old``), never by age alone (farms 3.98 / 5.69 s, Eco Boost 5.92 / 8.25 s
         # stale behind the routine send chain; the stale rule stays for sends: an old eco send is pointless)
-        if paced and self.max_age_s is not None and not survival and not is_purchase(t.action):
+        # [W8] a decision-paced order (``gap_s``: a transaction's step) is never stale: the transaction's own deadline
+        # (``live.transaction``) judges it, and only an explicit cancel stops it
+        if paced and self.max_age_s is not None and not survival and not is_purchase(t.action) and t.gap_s is None:
             late = self.pacer.lateness()
             if late > self.max_age_s:
                 age = "" if t.t_decision is None else \

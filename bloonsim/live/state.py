@@ -127,13 +127,54 @@ def _memory_vis() -> "VisibilityConfig":
     return memory_visibility()
 
 
-def state_from_importer(importer: Any, player: int, since_tick: int, *, fork_config: dict[str, Any] | None = None,
-                        base: bool = True) -> GameState:
-    """The memory state: the Observation of ``player`` on the importer's ``MatchState`` (``VisibilityConfig
-    .memory()``) and, with ``base``, its fork base (:func:`fork_base` with ``fork_config``)."""
+def _his_abilities(ms: Any, gd: Any, side: int, towers: Any) -> Any:
+    """[W2 belief fix 5] The opponent's ``TowerView.ability_ready`` from his towers' own weapon state (the importer
+    writes both slots' weapon phase / timer: ``Importer._weapon_runtime``), as ours (``abilities.ability_status``)."""
+    if towers is None:
+        return None
+    from bloonsim.engine.abilities import ability_status
+
+    out = []
+    side_towers = ms.sides[side].towers
+    for tv in towers:
+        t = side_towers.get(tv.id)
+        ready: tuple[tuple[int, float], ...] = ()
+        if t is not None and tv.kind == "tower":
+            try:
+                ready = tuple((int(s), float(v)) for s, v in ability_status(ms, gd, t))
+            except Exception:  # noqa: BLE001 - a tower the data cannot resolve: no abilities listed
+                ready = ()
+        out.append(replace(tv, ability_ready=ready))
+    return tuple(out)
+
+
+def memory_observation(importer: Any, player: int, since_tick: int) -> "Observation":
+    """The live Observation of ``player`` (``build_observation`` on the importer's state, memory visibility) with the
+    W2 belief fixes the engine's builder cannot make from a plain ``MatchState``:
+
+    * ``opponent.cash`` = :meth:`Importer.cash_estimate` (the last net tick's value corrected by his purchases,
+      sends and sells seen since and the mirror's payouts, fix 3) instead of the raw net-tick value;
+    * ``opponent_board.towers[*].ability_ready`` from his towers' weapon state (fix 5; the builder lists None)."""
     from bloonsim.match.observation import build_observation
 
     obs = build_observation(importer.ms, importer.gd, int(player), _memory_vis(), int(since_tick))
+    opp = 1 - int(player)
+    est = getattr(importer, "cash_estimate", None)
+    changes: dict[str, Any] = {}
+    if callable(est) and obs.opponent.cash is not None and importer.net_seen[opp] is not None:
+        changes["opponent"] = replace(obs.opponent, cash=float(est(opp)))
+    ob = obs.opponent_board
+    if ob.towers is not None:
+        changes["opponent_board"] = replace(ob, towers=_his_abilities(importer.ms, importer.gd, opp, ob.towers))
+    return replace(obs, **changes) if changes else obs
+
+
+def state_from_importer(importer: Any, player: int, since_tick: int, *, fork_config: dict[str, Any] | None = None,
+                        base: bool = True) -> GameState:
+    """The memory state: the Observation of ``player`` on the importer's ``MatchState`` (``VisibilityConfig
+    .memory()``, :func:`memory_observation`) and, with ``base``, its fork base (:func:`fork_base` with
+    ``fork_config``)."""
+    obs = memory_observation(importer, int(player), int(since_tick))
     return GameState(obs, fork_base(importer, fork_config) if base else None)
 
 

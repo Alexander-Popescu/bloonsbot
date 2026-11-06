@@ -27,7 +27,7 @@ ROW_ADDITIONS = ("think_mode", "round", "send_t_source", "thinks_launched", "thi
 ACT_FIELDS = ("seq", "decision", "decision_id", "tick", "early", "kind", "action", "t_submit", "t_first_input",
               "t_last_input", "t_verified", "verify_tick", "verify_source_t", "ok", "reason", "attempts", "dry_run")
 RHS = "ActivatePower(power='TrackPower_RedHotSpikes', x=120.0, y=200.0, target_tower_id=None)"
-WINDOWS = ("loop_act", "frame_age_ring", "frame_age_file", "think_late", "event_think_late", "r4_reaction",
+WINDOWS = ("root_wall", "tx_submit_to_input", "tx_burst_10", "frame_age_ring", "frame_age_file", "think_late", "event_think_late", "r4_reaction",
            "r8_13_reaction", "r8_13_sell_upgrade", "r18_fix", "r18_rhs", "r20_24_cash")
 
 
@@ -191,7 +191,9 @@ def planted() -> Planted:
 def test_budgets_file_holds_every_window_of_the_spec():
     b = B.load_budgets()
     assert tuple(b.ids) == WINDOWS
-    expect = {"loop_act": (None, "all", "think_ms", 95, 100), "frame_age_ring": (None, "all", "frame_age_ms", 95, 50),
+    expect = {"root_wall": (None, "all", "think_ms", 95, 1500),
+              "tx_submit_to_input": (None, "actuation", "submit_to_input_ms", 95, 1000),
+              "tx_burst_10": (None, "bursts:10", "burst_ms", 95, 2500), "frame_age_ring": (None, "all", "frame_age_ms", 95, 50),
               "frame_age_file": (None, "all", "frame_age_ms", 95, 1600),
               "think_late": (None, "periodic_thinks", "late_ticks", 95, 0),
               "event_think_late": (None, "event_thinks", "late_ticks", 95, 6),
@@ -242,7 +244,9 @@ def test_all_windows_pass_on_the_base_log(planted):
     rep = planted.report()
     assert rep.ok, rep.markdown()
     st = {w.id: w.status for w in rep.windows}
-    assert st == {**{w: "ok" for w in WINDOWS}, "frame_age_file": "n/a"}, rep.markdown()
+    tx = {k: st[k] for k in ("tx_submit_to_input", "tx_burst_10")}  # [W8] few planted actuation rows: ok or n/a
+    assert set(tx.values()) <= {"ok", "n/a"}, rep.markdown()
+    assert st == {**{w: "ok" for w in WINDOWS}, "frame_age_file": "n/a", **tx}, rep.markdown()
     # the values the windows judged
     assert rep.window("r4_reaction").n == 1 and rep.window("r4_reaction").value == pytest.approx(250.0)
     assert rep.window("r8_13_reaction").value == pytest.approx(300.0)
@@ -255,9 +259,9 @@ def test_all_windows_pass_on_the_base_log(planted):
     assert rep.window("frame_age_file").note.startswith("file channel only")
 
 
-def _overrun_loop_act(p: Planted) -> None:
+def _overrun_root_wall(p: Planted) -> None:
     for r in p.rows[:4]:  # 4 of 46 rows (> 5 %)
-        r["think_ms"] = 150.0
+        r["think_ms"] = 2000.0
 
 
 def _overrun_frame_age_ring(p: Planted) -> None:
@@ -299,7 +303,7 @@ def _overrun_cash(p: Planted) -> None:
     p.records[-1]["state"]["me"]["cash"] = 500.0  # a 600 $ purchase with 500 $ in round 22
 
 
-OVERRUNS = {"loop_act": _overrun_loop_act, "frame_age_ring": _overrun_frame_age_ring,
+OVERRUNS = {"root_wall": _overrun_root_wall, "frame_age_ring": _overrun_frame_age_ring,
             "think_late": _overrun_think_late, "event_think_late": _overrun_event_think_late,
             "r4_reaction": _overrun_r4, "r8_13_reaction": _overrun_r8_13, "r8_13_sell_upgrade": _overrun_sell_upgrade,
             "r18_fix": _overrun_fix, "r18_rhs": _overrun_rhs, "r20_24_cash": _overrun_cash}
@@ -329,9 +333,9 @@ def test_every_window_has_a_planted_overrun():
 
 
 def test_worst_decision_ids(planted):
-    _overrun_loop_act(planted)
+    _overrun_root_wall(planted)
     planted.rows[2]["think_ms"] = 400.0
-    w = planted.report().window("loop_act")
+    w = planted.report().window("root_wall")
     assert w.worst[0] == ("t1012", 400.0) and len(w.worst) == 5
     assert {d for d, _ in w.worst[:4]} == {"t1000", "t1006", "t1012", "t1018"}
     _overrun_cash(planted)
@@ -343,13 +347,13 @@ def test_worst_decision_ids(planted):
 # min_n, modelled, older logs, unverified actions
 # ------------------------------------------------------------------------------------------------------------------
 def test_min_n_gives_n_a(planted):
-    planted.rows = planted.rows[30:]  # 16 rows: below loop_act's min_n 20; only 10 periodic thinks left
+    planted.rows = planted.rows[30:]  # 16 rows: below root_wall's min_n 20; only 10 periodic thinks left
     rep = planted.report()
-    for wid in ("loop_act", "frame_age_ring", "think_late"):
+    for wid in ("root_wall", "frame_age_ring", "think_late"):
         w = rep.window(wid)
         assert w.status == "n/a" and w.value is None and "min_n" in w.note, (wid, w)
-    _overrun_loop_act(planted)
-    assert planted.report().window("loop_act").status == "n/a"  # too few samples to judge, not a failure
+    _overrun_root_wall(planted)
+    assert planted.report().window("root_wall").status == "n/a"  # too few samples to judge, not a failure
     assert planted.report().ok
 
 
@@ -406,7 +410,7 @@ def test_logs_before_the_g3_fields(planted):
     # send -> first issue 50 ms, then the last verify 1.2 s - (issue at 300.05 s) after the first submit
     assert su.status == "ok" and su.value == pytest.approx(50.0 + 1000.0 * (301.2 - 300.05))
     assert rep.window("r20_24_cash").status == "ok"
-    assert rep.window("loop_act").status == "ok"
+    assert rep.window("root_wall").status == "ok"
 
 
 def test_unverified_armed_action_fails(planted):
@@ -488,7 +492,7 @@ def test_cli_exit_code(planted, tmp_path, capsys):
             "--out", str(out)]
     assert B.main(args) == 0
     assert json.loads(out.read_text())["ok"] is True
-    assert "| loop_act |" in capsys.readouterr().out
+    assert "| root_wall |" in capsys.readouterr().out
     _overrun_r4(planted)
     d2 = tmp_path / "bad"
     d2.mkdir()
@@ -583,8 +587,8 @@ def test_end_to_end_on_the_synthetic_loop_logs(gd, tmp_path, capsys):
     assert rep["inputs"]["latency_rows"] == summary["decisions"] and rep["inputs"]["joined"] >= 1
     assert rep["inputs"]["unjoined_records"] == 0 and rep["map"] == "park"
     by = {w["id"]: w for w in rep["windows"]}
-    assert by["loop_act"]["n"] == summary["decisions"]
+    assert by["root_wall"]["n"] == summary["decisions"]
     # round 8, no actuation log: whatever reaction windows apply are modelled
     for wid in ("r8_13_reaction", "r8_13_sell_upgrade"):
         assert by[wid]["n"] == 0 or by[wid]["modelled"], by[wid]
-    assert "| loop_act |" in capsys.readouterr().out
+    assert "| root_wall |" in capsys.readouterr().out

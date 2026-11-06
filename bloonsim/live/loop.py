@@ -344,6 +344,8 @@ class DecisionRequest:
     guard_refused: int = 0  # [overhaul v2] actions the enactor guard refused (no valid plan token)
     guard_farm: int = 0  # [overhaul v2] eco placements / tiers submitted without a token (farms first: exempt)
     guard_notes: list[str] = field(default_factory=list)  # [overhaul v2] the guard's notes of this decision
+    tx: str | None = None  # [W8] the transaction this decision started (live.transaction)
+    tx_held: str | None = None  # [W8] the transaction not started: one was running (never superseded)
 
     @property
     def state(self) -> GameState:
@@ -1056,7 +1058,7 @@ class LiveLoop:
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
                  warm_up: bool = True, think_mode: str | None = None, aim: Any = None,
                  screen_probe: Any = None, refuse_decisions: int = REFUSE_DECISIONS,
-                 stop_fn: Callable[[], str | None] | None = None) -> None:
+                 stop_fn: Callable[[], str | None] | None = None, transactions: bool | None = None) -> None:
         self.feed = feed
         self.player = player
         #: [dec-reactions] ``fn() -> reason | None``: while it returns a reason nothing is submitted (the
@@ -1084,6 +1086,22 @@ class LiveLoop:
             self._probe = ScreenProbeEnactor(self.enactor, self.screen_probe)
             self.enactor = self._probe
         self.actuator = self.enactor  # the old name
+        #: [W8] the transactional enactor (``live.transaction.Runner``): every decision's paced actions go out as one
+        #: transaction, never re-issued or superseded by the next decision (:meth:`_act`). ``transactions`` None:
+        #: on when the enactor takes the decision's gap (``MemoryEnactor`` live), off for the test doubles (the old
+        #: per-action ``_issue`` path, kept importable)
+        self._tx_lock = threading.Lock()
+        self.tx_runner: Any = None
+        use_tx = _takes_gap(self.enactor) if transactions is None else bool(transactions)
+        if use_tx:
+            from bloonsim.live.transaction import Runner
+
+            self.tx_runner = Runner(self.enactor, self.clock,
+                                    ticks_per_s=TICKS_PER_SECOND * float(getattr(feed, "speed", 1.0) or 1.0),
+                                    log=self._tx_note)
+        self.tx_started = 0
+        self.tx_held = 0
+        self.tx_steps: list[Any] = []  # every final StepResult
         #: refused (kind, target) -> the last decision seq it is held back for (:meth:`on_results`)
         self.refuse_decisions = max(0, int(refuse_decisions))
         self._refused: dict[tuple[str, Any], int] = {}
@@ -1322,7 +1340,98 @@ class LiveLoop:
     def _issue_early(self, actions: Sequence[Any]) -> None:
         req = self._running
         if req is not None:
-            self._issue(actions, req, True)
+            if self.tx_runner is not None:  # [W8] an early order is a transaction too (never superseded)
+                req.early += len(actions)
+                self._act(actions, req, {})
+            else:
+                self._issue(actions, req, True)
+
+    def _tx_note(self, line: str) -> None:
+        with self._res_lock:
+            self.result_notes.append(line)
+
+    def _act(self, actions: Sequence[Any], req: DecisionRequest, info: Mapping[str, Any]) -> None:
+        """[W8] A decision's actions: collects and the hand aim (``transaction.UNPACED_KINDS``) through
+        :meth:`_issue`; every other action, after the stop rule, the enactor guard and the refusal hold-back of
+        :meth:`_issue`, as ONE transaction (``info["transaction"]`` when the decision built it, else
+        ``transaction.transaction_of`` with the kill burst's gaps, ``info["burst"]``) started on :attr:`tx_runner`
+        only while it is idle: a running transaction is never re-issued or superseded (the decision's
+        transaction is held, ``req.tx_held``, one ``tx: held`` note); ``info["tx_cancel"]`` (a reason: the root's P1 /
+        P3 verdict flipped) cancels the running one first. Without a runner: :meth:`_issue` for everything."""
+        info = info if isinstance(info, Mapping) else {}
+        if self.tx_runner is None:
+            self._issue(actions, req, False, burst=info.get("burst"), tags=info.get("urgency"))
+            return
+        from bloonsim.live.transaction import UNPACED_KINDS, Transaction, transaction_of
+
+        tags = info.get("urgency")
+        if tags is None or len(tags) != len(actions):
+            src = getattr(getattr(self, "player", None), "urgency_of", None)
+            tags = [src(a) for a in actions] if callable(src) else [None] * len(actions)
+        loose = [(a, t) for a, t in zip(actions, tags) if type(a).__name__ in UNPACED_KINDS]
+        paced = [(a, t) for a, t in zip(actions, tags) if type(a).__name__ not in UNPACED_KINDS]
+        if loose:
+            self._issue([a for a, _t in loose], req, False, tags=[t for _a, t in loose])
+        tx = info.get("transaction")
+        if not isinstance(tx, Transaction) and not paced:
+            return
+        tick = int(req.obs.tick)
+        why = self._stop_reason(req.obs)
+        if why is not None:
+            self._issue([a for a, _t in paced] or [s.action for s in tx.steps], req, False)  # counts the stop
+            return
+        tps = TICKS_PER_SECOND * float(getattr(self, "speed", 1.0) or 1.0)
+        if not isinstance(tx, Transaction):
+            gaps: list[Any] = [None] * len(paced)
+            if info.get("burst"):
+                from bloonsim.live.enact import burst_gaps
+
+                gaps = burst_gaps([a for a, _t in paced], info["burst"], ticks_per_s=tps)
+            keep, kgaps, ktags = [], [], []
+            for (a, tag), g in zip(paced, gaps):
+                verdict = _guard_verdict(a, req.obs)
+                if verdict == "refused":
+                    self._guard_refuse(a, req, tick)
+                    continue
+                if verdict == "farm":
+                    req.guard_farm = int(getattr(req, "guard_farm", 0) or 0) + 1
+                if self._held_back(a, req.seq):
+                    req.held += 1
+                    continue
+                keep.append(a)
+                kgaps.append(g)
+                ktags.append(tag)
+            if not keep:
+                return
+            tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps)
+        else:
+            ktags = [None] * len(tx.steps)
+        with self._tx_lock:
+            run = self.tx_runner.active()
+            cancel = info.get("tx_cancel")
+            if run is not None and cancel:
+                self.tx_runner.cancel(run.id, str(cancel))
+                run = self.tx_runner.active()
+            if self.tx_runner.busy():
+                req.tx_held = tx.id
+                self.tx_held += 1
+                if run is not None and getattr(self, "_tx_held_note", None) != run.id:
+                    self._tx_held_note = run.id
+                    self._tx_note(f"t{tick} d{req.seq} tx: held {tx.id} behind running {run.id}")
+                return
+            tag_fn = getattr(self.enactor, "tag", None)
+            t_src = getattr(req, "t_frame_source", None)
+            frame_age = 0.0 if t_src is None else max(0.0, self.clock() - float(t_src))
+            for st, tag in zip(tx.steps, ktags):
+                mark = _urgency_mark(tag, tick, tps, frame_age)
+                if callable(tag_fn) and mark is not None:
+                    tag_fn(st.action, mark)
+                if mark is not None and mark["urgency"] == "urgent":
+                    req.urgent_n = int(getattr(req, "urgent_n", 0) or 0) + 1
+            self.tx_runner.start(tx, req.obs)
+            self.tx_started += 1
+        req.tx = tx.id
+        req.issued.append(self.clock())
 
     def _actuator_idle(self) -> bool:
         return int(self.enactor.pending()) == 0
@@ -1404,9 +1513,8 @@ class LiveLoop:
             if armed:
                 self.forks.disarm()
         t1 = c()
-        if acts:
-            self._issue(acts, req, False, burst=info.get("burst") if isinstance(info, dict) else None,
-                        tags=info.get("urgency") if isinstance(info, dict) else None)
+        if acts or (isinstance(info, dict) and info.get("transaction") is not None):
+            self._act(acts, req, info if isinstance(info, dict) else {})
         ms = 1000.0
         row: dict[str, Any] = {
             "seq": req.seq, "decision_id": info.get("decision_id", f"t{int(req.obs.tick)}"),
@@ -1428,6 +1536,7 @@ class LiveLoop:
             "pool": info.get("pool"), "enact": self._take_result_rows(), "held": req.held,
             "stopped": req.stopped, "urgent": req.urgent_n,
             "guard_refused": req.guard_refused, "guard_farm": req.guard_farm, "guard": list(req.guard_notes),
+            "tx": req.tx, "tx_held": req.tx_held,
         }
         if req.preempted:
             row["overrun_ms"] = None  # the deadline was moved to the send: no budget to overrun
@@ -1487,7 +1596,12 @@ class LiveLoop:
         self.last_tick = tick
         self._anchor = (tick, float(st.t_capture_start))
         self.enactor.observe(st)
-        self.on_results(self.enactor.poll())
+        polled = self.enactor.poll()
+        self.on_results(polled)
+        if self.tx_runner is not None:  # [W8] verify / deadline / pace the running transaction on this frame
+            with self._tx_lock:
+                self.tx_steps.extend(self.tx_runner.on_frame(obs, polled))
+                self.tx_steps.extend(self.tx_runner.poll())
         if self._heads is None:  # a head of unknown first tick (an interval spawn modifier, M6) is new once
             from bloonsim.decision.reactions import IntervalHeads
 
@@ -1648,6 +1762,11 @@ class LiveLoop:
                "behind_real_time_wall": bool(self.realtime and wall > trace_s + 2.0),
                "spot_margin": _spot_margin(self.player),
                "sends_seen": self.sends_seen, "loop_frame_ms": dist(self.frame_ms),
+               "transactions": None if self.tx_runner is None else {
+                   "started": self.tx_started, "held": self.tx_held,
+                   "steps": {k: sum(1 for r in self.tx_steps if r.status == k) for k in ("ok", "failed", "cancelled")},
+                   "submit_to_input_ms": dist([1000.0 * (r.t_input - r.t_submit) for r in self.tx_steps
+                                               if r.t_input is not None])},
                "warm_up_ms": self.warm_up_ms, "warm_up_error": self.warm_up_error,
                "warm_player_ms": self.warm_player_ms, "warm_pool_ms": self.warm_pool_ms,
                "warm_pool_workers_ms": self.warm_pool_workers_ms, **self.log.summary()}

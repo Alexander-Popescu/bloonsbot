@@ -1594,7 +1594,19 @@ def main(argv: Sequence[str] | None = None, *, opener: Callable[..., Any] | None
     """The command (module docstring). ``practice_game``: ``practice.PracticeGame.launch`` (tests pass a fake
     game's); ``session(a, game, out, report, opener=, window_finder=, on_row=) -> rc``: :func:`run_bench_session`
     (tests pass one on a fake feed and actuator); ``ui_tree``: the ``--ui`` tree factory (``names=`` -> a tree;
-    default ``live.run.LazyUITree``)."""
+    default ``live.run.LazyUITree``).
+
+    ``enact_bench.py tx|acts|replay|belief ...``: the offline benches of ``tools/transaction_bench.py`` (the recorded
+    sessions' act logs and traces; nothing launches the game)."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("tx", "acts", "replay", "belief"):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("transaction_bench", Path(__file__).with_name(
+            "transaction_bench.py"))
+        mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        return int(mod.main(args))
     from bloonsim.live import practice as PR
     from bloonsim.live.run import new_session_id, ui_game
 
