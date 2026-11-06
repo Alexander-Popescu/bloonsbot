@@ -2005,6 +2005,51 @@ def farm_yields(p: Any, obs: "Observation") -> bool:
     return True
 
 
+def farm_tier_waits(p: Any, obs: "Observation") -> bool:
+    """[E10 match 19 t7227] The farm tier / farm #2+ wait while the scan of the real field does not hold (the two
+    scans: the defence for the field now comes first; farms first applies while the field holds). e10_match19_moab
+    r6: 'scan: field 82 bloons RBE 178; the board loses 17 of 137 lives -> searching' (tolerance 15), 'econ_no_yield'
+    (no fix purchase yet), yet 'farm.first: upgrade BananaFarm#857 path 0 $400' spent the cash; the scan's answer
+    (Ace 2-x $500, loses 0 vs 17, t7314) was unaffordable at $124, the $250 Chipper tier refused insufficient_cash at
+    t7435, the Ace tier only at t8517 into his second rush (90 lives). Waits when the latest forecast fails or dies
+    (:func:`scan_freezes_eco`), or, the scan on, no forecast holds (:func:`scan_holds_field` None: none / stale /
+    lives lost since) while sends are on our field (``_field_danger``). No scan at all: as before. One ``farm.first:
+    tier waits: ...`` line per round, ``spend_stats["farm_first_tier_waits"]``. Behaviour key ``farm.tier_scan``
+    (absent: follows ``farm.yield_lethal``, then ``farm.first``; on in pro.json)."""
+    b = getattr(p, "behaviour", None)
+    if b is None:
+        return False
+    on = b.get("farm.tier_scan", None)
+    if on is None:
+        on = b.get("farm.yield_lethal", None)
+    if not bool(b.get("farm.first", False) if on is None else on):
+        return False
+    why = ""
+    cur = getattr(p, "_scan", None)
+    try:
+        if scan_freezes_eco(p):
+            lost, lives, tol = int(cur.lost), int(cur.lives), int(cur.max_loss)
+            if bool(cur.dead):
+                at = f", dead at t{int(cur.death_tick)}" if cur.death_tick is not None else ""
+                why = f"the scan is lethal (loses {lost} of {lives}{at}, tolerance {tol})"
+            else:
+                why = f"the scan fails (loses {lost} of {lives}, tolerance {tol})"
+        else:
+            scan_on, danger = getattr(p, "_scan_on", None), getattr(p, "_field_danger", None)
+            if (callable(scan_on) and bool(scan_on()) and callable(danger) and scan_holds_field(p, obs) is None
+                    and not (cur is not None and getattr(cur, "failing", False)) and bool(danger(obs))):
+                why = "no holding scan while his sends are on our field"
+    except Exception:  # noqa: BLE001 - a stub player without the scan: the farm rules as before
+        return False
+    if not why:
+        return False
+    rule_note(p, obs, "farm.first", f"tier waits: {why}", per_round=True)
+    st = getattr(p, "spend_stats", None)
+    if isinstance(st, dict):
+        st["farm_first_tier_waits"] = st.get("farm_first_tier_waits", 0) + 1
+    return True
+
+
 def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> bool:
     """[E10 match 9b fix 2] behaviour key ``farm.policy_farms``: farms outside the line (one farm all match 9b;
     pros #2 round 6, #3 round 8.5): farm #2 once farm #1 is at tier 2 and the free cash covers its price, farm #3
@@ -2014,7 +2059,7 @@ def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> 
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("farm.policy_farms", False)):
         return False
-    if farm_yields(p, obs):
+    if farm_yields(p, obs) or farm_tier_waits(p, obs):
         return False
     if getattr(p, "_econ", None) is not None and econ_live(p, obs):
         return False  # [econ] the planner places the farms
@@ -2132,6 +2177,8 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
         count("farm_first_place")
         rule_note(p, obs, "farm.first", f"place {tower} #1 ${float(cost):.0f}{_farm_why(p)}")
         return "place"
+    if farm_tier_waits(p, obs):  # [E10 match 19] the tiers / farm #2+ wait for the defence of the field now
+        return ""
     top = int(b.get("farm.first_tier", 2) or 0)
     towers = {t.id: t for t in mine}
     for t in sorted(farms, key=lambda t: (max(t.p1, t.p2), t.id)):
