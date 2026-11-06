@@ -1,0 +1,160 @@
+"""The value V of one fork end state (docs/SPEC.md §2.4, PLAN §3D): economy only, in the win-probability scale.
+
+    E(side)  = cash + bananas (alive + expired) x 0.98 + bank + income x P_rem + farm_rate x R_rem x 0.98 + resale
+    lead     = E(ours) - E(his) - (the defence towers our candidate sold: a sale turns a tower into cash, no economy)
+    lives    = LIFE_VALUE x (lives ours - lives his)              ($50 per life, the owner's price)
+    V        = win_curve(lead + lives, round)
+
+``E`` is ``plan/value.economy`` (R_rem / P_rem: the rounds / payouts to the pro p50 game length, ``farm_curve.json``),
+whose resale term is the eco towers' engine sell value (``SellPriceModifier`` x spent: the game's 80 % resale).
+Deviation from SPEC's literal ``win_curve(lead) + 50 x dLives / 150``: the lives are priced in dollars *inside* the
+curve (a life = $50 of lead), so both terms share one scale; P1 decides at the lives boundary, V only away from it.
+
+``win_curve``: the logistic per round band of ``bloonsim/search/win_curve.json`` (``tools/proof.py win_curve --fit``;
+``n < 100`` -> the pooled row). Without the file, the documented linear default
+``clip(0.5 + lead / E_ref(round), 0, 1)`` with ``E_ref`` = the pro p50 income of the round (``income_curve.json``)
+times the payouts left to the pro p50 game length, floored at $2,000: a lead worth half a pro's remaining income
+stream is a sure win.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+from bloonsim.decision.plan.value import economy as _plan_economy, remaining
+
+LIFE_VALUE = 50.0
+COLLECT_RATE = 0.98
+WIN_CURVE_PATH = Path(__file__).resolve().parent / "win_curve.json"
+E_REF_FLOOR = 2000.0
+POOLED_MIN_N = 100
+
+_WIN: dict[str, Any] | None = None
+_EREF: dict[tuple[int, int], float] = {}
+
+
+@dataclass(frozen=True)
+class VComponents:
+    econ_ours: float
+    econ_his: float
+    lead: float
+    win_scale: float
+    lives_term: float
+    resale_ours: float
+    resale_his: float
+
+    def as_dict(self) -> dict[str, float]:
+        return {k: round(float(v), 4) for k, v in asdict(self).items()}
+
+
+ZERO = VComponents(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def economy(read: Any, round_h: int, gd: Any, *, collect_rate: float = COLLECT_RATE) -> float:
+    """``plan/value.economy`` (the formula in the module docstring)."""
+    return float(_plan_economy(read, int(round_h), gd, collect_rate=float(collect_rate)))
+
+
+def load_win_curve(path: Path | None = None) -> dict[str, Any]:
+    global _WIN
+    if path is None and _WIN is not None:
+        return _WIN
+    p = Path(path) if path is not None else WIN_CURVE_PATH
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if d.get("schema") != "win_curve/1":
+            d = {}
+    except (OSError, ValueError):
+        d = {}
+    if path is None:
+        _WIN = d
+    return d
+
+
+def e_ref(rnd: int, gd: Any = None) -> float:
+    """The linear default's scale: pro p50 income at ``rnd`` x the payouts left (module docstring)."""
+    r = max(1, int(rnd))
+    key = (id(gd), r)
+    hit = _EREF.get(key)
+    if hit is not None:
+        return hit
+    inc = 250.0
+    try:
+        from bloonsim.decision.income_curve import load_income_curve, target_income
+
+        inc = float(target_income(load_income_curve(), "p50", r) or inc)
+    except Exception:  # noqa: BLE001 - no curve: the starting income
+        pass
+    p_rem = 60.0
+    if gd is not None:
+        try:
+            p_rem = float(remaining(r, gd)[1])
+        except Exception:  # noqa: BLE001 - no rounds table
+            pass
+    out = max(E_REF_FLOOR, inc * p_rem)
+    _EREF[key] = out
+    return out
+
+
+def _band_row(table: dict[str, Any], rnd: int) -> dict[str, Any] | None:
+    from bloonsim.search.calibration import band_key
+
+    rows = table.get("rounds") or {}
+    row = rows.get(band_key(rnd))
+    if row is None or int(row.get("n", 0)) < POOLED_MIN_N:
+        row = rows.get("pooled") or table.get("pooled") or row
+    return row
+
+
+def win_curve(lead: float, rnd: int, gd: Any = None) -> tuple[float, float]:
+    """(P(win | economy lead), the scale used: the logistic's k or the linear default's E_ref)."""
+    row = _band_row(load_win_curve(), rnd)
+    if row is not None and "k" in row:
+        k, x0 = float(row["k"]), float(row.get("x0", 0.0))
+        z = k * (float(lead) - x0)
+        v = 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
+        return v, k
+    s = e_ref(rnd, gd)
+    return min(1.0, max(0.0, 0.5 + float(lead) / s)), s
+
+
+def value(ours: Any, his: Any, round_h: int, gd: Any, *, sold_defence: float = 0.0) -> tuple[float, VComponents]:
+    """V of one fork end state and its components."""
+    eo = economy(ours, round_h, gd) - float(sold_defence or 0.0)
+    eh = economy(his, round_h, gd)
+    lives = LIFE_VALUE * (float(ours.lives) - float(his.lives))
+    lead = eo - eh
+    v, scale = win_curve(lead + lives, round_h, gd)
+    if getattr(ours, "dead", False):
+        v = 0.0
+    return v, VComponents(eo, eh, lead, scale, lives, float(getattr(ours, "sell", 0.0)), float(getattr(his, "sell", 0.0)))
+
+
+def expected(outcomes: Sequence[Any], round_h: int, gd: Any, *, sold_defence: float = 0.0,
+             worst_keys: Sequence[str] | None = None) -> tuple[float, float, VComponents]:
+    """(E_belief[V], V_worst, the EV of the components) over ``outcomes`` (``Outcome`` rows with a ``branch``
+    weight; equal weights when none has one). ``V_worst`` = the lowest V over the ``worst_keys`` branches (the p_inf
+    branch: his fastest draws), else over every outcome."""
+    rows = [o for o in outcomes if not getattr(o, "error", "")]
+    if not rows:
+        return 0.0, 0.0, ZERO
+    vals = [(max(0.0, float(o.branch.weight)), *value(o.ours, o.his, round_h, gd, sold_defence=sold_defence), o)
+            for o in rows]
+    tw = sum(w for w, *_ in vals)
+    if tw <= 0:
+        vals = [(1.0, v, c, o) for _, v, c, o in vals]
+        tw = float(len(vals))
+    ev = sum(w * v for w, v, _c, _o in vals) / tw
+    comp = VComponents(*(sum(w * getattr(c, f) for w, _v, c, _o in vals) / tw
+                         for f in VComponents.__dataclass_fields__))
+    pool = [v for _w, v, _c, o in vals if worst_keys is None or o.branch.key in set(worst_keys)] or \
+        [v for _w, v, _c, _o in vals]
+    return ev, min(pool), comp
+
+
+__all__ = ["COLLECT_RATE", "LIFE_VALUE", "VComponents", "e_ref", "economy", "expected", "load_win_curve", "value",
+           "win_curve"]

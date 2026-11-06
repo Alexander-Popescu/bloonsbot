@@ -1,0 +1,173 @@
+"""The root (``bloonsim/search/root.py``) over a stub fork pool: P1 filter, P3 trigger, the invariants, the seeded
+regret mix. The pool answers ``run_jobs`` with planted fork end states, so the whole evaluate -> root path runs
+without the engine (identity calibration, no P1 rush)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace as NS
+
+import pytest
+
+from bloonsim.decision.plan.types import SideRead
+from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, SetTargeting
+from bloonsim.search import opponent_api, root
+from bloonsim.search.calibration import Calibration
+from bloonsim.search.candidates import Candidate, SearchContext, hold_candidate
+from bloonsim.search.evaluate import Budget, Outcome
+
+
+def _side(lives: int = 150, cash: float = 1000.0, income: float = 300.0, dead: bool = False) -> SideRead:
+    return SideRead(lives=lives, cash=cash, income=income, dead=dead)
+
+
+class StubPool:
+    def __init__(self, fn):
+        self.fn = fn
+        self.calls = 0
+
+    def run_jobs(self, ctx, jobs, H):
+        self.calls += 1
+        out = {}
+        for c, b in jobs:
+            ours, his = self.fn(c, b)
+            out[(c.id, b.key)] = Outcome(b, ours, his, int(H), int(H) - int(ctx.tick), None)
+        return out
+
+
+def _ctx(gd, *, rnd: int = 20, towers: dict | None = None, free: float = 1000.0) -> SearchContext:
+    st = NS(players=[NS(lives=150), NS(lives=150)], sides=[NS(towers=towers or {}), NS(towers={})])
+    obs = NS(opponent=NS(cash=0.0, income=0.0, powers=()), me=NS(powers=()))
+    return SearchContext(obs=obs, state=st, gd=gd, me=0, tick=1000, round=rnd, map_name="park", side="left",
+                         loadout=(), his_loadout=(), cash=free, free=free, income=300.0, seed=7)
+
+
+def _decide(gd, cands, fn, *, ctx=None, st=None):
+    types = opponent_api.load_types() if opponent_api.STUBBED else ()
+    belief = opponent_api.Belief(types)
+    ctx = ctx or _ctx(gd)
+    return root.decide(ctx, belief, StubPool(fn), state=st or root.RootState.new(7), types=types,
+                       calib=Calibration(None), priors=None, budget=Budget(), candidates=cands, p1=None,
+                       horizon_tick=1720)
+
+
+def _c(cid: str, kind: str, choice: str, actions=(), cost: float = 0.0, **kw) -> Candidate:
+    return Candidate(id=cid, kind=kind, choice=choice, actions=tuple(actions), cost=cost, **kw)
+
+
+ECO = _c("economy:farm.place", "economy", "farm.place", [(0, PlaceTower("BananaFarm", 50.0, 60.0))], 1000.0)
+TIER = _c("defence:tier:3:0", "defence", "tier:3:0", [], 400.0, upgraded_ids=(3,))
+
+
+def test_root_picks_hold_when_only_hold_passes_p1(gd):
+    def fn(c, b):  # every candidate but the hold leaks 12 lives (r20 tolerance 0)
+        return (_side(150 if c.kind == "hold" else 138), _side())
+
+    d = _decide(gd, [hold_candidate(), ECO, TIER], fn)
+    assert d.how == "p2" and not d.lethal
+    assert d.chosen is not None and d.chosen.candidate.kind == "hold"
+    by = {e.candidate.id: e for e in d.evaluations}
+    assert by["hold"].p1_ok and not by[ECO.id].p1_ok and not by[TIER.id].p1_ok
+    assert d.transaction is None
+    assert d.record["schema"] == "search/1" and d.record["chosen"] == "hold"
+    assert any(line.startswith("search: chose hold") for line in d.lines)
+
+
+def test_root_p3_sends_now_on_a_sure_kill(gd):
+    plan = NS(family="Rainbow", cost=800.0, key="planted", composition=(("RainbowGroup1", 10),))
+    atk = _c("attack:rush:Rainbow:planted", "attack", "rush:Rainbow", [], 800.0, plan=plan)
+
+    def fn(c, b):  # the rush kills him on every belief branch; the economy move scores higher
+        if c.kind == "attack":
+            return _side(), _side(lives=0, dead=True)
+        return _side(cash=5000.0 if c.kind == "economy" else 1000.0), _side()
+
+    d = _decide(gd, [hold_candidate(), ECO, atk], fn)
+    assert d.how == "p3", d.lines
+    assert d.chosen.candidate.id == atk.id
+    e = d.chosen
+    assert e.p3_ok and e.verdict.p_kill_min >= root.P3_MIN
+    assert all(o.branch.kind == "belief" for o in e.outcomes) and len(e.outcomes) >= 2
+    assert d.transaction is not None and d.transaction.source == atk.id
+
+
+def test_root_lethal_when_nothing_passes(gd):
+    sell = _c("defence:compound:x", "defence", "compound", [(0, SellTower(9))], 0.0, sold_ids=(9,))
+
+    def fn(c, b):  # every candidate leaks; the compound leaks least
+        return _side(146 if c.id == sell.id else 120), _side()
+
+    towers = {9: NS(type_name="Bloonchipper", x=10.0, y=10.0, kind="tower", upgrade_seq=())}
+    ctx = _ctx(gd, towers=towers)
+    types = opponent_api.load_types() if opponent_api.STUBBED else ()
+    d = root.decide(ctx, opponent_api.Belief(types), StubPool(fn), state=root.RootState.new(1), types=types,
+                    calib=Calibration(None), priors=None, candidates=[hold_candidate(), ECO],
+                    lethal_candidates=[hold_candidate(), sell], p1=None, horizon_tick=1720)
+    assert d.lethal and d.how == "lethal"
+    assert d.chosen.candidate.id == sell.id
+
+
+def test_invariants_refuse_the_planted_violations(gd):
+    farm = NS(type_name="BananaFarm", x=100.0, y=100.0, kind="tower", upgrade_seq=())
+    ctx = _ctx(gd, rnd=15, towers={7: farm}, free=1000.0)
+    below, _why = root.below_farm_curve(ctx)
+    new_ace = _c("defence:new:MonkeyAce", "defence", "new:MonkeyAce", [(0, PlaceTower("MonkeyAce", 80.0, 90.0))],
+                 900.0, new_types=("MonkeyAce",))
+    moab = _c("attack:rush:Blimp:z", "attack", "rush:Blimp", [], 5000.0,
+              plan=NS(family="Blimp", cost=5000.0, key="z", composition=(("ZOMGGroup1", 1),)))
+    churn = _c("defence:compound:churn", "defence", "compound",
+               [(0, SellTower(7)), (48, PlaceTower("BananaFarm", 104.0, 100.0))], 1000.0, sold_ids=(7,))
+    tgt = _c("defence:target:3:Strong", "defence", "target:3:Strong", [(0, SetTargeting(3, "Strong"))], 0.0)
+    power = _c("defence:power:TowerPower_Boost", "defence", "power:TowerPower_Boost",
+               [(0, ActivatePower("TowerPower_Boost"))], 0.0, power="TowerPower_Boost")
+
+    def fn(c, b):  # everything passes P1; the violations score best
+        rich = c.id in (new_ace.id, moab.id, churn.id, power.id)
+        return _side(cash=9000.0 if rich else 1000.0), _side()
+
+    d = _decide(gd, [hold_candidate(), tgt, new_ace, moab, churn, power], fn, ctx=ctx)
+    rules = {r.candidate_id: r.rule for r in d.refusals}
+    assert rules.get(moab.id) == "inv.moab_cash"
+    assert rules.get(churn.id) == "inv.churn"
+    assert rules.get(power.id) == "inv.power"
+    if below:
+        assert rules.get(new_ace.id) == "inv.farm"
+    assert d.chosen.candidate.id not in rules
+    assert all(r.line.startswith(f"search: {r.rule} refused ") for r in d.refusals)
+    assert {r["rule"] for r in d.record["refusals"]} >= {"inv.moab_cash", "inv.churn", "inv.power"}
+
+
+def test_regret_mix_is_seeded():
+    def ev(cid, score):
+        c = _c(cid, "economy", cid, [], 0.0)
+        return NS(candidate=c, score=score)
+
+    rows = [ev("a", 0.50), ev("b", 0.495), ev("c", 0.40)]
+    picks = [root.regret_mix(rows, root.RootState.new(3)).candidate.id for _ in range(2)]
+    assert picks[0] == picks[1] and picks[0] in ("a", "b")
+    st = root.RootState.new(3)
+    seq = [root.regret_mix(rows, st).candidate.id for _ in range(20)]
+    assert set(seq) <= {"a", "b"} and "a" in seq
+    assert set(st.last_mix["band"]) == {"a", "b"}
+
+
+@pytest.mark.parametrize("fork_leak,L,want", [(0, 1, 0.0), (5, 5, 1.0), (5, 6, 0.0), (0, 0, 1.0)])
+def test_identity_calibration(fork_leak, L, want):
+    cal = Calibration(None)
+    assert cal.identity and cal.p_real_ge("survive", 10, "Lead", fork_leak, L) == want
+    assert cal.interval("kill", 10, None, fork_leak) == (fork_leak, fork_leak)
+
+
+def test_calibration_lookup_monotone():
+    cell = {"n": 50, "bins": [0, 1, 3, 6, 11], "p_ge": {"1": [0.1, 0.5, 0.8, 0.9, 1.0], "5": [0.0, 0.1, 0.4, 0.7, 0.9],
+                                                         "20": [0.0, 0.0, 0.1, 0.2, 0.5]},
+            "q10": [0, 0, 1, 3, 6], "q90": [1, 4, 8, 15, 30], "bias": 2.0}
+    cal = Calibration({"schema": "calibration/1", "cells": {"survive|11-15|Lead": cell}})
+    assert not cal.identity
+    for f in (0, 2, 4, 8, 12):
+        ps = [cal.p_real_ge("survive", 12, "Lead", f, L) for L in (1, 3, 5, 10, 20, 40)]
+        assert all(a >= b - 1e-12 for a, b in zip(ps, ps[1:])), ps
+    for L in (1, 5, 20):
+        ps = [cal.p_real_ge("survive", 12, "Lead", f, L) for f in (0, 2, 4, 8, 12)]
+        assert all(a <= b + 1e-12 for a, b in zip(ps, ps[1:])), ps
+    assert cal.interval("survive", 12, "Lead", 4) == (1, 8)
+    assert cal.p50("survive", 12, "Lead", 4) == 2.0
