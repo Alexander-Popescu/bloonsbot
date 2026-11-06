@@ -279,9 +279,23 @@ class RootPlayer:
         cash = float(getattr(obs.me, "cash", 0.0) or 0.0) - sum(c for c, _s in self._inflight)
         out: list[Any] = []
         rest = list(self._queue)
+        placed = False
+        known: set[int] | None = None
         while rest and rest[0][0] <= tick:
             t, a = rest[0]
-            send = type(a).__name__ == "SendBloons"
+            name = type(a).__name__
+            if placed and name == "UpgradeTower":
+                # the native pool refuses an upgrade of an id it does not know in a tick with a placement on that
+                # field (it may name the tower just placed): such a row waits for the next tick
+                if known is None:
+                    st = self._fork_state()
+                    try:
+                        known = {int(i) for i in st.sides[int(self.index or 0)].towers} if st is not None else set()
+                    except Exception:  # noqa: BLE001 - no board: hold it
+                        known = set()
+                if int(getattr(a, "tower_id", -1)) not in known:
+                    break
+            send = name == "SendBloons"
             cost = self._step_cost(a)
             if (send and queued >= SEND_QUEUE_SIZE) or cost > cash + 1e-6:
                 if tick - t > STALL_TICKS:
@@ -294,6 +308,7 @@ class RootPlayer:
             out.append(a)
             cash -= cost
             queued += int(send)
+            placed = placed or name == "PlaceTower"
         self._queue = rest
         if not self._queue:
             self._running = None
