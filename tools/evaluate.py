@@ -6,6 +6,7 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--elo0 0] [--elo1 50] [--alpha 0.05] [--beta 0.05] [--no-sprt-stop]
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
+                    (--json also writes out.json.games.jsonl: each game's record as soon as it finishes)
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
                     [--behaviour NAME] [--log-dir DIR] [--dataset DIR] [--mode MODE] [--ruleset RULESET]
                     [--score-round R]
@@ -61,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def _pair(text: str, conv: type) -> tuple:
@@ -168,8 +170,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
           f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
           flush=True)
+    on_game = None
+    if A.json:
+        # each finished game's record at once (a stopped run keeps its table): <json>.games.jsonl
+        part = Path(str(A.json) + ".games.jsonl")
+        part.write_text("", encoding="utf-8")
+
+        def on_game(rec: dict) -> None:
+            with open(part, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, default=str) + "\n")
     try:
-        s = evaluate(cfg, progress=lambda line: print(line, flush=True))
+        s = evaluate(cfg, progress=lambda line: print(line, flush=True), on_game=on_game)
     except PoolError as e:
         print(f"FAILED: {e}", file=sys.stderr)
         return 2

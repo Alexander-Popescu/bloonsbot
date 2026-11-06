@@ -41,7 +41,7 @@ import pickle
 import time
 import traceback
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -489,6 +489,15 @@ def preflight(jobs: Sequence[MatchJob], gd: "GameData", *, upgrades: bool = Fals
                             detail="\n".join(f"  {r.label}" for r in e.reasons)) from e
 
 
+def _notify(fn: Any, i: int, outcome: Any) -> None:
+    if fn is None:
+        return
+    try:
+        fn(int(i), outcome)
+    except Exception:  # noqa: BLE001 - a reporting callback never fails the run
+        pass
+
+
 def _terminate(ex: Any) -> None:
     for p in list(getattr(ex, "_processes", {}).values() or ()):
         try:
@@ -501,7 +510,8 @@ def run_matches(jobs: Sequence[MatchJob], workers: int | None = None, *, gd: "Ga
                 root: str | None = None, mode: str | None = None, ruleset: str | None = None,
                 start_method: str = "spawn", check_every: int = 0, check_fraction: float = 0.0,
                 upgrades: bool = False, setup: str | None = None, timeout: float | None = None,
-                pickle_gd: bool | None = None) -> list[MatchOutcome]:
+                pickle_gd: bool | None = None,
+                on_result: "Callable[[int, MatchOutcome], None] | None" = None) -> list[MatchOutcome]:
     """Run ``jobs`` on ``workers`` processes (default ``os.cpu_count()``; ``0`` = inline in this process) and return
     their outcomes in job order. See the module docstring for the failure semantics.
 
@@ -511,7 +521,9 @@ def run_matches(jobs: Sequence[MatchJob], workers: int | None = None, *, gd: "Ga
     ``check_fraction=f`` (C6 sampling, e.g. 0.01) marks ``ceil(len(jobs) * f)`` jobs spread evenly
     (:func:`sample_indices`); a checked job whose final ``state_digest`` differs fails the run (``digest``).
     ``upgrades``: ``training_check`` at every legal upgrade order (slower; catches an uncompilable tier up front).
-    ``setup``: ``"module:function"`` run once per worker after loading. ``timeout``: seconds for the whole run."""
+    ``setup``: ``"module:function"`` run once per worker after loading. ``timeout``: seconds for the whole run.
+    ``on_result(i, outcome)``: called in this process as each job finishes (completion order; a failing callback
+    is ignored), e.g. to write a run's table incrementally so a stopped run keeps its finished games."""
     jobs = list(jobs)
     if not jobs:
         return []
@@ -534,6 +546,7 @@ def run_matches(jobs: Sequence[MatchJob], workers: int | None = None, *, gd: "Ga
                 out.append(run_job(job, gd, i))
             except BaseException as e:  # noqa: BLE001
                 _raise_failure(i, job, _failure(i, job, e))
+            _notify(on_result, i, out[-1])
         return out
     import multiprocessing as mp
     from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
@@ -572,6 +585,7 @@ def run_matches(jobs: Sequence[MatchJob], workers: int | None = None, *, gd: "Ga
                 if rec[0] != "ok":
                     _raise_failure(i, jobs[i], rec)
                 results[i] = rec[1]
+                _notify(on_result, i, rec[1])
         missing = [i for i, r in enumerate(results) if r is None]
         if missing:
             raise PoolError("lost", f"no result for jobs {missing[:20]}", index=missing[0], tag=jobs[missing[0]].tag)

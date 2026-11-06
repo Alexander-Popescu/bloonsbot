@@ -780,8 +780,11 @@ def run_grouped(jobs: Sequence[Any], gd: Any, **kw: Any) -> list[Any]:
     if len(groups) == 1 and next(iter(groups)) == (getattr(r, "mode", None), getattr(r, "ruleset", None)):
         return run_matches(list(jobs), gd=gd, **kw)
     out: list[Any] = [None] * len(jobs)
+    on_result = kw.pop("on_result", None)
     for (mode, ruleset), idx in groups.items():
-        res = run_matches([jobs[i] for i in idx], gd=game_data_for(gd, mode, ruleset), **kw)
+        extra = {} if on_result is None else {
+            "on_result": lambda j, o, idx=idx: on_result(idx[j], dataclasses.replace(o, index=idx[j]))}
+        res = run_matches([jobs[i] for i in idx], gd=game_data_for(gd, mode, ruleset), **kw, **extra)
         for i, o in zip(idx, res):
             out[i] = dataclasses.replace(o, index=i)
     return out
@@ -1147,14 +1150,16 @@ def git_commit(root: str | Path | None = None) -> str:
 
 def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | None = None, *,
              on_batch: Callable[[list[Any], list[Any]], None] | None = None,
-             resume: dict[str, Any] | None = None) -> dict[str, Any]:
+             resume: dict[str, Any] | None = None,
+             on_game: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Run the evaluation (see the module docstring); returns :func:`summarize` plus ``records``.
 
     ``on_batch(jobs, outcomes)``: called after every batch with the bot's games of that batch (the ``MatchJob`` s
     and their ``MatchOutcome`` s, in game order; ablation variants left out), e.g. to keep the action streams of
     ``record_actions``. ``resume``: an earlier summary of the same configuration (its ``records``; no ablation):
     its games are kept and the run continues at the next game index up to ``max_games`` (game ``i`` depends only
-    on ``(seed, i)``, so the result equals one run to ``max_games``)."""
+    on ``(seed, i)``, so the result equals one run to ``max_games``). ``on_game(record)``: each bot game's record
+    as soon as that game finishes (completion order; ablation variants left out)."""
     if gd is None:
         from bloonsim.data.gamedata import load_game_data
 
@@ -1182,7 +1187,13 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
         jobs, metas = build_jobs(cfg, gd, len(records), n, loadouts)
         for k, cb in enumerate(cfg_bs):  # the same games (seed, map, side, jitter, opponent) with the flags flipped
             jobs = jobs + build_jobs(cb, gd, len(records), n, loadouts, log_tag=f"v{k + 1}")[0]
-        outs = run_grouped(jobs, gd, workers=cfg.workers, check_fraction=cfg.check_fraction, timeout=cfg.timeout_s)
+        cb = None
+        if on_game is not None:
+            def cb(i: int, o: Any, metas: Any = metas, n: int = n) -> None:
+                if i < n:
+                    on_game(make_record(cfg, metas[i], o))
+        outs = run_grouped(jobs, gd, workers=cfg.workers, check_fraction=cfg.check_fraction, timeout=cfg.timeout_s,
+                           **({"on_result": cb} if cb is not None else {}))
         records.extend(make_record(cfg, m, o) for m, o in zip(metas, outs[:n]))
         if on_batch is not None:
             on_batch(list(jobs[:n]), list(outs[:n]))
