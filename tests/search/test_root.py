@@ -157,6 +157,38 @@ def test_pressure_send_ranks_by_ev_and_never_sells(gd):
     assert any(r.rule == "inv.pressure_sell" and r.candidate_id == sold.id for r in d.refusals)
 
 
+def test_forced_spend_nets_the_hold_and_caps_at_3x_cost(gd):
+    """Step 1 (2026-11-09): forced spend = his spend under the send - his spend in the hold fork (same window); the
+    forced dollars are capped at 3 x the send's cost."""
+    from bloonsim.search import evaluate as E
+    from bloonsim.search.value import dollars_to_v
+
+    ctx = _ctx(gd)
+    ctx.cache[("start_reads", 1000)] = (SideRead(lives=150, cash=0.0, income=300.0),
+                                        SideRead(lives=150, cash=0.0, income=300.0, def_value=0.0))
+    atk = _rush()
+    br = E.Branch("type:x@q0.5", "belief", 1.0, "x", 0, None, None)
+    outs = (Outcome(br, _side(), SideRead(lives=150, cash=0.0, income=300.0, def_value=5000.0), 1720, 720, None),)
+    ctx.cache[("hold_his_spend", 1000)] = 1000.0
+    r = E.attack_ev(atk, outs, ctx, Calibration(None), 0.0)
+    assert r["gross_spend"] == pytest.approx(5000.0) and r["forced_spend"] == pytest.approx(4000.0)
+    assert r["ev"] == pytest.approx(dollars_to_v(3 * 800.0 - 800.0, 20, gd))  # capped at 3 x $800
+    ctx.cache[("hold_his_spend", 1000)] = 4500.0
+    r = E.attack_ev(atk, outs, ctx, Calibration(None), 0.0)
+    assert r["forced_spend"] == pytest.approx(500.0)
+    assert r["ev"] == pytest.approx(dollars_to_v(500.0 - 800.0, 20, gd))
+
+
+def test_eco_set_sends_are_never_attack_candidates():
+    from bloonsim.analysis._core import SendOrder
+    from bloonsim.search.candidates import eco_set_plan
+
+    assert eco_set_plan(NS(sends=(SendOrder("BlueGroup1"), SendOrder("RedGroup1"))))
+    assert not eco_set_plan(NS(sends=(SendOrder("BlueGroup1", camo=True),)))
+    assert not eco_set_plan(NS(sends=(SendOrder("BlueGroup1"), SendOrder("LeadGroup1"))))
+    assert not eco_set_plan(NS(sends=()))
+
+
 def test_future_reserve_forks_the_hold_and_the_top3_economy(gd, monkeypatch):
     """Step 2: 25 % of the fork budget is reserved for p_death_future (the rushes after one / two payouts) on the
     hold and the first three economy candidates, ahead of the other candidates' own forks."""

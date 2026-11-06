@@ -124,6 +124,7 @@ class Verdict:
     forced_sales: float = 0.0
     send_cost: float = 0.0
     eco_penalty: float = 0.0
+    gross_spend: float = 0.0  # his spend under the send before the hold's own spend is netted out
 
 
 @dataclass(frozen=True)
@@ -778,6 +779,24 @@ def start_reads(ctx: SearchContext) -> tuple[Any, Any]:
     return out
 
 
+#: P3 step 1: an attack's forced dollars (his net spend + the sale share) are capped at this many times the send's cost
+FORCED_CAP_X = 3.0
+#: P2 pressure: a send that does not kill ranks only at an EV above this (V's scale)
+PRESSURE_MIN_EV = 0.02
+
+
+def hold_his_spend(outs: Sequence[Outcome], ctx: SearchContext) -> float:
+    """His non-eco towers' invested-dollar growth in the hold's no-rush forks (the belief / natural branches, end H),
+    weight-averaged; 0 without a start reading or a read fork."""
+    _o0, h0 = start_reads(ctx)
+    bel = [o for o in outs if o is not None and o.branch.kind == "belief" and not o.error and o.his is not None]
+    if h0 is None or not bel:
+        return 0.0
+    tw = sum(max(0.0, float(o.branch.weight)) for o in bel) or 1.0
+    return float(sum(max(0.0, float(o.branch.weight)) / tw
+                     * max(0.0, float(getattr(o.his, "def_value", 0.0)) - float(h0.def_value)) for o in bel))
+
+
 def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration, p_kill: float) \
         -> dict[str, Any]:
     """P3's drain-and-kill terms of an attack candidate (PLAN §2 P3): ``all_kill`` = every belief branch of the
@@ -808,7 +827,13 @@ def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: 
             penalty = -eco * float(remaining(int(ctx.round), ctx.gd)[1])
         except Exception:  # noqa: BLE001 - no rounds table: one payout
             penalty = -eco
-    dollars = spend + FORCED_SALE_SHARE * sales - cost - penalty
+    # step 1 (2026-11-09): forced = his spend under the send - his spend in the hold fork over the same window, the
+    # forced dollars capped at FORCED_CAP_X x the send's cost (the type script's whole-cash burst at any send made a
+    # single Blue group EV-positive)
+    gross = spend
+    spend = max(0.0, spend - float(ctx.cache.get(("hold_his_spend", int(ctx.tick)), 0.0) or 0.0))
+    forced = min(spend + FORCED_SALE_SHARE * sales, FORCED_CAP_X * max(0.0, cost))
+    dollars = forced - cost - penalty
     try:
         dv = dollars_to_v(dollars, int(ctx.round), ctx.gd)
     except Exception:  # noqa: BLE001 - a stand-in game data: the linear default's floor
@@ -818,7 +843,7 @@ def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: 
     pk = max(0.0, min(1.0, float(p_kill)))
     ev = pk * WIN_VALUE + (1.0 - pk) * dv
     return {"all_kill": all_kill, "ev": float(ev), "forced_spend": float(spend), "forced_sales": float(sales),
-            "send_cost": cost, "eco_penalty": float(penalty)}
+            "send_cost": cost, "eco_penalty": float(penalty), "gross_spend": float(gross)}
 
 
 def lives_floor(lives: int) -> int:
@@ -1021,6 +1046,15 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
                 res = res2
     round_h = int(ctx.round)
     t_v = time.perf_counter()
+    # P3 step 1 (2026-11-09): his spend in the no-send (hold) fork over the same window, netted out of an attack's
+    # forced spend (his own build-up is not forced by our send)
+    for i in order:
+        if cands[i].kind == "hold":
+            h_outs = cached[i].outcomes if i in cached else tuple(
+                res.get((cands[i].id, b.key)) or Outcome(b, None, None, int(ctx.tick), 0, None, error="missing")
+                for b in plan.get(i, ()))
+            ctx.cache[("hold_his_spend", int(ctx.tick))] = hold_his_spend(h_outs, ctx)
+            break
     out: dict[int, Evaluation] = {}
     for i in order:
         c = cands[i]

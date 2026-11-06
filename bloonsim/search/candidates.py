@@ -1019,6 +1019,16 @@ def _plantations(env: Any) -> list[tuple[float, int]]:
     return sorted(rows)
 
 
+def eco_set_plan(plan: Any) -> bool:
+    """Every send of ``plan`` is an eco set (``reactions.ECO_GROUP_SETS``, no camo / regrow): an eco-chain send, never
+    an attack or pressure candidate."""
+    from bloonsim.decision.reactions import ECO_GROUP_SETS
+
+    sends = tuple(getattr(plan, "sends", ()) or ())
+    return bool(sends) and all(str(so.bloonset) in ECO_GROUP_SETS and not getattr(so, "camo", False)
+                               and not getattr(so, "regrow", False) for so in sends)
+
+
 def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Candidate]:
     from bloonsim.decision.burst import exit_boost_tick
     from bloonsim.decision.econ import MOAB_CLASS
@@ -1047,6 +1057,8 @@ def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Ca
             env.notes.append(f"attack: {type(e).__name__}: {e}")
             plans = []
         for plan in plans:
+            if eco_set_plan(plan):
+                continue  # step 1 (2026-11-09): eco-set sends belong to the economy eco-chain candidate only
             sells: list[tuple[float, int]] = []
             if sellable:
                 if float(plan.cost) <= free + 1e-6:

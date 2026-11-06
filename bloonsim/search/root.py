@@ -10,7 +10,7 @@
    worst case included; calibrated P(kill) >= 0.6; EV > 0) is sent now, the best EV such, with its boost schedule
    (``how="p3"``);
 3. otherwise the best ``score`` among the P1-passing candidates; attack candidates (pressure sends) enter with score
-   = the hold's + their EV, only when EV > 0, and never when they sell farms (``inv.pressure_sell``); candidates
+   = the hold's + their EV, only when EV > ``PRESSURE_MIN_EV`` (0.02), and never when they sell farms (``inv.pressure_sell``); candidates
    within :data:`V_BAND` of the best are mixed by regret matching (``how="p2:mixed"``);
 4. four invariants, each refusal logged: ``inv.farm`` (a non-farm placement while below the pro farm curve, unless
    every P1-passing candidate places one), ``inv.moab_cash`` (a MOAB-class send above free cash), ``inv.churn``
@@ -35,7 +35,8 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 from bloonsim.rng import Stream
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
-from bloonsim.search.evaluate import NO_VERDICT, P3_MIN, Budget, Evaluation, evaluate  # noqa: F401 (P3_MIN re-exported)
+from bloonsim.search.evaluate import (NO_VERDICT, P3_MIN, PRESSURE_MIN_EV, Budget, Evaluation,  # noqa: F401
+                                      evaluate)  # (P3_MIN re-exported)
 
 V_BAND = 0.02
 CHURN_PX = 12.0
@@ -409,8 +410,8 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
                                             f"search: inv.pressure_sell refused {c.id} a pressure send selling "
                                             f"{len(c.sold_ids)} farm(s) (EV {float(e.verdict.ev):.3f})"))
                     continue
-                if c.kind == "attack" and float(e.verdict.ev) <= 0.0:
-                    continue
+                if c.kind == "attack" and float(e.verdict.ev) <= PRESSURE_MIN_EV:
+                    continue  # step 1 (2026-11-09): a pressure send needs EV > PRESSURE_MIN_EV on V's scale
                 ranked.append(e)
             if not ranked:
                 chosen, how = hold, "p2"
