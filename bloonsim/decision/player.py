@@ -6615,6 +6615,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self.spend_stats["kill.recheck"] = self.spend_stats.get("kill.recheck", 0) + 1
                 self.orders.append(f"t{obs.tick} r{obs.round} kill.recheck: kill re-check ok {why} {taken}/{lives} "
                                    f"({k.label})")
+        if SearchPlayer._kill_order_starved(self, obs, k, act):  # [kill.order_starved] the defence took its cash
+            return False
         n0 = len(act.out)
         act.emit(obs, a)
         self._urgency_mark(act.out, n0, self._kill_urgency(obs, k))  # [live-urgency]
@@ -6655,6 +6657,83 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                           f"({why} {taken}/{lives}): the think at t{res.tick} "
                                           f"({int(obs.tick) - int(res.tick)} ticks old, same board / lives / powers) "
                                           f"judged {why} a kill, robust {v.lives_taken}/{lives}")
+        return True
+
+    def _order_starved_on(self) -> bool:
+        """[kill.order_starved] Behaviour key ``kill.order_starved``; absent, on wherever ``kill.trust_think`` is."""
+        b = getattr(self, "behaviour", None) or {}
+        v = b.get("kill.order_starved")
+        return SearchPlayer._trust_think_on(self) if v is None else bool(v)
+
+    def _kill_order_starved(self, obs: "Observation", k: Any, act: Actuation) -> bool:
+        """[kill.order_starved] (e10_match18_ceramic r9: kill@t10924 '11xWhiteSpaced1+r|human|boost:exit' $1,782
+        robust, 4 of 11 sends out by t11285; the scan failed for round 10 at t11346, the fix bought $500 at t11406 and
+        the reaction $2,050 at t11466 while the order hold stood; the other 7 sends went out from t12662 on, 29.6 s
+        first to last vs the plan's 15 s, 6 of the predicted 125 lives taken.) An order whose next scheduled send is
+        more than ``burst.SLIP_CANCEL_S`` late (its not-before tick, moved by the burst's start delay; a burst not
+        started yet moves whole and is never late), unaffordable now, with a defence purchase (the reaction's, the
+        fix need's) made since the order's last send, is a failed kill by construction: its remaining sends are
+        cancelled (the hold released, the option's end row, one rule line) and the next kill think judges the
+        position (True). A wait inside the allowance (a payout coming), a send held by the queue, the boost or the
+        actuator's pace (affordable), or no defence purchase: the order goes on (False). The per-input allowance of
+        ``live.actuate.KillBurstGuard`` paces the executor's inputs and is not in this lateness (the decision's own
+        emission), so ``SLIP_CANCEL_S`` alone is the allowance."""
+        if not SearchPlayer._order_starved_on(self) or not k.sends or getattr(k, "sells", None):
+            return False
+        rk = (str(k.label), int(k.created))
+        st = self.__dict__.get("_kill_starve")
+        if st is None or st["rk"] != rk or st["issued"] != int(k.issued):
+            st = self.__dict__["_kill_starve"] = {"rk": rk, "issued": int(k.issued), "spent": 0.0, "what": [],
+                                                   "tick": None}
+        if st["tick"] != int(obs.tick):  # this decision's defence purchases (rungs 1-2 ran before the order)
+            st["tick"] = int(obs.tick)
+            for q in act.out:
+                c = float(getattr(q, "cost", 0.0) or 0.0)
+                if q.kind not in ("react", "place", "upgrade") or c <= 0.0:
+                    continue
+                a = q.action
+                tid = getattr(a, "tower_id", None)
+                desc = (f"#{tid}.{getattr(a, 'path', '?')}" if tid is not None
+                        else str(getattr(a, "tower", "") or type(a).__name__))
+                st["spent"] += c
+                st["what"].append(f"{q.kind} {type(a).__name__} {desc} ${c:.0f} t{int(obs.tick)}")
+        if st["spent"] <= 0.0:
+            return False
+        delay = int(getattr(k, "delay", -1))
+        if k.burst == "pro" and delay < 0:
+            return False
+        if k.offsets:
+            planned = int(k.created) + int(k.offsets[0]) + max(0, delay)
+        else:
+            rows = [int(t) for t, kind, _ in (k.schedule or ()) if kind == "send"]
+            if len(rows) <= int(k.issued):
+                return False  # an all-out order without a schedule: the queue and the cash pace it
+            planned = rows[int(k.issued)] + max(0, delay)
+        from bloonsim.decision.burst import SLIP_CANCEL_S
+
+        late_s = (int(obs.tick) - planned) * float(self._dt())
+        if late_s <= float(SLIP_CANCEL_S):
+            return False
+        name, camo, regrow = k.sends[0]
+        opt = {o.bloonset: o for o in obs.send_menu}.get(name)
+        if opt is None or not opt.unlocked:
+            return False  # not the cash (a locked set has its own drop)
+        cost, _, _ = self._send_cost(opt, camo, regrow)
+        if cost is None or float(cost) <= float(act.budget.free) + 1e-9:
+            return False  # affordable: paced by the queue / the boost / the actuator, not starved
+        from bloonsim.decision.actions import rule_note
+
+        n, total = int(k.issued), int(k.issued) + len(k.sends)
+        what = ", ".join(st["what"][:4]) + (f" (+{len(st['what']) - 4} more)" if len(st["what"]) > 4 else "")
+        self.kill_gate_stats["order_starved"] = self.kill_gate_stats.get("order_starved", 0) + 1
+        rule_note(self, obs, "kill.order_starved", f"{k.label} cancelled after {n}/{total} sends: next send "
+                                                   f"{late_s:.1f} s late, ${st['spent']:.0f} taken by {what} (the "
+                                                   f"defence comes first; the dribble is not sent)")
+        self._option_row(obs, "end", "send_plan", SendPlanAction.of(k).key, k.gate,
+                         f"cancelled: starved by the defence ({n} of {total} sends issued)", k.cost)
+        self._kill = None
+        self._kill_sig = None
+        self.__dict__.pop("_kill_starve", None)
         return True
 
     def _buy_need(self, obs: "Observation", act: Actuation) -> bool:
