@@ -10,8 +10,10 @@ Reports (markdown + json under ``<dataset>/reports/`` (git-ignored), the pass li
   W3 type sampler (defender (b)): the belief prior's top-3 types (``Belief.support()``) x 2 latency / spend draws
   (q 0.1, 0.5) through ``opponent.policy.make_policy(..., rush_tick=first spawn)``. Side ``kill``: the attacker's
   fork (the policy defends on a forker on the defender's field, ``evaluate.fork_batch``'s attack path); side
-  ``survive``: the defender's fork (his rush as the P1 plan, the sampled type as our answer). Predicted leak
-  distribution (the six branches, belief weight x draw weight) vs the recorded ``lives_lost``: bias (weighted mean
+  ``survive``: the defender's own P1 fork (his rush as the P1 plan on his field, ``evaluate.self_policy`` as the
+  answer: the evaluator's P1 branch). ``--fit`` refits ``search/calibration.json`` on these forks (the frozen-defender
+  tables kept as ``calibration_frozen.json``). Predicted leak
+  distribution (the branches, belief weight x draw weight) vs the recorded ``lives_lost``: bias (weighted mean
   - real), MAE, coverage of the weighted q10..q90 interval, per round band x family and pooled; the frozen-defender
   fork (a) of the same rushes alongside. Pass (PLAN §4.1): |bias| <= 5 lives and cover80 >= 0.75 on both sides.
 * ``kill-truth``: every recorded rush that killed and a sample of those that did not (``--per-match``):
@@ -297,7 +299,7 @@ def job_calibration(args: tuple) -> dict[str, Any]:
     try:
         from bloonsim.opponent.belief import Belief
         from bloonsim.search.candidates import hold_candidate
-        from bloonsim.search.evaluate import fork_batch
+        from bloonsim.search.evaluate import Branch, fork_batch, self_policy
         from bloonsim.trace import propos as PP
 
         types, _calib, priors = tables()
@@ -330,10 +332,13 @@ def job_calibration(args: tuple) -> dict[str, Any]:
                     his0 = int(kc.state.players[d].lives)
                     row["kill"] = [[b.key, b.weight, leak_of(his0, (kres.get((cand.id, b.key)) or _NO).his)]
                                    for b in kb]
-                    # survive side: the defender's fork, his rush as the P1 plan, the sampled type as our answer
+                    # survive side: the defender's own P1 fork (the evaluator's P1 branch): his recorded rush on
+                    # OUR field, the hold, OUR answer = ``evaluate.self_policy`` (not his type: the kill side's
+                    # fork is the type defending, the same fork when both run the type on his field)
                     sc = search_ctx(ms, gd, d, seed=seed)
                     hold = hold_candidate()
-                    sb = _branches(sc, Belief(types), types, side=d, plan=plan, priors=priors, kind="p1")
+                    pol, how = self_policy(sc, types, plan, priors)
+                    sb = [Branch("p1", "p1", 1.0, "self", 0, pol, plan, note=how)]
                     sres = fork_batch(sc, [(hold, b) for b in sb], H, None)
                     ours0 = int(sc.state.players[d].lives)
                     row["survive"] = [[b.key, b.weight, leak_of(ours0, (sres.get((hold.id, b.key)) or _NO).ours)]
@@ -574,8 +579,8 @@ def report_calibration(results: list[dict[str, Any]], meta: dict[str, Any]) -> t
     L = [f"# Proof 1: calibration with the type sampler (defender b)", "", _meta_line(meta), "",
          "Predicted leak = the six type-sampler branches (belief prior top-3 x q 0.1 / 0.5, weight = belief x 0.5); "
          "bias = weighted mean - real, MAE = |weighted mean - real|, cover80 = real within the weighted q10..q90. "
-         "Side kill = the attacker's fork (type defends), survive = the defender's fork (his recorded rush as P1, the "
-         "type as our answer). PLAN §4.1 pass: |bias| <= 5 and cover80 >= 0.75 on both sides.", ""]
+         "Side kill = the attacker's fork (type defends), survive = the defender's P1 fork (his recorded rush on our "
+         "field, our `self_policy` answering: one branch). PLAN §4.1 pass: |bias| <= 5 and cover80 >= 0.75 on both sides.", ""]
     for side in ("kill", "survive"):
         s = stats[side]
         L.append(f"* **{side} pooled** n {s['n']}: bias {s['bias']}, MAE {s['mae']}, cover80 {s['cover80']}")
@@ -595,6 +600,42 @@ def report_calibration(results: list[dict[str, Any]], meta: dict[str, Any]) -> t
             f"{stats['survive']['bias']} cover80 {stats['survive']['cover80']} (n {stats['kill']['n']}) -> "
             f"{'PASS' if ok else 'FAIL'}")
     return "\n".join(L) + "\n", {**doc, "line": line}, ok
+
+
+FROZEN_NAME = "calibration_frozen.json"
+
+
+def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path) -> dict[str, Any]:
+    """Refit ``search/calibration.json`` on this run's forks (``calibration --fit``): one sample per kill branch (the
+    type sampler defending, defender (b)) and per survive fork (his rush on our field, our ``self_policy``) of
+    every recorded rush, plus the W1 natural-round rows of every built match (unchanged). The frozen-defender
+    tables in place before the first refit are kept beside it as ``calibration_frozen.json`` (reference only)."""
+    from bloonsim.search import calibration as CAL
+    from bloonsim.trace import positions as POS
+
+    frozen = CAL.CALIBRATION_PATH.with_name(FROZEN_NAME)
+    if CAL.CALIBRATION_PATH.is_file() and not frozen.is_file():
+        frozen.write_text(CAL.CALIBRATION_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    rows: list[dict[str, Any]] = []
+    for res in results:
+        for r in res["rows"]:
+            if r.get("error") or r.get("real") is None:
+                continue
+            base = {"kind": "rush", "match_id": res["match_id"], "id": r["id"], "round": int(r["round"]),
+                    "family": r["family"], "real": int(r["real"]), "fidelity_ok": True}
+            for side, col in (("kill", "fork_kill"), ("survive", "fork_survive")):
+                for key, _w, leak in r.get(side) or ():
+                    if leak is not None:
+                        rows.append({**base, "fork_kill": None, "fork_survive": None, col: int(leak), "branch": key})
+    for mid in POS.load_index(pos):
+        rows += [x for x in calib_rows(pos, mid) if x.get("kind") == "natural"]
+    doc = CAL.fit(rows)
+    doc.update(n_errors=0, defender="type-sampled (b): kill = belief top-3 x q 0.1/0.5 defending; survive = "
+               "self_policy answering his recorded rush; natural = W1 rows", build="tools/proof.py calibration --fit",
+               frozen_reference=FROZEN_NAME)
+    CAL.CALIBRATION_PATH.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    (Path(report_dir) / "calibration_fit.md").write_text(CAL.report_markdown(doc), encoding="utf-8")
+    return doc
 
 
 def report_kill(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
@@ -910,6 +951,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--forks", type=int, default=40, help="replay-decisions: forks per decision")
     ap.add_argument("--wall", type=float, default=1.5, help="replay-decisions: wall s per decision")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--fit", action="store_true",
+                    help="calibration: refit search/calibration.json on this run's type-sampled forks")
     a = ap.parse_args(argv)
     ds = (a.dataset or Path(DS.default_dataset_dir())).resolve()
     pos = (a.positions or ds / POS.POSITIONS_V6).resolve()
@@ -950,6 +993,19 @@ def main(argv: list[str] | None = None) -> int:
             "wall_s": time.time() - t0, "projected_s": proj,
             "match_errors": [f"{r['match_id']}: {r['error'][:160]}" for r in results if r["error"]][:5], **meta_extra}
     md, doc, ok = report_fn(results, meta)
+    if a.report == "calibration" and a.fit:
+        fd = fit_type_sampled(results, pos, out)
+        fit_lines = []
+        for side in ("kill", "survive"):
+            p = fd["pooled"].get(side) or {}
+            fit_lines.append(f"* refit **{side}** (held-out 2-fold by match) n {p.get('n')}: raw bias {p.get('bias')}, "
+                             f"MAE {p.get('mae')}; calibrated bias_cal {p.get('bias_cal')}, MAE_cal {p.get('mae_cal')}, "
+                             f"cover80 {p.get('cover80')}")
+        md += "\n## Refit (search/calibration.json)\n\n" + "\n".join(fit_lines) + "\n"
+        doc["refit"] = {s: fd["pooled"].get(s) for s in ("kill", "survive")}
+        doc["line"] += " | refit " + "; ".join(
+            f"{s} bias_cal {(fd['pooled'].get(s) or {}).get('bias_cal')} cover80 "
+            f"{(fd['pooled'].get(s) or {}).get('cover80')}" for s in ("kill", "survive"))
     name = a.report
     (out / f"{name}.md").write_text(md, encoding="utf-8")
     (out / f"{name}.json").write_text(json.dumps({"meta": meta, **doc, "results": results}, default=str,

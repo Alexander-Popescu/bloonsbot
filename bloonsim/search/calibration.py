@@ -15,6 +15,11 @@ against it from 30 s before the round start to the next start; family ``natural`
 
 Only samples whose fork tick is high-fidelity (``fidelity_ok``) and whose fork read are fitted.
 
+The packaged ``calibration.json`` is refit by ``tools/proof.py calibration --fit`` on the TYPE-SAMPLED forks
+(defender (b): side ``kill`` one sample per type-sampler branch defending his field, side ``survive`` the evaluator's
+P1 fork, his recorded rush on our field answered by ``evaluate.self_policy``; natural rounds the W1 rows above); the
+frozen-defender tables of this builder are kept as ``calibration_frozen.json`` for reference only.
+
 **Tables** (``calibration.json``, schema ``calibration/1``): per cell ``"<side>|<band lo>-<band hi>|<family>"`` the
 fork-leak bins :data:`FORK_BINS` (lower edges), ``p_ge[L][bin]`` for L in :data:`L_GRID` (linear in L between grid
 points), ``q10`` / ``q50`` / ``q90`` of the real leak per bin, and the cell's raw-fork ``bias`` (mean fork - real),
