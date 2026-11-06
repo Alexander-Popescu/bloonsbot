@@ -300,6 +300,12 @@ def test_threat_reserve_keeps_the_cheapest_fix(gd, monkeypatch):
     assert d.chosen.candidate.id != ECO.id
 
 
+def test_eco_chain_burst_is_the_pro_run_length():
+    from bloonsim.search.candidates import pro_burst_size
+
+    assert pro_burst_size() == 5  # human_timing.json send_bursts.run_length p90
+
+
 def test_root_lethal_when_nothing_passes(gd):
     sell = _c("defence:compound:x", "defence", "compound", [(0, SellTower(9))], 0.0, sold_ids=(9,))
 

@@ -510,7 +510,10 @@ def eco_chain(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
         free = int(queue_free(env.state, env.me))
     except Exception:  # noqa: BLE001
         free = 0
-    quota = min(free, int(env.knob("eco_choice.max_sends_per_decision", EcoPolicy().max_sends_per_decision)))
+    # 2026-11-09: at most the pro burst per decision; the threat reserve (root) refuses it under a threat while free
+    # cash minus its cost would fall below the cheapest fix
+    quota = min(free, int(env.knob("eco_choice.max_sends_per_decision", EcoPolicy().max_sends_per_decision)),
+                pro_burst_size())
     n_q = E.eco_chain(env.cash, 0.0, float(v.cost), quota)
     gap = priors.eco_gap_ticks()
     out = []
