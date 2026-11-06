@@ -179,6 +179,39 @@ def test_forced_spend_nets_the_hold_and_caps_at_3x_cost(gd):
     assert r["ev"] == pytest.approx(dollars_to_v(500.0 - 800.0, 20, gd))
 
 
+@pytest.mark.parametrize("nri,want", [(3.0, [21, 21]), (10.0, [20, 21]), (None, [20, 20])])
+def test_future_rushes_read_the_next_round_when_it_starts_in_the_window(gd, monkeypatch, nri, want):
+    """Step 2b (2026-11-09): a round start inside the k-payout window -> the send model at the NEXT round (the r1-3
+    hold saw no rush: the r2-3 rush mass starts at the next round); the window stays two payouts (720 ticks)."""
+    from bloonsim.search import evaluate as E
+
+    seen: list[int] = []
+
+    def dist(obs, state, gd_, **kw):
+        seen.append(int(obs.round))
+        return [], {"p_none": 1.0, "p_drop": 0.0}
+
+    monkeypatch.setattr(opponent_api, "rush_distribution", dist)
+    monkeypatch.setattr(E, "next_round_view", lambda ctx, him: (E._RoundObs(ctx.obs, int(ctx.round) + 1), ctx.state))
+    ctx = _ctx(gd)
+    object.__setattr__(ctx, "obs", NS(opponent=NS(cash=0.0, income=300.0, powers=()), me=NS(powers=()),
+                                      next_round_in=nri, round=20))
+    object.__setattr__(ctx, "cache", {})
+    if nri is None:  # no pending timer and no readable round start (a stand-in state): this round
+        monkeypatch.setattr(E, "next_round_start", lambda ctx: None)
+    E.future_rushes(ctx, 1720, 1)
+    assert seen == want, ctx.notes
+
+
+def test_v_never_clips_behind_or_ahead(gd):
+    from bloonsim.search.value import e_ref, win_curve
+
+    s = e_ref(10, gd)  # the old linear default clipped at |lead| >= E_ref / 2
+    lo = [win_curve(x * s, 10, gd)[0] for x in (-4.0, -2.0, -0.6)]
+    hi = [win_curve(x * s, 10, gd)[0] for x in (0.6, 2.0, 4.0)]
+    assert 0.0 < lo[0] < lo[1] < lo[2] < 0.5 < hi[0] < hi[1] < hi[2] < 1.0
+
+
 def test_eco_set_sends_are_never_attack_candidates():
     from bloonsim.analysis._core import SendOrder
     from bloonsim.search.candidates import eco_set_plan

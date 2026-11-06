@@ -11,10 +11,10 @@ Deviation from SPEC's literal ``win_curve(lead) + 50 x dLives / 150``: the lives
 curve (a life = $50 of lead), so both terms share one scale; P1 decides at the lives boundary, V only away from it.
 
 ``win_curve``: the logistic per round band of ``bloonsim/search/win_curve.json`` (``tools/proof.py win_curve --fit``;
-``n < 100`` -> the pooled row). Without the file, the documented linear default
-``clip(0.5 + lead / E_ref(round), 0, 1)`` with ``E_ref`` = the pro p50 income of the round (``income_curve.json``)
-times the payouts left to the pro p50 game length, floored at $2,000: a lead worth half a pro's remaining income
-stream is a sure win.
+``n < 100`` -> the pooled row). Without the file, the logistic ``sigmoid(4 x lead / E_ref(round))`` (2026-11-09:
+was the clipped linear ``clip(0.5 + lead / E_ref, 0, 1)``, same centre slope; the clip tied every candidate behind
+on lives at 0) with ``E_ref`` = the pro p50 income of the round (``income_curve.json``) times the payouts left to
+the pro p50 game length, floored at $2,000.
 """
 
 from __future__ import annotations
@@ -215,22 +215,32 @@ def win_curve(lead: float, rnd: int, gd: Any = None) -> tuple[float, float]:
     row = _band_row(load_win_curve(), rnd)
     if row is not None and "k" in row:
         k, x0 = float(row["k"]), float(row.get("x0", 0.0))
-        z = k * (float(lead) - x0)
-        v = 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
-        return v, k
+        return _sigmoid(k * (float(lead) - x0)), k
     s = e_ref(rnd, gd)
-    return min(1.0, max(0.0, 0.5 + float(lead) / s)), s
+    # step 2c (2026-11-09): the logistic with the linear default's centre slope (1 / E_ref): never clipped, so two
+    # candidates behind (or ahead) by different leads never tie at 0 (1)
+    return _sigmoid(4.0 * float(lead) / s), s
+
+
+def _sigmoid(z: float) -> float:
+    return 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
+
+
+#: a fork where we die keeps this share of its V (a loss, ranked below every living fork of a sane lead, but dead
+#: forks still order by their economy instead of tying at 0)
+DEAD_SHARE = 0.01
 
 
 def value(ours: Any, his: Any, round_h: int, gd: Any, *, sold_defence: float = 0.0) -> tuple[float, VComponents]:
-    """V of one fork end state and its components."""
+    """V of one fork end state and its components: win_curve(economy lead + $LIFE_VALUE x lives lead); a fork where
+    we die keeps :data:`DEAD_SHARE` of it."""
     eo = economy(ours, round_h, gd) - float(sold_defence or 0.0)
     eh = economy(his, round_h, gd)
     lives = LIFE_VALUE * (float(ours.lives) - float(his.lives))
     lead = eo - eh
     v, scale = win_curve(lead + lives, round_h, gd)
     if getattr(ours, "dead", False):
-        v = 0.0
+        v = DEAD_SHARE * v
     return v, VComponents(eo, eh, lead, scale, lives, float(getattr(ours, "sell", 0.0)), float(getattr(his, "sell", 0.0)))
 
 

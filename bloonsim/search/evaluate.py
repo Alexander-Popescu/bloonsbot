@@ -39,6 +39,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -420,6 +421,69 @@ FUTURE_RESERVE = 0.25
 FUTURE_TOP = 3
 
 
+#: p50 ticks between consecutive round starts per round (the dataset's ``rounds[].start``: round_ticks.json)
+ROUND_TICKS_PATH = Path(__file__).with_name("round_ticks.json")
+ROUND_TICKS_DEFAULT = 1100
+
+
+@lru_cache(maxsize=1)
+def round_ticks() -> dict[int, int]:
+    try:
+        d = json.loads(ROUND_TICKS_PATH.read_text(encoding="utf-8"))
+        return {int(k): int(v) for k, v in (d.get("p50") or {}).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def next_round_start(ctx: SearchContext) -> int | None:
+    """The tick the next round starts: the pending round timer (``obs.next_round_in``) when one runs, else the round's
+    start + the dataset's p50 round length (:func:`round_ticks`), at least a second ahead; None when unreadable."""
+    tick = int(ctx.tick)
+    nri = getattr(ctx.obs, "next_round_in", None)
+    if nri is not None:
+        try:
+            return tick + int(round(float(nri) * 60.0))
+        except (TypeError, ValueError):
+            pass
+    try:
+        st = ctx.state
+        elapsed = max(0.0, (float(st.time) - float(st.round.round_started_at)) * 60.0)
+    except Exception:  # noqa: BLE001 - a stand-in state
+        return None
+    d = round_ticks().get(int(ctx.round), ROUND_TICKS_DEFAULT)
+    return tick + max(60, int(d - elapsed))
+
+
+class _RoundObs:
+    """``obs`` with its round moved on (the send model reads ``obs.round``)."""
+
+    def __init__(self, obs: Any, rnd: int) -> None:
+        self._obs, self.round = obs, int(rnd)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._obs, name)
+
+
+def next_round_view(ctx: SearchContext, him: int) -> tuple[Any, Any] | None:
+    """(obs, state) seen at the next round: the observation's round + 1 and a clone of the state with his field's
+    round counter + 1 (the lattice's unlocks: ``state.sides[him].round.round``); cached per tick; None when the state
+    cannot be cloned."""
+    k = ("next_round_view", int(ctx.tick))
+    if k in ctx.cache:
+        return ctx.cache[k]
+    try:
+        from bloonsim.match.snapshot import clone_state
+
+        st = clone_state(ctx.state)
+        st.sides[int(him)].round.round = int(st.sides[int(him)].round.round) + 1
+        out: tuple[Any, Any] | None = (_RoundObs(ctx.obs, int(ctx.round) + 1), st)
+    except Exception as e:  # noqa: BLE001 - this round's view only (logged)
+        ctx.notes.append(f"next round view: {type(e).__name__}: {e}")
+        out = None
+    ctx.cache[k] = out
+    return out
+
+
 def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple[str, Any, float, int]]:
     """[(key ``p1f:<k>:<i>``, the i-th most probable family's worst plan at his cash + k payouts shifted to its
     first send at tick + k x payout, the family's probability p_i there, the fork's end H + k x payout)] for k in
@@ -442,9 +506,20 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
         ready = any(str(p.power) == BLOON_BOOST and int(p.uses_left) > 0 and float(p.ready_in) <= 0
                     for p in (getattr(ctx.obs.opponent, "powers", None) or ()))
         drops: dict[int, float] = {}
+        # step 2 (2026-11-09): a round start inside the k-payout window -> the send model and the unlocks of the
+        # NEXT round (r1-3: the hold saw no rush at all; the r2-3 rush mass starts at the next round's start)
+        start = next_round_start(ctx)
+        rounds: dict[int, int] = {}
         for k in FUTURE_PAYOUTS:
+            obs_k, st_k = ctx.obs, ctx.state
+            rounds[k] = int(ctx.round)
+            if start is not None and start <= int(ctx.tick) + k * pay:
+                view = next_round_view(ctx, him)
+                if view is not None:
+                    obs_k, st_k = view
+                    rounds[k] = int(ctx.round) + 1
             rows, info = opponent_api.rush_distribution(
-                ctx.obs, ctx.state, ctx.gd, him=him, cash=now + k * inc, cash_hi=cash + k * inc, income=inc,
+                obs_k, st_k, ctx.gd, him=him, cash=now + k * inc, cash_hi=cash + k * inc, income=inc,
                 boost_ready=ready, our_lives=float(ctx.state.players[int(ctx.me)].lives),
                 max_rushes=max(1, int(max_rushes)))
             drops[k] = max(0.0, float(info.get("p_drop", 0.0) or 0.0)) if rows else 0.0
@@ -459,6 +534,7 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
             if p_none > 0.0:
                 out.append((f"p1f:{k}:n", None, p_none, int(H) + k * pay))
         ctx.cache[("p1_future_drop", int(ctx.tick))] = drops
+        ctx.cache["p1_future_rounds"] = rounds
     except Exception as e:  # noqa: BLE001 - no future term this decision (logged)
         ctx.notes.append(f"future rushes: {type(e).__name__}: {e}")
         out = []
@@ -986,7 +1062,10 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     ctx.cache["p1_dist"] = {"p_none": float(info.get("p_none", 0.0)), "p_drop": float(info.get("p_drop", 0.0)),
                             "keys": {f"p1:{i}": float(p) for i, (_r, p) in enumerate(rushes)}}
     ctx.cache["horizon"] = H
-    ctx.cache["p1_future"] = [[k, getattr(r, "key", None), round(m, 4)] for k, r, m, _e in future]
+    fr = ctx.cache.get("p1_future_rounds") or {}
+    ctx.cache["p1_future"] = [[k, getattr(r, "key", None), round(m, 4),
+                               fr.get(int(k.split(":")[1]), int(ctx.round)) if k.count(":") >= 2 else None]
+                              for k, r, m, _e in future]
     _stamp(ctx, "p1_rushes", t_p1)
     t_br = time.perf_counter()
     try:
