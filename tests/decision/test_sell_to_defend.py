@@ -48,7 +48,10 @@ def test_m10b_t21021_sell_cobra_buys_the_ace_that_holds():
     """Nothing within $1,423 holds (best new:MonkeyAce, 54 lost); "sell Cobra 3-2 ($2,080) + Ace 3-2 ($1,800)"
     is forked at the fork point and loses 0 of 150: the choice (the match lost 70 + 59 without it)."""
     base, res = _scan("m10b:t21021")
-    assert base.dead and base.lost == 150
+    # the real match lost 129 lives here; the forecast said 150 (dead) while the Ace plane was imported with a fresh
+    # flight state and idle weapons (fixed 92d665b / the plane audit): now 135, close to the game. The rule under
+    # test is the sale below, not the exact baseline.
+    assert base.lost >= 100
     sells = [r for r in res.table if r[0].startswith("sell:")]
     assert sells  # the fork accepted SellTower (an "error" verdict is dropped from the table)
     assert not any(r[2] <= 10 and not r[3] for r in res.table if not r[0].startswith("sell:"))
