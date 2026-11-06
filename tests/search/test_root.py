@@ -157,6 +157,36 @@ def test_pressure_send_ranks_by_ev_and_never_sells(gd):
     assert any(r.rule == "inv.pressure_sell" and r.candidate_id == sold.id for r in d.refusals)
 
 
+def test_future_reserve_forks_the_hold_and_the_top3_economy(gd, monkeypatch):
+    """Step 2: 25 % of the fork budget is reserved for p_death_future (the rushes after one / two payouts) on the
+    hold and the first three economy candidates, ahead of the other candidates' own forks."""
+    from bloonsim.search import evaluate as E
+
+    plan = NS(family="Lead", rbe=100, key="fut", purchase_ticks=(), cost=500.0)
+    monkeypatch.setattr(E, "p1_rushes", lambda ctx, max_rushes=3: ([], {"p_none": 1.0, "p_drop": 0.0}))
+    monkeypatch.setattr(E, "future_rushes", lambda ctx, H, n=1: [("p1f:1:0", plan, 0.5, H + 360),
+                                                                  ("p1f:2:0", plan, 0.5, H + 720)])
+    monkeypatch.setattr(E, "self_policy", lambda ctx, types, rush, priors: (None, "stub"))
+    econ = [_c(f"economy:e{i}", "economy", f"e{i}", [], 100.0) for i in range(5)]
+    defs = [_c(f"defence:d{i}", "defence", f"d{i}", [], 100.0) for i in range(30)]
+
+    def fn(c, b):  # the future rush kills the hold's board, never the others'
+        return _side(10 if (b.kind == "p1f" and c.kind == "hold") else 150), _side()
+
+    types = opponent_api.load_types()
+    evs = E.evaluate([hold_candidate()] + econ + defs, _ctx(gd), opponent_api.Belief(types), StubPool(fn),
+                     Budget(forks=40), types=types, calib=Calibration(None), priors=None, p1="auto",
+                     horizon_tick=1720)
+    by = {e.candidate.id: e for e in evs}
+    fut = {cid for cid, e in by.items() if any(o.branch.kind == "p1f" for o in e.outcomes)}
+    assert {"hold", "economy:e0", "economy:e1", "economy:e2"} <= fut
+    assert sum(e.forks for e in evs if not e.cached and "budget" not in e.flags) <= 40
+    assert any("budget" in e.flags for e in evs if e.candidate.kind == "defence")  # the reserve came first
+    hold = by["hold"]
+    assert hold.verdict.p_death_future == pytest.approx(0.75)  # 1 - (1 - 0.5) x (1 - 0.5)
+    assert by["economy:e0"].verdict.p_death_future == 0.0
+
+
 def test_root_lethal_when_nothing_passes(gd):
     sell = _c("defence:compound:x", "defence", "compound", [(0, SellTower(9))], 0.0, sold_ids=(9,))
 

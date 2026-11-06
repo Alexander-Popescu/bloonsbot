@@ -35,6 +35,7 @@ candidate that sells or sends >= 50 % of free cash, else 0.1. Every fork carries
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, replace
@@ -406,16 +407,21 @@ def future_branches(ctx: SearchContext, types: Sequence[Any], priors: Any,
 DEATH_COST = 1.0
 #: the payouts after the decision's P1 rush whose rush is forked (his cash + k x income, first send at k payouts)
 FUTURE_PAYOUTS = (1, 2)
-#: the candidate kinds that fork the future-payout rushes (the spend that leaves the board as it is: a hold keeps
-#: its cash for the answer, a defence buys it; forking every kind shrank the wall's tick cap past the P1 reads)
+#: the candidate kinds that fork the future-payout rushes past the reserve (on the forks left)
 FUTURE_KINDS = ("economy",)
+#: step 2 (2026-11-08): this share of the decision's fork budget is reserved for the future-death forks of the hold
+#: and the first FUTURE_TOP economy candidates (before: only the forks left after every candidate's own)
+FUTURE_RESERVE = 0.25
+FUTURE_TOP = 3
 
 
-def future_rushes(ctx: SearchContext, H: int) -> list[tuple[str, Any, float, int]]:
-    """[(key ``p1f:<k>``, the most probable family's worst plan at his cash + k payouts shifted to its first send
-    at tick + k x payout, the rush mass 1 - p_none there, the fork's end H + k x payout)] for k in
-    :data:`FUTURE_PAYOUTS`; cached per decision tick."""
-    ck = ("future_rushes", int(ctx.tick), int(H))
+def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple[str, Any, float, int]]:
+    """[(key ``p1f:<k>:<i>``, the i-th most probable family's worst plan at his cash + k payouts shifted to its
+    first send at tick + k x payout, the family's probability p_i there, the fork's end H + k x payout)] for k in
+    :data:`FUTURE_PAYOUTS`, i < ``max_rushes`` (the plausible-rush distribution: ``rush_distribution``; its
+    ``p_drop`` per k in ``ctx.cache["p1_future_drop"]``, priced at the worst read by :func:`future_death`); cached
+    per decision tick."""
+    ck = ("future_rushes", int(ctx.tick), int(H), int(max_rushes))
     if ck in ctx.cache:
         return ctx.cache[ck]
     from bloonsim.analysis._core import BLOON_BOOST
@@ -430,16 +436,25 @@ def future_rushes(ctx: SearchContext, H: int) -> list[tuple[str, Any, float, int
         pay = int(timing_knobs()["payout_ticks"])
         ready = any(str(p.power) == BLOON_BOOST and int(p.uses_left) > 0 and float(p.ready_in) <= 0
                     for p in (getattr(ctx.obs.opponent, "powers", None) or ()))
+        drops: dict[int, float] = {}
         for k in FUTURE_PAYOUTS:
             rows, info = opponent_api.rush_distribution(
                 ctx.obs, ctx.state, ctx.gd, him=him, cash=now + k * inc, cash_hi=cash + k * inc, income=inc,
-                boost_ready=ready, our_lives=float(ctx.state.players[int(ctx.me)].lives), max_rushes=1)
+                boost_ready=ready, our_lives=float(ctx.state.players[int(ctx.me)].lives),
+                max_rushes=max(1, int(max_rushes)))
             if not rows:
                 continue
-            mass = max(0.0, 1.0 - float(info.get("p_none", 0.0)))
-            if mass <= 0.0:
-                continue
-            out.append((f"p1f:{k}", plan_at_offset(rows[0][0], int(ctx.tick), k * pay), mass, int(H) + k * pay))
+            drops[k] = max(0.0, float(info.get("p_drop", 0.0) or 0.0))
+            if len(rows) == 1 and int(max_rushes) <= 1:
+                # one family: it carries the whole rush mass (1 - p_none), as before
+                rows = [(rows[0][0], max(0.0, 1.0 - float(info.get("p_none", 0.0))))]
+                drops[k] = 0.0
+            for i, (plan, p) in enumerate(rows):
+                if float(p) <= 0.0:
+                    continue
+                out.append((f"p1f:{k}:{i}", plan_at_offset(plan, int(ctx.tick), k * pay), float(p),
+                            int(H) + k * pay))
+        ctx.cache["p1_future_drop"] = drops
     except Exception as e:  # noqa: BLE001 - no future term this decision (logged)
         ctx.notes.append(f"future rushes: {type(e).__name__}: {e}")
         out = []
@@ -448,10 +463,12 @@ def future_rushes(ctx: SearchContext, H: int) -> list[tuple[str, Any, float, int
 
 
 def future_death(outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) -> float:
-    """Part 3: 1 - prod_k (1 - mass_k x P(death | the ``p1f:<k>`` fork)) (the survive table, as P1's death)."""
+    """Part 3: 1 - prod_k (1 - pd_k), pd_k = sum_i p_i x P(death | the ``p1f:<k>:<i>`` fork) + p_drop_k x the
+    worst of them (the survive table, as P1's death)."""
     ours0 = int(ctx.state.players[int(ctx.me)].lives)
     need = max(1, ours0 - lives_floor(ours0) + 1)
-    surv = 1.0
+    drops = ctx.cache.get("p1_future_drop") or {}
+    by: dict[str, list[tuple[float, float]]] = {}
     for o in outs:
         if o.branch.kind != "p1f" or o.error or o.ours is None:
             continue
@@ -460,7 +477,16 @@ def future_death(outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration
         if o.truncated:
             ref = float(getattr(o.branch.his_plan, "rbe", 0) or 0) or max(1.0, float(o.ours.lives))
             p = min(1.0, p + 0.5 * min(1.0, float(o.rem_rbe) / max(1.0, ref)))
-        surv *= 1.0 - min(1.0, max(0.0, float(o.branch.weight))) * p
+        k = o.branch.key.split(":")[1] if o.branch.key.count(":") >= 1 else o.branch.key
+        by.setdefault(k, []).append((min(1.0, max(0.0, float(o.branch.weight))), p))
+    surv = 1.0
+    for k, rows in by.items():
+        try:
+            drop = float(drops.get(int(k), 0.0))
+        except (TypeError, ValueError):
+            drop = 0.0
+        pd = sum(w * p for w, p in rows) + drop * max(p for _w, p in rows)
+        surv *= 1.0 - min(1.0, pd)
     return 1.0 - surv
 
 
@@ -914,9 +940,14 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     H = int(horizon_tick) if horizon_tick is not None else horizon(ctx.state, ctx.me, ctx.gd, ctx.tick)
     t_p1 = time.perf_counter()
     future: list = []
+    # step 2: FUTURE_RESERVE of the fork budget for the future-death forks of the hold + the first FUTURE_TOP economy
+    # candidates (each forks |FUTURE_PAYOUTS| x n_fut rushes: as many plausible families as the reserve holds)
+    n_tgt = 1 + min(FUTURE_TOP, sum(1 for c in cands if c.kind == "economy"))
+    reserve = int(math.ceil(FUTURE_RESERVE * int(budget.forks)))
+    n_fut = max(1, min(P1_MAX_RUSHES, reserve // max(1, n_tgt * len(FUTURE_PAYOUTS))))
     if isinstance(p1, str) and p1 == "auto":
         rushes, info = p1_rushes(ctx)
-        future = future_rushes(ctx, H)
+        future = future_rushes(ctx, H, n_fut)
     elif p1 is None:
         rushes, info = [], {"p_none": 1.0, "p_drop": 0.0}
     else:
@@ -939,6 +970,8 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     cached: dict[int, Evaluation] = {}
     flags: dict[int, tuple[str, ...]] = {}
     used = 0
+    # the candidates' own forks stop short of the reserve (the hold always forks)
+    main_cap = int(budget.forks) - (reserve if future else 0)
     for i in order:
         c = cands[i]
         hit = ctx.cache.get(("eval", sig, c.id)) if sig is not None else None
@@ -947,19 +980,23 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
             continue
         bs = branches_for(c, ctx, belief, types, p1_rushes=rushes, seed=int(ctx.seed), priors=priors,
                           per_candidate=int(budget.per_candidate))
-        if used + len(bs) > int(budget.forks) and c.kind != "hold":
+        if used + len(bs) > main_cap and c.kind != "hold":
             flags[i] = ("budget",)
             continue
         plan[i] = bs
         used += len(bs)
-    # Part 3: the future-payout rushes fork on the forks left after every candidate's own (never at a candidate's
-    # cost), the economy candidates in order
+    # step 2: the future-payout rushes fork first on the reserve for the hold and the first FUTURE_TOP economy
+    # candidates, then on the forks left for the other economy candidates
     if future:
         fb = future_branches(ctx, types, priors, future)
-        for i in order:
-            if i in plan and cands[i].kind in FUTURE_KINDS and used + len(fb) <= int(budget.forks):
+        econ = [i for i in order if i in plan and cands[i].kind in FUTURE_KINDS]
+        tops = [i for i in order if i in plan and cands[i].kind == "hold"] + econ[:FUTURE_TOP]
+        for i in tops + econ[FUTURE_TOP:]:
+            if used + len(fb) <= int(budget.forks):
                 plan[i] = list(plan[i]) + fb
                 used += len(fb)
+        ctx.cache["future_forked"] = [cands[i].id for i in tops + econ[FUTURE_TOP:]
+                                      if any(b.kind == "p1f" for b in plan[i])]
     jobs = [(cands[i], b) for i in order if i in plan for b in plan[i]]
     _stamp(ctx, "branches", t_br)
     res = fork_batch(ctx, jobs, H, pool, deadline=w0 + float(budget.wall_s)) if jobs else {}
