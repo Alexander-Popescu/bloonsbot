@@ -143,22 +143,28 @@ A match is lost in exactly one of two ways: we leak 150 lives, or he out-earns u
 to answer. So the bot cannot lose if, at every decision, three properties hold. They are the whole specification;
 the architecture in §3 is the cheapest way to make them hold on a 16-core Mac with an exact engine.
 
-**P1 Safety (never die).** For every rush he can afford *now* (his cash, his eco over the next window, his
-powers and abilities left, with his Bloon Boost), there exists a response we can enact *in time* (our cash plus
-80 % of sellable value, our powers, our latency) under which the fork leaks fewer lives than our tolerance for
-the round, with a margin that covers the engine's known bias. Safety is a *constraint*, not a value term: a
-candidate that violates it is not a candidate. Because farms are sellable, safety is a liquid reserve, not a
-pile of towers: the pro rule "sell farms to defend" is P1 computed by search. Pre-emptive defence buys happen
-only when P1 cannot be met by sells + buys within the latency budget, which the search tells us.
+**P1 Safety (never die).** Over the rushes a human would plausibly send from his position *now* (the send
+model fitted on the pro replays: each rush with its probability at his round, income, cash and our lives;
+MOAB-class sends included at their own probability, never unconditionally), with our best response to each
+(cash plus farm sales while the rush is on the field, tiers, a tower at the pro spot, powers, abilities, within
+our enact latency), the probability that we *die* (calibrated: our lives at the horizon below a floor of 25 or
+20 % of current) must be at most 2 %. Leaks are not a P1 matter; they are priced in V. Safety is a *constraint*,
+not a value term: a candidate that violates it is not a candidate. Because farms are sellable, safety is a
+liquid reserve, not a pile of towers: the pro rule "sell farms to defend" is P1 computed by search. Pre-emptive
+defence buys happen only when the hold itself fails P1, which the search tells us. (Corrected 2026-11-07: the
+first version took his *maximal affordable* rush as a worst case with zero leak tolerance; on the pro replays
+that refused half the positions pros survived and kept the bot in lethal mode late game.)
 
 **P2 Economy dominance (never lose the race).** Among the candidates that satisfy P1, the one with the best
 forward economy is chosen unless P3 fires. "Forward economy" is measured against the pro reference curves for
 the round and loadout (income, farm tier sum, bank balances), not against our own previous state. The bot's
 income must sit at or above the pro p50 curve at every round, and above his; both are observable live.
 
-**P3 Kill (take every guaranteed kill, press every sure edge).** For every rush we can afford now: if under every
-response in the opponent belief's support (types x latency samples, plus his best affordable response at weight
-p_inf) the fork takes his remaining lives with margin, send it now, boosted as the fork says. If no guaranteed
+**P3 Kill (take every guaranteed kill, press every sure edge).** For every rush we can afford now: fork it with
+his lives unbounded under each response in the opponent belief's support (types x latency samples, plus his
+best affordable response at weight p_inf); the calibrated kill probability is read from the *excess* leak (leak
+minus his lives) and how early he died, not from a leak capped at his lives; if the belief-weighted probability
+is at least 0.9, send it now, boosted as the fork says. If no guaranteed
 kill exists, a *pressure* send is chosen by expected value against the belief (forces his boost or his sells,
 costs him more than us), mixed by regret matching so the timing is not predictable.
 
