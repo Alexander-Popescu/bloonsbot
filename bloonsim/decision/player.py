@@ -5786,6 +5786,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._hold_kill(obs, res, unheld)  # a rush on our field not verified held: wait (counter)
                 elif res.kill and res.best is not None and self._kill is None:
                     self._start_kill(obs, res)
+                elif res.verdict == "fragile" and res.fragile is not None and self._kill is None and unheld is None:
+                    from bloonsim.decision.power_bait import consider  # [kill.power_bait] fragile only to his powers
+
+                    consider(self, obs, res)
 
     # ------------------------------------------------------------------ verdict cache and the anytime loop
     def _own_cash(self, obs: "Observation") -> float:
