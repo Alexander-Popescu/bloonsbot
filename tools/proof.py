@@ -1015,6 +1015,38 @@ def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path)
     return doc
 
 
+def fit_kill_all_from(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Step 3: the rush-level ``kill_all`` table (``calibration.fit_kill_all``) from a calibration report's rows (one
+    sample per rush whose every type-sampled branch's excess is >= 0: its smallest excess), written into
+    ``search/calibration.json`` beside the other tables (nothing else refit). Returns the table."""
+    from bloonsim.search import calibration as CAL
+
+    samples = []
+    for res in results:
+        for r in res["rows"]:
+            if r.get("error") or r.get("died") is None:
+                continue
+            ex = [br[3] for br in (r.get("kill") or ()) if len(br) > 3]
+            if not ex or any(x is None for x in ex) or min(ex) < 0:
+                continue
+            samples.append((int(r["round"]), float(min(ex)), bool(r["died"]), r.get("strongest")))
+    ka = CAL.fit_kill_all(samples)
+    ka["source"] = "tools/proof.py calibration --fit-kill-all (the last calibration report's type-sampled forks)"
+    doc = json.loads(CAL.CALIBRATION_PATH.read_text(encoding="utf-8"))
+    doc["kill_all"] = ka
+    CAL.CALIBRATION_PATH.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return ka
+
+
+def kill_all_lines(ka: dict[str, Any]) -> str:
+    L = [f"kill_all: {ka['n_rushes']} all-kill rushes, {ka['kills']} real kills; P(kill) by smallest excess",
+         "| row | n | " + " | ".join(ka["labels"]) + " |"]
+    for name, row in [("pooled", ka["pooled"])] + sorted(ka["bands"].items()) + sorted(ka["cells"].items()):
+        cells = [f"{p:.2f} ({k}/{n})" for p, k, n in zip(row["p"], row["k_bin"], row["n_bin"])]
+        L.append(f"| {name} | {row['n']} | " + " | ".join(cells) + " |")
+    return "\n".join(L)
+
+
 def report_kill(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
     rows = [r for res in results for r in res["rows"] if not r.get("error")]
     errs = [f"{res['match_id']}:{r['id']}: {r['error']}" for res in results for r in res["rows"] if r.get("error")]
@@ -1406,6 +1438,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="calibration: refit search/calibration.json on this run's type-sampled forks")
     ap.add_argument("--from-report", action="store_true",
                     help="calibration --fit: refit from the last report's forks (no new run)")
+    ap.add_argument("--fit-kill-all", action="store_true",
+                    help="calibration: fit only the rush-level kill_all table from the last calibration report's "
+                         "forks (no new run) into search/calibration.json")
     a = ap.parse_args(argv)
     ds = (a.dataset or Path(DS.default_dataset_dir())).resolve()
     pos = (a.positions or ds / POS.POSITIONS_V6).resolve()
@@ -1418,6 +1453,11 @@ def main(argv: list[str] | None = None) -> int:
         return (0 if any(c.get("died") and c.get("kind") == "rush" and c.get("fidelity_ok")
                          for c in calib_rows(pos, r["match_id"])) else 1, r["match_id"])
 
+    if a.report == "calibration" and a.fit_kill_all:
+        prev = json.loads((out / "calibration.json").read_text(encoding="utf-8"))
+        ka = fit_kill_all_from(prev["results"])
+        print(kill_all_lines(ka))
+        return 0
     if a.report == "calibration" and a.fit and a.from_report:
         prev = json.loads((out / "calibration.json").read_text(encoding="utf-8"))
         fd = fit_type_sampled(prev["results"], pos, out)

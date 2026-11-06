@@ -135,6 +135,29 @@ def test_p3_drain_and_kill_needs_the_calibrated_06(gd, pk, want):
     assert {"p_kill", "ev", "forced_spend", "all_kill"} <= set(row)
 
 
+def test_kill_all_table_is_the_p3_probability_when_every_branch_kills(gd):
+    """Step 3: with every belief branch killing, P(kill) = the rush-level kill_all row (here 0.8 against a
+    per-branch 0.5): P3 fires; the fit is monotone in the excess and shrinks an empty bin to its parent."""
+    from bloonsim.search.calibration import fit_kill_all
+
+    ka = fit_kill_all([(18, 300.0, True, "DartMonkey")] * 8 + [(18, 5.0, False, "DartMonkey")] * 8)
+    p = ka["bands"]["16-20"]["p"]
+    assert p == sorted(p) and p[0] < 0.3 and p[5] > 0.7
+    cal = _kill_calib(0.5)
+    cal.kill_all = {"pooled": {"p": [0.8] * 7}, "bands": {}, "cells": {}}
+    atk = _rush()
+
+    def fn(c, b):
+        return (_side(), _side(lives=0, dead=True)) if c.kind == "attack" else (_side(), _side())
+
+    types = opponent_api.load_types()
+    d = root.decide(_ctx(gd), opponent_api.Belief(types), StubPool(fn), state=root.RootState.new(7), types=types,
+                    calib=cal, priors=None, candidates=[hold_candidate(), ECO, atk], p1=None, horizon_tick=1720)
+    e = next(x for x in d.evaluations if x.candidate.id == atk.id)
+    assert e.verdict.all_kill and e.verdict.p_kill_ev == pytest.approx(0.8)
+    assert e.p3_ok and d.how == "p3", d.lines
+
+
 def test_pressure_send_ranks_by_ev_and_never_sells(gd):
     """A rush that does not kill under every branch (his fastest q 0.1 draws survive) is no P3; it enters the P2
     ranking at the hold's score + EV when EV > 0; the same rush funded by a farm sale is refused."""

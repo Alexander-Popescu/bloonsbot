@@ -827,6 +827,18 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
         p_min = min(p for _, p in kills)
     else:
         p_ev = p_min = 0.0
+    if kills:
+        # step 3 (2026-11-09): when every belief branch kills, the rush-level table P(kill | all branches kill,
+        # smallest excess, band, his strongest tower) replaces the per-branch mean (a branch-level bin pools the
+        # rushes some of whose branches survive)
+        bel = [o for o in outs if o.branch.kind == "belief"]
+        ok = [o for o in bel if not o.error and o.his is not None]
+        if ok and len(ok) == len(bel):
+            mins = min(excess_of(o, his0) for o in ok)
+            if mins >= 0:
+                pa = calib.p_kill_all(rnd, mins, defender_family(ctx))
+                if pa is not None:
+                    p_ev = float(pa)
     # P3 drain-and-kill (PLAN §2 P3, 2026-11-08): (a) every modelled belief branch (types x latency draws, the p_inf
     # q 0.1 draws included) leaves his lives <= 0 at H, (b) the calibrated P(kill) (the belief-weighted mean of the
     # band row with the defender-family discount) >= P3_MIN, (c) EV > 0

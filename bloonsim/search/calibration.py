@@ -305,6 +305,75 @@ def fit_kill_excess(samples: Iterable[tuple[int, float, bool]]) -> dict[str, Any
             "death_frac_diag": {"edges": list(FRAC_EDGES), "n": fr_n, "k": fr_k}}
 
 
+#: step 3 (2026-11-09): the rush-level kill table P(real death | every belief branch kills, the branches' smallest
+#: excess, round band, his strongest tower's type): the lower edges after the open first bin (0..10)
+ALL_EDGES = (10, 25, 50, 100, 250, 1000)
+ALL_LABELS = ("0..10", "10..25", "25..50", "50..100", "100..250", "250..1000", ">=1000")
+#: the shrinkage weight of a cell's parent row (band|family -> band -> pooled; pooled -> its overall rate)
+ALL_PRIOR = 4.0
+#: a band | family cell enters from this many rushes (else the band's row is used as is)
+ALL_FAMILY_MIN = 6
+
+
+def all_bin(excess: float) -> int:
+    return sum(1 for e in ALL_EDGES if float(excess) >= e)
+
+
+def _pava(p: list[float], w: list[float]) -> list[float]:
+    """The weighted isotonic (non-decreasing) fit of ``p`` (pool adjacent violators)."""
+    blocks: list[list[float]] = []  # [value, weight, count]
+    for x, wt in zip(p, w):
+        blocks.append([float(x), max(1e-9, float(wt)), 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            b = blocks.pop()
+            a = blocks[-1]
+            tw = a[1] + b[1]
+            a[0], a[1], a[2] = (a[0] * a[1] + b[0] * b[1]) / tw, tw, a[2] + b[2]
+    out: list[float] = []
+    for v, _w, c in blocks:
+        out += [v] * int(c)
+    return out
+
+
+def _all_row(n: Sequence[int], k: Sequence[int], parent: Sequence[float]) -> dict[str, Any]:
+    m = ALL_PRIOR
+    p = [(float(k[i]) + m * float(parent[i])) / (float(n[i]) + m) for i in range(len(ALL_LABELS))]
+    p = _pava(p, [float(n[i]) + m for i in range(len(ALL_LABELS))])
+    return {"n": int(sum(n)), "n_bin": [int(x) for x in n], "k_bin": [int(x) for x in k],
+            "p": [round(x, 4) for x in p]}
+
+
+def fit_kill_all(samples: Iterable[tuple[int, float, bool, str | None]]) -> dict[str, Any]:
+    """``kill_all``: one sample per rush whose every belief branch killed (round, the branches' smallest excess,
+    the rush really killed, his strongest tower's type); per bin a Beta shrink toward the parent row (weight
+    :data:`ALL_PRIOR`: band | family -> band -> pooled -> the pooled overall rate), monotone in the excess (PAVA)."""
+    nb = len(ALL_LABELS)
+    rows = [(int(r), float(ex), bool(d), (str(f) if f else None)) for r, ex, d, f in samples]
+    pn, pk = [0] * nb, [0] * nb
+    by_b: dict[str, tuple[list[int], list[int]]] = {}
+    by_bf: dict[str, tuple[list[int], list[int]]] = {}
+    for rnd, ex, died, fam in rows:
+        i = all_bin(ex)
+        pn[i] += 1
+        pk[i] += int(died)
+        for key, tab in ((band_of(rnd), by_b), (f"{band_of(rnd)}|{fam}" if fam else None, by_bf)):
+            if key is None:
+                continue
+            n, k = tab.setdefault(key, ([0] * nb, [0] * nb))
+            n[i] += 1
+            k[i] += int(died)
+    base = (sum(pk) + 1.0) / (sum(pn) + 2.0)
+    pooled = _all_row(pn, pk, [base] * nb)
+    bands = {b: _all_row(n, k, pooled["p"]) for b, (n, k) in sorted(by_b.items())}
+    cells = {}
+    for key, (n, k) in sorted(by_bf.items()):
+        if sum(n) >= ALL_FAMILY_MIN:
+            cells[key] = _all_row(n, k, bands[key.split("|")[0]]["p"])
+    return {"edges": list(ALL_EDGES), "labels": list(ALL_LABELS), "prior": ALL_PRIOR,
+            "family_min": ALL_FAMILY_MIN, "n_rushes": len(rows), "kills": int(sum(pk)),
+            "pooled": pooled, "bands": bands, "cells": cells}
+
+
 def fit_calibration(positions_dir: Path, rushes: Sequence[dict[str, Any]] | None = None, *,
                     out: Path | None = None, report: Path | None = None,
                     manifest: Path | None = None) -> dict[str, Any]:
@@ -345,6 +414,8 @@ class Calibration:
         self.min_cell = int(doc.get("min_cell", MIN_CELL))
         #: P(real death | excess bin) x round band (:func:`fit_kill_excess`), None: the leak table fallback
         self.kill_excess: dict[str, Any] | None = doc.get("kill_excess") or None
+        #: P(real death | every branch kills, smallest excess, band, family) (:func:`fit_kill_all`), None: absent
+        self.kill_all: dict[str, Any] | None = doc.get("kill_all") or None
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Calibration":
@@ -429,6 +500,20 @@ class Calibration:
         if his_lives is None:
             return 1.0 if float(excess) >= 0 else 0.0
         return self.p_real_ge("kill", round, family, max(0, int(excess) + int(his_lives)), int(his_lives))
+
+    def p_kill_all(self, round: int, min_excess: float, defender_family: str | None = None) -> float | None:  # noqa: A002
+        """Step 3: P(his real death | every belief branch of the rush kills, their smallest excess) from the
+        ``kill_all`` table (band | his strongest tower's type, else the band, else pooled); None without the table
+        (the caller keeps the per-branch :meth:`p_kill` mean)."""
+        ka = self.kill_all
+        if not ka or self.identity:
+            return None
+        b = band_of(int(round))
+        row = (ka.get("cells") or {}).get(f"{b}|{defender_family}") if defender_family else None
+        row = row or (ka.get("bands") or {}).get(b) or ka.get("pooled")
+        if not row:
+            return None
+        return float(row["p"][all_bin(min_excess)])
 
     def _identity_bin(self, side: str, family: str | None, c: dict[str, Any], i: int) -> bool:
         """Whether ``_tables`` filled bin ``i`` of cell ``c`` with the identity (no own sample, none in the pooled
