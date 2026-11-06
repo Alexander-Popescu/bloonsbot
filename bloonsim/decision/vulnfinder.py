@@ -918,8 +918,9 @@ class VulnForker(KillFinder):
                  policy: ReactionPolicy | None = None) -> Any:
         """[overhaul v2] One candidate x branch fork of the planner (``plan.forks.PlanOutcome``).
 
-        With ``policy`` (the ``rush`` branch, this forker on our field ``me``): :meth:`run_vuln` of ``his_plan`` with
-        a copy of our reaction policy deciding at the decision ticks (the cash the candidate leaves; no break: the
+        With ``policy`` (the ``rush`` branch: this forker on our field ``me`` with our reaction policy, or on his field
+        with an ``opponent.OpponentPolicy`` for him): :meth:`run_vuln` of ``his_plan`` with a copy of the policy
+        deciding at the decision ticks (the cash the candidate leaves; no break: the
         tolerance is lifted for the fork), our actions stamped on the clone, then on to H and T_clear as below.
 
         The fork is :meth:`KillFinder.run` of ``his_plan`` (the attacker ``1 - self.side`` sends it at its purchase
@@ -958,8 +959,10 @@ class VulnForker(KillFinder):
             return PlanOutcome(ours=o, his=h, end_tick=int(r.tick), ticks=int(ticks), verdict="plan",
                                round=int(r.round), set_key=set_key, **kw)
 
-        if policy is not None and his_plan is not None and self.side == me:
-            # [rush branch] our reaction policy answers his rush (run_vuln), our candidate stamped on the clone
+        if policy is not None and his_plan is not None:
+            # [rush branch] the forker side's policy answers the attacker's plan (run_vuln), our candidate stamped on
+            # the clone: our ReactionPolicy on our field (side == me), or [W3] an opponent.OpponentPolicy on his
+            # field (side == him, his_plan = our attack) with our candidate stamped on ``me``
             def prep(r: Any) -> None:
                 held.append(r)
                 start_box[0] = int(r.tick)
