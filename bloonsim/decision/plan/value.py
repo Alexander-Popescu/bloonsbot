@@ -148,12 +148,20 @@ def _ev(pairs: Iterable[tuple[float, float]]) -> float:
 
 
 def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: int, gd: Any,
-             fit: dict[str, Any] | None = None, *, lives_now: int | None = None, cached: bool = False) -> Evaluation:
+             fit: dict[str, Any] | None = None, *, lives_now: int | None = None, cached: bool = False,
+             d_now: tuple[int, int] | None = None, sold_value: float = 0.0) -> Evaluation:
     """V of ``candidate`` from its branch outcomes (module docstring). Outcomes with an ``error`` are left out (the
     planner drops a candidate whose fork errors); with none left V is 0 and the logit -inf. ``lives_now``: our lives
     at the decision (``lives_lost_worst`` = lives_now - L_worst); None reads the best branch's lives as the
     reference. The expectation runs over the branches with weight > 0 other than ``rush`` (equal weights when none
-    has a weight; every valid branch when only ``rush`` ran)."""
+    has a weight; every valid branch when only ``rush`` ran).
+
+    ``d_now`` = (our, his) defence steps at the decision: the defence term then prices ADDED steps only,
+    ``beta_D x (EV max(0, D_b - D_now) - EV max(0, D'_b - D'_now))`` (replay proof m19 t7227, m21 t11881 / t25741:
+    with the plain gap a sale of defence towers read as a gain; his added steps are our pressure and stay a gain).
+    None: the plain gap (spec §1.2). ``sold_value``: the cash the candidate's own sales produced
+    (``Candidate.sales``), taken off E_ours: a sale converts a tower into cash at the sell-back rate, it is no new
+    economy."""
     f = fit if fit is not None else load_fit()
     bL, bE, bP, bD = (float(f[k]) for k in ("beta_L", "beta_E", "beta_P", "beta_D"))
     valid = [o for o in outcomes if not o.error]
@@ -175,10 +183,15 @@ def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: i
         return _ev((float(o.branch.weight), float(fn(o))) for o in table)
 
     his_l = ev(lambda o: o.his.lives)
-    e_ours = ev(lambda o: economy(o.ours, round_h, gd))
+    e_ours = ev(lambda o: economy(o.ours, round_h, gd)) - float(sold_value or 0.0)
     e_his = ev(lambda o: economy(o.his, round_h, gd))
     p_gap = ev(lambda o: o.ours.powers_left) - ev(lambda o: o.his.powers_left)
-    d_gap = ev(lambda o: o.ours.def_steps) - ev(lambda o: o.his.def_steps)
+    if d_now is None:
+        d_gap = ev(lambda o: o.ours.def_steps) - ev(lambda o: o.his.def_steps)
+    else:
+        d0, d0h = int(d_now[0]), int(d_now[1])
+        d_gap = (ev(lambda o: max(0, int(o.ours.def_steps) - d0))
+                 - ev(lambda o: max(0, int(o.his.def_steps) - d0h)))
     logit = bL * (l_worst - his_l) + bE * (e_ours - e_his) + bP * p_gap - bD * d_gap
     return Evaluation(candidate=candidate, outcomes=tuple(outcomes), V=0.0 if die else _sigmoid(logit), logit=logit,
                       lives_worst=l_worst, lives_lost_worst=max(0, ref - l_worst), dead_branches=dead,
@@ -187,12 +200,13 @@ def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: i
 
 def _tie_key(e: Evaluation) -> tuple[float, int, int, str]:
     c = e.candidate
-    return (float(c.net_cost), len(c.actions), 0 if (c.kind == "hold" or c.label == "hold") else 1, str(c.label))
+    # a sale-funded candidate's outlay is at least 0: a sale is never a cheaper outlay than buying nothing
+    return (max(0.0, float(c.net_cost)), len(c.actions), 0 if (c.kind == "hold" or c.label == "hold") else 1, str(c.label))
 
 
 def rank(evals: Iterable[Evaluation]) -> list[Evaluation]:
     """Best first: V descending; candidates within :data:`TIE_EPS` of a group's best V are one tie group, ordered by
-    the lower net cash outlay, the fewer actions, hold first (then the label, for a stable order)."""
+    the lower net cash outlay (floored at 0), the fewer actions, hold first (then the label, for a stable order)."""
     rows = sorted(evals, key=lambda e: (-float(e.V),) + _tie_key(e))
     out: list[Evaluation] = []
     i = 0

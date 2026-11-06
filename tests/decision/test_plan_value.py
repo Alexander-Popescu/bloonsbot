@@ -104,6 +104,32 @@ def test_defence_steps_beyond_his_cost(gd):
     assert math.isclose(a.logit - b.logit, 2 * V.load_fit()["beta_D"], rel_tol=1e-9)
 
 
+def test_selling_defence_does_not_beat_hold(gd):
+    # sell a $600 defence tower (2 steps: the tower + one tier) at 80 % and lose no lives: no gain over hold
+    his = side()
+    now = (8, 8)
+    hold = V.evaluate(HOLD, [out(NONE, side(def_steps=8), his)], 14, gd, d_now=now, sold_value=0.0)
+    sell = Candidate("sell:77", "compound", ((0, None),), 0.0, sales=480.0, sold_ids=(77,))
+    s = V.evaluate(sell, [out(NONE, side(def_steps=6, cash=1480.0), his)], 14, gd, d_now=now, sold_value=sell.sales)
+    assert s.V <= hold.V
+    assert V.rank([s, hold])[0].candidate.label == "hold"
+    # the old gap form rewarded the sale (the replay proof's compounds)
+    old = V.evaluate(sell, [out(NONE, side(def_steps=6, cash=1480.0), his)], 14, gd)
+    assert old.V > V.evaluate(HOLD, [out(NONE, side(def_steps=8), his)], 14, gd).V
+
+
+def test_his_added_defence_raises_our_value(gd):
+    now = (8, 8)
+    ours = side(def_steps=8)
+    calm = V.evaluate(HOLD, [out(NONE, ours, side(def_steps=8))], 14, gd, d_now=now)
+    built = V.evaluate(HOLD, [out(NONE, ours, side(def_steps=11))], 14, gd, d_now=now)
+    assert built.V > calm.V
+    assert math.isclose(built.logit - calm.logit, 3 * V.load_fit()["beta_D"], rel_tol=1e-9)
+    # our added steps still cost beta_D each
+    ours_up = V.evaluate(HOLD, [out(NONE, side(def_steps=10), side(def_steps=8))], 14, gd, d_now=now)
+    assert math.isclose(calm.logit - ours_up.logit, 2 * V.load_fit()["beta_D"], rel_tol=1e-9)
+
+
 def test_error_outcomes_dropped(gd):
     o = replace(out(NONE, side(), side()), error="NativeRequired")
     e = V.evaluate(HOLD, [o], 14, gd)
