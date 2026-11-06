@@ -802,10 +802,34 @@ def compounds(env: Env, tier_u: Sequence[Unit], new_u: Sequence[Unit], *,
             c = make(env, label, "compound", rows, cost=float(cost), origin="compound",
                      note=f"S(P) {len(S)} sales ${sum(r.value for r in S):,.0f} for ${cost:,.0f}")
             has_new = any(u.tid is None for u in P)
-            ranked.append(((0 if rep else 1, int(has_new), len(P), float(cost), label), c))
+            ranked.append(((0 if rep else 2, int(has_new), len(P), float(cost), label), shape(P), c))
             rep = False
     ranked.sort(key=lambda x: x[0])
-    return [c for _k, c in ranked]
+    # a purchase set symmetric to an earlier one (the same types and tiers on other copies: three 2-1 Apprentices
+    # give three 0->31 sets) goes to a second pass: the cap keeps the distinct purchase shapes first
+    shapes: set[tuple] = set()
+    out = []
+    for k, sh, c in ranked:
+        if k[0] == 0:
+            if sh in shapes:
+                k = (1,) + k[1:]
+            shapes.add(sh)
+        out.append((k, c))
+    out.sort(key=lambda x: x[0])
+    return [c for _k, c in out]
+
+
+def shape(P: Sequence[Unit]) -> tuple:
+    """A purchase set's shape: per unit (type, tiers before, path, tiers bought) for a standing tower, (placed type,
+    path, tier, at the pro spot) for a new one; order-free."""
+    rows = []
+    for u in P:
+        if u.tid is not None:
+            # path_chains labels: up:<type6>#<id>.<path>-><p1><p2> (the tiers after the chain)
+            rows.append(("up", u.label.split("#", 1)[0], u.label.rsplit("->", 1)[-1], int(u.path), len(u.actions)))
+        else:
+            rows.append(("new", str(u.placed), int(u.path), int(u.top), "@pro" in u.label))
+    return tuple(sorted(rows))
 
 
 def cycle(env: Env) -> list[Candidate]:
@@ -828,9 +852,9 @@ def cycle(env: Env) -> list[Candidate]:
     return out
 
 
-def targeting(env: Env) -> list[Candidate]:
+def targeting(env: Env, cap: int | None = MAX_TARGETING) -> list[Candidate]:
     """Round-robin over our popping towers (most spent first): each tower's first alternative mode, then the
-    second, ..., at most :data:`MAX_TARGETING` rows."""
+    second, ..., at most ``cap`` rows (None: every row)."""
     from bloonsim.decision.vulnfinder import targeting_candidates
 
     try:
@@ -843,14 +867,63 @@ def targeting(env: Env) -> list[Candidate]:
     for c in rows:
         by.setdefault(int(c.actions[0].tower_id), []).append(c)
     order = list(by)  # targeting_candidates' order: most spent first
+    lim = len(rows) if cap is None else int(cap)
     out: list[Candidate] = []
     k = 0
-    while len(out) < MAX_TARGETING and any(len(v) > k for v in by.values()):
+    while len(out) < lim and any(len(v) > k for v in by.values()):
         for tid in order:
-            if len(by[tid]) > k and len(out) < MAX_TARGETING:
+            if len(by[tid]) > k and len(out) < lim:
                 c = by[tid][k]
                 out.append(make(env, str(c.label), "targeting", [(0, a) for a in c.actions], cost=0.0,
                                 origin="targeting_candidates"))
+        k += 1
+    return out
+
+
+#: [orchestrator 2026-11-05, spec §6 m19 t8704 "up:Bloonc#534 0->10 + tgt"] the cheapest affordable single tiers
+#: paired with targeting changes, and the most such pairs
+TIER_TGT_TIERS = 3
+TIER_TGT_MAX = 6
+
+
+def _front_order(env: Env) -> dict[int, float]:
+    """Our towers' distance to the track front: the leading bloon on our field (the largest share of its route
+    covered, ``BloonView.distance / route_length``); {} without a bloon on the field."""
+    try:
+        bloons = tuple(env.ctx.obs.my_board.bloons or ())
+    except AttributeError:
+        return {}
+    lead = max(bloons, key=lambda b: float(b.distance) / max(1e-9, float(b.route_length or 0.0)), default=None)
+    if lead is None:
+        return {}
+    return {tid: math.hypot(float(t.x) - float(lead.x), float(t.y) - float(lead.y)) for tid, t in env.towers.items()}
+
+
+def tier_targeting(env: Env, tier_cands: Sequence[Candidate]) -> list[Candidate]:
+    """Kind ``tier`` pairs ``<tier label>+<tgt label>``: each of the :data:`TIER_TGT_TIERS` cheapest single tiers the
+    cash pays now, with a targeting change (a mode of ``ReactionConfig.target_modes``, the targeting reactions the
+    reaction catalogue offers) of another tower, the towers nearest the track front first (:func:`_front_order`;
+    the most spent first without bloons), round-robin over the tiers, at most :data:`TIER_TGT_MAX`."""
+    from bloonsim.decision.reactions import ReactionConfig
+
+    modes = set(ReactionConfig().target_modes)
+    singles = sorted((c for c in tier_cands if c.kind == "tier" and len(c.actions) == 1 and not c.sales
+                      and c.actions[0][0] == 0 and float(c.cost) <= env.cash + 1e-6),
+                     key=lambda c: (float(c.cost), c.label))[:TIER_TGT_TIERS]
+    if not singles:
+        return []
+    front = _front_order(env)
+    rows = [c for c in targeting(env, cap=None) if str(c.actions[0][1].mode) in modes]
+    rows.sort(key=lambda c: front.get(int(c.actions[0][1].tower_id), 0.0))  # stable: most spent first on ties
+    per = [[r for r in rows if int(r.actions[0][1].tower_id) not in set(t.upgraded_ids)] for t in singles]
+    out: list[Candidate] = []
+    k = 0
+    while len(out) < TIER_TGT_MAX and any(len(p) > k for p in per):
+        for t, p in zip(singles, per):
+            if len(p) > k and len(out) < TIER_TGT_MAX:
+                r = p[k]
+                out.append(make(env, f"{t.label}+{r.label}", "tier", list(t.actions) + list(r.actions),
+                                cost=float(t.cost), origin="path_chains+targeting"))
         k += 1
     return out
 
@@ -887,7 +960,8 @@ def powers(env: Env, tier_cands: Sequence[Candidate]) -> list[Candidate]:
         views = ()
     uses = {str(t.power): int(t.uses) for t in getattr(p, "powers", ()) or ()}
     best = max((c for c in tier_cands if c.kind == "tier" and float(c.cost) <= env.cash + 1e-6 and not c.sales
-                and not c.label.startswith("wait:")), key=lambda c: (float(c.cost), c.label), default=None)
+                and not c.label.startswith("wait:") and all(_name(a) == "UpgradeTower" for _o, a in c.actions)),
+               key=lambda c: (float(c.cost), c.label), default=None)
     sd = env.state.sides[me]
     out: list[Candidate] = []
     for pv in views:
@@ -984,6 +1058,7 @@ def generate(ctx: PlanContext, *, hold_fails: bool = False, hold_dead: bool | No
     tier_u = tier_units(env)
     new_u = new_units(env)
     tc = tiers(env, tier_u, hold_fails=hold_fails)
+    tc = tc + tier_targeting(env, tc)
     out: list[Candidate] = hold(env) + economy(env) + eco_send(env) + tc + attack(env)
     if hold_fails:
         orders = (True, False) if hold_dead is None else ((True,) if hold_dead else (False,))
@@ -1051,7 +1126,7 @@ def prune(cands: Sequence[Candidate], ctx: PlanContext, *, hold_fails: bool, cap
     """Spec §3 pruning, in order: affordability; duplicates by action multiset (the first kept); dominance (a
     candidate with the purchases of a cheaper one plus free actions only when the hold fails); the lottery second
     copy past ``lottery.spend_share``; then, over ``cap``: one candidate of every kind (in :data:`KINDS` order),
-    then the rest by kind priority (decision recorded in the report: every generator stays represented)."""
+    every targeting row when the hold fails, then the rest by kind priority (every generator stays represented)."""
     env = make_env(ctx)
     rows = [c for c in cands if affordable(env, c)]
     seen: set[tuple] = set()
@@ -1084,6 +1159,11 @@ def prune(cands: Sequence[Candidate], ctx: PlanContext, *, hold_fails: bool, cap
         if c is not None and len(chosen) < int(cap):
             chosen.append(c)
             ids.add(id(c))
+    if hold_fails:  # [orchestrator 2026-11-05] the single targeting changes stay when the hold fails (free holds)
+        for c in uniq:
+            if c.kind == "targeting" and id(c) not in ids and len(chosen) < int(cap):
+                chosen.append(c)
+                ids.add(id(c))
     for k in KINDS:
         for c in uniq:
             if len(chosen) >= int(cap):

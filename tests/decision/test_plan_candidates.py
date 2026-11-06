@@ -104,8 +104,15 @@ def test_m19_t8704_tier_targeting_and_new_ace():
     for c in cands:
         if not c.is_cycle:
             assert not ({towers[t].type_name for t in c.sold_ids} & set(c.new_types)), c.label
+    # the spec row's pair: up:Bloonc#534 0->10 + a targeting change of #684, in one tier candidate
+    pair = [c for c in cands if c.kind == "tier" and c.upgraded_ids == (534,) and len(c.actions) == 2
+            and type(c.actions[1][1]).__name__ == "SetTargeting" and int(c.actions[1][1].tower_id) == 684]
+    assert pair and pair[0].cost == 250.0, labels
+    assert sum(1 for c in cands if c.origin == "path_chains+targeting") <= C.TIER_TGT_MAX
     kept = C.prune(cands, ctx, hold_fails=True)
     assert len(kept) <= C.CAP and kept[0].label == "hold"
+    assert pair[0].label in {c.label for c in kept}
+    assert sum(1 for c in kept if c.kind == "targeting") == sum(1 for c in cands if c.kind == "targeting")
     hold_ok = C.prune(C.generate(ctx, hold_fails=False), ctx, hold_fails=False)
     assert not any(c.kind == "compound" for c in hold_ok)
     assert not any(c.kind == "targeting" for c in hold_ok)  # dominated by hold when the hold holds
