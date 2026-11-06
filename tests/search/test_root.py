@@ -92,6 +92,71 @@ def test_root_p3_sends_now_on_a_sure_kill(gd):
     assert d.transaction is not None and d.transaction.source == atk.id
 
 
+def _kill_calib(pk: float) -> Calibration:
+    """A non-identity table: the survive side the identity, P(kill | excess >= 0) = ``pk`` (0 below)."""
+    from bloonsim.search.calibration import FORK_BINS, L_GRID
+
+    cell = {"n": 100, "bins": list(FORK_BINS), "n_bin": [10] * len(FORK_BINS),
+            "p_ge": {str(L): [1.0 if e >= L else 0.0 for e in FORK_BINS] for L in L_GRID},
+            "q10": list(FORK_BINS), "q50": list(FORK_BINS), "q90": list(FORK_BINS), "bias": 0.0}
+    ke = {"min_cell": 20, "pooled": {"n": 100, "p": [0.0, 0.0, 0.0, 0.0, pk, pk, pk, pk]}, "bands": {},
+          "families": {}}
+    return Calibration({"schema": "calibration/1", "cells": {}, "pooled": {"survive": cell, "survive|natural": cell,
+                                                                         "kill": cell}, "kill_excess": ke})
+
+
+def _rush(cid: str = "attack:rush:Rainbow:planted", actions=(), **kw) -> Candidate:
+    plan = NS(family="Rainbow", cost=800.0, key="planted", composition=(("RainbowGroup1", 10),), eco=0.0)
+    return _c(cid, "attack", "rush:Rainbow", actions, 800.0, plan=plan, **kw)
+
+
+@pytest.mark.parametrize("pk,want", [(0.5, False), (0.7, True)])
+def test_p3_drain_and_kill_needs_the_calibrated_06(gd, pk, want):
+    """PLAN §2 P3 (2026-11-08): every branch kills (a) but the calibrated P(kill) must reach 0.6 (b), EV > 0 (c)."""
+    atk = _rush()
+
+    def fn(c, b):
+        return (_side(), _side(lives=0, dead=True)) if c.kind == "attack" else (_side(), _side())
+
+    types = opponent_api.load_types()
+    d = root.decide(_ctx(gd), opponent_api.Belief(types), StubPool(fn), state=root.RootState.new(7), types=types,
+                    calib=_kill_calib(pk), priors=None, candidates=[hold_candidate(), ECO, atk], p1=None,
+                    horizon_tick=1720)
+    e = next(x for x in d.evaluations if x.candidate.id == atk.id)
+    assert e.verdict.all_kill and abs(e.verdict.p_kill_ev - pk) < 1e-9
+    from bloonsim.search.value import dollars_to_v
+
+    # no start reading on the stand-in state: forced spend / sales 0, the send's $800 the only dollar term
+    assert e.verdict.ev == pytest.approx(pk + (1 - pk) * dollars_to_v(-800.0, 20, gd))
+    assert e.verdict.send_cost == 800.0 and e.verdict.ev > 0
+    assert e.p3_ok is want
+    assert (d.how == "p3") is want, d.lines
+    row = next(r for r in d.record["candidates"] if r["id"] == atk.id)
+    assert {"p_kill", "ev", "forced_spend", "all_kill"} <= set(row)
+
+
+def test_pressure_send_ranks_by_ev_and_never_sells(gd):
+    """A rush that does not kill under every branch (his fastest q 0.1 draws survive) is no P3; it enters the P2
+    ranking at the hold's score + EV when EV > 0; the same rush funded by a farm sale is refused."""
+    atk = _rush()
+    sold = _rush("attack:rush:Rainbow:planteds", actions=[(0, SellTower(7))], sold_ids=(7,))
+
+    def fn(c, b):
+        if c.kind == "attack" and not b.key.endswith("@q0.1"):
+            return _side(), _side(lives=0, dead=True)
+        return _side(), _side()
+
+    farm = NS(type_name="BananaFarm", x=100.0, y=100.0, kind="tower", upgrade_seq=())
+    d = _decide(gd, [hold_candidate(), atk, sold], fn, ctx=_ctx(gd, towers={7: farm}))
+    by = {e.candidate.id: e for e in d.evaluations}
+    hold = by["hold"]
+    e = by[atk.id]
+    assert not e.verdict.all_kill and not e.p3_ok and 0.0 < e.verdict.p_kill_ev < 1.0
+    assert e.score == pytest.approx(hold.score + e.verdict.ev)
+    assert d.how != "p3" and d.chosen.candidate.id == atk.id, d.lines
+    assert any(r.rule == "inv.pressure_sell" and r.candidate_id == sold.id for r in d.refusals)
+
+
 def test_root_lethal_when_nothing_passes(gd):
     sell = _c("defence:compound:x", "defence", "compound", [(0, SellTower(9))], 0.0, sold_ids=(9,))
 

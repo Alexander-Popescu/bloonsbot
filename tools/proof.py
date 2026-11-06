@@ -18,7 +18,8 @@ Reports (markdown + json under ``<dataset>/reports/`` (git-ignored), the pass li
   fork (a) of the same rushes alongside. Pass (PLAN §4.1): |bias| <= 5 lives and cover80 >= 0.75 on both sides.
 * ``kill-truth``: every recorded rush that killed and a sample of those that did not (``--per-match``):
   ``search.evaluate`` on the attack candidate built from the recorded sends at the sender's position with the
-  belief prior (no P1 branch, the horizon = the rush window's end): precision / recall of ``p3_ok`` vs ``died``.
+  belief prior (no P1 branch, the horizon = the rush window's end): precision / recall of ``p3_ok`` (the policy's
+  drain-and-kill rule: every branch kills, calibrated P(kill) >= ``evaluate.P3_MIN``, EV > 0) vs ``died``.
   Pass (§4.2): precision >= 0.9, recall >= 0.5.
 * ``safety-truth``: every recorded death (the loser's fidelity-ok rows in the 30 s before the death,
   ``--per-death`` of them): does P1 refuse the defender's actual next spend (the record's actions at ``next.tick``
@@ -479,6 +480,9 @@ def job_kill(args: tuple) -> dict[str, Any]:
                     his0 = int(ctx.state.players[1 - int(ctx.me)].lives)
                     row.update(p3_ok=bool(e.p3_ok), p_kill_min=round(float(e.verdict.p_kill_min), 4),
                                p_kill_ev=round(float(e.verdict.p_kill_ev), 4), flags=list(e.flags),
+                               all_kill=bool(e.verdict.all_kill), ev=round(float(e.verdict.ev), 4),
+                               forced_spend=round(float(e.verdict.forced_spend), 1),
+                               forced_sales=round(float(e.verdict.forced_sales), 1),
                                his_lives=his0, wall_s=round(time.perf_counter() - w0, 2),
                                fork_leaks=[leak_of(his0, o.his) for o in e.outcomes],
                                fork_excess=[o.excess for o in e.outcomes],
@@ -1026,12 +1030,28 @@ def report_kill(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[st
     raw = [bool(r.get("fork_dead")) and all(r["fork_dead"]) for r in rows]
     rtp = sum(1 for r, x in zip(rows, raw) if x and r["died"])
     rpp = sum(raw)
+    from bloonsim.search.evaluate import P3_MIN
+
+    # the rule's parts: (a) every branch leaves his lives <= 0 at H, (b) the calibrated P(kill) >= P3_MIN, (c) EV > 0
+    def _pr(sel: Callable[[dict[str, Any]], bool]) -> str:
+        k = sum(1 for r in rows if sel(r) and r["died"])
+        n = sum(1 for r in rows if sel(r))
+        return f"precision {share(k, n)}, recall {share(k, pos_)}"
+
     L = ["# Proof 2: kill truth (P3 verdict vs the recorded outcome)", "", _meta_line(meta), "",
          "`search.evaluate` on the recorded sends as the only attack candidate at the sender's position (belief "
-         "prior, no P1 branch, horizon = the rush window's end). PLAN §4.2 pass: precision >= 0.9, recall >= 0.5.", "",
+         "prior, no P1 branch, horizon = the rush window's end). \"Guaranteed\" = the policy's `p3_ok` (PLAN §2 P3, "
+         f"drain-and-kill): (a) his lives <= 0 at H under every modelled branch, (b) the calibrated P(kill) >= "
+         f"{P3_MIN}, (c) EV > 0. PLAN §4.2 pass: precision >= 0.9, recall >= 0.5.", "",
          f"* rushes evaluated: {len(rows)} ({pos_} killed, {len(rows) - pos_} did not); errors {len(errs)}",
          f"* p3_ok: {pp} (true {tp}, false {fp}); killed rushes p3 missed: {fn}",
          f"* precision: {share(tp, pp)}", f"* recall: {share(tp, pos_)}",
+         f"* (a) alone: {_pr(lambda r: bool(r.get('all_kill')))}",
+         f"* (a) + (b): {_pr(lambda r: bool(r.get('all_kill')) and float(r.get('p_kill_ev') or 0) >= P3_MIN)}",
+         f"* (b) alone: {_pr(lambda r: float(r.get('p_kill_ev') or 0) >= P3_MIN)}",
+         f"* EV > 0 (the pressure ranking's entry): {_pr(lambda r: float(r.get('ev') or 0) > 0)}",
+         f"* forced spend estimate p50 / p90: {pct([float(r.get('forced_spend') or 0) for r in rows], 0.5)} / "
+         f"{pct([float(r.get('forced_spend') or 0) for r in rows], 0.9)}",
          f"* killed rushes where at least one branch fork killed: {fork_kill} / {pos_}",
          f"* uncalibrated verdict (every branch fork kills): precision {share(rtp, rpp)}, recall {share(rtp, pos_)}",
          f"* p_kill_ev (the P3 statistic: belief mean of P(real death | excess bin)) of the killed rushes: p50 "
@@ -1039,14 +1059,15 @@ def report_kill(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[st
          f"{pct([r['p_kill_ev'] for r in rows if not r['died']], 0.9)}",
          f"* wall per evaluation p50 {pct([r['wall_s'] for r in rows], 0.5)} s, p95 {pct([r['wall_s'] for r in rows], 0.95)} s",
          "", f"**{'PASS' if ok else 'FAIL'}**", "",
-         "| match | rush | round | family | died | real | p3_ok | p_kill_min | p_kill_ev | fork excess |",
-         "|---|---|---|---|---|---|---|---|---|---|"]
+         "| match | rush | round | family | died | real | p3_ok | all_kill | p_kill_ev | EV | forced $ | fork excess |",
+         "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for res in results:
         for r in res["rows"]:
-            if r.get("error") or not (r["died"] or r["p3_ok"]):
+            if r.get("error") or not (r["died"] or r["p3_ok"] or r.get("all_kill")):
                 continue
             L.append(f"| {res['match_id']} | {r['id']} | {r['round']} | {r['family']} | {r['died']} | {r['real']} | "
-                     f"{r['p3_ok']} | {r['p_kill_min']} | {r['p_kill_ev']} | {r.get('fork_excess')} |")
+                     f"{r['p3_ok']} | {r.get('all_kill')} | {r['p_kill_ev']} | {r.get('ev')} | "
+                     f"{r.get('forced_spend')} | {r.get('fork_excess')} |")
     if errs:
         L += ["", f"First errors: {errs[:5]}"]
     line = (f"kill-truth: precision {prec if prec is None else round(prec, 3)} ({tp}/{pp}), recall "

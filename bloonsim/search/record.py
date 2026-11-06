@@ -30,6 +30,10 @@ def _cand_row(e: Any) -> dict:
             "p_kill_min": _r(v.p_kill_min), "p_kill_ev": _r(v.p_kill_ev), "p_over_tol": _r(v.p_over_tol),
             "p_death": _r(getattr(v, "p_death", None)),
             "p1_rushes": [[k, _r(p), _r(pd)] for k, p, pd in getattr(v, "p1_rows", ())][:3],
+            **({"p_kill": _r(v.p_kill_ev), "all_kill": bool(getattr(v, "all_kill", False)),
+                "ev": _r(getattr(v, "ev", 0.0)), "forced_spend": _r(getattr(v, "forced_spend", 0.0), 1),
+                "forced_sales": _r(getattr(v, "forced_sales", 0.0), 1),
+                "eco_penalty": _r(getattr(v, "eco_penalty", 0.0), 1)} if c.kind == "attack" else {}),
             "leak_p50": _r(v.leak_p50, 2), "leak_p90": _r(v.leak_p90, 2), "V": _r(e.V), "score": _r(e.score),
             "components": e.components.as_dict(), "branches": [_branch_row(o) for o in e.outcomes],
             "flags": list(e.flags), "cached": bool(e.cached), "prior": _r(c.prior), "origin": c.origin,
@@ -65,7 +69,9 @@ def lines(d: Any) -> tuple[str, ...]:
         c, v = e.candidate, e.verdict
         pd = float(getattr(v, "p_death", 0.0))
         p1 = f"ok(pd {pd:.3f})" if e.p1_ok else f"FAIL(pd {pd:.3f})"
-        p3 = f" p3 {v.p_kill_min:.2f}" if c.kind == "attack" else ""
+        p3 = (f" p3 pk {v.p_kill_ev:.2f} all {'y' if getattr(v, 'all_kill', False) else 'n'} ev "
+              f"{float(getattr(v, 'ev', 0.0)):.3f} forced {_money(getattr(v, 'forced_spend', 0.0))}"
+              if c.kind == "attack" else "")
         fl = f" [{','.join(e.flags)}]" if e.flags else ""
         out.append(f"search: cand {c.id} {_money(c.cost)} p1 {p1}{p3} V {e.V:.3f} score {e.score:.3f}{fl}")
     out += [r.line for r in d.refusals]

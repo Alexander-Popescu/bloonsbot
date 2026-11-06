@@ -6,10 +6,12 @@
    sum_i p_i x P(death_i), then the fewest calibrated expected lives lost; ``how="lethal"``); the regeneration forks only the unseen candidates within what is left of
    :data:`LETHAL_BUDGET_X` x the decision budget (forks and wall), the best so far chosen when it is cut
    (``Decision.flags`` ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``);
-2. an attack candidate with ``p3_ok`` (a kill under every belief branch, the p_inf worst case included) is sent now,
-   the cheapest such, with its boost schedule (``how="p3"``);
-3. otherwise the best ``score`` among the P1-passing candidates; attack candidates enter only when they score at
-   least the hold; candidates within :data:`V_BAND` of the best are mixed by regret matching (``how="p2:mixed"``);
+2. an attack candidate with ``p3_ok`` (drain-and-kill: his lives <= 0 at H under every belief branch, the p_inf
+   worst case included; calibrated P(kill) >= 0.6; EV > 0) is sent now, the best EV such, with its boost schedule
+   (``how="p3"``);
+3. otherwise the best ``score`` among the P1-passing candidates; attack candidates (pressure sends) enter with score
+   = the hold's + their EV, only when EV > 0, and never when they sell farms (``inv.pressure_sell``); candidates
+   within :data:`V_BAND` of the best are mixed by regret matching (``how="p2:mixed"``);
 4. four invariants, each refusal logged: ``inv.farm`` (a non-farm placement while below the pro farm curve, unless
    every P1-passing candidate places one), ``inv.moab_cash`` (a MOAB-class send above free cash), ``inv.churn``
    (sell type X and place X within 12 px within ``churn_ticks``; the sell-rebuy cycles exempt), ``inv.power`` (a
@@ -33,10 +35,9 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 from bloonsim.rng import Stream
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
-from bloonsim.search.evaluate import NO_VERDICT, Budget, Evaluation, evaluate
+from bloonsim.search.evaluate import NO_VERDICT, P3_MIN, Budget, Evaluation, evaluate  # noqa: F401 (P3_MIN re-exported)
 
 V_BAND = 0.02
-P3_MIN = 0.9
 CHURN_PX = 12.0
 UNUSABLE = frozenset({"budget", "wall", "unread"})
 #: a decision with the lethal regeneration spends at most this many times the decision budget (forks and wall)
@@ -394,11 +395,23 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
         kept, refusals = invariants(passing, ctx, st, passing=passing)
         p3 = [e for e in kept if e.candidate.kind == "attack" and e.p3_ok]
         if p3:
-            chosen = min(p3, key=lambda e: (float(e.candidate.cost), e.candidate.id))
+            # drain-and-kill: the best EV, the cheaper on a tie
+            chosen = max(p3, key=lambda e: (float(e.verdict.ev), -float(e.candidate.cost), e.candidate.id))
             how = "p3"
         else:
-            h_score = float(hold.score) if hold is not None and hold.p1_ok else -1.0
-            ranked = [e for e in kept if e.candidate.kind != "attack" or float(e.score) >= h_score - 1e-12]
+            # pressure sends (no sure kill) rank by their EV (score = the hold's + EV) only when EV > 0, and never
+            # sell farms
+            ranked = []
+            for e in kept:
+                c = e.candidate
+                if c.kind == "attack" and c.sold_ids:
+                    refusals.append(Refusal("inv.pressure_sell", c.id,
+                                            f"search: inv.pressure_sell refused {c.id} a pressure send selling "
+                                            f"{len(c.sold_ids)} farm(s) (EV {float(e.verdict.ev):.3f})"))
+                    continue
+                if c.kind == "attack" and float(e.verdict.ev) <= 0.0:
+                    continue
+                ranked.append(e)
             if not ranked:
                 chosen, how = hold, "p2"
             else:

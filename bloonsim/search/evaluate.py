@@ -22,9 +22,12 @@ Verdicts (proof_fixes2): our leak F = lives at the decision - lives at the fork'
 = sum_i p_i x P(death_i) + p_none x P(death | no rush) (+ the dropped families at the worst read), P(death) of a fork
 = P(real lives < :func:`lives_floor` | F) of the calibrated survive table; P1 passes at <= :data:`P1_MAX_DEATH`
 (:func:`death_prob`; the pro p75 per-round tolerance is a diagnostic only, ``p_over_tol``). The attack forks run
-with his lives unbounded (``run_plan(unbounded=True)``): P3 holds when the belief-weighted mean over every belief
-branch of P(his real death | the fork's excess bin) (``Calibration.p_kill``) is >= ``P3_MIN``; an attack's V per
-branch = p_kill + (1 - p_kill) x V. ``score = (1 - p_inf) x E_belief[V] + p_inf x V_worst``, p_inf 0.3 for a
+with his lives unbounded (``run_plan(unbounded=True)``): P3 (drain-and-kill, PLAN §2 P3 2026-11-08) holds when (a)
+every belief branch's excess >= 0 (his lives <= 0 at H under every type x latency draw, the p_inf draws included),
+(b) the belief-weighted mean of P(his real death | the fork's excess bin) (``Calibration.p_kill``, the family
+discount included) is >= ``P3_MIN`` (0.6) and (c) the EV of :func:`attack_ev` is > 0; an attack's V per branch =
+p_kill + (1 - p_kill) x V, its score = the hold's score + its EV (kills and pressure sends rank on the same EV).
+Otherwise ``score = (1 - p_inf) x E_belief[V] + p_inf x V_worst``, p_inf 0.3 for a
 candidate that sells or sends >= 50 % of free cash, else 0.1. Every fork carries a tick cap from the remaining wall
 (:func:`tick_cap_for`); a capped fork is ``truncated`` and priced by :func:`death_prob`.
 """
@@ -43,7 +46,13 @@ from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import KINDS, Candidate, Priors, SearchContext, signature, stream
 from bloonsim.search.value import ZERO, VComponents, expected
 
-P3_MIN = 0.9
+#: P3 drain-and-kill (PLAN §2 P3, 2026-11-08): the calibrated P(kill) a sent kill needs (with every branch killing and
+#: EV > 0); no fork signal on the pro replays reaches 0.9
+P3_MIN = 0.6
+#: a kill on V's scale (V is P(win))
+WIN_VALUE = 1.0
+#: his forced farm sales count at this share of their proceeds in the EV (the resale he gets back is not lost)
+FORCED_SALE_SHARE = 0.8
 #: P1 passes when the death probability is at most this (proof_fixes2 B)
 P1_MAX_DEATH = 0.02
 #: P1 forks at most this many plausible rushes (the most probable families; the rest priced at the worst read)
@@ -106,6 +115,14 @@ class Verdict:
     p1_rows: tuple = ()
     #: Part 3: the death probability at the next two payouts (:func:`future_death`), the score pays DEATH_COST x it
     p_death_future: float = 0.0
+    #: P3 drain-and-kill (:func:`attack_ev`, attack candidates only): every modelled belief branch leaves his lives
+    #: <= 0 at H; EV on V's scale; the dollar terms behind it (belief-weighted means over the branches)
+    all_kill: bool = False
+    ev: float = 0.0
+    forced_spend: float = 0.0
+    forced_sales: float = 0.0
+    send_cost: float = 0.0
+    eco_penalty: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -703,14 +720,75 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
         p_min = min(p for _, p in kills)
     else:
         p_ev = p_min = 0.0
-    # P3 (proof_fixes2 A): the belief-weighted mean over every belief branch (the p_inf q 0.1 draws included) of
-    # P(his real death | the fork's excess bin)
-    p3_ok = bool(kills) and p_ev >= P3_MIN
+    # P3 drain-and-kill (PLAN §2 P3, 2026-11-08): (a) every modelled belief branch (types x latency draws, the p_inf
+    # q 0.1 draws included) leaves his lives <= 0 at H, (b) the calibrated P(kill) (the belief-weighted mean of the
+    # band row with the defender-family discount) >= P3_MIN, (c) EV > 0
+    atk = attack_ev(c, outs, ctx, calib, p_ev) if kills else {}
+    p3_ok = bool(kills) and bool(atk.get("all_kill")) and p_ev >= P3_MIN and float(atk.get("ev", 0.0)) > 0.0
     p_death, rows = death_prob(valid, ctx, calib)
     p1_ok = p_death <= P1_MAX_DEATH + 1e-12
     v = Verdict(p_over_tol=float(max(povers)), leak_p50=float(max(p50s)), leak_p90=leak90, p_kill_ev=p_ev,
-                p_kill_min=p_min, p_death=p_death, p1_rows=rows, p_death_future=future_death(valid, ctx, calib))
+                p_kill_min=p_min, p_death=p_death, p1_rows=rows, p_death_future=future_death(valid, ctx, calib),
+                **atk)
     return v, p1_ok, P1_MAX_DEATH - p_death, p3_ok
+
+
+def start_reads(ctx: SearchContext) -> tuple[Any, Any]:
+    """(our, his) ``value.features_at`` at the decision state (cached per tick); (None, None) on a stand-in state."""
+    k = ("start_reads", int(ctx.tick))
+    if k in ctx.cache:
+        return ctx.cache[k]
+    from bloonsim.search.value import features_at
+
+    try:
+        out = (features_at(ctx.state, int(ctx.me), ctx.gd), features_at(ctx.state, 1 - int(ctx.me), ctx.gd))
+    except Exception:  # noqa: BLE001 - a stand-in state (tests): no start reading, the dollar terms read 0
+        out = (None, None)
+    ctx.cache[k] = out
+    return out
+
+
+def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration, p_kill: float) \
+        -> dict[str, Any]:
+    """P3's drain-and-kill terms of an attack candidate (PLAN §2 P3): ``all_kill`` = every belief branch of the
+    candidate was forked (no error) and its excess >= 0 (his lives <= 0 at H); EV = P(kill) x :data:`WIN_VALUE` +
+    (1 - P(kill)) x V(his forced spend + :data:`FORCED_SALE_SHARE` x his forced sales - our send cost - our eco
+    penalty), the dollars on V's scale by ``value.dollars_to_v``. Forced spend = the growth of his non-eco towers'
+    invested dollars over the fork, forced sales = the drop of his eco towers' sell-back (belief-weighted means);
+    the eco penalty = the income the sends lose (``plan.eco`` < 0) x the payouts left (``value.remaining``)."""
+    from bloonsim.search.value import dollars_to_v, remaining
+
+    bel_all = [o for o in outs if o.branch.kind == "belief"]
+    bel = [o for o in bel_all if not o.error and o.his is not None]
+    his0 = _lives_now(ctx)[1]
+    all_kill = bool(bel) and len(bel) == len(bel_all) and all(excess_of(o, his0) >= 0 for o in bel)
+    _o0, h0 = start_reads(ctx)
+    tw = sum(max(0.0, float(o.branch.weight)) for o in bel) or 1.0
+    spend = sales = 0.0
+    if h0 is not None:
+        for o in bel:
+            w = max(0.0, float(o.branch.weight)) / tw
+            spend += w * max(0.0, float(getattr(o.his, "def_value", 0.0)) - float(h0.def_value))
+            sales += w * max(0.0, float(h0.sell) - float(getattr(o.his, "sell", h0.sell)))
+    cost = float(getattr(c.plan, "cost", c.cost) or c.cost)
+    eco = float(getattr(c.plan, "eco", 0.0) or 0.0)
+    penalty = 0.0
+    if eco < 0.0:
+        try:
+            penalty = -eco * float(remaining(int(ctx.round), ctx.gd)[1])
+        except Exception:  # noqa: BLE001 - no rounds table: one payout
+            penalty = -eco
+    dollars = spend + FORCED_SALE_SHARE * sales - cost - penalty
+    try:
+        dv = dollars_to_v(dollars, int(ctx.round), ctx.gd)
+    except Exception:  # noqa: BLE001 - a stand-in game data: the linear default's floor
+        from bloonsim.search.value import E_REF_FLOOR
+
+        dv = dollars / E_REF_FLOOR
+    pk = max(0.0, min(1.0, float(p_kill)))
+    ev = pk * WIN_VALUE + (1.0 - pk) * dv
+    return {"all_kill": all_kill, "ev": float(ev), "forced_spend": float(spend), "forced_sales": float(sales),
+            "send_cost": cost, "eco_penalty": float(penalty)}
 
 
 def lives_floor(lives: int) -> int:
@@ -925,6 +1003,15 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         if sig is not None and not ({"wall", "unread"} & set(fl)):
             ctx.cache[("eval", sig, c.id)] = (int(ctx.tick), e)
     hold = next((out[i] for i in out if cands[i].kind == "hold"), None)
+    if hold is not None and not ({"wall", "unread"} & set(hold.flags)):
+        ctx.cache[("hold_score", int(ctx.tick))] = float(hold.score)
+    h_score = ctx.cache.get(("hold_score", int(ctx.tick)))
+    if h_score is not None:
+        # P3 drain-and-kill: an attack (a kill or a pressure send) ranks at the hold's score + its EV (the EV is the
+        # gain of sending over holding, on V's scale)
+        for i, e in list(out.items()):
+            if e.candidate.kind == "attack" and e.candidate.plan is not None and not ({"wall", "unread"} & set(e.flags)):
+                out[i] = replace(e, score=float(h_score) + float(e.verdict.ev))
     for i, fl in flags.items():
         c = cands[i]
         if hold is not None:
@@ -939,6 +1026,7 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     return [out[i] for i in range(len(cands)) if i in out]
 
 
-__all__ = ["Branch", "Budget", "Evaluation", "Outcome", "P1_MAX_DEATH", "P3_MIN", "Verdict", "branches_for",
+__all__ = ["Branch", "Budget", "Evaluation", "Outcome", "P1_MAX_DEATH", "P3_MIN", "Verdict", "WIN_VALUE", "attack_ev",
+           "branches_for",
            "death_prob", "evaluate", "fork_batch", "horizon", "lives_floor", "p1_rush", "p1_rushes",
            "tick_cap_for", "ticks_per_ms", "tolerance", "verdict_of"]

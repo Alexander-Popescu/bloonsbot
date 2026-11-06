@@ -71,6 +71,8 @@ class SideRead:
     farm_tiers: int = 0
     dead: bool = False
     death_tick: int | None = None
+    #: the non-eco towers' invested dollars (base + bought tiers): P3's forced-spend estimate reads its growth
+    def_value: float = 0.0
 
 
 def _powers_left(player: Any) -> int:
@@ -109,7 +111,31 @@ def features_at(state: Any, side: int, gd: Any, *, expired: float = 0.0, death_t
                     farm_rate=float(econ.farm_rate(gd, farms)),
                     def_steps=int(sum(int(t.p1) + int(t.p2) for t in nonfarm) + len(nonfarm)),
                     powers_left=_powers_left(pl), farms=len(farms), farm_tiers=int(sum(a + b for _, a, b in farms)),
-                    dead=lives <= 0 or bool(getattr(pl, "game_over", False)), death_tick=death_tick)
+                    dead=lives <= 0 or bool(getattr(pl, "game_over", False)), death_tick=death_tick,
+                    def_value=invested(gd, nonfarm))
+
+
+def invested(gd: Any, towers: Sequence[Any]) -> float:
+    """The towers' invested dollars: the base cost + the bought tiers' list prices (``p1`` / ``p2``)."""
+    tot = 0.0
+    for t in towers:
+        td = gd.towers.get(t.type_name)
+        if td is None:
+            continue
+        tot += float(td.base_cost)
+        for q, n in ((0, int(t.p1)), (1, int(t.p2))):
+            prices = td.upgrade_prices[q] if q < len(td.upgrade_prices) else ()
+            tot += sum(float(x) for x in tuple(prices)[:n])
+    return tot
+
+
+def dollars_to_v(dollars: float, rnd: int, gd: Any = None) -> float:
+    """``dollars`` of economy lead on V's scale: the slope :func:`win_curve` uses at the centre (the logistic's k / 4,
+    else the linear default's 1 / E_ref)."""
+    row = _band_row(load_win_curve(), rnd)
+    if row is not None and "k" in row:
+        return float(dollars) * float(row["k"]) / 4.0
+    return float(dollars) / e_ref(rnd, gd)
 
 
 def remaining(round_h: int, gd: Any) -> tuple[int, float]:
@@ -230,5 +256,5 @@ def expected(outcomes: Sequence[Any], round_h: int, gd: Any, *, sold_defence: fl
     return ev, min(pool), comp
 
 
-__all__ = ["COLLECT_RATE", "LIFE_VALUE", "SideRead", "VComponents", "e_ref", "economy", "expected", "features_at",
-           "load_win_curve", "remaining", "value", "win_curve"]
+__all__ = ["COLLECT_RATE", "LIFE_VALUE", "SideRead", "VComponents", "dollars_to_v", "e_ref", "economy", "expected",
+           "features_at", "invested", "load_win_curve", "remaining", "value", "win_curve"]
