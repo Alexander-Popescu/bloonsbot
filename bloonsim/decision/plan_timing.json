@@ -1,0 +1,16 @@
+{
+ "schema": "plan_timing/1",
+ "horizon_ticks": 593,
+ "horizon_ticks_p25": 372,
+ "horizon_ticks_p75": 943,
+ "by_round": {
+  "1-10": 636,
+  "11-20": 567,
+  "21+": 541
+ },
+ "payout_ticks": 360,
+ "horizon_max_ticks": 4800,
+ "decision_period_ticks": 60,
+ "churn_ticks": 600,
+ "note": "docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §2: horizon_ticks = the pro p50 gap between a pro's consecutive decision episodes (purchases, sales, non-eco sends, powers; actions closer than rush_burst.json meta.rush_gap_ticks 180 are one episode), pooled p25 372 / p50 593 / p75 943 ticks over 17,309 episode gaps of the 285 pro replay matches; by_round the p50 per round bucket (r1-10 636, r11-20 567, r21+ 541; informational, the floor is the pooled p50). payout_ticks = the income period give_cash_timer 6 s at 60 ticks/s (the horizon covers two payouts). horizon_max_ticks = econ.horizon_max_ticks 4800 (the cap). decision_period_ticks = the plan's re-plan period (OVERHAUL_V2 plan §2). churn_ticks = invariant (b)'s N: the same p50 episode gap (593) rounded to the 600-tick window of the spec §5 (b)"
+}
