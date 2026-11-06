@@ -88,6 +88,10 @@ REFUSE_DECISIONS = 10
 #: added to a finder's fork count when the deadline stops its think (its budget check fails from then on); taken
 #: off the player's records again after the act (:meth:`LivePlayer.decide`). Real fork counts stay far below it.
 DEADLINE_MARK = 1_000_000
+#: [overhaul v2 guard] the action kinds :meth:`LiveLoop._issue` submits only with a valid plan token of the planner
+#: (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5 "Enactor guard"; ``decision.plan.invariants.token_of`` /
+#: ``verify``): every cash outlay or board change the planner priced
+GUARDED_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SendBloons", "ActivatePower"})
 
 #: the latency log's fields (one JSON row per decision); times in ms on the loop's clock
 LATENCY_FIELDS: dict[str, str] = {
@@ -144,6 +148,13 @@ LATENCY_FIELDS: dict[str, str] = {
     # branch live-urgency
     "urgent": "how many of this decision's submitted orders carried an urgent mark (a fix need / reaction on the "
               "pros' reaction timing from its trigger; routine orders keep the pair gaps)",
+    # overhaul v2 (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5 "Enactor guard")
+    "guard_refused": "actions of this decision the enactor guard refused (a PlaceTower / UpgradeTower / SellTower / "
+                     "SendBloons / ActivatePower without a valid plan token; never submitted)",
+    "guard_farm": "PlaceTower / UpgradeTower of an eco type (reactions.ECO_TOWERS) submitted without a plan token "
+                  "(farms first: exempt)",
+    "guard": "the guard's notes of this decision ('t<tick> d<seq> guard: refused <Action>(<target>) (no plan "
+             "token)', one per action kind); empty when none",
 }
 
 
@@ -330,6 +341,9 @@ class DecisionRequest:
     stopped: str | None = None  # [dec-reactions] actions not submitted at all: why (LiveLoop._stop_reason)
     stopped_n: int = 0
     urgent_n: int = 0  # [live-urgency] urgent actions submitted (their reaction timing from the trigger)
+    guard_refused: int = 0  # [overhaul v2] actions the enactor guard refused (no valid plan token)
+    guard_farm: int = 0  # [overhaul v2] eco placements / tiers submitted without a token (farms first: exempt)
+    guard_notes: list[str] = field(default_factory=list)  # [overhaul v2] the guard's notes of this decision
 
     @property
     def state(self) -> GameState:
@@ -681,6 +695,61 @@ def _takes_gap(enactor: Any) -> bool:
         return False
 
 
+def _tower_type(obs: Any, tower_id: Any) -> str | None:
+    """The type of our tower ``tower_id`` on the decision's Observation (None: not on our board / hidden)."""
+    for t in (getattr(getattr(obs, "my_board", None), "towers", None) or ()):
+        if getattr(t, "id", None) == tower_id:
+            return str(getattr(t, "type_name", "")) or None
+    return None
+
+
+def _guard_verdict(action: Any, obs: Any) -> str:
+    """[overhaul v2] The enactor guard on one action (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5):
+
+    * ``"free"``: not a guarded kind (:data:`GUARDED_KINDS`): CollectAt, SetTargeting, TowerCommand, UseAbility (no
+      cash outlay, no board change the planner prices), the hand aim, and the rest;
+    * ``"farm"``: a PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``: farms first, the owner's
+      doctrine) without a valid token: submitted (exempt), counted as ``guard_farm``;
+    * ``"ok"``: a guarded action with a valid plan token (``decision.plan.invariants.token_of`` / ``verify``);
+    * ``"refused"``: a guarded action without one (or the invariants module missing: the guard is absolute)."""
+    kind = type(action).__name__
+    if kind not in GUARDED_KINDS:
+        return "free"
+    try:
+        from bloonsim.decision.plan import invariants as inv
+    except ImportError:  # no planner: nothing carries a token, only the farm exemption is left
+        inv = None
+    if inv is not None:
+        tok = inv.token_of(action)
+        if tok is not None and inv.verify(action, tok):
+            return "ok"
+        towers = {int(t.id): t for t in (getattr(getattr(obs, "my_board", None), "towers", None) or ())
+                  if getattr(t, "id", None) is not None}
+        if inv.is_farm_action(action, None, towers=towers):
+            return "farm"
+    elif kind in ("PlaceTower", "UpgradeTower"):
+        from bloonsim.decision.reactions import ECO_TOWERS
+
+        typ = getattr(action, "tower", None) if kind == "PlaceTower" \
+            else _tower_type(obs, getattr(action, "tower_id", None))
+        if typ in ECO_TOWERS:
+            return "farm"
+    return "refused"
+
+
+def _guard_target(action: Any, obs: Any) -> str:
+    """The note's ``<tower / bloonset / power>`` of a refused action (a tower action: ``#id`` and its type)."""
+    for attr in ("tower", "bloonset", "power"):
+        v = getattr(action, attr, None)
+        if v is not None:
+            return str(v)
+    tid = getattr(action, "tower_id", None)
+    if tid is None:
+        return ""
+    typ = _tower_type(obs, tid)
+    return f"#{tid}" + (f" {typ}" if typ else "")
+
+
 def _spot_margin(lp: Any) -> float:
     """[live-log-gaps] The scored-spot margin the loop's player places with (``LivePlayer.player.spot_margin``, or
     the player's own; 0.0 for a player without one, e.g. the probe)."""
@@ -937,6 +1006,9 @@ class LatencyLog:
             "thinks": sum(len(r.get("thinks") or ()) for r in rows),
             "thinks_stopped": sum(1 for r in rows for t in (r.get("thinks") or ()) if t[4]),
             "actions": sum(r["actions"] for r in rows), "errors": sum(1 for r in rows if r.get("error")),
+            # [overhaul v2] the enactor guard (LiveLoop._issue)
+            "guard_refused": sum(int(r.get("guard_refused") or 0) for r in rows),
+            "guard_farm": sum(int(r.get("guard_farm") or 0) for r in rows),
             **deferred,
         }
 
@@ -1164,7 +1236,19 @@ class LiveLoop:
         player, ``LivePlayer.urgency_of``). Before its submit each action's tag goes to the enactor's ``tag`` (the
         executor's mark: ``screen.actuator.Urgency``), its trigger tick turned into the trigger's age now: an urgent
         order goes on the pros' reaction timing from its trigger, a routine one on the pair gaps (a burst's later
-        inputs keep their scheduled ``gap_s``). ``urgent_n``: the urgent actions submitted (the row's ``urgent``)."""
+        inputs keep their scheduled ``gap_s``). ``urgent_n``: the urgent actions submitted (the row's ``urgent``).
+
+        **The enactor guard** ([overhaul v2], docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5; no knob: absolute):
+        a PlaceTower / UpgradeTower / SellTower / SendBloons / ActivatePower is submitted only with a valid plan token
+        of the planner's decision (``decision.plan.invariants.token_of`` / ``verify``: the planner stamps its
+        ``Decision.first_step``). Exempt, submitted without one: CollectAt, SetTargeting, TowerCommand, UseAbility
+        (free: no cash outlay, nothing the planner prices) and every other unguarded kind (the hand aim), and a
+        PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``; farms first, the owner's doctrine;
+        counted in ``guard_farm``). A refused action is never submitted: ``req.guard_refused`` (the row's
+        ``guard_refused``, the summary's total) and one note per (decision, action kind) in ``result_notes`` and the
+        row's ``guard``: ``t<tick> d<seq> guard: refused <Action>(<target>) (no plan token)``. The early path
+        (:meth:`_issue_early`) and the kill burst (``burst``: the refused action's gap is skipped with it, the
+        others keep theirs) go through the same check."""
         tick = int(req.obs.tick)
         if actions:
             why = self._stop_reason(req.obs)
@@ -1192,6 +1276,12 @@ class LiveLoop:
         t_src = getattr(req, "t_frame_source", None)
         frame_age = 0.0 if t_src is None else max(0.0, self.clock() - float(t_src))
         for a, gap, tag in zip(actions, gaps, tags):
+            verdict = _guard_verdict(a, req.obs)
+            if verdict == "refused":
+                self._guard_refuse(a, req, tick)
+                continue
+            if verdict == "farm":
+                req.guard_farm = int(getattr(req, "guard_farm", 0) or 0) + 1
             if self._held_back(a, req.seq):
                 req.held += 1
                 continue
@@ -1206,6 +1296,28 @@ class LiveLoop:
                 self.enactor.submit(a, tick=tick, obs=req.obs, decision=req.seq, early=early)
             req.issued.append(self.clock())
             req.early += 1 if early else 0
+
+    def _guard_refuse(self, action: Any, req: Any, tick: int) -> None:
+        """One guard refusal (:meth:`_issue`): counted on the request, one note per (decision, action kind)."""
+        req.guard_refused = int(getattr(req, "guard_refused", 0) or 0) + 1
+        kind = type(action).__name__
+        seen = getattr(req, "guard_notes", None)
+        if seen is None:
+            seen = []
+            req.guard_notes = seen
+        if any(f" guard: refused {kind}(" in n for n in seen):
+            return
+        note = f"t{tick} d{req.seq} guard: refused {kind}({_guard_target(action, req.obs)}) (no plan token)"
+        seen.append(note)
+        lock = getattr(self, "_res_lock", None)
+        notes = getattr(self, "result_notes", None)
+        if notes is None:
+            return
+        if lock is None:
+            notes.append(note)
+        else:
+            with lock:
+                notes.append(note)
 
     def _issue_early(self, actions: Sequence[Any]) -> None:
         req = self._running
@@ -1315,6 +1427,7 @@ class LiveLoop:
             "thinks_launched": info.get("thinks_launched", []), "thinks_finished": info.get("thinks_finished", []),
             "pool": info.get("pool"), "enact": self._take_result_rows(), "held": req.held,
             "stopped": req.stopped, "urgent": req.urgent_n,
+            "guard_refused": req.guard_refused, "guard_farm": req.guard_farm, "guard": list(req.guard_notes),
         }
         if req.preempted:
             row["overrun_ms"] = None  # the deadline was moved to the send: no budget to overrun

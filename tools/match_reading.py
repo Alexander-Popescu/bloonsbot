@@ -43,13 +43,19 @@ The reading (markdown, plain words), in order:
    ``player.lives`` divergence per slot (the lives timeline; on a spectated trace lives are inputs, SetLives, so that
    check is trivially clean and is noted), and with a decision log ``bloonsim.live.predict.predict_diff``'s field /
    threat rows over the fatal moment (the bot's fork against what happened).
-6. **Classification**: the first of perception (a decision row's own lives / cash / board / round differ from the
+6. **Classification**: the first of enactment ([overhaul v2] a loss with an action the loop's enactor guard refused
+   for want of a plan token, lat.jsonl ``guard_refused``, or a chosen plan an invariant refused), perception (a decision row's own lives / cash / board / round differ from the
    trace at that tick, or a rush against us without a rush event in the log), actuation (an action not ok, or
    verified more than ``LATE_VERIFY_S`` after its first input, in the fatal window; or a quarter of all actions
    failing), verdict (a threat / event think with forks in the fatal window that judged the position safe while the
    match lost at least ``VERDICT_MIN_LOST`` lives there, or a clean predict row that under-predicted the loss by that
    much), strategy (otherwise: what was bought, held, earned against the opponent), with the evidence lines and the one
    fix to make first. A match whose result is not a loss is still read (the moment that cost most lives).
+7. **Verdicts vs reality** (:func:`verdicts`).
+8. **Planner** ([overhaul v2], :func:`planner_view`): one row per decision record with a ``plan`` key (tick, round,
+   cash, chosen label and kind, V, V_hold, H, forks, wall ms, refusals ``rule: label``, the guard's refusals of that
+   decision), the strategy block per round (chosen kinds, refusals per rule, ``plan: fidelity:`` flags) and the
+   loop's guard notes. A log from before the v2 planner reads "no planner record".
 """
 
 from __future__ import annotations
@@ -87,7 +93,14 @@ CASH_TOL_ABS, CASH_TOL_FRAC = 25.0, 0.05
 #: a rush event of the log counts for a rush of the trace when its first tick is inside the rush's spawn window
 #: widened by this many ticks
 RUSH_MATCH_PAD = 300
-CLASSES = ("perception", "actuation", "verdict", "strategy")
+#: [overhaul v2] "enactment": the planner's choice never reached the enactor as chosen (the loop's enactor guard
+#: refused an action without a plan token, or an invariant refused the chosen candidate); first in the chain
+CLASSES = ("enactment", "perception", "actuation", "verdict", "strategy")
+#: [overhaul v2] the planner's candidate kinds in the strategy block's order (``decision.plan.types.KINDS``)
+PLAN_KINDS = ("economy", "eco_send", "tier", "new", "compound", "attack", "power", "cycle", "targeting", "ability",
+              "hold")
+#: the Planner section's decision table shows at most this many rows (a display cap; the JSON has every row)
+PLAN_TABLE_ROWS = 400
 DEFENSIVE_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "ActivatePower", "UseAbility",
                    "SetAimPoint", "TowerCommand")
 
@@ -436,8 +449,29 @@ def actions_section(act: list[dict[str, Any]], rec: dict[str, Any], slot: int) -
 _BREAK = re.compile(r"break:(?P<plan>\S+?):(?P<verdict>[a-z_]+) \((?P<n>\d+) failing\) -> (?P<rest>.*)")
 
 
+#: [overhaul v2] a ``plan: ...`` line of a decision record's orders (``t<tick> [r<round> ]plan: <body>``)
+_PLAN_LINE = re.compile(r"^(?:t(?P<t>\d+) (?:r(?P<r>\d+) )?)?plan: (?P<body>.*)$")
+
+
+def plan_line(o: Any) -> dict[str, Any] | None:
+    """A ``plan:`` order line -> {tick, round, body, kind} (kind: ``fidelity`` / ``chose`` / ``cand`` /
+    ``refusal`` (an ``inv.<x>:`` line) / ``head`` / ``other``); None for any other line."""
+    m = _PLAN_LINE.match(str(o))
+    if not m:
+        return None
+    body = m.group("body")
+    kind = ("fidelity" if body.startswith("fidelity:") else "chose" if body.startswith("chose ")
+            else "cand" if body.startswith("cand ") else "refusal" if body.startswith("inv.")
+            else "head" if " candidates, " in body else "other")
+    return {"tick": int(m.group("t")) if m.group("t") else None, "round": int(m.group("r")) if m.group("r") else None,
+            "body": body, "kind": kind}
+
+
 def think_line(t: dict[str, Any]) -> dict[str, Any]:
     ans = str(t.get("answer") or "")
+    if (t.get("role") or t.get("kind")) == "plan":  # [overhaul v2] the planner's think
+        return {"tick": t.get("tick"), "role": "plan", "forks": int(t.get("forks") or 0), "answer": ans[:200],
+                "verdict": "plan", "chosen": t.get("chosen") or t.get("verdict")}
     if (t.get("role") or t.get("kind")) == "econ":  # the economy planner (ECONOMY_PLANNER §4)
         return {"tick": t.get("tick"), "role": "econ", "forks": int(t.get("forks") or 0), "answer": ans[:200],
                 "verdict": "econ", "best": str(t.get("verdict") or "").removeprefix("best:"),
@@ -495,7 +529,10 @@ def decision_view(m: dict[str, Any], dec: list[dict[str, Any]], act: list[dict[s
     forks = [r for r in dec if r.get("type") == "fork" and (r.get("ids") or {}).get("role") in
              ("threat", "event", "survive") and lo <= frame((r.get("context") or {}).get("tick", -10 ** 9)) <= hi]
     thinks = [think_line(t) for r in rows for t in (r.get("thinks") or []) if (t.get("role") or t.get("kind"))
-              in ("threat", "event", "survive") and not t.get("cancelled")]
+              in ("threat", "event", "survive", "plan") and not t.get("cancelled")]
+    # [overhaul v2] the planner's choices / refusals / fidelity flags in the window (the records' plan: lines)
+    plans = [p["body"] for r in rows for p in (plan_line(o) for o in (r.get("orders") or ()))
+             if p is not None and p["kind"] in ("chose", "refusal", "fidelity")]
     needs: dict[str, dict[str, Any]] = {}
     holds: Counter = Counter()
     emitted: Counter = Counter()
@@ -521,7 +558,8 @@ def decision_view(m: dict[str, Any], dec: list[dict[str, Any]], act: list[dict[s
                and (leak is None or frame(a["verify_tick"]) < leak)]
     return {"decisions": len(rows), "thinks": thinks, "forks": len(forks), "fork_verdicts": dict(verdicts),
             "break_tick": min(breaks) if breaks else None, "needs": list(needs.values()), "holds": dict(holds),
-            "emitted": dict(emitted), "gates": dict(gates), "actions": len(acts), "defensive": len(defensive),
+            "emitted": dict(emitted), "gates": dict(gates), "plan_lines": plans,
+            "actions": len(acts), "defensive": len(defensive),
             "defensive_ok_before_leak": len(in_time),
             "defensive_not_ok": [a for a in defensive if act_status(a) != "ok"]}
 
@@ -616,6 +654,109 @@ def fork_agreement(trace: Path, dec_path: str | None, slot: int, fatal: dict[str
             "rows": [{"key": r.key(), "kind": r.kind, "plan": r.plan, "window": list(r.window),
                       "predicted": r.predicted, "recorded": r.recorded, "error": r.error, "clean": r.clean,
                       "flags": list(r.flags)} for r in rows]}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [overhaul v2] the planner (the decision records' "plan" key and plan: lines; the loop's guard in lat.jsonl)
+# ------------------------------------------------------------------------------------------------------------------
+_REFUSAL = re.compile(r"^(?P<rule>inv\.[a-z])\b:?\s*(?:refused )?(?:power )?(?P<label>\S+)?")
+
+
+def plan_kind(chosen: Any) -> str:
+    """The candidate kind of a chosen plan (its ``kind`` when logged, else from the label's prefix:
+    ``decision.plan.types.Candidate.label``)."""
+    if isinstance(chosen, dict):
+        if chosen.get("kind"):
+            return str(chosen["kind"])
+        chosen = chosen.get("label")
+    lab = str(chosen or "")
+    if not lab:
+        return "none"
+    for pre, kind in (("hold", "hold"), ("farm:", "economy"), ("bank:", "economy"), ("eco:", "eco_send"),
+                      ("up:", "tier"), ("new:", "new"), ("sell:", "compound"), ("send:", "attack"),
+                      ("power:", "power"), ("tgt:", "targeting"), ("cycle", "cycle"), ("ability", "ability"),
+                      ("abil:", "ability")):
+        if lab.startswith(pre):
+            return kind
+    return "other"
+
+
+def _chosen_label(chosen: Any) -> str:
+    if isinstance(chosen, dict):
+        return str(chosen.get("label") or "")
+    return "" if chosen is None else str(chosen)
+
+
+def plan_refusal(x: Any) -> tuple[str, str]:
+    """(rule, label) of one logged refusal: a ``Refusal``-like dict, or its log line (``inv.a: refused <label> ...``)."""
+    if isinstance(x, dict):
+        rule, label = str(x.get("rule") or ""), str(x.get("label") or "")
+        if rule and label:
+            return rule, label
+        x = x.get("line") or rule
+    m = _REFUSAL.match(str(x))
+    if not m:
+        return "?", str(x)[:40]
+    return m.group("rule"), (m.group("label") or "").removesuffix(":")
+
+
+def planner_view(R: dict[str, Any]) -> dict[str, Any] | None:
+    """The planner's decisions of the session (one row per decision record with a ``plan`` key: tick, round, cash,
+    the chosen label and kind, V / V_hold, H, forks, wall ms, cache hits, refusals by rule, the loop's guard
+    refusals of that decision from lat.jsonl), the strategy block per round (chosen kinds, refusals per rule,
+    fidelity flags) and the guard's refusals. None without session logs; ``rows`` empty on a pre-v2 log."""
+    sess = R.get("session")
+    if sess is None:
+        return None
+    dec = [r for r in sess.get("decision") or () if r.get("type") == "decision"]
+    lat = list(sess.get("latency") or ())
+    guard_of: dict[str, dict[str, Any]] = {}
+    guard_rows = []
+    for g in lat:
+        n = int(g.get("guard_refused") or 0)
+        notes = [str(x) for x in (g.get("guard") or ())]
+        if n or notes:
+            row = {"tick": g.get("tick"), "decision_id": g.get("decision_id"), "refused": n, "notes": notes}
+            guard_rows.append(row)
+            if g.get("decision_id") is not None:
+                guard_of[str(g["decision_id"])] = row
+    rows: list[dict[str, Any]] = []
+    rounds: dict[int, dict[str, Any]] = {}
+    for r in dec:
+        ids = r.get("ids") or {}
+        st = r.get("state") or {}
+        rnd = st.get("round")
+        rnd = int(rnd) if rnd is not None else None
+        fid = [p["body"] for p in (plan_line(o) for o in (r.get("orders") or ())) if p and p["kind"] == "fidelity"]
+        P = r.get("plan")
+        if not isinstance(P, dict) and not fid:
+            continue
+        blk = rounds.setdefault(rnd if rnd is not None else -1, {"kinds": Counter(), "refusals": Counter(),
+                                                                  "fidelity": []})
+        blk["fidelity"] += fid
+        if not isinstance(P, dict):
+            continue
+        did = str(ids.get("decision_id") or f"t{ids.get('tick')}")
+        chosen = P.get("chosen")
+        label = _chosen_label(chosen)
+        refs = [plan_refusal(x) for x in (P.get("refusals") or ())]
+        kind = plan_kind(chosen)
+        blk["kinds"][kind] += 1
+        for rule, _lab in refs:
+            blk["refusals"][rule] += 1
+        g = guard_of.get(did) or {}
+        rows.append({"tick": ids.get("tick"), "decision_id": did, "round": rnd, "cash": (st.get("me") or {}).get("cash"),
+                     "chosen": label, "kind": kind, "V": P.get("V"), "V_hold": P.get("V_hold"),
+                     "horizon": P.get("horizon"), "forks": P.get("forks"), "wall_ms": P.get("wall_ms"),
+                     "cache_hits": P.get("cache_hits"), "refusals": refs,
+                     "chosen_refused": bool(label) and any(lab == label for _r, lab in refs),
+                     "guard_refused": int(g.get("refused") or 0), "fidelity": fid})
+    by_round = [{"round": k, "kinds": dict(v["kinds"]), "refusals": dict(v["refusals"]), "fidelity": v["fidelity"]}
+                for k, v in sorted(rounds.items())]
+    return {"rows": rows, "rounds": by_round, "guard": guard_rows,
+            "guard_refused": sum(x["refused"] for x in guard_rows),
+            "refusals": dict(sum((Counter(dict(b["refusals"])) for b in by_round), Counter())),
+            "chosen_refused": [x for x in rows if x["chosen_refused"]]}
 
 
 def classify(R: dict[str, Any]) -> dict[str, Any]:
@@ -713,6 +854,21 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
     else:
         for c in ("perception", "actuation", "verdict"):
             checked[c] = "no session logs: not readable from a trace"
+    # [overhaul v2] enactment: on a loss, the loop's guard refused actions or an invariant refused the chosen plan
+    PV = R.get("planner") if has_logs else None
+    if PV is not None:
+        gr, cr = PV.get("guard") or [], PV.get("chosen_refused") or []
+        if R.get("result") == "loss":
+            if PV.get("guard_refused"):
+                ev["enactment"].append(f"the enactor guard refused {PV['guard_refused']} action(s) without a plan "
+                                       f"token over {len(gr)} decision(s)"
+                                       + (f": {gr[0]['notes'][0]}" if gr and gr[0]["notes"] else ""))
+            for x in cr[:3]:
+                rules = ", ".join(sorted({rule for rule, lab in x["refusals"] if lab == x["chosen"]}))
+                ev["enactment"].append(f"t{x['tick']} r{x['round']}: the chosen plan {x['chosen']} was refused by "
+                                       f"{rules}")
+        checked["enactment"] = (f"{PV.get('guard_refused', 0)} guard refusal(s) in lat.jsonl, {len(cr)} chosen plan(s) "
+                                f"refused by an invariant, {len(PV.get('rows') or ())} planner record(s)")
     # strategy: what was bought, held and earned (always filled: it is the evidence of a strategy pick)
     rec = R["record"]
     r = fatal["round"]
@@ -769,7 +925,7 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
         for n in (fatal.get("decisions") or {}).get("needs", [])[:2]:
             ev["strategy"].append(f"fix need {n['label']} {money(n.get('cost'))} needed by t{n.get('needed_by')}: "
                                   f"{n.get('state')}")
-    pick = next((c for c in ("perception", "actuation", "verdict") if ev[c]), "strategy")
+    pick = next((c for c in ("enactment", "perception", "actuation", "verdict") if ev[c]), "strategy")
     nums = {"income": (rs_me.get("income"), rs_op.get("income")),
             "board": (rs_me.get("board_spent"), rs_op.get("board_spent")), "no_buys": not mine,
             "foreign": foreign}
@@ -786,6 +942,10 @@ def _ratio(pair: tuple[Any, Any]) -> float | None:
 
 
 def first_fix(pick: str, ev: dict[str, list[str]], R: dict[str, Any], nums: dict[str, Any]) -> str:
+    if pick == "enactment":
+        return ("make the enacted actions the planner's own: every guarded action of a decision stamped with its "
+                "plan token (Decision.first_step), and no chosen candidate an invariant refuses (the Planner section "
+                "names the decisions)")
     if pick == "perception":
         return ("fix the memory read named first above (the Observation field the decision row logged against the "
                 "trace frame); replay the session's trace through `bloonsim.live.run replay` to pin it")
@@ -922,6 +1082,7 @@ def read_logs(sess: dict[str, Any], *, missing: str | None = None) -> dict[str, 
                          "rush_events_seen": len(rush_events_seen(dec)), "missed_rushes": [],
                          "latency": loop_latency(lat)}
     R["result"] = ("win" if winner == slot else "loss") if winner is not None else "unknown"
+    R["planner"] = planner_view(R)
     R["classification"] = classify(R)
     R["verdicts"] = verdicts(R)
     return R
@@ -986,6 +1147,7 @@ def read_match(trace: str | Path | None = None, session: str | Path | None = Non
     R["sim"] = sim_view(ctx, inputs_json, slot, sim_max_ticks) if sim else None
     R["fork_agreement"] = (fork_agreement(tpath, sess["paths"].get("decision"), slot, fatal, ctx.gd)
                            if sess is not None and any(r.get("type") == "fork" for r in dec) else None)
+    R["planner"] = planner_view(R)
     R["classification"] = classify(R)
     R["verdicts"] = verdicts(R)
     return R
@@ -1292,6 +1454,66 @@ def _md_verdicts(R: dict[str, Any], L: list[str]) -> None:
     L.append("")
 
 
+def _num(v: Any, nd: int = 3) -> str:
+    if v is None:
+        return "-"
+    try:
+        return f"{float(v):.{nd}f}"
+    except (TypeError, ValueError):
+        return _cell(v)
+
+
+def _md_planner(R: dict[str, Any], L: list[str]) -> None:
+    """[overhaul v2] The planner's decisions (the records' ``plan`` key), the strategy block per round and the
+    loop's enactor guard (lat.jsonl ``guard_refused`` / ``guard``)."""
+    P = R.get("planner")
+    L += ["## Planner", ""]
+    if P is None:
+        L += ["No session logs: the planner's decisions are not known.", ""]
+        return
+    if not P["rows"] and not P["guard"] and not any(b["fidelity"] for b in P["rounds"]):
+        L += ["No planner record and no guard refusal (a log from before the v2 planner).", ""]
+        return
+    rows = P["rows"]
+    L.append(f"{len(rows)} planner decision(s); refusals by rule: {counts_text(Counter(P['refusals'])) or 'none'}; "
+             f"the enactor guard refused {P['guard_refused']} action(s); chosen plans an invariant refused: "
+             f"{len(P['chosen_refused'])}.")
+    L.append("")
+    if rows:
+        L += ["| tick | round | cash | chosen | kind | V | V hold | H | forks | wall ms | refusals (rule: label) | "
+              "guard refused |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for x in rows[:PLAN_TABLE_ROWS]:
+            refs = "; ".join(f"{rule}: {lab}" for rule, lab in x["refusals"])
+            L.append(f"| t{x['tick']} | {x['round'] if x['round'] is not None else '-'} | {money(x['cash'])} | "
+                     f"{_cell(x['chosen']) or '-'}{' (refused)' if x['chosen_refused'] else ''} | {x['kind']} | "
+                     f"{_num(x['V'])} | {_num(x['V_hold'])} | "
+                     f"{'t' + str(x['horizon']) if x['horizon'] is not None else '-'} | "
+                     f"{x['forks'] if x['forks'] is not None else '-'} | {_num(x['wall_ms'], 0)} | {_cell(refs)} | "
+                     f"{x['guard_refused'] or ''} |")
+        if len(rows) > PLAN_TABLE_ROWS:
+            L.append(f"| (+{len(rows) - PLAN_TABLE_ROWS} more: the JSON has every row) | | | | | | | | | | | |")
+        L.append("")
+    L += ["### Strategy by round", ""]
+    order = {k: i for i, k in enumerate(PLAN_KINDS)}
+    for b in P["rounds"]:
+        kinds = sorted(b["kinds"].items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
+        L.append(f"* Round {b['round'] if b['round'] >= 0 else '?'}: chosen "
+                 + (", ".join(f"{k} {n}" for k, n in kinds) or "none")
+                 + f"; refusals {counts_text(Counter(b['refusals'])) or 'none'}"
+                 + (f"; fidelity: {'; '.join(_cell(f) for f in b['fidelity'][:3])}"
+                    + (f" (+{len(b['fidelity']) - 3} more)" if len(b["fidelity"]) > 3 else "")
+                    if b["fidelity"] else "") + ".")
+    L.append("")
+    L += ["### Enactor guard", ""]
+    if not P["guard"]:
+        L += ["No action refused by the guard.", ""]
+    else:
+        for g in P["guard"]:
+            L.append(f"* t{g['tick']} {g['decision_id']}: {g['refused']} refused"
+                     + (f" ({'; '.join(_cell(n) for n in g['notes'])})" if g["notes"] else ""))
+        L.append("")
+
+
 def _cell(x: Any) -> str:
     return "" if x is None else str(x).replace("|", "\\|")
 
@@ -1422,6 +1644,7 @@ def markdown(R: dict[str, Any]) -> str:
     L.append("")
     _md_classification(R, L)
     _md_verdicts(R, L)
+    _md_planner(R, L)
     return "\n".join(L) + "\n"
 
 
@@ -1497,6 +1720,8 @@ def _md_moment_decisions(R: dict[str, Any], L: list[str]) -> None:
         if d["emitted"]:
             L.append(f"* emitted: {counts_text(Counter(d['emitted']))}; licences: "
                      f"{counts_text(Counter(d['gates'])) or '-'}")
+        for p in (d.get("plan_lines") or [])[:6]:
+            L.append(f"* plan: {_cell(p[:160])}")
         L.append("")
 
 
@@ -1557,6 +1782,7 @@ def markdown_logs(R: dict[str, Any]) -> str:
           "trace.", ""]
     _md_classification(R, L)
     _md_verdicts(R, L)
+    _md_planner(R, L)
     return "\n".join(L) + "\n"
 
 
@@ -1574,10 +1800,10 @@ def _md_classification(R: dict[str, Any], L: list[str]) -> None:
         for line in C["evidence"][C["class"]]:
             L.append(f"* {line}")
         L.append("")
-        L.append("The checks, in chain order (perception, actuation, verdict, strategy: the earliest with evidence "
-                 "is the class):")
+        L.append("The checks, in chain order (enactment, perception, actuation, verdict, strategy: the earliest with "
+                 "evidence is the class):")
         L.append("")
-        for c in ("perception", "actuation", "verdict"):
+        for c in ("enactment", "perception", "actuation", "verdict"):
             if c in C["checked"]:
                 mark = " (evidence found)" if C["evidence"][c] else ""
                 L.append(f"* {c}: {C['checked'][c]}{mark}")
