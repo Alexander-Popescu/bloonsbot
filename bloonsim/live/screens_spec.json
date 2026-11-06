@@ -16239,10 +16239,31 @@
     "button": true,
     "touch": true,
     "action": "ChangeFlightMode",
-    "enactor": "never clicked",
+    "enactor": "never clicked (the box: the wide NextFlightMode, 0x1006ce8f8)",
     "never_click": true,
+    "min_w": 20.0,
+    "note": "2026-11-05: split; the box (E10 match 4 Ace panel: NextFlightMode (64.25, 356, 121.5, 22.5) over three enabled Ability buttons) stays never_click; the arrows are row flight_arrow",
     "evidence": [
-     "0x1006ce8f8 / 0x1006cefa5 / 0x1006cf1e6 SetupFlightModeButton",
+     "0x1006ce8f8 SetupFlightModeButton (the box)",
+     "0x1006cb41b ButtonPressed: ChangeFlightMode"
+    ],
+    "confirmed_in_tree": false
+   },
+   {
+    "id": "flight_arrow",
+    "screen": "CTowerUpgradeScreen_Tablet",
+    "cls": "CSpriteButton",
+    "name": null,
+    "name_pattern": "^(Next|Prev)FlightMode$",
+    "button": true,
+    "touch": true,
+    "action": "ChangeFlightMode",
+    "enactor": "TowerCommand flight_path: the arrow with a point 0.75 clear of every other enabled button (E10 match 4: PrevFlightMode (68, 358.75, 11.5, 16.5); NextFlightMode (170.5, 358.75, 11.5, 16.5) lies inside an Ability button), clicked until the plane's path_index (aircraft record +0x360) reads the wanted path",
+    "never_click": false,
+    "max_w": 20.0,
+    "note": "2026-11-05: never_click lifted for the arrows (verified by memory: the aircraft record's path_index); the box stays never_click (row flight_mode)",
+    "evidence": [
+     "0x1006cefa5 / 0x1006cf1e6 SetupFlightModeButton (the arrows)",
      "0x1006cb41b ButtonPressed: ChangeFlightMode"
     ],
     "confirmed_in_tree": false

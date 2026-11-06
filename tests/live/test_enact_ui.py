@@ -37,7 +37,7 @@ from bloonsim.live.enact_ui import (UI_KINDS, FieldMap, IncomeBoost, UIAbort, UI
                                     upgrade_grey_reason, upgrade_reason)
 from bloonsim.live.ui_tree import Rect, RecordTree, snapshot_from_json, snapshot_from_record, window_to_game
 from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, SandboxSpawn, SellTower, SendBloons,
-                                    SetAimPoint, SetTargeting, TowerCommand, UpgradeTower, UseAbility, WithdrawBank)
+                                    SetAimPoint, SetTargeting, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.match.events import Event, EventKind
 from bloonsim.screen.actuator import Timing
 
@@ -1642,7 +1642,7 @@ def test_collect_hovers_the_pickup_at_its_memory_position(rig_factory):
 # ------------------------------------------------------------------------------------------------------------------
 # 8. kinds not enacted, evidence rows
 # ------------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("action", [SetAimPoint(1, 10.0, 10.0), TowerCommand(1, "x"), SandboxSpawn("Red")])
+@pytest.mark.parametrize("action", [SetAimPoint(1, 10.0, 10.0), SandboxSpawn("Red")])
 def test_unsupported_kinds_are_refused_at_submit(rig_factory, action):
     rig = rig_factory()
     r = rig.run(action)
@@ -1653,7 +1653,9 @@ def test_unsupported_kinds_are_refused_at_submit(rig_factory, action):
 
 def test_capabilities_and_rows():
     assert UI_KINDS == {"PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "SendBloons", "ActivatePower",
-                        "UseAbility", "CollectAt", "IncomeBoost", "WithdrawBank"}
+                        "UseAbility", "CollectAt", "IncomeBoost", "WithdrawBank", "TowerCommand"}
+    # TowerCommand: only flight_path is enacted (the Ace's path arrows); any other command is refused at plan
+    # (tests/live/test_enact_flight_path.py)
     assert ui_unsupported_reason(SetAimPoint(1, 0.0, 0.0)).startswith("unsupported: SetAimPoint (owner rule")
     assert ui_unsupported_reason(WithdrawBank(1)) is None
 

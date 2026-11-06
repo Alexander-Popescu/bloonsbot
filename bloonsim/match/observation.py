@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from bloonsim.match.actions import ActionResult
 from bloonsim.match.events import Event
@@ -38,6 +38,22 @@ class TowerView:
     #: / path flight / ``RotateToFaceTarget`` after), kept exactly; towers: the simulator heading. Both are
     #: ``TowerState.flags["rotation_deg"]`` (mod 360 here).
     angle: float = 0.0
+    #: the plane's flight path (``CAircraft+0x360`` path_index, live from the trace's v4 aircraft record via the
+    #: importer's ``restore_flight``) of a FollowPath aircraft, or of a tower's first such plane (the Ace); else None
+    flight_path: int | None = None
+
+
+def flight_path_of(side: Any, t: Any) -> int | None:
+    """``t``'s (or its first child plane's) path index when it flies a FollowPath unit path, else None."""
+    from bloonsim.engine import aircraft as air
+
+    cands = [t] if getattr(t, "kind", None) == "aircraft" else [side.towers.get(c) for c in getattr(t, "children", ())]
+    for c in cands:
+        st = air.state(c) if c is not None else None
+        if (st is not None and st.mode == air.FOLLOW_PATH and st.custom_path is None and not st.use_target_path
+                and st.has_path):
+            return int(st.path_index)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,7 +429,8 @@ def _tower_views(ms: "MatchState", gd: "GameData", side_idx: int, *, own: bool,
                     ready = ()
         out.append(TowerView(id=t.id, type_name=t.type_name, x=t.x, y=t.y, p1=t.p1, p2=t.p2, kind=t.kind,
                              targeting=t.targeting if show_targeting else None, ability_ready=ready,
-                             sell_value=sell, angle=float(t.flags.get("rotation_deg", 0.0) or 0.0) % 360.0))
+                             sell_value=sell, angle=float(t.flags.get("rotation_deg", 0.0) or 0.0) % 360.0,
+                             flight_path=flight_path_of(ms.sides[side_idx], t) if own else None))
     return tuple(out)
 
 

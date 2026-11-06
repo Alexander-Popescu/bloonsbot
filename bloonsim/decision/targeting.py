@@ -21,9 +21,9 @@ scored on its default figure-8 (``DefaultFlightPath`` 0) only.
 * :class:`AutoTargeting`: the player's hook (``SearchPlayer._targeting_pending``, behaviour ``targeting.auto``):
   after a placement or an upgrade shows in the State (a new tower id, new tiers), :func:`best_mode` on the belief;
   a different best -> one ``SetTargeting`` (the live enactor clicks the targeting box until it reads the mode; the
-  cycle direction and count are logged) and / or one ``TowerCommand flight_path`` (simulator only: the live
-  enactor has no input for it, ``live.enact.UNSUPPORTED``; live, :func:`best_mode` ranks no paths at all, so a path
-  change never wins a live choice). At most once per round per tower; one log line each.
+  cycle direction and count are logged) and / or one ``TowerCommand flight_path`` (live: ``live.enact_ui`` clicks
+  the panel's path arrow until the plane's path_index in memory reads the wanted path; the paths are ranked live as
+  in the simulator). At most once per round per tower; one log line each.
 """
 
 from __future__ import annotations
@@ -306,8 +306,6 @@ class AutoTargeting:
     forks: int = 0
     wall_ms: float = 0.0
     per_decision: int = 2
-    #: the one 'flight paths not ranked live' line is out
-    path_noted: bool = False
 
     def step(self, player: Any, obs: Any) -> list[Any]:
         """Actions for the towers whose placement / upgrade the State now shows (see the module doc)."""
@@ -332,7 +330,6 @@ class AutoTargeting:
         if player._native_refusal(belief) is not None:
             return []
         out: list[Any] = []
-        live = getattr(player, "early_submit", None) is not None
         for tv, sig in due[:self.per_decision]:
             self.seen[tv.id] = sig
             self.last_round[tv.id] = rnd
@@ -344,20 +341,15 @@ class AutoTargeting:
                 prefer = planner.best_path(tv.type_name, (float(tv.x), float(tv.y)))
             ch = best_mode(belief, tv.id, float(player.behaviour.get("targeting.horizon_s", HORIZON_S) or HORIZON_S),
                            gd=gd, max_forks=int(player.behaviour.get("targeting.max_forks", MAX_FORKS) or MAX_FORKS),
-                           prefer_path=prefer, paths=not live)
+                           prefer_path=prefer, paths=True)
             self.forks += ch.forks
             self.wall_ms += ch.wall_ms
-            acts = ch.actions(paths=not live)
+            # [plane-live] the paths are ranked live too (E10 match 11: the Ace's path change won 3 times and could not
+            # be enacted): the live enactor clicks the panel's path arrow (row flight_arrow) until the plane's
+            # path_index in memory (the v4 aircraft record) reads the wanted path, and refuses when no arrow is
+            # clickable
+            acts = ch.actions(paths=True)
             line = f"t{obs.tick} r{rnd} {ch.line()}"
-            if live and ch.cur_path is not None and not self.path_noted:
-                # E10 match 11 (t3487 / t14911 / t15436): the Ace's path change won 3 times and could not be enacted
-                # (no verified flight path input: the panel's NextFlightMode is a never_click row and the live
-                # reader has no path field to verify it); the live bot ranks the modes on the current path only
-                self.path_noted = True
-                note = (f"t{obs.tick} r{rnd} targeting: flight paths not ranked live (sim-only: no verified "
-                        f"flight path input)")
-                self.log.append((int(obs.tick), note))
-                player.orders.append(note)
             self.log.append((int(obs.tick), line))
             player.orders.append(line)
             out.extend(acts)

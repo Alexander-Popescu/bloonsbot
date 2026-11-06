@@ -93,7 +93,7 @@ from bloonsim.live.actuate import (TOWER_PANEL_CLASSES, GameRefusal, MemCheck, M
                                    ToggleTracker, _Meta)
 from bloonsim.live.enact import UNSUPPORTED, MemoryEnactor, Ticket, _r, is_bloon_boost, kind_of
 from bloonsim.match.actions import (ActivatePower, PlaceTower, RejectReason, SellTower, SendBloons, SetTargeting,
-                                    UpgradeTower, UseAbility, WithdrawBank)
+                                    TowerCommand, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.actuator import ActionPlanner, AsyncExecutor, ExecResult, PlanError, Step, Timing
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -110,7 +110,12 @@ class IncomeBoost:
 
 #: the kinds :class:`UIEnactor` enacts
 UI_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "SendBloons",
-                                      "ActivatePower", "UseAbility", "CollectAt", "IncomeBoost", "WithdrawBank"})
+                                      "ActivatePower", "UseAbility", "CollectAt", "IncomeBoost", "WithdrawBank",
+                                      "TowerCommand"})
+#: the TowerCommand names :class:`UIEnactor` enacts (the Ace's path arrows; any other command is refused at plan)
+UI_TOWER_COMMANDS: frozenset[str] = frozenset({"flight_path"})
+#: the Ace's flight paths (``engine.aircraft.unit_paths``: 0 vertical figure-8, 1 horizontal, 2 circle)
+N_FLIGHT_PATHS = 3
 #: kinds refused at submit, with the cause (``enact.UNSUPPORTED`` plus the one below)
 UI_UNSUPPORTED: dict[str, str] = {
     **{k: v for k, v in UNSUPPORTED.items() if k != "WithdrawBank"},
@@ -493,8 +498,13 @@ class UINames:
     #: row collect_balance: the bank's withdraw button in its tower panel (WithdrawBank)
     collect: tuple[str, ...] = ("CollectBalance",)
     #: names of the never_click rows: refused by every click step
+    #: rows flight_arrow / flight_mode: the Ace panel's path arrows (clicked by TowerCommand flight_path); a widget of
+    #: these names wider than ``flight_arrow_max_w`` is the box (never clicked: it lies over the Ability buttons)
+    flight_next: tuple[str, ...] = ("NextFlightMode",)
+    flight_prev: tuple[str, ...] = ("PrevFlightMode",)
+    flight_arrow_max_w: float = 20.0
     never_click: tuple[str, ...] = ("Quit", "ConfirmYes", "Rules", "Info", "SwitchHand", "SetManualTarget",
-                                    "NextFlightMode", "PrevFlightMode", "Trash", "DontShowCheck",
+                                    "Trash", "DontShowCheck",
                                     "Upgrades", "Everyplay", "Report", "CannedChat_Selection", "Set_Prev", "Set_Next")
     #: the end screens (rows end_home / win_home / gameover_home): every action refused while one is up
     end_screens: tuple[str, ...] = ("CEndGameScreen", "CWinScreen", "CGameOverScreen")
@@ -1542,6 +1552,9 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         if _named(w, self.names.never_click):  # derived never_click rows (Quit = surrender, ConfirmYes, Rules, ...)
             # sent=False: the executor adds whether earlier steps of the order posted input (t_last_input)
             raise UIAbort(f"{what}: widget {wjson(w)['path']} is a never-click widget ({w.name}): not clicked")
+        if self._flight_box(w):  # row flight_mode: the wide NextFlightMode box (over the Ability buttons)
+            raise UIAbort(f"{what}: widget {wjson(w)['path']} is the flight-path box ({w.name}, "
+                          f"{getattr(w.rect, 'w', None)} wide): never clicked")
         self._window_check(snap, sent=True)  # the first click of an order was checked by _clear (sent right there)
         gp, info = click_point(snap, w, self.click_clearance)
         if gp is None:
@@ -1903,6 +1916,100 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             cyc = self.in_panel(s, pn, names) or cyc
         return clicks > 0
 
+    def _flight_box(self, w: Any) -> bool:
+        """Row flight_mode: a NextFlightMode / PrevFlightMode wider than an arrow (the path box)."""
+        names = tuple(self.names.flight_next) + tuple(self.names.flight_prev)
+        rect = getattr(w, "rect", None)
+        return (_named(w, names) and rect is not None
+                and float(getattr(rect, "w", 0.0) or 0.0) > float(self.names.flight_arrow_max_w))
+
+    def _flight_arrow(self, snap: Any, pn: Any) -> tuple[Any, str | None, str]:
+        """(arrow, "next" | "prev", why): the enabled, visible path arrow in the panel with a click point clear of
+        every other enabled button (:func:`click_point`, ``click_clearance``), NextFlightMode first; (None, None,
+        why) when neither has one (E10 match 4: NextFlightMode lies inside an Ability button)."""
+        why = []
+        for names, way in ((self.names.flight_next, "next"), (self.names.flight_prev, "prev")):
+            cands = [w for w in snap.widgets if _named(w, names) and w.under(pn) and not self._flight_box(w)]
+            if not cands:
+                why.append(f"no {names[0]} arrow")
+                continue
+            w = cands[0]
+            if not getattr(w, "visible", False) or not getattr(w, "enabled", False):
+                why.append(f"{names[0]} not visible / enabled")
+                continue
+            if click_point(snap, w, self.click_clearance)[0] is None:
+                why.append(f"{names[0]} has no point {self.click_clearance} clear of the other enabled buttons")
+                continue
+            return w, way, "; ".join(why)
+        return None, None, "; ".join(why)
+
+    def _flight_path_now(self, tower_id: int) -> int | None:
+        """The plane's path index (aircraft record +0x360) of tower ``tower_id`` in the live importer's state
+        (``flight_reader`` when set: tests), else None."""
+        rd = getattr(self, "flight_reader", None)
+        if callable(rd):
+            v = rd(int(tower_id))
+            return None if v is None else int(v)
+        ms = getattr(self.importer, "ms", None)
+        if ms is None:
+            return None
+        from bloonsim.match.observation import flight_path_of
+
+        for side in ms.sides:
+            t = side.towers.get(int(tower_id))
+            if t is not None:
+                return flight_path_of(side, t)
+        return None
+
+    def _run_flight_path(self, io: Any, tv: Any, want: int, n_paths: int = 3) -> bool:
+        """TowerCommand flight_path (rows flight_arrow / flight_mode): in the Ace's open panel, the path arrow with a
+        free point is clicked until the plane's ``path_index`` in memory reads ``want`` (each click waits for the
+        index to change; at most ``n_paths`` clicks: the arrows wrap). No arrow with a free point / no index in
+        memory: Escape, abort (never a blind count)."""
+        what = f"flight path {tv.id} -> {want}"
+        snap, pn = self._panel_now(io, what)
+        ident = self.panel_identity(snap, pn)
+        if self.panel_is(ident, tv) is False:
+            msg = f"{what}: the panel is not tower {tv.id}'s ({ident}): not acted on"
+            self._escape(io, msg, snap)
+            raise UIAbort(f"{msg}; Escape pressed", sent=True)
+        cur = self._flight_path_now(int(tv.id))
+        if cur is None:
+            self._escape(io, f"{what}: no path index in memory", snap)
+            raise UIAbort(f"{what}: the plane's path_index is not in memory; Escape pressed", sent=True)
+        if int(cur) == int(want):
+            return False
+        arrow, way, why = self._flight_arrow(snap, pn)
+        if arrow is None:
+            detail = self.missing(snap, self.names.panel_screen, why or "no flight path arrow")
+            self._note(step=f"{what} refused", reason=why, tower_id=int(tv.id), tick=getattr(snap, "tick", None))
+            self._escape(io, f"{what}: no arrow", snap)
+            raise UIAbort(f"{what}: {detail}; Escape pressed", sent=True)
+        self._note(step=f"{what} arrow", widget=wjson(arrow), way=way, path=int(cur), why=why or None,
+                   tick=getattr(snap, "tick", None))
+        clicks = 0
+        while int(cur) != int(want):
+            if clicks >= max(int(n_paths), 1):
+                raise UIAbort(f"{what}: path_index {cur} after {clicks} clicks", sent=True)
+            prev = int(cur)
+            try:
+                self._click(io, snap, arrow, f"{what} (click {clicks + 1}: path {prev})", require_top=True,
+                            gap="hud_field" if clicks == 0 else "target_repeat")
+            except UIAbort as e:
+                self._escape(io, f"{what}: not clicked", snap)
+                raise UIAbort(f"{e}; Escape pressed", sent=True) from e
+            clicks += 1
+            s = self._wait(lambda s: (lambda p: p is not None and p != prev)(self._flight_path_now(int(tv.id))),
+                           self.ui_wait_s)
+            if s is None:
+                raise UIAbort(f"{what}: path_index still {prev} after the click", sent=True)
+            snap = s
+            cur = self._flight_path_now(int(tv.id))
+            self._note(step=f"{what} read back", path=cur, clicks=clicks, tick=getattr(s, "tick", None))
+            fresh = [w for w in s.widgets if _named(w, (arrow.name,)) and w.under(pn) and not self._flight_box(w)]
+            arrow = fresh[0] if fresh else arrow
+        return clicks > 0
+
     def _run_deselect(self, io: Any, wait_s: float, what: str) -> bool:
         """Escape when (within ``wait_s``) a tower panel shows; nothing otherwise (never a blind Escape)."""
         self._settle(what)
@@ -2193,6 +2300,28 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         _fm, steps = self._tower_steps(est, tv, f"targeting {tv.id} -> {a.mode}", reuse=True)
         return steps + [UIStep(f"targeting {a.mode}", lambda io: self._run_target(io, tv, a.mode, modes)),
                         _verify(), self._escape_after("targeting", int(tv.id))]
+
+    def _plan_TowerCommand(self, a: TowerCommand, est: Any) -> list[Any]:
+        """``TowerCommand(tower, "flight_path", (delta,))`` (decision.targeting: the Ace's path change): the tower's
+        panel -> the path arrow clicked until the plane's ``path_index`` in memory is (current + delta) mod 3 ->
+        Escape; the memory predicate is the Observation's ``flight_path``. Any other command: unsupported."""
+        if str(a.command) not in UI_TOWER_COMMANDS:
+            raise PlanError(f"unsupported action TowerCommand {a.command!r} (live: {sorted(UI_TOWER_COMMANDS)})")
+        tv = self._own_tower(est, a.tower_id)
+        cur = getattr(tv, "flight_path", None)
+        if cur is None:
+            raise GameRefusal(RejectReason.INVALID_ARGUMENT, f"tower {tv.id} ({tv.type_name}) has no plane on a "
+                                                             f"flight path")
+        try:
+            delta = int(a.args[0])
+        except (IndexError, TypeError, ValueError):
+            raise GameRefusal(RejectReason.INVALID_ARGUMENT, f"flight_path args {a.args!r}") from None
+        want = (int(cur) + delta) % N_FLIGHT_PATHS
+        if want == int(cur):
+            return [_verify()]
+        _fm, steps = self._tower_steps(est, tv, f"flight path {tv.id} -> {want}", reuse=True)
+        return steps + [UIStep(f"flight path {want}", lambda io: self._run_flight_path(io, tv, want, N_FLIGHT_PATHS)),
+                        _verify(), self._escape_after("flight path", int(tv.id))]
 
     #: a bank: a BananaFarm with path 2 at this tier or more (decision.counters / optype: ``p2 >= 3``)
     BANK_TIER = 3
@@ -2518,6 +2647,25 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
 
             wchk._state = s_cash
             return wchk
+        if isinstance(action, TowerCommand) and str(action.command) == "flight_path":
+            obs = est.observation
+            tid = int(action.tower_id)
+            tv = self._own_tower(est, tid)
+            cur = getattr(tv, "flight_path", None)
+            want = None if cur is None else (int(cur) + int(action.args[0])) % N_FLIGHT_PATHS
+            fchk = MemCheck("flight_path", f"tower {tid} flight path {cur} -> {want}", int(obs.tick))
+
+            def s_path(o: Any) -> bool:
+                if want is None:
+                    return False
+                v = next((getattr(t, "flight_path", None) for t in (o.my_board.towers or ()) if t.id == tid), None)
+                if v is None or int(v) != want:
+                    return False
+                fchk.info = {"tower_id": tid, "path_before": cur, "path_after": int(v)}
+                return True
+
+            fchk._state = s_path
+            return fchk
         return super().memory_check(action, est, asked=asked)
 
 
