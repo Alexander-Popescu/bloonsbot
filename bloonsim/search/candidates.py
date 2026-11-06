@@ -1107,10 +1107,11 @@ def last_offset(c: Candidate) -> int:
 
 
 def generate(ctx: SearchContext, belief: Any, priors: Priors, *, lethal: bool = False,
-             deadline_tick: int | None = None) -> list[Candidate]:
+             deadline_tick: int | None = None, exclude: Iterable[str] = ()) -> list[Candidate]:
     """Every generator of the module docstring, pruned (:func:`prune`), hold first. ``lethal``: deeper tiers,
     new-tower chains, compounds (sells of every farm tier) and a new tower regardless of tier candidates;
-    ``deadline_tick``: purchases after it are dropped (the leak's arrival minus the enact latency)."""
+    ``deadline_tick``: purchases after it are dropped (the leak's arrival minus the enact latency); ``exclude``:
+    candidate ids left out before the cap (the lethal regeneration's already-evaluated ones)."""
     env = M.make_env(ctx)
     out: list[Candidate] = [hold_candidate()]
     for gen in (lambda: opening(env, priors), lambda: economy(env, ctx, priors),
@@ -1122,6 +1123,9 @@ def generate(ctx: SearchContext, belief: Any, priors: Priors, *, lethal: bool = 
     if deadline_tick is not None:
         lim = int(deadline_tick) - int(ctx.tick)
         out = [c for c in out if c.kind in ("hold", "attack") or last_offset(c) <= lim]
+    skip = set(exclude)
+    if skip:
+        out = [c for c in out if c.kind == "hold" or c.id not in skip]
     ctx.notes.extend(f"candidates: {n}" for n in env.notes)
     return prune(out, ctx, lethal=lethal, env=env)
 
@@ -1141,20 +1145,26 @@ def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = CAP, lethal:
         ids.add(c.id)
         uniq.append(c)
     if not lethal:
+        # [m15 t36856] the hold never dominates: before, every pure-free candidate (targeting, abilities, each held
+        # power) had the hold's purchases and a superset of its (empty) free actions, so the hold pruned them all and
+        # the Boost that held round 26 with 0 lost was never forked
         by_p: dict[tuple, list[Candidate]] = {}
         for c in uniq:
             by_p.setdefault(M.purchases(c), []).append(c)
-        uniq = [c for c in uniq if not any(o is not c and set(M.frees(o)) < set(M.frees(c))
+        uniq = [c for c in uniq if not any(o is not c and o.kind != "hold" and set(M.frees(o)) < set(M.frees(c))
                                            and float(o.cost) <= float(c.cost) + 1e-9 for o in by_p[M.purchases(c)])]
     if len(uniq) <= int(cap):
         return uniq
+    # a held defensive power is never capped away (a free, decisive answer; at most one candidate per power)
+    keep = [c for c in uniq if c.choice.startswith("power:") and c.kind == "defence"]
+    order = {c.id: i for i, c in enumerate(uniq)}  # candidate ids are unique here (deduplicated above)
+    uniq = [c for c in uniq if c not in keep]
     queues = {k: [c for c in uniq if c.kind == k] for k in KINDS}
-    chosen: list[Candidate] = []
+    chosen: list[Candidate] = list(keep)
     while len(chosen) < int(cap) and any(queues.values()):
         for k in KINDS:
             if queues[k] and len(chosen) < int(cap):
                 chosen.append(queues[k].pop(0))
-    order = {c.id: i for i, c in enumerate(uniq)}  # candidate ids are unique here (deduplicated above)
     return sorted(chosen, key=lambda c: (KINDS.index(c.kind), order[c.id]))
 
 

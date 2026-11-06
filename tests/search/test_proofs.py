@@ -110,13 +110,43 @@ def test_m14_t31475_three_bfbs_crossing_hold_fails_p1() -> None:
     assert not hold.p1_ok, f"hold passed P1: {_why(hold, ctx)}"
 
 
-@pytest.mark.parametrize("name", ["m15:t36856", "m15:t41110"])
-def test_m15_natural_rounds_hold_not_dead_with_cash(name: str) -> None:
-    """m15 r26-r29 natural rounds read 'dead' with $14k+ and 0 lost in truth: the hold passes P1."""
-    ctx = _ctx(position(name))
-    assert ctx.cash >= 7000.0, f"{name}: cash {ctx.cash} (the pinned position holds $7k+)"
+def test_m15_t36856_import_holds_with_the_recorded_boost() -> None:
+    """m15 r26 $14k, 0 lost in truth: the import is right. The game's 0 lost came WITH the live bot's Tower Boost at
+    t36960 (analysis.md t36027-t37129 row): the fork base with that Boost keeps all 52 lives to t37306 (40 / 54 bloons
+    left at t37228 vs the game's), without it the round kills (sim and py engine agree)."""
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.match.match import Match
+
+    pos = position("m15:t36856")
+    m = Match.from_state(pos.fork(), pos.gd)
+    m.submit(pos.player, [ActivatePower("TowerPower_Boost")], at_tick=36960)
+    m.step(37306 - 36856)
+    assert int(m.state.players[pos.player].lives) == 52
+
+
+def test_m15_t36856_natural_round_answered_by_the_boost() -> None:
+    """m15 r26 $14k, natural round 'dead' without an answer: the decision is not lethal, a P1-passing candidate
+    exists and it is the Tower Boost the live bot used (the generator's pure-free candidates were pruned by the hold
+    before, and the Boost was never forked)."""
+    ctx = _ctx(position("m15:t36856"))
+    assert ctx.cash >= 7000.0, f"cash {ctx.cash} (the pinned position holds $7k+)"
+    d = _decide(ctx)
+    assert d.how != "lethal", f"lethal: {[(e.candidate.id, e.p1_ok) for e in d.evaluations]}"
+    boost = [e for e in d.evaluations if e.candidate.choice == "power:TowerPower_Boost"]
+    assert boost and boost[0].p1_ok, f"no P1-passing Boost: {[(e.candidate.id, e.p1_ok) for e in d.evaluations]}"
+
+
+def test_m15_t41110_natural_round_holds_and_p1_is_the_plausible_set() -> None:
+    """m15 r28 $14k, 0 lost in truth: the hold's natural-round branch keeps every life (the board is not 'dead' on
+    the naturals), and P1's rush comes from the plausible set (``plausible_rushes``: a MOAB-class plan he affords
+    outright is always in it, so the 3xBFB worst case fails P1 here: no response of ours survives it in the fork)."""
+    ctx = _ctx(position("m15:t41110"))
+    assert ctx.cash >= 7000.0, f"cash {ctx.cash} (the pinned position holds $7k+)"
     hold = _hold(ctx)
-    assert hold.p1_ok, f"{name}: hold failed P1: {_why(hold, ctx)}"
+    nat = [o for o in hold.outcomes if o.branch.kind == "belief"]
+    assert nat and all(int(o.ours.lives) == int(ctx.state.players[int(ctx.me)].lives) for o in nat), _why(hold, ctx)
+    info = ctx.cache.get("p1_info") or {}
+    assert info.get("cell", "").startswith("26-30|"), info
 
 
 def test_m18_t7801_450_need_is_a_p1_passing_candidate() -> None:

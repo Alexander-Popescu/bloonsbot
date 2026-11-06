@@ -24,6 +24,8 @@ MAX_TARGETING = 6
 MAX_TIER = 4
 #: the purchase actions (cash outlays / funding) vs the free ones (dominance pruning)
 PURCHASES = ("PlaceTower", "UpgradeTower", "SendBloons", "SellTower", "WithdrawBank")
+#: a defensive power ready within this many seconds is offered at its ready tick (``powers``)
+POWER_READY_WINDOW_S = 6.0
 FREE = ("SetTargeting", "UseAbility")
 _SAME_SPOT = None
 
@@ -881,10 +883,13 @@ def powers(env: Env) -> list[Draft]:
     for pv in views:
         name = str(pv.power)
         pd = gd.powers.get(name)
-        if pd is None or int(pv.uses_left) <= 0 or float(pv.ready_in) > 0.0:
+        ready = max(0.0, float(pv.ready_in))
+        if pd is None or int(pv.uses_left) <= 0 or ready > POWER_READY_WINDOW_S:
             continue
         short = name.split("_", 1)[-1]
         if name in power_use.ECO_BOOST_PER_ROUND:
+            if ready > 0.0:
+                continue
             r = power_use.eco_boost_round(uses.get(name, 0) + 1)
             if r is None or env.round >= int(r):
                 out.append(make(env, f"power:{short}", "power", [(0, ActivatePower(name))], cost=0.0,
@@ -903,7 +908,11 @@ def powers(env: Env) -> list[Draft]:
             act = ActivatePower(name)
         else:
             continue
-        out.append(make(env, f"power:{short}", "power", [(0, act)], cost=0.0, origin="powers"))
+        # [m15 t36856] a defensive power still cooling down is offered at its ready tick (the live bot's Boost at
+        # t36960 held round 26 with 0 lost; the generator saw it 104 ticks early and offered nothing)
+        off = 0 if ready <= 0.0 else int(math.ceil(ready * 60.0)) + 1
+        out.append(make(env, f"power:{short}", "power", [(off, act)], cost=0.0, origin="powers",
+                        note=f"ready in {ready:.1f} s" if off else ""))
     return out
 
 
