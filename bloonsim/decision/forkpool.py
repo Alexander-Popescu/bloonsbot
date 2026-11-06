@@ -194,7 +194,8 @@ def run_job(forker: Any, job: ForkJob) -> Any:
 
 
 def _native_failure(rec: Any) -> str | None:
-    note = getattr(rec, "note", "") or ""
+    # a plan fork's PlanOutcome carries its message in ``error`` (its ``note`` is the defender model's)
+    note = getattr(rec, "note", "") or getattr(rec, "error", "") or ""
     if getattr(rec, "verdict", "") == "error":
         return note or "verdict error"
     return None
@@ -928,6 +929,12 @@ class ForkPool:
             raise ForkPoolError("crash", f"pool unusable: {self.broken}")
         if not self._w:
             raise ForkPoolError("closed", "pool closed")
+        fgd = getattr(forker, "gd", None)
+        if fgd is not None and fgd is not self.gd and data_identity(fgd) != data_identity(self.gd):
+            # the workers run every fork on the pool's GameData: another mode / ruleset (same files) fails every
+            # fork natively ("config mode/ruleset differs from GameData"), so refuse the forker outright
+            raise ForkPoolError("init", f"forker GameData {data_identity(fgd)[1:]} differs from the pool's "
+                                        f"{data_identity(self.gd)[1:]}")
         s = _PoolSession(self, forker)
         self._sessions[s.key] = s
         return s
@@ -1238,13 +1245,21 @@ def _close_all() -> None:
 atexit.register(_close_all)
 
 
+def data_identity(gd: Any) -> tuple:
+    """What a worker's GameData must match: the data files (``fingerprint``) AND the rules it was loaded with.
+    The fingerprint alone does not tell an Arena GameData from another mode / ruleset over the same files: the
+    shared pool kept the first trace's GameData (m18) and every fork of a later trace loaded with other rules (m19)
+    failed natively, "config mode/ruleset differs from GameData"."""
+    rules = getattr(gd, "rules", None)
+    return (getattr(gd, "fingerprint", None), getattr(rules, "mode", None), getattr(rules, "ruleset", None))
+
+
 def shared_pool(workers: int, gd: "GameData", *, lookahead: int | None = None) -> ForkPool:
     """The process-wide pool of ``workers`` workers for ``gd`` (created on first use, reused by every player and
-    think; a different worker count or GameData replaces it)."""
+    think; a different worker count or GameData (:func:`data_identity`: files, mode, ruleset) replaces it)."""
     p = _DEFAULT.get("pool")
-    fp = getattr(gd, "fingerprint", None)
     if (p is not None and p._w and p.broken is None and p.workers == int(workers)
-            and getattr(p.gd, "fingerprint", None) == fp and (lookahead is None or p.lookahead == lookahead)):
+            and data_identity(p.gd) == data_identity(gd) and (lookahead is None or p.lookahead == lookahead)):
         return p
     if p is not None:
         p.close()
@@ -1336,6 +1351,6 @@ def think_order(priority: str, *, kill_hot: bool, at_risk: bool, rush_event: boo
 
 __all__ = ["BASES_KEPT", "BATCH_MAX", "BELIEFS_KEPT", "CycleBudget", "ERROR_KINDS", "ForkBatch", "ForkJob",
            "ForkPool", "ForkPoolError", "InProcessExecutor", "PRIORITIES", "PoolStats", "Recipe", "RecipeMismatch",
-           "base_fingerprint", "escalated_job", "executor_for", "forker_from_recipe", "forker_from_spec",
+           "base_fingerprint", "data_identity", "escalated_job", "executor_for", "forker_from_recipe", "forker_from_spec",
            "forker_recipe", "forker_spec", "note_derived", "recipe_intact", "recipe_op", "resolve_executor", "root_of",
            "run_job", "seal_recipe", "set_default", "shared_pool", "think_order"]

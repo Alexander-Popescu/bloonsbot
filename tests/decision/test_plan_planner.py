@@ -273,3 +273,40 @@ def test_decide_m19_t8704_upgrade_before_the_new_ace(gd):
     assert wall < 60
     assert d.chosen is not None and d.chosen.candidate.label != "new:MonkeyAce"
     assert any(x.startswith("plan: chose") for x in d.lines)
+
+
+def _decide_small(name: str, budget: int = 16):
+    from bloonsim.decision.forkpool import shared_pool
+    from bloonsim.decision.plan.planner import decide
+    from bloonsim.decision.plan.types import PlanContext
+    from tests.decision._live_positions import position
+
+    pos = position(name)
+    st = pos.fork()
+    me = int(pos.player)
+    o = pos.obs()
+    pl = st.players[me]
+    pool = shared_pool(8, pos.gd)
+    ctx = PlanContext(state=st, obs=o, me=me, gd=pos.gd, tick=int(st.tick), round=int(o.round),
+                      cash=float(pl.cash), free=float(pl.cash), income=float(pl.income), executor=pool,
+                      loadout=tuple(pl.loadout.towers), his_loadout=tuple(st.players[1 - me].loadout.towers),
+                      map_name=str(st.sides[me].map_name), side=str(st.sides[me].map_side), budget_forks=budget)
+    return pos, pool, decide(ctx)
+
+
+@requires("m18:t7801", "m19:t8704")
+def test_shared_pool_forks_a_second_trace_with_other_rules(gd):
+    """m18 (Arena / FreePowerups_BoostsOnly) then m19 (Arena / Default) in one process: same data files, same
+    GameData fingerprint, other rules. The shared pool used to keep m18's GameData and every m19 fork failed
+    natively ("config mode/ruleset differs from GameData"); it now keys on forkpool.data_identity (files + mode +
+    ruleset) and replaces the pool, and both positions fork with no error."""
+    from bloonsim.decision.forkpool import data_identity
+
+    p18, pool18, d18 = _decide_small("m18:t7801")
+    p19, pool19, d19 = _decide_small("m19:t8704")
+    assert data_identity(p18.gd)[0] == data_identity(p19.gd)[0]  # the case: one fingerprint, two rule sets
+    assert data_identity(p18.gd) != data_identity(p19.gd)
+    assert data_identity(pool19.gd) == data_identity(p19.gd)
+    for d in (d18, d19):
+        assert d.forks > 0
+        assert not [x for x in d.lines if "fork error" in x], d.lines

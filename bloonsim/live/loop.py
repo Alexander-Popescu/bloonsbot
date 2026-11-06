@@ -463,7 +463,7 @@ class LivePlayer:
                 if lp is None:  # loadouts.follow would leave a strategy that brings the picks alone: always a Planner
                     from bloonsim.decision.planner import Planner
 
-                    lp = Planner(fallback=str(getattr(getattr(p, "scfg", None), "base", "meta")))
+                    lp = Planner(fallback=str(getattr(getattr(p, "scfg", None), "base", "none")))  # 4fa68f7: no hand-built base
                     p.line_planner = lp
                 lp.towers = safe_picks  # Planner.line_for -> <pro>/<map>/<key>.json, else <pro>/_pool/<key>.json
                 return True
