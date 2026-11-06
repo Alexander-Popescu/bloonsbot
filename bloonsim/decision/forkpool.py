@@ -104,8 +104,8 @@ class ForkPoolError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ForkJob:
-    """One fork of a think. ``kind``: "kill" (``KillFinder.run``), "vuln" (``VulnForker.run_vuln``) or "econ"
-    (``VulnForker.run_econ``)."""
+    """One fork of a think. ``kind``: "kill" (``KillFinder.run``), "vuln" (``VulnForker.run_vuln``), "econ"
+    (``VulnForker.run_econ``) or "plan" (``VulnForker.run_plan``, the v2 planner's candidate x branch fork)."""
 
     kind: str
     plan: "RushPlan | None"
@@ -125,6 +125,12 @@ class ForkJob:
     shadow_ref: Any = None
     #: econ: our purchases (absolute tick, action) of the economy planner's fork (``VulnForker.run_econ``)
     buys: tuple = ()
+    #: plan (v2 planner, ``VulnForker.run_plan``): the planner's actions (absolute tick, action) on side ``me``,
+    #: the reaction keys driving the forker's side (the defender of ``plan``), the planner's side and his delay
+    ours: tuple = ()
+    his_reactions: tuple[str, ...] = ()
+    me: int = -1
+    his_delay: int = 0
 
     @property
     def key(self) -> tuple:
@@ -134,6 +140,8 @@ class ForkJob:
         pk = None if p is None else (p.key, p.purchase_ticks, p.boost_tick)
         k = (self.kind, pk, self.reactions, self.leak_hint, self.set_key, self.end_tick, self.allowance,
              self.escalation)
+        if self.kind == "plan":
+            k = k + (tuple((t, repr(a)) for t, a in self.ours), self.his_reactions, self.me, self.his_delay)
         return k + (tuple((t, repr(a)) for t, a in self.buys),) if self.buys else k
 
 
@@ -179,6 +187,9 @@ def run_job(forker: Any, job: ForkJob) -> Any:
         return forker.run_vuln(job.plan, pol, set_key=job.set_key, end_tick=job.end_tick, **sh)
     if job.kind == "econ":
         return forker.run_econ(job.buys, int(job.end_tick), set_key=job.set_key)
+    if job.kind == "plan":
+        return forker.run_plan(job.ours, job.plan, job.his_reactions, int(job.end_tick), set_key=job.set_key,
+                               me=job.me, his_delay=job.his_delay)
     raise ValueError(f"unknown fork job kind {job.kind!r}")
 
 
