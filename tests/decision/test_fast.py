@@ -215,11 +215,15 @@ def test_kill_gate_and_curve_derive_their_lattices(gd, monkeypatch):
     rushes.clear_caches()
 
 
-def test_plan_cache_equals_fresh_on_moving_matches(gd):
+@pytest.mark.parametrize("name", ["base", "park_r22"])
+def test_plan_cache_equals_fresh_on_moving_matches(gd, name):
     """The cross-decision plan cache (``rushes._PLANS``): on moving matches of the ``base`` and the Park r22 boards,
     at every decision tick, our kill lattice's and the opponent's threat lattice's plans (the cache may serve them
     shifted from an earlier tick) equal a fresh enumeration with the caches emptied; the cache hits on a good share
-    of the decisions (the previous enumeration shifted), and the guards keep every miss a fresh build."""
+    of the decisions (the previous enumeration shifted), and the guards keep every miss a fresh build.
+    One board per test id and a match to 2 s past the first spawn (was both boards x 12 s in one test, 133 s; base
+    alone: 8 s 72 s / 520 checks / 176 plan hits, 4 s 54 s / 360 / 137: over the 60 s cap per pytest call; ``-k "plan_cache and base"`` / ``-k "plan_cache
+    and park"``)."""
     import bench_decision as bd
 
     from bloonsim.decision import rushes
@@ -232,7 +236,7 @@ def test_plan_cache_equals_fresh_on_moving_matches(gd):
     from bloonsim.match.runner import PlayerSlot, drive, start_players
     from bloonsim.match.snapshot import clone_state
 
-    for name in ("base", "park_r22"):
+    for name in (name,):
         ms = bd.board_state(gd, name, 2000.0)
         plan = bd.opponent_plan(gd, name, ms)
         m = Match.from_state(clone_state(ms), gd)
@@ -265,11 +269,12 @@ def test_plan_cache_equals_fresh_on_moving_matches(gd):
             slots = (PlayerSlot(player=PlanSender(plan), decision_period_ticks=1),
                      PlayerSlot(player=p, decision_period_ticks=PERIOD))
             start_players(m, slots)
-            end = int(plan.first_spawn_tick) + 12 * 60
+            end = int(plan.first_spawn_tick) + 2 * 60
             while m.result is None and m.state.tick < end:
                 drive(m, slots, 60)
         finally:
             SearchPlayer.act = orig
+        print(f"{name}: {checked[0]} checks, {dict(LATTICE_STATS)}")
         assert checked[0] >= 100, name
         assert LATTICE_STATS["plan_hits"] > 20, (name, dict(LATTICE_STATS))
     rushes.clear_caches()
@@ -602,6 +607,7 @@ def _play(gd, name, ms, spec, workers, memo, seconds=8.0, record=None):
     return traces, per_act
 
 
+@pytest.mark.slow  # two in-process v2-planner matches per spec: over 60 s per call even at 3 s (deselect: -m "not slow")
 @pytest.mark.parametrize("spec", ["default", "anytime,checkpoint_reserve=1"])
 def test_one_belief_per_cycle_changes_nothing(gd, spec):
     """With the memo: at most one belief per consumer per ``act`` (two: ``vuln`` for the threat think / checkpoints,
@@ -610,19 +616,24 @@ def test_one_belief_per_cycle_changes_nothing(gd, spec):
     ms = _boards(gd)[0][1]
     for pl in ms.players:
         pl.cash = max(float(pl.cash), 2000.0)
-    with_memo, per_on = _play(gd, "base", ms, spec, 0, True)
-    without, per_off = _play(gd, "base", ms, spec, 0, False)
+    # 3 s past the first spawn (was the 8 s default: over the 60 s cap per pytest call); one spec per -k call
+    with_memo, per_on = _play(gd, "base", ms, spec, 0, True, seconds=3.0)
+    without, per_off = _play(gd, "base", ms, spec, 0, False, seconds=3.0)
     assert with_memo == without
     assert max(n for n, _, _ in per_on) <= 2
     if spec == "default":
-        # the kill and the threat think of a cycle use different consumers already: nothing to share
-        assert sum(n for n, _, _ in per_on) == sum(n for n, _, _ in per_off)
+        # before the v2 planner swap (d406605) the kill and the threat think of a cycle used different consumers
+        # (nothing to share: equal counts); since the swap the act builds beliefs the memo does share (measured 23
+        # builds with the memo vs 31 without on this board). The pin is the memo's contract: never more builds,
+        # every trace and the digest equal (asserted above)
+        assert sum(n for n, _, _ in per_on) <= sum(n for n, _, _ in per_off)
     else:
         # the anytime loop and the kill think of a cycle share the "kill" belief, the checkpoints the "vuln" one
         assert sum(n for n, _, _ in per_on) < sum(n for n, _, _ in per_off)
         assert any(n >= 3 for n, _, _ in per_off), "the memo-off run built a belief per think"
 
 
+@pytest.mark.slow  # three 6 s matches on the 8-worker pool (deselect: -m "not slow")
 def test_pool_base_sends_as_predicted(gd):
     """The prediction: the bases the pool ships do not fall with the belief memo, because every forker ships its own
     base (the belief clone after its own edits: attacker cash, keep-alive, a candidate's purchase), not the belief;
@@ -658,5 +669,8 @@ def test_pool_base_sends_as_predicted(gd):
 def test_actions_digest_fixture_unchanged(gd):
     import test_actions as ta
 
+    # test_actions._check_fixture went with the arbiter (d406605): the short row re-pinned there replays here by
+    # its digest and tick (the full record checks: test_actions.test_headless_match_digest_short)
     row = next(r for r in ta._fixture_rows() if r["p0"] == "search:default,defence=0")
-    ta._check_fixture(gd, row)
+    m, _ = ta._play_fixture_match(gd, row)
+    assert m.digest() == row["digest"] and int(m.tick) == row["tick"]
