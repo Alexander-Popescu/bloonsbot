@@ -8,8 +8,9 @@ Branches per candidate:
   the fast q 0.1 draw spends the most (u_spend = 1 - q) and is the p_inf worst case;
 * every other candidate: one ``none`` branch (no send of ours on his field: a defender type has nothing to react
   to, so every type's fork is that one fork);
-* P1: his best affordable rush (``affordable_rushes`` on his belief cash + one payout) on OUR field, our side
-  answered by the ``self`` policy (a ReactionPolicy armed with the monotone catalogue without a ``self`` type); an economy
+* P1: his plausible worst-case rush (:func:`p1_rush`: ``plausible_rushes`` on his belief cash + one payout) on OUR
+  field, our side answered by the ``self`` policy (without a ``self`` type: a ReactionPolicy armed with
+  :data:`P1_KINDS`, farm sales under the sell gate and a new tower at the pro spot included); an economy
   schedule gets ``p1@k`` instead, the rush started at each of its first three checkpoints.
 
 At most ``per_candidate`` branches (the u draws dropped first, then the third type), at most ``Budget.forks``
@@ -148,19 +149,26 @@ def his_cash_hi(ctx: SearchContext) -> tuple[float, float]:
 
 
 def p1_rush(ctx: SearchContext) -> Any:
-    """His best affordable rush (the highest RBE of ``affordable_rushes``), None when he can afford none."""
+    """His plausible worst-case rush (PLAN §2 P1): the highest RBE of ``opponent.sends.plausible_rushes`` (the
+    send model's families with p >= 0.05 at his round / income / cash band and our lives band, cost <= min(his cash
+    bound, the pro p90 9.75 x income); a MOAB-class plan he can afford outright always enters), None when there is
+    none. The filter's cell / probabilities / cap land in ``ctx.cache["p1_info"]``."""
     from bloonsim.analysis._core import BLOON_BOOST
 
     him = 1 - int(ctx.me)
     cash, inc = his_cash_hi(ctx)
+    now = float(getattr(ctx.obs.opponent, "cash", 0.0) or 0.0)
     ready = any(str(p.power) == BLOON_BOOST and int(p.uses_left) > 0 and float(p.ready_in) <= 0
                 for p in (getattr(ctx.obs.opponent, "powers", None) or ()))
     try:
-        rows = opponent_api.affordable_rushes(ctx.obs, ctx.state, ctx.gd, him=him, cash_hi=cash, income=inc,
-                                              boost_ready=ready, max_plans=1)
+        rows, info = opponent_api.plausible_rushes(ctx.obs, ctx.state, ctx.gd, him=him, cash=now, cash_hi=cash,
+                                                   income=inc, boost_ready=ready,
+                                                   our_lives=float(ctx.state.players[int(ctx.me)].lives),
+                                                   max_plans=1)
     except Exception as e:  # noqa: BLE001 - no P1 branch this decision (logged)
         ctx.notes.append(f"p1 rush: {type(e).__name__}: {e}")
         return None
+    ctx.cache["p1_info"] = info
     return rows[0] if rows else None
 
 
@@ -181,18 +189,52 @@ def _policy(dtype: Any, ctx: SearchContext, side: int, *, cls: str | None, u_lat
         return None
 
 
+@dataclass(frozen=True)
+class _Buy:
+    """A new-tower purchase the P1 answer may make (``reaction_catalogue(candidates=...)``)."""
+    actions: tuple
+    cost: float
+    label: str
+
+
+def pro_spot_buys(ctx: SearchContext) -> list[_Buy]:
+    """One PlaceTower per placeable loadout type (``moves.new_types``) at its pro spot (else the best spot), priced."""
+    from bloonsim.match.actions import PlaceTower
+    from bloonsim.search import moves as M
+
+    out: list[_Buy] = []
+    try:
+        env = M.make_env(ctx)
+        for typ in M.new_types(env):
+            spot = M.pro_spot(env, typ) or M.best_spot(env, typ)
+            if spot is None:
+                continue
+            act = PlaceTower(typ, spot[0], spot[1])
+            price = M.price(env, (act,))
+            if price is not None:
+                out.append(_Buy((act,), float(price), f"new:{typ}"))
+    except Exception as e:  # noqa: BLE001 - no new-tower answer this decision (logged)
+        ctx.notes.append(f"p1 buys: {type(e).__name__}: {e}")
+    return out
+
+
+#: the reaction kinds P1's answer may use (PLAN §2 P1): powers (the boost), abilities, tiers on standing towers from
+#: the cash, eco sales funding tiers (sell_buy) or a new tower at the pro spot (buy)
+P1_KINDS = frozenset({"power", "ability", "upgrades", "sell_buy", "buy"})
+
+
 def our_policy(ctx: SearchContext) -> tuple[Any, str]:
-    """(a default ``ReactionPolicy(gd, me, ReactionConfig())`` armed now with the monotone catalogue
-    (``vulnfinder.MONOTONE_KINDS``: powers, abilities, sell-and-upgrade, upgrades), how it was made) or (None, why).
-    ``run_plan`` runs a fork copy per job."""
+    """(a ``ReactionPolicy(gd, me, ReactionConfig(sell_rush_only=True))`` armed now with the P1 response set
+    :data:`P1_KINDS`: powers, abilities, tiers from the cash, the farm / plantation sales (only while a rush is on
+    the field and only as far as the cash lacks, cheapest eco first: the sell gate) funding tiers or a new tower at
+    the pro spot (:func:`pro_spot_buys`), how it was made) or (None, why). ``run_plan`` runs a fork copy per job."""
     from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
-    from bloonsim.decision.vulnfinder import MONOTONE_KINDS
 
     me = int(ctx.me)
     try:
-        base = ReactionPolicy(ctx.gd, me, ReactionConfig())
-        cat = reaction_catalogue(ctx.state, ctx.gd, me, base.cfg)
-        joint = tuple(r for r in cat if r.kind in MONOTONE_KINDS)
+        base = ReactionPolicy(ctx.gd, me, ReactionConfig(sell_rush_only=True))
+        cat = reaction_catalogue(ctx.state, ctx.gd, me, base.cfg, candidates=pro_spot_buys(ctx))
+        joint = tuple(r for r in cat if r.kind in P1_KINDS)
         if not joint:
             return None, "no monotone reaction in our catalogue"
         p = base.fork_copy()

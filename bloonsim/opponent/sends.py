@@ -100,3 +100,86 @@ def affordable_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash_hi: float
         seen.setdefault(p.key, p)
     out = sorted(seen.values(), key=lambda p: (-int(p.rbe), float(p.cost), p.key))
     return out[:max(0, int(max_plans))]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the plausible worst case (P1's rush set)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: a family a human sends from his position with at least this probability this round enters P1's worst case
+P_PLAUSIBLE = 0.05
+#: the pro p90 cash / income multiple at a rush's first send (pro_priors.json rush_size.cash_over_income p90 9.75,
+#: the bounds fit's ``--quantile p90``): a plausible rush costs at most this many of his payouts
+RUSH_INCOME_P90 = 9.75
+#: a send-model cell below this many player-rounds reads its band's pooled cell
+CELL_MIN_ROUNDS = 20
+
+
+def _lives_bucket(lives: float | None, buckets: Any) -> str:
+    if lives is None:
+        return "?"
+    for b in buckets or ("0-50", "51-100", "101-150"):
+        lo, hi = (int(x) for x in str(b).split("-"))
+        if float(lives) <= hi:
+            return str(b)
+    return str(list(buckets)[-1])
+
+
+def send_cell(round: int, income: float | None, cash: float | None, lives: float | None,  # noqa: A002
+              send_model: Mapping[str, Any] | None = None) -> tuple[str, dict]:
+    """(key, cell) of ``send_model.json`` at (his round band, his income band, his cash band, OUR lives band); a cell
+    under :data:`CELL_MIN_ROUNDS` player-rounds reads its band's ``"<band>|*|*|*"`` cell."""
+    from bloonsim.opponent.types import band_key, band_of
+    from bloonsim.trace import dataset_tables as DT
+
+    sm = send_model if send_model is not None else load_send_model()
+    cells = sm.get("cells") or {}
+    b = band_key(band_of(int(round)))
+    key = f"{b}|{DT.income_bucket(income)}|{DT.cash_bucket(cash)}|{_lives_bucket(lives, sm.get('lives_buckets'))}"
+    c = cells.get(key)
+    if c is None or int(c.get("player_rounds") or 0) < CELL_MIN_ROUNDS or c.get("p_rush") is None:
+        key = f"{b}|*|*|*"
+        c = cells.get(key) or {}
+    return key, c
+
+
+def family_probs(round: int, income: float | None, cash: float | None, lives: float | None,  # noqa: A002
+                 send_model: Mapping[str, Any] | None = None) -> dict[str, float]:
+    """P(he rushes with family f this round) = the cell's ``p_rush`` x its family share (:func:`send_cell`)."""
+    _k, c = send_cell(round, income, cash, lives, send_model)
+    p = float(c.get("p_rush") or 0.0)
+    return {str(f): p * float(s) for f, s in (c.get("families") or {}).items()}
+
+
+def plausible_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash: float, cash_hi: float, income: float,
+                     boost_ready: bool, our_lives: float | None, horizon_s: float = 6.0, max_plans: int = 6,
+                     send_model: Mapping[str, Any] | None = None) -> tuple[list[RushPlan], dict[str, Any]]:
+    """P1's rush set (PLAN §2 P1, the plausible worst case): the :func:`affordable_rushes` a human would send from
+    his position: the family has probability >= :data:`P_PLAUSIBLE` at his (round, income, cash) and our lives
+    (:func:`family_probs`) and the plan costs at most ``min(cash_hi, RUSH_INCOME_P90 x income)``; a MOAB-class plan
+    he can afford outright (cost <= ``cash_hi``) always enters (they decide games). RBE descending (the first is
+    the worst case), at most ``max_plans``; with (cell key, family probabilities, cap, dropped counts)."""
+    from bloonsim.decision.econ import moab_class
+
+    rnd = int(getattr(obs, "round", 0) or state.sides[int(him)].round.round)
+    rows = affordable_rushes(obs, state, gd, him=him, cash_hi=cash_hi, income=income, boost_ready=boost_ready,
+                             horizon_s=horizon_s, max_plans=10 ** 6, send_model=send_model)
+    key, _c = send_cell(rnd, income, cash, our_lives, send_model)
+    probs = family_probs(rnd, income, cash, our_lives, send_model)
+    cap = min(float(cash_hi), RUSH_INCOME_P90 * max(0.0, float(income)))
+    out: list[RushPlan] = []
+    drop = {"family": 0, "cap": 0}
+    for p in rows:
+        if moab_class(p.composition) and float(p.cost) <= float(cash_hi) + 1e-6:
+            out.append(p)
+            continue
+        if probs.get(str(_plan_family(p, gd)), 0.0) < P_PLAUSIBLE:
+            drop["family"] += 1
+            continue
+        if float(p.cost) > cap + 1e-6:
+            drop["cap"] += 1
+            continue
+        out.append(p)
+    info = {"cell": key, "probs": {f: round(v, 4) for f, v in sorted(probs.items())}, "cap": round(cap, 1),
+            "affordable": len(rows), "dropped": drop}
+    return out[:max(0, int(max_plans))], info

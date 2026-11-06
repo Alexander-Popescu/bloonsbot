@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bloonsim.opponent.belief import Belief, ObservedEvent, events_from
 from bloonsim.opponent.policy import OpponentPolicy, make_policy
-from bloonsim.opponent.sends import affordable_rushes
+from bloonsim.opponent.sends import affordable_rushes, plausible_rushes
 from bloonsim.opponent.types import ROUND_BANDS, DefenderType, load_types
 
 
@@ -18,4 +18,4 @@ def band_of(rnd: int) -> int:
 
 
 __all__ = ["Belief", "DefenderType", "ObservedEvent", "OpponentPolicy", "ROUND_BANDS", "affordable_rushes", "band_of",
-           "events_from", "load_types", "make_policy"]
+           "events_from", "load_types", "make_policy", "plausible_rushes"]
