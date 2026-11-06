@@ -46,6 +46,7 @@ class _P:
     _lottery_filter = SearchPlayer._lottery_filter
     _lottery_main_done = SearchPlayer._lottery_main_done
     _lottery_line_open = SearchPlayer._lottery_line_open
+    _lottery_second_copy = staticmethod(SearchPlayer._lottery_second_copy)
 
     def __init__(self, fourth="NinjaMonkey", **beh):
         self.info = SimpleNamespace(my_towers=LINE + (fourth,))
@@ -117,23 +118,35 @@ def test_one_copy_then_a_second_after_the_main_defence_line_tier_never_a_third()
                for o in p.orders)
 
 
-def test_spend_share_cap_drops_the_candidate_with_a_line():
+def test_first_copy_and_its_tiers_are_exempt_from_the_share_cap():
+    """An empty board: the scan's $500 Ninja is 100 % of the tower spend and allowed (the first copy); its tiers
+    along 4-2 too (an upgraded single copy is the winning pattern); the budget line names the exemption."""
     p = _P()
     obs = _obs()
-    small = _belief(_tower(1, "BananaFarm", spent=1100.0), _tower(2, "Bloonchipper", spent=600.0))
-    # 500 / (1,700 + 500) = 23 %: allowed
-    assert [c.label for c in p._lottery_filter(obs, small, [NEW])] == ["new:NinjaMon"]
-    # a Ninja 1-0 standing ($800): its 2-0 ($350) takes it to 1,150 / (2,500 + 350) = 40 % > 25 %
-    ninja = _belief(_tower(1, "BananaFarm", spent=1100.0), _tower(2, "Bloonchipper", spent=600.0),
-                    _tower(3, "NinjaMonkey", 1, 0, spent=800.0))
-    up = _c("up:NinjaM#3.0->20", [UpgradeTower(3, 0)], 350)
-    other = _c("up:Bloonc#2.0->10", [UpgradeTower(2, 0)], 300)
-    assert [c.label for c in p._lottery_filter(obs, ninja, [up, other])] == ["up:Bloonc#2.0->10"]
+    assert [c.label for c in p._lottery_filter(obs, _belief(), [NEW])] == ["new:NinjaMon"]
+    assert any("lottery.budget: new:NinjaMon allowed (first copy or its pro-path tiers, exempt)" in o
+               for o in p.orders), p.orders
+    p2 = _P()
+    ninja = _belief(_tower(1, "BananaFarm", spent=1100.0), _tower(3, "NinjaMonkey", 1, 0, spent=800.0))
+    up = _c("up:NinjaM#3.0->20", [UpgradeTower(3, 0)], 350)  # 1,150 / 2,250 = 51 %: allowed
+    assert [c.label for c in p2._lottery_filter(obs, ninja, [up])] == ["up:NinjaM#3.0->20"]
+
+
+def test_spend_share_cap_drops_a_second_copy_with_a_line():
+    p = _P()
+    p._step_done[:4] = [True] * 4  # the main defence at its line tier (a second copy allowed by count); line open
+    obs = _obs()
+    b = _belief(_tower(1, "BananaFarm", spent=1500.0), _tower(2, "Bloonchipper", 2, 0, spent=800.0),
+                _tower(3, "NinjaMonkey", spent=500.0))
+    other = _c("up:Bloonc#2.0->30", [UpgradeTower(2, 0)], 300)
+    # a second Ninja: 1,000 / 3,300 = 30 % > 25 %
+    assert [c.label for c in p._lottery_filter(obs, b, [NEW, other])] == ["up:Bloonc#2.0->30"]
     line = [o for o in p.orders if "lottery.budget" in o]
-    assert line and "up:NinjaM#3.0->20 dropped: NinjaMonkey spend $800 + $350 = 40% of $2850" in line[0], p.orders
+    assert line and "new:NinjaMon dropped (second copy): NinjaMonkey spend $500 + $500 = 30% of $3300" in line[0], \
+        p.orders
     # the line closed (every step done): no budget
     p._step_done = [True] * len(p._step_done)
-    assert [c.label for c in p._lottery_filter(obs, ninja, [up])] == ["up:NinjaM#3.0->20"]
+    assert [c.label for c in p._lottery_filter(obs, b, [NEW])] == ["new:NinjaMon"]
 
 
 def test_a_skipped_sniper_fourth_is_never_a_candidate():
@@ -180,13 +193,11 @@ def test_real_player_offers_one_ninja_copy(gd):
         assert p._lottery(obs).tower == "NinjaMonkey"
         return [c.label for c in p._defence_candidates(obs, ms, cap=3000.0, limit=64)], p
 
-    # an empty board: a $500 Ninja would be 100 % of the tower spend with the line open
+    # an empty board: the $500 Ninja is 100 % of the tower spend, allowed as the first copy
     got, p = labels(state(()))
-    assert "new:NinjaMon" not in got, got
-    assert any("lottery.budget: new:NinjaMon dropped" in o for o in p.orders), p.orders
-    base = (("BananaFarm", 20.39, 20.62), ("MonkeyAce", 143.76, 102.31))
-    got, _p = labels(state(base))  # the farm and the Ace stand: the Ninja is under 25 %
     assert "new:NinjaMon" in got, got
+    assert any("lottery.budget: new:NinjaMon allowed (first copy" in o for o in p.orders), p.orders
+    base = (("BananaFarm", 20.39, 20.62), ("MonkeyAce", 143.76, 102.31))
     got, p = labels(state(base + (("NinjaMonkey", 63.45, 98.69),)))
     assert "new:NinjaMon" not in got, got
     assert any("lottery.copies" in o for o in p.orders), p.orders

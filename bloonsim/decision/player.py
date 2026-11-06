@@ -7554,6 +7554,25 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         """[lottery] A line step is neither done nor skipped (the budget applies while one is)."""
         return any(not (d or k) for d, k in zip(self._step_done, self._step_skipped))
 
+    @staticmethod
+    def _lottery_second_copy(actions: Sequence[Any], towers: Any, tower: str, copies: int) -> bool:
+        """[lottery] ``actions`` place a copy of ``tower`` while another stands (a sale of one frees it) or upgrade
+        a standing copy that is not the first (the lowest id)."""
+        ids = sorted(int(t.id) for t in towers.values()
+                     if getattr(t, "kind", "tower") == "tower" and t.type_name == tower)
+        n = int(copies)
+        for a in actions:
+            name = type(a).__name__
+            if name == "SellTower" and int(a.tower_id) in ids:
+                n -= 1
+            elif name == "PlaceTower" and a.tower == tower:
+                n += 1
+                if n > 1:
+                    return True
+            elif name == "UpgradeTower" and ids and int(a.tower_id) in ids[1:]:
+                return True
+        return False
+
     def _lottery_filter(self, obs: "Observation", belief: Any, cands: Sequence[Any]) -> list[Any]:
         """[lottery] The fix table without the candidates the lottery rule refuses (:meth:`_lottery`;
         ``vulnfinder.lottery_check``): a placement of a skipped type, a copy past the cap (one while the main defence
@@ -7595,10 +7614,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 after = total + max(float(c.cost), spend)
                 share = (mine + spend) / max(1.0, after)
                 if share > lot.share:
-                    why = "budget"
-                    rule_note(self, obs, "lottery.budget", f"{c.label} dropped: {lot.tower} spend ${mine:.0f} + "
-                              f"${spend:.0f} = {share:.0%} of ${after:.0f} tower spend > {lot.share:.0%} while the "
-                              f"line is open", per_round=True)
+                    # the cap binds a second copy only (its placement or its tiers): the first copy, the fixes' pick,
+                    # and its tiers along the pro path are the winning pattern (one upgraded copy, median tier 6)
+                    second = self._lottery_second_copy(c.actions, towers, lot.tower, copies)
+                    if second:
+                        why = "budget"
+                        rule_note(self, obs, "lottery.budget", f"{c.label} dropped (second copy): {lot.tower} spend "
+                                  f"${mine:.0f} + ${spend:.0f} = {share:.0%} of ${after:.0f} tower spend > "
+                                  f"{lot.share:.0%} while the line is open", per_round=True)
+                    else:
+                        rule_note(self, obs, "lottery.budget", f"{c.label} allowed (first copy or its pro-path "
+                                  f"tiers, exempt): {lot.tower} spend ${mine:.0f} + ${spend:.0f} = {share:.0%} of "
+                                  f"${after:.0f} tower spend", per_round=True)
             if why:
                 continue
             keep.append(c)
