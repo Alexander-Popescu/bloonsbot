@@ -683,8 +683,13 @@ class VulnForker(KillFinder):
                     new_waves = started_now(now)
                     # [dec-react-cash] the defender's cash: the policy holds a reaction its cash does not cover, as
                     # the live player's does (fork == live)
+                    # [overkill MODEL] a policy binding a tower it placed (an opponent type's new-tower chain) reads
+                    # the side's tower ids (an export, only while it waits for one)
+                    tw = (frozenset(int(i) for i in r.state.sides[d].towers)
+                          if getattr(policy, "wants_towers", False) else None)
                     view = ReactionView(tick=now, lives=r.lives(d), started=[w[0] for w in new_waves],
-                                        results=pol_results, names=[w[1] for w in new_waves], cash=r.cash(d))
+                                        results=pol_results, names=[w[1] for w in new_waves], cash=r.cash(d),
+                                        towers=tw)
                     pol_results = []
                     for act in policy.decide(view):
                         sa = r.submit(d, act, at_tick=now + self.stamp_delay)

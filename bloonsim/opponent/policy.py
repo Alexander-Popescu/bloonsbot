@@ -66,7 +66,20 @@ class OpponentPolicy:
         self.retried = False
         self.issued: list[Any] = []
         self.log: list[tuple[int, str]] = []
+        #: [overkill MODEL] the bursts after the first, the next one's tick, the menu items already bought
+        self.bursts_done = 0
+        self.next_burst: int | None = None
+        self.used_up: frozenset[int] = frozenset()
+        self.used_new: frozenset[int] = frozenset()
+        #: new-tower types placed and waiting for their id (their chain follows), the ids already known
+        self.pending_new: tuple[str, ...] = ()
+        self.known_ids: frozenset[int] = frozenset(menu.base_ids)
         self.idle: bool = self._never_acts()
+
+    @property
+    def wants_towers(self) -> bool:
+        """Whether the next view should carry the side's tower ids (a placed tower's chain waits for its id)."""
+        return bool(self.pending_new)
 
     # ---- identity ----
     @property
@@ -114,54 +127,115 @@ class OpponentPolicy:
             self.fired = True
             self.issued = list(acts)
             self.log.append((now, f"burst {len(acts)}"))
-            if not acts:
+            if int(self.dtype.rebursts) > 0:
+                self.next_burst = now + max(1, int(self.dtype.reburst_ticks) or 180)
+            if not acts and not self._more():
                 self.idle = True
             return acts
-        self.idle = True
-        if self.retried:
-            return []
-        self.retried = True
-        refused = [r[0] for r in (getattr(view, "results", ()) or ()) if len(r) >= 2 and not r[1]]
-        again = [a for a in refused if any(a == b for b in self.issued)]
-        if again:
-            self.log.append((now, f"retry {len(again)}"))
-        return again
+        out: list[Any] = []
+        if not self.retried:
+            self.retried = True
+            refused = [r[0] for r in (getattr(view, "results", ()) or ()) if len(r) >= 2 and not r[1]]
+            again = [a for a in refused if any(a == b for b in self.issued)]
+            if again:
+                self.log.append((now, f"retry {len(again)}"))
+            out += again
+        cash = float(view.cash) if getattr(view, "cash", None) is not None else 0.0
+        # [overkill MODEL] a new tower that stands gets its tiers (the human's place-then-upgrade); a refused
+        # placement waits for nothing
+        if self.pending_new:
+            left = list(self.pending_new)
+            for r in getattr(view, "results", ()) or ():
+                a = r[0] if r else None
+                if len(r) >= 2 and not r[1] and type(a).__name__ == "PlaceTower" and str(a.tower) in left:
+                    left.remove(str(a.tower))
+            self.pending_new = tuple(left)
+        tw = getattr(view, "towers", None)
+        if self.pending_new and tw is not None:
+            fresh = sorted(int(i) for i in tw if int(i) not in self.known_ids)
+            chains = dict(self.menu.new_chains)
+            left = list(self.pending_new)
+            for tid in fresh:
+                if not left:
+                    break
+                typ = left.pop(0)
+                self.known_ids = self.known_ids | {tid}
+                spent = 0.0
+                for price, path in chains.get(typ, ())[: max(0, int(self.dtype.new_tiers))]:
+                    if spent + float(price) > max(0.0, cash) + 1e-6:
+                        break
+                    out.append(_upgrade(tid, path))
+                    spent += float(price)
+                cash -= spent
+                self.log.append((now, f"chain {typ}#{tid} {len(out)}"))
+            self.pending_new = tuple(left)
+        # [overkill MODEL] the bursts after the first: the cash the rush window's income brings, spent again
+        if self.next_burst is not None and self.bursts_done < int(self.dtype.rebursts) and now >= self.next_burst:
+            acts = self._burst(view, first=False, cash=cash)
+            self.bursts_done += 1
+            self.next_burst = now + max(1, int(self.dtype.reburst_ticks) or 180)
+            self.issued = list(acts)
+            self.retried = False
+            self.log.append((now, f"reburst {self.bursts_done} {len(acts)}"))
+            out += acts
+        if not self._more() and self.retried:
+            self.idle = True
+        return out
 
-    def _burst(self, view: Any) -> list[Any]:
+    def _more(self) -> bool:
+        return bool(self.pending_new) or (self.next_burst is not None
+                                          and self.bursts_done < int(self.dtype.rebursts))
+
+    def _burst(self, view: Any, *, first: bool = True, cash: float | None = None) -> list[Any]:
         t, m = self.dtype, self.menu
-        cash = float(view.cash) if getattr(view, "cash", None) is not None else self.cash_now
-        budget = self.spend_fraction * (max(0.0, cash) + self.sellable)
+        if cash is None:
+            cash = float(view.cash) if getattr(view, "cash", None) is not None else self.cash_now
+        sellable = self.sellable if first else 0.0
+        budget = self.spend_fraction * (max(0.0, cash) + sellable)
         free: list[Any] = []
-        if t.boosts and m.boost is not None:
-            free.append(m.boost)
-        if t.abilities:
-            free.extend(m.abilities)
-        if t.spikes and m.spikes is not None:
-            free.append(m.spikes)
-        spendable = budget if t.sells else min(budget, max(0.0, cash))
+        if first:
+            if t.boosts and m.boost is not None:
+                free.append(m.boost)
+            if t.abilities:
+                free.extend(m.abilities)
+            if t.spikes and m.spikes is not None:
+                free.append(m.spikes)
+            if t.powers:
+                free.extend(m.other_powers)
+        spendable = budget if (t.sells and first) else min(budget, max(0.0, cash))
         order = [f for f in t.family if f in ("upgrade", "new_tower")] or ["upgrade", "new_tower"]
         chosen: list[Any] = []
         total = 0.0
+        used_up, used_new = set(self.used_up), set(self.used_new)
         for fam in order:
             if fam == "upgrade":
                 skipped: set[tuple[int, int]] = set()
-                for _rank, price, act in m.upgrades:
+                for i, (_rank, price, act) in enumerate(m.upgrades):
+                    if i in used_up:
+                        continue
                     k = (int(act.tower_id), int(act.path))
                     if k in skipped:
                         continue
                     if total + float(price) <= spendable + 1e-6:
                         chosen.append(act)
+                        used_up.add(i)
                         total += float(price)
                     else:
                         skipped.add(k)  # a later tier of this path needs this one first
             elif fam == "new_tower":
-                for price, act in m.new_towers:
+                for i, (price, act) in enumerate(m.new_towers):
+                    if i in used_new:
+                        continue
                     if total + float(price) <= spendable + 1e-6:
                         chosen.append(act)
+                        used_new.add(i)
                         total += float(price)
+                        if int(t.new_tiers) > 0:
+                            self.pending_new = self.pending_new + (str(act.tower),)
+        self.used_up, self.used_new = frozenset(used_up), frozenset(used_new)
         sells: list[Any] = []
         deficit = total - max(0.0, cash)
-        if t.sells:
+        if t.sells and first:
             for v, act in m.sells:
                 if deficit <= 1e-6:
                     break
@@ -173,6 +247,47 @@ class OpponentPolicy:
 # ------------------------------------------------------------------------------------------------------------------
 # the menu and the factory
 # ------------------------------------------------------------------------------------------------------------------
+
+#: [overkill MODEL] tiers a new tower's chain lists (the type's ``new_tiers`` takes its first ones)
+MENU_NEW_TIERS = 4
+
+
+def _upgrade(tid: int, path: int) -> Any:
+    from bloonsim.match.actions import UpgradeTower
+
+    return UpgradeTower(int(tid), int(path))
+
+
+def _new_chain(gd: Any, typ: str, steps: int = MENU_NEW_TIERS) -> tuple[tuple[float, int], ...]:
+    """((price, path), ...) of a bare ``typ``'s next tiers, the dearest legal native path per step (the
+    :func:`_upgrade_menu` rule)."""
+    from bloonsim.data.upgrades import is_legal_combo
+    from bloonsim.fast.bridge import upgrade_native
+
+    td = gd.towers.get(typ)
+    if td is None:
+        return ()
+    pm = float(gd.rules.price_modifier)
+    p, seq, out = [0, 0], (), []
+    for _ in range(int(steps)):
+        best = None
+        for path in (0, 1):
+            prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
+            n = [p[0], p[1]]
+            n[path] += 1
+            if p[path] >= len(prices) or not is_legal_combo(gd, typ, n[0], n[1]):
+                continue
+            if not upgrade_native(gd, typ, seq, path):
+                continue
+            c = float(prices[p[path]]) * pm
+            if best is None or (-c, path) < (-best[0], best[1]):
+                best = (c, path)
+        if best is None:
+            break
+        out.append((round(best[0], 2), int(best[1])))
+        p[best[1]] += 1
+        seq = seq + (best[1],)
+    return tuple(out)
 
 def _upgrade_menu(state: Any, side: int, gd: Any) -> tuple[tuple[int, float, Any], ...]:
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
@@ -285,9 +400,11 @@ def menu_for(state: Any, side: int, gd: Any, *, loadout: tuple[str, ...], priors
             news.append((float(c[0][0]), c[0][1]))
     news.sort(key=lambda r: r[0])
     boost, spikes, other = _power_menu(state, side, gd)
+    chains = tuple((str(a.tower), _new_chain(gd, str(a.tower))) for _p, a in news)
     return Menu(upgrades=_upgrade_menu(state, side, gd), new_towers=tuple(news), sells=_sell_menu(state, side, gd),
                 abilities=tuple(_ability_actions(state, gd, side, ready_only=True)), boost=boost, spikes=spikes,
-                other_powers=other)
+                other_powers=other, new_chains=chains,
+                base_ids=frozenset(int(i) for i in state.sides[side].towers))
 
 
 def make_policy(dtype: DefenderType, state: Any, side: int, gd: Any, *, band: int | None = None, cls: str | None = None,

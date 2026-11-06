@@ -93,6 +93,15 @@ class DefenderType:
     spikes: bool
     #: the cluster centroid in raw feature units (logged / reported; not used by the policy)
     centroid: dict[str, float] = field(default_factory=dict, compare=False)
+    #: [overkill MODEL] bursts after the first while the rush is on (the members' p50 purchase clusters - 1) and the
+    #: ticks between bursts (their p50 gap); 0: one burst (the W3 script)
+    rebursts: int = 0
+    reburst_ticks: int = 0
+    #: [overkill MODEL] tiers a new tower bought in the window gets (the members' p50 upgrades per placed tower; 0:
+    #: placed bare)
+    new_tiers: int = 0
+    #: [overkill MODEL] uses the defensive track / tower powers (Pineapples, Lightning, Acid, ...) beside the spikes
+    powers: bool = False
 
     def latency_of(self, band: int, cls: str | None) -> Latency:
         """The cell for (band, class): exact, else the band pooled over classes, else the class pooled over bands,
@@ -120,7 +129,8 @@ class DefenderType:
                 "latency": {k: v.to_dict() for k, v in sorted(self.latency.items())},
                 "spend_fraction": self.spend_fraction.to_dict(), "family": list(self.family),
                 "sells": self.sells, "boosts": self.boosts, "abilities": self.abilities, "spikes": self.spikes,
-                "centroid": dict(self.centroid)}
+                "centroid": dict(self.centroid), "rebursts": self.rebursts, "reburst_ticks": self.reburst_ticks,
+                "new_tiers": self.new_tiers, "powers": self.powers}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "DefenderType":
@@ -128,7 +138,9 @@ class DefenderType:
                    latency={str(k): Latency.from_dict(v) for k, v in d["latency"].items()},
                    spend_fraction=Latency.from_dict(d["spend_fraction"]), family=tuple(d["family"]),
                    sells=bool(d["sells"]), boosts=bool(d["boosts"]), abilities=bool(d["abilities"]),
-                   spikes=bool(d["spikes"]), centroid={str(k): float(v) for k, v in (d.get("centroid") or {}).items()})
+                   spikes=bool(d["spikes"]), centroid={str(k): float(v) for k, v in (d.get("centroid") or {}).items()},
+                   rebursts=int(d.get("rebursts", 0) or 0), reburst_ticks=int(d.get("reburst_ticks", 0) or 0),
+                   new_tiers=int(d.get("new_tiers", 0) or 0), powers=bool(d.get("powers", False)))
 
 
 @dataclass(frozen=True)
@@ -144,6 +156,11 @@ class Menu:            # precomputed on the belief state at construction: the ac
     boost: Any | None = None
     spikes: Any | None = None
     other_powers: tuple[Any, ...] = ()
+    #: [overkill MODEL] per new-tower type: ((price, path), ...) of its next tiers from 0-0 (dearest legal native
+    #: path per step), the chain a new tower gets once it stands (its id read from the view)
+    new_chains: tuple[tuple[str, tuple[tuple[float, int], ...]], ...] = ()
+    #: the side's tower ids at the menu's state (a new tower = an id not here)
+    base_ids: frozenset[int] = frozenset()
 
     @property
     def sellable(self) -> float:

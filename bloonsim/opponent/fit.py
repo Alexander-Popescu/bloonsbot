@@ -41,6 +41,10 @@ SELL_RATE = 0.8
 NEVER_SELL_TIER = 3
 MIN_CELL = 20
 TICKS_PER_S = 60.0
+#: [overkill MODEL] purchases more than this apart are separate bursts (3 s)
+BURST_GAP_TICKS = 180
+#: the powers the W3 script already uses (Tower Boost, Red Hot Spikes); any other defensive one sets ``power``
+POWER_SCRIPTED = ("TowerPower_Boost", "TrackPower_RedHotSpikes")
 NAMES = ("upgrades_in_place", "new_tower_panic", "sell_farms", "ability_first", "boost_first", "no_reaction")
 #: first-response family -> archetype (the rule label; also the k-means initial prototypes)
 RULE_OF = {"upgrade": "upgrades_in_place", "new_tower": "new_tower_panic", "sell_farm": "sell_farms",
@@ -182,6 +186,9 @@ def _rec_rows(rec: dict, prices: _Prices) -> list[dict]:
         first = delay = None
         spend, sold, tboost, ability, spikes = 0.0, False, False, False, False
         used: set[str] = set()
+        buys: list[int] = []                    # [overkill MODEL] the window's purchase ticks (bursts)
+        new_up: dict[Any, int] = {}             # a tower placed in the window -> its tiers bought there
+        power = False                           # a defensive power beside Tower Boost / Red Hot Spikes
         for a in acts:
             if a["p"] != d:
                 continue
@@ -204,10 +211,18 @@ def _rec_rows(rec: dict, prices: _Prices) -> list[dict]:
             used.add(f)
             if first is None:
                 first, delay = f, t - t0
+            if f in ("new_tower", "upgrade"):
+                buys.append(t)
+            if f in ("spikes", "ability") and a["type"] == "ActivatePower" \
+                    and str(a.get("power") or "") not in POWER_SCRIPTED:
+                power = True
             if f == "new_tower":
                 spend += prices.place(a.get("tower_type"))
+                new_up.setdefault(a.get("tower"), 0)
             elif f == "upgrade":
                 spend += prices.upgrade(a.get("tower_type"), a.get("path"), a.get("tier"))
+                if a.get("tower") in new_up:
+                    new_up[a.get("tower")] += 1
             elif f == "sell_farm":
                 sold = True
             elif f == "boost":
@@ -216,6 +231,7 @@ def _rec_rows(rec: dict, prices: _Prices) -> list[dict]:
                 ability = True
             elif f == "spikes":
                 spikes = True
+        starts = [x for i_, x in enumerate(sorted(buys)) if i_ == 0 or x - sorted(buys)[i_ - 1] > BURST_GAP_TICKS]
         sellable = SELL_RATE * sum(inv for typ, inv, mt in board.values() if typ in ECO and mt < NEVER_SELL_TIER)
         denom = max(1.0, float(cash or 0.0) + sellable)
         lo, hi = int(e["tick"]) - DT.BOOST_WINDOW_TICKS, int(e["tick"]) + int(e["span"]) + DT.BOOST_WINDOW_TICKS
@@ -232,6 +248,8 @@ def _rec_rows(rec: dict, prices: _Prices) -> list[dict]:
             "first": first or "none", "delay": delay, "window": max(1, t1 - t0), "spend": round(spend, 2),
             "spend_frac": round(min(1.0, spend / denom), 6), "sold": sold, "tboost": tboost, "ability": ability,
             "spikes": spikes, "used": sorted(used), "boosted": bool(e.get("boosted")),
+            "bursts": len(starts), "burst_gaps": [b - a for a, b in zip(starts, starts[1:])],
+            "new_tiers": sorted(new_up.values()), "power": power,
             "boost_mode": "none" if b is None else ("before" if b <= int(e["tick"]) else "after"),
             "boost_lead": None if b is None else t0 - b,
         })
@@ -372,6 +390,26 @@ def _type_latency(members: Sequence[dict], pop: dict[str, Latency]) -> dict[str,
     return out
 
 
+def _p50(xs: Sequence[float]) -> float:
+    xs = sorted(xs)
+    return float(xs[len(xs) // 2]) if xs else 0.0
+
+
+def burst_params(mem: Sequence[dict]) -> tuple[int, int, int, bool]:
+    """[overkill MODEL] (rebursts, reburst ticks, new-tower tiers, powers) of a type from its member rushes: the p50
+    purchase bursts - 1 over the members that bought (bursts = purchase clusters, :data:`BURST_GAP_TICKS` apart),
+    the p50 gap between their bursts, the p50 tiers a tower placed in the window got (over the towers placed), and
+    whether >= 10 % of the members used a defensive power beside Tower Boost / Red Hot Spikes."""
+    bought = [r for r in mem if int(r.get("bursts") or 0) > 0]
+    rb = max(0, int(_p50([int(r["bursts"]) for r in bought])) - 1) if bought else 0
+    gaps = [g for r in bought for g in (r.get("burst_gaps") or ())]
+    gap = int(_p50(gaps)) if gaps else 0
+    tiers = [x for r in mem for x in (r.get("new_tiers") or ())]
+    nt = int(_p50(tiers)) if tiers else 0
+    pw = sum(1 for r in mem if r.get("power")) >= 0.10 * max(1, len(mem))
+    return rb, gap, nt, bool(pw)
+
+
 def fit_types(rows: Sequence[dict], *, k: int = 6, seed: int = 1) -> tuple[tuple[DefenderType, ...], dict]:
     """(types, model): k-means over the standardised features of ``rows`` (module docstring) and the types built
     from the clusters; ``model`` = {"mean", "std", "centroids" (standardised), "names", "labels" by row key}."""
@@ -412,11 +450,13 @@ def fit_types(rows: Sequence[dict], *, k: int = 6, seed: int = 1) -> tuple[tuple
         react = not nm.startswith("no_reaction")
         cen = dict(raw[j])
         cen["n"] = float(len(mem))
+        rb, gap, nt, pw = burst_params(mem) if react else (0, 0, 0, False)
         types.append(DefenderType(
             name=nm, prior=round(len(mem) / n, 6), latency=_type_latency(mem, pop) if mem else dict(pop),
             spend_fraction=spend, family=fam, sells=react and used["sell_farm"] >= 0.25,
             boosts=react and used["boost"] >= 0.25, abilities=react and used["ability"] >= 0.25,
-            spikes=react and used["spikes"] >= 0.10, centroid={kk: round(v, 4) for kk, v in cen.items()}))
+            spikes=react and used["spikes"] >= 0.10, centroid={kk: round(v, 4) for kk, v in cen.items()},
+            rebursts=rb, reburst_ticks=gap, new_tiers=nt, powers=pw))
     model = {"mean": [round(float(x), 6) for x in mu], "std": [round(float(x), 6) for x in sd],
              "centroids": [[round(float(x), 6) for x in c] for c in C], "names": names,
              "labels": {r["key"]: names[int(j)] for r, j in zip(rows, lab)}}
@@ -620,7 +660,8 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"delay {c['delay_s']:.2f} (log1p s) spend {c['spend']:.3f} sold {c['sold']:.2f} tboost "
               f"{c['tboost']:.2f} ability {c['ability']:.2f} | lat p50 {t.latency_q(0, None, 0.5) / 60:.1f}s "
               f"spend p50 {t.spend_draw(0.5):.3f} flags s{int(t.sells)} b{int(t.boosts)} a{int(t.abilities)} "
-              f"k{int(t.spikes)}")
+              f"k{int(t.spikes)} | rebursts {t.rebursts} gap {t.reburst_ticks / 60:.1f}s new tiers {t.new_tiers} "
+              f"powers {int(t.powers)}")
     print(f"latency (all, s) p25/50/75 {allq}; p50 by class (s) {lat_p50}")
     print(f"acceptance: {json.dumps(acc)}")
     if a.dry:

@@ -235,6 +235,8 @@ EXCESS_EDGES = (-40, -20, -10, 0, 10, 25, 50)
 EXCESS_LABELS = ("<-40", "-40..-20", "-20..-10", "-10..0", "0..10", "10..25", "25..50", ">=50")
 #: the death-fraction diagnostic's bin edges ((death - first spawn) / (H - first spawn); > 1: past H, in T_clear)
 FRAC_EDGES = (0.25, 0.5, 0.75, 1.0)
+#: [overkill ENGINE] a defender family's P(real death | excess bin) row replaces the band's from this many rushes
+FAMILY_MIN_RUSHES = 8
 
 
 def excess_bin(excess: float) -> int:
@@ -268,11 +270,19 @@ def fit_kill_excess(samples: Iterable[tuple[int, float, bool]]) -> dict[str, Any
     death at excess >= 0); a band under :data:`MIN_CELL` samples reads the pooled row; monotone in the excess."""
     nb = len(EXCESS_LABELS)
     by: dict[str, tuple[list[int], list[int]]] = {}
+    fam_by: dict[str, tuple[list[int], list[int]]] = {}
+    fam_rush: dict[str, set] = {}
     pn, pk = [0] * nb, [0] * nb
     fr_n, fr_k = [0] * (len(FRAC_EDGES) + 1), [0] * (len(FRAC_EDGES) + 1)
     for s in samples:
         rnd, ex, died = s[0], s[1], s[2]
         fr = s[3] if len(s) > 3 else None
+        fam = s[4] if len(s) > 4 else None
+        if fam:  # [overkill ENGINE] the defender's strongest-tower family (the engine under-models some)
+            n_, k_ = fam_by.setdefault(str(fam), ([0] * nb, [0] * nb))
+            n_[excess_bin(ex)] += 1
+            k_[excess_bin(ex)] += int(bool(died))
+            fam_rush.setdefault(str(fam), set()).add(s[5] if len(s) > 5 else len(fam_rush.get(str(fam), ())))
         if fr is not None:  # the diagnostic: P(real death | the fork's death fraction), fork kills only
             j = sum(1 for e in FRAC_EDGES if float(fr) >= e)
             fr_n[j] += 1
@@ -284,8 +294,14 @@ def fit_kill_excess(samples: Iterable[tuple[int, float, bool]]) -> dict[str, Any
         pn[i] += 1
         pk[i] += int(bool(died))
     pooled = _excess_row(pn, pk, None)
+    fams = {}
+    for f, (n, k) in sorted(fam_by.items()):
+        row = _excess_row(n, k, pooled)
+        row["rushes"] = len(fam_rush.get(f, ()))
+        fams[f] = row
     return {"edges": list(EXCESS_EDGES), "labels": list(EXCESS_LABELS), "min_bin": MIN_BIN, "min_cell": MIN_CELL,
             "pooled": pooled, "bands": {b: _excess_row(n, k, pooled) for b, (n, k) in sorted(by.items())},
+            "families": fams, "family_min_rushes": FAMILY_MIN_RUSHES,
             "death_frac_diag": {"edges": list(FRAC_EDGES), "n": fr_n, "k": fr_k}}
 
 
@@ -387,10 +403,12 @@ class Calibration:
         return 0.0
 
     def p_kill(self, round: int, excess: float, *, his_lives: int | None = None,  # noqa: A002
-               family: str | None = None) -> float:
+               family: str | None = None, defender_family: str | None = None) -> float:
         """P(his real death | the attack fork's excess) (proof_fixes2 A): the band's ``kill_excess`` row (under
-        ``min_cell`` samples the pooled row); identity: 1 at excess >= 0; a table without ``kill_excess``: the kill
-        leak table at fork leak = excess + ``his_lives`` (P(real leak >= his lives))."""
+        ``min_cell`` samples the pooled row); [overkill ENGINE] ``defender_family`` (his strongest tower's type) with
+        a ``families`` row of at least ``family_min_rushes`` rushes: min(the band's, that row's) (P(real death |
+        excess bin, family): the families the engine under-models are discounted, never raised); identity: 1 at excess >= 0; a table without
+        ``kill_excess``: the kill leak table at fork leak = excess + ``his_lives`` (P(real leak >= his lives))."""
         if self.identity:
             return 1.0 if float(excess) >= 0 else 0.0
         ke = self.kill_excess
@@ -399,7 +417,15 @@ class Calibration:
             if row is None or int(row.get("n", 0)) < int(ke.get("min_cell", MIN_CELL)):
                 row = ke.get("pooled") or row
             if row is not None:
-                return float(row["p"][excess_bin(excess)])
+                p = float(row["p"][excess_bin(excess)])
+                if defender_family:
+                    # a discount only (never above the band's): a family row is fit on few rushes, its kills are
+                    # one rush's correlated branches (a raise read 5 kill-truth survivals as certain kills)
+                    fr = (ke.get("families") or {}).get(str(defender_family))
+                    if fr is not None and int(fr.get("rushes", 0)) >= int(ke.get("family_min_rushes",
+                                                                                 FAMILY_MIN_RUSHES)):
+                        p = min(p, float(fr["p"][excess_bin(excess)]))
+                return p
         if his_lives is None:
             return 1.0 if float(excess) >= 0 else 0.0
         return self.p_real_ge("kill", round, family, max(0, int(excess) + int(his_lives)), int(his_lives))

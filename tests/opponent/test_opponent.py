@@ -215,6 +215,34 @@ def test_policy_acts_after_latency():
     assert pol.idle and pol.decide(_view(1144, results=refused)) == []
 
 
+def test_policy_rebursts_and_new_tower_chain():
+    """[overkill MODEL] a type with rebursts spends again after its gap (the menu items it bought are not bought
+    twice) and a new tower it placed gets its chain once the view shows its id."""
+    import dataclasses
+
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+    from bloonsim.decision.reactions import ReactionView
+
+    t = dataclasses.replace(_toy_types()[0], rebursts=1, reburst_ticks=300, new_tiers=2)
+    m = dataclasses.replace(_menu(), new_chains=(("TackTower", ((100.0, 0), (150.0, 0), (400.0, 1))),),
+                            base_ids=frozenset({3, 4, 9, 10}))
+    pol = OpponentPolicy(t, m, band=2, latency_ticks=10, spend_fraction=1.0, cash_now=200.0, sellable=0.0,
+                         tick0=0, name="x", rush_tick=0)
+    first = pol.decide(_view(12, cash=200.0))
+    assert first == [UpgradeTower(3, 0)]  # 200 of cash: the first Dart tier only
+    assert not pol.idle and not pol.wants_towers
+    assert pol.decide(_view(18, cash=100.0)) == []  # before the gap
+    second = pol.decide(_view(312, cash=1000.0))
+    assert UpgradeTower(3, 0) in second and UpgradeTower(4, 1) in second
+    assert PlaceTower("TackTower", 50.0, 60.0) in second and pol.wants_towers
+    v = ReactionView(tick=318, lives=150, cash=300.0, towers=frozenset({3, 4, 9, 10, 77}))
+    assert pol.decide(v) == [UpgradeTower(77, 0), UpgradeTower(77, 0)]  # new_tiers 2 of the chain
+    assert not pol.wants_towers
+    pol.decide(_view(324))
+    assert pol.idle
+
+
 def test_policy_no_reaction_is_idle():
     t = _toy_types()[3]
     pol = OpponentPolicy(t, _menu(), band=2, latency_ticks=10, spend_fraction=0.0, cash_now=300.0, sellable=0.0,

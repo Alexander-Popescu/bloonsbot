@@ -53,7 +53,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 print = functools.partial(print, flush=True)  # noqa: A001
 
-REPORTS = ("calibration", "kill-truth", "safety-truth", "replay-decisions")
+REPORTS = ("calibration", "kill-truth", "safety-truth", "replay-decisions", "overkill")
 PASS_BIAS = 5.0
 PASS_COVER = 0.75
 PASS_PRECISION = 0.9
@@ -63,6 +63,8 @@ PASS_SURVIVE = 0.9
 DRAWS = ((0.1, 0.5), (0.5, 0.5))          # (q, draw weight): the type sampler's two draws per type
 PRE_DEATH_TICKS = 1800                    # the 30 s before a death
 HOLD_TICKS = 60                           # the pro's "hold": no action within one decision period
+#: the kill-truth / replay-decisions belief: the within-match posterior (:class:`MatchBeliefs`), False: the prior
+POSTERIOR = True
 ACT_TYPES = ("PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "UseAbility", "ActivatePower", "SendBloons",
              "WithdrawBank")
 
@@ -261,6 +263,63 @@ def rush_events(rec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {e["id"]: e for e in H.find_events(rec) if e["event"] == "rush" and e.get("sends")}
 
 
+class MatchBeliefs:
+    """The within-match posterior: per player p, p's belief about his opponent as a DEFENDER (the type sampler of
+    p's attacks), updated from the opponent's reactions to p's EARLIER rushes in the record: at each recorded rush
+    window's end, ``opponent.belief.events_from`` over the attacker's memory observation of the window (the events
+    since the rush's first send, delays from the plan's first spawn). Feed :meth:`on_state` every tick of
+    :meth:`ticks` BEFORE the decisions of that tick; :meth:`belief` is a copy (a decision never moves it)."""
+
+    def __init__(self, rec: dict[str, Any], gd: Any, types: Any) -> None:
+        from bloonsim.opponent.belief import Belief
+        from bloonsim.trace import humanpos as H
+
+        self.gd = gd
+        self.b = {0: Belief(types), 1: Belief(types)}
+        self.starts: dict[int, list[dict[str, Any]]] = {}
+        self.ends: dict[int, list[dict[str, Any]]] = {}
+        self.first: dict[str, int] = {}
+        for e in H.find_events(rec):
+            if e["event"] != "rush" or not e.get("sends") or e.get("d5") is None:
+                continue
+            w = {"id": e["id"], "tick": int(e["tick"]), "end": int(e["d5"]["window_end"]),
+                 "attacker": int(e["attacker"]), "family": e.get("family"), "event": e}
+            self.starts.setdefault(w["tick"], []).append(w)
+            self.ends.setdefault(w["end"], []).append(w)
+        self.n_updates = {0: 0, 1: 0}
+
+    def ticks(self) -> set[int]:
+        return set(self.starts) | set(self.ends)
+
+    def on_state(self, t: int, ms: Any) -> None:
+        from bloonsim.match.config import VisibilityConfig
+        from bloonsim.match.observation import build_observation
+        from bloonsim.search.opponent_api import events_from
+
+        for w in self.ends.get(int(t), ()):
+            fs = self.first.get(w["id"], w["tick"])
+            try:
+                obs = build_observation(ms, self.gd, w["attacker"], VisibilityConfig.memory(), int(w["tick"]))
+                evs = [replace(ev, cls=w["family"]) for ev in events_from(None, obs, rush_first_spawn=int(fs),
+                                                                         gd=self.gd)]
+                self.b[w["attacker"]].update_all(evs)
+                self.n_updates[w["attacker"]] += 1
+            except Exception:  # noqa: BLE001 - an unreadable window leaves the belief where it is
+                pass
+        for w in self.starts.get(int(t), ()):
+            try:
+                plan = recorded_plan(w["event"], ms, self.gd)
+                if plan is not None:
+                    self.first[w["id"]] = int(plan.first_spawn_tick)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def belief(self, p: int) -> Any:
+        import copy
+
+        return copy.deepcopy(self.b[int(p)])
+
+
 def leak_of(before: int, after: Any) -> int | None:
     if after is None:
         return None
@@ -312,8 +371,10 @@ def job_calibration(args: tuple) -> dict[str, Any]:
         by: dict[int, list[dict[str, Any]]] = {}
         for p in pts:
             by.setdefault(int(p["tick"]), []).append(p)
+        mb = MatchBeliefs(rec, gd, types)
 
         def on_state(t: int, ms: Any) -> None:
+            mb.on_state(t, ms)
             for p in by.get(t, ()):
                 row = {k: p.get(k) for k in ("id", "tick", "end_tick", "round", "band", "family", "real", "died",
                                              "fork_kill", "fork_survive")}
@@ -324,10 +385,12 @@ def job_calibration(args: tuple) -> dict[str, Any]:
                         raise ValueError("no plan")
                     H = int(p["end_tick"])
                     a, d = int(p["attacker"]), int(p["defender"])
+                    row["strongest"] = board_of(ms, gd, d)[1]
                     # kill side: the attacker's fork, the sampled type defending on his field
                     kc = search_ctx(ms, gd, a, seed=seed)
                     cand = recorded_candidate(plan, kc)
-                    kb = _branches(kc, Belief(types), types, side=d, plan=plan, priors=priors, kind="belief")
+                    bel = mb.belief(a) if POSTERIOR else Belief(types)
+                    kb = _branches(kc, bel, types, side=d, plan=plan, priors=priors, kind="belief")
                     kres = fork_batch(kc, [(cand, b) for b in kb], H, None)
                     his0 = int(kc.state.players[d].lives)
                     row["kill"] = []
@@ -353,7 +416,7 @@ def job_calibration(args: tuple) -> dict[str, Any]:
                 row["wall_s"] = round(time.perf_counter() - w0, 2)
                 out["rows"].append(row)
 
-        replay(rec, where, by, on_state, gd)
+        replay(rec, where, set(by) | mb.ticks(), on_state, gd)
     except Exception as e:  # noqa: BLE001
         import traceback
 
@@ -393,8 +456,10 @@ def job_kill(args: tuple) -> dict[str, Any]:
         for p in pts:
             by.setdefault(int(p["tick"]), []).append(p)
         budget = Budget(forks=40, wall_s=900.0, per_candidate=12)
+        mb = MatchBeliefs(rec, gd, types)
 
         def on_state(t: int, ms: Any) -> None:
+            mb.on_state(t, ms)
             for p in by.get(t, ()):
                 row = {k: p.get(k) for k in ("id", "tick", "end_tick", "round", "band", "family", "real", "died",
                                              "fork_kill", "cost")}
@@ -405,7 +470,11 @@ def job_kill(args: tuple) -> dict[str, Any]:
                     ctx = search_ctx(ms, gd, int(p["attacker"]), seed=seed)
                     c = recorded_candidate(plan, ctx)
                     w0 = time.perf_counter()
-                    e = evaluate([c], ctx, Belief(types), None, budget, types=types, calib=calib, priors=priors,
+                    bel = mb.belief(int(p["attacker"])) if POSTERIOR else Belief(types)
+                    row["belief_updates"] = mb.n_updates[int(p["attacker"])]
+                    row["belief_top"] = bel.top()
+                    row["strongest"] = board_of(ms, gd, 1 - int(p["attacker"]))[1]
+                    e = evaluate([c], ctx, bel, None, budget, types=types, calib=calib, priors=priors,
                                  p1=None, horizon_tick=int(p["end_tick"]))[0]
                     his0 = int(ctx.state.players[1 - int(ctx.me)].lives)
                     row.update(p3_ok=bool(e.p3_ok), p_kill_min=round(float(e.verdict.p_kill_min), 4),
@@ -419,13 +488,289 @@ def job_kill(args: tuple) -> dict[str, Any]:
                     row["error"] = f"{type(e).__name__}: {e}"[:200]
                 out["rows"].append(row)
 
-        replay(rec, where, by, on_state, gd)
+        replay(rec, where, set(by) | mb.ticks(), on_state, gd)
     except Exception as e:  # noqa: BLE001
         import traceback
 
         out["error"] = f"{type(e).__name__}: {e} | {traceback.format_exc(limit=4)[-600:]}"
     out["wall_s"] = round(time.perf_counter() - t0, 2)
     return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# overkill diagnostic: frozen (a) vs the type sampler (b) vs the human's own inputs (c)
+# ------------------------------------------------------------------------------------------------------------------
+
+OVERKILL_MIN = 25          # (b)'s weighted excess at or above this on a survived rush = an over-kill
+RESP_TYPES = ("PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "SetAimPoint", "UseAbility", "TowerCommand",
+              "ActivatePower")
+#: what the W3 type script can do (one burst at its latency: tiers, new towers at the pro spot, farm sells, the ready
+#: abilities, Tower Boost / Red Hot Spikes); every other response kind is "missing"
+SCRIPT_KINDS = frozenset({"place", "upgrade", "sell_farm", "ability", "power_boost"})
+SCRIPT_POWERS = ("TowerPower_Boost", "TrackPower_RedHotSpikes")
+
+
+def _invested(gd: Any, t: Any) -> float:
+    from bloonsim.data.upgrades import tiers_of
+
+    td = gd.towers.get(t.type_name)
+    if td is None:
+        return 0.0
+    p = tiers_of(tuple(t.upgrade_seq))
+    v = float(td.base_cost)
+    for path in (0, 1):
+        pr = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
+        v += sum(float(x) for x in pr[: p[path]])
+    return v
+
+
+def board_of(ms: Any, gd: Any, side: int) -> tuple[list[str], str | None]:
+    """(the non-eco towers ``Type:a-b`` dearest first, the family of the dearest: its type name)."""
+    from bloonsim.data.upgrades import tiers_of
+    from bloonsim.decision.reactions import ECO_TOWERS
+
+    rows = []
+    for t in ms.sides[int(side)].towers.values():
+        if getattr(t, "kind", "tower") != "tower" or t.type_name in ECO_TOWERS or t.type_name not in gd.towers:
+            continue
+        a, b = tiers_of(tuple(t.upgrade_seq))
+        rows.append((-_invested(gd, t), f"{t.type_name}:{a}-{b}", t.type_name))
+    rows.sort()
+    return [r[1] for r in rows], (rows[0][2] if rows else None)
+
+
+def response_kinds(acts: Sequence[Any], d: int, t0: int, t1: int, ord_info: dict[int, tuple[str, int]]) \
+        -> tuple[dict[str, int], list[str]]:
+    """The defender's recorded actions in [t0, t1] as response kinds (counts) and a short list. ``ord_info``: his
+    placement ordinal -> (tower type, placement tick)."""
+    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.trace.inputs import ref_ordinal
+
+    def info(tid: Any) -> tuple[str | None, int | None]:
+        k = ref_ordinal(tid) if isinstance(tid, int) else None
+        return ord_info.get(k, (None, None)) if k is not None else (None, None)
+
+    mine = [ta for ta in acts if int(ta.player) == d and t0 <= int(ta.tick) <= t1
+            and type(ta.action).__name__ in RESP_TYPES]
+    kinds: dict[str, int] = {}
+    short: list[str] = []
+    used: set[int] = set()
+    buys: list[int] = []
+
+    def add(k: str) -> None:
+        kinds[k] = kinds.get(k, 0) + 1
+
+    for i, ta in enumerate(mine):
+        a, n = ta.action, type(ta.action).__name__
+        typ, placed = info(getattr(a, "tower_id", None))
+        new = placed is not None and placed >= t0
+        if n == "PlaceTower":
+            add("place")
+            buys.append(int(ta.tick))
+            short.append(f"+{a.tower}")
+        elif n == "UpgradeTower":
+            add("upgrade_new" if new else "upgrade")
+            buys.append(int(ta.tick))
+            short.append(f"^{typ}")
+        elif n == "UseAbility":
+            tid = int(a.tower_id)
+            add("ability_new" if new else ("ability_repeat" if tid in used else "ability"))
+            used.add(tid)
+            short.append(f"!{typ}")
+        elif n == "SellTower":
+            if typ in ECO_TOWERS:
+                add("sell_farm")
+            elif any(type(x.action).__name__ == "PlaceTower" and str(x.action.tower) == typ for x in mine[i + 1:]):
+                add("sell_rebuy")
+            else:
+                add("sell_other")
+            short.append(f"-{typ}")
+        elif n == "SetTargeting":
+            add("targeting")
+            short.append(f"T{typ}:{a.mode}")
+        elif n in ("SetAimPoint", "TowerCommand"):
+            add("aim_cmd")
+            short.append(f"@{typ}")
+        elif n == "ActivatePower":
+            p = str(a.power)
+            if "bloon" in p.lower() and "boost" in p.lower():
+                continue
+            add("power_boost" if p in SCRIPT_POWERS else "power")
+            short.append(f"*{p}")
+    if buys and max(buys) - min(buys) > 180:
+        add("multi_burst")
+    return kinds, short
+
+
+def job_overkill(args: tuple) -> dict[str, Any]:
+    """The kill-truth sample's rushes forked three ways (frozen / the type sampler / the defender's real inputs)."""
+    mid, rec, where, pos, per_match, seed = args
+    t0 = time.perf_counter()
+    out: dict[str, Any] = {"match_id": mid, "rows": [], "error": "", "points": 0}
+    try:
+        from bloonsim.opponent.belief import Belief
+        from bloonsim.search.evaluate import Branch, Budget, evaluate, fork_batch
+        from bloonsim.trace import dataset as DS
+        from bloonsim.trace import propos as PP
+
+        types, calib, priors = tables()
+        gd = PP.game_data(rec)
+        evs = rush_events(rec)
+        actions, _ref = DS.load_inputs(Path(where), mid)
+        ords: dict[int, dict[int, tuple[str, int]]] = {0: {}, 1: {}}
+        for ta in sorted(actions, key=lambda x: int(x.tick)):
+            if type(ta.action).__name__ == "PlaceTower" and not ta.tracker_only and int(ta.player) in (0, 1):
+                o = ords[int(ta.player)]
+                o[len(o)] = (str(ta.action.tower), int(ta.tick))
+        rows = [r for r in calib_rows(Path(pos), mid) if r.get("kind") == "rush" and r.get("fidelity_ok") is True
+                and r["id"] in evs]
+        rows.sort(key=lambda r: (r["tick"], r["id"]))
+        pts = [r for r in rows if r.get("died")] + spread([r for r in rows if not r.get("died")], per_match)
+        out["points"] = len(pts)
+        by: dict[int, list[dict[str, Any]]] = {}
+        ends: dict[int, list[dict[str, Any]]] = {}
+        for p in pts:
+            by.setdefault(int(p["tick"]), []).append(p)
+            ends.setdefault(int(p["end_tick"]), []).append(p)
+        budget = Budget(forks=40, wall_s=900.0, per_candidate=12)
+        live: dict[str, dict[str, Any]] = {}
+        mb = MatchBeliefs(rec, gd, types)
+
+        def on_state(t: int, ms: Any) -> None:
+            mb.on_state(t, ms)
+            for p in ends.get(t, ()):
+                row = live.get(p["id"])
+                if row is not None and "c_leaked0" in row:
+                    d = int(p["defender"])
+                    row["c_leak"] = int(ms.sides[d].stats.get("leaked_rbe", 0)) - int(row.pop("c_leaked0"))
+                    row["c_excess"] = int(row["c_leak"]) - int(row["his_lives"])
+            for p in by.get(t, ()):
+                row = {k: p.get(k) for k in ("id", "tick", "end_tick", "round", "band", "family", "real", "died",
+                                             "fork_kill", "cost")}
+                live[p["id"]] = row
+                out["rows"].append(row)
+                w0 = time.perf_counter()
+                try:
+                    d = int(p["defender"])
+                    row["his_lives"] = int(ms.players[d].lives)
+                    row["c_leaked0"] = int(ms.sides[d].stats.get("leaked_rbe", 0))
+                    row["board"], row["strongest"] = board_of(ms, gd, d)
+                    kinds, short = response_kinds(actions, d, int(p["tick"]), int(p["end_tick"]), ords[d])
+                    row["resp"], row["resp_short"] = kinds, short[:14]
+                    plan = recorded_plan(evs[p["id"]], ms, gd)
+                    if plan is None:
+                        raise ValueError("no plan")
+                    ctx = search_ctx(ms, gd, int(p["attacker"]), seed=seed)
+                    c = recorded_candidate(plan, ctx)
+                    H = int(p["end_tick"])
+                    # (b) the type sampler (kill-truth's evaluate)
+                    bel = mb.belief(int(p["attacker"])) if POSTERIOR else Belief(types)
+                    e = evaluate([c], ctx, bel, None, budget, types=types, calib=calib, priors=priors,
+                                 p1=None, horizon_tick=H)[0]
+                    bx =[(int(o.excess), float(o.branch.weight)) for o in e.outcomes if o.excess is not None]
+                    row["b_excess"] = [x for x, _w in bx]
+                    row["b_mean"] = round(sum(x * w for x, w in bx) / (sum(w for _x, w in bx) or 1.0), 1) \
+                        if bx else None
+                    row["p_kill_ev"] = round(float(e.verdict.p_kill_ev), 4)
+                    # (a) frozen defender, his lives unbounded
+                    fb = Branch("frozen", "belief", 1.0, None, 0, None, None, note="frozen")
+                    o = fork_batch(ctx, [(c, fb)], H, None).get((c.id, "frozen"))
+                    row["a_excess"] = None if o is None or o.excess is None else int(o.excess)
+                except Exception as ex:  # noqa: BLE001
+                    row["error"] = f"{type(ex).__name__}: {ex}"[:200]
+                row["wall_s"] = round(time.perf_counter() - w0, 2)
+
+        ticks = set(by) | set(ends) | mb.ticks()
+        replay(rec, where, ticks, on_state, gd)
+        for row in out["rows"]:
+            row.pop("c_leaked0", None)
+    except Exception as e:  # noqa: BLE001
+        import traceback
+
+        out["error"] = f"{type(e).__name__}: {e} | {traceback.format_exc(limit=4)[-600:]}"
+    out["wall_s"] = round(time.perf_counter() - t0, 2)
+    return out
+
+
+def classify_overkill(r: dict[str, Any]) -> str | None:
+    """ENGINE: the engine still kills with the human's own inputs; MODEL: it does not but the type sampler does
+    (BASE when the human did nothing that counts, i.e. the frozen fork itself differs from the replay); None: not an
+    over-kill (died, or (b) < OVERKILL_MIN, or no (c) reading)."""
+    if r.get("error") or r.get("died") or r.get("b_mean") is None or float(r["b_mean"]) < OVERKILL_MIN:
+        return None
+    if r.get("c_excess") is None:
+        return "NO_C"
+    if int(r["c_excess"]) >= 0:
+        return "ENGINE"
+    return "MODEL" if (r.get("resp") or {}) else "BASE"
+
+
+def report_overkill(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+    from collections import Counter
+
+    rows = [(res["match_id"], r) for res in results for r in res["rows"] if not r.get("error")]
+    errs = [f"{res['match_id']}:{r['id']}: {r['error']}" for res in results for r in res["rows"] if r.get("error")]
+    cls = {id(r): classify_overkill(r) for _m, r in rows}
+    cnt = Counter(c for c in cls.values() if c)
+    died = [r for _m, r in rows if r.get("died")]
+    c_kills_died = sum(1 for r in died if r.get("c_excess") is not None and int(r["c_excess"]) >= 0)
+    eng_fam: Counter = Counter()
+    eng_tow: Counter = Counter()
+    miss: Counter = Counter()
+    model_kinds: Counter = Counter()
+    for _m, r in rows:
+        c = cls[id(r)]
+        if c == "ENGINE":
+            eng_fam[r.get("strongest")] += 1
+            for x in set(r.get("board") or ()):
+                eng_tow[x] += 1
+        elif c == "MODEL":
+            for k in (r.get("resp") or {}):
+                model_kinds[k] += 1
+                if k not in SCRIPT_KINDS:
+                    miss[k] += 1
+    # the per-family over-kill rate (ENGINE share) among fork kills of survived rushes and the family's kills
+    fam_n: Counter = Counter()
+    fam_eng: Counter = Counter()
+    for _m, r in rows:
+        if r.get("died") or r.get("b_mean") is None or float(r["b_mean"]) < OVERKILL_MIN:
+            continue
+        fam_n[r.get("strongest")] += 1
+        if cls[id(r)] == "ENGINE":
+            fam_eng[r.get("strongest")] += 1
+    L = ["# Overkill diagnostic: (a) frozen vs (b) type sampler vs (c) the human's own inputs", "", _meta_line(meta),
+         "", "The kill-truth sample (every recorded kill + `--per-match` survived rushes). Excess = leak - his lives "
+         "at the rush's first send (>= 0: the fork kills). (a) frozen defender, his lives unbounded; (b) the type "
+         "sampler (`search.evaluate`, belief prior; belief-weighted mean); (c) the record's resync replay with every "
+         "recorded input of both players (the engine with the human's exact inputs: the defender field's own leaked "
+         "lives over the window). Over-kill = survived in reality, (b) >= "
+         f"{OVERKILL_MIN}. ENGINE: (c) still kills; MODEL: (c) survives and the human acted; BASE: (c) survives "
+         "with no recorded response (the fork base differs from the replay).", "",
+         f"* rows {len(rows)} (errors {len(errs)}); killed rushes {len(died)}, of which (c) kills too: "
+         f"{c_kills_died} (the replay's own sanity)",
+         f"* over-kills: {sum(cnt.values())}: " + ", ".join(f"{k} {v}" for k, v in cnt.most_common()),
+         f"* ENGINE: strongest-tower family {eng_fam.most_common(8)}",
+         f"* ENGINE: board towers (type:tiers, rushes containing) {eng_tow.most_common(12)}",
+         f"* MODEL: the human's response kinds the type script lacks {miss.most_common()}",
+         f"* MODEL: every response kind {model_kinds.most_common()}",
+         f"* per strongest family, ENGINE / over-kills: " + ", ".join(
+             f"{f} {fam_eng[f]}/{n}" for f, n in fam_n.most_common()), "",
+         "| match | rush | round | family | real | (a) | (b) mean | (c) | class | strongest | board | response |",
+         "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for m, r in rows:
+        c = cls[id(r)]
+        if c is None:
+            continue
+        L.append(f"| {m} | {r['id']} | {r['round']} | {r['family']} | {r['real']} | {r.get('a_excess')} | "
+                 f"{r.get('b_mean')} | {r.get('c_excess')} | {c} | {r.get('strongest')} | "
+                 f"{' '.join((r.get('board') or [])[:5])} | {' '.join(r.get('resp_short') or [])} |")
+    if errs:
+        L += ["", f"First errors: {errs[:5]}"]
+    doc = {"counts": dict(cnt), "engine_families": eng_fam.most_common(), "missing": miss.most_common(),
+           "family_overkill": {str(f): [fam_eng[f], n] for f, n in fam_n.items()}, "errors": errs[:50]}
+    line = (f"overkill: {sum(cnt.values())} over-kills: {dict(cnt)}; ENGINE families {eng_fam.most_common(3)}; "
+            f"MODEL missing {miss.most_common(3)}")
+    return "\n".join(L) + "\n", {**doc, "line": line}, True
 
 
 def death_tick(rec: dict[str, Any], d: int) -> int | None:
@@ -632,7 +977,7 @@ def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path)
     if CAL.CALIBRATION_PATH.is_file() and not frozen.is_file():
         frozen.write_text(CAL.CALIBRATION_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     rows: list[dict[str, Any]] = []
-    ex_samples: list[tuple[int, int, bool]] = []
+    ex_samples: list[tuple] = []
     for res in results:
         for r in res["rows"]:
             if r.get("error") or r.get("real") is None:
@@ -645,7 +990,8 @@ def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path)
                     rows.append({**base, "fork_kill": int(leak), "fork_survive": None, "branch": key})
                 if len(br) > 3 and br[3] is not None and r.get("died") is not None:
                     ex_samples.append((int(r["round"]), int(br[3]), bool(r["died"]),
-                                       br[4] if len(br) > 4 else None))
+                                       br[4] if len(br) > 4 else None, r.get("strongest"),
+                                       f"{res['match_id']}:{r['id']}"))
     for mid in POS.load_index(pos):
         for x in calib_rows(pos, mid):
             rows.append(x if x.get("kind") == "natural" else {**x, "fork_kill": None})
@@ -811,13 +1157,15 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
             for r in allrows:
                 by_p[int(r["player"])].append(r)
             ok = [r for r in allrows if r["fidelity"]["ok"]]
+            if a.rounds:
+                ok = [r for r in ok if int(a.rounds[0]) <= int(r["round"]) <= int(a.rounds[1])]
             pick = spread(ok, a.per_match)
             res["points"] = len(pick)
             by: dict[int, list[dict[str, Any]]] = {}
             for r in pick:
                 by.setdefault(int(r["tick"]), []).append(r)
             states = {p: root.RootState.new(int(a.seed) + p) for p in (0, 1)}
-            beliefs = {p: Belief(types) for p in (0, 1)}
+            mb = MatchBeliefs(rec, gd, types)
             caches: dict[int, dict] = {0: {}, 1: {}}
 
             def pro_e(p: int, tick: int, rnd: int) -> float | None:
@@ -832,14 +1180,17 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                 return _econ(read, rnd, gd)
 
             def on_state(t: int, ms: Any) -> None:
+                mb.on_state(t, ms)
                 for r in by.get(t, ()):
                     p = int(r["player"])
                     row = {"tick": t, "player": p, "round": int(r["round"]), "pro": _pro_class(r),
                            "next": (r.get("next") or {}).get("type")}
                     try:
                         ctx = search_ctx(ms, gd, p, seed=int(a.seed), cache=caches[p], budget=budget)
-                        d = root.decide(ctx, beliefs[p], pool, state=states[p], types=types, calib=calib,
+                        bel = mb.belief(p) if POSTERIOR else Belief(types)
+                        d = root.decide(ctx, bel, pool, state=states[p], types=types, calib=calib,
                                         priors=priors, budget=budget)
+                        row["wall_split"] = dict(ctx.cache.get("wall_split") or {})
                         c = d.chosen.candidate if d.chosen is not None else None
                         row.update(ours=c.kind if c is not None else "hold", chosen=c.id if c is not None else None,
                                    how=d.how, wall_s=round(float(d.wall_s), 3), forks=int(d.forks),
@@ -855,6 +1206,8 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                                    hold_pd=None if hold is None else round(float(hold.verdict.p_death), 4),
                                    ch_pd=None if ch is None else round(float(ch.verdict.p_death), 4),
                                    ch_pk=None if ch is None else round(float(ch.verdict.p_kill_ev), 4),
+                                   ch_pdf=None if ch is None else round(float(ch.verdict.p_death_future), 4),
+                                   hold_pdf=None if hold is None else round(float(hold.verdict.p_death_future), 4),
                                    ch_score=None if ch is None else round(float(ch.score), 4),
                                    hold_score=None if hold is None else round(float(hold.score), 4),
                                    rushes=info.get("rushes"), p_none=info.get("p_none"),
@@ -877,7 +1230,7 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                           f"trunc {row.get('n_trunc')} {row.get('flags')} "
                           f"{row.get('error', '')[:120]}")
 
-            replay(rec, str(where[mid]), by, on_state, gd)
+            replay(rec, str(where[mid]), set(by) | mb.ticks(), on_state, gd)
         except Exception as e:  # noqa: BLE001
             import traceback
 
@@ -905,6 +1258,9 @@ def report_decisions(results: list[dict[str, Any]], meta: dict[str, Any]) -> tup
     hows: dict[str, int] = {}
     for r in rows:
         hows[r["how"]] = hows.get(r["how"], 0) + 1
+    stages = ("generate", "p1_rushes", "branches", "batch_submit", "batch_wait", "verdict", "root")
+    split = {s: [float((r.get("wall_split") or {}).get(s, 0.0)) for r in rows] for s in stages}
+    split_line = ", ".join(f"{s} p50 {pct(v, 0.5)} p95 {pct(v, 0.95)}" for s, v in split.items())
     L = ["# Proof 4: replay decisions (root.decide at the pro's positions)", "", _meta_line(meta), "",
          f"Budget: {meta.get('budget')}. Pro class = `next.class` within {HOLD_TICKS} ticks (eco_send -> economy), "
          "else hold. Economy pro-distance = (our chosen candidate's fork-end E - the pro's recorded E at that tick) / "
@@ -912,7 +1268,10 @@ def report_decisions(results: list[dict[str, Any]], meta: dict[str, Any]) -> tup
          f"* decisions: {len(rows)}, errors {len(errs)}" + (f" (first: {errs[0]})" if errs else ""),
          f"* agreement with the pro's action class: {share(agree, len(rows))}",
          f"* wall per decision: p50 {pct(walls, 0.5)} s, p95 {pct(walls, 0.95)} s, max {max(walls) if walls else None} s",
-         f"* how: {hows}", "", "Confusion (rows = pro, columns = ours):", "",
+         f"* how: {hows}", f"* wall split (s): {split_line}",
+         f"* chosen p_death_future (DEATH_COST term) p50 {pct([float(r.get('ch_pdf') or 0) for r in rows], 0.5)} "
+         f"p90 {pct([float(r.get('ch_pdf') or 0) for r in rows], 0.9)}",
+         "", "Confusion (rows = pro, columns = ours):", "",
          "| pro \\ ours | " + " | ".join(classes) + " |", "|---|" + "---|" * len(classes)]
     for p in classes:
         L.append(f"| {p} | " + " | ".join(str(conf[p][o]) for o in classes) + " |")
@@ -941,6 +1300,7 @@ def report_decisions(results: list[dict[str, Any]], meta: dict[str, Any]) -> tup
             f"{'' if not rows else f' = {agree / len(rows):.3f}'}, wall p50 {pct(walls, 0.5)} s p95 "
             f"{pct(walls, 0.95)} s, lethal {hows.get('lethal', 0)}, wall-flagged "
             f"{sum(1 for r in rows if 'wall' in (r.get('flags') or ()))} (reported, no threshold)")
+    line += f" | split p95 {({s: pct(v, 0.95) for s, v in split.items()})}"
     return "\n".join(L) + "\n", {"n": len(rows), "agree": agree, "confusion": conf, "wall_p50": pct(walls, 0.5),
                                  "wall_p95": pct(walls, 0.95), "econ_by_round": {k: pct(v, 0.5) for k, v in
                                                                                  by_r.items()},
@@ -1019,6 +1379,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--forks", type=int, default=40, help="replay-decisions: forks per decision")
     ap.add_argument("--wall", type=float, default=1.5, help="replay-decisions: wall s per decision")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--rounds", type=int, nargs=2, default=None, metavar=("LO", "HI"),
+                    help="replay-decisions: only the positions of rounds LO..HI")
     ap.add_argument("--fit", action="store_true",
                     help="calibration: refit search/calibration.json on this run's type-sampled forks")
     ap.add_argument("--from-report", action="store_true",
@@ -1042,7 +1404,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{s} n {(fd['pooled'].get(s) or {}).get('n')} bias_cal {(fd['pooled'].get(s) or {}).get('bias_cal')} "
             f"cover80 {(fd['pooled'].get(s) or {}).get('cover80')}" for s in ("kill", "survive")))
         return 0
-    prefer = died_first if a.report in ("kill-truth", "safety-truth") else None
+    prefer = died_first if a.report in ("kill-truth", "safety-truth", "overkill") else None
     sel, where, avail = _select(ds, pos, a, prefer)
     print(f"proof {a.report}: {len(sel)} of {avail} matches, per-match {a.per_match}, workers {a.workers}")
     if a.report == "replay-decisions":
@@ -1052,7 +1414,8 @@ def main(argv: list[str] | None = None) -> int:
         meta_extra = {"budget": f"forks {a.forks}, wall {a.wall} s, pool {a.workers} workers", "full_points": full}
         report_fn = report_decisions
     else:
-        fn = {"calibration": job_calibration, "kill-truth": job_kill, "safety-truth": job_safety}[a.report]
+        fn = {"calibration": job_calibration, "kill-truth": job_kill, "safety-truth": job_safety,
+              "overkill": job_overkill}[a.report]
         jobs = []
         for r in sel:
             base = (r["match_id"], r, str(where[r["match_id"]]), str(pos), a.per_match, int(a.seed))
@@ -1063,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
                        if c.get("kind") == "rush" and c.get("fidelity_ok") is True)
         proj = _projected(results, int(a.workers), all_rush, avail)
         meta_extra = {"full_points": all_rush}
-        report_fn = {"calibration": report_calibration, "kill-truth": report_kill,
+        report_fn = {"calibration": report_calibration, "kill-truth": report_kill, "overkill": report_overkill,
                      "safety-truth": report_safety}[a.report]
     meta = {"started": started, "matches": len(results), "available": avail, "limit": a.limit,
             "per_match": a.per_match, "points": sum(r["points"] for r in results), "workers": a.workers,
