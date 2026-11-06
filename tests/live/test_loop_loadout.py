@@ -181,7 +181,9 @@ def test_training_loadout_plays_the_nearest_line_and_places(gd):
 
 
 @pytest.mark.needs_game_data
-def test_no_pro_line_shares_a_tower_keeps_the_strategy_line_as_before(gd, monkeypatch):
+def test_no_pro_line_plays_no_line_never_meta(gd, monkeypatch):
+    """[live-no-meta] No pro line shares a tower: no line prior (no build step), one log line, never the meta
+    strategy's build."""
     from bloonsim.live import loop as LOOP
     from bloonsim.match.match import match_info
 
@@ -190,10 +192,11 @@ def test_no_pro_line_shares_a_tower_keeps_the_strategy_line_as_before(gd, monkey
     lp, sink, said = _player(gd, match_info(m.state, gd, 0))
     try:
         sp = lp.player
-        assert lp.loadout == TRAINING_LOADOUT and sp.line_planner is None  # nothing installed: as before
-        assert tuple(sp.cfg.towers) == META_STRATEGY_TOWERS(sp)
-        assert not lp.line_pick["followed"] and lp.line_pick["source"] == "strategy:meta"
-        assert [r["type"] for r in sink.records] == ["header"]
+        assert said[0] == f"no pro line for {'+'.join(TRAINING_LOADOUT)} on park: no line prior", said
+        assert sp.line.name == "no_line" and sp.line.build == () and not sp.cfg.build
+        assert tuple(sp.cfg.towers) == TRAINING_LOADOUT
+        assert lp.line_pick["followed"] and lp.line_pick["source"] == "line:none" and lp.line_pick["file"] is None
+        assert "meta" not in lp.line_pick["source"]
     finally:
         _close(lp)
 
@@ -301,18 +304,39 @@ def test_loadout_known_only_from_the_first_observation(gd):
         _close(lp)
 
 
+MATCH21 =("BananaFarm", "Bloonchipper", "MonkeyApprentice", "CobraMonkey")  # E10 match 21, the lottery Cobra last
+MATCH21_KEY = "BananaFarm+Bloonchipper+MonkeyApprentice"
+
+
 @pytest.mark.needs_game_data
-def test_meta_loadout_keeps_the_strategy_line_and_the_log(gd):
+@pytest.mark.parametrize("towers", [MATCH21, MATCH21[:3], ("MonkeyApprentice", "BananaFarm", "Bloonchipper")])
+def test_meta_loadout_plays_its_pro_line_not_the_meta_build(gd, towers):
+    """[live-no-meta] E10 match 21 (supermonkey, Banana / Chipper / Apprentice = the meta strategy's own towers):
+    the 'strategy brings the loadout: left alone' rule played the hand-built meta build step for step. Now the
+    supermonkey pro file, whatever the picks' order or the lottery fourth tower."""
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.match.match import match_info
+
+    m = _match(gd, towers, map_name="supermonkey")
+    lp, sink, said = _player(gd, match_info(m.state, gd, 0))
+    try:
+        assert lp.player.line_planner.source == f"pro:supermonkey/{MATCH21_KEY}"
+        assert lp.line_pick["followed"] and lp.line_pick["file"] == \
+            str(PLANS_DIR / "pro" / "supermonkey" / f"{MATCH21_KEY}.json")
+        assert "spot_margin" not in sink.records[0]  # [live-log-gaps] margin 0: the header as before
+    finally:
+        _close(lp)
+
+
+@pytest.mark.needs_game_data
+def test_meta_loadout_on_a_map_without_its_file_plays_the_pool_line(gd):
+    """[live-no-meta] park has no file of the meta key: the pool file, never the meta build."""
     from bloonsim.match.match import match_info
 
     m = _match(gd, META, map_name="park")
     lp, sink, said = _player(gd, match_info(m.state, gd, 0))
     try:
-        assert lp.loadout == META and lp.player.line_planner is None
-        assert not lp.line_pick["followed"] and lp.line_pick["source"].startswith("strategy:")
-        assert [r["type"] for r in sink.records] == ["header"]  # no line record: the harness's log exactly
-        assert len(said) == 1
-        assert "spot_margin" not in sink.records[0]  # [live-log-gaps] margin 0: the header as before
+        assert lp.player.line_planner.source == f"pro:_pool/{MATCH21_KEY}"
     finally:
         _close(lp)
 

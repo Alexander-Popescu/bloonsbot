@@ -283,6 +283,14 @@ def with_default_eco(line: Line, default: Line) -> Line:
     return replace(line, eco=tuple(default.eco))
 
 
+def no_line(own: Line, towers: Sequence[str]) -> Line:
+    """[live-no-meta] No line prior for a loadout without a pro line: ``own`` (the player's own config as a line:
+    its eco windows / reactions) with no build step and no scheduled rush, ``towers`` its loadout; the planner /
+    farm rules / scan decide every purchase. Never a hand-built strategy's build (owner 2026-11-05)."""
+    base = replace(own.base, towers=tuple(towers), rushes=())
+    return replace(own, name="no_line", build=(), base=base, meta={"no_line": True})
+
+
 def plan_path(map_name: str, plans_dir: str | Path | None = None) -> Path:
     return (Path(plans_dir) if plans_dir is not None else PLANS_DIR) / f"{map_name}.json"
 

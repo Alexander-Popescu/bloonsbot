@@ -403,11 +403,12 @@ class LivePlayer:
            (:func:`nearest_pro_line`: per-map and pooled files; ties: the most games in the loadout table, the pool
            row first), installed as the Planner's fixed line (``planner.install_line``, no rushes) and retargeted to
            the loadout at reset (``Planner.line_for``: steps on towers outside it dropped).
-        3. Else (no pro line shares a tower): nothing; the player keeps its own strategy line as it is (before this
-           branch, every loadout; the meta strategy line retargeted to towers it does not share had no step left).
+        3. Else (no pro line shares a tower) [live-no-meta]: no line prior (``lines.no_line``: the player's own
+           config with no build step; the planner / farm rules / scan decide) and one ``no pro line for <loadout> on
+           <map>: no line prior`` line on ``echo``. Never the hand-built strategy's build (owner 2026-11-05).
 
-        A player whose own strategy brings the picks is left alone in every case (``follow``'s False). Empty
-        ``towers``: nothing (not known yet). True = the line follows ``towers``.
+        A player whose own strategy brings the picks follows the pro line too (E10 match 21 played the meta build
+        that way). Empty ``towers``: nothing (not known yet). True = the line follows ``towers``.
 
         [live-no-manual-aim] A manual-aim tower of the loadout (``loadouts.MANUAL_AIM_TOWERS``, a pick the lobby
         landed wrong or the lottery's fourth tower) is never placed (owner rule 2026-11-03): one line ``manual-aim
@@ -418,7 +419,7 @@ class LivePlayer:
         towers = tuple(str(t) for t in (towers or ()) if t)
         if not towers:
             return False
-        from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS, SELECTABLE, follow, loadout_key
+        from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS, SELECTABLE
 
         self.loadout = towers
         picks = towers[:SELECTABLE]
@@ -431,33 +432,41 @@ class LivePlayer:
         if map_name is None:
             map_name = str(getattr(self.info, "map_name", "") or "")
         lp = getattr(p, "line_planner", None)
-        cfg = getattr(p, "cfg", None)
-        if lp is None and cfg is not None and safe_picks == picks and \
-                loadout_key(getattr(cfg, "towers", ()) or ()) == loadout_key(picks):
-            return False  # the strategy brings the loadout (loadouts.follow's own rule)
+        # [live-no-meta] no "the strategy brings the loadout: left alone" rule any more: E10 match 21 (supermonkey,
+        # Banana / Chipper / Apprentice = the meta strategy's own towers) skipped its pro file this way and played
+        # the hand-built meta build step for step (owner doctrine: pro play first, never the hand-built base)
         if lp is not None:
             lp.fixed = None  # a nearest line of an earlier call
             lp.fixed_source = ""
+        if not hasattr(p, "set_line"):  # a player without a line (a probe / scripted player): its own config
+            return False
         try:
             if not map_name or (safe_picks == picks and _exact_line(lp, map_name, picks)):
                 if not safe_picks:
                     if lp is not None:
                         lp.towers = None
                     return False
-                return bool(follow(p, safe_picks))
-            near = nearest_pro_line(map_name, play, pro_dir=getattr(lp, "pro_dir", None), avoid=banned)
-            if near is None:
-                if banned and play:  # the strategy line may hold the tower too: retargeted to the rest
-                    return bool(follow(p, play))
-                if lp is not None:
-                    lp.towers = None
-                return False
-            from bloonsim.decision.lines import is_opening, load_line, with_default_eco
-            from bloonsim.decision.planner import install_line, strategy_line
+                if lp is None:  # loadouts.follow would leave a strategy that brings the picks alone: always a Planner
+                    from bloonsim.decision.planner import Planner
 
+                    lp = Planner(fallback=str(getattr(getattr(p, "scfg", None), "base", "meta")))
+                    p.line_planner = lp
+                lp.towers = safe_picks  # Planner.line_for -> <pro>/<map>/<key>.json, else <pro>/_pool/<key>.json
+                return True
+            near = nearest_pro_line(map_name, play, pro_dir=getattr(lp, "pro_dir", None), avoid=banned)
+            from bloonsim.decision.lines import is_opening, line_from_config, load_line, no_line, with_default_eco
+            from bloonsim.decision.planner import install_line
+
+            own = line_from_config(p.cfg)  # the player's own config: its default eco, never a strategy's build
+            if near is None:  # [live-no-meta] no pro line: no line prior (the planner / farm rules / scan decide)
+                if self.echo is not None:
+                    self.echo(f"no pro line for {'+'.join(play) or '-'} on {map_name}: no line prior")
+                lp = install_line(p, no_line(own, play), source="none", rushes=False)
+                lp.towers = play
+                return True
             line = load_line(near["path"])
             if is_opening(line):  # as Planner._loadout_line: the player's own default eco
-                line = with_default_eco(line, strategy_line(str(getattr(getattr(p, "scfg", None), "base", "meta"))))
+                line = with_default_eco(line, own)
             lp = install_line(p, line, source=f"nearest:{near['where']}/{near['key']}", rushes=False)
             lp.towers = play  # = towers without a manual-aim tower: Planner.line_for drops its steps
             return True
@@ -738,22 +747,17 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
 
 def _exact_line(planner: Any, map_name: str, picks: Sequence[str]) -> bool:
     """``Planner.line_for(map, picks)`` has a line of exactly ``picks`` (``Planner._loadout_line``'s order:
-    ``<pro>/<map>/<key>.json``, ``<pro>/_pool/<key>.json``, the map's stored line when it brings ``picks``)."""
+    ``<pro>/<map>/<key>.json``, then ``<pro>/_pool/<key>.json``)."""
     from pathlib import Path
 
-    from bloonsim.decision.lines import PLANS_DIR, stored_line
+    from bloonsim.decision.lines import PLANS_DIR
     from bloonsim.decision.loadouts import loadout_key
 
     key = loadout_key(picks)
     pro = getattr(planner, "pro_dir", None)
     root = Path(pro) if pro is not None else PLANS_DIR / "pro"
-    if (root / map_name / f"{key}.json").is_file() or (root / "_pool" / f"{key}.json").is_file():
-        return True
-    try:
-        line = stored_line(map_name, getattr(planner, "plans_dir", None))
-    except (OSError, ValueError, KeyError):
-        return False
-    return line is not None and loadout_key(line.towers) == key
+    # [live-no-meta] a pro file only: the map's stored searched line is not a pro line
+    return (root / map_name / f"{key}.json").is_file() or (root / "_pool" / f"{key}.json").is_file()
 
 
 def nearest_pro_line(map_name: str, towers: Sequence[str], *, pro_dir: str | None = None,
