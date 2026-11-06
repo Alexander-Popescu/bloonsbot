@@ -92,6 +92,8 @@ class Evaluation:
     econ_his_ev: float
     forks: int
     cached: bool = False
+    unknown: bool = False            # every fork of the candidate errored: no reading (never a death bound); the
+                                     # planner drops the candidate (the hold: the survival scan's forecast stands in)
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,8 @@ class PlanContext:
     recent_sales: tuple[tuple[int, str, float, float], ...] = ()   # (tick sold, type, x, y) within the last 600 ticks
     budget_forks: int = 320
     scan_trusted: bool = True        # the scan's trust rule (distrust_dead): False -> invariant (a)'s escape is off
+    scan_forecast: tuple[int, int, bool] | None = None   # the field survival scan's (lives lost, lives, dead) of
+                                     # this decision's board; the hold's reading when every hold fork errors
     enact_ticks: int = 48
     decision_seq: int = 0
     previous: Any = None             # the previous Decision (the remembered plan) or None

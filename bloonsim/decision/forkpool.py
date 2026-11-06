@@ -61,7 +61,9 @@ from __future__ import annotations
 import atexit
 import io
 import os
+import functools
 import pickle
+import threading
 import time
 import traceback
 from collections import OrderedDict, deque
@@ -725,6 +727,19 @@ class _Root:
     blob: bytes | None = None
 
 
+def _locked(fn: Callable) -> Callable:
+    """Run a :class:`ForkPool` / :class:`_PoolSession` method under the pool's lock (the pool is shared by the
+    decider thread's planner and the think thread)."""
+
+    @functools.wraps(fn)
+    def run(self: Any, *a: Any, **kw: Any) -> Any:
+        lock = getattr(self, "_lock", None) or self.pool._lock
+        with lock:
+            return fn(self, *a, **kw)
+
+    return run
+
+
 class _PoolSession:
     """One think's forks on the pool (one base)."""
 
@@ -772,6 +787,7 @@ class _PoolSession:
                 self._recipe = (ent, rblob)
         return self._recipe or None
 
+    @_locked
     def prefetch(self, jobs: Iterable[ForkJob]) -> None:
         for j in jobs:
             if self.spec_open >= self.lookahead:
@@ -779,6 +795,7 @@ class _PoolSession:
             self.pool._enqueue(self, j, speculative=True)
         self.pool._pump(block=False)
 
+    @_locked
     def result(self, job: ForkJob) -> Any:
         k = job.key
         if k not in self.done:
@@ -805,11 +822,13 @@ class _PoolSession:
         self.prefetch_all(jobs)
         return [self.result(j) for j in jobs]
 
+    @_locked
     def prefetch_all(self, jobs: Iterable[ForkJob]) -> None:
         for j in jobs:
             self.pool._enqueue(self, j, speculative=False, front=False)
         self.pool._pump(block=False)
 
+    @_locked
     def prefetch_batches(self, jobs: Sequence[ForkJob], batch: int = BATCH_MAX, *, front: bool = False) -> None:
         """Queue ``jobs`` as :class:`ForkBatch` messages of up to ``batch`` jobs each (jobs already queued, running
         or done are left out), at the back of the queue (``front``: ahead of everything queued). Nothing is waited
@@ -832,6 +851,7 @@ class _PoolSession:
         self.prefetch_batches(jobs, batch)
         return [self.result(j) for j in jobs]
 
+    @_locked
     def close(self) -> None:
         if not self.closed:
             self.closed = True
@@ -866,6 +886,11 @@ class ForkPool:
         self.stats = PoolStats()
         self.start_s = 0.0
         self.broken: str | None = None
+        # [fix 2026-11-06] one lock over the queue / workers / sessions: the v2 planner forks on the decider thread
+        # while the think thread's scan / speculation forks on the same pool (live arena_20261106T040549Z t1681
+        # "'_Fork' object has no attribute 'round'", t1743 "waiting for a fork that is neither queued nor running":
+        # one thread collected the other's records, two threads dispatched to one idle worker)
+        self._lock = threading.RLock()
         self._key = 0
         self._seq = 0
         self._bkey = 0
@@ -924,6 +949,7 @@ class ForkPool:
         self._terminate()
         raise ForkPoolError("crash", why)
 
+    @_locked
     def open(self, forker: Any) -> _PoolSession:
         if self.broken is not None:
             raise ForkPoolError("crash", f"pool unusable: {self.broken}")
@@ -939,6 +965,7 @@ class ForkPool:
         self._sessions[s.key] = s
         return s
 
+    @_locked
     def _enqueue(self, s: _PoolSession, job: ForkJob, *, speculative: bool, front: bool = True) -> None:
         k = job.key
         if k in s.wanted:
@@ -960,6 +987,7 @@ class ForkPool:
         else:
             self._queue.append((s, job, False))
 
+    @_locked
     def _enqueue_batch(self, s: _PoolSession, b: ForkBatch, *, front: bool) -> None:
         """Queue a batch (never speculative); every job of it counts as wanted."""
         if not b.jobs:
@@ -1035,6 +1063,7 @@ class ForkPool:
             out.append((list(msg[1]), list(msg[2])))
         return out
 
+    @_locked
     def warm(self, state: Any, ticks: int = 60) -> list[float]:
         """Warm every worker before the clock (``live-warm``): each builds a strict ``Rollout`` of ``state``, steps
         ``ticks`` and drops it, which compiles the map's static tables in that process (a worker's first fork pays
@@ -1091,6 +1120,7 @@ class ForkPool:
             w.busy = (self._seq, s, job, spec)
             self.stats.jobs += len(job.jobs) if isinstance(job, ForkBatch) else 1
 
+    @_locked
     def _pump(self, block: bool) -> None:
         """Dispatch queued jobs to idle workers and collect finished ones (waits for one when ``block``)."""
         from multiprocessing.connection import wait
@@ -1163,6 +1193,7 @@ class ForkPool:
                 break
             self._enqueue(s, j, speculative=True)
 
+    @_locked
     def _close_session(self, s: _PoolSession) -> None:
         self._sessions.pop(s.key, None)
         self._queue = deque(x for x in self._queue if x[0] is not s)
@@ -1175,6 +1206,7 @@ class ForkPool:
                 except (OSError, ValueError):
                     pass
 
+    @_locked
     def drain(self) -> None:
         """Wait until every running fork has finished (their records are dropped if their session is closed)."""
         while any(w.busy is not None for w in self._w):

@@ -1658,6 +1658,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         while dq and int(dq[0][0]) < now - win:
             dq.popleft()
 
+    def _plan_scan_forecast(self) -> tuple[int, int, bool] | None:
+        """(lives lost, lives, dead) of the latest field survival scan (``self._scan``), None without one or when its
+        fork errored: the planner's hold reading when every hold fork errors (``plan.planner.hold_from_scan``)."""
+        cur = getattr(self, "_scan", None)
+        if cur is None or getattr(cur, "error", ""):
+            return None
+        try:
+            return int(cur.lost), int(cur.lives), bool(cur.dead)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
     def _plan_decide(self, obs: "Observation", free: float) -> Any:
         """One planner decision (``plan.planner.Planner.step``) on this decision's belief; its log lines go to
         ``orders``. None when the belief cannot be built (the decision buys nothing)."""
@@ -1684,7 +1695,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             map_name=str(info.map_name), side=str(info.my_map_side), line_source=self._plan_line_source(),
             recent_sales=tuple(self._recent_sales), budget_forks=int(self._plan_knob("budget_forks", 320)),
             scan_trusted=not self._scan_distrusted(), enact_ticks=int(self._plan_knob("enact_ticks", 48)),
-            decision_seq=int(self.enact.decision))
+            decision_seq=int(self.enact.decision), scan_forecast=self._plan_scan_forecast())
         names = {f.name for f in fields(PlanContext)}
         if "reaction_policy" in names:  # OUR side's reaction model inside the forks (A5's field)
             kw["reaction_policy"] = self.reactions

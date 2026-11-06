@@ -19,7 +19,8 @@ import time
 from dataclasses import replace
 from typing import Any, Sequence
 
-from bloonsim.decision.plan.types import Candidate, Decision, Evaluation, PlanContext
+from bloonsim.decision.plan.types import (Branch, BranchOutcome, Candidate, Decision, Evaluation, PlanContext,
+                                          SideRead)
 
 _SIBLINGS = ("candidates", "opponent_branches", "horizon", "value", "invariants", "forks")
 
@@ -53,6 +54,25 @@ def _plausible_dead(e: Evaluation) -> list[Any]:
 def hold_fails(e: Evaluation, tol: int) -> bool:
     """The hold branch fails: a plausible branch dies or the worst plausible branch loses more than ``tol`` lives."""
     return bool(_plausible_dead(e)) or int(e.lives_lost_worst) > int(tol)
+
+
+def hold_from_scan(ctx: PlanContext, lives_now: int) -> Evaluation | None:
+    """The hold's reading when every hold fork errored (live arena_20261106T040549Z t1743: the errored hold read
+    V 0 / worst 0 as a death and the planner enacted nothing while the field leaked): the field survival scan's
+    forecast of the same board (``PlanContext.scan_forecast``) as the real-field ``none`` branch, flagged
+    ``unknown`` (never ranked, never a death bound beyond what the scan itself forecasts). None without a forecast."""
+    sf = getattr(ctx, "scan_forecast", None)
+    if not sf:
+        return None
+    lost, _lives, dead = int(sf[0]), int(sf[1]), bool(sf[2])
+    left = max(0, int(lives_now) - max(0, lost))
+    ours = SideRead(lives=0 if dead else left, cash=0.0, income=0.0, dead=dead)
+    his = SideRead(lives=0, cash=0.0, income=0.0)
+    o = BranchOutcome(branch=Branch("none", 1.0, note="scan forecast"), ours=ours, his=his, end_tick=int(ctx.tick),
+                      ticks=0, forks=0)
+    return Evaluation(candidate=HOLD, outcomes=(o,), V=0.0, logit=float("-inf"), lives_worst=int(ours.lives),
+                      lives_lost_worst=max(0, int(lives_now) - int(ours.lives)), dead_branches=("none",) if dead else (),
+                      his_lives_ev=0.0, econ_ours_ev=0.0, econ_his_ev=0.0, forks=0, unknown=True)
 
 
 def _worst_death(e: Evaluation) -> int:
@@ -213,8 +233,22 @@ def decide(ctx: PlanContext) -> Decision:
         rush_notes.append(info.get("rush_policy"))
         rush_skip += list(info.get("rush_skipped", ()))
         hold_e = VAL.evaluate(HOLD, outs["hold"], round_h, ctx.gd, lives_now=lives_now, d_now=d_now, sold_value=0.0)
-        cache[("plan.eval", sig, "hold")] = (tick, hold_e, round_h)
         errors += [f"hold|{o.branch.key}: {o.error}" for o in outs["hold"] if o.error]
+        if hold_e.unknown:  # every hold fork errored: fork it once more (an error is no reading, never a death)
+            info = {}
+            outs = FK.fork_all(ctx, [HOLD], branches_of, H, info=info)
+            forks, jobs, ticks = forks + info["forks"], jobs + info["jobs"], ticks + info["ticks"]
+            round_h = max(round_h, int(info["round_h"]))
+            hold_e = VAL.evaluate(HOLD, outs["hold"], round_h, ctx.gd, lives_now=lives_now, d_now=d_now,
+                                  sold_value=0.0)
+            errors += [f"hold|{o.branch.key}: retry {o.error}" for o in outs["hold"] if o.error]
+        if not hold_e.unknown:
+            cache[("plan.eval", sig, "hold")] = (tick, hold_e, round_h)
+    hold_scan = False
+    if hold_e.unknown:  # still no reading: the survival scan's forecast of the same board is the hold's lives
+        sub = hold_from_scan(ctx, lives_now)
+        if sub is not None:
+            hold_e, hold_scan = sub, True
     fails = hold_fails(hold_e, tol)
     dead = bool(_plausible_dead(hold_e))
 
@@ -225,7 +259,7 @@ def decide(ctx: PlanContext) -> Decision:
     prev = remembered(ctx)
     if prev is not None and not any(repr(c.actions) == repr(prev.actions) for c in gen):
         gen.append(prev)
-    evals: list[Evaluation] = [hold_e]
+    evals: list[Evaluation] = [] if hold_e.unknown else [hold_e]  # an unread hold is dropped like any errored row
     todo: list[Candidate] = []
     for c in gen:
         hc = cached(c)
@@ -292,6 +326,10 @@ def decide(ctx: PlanContext) -> Decision:
                      f"{', hold fails' if fails else ''}) token {token}, {len(first)} now")
     else:
         lines.append("plan: chose nothing (no candidate forked)")
+    if hold_e.unknown:
+        lines.append(f"plan: hold unread (every hold fork errored): the scan forecast loses "
+                     f"{hold_e.lives_lost_worst} of {lives_now}{' (dead)' if hold_e.dead_branches else ''}"
+                     if hold_scan else "plan: hold unread (every hold fork errored), no scan forecast")
     lines += [r.line for r in refusals]
     lines += [f"plan: {x.split('|', 1)[0]} fork error {x.split(': ', 1)[-1]}" for x in errors]
     flag = _fidelity(hold_e, tick, leak_win, ctx)

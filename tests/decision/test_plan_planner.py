@@ -6,6 +6,7 @@ named live position m19:t8704 (skipped without the git-ignored session)."""
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -326,3 +327,71 @@ def test_shared_pool_forks_a_second_trace_with_other_rules(gd):
     for d in (d18, d19):
         assert d.forks > 0
         assert not [x for x in d.lines if "fork error" in x], d.lines
+
+
+@pytest.mark.needs_game_data
+def test_an_errored_hold_is_unread_not_dead(gd, park, monkeypatch):
+    """Live arena_20261106T040549Z t1743: every hold fork errored, the hold read V 0 / worst 0 "hold fails" as a
+    death. Now the hold is forked once more, then read from the survival scan's forecast (``scan_forecast``),
+    flagged unknown and never ranked; an errored candidate is dropped, not scored."""
+    from bloonsim.decision.plan import forks as FK
+    from bloonsim.decision.plan.planner import decide
+
+    real = FK.fork_all
+    calls: list[tuple[str, ...]] = []
+
+    def broken(ctx, cands, branches_of, H, *, info=None):
+        out = real(ctx, cands, branches_of, H, info=info)
+        calls.append(tuple(c.label for c in cands))
+        if [c.label for c in cands] == ["hold"]:
+            out["hold"] = [replace(o, error="error: planted") for o in out["hold"]]
+        return out
+
+    monkeypatch.setattr(FK, "fork_all", broken)
+    lives = int(park.players[0].lives)
+    d = decide(_ctx(park, gd, budget_forks=8, scan_forecast=(43, lives, False)))
+    assert calls[:2] == [("hold",), ("hold",)]  # one retry
+    assert d.hold is not None and d.hold.unknown and d.hold.lives_lost_worst == 43 and not d.hold.dead_branches
+    assert all(e.candidate.label != "hold" for e in d.evaluations)
+    assert any(x.startswith("plan: hold unread") and "loses 43" in x for x in d.lines), d.lines
+    # without a forecast the hold stays unread (no death bound) and is still not ranked
+    calls.clear()
+    d2 = decide(_ctx(park, gd, budget_forks=8))
+    assert d2.hold.unknown and all(e.candidate.label != "hold" for e in d2.evaluations)
+    assert any(x == "plan: hold unread (every hold fork errored), no scan forecast" for x in d2.lines)
+
+
+@pytest.mark.needs_game_data
+def test_pool_shared_by_two_threads_keeps_every_record(gd, park):
+    """Live arena_20261106T040549Z t1681 / t1743: the planner forked on the decider thread while the think thread's
+    speculation forked on the same pool ("waiting for a fork that is neither queued nor running", a '_Fork' record
+    read as a plan record). Two threads fork the plan recipe (hold + a cycle row) on one 2-worker pool: no error,
+    and the records equal the in-process ones."""
+    import threading
+
+    from bloonsim.decision.forkpool import ForkPool
+    from bloonsim.decision.plan.forks import fork_all
+    from bloonsim.decision.plan.types import Branch, Candidate
+
+    t = int(park.tick)
+    hold = Candidate(label="hold", kind="hold", actions=(), cost=0.0)
+    cyc = Candidate(label="cycle:x", kind="cycle", actions=(), cost=0.0)
+    brs = [Branch("none", 0.5), Branch("joint", 0.5, reaction_set=("sell_buy", "income"), delay=60)]
+    ref = fork_all(_ctx(park, gd, budget_forks=8), [hold, cyc], lambda c: brs, t + 300)
+    errs: list[str] = []
+    with ForkPool(gd, workers=2) as pool:
+        def run(n: int) -> None:
+            for _ in range(n):
+                try:
+                    out = fork_all(_ctx(park, gd, budget_forks=8, executor=pool), [hold, cyc], lambda c: brs, t + 300)
+                except Exception as e:  # noqa: BLE001
+                    errs.append(f"{type(e).__name__}: {e}")
+                    continue
+                errs.extend(o.error for rows in out.values() for o in rows if o.error)
+                if out != ref:
+                    errs.append("records differ")
+        th = threading.Thread(target=run, args=(4,))
+        th.start()
+        run(4)
+        th.join(timeout=50)
+    assert not errs, errs

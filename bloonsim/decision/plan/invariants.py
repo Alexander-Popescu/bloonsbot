@@ -30,7 +30,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from bloonsim.decision.plan.types import Candidate, Evaluation, PlanContext, Refusal
 
@@ -236,6 +236,15 @@ def _real_fails(ctx: PlanContext, hold: Evaluation | None, tol: int) -> bool:
     return dead or (lost is not None and lost > int(tol))
 
 
+def _scan_fails(ctx: PlanContext) -> bool:
+    """The field survival scan's forecast of this board (``PlanContext.scan_forecast``) dies or loses more than the
+    round's tolerance (False without one)."""
+    sf = getattr(ctx, "scan_forecast", None)
+    if not sf:
+        return False
+    return bool(sf[2]) or int(sf[0]) > int(tolerance(ctx))
+
+
 def _real_text(ctx: PlanContext, hold: Evaluation | None) -> str:
     rf = real_field(ctx, hold)
     if rf is None:
@@ -283,9 +292,12 @@ def _rule_g(ctx: PlanContext, cand: Candidate, hold: Evaluation | None) -> Refus
         towers = _towers(ctx)
         if all(str(getattr(towers.get(i), "type_name", "")) in eco for i in sold):
             return None  # sell_fund / withdraw: a farm sold for a farm tier
-    rf = real_field(ctx, hold)
-    if rf is not None and rf[1] and bool(getattr(ctx, "scan_trusted", True)):
-        return None  # the escape: the real-field hold outcome dies in a trusted forecast
+    if bool(getattr(ctx, "scan_trusted", True)) and (_real_fails(ctx, hold, tolerance(ctx)) or _scan_fails(ctx)):
+        # the escape: the real field is lethal in a trusted forecast (the real-field hold outcome, or the survival
+        # scan's, dies or loses more than the round's tolerance): his bloons on our field threaten our lives, a sale
+        # to defend is allowed whatever the bloonset, an eco stream included (live arena_20261106T040549Z t1743:
+        # the scan forecast 43 of 143 lives lost on his RedGroup1 eco stream, every defending sale was refused)
+        return None
     from bloonsim.decision.plan.opponent_branches import his_rush_on_our_field
 
     if his_rush_on_our_field(ctx):
@@ -458,26 +470,47 @@ def check(ctx: PlanContext, cand: Candidate, evals: Mapping[str, Evaluation], ho
     if cand.kind == "hold":
         return None
     tol = tolerance(ctx)
-    return (_rule_f(ctx, cand) or _rule_g(ctx, cand, hold) or _rule_a(ctx, cand, hold, tol) or _rule_b(ctx, cand)
-            or _rule_c(ctx, cand, evals, hold, tol) or _rule_d(ctx, cand, evals, tol) or _rule_e(ctx, cand, evals, tol))
+    return _check_own(ctx, cand, hold, tol) or _check_rel(ctx, cand, evals, hold, tol)
+
+
+def _check_own(ctx: PlanContext, cand: Candidate, hold: Evaluation | None, tol: int) -> Refusal | None:
+    """The rules that read the candidate alone (f, g, a, b)."""
+    return _rule_f(ctx, cand) or _rule_g(ctx, cand, hold) or _rule_a(ctx, cand, hold, tol) or _rule_b(ctx, cand)
+
+
+def _check_rel(ctx: PlanContext, cand: Candidate, evals: Mapping[str, Evaluation], hold: Evaluation | None,
+               tol: int) -> Refusal | None:
+    """The rules that compare the candidate with the others (c, d, e)."""
+    return _rule_c(ctx, cand, evals, hold, tol) or _rule_d(ctx, cand, evals, tol) or _rule_e(ctx, cand, evals, tol)
 
 
 def filter_evaluations(ctx: PlanContext, evals: Sequence[Evaluation], hold: Evaluation | None
                        ) -> tuple[list[Evaluation], list[Refusal]]:
-    """``check`` on every evaluation: (kept in input order, refusals). The hold evaluation is always kept."""
-    by_label = {e.candidate.label: e for e in evals}
-    kept: list[Evaluation] = []
-    refusals: list[Refusal] = []
-    for e in evals:
-        if hold is not None and e is hold:
-            kept.append(e)
-            continue
-        r = check(ctx, e.candidate, by_label, hold)
-        if r is None:
-            kept.append(e)
-        else:
-            refusals.append(r)
-    return kept, refusals
+    """``check`` on every evaluation: (kept in input order, refusals). The hold evaluation is always kept.
+
+    Only ALLOWED candidates are the others c / d / e compare with (live arena_20261106T040549Z t1743: inv.d refused
+    both powers for "sell:66+new:Apprentice holds", a candidate inv.g had already refused): the own rules (f, g, a,
+    b) run first, then c, d and e in that order, each against the candidates no earlier rule refused."""
+    tol = tolerance(ctx)
+    refused: dict[int, Refusal] = {}
+    stages: list[Callable[[Candidate, Mapping[str, Evaluation]], Refusal | None]] = [
+        lambda c, _ev: _check_own(ctx, c, hold, tol),
+        lambda c, ev: _rule_c(ctx, c, ev, hold, tol),
+        lambda c, ev: _rule_d(ctx, c, ev, tol),
+        lambda c, ev: _rule_e(ctx, c, ev, tol),
+    ]
+    for rule in stages:
+        allowed = {e.candidate.label: e for i, e in enumerate(evals) if i not in refused}
+        new: dict[int, Refusal] = {}
+        for i, e in enumerate(evals):
+            if i in refused or (hold is not None and e is hold) or e.candidate.kind == "hold":
+                continue
+            r = rule(e.candidate, allowed)
+            if r is not None:
+                new[i] = r
+        refused.update(new)
+    kept = [e for i, e in enumerate(evals) if i not in refused]
+    return kept, [refused[i] for i in sorted(refused)]
 
 
 # ---- plan tokens (the enactor guard) ---------------------------------------------------------------------------

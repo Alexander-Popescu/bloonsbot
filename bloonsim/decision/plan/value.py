@@ -177,7 +177,7 @@ def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: i
     if not valid:
         return Evaluation(candidate=candidate, outcomes=tuple(outcomes), V=0.0, logit=float("-inf"), lives_worst=0,
                           lives_lost_worst=int(lives_now or 0), dead_branches=(), his_lives_ev=0.0,
-                          econ_ours_ev=0.0, econ_his_ev=0.0, forks=forks, cached=cached)
+                          econ_ours_ev=0.0, econ_his_ev=0.0, forks=forks, cached=cached, unknown=True)
     plaus = [o for o in valid if o.branch.plausible] or valid
     table = [o for o in valid if o.branch.key != "rush" and float(o.branch.weight) > 0]
     if not table:

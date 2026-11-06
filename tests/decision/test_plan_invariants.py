@@ -22,7 +22,7 @@ def tower(tid, typ, x=100.0, y=100.0, seq=()):
 
 
 def ctx(towers=(), *, rnd=9, free=5000.0, line_source="pro:patch", recent_sales=(), scan_trusted=True,
-        behaviour=None, rush=False, farm=True):
+        behaviour=None, rush=False, farm=True, scan_forecast=None):
     towers = list(towers)
     if farm and not any(t.type_name in ("BananaFarm", "MonkeyBank") for t in towers):
         towers.append(tower(99, "BananaFarm", x=200.0, y=300.0))  # the r1 farm floor (a) stands
@@ -33,7 +33,7 @@ def ctx(towers=(), *, rnd=9, free=5000.0, line_source="pro:patch", recent_sales=
     obs = SimpleNamespace(me=SimpleNamespace(lives=LIVES))
     return PlanContext(state=state, obs=obs, me=0, gd=None, tick=TICK, round=rnd, cash=free, free=free,
                        income=500.0, behaviour=behaviour, line_source=line_source,
-                       recent_sales=tuple(recent_sales), scan_trusted=scan_trusted)
+                       recent_sales=tuple(recent_sales), scan_trusted=scan_trusted, scan_forecast=scan_forecast)
 
 
 def cand(label, kind, actions=(), cost=0.0, **kw):
@@ -200,13 +200,30 @@ def test_c_m15_r26_robust_zomg_goes():
 def test_g_refuses_a_sale_with_no_rush_on_our_field():
     c = ctx([tower(4, "SpikeFactory"), tower(3, "BombTower", x=20.0)], rnd=1)
     sell = cand("sell:4+up:#3.0->1", "compound", [SellTower(4), UpgradeTower(3, 0)], cost=250.0)
-    hold = ev(HOLD, lost=12)
+    hold = ev(HOLD, lost=6)  # within the tolerance (10): the field holds, no sale
     r = inv.check(c, sell, evals(hold), hold)
     assert r is not None and r.rule == "inv.g"
-    assert r.line == "inv.g: refused sell:4+up:#3.0->1: sells 4 with no rush on our field (hold loses 12)"
+    assert r.line == "inv.g: refused sell:4+up:#3.0->1: sells 4 with no rush on our field (hold loses 6)"
     # a rush of his queued toward us: the sale may go
     c_rush = ctx([tower(4, "SpikeFactory"), tower(3, "BombTower", x=20.0)], rnd=1, rush=True)
     assert inv.check(c_rush, sell, evals(hold), hold) is None
+
+
+def test_g_opens_on_a_lethal_real_field_whatever_the_bloonset():
+    """Live arena_20261106T040549Z t1743: his RedGroup1 eco stream on our field, the scan forecast 43 of 143 lives
+    lost, every defending sale refused "no rush on our field". A real field losing more than the tolerance opens
+    (g); the untrusted forecast does not; the scan's forecast stands in for an errored hold."""
+    towers = [tower(4, "SpikeFactory"), tower(3, "BombTower", x=20.0)]
+    sell = cand("sell:4+up:#3.0->1", "compound", [SellTower(4), UpgradeTower(3, 0)], cost=250.0)
+    leak = ev(HOLD, lost=12)
+    assert inv.check(ctx(towers, rnd=1), sell, evals(leak), leak) is None
+    r = inv.check(ctx(towers, rnd=1, scan_trusted=False), sell, evals(leak), leak)
+    assert r is not None and r.rule == "inv.g"
+    # no real-field hold outcome (its forks errored): the scan's forecast decides
+    blind = ev(HOLD, none=False)
+    assert inv.check(ctx(towers, rnd=1, scan_forecast=(43, 143, False)), sell, evals(blind), blind) is None
+    r = inv.check(ctx(towers, rnd=1, scan_forecast=(4, 143, False)), sell, evals(blind), blind)
+    assert r is not None and r.rule == "inv.g"
 
 
 def test_g_exemptions_dead_hold_cycle_and_farm_sell_fund():
@@ -246,6 +263,20 @@ def test_d_power_refused_when_a_purchase_within_the_pro_threshold_holds():
     assert r is not None and r.rule == "inv.d"
     assert r.line == (f"inv.d: refused power TowerPower_Glue: up:#3.0->2 ${thr - 1.0:.0f} holds within the pro "
                       f"threshold ${thr:.0f}")
+
+
+def test_d_counts_only_allowed_candidates_as_the_cheaper_holder():
+    """Live arena_20261106T040549Z t1743: inv.d refused both powers for "sell:66+new:Apprentice holds", a candidate
+    inv.g had already refused. A refused candidate is never the reason to refuse another."""
+    thr = inv_threshold(12)
+    towers = [tower(4, "SpikeFactory"), tower(3, "BombTower", x=20.0)]
+    power = cand("power:Glue", "power", [ActivatePower("TowerPower_Glue")], cost=0.0, power="TowerPower_Glue")
+    seller = cand("sell:4+up:#3.0->2", "compound", [SellTower(4), UpgradeTower(3, 0)], cost=thr - 1.0)
+    hold = ev(HOLD, lost=6)  # within the tolerance: inv.g refuses the sale
+    es = [hold, ev(seller, V=0.4, lost=3), ev(power, V=0.9)]
+    kept, refusals = inv.filter_evaluations(ctx(towers, rnd=12), es, hold)
+    assert [r.rule for r in refusals] == ["inv.g"] and refusals[0].label == seller.label
+    assert [e.candidate.label for e in kept] == ["hold", "power:Glue"]
 
 
 def test_d_power_refused_when_its_value_does_not_beat_the_power_free_best():
