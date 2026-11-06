@@ -1,5 +1,14 @@
 # Overhaul v2, step 1: the value V and the candidate generator, fitted (2026-11-05)
 
+Status (build, 2026-11-05 evening): implemented as `bloonsim/decision/plan/` (package named `plan`, not `planner`:
+`decision/planner.py` exists). Departures recorded by the orchestrator: the lives term is the expectation over every
+weighted branch (the "rush" branch weighted by `rush_profile.json rounds[r].rate`, never bounding survival: the owner's
+"a threat is a reserve, never a pre-emptive buy"); the defence term prices ADDED steps only and a candidate's own sale
+proceeds come off E (V had rewarded selling defence); the (a) / (g) escapes read the hold's real-field branch; (a) requires
+a first farm from round 1; new rule (g) "sell only when a rush is on the field"; (c) compares the price alone (the penalty
+is in V); his bank balances are subtracted only from an estimated cash; the attack generator consumes the kill scan's
+verdict rather than running the lattice. Acceptance §6: 12 of 12 pass (m18 t7801 as "keeps the hold's worst-branch lives").
+
 Spec for the Opus implementers of `docs/decision/OVERHAUL_V2_2026-11-05.md` §2 (one planner, one value, every tick;
 horizons in ticks). Every constant below names its source. Owner rules folded in (2026-11-05): decisions per tick;
 upgrades before new towers; pressure is value; "abandon whatever that fallback method is, only the newest strategy
