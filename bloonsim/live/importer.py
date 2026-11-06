@@ -840,8 +840,6 @@ class Importer:
                     return
 
     def _tower_runtime(self, s: int, t: Any, rec: dict[str, Any]) -> None:
-        from bloonsim.engine.towers import WeaponPhase
-
         side = self.ms.sides[s]
         t.total_spent = float(rec["spent"])
         mode = _MODE_BY_FLAG.get(int(rec["target_mode"]))
@@ -862,6 +860,12 @@ class Importer:
             t.flags["rot_game"] = f32(float(ang))
             if float(ang) != 0.0 or "rotation_deg" in t.flags:
                 t.flags["rotation_deg"] = f32(float(ang) % 360.0)
+        self._weapon_runtime(side, t, rec)
+
+    def _weapon_runtime(self, side: Any, t: Any, rec: dict[str, Any]) -> None:
+        """The recorded weapon slots (phase / timer / target / ammo / shots) onto ``t`` (a tower or an aircraft)."""
+        from bloonsim.engine.towers import WeaponPhase
+
         bl = side.bloons
         alive_ids = set(bl.id[: bl.n].tolist()) if bl.n else set()
         recorded = {int(w["slot"]) for w in rec.get("weapons", ())}
@@ -922,6 +926,16 @@ class Importer:
                                    vel=(float(a["vel_x"]), float(a["vel_y"])))
                 except Exception:  # noqa: BLE001 - a record without a usable flight state keeps the position only
                     pass
+            # [plane-audit] the plane's own weapons and tower RNG: the aircraft record carries its weapon records
+            # (trace.reader FrameAssembler: weapon tower_id = the aircraft id) and its +rng; without them the fork's
+            # plane starts every slot IDLE at timer 0 with the parent's RNG (e10_match17_ceramic slot 0 frame
+            # 9231, Ace 616: real slots 0 / 4 / 6 COOLDOWN timers 1.333 / 0.15 / 0.0167, shots 35 / 2 / 281, rng
+            # 470211272; the fork's IDLE 0.0, shots 0, rng 1144108930): every dart ring fired on the fork's first
+            # tick, out of phase with the game's
+            if a.get("weapons"):
+                self._weapon_runtime(side, c, a)
+            if int(a.get("rng") or 0):
+                c.rng_state = int(a["rng"])
 
     # ---- bloons ---------------------------------------------------------------------------------------------------
     def _bloons(self, s: int, fr: "Frame", T: int) -> None:
