@@ -22,12 +22,16 @@ def tower(tid, typ, x=100.0, y=100.0, seq=()):
 
 
 def ctx(towers=(), *, rnd=9, free=5000.0, line_source="pro:patch", recent_sales=(), scan_trusted=True,
-        behaviour=None, rush=False):
+        behaviour=None, rush=False, farm=True):
+    towers = list(towers)
+    if farm and not any(t.type_name in ("BananaFarm", "MonkeyBank") for t in towers):
+        towers.append(tower(99, "BananaFarm", x=200.0, y=300.0))  # the r1 farm floor (a) stands
     side = SimpleNamespace(towers={t.id: t for t in towers})
     if rush:  # a wave of his queued toward our field (opponent_branches.his_rush_on_our_field)
         side.spawner = SimpleNamespace(send_queue=[SimpleNamespace(remaining_count=6, sender=1)], natural_waves=[])
     state = SimpleNamespace(sides=[side, SimpleNamespace(towers={})])
-    return PlanContext(state=state, obs=None, me=0, gd=None, tick=TICK, round=rnd, cash=free, free=free,
+    obs = SimpleNamespace(me=SimpleNamespace(lives=LIVES))
+    return PlanContext(state=state, obs=obs, me=0, gd=None, tick=TICK, round=rnd, cash=free, free=free,
                        income=500.0, behaviour=behaviour, line_source=line_source,
                        recent_sales=tuple(recent_sales), scan_trusted=scan_trusted)
 
@@ -41,12 +45,27 @@ def cand(label, kind, actions=(), cost=0.0, **kw):
     return Candidate(label=label, kind=kind, actions=acts, cost=cost, **kw)
 
 
-def ev(c, *, V=0.5, lost=0, dead=False):
-    ours = SideRead(lives=LIVES - lost, cash=0.0, income=0.0, dead=dead)
+def ev(c, *, V=0.5, lost=0, dead=False, rush_lost=None, rush_dead=False, none=True):
+    """One ``none`` (real-field) outcome losing ``lost``; ``rush_lost`` / ``rush_dead`` add his hypothetical rush
+    branch (it enters the worst case only); ``none=False`` drops the real-field outcome."""
     his = SideRead(lives=LIVES, cash=0.0, income=0.0)
-    out = BranchOutcome(branch=Branch(key="none", weight=1.0), ours=ours, his=his, end_tick=TICK + 720, ticks=720)
-    return Evaluation(candidate=c, outcomes=(out,), V=0.0 if dead else V, logit=0.0, lives_worst=LIVES - lost,
-                      lives_lost_worst=lost, dead_branches=("none",) if dead else (), his_lives_ev=float(LIVES),
+    outs = []
+    if none:
+        ours = SideRead(lives=LIVES - lost, cash=0.0, income=0.0, dead=dead)
+        outs.append(BranchOutcome(branch=Branch(key="none", weight=1.0), ours=ours, his=his, end_tick=TICK + 720,
+                                  ticks=720))
+    dead_b = ["none"] if dead and none else []
+    worst = lost if none else 0
+    if rush_lost is not None or rush_dead:
+        rl = LIVES if rush_dead else int(rush_lost)
+        ours = SideRead(lives=LIVES - rl, cash=0.0, income=0.0, dead=rush_dead)
+        outs.append(BranchOutcome(branch=Branch(key="rush", weight=0.0), ours=ours, his=his, end_tick=TICK + 720,
+                                  ticks=720))
+        worst = max(worst, rl)
+        if rush_dead:
+            dead_b.append("rush")
+    return Evaluation(candidate=c, outcomes=tuple(outs), V=0.0 if dead_b else V, logit=0.0, lives_worst=LIVES - worst,
+                      lives_lost_worst=worst, dead_branches=tuple(dead_b), his_lives_ev=float(LIVES),
                       econ_ours_ev=0.0, econ_his_ev=0.0, forks=1)
 
 
@@ -77,6 +96,33 @@ def test_a_escape_when_hold_fails_in_a_trusted_forecast():
     r = inv.check(ctx([tower(1, "BananaFarm")], scan_trusted=False), new, evals(hold, ev(new)), hold)
     assert r is not None and r.line.startswith("inv.a: refused new:SniperMonkey $350: farms 1/1 below pro p50 2/4")
     assert "(forecast untrusted)" in r.line
+
+
+def test_a_escape_reads_the_real_field_outcome_only():
+    """m21 replay r2: his hypothetical rush branch (worst case) opened the escape; only the ``none`` outcome may."""
+    new = cand("new:SniperMonkey", "new", [PlaceTower("SniperMonkey", 50.0, 50.0)], cost=350.0)
+    c = ctx([tower(1, "BananaFarm")])
+    hyp = ev(HOLD, lost=0, rush_lost=40)
+    r = inv.check(c, new, evals(hyp), hyp)
+    assert r is not None and r.rule == "inv.a" and r.line.endswith("hold loses 0 <= 10")
+    real = ev(HOLD, lost=25, rush_lost=40)
+    assert inv.check(c, new, evals(real), real) is None
+    no_none = ev(HOLD, none=False, rush_lost=40)
+    r = inv.check(c, new, evals(no_none), no_none)
+    assert r is not None and r.rule == "inv.a" and "(no real-field hold)" in r.line
+
+
+def test_a_farm_floor_from_round_1():
+    assert inv.farm_curve_p50(1)[0] == 0.0
+    new = cand("new:SniperMonkey", "new", [PlaceTower("SniperMonkey", 50.0, 50.0)], cost=350.0)
+    hold = ev(HOLD)
+    r = inv.check(ctx(rnd=1, farm=False), new, evals(hold), hold)
+    assert r is not None and r.line == ("inv.a: refused new:SniperMonkey $350: farms 0/0 below pro p50 0 (floor 1)/0 "
+                                        "at r1, hold loses 0 <= 10")
+    assert inv.check(ctx(rnd=1), new, evals(hold), hold) is None  # the first farm stands
+    farm_and_tower = cand("farm:place+new:SniperMonkey", "compound",
+                          [PlaceTower("BananaFarm", 10.0, 10.0), PlaceTower("SniperMonkey", 50.0, 50.0)], cost=600.0)
+    assert inv.check(ctx(rnd=1, farm=False), farm_and_tower, evals(hold), hold) is None
 
 
 def test_a_counts_the_candidates_own_farm_first():
@@ -170,6 +216,10 @@ def test_g_exemptions_dead_hold_cycle_and_farm_sell_fund():
     assert inv.check(ctx(towers, rnd=1), sell, evals(dead), dead) is None
     r = inv.check(ctx(towers, rnd=1, scan_trusted=False), sell, evals(dead), dead)
     assert r is not None and r.line.endswith("(hold loses dead)")
+    # dead only in his hypothetical rush branch: no escape (the m21 r2 farm sale)
+    hyp = ev(HOLD, lost=0, rush_dead=True)
+    r = inv.check(ctx(towers, rnd=1), sell, evals(hyp), hyp)
+    assert r is not None and r.rule == "inv.g" and r.line.endswith("(hold loses 0)")
     hold = ev(HOLD)
     cyc = cand("cycle:Spike", "cycle", [SellTower(4), PlaceTower("SpikeFactory", 60.0, 100.0)], is_cycle=True)
     assert inv.check(ctx(towers, rnd=1), cyc, evals(hold), hold) is None

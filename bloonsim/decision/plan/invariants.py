@@ -2,8 +2,8 @@
 §5; INTERFACES §2). Outside V: a candidate a rule refuses is never chosen, whatever its value; one log line each.
 
 (a) farms first: no non-farm placement while our farms / farm tier sum (after the candidate's own eco actions) are
-    below ``farm_curve.json rounds[r].farms.p50`` / ``tiers.p50``, unless the hold branch loses more than the
-    tolerance (or dies) in a trusted forecast (``ctx.scan_trusted``).
+    below max(``farm_curve.json rounds[r].farms.p50``, 1) / ``tiers.p50``, unless the hold's REAL-FIELD outcome
+    (branch ``none``) loses more than the tolerance (or dies) in a trusted forecast (``ctx.scan_trusted``).
 (b) no churn: no re-placement of a type within 2 x ``vulnfinder.CYCLE_MAX_SHIFT`` px of a spot where that type was
     sold within N = ``plan_timing.json churn_ticks`` ticks (``ctx.recent_sales`` and the candidate's own sales), no
     tier on a tower the same candidate sells; the ability cycle is exempt.
@@ -13,7 +13,7 @@
     ZOMG at m15 r26 ($9,000 + $14,539 penalty vs $14,264 free).
 (g) sell only when a rush IS on the field (the owner's standing doctrine): a candidate with a SellTower is refused
     unless a rush of his is on / queued toward our field now (``opponent_branches.his_rush_on_our_field``) or the
-    hold branch dies in a trusted forecast; the ability cycle and an economy move that sells only farms (sell_fund /
+    hold's real-field outcome (branch ``none``) dies in a trusted forecast; the ability cycle and an economy move that sells only farms (sell_fund /
     withdraw: a farm sold for a farm tier) are exempt.
 (d) powers: V(power) > the best power-free V, and no holding purchase costs <= ``power_use.purchase_threshold(r,
     "p75")``.
@@ -41,6 +41,10 @@ _TOWER_COUNT: dict[str, Any] | None = None
 #: pro.json ``scan.max_loss`` (the scan's tolerance, spec §5 "m21 reading the scan's max_loss 10"): the default when
 #: the behaviour has no ``scan.max_loss``
 TOLERANCE_DEFAULT = 10
+
+#: invariant (a)'s farm floor from round 1 on: the owner's standing doctrine "farm r1 first, tiers before defence"
+#: (no non-farm placement before the first farm stands); the rule's other numbers are farm_curve.json p50s
+FARM_FLOOR = 1
 
 PURCHASE_TYPES = ("PlaceTower", "UpgradeTower", "SendBloons", "ActivatePower")
 
@@ -196,6 +200,50 @@ def _hold_fails(hold: Evaluation | None, tol: int) -> bool:
     return hold is not None and not _holds(hold, tol)
 
 
+def _lives_now(ctx: PlanContext) -> int | None:
+    """Our lives at the decision: the Observation's (``obs.me.lives``), else the fork base's."""
+    try:
+        return int(ctx.obs.me.lives)
+    except (AttributeError, TypeError, ValueError):
+        pass
+    try:
+        return int(ctx.state.players[int(ctx.me)].lives)
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
+def real_field(ctx: PlanContext, hold: Evaluation | None) -> tuple[int | None, bool] | None:
+    """(lives lost, dead) of the hold evaluation's REAL-FIELD outcome: the branch ``none`` (his queued sends only,
+    never his hypothetical rush / reactions: on the m21 replay the rush branch opened the escapes of (a) and (g) at
+    r2 and the planner sold its farm). None without a ``none`` outcome; lives lost None when our lives now are
+    unknown."""
+    if hold is None:
+        return None
+    o = next((o for o in hold.outcomes if getattr(o.branch, "key", "") == "none" and not o.error), None)
+    if o is None:
+        return None
+    now = _lives_now(ctx)
+    lost = None if now is None else max(0, now - int(o.ours.lives))
+    return lost, bool(o.ours.dead)
+
+
+def _real_fails(ctx: PlanContext, hold: Evaluation | None, tol: int) -> bool:
+    """The real-field hold outcome dies or loses more than ``tol`` lives (False without one)."""
+    rf = real_field(ctx, hold)
+    if rf is None:
+        return False
+    lost, dead = rf
+    return dead or (lost is not None and lost > int(tol))
+
+
+def _real_text(ctx: PlanContext, hold: Evaluation | None) -> str:
+    rf = real_field(ctx, hold)
+    if rf is None:
+        return "?"
+    lost, dead = rf
+    return "dead" if dead else ("?" if lost is None else str(lost))
+
+
 def is_moab_send(cand: Candidate, gd: Any = None) -> bool:
     """A MOAB-class send: the plan's composition (``econ.moab_class``) or a SendBloons of a MOAB-class set."""
     from bloonsim.decision.econ import moab_class
@@ -235,21 +283,22 @@ def _rule_g(ctx: PlanContext, cand: Candidate, hold: Evaluation | None) -> Refus
         towers = _towers(ctx)
         if all(str(getattr(towers.get(i), "type_name", "")) in eco for i in sold):
             return None  # sell_fund / withdraw: a farm sold for a farm tier
-    if hold is not None and hold.dead_branches and bool(getattr(ctx, "scan_trusted", True)):
-        return None
+    rf = real_field(ctx, hold)
+    if rf is not None and rf[1] and bool(getattr(ctx, "scan_trusted", True)):
+        return None  # the escape: the real-field hold outcome dies in a trusted forecast
     from bloonsim.decision.plan.opponent_branches import his_rush_on_our_field
 
     if his_rush_on_our_field(ctx):
         return None
-    lost = "?" if hold is None else ("dead" if hold.dead_branches else str(int(hold.lives_lost_worst)))
+    lost = _real_text(ctx, hold)
     ids = "+".join(str(i) for i in sold)
     return Refusal("inv.g", cand.label, f"inv.g: refused {cand.label}: sells {ids} with no rush on our field "
                                         f"(hold loses {lost})")
 
 
 def _rule_a(ctx: PlanContext, cand: Candidate, hold: Evaluation | None, tol: int) -> Refusal | None:
-    if not _new_types(cand):
-        return None
+    if not _new_types(cand) or cand.is_cycle or cand.kind == "cycle":
+        return None  # the ability cycle re-places a standing tower: not a new one
     eco = _eco_types()
     towers = _towers(ctx)
     farms = [t for t in towers.values() if str(t.type_name) in eco]
@@ -266,20 +315,24 @@ def _rule_a(ctx: PlanContext, cand: Candidate, hold: Evaluation | None, tol: int
             if t is not None and str(t.type_name) in eco:
                 f, tiers = f - 1, tiers - 1 - _tiers(t)
     F, T = farm_curve_p50(int(ctx.round))
-    if f >= F and tiers >= T:
+    # the owner's doctrine "farm r1 first, tiers before defence": no non-farm placement before the first farm
+    # stands, from round 1 on (the p50 is 0 before r5); the tiers floor stays the p50
+    f_req = max(F, float(FARM_FLOOR))
+    if f >= f_req and tiers >= T:
         return None
-    lost = None if hold is None else (int(hold.lives_lost_worst) if not hold.dead_branches else "dead")
-    if _hold_fails(hold, tol) and bool(getattr(ctx, "scan_trusted", True)):
-        return None  # the escape: the hold branch fails in a trusted forecast
-    if hold is None:
-        why = "hold loses ? (no hold)"
-    elif _hold_fails(hold, tol):
+    if _real_fails(ctx, hold, tol) and bool(getattr(ctx, "scan_trusted", True)):
+        return None  # the escape: the real-field hold outcome fails in a trusted forecast
+    lost = _real_text(ctx, hold)
+    if real_field(ctx, hold) is None:
+        why = f"hold loses {lost} (no real-field hold)"
+    elif _real_fails(ctx, hold, tol):
         why = f"hold loses {lost} > {tol} (forecast untrusted)"
     else:
         why = f"hold loses {lost} <= {tol}"
+    floor = f" (floor {FARM_FLOOR})" if F < f_req else ""
     return Refusal("inv.a", cand.label,
                    f"inv.a: refused {cand.label} {_money(cand.cost)}: farms {f}/{tiers} below pro p50 "
-                   f"{F:.0f}/{T:.0f} at r{int(ctx.round)}, {why}")
+                   f"{F:.0f}{floor}/{T:.0f} at r{int(ctx.round)}, {why}")
 
 
 def _rule_b(ctx: PlanContext, cand: Candidate) -> Refusal | None:
